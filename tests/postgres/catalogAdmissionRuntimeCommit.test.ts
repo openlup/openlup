@@ -10,6 +10,7 @@ const markerAbsent = `SELECT to_regclass('${marker}') IS NULL AS absent`;
 const identity = "SELECT current_user,session_user,current_setting('role') AS role,pg_backend_pid() pid,pg_current_xact_id()::text xid";
 const immutable = { code: "55000", message: "catalog_acceptance_immutable", constraint: "catalog_owner_origin",
   hint: "Replay the owner command with its original acceptance and evidence." };
+const governedCheckoutClosed = { code: "55000", message: "catalog_admission_quote_authority_required" };
 let store: LifecycleInstallation, fixture: GovernedFixture;
 beforeAll(async () => {
   store = await lifecycleInstallation("qualified-v2", { freshCluster: true });
@@ -17,7 +18,7 @@ beforeAll(async () => {
   const { rows } = await store.owner.query<{ definition: string }>(
     "SELECT pg_get_functiondef('public.catalog_admission_runtime_checkout(text,text,uuid,jsonb)'::regprocedure) AS definition");
   await expect(store.runtime.query(runtimeSql, ["write", fixture.original.key, fixture.original.clientId, {}]))
-    .rejects.toMatchObject({ code: "55000", message: "catalog_admission_quote_authority_required" });
+    .rejects.toMatchObject(governedCheckoutClosed);
   // Keep the production signature, owner/ACL, prelock and settings on the isolated installation.
   await store.owner.query(rows[0]!.definition.replace("  <<prelock>>", `  IF p_operation='write' THEN
     IF current_setting('test.owner_origin_fault',true)='issuer_acl' THEN
@@ -87,7 +88,8 @@ beforeAll(async () => {
 }, postgresSetupTimeoutMs);
 afterAll(async () => { await store?.close(); }, postgresTeardownTimeoutMs);
 
-it("commits a real promotion through the restricted login and clears the order marker before returning", async () => {
+it("writes a real promotion through the restricted login and keeps governed checkout closed at COMMIT", async () => {
+  const baseline = await draftEffectCounts(store.owner);
   const db = await store.runtime.connect();
   const { key, clientId } = fixture.original;
   try {
@@ -105,28 +107,34 @@ it("commits a real promotion through the restricted login and clears the order m
     await expect(db.query("SELECT public.fixture_insert_receipt_again($1)", [id])).rejects.toMatchObject(immutable);
     await db.query("ROLLBACK TO SAVEPOINT after_write");
     expect((await db.query(identity)).rows[0]).toEqual(before);
-    await db.query("COMMIT");
-    expect((await db.query(markerAbsent)).rows).toEqual([{ absent: true }]);
-    const { rows: claims } = await store.owner.query(`SELECT a.promotion_id,a.amount_minor::integer amount,a.kind,a.scope,
+    const { rows: claims } = await db.query(`SELECT a.promotion_id,a.amount_minor::integer amount,a.kind,a.scope,
       c.order_id=o.id AND c.client_id=o.client_id AND c.promotion_id=a.promotion_id
         AND c.definition_fingerprint=a.definition_fingerprint AND c.amount_off_minor=a.amount_minor AS bound,
-      e.transition,e.event_key,a.created_at=$2 AND c.reserved_at=$2 AND e.occurred_at=$2 AS same_at
+      c.status,e.event_key,a.created_at=$2 AND c.reserved_at=$2 AS same_at
       FROM public.commerce_orders o JOIN public.commerce_order_adjustments a ON a.order_id=o.id
       JOIN public.commerce_promotion_claims c ON c.adjustment_id=a.id
       JOIN public.commerce_promotion_claim_events e ON e.claim_id=c.id WHERE o.id=$1`, [id, atTime]);
     expect(claims).toEqual([{ promotion_id: productPromotion, amount: 3, kind: "promotion_discount", scope: "order_total",
-      bound: true, transition: "reserved", event_key: `reserved:${id}`, same_at: true }]);
-    expect((await db.query(`SELECT p.proowner=c.relowner AS owner, p.prosecdef AS definer, p.proconfig AS config,
-      has_function_privilege(session_user,p.oid,'EXECUTE') AS login,
-      has_function_privilege(current_user,p.oid,'EXECUTE') AS selected_role,
-      has_function_privilege(0::oid,p.oid,'EXECUTE') AS public
-      FROM pg_proc p,pg_class c WHERE p.oid=$1::regprocedure AND c.oid='public.commerce_orders'::regclass`, [governedCore])).rows)
-      .toEqual([{ owner: true, definer: false, config: ["search_path=pg_catalog, pg_temp"], login: false, selected_role: false, public: false }]);
-    await expect(db.query(ownerSql, [key, clientId, value])).rejects.toMatchObject({ code: "42501" });
+      bound: true, status: "reserved", event_key: `reserved:${id}`, same_at: true }]);
+    expect(await draftEffectCounts(store.owner)).toEqual(baseline);
+    await expect(db.query("COMMIT")).rejects.toMatchObject(governedCheckoutClosed);
+    expect((await db.query(markerAbsent)).rows).toEqual([{ absent: true }]);
+    expect(await draftEffectCounts(store.owner)).toEqual(baseline);
   } finally {
     await db.query("ROLLBACK");
     db.release();
   }
+});
+
+it("keeps the governed writer private to the order owner", async () => {
+  expect((await store.runtime.query(`SELECT p.proowner=c.relowner AS owner, p.prosecdef AS definer, p.proconfig AS config,
+    has_function_privilege(session_user,p.oid,'EXECUTE') AS login,
+    has_function_privilege(current_user,p.oid,'EXECUTE') AS selected_role,
+    has_function_privilege(0::oid,p.oid,'EXECUTE') AS public
+    FROM pg_proc p,pg_class c WHERE p.oid=$1::regprocedure AND c.oid='public.commerce_orders'::regclass`, [governedCore])).rows)
+    .toEqual([{ owner: true, definer: false, config: ["search_path=pg_catalog, pg_temp"], login: false, selected_role: false, public: false }]);
+  const { key, clientId } = fixture.original;
+  await expect(store.runtime.query(ownerSql, [key, clientId, {}])).rejects.toMatchObject({ code: "42501" });
 });
 
 it.each([
