@@ -9790,6 +9790,20 @@
             "sha256": "a0f8798091510ff967303784423c51749b272d9b291b05b16b1423dffc9f49f8"
           }
         ]
+      },
+      {
+        "row": "catalog-governed-draft-origin-marker",
+        "path": "db/platform/migrations/20261129130503_catalog_governed_draft_origin_marker.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_admission_write_governed_draft(text,uuid,jsonb)",
+            "beforeSha256": "055cbcaa53d7374a42ed7a19c2b09f40806ea318ae5a855af63519a9410c4491",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -14178,6 +14192,17 @@
           "signature": "public.catalog_admission_is_governed(jsonb,jsonb)",
           "beforeSha256": null,
           "afterSha256": "98078fe0b0d23125c0801d7b0900363b88d24688428f977b909475200f8f8fff"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261129130503_catalog_governed_draft_origin_marker.sql",
+      "sha256": "525e057669b6c0ac1e35b60e31abc66f450ad05157a56ed6f9b328f0084a64db",
+      "functions": [
+        {
+          "signature": "public.catalog_admission_write_governed_draft(text,uuid,jsonb)",
+          "beforeSha256": "055cbcaa53d7374a42ed7a19c2b09f40806ea318ae5a855af63519a9410c4491",
+          "afterSha256": "f0fca0d02ed4157751e493b3be9fd275e9fddeb95d8d14e2bf361e060a7788da"
         }
       ]
     }

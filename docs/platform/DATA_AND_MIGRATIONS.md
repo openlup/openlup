@@ -1269,9 +1269,10 @@ If a retained-store packet has an unknown or mismatched inventory, the remedy is
 `capture the source and restore it with the same OpenLup version on a pristine target of the same profile; upgrade the source within its installed profile first if it is older`.
 If no such target can be provisioned, connected-store restore is unavailable for that pair.
 
-This version refuses captures containing stamped governed drafts or their
-marked draft-created events before connecting to the target. Keep the capture
-for a version that supports their restore.
+This version refuses captures containing stamped governed drafts, their marked
+draft-created events, or a provenance key in a draft receipt or its immediate
+order draft. It checks both captures before connecting to the target, including
+on repeat requests. Keep the capture for a version that supports their restore.
 If capture refuses outside-profile source data, clean the source or use a supported source.
 If restore refuses outside-profile target data, provision a pristine target of the same profile.
 
