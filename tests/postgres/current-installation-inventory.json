@@ -2,10 +2,14 @@
   "current": {
     "profiles": {
       "legacy": {
-        "count": 227,
-        "exactTailCount": 117,
-        "objectInventorySha256": "70c86f08a8d2876e824e465fccedd3a67f2d56e508e1c8b5b0b89497cc0e3d1f",
+        "count": 228,
+        "exactTailCount": 118,
+        "objectInventorySha256": "51c4291ffdcf8a10489fd9542d83b1e29a9366d56ec5ab5d559481a9e9cac647",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129130503_catalog_governed_draft_origin_marker.sql",
+            "sha256": "525e057669b6c0ac1e35b60e31abc66f450ad05157a56ed6f9b328f0084a64db"
+          },
           {
             "file": "db/platform/migrations/20261129130502_catalog_governed_draft_owner.sql",
             "sha256": "33869ed7310f1bf994228a211d20803420ca8aba634ae99891fbc9b2f9ad9ace"
@@ -917,10 +921,14 @@
         ]
       },
       "bootstrap": {
-        "count": 233,
-        "exactTailCount": 118,
-        "objectInventorySha256": "b8b20309bf163b8aa73db2d5c4d84a268d96327faf677b2ddb5034d8b40ae874",
+        "count": 234,
+        "exactTailCount": 119,
+        "objectInventorySha256": "0fa845d21c685094c23e139bcb47608b666ce5e38df96032b35a643c3b3fe1e3",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129130503_catalog_governed_draft_origin_marker.sql",
+            "sha256": "525e057669b6c0ac1e35b60e31abc66f450ad05157a56ed6f9b328f0084a64db"
+          },
           {
             "file": "db/platform/migrations/20261129130502_catalog_governed_draft_owner.sql",
             "sha256": "33869ed7310f1bf994228a211d20803420ca8aba634ae99891fbc9b2f9ad9ace"
@@ -1856,10 +1864,14 @@
         ]
       },
       "separate": {
-        "count": 233,
-        "exactTailCount": 118,
-        "objectInventorySha256": "454064f2bf9a106a033e4f65b9534081753961829c1dddca480c7fb7e180af54",
+        "count": 234,
+        "exactTailCount": 119,
+        "objectInventorySha256": "fb7c1e6625fc9cc578941f83ff2806ae4a3b0aa61c8b2a816c50accf12bfa2e5",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129130503_catalog_governed_draft_origin_marker.sql",
+            "sha256": "525e057669b6c0ac1e35b60e31abc66f450ad05157a56ed6f9b328f0084a64db"
+          },
           {
             "file": "db/platform/migrations/20261129130502_catalog_governed_draft_owner.sql",
             "sha256": "33869ed7310f1bf994228a211d20803420ca8aba634ae99891fbc9b2f9ad9ace"
@@ -2795,10 +2807,14 @@
         ]
       },
       "admin-managed": {
-        "count": 231,
-        "exactTailCount": 117,
-        "objectInventorySha256": "f092b5215083a3b8b5761b9640933e9508f88bdf7ef35134ced24db2cb3d7328",
+        "count": 232,
+        "exactTailCount": 118,
+        "objectInventorySha256": "d72752b51e0800e886e310cb18900d4e423728612dba14fe594261133927a079",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129130503_catalog_governed_draft_origin_marker.sql",
+            "sha256": "525e057669b6c0ac1e35b60e31abc66f450ad05157a56ed6f9b328f0084a64db"
+          },
           {
             "file": "db/platform/migrations/20261129130502_catalog_governed_draft_owner.sql",
             "sha256": "33869ed7310f1bf994228a211d20803420ca8aba634ae99891fbc9b2f9ad9ace"
@@ -3726,10 +3742,14 @@
         ]
       },
       "admin-operator": {
-        "count": 231,
-        "exactTailCount": 117,
-        "objectInventorySha256": "717f7227c972085939e7495c835971e090f2b59ed38cf959e2fd0a7d0c5e758e",
+        "count": 232,
+        "exactTailCount": 118,
+        "objectInventorySha256": "48889d745bb4302d2eb0e1c4f5a4b40d929a4deeeb897d4c50d0cbcb08ee05a9",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129130503_catalog_governed_draft_origin_marker.sql",
+            "sha256": "525e057669b6c0ac1e35b60e31abc66f450ad05157a56ed6f9b328f0084a64db"
+          },
           {
             "file": "db/platform/migrations/20261129130502_catalog_governed_draft_owner.sql",
             "sha256": "33869ed7310f1bf994228a211d20803420ca8aba634ae99891fbc9b2f9ad9ace"
