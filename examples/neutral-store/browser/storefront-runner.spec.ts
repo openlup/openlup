@@ -8,6 +8,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
+import { env } from 'node:process';
 import pg from 'pg';
 import { test, expect } from '@playwright/test';
 import { createPageHandle, runStorefrontScenario, storefrontScenarios, type StorefrontObserver } from '@openlup/platform/storefront/testing';
@@ -79,7 +80,7 @@ for (const scenario of storefrontScenarios) {
       if (result.kind !== 'verdict') throw new Error('starter_storefront_run_stopped');
       const { verdict } = result;
       await writeStorefrontVerdict(root, verdict);
-      const tag = process.env.OPENLUP_STOREFRONT_PROOF_RUN;
+      const tag = env.OPENLUP_STOREFRONT_PROOF_RUN;
       if (tag) await recordStorefrontRun(root, tag, { runId, scenario: scenario.id, width });
       const judgement = judgeStorefrontVerdict(expectedStorefrontResult(scenario, Object.keys(starterSandboxOutcomes)), verdict,
         { runId, scenario: scenario.id, width, proof, identity });

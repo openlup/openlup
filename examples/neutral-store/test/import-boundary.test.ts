@@ -174,7 +174,7 @@ test('an extracted application outside any node_modules runs ./lifecycle ownersh
       assert.equal(result.status, 0, `${command}: ${result.stderr}`);
     }
     // `candidate` writes the lock the install reads, so its own argument refusal must also come before any package loads.
-    const candidate = spawnSync(process.execPath, ['lifecycle.mjs', 'candidate'], { cwd: target, encoding: 'utf8', env: { PATH: process.env.PATH ?? '' } });
+    const candidate = spawnSync(process.execPath, ['lifecycle.mjs', 'candidate'], { cwd: target, encoding: 'utf8' });
     assert.notEqual(candidate.status, 0);
     assert.match(candidate.stderr, /starter_candidate_requires_three_tarballs/u);
     assert.doesNotMatch(candidate.stderr, /ERR_MODULE_NOT_FOUND/u);
