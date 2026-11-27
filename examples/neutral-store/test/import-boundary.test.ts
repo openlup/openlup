@@ -157,7 +157,7 @@ test('negative witness: a package reached through a shared module is detected', 
   assert.deepEqual(startupPackages(path => typeOnly.get(path), [entry]), []);
 });
 
-test('an extracted application outside any node_modules runs ./lifecycle ownership and refusals before npm ci', async () => {
+test('an extracted application outside any node_modules runs ./lifecycle ownership, refusals and candidate before npm ci', async () => {
   const ownership = JSON.parse(readFileSync(resolve(root, 'ownership.json'), 'utf8')) as
     { owned: string[]; managed: string[]; sourceMappings?: Record<string, string> };
   const target = await mkdtemp(join(tmpdir(), 'starter-pre-install-'));
@@ -170,6 +170,11 @@ test('an extracted application outside any node_modules runs ./lifecycle ownersh
       const result = spawnSync(process.execPath, ['lifecycle.mjs', command], { cwd: target, encoding: 'utf8', env: { PATH: process.env.PATH ?? '' } });
       assert.equal(result.status, 0, `${command}: ${result.stderr}`);
     }
+    // `candidate` writes the lock the install reads, so its own argument refusal must also come before any package loads.
+    const candidate = spawnSync(process.execPath, ['lifecycle.mjs', 'candidate'], { cwd: target, encoding: 'utf8', env: { PATH: process.env.PATH ?? '' } });
+    assert.notEqual(candidate.status, 0);
+    assert.match(candidate.stderr, /starter_candidate_requires_three_tarballs/u);
+    assert.doesNotMatch(candidate.stderr, /ERR_MODULE_NOT_FOUND/u);
   } finally {
     await rm(target, { recursive: true, force: true });
   }

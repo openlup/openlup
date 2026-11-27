@@ -34,7 +34,7 @@ test('up_json_reports_four_fields_for_installer_refusal and verifies the real on
   const accepted = { formatVersion: 1, configuration: 'coffee', exitCode: 0, state: 'satisfied', packs: [summary], findings: [] };
   try {
     for (const path of ['lifecycle', 'lifecycle.mjs', 'browser-groups.mjs', 'lifecycle-refusals.mjs',
-      'host/healthcheck.ts', 'host/runtime-database.ts', 'installation/refusals.ts', 'shared/refusals.ts', 'shared/seed-physical.ts', 'shared/config.ts']) {
+      'host/healthcheck.ts', 'host/runtime-database.ts', 'installation/refusals.ts', 'shared/refusals.ts', 'shared/seed-physical.ts', 'shared/action-path.ts', 'shared/config.ts']) {
       mkdirSync(join(app, path, '..'), { recursive: true });
       cpSync(join(root, path), join(app, path));
     }
@@ -1346,4 +1346,77 @@ test('up_json_installed_starter_recipe', { skip: !recipeApp, timeout: 600_000 },
       assertPreserved();
     }
   }
+});
+
+/** An application copy under .context, with `docker` and `npx` stubs that record every call and fail. */
+function proofApplication(prefix: string) {
+  const scratch = join(root, '.context');
+  mkdirSync(scratch, { recursive: true });
+  const app = mkdtempSync(join(scratch, prefix));
+  for (const path of ['lifecycle', 'lifecycle.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs', 'host', 'shared', 'owned', 'installation', 'browser/storefront-proof-kit.ts'])
+    cpSync(join(root, path), join(app, path), { recursive: true });
+  writeFileSync(join(app, 'package.json'), '{"type":"module"}');
+  for (const tool of ['docker', 'npx']) writeFileSync(join(app, tool), `#!/bin/sh\nprintf "${tool}\\n" >> io\nexit 70\n`, { mode: 0o755 });
+  writeFileSync(join(app, 'io'), '');
+  const env = { ...processEnv, PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
+  const invoke = (...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', ...args], { cwd: app, env, encoding: 'utf8', timeout: 30_000 });
+  return { app, invoke, io: () => readFileSync(join(app, 'io'), 'utf8') };
+}
+const fourParts = /^([a-z][a-z_]+)\nPath: .+\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+\n$/u;
+
+test('proof postgres T5 rows 1 and 9: refusals of the proof file, the scenario or the platform come before any Docker call', {
+  skip: extractionSharesDependencies && 'The packed starter suite runs the subprocess witness.',
+}, () => {
+  const { app, invoke, io } = proofApplication('proof-refusal-');
+  try {
+    writeFileSync(join(app, 'owned/storefront-proof.json'), '{"formatVersion": 1, "configurations": []}');
+    const broken = invoke('proof', 'postgres');
+    assert.equal(broken.status, 2, broken.stderr);
+    assert.match(broken.stderr, fourParts);
+    assert.equal(broken.stdout, '');
+    rmSync(join(app, 'owned/storefront-proof.json'));
+    const unknown = invoke('proof', 'postgres', '--scenario', 'no_such_scenario');
+    assert.equal(unknown.status, 2, unknown.stderr);
+    assert.equal(fourParts.exec(unknown.stderr)?.[1], 'starter_storefront_scenario_unknown');
+    const extra = invoke('proof', 'postgres', '--width', '1280');
+    assert.equal(extra.status, 2);
+    assert.match(extra.stderr, /^starter_argument_unknown\n/u);
+    assert.equal(io(), '');
+    // A platform whose page handle has no clearClientState: the runner cannot isolate the two buyers.
+    // Every subpath forwards to the installed platform, except a createPageHandle without the member.
+    const shim = join(app, 'node_modules/@openlup/platform');
+    const installed = join(root, 'node_modules/@openlup/platform');
+    mkdirSync(shim, { recursive: true });
+    const exportsMap = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8')).exports as Record<string, string | { import?: string; default?: string }>;
+    const forwarded: Record<string, string> = {};
+    for (const [subpath, target] of Object.entries(exportsMap)) {
+      const file = typeof target === 'string' ? target : target.import ?? target.default;
+      if (!file || !file.endsWith('.js') || subpath.includes('*')) continue;
+      const name = `./forward-${Object.keys(forwarded).length}.js`;
+      forwarded[subpath] = name;
+      writeFileSync(join(shim, name), `export * from ${JSON.stringify(join(installed, file))};\n`
+        + (subpath === './storefront/testing' ? 'export function createPageHandle() { return {}; }\n' : ''));
+    }
+    writeFileSync(join(shim, 'package.json'), JSON.stringify({ name: '@openlup/platform', version: '0.0.1', type: 'module', exports: forwarded }));
+    const unisolated = invoke('proof', 'postgres');
+    assert.equal(unisolated.status, 1, unisolated.stderr);
+    assert.equal(fourParts.exec(unisolated.stderr)?.[1], 'starter_storefront_runner_unisolated');
+    assert.match(unisolated.stderr, /0\.0\.1/u);
+    assert.equal(io(), '');
+  } finally { rmSync(app, { recursive: true, force: true }); }
+});
+
+test('T7 row 11: ./lifecycle browser with selection flags never reads the proof file', {
+  skip: extractionSharesDependencies && 'The packed starter suite runs the subprocess witness.',
+}, () => {
+  const { app, invoke, io } = proofApplication('proof-unread-');
+  try {
+    writeFileSync(join(app, 'owned/storefront-proof.json'), 'not a proof file');
+    const result = invoke('browser', '--grep', 'sandbox purchase');
+    // The recipe goes on to its build (the stub fails it); no proof-file refusal is printed.
+    assert.notEqual(result.status, 0);
+    assert.doesNotMatch(result.stderr, /starter_storefront_/u);
+    assert.match(result.stderr, /starter_database_browser_command_failed/u);
+    assert.equal(io(), 'npx\n');
+  } finally { rmSync(app, { recursive: true, force: true }); }
 });

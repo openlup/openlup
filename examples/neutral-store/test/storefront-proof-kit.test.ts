@@ -14,8 +14,8 @@ import { serializeStorefrontVerdict, storefrontScenarios, type StorefrontScenari
 import { digestStorefrontFiles, parseStorefrontVerdict, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import {
   assertRunnerIsolates, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary,
-  judgeStorefrontVerdict, readStorefrontProof, shippedStorefrontProof, starterSandboxOutcomes, starterStorefrontCommands,
-  storefrontBuildIdentity, writeStorefrontVerdict, type StorefrontProof,
+  judgeStorefrontVerdict, readStorefrontProof, readStorefrontRunManifest, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
+  starterStorefrontCommands, storefrontBuildIdentity, storefrontProofReport, storefrontTestTimeoutMs, writeStorefrontVerdict, type StorefrontProof,
 } from '../browser/storefront-proof-kit.ts';
 import { operations, type Operation } from '../shared/api.ts';
 import { actionPath, act } from '../shared/transport.ts';
@@ -791,4 +791,105 @@ test('K16: a page handle without clearClientState refuses naming the installed v
   assert.match(error.fix, /clearClientState/);
   assertFourParts(await refusalOf(() => assertRunnerIsolates({ clearClientState: true } as never, '1.4.0')), 'starter_storefront_runner_unisolated');
   assert.doesNotThrow(() => assertRunnerIsolates({ clearClientState: async () => {} } as never, '9.0.0'));
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// P12: the per-test time limit grows with the scenario's steps
+
+test('P12: each catalogue scenario gets (steps + 1) x 13 s x 2 + 30 s, never below the default test limit', () => {
+  for (const item of storefrontScenarios) {
+    assert.equal(storefrontTestTimeoutMs(item), (item.steps.length + 1) * 13_000 * 2 + 30_000, item.id);
+    assert.ok(storefrontTestTimeoutMs(item) > 60_000, item.id);
+  }
+  const longer = { steps: [...storefrontScenarios[0]!.steps, ...storefrontScenarios[0]!.steps] };
+  assert.ok(storefrontTestTimeoutMs(longer) > storefrontTestTimeoutMs(storefrontScenarios[0]!));
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// P11 / T5 rows 3-8 and 10: the proof run's exit and output, over prepared manifests and verdict files
+
+const tag = 'proof-run-0001';
+const admitted = scenario('admitted', [], 'block_read');
+const safety = scenario('safety', [], 'none');
+const unreachable = scenario('unreachable', ['pending'], 'block_read');
+const pristine = [admitted, safety, unreachable];
+const pristineVerdicts = () => [verdictFor(admitted, 'passed'), verdictFor(safety, 'safety_only'), verdictFor(unreachable, 'not_run', notAdmittedFindings())];
+
+async function proofRun(verdicts: StorefrontVerdict[], options: { playwrightExit?: number; scenarios?: StorefrontScenario[]; unrecorded?: StorefrontVerdict[] } = {}) {
+  const directory = await application();
+  for (const verdict of verdicts) {
+    await writeStorefrontVerdict(directory, verdict);
+    await recordStorefrontRun(directory, tag, { runId: verdict.runId, scenario: verdict.scenario, width: verdict.width! });
+  }
+  for (const verdict of options.unrecorded ?? []) await writeStorefrontVerdict(directory, verdict);
+  return { directory, report: await storefrontProofReport(directory, tag, { proof, identity, scenarios: options.scenarios ?? pristine, playwrightExit: options.playwrightExit ?? 0 }) };
+}
+const withRun = (verdict: StorefrontVerdict, id: string) => ({ ...verdict, runId: id });
+
+test('P11 T5 row 3: every expected verdict green exits 0 with the summary and the declared tier_unreachable line', async () => {
+  const { report } = await proofRun(pristineVerdicts());
+  assert.equal(report.exitCode, 0, report.text);
+  assert.match(report.text, /^storefront proof: tier postgres_sandbox; .*; 1 passed, 1 safety_only, 1 not_run \(declared\), 0 other$/mu);
+  assert.match(report.text, /unreachable at 1280: tier_unreachable \(whole scenario\)/u);
+});
+
+test('P11 T5 rows 4 and 5: a Playwright failure or one red scenario exits 1 and still reports every verdict', async () => {
+  const failedRun = await proofRun(pristineVerdicts(), { playwrightExit: 1 });
+  assert.equal(failedRun.report.exitCode, 1);
+  assert.match(failedRun.report.text, /1 passed, 1 safety_only, 1 not_run \(declared\), 0 other/u);
+  const [, ...rest] = pristineVerdicts();
+  const red = await proofRun([verdictFor(admitted, 'failed', [finding('duplicate_order')]), ...rest], { playwrightExit: 1 });
+  assert.equal(red.report.exitCode, 1);
+  assert.match(red.report.text, /0 passed, 1 safety_only, 1 not_run \(declared\), 1 other/u);
+  assert.match(red.report.text, /admitted at 1280: UNEXPECTED failed/u);
+});
+
+test('P11 T5 row 6: an expected (scenario, width) with no verdict exits 1 naming it, even when Playwright exited 0', async () => {
+  const [first, second] = pristineVerdicts();
+  const { report } = await proofRun([first!, second!]);
+  assert.equal(report.exitCode, 1);
+  assert.match(report.text, /unreachable at 1280: starter_storefront_verdict_missing \(whole scenario\): observed .* cause .* fix .* recheck /u);
+});
+
+test('P11 T5 row 7: a manifest verdict that does not parse exits 1 with the package refusal naming the file', async () => {
+  const [first, second, third] = pristineVerdicts();
+  const { directory } = await proofRun([first!, second!, third!]);
+  await writeFile(join(directory, '.context/storefront-verdicts', `${third!.scenario}.${width}.${third!.runId}.json`), '{"formatVersion": 2}');
+  const report = await storefrontProofReport(directory, tag, { proof, identity, scenarios: pristine, playwrightExit: 0 });
+  assert.equal(report.exitCode, 1);
+  assert.match(report.text, new RegExp(`\\.context/storefront-verdicts/unreachable\\.${width}\\.${runId}\\.json: [a-z_]+: observed .+ cause .+ fix .+ recheck .+`, 'u'));
+});
+
+test('P11 T5 row 8 and control 2.7: verdicts outside this run\'s manifest are ignored, whatever their completion time', async () => {
+  const later = verdictFor(admitted, 'failed', [finding('duplicate_order')], v => { v.completedAt = '2099-01-01T00:00:00.000Z'; });
+  const { report } = await proofRun(pristineVerdicts(), { unrecorded: [withRun(later, 'run-earlier-0009')] });
+  assert.equal(report.exitCode, 0, report.text);
+  assert.doesNotMatch(report.text, /UNEXPECTED|duplicate_order/u);
+});
+
+test('P11 control 2.5: an unexpected not_run of an admitted scenario is never counted as passed', async () => {
+  const [, ...rest] = pristineVerdicts();
+  const { report } = await proofRun([verdictFor(admitted, 'not_run', [finding('client_state_unisolated', null, null)]), ...rest]);
+  assert.equal(report.exitCode, 1);
+  assert.match(report.text, /0 passed, 1 safety_only, 1 not_run \(declared\), 1 other/u);
+});
+
+test('P11 T5 row 10: with one scenario selected, only its verdicts are expected and judged', async () => {
+  const [first] = pristineVerdicts();
+  const { report } = await proofRun([first!], { scenarios: [admitted] });
+  assert.equal(report.exitCode, 0, report.text);
+  assert.match(report.text, /1 passed, 0 safety_only, 0 not_run \(declared\), 0 other/u);
+});
+
+test('the run manifest refuses a tag that could name another file, and a manifest of another shape', async () => {
+  const directory = await application();
+  for (const bad of ['short', '../escape-tag', 'a'.repeat(65)]) {
+    assertFourParts(await refusalOf(() => readStorefrontRunManifest(directory, bad)), 'starter_storefront_run_tag_invalid');
+  }
+  await mkdir(join(directory, '.context/storefront-verdicts'), { recursive: true });
+  await writeFile(join(directory, `.context/storefront-verdicts/run-${tag}.json`), '[{"runId": 1}]');
+  assertFourParts(await refusalOf(() => readStorefrontRunManifest(directory, tag)), 'starter_storefront_run_manifest_invalid');
+  const recorded = await application();
+  await recordStorefrontRun(recorded, tag, { runId, scenario: 'admitted', width });
+  assert.equal((await stat(join(recorded, `.context/storefront-verdicts/run-${tag}.json`))).mode & 0o777, 0o600);
 });
