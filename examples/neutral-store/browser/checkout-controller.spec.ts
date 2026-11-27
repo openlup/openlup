@@ -1,7 +1,7 @@
 // The checkout page on the purchase-continuation controller, against installed PostgreSQL hosts: its three declared
 // behaviour changes, the choices on an order that can no longer be paid, the quote refusal hook, records written before
 // the bindings, tab storage that fails, and the stale-view rule.
-// CI: titles start "checkout controller:", so the file runs in the remainder browser group (shard 6). Every case is
+// CI: titles start "checkout controller:", so the file runs in the remainder browser group. Every case is
 // independent of the store configuration, so it runs in the first project only.
 // Quota: each case makes at most 3 metered creates and 2 repeats under keys of its own, about 40 in all within 20 s,
 // more than the 36 per address per 180 s that later specs in the same installation share. So each case starts from an

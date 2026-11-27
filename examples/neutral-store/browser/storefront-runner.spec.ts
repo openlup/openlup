@@ -1,0 +1,90 @@
+// The storefront runner over the starter's real pages, against the installed PostgreSQL host of the proof file's
+// configuration. Every scenario of the installed catalogue runs at every width of the proof file, with its control.
+// CI: titles start "storefront proof ", so the file runs in its own browser group, which installs only that
+// configuration. Locally, `npm run proof:postgres` runs it and prints the summary.
+// Tests run in file order under one worker, never in serial mode: one red scenario must not skip the others' verdicts.
+// Quota: beforeAll truncates the attempt ledger, so creates of earlier specs in a shared database never count.
+// This file names no configuration, route or locator: they come from the proof file and the storefront anchors.
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import pg from 'pg';
+import { test, expect } from '@playwright/test';
+import { createPageHandle, runStorefrontScenario, storefrontScenarios, type StorefrontObserver } from '@openlup/platform/storefront/testing';
+import {
+  assertRunnerIsolates, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
+  openStorefrontObserver, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
+  starterStorefrontCommands, storefrontBuildIdentity, storefrontTestTimeoutMs, writeStorefrontVerdict,
+  type StorefrontProof,
+} from './storefront-proof-kit.ts';
+
+interface Material { id: string; baseURL: string; ownerUrl: string }
+const root = process.cwd();
+
+/**
+ * Widths name the tests before any proof file is judged. A file that cannot be read here still names the shipped
+ * widths; beforeAll then reads it with the kit and fails the suite with the four-part refusal.
+ */
+function declaredWidths(): readonly number[] {
+  try {
+    const widths: unknown = JSON.parse(readFileSync('owned/storefront-proof.json', 'utf8')).widths;
+    if (Array.isArray(widths) && widths.length > 0 && widths.every(width => Number.isSafeInteger(width) && width > 0)) return widths;
+  } catch { /* beforeAll refuses it with its four parts. */ }
+  return shippedStorefrontProof.widths;
+}
+
+let proof: StorefrontProof;
+let identity: Awaited<ReturnType<typeof storefrontBuildIdentity>>;
+let material: Material;
+let observer: { observer: StorefrontObserver; close(): Promise<void> } | undefined;
+
+/** A kit refusal carries its four parts as fields; the suite fails with all of them. */
+function withFourParts(error: unknown): unknown {
+  const { code, observed, causeText, fix, recheck } = (error ?? {}) as Record<string, unknown>;
+  return typeof observed === 'string' ? new Error(`${String(code)}: observed ${observed} cause ${String(causeText)} fix ${String(fix)} recheck ${String(recheck)}`) : error;
+}
+
+test.beforeAll(async ({ baseURL, browser }, info) => {
+  try { proof = await readStorefrontProof(root); } catch (error) { throw withFourParts(error); }
+  if (info.project.name !== proof.configuration) return;
+  const entries: Material[] = JSON.parse(await readFile('.context/care-browser/fixtures.json', 'utf8'));
+  const found = entries.find(row => row.id === proof.configuration);
+  if (!found || found.baseURL !== baseURL) throw new Error('starter_care_browser_fixture_required');
+  material = found;
+  identity = await storefrontBuildIdentity(root, proof);
+  // No scenario depends on the quota that earlier specs left in this installation.
+  const owner = new pg.Client({ connectionString: found.ownerUrl });
+  await owner.connect();
+  try { await owner.query('TRUNCATE public.commerce_checkout_attempt_ledger'); } finally { await owner.end(); }
+  const probe = await browser.newPage();
+  try { assertRunnerIsolates(createPageHandle(probe), identity.harness.runnerVersion); } catch (error) { throw withFourParts(error); } finally { await probe.close(); }
+  observer = await openStorefrontObserver(found.ownerUrl);
+});
+test.afterAll(async () => { await observer?.close(); observer = undefined; });
+
+for (const scenario of storefrontScenarios) {
+  for (const width of declaredWidths()) {
+    test(`storefront proof ${scenario.id} at ${String(width)}`, async ({ page }, info) => {
+      test.skip(info.project.name !== proof.configuration, `the storefront proof runs only in the proof file's configuration, ${proof.configuration}`);
+      test.setTimeout(storefrontTestTimeoutMs(scenario));
+      await page.setViewportSize({ width, height: 900 });
+      const handle = createPageHandle(page, { origin: material.baseURL });
+      const runId = randomUUID();
+      const result = await runStorefrontScenario({
+        scenario, profile: proof.configuration, width, page: handle, observer: observer!.observer, tier: 'postgres_sandbox',
+        commands: starterStorefrontCommands, proofFile: proof.proofFile, build: identity.build, harness: identity.harness,
+        runId, clock: { now: () => Date.now() },
+        outcomes: createStarterOutcomeDriver(handle, { timeoutMs: 10_000, counter: page }),
+      });
+      if (result.kind !== 'verdict') throw new Error('starter_storefront_run_stopped');
+      const { verdict } = result;
+      await writeStorefrontVerdict(root, verdict);
+      const tag = process.env.OPENLUP_STOREFRONT_PROOF_RUN;
+      if (tag) await recordStorefrontRun(root, tag, { runId, scenario: scenario.id, width });
+      const judgement = judgeStorefrontVerdict(expectedStorefrontResult(scenario, Object.keys(starterSandboxOutcomes)), verdict,
+        { runId, scenario: scenario.id, width, proof, identity });
+      const summary = formatStorefrontProofSummary([{ verdict, judgement }], { configuration: proof.configuration, clientDigest: identity.build.clients[0]!.digest });
+      expect(judgement, summary).toEqual({ ok: true });
+    });
+  }
+}

@@ -315,12 +315,13 @@ jobs:
       contents: read
       actions: read
       packages: read
-    # Six balanced shards isolate the heavy remainder journeys (group 6), group 1 (catalogue upgrade), and group 2 on separate runners.
+    # Seven shards isolate the heavy remainder journeys (group 7), group 1 (catalogue upgrade), group 2 and the
+    # storefront proof (group 6, one configuration, its own Playwright time limit) on separate runners.
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 7
       matrix:
-        groups: ['0', '6', '1', '2', '3,5', '4']
+        groups: ['0', '7', '1', '2', '3,5', '4', '6']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

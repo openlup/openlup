@@ -1666,6 +1666,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/storefront-runner.spec.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/subscription-api.spec.ts",
       "class": "public-output"
     },
@@ -32649,7 +32653,7 @@
   "packageExecutionSurfaces": [
     {
       "path": "examples/neutral-store/package.json",
-      "digest": "sha256-6beae26df400ee4ac52815e4d82b51245a4e9adc5e4dbb850889c62c269afc30"
+      "digest": "sha256-31381cd055eb719475f012282cc87edc54f0d10d7d1714e8a29a446ff2e9f959"
     },
     {
       "path": "package.json",
