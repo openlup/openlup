@@ -344,13 +344,14 @@ authority. Review evidence grants no merge, release, settings or credential righ
 3. **Implement, test and document in the same PR.** Implement the change, add
    or update tests as called for by the [test guide](#test-scope-and-diagnostics),
    and update the documentation it makes stale. The reviewer checks this work.
-   Locally run only the tests being written,
-   root test files with `npm run test:hosted -- <files>`, `npm run lint`, and
+   During implementation, run the tests being written, using
+   `npm run test:hosted -- <files>` for root tests, plus `npm run lint` and
    `npx --no -- ast-grep scan --error=no-suppress-all --error=unused-suppression`.
-   As the standard pre-push gate (and before `prepare`), run
-   `npm run preflight -- --affected` (or default `npm run preflight` when full
-   area/smoke coverage is needed) and have it green, or explain each `WARN` in
-   the task record. Full local verification is optional.
+   Use `npm run preflight -- --affected` as the single pre-push gate and before
+   `prepare`. Run it as one blocking command and use its exit status. It includes
+   the repository-wide invariant tests and the publication policy check. Require
+   a green result and explain each `WARN` in the task record. Full local
+   verification is optional.
 
    A PR that adds or changes a starter-owned file or its owned-file contract must
    include the packaged starter migration in a Core fragment and matching steps
@@ -361,11 +362,14 @@ authority. Review evidence grants no merge, release, settings or credential righ
 4. **Describe the task in the PR description.** Use the specification as the
    task record. Include its acceptance criteria, risk, actual delivery authority
    and observed evidence. Keep the record current through fixes and handoffs.
-5. **Sign, push and open ready for review.** Commit with DCO sign-off, push and
-   open the ready pull request within submission authority. End its description
-   with the author's `Signed-off-by:` line: the queue uses it as the merge-commit
-   message, and DCO checks merge commits too. Hosted CI on the integration merge
-   ref is the required verification.
+5. **Sign, push and open a draft.** Commit with DCO sign-off, push and open a
+   draft pull request within submission authority. `pr:open` creates drafts by
+   default. End its description with the author's `Signed-off-by:` line. The
+   queue uses the description as the merge-commit message, and DCO checks merge
+   commits too. Promote the draft to ready when the first review round starts,
+   or immediately for CI-only changes. Hosted CI on the integration merge ref is
+   required and runs alongside review. Include fixes for CI failures in the
+   repair delta.
 6. **Prepare native review.** Give fresh-context reviewers the approved criteria,
    exact diff, sufficient source context and open finding cards, without author
    conversation or other reviewers' verdicts. The floors are:
@@ -395,6 +399,9 @@ authority. Review evidence grants no merge, release, settings or credential righ
    unactionable errors as material findings that block. State the concrete cost.
    Style or wording alone is advice. Reading the wrong store or reporting success
    for a refused input in a read-only command is a wrong published effect.
+   A material finding states the changed behaviour, the broken criterion and a
+   reproducing input or failing test. Findings without that evidence are advice.
+   Advice alone means PASS.
    By default, counted reviews use a fresh local CLI
    reviewer (for example Codex) through the [qualified route](#native-review-and-accountability); the lead
    coordinates, checks results and decides. The lead chooses reasoning effort by
@@ -403,29 +410,40 @@ authority. Review evidence grants no merge, release, settings or credential righ
    receipt as a PR comment, then request auto-merge once within merge authority.
    Pending checks may finish afterwards; required source and group checks must
    pass before the queue merges. Confirm the merge on `main`.
-8. **FAIL: one fix commit.** Commit the fix, then review the cumulative delta
-   since the last candidate with its full floor of complete reviews, with the
-   open finding cards, with one cold reviewer (the prior reviewer may return), or take a full review if no such
-   candidate exists, the base, intent, or author changed, or the repair history
-   is no longer linear and merge-free. A new protected path or mode change keeps
-   the two-reviewer floor; ordinary Markdown alone needs no delta reviewer. Close every blocking finding explicitly
-   and return to PASS when review succeeds.
+8. **Record FAIL and repair within two rounds.** Run `record` for every FAIL
+   before starting repairs. Commit the fix once, then review only the cumulative
+   delta since the last candidate, with the open finding cards, the full review
+   floor and one fresh reviewer (a prior reviewer may also return). Take a full
+   review if no such candidate exists, the base, intent or author changed, or the
+   repair history is no longer linear and merge-free. A new protected path or
+   mode change keeps the two-reviewer floor. Ordinary Markdown alone needs no
+   delta reviewer. Close each blocker explicitly and return to PASS when review
+   succeeds.
 
-   Count every review round. A repair cycle fails to converge if a finding of an
-   already-seen class reappears on another path, the number of material findings
-   fails to fall, or the repair introduces a regression. After two consecutive
-   non-converging cycles on the same change, stop repairing and regroup. Get an
-   independent design analysis from fresh context that identifies the component
-   owning each violated invariant, the root cause per class, the smallest design
-   that makes each class impossible on every path, what survives, a PR split sized
-   for review and the DX impact. Take any change in scope, design or contract to
-   the accountable human before implementing the regrouped approach once. If it
-   still fails on a material finding, stop and give the accountable human options.
-9. **When main moves.** With no conflict, do nothing: the review carries over and
-   does not expire. On a conflict, merge `origin/main`, resolve it and review only
-   the resolution. [Verified derived carriers](#derived-landing-carriers) retain
-   coverage. Post a receipt for the resulting head. Never force-push or
-   rebase a reviewed candidate.
+   Count at most two review rounds per campaign. After a second FAIL, stop
+   repairing and simplify, split or regroup. A repair fails to converge when a
+   finding class recurs on another path, the count of material findings fails to
+   fall, or the repair introduces a regression. Before a redesign forced by the
+   budget, write a one-paragraph design choice and have a fresh read-only reviewer
+   challenge it once. Have the reviewer independently identify each invariant's
+   authoritative owner and root cause, the smallest design that prevents recurrence
+   on every path, what survives, a PR split sized for review and the DX impact.
+   Prefer a fix at the authoritative owner over a workaround layer. Take any
+   change in scope, design or contract to the accountable human before
+   implementing the regrouped approach once. Carry prior open findings and rulings
+   into the next campaign's brief and check them in its first round before
+   reviewing the rest of the change. If the regrouped approach still fails on
+   a material finding, stop and give the accountable human options.
+9. **Preserve review coverage after PASS.** A test-only CI fix gets one reviewer
+   on the delta only and uses no review round. When main moves without conflict,
+   no action is required and the review carries over without expiring. A clean
+   merge from main needs no reviewer. On a conflict, merge `origin/main`, resolve
+   it and review only the resolution.
+   [Verified derived carriers](#derived-landing-carriers) retain coverage. Post a
+   receipt for the resulting head. Keep every prepared head pushed so native
+   review can resolve it in the session history across campaigns.
+   Never rewrite or delete a pushed review head, or force-push or rebase a
+   reviewed candidate. If a head is lost, push it to `review-history/<pr>-<n>`.
 
 When a change merges or stops, add a one-line self-retro to the task record with
 the measured delay or defect, the simplification found, or `none`.
