@@ -35,8 +35,8 @@ npm run test:affected -- --hosted --no-postgres
 # The same, the way a hosted test shard runs them; at least one file is required.
 npm run test:hosted -- scripts/ci-test-scope.test.ts
 
-# Advisory self-checks over the change since the fork point, before prepare.
-npm run preflight
+# Pre-push gate over the change since the fork point, also run before prepare.
+npm run preflight -- --affected
 
 # Ordinary local root gate: excludes only eligible untouched tooling fixtures.
 npm run test:scoped
@@ -95,10 +95,11 @@ tooling guard tests from `scripts/ci-test-scope.mjs` (plus `scripts/catalog-docu
 on catalog, script or doc edits) through `test:hosted`, and `sql admit` when SQL under `db/` or
 `packages/*/sql/` changed.
 
-Run `npm run preflight -- --affected` to run default preflight with test discovery expanded via
-`scripts/affected-tests.mjs` (reverse-import graph and contract-pin rules) so source-only edits
-also run their affected root Vitest suites through `test:hosted`. `--fast`, `--area`, and `--affected`
-are mutually exclusive.
+`--affected` expands root Vitest discovery via `scripts/affected-tests.mjs`
+(reverse-import graph and contract-pin rules) so source-only edits also run
+their affected tests through `test:hosted`. It also runs repository-wide
+invariant tests and checks publication policy against the comparison base.
+`--fast`, `--area`, and `--affected` are mutually exclusive.
 
 Without flags, `npm run preflight` is advisory and exits non-zero
 only when a check reports `FAIL`. It reads the change since
