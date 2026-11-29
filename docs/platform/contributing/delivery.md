@@ -434,9 +434,9 @@ abbreviated names before this rule still replays wherever those names reproduce.
 Every later preparation keeps the history, so if admission refuses such an edge,
 rebuild the session in a clone holding only main and the branch: keep the events
 before the refused preparation, repeat each later `prepare` at its recorded head and
-re-record the reports, each delta report naming its new delta. If `record` refuses a
-historical `FAIL` because it reports no material finding and leaves none open,
-have the reviewer reissue it as a `PASS` with the same findings as advice.
+re-record the reports, each delta report naming its new delta. Omit a historical
+`FAIL` that reports no material finding when none are open at the time of the
+report. It contributes no passing review evidence.
 State stays in `.context/scratch/agent-review/session.json`;
 unchanged preparation preserves evidence and history. `verify` refuses dirty,
 mismatched, partial or missing evidence and unclosed blockers. On the CI-only

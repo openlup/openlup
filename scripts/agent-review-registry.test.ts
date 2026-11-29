@@ -468,7 +468,7 @@ describe('real Git coverage histories', () => {
       session.candidate.coverage.delta = 'a'.repeat(64); session.history.findLast(event => event.type === 'prepare').candidate.coverage.delta = 'a'.repeat(64);
       await expect(validateEconomySession(f.cwd, session)).rejects.toThrow('recorded coverage proof differs');
     }, 30_000);
-    it('rebuilds an abbreviated repair round by re-recording an advice-only FAIL as PASS', async () => {
+    it('rebuilds an abbreviated repair round without an advice-only FAIL and preserves the verify outcome', async () => {
       const { f, other, plain, prior, session } = await repaired();
       const statePath = join(f.scratch, 'agent-review/session.json');
       const legacy = digest(plain(f.cwd));
@@ -486,14 +486,13 @@ describe('real Git coverage histories', () => {
 
       await writeFile(statePath, JSON.stringify(prior));
       await f.cli('prepare', f.request);
-      const delta = (await f.state()).candidate.coverage.delta;
+      const rebuilt = await f.state();
+      const delta = rebuilt.candidate.coverage.delta;
       expect(delta).not.toBe(legacy);
       await expect(f.report({ ...report, delta })).rejects.toThrow('a FAIL needs a material finding');
-      await expect(f.report({ ...report, delta, verdict: 'PASS' })).resolves.toBe(0);
-      const rebuilt = await f.state();
+      expect(await f.state()).toEqual(rebuilt);
       expect(rebuilt.history.slice(0, prior.history.length)).toEqual(prior.history);
-      expect(rebuilt.history.at(-1).report).toMatchObject({ verdict: 'PASS', delta, findings });
-      await expect(f.cli('verify')).resolves.toBe(0);
+      await expect(f.cli('verify')).rejects.toThrow('1 independent PASS reports required');
       await expect(validateEconomySession(other, rebuilt)).resolves.toBeUndefined();
     }, 30_000);
   });
