@@ -349,8 +349,10 @@ type RunRecord = {
  * memory, never stored) and applies the armed withhold or hold, then runs the
  * steps. Wherever the runner types the buyer's details (the default
  * arrangement, its repeat after a reload, an edited payload, and the re-typing
- * after a reload under an adapter's `arrange`), it fills every text field
- * first (`page.fill` commits each), waits for the page to settle, sets consent
+ * after a reload under an adapter's `arrange`), the e-mail field must appear
+ * within `timeoutMs`; once it has, every other field is filled when it
+ * appears within `quietMs` and skipped when it does not. It fills every text
+ * field first (`page.fill` commits each), waits for the page to settle, sets consent
  * and other toggle fields (`terms_accepted`), waits for the page to settle
  * again and sets the toggles once more. A page that re-checks the details and
  * resets consent given before that check thus keeps the tick; setting a toggle
@@ -705,8 +707,9 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
       for (const [position, [field, value]] of [...texts, ...toggles].entries()) {
         if (position === texts.length) await settle();
         const target = targetOf("field", field);
-        // The e-mail carries the subject and must resolve; the other fields are filled where the form has them.
-        const found = await page.find(target, { timeoutMs: field === "email" ? timeoutMs : 0 });
+        // The e-mail carries the subject and must appear within timeoutMs. Once it has, the form is rendered: every other
+        // field is filled where the form has it, given the quiet window, the runner's bound on a wait for what may not come.
+        const found = await page.find(target, { timeoutMs: field === "email" ? timeoutMs : quietMs });
         if (found === null) {
           if (field !== "email") continue;
           if (checksAnchors(index)) add("adapter_anchor_missing", "field", run, index, { at: at(index), name: `field:${field}`, seen: await seenNow() });

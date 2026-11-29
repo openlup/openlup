@@ -217,8 +217,9 @@ export type StorefrontObserver = {
  *   `width()` the viewport width in CSS pixels, or `null`.
  * - `find` scrolls the first match into view when it is not already shown in
  *   full and measures it, or resolves
- *   `null` when none appeared within `timeoutMs`; every scroll position is
- *   restored afterwards, instantly whatever the page's `scroll-behavior`. An
+ *   `null` when none appeared within `timeoutMs` (one already attached has
+ *   appeared, so `timeoutMs: 0` checks for an attached match now); every
+ *   scroll position is restored afterwards, instantly whatever the page's `scroll-behavior`. An
  *   anchor is visible when its box is non-zero; the buyer can bring it into
  *   view (judged before anything moves, from the anchor outward: a scroller the
  *   buyer can scroll brings its content into its range, while a locked one,
@@ -439,8 +440,12 @@ type StructuralPage = {
  * `withhold` is `fetch()` then `abort()`: the request reaches the server, its
  * response is discarded and the page sees a failure. `block` is `abort()`. All
  * waiting uses the page's own `waitFor` and `waitForTimeout`; the handle reads
- * no clock. Anchor visibility is measured in the page by one self-contained
- * function.
+ * no clock. `find`, `perform` and `fill` count a target attached when their
+ * bound ends as appeared: a `waitFor` that timed out is followed by one read of
+ * the page, so a bound of 0 checks for an element attached now. `perform` and
+ * `fill` then act within the same bound and reject with the page's timeout
+ * error when they cannot. Anchor visibility is measured in the page by one
+ * self-contained function.
  *
  * @experimental
  */
@@ -586,8 +591,10 @@ type StorefrontRunResult = {
  * memory, never stored) and applies the armed withhold or hold, then runs the
  * steps. Wherever the runner types the buyer's details (the default
  * arrangement, its repeat after a reload, an edited payload, and the re-typing
- * after a reload under an adapter's `arrange`), it fills every text field
- * first (`page.fill` commits each), waits for the page to settle, sets consent
+ * after a reload under an adapter's `arrange`), the e-mail field must appear
+ * within `timeoutMs`; once it has, every other field is filled when it
+ * appears within `quietMs` and skipped when it does not. It fills every text
+ * field first (`page.fill` commits each), waits for the page to settle, sets consent
  * and other toggle fields (`terms_accepted`), waits for the page to settle
  * again and sets the toggles once more. A page that re-checks the details and
  * resets consent given before that check thus keeps the tick; setting a toggle

@@ -1003,6 +1003,44 @@ describe("consent after the page settled from the last text change (R48)", () =>
   });
 });
 
+describe("a real bound on every anchor lookup", () => {
+  // A page that sees nothing within 1 ms (as a Playwright wait does not) and sends nothing on place-order without consent.
+  const switches = { boundedWaits: true, quoteOn: "change" } as const;
+  const bounds = { quietMs: 5, timeoutMs: 50 };
+  const fields = ["email", "first_name", "last_name", "phone", "address_line1", "city", "postal_code", "terms_accepted"];
+
+  it.each(storefrontScenarios.map((scenario) => scenario.id))("%s fills every field the form has and passes as on a correct double", async (id) => {
+    const { verdict, double } = await run(id, switches, bounds);
+    expect(verdict.findings).toEqual([]);
+    expect(verdict.result).toBe(id === "duplicate_submit" ? "safety_only" : "passed");
+    const arrangement = double.calls.slice(0, double.calls.indexOf("perform action:place_order"));
+    expect(fields.filter((field) => !arrangement.includes(`fill field:${field}`))).toEqual([]);
+    // The e-mail must appear within timeoutMs; once it has, every other field gets the quiet window.
+    const fieldBounds = new Map(double.findTimeouts.filter(([name]) => name.startsWith("field:")));
+    expect(Object.fromEntries(fieldBounds)).toEqual(Object.fromEntries(fields.map((field) => [`field:${field}`, field === "email" ? 50 : 5])));
+  });
+
+  it("re-types every field after a reload under a custom arrange", async () => {
+    const adapter: StorefrontAdapter = {
+      async arrange({ page, buyer }) {
+        await page.navigate("/select/one_time");
+        await page.perform({ attribute: "action", value: "proceed_to_checkout" }, { timeoutMs: 50 });
+        for (const [field, value] of Object.entries(buyer)) if (typeof value === "string") await page.fill({ attribute: "field", value: field }, value, { timeoutMs: 50 });
+        for (let pass = 0; pass < 2; pass += 1) {
+          await page.settled({ quietMs: 5 });
+          await page.fill({ attribute: "field", value: "terms_accepted" }, true, { timeoutMs: 50 });
+        }
+      },
+    };
+    const { verdict, double } = await run("lost_response_reload", switches, { ...bounds, adapter, proofFile: { formatVersion: 1, configurations: ["default"], widths: [1280] } });
+    expect(verdict.findings).toEqual([]);
+    expect(verdict.result).toBe("passed");
+    const reload = double.calls.indexOf("reload");
+    const retyped = double.calls.slice(reload, double.calls.indexOf("perform action:place_order", reload));
+    expect(fields.filter((field) => !retyped.includes(`fill field:${field}`))).toEqual([]);
+  });
+});
+
 describe("the verdict shape (R12)", () => {
   it("gives every verdict above to the parser, with no key value and no query", () => {
     expect(verdicts.length).toBeGreaterThan(25);

@@ -18,11 +18,12 @@ const shown: Measured = { attributes: [], width: 120, height: 40, insideScrollAr
  * when the test releases it. `context` gives the page a browser context with
  * both `setStorageState` and `clearCookies` (`full`), `clearCookies` only, or
  * neither; the `:root` locator's `evaluateAll` answers `documentOrigin`
- * (default the shop's origin).
+ * (default the shop's origin). With `shortWaitsTimeOut`, as in Playwright, a
+ * `waitFor` bounded at 1 ms times out even when the element is attached.
  */
 function fakePage(state: {
   url?: string; viewport?: { width: number; height: number } | null; elements?: Record<string, Measured[]>; disabled?: Set<string>;
-  context?: "full" | "cookies" | "neither"; documentOrigin?: string;
+  context?: "full" | "cookies" | "neither"; documentOrigin?: string; shortWaitsTimeOut?: boolean;
 } = {}) {
   const log: string[] = [];
   const listeners = new Map<string, Set<(request: FakeRequest) => void>>();
@@ -35,7 +36,7 @@ function fakePage(state: {
     first: () => locator(selector, true),
     async waitFor(options: { state: "attached"; timeout: number }) {
       log.push(`waitFor ${selector} ${options.state} ${options.timeout}`);
-      if (!elements[selector]?.length) throw timeoutError();
+      if (!elements[selector]?.length || (state.shortWaitsTimeOut === true && options.timeout <= 1)) throw timeoutError();
     },
     async evaluateAll(pageFunction: unknown, arg: unknown) {
       log.push(`evaluateAll ${selector} ${JSON.stringify(arg)}`);
@@ -293,7 +294,26 @@ describe("createPageHandle over a recording page (H1)", () => {
       "waitFor [data-openlup-state=\"paid\"] attached 500", "evaluateAll [data-openlup-state=\"paid\"] []",
       "waitFor #pay attached 500", "evaluateAll #pay []",
       "waitFor [data-openlup-field=\"a\\\"b\\\\c\"] attached 500", "evaluateAll [data-openlup-field=\"a\\\"b\\\\c\"] []",
-      "waitFor [data-openlup-action=\"absent\"] attached 20",
+      "waitFor [data-openlup-action=\"absent\"] attached 20", "evaluateAll [data-openlup-action=\"absent\"] []",
+    ]);
+  });
+
+  it("finds, performs and fills an anchor attached when the bound ends, 0 included, though the page's own wait timed out", async () => {
+    const fake = fakePage({ shortWaitsTimeOut: true, elements: { "#field": [shown], "#terms": [shown], "#go": [shown] } });
+    const handle = createPageHandle(fake.page);
+    expect(await handle.find({ locator: "#field" }, { timeoutMs: 0 })).toEqual({
+      width: 120, height: 40, insideScrollArea: true, hidden: false, transparent: false, coveredAtCentre: false,
+    });
+    expect(await handle.find({ locator: "#field" }, { timeoutMs: 1 })).not.toBeNull();
+    expect(await handle.find({ locator: "#absent" }, { timeoutMs: 0 })).toBeNull();
+    expect(await handle.perform({ locator: "#go" }, { timeoutMs: 0 })).toBe(true);
+    expect(await handle.fill({ locator: "#field" }, "Test", { timeoutMs: 0 })).toBe(true);
+    expect(await handle.fill({ locator: "#terms" }, true, { timeoutMs: 1 })).toBe(true);
+    expect(await handle.perform({ locator: "#absent" }, { timeoutMs: 0 })).toBe(false);
+    expect(await handle.fill({ locator: "#absent" }, "x", { timeoutMs: 0 })).toBe(false);
+    expect(fake.log.slice(0, 2)).toEqual(["waitFor #field attached 1", "evaluateAll #field []"]);
+    expect(fake.log.filter((line) => /^(?:click|fill|blur|setChecked)/.test(line))).toEqual([
+      "click #go 1", "fill #field Test 1", "blur #field 1", "setChecked #terms true 1",
     ]);
   });
 

@@ -171,8 +171,9 @@ export type StorefrontObserver = {
  *   `width()` the viewport width in CSS pixels, or `null`.
  * - `find` scrolls the first match into view when it is not already shown in
  *   full and measures it, or resolves
- *   `null` when none appeared within `timeoutMs`; every scroll position is
- *   restored afterwards, instantly whatever the page's `scroll-behavior`. An
+ *   `null` when none appeared within `timeoutMs` (one already attached has
+ *   appeared, so `timeoutMs: 0` checks for an attached match now); every
+ *   scroll position is restored afterwards, instantly whatever the page's `scroll-behavior`. An
  *   anchor is visible when its box is non-zero; the buyer can bring it into
  *   view (judged before anything moves, from the anchor outward: a scroller the
  *   buyer can scroll brings its content into its range, while a locked one,
