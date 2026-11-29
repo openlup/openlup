@@ -247,7 +247,7 @@ basis-aware plan for the ordered basket, its delivery and catalogue evidence,
 the selected rail and bounds, and the applicable fiscal profile or tax adapter.
 
 ```js
-import { bindCommerceMoneyLimitsV2Reader, createDbBackedCommerceQuotePortV2, readPublishedSkuTaxAssignments } from "@openlup/platform/commerce/server";
+import { bindCommerceMoneyLimitsV2Reader, createDbBackedCommerceQuotePortV2 } from "@openlup/platform/commerce/server";
 
 export function bindNativeQuotes({ runtime, ...bindings }) {
   return createDbBackedCommerceQuotePortV2({
@@ -255,61 +255,36 @@ export function bindNativeQuotes({ runtime, ...bindings }) {
     readLimits: rail => bindCommerceMoneyLimitsV2Reader(runtime, rail)(),
   });
 }
-
-function plainData(value) {
-  if (value === null || typeof value !== "object") return false;
-  const prototype = Object.getPrototypeOf(value);
-  if (Array.isArray(value) ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) return false;
-  const descriptors = Object.getOwnPropertyDescriptors(value);
-  return Reflect.ownKeys(descriptors).every(key => Object.hasOwn(descriptors[key], "value"));
-}
-
-export function withPublishedTaxClasses(runtime, readFacts) {
-  return async (owner, request, document) => {
-    const { facts: hostFacts, skuIdsByCode } = await readFacts(owner, request, document);
-    if (!plainData(hostFacts) || !plainData(hostFacts.planInput)) return hostFacts;
-    const { planInput } = hostFacts;
-    if ((planInput.listBasis ?? "inclusive") !== "exclusive") return hostFacts;
-    const { lines: hostLines } = planInput;
-    if (!Array.isArray(hostLines) || !plainData(hostLines) || !hostLines.every(plainData)) return hostFacts;
-
-    const { catalogueEvidenceRef } = hostFacts;
-    const capturedLines = hostLines.map(line => ({ ...line }));
-    const pairs = new Map();
-    for (const { sku } of capturedLines) {
-      const skuId = skuIdsByCode.get(sku);
-      pairs.set(JSON.stringify([skuId, sku]), { skuId, sku });
-    }
-    const { assignments } = await readPublishedSkuTaxAssignments(runtime, {
-      expectedSelectionDigest: null, skus: [...pairs.values()],
-    });
-    if (!plainData(hostFacts) || !plainData(hostFacts.planInput)) return hostFacts;
-    const bySku = new Map(assignments.map(row => [row.sku, row]));
-    const lines = capturedLines.map(line => {
-      const { taxClassKey, assignmentRef } = bySku.get(line.sku);
-      return { ...line, taxClassKey, assignmentRef };
-    });
-    return { ...hostFacts, catalogueEvidenceRef, planInput: { ...hostFacts.planInput, lines } };
-  };
-}
 ```
 
-The wrapper binds the SKU set, the merchandise lines it assigns, and the
-top-level `catalogueEvidenceRef` before reading the assignments. The port reads
-all other fields, including `price` and its `classMapRevision`, from the host's
-current facts. The wrapper passes non-plain fact objects through unchanged so
-the port applies the same admission rules as on the direct quote path.
+To use published merchandise tax classes on fresh exclusive quotes, set the
+experimental `exclusive.publishedTaxClasses` binding.
 
-On the exclusive route, pass `withPublishedTaxClasses(runtime, readFacts)` as
-`readPlan`. Return the plan `facts` and a `skuIdsByCode` map from the host's
-trusted selection in `readFacts`. Use the restricted native runtime connection.
-Each merchandise assignment reference binds the exact SKU set and the verified
-current publications for that selection. Pass a known `expectedSelectionDigest`
-to pin it, or pass `null` to bind the current selection. Corruption in a selected
-product refuses the quote. Unrelated corruption leaves the quote available, and
-`catalog_publication_read_head()` still refuses when the catalogue-wide check
-finds inconsistent evidence. The host supplies delivery assignments and fiscal
-facts.
+```js
+const quotePort = bindNativeQuotes({
+  ...bindings,
+  runtime,
+  exclusive: {
+    ...bindings.exclusive,
+    publishedTaxClasses: { runtime, readSelection },
+  },
+});
+```
+
+Use the restricted native runtime connection. Implement
+`readSelection(owner, request, skus)` to return `{ skuIdsByCode, expectedSelectionDigest }`.
+Resolve the supplied unique SKU codes to SKU IDs using the host's trusted
+selection. A digest pins that selection, and `null` selects the current
+publication. Each merchandise assignment reference binds the exact SKU set and
+its verified publications.
+
+The existing `readPlan` contract still applies. Supply a complete basis-aware
+plan, including valid merchandise assignment fields and host-owned delivery
+assignments. After admitting the plan and checking it against the invocation,
+the port replaces the merchandise tax class and assignment reference with the
+published pair. A selected product with inconsistent evidence refuses the
+quote before coverage, claim or dispatch. The lookup verifies the selected
+products. `catalog_publication_read_head()` checks catalogue-wide integrity.
 
 | Refusal | Field | Next action |
 |---|---|---|

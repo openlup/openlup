@@ -5169,6 +5169,7 @@ import { beginTaxCalculation, makeTaxQuoteRequest } from "../../tax/index.js";
 import type { TaxCalculationPortV1, TaxCalculationTransactionLane, TaxCoverageRevision } from "../../tax/index.js";
 import type { DestinationPortV2, DestinationServicePinV2, DestinationVerifiedReadV2 } from "./destinations/index.js";
 import type { LimitsReadResult, LimitsTuple } from "./commerceMoneyLimitsV2.js";
+import { readPublishedSkuTaxAssignments } from "./publishedSkuTaxAssignments.js";
 type Begin = Exclude<Parameters<typeof beginTaxCalculation>[1], Uint8Array>;
 type QuoteFrames = {
     snapshot<T>(value: T, omit?: string): T;
@@ -5226,6 +5227,14 @@ type ExclusiveBinding = {
     }>) => boolean;
     readCoverage: (installationRef: string, accountRef: string) => Promise<TaxCoverageRevision | null>;
     readTaxFacts: (owner: QuoteOwnerContext, plan: CommerceQuoteMoneyV2Plan, service: DestinationServicePinV2, document: CheckoutDestinationRead) => Promise<Pick<TaxInput, "market" | "shipFromRef" | "policyRevision" | "required">>;
+    /** @experimental Resolve merchandise tax classes for fresh exclusive quotes after plan admission. */
+    publishedTaxClasses?: {
+        runtime: Parameters<typeof readPublishedSkuTaxAssignments>[0];
+        readSelection: (owner: QuoteOwnerContext, request: CommerceQuoteV2Request, skus: readonly string[]) => Promise<{
+            skuIdsByCode: ReadonlyMap<string, string>;
+            expectedSelectionDigest: string | null;
+        }>;
+    };
 };
 /** @experimental Trusted host-authorized checkout owner. */
 export type QuoteOwnerContext = Omit<Begin["identity"], "evaluationKey">;
