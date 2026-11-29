@@ -283,8 +283,9 @@ plan, including valid merchandise assignment fields and host-owned delivery
 assignments. After admitting the plan and checking it against the invocation,
 the port replaces the merchandise tax class and assignment reference with the
 published pair. A selected product with inconsistent evidence refuses the
-quote before coverage, claim or dispatch. The lookup verifies the selected
-products. `catalog_publication_read_head()` checks catalogue-wide integrity.
+quote before coverage, claim or dispatch. Corruption in an unrelated product
+leaves an otherwise-valid quote available. `catalog_publication_read_head()`
+checks catalogue-wide integrity.
 
 | Refusal | Field | Next action |
 |---|---|---|

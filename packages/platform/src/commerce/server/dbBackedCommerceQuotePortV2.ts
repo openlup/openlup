@@ -7,7 +7,7 @@ import type { TaxCalculationPortV1, TaxCalculationTransactionLane, TaxCoverageRe
 import type { DestinationContextV2, DestinationPortV2, DestinationServicePinV2, DestinationVerifiedReadV2 } from "./destinations/index.js";
 import type { LimitsReadResult, LimitsTuple } from "./commerceMoneyLimitsV2.js";
 import { destinationRefusal, expired, integrity, missingCoverage, pending, projectAdapterFailure, refused } from "./commerceQuoteV2Refusals.js";
-import { lookupPublishedSkuTaxAssignmentRefusal, readPublishedSkuTaxAssignments } from "./publishedSkuTaxAssignments.js";
+import { readPublishedSkuTaxAssignmentOutcome, type readPublishedSkuTaxAssignments } from "./publishedSkuTaxAssignments.js";
 
 type Begin = Exclude<Parameters<typeof beginTaxCalculation>[1], Uint8Array>;
 type Complete = Exclude<Parameters<typeof completeTaxCalculation>[1], Uint8Array>;
@@ -184,28 +184,19 @@ async function freshPin(deps: DbBackedCommerceQuotePortV2Deps, owner: QuoteOwner
   }
   const tax = deps.exclusive;
   if (!tax) throw infrastructure("/taxEvidence", new Error("Missing scoped tax binding"));
-  const published = planInput.listBasis === "exclusive" ? tax.publishedTaxClasses : undefined;
+  const result = planInput.listBasis === "exclusive" ? await dependency("/plan", async () => {
+    const published = tax.publishedTaxClasses;
+    if (!published) return;
+    const codes = Object.freeze([...new Set(planned.lines.map(line => line.sku))]);
+    const { skuIdsByCode, expectedSelectionDigest } = await published.readSelection(owner, request, codes);
+    const ids = new Map(skuIdsByCode);
+    const skus = codes.map(sku => ({ sku, skuId: ids.get(sku)! }));
+    return readPublishedSkuTaxAssignmentOutcome({ query: (sql, values) => published.runtime.query(sql, values) },
+      { expectedSelectionDigest, skus });
+  }) : undefined;
+  if (result?.kind === "refused") return refused(result.code, result.field, result.remedy);
   let taxPlan = planned;
-  if (published) {
-    const result = await dependency("/plan", async () => {
-      const codes = Object.freeze([...new Set(planned.lines.map(line => line.sku))]);
-      const { skuIdsByCode, expectedSelectionDigest } = await published.readSelection(owner, request, codes);
-      const ids = new Map(skuIdsByCode);
-      const skus = codes.map(sku => ({ sku, skuId: ids.get(sku)! }));
-      let queryFailed = false;
-      try {
-        return await readPublishedSkuTaxAssignments({ async query(sql, values) {
-          try { return await published.runtime.query(sql, values); }
-          catch (cause) { queryFailed = true; throw cause; }
-        } }, { expectedSelectionDigest, skus });
-      } catch (cause) {
-        // A runtime failure can carry a refusal from an earlier read.
-        const refusal = queryFailed ? undefined : lookupPublishedSkuTaxAssignmentRefusal(cause);
-        if (!refusal) throw cause;
-        return refused(refusal.code, refusal.field, refusal.remedy);
-      }
-    });
-    if (result.kind === "refused") return result;
+  if (result) {
     const bySku = new Map(result.assignments.map(row => [row.sku, row]));
     const lines = Object.freeze(planInput.lines.map(line => {
       const { taxClassKey, assignmentRef } = bySku.get(line.sku)!;
@@ -235,7 +226,7 @@ async function freshPin(deps: DbBackedCommerceQuotePortV2Deps, owner: QuoteOwner
   try {
     return { pin: { kind: "tax_calculation", destination, request: makeTaxQuoteRequest(request.key, input), validUntil, recovery: tax.recovery,
       coverage: { accountRef: installed.accountRef, revision: installed.revision, digest: installed.coverageDigest },
-      composition: published ? { ...composition, planInput } : composition } satisfies Pin };
+      composition: result ? { ...composition, planInput } : composition } satisfies Pin };
   } catch (error) {
     if (error instanceof Error && "field" in error && "code" in error) return refused(String(error.code), String(error.field), error.message);
     return invalid("/pin/request");

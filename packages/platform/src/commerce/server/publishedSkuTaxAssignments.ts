@@ -1,41 +1,33 @@
-import type { PgQueryExecutor } from "../../data/index.js";
 import type { CommerceMoneyLimitsQueryExecutor } from "./commerceMoneyLimitsV2.js";
 
 type SkuPair = Readonly<{ skuId: string; sku: string }>;
 type AssignmentRequest = Readonly<{ expectedSelectionDigest: string | null; skus: readonly SkuPair[] }>;
 type AssignedSku = SkuPair & Readonly<{ classState: "assigned"; taxClassKey: string; assignmentRef: string }>;
 type PublishedAssignments = Readonly<{ kind: "published"; revision: string; assignments: readonly AssignedSku[] }>;
-type Refusal = Readonly<{ code: string; field: string; remedy: string }>;
+type Refusal = Readonly<{ kind: "refused"; code: string; field: string; remedy: string }>;
 
 const skusField = "/plan/skus";
 const digestField = "/plan/expectedSelectionDigest";
 const selectionRemedy = "Supply the documented published SKU selection and its selection digest, then repeat the read.";
-const invalidSkus = { code: "tax_invalid_input", field: skusField, remedy: selectionRemedy };
+const invalidSkus: Refusal = { kind: "refused", code: "tax_invalid_input", field: skusField, remedy: selectionRemedy };
 const invalidDigest = { ...invalidSkus, field: digestField };
-const classMissing = { code: "tax_class_missing", field: skusField,
+const classMissing: Refusal = { kind: "refused", code: "tax_class_missing", field: skusField,
   remedy: "Choose published merchandise whose product type declares an active tax class, or have the catalogue owner publish replacement merchandise with such a type, then request a fresh quote." };
 const sqlRefusals: readonly Refusal[] = [
   invalidSkus, invalidDigest, classMissing,
-  { code: "catalog_tax_assignment_evidence_invalid", field: skusField,
+  { kind: "refused", code: "catalog_tax_assignment_evidence_invalid", field: skusField,
     remedy: "Have the catalogue owner reconcile the original selection and publication evidence, then repeat the read." },
-  { code: "catalog_tax_assignment_head_changed", field: digestField,
+  { kind: "refused", code: "catalog_tax_assignment_head_changed", field: digestField,
     remedy: "Read the published selection again and request a fresh quote." },
-  { code: "catalog_tax_assignment_unpublished", field: skusField,
+  { kind: "refused", code: "catalog_tax_assignment_unpublished", field: skusField,
     remedy: "Choose published merchandise or have the catalogue owner publish the intended SKU, then request a fresh quote." },
 ];
 
-const refusals = new WeakMap<object, Refusal>();
-
 class PublishedSkuTaxAssignmentRefusal extends Error {
-  constructor(refusal: Refusal) {
-    super(refusal.code);
-    Object.assign(this, refusal);
-    refusals.set(this, refusal);
+  constructor({ code, field, remedy }: Refusal) {
+    super(code);
+    Object.assign(this, { code, field, remedy });
   }
-}
-
-export function lookupPublishedSkuTaxAssignmentRefusal(cause: unknown): Refusal | undefined {
-  return typeof cause === "object" && cause !== null ? refusals.get(cause) : undefined;
 }
 
 const uuidPattern = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
@@ -91,39 +83,38 @@ function hasKeys(value: Record<string, unknown>, ...keys: string[]): boolean {
   return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
 
-function snapshot(input: unknown): AssignmentRequest {
+function snapshot(input: unknown): AssignmentRequest | Refusal {
   if (!isPlainObject(input) || Reflect.ownKeys(input).some(key => key !== "expectedSelectionDigest" && key !== "skus")) {
-    throw new PublishedSkuTaxAssignmentRefusal(invalidSkus);
+    return invalidSkus;
   }
   const expectedSelectionDigest = dataValue(input, "expectedSelectionDigest");
-  if (expectedSelectionDigest !== null && !isDigest(expectedSelectionDigest)) throw new PublishedSkuTaxAssignmentRefusal(invalidDigest);
+  if (expectedSelectionDigest !== null && !isDigest(expectedSelectionDigest)) return invalidDigest;
 
   const rows = array(dataValue(input, "skus"), 1, 50);
-  if (!rows) throw new PublishedSkuTaxAssignmentRefusal(invalidSkus);
+  if (!rows) return invalidSkus;
   const ids = new Set<string>();
   const codes = new Set<string>();
-  const skus = rows.map(row => {
+  const skus: SkuPair[] = [];
+  for (const row of rows) {
     const pair = record(row);
-    if (!pair || !hasKeys(pair, "skuId", "sku")) throw new PublishedSkuTaxAssignmentRefusal(invalidSkus);
+    if (!pair || !hasKeys(pair, "skuId", "sku")) return invalidSkus;
     const { skuId, sku } = pair;
     if (typeof skuId !== "string" || !uuid.test(skuId) || !isSkuCode(sku) || ids.has(skuId) || codes.has(sku)) {
-      throw new PublishedSkuTaxAssignmentRefusal(invalidSkus);
+      return invalidSkus;
     }
     ids.add(skuId);
     codes.add(sku);
-    return { skuId, sku };
-  });
+    skus.push({ skuId, sku });
+  }
   skus.sort((left, right) => left.skuId < right.skuId ? -1 : 1);
   return { expectedSelectionDigest, skus };
 }
 
-function decode(value: unknown, { expectedSelectionDigest, skus }: AssignmentRequest): PublishedAssignments | undefined {
+function decode(value: unknown, { expectedSelectionDigest, skus }: AssignmentRequest): PublishedAssignments | Refusal | undefined {
   const reply = record(value);
   if (!reply) return;
   if (reply.kind === "refused" && hasKeys(reply, "kind", "code", "field", "remedy")) {
-    const refusal = sqlRefusals.find(({ code, field, remedy }) => reply.code === code && reply.field === field && reply.remedy === remedy);
-    if (refusal) throw new PublishedSkuTaxAssignmentRefusal(refusal);
-    return;
+    return sqlRefusals.find(({ code, field, remedy }) => reply.code === code && reply.field === field && reply.remedy === remedy);
   }
   if (reply.kind !== "published" || !hasKeys(reply, "kind", "revision", "assignments")) return;
   const { revision } = reply;
@@ -145,16 +136,27 @@ function decode(value: unknown, { expectedSelectionDigest, skus }: AssignmentReq
       assignments.push({ skuId, sku, classState, taxClassKey, assignmentRef });
     } else return;
   }
-  if (missing) throw new PublishedSkuTaxAssignmentRefusal(classMissing);
+  if (missing) return classMissing;
   return { kind: "published", revision, assignments };
 }
 
-/** @experimental Resolve merchandise tax assignments for an exact SKU set and its verified publications. */
-export function readPublishedSkuTaxAssignments(db: Pick<CommerceMoneyLimitsQueryExecutor, "query">, input: AssignmentRequest): Promise<PublishedAssignments>;
-export async function readPublishedSkuTaxAssignments(db: Pick<PgQueryExecutor, "query">, input: AssignmentRequest): Promise<PublishedAssignments> {
+/** @internal Resolve the current read's outcome for the quote port. */
+export async function readPublishedSkuTaxAssignmentOutcome(
+  db: Pick<CommerceMoneyLimitsQueryExecutor, "query">, input: AssignmentRequest,
+): Promise<PublishedAssignments | Refusal> {
   const request = snapshot(input);
+  if ("kind" in request) return request;
   const { rows } = await db.query("SELECT public.catalog_publication_tax_assignments($1::jsonb) AS result", [JSON.stringify(request)]);
-  const published = rows.length === 1 ? decode(rows[0]?.result, request) : undefined;
-  if (!published) throw new Error("Unreadable published SKU tax assignments");
-  return published;
+  const outcome = rows.length === 1 ? decode(rows[0]?.result, request) : undefined;
+  if (!outcome) throw new Error("Unreadable published SKU tax assignments");
+  return outcome;
+}
+
+/** @experimental Resolve merchandise tax assignments for an exact SKU set and its verified publications. */
+export async function readPublishedSkuTaxAssignments(
+  db: Pick<CommerceMoneyLimitsQueryExecutor, "query">, input: AssignmentRequest,
+): Promise<PublishedAssignments> {
+  const outcome = await readPublishedSkuTaxAssignmentOutcome(db, input);
+  if (outcome.kind === "refused") throw new PublishedSkuTaxAssignmentRefusal(outcome);
+  return outcome;
 }

@@ -1146,11 +1146,17 @@ it("reads only exact reply tuples and complete request-bound batches before inte
   }
 });
 
+async function earlierCatalogueRefusal() {
+  const cause: unknown = await moduleHelper(unavailableReply(publishedClassMissing),
+    { expectedSelectionDigest: null, skus: [pairA] }).catch((failure: unknown) => failure);
+  if (!(cause instanceof Error)) throw new Error("Expected a private refusal");
+  return cause;
+}
+
 it("preserves infrastructure causes from plan, selection and query", async () => {
   const f = await installed({ basis: "exclusive", units: [100] });
   const { request, readSelection, query } = bindPublishedSelection(f, [pairA]);
-  const cause: unknown = await moduleHelper(unavailableReply(publishedClassMissing), { expectedSelectionDigest: null, skus: [pairA] }).catch((failure: unknown) => failure);
-  if (!(cause instanceof Error)) throw new Error("Expected a private refusal");
+  const cause = await earlierCatalogueRefusal();
   expect(Object.getPrototypeOf(cause)).not.toBe(Error.prototype);
   expect(Object.getPrototypeOf(Object.getPrototypeOf(cause))).toBe(Error.prototype);
   expect(Reflect.ownKeys(cause).filter(key => key !== "stack").sort()).toStrictEqual(["code", "field", "message", "remedy"]);
@@ -1174,6 +1180,91 @@ it("preserves infrastructure causes from plan, selection and query", async () =>
   expect(f.commands.map(({ operation }) => operation)).toStrictEqual(Array<string>(5).fill("lookup"));
   expect(f.fresh.coverage).toBe(0);
   expect(f.taxInputs).toStrictEqual([]);
+});
+
+describe("published tax boundary", () => {
+  type SelectionFixture = ReturnType<typeof bindPublishedSelection>;
+  type QueryReply = Awaited<ReturnType<PublishedBinding["runtime"]["query"]>>;
+  const throwingGetter = <T extends object>(target: T, key: PropertyKey, fail: () => never): T =>
+    Object.defineProperty(target, key, { get: fail });
+  const reply = (result: unknown): QueryReply => ({ rows: [{ result }] });
+  const publishedReply = (assignments: unknown) => ({ kind: "published", revision: assignmentRevision, assignments });
+  const attempt = (f: Installed, request: CommerceQuoteV2Request) =>
+    f.bind().createQuote(f.owner, request).catch((failure: unknown) => failure);
+
+  it("R5A-2 preserves the cause of a throwing binding option", async () => {
+    const f = await installed({ basis: "exclusive", units: [100] });
+    const { request, readSelection, query } = bindPublishedSelection(f, [pairA]);
+    const cause = new Error("Binding unavailable");
+    throwingGetter(f.deps.exclusive!, "publishedTaxClasses", () => { throw cause; });
+
+    exactInfrastructureError(await attempt(f, request), "/plan", cause);
+    expect(readSelection).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+    noExclusiveWork(f);
+  });
+
+  it.for([
+    ["runtime getter", (binding, _fixture, fail) => { throwingGetter(binding, "runtime", fail); }],
+    ["query method getter", (binding, _fixture, fail) => { throwingGetter(binding.runtime, "query", fail); }],
+    ["selection callback getter", (binding, _fixture, fail) => { throwingGetter(binding, "readSelection", fail); }],
+    ["selection result then getter", (_binding, { readSelection, skuIdsByCode }, fail) => {
+      readSelection.mockResolvedValueOnce(throwingGetter({ skuIdsByCode, expectedSelectionDigest: null }, "then", fail));
+    }],
+    ["selection result map getter", (_binding, { readSelection, skuIdsByCode }, fail) => {
+      readSelection.mockResolvedValueOnce(throwingGetter({ skuIdsByCode, expectedSelectionDigest: null }, "skuIdsByCode", fail));
+    }],
+    ["selection result digest getter", (_binding, { readSelection, skuIdsByCode }, fail) => {
+      readSelection.mockResolvedValueOnce(throwingGetter({ skuIdsByCode, expectedSelectionDigest: null }, "expectedSelectionDigest", fail));
+    }],
+    ["selection map iterator getter", (_binding, { readSelection, skuIdsByCode }, fail) => {
+      readSelection.mockResolvedValueOnce({ skuIdsByCode: throwingGetter(skuIdsByCode, Symbol.iterator, fail), expectedSelectionDigest: null });
+    }],
+    ["selection map iterator next", (_binding, { readSelection, skuIdsByCode }, fail) => {
+      Object.defineProperty(skuIdsByCode, Symbol.iterator, { value: () => ({ next: fail }) });
+      readSelection.mockResolvedValueOnce({ skuIdsByCode, expectedSelectionDigest: null });
+    }],
+    ["selection map entry read", (_binding, { readSelection, skuIdsByCode }, fail) => {
+      const entry = throwingGetter([pairA.sku, pairA.skuId], "1", fail);
+      Object.defineProperty(skuIdsByCode, Symbol.iterator, { value: () => [entry].values() });
+      readSelection.mockResolvedValueOnce({ skuIdsByCode, expectedSelectionDigest: null });
+    }],
+  ] satisfies Array<[string, (binding: PublishedBinding, fixture: SelectionFixture, fail: () => never) => void]>)(
+    "wraps failures from the %s", async ([, inject]) => {
+      const f = await installed({ basis: "exclusive", units: [100] });
+      const fixture = bindPublishedSelection(f, [pairA]);
+      const cause = await earlierCatalogueRefusal();
+      inject(f.deps.exclusive!.publishedTaxClasses!, fixture, () => { throw cause; });
+
+      exactInfrastructureError(await attempt(f, fixture.request), "/plan", cause);
+      expect(fixture.query).not.toHaveBeenCalled();
+      noExclusiveWork(f);
+    },
+  );
+
+  it.for([
+    ["R5A-1 wraps a reply result getter that throws an earlier refusal", fail => ({ rows: [throwingGetter({}, "result", fail)] })],
+    ["wraps a reply rows getter that throws an earlier refusal", fail => throwingGetter({ rows: [] }, "rows", fail)],
+    ["wraps a reply rows length read that throws an earlier refusal", fail => ({ rows: new Proxy([{}], { get: fail }) })],
+    ["wraps a reply row access that throws an earlier refusal", fail => ({ rows: throwingGetter([{}], "0", fail) })],
+    ["wraps a reply prototype read that throws an earlier refusal", fail => reply(new Proxy({}, { getPrototypeOf: fail }))],
+    ["wraps a reply key enumeration that throws an earlier refusal", fail => reply(new Proxy({}, { ownKeys: fail }))],
+    ["wraps a reply descriptor read that throws an earlier refusal", fail => reply(new Proxy({ kind: "published" }, { getOwnPropertyDescriptor: fail }))],
+    ["wraps an assignment array prototype read that throws an earlier refusal", fail => reply(publishedReply(new Proxy([replyAssignment(pairA)], { getPrototypeOf: fail })))],
+    ["wraps an assignment array key enumeration that throws an earlier refusal", fail => reply(publishedReply(new Proxy([replyAssignment(pairA)], { ownKeys: fail })))],
+    ["wraps an assignment array length read that throws an earlier refusal", fail => reply(publishedReply(new Proxy([replyAssignment(pairA)], { get: fail })))],
+    ["wraps an assignment array descriptor read that throws an earlier refusal", fail => reply(publishedReply(new Proxy([replyAssignment(pairA)], { getOwnPropertyDescriptor: fail })))],
+    ["wraps an assignment record descriptor read that throws an earlier refusal", fail => reply(publishedReply([new Proxy(replyAssignment(pairA), { getOwnPropertyDescriptor: fail })]))],
+  ] satisfies Array<[string, (fail: () => never) => QueryReply]>)("%s", async ([, response]) => {
+    const f = await installed({ basis: "exclusive", units: [100] });
+    const { request, query } = bindPublishedSelection(f, [pairA]);
+    const cause = await earlierCatalogueRefusal();
+    query.mockResolvedValueOnce(response(() => { throw cause; }));
+
+    exactInfrastructureError(await attempt(f, request), "/plan", cause);
+    expect(query).toHaveBeenCalledTimes(1);
+    noExclusiveWork(f);
+  });
 });
 
 it("keeps the published assignment helper outside the pricing import graph", async () => {

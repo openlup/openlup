@@ -5169,7 +5169,7 @@ import { beginTaxCalculation, makeTaxQuoteRequest } from "../../tax/index.js";
 import type { TaxCalculationPortV1, TaxCalculationTransactionLane, TaxCoverageRevision } from "../../tax/index.js";
 import type { DestinationPortV2, DestinationServicePinV2, DestinationVerifiedReadV2 } from "./destinations/index.js";
 import type { LimitsReadResult, LimitsTuple } from "./commerceMoneyLimitsV2.js";
-import { readPublishedSkuTaxAssignments } from "./publishedSkuTaxAssignments.js";
+import { type readPublishedSkuTaxAssignments } from "./publishedSkuTaxAssignments.js";
 type Begin = Exclude<Parameters<typeof beginTaxCalculation>[1], Uint8Array>;
 type QuoteFrames = {
     snapshot<T>(value: T, omit?: string): T;
@@ -6656,11 +6656,13 @@ type PublishedAssignments = Readonly<{
     assignments: readonly AssignedSku[];
 }>;
 type Refusal = Readonly<{
+    kind: "refused";
     code: string;
     field: string;
     remedy: string;
 }>;
-export declare function lookupPublishedSkuTaxAssignmentRefusal(cause: unknown): Refusal | undefined;
+/** @internal Resolve the current read's outcome for the quote port. */
+export declare function readPublishedSkuTaxAssignmentOutcome(db: Pick<CommerceMoneyLimitsQueryExecutor, "query">, input: AssignmentRequest): Promise<PublishedAssignments | Refusal>;
 /** @experimental Resolve merchandise tax assignments for an exact SKU set and its verified publications. */
 export declare function readPublishedSkuTaxAssignments(db: Pick<CommerceMoneyLimitsQueryExecutor, "query">, input: AssignmentRequest): Promise<PublishedAssignments>;
 export {};
