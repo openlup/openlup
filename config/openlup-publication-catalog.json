@@ -3978,6 +3978,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/scripts/storefront-verdict-fields.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/settings-catalog.json",
       "class": "public-output"
     },
@@ -10915,6 +10919,10 @@
     },
     {
       "path": "packages/platform/test/lifecycle/storefrontVerdict.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/lifecycle/storefrontVerdictFields.test.ts",
       "class": "public-output"
     },
     {
