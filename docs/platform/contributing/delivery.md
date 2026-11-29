@@ -27,6 +27,17 @@ for multi-lane contributor and agent workflows:
   inbox for cross-lane handoffs, decisions, and alerts with idempotent
   acknowledgements and stale-lock recovery.
 
+**Agent workflow**
+
+- Run writing, tests and `prepare` as one background command. Run all review
+  slots together in a second background command. Use one waiter per stage so
+  the lead wakes once when the stage finishes.
+- Wake the lead only for a state change that needs attention, such as a push,
+  a merge, a blocker or a decision.
+- Use one agent session per work item and start a fresh session for the next
+  item to keep context small.
+- Forward one-line verdicts and leave raw output in the originating session.
+
 ## Write a change specification
 
 Write for a contributor who has the checkout and has never read the author’s

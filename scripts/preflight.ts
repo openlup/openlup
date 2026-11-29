@@ -1,7 +1,7 @@
 // Local checks before review. The default checks the change since the fork
 // point plus working-tree edits; --fast runs the cheap readiness gate;
 // --area runs ESLint, Docker-free area tooling guards, and SQL admission;
-// --affected expands default preflight test discovery to reverse-import affected tests.
+// --affected adds affected and repository-wide tests and the publication policy check.
 import { spawn, spawnSync, type SpawnOptions, type SpawnSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -194,6 +194,12 @@ function executeAsync(command: string, args: readonly string[], options: SpawnOp
     child.on("error", (error: NodeJS.ErrnoException) => { finish(null, error.code === "ENOENT", error.code === "ETIMEDOUT"); });
     child.on("close", (code, signal) => { finish(code, false, Boolean(timeout && code === null && signal === "SIGTERM")); });
   });
+}
+
+async function command(check: string, bin: string, args: string[], options?: SpawnOptions): Promise<CheckResult> {
+  const { code, output } = await executeAsync(bin, args, options);
+  return { check, status: code === 0 ? "PASS" : "FAIL", detail: lastLine(output) || `${bin} did not complete successfully`,
+    notes: code === 0 ? undefined : tail(output) };
 }
 
 async function npmVersionForToolchain(npmCli: string, options: SpawnOptions): Promise<string> {
@@ -570,6 +576,18 @@ type FindAffectedTestsFn = (options: { changedFiles: string[]; rootDir: string }
   affectedTests: Array<{ path: string; reasons: string[] }>;
 };
 
+// Any change can break these repository-wide invariants, which the import graph does not reach.
+export const REPOSITORY_INVARIANT_TESTS = [
+  "packages/platform/test/packageBoundary.test.ts",
+  "packages/platform/test/storefront/exports.test.ts",
+  "packages/platform/test/storefront/testing/exports.test.ts",
+  "scripts/catalog-document-boundary.test.ts",
+  "scripts/ci-test-scope.test.ts",
+  "scripts/packages/package-size-policy.test.ts",
+  "scripts/preflight.test.ts",
+  "scripts/strip-types-entrypoint-specifiers.test.ts",
+] as const;
+
 export function affectedTestCandidates(changes: readonly Change[], rootDir = process.cwd()): string[] {
   const allPaths = changes.map(({ path }) => path);
   if (allPaths.length === 0) return [];
@@ -580,7 +598,10 @@ export function affectedTestCandidates(changes: readonly Change[], rootDir = pro
 
 function discoverTests(changes: readonly Change[], affected = false): TestSelection {
   const candidates = affected
-    ? affectedTestCandidates(changes)
+    ? [...new Set([
+      ...affectedTestCandidates(changes),
+      ...REPOSITORY_INVARIANT_TESTS.filter((path) => existsSync(path)),
+    ])].sort()
     : changes.filter(({ path, deleted }) => !deleted && isTestEntry(path)).map(({ path }) => path);
   if (candidates.length === 0) return { files: [], separate: [], unknown: [] };
   const files = vitestFiles(candidates);
@@ -622,6 +643,11 @@ function print(result: CheckResult): void {
 }
 
 const STACK_BASE_SHA = /^[0-9a-f]{40}$/u;
+
+function publicationBaseArgs(forkPoint: () => string): string[] {
+  return processEnvironment.OPENLUP_STACK_BASE !== undefined ? [] : ["--docs-base", forkPoint()];
+}
+
 const GUIDE_TRIGGER = /^(?:AGENTS\.md$|CONTRIBUTING\.md$|packages\/[^/]+\/(?:api\/|src\/|sql\/.*\.sql$|(?:AGENTS|README)\.md$|(?:package|release-gates)\.json$)|packages\/core\/(?:docs\/guide\/|scripts\/(?:documentation[^/]*|public-api-config)\.ts$)|packages\/platform\/settings-refusals\.json$|packages\/ui\/smoke\/neutrality\.ts$|config\/(?:environment-variables|documentation-guide-allowlist)\.json$)/u;
 const PACKAGE_MANIFEST_TRIGGER = /^(?:packages\/[^/]+\/package\.json|config\/openlup-packages\.json)$/u;
 export const CLIENT_SECRET_BOUNDARY_TRIGGER = /^(?:src\/|server\/|api\/|config\/environment-variables\.json$|scripts\/check-client-secret-boundary\.ts$)/u;
@@ -833,11 +859,6 @@ async function fastPreflight(now: Date): Promise<number> {
   }
   const offlineNpm = { env: { ...processEnvironment, ...carrierLocale, npm_config_offline: "true", npm_config_update_notifier: "false" } };
   const npmInvocation = "preflight -- --fast";
-  const command = async (check: string, bin: string, args: string[], options?: SpawnOptions): Promise<CheckResult> => {
-    const { code, output } = await executeAsync(bin, args, options);
-    return { check, status: code === 0 ? "PASS" : "FAIL", detail: lastLine(output) || `${bin} did not complete successfully`,
-      notes: code === 0 ? undefined : tail(output) };
-  };
   let fork: string | undefined;
   const forkPoint = (): string => (fork ??= git(["merge-base", "HEAD", "origin/main"], "stdout").trim());
   let cachedChanges: Change[] | undefined;
@@ -951,7 +972,7 @@ async function fastPreflight(now: Date): Promise<number> {
       }
       preamble.push(describeCarrierToolchain(npmVersion));
       const result = await command("publication", process.execPath, [npmCli, "run", "oss:published-tree", "--", "--self-check",
-        ...(processEnvironment.OPENLUP_STACK_BASE !== undefined ? [] : ["--docs-base", requireFork()]),
+        ...publicationBaseArgs(requireFork),
       ], offlineNpm);
       const missing = result.notes?.find(line => /materialized output inventory mismatch .*; extra (?!none\))/u.test(line));
       if (missing) result.detail = `${missing}. Add the reviewed classification in config/openlup-publication-catalog.json.`;
@@ -1127,6 +1148,9 @@ export async function main(now: Date, args: readonly string[] = []): Promise<num
           ["ast-grep", () => astGrep()],
           ["ast-grep hygiene", () => astGrepHygiene()],
           ["neutrality", () => neutrality(base)],
+          ...(affected ? [["publication policy", () => command("publication policy", "npm", [
+            "run", "oss:published-tree", "--", "--policy", ...publicationBaseArgs(() => base),
+          ])] as const] : []),
           ["fragments", () => fragments(changes)],
           ["settings-candidates", () => settingsCandidateGuard(base, changes, new Set(untrackedPaths))],
           ["test lines", () => testLineChecks(changedTestLines(base, changes, new Set(untrackedPaths)), now)],

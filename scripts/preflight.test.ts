@@ -1191,10 +1191,14 @@ describe("shift-left preflight guards and --affected discovery", () => {
     expect(affectedTestCandidates([{ path: "scripts/deleted-only.test.ts", deleted: true }])).toEqual([]);
   });
 
-  it("runs --affected end-to-end through discoverTests and scripts/test-hosted.mjs (skip, pass, and fail exit propagation)", async () => {
+  describe("root preflight selection and publication policy", () => {
     const fork = "b".repeat(40);
-    const runAffected = async (diffStdout: string, hostedExit: number) => {
+    const sourceChange = "M\0scripts/ci-vitest-shard.mjs\0";
+    const policyArgs = ["run", "oss:published-tree", "--", "--policy"];
+
+    async function runPreflight(args: string[], diffStdout: string, { hostedExit = 0, policyExit = 0 } = {}) {
       const hostedCalls: string[][] = [];
+      const policyCalls: string[][] = [];
       mockChildProcesses((bin, args) => {
         const list = [...(args ?? [])];
         const call = `${bin} ${list.join(" ")}`;
@@ -1215,30 +1219,73 @@ describe("shift-left preflight guards and --affected discovery", () => {
           hostedCalls.push(list);
           return { status: hostedExit, stdout: hostedExit === 0 ? "1 passed\n" : "1 failed\n", stderr: "" };
         }
+        if (bin === "npm" && list.includes("--policy")) {
+          policyCalls.push(list);
+          return policyExit === 0
+            ? { status: 0, stdout: "policy satisfied\n" }
+            : { status: policyExit, stderr: "stale generated navigation\npublication refused\n" };
+        }
         return { status: 0, stdout: "", stderr: "" };
       });
       const lines: string[] = [];
       vi.spyOn(console, "log").mockImplementation((value) => { lines.push(String(value)); });
       vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-      const exit = await main(now, ["--affected"]);
-      return { exit, lines, hostedCalls };
-    };
+      const exit = await main(now, args);
+      return { exit, lines, hostedCalls, policyCalls };
+    }
 
-    const empty = await runAffected("M\0docs/platform/README.md\0", 0);
-    expect(empty.exit).toBe(0);
-    expect(empty.hostedCalls).toEqual([]);
-    expect(empty.lines.some((line) => line.startsWith("SKIP hosted tests:"))).toBe(true);
+    it("adds invariant and reverse-import tests only in affected mode, sorted and without duplicates", async () => {
+      const diff = `${sourceChange}M\0scripts/preflight.test.ts\0`;
+      const ordinary = await runPreflight([], diff);
+      expect(ordinary.exit).toBe(0);
+      expect(ordinary.hostedCalls).toEqual([["scripts/test-hosted.mjs", "scripts/preflight.test.ts"]]);
 
-    const passed = await runAffected("M\0scripts/ci-vitest-shard.mjs\0", 0);
-    expect(passed.lines.filter((line) => line.startsWith("FAIL"))).toEqual([]);
-    expect(passed.exit).toBe(0);
-    expect(passed.hostedCalls).toEqual([["scripts/test-hosted.mjs", "scripts/ci-vitest-shard.test.ts"]]);
-    expect(passed.lines.some((line) => line.startsWith("PASS hosted tests: 1 file(s) passed"))).toBe(true);
+      const affected = await runPreflight(["--affected"], diff);
+      expect(affected.exit).toBe(0);
+      expect(affected.hostedCalls).toEqual([[
+        "scripts/test-hosted.mjs",
+        "packages/platform/test/packageBoundary.test.ts",
+        "packages/platform/test/storefront/exports.test.ts",
+        "packages/platform/test/storefront/testing/exports.test.ts",
+        "scripts/catalog-document-boundary.test.ts",
+        "scripts/ci-test-scope.test.ts",
+        "scripts/ci-vitest-shard.test.ts",
+        "scripts/packages/package-size-policy.test.ts",
+        "scripts/preflight.test.ts",
+        "scripts/strip-types-entrypoint-specifiers.test.ts",
+      ]]);
+      expect(affected.lines.some((line) => line.startsWith("PASS hosted tests: 9 file(s) passed"))).toBe(true);
+    });
 
-    const failed = await runAffected("M\0scripts/ci-vitest-shard.mjs\0", 1);
-    expect(failed.exit).toBe(1);
-    expect(failed.hostedCalls).toEqual([["scripts/test-hosted.mjs", "scripts/ci-vitest-shard.test.ts"]]);
-    expect(failed.lines.some((line) => line.startsWith("FAIL hosted tests:"))).toBe(true);
+    it("propagates a hosted test failure in affected mode", async () => {
+      const failed = await runPreflight(["--affected"], sourceChange, { hostedExit: 1 });
+      expect(failed.exit).toBe(1);
+      expect(failed.lines.some((line) => line.startsWith("FAIL hosted tests:"))).toBe(true);
+    });
+
+    it("runs publication policy only in affected mode and propagates a refusal with its output", async () => {
+      vi.stubEnv("OPENLUP_STACK_BASE", undefined);
+      const diff = "M\0docs/platform/README.md\0";
+      const ordinary = await runPreflight([], diff, { policyExit: 1 });
+      expect(ordinary.exit).toBe(0);
+      expect(ordinary.policyCalls).toEqual([]);
+      expect(ordinary.hostedCalls).toEqual([]);
+      expect(ordinary.lines.some((line) => line.startsWith("SKIP hosted tests:"))).toBe(true);
+
+      const failed = await runPreflight(["--affected"], diff, { policyExit: 1 });
+      expect(failed.exit).toBe(1);
+      expect(failed.policyCalls).toEqual([[...policyArgs, "--docs-base", fork]]);
+      expect(failed.lines).toContain("FAIL publication policy: publication refused");
+      expect(failed.lines).toContain("    stale generated navigation");
+    });
+
+    it("lets publication policy resolve a stack base from the environment", async () => {
+      vi.stubEnv("OPENLUP_STACK_BASE", "d".repeat(40));
+      const affected = await runPreflight(["--affected"], "M\0docs/platform/README.md\0");
+      expect(affected.exit).toBe(0);
+      expect(affected.policyCalls).toEqual([policyArgs]);
+      expect(affected.lines).toContain("PASS publication policy: policy satisfied");
+    });
   });
 
   it("refuses mutually exclusive --fast, --area, and --affected combinations", async () => {
