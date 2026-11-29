@@ -275,6 +275,7 @@ in [Upgrade the database](../upgrade/database-migrations.md).
 | [`20261129160014_native_renewal_occurrence_privacy.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/20261129160014_native_renewal_occurrence_privacy.sql) |
 | [`20261129160015_catalog_publication_tax_assignments.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/20261129160015_catalog_publication_tax_assignments.sql) |
 | [`20261129160016_payment_provider_attempt_closed_settlement.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/20261129160016_payment_provider_attempt_closed_settlement.sql) |
+| [`20261129160017_fulfillment_verify_parcel_destination.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/20261129160017_fulfillment_verify_parcel_destination.sql) |
 | [`q2_00000000000000_platform_baseline.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/q2_00000000000000_platform_baseline.sql) |
 | [`q2_20260810180001_self_host_actor_auth.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/q2_20260810180001_self_host_actor_auth.sql) |
 | [`q2_20260816140000_acquisition_case_foundation.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/q2_20260816140000_acquisition_case_foundation.sql) |
