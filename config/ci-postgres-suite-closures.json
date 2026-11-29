@@ -84,7 +84,9 @@
     ],
     "tests/postgres/catalogDraftV2.test.ts": [],
     "tests/postgres/catalogLifecycle.test.ts": [
-      "tests/postgres/catalogPublicationFixture.ts"
+      "tests/postgres/catalogPublicationFixture.ts",
+      "tests/postgres/destinationDocumentFixture.ts",
+      "tests/postgres/destinationReceiptFixture.ts"
     ],
     "tests/postgres/catalogOrderProtection.test.ts": [
       "@starter",
@@ -331,20 +333,44 @@
     "tests/postgres/connectedStoreStarterRelations.test.ts": [],
     "tests/postgres/connectedStoreTransfer.test.ts": [
       "@src",
+      "tests/postgres/commerceQuoteV2StorageFixture.ts",
       "tests/postgres/connectedStoreTransfer.fixture.ts",
-      "tests/postgres/m19NoticeFixture.ts"
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/destinationDocumentFixture.ts",
+      "tests/postgres/destinationReceiptFixture.ts",
+      "tests/postgres/m19NoticeFixture.ts",
+      "tests/postgres/orderDraftReceiptsV2.fixture.ts",
+      "tests/postgres/orderMoneyV2Guards.fixture.ts",
+      "tests/postgres/orderMoneyV2Storage.fixture.ts"
     ],
     "tests/postgres/connectedStoreTransferRetained.test.ts": [
       "@src",
+      "tests/postgres/commerceQuoteV2StorageFixture.ts",
       "tests/postgres/connectedStoreTransfer.fixture.ts",
-      "tests/postgres/m19NoticeFixture.ts"
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/destinationDocumentFixture.ts",
+      "tests/postgres/destinationReceiptFixture.ts",
+      "tests/postgres/m19NoticeFixture.ts",
+      "tests/postgres/orderDraftReceiptsV2.fixture.ts",
+      "tests/postgres/orderMoneyV2Guards.fixture.ts",
+      "tests/postgres/orderMoneyV2Storage.fixture.ts"
     ],
     "tests/postgres/connectedStoreTransferScenarios.test.ts": [
       "@src",
+      "tests/helpers/issuedPlatformCatalog.ts",
+      "tests/helpers/storeJourney.ts",
+      "tests/postgres/commerceQuoteV2StorageFixture.ts",
       "tests/postgres/connectedStoreTransfer.fixture.ts",
+      "tests/postgres/customerAccountMutations.fixture.ts",
       "tests/postgres/destinationDocumentFixture.ts",
       "tests/postgres/destinationReceiptFixture.ts",
-      "tests/postgres/m19NoticeFixture.ts"
+      "tests/postgres/m19NoticeFixture.ts",
+      "tests/postgres/orderDraftReceiptsV2.fixture.ts",
+      "tests/postgres/orderMoneyV2Guards.fixture.ts",
+      "tests/postgres/orderMoneyV2Storage.fixture.ts",
+      "tests/postgres/privacyPrefix.fixture.ts",
+      "tests/postgres/renewalOrderDestinationV2.fixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts"
     ],
     "tests/postgres/contactClientRegistrar.test.ts": [
       "@src"
@@ -657,6 +683,49 @@
     "tests/postgres/nativeRenewalDueFairness.test.ts": [
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
+    "tests/postgres/nativeRenewalOccurrence.test.ts": [
+      "@src",
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/nativeRenewalOccurrence.fixture.ts",
+      "tests/postgres/nativeRenewalOccurrenceWriter.fixture.ts",
+      "tests/postgres/orderMoneyV2Storage.fixture.ts",
+      "tests/postgres/subscriptionActivationFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts",
+      "tests/postgres/subscriptionRegistrationFixture.ts"
+    ],
+    "tests/postgres/nativeRenewalOccurrenceDormancy.test.ts": [
+      "@api",
+      "@managedCompat",
+      "@src",
+      "@starter",
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/nativeRenewalOccurrence.fixture.ts",
+      "tests/postgres/nativeRenewalOccurrenceWriter.fixture.ts",
+      "tests/postgres/nativeRenewalV3Legacy.fixture.ts",
+      "tests/postgres/orderMoneyV2Storage.fixture.ts",
+      "tests/postgres/subscriptionActivationFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts",
+      "tests/postgres/subscriptionRegistrationFixture.ts"
+    ],
+    "tests/postgres/nativeRenewalOccurrenceProducer.test.ts": [
+      "@src",
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/nativeRenewalOccurrence.fixture.ts",
+      "tests/postgres/orderMoneyV2Storage.fixture.ts",
+      "tests/postgres/subscriptionActivationFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts",
+      "tests/postgres/subscriptionRegistrationFixture.ts"
+    ],
+    "tests/postgres/nativeRenewalV3Root.test.ts": [
+      "@src",
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/nativeRenewalOccurrence.fixture.ts",
+      "tests/postgres/nativeRenewalOccurrenceWriter.fixture.ts",
+      "tests/postgres/orderMoneyV2Storage.fixture.ts",
+      "tests/postgres/subscriptionActivationFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts",
+      "tests/postgres/subscriptionRegistrationFixture.ts"
+    ],
     "tests/postgres/nativeRenewalV3Storage.test.ts": [
       "@src",
       "tests/postgres/customerAccountMutations.fixture.ts",
@@ -735,8 +804,55 @@
       "tests/postgres/subscriptionLifecycleClosureFixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
-    "tests/postgres/orderMoneyV2Storage.test.ts": [
+    "tests/postgres/orderDraftPaymentEntryFence.test.ts": [
+      "@src",
+      "tests/postgres/commerceQuoteV2StorageFixture.ts",
       "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/destinationDocumentFixture.ts",
+      "tests/postgres/destinationReceiptFixture.ts",
+      "tests/postgres/orderDraftReceiptsV2.fixture.ts",
+      "tests/postgres/orderMoneyV2Guards.fixture.ts",
+      "tests/postgres/orderMoneyV2Storage.fixture.ts"
+    ],
+    "tests/postgres/orderDraftReceiptPrivacy.test.ts": [
+      "@src",
+      "tests/postgres/commerceQuoteV2StorageFixture.ts",
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/destinationDocumentFixture.ts",
+      "tests/postgres/destinationReceiptFixture.ts",
+      "tests/postgres/orderDraftReceiptsV2.fixture.ts",
+      "tests/postgres/orderMoneyV2Guards.fixture.ts",
+      "tests/postgres/orderMoneyV2Storage.fixture.ts",
+      "tests/postgres/privacyPrefix.fixture.ts"
+    ],
+    "tests/postgres/orderDraftReceiptsV2.test.ts": [
+      "@src",
+      "tests/postgres/commerceQuoteV2StorageFixture.ts",
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/destinationDocumentFixture.ts",
+      "tests/postgres/destinationReceiptFixture.ts",
+      "tests/postgres/orderDraftReceiptsV2.fixture.ts",
+      "tests/postgres/orderMoneyV2Guards.fixture.ts",
+      "tests/postgres/orderMoneyV2Storage.fixture.ts"
+    ],
+    "tests/postgres/orderDraftReceiptsV2Pgtap.test.ts": [
+      "@managedCompat",
+      "@src",
+      "tests/postgres/commerceQuoteV2StorageFixture.ts",
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/destinationDocumentFixture.ts",
+      "tests/postgres/destinationReceiptFixture.ts",
+      "tests/postgres/fixtures/orderDraftReceiptsV2/replayed.sql",
+      "tests/postgres/orderDraftReceiptsV2.fixture.ts",
+      "tests/postgres/orderMoneyV2Guards.fixture.ts",
+      "tests/postgres/orderMoneyV2Storage.fixture.ts"
+    ],
+    "tests/postgres/orderMoneyV2Storage.test.ts": [
+      "tests/postgres/commerceQuoteV2StorageFixture.ts",
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/destinationDocumentFixture.ts",
+      "tests/postgres/destinationReceiptFixture.ts",
+      "tests/postgres/orderMoneyV2Guards.fixture.ts",
       "tests/postgres/orderMoneyV2Storage.fixture.ts"
     ],
     "tests/postgres/orderMoneyV2StoragePgtap.test.ts": [
@@ -765,6 +881,12 @@
     ],
     "tests/postgres/paymentMethodRuntime.test.ts": [
       "@starter",
+      "tests/postgres/subscriptionLifecycleClosureFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts"
+    ],
+    "tests/postgres/paymentProviderAttemptRecordUpgrade.test.ts": [
+      "@starter",
+      "tests/postgres/customerAccountMutations.fixture.ts",
       "tests/postgres/subscriptionLifecycleClosureFixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
@@ -822,13 +944,25 @@
     "tests/postgres/privacyErasureReplay.test.ts": [
       "@managedCompat",
       "@src",
+      "tests/postgres/commerceQuoteV2StorageFixture.ts",
       "tests/postgres/customerAccountMutations.fixture.ts",
-      "tests/postgres/fixtures/privacyErasureReconciliations.sql"
+      "tests/postgres/destinationDocumentFixture.ts",
+      "tests/postgres/destinationReceiptFixture.ts",
+      "tests/postgres/fixtures/privacyErasureReconciliations.sql",
+      "tests/postgres/orderDraftReceiptsV2.fixture.ts",
+      "tests/postgres/orderMoneyV2Guards.fixture.ts",
+      "tests/postgres/orderMoneyV2Storage.fixture.ts"
     ],
     "tests/postgres/privacyReplayFence.test.ts": [
       "@managedCompat",
       "@src",
-      "tests/postgres/customerAccountMutations.fixture.ts"
+      "tests/postgres/commerceQuoteV2StorageFixture.ts",
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/destinationDocumentFixture.ts",
+      "tests/postgres/destinationReceiptFixture.ts",
+      "tests/postgres/orderDraftReceiptsV2.fixture.ts",
+      "tests/postgres/orderMoneyV2Guards.fixture.ts",
+      "tests/postgres/orderMoneyV2Storage.fixture.ts"
     ],
     "tests/postgres/privacyRequiredContributors.test.ts": [
       "@managedCompat",
@@ -846,8 +980,19 @@
       "config/public-reference-subscription-imports.json",
       "config/public-reference-subscription-supabase.toml",
       "config/site-routes.json",
+      "tests/postgres/commerceQuoteV2StorageFixture.ts",
       "tests/postgres/customerAccountMutations.fixture.ts",
-      "tests/postgres/fixtures/privacyReplayRecorded.json"
+      "tests/postgres/destinationDocumentFixture.ts",
+      "tests/postgres/destinationReceiptFixture.ts",
+      "tests/postgres/fixtures/privacyReplayRecorded.json",
+      "tests/postgres/nativeRenewalOccurrence.fixture.ts",
+      "tests/postgres/nativeRenewalOccurrenceWriter.fixture.ts",
+      "tests/postgres/orderDraftReceiptsV2.fixture.ts",
+      "tests/postgres/orderMoneyV2Guards.fixture.ts",
+      "tests/postgres/orderMoneyV2Storage.fixture.ts",
+      "tests/postgres/subscriptionActivationFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts",
+      "tests/postgres/subscriptionRegistrationFixture.ts"
     ],
     "tests/postgres/promotionsNative.test.ts": [],
     "tests/postgres/purchaseReservationDonor.test.ts": [
@@ -961,8 +1106,30 @@
     ],
     "tests/postgres/subscriptionPublicRenewal.test.ts": [
       "@src",
+      "docs/platform/SUBSCRIPTION_WORKFLOWS.md",
+      "packages/core/docs/guide/upgrade/database-migrations.md",
+      "packages/core/docs/guide/upgrade/v1-4-0.md",
       "tests/postgres/subscriptionNativeFixture.ts",
       "tests/postgres/subscriptionPublicRenewal.worker.mjs",
+      "tests/postgres/subscriptionPublicRenewalCases.ts",
+      "tests/postgres/subscriptionPublicRenewalFixture.ts",
+      "tests/postgres/subscriptionStockWaitCases.ts"
+    ],
+    "tests/postgres/subscriptionPublicRenewalUpgradeAdmission.test.ts": [
+      "@src",
+      "packages/core/docs/guide/upgrade/database-migrations.md",
+      "tests/postgres/subscriptionNativeFixture.ts",
+      "tests/postgres/subscriptionPublicRenewal.worker.mjs",
+      "tests/postgres/subscriptionPublicRenewalCases.ts",
+      "tests/postgres/subscriptionPublicRenewalFixture.ts",
+      "tests/postgres/subscriptionStockWaitCases.ts"
+    ],
+    "tests/postgres/subscriptionPublicRenewalUpgradeRecovery.test.ts": [
+      "@src",
+      "packages/core/docs/guide/upgrade/database-migrations.md",
+      "tests/postgres/subscriptionNativeFixture.ts",
+      "tests/postgres/subscriptionPublicRenewal.worker.mjs",
+      "tests/postgres/subscriptionPublicRenewalCases.ts",
       "tests/postgres/subscriptionPublicRenewalFixture.ts",
       "tests/postgres/subscriptionStockWaitCases.ts"
     ],

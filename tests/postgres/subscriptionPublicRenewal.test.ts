@@ -1,17 +1,101 @@
 import { createPostgresCommerceOmsPort } from "@openlup/platform/commerce/server/postgres";
-import { createPostgresRenewalSettlementPort as mainSettlement } from "../../server/adapters/postgres/commerce/renewalSettlement.js";
-import { connectedNativeStoreTables, readPrivacyDeclarationCensus, requiredPrivacyDeclarationTable } from "../../server/adapters/postgres/connectedStoreCapture.js";
-import { randomUUID } from "node:crypto";
+import {
+  createPostgresRenewalSettlementPort as mainSettlement,
+} from "../../server/adapters/postgres/commerce/renewalSettlement.js";
+import {
+  createPostgresAutomaticRenewalPort,
+  automaticRenewalIdentity,
+  automaticRenewalFingerprint,
+} from "../../server/adapters/postgres/subscription/automaticRenewal.js";
+import {
+  connectedNativeStoreTables,
+  readPrivacyDeclarationCensus,
+  requiredPrivacyDeclarationTable,
+} from "../../server/adapters/postgres/connectedStoreCapture.js";
+import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { DatabaseError, Pool } from "pg";
+import { Pool } from "pg";
 import { selectPlatformMigrationManifest } from "../../scripts/platform-migration-manifest.js";
-import { closePostgres, postgresSetupTimeoutMs, runPostgresContainer, waitForPostgresTcpReady } from "../helpers/postgresContainer.js";
+import { postgresSetupTimeoutMs } from "../helpers/postgresContainer.js";
 import { beforeEach, expect, it, vi } from "vitest";
 import { allPublicRows } from "./subscriptionStockWaitCases.js";
-import { api, active, purchase, admin, at, composition, payments, destinations, inventory, captureStore, withRestoredStore, days, deps, executor, facts, fulfillment, later, now, retire, requireIsolatedRenewalContainer, restartDatabase, freshRetryReadback, normalRenewalWorkerPopulation, rpc, runtime, settlement, stock, transaction, withNormalRenewalWorker, loginConnection, runtimeLogin, runtimeUrl, withOccupiedRenewalPrefix, expectFrozenGenerationShape, frozenGenerationSignature, frozenGenerationSql, generationForward } from "./subscriptionPublicRenewalFixture.js";
-requireIsolatedRenewalContainer();
+import {
+  api,
+  active,
+  purchase,
+  admin,
+  at,
+  payments,
+  destinations,
+  inventory,
+  captureStore,
+  withRestoredStore,
+  days,
+  deps,
+  executor,
+  facts,
+  fulfillment,
+  later,
+  now,
+  retire,
+  requireIsolatedRenewalContainer,
+  restartDatabase,
+  freshRetryReadback,
+  normalRenewalWorkerPopulation,
+  rpc,
+  runtime,
+  settlement,
+  stock,
+  transaction,
+  withNormalRenewalWorker,
+  loginConnection,
+  runtimeUrl,
+} from "./subscriptionPublicRenewalFixture.js";
 import type { NativeRetryDriverOptions, NativeRenewalPurchaseFacts } from "@openlup/platform/subscriptions";
-import type { RenewalReadback } from "@openlup/platform/subscriptions/contracts";
+import {
+  binding,
+  resizeForRenewal,
+  signal,
+  renewalPurchase,
+  bindRenewalDestination,
+  claimWire,
+  parcel,
+  retryDriver,
+  rawClaim,
+  renewalTemplateForward,
+  dueClaimSignature,
+  withTemplateUpgrade,
+  upgradeTransaction,
+  predecessorRetryTarget,
+  upgradeRenewal,
+  reserveIncumbent,
+  closeWaitingRetry,
+  frozenOperation,
+  renewalAmounts,
+  upgradeGuide,
+  guideSql,
+  ownershipMarker,
+  upgradeReportStatements,
+  readRenewalUpgradeReport,
+  renewalUpgradeReport,
+  ownerRepairSql,
+  repairAlignment,
+  reportGap,
+  alignmentState,
+  recordArrival,
+  prepareIncumbent,
+  refuseUnprepared,
+  closeOrder,
+  closeUnsent,
+  reportRow,
+  waitForSubscriptionLock,
+  attachRenewalGeneration,
+  selectRenewalGeneration,
+  generationAcl,
+} from "./subscriptionPublicRenewalCases.js";
+
+requireIsolatedRenewalContainer();
 
 beforeEach(async () => {
   await retire();
@@ -47,25 +131,204 @@ it("cancellation refuses new work and nonterminal takeover without changing the 
   }
 });
 
-function binding(d: Awaited<ReturnType<typeof deps>>, clock: () => string) {
-  const unused = async (): Promise<never> => { throw new Error("unexpected_retry_on_stock_fixture"); };
-  const queries = vi.fn(executor.query);
-  const native = api.createNativeSubscriptionBinding({ enabled: true, batchLimit: 7, population: `public-renewal:${d.due.subscriptionId}`, executor: { query: queries },
-    withTransaction: transaction, withRunLease: async (_population, work) => {
-      const db = await runtime.connect();
-      try {
-        if (!(await db.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS acquired", ["g7-population"])).rows[0].acquired) return null;
-        try { return await work(); } finally { await db.query("SELECT pg_advisory_unlock(hashtextextended($1,0))", ["g7-population"]); }
-      } finally { db.release(); }
-    }, codec: d.codec, settlement: db => settlement(d.codec, db), inventory: d.input.inventory,
-    paymentRails: d.input.paymentRails, policy: d.input.policy,
-    retry: { readFrozenMandate: unused, retryInput: () => { throw new Error("unexpected_retry"); }, payments: { execute: unused, readOutcome: unused }, recoveredTemplate: "recovered" },
-    failureTemplate: "failed", recoveryPath: "/recover", workerId: "public-binding", now: clock,
-    catalogue: { version: "complete-test-catalogue", migration: "native-test-catalogue" },
-    readiness: async () => ({ state: "ready", candidate: { artifact: "fixture", configuration: "fixture", environment: "disposable", database: "fixture", schema: "complete" }, loadedPackages: [], issues: [] }),
+
+const staleClaim = {
+  code: "22023", message: "subscription_renewal_snapshot_stale", detail: "/cycleSnapshot",
+  hint: "Re-read the due subscription and rebuild its cycle snapshot before claiming again.",
+};
+
+
+it("rebuilds one stale mounted renewal at the accepted amount on the next tick", async () => {
+  const f = await active(), d = await deps(f.subscriptionId, "succeeded");
+  const held = await d.input.store.buildCycleSnapshots(d.due);
+  expect(held.templateSnapshot).toMatchObject({ version: 1, lines: [{ quantity: 2, unitAmountMinor: 100 }] });
+  expect(held.pricingSnapshot.totalAmountMinor).toBe(200);
+  await resizeForRenewal(f);
+  expect((await runtime.query(`SELECT s.template_version,s.cadence_days,s.next_cycle_at=$2::timestamptz AS same,t.catalog_acceptance
+    FROM public.subscriptions s JOIN public.subscription_renewal_terms t ON t.subscription_id=s.id WHERE s.id=$1`,
+  [f.subscriptionId, d.due.scheduledAt])).rows).toEqual([{ template_version: 2, cadence_days: 28, same: true, catalog_acceptance: null }]);
+  const before = await allPublicRows(admin), errors: unknown[] = [];
+  const build = vi.spyOn(d.codec, "freeze").mockReturnValueOnce(held);
+  let clock = now;
+  const b = binding(d, () => clock, async work => {
+    try { return await transaction(work); }
+    catch (error) { errors.push(error); throw error; }
   });
-  return { ...native, queries, ...composition.createSubscriptionContribution({ version: "fixture", requiredSchema: native.schema, run: native.services.run, cadenceSeconds: 60 }) };
-}
+  const [job] = b.contributions[0].schedules!;
+  expect(job.id).toBe("subscriptions-renewal");
+  const charged = () => d.execute.mock.calls.map(([input]) => input.amountMinor);
+  const first = await job.run();
+  expect(charged(), JSON.stringify(first)).toEqual([]);
+  expect(first).toMatchObject({ renewals: [{ subscriptionId: f.subscriptionId, status: "error", reason: "renewal_processing_failed" }] });
+  expect(errors).toMatchObject([staleClaim]);
+  expect(await allPublicRows(admin)).toEqual(before);
+  clock = new Date(Date.parse(now) + 60_000).toISOString();
+  const second = await job.run() as Awaited<ReturnType<typeof b.services.run>>;
+  expect(second).toMatchObject({ renewals: [{ status: "succeeded", identityKey: d.codec.identity(held) }] });
+  const operation = (await d.input.store.readRenewal(d.codec.identity(held)))!;
+  expect(operation.cycleSnapshot).toMatchObject({ scheduledAt: held.scheduledAt, cycle: held.cycle,
+    templateSnapshot: { version: 2, lines: [{ quantity: 3, unitAmountMinor: 100 }] },
+    pricingSnapshot: { totalAmountMinor: 300 } });
+  expect(operation.operationFingerprint).not.toBe(d.codec.fingerprint(held));
+  expect((await runtime.query(`SELECT o.total_amount_minor::int AS ordered,i.amount_minor::int AS payable
+    FROM public.commerce_orders o JOIN public.commerce_settlement_intents i ON i.order_id=o.id WHERE o.id=$1`, [operation.orderId])).rows)
+    .toEqual([{ ordered: 300, payable: 300 }]);
+  expect(await job.run()).toMatchObject({ renewals: [] });
+  expect(charged()).toEqual([300]);
+  expect(build).toHaveBeenCalledTimes(2);
+}, 30_000);
+
+
+it.each([false, true])("checks current native renewal wires in SQL and the store (retained=%s)", async retained => {
+  const f = await renewalPurchase(retained), d = await deps(f.subscriptionId, "succeeded");
+  const held = await d.input.store.buildCycleSnapshots(d.due);
+  expect(held.frozenRevision).toBe(retained ? "native.purchase-renewal.v2" : "native.purchase-renewal.v1");
+  const stale = await bindRenewalDestination(d, held);
+  await resizeForRenewal(f);
+  const before = await allPublicRows(admin);
+  await expect(runtime.query(rawClaim, claimWire(d, stale))).rejects.toMatchObject(staleClaim);
+  await expect(d.input.store.claimDue({ snapshot: held, workerId: "transactional", now })).rejects.toMatchObject(staleClaim);
+  const direct = api.createPostgresRenewalStore(executor, d.codec);
+  await expect(direct.claimDue({ snapshot: stale, workerId: "direct", now })).rejects.toMatchObject(staleClaim);
+  expect(await allPublicRows(admin)).toEqual(before);
+
+  const fresh = await d.input.store.buildCycleSnapshots(d.due);
+  expect(fresh.templateSnapshot).toMatchObject({ version: 2, lines: [{ quantity: 3, unitAmountMinor: 100 }] });
+  expect(fresh.pricingSnapshot.totalAmountMinor).toBe(300);
+  const bound = await bindRenewalDestination(d, fresh);
+  const wire = d.codec.encode(bound);
+  for (const bad of [
+    { ...wire, templateSnapshot: undefined },
+    { ...wire, templateSnapshot: { ...fresh.templateSnapshot, version: "2" } },
+    { ...wire, frozenRevision: undefined, templateSnapshot: { version: null } },
+  ]) {
+    await expect(runtime.query(rawClaim, claimWire(d, bound, bad))).rejects.toMatchObject({
+      code: "22023", message: "subscription_renewal_claim_invalid_snapshot",
+    });
+  }
+  if (retained) {
+    const different = { ...fresh, payerAccountRef: "sandbox:other-payer" };
+    different.frozenFingerprint = d.codec.fingerprint(different);
+    await expect(d.input.store.claimDue({ snapshot: different, workerId: "fingerprint", now })).rejects.toMatchObject({
+      ...staleClaim, message: "subscription_renewal_snapshot_fingerprint_mismatch",
+    });
+    expect(await allPublicRows(admin)).toEqual(before);
+  }
+  const future = { ...wire, frozenRevision: "native.purchase-renewal.test-revision" };
+  const laterWire = await runtime.connect();
+  try {
+    await laterWire.query("BEGIN");
+    expect(JSON.parse((await laterWire.query(rawClaim, claimWire(d, bound, future))).rows[0].result)).toMatchObject({ acquired: true });
+  } finally {
+    await laterWire.query("ROLLBACK");
+    laterWire.release();
+  }
+  expect(await d.input.store.claimDue({ snapshot: fresh, workerId: "fresh", now })).toMatchObject({ acquired: true });
+}, 30_000);
+
+it("requires positive build evidence on legacy PostgreSQL billing claims and preserves exact replay", async () => {
+  const f = await active(), d = await deps(f.subscriptionId, "succeeded");
+  const legacy = createPostgresAutomaticRenewalPort(executor);
+  const held = await legacy.buildCycleSnapshots(d.due);
+  expect(held.totalAmountMinor).toBe(200);
+  const identity = automaticRenewalIdentity(f.subscriptionId, held.scheduledAt);
+  const heldFingerprint = automaticRenewalFingerprint(held);
+
+  const client = await runtime.connect();
+  try {
+    await client.query("BEGIN");
+    const transactional = createPostgresAutomaticRenewalPort({ query: (sql, values) => client.query(sql, values) });
+    const sameVersion = await transactional.buildCycleSnapshots(d.due);
+    await admin.query("UPDATE public.subscription_renewal_term_lines SET unit_amount_minor=999 WHERE subscription_id=$1", [f.subscriptionId]);
+    expect(await transactional.claimDue({ snapshot: sameVersion, workerId: "same-version", now }))
+      .toMatchObject({ acquired: true, cycleSnapshot: { totalAmountMinor: 200 } });
+    await client.query("ROLLBACK");
+    await admin.query("UPDATE public.subscription_renewal_term_lines SET unit_amount_minor=100 WHERE subscription_id=$1", [f.subscriptionId]);
+
+    await resizeForRenewal(f);
+    const before = await allPublicRows(admin);
+    await expect(legacy.claimDue({ snapshot: held, workerId: "unversioned", now })).rejects.toMatchObject(staleClaim);
+    expect(await allPublicRows(admin)).toEqual(before);
+
+    await client.query("BEGIN");
+    const bare = JSON.parse((await client.query(rawClaim, [identity, heldFingerprint, held, now])).rows[0].result);
+    expect(bare).toMatchObject({ acquired: true, operationFingerprint: heldFingerprint, cycleSnapshot: held });
+    await client.query("ROLLBACK");
+    expect(await allPublicRows(admin)).toEqual(before);
+  } finally {
+    await client.query("ROLLBACK");
+    client.release();
+  }
+
+  const fresh = await legacy.buildCycleSnapshots(d.due);
+  expect(fresh.totalAmountMinor).toBe(300);
+  const claim = await legacy.claimDue({ snapshot: fresh, workerId: "unversioned", now });
+  expect(claim).toMatchObject({ acquired: true, cycleSnapshot: fresh, operationFingerprint: automaticRenewalFingerprint(fresh) });
+  expect((await runtime.query("SELECT cycle_snapshot,operation_fingerprint FROM public.subscription_renewal_operations WHERE id=$1",
+    [claim.operationId])).rows).toEqual([{ cycle_snapshot: fresh, operation_fingerprint: automaticRenewalFingerprint(fresh) }]);
+  expect(JSON.parse((await runtime.query(rawClaim, [identity, claim.operationFingerprint, fresh, now])).rows[0].result))
+    .toMatchObject({ replayed: true, operationId: claim.operationId, cycleSnapshot: fresh });
+  expect(await legacy.claimDue({ snapshot: fresh, workerId: "unversioned", now }))
+    .toMatchObject({ replayed: true, operationId: claim.operationId, cycleSnapshot: fresh });
+}, 30_000);
+
+it("prepares a post-forward claim at its frozen amount after an accepted edit", async () => {
+  const f = await active(), d = await deps(f.subscriptionId, "succeeded");
+  const snapshot = await d.input.store.buildCycleSnapshots(d.due);
+  const claim = await d.input.store.claimDue({ snapshot, workerId: "first", leaseSeconds: 30, now });
+  expect(claim.acquired).toBe(true);
+  await resizeForRenewal(f);
+  expect((await admin.query("SELECT renewal_operation_id FROM public.subscription_renewal_upgrade_cohort WHERE renewal_operation_id=$1",
+    [claim.operationId])).rows).toEqual([]);
+  expect((await renewalUpgradeReport(admin)).some(row => row.operation_id === claim.operationId)).toBe(false);
+
+  const result = await api.runOneAutomaticSubscriptionRenewal(d.input, d.due, days(now, 1 / 1440));
+  expect(result).toMatchObject({ status: "succeeded", operationId: claim.operationId });
+  expect(d.execute.mock.calls.map(([charge]) => charge.amountMinor)).toEqual([200]);
+
+  const next = (await d.input.store.listDue(100, days(now, 30))).find(row => row.subscriptionId === f.subscriptionId)!;
+  expect(next).toBeDefined();
+  expect(await d.input.store.buildCycleSnapshots(next)).toMatchObject({
+    templateSnapshot: { version: 2 }, pricingSnapshot: { totalAmountMinor: 300 },
+  });
+}, 30_000);
+
+it("checks template freshness after a concurrent accepted edit releases the subscription lock", async () => {
+  const f = await active(), d = await deps(f.subscriptionId, "succeeded");
+  const stale = await bindRenewalDestination(d, await d.input.store.buildCycleSnapshots(d.due));
+  const a = await runtime.connect(), b = await runtime.connect();
+  const entered = signal(), release = signal();
+  let transactions = 0;
+  const edit = resizeForRenewal(f, async work => {
+    if (++transactions === 1) return transaction(work);
+    await a.query("BEGIN");
+    try {
+      const result = await work(a);
+      entered.resolve();
+      await release.promise;
+      await a.query("COMMIT");
+      return result;
+    } catch (error) { entered.reject(error); await a.query("ROLLBACK"); throw error; }
+  });
+  edit.catch(entered.reject);
+  try {
+    await entered.promise;
+    const pids = await Promise.all([a.query("SELECT pg_backend_pid() AS pid"), b.query("SELECT pg_backend_pid() AS pid")]);
+    const [editor, claimer] = pids.map(result => result.rows[0].pid);
+    await b.query("SET statement_timeout='10s'");
+    const claiming = b.query(rawClaim, claimWire(d, stale)).catch(error => error);
+    await expect.poll(async () => (await a.query("SELECT pg_blocking_pids($1) AS pids", [claimer])).rows[0].pids).toContain(editor);
+    release.resolve();
+    await edit;
+    expect(await claiming).toMatchObject(staleClaim);
+    expect((await runtime.query("SELECT id FROM public.subscription_renewal_operations WHERE subscription_id=$1", [f.subscriptionId])).rows).toEqual([]);
+  } finally {
+    release.resolve();
+    await edit.catch(() => {});
+    a.release();
+    b.release(true);
+  }
+}, 30_000);
 
 it("waits for stock and resumes the same frozen obligation through the installed public composition", async () => {
   const f = await active(), d = await deps(f.subscriptionId, "succeeded");
@@ -149,11 +412,147 @@ it.each(["SIGKILL", "disconnect"] as const)("resumes an acknowledged normal rene
     .toEqual([{ next_cycle_at: new Date(days(operation.scheduled_at.toISOString(), facts.cadenceDays)) }]);
 }, 45_000);
 
-async function parcel(orderId: string) {
-  // Parcel facts use the bounded writer and the installation's synthetic port.
-  const spine = fulfillment.createPostgresFulfillmentShipmentSpinePort(executor, { portKey: "g7-parcels" });
-  return (await spine.createShipment({ idempotencyKey: `parcel:${orderId}`, orderId, requestedAt: at })).shipmentId;
+
+async function grantArrivalAlignment(role: "renewal_column_arrival" | "upgrade_alignment_parent", owner = admin) {
+  await owner.query(`GRANT EXECUTE ON FUNCTION public.subscription_delivery_alignment_get_mode(),
+    public.subscription_delivery_alignment_upsert_case(uuid,uuid,uuid,uuid,integer,text,text,timestamptz,text) TO ${role};
+    GRANT UPDATE (next_cycle_at,updated_at) ON public.subscriptions TO ${role};
+    GRANT INSERT (shipment_id,predecessor_order_id,subscription_id,predecessor_cycle_id,predecessor_cycle_number,
+      captured_mode,state,evidence_kind,observed_next_cycle_at,manual_review_reason,metadata)
+      ON public.subscription_delivery_alignment_cases TO ${role};
+    GRANT UPDATE (updated_at,observed_next_cycle_at,evidence_kind,state,captured_mode,manual_review_reason,
+      delivered_at,aligned_next_cycle_at,aligned_at) ON public.subscription_delivery_alignment_cases TO ${role};
+    GRANT SELECT ON public.fulfillment_shipments,public.subscription_delivery_alignment_cases,public.subscription_delivery_alignment_control,
+      public.subscription_renewal_terms,public.subscription_renewal_operations,public.subscription_dunning_cases,
+      public.subscription_delivery_alignment_cycles TO ${role}`);
 }
+
+async function columnGrantedArrivalLogin() {
+  const role = "renewal_column_arrival", password = randomUUID();
+  await admin.query(`CREATE ROLE renewal_column_arrival LOGIN PASSWORD '${password}';
+    GRANT USAGE ON SCHEMA public TO renewal_column_arrival;
+    GRANT EXECUTE ON FUNCTION public.fulfillment_record_alignment_arrival(text,uuid,timestamptz,text) TO renewal_column_arrival;
+    GRANT SELECT,INSERT ON public.subscription_delivery_alignment_arrivals TO renewal_column_arrival;
+    GRANT UPDATE (delivered_at,updated_at) ON public.fulfillment_shipments TO renewal_column_arrival;
+    GRANT SELECT ON public.commerce_orders,public.subscription_cycles,public.subscriptions TO renewal_column_arrival`);
+  await grantArrivalAlignment(role);
+  const url = new URL(loginConnection(runtimeUrl, role));
+  url.password = password;
+  return new Pool({ connectionString: url.toString() });
+}
+
+const deliveryArrivalCases = [
+  { parcels: "single", shadow: false, retained: false, columnGrants: true },
+  { parcels: "single", shadow: true, retained: false, columnGrants: false },
+  { parcels: "split", shadow: false, retained: false, columnGrants: false },
+  { parcels: "split", shadow: true, retained: false, columnGrants: false },
+  { parcels: "replacement", shadow: false, retained: false, columnGrants: false },
+  { parcels: "replacement", shadow: true, retained: false, columnGrants: false },
+  { parcels: "single", shadow: false, retained: true, columnGrants: false },
+] as const;
+
+it.each(deliveryArrivalCases)("aligns after a mounted stale refusal (parcels=$parcels, shadow=$shadow, retained=$retained, columnGrants=$columnGrants)", async ({ parcels, shadow, retained, columnGrants }) => {
+  const f = await renewalPurchase(retained), d = await deps(f.subscriptionId, "succeeded");
+  const held = await d.input.store.buildCycleSnapshots(d.due);
+  const original = await parcel(f.orderId);
+  const addSuccessor = async (sequence: number) => {
+    const id = randomUUID();
+    await admin.query(`INSERT INTO public.fulfillment_shipments(id,order_id,port_key,provider_type,create_idempotency_key,
+      sequence_no,replaces_shipment_id,replacement_reason) VALUES($1,$2,'g7-parcels','3pl',$3,$4,$5,'lost')`,
+    [id, f.orderId, `successor:${id}`, sequence, original]);
+    return id;
+  };
+  // A split has two current parcels superseding the original.
+  const earlier = parcels === "split" ? await addSuccessor(1) : null;
+  let final = parcels === "split" ? await addSuccessor(2) : original;
+  if (shadow) {
+    await rpc("subscription_delivery_alignment_set_mode", ["shadow"], admin);
+    const spine = fulfillment.createPostgresFulfillmentShipmentSpinePort(executor, { portKey: "g7-parcels" });
+    await spine.raiseException({ idempotencyKey: `shadow:${original}`, shipmentId: original, reason: "provider_rejected" });
+  }
+  if (parcels === "replacement") final = await addSuccessor(1);
+  const cases = async () => (await runtime.query<{ state: string }>(`SELECT state
+    FROM public.subscription_delivery_alignment_cases WHERE predecessor_order_id=$1`, [f.orderId])).rows.map(row => row.state);
+  const before = await cases();
+  expect(before).toEqual(Array.from({ length: shadow ? (parcels === "split" ? 3 : 1) : 0 }, () => "shadow"));
+
+  await resizeForRenewal(f);
+  await rpc("subscription_delivery_alignment_set_mode", ["auto_align"], admin);
+  let clock = now;
+  const refusals: unknown[] = [];
+  const mounted = binding(d, () => clock, async work => {
+    try { return await transaction(work); }
+    catch (error) { refusals.push(error); throw error; }
+  });
+  const [job] = mounted.contributions[0].schedules!;
+  vi.spyOn(d.codec, "freeze").mockReturnValueOnce(held);
+  expect(await job.run()).toMatchObject({ renewals: [{ status: "error", reason: "renewal_processing_failed" }] });
+  expect(refusals).toMatchObject([staleClaim]);
+  expect(mounted.queries.mock.calls.some(([sql]) => sql.includes("SELECT public.subscription_delivery_alignment_admit_renewal("))).toBe(false);
+  expect(await cases()).toEqual(before);
+
+  const originalDue = new Date(held.scheduledAt).toISOString();
+  const deliveredAt = days(originalDue, 7), shifted = days(deliveredAt, facts.cadenceDays);
+  const due = async () => (await runtime.query<{ next_cycle_at: Date }>(
+    "SELECT next_cycle_at FROM public.subscriptions WHERE id=$1", [f.subscriptionId])).rows[0]!.next_cycle_at.toISOString();
+  const noOldOccurrence = async () => {
+    expect((await runtime.query(`SELECT EXISTS (
+      SELECT FROM public.subscription_renewal_operations WHERE subscription_id=$1 AND scheduled_at=$2
+      UNION ALL SELECT FROM public.subscription_cycles WHERE subscription_id=$1 AND scheduled_at=$2
+    ) AS found`, [f.subscriptionId, originalDue])).rows).toEqual([{ found: false }]);
+  };
+  await noOldOccurrence();
+  expect(d.execute).not.toHaveBeenCalled();
+
+  const direct = columnGrants ? await columnGrantedArrivalLogin() : null;
+  try {
+    if (direct) {
+      expect((await direct.query(`SELECT session_user, current_user,
+        pg_has_role(current_user,'service_role','MEMBER') AS service_member,
+        has_table_privilege('public.subscriptions','UPDATE') AS subscription_update,
+        has_table_privilege('public.subscription_delivery_alignment_cases','UPDATE') AS case_update`)).rows)
+        .toEqual([{ session_user: "renewal_column_arrival", current_user: "renewal_column_arrival",
+          service_member: false, subscription_update: false, case_update: false }]);
+      expect((await readRenewalUpgradeReport(admin)).alignment).toEqual([]);
+    }
+    const arrival = fulfillment.createPostgresDeliveryAlignmentPort(direct ?? executor);
+    const evidence = (parcelRef: string, arrivalTime: string) =>
+      ({ requestKey: `verified:${parcelRef}`, parcelRef, deliveredAt: arrivalTime, evidenceRef: `evidence:${parcelRef}` as const });
+    if (earlier) {
+      await arrival.recordArrival(evidence(earlier, days(deliveredAt, -1)));
+      expect(await due()).toBe(originalDue);
+    }
+    const verified = evidence(final, deliveredAt);
+    expect(await arrival.recordArrival(verified)).toMatchObject({ disposition: "aligned", nextCycleAt: shifted });
+    expect(await due()).toBe(shifted);
+    expect(await arrival.recordArrival(verified)).toMatchObject({ replayed: true, nextCycleAt: shifted });
+    expect(await arrival.recordArrival({ ...verified, requestKey: `older:${final}`, deliveredAt: days(deliveredAt, -1) }))
+      .toMatchObject({ nextCycleAt: shifted });
+    expect(await due()).toBe(shifted);
+    if (final !== original) {
+      expect((await runtime.query("SELECT delivered_at FROM public.fulfillment_shipments WHERE id=$1", [original])).rows)
+        .toEqual([{ delivered_at: null }]);
+    }
+  } finally {
+    if (direct) {
+      await direct.end();
+      await admin.query("DROP OWNED BY renewal_column_arrival; DROP ROLE renewal_column_arrival");
+    }
+  }
+
+  clock = days(deliveredAt, 1 / 1440);
+  expect(await job.run()).toMatchObject({ renewals: [] });
+  expect(await due()).toBe(shifted);
+  await noOldOccurrence();
+  expect(d.execute).not.toHaveBeenCalled();
+
+  clock = shifted;
+  expect(await job.run()).toMatchObject({ renewals: [{ status: "succeeded" }] });
+  expect(await job.run()).toMatchObject({ renewals: [] });
+  expect(await due()).toBe(days(shifted, facts.cadenceDays));
+  await noOldOccurrence();
+  expect(d.execute.mock.calls.map(([charge]) => charge.amountMinor)).toEqual([300]);
+}, 30_000);
 
 it("defers an undelivered parcel, then extends only the next cycle for genuinely past delivery, without stacking", async () => {
   const f = await active(), d = await deps(f.subscriptionId, "succeeded");
@@ -176,51 +575,6 @@ it("defers an undelivered parcel, then extends only the next cycle for genuinely
   // an outstanding obligation in the unchanged alignment characterization.
 });
 
-function retryDriver(d: Awaited<ReturnType<typeof deps>>, observation: "ambiguous" | "declined" | "succeeded", observedAt: string, method = facts.methodRef, target = { executor, transaction }) {
-  const retryExecutor = target.executor, retryTransaction = target.transaction;
-  const operationStore = api.createPostgresRenewalStore(retryExecutor, d.codec, retryTransaction);
-  const simulator = payments.createPostgresSandboxPaymentSimulator(retryExecutor, {
-    dunningTemplateSlug: "failed", recoveryUrlPath: "/recover", recoveryTemplateSlug: "recovered" });
-  const execute = vi.fn(async (input: Parameters<NativeRetryDriverOptions["payments"]["execute"]>[0]) => {
-    const attempt = await simulator.beginAttempt({ settlementIntentId: input.paymentIntentId, idempotencyKey: input.executionIdempotencyKey,
-      requestFingerprint: input.requestFingerprint, methodFacts: { authorizationRef: d.due.authorizationRef,
-        unattendedChargeAuthorizedAt: d.due.unattendedChargeAuthorizedAt, payerAccountRef: d.due.payerAccountRef,
-        methodRef: method, methodEvidenceRef: facts.methodEvidenceRef }, at: observedAt });
-    return { status: "pending" as const, externalAttemptRef: attempt.id };
-  });
-  // The simulator owns attempts and observations; recovery owns truth ingestion.
-  const options: NativeRetryDriverOptions = { executor: retryExecutor, withTransaction: retryTransaction, decode: d.codec.decode,
-    readFrozenMandate: async snapshot => ({ authorized: (await api.createPostgresPurchaseRenewalWriter(retryExecutor).readMethod(snapshot.subscriptionId))?.healthState === "healthy",
-      authorizationRef: snapshot.authorizationRef, paymentMethodRef: facts.methodRef }),
-    retryInput: (snapshot, row) => ({ ...api.createSandboxRenewalPolicy(method).executionInput(d.due,
-      { cycleSnapshot: snapshot, identityKey: row.identityKey, operationFingerprint: row.requestFingerprint } as RenewalReadback,
-      { settlementIntentId: row.settlementIntentId, orderId: row.orderId }),
-      executionIdempotencyKey: `${row.identityKey}:retry:${row.retryAttempt}`, externalIdempotencyKey: `${row.identityKey}:retry-provider:${row.retryAttempt}` }),
-    validateInput: d.input.policy.validateInput, classifyFailure: () => "temporary", failureTemplate: "failed", recoveredTemplate: "recovered", recoveryPath: "/recover",
-    payments: { execute, readOutcome: async (prepared, snapshot) => {
-      const attempt = await simulator.readAttempt({ settlementIntentId: prepared.settlementIntentId });
-      if (!attempt) throw new Error("missing_saved_simulator_attempt");
-      const eventKey = `retry-observation:${prepared.obligationId}:${prepared.attemptSequence}:${observation}`;
-      if (observation !== "ambiguous") await simulator.recordObservation({ attemptId: attempt.id, idempotencyKey: eventKey,
-        outcome: observation === "succeeded" ? "captured" : "refused", occurredAt: observedAt });
-      const saved = await simulator.readAttempt({ settlementIntentId: prepared.settlementIntentId, attemptId: attempt.id });
-      const evidence = saved!.latestObservation;
-      return {
-        status: observation === "succeeded" ? "succeeded" : observation === "declined" ? "failed" : "unknown",
-        disposition: observation === "ambiguous" ? "ambiguous" : "observed", operationId:
-          (await operationStore.readRenewal(prepared.identityKey))!.operationId,
-        eventKey, requestFingerprint: prepared.operationFingerprint,
-        verifiedEvidenceRef: evidence ? `sandbox:${evidence.id}` : "", externalAttemptRef: attempt.id,
-        occurredAt: evidence?.occurredAt ?? null, observedAt, firstRecordedAt: observedAt,
-        amountMinor: snapshot.pricingSnapshot.totalAmountMinor, currency: snapshot.pricingSnapshot.currency,
-        reason: observation === "declined" ? "fixture_declined" : null,
-        ...(evidence ? { sourceEvidence: { sourceKind: "accepted_event" as const, sourceReference: evidence.id,
-          attemptRef: attempt.id, observedStatus: evidence.outcome, observedAt: evidence.occurredAt, payloadFingerprint: evidence.fingerprint } } : {}),
-      };
-    } },
-  };
-  return { driver: api.createNativeRetryDriver(options), execute, options };
-}
 
 it.each(["canonical", "uppercase", "compact", "braced", "grouped"] as const)("matches prepare UUIDs by value for retry and recovery (%s)", async spelling => {
   const f = await active(), d = await deps(f.subscriptionId, "declined");
@@ -1074,242 +1428,680 @@ it("drains normal due renewals concurrently with zero duplicate dispatch and mon
   expect([...executedByOrder]).toEqual(dispatches);
 }, 30_000);
 
-const generationErrorKeys = ["length", "name", "message", "severity", "code", "detail", "hint", "position",
-  "internalPosition", "internalQuery", "where", "schema", "table", "column", "dataType",
-  "constraint", "file", "line", "routine"].sort();
+const deliveryTriggerSignature = "subscription_delivery_alignment_on_delivery()";
+const arrivalSignature = "fulfillment_record_alignment_arrival(text,uuid,timestamptz,text)";
 
-const generationText = `${frozenGenerationSql}::text AS projection`;
-const rawClaim = "SELECT public.subscription_claim_due_renewal($1::text,$2::text,$3::jsonb,'renewal-witness',300,$4::timestamptz)::text AS result";
-const rawPrepare = "SELECT public.commerce_prepare_subscription_renewal($1::uuid,$2::uuid,$3::timestamptz)::text AS result";
-const rawReadback = "SELECT public.subscription_read_renewal($1::text)::text AS result";
 
-it.each(["v1", "v2"] as const)("reads the original frozen generation for %s through takeover and late delivery", async revision => {
-  const paidAt = at.replace(/\.\d{3}Z$/, ".123456Z"), f = await purchase(true, true, paidAt);
-  const purchaseFacts: NativeRenewalPurchaseFacts = revision === "v2"
-    ? { ...facts, renewalTerms: { version: "native.renewal-terms.v1" } } : facts;
-  const activated = await api.activateNativePurchaseWithRenewal(executor, { ...f, facts: purchaseFacts });
-  const d = await deps(String(activated.activation.subscriptionId), "succeeded");
-  await admin.query("SELECT public.subscription_delivery_alignment_set_mode('auto_align')");
-  const shipmentId = await parcel(f.orderId);
-  const aligned = api.withNativeDeliveryAlignmentRenewalAdmission(d.input.store, executor);
-  expect(await aligned.admitDeliveryAlignment({ ...d.due, occurredAt: now })).toMatchObject({ allowed: false, state: "protected" });
-  const snapshot = await d.input.store.buildCycleSnapshots(d.due);
-  const claim = await d.input.store.claimDue({ snapshot, workerId: "original", now });
-  expect(claim.acquired).toBe(true);
-  // Distinguish the persisted root counter from both counters in the frozen wire.
-  const storedCycle = (await admin.query<{ cycle_number: number }>(`UPDATE public.subscription_renewal_operations
-    SET cycle_number=17 WHERE id=$1 RETURNING cycle_number`, [claim.operationId])).rows[0]!.cycle_number;
-  expect(storedCycle).toBe(17);
-  const pair = [claim.operationId, claim.operationId], absent = randomUUID();
-  const inherited = new Pool({ connectionString: loginConnection(runtimeUrl, runtimeLogin()) });
-  try {
-    expect((await inherited.query("SELECT current_user,session_user")).rows).toEqual([
-      { current_user: runtimeLogin(), session_user: runtimeLogin() },
-    ]);
-    const initial = (await inherited.query(generationText, pair)).rows[0].projection;
-    const legacy = JSON.parse((await inherited.query(rawReadback, [claim.identityKey])).rows[0].result);
-    expect(legacy).toMatchObject({ cycleNumber: storedCycle, cycleSnapshot: { frozenRevision: `native.purchase-renewal.${revision}`,
-      cycle: { nativeRenewalCounter: 1, logicalCycleNumber: 2 } } });
-    const projection = JSON.parse(initial);
-    expect(projection).toMatchObject({ operationId: claim.operationId, commercialGenerationId: claim.operationId,
-      scheduledAt: d.due.scheduledAt, cycleNumber: String(storedCycle), operationFingerprint: claim.operationFingerprint,
-      logicalCycle: { activationCycleId: legacy.cycleSnapshot.cycle.activationCycleId, evidenceRef: legacy.cycleSnapshot.cycle.evidenceRef },
-      discountTerms: null, shippingTerms: null, linePricing: [] });
-    expect(projection.scheduledAt).toMatch(/\.123456Z$/);
-    expect(expectFrozenGenerationShape(projection)).toEqual(["lines[].unitAmountMinor"]);
-    const noWrites = await allPublicRows(admin);
-    for (const [ids, code, message, hint] of [
-      [[null, absent], "22023", "subscription_renewal_generation_invalid_input", "Recover both coordinates from the operation owner and recheck the lookup."],
-      [[absent, null], "22023", "subscription_renewal_generation_invalid_input", "Recover both coordinates from the operation owner and recheck the lookup."],
-      [[absent, claim.operationId], "22023", "subscription_renewal_generation_mismatch", "Recover the original operation and generation binding through its owner and recheck it."],
-      [[absent, absent], "22023", "commerce_renewal_operation_not_found", "Verify the selected installation and recover the stored operation through its owner. Recheck the original pair."],
-      [["malformed", absent], "22P02", 'invalid input syntax for type uuid: "malformed"', undefined],
-    ] as const) {
-      const error: unknown = await inherited.query(generationText, [...ids]).catch((cause: unknown) => cause);
-      expect(error).toBeInstanceOf(DatabaseError);
-      expect(Object.getPrototypeOf(error)).toBe(DatabaseError.prototype);
-      expect(Reflect.ownKeys(error as object).filter(key => key !== "stack").sort()).toStrictEqual(generationErrorKeys);
-      expect(error).toMatchObject({ code, message, hint, constraint: undefined });
-      expect(await allPublicRows(admin)).toEqual(noWrites);
-    }
-    const peer = await admin.connect();
-    try {
-      await peer.query("BEGIN");
-      await peer.query("SELECT id FROM public.subscription_renewal_operations WHERE id=$1 FOR UPDATE", [claim.operationId]);
-      const underLock = await transaction(async db => {
-        await db.query("SET TRANSACTION READ ONLY");
-        await db.query("SET LOCAL lock_timeout='750ms'");
-        await db.query("SET LOCAL TIME ZONE 'Etc/GMT-9'");
-        return (await db.query(generationText, [claim.operationId.toUpperCase(), claim.operationId])).rows[0].projection;
-      }, inherited);
-      expect(underLock).toBe(initial);
-    } finally { await peer.query("ROLLBACK"); peer.release(); }
-    expect(await allPublicRows(admin)).toEqual(noWrites);
-
-    const takeover = await d.input.store.claimDue({ snapshot, workerId: "takeover", now: later });
-    expect(takeover).toMatchObject({ operationId: claim.operationId, claimGeneration: 2, acquired: true });
-    expect(takeover.claimToken).not.toBe(claim.claimToken);
-    const afterTakeover = (await inherited.query(generationText, pair)).rows[0].projection;
-    expect(JSON.parse(afterTakeover).cycleNumber).toBe(String(storedCycle));
-    expect(afterTakeover).toBe(initial);
-    const deliveredAt = days(d.due.scheduledAt, 7);
-    const arrival = fulfillment.createPostgresDeliveryAlignmentPort(executor);
-    expect(await arrival.recordArrival({ requestKey: `delivery:${shipmentId}`, parcelRef: shipmentId, deliveredAt,
-      evidenceRef: `evidence:${shipmentId}` })).toMatchObject({ disposition: "aligned", nextCycleAt: days(deliveredAt, 28) });
-    const moved = await allPublicRows(admin);
-    expect((await inherited.query(generationText, pair)).rows[0].projection).toBe(initial);
-    expect(JSON.parse((await inherited.query(rawReadback, [claim.identityKey])).rows[0].result))
-      .toMatchObject({ operationId: claim.operationId, identityKey: claim.identityKey, claimGeneration: 2, cycleSnapshot: { scheduledAt: d.due.scheduledAt } });
-    expect(await allPublicRows(admin)).toEqual(moved);
-  } finally { await inherited.end(); }
-}, 30_000);
-
-async function generationAcl(owner: Pool) {
-  const info = (await owner.query(`SELECT p.proowner::regrole::text AS owner, p.prosecdef AS definer,
-    p.provolatile AS volatility, p.proconfig AS config,
-    (SELECT jsonb_agg(jsonb_build_array(grantee::regrole::text,privilege_type,is_grantable) ORDER BY grantee::regrole::text)
-      FROM aclexplode(p.proacl)) AS acl
-    FROM pg_proc p WHERE p.oid=to_regprocedure($1)`, [frozenGenerationSignature])).rows;
-  return info;
+async function applyTemplateForwardWithCustomGrants(owner: Pool) {
+  // The qualified runner restricts catalogue access to its selected principals.
+  // Apply the bundled SQL with the existing custom grants in place.
+  const { forward } = selectPlatformMigrationManifest(
+    JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8")), "legacy");
+  const { file } = forward.find(unit => renewalTemplateForward.test(unit.file))!;
+  await owner.query(readFileSync(file, "utf8"));
 }
 
-it("checks exact generation ACLs on a native installation without the service role", async () => {
-  const container = await runPostgresContainer({ name: `renewal-bare-${process.pid}`, password: randomUUID() });
-  const owner = new Pool({ connectionString: container.connectionString });
-  try {
-    expect(await waitForPostgresTcpReady(container.connectionString)).toBe(true);
-    const { baseline, forward } = selectPlatformMigrationManifest(JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8")), "legacy");
-    const boundary = forward.findIndex(unit => unit.file === generationForward);
-    expect(boundary).toBeGreaterThan(0);
-    for (const { file } of [baseline, ...forward.slice(0, boundary + 1)]) await owner.query(readFileSync(file, "utf8"));
-    await owner.query("CREATE ROLE renewal_unrelated NOLOGIN");
-    expect((await owner.query("SELECT to_regrole('service_role') AS service")).rows).toEqual([{ service: null }]);
-    expect(await generationAcl(owner)).toEqual([{ owner: "postgres", definer: false, volatility: "s",
-      config: ["search_path=pg_catalog, pg_temp"], acl: [["postgres", "EXECUTE", false]] }]);
-    expect((await owner.query(`SELECT rolname FROM pg_roles WHERE NOT rolsuper AND has_function_privilege(oid,$1,'EXECUTE')`,
-      [frozenGenerationSignature])).rows).toEqual([]);
-    const id = randomUUID();
-    await expect(owner.query(generationText, [id, id])).rejects.toMatchObject({ code: "22023", message: "commerce_renewal_operation_not_found" });
-  } finally { await closePostgres(container, owner); }
-}, postgresSetupTimeoutMs);
 
-it("upgrades occupied v1 and retained v2 roots with exact legacy bytes and one private signature", async () => {
-  await withOccupiedRenewalPrefix(async target => {
-    const { owner, db, applyForward } = target;
-    const withTransaction: typeof transaction = work => transaction(work, db);
-    const codec = api.createNativeRenewalCodec(), store = api.createPostgresRenewalStore(db, codec, withTransaction);
-    const graphs: { claim: RenewalReadback; wire: Record<string, unknown>; retained: boolean }[] = [];
-    for (const retained of [false, true]) {
-      const f = await purchase(true, true, at, target);
-      const activation = await api.activateNativePurchaseWithRenewal(db, { ...f, facts: { ...facts,
-        ...(retained ? { renewalTerms: { version: "native.renewal-terms.v1" as const, minimumPayableMinor: 23, normalCadenceDays: [30],
-          shippingTerms: { version: "shipping-threshold.v1" as const, currency: "XXX", flatMinor: 37, freeThresholdMinor: 150 },
-          starterPack: { schemaVersion: "1" as const, starterIntervalDays: 28, basisTemplateVersion: 777,
-            delivery2: { discountBps: 2500, discountMinor: 51, basisSubtotalMinor: 200 }, graduation: { cadenceDays: 30,
-              lines: [{ sku: facts.lines[0]!.sku, qty: 2, sortOrder: 0, isAddon: false,
-                quoteLine: { unitPriceGross: { amountMinor: 100 }, lineSubtotalGross: { amountMinor: 200 } } }] } } } } : {}) } });
-      const due = (await store.listDue(100, now)).find(row => row.subscriptionId === String(activation.activation.subscriptionId))!;
-      expect(due).toBeDefined();
-      const snapshot = await store.buildCycleSnapshots(due);
-      const claim = await store.claimDue({ snapshot, now, workerId: "renewal-witness" });
-      expect(claim.acquired).toBe(true);
-      expect(await inventory.createPostgresRenewalReservationPort(db).reserve({ operationId: claim.operationId,
-        claimToken: claim.claimToken, now })).toMatchObject({ reserved: true });
-      let firstPrepare: string | undefined;
-      const incumbentSettlement = api.createPostgresRenewalSettlementPort(db, codec, work => withTransaction(tx => work({
-        async query(sql, values) {
-          if (!sql.includes("public.commerce_prepare_subscription_renewal(")) return tx.query(sql, values);
-          await tx.query("SET LOCAL TIME ZONE 'UTC'");
-          const result = await tx.query(`WITH result AS MATERIALIZED (${sql}) SELECT response,response::text AS raw FROM result`, values);
-          firstPrepare = String(result.rows[0]?.raw);
-          return result;
-        },
-      })));
-      const prepared = await incumbentSettlement.prepareRenewal({ operationId: claim.operationId, claimToken: claim.claimToken, now });
-      expect(firstPrepare).toBeDefined();
-      expect(JSON.parse(firstPrepare!)).toMatchObject({ replayed: false, orderId: prepared.orderId, operationId: claim.operationId });
-      expect((await owner.query(`SELECT o.total_amount_minor::int AS total,
-        (SELECT sum(promotion_discount_allocated_minor)::int FROM public.commerce_order_items WHERE order_id=o.id) AS discount,
-        (SELECT sum(amount_minor)::int FROM public.commerce_order_adjustments WHERE order_id=o.id) AS shipping
-        FROM public.commerce_orders o WHERE id=$1`, [prepared.orderId])).rows)
-        .toEqual([{ total: retained ? 186 : 200, discount: retained ? 51 : null, shipping: retained ? 37 : null }]);
-      graphs.push({ claim, wire: codec.encode(claim.cycleSnapshot), retained });
-    }
-
-    const replay = () => withTransaction(async tx => {
-      await tx.query("SET LOCAL TIME ZONE 'UTC'");
-      async function raw(sql: string, values: unknown[]) {
-        const value = (await tx.query(sql, values)).rows[0]?.result;
-        if (typeof value !== "string") throw new Error("Expected raw PostgreSQL JSONB text");
-        return value;
-      }
-      const results: { stored: string; claimReplay: string; prepareReplay: string; readback: string }[] = [];
-      for (const { claim, wire } of graphs) {
-        const stored = await raw("SELECT cycle_snapshot::text AS result FROM public.subscription_renewal_operations WHERE id=$1", [claim.operationId]);
-        const claimReplay = await raw(rawClaim, [claim.identityKey, claim.operationFingerprint, JSON.stringify(wire), now]);
-        const prepareReplay = await raw(rawPrepare, [claim.operationId, claim.claimToken, now]);
-        const readback = await raw(rawReadback, [claim.identityKey]);
-        expect(JSON.parse(claimReplay)).toMatchObject({ claimToken: claim.claimToken, replayed: true, reason: "lease_active" });
-        expect(JSON.parse(prepareReplay)).toMatchObject({ replayed: true, operationId: claim.operationId });
-        expect(JSON.parse(readback).cycleSnapshot).toEqual(wire);
-        expect(JSON.parse(stored)).toEqual(wire);
-        results.push({ stored, claimReplay, prepareReplay, readback });
-      }
-      return results;
+it("bills a fresh pre-forward claim exactly once at its frozen price after a later accepted edit", async () => {
+  await withTemplateUpgrade(async target => {
+    const { db, applyForward } = target, transact = upgradeTransaction(db);
+    const { f, d, claim } = await upgradeRenewal(target, { edited: false });
+    const operation = await claim();
+    await applyForward();
+    await resizeForRenewal(f, transact);
+    const tick = binding(d, () => later, transact, db);
+    expect(await tick.services.run()).toMatchObject({ renewals: [{ operationId: operation.operationId, status: "succeeded" }] });
+    expect(await tick.services.run()).toMatchObject({ renewals: [] });
+    expect(d.execute.mock.calls.map(([charge]) => charge.amountMinor)).toEqual([200]);
+    const bill = (await d.input.store.readRenewal(operation.identityKey))!;
+    expect(await renewalAmounts(db, bill.orderId!)).toEqual([{ order: 200, intent: 200 }]);
+    expect((await target.owner.query("SELECT renewal_operation_id FROM public.subscription_renewal_upgrade_cohort WHERE renewal_operation_id=$1",
+      [operation.operationId])).rows).toEqual([]);
+    expect(await renewalUpgradeReport(target.owner)).toEqual([]);
+    const next = (await d.input.store.listDue(100, days(later, 30))).find(row => row.subscriptionId === f.subscriptionId)!;
+    expect(await d.input.store.buildCycleSnapshots(next)).toMatchObject({
+      templateSnapshot: { version: 2 }, pricingSnapshot: { totalAmountMinor: 300 },
     });
-    const definitions = async () => (await owner.query(`SELECT p.oid::regprocedure::text AS name,pg_get_functiondef(p.oid) AS definition,p.proacl::text AS acl
-      FROM pg_proc p WHERE p.pronamespace='public'::regnamespace AND p.prokind IN ('f','p') ORDER BY 1`)).rows;
-    const relationAcl = async () => (await owner.query(`SELECT relname,relacl::text,relrowsecurity,relforcerowsecurity
-      FROM pg_class WHERE relnamespace='public'::regnamespace ORDER BY relname`)).rows;
-    const applicationRows = async () => {
-      const rows = await allPublicRows(owner);
-      delete rows.platform_schema_migrations;
-      return rows;
-    };
-    const rows = await applicationRows(), routines = await definitions(), relations = await relationAcl();
-    const before = await replay();
-    expect(await applicationRows()).toEqual(rows);
-    expect(await generationAcl(owner)).toEqual([]);
-    expect(await applyForward()).toEqual({ applied: [generationForward] });
-    expect(await applyForward()).toEqual({ applied: [] });
-    expect(await replay()).toEqual(before);
-    const after = await definitions();
-    expect(after.filter(row => row.name.startsWith("subscription_read_frozen_renewal_generation("))).toHaveLength(1);
-    expect(after.filter(row => !row.name.startsWith("subscription_read_frozen_renewal_generation("))).toEqual(routines);
-    expect(await relationAcl()).toEqual(relations);
-    expect(await generationAcl(owner)).toEqual([{ owner: "postgres", definer: false, volatility: "s", config: ["search_path=pg_catalog, pg_temp"],
-      acl: [["postgres", "EXECUTE", false], ["service_role", "EXECUTE", false]] }]);
-    for (const { claim, retained } of graphs) {
-      const pair = [claim.operationId, claim.operationId];
-      const result = (await db.query(generationText, pair)).rows[0].projection;
-      expect(JSON.parse(result)).toMatchObject({ operationId: claim.operationId, operationFingerprint: claim.operationFingerprint,
-        shippingTerms: retained ? { version: "shipping-threshold.v1", currency: "XXX", flatMinor: 37, freeThresholdMinor: 150 } : null });
-      expect(await withTransaction(async tx => {
-        await tx.query("SET LOCAL ROLE service_role");
-        expect((await tx.query("SELECT current_user")).rows).toEqual([{ current_user: "service_role" }]);
-        return (await tx.query(generationText, pair)).rows[0].projection;
-      })).toBe(result);
-    }
-    const { operationId } = graphs[0]!.claim, pair = [operationId, operationId];
-    for (const role of ["anon", "authenticated"]) {
-      await expect(withTransaction(async tx => {
-        await tx.query(`SET LOCAL ROLE ${role}`);
-        await tx.query(generationText, pair);
-      })).rejects.toMatchObject({ code: "42501", message: "permission denied for function subscription_read_frozen_renewal_generation" });
-    }
-    const loginPassword = randomUUID();
-    await owner.query(`CREATE ROLE renewal_unrelated LOGIN PASSWORD '${loginPassword}';
-      ALTER ROLE openlup_catalog_publication PASSWORD '${loginPassword}'`);
-    for (const role of ["openlup_catalog_publication", "renewal_unrelated"]) {
-      const url = new URL(target.connectionString); url.username = role; url.password = loginPassword;
-      const restricted = new Pool({ connectionString: url.toString() });
-      try {
-        expect((await restricted.query("SELECT current_user,session_user")).rows).toEqual([{ current_user: role, session_user: role }]);
-        await expect(restricted.query(generationText, pair)).rejects.toMatchObject({
-          code: "42501", message: "permission denied for function subscription_read_frozen_renewal_generation",
-        });
-      } finally { await restricted.end(); }
-    }
-    expect(await applicationRows()).toEqual(rows);
   });
 }, postgresSetupTimeoutMs);
+
+
+it("captures stale terminal history but excludes its settled graph from the report", async () => {
+  await withTemplateUpgrade(async target => {
+    const { db, applyForward } = target, entry = await upgradeRenewal(target);
+    vi.spyOn(entry.d.codec, "freeze").mockReturnValueOnce(entry.held);
+    const retry = retryDriver(entry.d, "ambiguous", now, undefined, predecessorRetryTarget(db));
+    const mounted = binding(entry.d, () => now, upgradeTransaction(db), db, retry.options);
+    expect(await mounted.services.run()).toMatchObject({ renewals: [{ subscriptionId: entry.f.subscriptionId, status: "succeeded" }] });
+    const settled = (await entry.d.input.store.readRenewal(entry.d.codec.identity(entry.held)))!;
+    expect(entry.d.execute.mock.calls.map(([request]) => request.amountMinor)).toEqual([200]);
+    expect(await renewalAmounts(db, settled.orderId!)).toEqual([{ order: 200, intent: 200 }]);
+    await applyForward();
+    expect((await target.owner.query(`SELECT state, cohort.unknown_provenance
+      FROM public.subscription_renewal_operations o
+      JOIN public.subscription_renewal_upgrade_cohort cohort ON cohort.renewal_operation_id=o.id
+      WHERE o.id=$1`, [settled.operationId])).rows)
+      .toEqual([{ state: "succeeded", unknown_provenance: false }]);
+    expect(await renewalUpgradeReport(target.owner)).toEqual([]);
+  });
+}, postgresSetupTimeoutMs);
+
+
+it("uses the one verbatim ownership definition for billing, candidate, occupant and locked repair", () => {
+  const fragment = guideSql("### Shared renewal ownership predicate");
+  const report = guideSql("### Run the read-only checks");
+  const [, , billing, alignment] = upgradeReportStatements();
+  expect(upgradeGuide().split("FROM ownership_subjects subject")).toHaveLength(2);
+  expect(report.split(ownershipMarker)).toHaveLength(3);
+  const selection = `  )
+  SELECT
+${fragment}
+) ownership(is_legacy)`;
+  expect(billing).toContain(`${selection}
+  WHERE ownership.is_legacy
+), financial AS (`);
+  expect(alignment).toContain(`${selection}
+CROSS JOIN LATERAL (`);
+  expect(alignment).toContain("  AND ownership.is_legacy\n  AND NOT EXISTS (SELECT 1 FROM public.subscription_dunning_cases");
+  const subjects = (statement: string) => statement.split("order_id, check_current) AS (\n")[1]?.split("\n  )\n  SELECT")[0];
+  const operation = subjects(billing);
+  expect(operation).toContain("o.id, booked_order.subscription_cycle_id, booked_order.id, false");
+  expect(subjects(alignment)).toBe(`    SELECT s.id, s.client_id, predecessor.cycle_snapshot->>'contractVersion',
+           predecessor.id, c.id, c.order_id, true
+    UNION ALL
+${operation}`);
+  for (const statement of [billing, alignment]) expect(statement.split(fragment)).toHaveLength(2);
+  const repair = ownerRepairSql(randomUUID());
+  expect(repair).toContain(`FOR UPDATE;
+  FOR gap IN
+    SELECT pending.* FROM (
+      ${alignment}
+    ) pending`);
+  expect(repair.split(fragment)).toHaveLength(2);
+});
+
+it("starts the checklist before a pending forward, including from released Platform 1.4.0", () => {
+  const guide = upgradeGuide();
+  const workflow = readFileSync("docs/platform/SUBSCRIPTION_WORKFLOWS.md", "utf8");
+  expect(guide).toContain("If this renewal forward is pending on your installation, start this checklist before applying it. It applies to installations upgrading from Platform 1.0.0 through 1.4.x.");
+  expect(workflow).toContain("If this renewal forward is pending, follow the\n"
+    + "[stale renewal upgrade checklist](../../packages/core/docs/guide/upgrade/database-migrations.md#reconcile-stale-native-renewals)\n"
+    + "before applying it. Complete the checklist before resuming renewal or retry dispatch.");
+  expect(guide).toContain("## Reconcile stale native renewals\n");
+  const fromGit = (revision: string, file: string) => execFileSync("git", ["show", `${revision}:${file}`], { encoding: "utf8" });
+  const manifestPath = "config/platform-migration-manifest.json";
+  const released = JSON.parse(fromGit("openlup-platform-v1.4.0", manifestPath));
+  const candidate = JSON.parse(readFileSync(manifestPath, "utf8"));
+  for (const plan of [released, released.qualified, released.qualifiedAdmin]) {
+    expect(plan.forward.some(({ file }: { file: string }) => renewalTemplateForward.test(file))).toBe(false);
+  }
+  for (const plan of [candidate, candidate.qualified, candidate.qualifiedAdmin]) {
+    expect(plan.forward.filter(({ file }: { file: string }) => renewalTemplateForward.test(file))).toHaveLength(1);
+  }
+  const releasedPage = "packages/core/docs/guide/upgrade/v1-4-0.md";
+  expect(createHash("sha256").update(readFileSync(releasedPage)).digest("hex"))
+    .toBe("91cb369c12542904ece4f6399e798eae1f759876bdee96930ddff724ada6630e");
+});
+
+
+it("uses persisted gaps across column INSERT, inherited authority, replay and owner repair", async () => {
+  const f = await renewalPurchase(), d = await deps(f.subscriptionId, "succeeded");
+  const originalDue = d.due.scheduledAt, deliveredAt = days(originalDue, 1), shifted = days(deliveredAt, facts.cadenceDays);
+  const held = await d.input.store.buildCycleSnapshots(d.due);
+  await resizeForRenewal(f);
+  await expect(runtime.query(rawClaim, claimWire(d, held))).rejects.toMatchObject(staleClaim);
+  await rpc("subscription_delivery_alignment_set_mode", ["auto_align"], admin);
+  const role = "upgrade_alignment_parent";
+  await admin.query(`CREATE ROLE upgrade_alignment_parent; CREATE ROLE upgrade_arrival_member INHERIT;
+    GRANT upgrade_alignment_parent TO upgrade_arrival_member;
+    GRANT SELECT ON public.commerce_orders, public.subscription_cycles, public.subscriptions TO upgrade_arrival_member;
+    GRANT INSERT (id, order_id, port_key, provider_type, create_idempotency_key, delivered_at)
+      ON public.fulfillment_shipments TO upgrade_arrival_member`);
+  const writer = await admin.connect();
+  try {
+    const qualified = await renewalPurchase(false, undefined, days(at, 3));
+    const first = randomUUID(), shipment = randomUUID();
+    const insert = (id: string, orderId: string, arrived: string) => writer.query(
+      `INSERT INTO public.fulfillment_shipments(id, order_id, port_key, provider_type, create_idempotency_key, delivered_at)
+       VALUES($1::uuid,$2,'g7-parcels','3pl',($1::uuid)::text,$3)`, [id, orderId, arrived]);
+    await grantArrivalAlignment(role);
+    await writer.query("BEGIN; SET LOCAL ROLE upgrade_arrival_member");
+    expect((await writer.query(`SELECT has_table_privilege('public.fulfillment_shipments','INSERT') AS full_insert,
+      has_column_privilege('public.fulfillment_shipments','delivered_at','UPDATE') AS arrival_update`)).rows)
+      .toEqual([{ full_insert: false, arrival_update: false }]);
+    const qualifiedAt = days(deliveredAt, 4);
+    await insert(first, qualified.orderId, qualifiedAt);
+    await writer.query("COMMIT");
+    expect(await alignmentState(admin, qualified.subscriptionId)).toMatchObject({
+      next_cycle_at: new Date(days(qualifiedAt, facts.cadenceDays)), cases: [{ state: "aligned" }],
+    });
+
+    await admin.query("REVOKE UPDATE (next_cycle_at) ON public.subscriptions FROM upgrade_alignment_parent");
+    const before = await alignmentState(admin, f.subscriptionId);
+    await writer.query("BEGIN; SET LOCAL ROLE upgrade_arrival_member");
+    await insert(shipment, f.orderId, deliveredAt);
+    // The old writer is still admitted while the new route receives evidence.
+    expect(await recordArrival(first, qualifiedAt, runtime)).toMatchObject({ replayed: false });
+    expect(await readRenewalUpgradeReport(admin, { afterCut: async () => { await writer.query("COMMIT"); } }))
+      .toEqual({ operations: [], alignment: [] });
+    expect(await alignmentState(admin, f.subscriptionId)).toEqual(before);
+    const listed = reportGap(f.subscriptionId, shipment, { observed_due_at: new Date(originalDue),
+      latest_delivery_at: new Date(deliveredAt), occupying_operation_id: null });
+    expect((await readRenewalUpgradeReport(admin)).alignment).toEqual([listed]);
+    await grantArrivalAlignment(role);
+    await admin.query("REVOKE INSERT (id, order_id, port_key, provider_type, create_idempotency_key, delivered_at) ON public.fulfillment_shipments FROM upgrade_arrival_member");
+    // Already recorded chronology stays unchanged even when the next writer has full authority.
+    expect(await recordArrival(shipment, deliveredAt, runtime)).toMatchObject({ replayed: false });
+    expect(await alignmentState(admin, f.subscriptionId)).toEqual(before);
+    expect((await readRenewalUpgradeReport(admin)).alignment).toEqual([listed]);
+    await repairAlignment(admin, f.subscriptionId);
+    const repaired = await alignmentState(admin, f.subscriptionId);
+    expect(repaired).toMatchObject({ next_cycle_at: new Date(shifted),
+      cases: [{ shipment_id: shipment, state: "aligned", evidence_kind: "overdue_renewal" }] });
+    await repairAlignment(admin, f.subscriptionId);
+    expect(await alignmentState(admin, f.subscriptionId)).toEqual(repaired);
+    expect((await readRenewalUpgradeReport(admin)).alignment).toEqual([]);
+    expect(await binding(d, () => deliveredAt).services.run()).toMatchObject({ renewals: [] });
+    expect(await binding(d, () => shifted).services.run()).toMatchObject({ renewals: [{ status: "succeeded" }] });
+    expect(d.execute.mock.calls.map(([charge]) => charge.amountMinor)).toEqual([300]);
+  } finally {
+    await writer.query("ROLLBACK");
+    writer.release();
+    await admin.query("DROP OWNED BY upgrade_arrival_member, upgrade_alignment_parent; DROP ROLE upgrade_arrival_member, upgrade_alignment_parent");
+  }
+}, 30_000);
+
+it("checks delivery effects under the authority of the tracking command owner", async () => {
+  const signature = "public.fulfillment_operator_record_tracking(text,uuid,jsonb,uuid)";
+  const withoutTracking = "public.fulfillment_intake_record_delivery_without_tracking(text,uuid,uuid)";
+  const deliveredAt = days(now, 1), shifted = new Date(days(deliveredAt, facts.cadenceDays));
+  const subjects = await Promise.all([renewalPurchase(), renewalPurchase(), renewalPurchase()]);
+  const [qualified, deficient, delegated] = await Promise.all(subjects.map(async f => ({ ...f, shipment: await parcel(f.orderId) })));
+  await admin.query("UPDATE public.fulfillment_shipments SET status='handed_over',created_at=$2 WHERE id=ANY($1::uuid[])",
+    [[qualified!.shipment, deficient!.shipment, delegated!.shipment], now]);
+  await rpc("subscription_delivery_alignment_set_mode", ["auto_align"], admin);
+  const client = await admin.connect();
+  try {
+    await client.query(`BEGIN;
+      CREATE ROLE upgrade_tracking_caller; CREATE ROLE upgrade_tracking_owner BYPASSRLS;
+      GRANT USAGE ON SCHEMA public TO upgrade_tracking_caller,upgrade_tracking_owner;
+      GRANT pg_read_all_data TO upgrade_tracking_owner;
+      GRANT UPDATE (updated_at) ON public.subscriptions,public.subscription_delivery_alignment_cases TO upgrade_tracking_owner;
+      GRANT UPDATE (status,delivered_at,updated_at) ON public.fulfillment_shipments TO upgrade_tracking_owner;
+      GRANT INSERT ON public.fulfillment_operator_receipts,public.fulfillment_shipment_operations,
+        public.subscription_delivery_alignment_arrivals,public.outbox_events TO upgrade_tracking_owner;
+      GRANT EXECUTE ON FUNCTION public.${arrivalSignature},public.fulfillment_emit_shipment_dispatched(uuid) TO upgrade_tracking_owner;
+      GRANT EXECUTE ON FUNCTION ${signature},${withoutTracking} TO upgrade_tracking_caller`);
+    const direct = (shipment: string) => rpc("fulfillment_operator_record_tracking",
+      [`tracking:${shipment}`, shipment, { status: "delivered", rawEvent: { occurredAt: deliveredAt } }, null], client);
+    await client.query("SET LOCAL ROLE upgrade_tracking_caller");
+    expect((await client.query(`SELECT has_column_privilege('public.fulfillment_shipments','delivered_at','UPDATE') AS direct`)).rows)
+      .toEqual([{ direct: false }]);
+    expect(await direct(qualified!.shipment)).toMatchObject({ status: "delivered" });
+    await client.query(`RESET ROLE; ALTER FUNCTION ${signature} OWNER TO upgrade_tracking_owner; SET LOCAL ROLE upgrade_tracking_caller`);
+    expect(await direct(deficient!.shipment)).toMatchObject({ status: "delivered" });
+    await client.query("RESET ROLE");
+    const { shipment, orderId } = delegated!, dispatch = randomUUID(), event = randomUUID();
+    await client.query(`INSERT INTO public.fulfillment_dispatch_refs
+      (id,request_key,shipment_id,order_id,parcel_ref,mode,status,evidence)
+      VALUES($1,$4,$2,$3,$4,'live','created','{"providerRef":"fixture-carrier"}')`, [dispatch, shipment, orderId, event]);
+    await client.query(`INSERT INTO public.shipment_external_refs(shipment_id,ref_role,provider_kind,external_id)
+      VALUES($1,'tracking','fixture-carrier',$2)`, [shipment, event]);
+    await rpc("fulfillment_intake_record_observation", [event, shipment, { eventKey: event, trackingRefs: [],
+      correlation: { fulfillmentRef: shipment }, intake: { occurredAt: deliveredAt, occurrenceKey: event },
+      fact: { providerKind: "fixture-carrier", canonicalStatus: "delivered", occurredAt: deliveredAt,
+        rawEvent: { reference: event }, provenance: { source: "provider_webhook", authority: "provider_asserted" } } }, days(deliveredAt, 0.001)], client);
+    await client.query(`INSERT INTO public.fulfillment_operator_status_evidence
+      (event_key,shipment_id,provider_status,occurred_at,canonical_status,occurrence_key)
+      VALUES($1,$2,'delivered',$3,'delivered',$1)`, [event, shipment, deliveredAt]);
+    await client.query("SET LOCAL ROLE upgrade_tracking_caller");
+    expect(await rpc("fulfillment_intake_record_delivery_without_tracking", [event, dispatch, shipment], client)).toEqual({ readBack: true });
+    await client.query("RESET ROLE");
+    const { rows: gaps } = await client.query(upgradeReportStatements()[3]);
+    expect(gaps).toEqual([deficient!, delegated!].sort((a, b) => a.subscriptionId.localeCompare(b.subscriptionId))
+      .map(f => reportGap(f.subscriptionId, f.shipment)));
+    expect((await client.query("SELECT next_cycle_at FROM public.subscriptions WHERE id=$1", [qualified!.subscriptionId])).rows)
+      .toEqual([{ next_cycle_at: shifted }]);
+  } finally { await client.query("ROLLBACK"); client.release(); }
+}, 30_000);
+
+it.each([true, false])("keeps rewrites outside the report cut (deferred=%s)", async defer => {
+  const f = await renewalPurchase(), shipment = await parcel(f.orderId);
+  await recordArrival(shipment, days(now, 1), runtime);
+  await rpc("subscription_delivery_alignment_set_mode", ["auto_align"], admin);
+  const rewrite = () => admin.query("ALTER TABLE public.fulfillment_shipments ADD COLUMN rewrite_witness timestamptz DEFAULT clock_timestamp()");
+  const listed = [reportGap(f.subscriptionId, shipment)];
+  try {
+    const cut = await readRenewalUpgradeReport(admin, { afterCut: async () => { if (!defer) await rewrite(); } });
+    expect(cut.alignment).toEqual(defer ? listed : []);
+    if (defer) await rewrite();
+    expect((await readRenewalUpgradeReport(admin)).alignment).toEqual(listed);
+  } finally { await admin.query("ALTER TABLE public.fulfillment_shipments DROP COLUMN IF EXISTS rewrite_witness"); }
+}, 30_000);
+
+it.each(["deferred", "raced", "already present"])("fences real OMS replacements through owner repair (%s)", async arm => {
+  const f = await renewalPurchase(), shipment = await parcel(f.orderId), deliveredAt = days(now, 1);
+  const intake = await renewalPurchase(), intakeShipment = await parcel(intake.orderId);
+  await recordArrival(shipment, deliveredAt, runtime);
+  const actor = randomUUID();
+  await admin.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Fixture operator')", [actor]);
+  await rpc("fulfillment_capture_parcel_contact", [shipment, { schemaVersion: 1, source: "contact", revision: 1,
+    recipientName: "Recipient", contactPhone: "+000001", line1: "Fixture street", city: "Example", postalCode: "00000", country: "ZZ",
+    selectedDelivery: { providerKind: "warehouse", deliveryKind: "courier" } }], admin);
+  const replace = () => rpc("commerce_oms_request_replacement_shipment",
+    [`replacement:${shipment}`, f.orderId, "lost", actor, "warehouse", facts.stockSourceKey, {}], runtime);
+  await rpc("subscription_delivery_alignment_set_mode", ["auto_align"], admin);
+  const before = await alignmentState(admin, f.subscriptionId);
+  if (arm === "already present") {
+    await replace();
+    expect((await readRenewalUpgradeReport(admin)).alignment).toEqual([]);
+    await repairAlignment(admin, f.subscriptionId);
+    expect(await alignmentState(admin, f.subscriptionId)).toEqual(before);
+    return;
+  }
+
+  expect((await readRenewalUpgradeReport(admin)).alignment).toEqual([reportGap(f.subscriptionId, shipment)]);
+  const barrier = await admin.connect();
+  let pending: Promise<void> | undefined;
+  try {
+    await barrier.query("BEGIN; SELECT pg_advisory_xact_lock(71642, 1)");
+    pending = repairAlignment(admin, f.subscriptionId, ownerRepairSql(f.subscriptionId).replace(
+      "    PERFORM public.subscription_delivery_alignment_upsert_case(",
+      "    PERFORM pg_advisory_xact_lock(71642, 1);\n    PERFORM public.subscription_delivery_alignment_upsert_case("));
+    void pending.catch(() => {});
+    await expect.poll(async () => (await admin.query(`SELECT EXISTS (
+      SELECT 1 FROM pg_locks WHERE locktype='advisory' AND classid=71642 AND objid=1 AND NOT granted) AS waiting`)).rows,
+    { timeout: 10_000 }).toEqual([{ waiting: true }]);
+    if (arm === "raced") await replace();
+    await recordArrival(intakeShipment, deliveredAt, runtime);
+    await barrier.query("COMMIT");
+    await pending;
+    expect((await readRenewalUpgradeReport(admin)).alignment).toEqual([]);
+    expect(await alignmentState(admin, f.subscriptionId)).toMatchObject({
+      next_cycle_at: new Date(days(deliveredAt, facts.cadenceDays)), cases: [{ state: "aligned" }],
+    });
+    expect((await admin.query("SELECT delivered_at FROM public.fulfillment_shipments WHERE replaces_shipment_id=$1", [shipment])).rows)
+      .toEqual(arm === "raced" ? [{ delivered_at: null }] : []);
+    if (arm === "deferred") await replace();
+  } finally {
+    await barrier.query("ROLLBACK");
+    await pending?.catch(() => {});
+    barrier.release();
+  }
+}, 30_000);
+
+
+it("lists the claimed, reserved, and unknown legacy cohort until reconciled", async () => {
+  await withTemplateUpgrade(async target => {
+    const { owner, db, applyForward } = target, transact = upgradeTransaction(db);
+    const ordinary = await upgradeRenewal(target), reserved = await upgradeRenewal(target, { retained: true });
+    const claim = await ordinary.claim(), reservation = await reserved.claim();
+    await reserveIncumbent(reserved.d, reservation);
+    const legacy = await upgradeRenewal(target, { edited: false });
+    const old = await createPostgresAutomaticRenewalPort(db).buildCycleSnapshots(legacy.d.due);
+    const wire = [automaticRenewalIdentity(old.subscriptionId, old.scheduledAt), automaticRenewalFingerprint(old), old];
+    const legacyId = JSON.parse((await db.query(rawClaim, [...wire, now])).rows[0].result).operationId;
+    await resizeForRenewal(legacy.f, transact);
+
+    const signatures = [
+      "commerce_prepare_subscription_renewal(uuid,uuid,timestamptz)",
+      "subscription_retry_prepare(uuid,text,jsonb,timestamptz)",
+      "payment_provider_attempt_prepare(text,uuid,text,text,text,text,text,jsonb)",
+      "payment_simulator_begin_attempt(text,uuid,text,jsonb,timestamptz)",
+      "commerce_acknowledge_subscription_renewal_attempt(uuid,text,text,timestamptz)",
+    ];
+    const owners = async () => (await owner.query(`SELECT name, pg_get_functiondef(('public.'||name)::regprocedure) AS definition,
+      proacl, proowner FROM unnest($1::text[]) AS name JOIN pg_proc
+      ON pg_proc.oid = ('public.'||name)::regprocedure ORDER BY name`, [signatures])).rows;
+    const predecessor = await owners();
+    expect(predecessor).toHaveLength(signatures.length);
+    const bytes = await frozenOperation(db, claim.operationId);
+    await applyForward();
+    expect(await owners()).toEqual(predecessor);
+    expect((await owner.query(`SELECT column_name, data_type, is_nullable FROM information_schema.columns
+      WHERE table_schema='public' AND table_name='subscription_renewal_upgrade_cohort' ORDER BY ordinal_position`)).rows)
+      .toEqual([{ column_name: "renewal_operation_id", data_type: "uuid", is_nullable: "NO" },
+        { column_name: "unknown_provenance", data_type: "boolean", is_nullable: "NO" }]);
+    expect((await owner.query(`SELECT contype FROM pg_constraint
+      WHERE conrelid='public.subscription_renewal_upgrade_cohort'::regclass AND contype IN ('p','f')`)).rows)
+      .toEqual([{ contype: "p" }]);
+    await expect(db.query("SELECT renewal_operation_id FROM public.subscription_renewal_upgrade_cohort"))
+      .rejects.toMatchObject({ code: "42501" });
+    const before = await allPublicRows(owner);
+    const rows = await renewalUpgradeReport(owner);
+    expect(rows.map(row => row.operation_id)).toEqual([claim.operationId, reservation.operationId, legacyId].sort());
+    expect(rows).toEqual(expect.arrayContaining([
+      reportRow(claim.operationId, ["first_charge"], { operation_state: "claimed" }),
+      reportRow(reservation.operationId, ["first_charge"], { operation_state: "reserved", reservation_state: "held" }),
+      reportRow(legacyId, ["first_charge", "unknown_provenance"], { frozen_amount_minor: 200 }),
+    ]));
+    expect(await allPublicRows(owner)).toEqual(before);
+
+    const takeover = JSON.parse((await db.query(rawClaim, claimWire(ordinary.d, ordinary.snapshot, undefined, later))).rows[0].result);
+    expect(takeover).toMatchObject({ operationId: claim.operationId, acquired: true, claimGeneration: 2 });
+    expect(await frozenOperation(db, claim.operationId)).toEqual(bytes);
+    expect((await owner.query("SELECT renewal_operation_id FROM public.subscription_renewal_upgrade_cohort WHERE renewal_operation_id=$1",
+      [claim.operationId])).rows).toEqual([{ renewal_operation_id: claim.operationId }]);
+    const packet = await captureStore(owner, "renewal-upgrade-source");
+    await withRestoredStore(packet, async restored => {
+      expect(await renewalUpgradeReport(restored.owner)).toEqual(await renewalUpgradeReport(owner));
+    });
+    await refuseUnprepared(ordinary, takeover, later);
+    await rpc("fulfillment_release_subscription_renewal", [reservation.operationId, reservation.claimToken, "upgrade_reconciled", now], db);
+    const legacyReplay = JSON.parse((await db.query(rawClaim, [...wire, now])).rows[0].result);
+    expect(legacyReplay).toMatchObject({ operationId: legacyId, replayed: true });
+    await rpc("fulfillment_release_subscription_renewal", [legacyId, legacyReplay.claimToken, "upgrade_reconciled", now], db);
+    expect(await renewalUpgradeReport(owner)).toEqual([]);
+  });
+}, postgresSetupTimeoutMs);
+
+it("omits a held v1 billing root attached to a v3 occurrence from the upgrade report", async () => {
+  await withTemplateUpgrade(async target => {
+    const { owner, applyForward } = target;
+    const { f, d, claim } = await upgradeRenewal(target);
+    const root = await claim();
+    await reserveIncumbent(d, root);
+    await applyForward();
+    expect((await owner.query(`SELECT o.cycle_snapshot->>'contractVersion' AS wire
+      FROM public.subscription_renewal_operations o JOIN public.subscription_renewal_upgrade_cohort c
+      ON c.renewal_operation_id=o.id WHERE o.id=$1`, [root.operationId])).rows)
+      .toEqual([{ wire: "platform.subscription.renewal.v1" }]);
+    const held = reportRow(root.operationId, ["first_charge"], { operation_state: "reserved", reservation_state: "held" });
+    const cycleKey = randomUUID();
+    await owner.query(`INSERT INTO public.subscription_cycle_occurrences
+      (cycle_key,subscription_id,client_id,original_anchor_at,effective_due_at,cadence_seconds,rail,lifecycle,is_current)
+      VALUES($1,$2,$3,$4,$5,2419200,'v3','active',true)`,
+    [cycleKey, f.subscriptionId, f.clientId, d.due.scheduledAt, days(d.due.scheduledAt, 1)]);
+    expect(await renewalUpgradeReport(owner)).toEqual([held]);
+    await attachRenewalGeneration(owner, cycleKey, root.operationId);
+    expect(await renewalUpgradeReport(owner)).toEqual([]);
+    await selectRenewalGeneration(owner, cycleKey, root.operationId);
+    expect(await renewalUpgradeReport(owner)).toEqual([]);
+  });
+}, postgresSetupTimeoutMs);
+
+it("reports legacy billing with only a shipping reference in the order snapshot", async () => {
+  await withTemplateUpgrade(async target => {
+    const { db, owner, applyForward } = target;
+    const entry = await upgradeRenewal(target, { edited: false });
+    const old = await createPostgresAutomaticRenewalPort(db).buildCycleSnapshots(entry.d.due);
+    const snapshot = { ...old, orderSnapshot: { shippingAddressRef: entry.snapshot.orderSnapshot.shippingAddressRef } };
+    expect(snapshot.orderSnapshot).toEqual({ shippingAddressRef: expect.any(String) });
+    const identity = automaticRenewalIdentity(old.subscriptionId, old.scheduledAt);
+    const op = JSON.parse((await db.query(rawClaim, [identity, automaticRenewalFingerprint(snapshot), snapshot, now])).rows[0].result);
+    expect(op).toMatchObject({ acquired: true });
+    await resizeForRenewal(entry.f, upgradeTransaction(db));
+    await applyForward();
+    expect(await renewalUpgradeReport(owner)).toEqual([reportRow(op.operationId, ["first_charge", "unknown_provenance"], {
+      frozen_amount_minor: 200,
+    })]);
+
+    await reserveIncumbent(entry.d, op);
+    const prepared = await entry.d.input.settlement.prepareRenewal({ operationId: op.operationId, claimToken: op.claimToken, now });
+    expect(await renewalAmounts(db, prepared.orderId)).toEqual([{ order: 200, intent: 200 }]);
+    await mainSettlement(db).recordTerminalOutcome({ operationId: op.operationId,
+      operationFingerprint: op.operationFingerprint, eventKey: `upgrade-refusal:${op.operationId}`,
+      occurredAt: later, outcome: "refused", externalRef: null, reason: "upgrade_reconciled" });
+    await closeOrder(target, prepared.orderId);
+    expect(await renewalUpgradeReport(owner)).toEqual([]);
+  });
+}, postgresSetupTimeoutMs);
+
+it("reports historical billing markers without a usable template version", async () => {
+  await withTemplateUpgrade(async target => {
+    const { db, owner, applyForward } = target;
+    const legacy = createPostgresAutomaticRenewalPort(db);
+    const claims: { operationId: string; claimToken: string }[] = [];
+    for (const markers of [
+      { frozenRevision: "native.purchase-renewal.v1" },
+      { templateSnapshot: { version: "1" } },
+      { templateSnapshot: { version: 2147483648 } },
+    ]) {
+      const entry = await upgradeRenewal(target, { edited: false });
+      const snapshot = { ...await legacy.buildCycleSnapshots(entry.d.due), ...markers };
+      const identity = automaticRenewalIdentity(snapshot.subscriptionId, snapshot.scheduledAt);
+      const op = JSON.parse((await db.query(rawClaim, [identity, automaticRenewalFingerprint(snapshot), snapshot, now])).rows[0].result);
+      expect(op).toMatchObject({ acquired: true });
+      claims.push(op);
+      await resizeForRenewal(entry.f, upgradeTransaction(db));
+    }
+    await applyForward();
+    expect(await renewalUpgradeReport(owner)).toEqual(claims.sort((a, b) => a.operationId.localeCompare(b.operationId))
+      .map(op => reportRow(op.operationId, ["first_charge", "unknown_provenance"], { frozen_amount_minor: 200 })));
+    for (const op of claims) {
+      await rpc("fulfillment_release_subscription_renewal", [op.operationId, op.claimToken, "upgrade_reconciled", now], db);
+    }
+    expect(await renewalUpgradeReport(owner)).toEqual([]);
+  });
+}, postgresSetupTimeoutMs);
+
+async function verifyCaseFreeArrival(owner: Pool, direct: Pool, shipmentId: string, subscriptionId: string) {
+  const requestKey = `verified:${shipmentId}`, deliveredAt = days(at, 35), evidenceRef = `evidence:${shipmentId}`;
+  const cases = () => owner.query("SELECT id FROM public.subscription_delivery_alignment_cases WHERE subscription_id=$1", [subscriptionId]);
+  const due = () => owner.query("SELECT next_cycle_at FROM public.subscriptions WHERE id=$1", [subscriptionId]);
+  expect((await cases()).rows).toEqual([]);
+  const before = (await due()).rows;
+  expect(await rpc("fulfillment_record_alignment_arrival", [requestKey, shipmentId, deliveredAt, evidenceRef], direct))
+    .toEqual({ replayed: false });
+  expect((await owner.query(`SELECT a.shipment_id, a.evidence_ref, a.delivered_at, s.delivered_at AS shipment_delivered_at
+    FROM public.subscription_delivery_alignment_arrivals a
+    JOIN public.fulfillment_shipments s ON s.id=a.shipment_id WHERE a.request_key=$1`, [requestKey])).rows)
+    .toEqual([{ shipment_id: shipmentId, evidence_ref: evidenceRef,
+      delivered_at: new Date(deliveredAt), shipment_delivered_at: new Date(deliveredAt) }]);
+  expect((await cases()).rows).toEqual([]);
+  expect((await due()).rows).toEqual(before);
+}
+
+it("preserves first claims and case-free arrivals for an existing directly granted runtime login", async () => {
+  await withTemplateUpgrade(async target => {
+    const { db, owner } = target;
+    const before = await upgradeRenewal(target, { edited: false });
+    const fresh = await upgradeRenewal(target, { edited: false });
+    const stale = await upgradeRenewal(target);
+    const beforeParcel = await parcel(before.f.orderId, db);
+    const afterParcel = await parcel(fresh.f.orderId, db);
+    const role = "renewal_direct_claim", password = randomUUID();
+    await owner.query(`CREATE ROLE renewal_direct_claim LOGIN PASSWORD '${password}';
+      GRANT USAGE ON SCHEMA public TO renewal_direct_claim;
+      GRANT EXECUTE ON FUNCTION public.${dueClaimSignature},
+        public.${arrivalSignature},
+        public.subscription_renewal_identity(uuid,timestamptz),
+        public.subscription_renewal_operation_response(public.subscription_renewal_operations,boolean,boolean,text) TO renewal_direct_claim;
+      GRANT SELECT,UPDATE ON public.subscriptions TO renewal_direct_claim;
+      GRANT SELECT,INSERT,UPDATE ON public.subscription_renewal_operations TO renewal_direct_claim;
+      GRANT SELECT,INSERT ON public.subscription_delivery_alignment_arrivals TO renewal_direct_claim;
+      GRANT UPDATE (delivered_at,updated_at) ON public.fulfillment_shipments TO renewal_direct_claim;
+      GRANT UPDATE (updated_at) ON public.subscription_delivery_alignment_cases TO renewal_direct_claim;
+      GRANT SELECT ON public.subscription_renewal_terms,public.fulfillment_inventory_reservations,
+        public.subscription_cycles,public.commerce_orders,public.commerce_settlement_intents,
+        public.fulfillment_shipments,public.subscription_delivery_alignment_cases TO renewal_direct_claim`);
+    const url = new URL(loginConnection(target.connectionString, role));
+    url.password = password;
+    const direct = new Pool({ connectionString: url.toString() });
+    try {
+      expect((await direct.query(`SELECT session_user, current_user,
+        pg_has_role(current_user,'service_role','MEMBER') AS service_member`)).rows)
+        .toEqual([{ session_user: role, current_user: role, service_member: false }]);
+      const claim = async (entry: typeof fresh) =>
+        JSON.parse((await direct.query(rawClaim, claimWire(entry.d, entry.snapshot))).rows[0].result);
+      expect(await rpc("subscription_delivery_alignment_get_mode", [], owner)).toBe("off");
+      await verifyCaseFreeArrival(owner, direct, beforeParcel, before.f.subscriptionId);
+      expect(await claim(before)).toMatchObject({ acquired: true });
+      const readAuthority = async () => (await owner.query<{ authority: string }>(`SELECT json_build_array(
+        claim.proacl::text, claim.proowner, claim.prosecdef, claim.provolatile, claim.proconfig,
+        delivery.proacl::text, t.oid, t.tgrelid, t.tgfoid, t.tgenabled, pg_get_triggerdef(t.oid)
+      )::text AS authority
+      FROM pg_trigger t
+      JOIN pg_proc delivery ON delivery.oid=t.tgfoid
+      JOIN pg_proc claim ON claim.oid=$1::regprocedure
+      WHERE t.tgrelid='public.fulfillment_shipments'::regclass
+        AND t.tgname='trg_subscription_delivery_alignment_on_delivery'
+        AND delivery.oid=$2::regprocedure`, [`public.${dueClaimSignature}`, `public.${deliveryTriggerSignature}`])).rows[0]?.authority;
+      const authority = await readAuthority();
+      expect(authority).toBeDefined();
+      await applyTemplateForwardWithCustomGrants(owner);
+      expect(await readAuthority()).toBe(authority);
+      expect(await rpc("subscription_delivery_alignment_get_mode", [], owner)).toBe("off");
+      await verifyCaseFreeArrival(owner, direct, afterParcel, fresh.f.subscriptionId);
+      expect(await claim(fresh)).toMatchObject({ acquired: true });
+      await expect(claim(stale)).rejects.toMatchObject(staleClaim);
+      expect((await db.query("SELECT id FROM public.subscription_renewal_operations WHERE subscription_id=$1",
+        [stale.f.subscriptionId])).rows).toEqual([]);
+    } finally {
+      await direct.end();
+    }
+  });
+}, postgresSetupTimeoutMs);
+
+it("preserves arrival and claim authority for an existing directly granted fulfillment login", async () => {
+  await withTemplateUpgrade(async target => {
+    const { db, owner } = target;
+    const entry = await upgradeRenewal(target, { edited: false });
+    const arrivals: { shipmentId: string; subscriptionId: string }[] = [];
+    for (let i = 0; i < 3; i++) {
+      const { orderId, subscriptionId } = await renewalPurchase(false, target);
+      arrivals.push({ shipmentId: await parcel(orderId, db), subscriptionId });
+    }
+    const role = "renewal_direct_arrival", password = randomUUID();
+    // Model an installation that restricts the claim RPC to its renewal logins.
+    await owner.query(`REVOKE EXECUTE ON FUNCTION public.${dueClaimSignature} FROM PUBLIC;
+      CREATE ROLE renewal_direct_arrival LOGIN PASSWORD '${password}';
+      GRANT USAGE ON SCHEMA public TO renewal_direct_arrival;
+      GRANT EXECUTE ON FUNCTION public.${arrivalSignature} TO renewal_direct_arrival;
+      GRANT SELECT,INSERT ON public.subscription_delivery_alignment_arrivals TO renewal_direct_arrival;
+      GRANT SELECT ON public.fulfillment_shipments,public.commerce_orders,public.subscription_cycles,
+        public.subscriptions,public.subscription_delivery_alignment_cases TO renewal_direct_arrival;
+      GRANT UPDATE (delivered_at,updated_at) ON public.fulfillment_shipments TO renewal_direct_arrival;
+      GRANT UPDATE (updated_at) ON public.subscriptions,public.subscription_delivery_alignment_cases TO renewal_direct_arrival`);
+    const url = new URL(loginConnection(target.connectionString, role));
+    url.password = password;
+    const direct = new Pool({ connectionString: url.toString() });
+    try {
+      expect((await direct.query(`SELECT session_user, current_user,
+        pg_has_role(current_user,'service_role','MEMBER') AS service_member,
+        has_function_privilege('public.subscription_delivery_alignment_get_mode()', 'EXECUTE') AS read_mode`)).rows)
+        .toEqual([{ session_user: role, current_user: role, service_member: false, read_mode: false }]);
+      const arrival = ({ shipmentId, subscriptionId }: (typeof arrivals)[number]) =>
+        verifyCaseFreeArrival(owner, direct, shipmentId, subscriptionId);
+      const readClaimAcl = async () => (await owner.query<{ acl: string | null }>(
+        "SELECT proacl::text AS acl FROM pg_proc WHERE oid=$1::regprocedure", [`public.${dueClaimSignature}`])).rows[0]!.acl;
+      const expectClaimRefused = async () =>
+        expect(direct.query(rawClaim, claimWire(entry.d, entry.snapshot))).rejects.toMatchObject({
+          code: "42501", message: "permission denied for function subscription_claim_due_renewal",
+        });
+      const acl = await Promise.all([deliveryTriggerSignature, arrivalSignature].map(signature => generationAcl(owner, signature)));
+      expect(acl.map(([routine]) => routine.definer)).toEqual([false, false]);
+      expect(await rpc("subscription_delivery_alignment_get_mode", [], owner)).toBe("off");
+      await arrival(arrivals[0]!);
+      const claimAcl = await readClaimAcl();
+      await expectClaimRefused();
+      await applyTemplateForwardWithCustomGrants(owner);
+      expect(await Promise.all([deliveryTriggerSignature, arrivalSignature].map(signature => generationAcl(owner, signature))))
+        .toEqual(acl);
+      await arrival(arrivals[1]!);
+      await expectClaimRefused();
+      expect(await readClaimAcl()).toBe(claimAcl);
+
+      // A mode reader alone still lacks the fallback's other capabilities.
+      await owner.query(`GRANT EXECUTE ON FUNCTION public.subscription_delivery_alignment_get_mode() TO renewal_direct_arrival;
+        GRANT SELECT ON public.subscription_delivery_alignment_control TO renewal_direct_arrival`);
+      await rpc("subscription_delivery_alignment_set_mode", ["auto_align"], owner);
+      expect(await rpc("subscription_delivery_alignment_get_mode", [], direct)).toBe("auto_align");
+      await arrival(arrivals[2]!);
+      expect((await readRenewalUpgradeReport(owner)).alignment).toEqual(arrivals
+        .sort((one, two) => one.subscriptionId.localeCompare(two.subscriptionId))
+        .map(({ subscriptionId, shipmentId }) => reportGap(subscriptionId, shipmentId, { occupying_operation_id: null })));
+    } finally {
+      await direct.end();
+    }
+  });
+}, postgresSetupTimeoutMs);
+
+
+it("keeps occupied gaps visible and repairs only after exact owner disposition", async () => {
+  await withTemplateUpgrade(async target => {
+    const { db, owner, applyForward } = target;
+    const entry = await upgradeRenewal(target, { edited: false }), prepared = await upgradeRenewal(target, { edited: false });
+    const { f, d, snapshot } = entry, shipment = await parcel(f.orderId, db), second = await parcel(prepared.f.orderId, db);
+    const deliveredAt = days(d.due.scheduledAt, 1), shifted = days(deliveredAt, facts.cadenceDays);
+    // The incumbent case-free arrival leaves the due date alone.
+    await recordArrival(shipment, deliveredAt, db);
+    await recordArrival(second, deliveredAt, db);
+    const op = await entry.claim(), competing = await prepareIncumbent(prepared);
+    const frozen = await frozenOperation(db, op.operationId);
+    await applyForward();
+    await rpc("subscription_delivery_alignment_set_mode", ["auto_align"], owner);
+    const expected = (state: string) => [
+      reportGap(f.subscriptionId, shipment, { occupying_operation_id: op.operationId, occupying_operation_state: state }),
+      reportGap(prepared.f.subscriptionId, second, { occupying_operation_id: competing.op.operationId, successor_cycle_id: competing.prepared.cycleId }),
+    ];
+    const report = await readRenewalUpgradeReport(owner);
+    expect(report.operations).toEqual([]);
+    expect(report.alignment).toHaveLength(2);
+    expect(report.alignment).toEqual(expect.arrayContaining(expected("claimed")));
+    for (const id of [f.subscriptionId, prepared.f.subscriptionId]) {
+      const before = await alignmentState(owner, id);
+      await repairAlignment(owner, id);
+      expect(await alignmentState(owner, id)).toEqual(before);
+    }
+    await reserveIncumbent(d, op);
+    const reserved = await alignmentState(owner, f.subscriptionId);
+    expect((await readRenewalUpgradeReport(owner)).alignment).toEqual(expect.arrayContaining(expected("reserved")));
+    await repairAlignment(owner, f.subscriptionId);
+    expect(await alignmentState(owner, f.subscriptionId)).toEqual(reserved);
+    const takeover = JSON.parse((await db.query(rawClaim, claimWire(d, snapshot, undefined, later))).rows[0].result);
+    expect(takeover).toMatchObject({ operationId: op.operationId, acquired: true });
+    await rpc("fulfillment_release_subscription_renewal", [op.operationId, takeover.claimToken, "upgrade_reconciled", later], db);
+    expect((await readRenewalUpgradeReport(owner)).alignment).toEqual(expect.arrayContaining(expected("refused")));
+    await repairAlignment(owner, f.subscriptionId);
+    expect(await frozenOperation(db, op.operationId)).toEqual(frozen);
+    expect((await readRenewalUpgradeReport(owner)).alignment).toEqual([expected("refused")[1]]);
+    await closeUnsent(competing, target);
+    await closeWaitingRetry(db, competing, competing.op.operationId, later);
+    const tick = binding(d, () => deliveredAt, upgradeTransaction(db), db);
+    expect(await tick.services.run()).toMatchObject({ renewals: [] });
+    expect(await binding(d, () => shifted, upgradeTransaction(db), db).services.run())
+      .toMatchObject({ renewals: [{ status: "succeeded" }] });
+    expect(d.execute.mock.calls.map(([charge]) => charge.amountMinor)).toEqual([200]);
+  });
+}, postgresSetupTimeoutMs);
+
+it.each(["READ COMMITTED", "REPEATABLE READ"])("requires fresh arrival snapshots for simultaneous split delivery (%s)", async isolation => {
+  const f = await renewalPurchase(), d = await deps(f.subscriptionId, "succeeded"), original = await parcel(f.orderId);
+  const { rows: [{ id: first }, { id: second }] } = await admin.query(`INSERT INTO public.fulfillment_shipments
+    (order_id,port_key,provider_type,create_idempotency_key,sequence_no,replaces_shipment_id,replacement_reason)
+    VALUES($1,'g7-parcels','3pl',$2,1,$4,'lost'),($1,'g7-parcels','3pl',$3,2,$4,'lost') RETURNING id`,
+  [f.orderId, randomUUID(), randomUUID(), original]);
+  const deliveredAt = days(d.due.scheduledAt, 1), shifted = days(deliveredAt, facts.cadenceDays);
+  await rpc("subscription_delivery_alignment_set_mode", ["auto_align"], admin);
+  const one = await runtime.connect(), two = await runtime.connect();
+  const update = "UPDATE public.fulfillment_shipments SET delivered_at=$2 WHERE id=$1";
+  let waiting: Promise<unknown> | undefined;
+  try {
+    await one.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+    const { rows: [{ pid }] } = await one.query("SELECT pg_backend_pid() AS pid");
+    await one.query(update, [first, days(deliveredAt, -0.5)]);
+    await two.query(`BEGIN ISOLATION LEVEL ${isolation}`);
+    await two.query("SELECT pg_current_snapshot()");
+    waiting = two.query(update, [second, deliveredAt]);
+    void waiting.catch(() => {});
+    await waitForSubscriptionLock(admin, pid);
+    expect((await readRenewalUpgradeReport(admin)).alignment).toEqual([]);
+    await one.query("COMMIT");
+    await waiting;
+    await two.query("COMMIT");
+    const qualified = isolation === "READ COMMITTED";
+    expect(await alignmentState(admin, f.subscriptionId)).toMatchObject({
+      next_cycle_at: new Date(qualified ? shifted : d.due.scheduledAt),
+    });
+    expect((await readRenewalUpgradeReport(admin)).alignment).toEqual(qualified ? [] : [reportGap(f.subscriptionId, second)]);
+    await binding(d, () => deliveredAt).services.run();
+    expect(d.execute.mock.calls.map(([charge]) => charge.amountMinor)).toEqual(qualified ? [] : [200]);
+  } finally {
+    await one.query("ROLLBACK");
+    await waiting?.catch(() => {});
+    await two.query("ROLLBACK");
+    one.release();
+    two.release();
+  }
+}, 30_000);

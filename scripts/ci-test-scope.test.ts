@@ -348,14 +348,21 @@ describe('conservative tooling scope', () => {
       'tests/postgres/neutralStoreRecovery.test.ts',
       'tests/postgres/neutralStoreUuid.test.ts',
     ];
+    const renewalPgSuites = [
+      'tests/postgres/subscriptionPublicRenewal.test.ts',
+      'tests/postgres/subscriptionPublicRenewalUpgradeAdmission.test.ts',
+      'tests/postgres/subscriptionPublicRenewalUpgradeRecovery.test.ts',
+    ];
     const srcPgSuites = [
       'tests/postgres/accountSupportComposition.test.ts',
       'tests/postgres/acquisitionAdmission.test.ts',
       'tests/postgres/connectedStoreTransfer.test.ts',
       'tests/postgres/customerAccountMutations.test.ts',
       'tests/postgres/customerSavedAddresses.test.ts',
-      'tests/postgres/subscriptionPublicRenewal.test.ts',
+      ...renewalPgSuites,
     ];
+    const renewalCasesExcluded = excludedToolingTests(['tests/postgres/subscriptionPublicRenewalCases.ts']);
+    for (const suite of renewalPgSuites) expect(renewalCasesExcluded).not.toContain(suite);
     const scopedPgSuites = all.filter(test => test.startsWith('tests/postgres/'));
     expect(scopedPgSuites.length).toBeGreaterThanOrEqual(272);
 
@@ -432,6 +439,15 @@ describe('conservative tooling scope', () => {
     const customizeStarterDoc = excludedToolingTests(['packages/core/docs/guide/how-to/build/customize-the-starter.md']);
     expect(customizeStarterDoc).not.toContain('tests/postgres/catalogStorefrontPage.test.ts');
     expect(customizeStarterDoc).toContain('tests/postgres/catalogPublication.test.ts');
+  });
+  it('keeps the publication assignment suite always eligible and retains quote tests on recipe edits', () => {
+    const assignmentSuite = 'tests/postgres/catalogPublicationTaxAssignments.test.ts';
+    const quoteSuite = 'tests/postgres/commerceQuoteV2.test.ts';
+    const unrelated = excludedToolingTests(['docs/platform/README.md']);
+    expect(unrelated).not.toContain(assignmentSuite);
+    expect(unrelated).toContain(quoteSuite);
+    const recipe = excludedToolingTests(['packages/core/docs/guide/how-to/build/quote-prices.md']);
+    expect(recipe).not.toContain(quoteSuite);
   });
   it('runs every declared test when any of its declared inputs changes', () => {
     for (const [test, inputs] of Object.entries(TOOLING_INPUTS)) {

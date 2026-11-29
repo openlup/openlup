@@ -42,13 +42,13 @@ export function privacyRefusalDetails(error: PrivacyRefusal) {
   return { privacyCode: error.code, ...projectedFacts.get(error) };
 }
 
-export function nativePrivacyUnavailable(cause: unknown): PrivacyRefusal {
-  return governedRefusal("PRIVACY_ASSESSMENT_UNAVAILABLE", {
-    observed: "Native privacy prerequisites could not be verified.",
-    cause: "The native store or its installed declaration or receipt evidence is unavailable or invalid.",
-    fix: "Check the native handler and store binding, driver, connection and TLS, and CONNECT, schema USAGE and EXECUTE privileges. Ask the installation owner to recover the exact declared catalogue and its approved migration history or the original verified receipt evidence, as applicable.",
-    recheck: "Retry the original request.",
-  }, cause);
+export function nativePrivacyUnavailable(cause: unknown, facts: PrivacyRefusalFacts = {
+  observed: "Native privacy prerequisites could not be verified.",
+  cause: "The native store or its installed declaration or receipt evidence is unavailable or invalid.",
+  fix: "Check the native handler and store binding, driver, connection and TLS, and CONNECT, schema USAGE and EXECUTE privileges. Ask the installation owner to recover the exact declared catalogue and its approved migration history or the original verified receipt evidence, as applicable.",
+  recheck: "Retry the original request.",
+}): PrivacyRefusal {
+  return governedRefusal("PRIVACY_ASSESSMENT_UNAVAILABLE", facts, cause);
 }
 
 export function missingPrivacyContributors(ids: readonly string[], installed: boolean): PrivacyRefusal {
@@ -71,7 +71,15 @@ export function incompletePrivacyReceiptCoverage(ids: readonly string[]): Privac
   });
 }
 
-export function unverifiedPrivacyReconciliationApproval(): PrivacyRefusal {
+export function unverifiedPrivacyReconciliationApproval(reason: "binding" | "disposition" = "binding"): PrivacyRefusal {
+  if (reason === "disposition") {
+    return governedRefusal("PRIVACY_RECONCILIATION_APPROVAL_UNVERIFIED", {
+      observed: "The contributor's reconciliation disposition could not be verified.",
+      cause: "The disposition is malformed, does not match the registered contributor, or contains an unresolved obligation.",
+      fix: "Correct the contributor's result to match its registration and settle unresolved obligations through their owners.",
+      recheck: "Retry with the same verified approval binding, then replay the original subject and idempotency key.",
+    });
+  }
   return governedRefusal("PRIVACY_RECONCILIATION_APPROVAL_UNVERIFIED", {
     observed: "The approval reference could not be bound to this erasure and owner.",
     cause: "The receipt or contributor is outside this installation's declared scope, or the pair and reference are already bound differently.",

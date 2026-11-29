@@ -10,6 +10,7 @@ import { runLocalJourney, runLocalOidc } from "./m14RecipeJourneys.mjs";
 import { rdsControlRoles, runRdsRecipe } from "./m14RdsRecipe.mjs";
 import { OIDC_IMAGE } from "./runOidcIdentityConformance.mjs";
 import { isIP } from "node:net";
+import { readToolchainPins, toolchainVersionError } from "../../scripts/local-toolchain.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const modes = ["installer-managed", "operator-provisioned", "schema"];
@@ -18,6 +19,7 @@ const targets = ["self-host", "neon", "rds", "s3", "hosted-oidc", "hosted-node"]
 export const hostedS3WorkerEnvironment = Object.freeze({ AWS_CONFIG_FILE: "/dev/null", AWS_SHARED_CREDENTIALS_FILE: "/dev/null" });
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const refuse = code => { throw new Error(code); };
+class RecipeToolchainError extends Error {}
 const git = args => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const npmVersion = () => execFileSync(process.execPath,
   [realpathSync(resolve(dirname(process.execPath), "npm")), "--version"], { encoding: "utf8" }).trim();
@@ -292,7 +294,10 @@ async function executeHostedNode(config, receipt) {
 export async function main(args = process.argv.slice(2)) {
   if (args.length !== 6 || args[0] !== "--target" || args[2] !== "--credentials" || args[4] !== "--receipt" || !targets.includes(args[1])) refuse("usage: --target self-host|neon|rds|s3|hosted-oidc|hosted-node --credentials /external/file.json --receipt /new/receipt.json");
   const [, target, , credentials, , destination] = args;
-  if (process.versions.node !== "24.21.0" || npmVersion() !== "11.19.0") refuse("pinned_tools_required");
+  const pins = readToolchainPins(root);
+  const toolchainError = toolchainVersionError("Node", pins.node, process.versions.node)
+    ?? toolchainVersionError("npm", pins.npm, npmVersion());
+  if (toolchainError) throw new RecipeToolchainError(toolchainError);
   const config = loadCredentials(credentials, target); // Refuse bad declarations before spawning or connecting.
   const workerTmp = resolve(root, ".context/scratch/m14-10r-tmp");
   if (target === "rds") mkdirSync(workerTmp, { recursive: true, mode: 0o700 });
@@ -434,5 +439,9 @@ if (process.argv[2] === "--worker" && typeof process.send === "function") {
       ? "Hosted RDS PG16 recipe receipt (single synthetic instance): PASS; transfer/recovery pending owner 10P"
     : receipt.status === "PASS_HOSTED_OIDC" ? "Hosted OIDC recipe receipt: PASS; other recipe sections remain pending"
       : "Recipe conformance initial phases: passed; later sections pending"); })
-    .catch(() => { console.error("Recipe conformance refused or failed; credential-bearing details suppressed. Check the redacted receipt, target declaration, private external file, fresh PG16 clusters, TLS, built dependencies and cached image/browser prerequisites."); process.exitCode = 1; });
+    .catch(error => {
+      console.error(error instanceof RecipeToolchainError ? error.message
+        : "Recipe conformance refused or failed; credential-bearing details suppressed. Check the redacted receipt, target declaration, private external file, fresh PG16 clusters, TLS, built dependencies and cached image/browser prerequisites.");
+      process.exitCode = 1;
+    });
 }
