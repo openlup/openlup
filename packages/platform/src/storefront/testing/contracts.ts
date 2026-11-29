@@ -171,8 +171,9 @@ export type StorefrontObserver = {
  *   `width()` the viewport width in CSS pixels, or `null`.
  * - `find` scrolls the first match into view when it is not already shown in
  *   full and measures it, or resolves
- *   `null` when none appeared within `timeoutMs`; every scroll position is
- *   restored afterwards, instantly whatever the page's `scroll-behavior`. An
+ *   `null` when none appeared within `timeoutMs` (one already attached has
+ *   appeared, so `timeoutMs: 0` checks for an attached match now); every
+ *   scroll position is restored afterwards, instantly whatever the page's `scroll-behavior`. An
  *   anchor is visible when its box is non-zero; the buyer can bring it into
  *   view (judged before anything moves, from the anchor outward: a scroller the
  *   buyer can scroll brings its content into its range, while a locked one,
@@ -189,7 +190,13 @@ export type StorefrontObserver = {
  *   than `inset()` lies on the way). Where the browser has `checkVisibility`,
  *   its answer also counts, so content of a closed `details` element or a
  *   `content-visibility: hidden` section is hidden. An anchor inside a shadow
- *   root is measured as covered (a stated limit).
+ *   root is measured as covered (a stated limit). `fillable` is what a
+ *   browser's own fill or tick waits for: a non-empty box, a computed
+ *   `visibility` of `visible`, and no `display: none` or `hidden` attribute up
+ *   the tree; opacity is not judged, so a styled zero-opacity checkbox is
+ *   fillable though not visible. The runner acts on a field it finds only when
+ *   it is fillable; a handle that omits it is judged by a non-empty box and
+ *   `hidden`.
  * - `anchors(locators)` lists the visible `state:<value>` and
  *   `action:<value>` anchors, sorted; `locators` maps such a name to a custom
  *   CSS locator that replaces its attribute anchor.
@@ -263,6 +270,7 @@ export type PageHandle = {
     hidden: boolean;
     transparent: boolean;
     coveredAtCentre: boolean;
+    fillable?: boolean;
   } | null>;
   anchors(locators?: Readonly<Record<string, string>>): Promise<string[]>;
   perform(target: StorefrontPageTarget, options: { readonly timeoutMs: number }): Promise<boolean>;

@@ -5,7 +5,7 @@ import { clientStorage } from "../../../src/storefront/testing/clientStorage.js"
 
 type Decision = "pass" | "withhold" | "block";
 type FakeRequest = { method(): string; url(): string; headers(): Record<string, string>; redirectedFrom(): FakeRequest | null };
-type Measured = { attributes: (string | null)[]; width: number; height: number; insideScrollArea: boolean; hidden: boolean; transparent: boolean; coveredAtCentre: boolean };
+type Measured = { attributes: (string | null)[]; width: number; height: number; insideScrollArea: boolean; hidden: boolean; transparent: boolean; coveredAtCentre: boolean; fillable?: boolean };
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 const timeoutError = () => Object.assign(new Error("Timeout exceeded."), { name: "TimeoutError" });
@@ -18,11 +18,12 @@ const shown: Measured = { attributes: [], width: 120, height: 40, insideScrollAr
  * when the test releases it. `context` gives the page a browser context with
  * both `setStorageState` and `clearCookies` (`full`), `clearCookies` only, or
  * neither; the `:root` locator's `evaluateAll` answers `documentOrigin`
- * (default the shop's origin).
+ * (default the shop's origin). With `shortWaitsTimeOut`, as in Playwright, a
+ * `waitFor` bounded at 1 ms times out even when the element is attached.
  */
 function fakePage(state: {
   url?: string; viewport?: { width: number; height: number } | null; elements?: Record<string, Measured[]>; disabled?: Set<string>;
-  context?: "full" | "cookies" | "neither"; documentOrigin?: string;
+  context?: "full" | "cookies" | "neither"; documentOrigin?: string; shortWaitsTimeOut?: boolean;
 } = {}) {
   const log: string[] = [];
   const listeners = new Map<string, Set<(request: FakeRequest) => void>>();
@@ -35,7 +36,7 @@ function fakePage(state: {
     first: () => locator(selector, true),
     async waitFor(options: { state: "attached"; timeout: number }) {
       log.push(`waitFor ${selector} ${options.state} ${options.timeout}`);
-      if (!elements[selector]?.length) throw timeoutError();
+      if (!elements[selector]?.length || (state.shortWaitsTimeOut === true && options.timeout <= 1)) throw timeoutError();
     },
     async evaluateAll(pageFunction: unknown, arg: unknown) {
       log.push(`evaluateAll ${selector} ${JSON.stringify(arg)}`);
@@ -293,7 +294,28 @@ describe("createPageHandle over a recording page (H1)", () => {
       "waitFor [data-openlup-state=\"paid\"] attached 500", "evaluateAll [data-openlup-state=\"paid\"] []",
       "waitFor #pay attached 500", "evaluateAll #pay []",
       "waitFor [data-openlup-field=\"a\\\"b\\\\c\"] attached 500", "evaluateAll [data-openlup-field=\"a\\\"b\\\\c\"] []",
-      "waitFor [data-openlup-action=\"absent\"] attached 20",
+      "waitFor [data-openlup-action=\"absent\"] attached 20", "evaluateAll [data-openlup-action=\"absent\"] []",
+    ]);
+  });
+
+  it("finds, performs and fills an anchor attached when the bound ends, 0 included, though the page's own wait timed out", async () => {
+    const fake = fakePage({ shortWaitsTimeOut: true, elements: { "#field": [shown], "#terms": [shown], "#go": [shown], "#hidden": [{ ...shown, hidden: true }] } });
+    const handle = createPageHandle(fake.page);
+    expect(await handle.find({ locator: "#field" }, { timeoutMs: 0 })).toEqual({
+      width: 120, height: 40, insideScrollArea: true, hidden: false, transparent: false, coveredAtCentre: false,
+    });
+    expect(await handle.find({ locator: "#field" }, { timeoutMs: 1 })).not.toBeNull();
+    expect(await handle.find({ locator: "#absent" }, { timeoutMs: 0 })).toBeNull();
+    // An attached but hidden match is measured too, not reported absent: the runner reads `hidden` and ends anchor_hidden.
+    expect(await handle.find({ locator: "#hidden" }, { timeoutMs: 0 })).toMatchObject({ hidden: true });
+    expect(await handle.perform({ locator: "#go" }, { timeoutMs: 0 })).toBe(true);
+    expect(await handle.fill({ locator: "#field" }, "Test", { timeoutMs: 0 })).toBe(true);
+    expect(await handle.fill({ locator: "#terms" }, true, { timeoutMs: 1 })).toBe(true);
+    expect(await handle.perform({ locator: "#absent" }, { timeoutMs: 0 })).toBe(false);
+    expect(await handle.fill({ locator: "#absent" }, "x", { timeoutMs: 0 })).toBe(false);
+    expect(fake.log.slice(0, 2)).toEqual(["waitFor #field attached 1", "evaluateAll #field []"]);
+    expect(fake.log.filter((line) => /^(?:click|fill|blur|setChecked)/.test(line))).toEqual([
+      "click #go 1", "fill #field Test 1", "blur #field 1", "setChecked #terms true 1",
     ]);
   });
 
@@ -469,7 +491,8 @@ function fakeDocument(styles: { root?: Record<string, string>; body?: Record<str
 function visibilityCases() {
   const { view, element, body, scrolls } = fakeDocument();
   const box = (top: number, left = 10) => ({ left, top, width: 120, height: 40 });
-  const result = (over: Partial<Measured> = {}): Measured => ({ ...shown, ...over });
+  // Measured in the browser, `fillable` is always present: what a fill waits for, without judging opacity.
+  const result = (over: Partial<Measured> = {}): Measured => ({ ...shown, fillable: true, ...over });
   const visible = element(box(10), { parent: body });
   const displayNone = element({ left: 0, top: 0, width: 0, height: 0 }, { parent: body, style: { display: "none" } });
   const visibilityHidden = element(box(110), { parent: body, style: { visibility: "hidden" } });
@@ -509,10 +532,11 @@ function visibilityCases() {
     view, carousel, list, scrolls,
     cases: [
       ["visible", visible, result()],
-      ["display none", displayNone, result({ width: 0, height: 0, hidden: true, coveredAtCentre: true })],
-      ["visibility hidden", visibilityHidden, result({ hidden: true })],
+      ["display none", displayNone, result({ width: 0, height: 0, hidden: true, coveredAtCentre: true, fillable: false })],
+      ["visibility hidden", visibilityHidden, result({ hidden: true, fillable: false })],
+      // A styled zero-opacity input: the buyer cannot see it, but a fill can set it.
       ["opacity 0 on an ancestor", transparentChild, result({ transparent: true })],
-      ["hidden attribute", hiddenAttribute, result({ hidden: true })],
+      ["hidden attribute", hiddenAttribute, result({ hidden: true, fillable: false })],
       ["below the fold, visible after scrolling", belowFold, result()],
       ["outside the scroll area", outside, result({ insideScrollArea: false, coveredAtCentre: true })],
       ["covered by an overlay", covered, result({ coveredAtCentre: true })],
@@ -655,7 +679,7 @@ describe("the visibility function is self-contained (H3)", () => {
   ] as const)("treats an anchor below the fold under %s as reachable only when the buyer can scroll the viewport", async (_name, styles, reachable) => {
     const { view, element, body } = fakeDocument(styles);
     const belowFold = element({ left: 10, top: 2500, width: 120, height: 40 }, { parent: body });
-    expect(await rebuilt([belowFold as unknown as Element], [])).toEqual([{ ...shown, insideScrollArea: reachable }]);
+    expect(await rebuilt([belowFold as unknown as Element], [])).toEqual([{ ...shown, fillable: true, insideScrollArea: reachable }]);
     expect([view.scrollX, view.scrollY], "the window scroll position is restored").toEqual([0, 0]);
   });
 
@@ -666,7 +690,7 @@ describe("the visibility function is self-contained (H3)", () => {
   ] as const)("keeps an anchor already in view reachable under %s, moving nothing", async (_name, styles, box) => {
     const { view, element, body, scrolls } = fakeDocument(styles);
     const anchor = element(box, { parent: body });
-    expect(await rebuilt([anchor as unknown as Element], [])).toEqual([{ ...shown, width: box.width, height: box.height }]);
+    expect(await rebuilt([anchor as unknown as Element], [])).toEqual([{ ...shown, fillable: true, width: box.width, height: box.height }]);
     expect([view.scrollX, view.scrollY]).toEqual([0, 0]);
     expect(scrolls.filter((call) => !call.endsWith(" instant"))).toEqual([]);
   });
@@ -692,21 +716,36 @@ describe("the visibility function is self-contained (H3)", () => {
   ] as const)("reaches an anchor an inner scroller the buyer can scroll brings into view, under %s", async (_name, build, styles) => {
     const doc = fakeDocument(styles);
     const anchor = build(doc);
-    expect(await rebuilt([anchor as unknown as Element], [])).toEqual([{ ...shown }]);
+    expect(await rebuilt([anchor as unknown as Element], [])).toEqual([{ ...shown, fillable: true }]);
     expect([doc.view.scrollX, doc.view.scrollY]).toEqual([0, 0]);
   });
 
-  it("asks the browser's own rendering check where there is one, and counts a failed check as hidden", async () => {
+  it("makes a boxed field under content-visibility: hidden unfillable when the browser's CSS visibility check fails", async () => {
     const { element, body } = fakeDocument();
     const asked: unknown[] = [];
-    const rendered = Object.assign(element({ left: 10, top: 10, width: 120, height: 40 }, { parent: body }), {
-      checkVisibility: (options: unknown) => { asked.push(options); return true; },
-    });
-    const notRendered = Object.assign(element({ left: 10, top: 60, width: 120, height: 40 }, { parent: body }), {
+    const section = element({ left: 10, top: 10, width: 120, height: 40 }, { parent: body, style: { contentVisibility: "hidden" } });
+    const field = Object.assign(element({ left: 10, top: 10, width: 120, height: 40 }, { parent: section, style: { visibility: "visible" } }), {
       checkVisibility: (options: unknown) => { asked.push(options); return false; },
     });
-    expect(await rebuilt([rendered, notRendered] as unknown as Element[], [])).toEqual([{ ...shown }, { ...shown, hidden: true }]);
-    expect(asked).toEqual(Array(2).fill({ checkOpacity: true, checkVisibilityCSS: true, contentVisibilityAuto: true }));
+    expect(await rebuilt([field] as unknown as Element[], [])).toEqual([{ ...shown, hidden: true, fillable: false }]);
+    expect(asked).toEqual([
+      { checkOpacity: true, checkVisibilityCSS: true, contentVisibilityAuto: true },
+      { checkVisibilityCSS: true },
+    ]);
+  });
+
+  it("keeps an opacity-zero field fillable when only the opacity rendering check fails", async () => {
+    const { element, body } = fakeDocument();
+    const parent = element({ left: 10, top: 10, width: 120, height: 40 }, { parent: body, style: { opacity: "0" } });
+    const asked: unknown[] = [];
+    const field = Object.assign(element({ left: 10, top: 10, width: 120, height: 40 }, { parent }), {
+      checkVisibility: (options: { checkOpacity?: boolean }) => { asked.push(options); return options.checkOpacity !== true; },
+    });
+    expect(await rebuilt([field] as unknown as Element[], [])).toEqual([{ ...shown, hidden: true, transparent: true, fillable: true }]);
+    expect(asked).toEqual([
+      { checkOpacity: true, checkVisibilityCSS: true, contentVisibilityAuto: true },
+      { checkVisibilityCSS: true },
+    ]);
   });
 
   it("measures a batch in order and reads the requested attributes", async () => {

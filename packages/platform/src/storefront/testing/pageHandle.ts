@@ -87,8 +87,8 @@ function pathOf(url: string): string {
 
 const isWebOrigin = (origin: string) => origin.startsWith("http://") || origin.startsWith("https://");
 
-/** Waits for the first match to be attached; `false` when none appeared in time. */
-async function appeared(locator: StructuralLocator, timeout: number): Promise<boolean> {
+/** Waits for the first match to be attached; `false` when the page's wait timed out. */
+async function waited(locator: StructuralLocator, timeout: number): Promise<boolean> {
   try {
     await locator.waitFor({ state: "attached", timeout });
     return true;
@@ -96,6 +96,14 @@ async function appeared(locator: StructuralLocator, timeout: number): Promise<bo
     if (error instanceof Error && error.name === "TimeoutError") return false;
     throw error;
   }
+}
+
+/**
+ * Whether the first match is attached when the bound ends. A Playwright wait bounded below one look at the page
+ * (0 is raised to 1 ms) times out even for an element already attached, so a timed-out wait reads the page once more.
+ */
+async function appeared(locator: StructuralLocator, timeout: number): Promise<boolean> {
+  return await waited(locator, timeout) || (await locator.evaluateAll(anchorVisibility, [])).length > 0;
 }
 
 /**
@@ -126,8 +134,12 @@ async function appeared(locator: StructuralLocator, timeout: number): Promise<bo
  * `withhold` is `fetch()` then `abort()`: the request reaches the server, its
  * response is discarded and the page sees a failure. `block` is `abort()`. All
  * waiting uses the page's own `waitFor` and `waitForTimeout`; the handle reads
- * no clock. Anchor visibility is measured in the page by one self-contained
- * function.
+ * no clock. `find`, `perform` and `fill` count a target attached when their
+ * bound ends as appeared: a `waitFor` that timed out is followed by one read of
+ * the page, so a bound of 0 checks for an element attached now. `perform` and
+ * `fill` then act within the same bound and reject with the page's timeout
+ * error when they cannot. Anchor visibility is measured in the page by one
+ * self-contained function.
  *
  * @experimental
  */
@@ -151,7 +163,8 @@ export function createPageHandle(page: StructuralPage, options: { readonly origi
 
   const measureFirst = async (target: Target, timeoutMs: number) => {
     const first = page.locator(selectorOf(target)).first();
-    if (!(await appeared(first, bound(timeoutMs)))) return null;
+    // A timed-out wait still measures: an element attached when the bound ends was found.
+    await waited(first, bound(timeoutMs));
     const [measurement] = await first.evaluateAll(anchorVisibility, []);
     return measurement ?? null;
   };
@@ -191,8 +204,8 @@ export function createPageHandle(page: StructuralPage, options: { readonly origi
     async find(target, { timeoutMs }) {
       const measurement = await measureFirst(target, timeoutMs);
       if (measurement === null) return null;
-      const { width, height, insideScrollArea, hidden, transparent, coveredAtCentre } = measurement;
-      return { width, height, insideScrollArea, hidden, transparent, coveredAtCentre };
+      const { width, height, insideScrollArea, hidden, transparent, coveredAtCentre, fillable } = measurement;
+      return { width, height, insideScrollArea, hidden, transparent, coveredAtCentre, fillable };
     },
     async anchors(locators = {}) {
       const { state, action } = storefrontAnchor.attribute;

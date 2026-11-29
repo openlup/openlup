@@ -296,6 +296,53 @@ test('page handle: lists only visible anchors, with custom locators replacing at
 });
 
 
+// The runner looks the e-mail field up with timeoutMs and every other field with quietMs once the e-mail is there; a
+// lookup bounded at 0 (raised to 1 ms) is a presence check. Playwright's own wait times out within 1 ms even for an
+// element already attached, so the handle reads the page again when its wait ends.
+test('page handle: an anchor already attached is found with any bound, 0 included, and filled with the runner\'s bound', async ({ page }) => {
+  await page.setContent(`<!doctype html><html><head><meta charset="utf-8"></head><body><form>
+    <input data-openlup-field="email"><input data-openlup-field="first_name">
+    <label><input type="checkbox" data-openlup-field="terms_accepted"> Terms</label>
+    <input data-openlup-field="phone_hidden" style="display: none">
+  </form></body></html>`);
+  const handle = createPageHandle(page);
+  for (const field of ['email', 'first_name', 'terms_accepted']) {
+    for (const timeoutMs of [0, 1]) {
+      expect(await handle.find({ attribute: 'field', value: field }, { timeoutMs }), `field:${field} within ${timeoutMs} ms`).not.toBeNull();
+    }
+  }
+  expect(await handle.find({ attribute: 'field', value: 'phone' }, { timeoutMs: 0 })).toBeNull();
+  // An attached but hidden field is measured as hidden, not reported absent: the runner ends such a field anchor_hidden.
+  expect(await handle.find({ attribute: 'field', value: 'phone_hidden' }, { timeoutMs: 0 })).toMatchObject({ hidden: true, fillable: false });
+  expect(await handle.fill({ attribute: 'field', value: 'phone' }, '+15550100', { timeoutMs: 0 })).toBe(false);
+  // The runner's defaults: the e-mail within 10 000 ms, every other field within the 3 000 ms quiet window.
+  expect(await handle.fill({ attribute: 'field', value: 'email' }, 'buyer@example.test', { timeoutMs: 10_000 })).toBe(true);
+  expect(await handle.fill({ attribute: 'field', value: 'first_name' }, 'Test', { timeoutMs: 3_000 })).toBe(true);
+  expect(await handle.fill({ attribute: 'field', value: 'terms_accepted' }, true, { timeoutMs: 3_000 })).toBe(true);
+  expect(await page.evaluate(() => [...document.querySelectorAll<HTMLInputElement>('input:not([style])')].map(input => input.type === 'checkbox' ? input.checked : input.value)))
+    .toEqual(['buyer@example.test', 'Test', true]);
+});
+
+// The runner fills a field it finds only when it is fillable: a box, visible CSS, and no display: none or
+// content-visibility: hidden. Opacity is not checked, so a styled zero-opacity consent box remains fillable.
+test('page handle: opacity-zero checkbox is fillable, visibility and content-visibility hidden are not', async ({ page }) => {
+  await page.setContent(`<!doctype html><html><head><meta charset="utf-8"></head><body><form>
+    <label><input type="checkbox" data-openlup-field="terms_accepted" style="opacity: 0"> Terms</label>
+    <label><input type="checkbox" data-openlup-field="newsletter" style="opacity: 0; visibility: hidden"> News</label>
+    <section style="content-visibility: hidden"><label><input type="checkbox" data-openlup-field="content_hidden"> Hidden</label></section>
+  </form></body></html>`);
+  const handle = createPageHandle(page);
+  expect(await handle.find({ attribute: 'field', value: 'terms_accepted' }, { timeoutMs: 0 }))
+    .toMatchObject({ hidden: true, transparent: true, fillable: true });
+  expect(await handle.find({ attribute: 'field', value: 'newsletter' }, { timeoutMs: 0 }))
+    .toMatchObject({ hidden: true, transparent: true, fillable: false });
+  expect(await handle.find({ attribute: 'field', value: 'content_hidden' }, { timeoutMs: 0 }))
+    .toMatchObject({ hidden: true, fillable: false });
+  expect(await handle.fill({ attribute: 'field', value: 'terms_accepted' }, true, { timeoutMs: 3_000 })).toBe(true);
+  expect(await page.locator('[data-openlup-field="terms_accepted"]').isChecked()).toBe(true);
+  await expect(handle.fill({ attribute: 'field', value: 'newsletter' }, true, { timeoutMs: 200 })).rejects.toThrow(/Timeout/);
+});
+
 test('page handle: a withheld create reaches the server, the page sees a failure, and settling waits for it', async ({ page }) => {
   const handle = createPageHandle(page, { origin });
   await handle.navigate('/purchase');

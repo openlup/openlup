@@ -115,7 +115,29 @@ export type StoreDoubleSwitches = {
    * tick when it lands. Place-order sends nothing while terms are not ticked.
    */
   readonly quoteOn?: "input" | "change";
+  /**
+   * `find`, `perform` and `fill` bounded at 1 ms or less do not see an anchor, even one in the page, as a Playwright
+   * wait that ends before its first look at the page does not: every lookup the runner makes needs a real bound.
+   */
+  readonly boundedWaits?: boolean;
+  /**
+   * Buyer fields on the checkout that differ from a plain input, by field name, each measured as a browser handle
+   * measures it:
+   * - `absent`: the form has no such field;
+   * - `hidden`: attached, `display: none` (no box, not fillable); `fill` rejects with a timeout error, as Playwright's
+   *   does when it waits for a visible target;
+   * - `transparent`: `opacity: 0`, as a styled checkbox: hidden and transparent to the buyer, but fillable, and `fill`
+   *   sets it;
+   * - `invisible`: `visibility: hidden` and `opacity: 0`: hidden, transparent and not fillable; `fill` rejects;
+   * - `vanishes`: found, then removed before the runner types: `fill` resolves `false`;
+   * - `vanishesAfterFill`: the first fill sets it, then it is removed: the next lookup finds nothing;
+   * - `rejects`: shown and fillable, but `fill` rejects with a timeout error, as on a disabled input.
+   */
+  readonly fields?: Readonly<Record<string, FieldKind>>;
 };
+
+/** How a buyer field on the double's checkout differs from a plain input (see `StoreDoubleSwitches.fields`). */
+export type FieldKind = "absent" | "hidden" | "transparent" | "invisible" | "vanishes" | "vanishesAfterFill" | "rejects";
 
 /** Every outcome kind the double's driver can produce. */
 export const ALL_OUTCOMES = ["activation_pending", "declined", "pending", "settled", "settled_after_pending"] as const;
@@ -179,6 +201,8 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
   let decide: Decide | null = null;
   let view: View = "blank";
   let fields: Record<string, string | boolean> = {};
+  /** Fields a `vanishesAfterFill` switch removed after their first fill. */
+  const removed = new Set<string>();
   // Session storage: survives a reload and a navigation; `clearClientState` empties it.
   const storage: { key?: string; cached?: boolean; reloaded?: boolean; email?: string; lastView?: View; record?: string } = {};
   // Anchor reads while the page showed a decline, since the last buyer action; the page's own retry fires after two.
@@ -359,7 +383,7 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
     if (view === "cart") shown.set("action:proceed_to_checkout", true);
     if (view === "checkout") {
       shown.set("action:place_order", true);
-      for (const field of FIELDS) shown.set(`field:${field}`, true);
+      for (const field of FIELDS) if (switches.fields?.[field] !== "absent" && !removed.has(field)) shown.set(`field:${field}`, switches.fields?.[field] !== "hidden");
     }
     if (view === "awaiting_payment") {
       if (switches.wrongState === true) shown.set("state:declined", true);
@@ -385,7 +409,15 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
     return shown;
   };
   const nameOf = (target: Target) => "locator" in target ? options.locators?.[target.locator] ?? `missing:${target.locator}` : `${target.attribute}:${target.value}`;
+  /** With `boundedWaits`, a lookup bounded at 1 ms or less, which sees nothing. */
+  const unbounded = (timeoutMs: number) => switches.boundedWaits === true && timeoutMs <= 1;
   const measure = (shown: boolean) => ({ width: 120, height: 40, insideScrollArea: true, hidden: !shown, transparent: false, coveredAtCentre: false });
+  /** A field as a browser handle measures it: `display: none` has no box; opacity 0 is hidden and transparent but fillable. */
+  const measureField = (kind: FieldKind | undefined) => {
+    if (kind === "hidden") return { width: 0, height: 0, insideScrollArea: true, hidden: true, transparent: false, coveredAtCentre: true, fillable: false };
+    const transparent = kind === "transparent" || kind === "invisible";
+    return { width: 120, height: 40, insideScrollArea: true, hidden: transparent, transparent, coveredAtCentre: false, fillable: kind !== "invisible" };
+  };
 
   const page: PageHandle = {
     async navigate(path) {
@@ -423,8 +455,9 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
       const name = nameOf(target);
       calls.push(`find ${name}`);
       findTimeouts.push([name, timeoutMs]);
-      const shown = present().get(name);
-      return shown === undefined ? null : measure(shown);
+      const shown = unbounded(timeoutMs) ? undefined : present().get(name);
+      if (shown === undefined) return null;
+      return name.startsWith("field:") ? measureField(switches.fields?.[name.slice("field:".length)]) : measure(shown);
     },
     async anchors(locators = {}) {
       if (view === "declined") declinedReads += 1;
@@ -438,10 +471,10 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
       }
       return [...names].sort();
     },
-    async perform(target) {
+    async perform(target, { timeoutMs }) {
       const name = nameOf(target);
       acted(`perform ${name}`);
-      if (present().get(name) !== true) return false;
+      if (unbounded(timeoutMs) || present().get(name) !== true) return false;
       focus(name);
       if (name === "action:proceed_to_checkout") {
         view = "checkout";
@@ -483,12 +516,19 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
       }
       return true;
     },
-    async fill(target, value) {
+    async fill(target, value, { timeoutMs }) {
       const name = nameOf(target);
       acted(`fill ${name}`);
-      if (present().get(name) === undefined) return false;
+      if (unbounded(timeoutMs) || present().get(name) === undefined) return false;
+      const field = name.slice("field:".length);
+      const kind = switches.fields?.[field];
+      if (kind === "vanishes") return false;
+      if (kind === "hidden" || kind === "invisible" || kind === "rejects") {
+        throw Object.assign(new Error(`locator.fill: Timeout ${timeoutMs}ms exceeded waiting for ${name} to be ${kind === "rejects" ? "enabled" : "visible"}`), { name: "TimeoutError" });
+      }
       focus(name);
-      fields[name.slice("field:".length)] = value;
+      fields[field] = value;
+      if (kind === "vanishesAfterFill") removed.add(field);
       if (typeof value === "string" && switches.quoteOn === "input") quote();
       if (typeof value === "string" && switches.quoteOn === "change") changed = true;
       return true;
