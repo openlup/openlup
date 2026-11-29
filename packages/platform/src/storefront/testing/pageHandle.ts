@@ -204,8 +204,8 @@ export function createPageHandle(page: StructuralPage, options: { readonly origi
     async find(target, { timeoutMs }) {
       const measurement = await measureFirst(target, timeoutMs);
       if (measurement === null) return null;
-      const { width, height, insideScrollArea, hidden, transparent, coveredAtCentre } = measurement;
-      return { width, height, insideScrollArea, hidden, transparent, coveredAtCentre };
+      const { width, height, insideScrollArea, hidden, transparent, coveredAtCentre, fillable } = measurement;
+      return { width, height, insideScrollArea, hidden, transparent, coveredAtCentre, fillable };
     },
     async anchors(locators = {}) {
       const { state, action } = storefrontAnchor.attribute;

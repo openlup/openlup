@@ -240,7 +240,13 @@ export type StorefrontObserver = {
  *   than `inset()` lies on the way). Where the browser has `checkVisibility`,
  *   its answer also counts, so content of a closed `details` element or a
  *   `content-visibility: hidden` section is hidden. An anchor inside a shadow
- *   root is measured as covered (a stated limit).
+ *   root is measured as covered (a stated limit). `fillable` is what a
+ *   browser's own fill or tick waits for: a non-empty box, a computed
+ *   `visibility` of `visible`, and no `display: none` or `hidden` attribute up
+ *   the tree; opacity is not judged, so a styled zero-opacity checkbox is
+ *   fillable though not visible. The runner acts on a field it finds only when
+ *   it is fillable; a handle that omits it is judged by a non-empty box and
+ *   `hidden`.
  * - `anchors(locators)` lists the visible `state:<value>` and
  *   `action:<value>` anchors, sorted; `locators` maps such a name to a custom
  *   CSS locator that replaces its attribute anchor.
@@ -316,6 +322,7 @@ export type PageHandle = {
         hidden: boolean;
         transparent: boolean;
         coveredAtCentre: boolean;
+        fillable?: boolean;
     } | null>;
     anchors(locators?: Readonly<Record<string, string>>): Promise<string[]>;
     perform(target: StorefrontPageTarget, options: {
@@ -595,12 +602,19 @@ type StorefrontRunResult = {
  * memory, never stored) and applies the armed withhold or hold, then runs the
  * steps. Wherever the runner types the buyer's details (the default
  * arrangement, its repeat after a reload, an edited payload, and the re-typing
- * after a reload under an adapter's `arrange`), the e-mail field must appear
- * within `timeoutMs`; once it has, every other field is filled when it
- * appears within `quietMs` and skipped when it does not. A field anchor that
- * resolves but has no box or is hidden ends the run `not_run` with
- * `anchor_hidden`; a fill the page refuses ends it `not_run` with
- * `arrange_failed` at that step. Neither is skipped. It fills every text
+ * after a reload under an adapter's `arrange`), the needed fields must appear
+ * within `timeoutMs`: the e-mail, every buyer field the proof file declares,
+ * and the field a rearrange step edits (an `edit` naming no buyer field the
+ * runner types ends `not_run` with `arrange_failed`). A needed field the form
+ * does not have ends `not_run` with `adapter_anchor_missing`. Every other
+ * field, consent included, is best-effort: filled when it appears within
+ * `quietMs`, and skipped when it does not, which can leave the page's own
+ * default in that field. A field that resolves is never skipped: one that is
+ * not fillable (no box, `visibility` other than `visible`, `display: none` or
+ * a `hidden` attribute up the tree; opacity is not judged) ends the run
+ * `not_run` with `anchor_hidden`, and one that is gone or refused when the
+ * runner types or ticks it, or gone at the second tick, ends it `not_run`
+ * with `arrange_failed` at that step. It fills every text
  * field first (`page.fill` commits each), waits for the page to settle, sets consent
  * and other toggle fields (`terms_accepted`), waits for the page to settle
  * again and sets the toggles once more. A page that re-checks the details and

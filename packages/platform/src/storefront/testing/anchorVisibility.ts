@@ -26,6 +26,11 @@
  *   `content-visibility: hidden` count as hidden; a `content-visibility: auto`
  *   section is measured after the frames that render it);
  * - `transparent`: the product of its and its ancestors' opacity is 0;
+ * - `fillable`: what a browser's own fill or tick waits for, and nothing more:
+ *   a non-empty box, a computed `visibility` of `visible`, and no `display:
+ *   none` or `hidden` attribute on it or up the tree. Opacity and
+ *   `content-visibility` are not judged, so a styled zero-opacity checkbox is
+ *   fillable while `hidden` says the buyer cannot see it;
  * - `coveredAtCentre`: the part of the box left after clipping by the overflow
  *   boxes of the ancestors in its containing-block chain (never the root
  *   scroller, which is the viewport) and by its own and its ancestors' `clip`
@@ -46,6 +51,7 @@ export async function anchorVisibility(elements: readonly Element[], attributes:
   hidden: boolean;
   transparent: boolean;
   coveredAtCentre: boolean;
+  fillable: boolean;
 }[]> {
   type Rect = { left: number; top: number; right: number; bottom: number };
   const intersect = (a: Rect, b: Rect): Rect => ({
@@ -206,9 +212,10 @@ export async function anchorVisibility(elements: readonly Element[], attributes:
     let opacity = 1;
     let visibleRect: Rect = { left: box.left, top: box.top, right: box.left + box.width, bottom: box.top + box.height };
     let unmeasuredClip = false;
+    let undisplayed = false;
     for (const node of [element, ...chain]) {
       const style = node === element ? own : view.getComputedStyle(node);
-      if (style.display === "none" || node.hasAttribute("hidden")) hidden = true;
+      if (style.display === "none" || node.hasAttribute("hidden")) undisplayed = true;
       opacity *= Number(style.opacity);
       const nodeBox = node === element ? box : node.getBoundingClientRect();
       if (node !== element && inChain.has(node) && !isRootScroller(node) && (style.overflowX !== "visible" || style.overflowY !== "visible")) {
@@ -224,6 +231,7 @@ export async function anchorVisibility(elements: readonly Element[], attributes:
       else if (clipped !== null) visibleRect = intersect(visibleRect, clipped);
     }
 
+    if (undisplayed) hidden = true;
     const insideScrollArea = !unreachable;
     const empty = !(visibleRect.right > visibleRect.left && visibleRect.bottom > visibleRect.top);
     const hit = empty ? null : owner.elementFromPoint((visibleRect.left + visibleRect.right) / 2, (visibleRect.top + visibleRect.bottom) / 2);
@@ -231,6 +239,7 @@ export async function anchorVisibility(elements: readonly Element[], attributes:
     measured.push({
       attributes: attributes.map((name) => element.getAttribute(name)),
       width: box.width, height: box.height, insideScrollArea, hidden, transparent: opacity === 0, coveredAtCentre: !accepted,
+      fillable: box.width > 0 && box.height > 0 && own.visibility === "visible" && !undisplayed,
     });
 
     // Instant, so `scroll-behavior: smooth` cannot leave the next anchor reading a moving page.

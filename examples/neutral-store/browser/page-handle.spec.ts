@@ -313,7 +313,7 @@ test('page handle: an anchor already attached is found with any bound, 0 include
   }
   expect(await handle.find({ attribute: 'field', value: 'phone' }, { timeoutMs: 0 })).toBeNull();
   // An attached but hidden field is measured as hidden, not reported absent: the runner ends such a field anchor_hidden.
-  expect(await handle.find({ attribute: 'field', value: 'phone_hidden' }, { timeoutMs: 0 })).toMatchObject({ hidden: true });
+  expect(await handle.find({ attribute: 'field', value: 'phone_hidden' }, { timeoutMs: 0 })).toMatchObject({ hidden: true, fillable: false });
   expect(await handle.fill({ attribute: 'field', value: 'phone' }, '+15550100', { timeoutMs: 0 })).toBe(false);
   // The runner's defaults: the e-mail within 10 000 ms, every other field within the 3 000 ms quiet window.
   expect(await handle.fill({ attribute: 'field', value: 'email' }, 'buyer@example.test', { timeoutMs: 10_000 })).toBe(true);
@@ -321,6 +321,24 @@ test('page handle: an anchor already attached is found with any bound, 0 include
   expect(await handle.fill({ attribute: 'field', value: 'terms_accepted' }, true, { timeoutMs: 3_000 })).toBe(true);
   expect(await page.evaluate(() => [...document.querySelectorAll<HTMLInputElement>('input:not([style])')].map(input => input.type === 'checkbox' ? input.checked : input.value)))
     .toEqual(['buyer@example.test', 'Test', true]);
+});
+
+// The runner fills a field it finds only when it is fillable: what Playwright's fill and setChecked wait for (a box,
+// visibility: visible, not display: none), never opacity. A styled zero-opacity consent box is fillable; the same box
+// under visibility: hidden is not, and the runner ends it anchor_hidden instead of a fill that waits timeoutMs.
+test('page handle: a zero-opacity checkbox is fillable though hidden to the buyer, and visibility: hidden is not', async ({ page }) => {
+  await page.setContent(`<!doctype html><html><head><meta charset="utf-8"></head><body><form>
+    <label><input type="checkbox" data-openlup-field="terms_accepted" style="opacity: 0"> Terms</label>
+    <label><input type="checkbox" data-openlup-field="newsletter" style="opacity: 0; visibility: hidden"> News</label>
+  </form></body></html>`);
+  const handle = createPageHandle(page);
+  expect(await handle.find({ attribute: 'field', value: 'terms_accepted' }, { timeoutMs: 0 }))
+    .toMatchObject({ hidden: true, transparent: true, fillable: true });
+  expect(await handle.find({ attribute: 'field', value: 'newsletter' }, { timeoutMs: 0 }))
+    .toMatchObject({ hidden: true, transparent: true, fillable: false });
+  expect(await handle.fill({ attribute: 'field', value: 'terms_accepted' }, true, { timeoutMs: 3_000 })).toBe(true);
+  expect(await page.locator('[data-openlup-field="terms_accepted"]').isChecked()).toBe(true);
+  await expect(handle.fill({ attribute: 'field', value: 'newsletter' }, true, { timeoutMs: 200 })).rejects.toThrow(/Timeout/);
 });
 
 test('page handle: a withheld create reaches the server, the page sees a failure, and settling waits for it', async ({ page }) => {
