@@ -98,6 +98,28 @@ const DEFAULT_BUYER: Readonly<Record<string, string>> = {
 };
 const BUYER_FIELDS: ReadonlySet<string> = new Set(["first_name", "last_name", "phone", "address_line1", "address_line2", "city", "postal_code"]);
 
+/**
+ * Whether a field the runner types must be on the form. Needed, per fill of the details: the e-mail (it carries the
+ * subject), every buyer field the proof file declares, and the field a rearrange step edits. Every other field the
+ * runner types, consent included, is best-effort: filled where the form has it.
+ */
+type FieldNeed = "needed" | "best_effort";
+/**
+ * What the runner saw of one field: not on the form (`absent`); on it but not fillable (`hidden`); found, then gone or
+ * refused when the runner typed or ticked it, or gone at the second tick (`gone`); `filled`.
+ */
+type FieldSeen = "absent" | "hidden" | "gone" | "filled";
+/**
+ * The one decision for every field the runner fills or ticks (ADR-003 Decision 4). A field that resolves is never
+ * skipped and never a UI failure: not fillable is `anchor_hidden`, gone or refused is `arrange_failed` (cause `field`),
+ * both `not_run`. Only a best-effort field the form does not have is skipped, which can leave the page's own default in
+ * that field.
+ */
+const FIELD_OUTCOME: Readonly<Record<FieldNeed, Readonly<Record<FieldSeen, "filled" | "skipped" | "adapter_anchor_missing" | "anchor_hidden" | "arrange_failed">>>> = {
+  needed: { absent: "adapter_anchor_missing", hidden: "anchor_hidden", gone: "arrange_failed", filled: "filled" },
+  best_effort: { absent: "skipped", hidden: "anchor_hidden", gone: "arrange_failed", filled: "filled" },
+};
+
 function refuse(code: string, observed: string, cause: string, fix: string): TypeError {
   return new TypeError(`${code}: ${observed} Cause: ${cause} Fix: ${fix} Recheck: call runStorefrontScenario again with the corrected options.`);
 }
@@ -208,6 +230,15 @@ function matches(matcher: CommandMatcher, request: { method: string; path: strin
 function visible(measurement: Measurement): boolean {
   return measurement.width > 0 && measurement.height > 0 && measurement.insideScrollArea
     && !measurement.hidden && !measurement.transparent && !measurement.coveredAtCentre;
+}
+
+/**
+ * What a browser's own fill or tick waits for: the handle's `fillable`, or, from a handle that does not measure it, a
+ * non-empty box that is not hidden. Opacity, cover and reach are not judged: a fill does not require the first two and
+ * scrolls into reach itself, so a refusal reports what it could not do.
+ */
+function fieldFillable(measurement: Measurement): boolean {
+  return measurement.fillable ?? (measurement.width > 0 && measurement.height > 0 && !measurement.hidden);
 }
 
 function whyHidden(measurement: Measurement): string {
@@ -349,12 +380,19 @@ type RunRecord = {
  * memory, never stored) and applies the armed withhold or hold, then runs the
  * steps. Wherever the runner types the buyer's details (the default
  * arrangement, its repeat after a reload, an edited payload, and the re-typing
- * after a reload under an adapter's `arrange`), the e-mail field must appear
- * within `timeoutMs`; once it has, every other field is filled when it
- * appears within `quietMs` and skipped when it does not. A field anchor that
- * resolves but has no box or is hidden ends the run `not_run` with
- * `anchor_hidden`; a fill the page refuses ends it `not_run` with
- * `arrange_failed` at that step. Neither is skipped. It fills every text
+ * after a reload under an adapter's `arrange`), the needed fields must appear
+ * within `timeoutMs`: the e-mail, every buyer field the proof file declares,
+ * and the field a rearrange step edits (an `edit` naming no buyer field the
+ * runner types ends `not_run` with `arrange_failed`). A needed field the form
+ * does not have ends `not_run` with `adapter_anchor_missing`. Every other
+ * field, consent included, is best-effort: filled when it appears within
+ * `quietMs`, and skipped when it does not, which can leave the page's own
+ * default in that field. A field that resolves is never skipped: one that is
+ * not fillable (no box, `visibility` other than `visible`, `display: none` or
+ * a `hidden` attribute up the tree; opacity is not judged) ends the run
+ * `not_run` with `anchor_hidden`, and one that is gone or refused when the
+ * runner types or ticks it, or gone at the second tick, ends it `not_run`
+ * with `arrange_failed` at that step. It fills every text
  * field first (`page.fill` commits each), waits for the page to settle, sets consent
  * and other toggle fields (`terms_accepted`), waits for the page to settle
  * again and sets the toggles once more. A page that re-checks the details and
@@ -592,6 +630,9 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
     ? `The settle window of the ${run} run`
     : `Step ${index} (${describeStep(scenario.steps[index]!, policy)}) of the ${run} run`;
 
+  // The buyer fields the proof file declares: each is needed wherever the runner types the details.
+  const declaredBuyer = Object.entries(proofFile?.buyer ?? {}).filter(([field, value]) => BUYER_FIELDS.has(field) && typeof value === "string").map(([field]) => field);
+
   const runOnce = async (run: RunName): Promise<RunRecord> => {
     const subject = `storefront-${options.runId}-${run}@example.test`;
     const buyer: Record<string, string | boolean> = { email: subject };
@@ -697,35 +738,41 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
       }
       return false;
     };
-    // One rule for every field the runner fills or ticks (ADR-003 Decision 4): a field anchor that resolves must be one
-    // the handle can act on now, or the arrangement ends not_run. Not shown (no box, or hidden) ends anchor_hidden at once
-    // instead of a fill that waits timeoutMs for it; a fill the page refuses (disabled, read-only, covered) ends
-    // arrange_failed at that step. Neither is a UI failure and neither is skipped. A field the form does not have keeps
-    // its treatment: the e-mail is required (adapter_anchor_missing), the other buyer fields are filled where the form
-    // has them. Opacity, cover and reach are not judged here: Playwright's fill and setChecked do not require the first
-    // two, and they scroll into reach themselves, so a refusal reports what they could not do.
-    const fillable = (measurement: Measurement) => measurement.width > 0 && measurement.height > 0 && !measurement.hidden;
-    /** Fills one field; `absent` when the form has no such optional field, `stopped` when the arrangement cannot go on. */
-    const fillField = async (index: number, field: string, value: string | boolean, lookupMs: number): Promise<"filled" | "absent" | "stopped"> => {
+    /**
+     * Fills or ticks one field and decides by FIELD_OUTCOME, the only place a field's outcome is decided; `stopped`
+     * when the arrangement cannot go on. A needed field is given `timeoutMs` to appear, a best-effort one the quiet
+     * window. `before` marks a toggle the first pass ticked: not finding it again means it is gone.
+     */
+    const fillField = async (index: number, field: string, value: string | boolean, need: FieldNeed, before = false): Promise<"filled" | "skipped" | "stopped"> => {
       const target = targetOf("field", field);
-      const found = await page.find(target, { timeoutMs: lookupMs });
-      if (found !== null && !fillable(found)) {
-        if (checksAnchors(index)) add("anchor_hidden", "only", run, index, { at: at(index), name: `field:${field}`, detail: whyHidden(found) });
-        return "stopped";
-      }
-      let filled = false;
-      if (found !== null) {
+      const found = await page.find(target, { timeoutMs: need === "needed" ? timeoutMs : quietMs });
+      let seen: FieldSeen;
+      let detail = "";
+      if (found === null) {
+        seen = before ? "gone" : "absent";
+        detail = "it was gone at the second tick";
+      } else if (!fieldFillable(found)) {
+        seen = "hidden";
+        detail = found.width > 0 && found.height > 0 ? "hidden" : "zero size";
+      } else {
         try {
-          filled = await page.fill(target, value, { timeoutMs });
+          seen = await page.fill(target, value, { timeoutMs }) ? "filled" : "gone";
+          detail = "it was gone when the runner typed";
         } catch (error) {
-          add("arrange_failed", "field", run, index, { at: at(index), name: `field:${field}`, detail: describeError(error) });
-          record.stopped = true;
-          return "stopped";
+          seen = "gone";
+          detail = describeError(error);
         }
       }
-      if (filled) return "filled";
-      if (field !== "email") return "absent";
-      if (checksAnchors(index)) add("adapter_anchor_missing", "field", run, index, { at: at(index), name: `field:${field}`, seen: await seenNow() });
+      const outcome = FIELD_OUTCOME[need][seen];
+      if (outcome === "filled" || outcome === "skipped") return outcome;
+      const name = `field:${field}`;
+      if (outcome === "arrange_failed") {
+        add("arrange_failed", "field", run, index, { at: at(index), name, detail });
+        record.stopped = true;
+      } else if (checksAnchors(index)) {
+        if (outcome === "anchor_hidden") add("anchor_hidden", "only", run, index, { at: at(index), name, detail });
+        else add("adapter_anchor_missing", "field", run, index, { at: at(index), name, seen: await seenNow() });
+      }
       return "stopped";
     };
     // Every text field first (the page handle commits each as a buyer leaving it does); toggles such as consent only
@@ -733,6 +780,12 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
     // that re-checks the details and resets consent given before that check keeps the tick. Setting a toggle to the
     // value it has changes nothing, and the handle cannot read a toggle back, so the second pass is not repeated.
     const fillDetails = async (index: number, edit: string | undefined): Promise<boolean> => {
+      if (edit !== undefined && (!BUYER_FIELDS.has(edit) || typeof buyer[edit] !== "string")) {
+        add("arrange_failed", "edit", run, index, { at: at(index), name: `field:${edit}` });
+        record.stopped = true;
+        return false;
+      }
+      const needed = new Set(["email", ...declaredBuyer, ...(edit === undefined ? [] : [edit])]);
       const entries = Object.entries(buyer);
       const texts = entries.filter(([, value]) => typeof value === "string");
       const toggles = entries.filter(([, value]) => typeof value !== "string");
@@ -741,15 +794,13 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
       for (const [position, [field, value]] of [...texts, ...toggles].entries()) {
         if (position === texts.length) await settle();
         const typed = field === edit && typeof value === "string" ? `${value} Changed` : value;
-        // The e-mail carries the subject and must appear within timeoutMs. Once it has, the form is rendered: every other
-        // field is filled where the form has it, given the quiet window, the runner's bound on a wait for what may not come.
-        const outcome = await fillField(index, field, typed, field === "email" ? timeoutMs : quietMs);
+        const outcome = await fillField(index, field, typed, needed.has(field) ? "needed" : "best_effort");
         if (outcome === "stopped") return false;
         if (outcome === "filled" && typeof value !== "string") set.push([field, value]);
       }
       if (set.length > 0) {
         await settle();
-        for (const [field, value] of set) if (await fillField(index, field, value, quietMs) === "stopped") return false;
+        for (const [field, value] of set) if (await fillField(index, field, value, needed.has(field) ? "needed" : "best_effort", true) === "stopped") return false;
       }
       return true;
     };

@@ -5,7 +5,7 @@ import { clientStorage } from "../../../src/storefront/testing/clientStorage.js"
 
 type Decision = "pass" | "withhold" | "block";
 type FakeRequest = { method(): string; url(): string; headers(): Record<string, string>; redirectedFrom(): FakeRequest | null };
-type Measured = { attributes: (string | null)[]; width: number; height: number; insideScrollArea: boolean; hidden: boolean; transparent: boolean; coveredAtCentre: boolean };
+type Measured = { attributes: (string | null)[]; width: number; height: number; insideScrollArea: boolean; hidden: boolean; transparent: boolean; coveredAtCentre: boolean; fillable?: boolean };
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 const timeoutError = () => Object.assign(new Error("Timeout exceeded."), { name: "TimeoutError" });
@@ -491,7 +491,8 @@ function fakeDocument(styles: { root?: Record<string, string>; body?: Record<str
 function visibilityCases() {
   const { view, element, body, scrolls } = fakeDocument();
   const box = (top: number, left = 10) => ({ left, top, width: 120, height: 40 });
-  const result = (over: Partial<Measured> = {}): Measured => ({ ...shown, ...over });
+  // Measured in the browser, `fillable` is always present: what a fill waits for, without opacity or content-visibility.
+  const result = (over: Partial<Measured> = {}): Measured => ({ ...shown, fillable: true, ...over });
   const visible = element(box(10), { parent: body });
   const displayNone = element({ left: 0, top: 0, width: 0, height: 0 }, { parent: body, style: { display: "none" } });
   const visibilityHidden = element(box(110), { parent: body, style: { visibility: "hidden" } });
@@ -531,10 +532,11 @@ function visibilityCases() {
     view, carousel, list, scrolls,
     cases: [
       ["visible", visible, result()],
-      ["display none", displayNone, result({ width: 0, height: 0, hidden: true, coveredAtCentre: true })],
-      ["visibility hidden", visibilityHidden, result({ hidden: true })],
+      ["display none", displayNone, result({ width: 0, height: 0, hidden: true, coveredAtCentre: true, fillable: false })],
+      ["visibility hidden", visibilityHidden, result({ hidden: true, fillable: false })],
+      // A styled zero-opacity input: the buyer cannot see it, but a fill can set it.
       ["opacity 0 on an ancestor", transparentChild, result({ transparent: true })],
-      ["hidden attribute", hiddenAttribute, result({ hidden: true })],
+      ["hidden attribute", hiddenAttribute, result({ hidden: true, fillable: false })],
       ["below the fold, visible after scrolling", belowFold, result()],
       ["outside the scroll area", outside, result({ insideScrollArea: false, coveredAtCentre: true })],
       ["covered by an overlay", covered, result({ coveredAtCentre: true })],
@@ -677,7 +679,7 @@ describe("the visibility function is self-contained (H3)", () => {
   ] as const)("treats an anchor below the fold under %s as reachable only when the buyer can scroll the viewport", async (_name, styles, reachable) => {
     const { view, element, body } = fakeDocument(styles);
     const belowFold = element({ left: 10, top: 2500, width: 120, height: 40 }, { parent: body });
-    expect(await rebuilt([belowFold as unknown as Element], [])).toEqual([{ ...shown, insideScrollArea: reachable }]);
+    expect(await rebuilt([belowFold as unknown as Element], [])).toEqual([{ ...shown, fillable: true, insideScrollArea: reachable }]);
     expect([view.scrollX, view.scrollY], "the window scroll position is restored").toEqual([0, 0]);
   });
 
@@ -688,7 +690,7 @@ describe("the visibility function is self-contained (H3)", () => {
   ] as const)("keeps an anchor already in view reachable under %s, moving nothing", async (_name, styles, box) => {
     const { view, element, body, scrolls } = fakeDocument(styles);
     const anchor = element(box, { parent: body });
-    expect(await rebuilt([anchor as unknown as Element], [])).toEqual([{ ...shown, width: box.width, height: box.height }]);
+    expect(await rebuilt([anchor as unknown as Element], [])).toEqual([{ ...shown, fillable: true, width: box.width, height: box.height }]);
     expect([view.scrollX, view.scrollY]).toEqual([0, 0]);
     expect(scrolls.filter((call) => !call.endsWith(" instant"))).toEqual([]);
   });
@@ -714,7 +716,7 @@ describe("the visibility function is self-contained (H3)", () => {
   ] as const)("reaches an anchor an inner scroller the buyer can scroll brings into view, under %s", async (_name, build, styles) => {
     const doc = fakeDocument(styles);
     const anchor = build(doc);
-    expect(await rebuilt([anchor as unknown as Element], [])).toEqual([{ ...shown }]);
+    expect(await rebuilt([anchor as unknown as Element], [])).toEqual([{ ...shown, fillable: true }]);
     expect([doc.view.scrollX, doc.view.scrollY]).toEqual([0, 0]);
   });
 
@@ -727,7 +729,7 @@ describe("the visibility function is self-contained (H3)", () => {
     const notRendered = Object.assign(element({ left: 10, top: 60, width: 120, height: 40 }, { parent: body }), {
       checkVisibility: (options: unknown) => { asked.push(options); return false; },
     });
-    expect(await rebuilt([rendered, notRendered] as unknown as Element[], [])).toEqual([{ ...shown }, { ...shown, hidden: true }]);
+    expect(await rebuilt([rendered, notRendered] as unknown as Element[], [])).toEqual([{ ...shown, fillable: true }, { ...shown, hidden: true, fillable: true }]);
     expect(asked).toEqual(Array(2).fill({ checkOpacity: true, checkVisibilityCSS: true, contentVisibilityAuto: true }));
   });
 

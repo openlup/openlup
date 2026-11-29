@@ -198,9 +198,14 @@ const texts = {
       fix: "Declare routes.selectionEntry for the scenario's purchase mode in the proof file, or give the adapter an arrange function that completes.",
     },
     field: {
-      observed: (f) => `${f.at}: filling ${f.name} rejected (${f.detail}).`,
-      cause: "The field anchor is shown, but the page refused the buyer's value within timeoutMs: the input is disabled, read-only, covered or replaced while the runner types.",
-      fix: "Keep the anchored input enabled, editable and uncovered while the buyer types, or arrange the buyer's details with an adapter arrange function.",
+      observed: (f) => `${f.at}: ${f.name} could not be filled (${f.detail}).`,
+      cause: "The field anchor resolved and was fillable, but the page refused the buyer's value within timeoutMs or removed the input before the runner typed or ticked it: it is disabled, read-only, covered, or replaced or removed while the runner types.",
+      fix: "Keep the anchored input in the page, enabled, editable and uncovered while the buyer types, or arrange the buyer's details with an adapter arrange function.",
+    },
+    edit: {
+      observed: (f) => `${f.at}: the step edits ${f.name}, which is not a buyer field the runner types.`,
+      cause: "A rearrange step's edit names a field outside first_name, last_name, phone, address_line1, address_line2, city and postal_code, or address_line2 while the proof file declares no value for it, so the runner cannot change the payload the scenario names.",
+      fix: "Name one of those buyer fields in the step's edit, and declare buyer.address_line2 in the proof file to edit that field.",
     },
   } },
   observer_subject_unseen: { part: "observer", causes: {

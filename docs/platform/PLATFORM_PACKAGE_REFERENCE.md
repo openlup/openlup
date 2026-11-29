@@ -4723,12 +4723,17 @@ and never in a buyer's bundle: a browser bundle of the entry fails, and the
 file declares `routes.selectionEntry` for the scenario's purchase mode writes no
 adapter: the default arrangement opens the selection entry, performs
 `proceed_to_checkout` and fills each field anchor it finds from the buyer
-values (`email` must resolve; it carries the run's subject,
-`storefront-<runId>-clean@example.test` or `…-control@example.test`; every
-other field gets `quietMs` to appear once it has). A field anchor that resolves
-but has no box or is hidden ends the run `not_run` with `anchor_hidden`, and a
-fill the page refuses ends it `not_run` with `arrange_failed` at that step;
-neither is skipped. After a
+values. Needed fields must appear within `timeoutMs`, or the run ends
+`not_run` with `adapter_anchor_missing`: `email` (it carries the run's subject,
+`storefront-<runId>-clean@example.test` or `…-control@example.test`), every
+field the proof file declares in `buyer`, and the field a rearrange step edits.
+Every other field, consent included, is filled when it appears within
+`quietMs` and skipped when it does not, which can leave the page's own default
+in that field. A field anchor that resolves is never skipped: one that is not
+fillable (no box, `visibility` other than `visible`, `display: none` or a
+`hidden` attribute; opacity is not judged) ends the run `not_run` with
+`anchor_hidden`, and one gone or refused when typed or ticked ends it
+`not_run` with `arrange_failed` at that step. After a
 reload a declared selection entry is arranged again; otherwise an adapter's
 `arrange` arranged the run and only the details are re-typed. Wherever the
 runner types the details (arrangement, re-arrangement, edited payload,
