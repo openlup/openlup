@@ -106,6 +106,9 @@ Pin exact versions and upgrade all `@openlup/*` packages together.
 - [SQL catalogue](reference/sql.md)
 - [Versioning and stability](reference/stability.md)
 - [Starter routes](reference/starter-routes.md)
+- [Storefront capabilities](reference/storefront-capabilities.md)
+- [Storefront scenarios](reference/storefront-scenarios.md)
+- [Storefront verdict](reference/storefront-verdict.md)
 
 ### Troubleshooting
 

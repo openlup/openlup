@@ -20,4 +20,9 @@ Use these definitions when reading the guide.
 - **Refusal code:** A machine-readable reason for a refusal, such as `edit_window_closed` in the subscription engine.
 - **Subpath:** A declared package import entry after its package name, such as `@openlup/core/subscription`.
 - **Subscription:** The recurring relationship holding a customer's template, lifecycle status, next cycle time and payment-method reference.
+- **Anchor:** An attribute on a store page's element that names the state the page shows or an action a buyer can take, which the storefront runner reads; see the [storefront verdict](reference/storefront-verdict.md#fields).
+- **Scenario:** A storefront proof scenario: a buyer journey with a stimulus, the ledger safety it must keep, the progress it must reach and a control; see [storefront scenarios](reference/storefront-scenarios.md).
+- **Subject:** The buyer one storefront run creates, whose ledger the observer counts; see the [storefront verdict](reference/storefront-verdict.md#fields).
+- **Tier:** The kind of store a storefront run claims to have driven, such as a preview over fixture data; see [tiers](reference/storefront-verdict.md#tiers).
+- **Verdict:** The record of what one storefront scenario run observed and concluded, with its result and findings; see the [storefront verdict](reference/storefront-verdict.md).
 - **Upgrade set:** The `@openlup/*` packages used by an application, upgraded together to the same exact version.

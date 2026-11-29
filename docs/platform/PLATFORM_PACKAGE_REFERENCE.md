@@ -4719,6 +4719,15 @@ and never in a buyer's bundle: a browser bundle of the entry fails, and the
   `storefront_observer_count_invalid`, never zero. A host whose records live
   elsewhere supplies its own observer.
 
+**Reference pages.** The reader guide's [storefront scenarios](../../packages/core/docs/guide/reference/storefront-scenarios.md),
+[verdict](../../packages/core/docs/guide/reference/storefront-verdict.md) and
+[capabilities](../../packages/core/docs/guide/reference/storefront-capabilities.md)
+pages are generated from the built package by
+`packages/platform/scripts/storefront-reference.ts`; a change to a scenario,
+finding text, verdict field, result, tier, outcome kind or capability builds
+the packages and reruns it with `--write`, and a platform test fails while a
+page differs.
+
 **Running a scenario.** A store whose pages carry the anchors and whose proof
 file declares `routes.selectionEntry` for the scenario's purchase mode writes no
 adapter: the default arrangement opens the selection entry, performs
