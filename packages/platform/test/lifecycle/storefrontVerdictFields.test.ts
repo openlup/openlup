@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { storefrontVerdictFields } from "../../scripts/storefront-verdict-fields.js";
+import { storefrontVerdictFields, storefrontVerdictProvenance } from "../../scripts/storefront-verdict-fields.js";
 import { storefrontVerdictJsonSchema } from "../../src/lifecycle/storefrontVerdict.js";
 import { resultMeanings } from "../../src/lifecycle/storefrontVerdictSchema.js";
 
@@ -44,4 +44,15 @@ it("M3 keeps the result-meaning map the one owner of what not_run means", () => 
   const result = fields.find((field) => field.path === "result")!;
   const meaning = `\`not_run\` is ${resultMeanings.not_run.charAt(0).toLowerCase()}${resultMeanings.not_run.slice(1)}`;
   expect(result.doc.split(/(?<=\.) /u)).toContain(meaning);
+});
+
+it("M4 tags every verdict field with one provenance, and an unverified copy says so", () => {
+  expect(Object.keys(storefrontVerdictProvenance)).toEqual(fields.map((field) => field.path));
+  const unsaid = fields.filter(({ path, doc }) => {
+    const [provenance] = storefrontVerdictProvenance[path]!;
+    if (provenance === "caller") return !doc.includes("as supplied by the caller; not verified");
+    if (provenance === "observer") return !(doc.includes("as the observer reports") && doc.includes("not verified"));
+    return false;
+  });
+  expect(unsaid.map((field) => field.path)).toEqual([]);
 });

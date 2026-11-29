@@ -81,3 +81,90 @@ function docOf(member: ts.PropertySignature): string {
   return ts.getJSDocCommentsAndTags(member).filter(ts.isJSDoc)
     .map((doc) => ts.getTextOfJSDocComment(doc.comment) ?? "").join(" ").replace(/\s+/gu, " ").trim();
 }
+
+/**
+ * Where the storefront runner gets the value of a verdict field:
+ *
+ * - `checked`: the runner checks the value before writing it; the meaning says how.
+ * - `derived`: the runner computes the value from the scenario, the run or its own constants.
+ * - `caller`: the runner copies the value from its options, the adapter, the proof file or the page
+ *   handle without verifying it; the meaning says "as supplied by the caller; not verified".
+ * - `observer`: the runner copies the value from the observer without verifying it; the meaning says
+ *   "as the observer reports" and "not verified".
+ */
+export type StorefrontVerdictProvenance = "checked" | "derived" | "caller" | "observer";
+
+/**
+ * Every verdict field's provenance, with the runner expression it comes from (`runStorefrontScenario` in
+ * `src/storefront/testing/runner.ts`). Internal: the field-meaning witness reads it; it is not packed.
+ */
+export const storefrontVerdictProvenance: Readonly<Record<string, readonly [StorefrontVerdictProvenance, string]>> = {
+  formatVersion: ["derived", "verdictOf: the constant 1"],
+  runId: ["checked", "options.runId, refused unless it matches RUN_ID"],
+  completedAt: ["derived", "utcInstant(clock.now()) in finish, which refuses a reading outside integer milliseconds"],
+  scenario: ["checked", "resolveScenario: a catalogue id, or a scenario object scenarioProblem accepts"],
+  tier: ["caller", "options.tier"],
+  profile: ["caller", "options.profile"],
+  channel: ["caller", "options.channel ?? \"browser_ui\""],
+  width: ["checked", "options.width: a positive integer equal to page.width() for browser_ui; copied otherwise"],
+  result: ["derived", "finish: the first judged finding's result, else passed or safety_only"],
+  control: ["derived", "effectiveControl"],
+  "control.kind": ["derived", "effectiveControl"],
+  "control.action": ["derived", "effectiveControl: omit_action only"],
+  "control.negates": ["derived", "effectiveControl: the scenario's negates, or the other policy's state"],
+  "control.applied": ["derived", "applied: from the control run's record"],
+  stimulus: ["derived", "clean.matched"],
+  steps: ["derived", "records.flatMap(record => record.steps)"],
+  "steps[].index": ["derived", "the step loop's index"],
+  "steps[].run": ["derived", "runOnce(run)"],
+  "steps[].phase": ["derived", "phase: settle, control, arrange, observe or stimulus"],
+  "steps[].action": ["derived", "the act step's action unless skipped"],
+  "steps[].expectedAnchor": ["derived", "progressOf(step, policy)"],
+  "steps[].observedAnchors": ["caller", "page.anchors(locators)"],
+  "steps[].path": ["caller", "page.path()"],
+  "steps[].elapsedMs": ["derived", "elapsed(begin) after sampling"],
+  "steps[].commands": ["derived", "decide: the interceptor's matched requests"],
+  "steps[].commands[].operation": ["derived", "decide: create matcher first, then read"],
+  "steps[].commands[].ordinal": ["derived", "decide: the run's ordinal counter"],
+  "steps[].commands[].key": ["derived", "decide"],
+  "steps[].commands[].key.present": ["derived", "decide: request.header(keyHeader)"],
+  "steps[].commands[].key.sameAs": ["derived", "decide: the run's key map"],
+  "steps[].ledger": ["observer", "observer.ledger(subject) after the step"],
+  "steps[].ledger.orders": ["observer", "observer.ledger(subject)"],
+  "steps[].ledger.payableOrders": ["observer", "observer.ledger(subject)"],
+  "steps[].ledger.holds": ["observer", "observer.ledger(subject)"],
+  "steps[].ledger.attempts": ["observer", "observer.ledger(subject)"],
+  "steps[].ledger.captures": ["observer", "observer.ledger(subject)"],
+  findings: ["derived", "finish: judged findings in judgement order"],
+  "findings[].code": ["derived", "add(code, …)"],
+  "findings[].run": ["derived", "add(…, run, …)"],
+  "findings[].step": ["derived", "add(…, step, …)"],
+  "findings[].field": ["derived", "add(…, field)"],
+  "findings[].observed": ["derived", "findingText(code, cause, facts).observed"],
+  "findings[].cause": ["derived", "findingText(code, cause, facts).cause"],
+  "findings[].fix": ["derived", "findingText(code, cause, facts).fix"],
+  "findings[].recheck": ["caller", "adapter.recheck ?? proofFile.recheck, else a sentence"],
+  build: ["caller", "options.build"],
+  "build.source": ["caller", "options.build.source ?? \"claimed\""],
+  "build.packages": ["caller", "options.build.packages"],
+  "build.packages[].name": ["caller", "options.build.packages"],
+  "build.packages[].version": ["caller", "options.build.packages"],
+  "build.packages[].integrity": ["caller", "options.build.packages"],
+  "build.clients": ["caller", "options.build.clients"],
+  "build.clients[].name": ["caller", "options.build.clients"],
+  "build.clients[].digest": ["caller", "options.build.clients"],
+  "build.proofFile": ["caller", "options.build.proofFile"],
+  harness: ["derived", "verdictOf: harness"],
+  "harness.runnerVersion": ["caller", "options.harness.runnerVersion"],
+  "harness.catalogueVersion": ["derived", "CATALOGUE_VERSION"],
+  "harness.adapter": ["derived", "verdictOf: default or custom"],
+  "harness.adapter.kind": ["derived", "adapter === undefined"],
+  "harness.adapter.fields": ["derived", "adapterFields: the adapter's own keys with a value, sorted"],
+  "harness.adapter.digest": ["caller", "options.harness.adapterDigest ?? null"],
+  "harness.autoProgress": ["caller", "adapter.autoProgress ?? proofFile.autoProgress ?? []"],
+  "harness.observer": ["observer", "observer.kind"],
+  "harness.declaredOutcomes": ["caller", "outcomes.capabilities, each refused unless a name, sorted"],
+  durations: ["derived", "finish"],
+  "durations.totalMs": ["derived", "finish: clock.now() minus the first reading"],
+  "durations.byPhase": ["derived", "byPhase: elapsedMs summed per phase"],
+};
