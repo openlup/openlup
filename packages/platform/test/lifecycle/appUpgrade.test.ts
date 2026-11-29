@@ -377,4 +377,53 @@ describe("application scaffold upgrade", () => {
     expect(agentsCheck.status, agentsCheck.stderr).toBe(0);
     expect(JSON.parse(agentsCheck.stdout).status).toBe("up_to_date");
   });
+
+  it("resolves @openlup/core from --root before the module location or process.cwd()", async () => {
+    const appRoot = await scratch();
+    const otherCwd = await scratch();
+    const coreDir = join(appRoot, "node_modules/@openlup/core");
+    await put(coreDir, "package.json", JSON.stringify({
+      name: "@openlup/core",
+      version: "1.4.0",
+      bin: { "openlup-context": "./bin/context.mjs" },
+    }));
+    await put(coreDir, "bin/context.mjs", [
+      "#!/usr/bin/env node",
+      'process.stdout.write(JSON.stringify({ resolvedFrom: "root-override", argv: process.argv.slice(2) }) + "\\n");',
+      "",
+    ].join("\n"));
+
+    const cli = fileURLToPath(new URL("../../src/lifecycle/openlup.mjs", import.meta.url));
+    const viaSeparateFlag = spawnSync(process.execPath, [cli, "upgrade", "impact", "--root", appRoot, "--from", "1.3.0"], {
+      cwd: otherCwd,
+      encoding: "utf8",
+    });
+    expect(viaSeparateFlag.status, viaSeparateFlag.stderr).toBe(0);
+    expect(JSON.parse(viaSeparateFlag.stdout)).toEqual({
+      resolvedFrom: "root-override",
+      argv: ["impact", "--root", appRoot, "--from", "1.3.0"],
+    });
+
+    const viaEqualsFlag = spawnSync(process.execPath, [cli, "doctor", `--root=${appRoot}`, "--json"], {
+      cwd: otherCwd,
+      encoding: "utf8",
+    });
+    expect(viaEqualsFlag.status, viaEqualsFlag.stderr).toBe(0);
+    expect(JSON.parse(viaEqualsFlag.stdout)).toEqual({
+      resolvedFrom: "root-override",
+      argv: ["doctor", `--root=${appRoot}`, "--json"],
+    });
+
+    // Reject symlinked bin escaping coreRoot via realpath containment check.
+    const escapedTarget = join(otherCwd, "escaped-context.mjs");
+    await put(otherCwd, "escaped-context.mjs", 'process.stdout.write("escaped\\n");\n');
+    await fs.rm(join(coreDir, "bin/context.mjs"));
+    await fs.symlink(escapedTarget, join(coreDir, "bin/context.mjs"));
+    const escapedRun = spawnSync(process.execPath, [cli, "doctor", "--root", appRoot, "--json"], {
+      cwd: otherCwd,
+      encoding: "utf8",
+    });
+    expect(escapedRun.status).toBe(74);
+    expect(escapedRun.stdout).not.toContain("escaped");
+  });
 });

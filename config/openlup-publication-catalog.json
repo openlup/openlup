@@ -3982,6 +3982,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/scripts/storefront-verdict-fields.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/settings-catalog.json",
       "class": "public-output"
     },
@@ -10922,6 +10926,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/lifecycle/storefrontVerdictFields.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/lifecycle/storefrontVerdictTypes.test.ts",
       "class": "public-output"
     },
@@ -15334,11 +15342,27 @@
       "class": "public-output"
     },
     {
+      "path": "server/adapters/postgres/connectedManagedBusinessProjection.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/adapters/postgres/connectedManagedIdentity.ts",
       "class": "public-output"
     },
     {
+      "path": "server/adapters/postgres/connectedManagedOwners.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "server/adapters/postgres/connectedManagedProfile.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/adapters/postgres/connectedManagedRetained.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "server/adapters/postgres/connectedManagedStorage.ts",
       "class": "public-output"
     },
     {
@@ -15403,6 +15427,14 @@
     },
     {
       "path": "server/adapters/postgres/connectedStoreRestore.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "server/adapters/postgres/connectedStoreRestoreReplay.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "server/adapters/postgres/connectedStoreRestoreValidation.ts",
       "class": "public-output"
     },
     {
@@ -32106,7 +32138,19 @@
       "class": "public-output"
     },
     {
-      "path": "tests/postgres/privacyRequiredContributorsMounted.test.ts",
+      "path": "tests/postgres/privacyRequiredContributorsMounted.fixture.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/privacyRequiredContributorsMountedCutover.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/privacyRequiredContributorsMountedOccurrenceRuntime.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/privacyRequiredContributorsMountedOccurrenceUpgrade.test.ts",
       "class": "public-output"
     },
     {
