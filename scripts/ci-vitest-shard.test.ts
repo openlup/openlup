@@ -94,6 +94,25 @@ describe("ci-vitest-shard", () => {
     expect(() => refreshShardWeights(log, manifest, files)).toThrow('Unrecognized Vitest project "other" in file timing for scripts/other.test.ts');
   });
 
+  it("refreshes root weights from a whole-run log with package test timings", () => {
+    const log = [
+      "install-packages\tTest\t✓ test/factory.test.ts (15 tests) 30ms",
+      "✓ |package| test/adapter.test.ts (1 test) 20ms",
+      "✓ dom src/components/example.test.tsx (8 tests) 1168ms",
+      "✓ node scripts/example.test.ts (2 tests) 50ms",
+      "✓ scripts/legacy.test.ts (1 test) 10ms",
+    ].join("\n");
+    const files = new Set(["src/components/example.test.tsx", "scripts/example.test.ts", "scripts/legacy.test.ts"]);
+    const manifest = { defaultDurationMs: 18, durationsMs: {} };
+    const { measured, weights } = refreshShardWeights(log, manifest, files);
+    expect(measured).toBe(3);
+    expect(weights.durationsMs).toEqual({
+      [digestKeyForPath("src/components/example.test.tsx")]: 1168,
+      [digestKeyForPath("scripts/example.test.ts")]: 50,
+      [digestKeyForPath("scripts/legacy.test.ts")]: 10,
+    });
+  });
+
   it("parses valid CLI arguments and refuses malformed invocations", () => {
     expect(parseShardArgs(["--shard", "4", "--total", "8"])).toEqual({
       shard: 4,
