@@ -51,6 +51,7 @@ use one canonical domain owner unless a narrower workflow route applies.
 | own-stack-example | Application-owned routing and authentication using released public catalog ports | [packages/core/docs/guide/how-to/build/own-stack.md](../../packages/core/docs/guide/how-to/build/own-stack.md#choose-the-imports-and-ports) | `examples/own-stack/**` |
 | repository | Repository entrypoints, build configuration and contributor setup | [CONTRIBUTING.md](../../CONTRIBUTING.md#contribution-checks) | `*` |
 | public-policy | Public contribution policy and community governance | [CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests) | `.github/**` |
+| contributor-skills | Loadable contributor delivery and review procedures | [CONTRIBUTING.md](../../CONTRIBUTING.md#deliver-a-change) | `.agents/skills/**`; `.claude/skills/**` |
 | public-checks | Hosted execution ownership and the checks contributors must run | [docs/platform/contributing/ci-checks.md](contributing/ci-checks.md#required-and-raw-checks) | `.github/workflows/**` |
 | documentation | Public documentation navigation and current writing guidance | [docs/platform/DOCUMENTATION.md](DOCUMENTATION.md#authoring) | `docs/**` |
 | history | Dated public implementation plans and frozen documentation evidence, with no runtime authority | [docs/platform/DOCUMENTATION.md](DOCUMENTATION.md#authoring) | `docs/platform/plans/**`; `docs/platform/history/**` |

@@ -29,6 +29,16 @@
       "anchor": "#pull-requests"
     },
     {
+      "id": "contributor-skills",
+      "when": "Loadable contributor delivery and review procedures",
+      "paths": [
+        ".agents/skills/**",
+        ".claude/skills/**"
+      ],
+      "doc": "CONTRIBUTING.md",
+      "anchor": "#deliver-a-change"
+    },
+    {
       "id": "public-checks",
       "when": "Hosted execution ownership and the checks contributors must run",
       "paths": [

@@ -1,6 +1,6 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { globSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { assertLocalDocumentationLinks } from "./documentation-routing.ts";
 
@@ -15,6 +15,28 @@ function fixture(): string {
 }
 
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+
+it("pairs each contributor skill with one discovery pointer and identical frontmatter", () => {
+  const canonical = join(import.meta.dirname, "../.agents/skills");
+  const discovery = join(import.meta.dirname, "../.claude/skills");
+  const files = globSync("*/SKILL.md", { cwd: canonical }).sort();
+  expect(files.length).toBeGreaterThan(0);
+  expect(globSync("*/SKILL.md", { cwd: discovery }).sort()).toEqual(files);
+
+  for (const file of files) {
+    const name = dirname(file);
+    const source = readFileSync(join(canonical, file));
+    const [frontmatter, declaredName, description] =
+      /^---\r?\nname: (.+)\r?\ndescription: (.+)\r?\n---\r?\n/u.exec(source.toString("utf8")) ?? ["", "", ""];
+    expect(declaredName, file).toBe(name);
+    expect(description.trim().length, file).toBeGreaterThan(0);
+    expect([...description].length, file).toBeLessThanOrEqual(300);
+
+    const body = Buffer.from(`\nCanonical instructions: read and follow \`.agents/skills/${name}/SKILL.md\`.\n`);
+    const header = source.subarray(0, Buffer.byteLength(frontmatter));
+    expect(readFileSync(join(discovery, file)), file).toEqual(Buffer.concat([header, body]));
+  }
+});
 
 describe("local documentation links", () => {
   it("accepts encoded paths and fragments, duplicate heading slugs, HTML ids, and reference links", () => {
