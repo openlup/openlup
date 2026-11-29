@@ -610,8 +610,9 @@ type StorefrontRunResult = {
  * field, consent included, is best-effort: filled when it appears within
  * `quietMs`, and skipped when it does not, which can leave the page's own
  * default in that field. A field that resolves is never skipped: one that is
- * not fillable (no box, `visibility` other than `visible`, `display: none` or
- * a `hidden` attribute up the tree; opacity is not judged) ends the run
+ * not fillable (no box, `visibility` other than `visible`, `display: none`,
+ * a `hidden` attribute up the tree, or a failed CSS visibility check where supported;
+ * opacity is not judged) ends the run
  * `not_run` with `anchor_hidden`, and one that is gone or refused when the
  * runner types or ticks it, or gone at the second tick, ends it `not_run`
  * with `arrange_failed` at that step. It fills every text

@@ -28,9 +28,10 @@
  * - `transparent`: the product of its and its ancestors' opacity is 0;
  * - `fillable`: what a browser's own fill or tick waits for, and nothing more:
  *   a non-empty box, a computed `visibility` of `visible`, and no `display:
- *   none` or `hidden` attribute on it or up the tree. Opacity and
- *   `content-visibility` are not judged, so a styled zero-opacity checkbox is
- *   fillable while `hidden` says the buyer cannot see it;
+ *   none` or `hidden` attribute on it or up the tree; where available,
+ *   `checkVisibility({ checkVisibilityCSS: true })` must also pass, excluding
+ *   `content-visibility: hidden`. Opacity and `content-visibility: auto` are
+ *   not checked, so a styled zero-opacity checkbox stays fillable;
  * - `coveredAtCentre`: the part of the box left after clipping by the overflow
  *   boxes of the ancestors in its containing-block chain (never the root
  *   scroller, which is the viewport) and by its own and its ancestors' `clip`
@@ -239,7 +240,8 @@ export async function anchorVisibility(elements: readonly Element[], attributes:
     measured.push({
       attributes: attributes.map((name) => element.getAttribute(name)),
       width: box.width, height: box.height, insideScrollArea, hidden, transparent: opacity === 0, coveredAtCentre: !accepted,
-      fillable: box.width > 0 && box.height > 0 && own.visibility === "visible" && !undisplayed,
+      fillable: box.width > 0 && box.height > 0 && own.visibility === "visible" && !undisplayed
+        && (typeof element.checkVisibility !== "function" || element.checkVisibility({ checkVisibilityCSS: true })),
     });
 
     // Instant, so `scroll-behavior: smooth` cannot leave the next anchor reading a moving page.
