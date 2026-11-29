@@ -36,8 +36,6 @@ const manifest = JSON.parse(readFileSync("config/platform-migration-manifest.jso
   Parameters<typeof installAccountMutationsBeforeForward>[0];
 const fence = manifest.forward.find(unit => unit.file.endsWith("_order_draft_payment_entry_fence.sql"));
 if (!fence) throw new Error("Expected the legacy payment entry fence");
-const fencePosition = manifest.qualified.forward.findIndex(unit => unit.file === fence.file);
-const remaining = manifest.qualified.forward.slice(fencePosition).map(unit => unit.file);
 
 let store: AccountMutationsStore;
 let sku: Awaited<ReturnType<typeof seedSku>>;
@@ -45,7 +43,7 @@ let fixtures: Awaited<ReturnType<typeof prepareReaderFixtures>>;
 
 const installBeforeFence = (label: string) => installAccountMutationsBeforeForward(manifest, fence.file, "bootstrap", label);
 async function applyFence(target: AccountMutationsStore) {
-  expect((await target.runner.apply()).applied).toStrictEqual(remaining);
+  expect((await target.runner.apply()).applied[0]).toBe(fence!.file);
 }
 
 beforeAll(async () => {

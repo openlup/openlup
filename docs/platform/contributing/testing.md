@@ -7,7 +7,14 @@ Start with the [contribution guide](../../../CONTRIBUTING.md) for scope and the 
 
 ## Test scope and diagnostics
 
-Use the pinned Node version in [.nvmrc](../../../.nvmrc), npm 11.19.0 and the committed lockfile in your task worktree. Run the tests being written locally, in hosted parity with `npm run test:hosted -- <files>`; [required and raw checks](ci-checks.md#required-and-raw-checks) describe hosted CI and optional full local verification.
+Use the Node and npm majors in [.nvmrc](../../../.nvmrc) and
+[package.json](../../../package.json) with the committed lockfile in your task
+worktree. Preflight verifies those majors first and reports the wall time for
+each check and the whole run. Use the exact pins for release and package-size
+measurements so the artifacts and byte counts are comparable. Run the tests
+being written locally in hosted parity with `npm run test:hosted -- <files>`.
+See [required and raw checks](ci-checks.md#required-and-raw-checks) for hosted CI
+and optional full local verification.
 
 ### Run and inspect
 
@@ -167,6 +174,18 @@ witness rather than skipping it; this focused run does not replace the required
 package, coverage or full verification gates.
 
 Hosted `test-prep` runs `node scripts/ci-test-scope.mjs` and `node scripts/build-packages-incremental.mjs` once and uploads the exclusion list and built workspace `dist/` outputs as the `test-prep` artifact. Hosted `test-full-shard` jobs download that artifact and run `node scripts/ci-vitest-shard.mjs --shard N --total 8 --skip-pretest` (deterministic weighted LPT sharding over `config/vitest-shard-weights.json` that places `GIT_FIXTURE_SUITES` members one per shard first, the lightest sharing a shard only when there are more members than shards, bypassing redundant per-shard `pretest` builds) in eight independent installations. Required `test` accepts only success from the whole matrix and from the `pgtap` job; failure, cancellation or a skipped dependency job refuses. There is no `test:required` script or separate `test-full` job. A successful shard can still report individually skipped cases; record missing proof.
+
+Set `RUN_ID` to a completed run that executed all eight root shards.
+The refresh preserves previous measurements for files missing from the log.
+
+```sh
+gh run view "$RUN_ID" --log | node scripts/ci-vitest-shard.mjs --refresh-weights
+node scripts/ci-vitest-shard.mjs --total 8 --plan-out "$(mktemp -t shard-plan)"
+```
+
+Compare each queue job's wall time with the eight-shard mean, including the
+longest individual file. The plan balances summed file durations, so a single
+file can still set the wall time of its shard.
 
 Vitest keeps `retry: 0`. In hosted CI (`CI=true`) only, each shard reruns its failed test files once in the same job, one file after another when there are several, before the check reports, because a merge-queue entry is ejected on its first failing check. The shard passes only if every file passed on the first run or appears as passed in the rerun's report; a file missing, skipped or not run on the rerun fails it. More than 10 failed files, or any first-run error no test file accounts for (an unhandled error or rejection, an interrupted run, or a non-zero exit whose report shows no failed file), is not treated as transient: the shard fails without a rerun. Local runs never retry. Every file that passed only on the rerun prints `flaky-retry-passed: <file>`, emits a `Flaky test retried` warning annotation and is listed in the job summary; the retry is not acceptance. A file that repeatedly reports `flaky-retry-passed` is a defect to fix, for example a test that depends on order or on shared state.
 

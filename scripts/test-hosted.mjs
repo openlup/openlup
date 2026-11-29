@@ -1,5 +1,5 @@
 // Runs named root Vitest files the way a hosted `test-full-shard` job runs them:
-// through `npm test` (package build, scripts/run-vitest.mjs, vitest.config.ts),
+// through the root Vitest wrapper, building packages unless already prepared,
 // with CI=true, no coverage, no duration pins and no contributor Git identity.
 // See CONTRIBUTING.md#test-scope-and-diagnostics.
 import { spawn } from "node:child_process";
@@ -9,6 +9,7 @@ import { devNull } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
 import { pathToFileURL } from "node:url";
+import { buildShardCommand, withLocalBinOnPath } from "./ci-vitest-shard.mjs";
 
 // GitHub's standard Linux runner for public repositories has 4 vCPUs, and
 // Vitest's run-mode default is one worker fewer than the CPU count.
@@ -53,8 +54,9 @@ const isCoverageArgument = (arg) => arg === "--coverage" || arg.startsWith("--co
  * refused, so it never starts the whole suite.
  */
 export function hostedTestRun(argv, environment) {
+  const skipPretest = argv.includes("--skip-pretest");
   const ignored = argv.filter(isCoverageArgument);
-  const args = argv.filter((arg) => !isCoverageArgument(arg));
+  const args = argv.filter((arg) => arg !== "--skip-pretest" && !isCoverageArgument(arg));
   const files = args.filter((arg) => !arg.startsWith("-"));
   if (files.length === 0) {
     return { refusal: "test:hosted needs at least one test file: npm run test:hosted -- <files> [vitest options]" };
@@ -64,7 +66,10 @@ export function hostedTestRun(argv, environment) {
     if (value === undefined || REMOVED_NAMES.has(name) || REMOVED_PREFIXES.some((prefix) => name.startsWith(prefix))) continue;
     env[name] = value;
   }
-  return { command: "npm", args: ["test", "--", ...args], env: { ...env, ...HOSTED_ENVIRONMENT }, files, ignored };
+  const hostedEnv = { ...env, ...HOSTED_ENVIRONMENT };
+  if (skipPretest) return { ...buildShardCommand([], { skipPretest: true, extraArgs: args }),
+    env: withLocalBinOnPath(hostedEnv), files, ignored };
+  return { command: "npm", args: ["test", "--", ...args], env: hostedEnv, files, ignored };
 }
 
 export const HOSTED_POSTGRES_QUEUE_TIMEOUT_SECONDS = 600;
@@ -134,7 +139,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const gated = resolveHostedPostgresGate(run, processEnvironment, process.cwd());
   const spawnCommand = gated ? gated.command : run.command;
   const spawnArgs = gated ? gated.args : run.args;
-  const child = spawn(spawnCommand, spawnArgs, { stdio: "inherit", env: run.env, shell: !gated && process.platform === "win32" });
+  const child = spawn(spawnCommand, spawnArgs, { stdio: "inherit", env: run.env, shell: !gated && run.command === "npm" && process.platform === "win32" });
   child.on("error", (error) => {
     console.error(error);
     process.exitCode = 1;

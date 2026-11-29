@@ -34,8 +34,8 @@ for multi-lane contributor and agent workflows:
   the lead wakes once when the stage finishes.
 - Wake the lead only for a state change that needs attention, such as a push,
   a merge, a blocker or a decision.
-- Use one agent session per work item and start a fresh session for the next
-  item to keep context small.
+- Start each repair round in a fresh writer session with the open findings and rulings in its brief.
+- At about 150 turns, the writer stops and reports progress and remaining work to the lead.
 - Forward one-line verdicts and leave raw output in the originating session.
 
 ## Write a change specification

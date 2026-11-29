@@ -39,6 +39,7 @@ export function createPreflightIntegrationFixture() {
     git("checkout", "-q", "--detach");
     for (const file of [
       "scripts/preflight.ts",
+      "scripts/local-toolchain.mjs",
       "scripts/settings-candidate-guard.ts",
       "scripts/agent-review-landing.mjs",
       ...["core", "outbox", "platform"].map(pkg => `packages/${pkg}/scripts/api-contract.ts`),

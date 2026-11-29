@@ -12978,6 +12978,10 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/ci-vitest-refresh-weights.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/ci-vitest-run-errors-reporter.mjs",
       "class": "public-output"
     },
@@ -13443,6 +13447,10 @@
     },
     {
       "path": "scripts/local-bff-soak-core.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/local-toolchain.mjs",
       "class": "public-output"
     },
     {
