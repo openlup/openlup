@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 import { expect, it } from "vitest";
 import { createPostgresPaymentMethodStore, createPostgresPaymentWebhookControlPort, createPostgresProviderPaymentControlPort,
   createPostgresProviderPaymentRail, createVerifiedPaymentIngress } from "@openlup/platform/payments";
@@ -133,7 +133,8 @@ const censusQueries = {
     OR t.payload->>'paymentIntentId'=$1::uuid::text OR t.idempotency_key=ANY($2::text[])`,
 } as const;
 
-type Census = Record<keyof typeof censusQueries, { count: number; rows: { row: Record<string, unknown>; xmin: string; ctid: string }[] }>;
+type Row = Record<string, unknown>;
+type Census = Record<keyof typeof censusQueries, { count: number; rows: { row: Row; xmin: string; ctid: string }[] }>;
 async function census(db: Db, f: Target, ...keys: string[]): Promise<Census> {
   const entries = Object.entries(censusQueries);
   const rows = await db.query(`SELECT $1::uuid AS intent,$2::text[] AS keys,${entries.map(([label, from]) =>
@@ -157,7 +158,8 @@ async function isolatedProbe(store: AccountMutationsStore, f: Target, input: Pro
     await db.query("BEGIN");
     if (providerStatus) await db.query("UPDATE public.payment_provider_states SET status=$2 WHERE id=$1", [f.intent, providerStatus]);
     const before = await census(db, f, input.idempotencyKey);
-    const clock = (await db.query("SELECT to_jsonb(now()) #>> '{}' AS at")).rows[0].at as string;
+    const clocks: Normalization = new Map();
+    await observeServerClock(db, clocks);
     await db.query("SAVEPOINT record_probe");
     await db.query("SET LOCAL ROLE service_role");
     const result = await record(db, input).catch(errorShape);
@@ -168,20 +170,13 @@ async function isolatedProbe(store: AccountMutationsStore, f: Target, input: Pro
     }
     await db.query("RESET ROLE");
     const after = await census(db, f, input.idempotencyKey);
-    const ids = new Map<string, string>([[clock, "<transaction time>"], [result.decoded.id, "<attempt id>"]]);
-    for (const label of ["transitions", "outbox"] as const) {
-      const fresh = after[label].rows.filter(({ row }) => !before[label].rows.some(prior => prior.row.id === row.id));
-      expect(fresh).toHaveLength(1);
-      ids.set(String(fresh[0]!.row.id), `<${label} id>`);
-    }
+    const ids: Normalization = new Map([[result.decoded.id, "<attempt id>"]]);
     for (const label of ["attempts", "receipts", "transitions", "outbox"] as const) expect(after[label].count).toBe(before[label].count + 1);
     expect(after.states.rows).toEqual(expect.arrayContaining([expect.objectContaining({
       row: expect.objectContaining({ id: f.intent, active_attempt_id: result.decoded.id }),
     })]));
-    const changes = Object.fromEntries(Object.entries(after).map(([label, table]) => [label,
-      table.rows.map(({ row }: { row: Record<string, unknown> }) => JSON.stringify(mapExact(row, ids))).sort().map(row => JSON.parse(row)),
-    ]));
-    return { changes, wire: result.bytes.replaceAll(result.decoded.id, "<attempt id>"), decoded: mapExact(result.decoded, ids) };
+    registerGeneratedRows(before, after, ids);
+    return { snapshot: normalizedCensus(after, ids, clocks), wire: mapExact(result.bytes, ids), decoded: mapExact(result.decoded, ids) };
   } finally {
     await db.query("ROLLBACK");
     db.release();
@@ -456,17 +451,43 @@ function mapExact(value: unknown, values: Normalization): unknown {
   }));
 }
 
+async function observeServerClock(db: PoolClient, clocks: Normalization) {
+  const { at } = (await db.query<{ at: string }>("SELECT to_jsonb(transaction_timestamp()) #>> '{}' AS at")).rows[0]!;
+  if (!clocks.has(at)) clocks.set(at, `<server clock ${clocks.size}>`);
+}
+
+async function withServerClock<T>(pool: Pool, clocks: Normalization, work: (db: PoolClient) => Promise<T>): Promise<T> {
+  const db = await pool.connect();
+  try {
+    await db.query("BEGIN");
+    await observeServerClock(db, clocks);
+    const result = await work(db);
+    await db.query("COMMIT");
+    return result;
+  } catch (error) {
+    await db.query("ROLLBACK");
+    throw error;
+  } finally { db.release(); }
+}
+
 type SqlCall = { sql: string; values: unknown[] | undefined };
-function tracedRuntime(store: AccountMutationsStore, trace: SqlCall[]): SubscriptionQueryExecutor {
+function traceExecutor(db: Db, trace: SqlCall[]): SubscriptionQueryExecutor {
   return { query(sql, values) {
     trace.push({ sql, values });
-    return store.runtime.query(sql, values);
+    return db.query(sql, values);
   } };
 }
 
-// These hashes include generated identities. Replay the same SQL arguments to
-// verify each stored fingerprint before comparing the receipt under a fixed label.
-async function mapReceiptFingerprints(db: Db, final: Census, trace: SqlCall[], values: Normalization) {
+function tracedRuntime(store: AccountMutationsStore, trace: SqlCall[], clocks: Normalization): SubscriptionQueryExecutor {
+  return { query: (sql, values) => withServerClock(store.runtime, clocks, db => traceExecutor(db, trace).query(sql, values)) };
+}
+
+const receiptIdentity = (row: Row) => JSON.stringify([row.scope, row.idempotency_key]);
+
+// Verify hashed receipts by exact replay. When a request uses a generated ID,
+// compare its normalized SQL arguments as the fingerprint's preimage witness.
+async function receiptPreimages(db: Db, final: Census, trace: SqlCall[], ids: Normalization) {
+  const preimages = new Map<string, string>();
   const routines: Record<string, string> = {
     "commerce.payment_intent.create": "payment_provider_intent_create",
     "commerce.payment_attempt.prepare_provider": "payment_provider_attempt_prepare",
@@ -474,38 +495,96 @@ async function mapReceiptFingerprints(db: Db, final: Census, trace: SqlCall[], v
     "commerce.payment_result.apply": "payment_provider_result_apply",
   };
   for (const { row } of final.receipts.rows) {
-    const scope = String(row.scope), key = String(row.idempotency_key), routine = routines[scope];
+    const routine = routines[String(row.scope)];
     if (!routine) continue;
-    const original = trace.find(entry => entry.values?.[0] === key && entry.sql.includes(`public.${routine}(`));
+    const original = trace.find(entry => entry.values?.[0] === row.idempotency_key && entry.sql.includes(`public.${routine}(`));
     if (!original) continue;
+    const normalized = JSON.stringify(mapExact(original.values, ids));
+    if (normalized === JSON.stringify(original.values)) continue;
     const { response } = (await db.query(original.sql, original.values)).rows[0];
     expect(Object.values(response)).toContainEqual(expect.objectContaining({ replayed: true }));
-    values.set(String(row.request_fingerprint), `<${scope} ${mapExact(key, values)} fingerprint>`);
+    preimages.set(receiptIdentity(row), normalized);
+  }
+  return preimages;
+}
+
+function registerGeneratedRows(before: Census, after: Census, ids: Normalization) {
+  const ledgerKeys = {
+    outbox: (row: Row) => [row.event_type, row.idempotency_key],
+    transitions: (row: Row) => [row.idempotency_key],
+    retryReceipts: (row: Row) => [row.receipt_key],
+    retryObligations: (row: Row) => [row.identity_key],
+  };
+  for (const name of Object.keys(ledgerKeys) as (keyof typeof ledgerKeys)[]) {
+    const retained = new Set(before[name].rows.map(({ row }) => row.id));
+    for (const { row } of after[name].rows) {
+      if (typeof row.id !== "string" || retained.has(row.id) || ids.has(row.id)) continue;
+      const key = JSON.stringify(mapExact(ledgerKeys[name](row), ids));
+      ids.set(row.id, `<${name} ${key}>`);
+    }
   }
 }
 
-function recordingRows(before: Census | null, after: Census, values: Normalization) {
-  return Object.fromEntries(Object.entries(after).map(([name, table]) => {
-    const key = name as keyof Census;
-    const orderKey = ({ row }: Census[typeof key]["rows"][number]) => String(mapExact(row.idempotency_key ?? row.receipt_key ?? "", values));
-    const changes = [...table.rows].sort((a, b) => orderKey(a).localeCompare(orderKey(b))).flatMap(({ row }, index) => {
-      const old = before?.[key].rows.find(prior => row.id === undefined
-        ? prior.row.idempotency_key === row.idempotency_key && prior.row.scope === row.scope : prior.row.id === row.id);
-      if (JSON.stringify(row) === JSON.stringify(old?.row)) return [];
-      if (!old && typeof row.id === "string" && !values.has(row.id)) values.set(row.id, `<${name}:${index}>`);
-      for (const column of ["created_at", "updated_at", "occurred_at", "available_at"] as const) {
-        const at = row[column];
-        if (typeof at === "string" && at !== old?.row[column] && !values.has(at)) values.set(at, `<${name}:${index}:${column}>`);
-      }
-      return [row];
-    });
-    return [name, changes];
-  }));
+function normalizeAuditClocks(row: Row, clocks: Normalization, extraColumns: readonly string[] = []): Row {
+  const normalized = { ...row };
+  for (const column of ["created_at", "updated_at", "available_at", ...extraColumns]) {
+    const value = row[column];
+    if (typeof value === "string" && clocks.has(value)) normalized[column] = clocks.get(value);
+  }
+  return normalized;
 }
+
+function normalizedCensus(snapshot: Census, ids: Normalization, clocks: Normalization, preimages?: Map<string, string>) {
+  return Object.fromEntries(Object.entries(snapshot).map(([table, { count, rows }]) => [table, {
+    count,
+    rows: rows.map(({ row }) => {
+      // Only intent and attempt transitions take occurred_at from the server
+      // default. Business results, reconciliation and refunds carry an input instant.
+      const serverOccurrence = table === "transitions" && ["intent", "attempt"].includes(String(row.transition_kind));
+      const normalized = normalizeAuditClocks(row, clocks, serverOccurrence ? ["occurred_at"] : []);
+      const preimage = table === "receipts" ? preimages?.get(receiptIdentity(row)) : undefined;
+      if (preimage !== undefined) normalized.request_fingerprint = { verifiedInputs: JSON.parse(preimage) };
+      return JSON.stringify(mapExact(normalized, ids));
+    }).sort().map(row => JSON.parse(row)),
+  }]));
+}
+
+it("detects a removed retained row and a changed input occurrence time in parity snapshots", () => {
+  const callerTime = later(2);
+  const attemptId = "10000000-0000-4000-8000-000000000001";
+  const otherAttemptId = "20000000-0000-4000-8000-000000000002";
+  const beforeClock = "2032-02-01T00:00:01+00:00", afterClock = "2032-02-01T00:00:02+00:00";
+  const sample = (id: string, clock: string): Census => {
+    const rows: Partial<Record<keyof Census, Row[]>> = {
+      outbox: [{ id: "retained", payload: { amount: 100 } }],
+      receipts: [{ scope: "commerce.payment_result.apply", idempotency_key: "retained-decline", status: "completed" }],
+      attempts: [{ id, created_at: clock }],
+      transitions: [{ id: "transition", transition_kind: "business_result", payment_attempt_id: id, occurred_at: callerTime, created_at: clock }],
+    };
+    return Object.fromEntries((Object.keys(censusQueries) as (keyof Census)[]).map(table => {
+      const contents = rows[table] ?? [];
+      return [table, { count: contents.length, rows: contents.map(row => ({ row, xmin: "1", ctid: "(0,1)" })) }];
+    })) as Census;
+  };
+  const expected = normalizedCensus(sample(attemptId, beforeClock), new Map([[attemptId, "<attempt>"]]),
+    new Map([[beforeClock, "<server clock 0>"]]));
+  const candidate = (snapshot: Census) => normalizedCensus(snapshot, new Map([[otherAttemptId, "<attempt>"]]),
+    new Map([[afterClock, "<server clock 0>"]]));
+  expect(candidate(sample(otherAttemptId, afterClock))).toEqual(expected);
+  for (const table of ["outbox", "receipts"] as const) {
+    const missing = sample(otherAttemptId, afterClock);
+    missing[table] = { count: 0, rows: [] };
+    expect(candidate(missing)).not.toEqual(expected);
+  }
+  const changed = sample(otherAttemptId, afterClock);
+  changed.transitions.rows[0]!.row.occurred_at = afterClock;
+  expect(candidate(changed)).not.toEqual(expected);
+});
 
 async function lateAcknowledgement(store: AccountMutationsStore, f: Target) {
   const key = `late:${f.order}`, receiptKey = `${key}:payment-attempt`, handle = `synthetic:${f.order}`;
-  const trace: SqlCall[] = [], executor = tracedRuntime(store, trace);
+  const trace: SqlCall[] = [], clocks: Normalization = new Map();
+  const executor = tracedRuntime(store, trace, clocks);
   const port = createPostgresPaymentWebhookControlPort(executor, truth);
   const paymentPort = makePaymentPort();
   const observe = (eventId: string) => port.ingestPaymentEvent({
@@ -520,7 +599,7 @@ async function lateAcknowledgement(store: AccountMutationsStore, f: Target) {
   const dispatched = promiseBarrier(), response = promiseBarrier();
   let dispatches = 0;
   let acknowledgement!: Awaited<ReturnType<typeof record>>;
-  let recordBaseline!: Census;
+  const baseline = await census(store.owner, f, receiptKey);
   paymentPort.createIntent.mockImplementation(async input => {
     expect(input).toMatchObject({ targetKind: f.cycle ? "subscription_cycle" : "one_time_order",
       orderId: f.order, subscriptionId: f.subscription, subscriptionCycleId: f.cycle });
@@ -532,10 +611,11 @@ async function lateAcknowledgement(store: AccountMutationsStore, f: Target) {
   paymentPort.recordAttempt.mockImplementation(async ({ idempotencyKey, paymentIntentId, execution }) => {
     expect(await status(store.owner, f)).toMatchObject({ intent: "settled", cycle: f.cycle ? "paid" : null,
       subscription: f.cycle ? "cancelled" : null, provider: "created" });
-    recordBaseline = await census(store.owner, f, receiptKey);
+    const recordBaseline = await census(store.owner, f, receiptKey);
     expect(recordBaseline.attempts.count).toBe(0);
     expect(recordBaseline.receipts.rows.some(({ row }) => row.scope === "commerce.payment_attempt.record")).toBe(false);
-    acknowledgement = await record(store.runtime, { ...execution, provider: channel, idempotencyKey, paymentIntentId });
+    acknowledgement = await withServerClock(store.runtime, clocks,
+      db => record(db, { ...execution, provider: channel, idempotencyKey, paymentIntentId }));
     return { paymentAttemptId: acknowledgement.decoded.id, status: acknowledgement.decoded.status };
   });
   const picked = { kind: "hidden_rehearsal" as const, mode: f.cycle ? "subscription_cycle" as const : "one_time" as const };
@@ -559,8 +639,8 @@ async function lateAcknowledgement(store: AccountMutationsStore, f: Target) {
     orderDraft: orderDraftSummary(), paymentProvider: picked.kind, providerFlow: "one_time_payment", metadata: {} });
   try {
     await Promise.race([dispatched.blocked, pending.then(() => { throw new Error("Checkout completed before dispatch"); })]);
-    await settle(store.runtime, f);
-    if (f.cycle) await direct(store.runtime, f, "cancel");
+    await withServerClock(store.runtime, clocks, db => settle(db, f));
+    if (f.cycle) await withServerClock(store.runtime, clocks, db => direct(db, f, "cancel"));
   } finally { response.release(); }
   const checkout = await pending, id = acknowledgement.decoded.id;
   expect(dispatches).toBe(1);
@@ -568,13 +648,17 @@ async function lateAcknowledgement(store: AccountMutationsStore, f: Target) {
   const recorded = await census(store.owner, f, receiptKey);
   expect(recorded.attempts.rows).toMatchObject([{ row: { id, provider_attempt_id: handle, status: "processing" } }]);
   const values: Normalization = new Map([[id, "<late attempt>"]]);
-  const acknowledgementRows = mapExact(recordingRows(recordBaseline, recorded, values), values);
+  registerGeneratedRows(baseline, recorded, values);
+  const acknowledgementRows = normalizedCensus(recorded, values, clocks);
   const bound = await observe(`${key}:resolved`);
   expect(bound).toMatchObject({ paymentIntentId: f.intent, paymentAttemptId: id, replayed: false });
   if (unresolved) {
     expect(await observe(`${key}:unresolved`)).toEqual({ ...unresolved, replayed: true });
     expect(await eventRow(unresolved.paymentEventId)).toEqual(unresolvedBefore);
-    return { acknowledgementRows, checkout: mapExact(checkout, values), wire: mapExact(JSON.parse(acknowledgement.bytes), values) };
+    const final = await census(store.owner, f, receiptKey);
+    registerGeneratedRows(recorded, final, values);
+    return { acknowledgementRows, final: normalizedCensus(final, values, clocks),
+      checkout: mapExact(checkout, values), wire: mapExact(acknowledgement.bytes, values) };
   }
 
   const settlements = () => store.owner.query("SELECT to_jsonb(t) AS row FROM public.commerce_settlement_transitions t WHERE intent_id=$1 ORDER BY id", [f.intent]);
@@ -601,17 +685,13 @@ async function lateAcknowledgement(store: AccountMutationsStore, f: Target) {
   evidence.forEach(row => values.set(row.id, `<${row.event_type} evidence>`));
   const refundRows = (await store.owner.query("SELECT to_jsonb(r) AS row FROM public.payment_refund_evidence r WHERE payment_intent_id=$1", [f.intent])).rows;
   expect(refundRows).toHaveLength(1);
-  // The refund fact's ID and audit timestamps are database-generated.
-  for (const { row } of refundRows) {
-    values.set(row.id, "<refund fact>");
-    for (const column of ["created_at", "updated_at"] as const) {
-      if (typeof row[column] === "string" && !values.has(row[column])) values.set(row[column], `<refund ${column}>`);
-    }
-  }
+  values.set(refundRows[0]!.row.id, "<refund fact>");
   const final = await census(store.owner, f, receiptKey);
-  await mapReceiptFingerprints(store.runtime, final, trace, values);
-  return { acknowledgementRows, checkout: mapExact(checkout, values), wire: mapExact(JSON.parse(acknowledgement.bytes), values),
-    refund: mapExact({ refunded, evidence, refundRows, final: recordingRows(recorded, final, values) }, values) };
+  registerGeneratedRows(recorded, final, values);
+  const preimages = await receiptPreimages(store.runtime, final, trace, values);
+  return { acknowledgementRows, checkout: mapExact(checkout, values), wire: mapExact(acknowledgement.bytes, values),
+    refund: mapExact({ refunded, evidence, refundRows: refundRows.map(({ row }) => normalizeAuditClocks(row, clocks)) }, values),
+    final: normalizedCensus(final, values, clocks, preimages) };
 }
 
 it("matches the first late acknowledgement, immutable attribution and settled-cycle capture and refund across the forward", async () => {
@@ -661,19 +741,10 @@ async function portableSubscription(store: AccountMutationsStore, f: Declined) {
 }
 
 function portableWorker(store: AccountMutationsStore, f: Declined, now: string, retry: boolean) {
-  const trace: SqlCall[] = [], executor = tracedRuntime(store, trace);
-  const withTransaction = async <T>(work: (db: SubscriptionQueryExecutor) => Promise<T>) => {
-    const db = await store.runtime.connect();
-    try {
-      await db.query("BEGIN");
-      const result = await work({ query(sql, values) {
-        trace.push({ sql, values });
-        return db.query(sql, values);
-      } });
-      await db.query("COMMIT");
-      return result;
-    } finally { await db.query("ROLLBACK"); db.release(); }
-  };
+  const trace: SqlCall[] = [], clocks: Normalization = new Map();
+  const executor = tracedRuntime(store, trace, clocks);
+  const withTransaction = <T>(work: (db: SubscriptionQueryExecutor) => Promise<T>) =>
+    withServerClock(store.runtime, clocks, db => work(traceExecutor(db, trace)));
   const money = { amountMinor: f.amount, currency: "XXX" };
   type Readback = { kind: "pending"; observedMoney: typeof money; providerOccurredAt: null };
   const fake = createScriptedPaymentFake<{ create: PaymentExecutionEnvelope; read: Readback }>();
@@ -740,7 +811,7 @@ function portableWorker(store: AccountMutationsStore, f: Declined, now: string, 
     failureTemplate: truth.dunningTemplateSlug, recoveryPath: truth.recoveryUrlPath, workerId: "synthetic-worker", now: () => now,
     catalogue: { version: "fixture", migration: "fixture" }, readiness: async () => ({ state: "ready", candidate: { artifact: "fixture",
       configuration: "fixture", environment: "fixture", database: "fixture", schema: "fixture" }, loadedPackages: [], issues: [] }) });
-  return { worker, trace, prepared, handle, fake };
+  return { worker, trace, clocks, prepared, handle, fake };
 }
 
 const intentsFor = async (store: AccountMutationsStore, f: Declined) => (await store.owner.query(`SELECT i.id,o.id AS "order",c.id AS cycle
@@ -792,8 +863,8 @@ async function portableRenewalOrRetry(store: AccountMutationsStore, f: Declined,
     expect(await intentsFor(store, f)).toEqual(ids);
     now = (await store.owner.query("SELECT next_cycle_at FROM public.subscriptions WHERE id=$1", [f.subscription])).rows[0].next_cycle_at.toISOString();
   }
-  const before = retry ? await census(store.owner, f) : null;
-  const { worker, trace, prepared, handle, fake } = portableWorker(store, f, now, retry);
+  const before = await census(store.owner, f);
+  const { worker, trace, clocks, prepared, handle, fake } = portableWorker(store, f, now, retry);
   const response = await worker.services.run();
   if (!response || !("renewals" in response)) throw new Error("Expected a scheduled worker run");
   expect(response[retry ? "retries" : "renewals"]).toEqual([expect.objectContaining({ status: "awaiting_provider" })]);
@@ -829,9 +900,11 @@ async function portableRenewalOrRetry(store: AccountMutationsStore, f: Declined,
       ["payment", state.payment_id], ["operation", final.operation.rows[0]!.row.id]] as const) values.set(String(id), `<${name}>`);
     values.set(String(final.operation.rows[0]!.row.claim_token), "<claim token>");
   }
-  await mapReceiptFingerprints(store.runtime, final, trace, values);
-  const rows = recordingRows(before, final, values);
-  return mapExact({ response, rows }, values);
+  registerGeneratedRows(before, final, values);
+  const preimages = await receiptPreimages(store.runtime, final, trace, values);
+  const original = retry ? null : await census(store.owner, f);
+  return { response: mapExact(response, values), snapshot: normalizedCensus(final, values, clocks, preimages),
+    original: original && normalizedCensus(original, values, clocks) };
 }
 
 it("preserves the composed next renewal after resume and same-intent dunning retry", async () => {
