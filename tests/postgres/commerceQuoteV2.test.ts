@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { build } from "esbuild";
 import { DatabaseError } from "pg";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { calculateCatalogueMoneyV2, planCatalogueMoneyV2 } from "@openlup/core/pricing";
-import { canonicalCatalogDraftJson } from "@openlup/platform/catalog";
-import { bindCommerceMoneyLimitsV2Reader, createDbBackedCommerceQuotePortV2, installCommerceMoneyLimitsV2 } from "@openlup/platform/commerce/server";
+import { canonicalCatalogDraftJson, createCatalogProductTypeRegistry, createPostgresCatalogDraftStoreV3,
+  createPostgresCatalogPublicationCommands, installCatalogDefinitions, withCatalogPublicationRules, type CatalogDraftPayloadV3 } from "@openlup/platform/catalog";
+import { bindCommerceMoneyLimitsV2Reader, createDbBackedCommerceQuotePortV2, installCommerceMoneyLimitsV2, readPublishedSkuTaxAssignments } from "@openlup/platform/commerce/server";
 import type { CommerceQuoteV2Request, DbBackedCommerceQuotePortV2Deps, QuoteOutcome } from "@openlup/platform/commerce/server";
+import { createPostgresNativeCheckoutPersistence, type NativeCheckoutDraftRequest } from "@openlup/platform/commerce/server/native-checkout";
 import { createPostgresDestinationPortV2 } from "@openlup/platform/commerce/server/destinations";
 import { createPostgresRoleFreeTransactionLane, type PgQueryExecutor } from "@openlup/platform/data";
 import { createPostgresPrivacyStore } from "@openlup/platform/identity";
@@ -17,12 +20,13 @@ import type { TaxQuoteInputV1, TaxQuoteRequestV1, TaxQuoteResultV1 } from "@open
 import { composeNativePrivacy } from "../../server/runtime/auth/privacyBinding.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { storeJourneyResources, type JourneyInstallation } from "../helpers/storeJourney.js";
-import { fixture as storageFixture, mutate, terminalCases } from "./commerceQuoteV2StorageFixture.js";
+import { beginSql, claim, completeSql, contaminate, exclusiveKind, fixture as storageFixture, mutate, rejected, seal, terminalCases } from "./commerceQuoteV2StorageFixture.js";
 import { destinationContext, destinationHash, reachDestinationCutoff, snapshotCommand, snapshotPreimage, testServicePin } from "./destinationDocumentFixture.js";
 
 type Deps = DbBackedCommerceQuotePortV2Deps;
 type Bindings = Omit<Deps, "readLimits"> & { runtime: JourneyInstallation["runtime"] };
 type Facts = Awaited<ReturnType<Deps["readPlan"]>>;
+type PublishedBinding = NonNullable<NonNullable<Deps["exclusive"]>["publishedTaxClasses"]>;
 type Binding = Parameters<Deps["destination"]["read"]>[3];
 type Contact = Parameters<Deps["destination"]["snapshot"]>[1]["original"]["contact"];
 type Failure = Extract<TaxQuoteResultV1, { kind: "refused" | "unavailable" }>;
@@ -42,11 +46,13 @@ const recipePath = new URL("../../packages/core/docs/guide/how-to/build/quote-pr
 const recipeCode = readFileSync(recipePath, "utf8").split("## Compose native quotes on the server")[1]!.split("```js\n")[1]!.split("```")[0]!;
 const recipe = await import(/* @vite-ignore */ "data:text/javascript," + encodeURIComponent(
   recipeCode.replace("@openlup/platform/commerce/server", import.meta.resolve("@openlup/platform/commerce/server")),
-)) as { bindNativeQuotes(bindings: Bindings): ReturnType<typeof createDbBackedCommerceQuotePortV2> };
+)) as {
+  bindNativeQuotes(bindings: Bindings): ReturnType<typeof createDbBackedCommerceQuotePortV2>;
+};
 
 function exact(actual: unknown, expected: object) {
   expect(Object.getPrototypeOf(actual)).toBe(Object.prototype);
-  expect(Reflect.ownKeys(actual as object).filter(key => key !== "stack").sort()).toStrictEqual(Reflect.ownKeys(expected).sort());
+  expect(Reflect.ownKeys(actual as object).sort()).toStrictEqual(Reflect.ownKeys(expected).sort());
   expect((actual as { message?: unknown }).message).toBeUndefined();
   expect(actual).toStrictEqual(expected);
 }
@@ -284,6 +290,16 @@ const row = async (fixture: Installed, key = fixture.request.key) => (await stor
   `SELECT calculation_id, generation, state, outcome_text, pin, contradiction, adapter_money_text, adapter_result_digest
     FROM public.tax_calculations WHERE identity->>'evaluationKey'=$1`,
   [key])).rows[0];
+
+async function clearQuoteEvaluation(key: string) {
+  const db = await store.owner.connect();
+  try {
+    await db.query("BEGIN; SET LOCAL session_replication_role=replica");
+    await db.query("DELETE FROM public.tax_calculations WHERE identity->>'evaluationKey'=$1", [key]);
+    await db.query("COMMIT");
+  } finally { await db.query("ROLLBACK"); db.release(); }
+}
+
 const readMoney = async (calculationId: string) => (await store.runtime.query(
   "SELECT public.tax_calculation_read_adapter_money_v1($1) AS result", [calculationId])).rows[0].result;
 const moneyHold = (calculationId: string) => ({ calculationId, status: "hold", adapterMoneyText: null, sealDigest: null });
@@ -780,6 +796,32 @@ it.each(["absent", "empty", "required"] as const)("unifies %s installed coverage
   expect(f.taxInputs).toHaveLength(0);
 });
 
+it.each(["exclusive", "inclusive"] as const)("R6B-1 pins the original %s evidence before the queued update", async basis => {
+  const f = await installed({ basis, units: [120] });
+  let coverage = f.coverage ?? null;
+  const readCoverage = vi.fn(async () => coverage);
+  f.deps.exclusive!.readCoverage = readCoverage;
+  const rate = f.now.fallbackRate;
+  const port = createDbBackedCommerceQuotePortV2({
+    ...f.deps,
+    async readLimits(rail) {
+      const limits = await bindCommerceMoneyLimitsV2Reader(f.deps.runtime, rail)();
+      queueMicrotask(() => queueMicrotask(() => queueMicrotask(() => {
+        coverage = null;
+        f.now.fallbackRate = 0;
+      })));
+      return limits;
+    },
+  });
+
+  expect(quote(await port.createQuote(f.owner, f.request)).amountBasis).toBe(basis);
+  expect(f.now.fallbackRate).toBe(0);
+  expect(readCoverage).toHaveBeenCalledTimes(basis === "exclusive" ? 1 : 0);
+  expect(await row(f)).toMatchObject({ state: "terminal", pin: basis === "exclusive"
+    ? { kind: "tax_calculation", coverage: { revision: "revision-a" } }
+    : { kind: "fiscal_profile", composition: { fiscal: { facts: { vatRateBps: rate } } } } });
+});
+
 it("recovers the exact original bytes and key after live inputs change", async () => {
   const f = await installed({ basis: "exclusive", vector: 1745 });
   f.now.throwTax = true;
@@ -1032,9 +1074,810 @@ function exactInfrastructureError(error: unknown, field: string, cause: unknown)
   expect(error).toMatchObject({ message: "commerce_quote_v2_unavailable", code: "commerce_quote_v2_unavailable", field,
     remedy: "Check the native app binding, driver setup, database connection and TLS, operation-role privileges, and installed migrations. Then retry the same operation." });
   const descriptor = Object.getOwnPropertyDescriptor(error, "cause");
-  expect(descriptor?.enumerable).toBe(false);
+  expect(descriptor).toMatchObject({ enumerable: false, configurable: true, writable: true });
   expect(descriptor?.value).toBe(cause);
 }
+
+const publishedClassMissing = refusal("tax_class_missing", "/plan/skus",
+  "Choose published merchandise whose product type declares an active tax class, or have the catalogue owner publish replacement merchandise with such a type, then request a fresh quote.");
+const selectionFix = "Supply the documented published SKU selection and its selection digest, then repeat the read.";
+const catalogueRefusals = [
+  refusal("tax_invalid_input", "/plan/skus", selectionFix),
+  refusal("tax_invalid_input", "/plan/expectedSelectionDigest", selectionFix),
+  refusal("catalog_tax_assignment_evidence_invalid", "/plan/skus", "Have the catalogue owner reconcile the original selection and publication evidence, then repeat the read."),
+  refusal("catalog_tax_assignment_head_changed", "/plan/expectedSelectionDigest", "Read the published selection again and request a fresh quote."),
+  refusal("catalog_tax_assignment_unpublished", "/plan/skus", "Choose published merchandise or have the catalogue owner publish the intended SKU, then request a fresh quote."),
+  publishedClassMissing,
+];
+const pairA = { skuId: "10000000-0000-4000-8000-000000000001", sku: "sku-a" };
+const pairB = { skuId: "10000000-0000-4000-8000-000000000002", sku: "sku-b" };
+const assignmentRevision = "a".repeat(64);
+const replyAssignment = (pair: typeof pairA) => ({ ...pair, classState: "assigned", taxClassKey: "class-0",
+  assignmentRef: `catalog-assignment:${assignmentRevision}:${pairB.skuId}:2147483647:${pair.skuId}` });
+const unavailableReply = (result: unknown): PgQueryExecutor => ({ query: async () => ({ rows: [{ result }] }) });
+const installedServer = await import(/* @vite-ignore */ "data:text/javascript," + encodeURIComponent(
+  `export { readPublishedSkuTaxAssignments } from ${JSON.stringify(import.meta.resolve("@openlup/platform/commerce/server"))}`,
+)) as { readPublishedSkuTaxAssignments: typeof readPublishedSkuTaxAssignments };
+const moduleHelper = installedServer.readPublishedSkuTaxAssignments;
+
+function noExclusiveWork(f: Installed) {
+  expect(f.fresh.coverage).toBe(0);
+  expect(f.commands.map(({ operation }) => operation)).toStrictEqual(["lookup"]);
+  expect(f.taxInputs).toStrictEqual([]);
+}
+
+it("snapshots the closed helper request before I/O and validates its domain in refusal order", async () => {
+  expectTypeOf<Parameters<typeof readPublishedSkuTaxAssignments>[0]>().toEqualTypeOf<Pick<PgQueryExecutor, "query">>();
+  expectTypeOf<PublishedBinding["runtime"]>().toEqualTypeOf<Pick<PgQueryExecutor, "query">>();
+  const input = { expectedSelectionDigest: assignmentRevision, skus: [{ ...pairB }, { ...pairA }] };
+  const query = vi.fn(async (_sql: string, args?: unknown[]) => {
+    expect(JSON.parse(String(args?.[0]))).toStrictEqual({ expectedSelectionDigest: assignmentRevision, skus: [pairA, pairB] });
+    input.expectedSelectionDigest = providerDigest;
+    input.skus[0]!.sku = "replaced";
+    input.skus.pop();
+    return { rows: [{ result: { kind: "published", revision: assignmentRevision, assignments: [replyAssignment(pairA), replyAssignment(pairB)] } }] };
+  });
+  const assigned = await moduleHelper({ query }, input);
+  expect(assigned.assignments).toStrictEqual([replyAssignment(pairA), replyAssignment(pairB)]);
+  const unexpected = { expectedSelectionDigest: {}, skus: {}, unknown: true };
+  for (const [invalid, expected] of [[unexpected, catalogueRefusals[0]], [{ skus: {} }, catalogueRefusals[1]],
+    [{ expectedSelectionDigest: null, skus: [{ ...pairA, taxClassKey: "provided" }] }, catalogueRefusals[0]]] as const) {
+    const { code, field, remedy } = expected!;
+    await expect(moduleHelper({ query }, invalid as never)).rejects.toMatchObject({ code, field, remedy });
+  }
+  expect(query).toHaveBeenCalledTimes(1);
+});
+
+it("reads only exact reply tuples and complete request-bound batches before interpreting class absence", async () => {
+  const f = await installed({ basis: "exclusive" });
+  const { request: invocation, readSelection, skuIdsByCode, query } = bindPublishedSelection(f, [pairA, pairB]);
+  readSelection.mockResolvedValue({ skuIdsByCode, expectedSelectionDigest: assignmentRevision });
+  const assigned = replyAssignment(pairA), other = replyAssignment(pairB);
+  const none = { ...pairA, classState: "none", taxClassKey: null, assignmentRef: null };
+  const published = { kind: "published", revision: assignmentRevision };
+  const request = { expectedSelectionDigest: assignmentRevision, skus: [pairA, pairB] };
+  expect(await moduleHelper(unavailableReply({ ...published, assignments: [assigned, other] }), request)).toStrictEqual({ ...published, assignments: [assigned, other] });
+  expect(await moduleHelper(unavailableReply({ ...published, assignments: [assigned, other] }), { ...request, expectedSelectionDigest: null })).toMatchObject(published);
+  const validRefusals = [...catalogueRefusals, { ...published, assignments: [none, other] }];
+  const broken = [
+    { ...published, assignments: [assigned] }, { ...published, assignments: [assigned, other, other] },
+    { ...published, assignments: [other, assigned] }, { ...published, assignments: [assigned, assigned] },
+    { ...published, assignments: [none, { ...other, sku: pairA.sku }] }, { ...published, assignments: [assigned, { ...other, skuId: randomUUID() }] },
+    { ...published, assignments: [assigned, { ...other, classState: undefined }] },
+    { ...published, assignments: [assigned, { ...other, classState: "unknown" }] },
+    { ...published, assignments: [assigned, { ...other, extra: true }] },
+    { ...published, assignments: [assigned, { ...other, taxClassKey: "𐀀".repeat(61) }] },
+    { ...published, assignments: [assigned, { ...other, assignmentRef: {} }] },
+    { ...published, assignments: [assigned, { ...other, assignmentRef: other.assignmentRef.replace(":2147483647:", ":2147483648:") }] },
+    { ...published, assignments: [none, { ...other, assignmentRef: other.assignmentRef.replace(assignmentRevision, providerDigest) }] },
+    { ...published, assignments: [{ ...none, assignmentRef: assigned.assignmentRef }, other] },
+    { ...published, revision: null, assignments: [assigned, other] },
+    { ...published, revision: providerDigest, assignments: [assigned, other] },
+    { ...publishedClassMissing, field: "/input/lines" }, { ...publishedClassMissing, remedy: "changed" },
+    { ...publishedClassMissing, extra: true },
+  ];
+  for (const [index, payload] of validRefusals.entries()) {
+    f.commands.length = 0;
+    query.mockResolvedValueOnce({ rows: [{ result: payload }] });
+    exact(await f.bind().createQuote(f.owner, invocation), catalogueRefusals[index] ?? publishedClassMissing);
+    noExclusiveWork(f);
+  }
+  for (const payload of broken) {
+    f.commands.length = 0;
+    query.mockResolvedValueOnce({ rows: [{ result: payload }] });
+    const error: unknown = await f.bind().createQuote(f.owner, invocation).catch((failure: unknown) => failure);
+    expect(error).toMatchObject({ cause: new Error("Unreadable published SKU tax assignments") });
+    exactInfrastructureError(error, "/plan", (error as Error).cause);
+    noExclusiveWork(f);
+  }
+});
+
+async function earlierCatalogueRefusal() {
+  const cause: unknown = await moduleHelper(unavailableReply(publishedClassMissing),
+    { expectedSelectionDigest: null, skus: [pairA] }).catch((failure: unknown) => failure);
+  if (!(cause instanceof Error)) throw new Error("Expected a private refusal");
+  return cause;
+}
+
+it("preserves infrastructure causes from plan, selection and query", async () => {
+  const f = await installed({ basis: "exclusive", units: [100] });
+  const { request, readSelection, query } = bindPublishedSelection(f, [pairA]);
+  const cause = await earlierCatalogueRefusal();
+  expect(Object.getPrototypeOf(cause)).not.toBe(Error.prototype);
+  expect(Object.getPrototypeOf(Object.getPrototypeOf(cause))).toBe(Error.prototype);
+  expect(Reflect.ownKeys(cause).filter(key => key !== "stack").sort()).toStrictEqual(["code", "field", "message", "remedy"]);
+  expect(cause.message).toBe("tax_class_missing");
+  expect({ ...cause }).toStrictEqual({ code: publishedClassMissing.code, field: publishedClassMissing.field, remedy: publishedClassMissing.remedy });
+  const lookalike = Object.assign(new Error(cause.message), cause);
+  const wrapped = new Error(cause.message, { cause });
+  const readPlan = f.deps.readPlan;
+  const readQuote = () => f.bind().createQuote(f.owner, request).catch((failure: unknown) => failure);
+  f.deps.readPlan = async () => { throw cause; };
+  exactInfrastructureError(await readQuote(), "/plan", cause);
+  expect(readSelection).not.toHaveBeenCalled();
+  f.deps.readPlan = readPlan;
+  readSelection.mockRejectedValueOnce(cause);
+  exactInfrastructureError(await readQuote(), "/plan", cause);
+  expect(query).not.toHaveBeenCalled();
+  for (const other of [lookalike, wrapped, cause]) {
+    query.mockRejectedValueOnce(other);
+    exactInfrastructureError(await readQuote(), "/plan", other);
+  }
+  expect(f.commands.map(({ operation }) => operation)).toStrictEqual(Array<string>(5).fill("lookup"));
+  expect(f.fresh.coverage).toBe(0);
+  expect(f.taxInputs).toStrictEqual([]);
+});
+
+describe("published tax boundary", () => {
+  type SelectionFixture = ReturnType<typeof bindPublishedSelection>;
+  type QueryReply = Awaited<ReturnType<PublishedBinding["runtime"]["query"]>>;
+  const throwingGetter = <T extends object>(target: T, key: PropertyKey, fail: () => never): T =>
+    Object.defineProperty(target, key, { get: fail });
+  const reply = (result: unknown): QueryReply => ({ rows: [{ result }] });
+  const publishedReply = (assignments: unknown) => ({ kind: "published", revision: assignmentRevision, assignments });
+  const attempt = (f: Installed, request: CommerceQuoteV2Request) =>
+    f.bind().createQuote(f.owner, request).catch((failure: unknown) => failure);
+
+  it("R5A-2 preserves the cause of a throwing binding option", async () => {
+    const f = await installed({ basis: "exclusive", units: [100] });
+    const { request, readSelection, query } = bindPublishedSelection(f, [pairA]);
+    const cause = new Error("Binding unavailable");
+    throwingGetter(f.deps.exclusive!, "publishedTaxClasses", () => { throw cause; });
+
+    exactInfrastructureError(await attempt(f, request), "/plan", cause);
+    expect(readSelection).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+    noExclusiveWork(f);
+  });
+
+  it.for([
+    ["runtime getter", (binding, _fixture, fail) => { throwingGetter(binding, "runtime", fail); }],
+    ["query method getter", (binding, _fixture, fail) => { throwingGetter(binding.runtime, "query", fail); }],
+    ["selection callback getter", (binding, _fixture, fail) => { throwingGetter(binding, "readSelection", fail); }],
+    ["selection result then getter", (_binding, { readSelection, skuIdsByCode }, fail) => {
+      readSelection.mockResolvedValueOnce(throwingGetter({ skuIdsByCode, expectedSelectionDigest: null }, "then", fail));
+    }],
+    ["selection result map getter", (_binding, { readSelection, skuIdsByCode }, fail) => {
+      readSelection.mockResolvedValueOnce(throwingGetter({ skuIdsByCode, expectedSelectionDigest: null }, "skuIdsByCode", fail));
+    }],
+    ["selection result digest getter", (_binding, { readSelection, skuIdsByCode }, fail) => {
+      readSelection.mockResolvedValueOnce(throwingGetter({ skuIdsByCode, expectedSelectionDigest: null }, "expectedSelectionDigest", fail));
+    }],
+    ["selection map iterator getter", (_binding, { readSelection, skuIdsByCode }, fail) => {
+      readSelection.mockResolvedValueOnce({ skuIdsByCode: throwingGetter(skuIdsByCode, Symbol.iterator, fail), expectedSelectionDigest: null });
+    }],
+    ["selection map iterator next", (_binding, { readSelection, skuIdsByCode }, fail) => {
+      Object.defineProperty(skuIdsByCode, Symbol.iterator, { value: () => ({ next: fail }) });
+      readSelection.mockResolvedValueOnce({ skuIdsByCode, expectedSelectionDigest: null });
+    }],
+    ["selection map entry read", (_binding, { readSelection, skuIdsByCode }, fail) => {
+      const entry = throwingGetter([pairA.sku, pairA.skuId], "1", fail);
+      Object.defineProperty(skuIdsByCode, Symbol.iterator, { value: () => [entry].values() });
+      readSelection.mockResolvedValueOnce({ skuIdsByCode, expectedSelectionDigest: null });
+    }],
+  ] satisfies Array<[string, (binding: PublishedBinding, fixture: SelectionFixture, fail: () => never) => void]>)(
+    "wraps failures from the %s", async ([, inject]) => {
+      const f = await installed({ basis: "exclusive", units: [100] });
+      const fixture = bindPublishedSelection(f, [pairA]);
+      const cause = await earlierCatalogueRefusal();
+      inject(f.deps.exclusive!.publishedTaxClasses!, fixture, () => { throw cause; });
+
+      exactInfrastructureError(await attempt(f, fixture.request), "/plan", cause);
+      expect(fixture.query).not.toHaveBeenCalled();
+      noExclusiveWork(f);
+    },
+  );
+
+  it.for([
+    ["R5A-1 wraps a reply result getter that throws an earlier refusal", fail => ({ rows: [throwingGetter({}, "result", fail)] })],
+    ["wraps a reply rows getter that throws an earlier refusal", fail => throwingGetter({ rows: [] }, "rows", fail)],
+    ["wraps a reply rows length read that throws an earlier refusal", fail => ({ rows: new Proxy([{}], { get: fail }) })],
+    ["wraps a reply row access that throws an earlier refusal", fail => ({ rows: throwingGetter([{}], "0", fail) })],
+    ["wraps a reply prototype read that throws an earlier refusal", fail => reply(new Proxy({}, { getPrototypeOf: fail }))],
+    ["wraps a reply key enumeration that throws an earlier refusal", fail => reply(new Proxy({}, { ownKeys: fail }))],
+    ["wraps a reply descriptor read that throws an earlier refusal", fail => reply(new Proxy({ kind: "published" }, { getOwnPropertyDescriptor: fail }))],
+    ["wraps an assignment array prototype read that throws an earlier refusal", fail => reply(publishedReply(new Proxy([replyAssignment(pairA)], { getPrototypeOf: fail })))],
+    ["wraps an assignment array key enumeration that throws an earlier refusal", fail => reply(publishedReply(new Proxy([replyAssignment(pairA)], { ownKeys: fail })))],
+    ["wraps an assignment array length read that throws an earlier refusal", fail => reply(publishedReply(new Proxy([replyAssignment(pairA)], { get: fail })))],
+    ["wraps an assignment array descriptor read that throws an earlier refusal", fail => reply(publishedReply(new Proxy([replyAssignment(pairA)], { getOwnPropertyDescriptor: fail })))],
+    ["wraps an assignment record descriptor read that throws an earlier refusal", fail => reply(publishedReply([new Proxy(replyAssignment(pairA), { getOwnPropertyDescriptor: fail })]))],
+  ] satisfies Array<[string, (fail: () => never) => QueryReply]>)("%s", async ([, response]) => {
+    const f = await installed({ basis: "exclusive", units: [100] });
+    const { request, query } = bindPublishedSelection(f, [pairA]);
+    const cause = await earlierCatalogueRefusal();
+    query.mockResolvedValueOnce(response(() => { throw cause; }));
+
+    exactInfrastructureError(await attempt(f, request), "/plan", cause);
+    expect(query).toHaveBeenCalledTimes(1);
+    noExclusiveWork(f);
+  });
+});
+
+it("keeps the published assignment helper outside the pricing import graph", async () => {
+  const result = await build({ entryPoints: ["packages/platform/src/pricing/**/*.ts"], outdir: "pricing-proof",
+    bundle: true, platform: "node", packages: "external", metafile: true, write: false });
+  const inputs = Object.keys(result.metafile.inputs);
+  expect(inputs).toContain("packages/platform/src/pricing/index.ts");
+  expect(inputs.some(path => path.endsWith("/publishedSkuTaxAssignments.ts"))).toBe(false);
+});
+
+it("rejects object substitutions for merchandise assignments at the runtime claim and seal entries", async () => {
+  const fixture = await storageFixture(store);
+  for (const [planKey, inputKey] of [["taxClassKey", "taxClass"], ["assignmentRef", "assignmentRef"]] as const) {
+    const input = fixture.begin(exclusiveKind, true);
+    for (const [root, key] of [[[
+      "pin", "composition", "planInput", "lines", 0,
+    ], planKey], [["pin", "request", "input", "lines", 0], inputKey]] as const) {
+      const malformed = contaminate(input, [...root], { path: [key], object: false }, "value");
+      expect(await rejected(store.runtime, beginSql, malformed)).toMatchObject({ code: "22023", message: "tax_invalid_input" });
+    }
+    const grant = await claim(input, store.runtime);
+    const completion = seal(fixture, input, grant);
+    const malformed = contaminate(completion, ["seal", "outcome", "quote", "lines", 0], { path: [planKey], object: false }, "value");
+    expect(await rejected(store.runtime, completeSql, malformed)).toMatchObject({ code: "22023", message: "tax_invalid_input" });
+  }
+});
+
+async function publicationWriter(classes: readonly (string | null)[]) {
+  const typeKey = "example:article";
+  const rules = Buffer.from(`
+    const wire = value => JSON.stringify(Object.fromEntries(Object.entries(value).sort(([a],[b]) => a < b ? -1 : 1)));
+    module.exports = {
+      validateContent: () => [], validateProduct: () => [],
+      identifyDocument: ({ id, productSlug, revisionNo, name }) => ({ schemaId: "example:document.v1", documentRef: id, productSlug, revisionNo, name }),
+      inspectDocument(text) { return { ...this.identifyDocument(JSON.parse(text)), canonicallyEncoded: wire(JSON.parse(text)) === text }; },
+      matchesDocument: (document, text) => wire(document) === text,
+      deriveSkuFacts: () => ({}), classifySkuChange: () => "compatible",
+    };
+  `);
+  const pack = withCatalogPublicationRules({ id: "example:quotes", namespace: "example", version: 1, openlupRange: "1.x",
+    capabilities: {}, taxClasses: classes.flatMap(key => key === null ? [] : [{ key }]),
+    types: classes.map((taxClass, index) => ({ key: typeKey, version: index + 1,
+      ...(taxClass === null ? {} : { taxClass }), units: [{ code: "openlup:g", dimension: "mass", integral: false }],
+      netContentUnits: ["openlup:g"], dimensions: [{ key: "finish", kind: "choice", values: ["matte"] }],
+      axes: [{ key: "finish", attributeKey: "finish" }], attributes: [{ key: "finish", scope: "variant",
+        valueType: { kind: "enum", values: [{ id: "matte" }] }, required: false, cardinality: { min: 0, max: 1 },
+        filterable: false, facetable: false, public: true, displayOrder: 0, labels: {} }],
+    })) }, () => rules);
+  await installCatalogDefinitions(store.owner, pack);
+  const actorId = randomUUID();
+  await store.owner.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)", [actorId, `${actorId}@example.invalid`]);
+  await store.owner.query(`INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at)
+    VALUES($1,'admin','active','legacy',clock_timestamp())`, [actorId]);
+  const api = createPostgresCatalogPublicationCommands({ registry: createCatalogProductTypeRegistry(pack.types),
+    authorizeHuman: async (_context: null) => ({ ok: true, userId: actorId, role: "admin", isMachineActor: false }),
+    catalogPublicationOwner: { async run<T>(work: (db: PgQueryExecutor) => Promise<T>) {
+      const db = await store.owner.connect();
+      try {
+        await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+        const value = await work(db);
+        await db.query("COMMIT");
+        return value;
+      } catch (error) { await db.query("ROLLBACK"); throw error; }
+      finally { db.release(); }
+    } },
+  });
+  const who = (await api.authorize(null))!;
+  return async (version: number) => {
+    const productId = randomUUID(), skuId = randomUUID(), draftId = randomUUID(), documentId = randomUUID();
+    const slug = `article-${version}`, sku = `item-${version}`, prefix = String(590123412340 + version);
+    const barcode = prefix + String((10 - [...prefix].reduce((sum, digit, index) => sum + Number(digit) * (index % 2 === 0 ? 1 : 3), 0) % 10) % 10);
+    const document = { schemaVersion: 1, id: "example:document", productSlug: slug, revisionNo: 1, name: "Example article" };
+    const canonicalText = canonicalCatalogDraftJson(document);
+    const ref = { id: documentId, productId, revisionNo: 1, schemaId: "example:document.v1", sourceRef: "example:source",
+      documentRef: document.id, digest: destinationHash(canonicalText) };
+    const facts = { skuCode: sku, title: "Example article", minQuantity: 1, isAddon: false, facts: {} };
+    const identifier = { scheme: "gs1:gtin", issuer: "example", value: barcode, packagingLevel: "unit" as const };
+    const payload: CatalogDraftPayloadV3 = { schemaVersion: 3, product: { id: productId, slug, type: { key: typeKey, version },
+      dimensions: ["finish"], primarySkuId: skuId, documentRevision: ref, sharedContent: { schemaVersion: 1, catalogAction: "create", document,
+        presentation: {}, publicationSkus: [facts], requestedModes: [{ skuCode: sku, modes: [] }], offerMemberships: [] } },
+      skus: [{ id: skuId, productId, code: sku, options: { finish: { kind: "choice", value: "matte" } }, identifiers: [identifier],
+        netContent: { dimension: "mass", unit: "openlup:g", unscaled: "100", scale: 0 } }],
+      publication: { kind: "release", evidence: {}, operations: [
+        { op: "create_product", productId, productSlug: slug, name: document.name },
+        { op: "register_document_revision", productSlug: slug, revisionId: documentId, revisionNo: 1, documentRef: ref.documentRef,
+          sourceRef: ref.sourceRef, canonicalText, digest: ref.digest, provenance: { source: "current_draft" } },
+        { op: "move_document_pointer", productSlug: slug, documentRevisionNo: 1 },
+        { op: "create_sku", productSlug: slug, documentRevisionNo: 1, skuId, ...facts },
+        { op: "create_identifier", skuCode: sku, ...identifier, quantity: 1, isPrimary: true, label: null, sourceRef: null },
+        { op: "set_primary_sku", productSlug: slug, skuCode: sku },
+        { op: "set_product_presentation", productSlug: slug, presentation: {} },
+      ] },
+    };
+    let head: { publicationId: string; revision: number; documentDigest: string } | null = null;
+    const publish = async () => {
+      const expectedHead = head, draftRevision = (expectedHead?.revision ?? 0) + 1;
+      if (expectedHead) {
+        const presentation = { routePath: { en: `/${slug}-${draftRevision}` } };
+        payload.product.sharedContent.catalogAction = "revise";
+        payload.product.sharedContent.presentation = presentation;
+        payload.publication.operations = [{ op: "set_product_presentation", productSlug: slug, presentation }];
+      }
+      const canonicalCommand = canonicalCatalogDraftJson({ schemaVersion: 3, action: expectedHead ? "revise" : "create",
+        draftId, commandKey: randomUUID(), expectedRevision: draftRevision - 1, payload });
+      const draft = await createPostgresCatalogDraftStoreV3(store.owner).apply({ canonicalCommand, fingerprint: destinationHash(canonicalCommand), actorId });
+      if (!("record" in draft)) throw new Error(JSON.stringify(draft));
+      const candidate = await api.prepareCandidate({ draftId, draftRevision, expectedHead }, who);
+      if (!("candidateRef" in candidate) || !candidate.preparation?.postStateDigest) throw new Error(JSON.stringify(candidate));
+      const fields = { productId, candidateRef: candidate.candidateRef, candidateDigest: candidate.candidateDigest };
+      expect(await api.execute({ ...fields, action: "approve", reason: null, postStateDigest: candidate.preparation.postStateDigest, commandKey: randomUUID() }, who))
+        .toMatchObject({ outcome: "committed" });
+      const result = await api.execute({ ...fields, action: "publish", expectedHead, changes: [], commandKey: randomUUID() }, who);
+      if (!("receipt" in result) || !("head" in result.receipt)) throw new Error(JSON.stringify(result));
+      head = result.receipt.head;
+      return head;
+    };
+    await publish();
+    return { sku, skuId, productId, publish };
+  };
+}
+
+type PublishedSelection = Awaited<ReturnType<Awaited<ReturnType<typeof publicationWriter>>>>;
+function bindPublishedSelection(f: Installed, selected: readonly { sku: string; skuId: string }[]) {
+  const skuIdsByCode = new Map(selected.map(({ sku, skuId }) => [sku, skuId]));
+  const readSelection = vi.fn<PublishedBinding["readSelection"]>(async () => ({ skuIdsByCode, expectedSelectionDigest: null }));
+  const query = vi.fn<PublishedBinding["runtime"]["query"]>((text, values) => store.runtime.query(text, values));
+  f.now.planInput = { ...f.now.planInput, lines: f.now.planInput.lines.map((line, index) => ({ ...line, sku: selected[index]!.sku })) };
+  const request = { ...f.request, lines: f.request.lines.map((line, index) => ({ ...line, sku: selected[index]!.sku })) };
+  f.deps.exclusive!.publishedTaxClasses = { runtime: { query }, readSelection };
+  return { request, query, readSelection, skuIdsByCode };
+}
+
+async function expectedTaxLine(selection: PublishedSelection, taxClassKey: string, basket = [selection]) {
+  const { rows: [data] } = await store.owner.query<{ selection: string; publication: string; revision: number; sku: string }>(`
+    SELECT jsonb_build_array('catalog-tax-assignment-selection',1,ARRAY(SELECT DISTINCT unnest($2::uuid[]) ORDER BY 1),
+      (SELECT jsonb_agg(jsonb_build_array(h2.product_id,p2.id,p2.revision,p2.digest) ORDER BY h2.product_id)
+       FROM public.catalog_publication_heads h2 JOIN public.catalog_publications p2 ON p2.id=h2.publication_id
+       WHERE h2.product_id=ANY($3::uuid[])))::text AS selection, h.publication_id AS publication, h.revision,
+      p.canonical_state::jsonb #>> '{skus,0,revisionId}' AS sku
+    FROM public.catalog_publication_heads h JOIN public.catalog_publications p ON p.id=h.publication_id WHERE h.product_id=$1`,
+  [selection.productId, basket.map(item => item.skuId), basket.map(item => item.productId)]);
+  if (!data) throw new Error("Missing fixture publication");
+  return { sku: selection.sku, taxClassKey, assignmentRef: `catalog-assignment:${destinationHash(data.selection)}:${data.publication}:${data.revision}:${data.sku}` };
+}
+
+it("pins distinct published SKUs for repeated merchandise and replays across publication changes", async () => {
+  const create = await publicationWriter(["class-0", "class-1"]);
+  const first = await create(1), second = await create(2);
+  const f = await installed({ basis: "exclusive", units: [120, 150, 170], shipping: 100, cutoff: "long" });
+  const { request, query, readSelection, skuIdsByCode } = bindPublishedSelection(f, [first, second, first]);
+  const basket = [first, second];
+  const a = await expectedTaxLine(first, "class-0", basket), b = await expectedTaxLine(second, "class-1", basket);
+  const reordered = await installed({ basis: "exclusive", units: [150, 120, 170], shipping: 100, cutoff: "long" });
+  const reversed = bindPublishedSelection(reordered, [second, first, first]);
+  expect(quote(await reordered.bind().createQuote(reordered.owner, reversed.request)).lines).toMatchObject([b, a, a]);
+  expect(reversed.query).toHaveBeenCalledTimes(1);
+  f.now.onAdapter = async () => { expect((await row(f)).state).toBe("pending"); await first.publish(); };
+  const original = quote(await f.bind().createQuote(f.owner, request));
+  expect(readSelection).toHaveBeenCalledExactlyOnceWith(f.owner, request, [first.sku, second.sku]);
+  expect(query).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(String(query.mock.calls[0]?.[1]?.[0]))).toMatchObject({ expectedSelectionDigest: null, skus: expect.arrayContaining([
+    { sku: first.sku, skuId: first.skuId }, { sku: second.sku, skuId: second.skuId },
+  ]) });
+  expect(JSON.parse(String(query.mock.calls[0]?.[1]?.[0])).skus).toHaveLength(2);
+  expect(reversed.query.mock.calls[0]?.[1]).toStrictEqual(query.mock.calls[0]?.[1]);
+  const stored = await row(f);
+  const pin = stored.pin;
+  expect(pin.composition.catalogueEvidenceRef).toBe(f.now.catalogueEvidenceRef);
+  expect(pin.composition.planInput.lines).toMatchObject([a, b, a]);
+  expect(pin.request.input.lines).toMatchObject([a, b, a].map(({ taxClassKey, ...line }) => ({ ...line, taxClass: taxClassKey })));
+  expect(pin.request.input.delivery).toMatchObject([{ taxClass: "ship-class", assignmentRef: "ship-assignment" }]);
+  expect(pin.request.input.classMapRevision).toBe(f.now.planInput.price.classMapRevision);
+  expect(JSON.parse(stored.outcome_text)[1].outcome.quote.lines).toMatchObject([a, b, a]);
+  expect(original.lines).toMatchObject([a, b, a]);
+  await first.publish();
+  f.now.onAdapter = undefined;
+  const replay = quote(await f.bind().createQuote(f.owner, request));
+  expect(replay).toStrictEqual(original);
+  expect((await row(f)).outcome_text).toBe(stored.outcome_text);
+  expect(query).toHaveBeenCalledTimes(1);
+  const newA = await expectedTaxLine(first, "class-0", basket), newB = await expectedTaxLine(second, "class-1", basket);
+  const fresh = quote(await f.bind().createQuote(f.owner, { ...request, key: randomUUID() }));
+  expect(fresh.lines).toMatchObject([newA, newB, newA]);
+  expect(newA.assignmentRef).not.toBe(a.assignmentRef);
+  expect(newA.assignmentRef.split(":").at(-1)).toBe(a.assignmentRef.split(":").at(-1));
+  expect(query).toHaveBeenCalledTimes(2);
+  const expectedSelectionDigest = newA.assignmentRef.split(":")[1]!;
+  readSelection.mockResolvedValueOnce({ skuIdsByCode, expectedSelectionDigest });
+  const pinned = quote(await f.bind().createQuote(f.owner, { ...request, key: randomUUID() }));
+  expect(pinned.lines).toMatchObject([newA, newB, newA]);
+  await first.publish();
+  readSelection.mockResolvedValueOnce({ skuIdsByCode, expectedSelectionDigest });
+  exact(await f.bind().createQuote(f.owner, { ...request, key: randomUUID() }), catalogueRefusals[3]!);
+  const draftIO = vi.fn((text: string, values?: unknown[]) => store.runtime.query(text, values));
+  await expect(createPostgresNativeCheckoutPersistence({ query: draftIO }).createOrderDraft({
+    idempotencyKey: randomUUID(), quoteSnapshot: original as unknown as NativeCheckoutDraftRequest["quoteSnapshot"],
+  })).rejects.toBeInstanceOf(Error);
+  expect(draftIO).not.toHaveBeenCalled();
+
+  const conflict = await installed({ basis: "exclusive", units: [100, 120] });
+  const conflicting = bindPublishedSelection(conflict, [first, { ...second, skuId: first.skuId }]);
+  exact(await conflict.bind().createQuote(conflict.owner, conflicting.request), catalogueRefusals[0]!);
+  expect(conflicting.query).not.toHaveBeenCalled();
+  noExclusiveWork(conflict);
+
+  const adapter = await installed({ basis: "exclusive", units: [100] });
+  const withClass = bindPublishedSelection(adapter, [first]);
+  adapter.now.taxFailure = { kind: "refused", code: "tax_class_missing", field: "/input/lines/0/taxClass", remedy: "Fixture adapter refusal" };
+  exact(await adapter.bind().createQuote(adapter.owner, withClass.request), refusal("tax_class_missing", "/input/lines",
+    "Have the coverage owner supply the required tax class mapping for /input/lines, then obtain a fresh quote."));
+});
+
+const invalidQuotePlan = refusal("tax_invalid_input", "/planInput", "Supply the documented input.");
+
+describe("published quote plan admission", () => {
+  let originalStore: JourneyInstallation;
+  let selected: PublishedSelection, alternate: PublishedSelection, classless: PublishedSelection;
+  beforeAll(async () => {
+    originalStore = store;
+    store = await resources.installation("published-quote-admission");
+    const create = await publicationWriter(["class-1", "class-0", null]);
+    selected = await create(1);
+    alternate = await create(2);
+    classless = await create(3);
+  }, postgresSetupTimeoutMs);
+  afterAll(() => { store = originalStore; });
+
+  it("R1A-1 derives the selection from the single plan snapshot", async () => {
+    const f = await installed({ basis: "exclusive", units: [120] });
+    const { request, query, readSelection } = bindPublishedSelection(f, [selected]);
+    const readPlan = f.deps.readPlan;
+    const liveRead = vi.fn();
+    const descriptorRead = vi.fn();
+    f.deps.readPlan = async (...args) => {
+      const facts = await readPlan(...args);
+      const laterLines = [{ ...facts.planInput.lines[0]!, sku: alternate.sku }];
+      const planInput = new Proxy(facts.planInput, {
+        get(target, key, receiver) {
+          if (key !== "lines") return Reflect.get(target, key, receiver);
+          liveRead();
+          return laterLines;
+        },
+        getOwnPropertyDescriptor(target, key) {
+          const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
+          if (key !== "lines") return descriptor;
+          descriptorRead();
+          return descriptorRead.mock.calls.length === 1 ? descriptor : { ...descriptor, value: laterLines };
+        },
+      });
+      return { ...facts, planInput };
+    };
+
+    const assignment = await expectedTaxLine(selected, "class-1");
+    expect(quote(await f.bind().createQuote(f.owner, request)).lines).toMatchObject([assignment]);
+    expect(f.fresh.plans).toBe(1);
+    expect(descriptorRead).toHaveBeenCalledTimes(1);
+    expect(liveRead).not.toHaveBeenCalled();
+    expect(readSelection).toHaveBeenCalledExactlyOnceWith(f.owner, request, [selected.sku]);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it("R1B-1 pins catalogue provenance and merchandise before the lookup", async () => {
+    const f = await installed({ basis: "exclusive", units: [120, 150] });
+    const { request, query } = bindPublishedSelection(f, [selected, alternate]);
+    const lines = [...f.now.planInput.lines];
+    f.now.planInput = { ...f.now.planInput, lines };
+    const readPlan = f.deps.readPlan;
+    const catalogueEvidenceRef = f.now.catalogueEvidenceRef;
+    let hostFacts!: Facts;
+    f.deps.readPlan = async (...args) => {
+      hostFacts = await readPlan(...args);
+      return hostFacts;
+    };
+    const basket = [selected, alternate];
+    const assignments = await Promise.all([
+      expectedTaxLine(selected, "class-1", basket), expectedTaxLine(alternate, "class-0", basket),
+    ]);
+    query.mockImplementationOnce(async (sql, values) => {
+      const reply = await store.runtime.query(sql, values);
+      hostFacts.catalogueEvidenceRef = "catalogue-b";
+      Object.assign(lines[0]!, { sku: alternate.sku, unitBasisMinor: 900 });
+      lines.pop();
+      return reply;
+    });
+
+    expect(quote(await f.bind().createQuote(f.owner, request))).toMatchObject({ catalogueEvidenceRef, lines: assignments });
+    expect(lines).toHaveLength(1);
+    expect(await row(f)).toMatchObject({ state: "terminal", pin: { composition: {
+      catalogueEvidenceRef, planInput: { lines: [
+        { ...assignments[0], quantity: 1, unitBasisMinor: 120 }, { ...assignments[1], quantity: 1, unitBasisMinor: 150 },
+      ] },
+    } } });
+  });
+
+  it.for([
+    {
+      witness: "R2A-1 keeps the direct remedy for Proxy price evidence",
+      change: (input: Facts["planInput"]) => { Object.assign(input, { price: new Proxy(input.price, {}) }); },
+      expected: refusal("tax_coverage_undeclared", "/coverage/declarations",
+        "Have the coverage owner supply the required effective declarations under /coverage/declarations, then obtain a fresh quote."),
+      reads: 1,
+    }, {
+      witness: "R2B-1 keeps the direct refusal for a class-instance price",
+      change: (input: Facts["planInput"]) => {
+        class PriceEvidence {}
+        Object.assign(input, { price: Object.assign(new PriceEvidence(), input.price) });
+      },
+      expected: invalidQuotePlan,
+      reads: 0,
+    },
+  ])("$witness", async ({ change, expected, reads }) => {
+    const f = await installed({ basis: "exclusive", units: [120], coverage: "absent" });
+    const { request, query, readSelection } = bindPublishedSelection(f, [selected]);
+    change(f.now.planInput);
+    const exclusive = f.deps.exclusive!;
+    const binding = exclusive.publishedTaxClasses!;
+    delete exclusive.publishedTaxClasses;
+    const direct = await f.bind().createQuote(f.owner, request);
+    exact(direct, expected);
+    expect(f.fresh.coverage).toBe(reads);
+    exclusive.publishedTaxClasses = binding;
+    exact(await f.bind().createQuote(f.owner, request), direct);
+    expect(f.fresh.coverage).toBe(2 * reads);
+    expect(query).toHaveBeenCalledTimes(reads);
+    expect(readSelection).toHaveBeenCalledTimes(reads);
+    expect(f.commands.map(({ operation }) => operation)).toStrictEqual(["lookup", "lookup"]);
+    expect(f.taxInputs).toStrictEqual([]);
+  });
+
+  it.for([
+    {
+      witness: "pins the original price through in-place mutation during the lookup",
+      change: (facts: Facts) => { Object.assign(facts.planInput.price, { classMapRevision: "classes-b", priceEvidenceRef: "price-b" }); },
+    }, {
+      witness: "R3A-1 pins the original price when the host replaces it during the lookup",
+      change: (facts: Facts) => { Object.assign(facts.planInput, { price: { ...facts.planInput.price, classMapRevision: "classes-b" } }); },
+    }, {
+      witness: "R3B-2 pins the original price when the host replaces the plan during the lookup",
+      change: (facts: Facts) => { facts.planInput = { ...facts.planInput, price: { ...facts.planInput.price, classMapRevision: "classes-b" } }; },
+    },
+  ])("$witness", async ({ change }) => {
+    const f = await installed({ basis: "exclusive", units: [120] });
+    const { request, query } = bindPublishedSelection(f, [selected]);
+    const price = { ...f.now.planInput.price };
+    const assignment = await expectedTaxLine(selected, "class-1");
+    const readPlan = f.deps.readPlan;
+    let hostFacts!: Facts;
+    f.deps.readPlan = async (...args) => {
+      hostFacts = await readPlan(...args);
+      return hostFacts;
+    };
+    query.mockImplementationOnce(async (sql, values) => {
+      const reply = await store.runtime.query(sql, values);
+      change(hostFacts);
+      return reply;
+    });
+
+    expect(quote(await f.bind().createQuote(f.owner, request))).toMatchObject({ price, lines: [assignment] });
+    expect(hostFacts.planInput.price.classMapRevision).toBe("classes-b");
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(f.taxInputs[0]?.input.classMapRevision).toBe(price.classMapRevision);
+    expect(await row(f)).toMatchObject({ state: "terminal", pin: { composition: { planInput: { price } } } });
+  });
+
+  it("R3A-2 refuses an enumerable price getter without invoking it", async () => {
+    const f = await installed({ basis: "exclusive", units: [120] });
+    const { request, query, readSelection } = bindPublishedSelection(f, [selected]);
+    const { price } = f.now.planInput;
+    const getter = vi.fn(() => price);
+    Object.defineProperty(f.now.planInput, "price", { enumerable: true, get: getter });
+
+    exact(await f.bind().createQuote(f.owner, request), invalidQuotePlan);
+    expect(getter).not.toHaveBeenCalled();
+    expect(readSelection).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+    noExclusiveWork(f);
+  });
+
+  it("R3B-1 refuses a class-instance merchandise line", async () => {
+    const f = await installed({ basis: "exclusive", units: [120] });
+    const { request, query, readSelection } = bindPublishedSelection(f, [selected]);
+    class MerchandiseLine {}
+    f.now.planInput = { ...f.now.planInput, lines: [Object.assign(new MerchandiseLine(), f.now.planInput.lines[0]!)] };
+
+    exact(await f.bind().createQuote(f.owner, request), invalidQuotePlan);
+    expect(readSelection).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+    noExclusiveWork(f);
+  });
+
+  it("R4A-1 seals the published pair with an enumerable quoteCutoff getter", async () => {
+    const f = await installed({ basis: "exclusive", units: [120] });
+    const { request, query } = bindPublishedSelection(f, [selected]);
+    const readPlan = f.deps.readPlan;
+    const getCutoff = vi.fn(() => f.now.quoteCutoff);
+    f.deps.readPlan = async (...args) => Object.defineProperty(await readPlan(...args), "quoteCutoff", { enumerable: true, get: getCutoff });
+
+    const assignment = await expectedTaxLine(selected, "class-1");
+    expect(quote(await f.bind().createQuote(f.owner, request)).lines).toMatchObject([assignment]);
+    expect(await row(f)).toMatchObject({ state: "terminal", pin: { composition: { planInput: { lines: [assignment] } } } });
+    expect(getCutoff).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it("R4B-1 seals the published pair with an enumerable codeDiagnostics getter", async () => {
+    const f = await installed({ basis: "exclusive", units: [120] });
+    const { request, query } = bindPublishedSelection(f, [selected]);
+    const getDiagnostics = vi.fn(() => { throw new Error("Read omitted diagnostics"); });
+    Object.defineProperty(f.now.planInput, "codeDiagnostics", { enumerable: true, get: getDiagnostics });
+
+    const assignment = await expectedTaxLine(selected, "class-1");
+    expect(quote(await f.bind().createQuote(f.owner, request)).lines).toMatchObject([assignment]);
+    expect(await row(f)).toMatchObject({ state: "terminal", pin: { composition: { planInput: { lines: [assignment] } } } });
+    expect(getDiagnostics).not.toHaveBeenCalled();
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it("R4B-1 returns the genuine catalogue refusal before coverage, claim or dispatch", async () => {
+    const f = await installed({ basis: "exclusive", units: [100] });
+    const { request, query, readSelection } = bindPublishedSelection(f, [classless]);
+    const getDiagnostics = vi.fn(() => { throw new Error("Read omitted diagnostics"); });
+    Object.defineProperty(f.now.planInput, "codeDiagnostics", { enumerable: true, get: getDiagnostics });
+
+    exact(await f.bind().createQuote(f.owner, request), publishedClassMissing);
+    expect(getDiagnostics).not.toHaveBeenCalled();
+    expect(readSelection).toHaveBeenCalledExactlyOnceWith(f.owner, request, [classless.sku]);
+    expect(query).toHaveBeenCalledTimes(1);
+    noExclusiveWork(f);
+  });
+
+  it("refuses an invocation mismatch before calling the catalogue", async () => {
+    const f = await installed({ basis: "exclusive", units: [120] });
+    const { request, query, readSelection } = bindPublishedSelection(f, [selected]);
+    const mismatched = { ...request, lines: [{ ...request.lines[0]!, quantity: 2 }] };
+
+    exact(await f.bind().createQuote(f.owner, mismatched), { ...invalidQuotePlan, field: "/planInput/lines" });
+    expect(readSelection).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+    noExclusiveWork(f);
+  });
+
+  it("recovers and replays the pinned published pair without catalogue rereads", async () => {
+    const f = await installed({ basis: "exclusive", units: [120] });
+    const { request, query, readSelection } = bindPublishedSelection(f, [selected]);
+    const assignment = await expectedTaxLine(selected, "class-1");
+    f.now.throwTax = true;
+    await expect(f.bind().createQuote(f.owner, request)).rejects.toMatchObject({ code: "commerce_quote_v2_unavailable" });
+    const original = await row(f);
+    expect(original).toMatchObject({ state: "pending", pin: { composition: { planInput: { lines: [assignment] } } } });
+    expect(query).toHaveBeenCalledTimes(1);
+    await selected.publish();
+    expect((await expectedTaxLine(selected, "class-1")).assignmentRef).not.toBe(assignment.assignmentRef);
+
+    await takeover(f);
+    f.now.throwTax = false;
+    const recovered = quote(await f.bind().createQuote(f.owner, request));
+    expect(recovered.lines).toMatchObject([assignment]);
+    expect(await row(f)).toMatchObject({ calculation_id: original.calculation_id, generation: 2, state: "terminal" });
+    expect(f.taxInputs).toHaveLength(2);
+    expect(f.taxInputs[1]).toStrictEqual(f.taxInputs[0]);
+    expect(quote(await f.bind().createQuote(f.owner, request))).toStrictEqual(recovered);
+    expect(readSelection).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(f.fresh).toStrictEqual({ snapshots: 1, plans: 1, coverage: 1 });
+    expect(f.taxInputs).toHaveLength(2);
+  });
+});
+
+it("seals a quote when catalogue-wide diagnostics find unrelated corruption", async () => {
+  const original = store;
+  store = await resources.installation("published-quotes-unrelated-corruption");
+  try {
+    const create = await publicationWriter(["class-1", "class-0"]);
+    const selected = await create(1), unrelated = await create(2);
+    const assignment = await expectedTaxLine(selected, "class-1");
+    const db = await store.owner.connect();
+    try {
+      await db.query("BEGIN; SET LOCAL session_replication_role=replica");
+      const damaged = await db.query(`UPDATE public.catalog_publications SET canonical_state='{}'
+        WHERE id=(SELECT publication_id FROM public.catalog_publication_heads WHERE product_id=$1)`, [unrelated.productId]);
+      expect(damaged.rowCount).toBe(1);
+      await db.query("COMMIT");
+    } catch (error) { await db.query("ROLLBACK"); throw error; }
+    finally { db.release(); }
+
+    const f = await installed({ basis: "exclusive", units: [100] });
+    const { request, query } = bindPublishedSelection(f, [selected]);
+    expect(quote(await f.bind().createQuote(f.owner, request))).toMatchObject({ amountBasis: "exclusive", lines: [assignment] });
+    expect(query).toHaveBeenCalledTimes(1);
+    expect((await row(f)).state).toBe("terminal");
+    expect((await store.owner.query("SELECT public.catalog_publication_read_head() AS result")).rows[0]?.result)
+      .toStrictEqual({ kind: "refusal", reason: "inconsistent_evidence" });
+
+    const broken = await installed({ basis: "exclusive", units: [100] });
+    const damaged = bindPublishedSelection(broken, [unrelated]);
+    exact(await broken.bind().createQuote(broken.owner, damaged.request), catalogueRefusals[2]!);
+  } finally { store = original; }
+});
+
+it("quotes a published fiscal selection with an empty tax class table and no projection calls", async () => {
+  const original = store;
+  store = await resources.installation("published-fiscal-quotes");
+  try {
+    const create = await publicationWriter([null]);
+    const selected = await create(1);
+    expect((await store.owner.query("SELECT key FROM public.catalog_tax_classes")).rows).toStrictEqual([]);
+    const f = await installed({ units: [100] });
+    const { request, query } = bindPublishedSelection(f, [selected]);
+    expect(quote(await f.bind().createQuote(f.owner, request)).taxEvidence.kind).toBe("fiscal_profile");
+    expect(query).not.toHaveBeenCalled();
+    expect(f.taxInputs).toStrictEqual([]);
+  } finally { store = original; }
+});
+
+it("preserves complete incumbent and fresh fiscal quote bytes across the native forward", async () => {
+  const original = store;
+  store = await resources.installation("published-quote-compatibility");
+  try {
+    const create = await publicationWriter([null]);
+    const selected = await create(1);
+    const f = await installed({ units: [100], adjust: true });
+    const { request, query, readSelection } = bindPublishedSelection(f, [selected]);
+    const time = new Date().toISOString(), statements: string[] = [];
+    const taxProfile = { included: true as const, country: "XA", category: "standard", vatRateBps: 2300, legalBasis: "rules-a" };
+    const legacy = createIncumbentQuotePort({
+      quoteCatalogReadPort: { async listQuoteCatalogItems() {
+        const sql = `SELECT p.canonical_state::jsonb #>> '{product,slug}' AS slug,
+            p.canonical_state::jsonb #>> '{product,document,id}' AS document,
+            p.canonical_state::jsonb #>> '{product,document,digest}' AS digest,
+            public.catalog_publication_read_sku_revision(h.product_id,p.canonical_state::jsonb #> '{skus,0}')->>'code' AS code
+          FROM public.catalog_publication_heads h JOIN public.catalog_publications p ON p.id=h.publication_id WHERE h.product_id=$1`;
+        statements.push(sql);
+        const { rows: [published] } = await store.owner.query<{ slug: string; document: string; digest: string; code: string }>(sql, [selected.productId]);
+        if (!published) throw new Error("Missing legacy fixture publication");
+        return [{ skuId: selected.skuId, skuCode: published.code, variantId: selected.skuId, productSlug: published.slug,
+          netWeightG: 100, isAddon: false, sellability: { oneTime: true, subscription: true },
+          documentRevision: { id: published.document, digest: published.digest } }];
+      } },
+      isStrictD1Quote: false, taxProfile, supportedTaxProfiles: [taxProfile], regionCode: "XA", currency, now: () => time,
+      pricingResolverPort: { async resolvePrice({ variantId, mode }) {
+        return { variantId, mode, amountKind: "gross", unitPriceMinor: 100, matchedMinQty: 1,
+          priceListId: "list-a", priceEntryId: "entry-a", resolvedAt: time };
+      } },
+      hasPromotionCodePort: false, lineContext: () => ({}),
+      quoteContext: input => () => ({ mode: input.mode, cadenceDays: input.mode === "subscription" ? 28 : null,
+        usageCoverageDays: null, promoCodes: [], subjectId: null }),
+      resolveAutomaticQuotePromotions: async () => ({ discounts: [], codeRejections: [] }),
+      applyPromotionCodesV2: async input => ({ discounts: input.discounts, codeRejections: [], codeRejectionDetails: [] }),
+    });
+    const forward = readFileSync(`db/platform/migrations/${readdirSync("db/platform/migrations").find(file => file.endsWith("_catalog_publication_tax_assignments.sql"))}`, "utf8");
+    const run = async () => {
+      const incumbent = await Promise.all((["one_time", "subscription"] as const).map(mode => legacy.createQuote({
+        mode, lines: [{ sku: selected.sku, quantity: 1 }], promoCodes: [], ...(mode === "subscription" ? { cadenceDays: 28 } : {}),
+      })));
+      const marker = "const { pin, calculationId, generation, claimToken, dispatchDeadlineMs, cutoffDeadlineMs } = claim;";
+      const fixed = `let sequence = 0;
+        const randomUUID = () => "c0000000-0000-4000-8000-" + String(++sequence).padStart(12, "0");
+        ${marker}`;
+      const port = await mutant(f, marker, fixed);
+      f.commands.length = 0;
+      const fiscal = quote(await port.createQuote(f.owner, request));
+      expect(f.commands.map(({ operation }) => operation)).toStrictEqual(["lookup", "claim", "complete"]);
+      expect(fiscal.lines[0]!.discountAllocations).toHaveLength(1);
+      const { rows: [stored] } = await store.owner.query<{ pin: string; outcome_text: string }>(
+        "SELECT pin::text,outcome_text FROM public.tax_calculations WHERE identity->>'evaluationKey'=$1", [request.key]);
+      if (!stored) throw new Error("Fiscal quote was not retained");
+      return { incumbent: incumbent.map(value => JSON.stringify(value)), fiscal: JSON.stringify(fiscal), ...stored };
+    };
+    await store.owner.query("DROP FUNCTION public.catalog_publication_tax_assignments(jsonb), public.catalog_publication_read_head_manifests(uuid[]), public.catalog_publication_locate_sku_products(uuid[])");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(time));
+    try {
+      await mutate(store, "public.tax_calculation_transition_v1(jsonb,boolean)", "VALUES (gen_random_uuid(),'pending',locator_key,identity",
+        "VALUES ('f0000000-0000-4000-8000-000000000001','pending',locator_key,identity", async () => {
+          const before = await run();
+          await clearQuoteEvaluation(request.key);
+          await store.owner.query(forward);
+          expect(await run()).toStrictEqual(before);
+        });
+    } finally { vi.useRealTimers(); }
+    expect(query).not.toHaveBeenCalled();
+    expect(readSelection).not.toHaveBeenCalled();
+    expect(statements).toHaveLength(4);
+    expect(new Set(statements).size).toBe(1);
+    expect(statements.every(sql => !sql.includes("catalog_publication_tax_assignments"))).toBe(true);
+  } finally { store = original; }
+});
 
 it("uses the single infrastructure checklist with the original non-enumerable cause", async () => {
   const f = await installed();
