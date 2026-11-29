@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createPostgresDestinationPortV2 } from "@openlup/platform/commerce/server/destinations";
+import { createPostgresDestinationPort, createPostgresDestinationPortV2 } from "@openlup/platform/commerce/server/destinations";
 import { createDestinationDocumentPrivacyContributor, createPostgresPrivacyStore } from "@openlup/platform/identity";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -17,7 +17,8 @@ import { insertDestinationOrder, readSnapshot, reachDestinationCutoff, snapshot 
 import { backendPid } from "./destinationReceiptFixture.js";
 import {
   activate, bind, bookCycle, checkoutSignature, edit, insertLocalAttempt, ownerTransaction, prepareGraph,
-  registerName, registerSignature, seedShipment, subject, type Destination, type Subject, type Target,
+  legacyParcelContact, paidParcelStore, parcelObligation, parcelPort, parcelPrivacyActor, payForParcel, registerName, registerSignature, seedShipment,
+  stagePreparation, subject, verifyParcel, type Destination, type Subject, type Target,
 } from "./renewalOrderDestinationV2.fixture.js";
 import { AT, call, type Db } from "./subscriptionNativeFixture.js";
 
@@ -30,6 +31,9 @@ const migration = manifest.forward.find(entry => entry.file.endsWith("_renewal_o
 if (!migration) throw new Error("Renewal destination migration missing");
 const acquisition = manifest.forward.find(entry => entry.file.endsWith("_subscription_destination_renewal_acquisition_v2.sql"));
 if (!acquisition) throw new Error("Subscription destination acquisition migration missing");
+const parcelVerification = manifest.forward.find(entry => entry.file.endsWith("_fulfillment_verify_parcel_destination.sql"));
+const replayGuidance = manifest.forward.find(entry => entry.file.endsWith("_commerce_destination_v2_renewal_replay_guidance.sql"));
+if (!parcelVerification || !replayGuidance) throw new Error("Parcel evidence upgrade boundaries missing");
 
 beforeAll(async () => { store = await resources.installation("renewal-destination"); }, postgresSetupTimeoutMs);
 afterAll(() => resources.close(), postgresTeardownTimeoutMs);
@@ -108,16 +112,6 @@ async function prepare(db: PoolClient, f: Subject, selected: Destination, cycle:
   return target;
 }
 
-async function stagePreparation(owner: Pool, f: Subject, selected = f.ny) {
-  const cycle = await bookCycle(owner, f);
-  return ownerTransaction(owner, async db => {
-    const target = await prepareGraph(db, f, selected, cycle);
-    // Satisfy the deferred payment references so the writer can run in a fresh transaction.
-    await insertLocalAttempt(db, f, target);
-    return target;
-  });
-}
-
 async function noReplacementConfirmation(db: PoolClient) {
   expect(await data(db, `SELECT calls FROM pg_stat_xact_user_functions
     WHERE schemaname='public' AND funcname='subscription_delivery_alignment_confirm_replacement'`)).toEqual([]);
@@ -143,8 +137,9 @@ function catalogueAt(file: string, include: boolean) {
 
 const catalogPath = "config/platform-migration-manifest.json";
 async function measuredUpgrade(file: string, label: string,
-  run: (store: AccountMutationsStore, replaySuffix: () => Promise<void>) => Promise<void>) {
-  const prefix = catalogueAt(file, false), candidate = catalogueAt(file, true);
+  run: (store: AccountMutationsStore, replaySuffix: () => Promise<void>) => Promise<void>, landedTail?: string) {
+  const immediate = catalogueAt(file, false), candidate = catalogueAt(file, true);
+  const prefix = landedTail ? catalogueAt(landedTail, true) : immediate;
   await withPlatformCatalog(candidate, async upgradeRoot => {
     if (file !== manifest.qualified.forward.at(-1)?.file) {
       const measured = await installAccountMutations("bootstrap", true, `${label}-target`, upgradeRoot);
@@ -171,10 +166,22 @@ async function measuredUpgrade(file: string, label: string,
         expect(await data(store.owner, "SELECT catalog_path,sha256 FROM public.platform_schema_migrations ORDER BY position DESC LIMIT 1"))
           .toEqual([{ catalog_path: tail.file, sha256: tail.sha256 }]);
         const previous = [prefix.qualified.baseline, ...prefix.qualified.forward].map(unit => unit.file);
+        if (landedTail) await withPlatformCatalog(immediate, async bridgeRoot => {
+          const measured = await installAccountMutations("bootstrap", true, `${label}-base`, bridgeRoot);
+          try {
+            immediate.qualified.objectInventorySha256.bootstrapMigrator.withRestore = measured.inventory;
+            writeFileSync(join(bridgeRoot, catalogPath), JSON.stringify(immediate));
+          } finally { await measured.close(); }
+          const bridge = runnerAt(bridgeRoot);
+          const intervening = immediate.qualified.forward.slice(prefix.qualified.forward.length).map(unit => unit.file);
+          expect(await bridge.apply()).toEqual({ applied: intervening });
+          expect(await bridge.apply()).toEqual({ applied: [] });
+          previous.push(...intervening);
+        });
         expect(await store.runner.status()).toStrictEqual({ applied: previous, pending: [file] });
         await run(store, async () => {
           const current = runnerAt(process.cwd());
-          const [boundary, ...remainder] = manifest.qualified.forward.slice(prefix.qualified.forward.length).map(unit => unit.file);
+          const [boundary, ...remainder] = manifest.qualified.forward.slice(immediate.qualified.forward.length).map(unit => unit.file);
           expect(boundary).toBe(file);
           expect(await current.status()).toStrictEqual({ applied: [...previous, file], pending: remainder });
           expect(await current.apply()).toStrictEqual({ applied: remainder });
@@ -273,6 +280,105 @@ it("upgrades shared acquisition with byte-identical checkout results and preserv
     }
     expect(await checkoutBytes()).toStrictEqual(checkout);
   });
+}, postgresSetupTimeoutMs);
+
+it("upgrades the landed acquisition catalogue with only owner-private parcel routines and exact unmarked parity", async () => {
+  await measuredUpgrade(parcelVerification.file, "parcel-evidence-upgrade", async base => {
+    const { owner, runtime } = base, actor = randomUUID();
+    // The default path has its original legacy contact and issued document but no order marker.
+    const unmarked = async () => {
+      const f = await subject(base, false);
+      await owner.query("DELETE FROM public.commerce_destination_v2_order_bindings WHERE order_id=$1", [f.origin]);
+      await payForParcel(base, f);
+      const { recipientName, contactPhone, line1, city, postalCode, country } = legacyParcelContact;
+      await createPostgresDestinationPort(runtime).registerOrder({ idempotencyKey: `destination:${f.origin}`, orderId: f.origin,
+        address: { recipientName, contactPhone, line1, city, postalCode, country }, now: AT });
+      return f;
+    };
+    const f = await unmarked(), order = f.origin, freshOrder = (await unmarked()).origin;
+    await owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Fixture operator')", [actor]);
+    const key = `original:${order}`, obligation = parcelObligation(order), paid = paidParcelStore(runtime);
+    const fresh = async () => {
+      const effects: { entry: string; output: string; stable: Record<string, unknown> }[] = [];
+      for (const entry of ["create", "route", "open", "operator", "paid"] as const) effects.push(await ownerTransaction(owner, async db => {
+        const run = {
+          create: () => call(db, "fulfillment_create_shipment", [key, freshOrder, parcelPort, {}]),
+          route: () => call(db, "fulfillment_route_order", [key, freshOrder, parcelPort]),
+          open: () => call(db, "fulfillment_open_shipment", [key, freshOrder, parcelPort, {}, AT]),
+          operator: () => call(db, "fulfillment_operator_create_order", [key, freshOrder, parcelPort, actor, {}]),
+          paid: () => paidParcelStore(db).ensureObligation(parcelObligation(freshOrder)),
+        };
+        const result: unknown = await run[entry]();
+        const rows = await data(db, `SELECT s.id,s.status,s.sequence_no,s.metadata,c.contact::text AS contact,
+          (SELECT array_agg(op.operation_type ORDER BY op.operation_type) FROM public.fulfillment_shipment_operations op WHERE op.shipment_id=s.id) AS operations,
+          (SELECT array_agg((l.sku,l.quantity,l.product_snapshot,r.reservation_id)::text ORDER BY l.sku)
+            FROM public.fulfillment_parcel_lines l JOIN public.fulfillment_parcel_line_reservations r ON r.line_id=l.id WHERE l.shipment_id=s.id) AS lines
+          FROM public.fulfillment_shipments s JOIN public.fulfillment_parcel_contacts c ON c.shipment_id=s.id WHERE s.order_id=$1`, [freshOrder]);
+        expect(rows).toHaveLength(1);
+        const [{ id, ...stable }] = rows;
+        expect(stable).toMatchObject({ contact: expect.any(String), lines: [expect.any(String)], operations: expect.arrayContaining(["shipment_created"]) });
+        // Compare bytes after removing the generated parcel identifier and timestamps.
+        const output = JSON.stringify(result).replaceAll(id, "<parcel>").replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/gu, "<time>");
+        return { entry, output, stable };
+      }, false));
+      return effects;
+    };
+    const beforeFresh = await fresh();
+    const { fulfillmentRef: shipment } = await paid.ensureObligation(obligation);
+    const routines = () => data(owner, `SELECT oid::regprocedure::text AS signature, pg_get_functiondef(oid) AS body,
+      proacl, proowner, prosecdef, proconfig FROM pg_proc WHERE pronamespace='public'::regnamespace
+      AND prokind IN ('f','p','w') ORDER BY signature`);
+    const triggers = () => data(owner, `SELECT t.oid, pg_get_triggerdef(t.oid) AS body, tgenabled
+      FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid WHERE c.relnamespace='public'::regnamespace ORDER BY t.oid`);
+    const installed = async () => {
+      const resolved = await call(owner, "fulfillment_resolve_parcel_contact", [shipment]);
+      const captured = await call(runtime, "fulfillment_capture_parcel_contact", [shipment, resolved]);
+      const replacement = await ownerTransaction(runtime, async db => {
+        const replaced = await call(db, "commerce_oms_request_replacement_shipment", [key, order, "lost", actor, "provider", f.root.source, {}]);
+        return call(db, "fulfillment_read_replacement_preparation", [replaced.replacement.fulfillmentOrderId]);
+      }, false);
+      expect(replacement).toMatchObject({ sequenceNo: 1, contact: resolved });
+      const ledger = await ownerTransaction(runtime, async db => {
+        const hash = "a".repeat(64), provider = "legacy-parity";
+        const enqueued = await call(db, "commerce_fulfillment_enqueue_provider_command", [
+          shipment, provider, "dispatch_create", "1", order, hash, hash, null, hash, hash, hash, 3,
+        ]);
+        const { claimToken, leaseExpiresAt, commandId, ...claimed } = await call(db, "commerce_fulfillment_claim_provider_commands", [provider, "dispatch_create", 1, hash, 900]);
+        expect(commandId).toBe(enqueued.commandId);
+        expect(leaseExpiresAt).toEqual(expect.any(String));
+        const submitted = await call(db, "commerce_fulfillment_mark_command_submitting", [commandId, claimToken, claimed.claimGeneration, claimed.version, null]);
+        expect(submitted).toMatchObject({ commandId, status: "submitting", version: 3, applied: true });
+        return { claimed, enqueued: { ...enqueued, commandId: null }, submitted: { ...submitted, commandId: null } };
+      }, false);
+      const exports = await data(runtime, `SELECT public.fulfillment_export_parcel_contacts($1)::text AS parcels,
+        public.commerce_destination_v2_export($1)::text AS documents`, [f.ctx.clientId]);
+      const refusals = await Promise.all([
+        paid.ensureObligation({ ...obligation, paidFactRef: "other-fact" }),
+        call(runtime, "fulfillment_capture_parcel_contact", [order, resolved]),
+        call(owner, "fulfillment_resolve_parcel_contact", [order]),
+        call(runtime, "commerce_oms_request_replacement_shipment", [key, shipment, "lost", actor, "provider", f.root.source, {}]),
+      ].map(run => run.catch(({ code, message, detail, hint }) => [code, message, detail, hint])));
+      expect(refusals).toEqual([
+        ["23505", "fulfillment_paid_handoff_key_conflict", undefined, undefined],
+        ["22023", "fulfillment_parcel_contact_invalid", undefined, undefined],
+        ["22023", "fulfillment_parcel_contact_missing", undefined, undefined],
+        ["22023", "commerce_oms_replacement_order_not_found", undefined, undefined],
+      ]);
+      return { resolved, captured, replacement, ledger, exports, refusals, replay: await paid.ensureObligation(obligation),
+        rows: await parcelContactBytes(owner, shipment) };
+    };
+    const before = await installed(), bodies = await routines(), hooks = await triggers();
+    expect((await base.runner.apply()).applied.slice(0, 2)).toEqual([parcelVerification.file]);
+    expect(await base.runner.apply()).toEqual({ applied: [] });
+    const after = await routines();
+    expect(after.filter(row => bodies.some(prior => prior.signature === row.signature))).toEqual(bodies);
+    expect(after.filter(row => !bodies.some(prior => prior.signature === row.signature)).map(row => row.signature).sort()).toEqual([
+      "fulfillment_prelock_parcel(uuid,uuid)", "fulfillment_prelock_parcel_contact(uuid,uuid)", "fulfillment_verify_marked_parcel_contact(uuid,uuid)",
+    ]);
+    expect(await triggers()).toEqual(hooks);
+    expect(await fresh()).toStrictEqual(beforeFresh);
+    expect(await installed()).toStrictEqual(before);
+  }, replayGuidance.file);
 }, postgresSetupTimeoutMs);
 
 it("refuses cross-subscription cycle lineage with the predecessor acquisition diagnosis", async () => {
@@ -379,8 +485,8 @@ it("keeps the renewal writer dormant and the destination helpers owner-only unde
   }, false);
 });
 
-it("reads the checkout and frozen inherited and explicit renewal destinations through the installed port", async () => {
-  const { owner, runtime } = store, f = await subject(store);
+it("freezes checkout, inherited and direct renewal evidence through the installed paid handoff", async () => {
+  const { owner, runtime } = store, f = await subject(store, false);
   const port = createPostgresDestinationPortV2(runtime);
   const checkout = await port.read(f.checkout, "snapshot", f.ny.binding.snapshotRef, f.ny.binding);
   expect(checkout).toMatchObject({ binding: f.ny.binding, document: { address: { subdivision: "NY" } },
@@ -390,7 +496,7 @@ it("reads the checkout and frozen inherited and explicit renewal destinations th
   expect(await port.read(f.ctx, "subscription", f.ctx.scopeRef, f.ny.binding)).toMatchObject({ binding: f.ny.binding, evidenceExpiresAt: null });
   expect(await port.recheck(f.ctx, { kind: "subscription", scopeRef: f.ctx.scopeRef, expectedSelectionRevision: f.ny.selectionRevision,
     expectedBinding: f.ny.binding, expectedService: f.ny.service })).toMatchObject({ binding: f.ny.binding });
-  const booked = await bookCycle(owner, f), before = await assignedInvariant(owner, f);
+  const booked = await bookCycle(owner, f), before = await invariant(owner, f);
   const east = await ownerTransaction(owner, async db => {
     await db.query("SET LOCAL track_functions='pl'");
     const target = await prepare(db, f, f.ny, booked);
@@ -398,9 +504,8 @@ it("reads the checkout and frozen inherited and explicit renewal destinations th
     return target;
   });
   expect(await invariant(owner, f)).toStrictEqual(before);
-  expect(await edit(owner, f.ctx, f.ny.selectionRevision)).toMatchObject({ outcome: "applied_from_next_parcel" });
 
-  const replacing = await subject(store);
+  const replacing = await subject(store, false);
   const originalCycle = await bookCycle(owner, replacing);
   const original = await ownerTransaction(owner, db => prepare(db, replacing, replacing.ny, originalCycle));
   const originalRows = (await effects(owner, replacing))[0].destinations;
@@ -420,9 +525,6 @@ it("reads the checkout and frozen inherited and explicit renewal destinations th
   expect((await effects(owner, replacing))[0].destinations).toEqual(expect.arrayContaining(originalRows));
   expect(await port.read(replacing.ctx, "order", original.order, replacing.ny.binding)).toStrictEqual(
     await port.read(replacing.checkout, "order", replacing.origin, replacing.ny.binding));
-  expect(await edit(owner, replacing.ctx, westSelection.selectionRevision, {
-    ...westSelection.service, adapterRevision: "later-adapter",
-  })).toMatchObject({ outcome: "applied_from_next_parcel" });
   await call(owner, "commerce_destination_v2_expire", [new Date(), 1000]);
   const frozen = await port.read(replacing.ctx, "order", west.order, westSelection.binding);
   expect(frozen).toMatchObject({
@@ -430,15 +532,47 @@ it("reads the checkout and frozen inherited and explicit renewal destinations th
     documentPurpose: "subscription", evidenceExpiresAt: null,
   });
 
-  // Part 1 seeds shipments owner-side. Replace the renewal seeds with installed paid handoff in the follow-up.
-  const [checkoutShipment, inheritedShipment, explicitShipment] = await Promise.all(
-    [f.origin, east.order, west.order].map(order => seedShipment(owner, order)),
-  );
-  for (const [subject, ctx, order, shipment, selected, expected, origin] of [
-    [f, f.checkout, f.origin, checkoutShipment, f.ny, checkout, "checkout"],
-    [f, f.ctx, east.order, inheritedShipment, f.ny, checkout, "renewal"],
-    [replacing, replacing.ctx, west.order, explicitShipment, westSelection, frozen, "renewal"],
+  const paid = paidParcelStore(runtime);
+  await expect(paid.ensureObligation(parcelObligation(f.origin))).rejects.toMatchObject({
+    code: "22023", message: "fulfillment_paid_obligation_requires_paid_order", detail: undefined, hint: undefined,
+  });
+  const parcels: {
+    buyer: Subject; ctx: Subject["ctx"]; order: string; shipment: string; selected: Destination;
+    contact: unknown; rows: Awaited<ReturnType<typeof parcelContactBytes>>; origin: "checkout" | "renewal";
+  }[] = [];
+  for (const [buyer, ctx, renewal, selected, expected, origin] of [
+    [f, f.checkout, undefined, f.ny, checkout, "checkout"],
+    [f, f.ctx, east, f.ny, checkout, "renewal"],
+    [replacing, replacing.ctx, west, westSelection, frozen, "renewal"],
   ] as const) {
+    const { order, item } = await payForParcel(store, buyer, renewal);
+    const obligation = parcelObligation(order);
+    const handoff = await paid.ensureObligation(obligation);
+    const shipment = handoff.fulfillmentRef;
+    expect(handoff).toEqual({ fulfillmentRef: expect.any(String), replayed: false });
+    expect(await paid.ensureObligation(obligation)).toEqual({ ...handoff, replayed: true });
+    expect(await paid.acknowledge({ ...obligation, fulfillmentRef: shipment })).toEqual({ acknowledged: true, replayed: false });
+    await expect(paid.ensureObligation({ ...obligation, paidFactRef: "another-paid-fact" })).rejects.toMatchObject({
+      code: "23505", message: "fulfillment_paid_handoff_key_conflict", detail: undefined, hint: undefined,
+    });
+    if (!("document" in expected)) throw new Error("Expected the original issued document");
+    const { address, classificationKeys } = expected.document;
+    const contact = { schemaVersion: 2, source: "destination_binding", revision: 1, binding: selected.binding,
+      classificationKeys, service: selected.service, address,
+      recipient: buyer === replacing ? { recipientName: "West Recipient", contactPhone: "+15550100102" }
+        : { recipientName: "Sample Recipient", contactPhone: "+15550100101" } };
+    expect(await data(owner, `SELECT s.sequence_no,op.operation_type,l.order_item_id,r.reservation_id,r.quantity,c.contact
+      FROM public.fulfillment_shipments s JOIN public.fulfillment_shipment_operations op ON op.shipment_id=s.id
+      JOIN public.fulfillment_parcel_reservation_sets rs ON rs.shipment_id=s.id AND rs.order_id=s.order_id
+      JOIN public.fulfillment_parcel_lines l ON l.shipment_id=s.id JOIN public.fulfillment_parcel_line_reservations r ON r.line_id=l.id
+      JOIN public.fulfillment_parcel_contacts c ON c.shipment_id=s.id WHERE s.id=$1`, [shipment])).toEqual([{
+      sequence_no: 0, operation_type: "shipment_created", order_item_id: item, reservation_id: renewal ? buyer.reservation : expect.any(String),
+      quantity: buyer.root.snapshot.lines[0]!.quantity, contact,
+    }]);
+    expect(await call(runtime, "fulfillment_capture_parcel_contact", [shipment, contact])).toEqual({ replayed: true, contact });
+    expect(await verifyParcel(owner, shipment, order)).toStrictEqual(contact);
+    const rows = await parcelContactBytes(owner, shipment);
+    parcels.push({ buyer, ctx, order, shipment, selected, contact, rows, origin });
     for (const [kind, id] of [["order", order], ["shipment", shipment]] as const) {
       expect(await port.read(ctx, kind, id, selected.binding)).toStrictEqual(expected);
       for (const [key, value] of Object.entries({ snapshotRef: randomUUID(), destinationDigest: "0".repeat(64), policyRevision: "old" })) {
@@ -451,26 +585,121 @@ it("reads the checkout and frozen inherited and explicit renewal destinations th
         });
       }
     }
-    if (origin === "checkout") continue;
-    await ownerTransaction(owner, async db => {
-      await driftFiscalService(db, subject);
-      const reader = createPostgresDestinationPortV2(db);
-      for (const [kind, id] of [["order", order], ["shipment", shipment]] as const) {
-        expect(await reader.read(ctx, kind, id, selected.binding)).toMatchObject({
-          code: "destination_binding_invalid", field: "orderBindings",
-        });
-      }
-    }, false);
-    await ownerTransaction(owner, async db => {
-      expect(await shapePinsAsCheckout(db, order)).toEqual([{ valid: true, verified: true }]);
-      const reader = createPostgresDestinationPortV2(db);
-      for (const [kind, id] of [["order", order], ["shipment", shipment]] as const) {
-        expect(await reader.read(ctx, kind, id, selected.binding)).toMatchObject({
-          code: "destination_binding_invalid", field: "orderBindings",
-        });
-      }
-    }, false);
   }
+  expect(await edit(owner, f.ctx, f.ny.selectionRevision)).toMatchObject({ outcome: "applied_from_next_parcel" });
+  expect(await edit(owner, replacing.ctx, westSelection.selectionRevision, {
+    ...westSelection.service, adapterRevision: "later-adapter",
+  })).toMatchObject({ outcome: "applied_from_next_parcel" });
+  for (const { buyer, ctx, order, shipment, selected, contact, rows, origin } of parcels) {
+    expect(await call(owner, "fulfillment_resolve_parcel_contact", [shipment])).toStrictEqual(contact);
+    expect(await verifyParcel(owner, shipment, order)).toStrictEqual(contact);
+    expect(await parcelContactBytes(owner, shipment)).toEqual(rows);
+    if (origin === "checkout") continue;
+    for (const drift of ["fiscal", "checkout-shaped pins"]) await ownerTransaction(owner, async db => {
+      if (drift === "fiscal") expect((await driftFiscalService(db, buyer, order)).rowCount).toBe(1);
+      else expect(await shapePinsAsCheckout(db, order)).toEqual([{ valid: true, verified: true }]);
+      const reader = createPostgresDestinationPortV2(db);
+      for (const [kind, id] of [["order", order], ["shipment", shipment]] as const) {
+        expect(await reader.read(ctx, kind, id, selected.binding)).toMatchObject({
+          code: "destination_binding_invalid", field: "orderBindings",
+        });
+      }
+      for (const resolve of [() => call(db, "fulfillment_resolve_parcel_contact", [shipment]), () => verifyParcel(db, shipment, order)]) {
+        await db.query("SAVEPOINT invalid_evidence");
+        await expect(resolve()).rejects.toMatchObject(invalidStoredPins);
+        await db.query("ROLLBACK TO SAVEPOINT invalid_evidence; RELEASE SAVEPOINT invalid_evidence");
+      }
+      expect(await parcelContactBytes(db, shipment)).toEqual(rows);
+    }, false);
+    await call(runtime, "commerce_destination_v2_erase", [ctx.clientId]);
+    for (const [kind, id] of [["order", order], ["shipment", shipment]] as const) expect(await port.read(ctx, kind, id, selected.binding))
+      .toMatchObject({ outcome: "refused", code: "destination_evidence_unavailable", field: `${kind}Id` });
+    await expect(call(owner, "fulfillment_resolve_parcel_contact", [shipment])).rejects.toMatchObject(unavailable("shipmentId"));
+    await expect(verifyParcel(owner, shipment, order)).rejects.toMatchObject(unavailable("shipmentId"));
+    expect(await parcelContactBytes(owner, shipment)).toEqual(rows);
+  }
+});
+
+const parcelContactBytes = (db: Db, shipment: string) => data(db, `SELECT (c.xmin::text,c.*)::text AS bytes
+  FROM public.fulfillment_parcel_contacts c WHERE shipment_id=$1`, [shipment]);
+const parcelBusy = { code: "55P03", message: "destination_busy", detail: "shipmentId", hint: "Retry the same scoped operation." };
+
+it.each(["create", "route", "paid", "operator"] as const)("keeps the inherited edit nonblocking against the %s opener", async entry => {
+  const { owner, runtime } = store, f = await subject(store, false);
+  const { order } = await payForParcel(store, f);
+  const actor = randomUUID();
+  await owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Fixture operator')", [actor]);
+  const opener = await runtime.connect();
+  const key = `parcel:${order}`;
+  let opened: Promise<unknown> | undefined;
+  try {
+    await opener.query("BEGIN; SET LOCAL statement_timeout='8s'");
+    await ownerTransaction(owner, async holder => {
+      expect(await data(holder, "SELECT 1 FROM public.subscription_destination_v2_selections WHERE subscription_id=$1", [f.ctx.scopeRef])).toEqual([]);
+      await holder.query("SELECT id FROM public.clients WHERE id=$1 FOR UPDATE", [f.ctx.clientId]);
+      const before = await effects(holder, f);
+      const blocked = await waitFor(owner, opener, holder, "clients");
+      const invoke = {
+        create: () => call(opener, "fulfillment_create_shipment", [key, order, parcelPort, {}]),
+        route: () => call(opener, "fulfillment_route_order", [key, order, parcelPort]),
+        paid: () => paidParcelStore(opener).ensureObligation(parcelObligation(order)),
+        operator: () => call(opener, "fulfillment_operator_create_order", [key, order, parcelPort, actor, {}]),
+      };
+      opened = invoke[entry]().catch((error: unknown) => error);
+      await blocked();
+      await holder.query("SET LOCAL statement_timeout='2s'");
+      expect(await edit(holder, f.ctx, f.ny.selectionRevision)).toMatchObject({
+        outcome: "refused", code: "destination_busy", field: "subscriptionId",
+      });
+      expect(await effects(holder, f)).toStrictEqual(before);
+      expect(await data(holder, "SELECT 1 FROM public.subscription_destination_v2_selections WHERE subscription_id=$1", [f.ctx.scopeRef])).toEqual([]);
+    });
+    if (entry === "route") {
+      expect(await opened).toMatchObject({ code: "22023", message: "address_invalid_input", detail: "metadata", hint: "Correct the indicated input." });
+      await opener.query("ROLLBACK");
+    } else {
+      expect(await opened).not.toBeInstanceOf(Error);
+      await opener.query("COMMIT");
+    }
+    expect(await data(owner, "SELECT id FROM public.fulfillment_shipments WHERE order_id=$1", [order])).toHaveLength(entry === "route" ? 0 : 1);
+    expect(await edit(owner, f.ctx, f.ny.selectionRevision)).toMatchObject({ outcome: "applied_from_next_parcel" });
+  } finally { await opened; await opener.query("ROLLBACK"); opener.release(); }
+});
+
+it("keeps full native erasure ahead of the resolver without waiting in reverse", async () => {
+  const { owner } = store, f = await subject(store, false), actor = await parcelPrivacyActor(owner);
+  const { order } = await payForParcel(store, f);
+  const { fulfillmentRef: shipment } = await paidParcelStore(store.runtime).ensureObligation(parcelObligation(order));
+  await owner.query("UPDATE public.subscriptions SET status='cancelled' WHERE id=$1", [f.ctx.scopeRef]);
+  const resolver = await owner.connect();
+  let read: Promise<unknown> | undefined;
+  try {
+    await resolver.query("BEGIN; SET LOCAL statement_timeout='8s'");
+    await ownerTransaction(owner, async holder => {
+      const privacy = createPostgresPrivacyStore();
+      const resolve = privacy.resolve.bind(privacy);
+      privacy.resolve = async (...args) => {
+        const resolved = await resolve(...args);
+        const blocked = await waitFor(owner, resolver, holder, "clients");
+        const rows = await parcelContactBytes(holder, shipment);
+        read = call(resolver, "fulfillment_resolve_parcel_contact", [shipment]).catch((error: unknown) => error);
+        await blocked();
+        expect(await data(holder, `SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid()
+          AND relation='public.identity_privacy_erasures'::regclass AND mode='ShareRowExclusiveLock' AND granted`)).toHaveLength(1);
+        await holder.query("SAVEPOINT reverse_verifier; SET LOCAL statement_timeout='2s'");
+        await expect(verifyParcel(holder, shipment, order)).rejects.toMatchObject(parcelBusy);
+        await holder.query("ROLLBACK TO SAVEPOINT reverse_verifier; RELEASE SAVEPOINT reverse_verifier");
+        expect(await parcelContactBytes(holder, shipment)).toEqual(rows);
+        return resolved;
+      };
+      const { operations } = composeNativePrivacy({ store: privacy, unitOfWork: { run: work => work(holder) } });
+      expect(await operations.erase(actor, { subject: { kind: "contact", contactId: f.ctx.clientId }, idempotencyKey: randomUUID() }))
+        .toMatchObject({ outcome: "ERASED" });
+    });
+    expect(await read).toMatchObject(unavailable("shipmentId"));
+    await resolver.query("ROLLBACK");
+    await expect(verifyParcel(owner, shipment, order)).rejects.toMatchObject(unavailable("shipmentId"));
+  } finally { await read; await resolver.query("ROLLBACK"); resolver.release(); }
 });
 
 it("preserves outstanding delivery obligations on commit and forced rollback without confirming a replacement", async () => {
@@ -661,8 +890,9 @@ const shapePinsAsCheckout = (db: Db, order: string) => data(db, `UPDATE public.c
   RETURNING public.commerce_destination_v2_valid_pins(b.selection,b.service,d.scope_ref) AS valid,
     (public.commerce_destination_v2_check_document(d,'orderId')->>'verified')::boolean AS verified`, [order]);
 
-const driftFiscalService = (db: Db, f: Subject) => db.query(`UPDATE public.subscription_cycle_tax_bindings
-  SET live_evidence=jsonb_set(live_evidence,'{service,adapterRevision}','"different"') WHERE cycle_key=$1`, [f.pair.cycle_key]);
+const driftFiscalService = (db: Db, f: Subject, order: string | null = null) => db.query(`UPDATE public.subscription_cycle_tax_bindings
+  SET live_evidence=jsonb_set(live_evidence,'{service,adapterRevision}','"different"') WHERE cycle_key=$1
+    AND ($2::uuid IS NULL OR binding_ref=(SELECT binding_ref FROM public.subscription_cycle_preparations WHERE order_id=$2))`, [f.pair.cycle_key, order]);
 
 it.each(["inherited", "explicit"] as const)("refuses %s renewal evidence in subscription acquisition and keeps the original lineage check", async kind => {
   const { f, selected, target } = await boundRenewal(store, kind);
@@ -832,12 +1062,43 @@ it("keeps checkout and renewal evidence through exact-current connected restore 
   const template = await resources.targetTemplate("subscription-destination-restore");
   const source = await template.clone("destination-acquisition-source"), target = await template.nextTarget();
   const inherited = await boundRenewal(source, "inherited"), explicit = await boundRenewal(source, "explicit");
+  const actor = await parcelPrivacyActor(source.owner);
+  const operations = (runtime: Pool) => composeNativePrivacy({
+    store: createPostgresPrivacyStore(), unitOfWork: { run: work => ownerTransaction(runtime, work) },
+  }).operations;
+  const exports = async (privacy: ReturnType<typeof operations>, subject: { kind: "contact"; contactId: string }) => {
+    const { documents, missingContributors } = await privacy.export(actor, subject);
+    expect(missingContributors).toEqual([]);
+    return {
+      parcels: documents.find(doc => doc.contributorId === "fulfillment-parcel-contacts"),
+      destinations: documents.find(doc => doc.contributorId === "destination-documents"),
+    };
+  };
+  const capturePaidRenewal = async (renewal: typeof inherited) => {
+    const { f, target } = renewal;
+    const { order } = await payForParcel(source, f, target);
+    const { fulfillmentRef: shipment } = await paidParcelStore(source.runtime).ensureObligation(parcelObligation(order));
+    const contact = await verifyParcel(source.owner, shipment, order);
+    const subject = { kind: "contact" as const, contactId: f.ctx.clientId };
+    const original = await exports(operations(source.runtime), subject);
+    expect(original.parcels).toMatchObject({ coverage: { complete: true }, data: [{
+      shipmentId: shipment, contact, capturedAt: expect.any(String), erasedAt: null,
+    }] });
+    expect(original.destinations).toMatchObject({ coverage: { complete: true }, data: expect.arrayContaining([
+      expect.objectContaining({ snapshotRef: renewal.selected.binding.snapshotRef, document: expect.any(Object) }),
+    ]) });
+    const tombstones = (await call(source.runtime, "commerce_destination_v2_export", [f.ctx.clientId]))
+      .map(({ snapshotRef, issuedAt }: { snapshotRef: string; issuedAt: string }) => ({ snapshotRef, issuedAt, evidenceDisposition: "erased" }));
+    const [{ capturedAt }] = await call(source.runtime, "fulfillment_export_parcel_contacts", [f.ctx.clientId]);
+    return { ...renewal, order, shipment, subject, contact, original, tombstones, capturedAt };
+  };
+  const subjects = [await capturePaidRenewal(inherited), await capturePaidRenewal(explicit)];
   const capture = await captureStoreJourney(source.owner, "destination-acquisition");
   const pristine = await captureStoreJourney(target.owner, "destination-acquisition-pristine");
   expect(await restoreConnectedNativeStore({ owner: target.owner, installation: journeySelection, packet: capture, freshTarget: pristine }))
     .toMatchObject({ replayed: false, captureSha256: capture.sha256 });
   const sourcePort = createPostgresDestinationPortV2(source.runtime), restored = createPostgresDestinationPortV2(target.runtime);
-  for (const { f, selected, target: renewal } of [inherited, explicit]) {
+  for (const { f, selected, target: renewal, order, shipment, subject, contact, original, tombstones, capturedAt } of subjects) {
     expect(await restored.read(f.ctx, "subscription", f.ctx.scopeRef, null))
       .toStrictEqual(await sourcePort.read(f.ctx, "subscription", f.ctx.scopeRef, null));
     expect(await restored.read(f.ctx, "order", renewal.order, selected.binding)).toMatchObject({ binding: selected.binding });
@@ -846,10 +1107,43 @@ it("keeps checkout and renewal evidence through exact-current connected restore 
       code: "destination_order_binding_occupied", field: "orderId",
     });
     expect(await exportDocuments(target.runtime, f)).toStrictEqual(await exportDocuments(source.runtime, f));
+    expect(await verifyParcel(target.owner, shipment, order)).toStrictEqual(contact);
+    expect(await paidParcelStore(target.runtime).ensureObligation(parcelObligation(order))).toEqual({ fulfillmentRef: shipment, replayed: true });
+    expect(await call(target.runtime, "fulfillment_capture_parcel_contact", [shipment, contact])).toEqual({ replayed: true, contact });
+    const privacy = operations(target.runtime);
+    expect(await exports(privacy, subject)).toStrictEqual(original);
+    const fence = () => {
+      const hash = "a".repeat(64);
+      return call(target.runtime, "commerce_fulfillment_enqueue_provider_command", [
+        shipment, "provider", "dispatch_create", "1", randomUUID(), hash, hash, null, hash, hash, hash, 3,
+      ]);
+    };
+    const dialectRefusal = { code: "22023", message: "destination_adapter_unsupported", detail: "selectedDelivery.providerRef",
+      hint: "Use the qualified native dispatch workflow for the original order." };
+    await expect(fence()).rejects.toMatchObject(dialectRefusal);
+    await call(target.runtime, "commerce_destination_v2_erase", [f.ctx.clientId]);
+    const scrubbed = await exports(privacy, subject);
+    expect(scrubbed.parcels).toStrictEqual(original.parcels);
+    expect(scrubbed.destinations?.coverage).toMatchObject({ complete: true });
+    expect(scrubbed.destinations?.data).toStrictEqual(tombstones);
+    await expect(verifyParcel(target.owner, shipment, order)).rejects.toMatchObject(unavailable("shipmentId"));
+    await expect(fence()).rejects.toMatchObject(dialectRefusal);
+    await target.owner.query("UPDATE public.subscriptions SET status='cancelled' WHERE id=$1", [f.ctx.scopeRef]);
+    expect(await privacy.erase(actor, { subject, idempotencyKey: randomUUID() })).toMatchObject({ outcome: "ERASED" });
+    const erased = await exports(privacy, subject);
+    expect(erased.destinations).toStrictEqual(scrubbed.destinations);
+    expect(erased.parcels).toEqual({ ...scrubbed.parcels, data: [{ shipmentId: shipment, capturedAt, contact: {}, erasedAt: expect.any(String) }] });
+    expect(await data(target.owner, "SELECT selection,service FROM public.commerce_destination_v2_order_bindings WHERE order_id=$1", [order]))
+      .toEqual([{ selection: null, service: null }]);
+    await expect(verifyParcel(target.owner, shipment, order)).rejects.toMatchObject(unavailable("shipmentId"));
+    await expect(fence()).rejects.toMatchObject(dialectRefusal);
+    expect(await data(target.owner, "SELECT 1 FROM public.commerce_fulfillment_provider_commands WHERE shipment_id=$1", [shipment])).toEqual([]);
   }
   for (const login of [target.runtime, target.restore]) for (const [name, args] of [
     [registerName, Array<null>(6).fill(null)], ["classify_order_destination", [null, null, null]],
     ["subscription_destination_v2_current_for_edit", [null, null]],
+    ["fulfillment_prelock_parcel", [null, null]], ["fulfillment_prelock_parcel_contact", [null, null]],
+    ["fulfillment_verify_marked_parcel_contact", [null, null]],
   ] as const) await expect(call(login, name, [...args])).rejects.toMatchObject({ code: "42501" });
 }, postgresSetupTimeoutMs);
 

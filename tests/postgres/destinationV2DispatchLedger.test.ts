@@ -3,12 +3,17 @@ import { readFileSync } from "node:fs";
 import { Pool, type PoolClient } from "pg";
 import { afterAll, expect, it } from "vitest";
 import { createPlatformPostgresMigrationRunner } from "@openlup/platform/migrations";
+import { createPostgresPrivacyStore } from "@openlup/platform/identity";
 import { readPlatformMigrations, type PlatformMigrationManifestEntry } from "../../scripts/platform-migration-manifest.js";
 import { qualifiedPostgresStartupOptions } from "../../server/adapters/postgres/qualifiedInstall.js";
+import { composeNativePrivacy } from "../../server/runtime/auth/privacyBinding.js";
 import { fixture } from "../helpers/fulfillmentNative.js";
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer,
   waitForPostgresTcpReady, type PostgresContainer } from "../helpers/postgresContainer.js";
 import { bindDestinationOrder, destinationContext, orderBindingTable, snapshot } from "./destinationDocumentFixture.js";
+import { backendPid } from "./destinationReceiptFixture.js";
+import { storeJourneyResources } from "../helpers/storeJourney.js";
+import { bind, edit, ownerTransaction, parcelPrivacyActor, payForParcel, seedShipment, stagePreparation, subject } from "./renewalOrderDestinationV2.fixture.js";
 
 const installation = { generation: "qualified-v2", roleMode: "installer-managed",
   bootstrapLogin: "postgres", migrationLogin: "postgres", runtimeLogin: "ledger_runtime", restoreLogin: "ledger_restore" } as const;
@@ -28,7 +33,9 @@ const exactPair = ["22023", "fulfillment_dispatch_identity_invalid", undefined, 
 const plain = (message: string, code = "22023") => [code, message, undefined, undefined];
 
 let container: PostgresContainer | undefined, owner: Pool, runtime: Pool;
+const resources = storeJourneyResources({ isolatedCluster: true });
 afterAll(() => closePostgres(container, [owner, runtime].filter(Boolean)), postgresTeardownTimeoutMs);
+afterAll(() => resources.close(), postgresTeardownTimeoutMs);
 
 async function refusal(run: Promise<unknown>, expected: readonly (string | undefined)[]) {
   const error = await run.then(() => undefined, (cause: unknown) => cause) as
@@ -48,13 +55,17 @@ const submitting = (db: Db, fence: unknown[], attempt: string | null = null) => 
   "SELECT public.commerce_fulfillment_mark_command_submitting($1,$2,$3,$4,$5)::text AS value", [...fence, attempt]);
 const fenceArgs = (claim: Record<string, unknown>) => [claim.commandId, claim.claimToken, claim.claimGeneration, claim.version];
 
-function directInsert(shipment: string, order: string, provider: string) {
+function directInsert(shipment: string, order: string, provider: string, db: Db = runtime, submitting = false) {
   const key = randomUUID();
-  return runtime.query(`INSERT INTO ${table}(shipment_id,order_id,provider_kind,command_kind,contract_version,
+  return db.query(`INSERT INTO ${table}(shipment_id,order_id,provider_kind,command_kind,contract_version,
     idempotency_key_fingerprint,command_key_fingerprint,command_payload_fingerprint,routing_fingerprint,config_fingerprint,
-    correlation_fingerprint,retry_budget,available_at)
-    VALUES($1,$2,$3,'dispatch_create','1',$4,$4,$4,$4,$4,$5,3,now()-interval '1 hour') RETURNING id`,
-  [shipment, order, provider, fingerprint(key), correlation]);
+    correlation_fingerprint,retry_budget,available_at,status,attempt_count,claim_token,claim_owner_fingerprint,claim_expires_at,
+    claim_generation,version,last_reason_code)
+    VALUES($1,$2,$3,'dispatch_create','1',$4,$4,$4,$4,$4,$5,3,now()-interval '1 hour',
+      CASE WHEN $6 THEN 'submitting' ELSE 'queued' END,$6::int,CASE WHEN $6 THEN gen_random_uuid() END,
+      CASE WHEN $6 THEN $4 END,CASE WHEN $6 THEN now()+interval '15 minutes' END,$6::int,
+      CASE WHEN $6 THEN 3 ELSE 1 END,CASE WHEN $6 THEN 'submission_started' ELSE 'command_enqueued' END) RETURNING id`,
+  [shipment, order, provider, fingerprint(key), correlation, submitting]);
 }
 
 async function boundParcel() {
@@ -66,7 +77,7 @@ async function boundParcel() {
   return { context, issued, order, shipment };
 }
 
-const census = (shipments: string[]) => owner.query(`SELECT
+const census = (shipments: string[], db = owner) => db.query(`SELECT
   (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM ${table} c WHERE c.shipment_id=ANY($1))::text AS commands,
   (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.commerce_fulfillment_provider_command_transitions t
     JOIN ${table} c ON c.id=t.command_id WHERE c.shipment_id=ANY($1))::text AS transitions,
@@ -246,4 +257,92 @@ it("upgrades the qualified ledger, preserving legacy bytes and fencing fresh v2 
   expect(JSON.parse((await reconcile(runtime, inFlight.commandId)).rows[0]!.value))
     .toEqual({ commandId: inFlight.commandId, status: "confirmed", version: 5, applied: true, proofRecorded: true });
   expect((await ack()).rows).toEqual(ackBefore);
+}, postgresSetupTimeoutMs);
+
+it.each(["inherited", "direct"] as const)("fences every legacy initiation on %s renewal through scrub and full erasure", async origin => {
+  const store = await resources.installation(`ledger-${origin}`);
+  const { owner, runtime } = store, f = await subject(store, false);
+  const selected = origin === "direct" ? await edit(owner, f.ctx, f.ny.selectionRevision) : f.ny;
+  const target = await stagePreparation(owner, f, selected);
+  const order = target.order, shipment = await seedShipment(owner, order);
+  const phases = ["live", "scrubbed", "erased"].map(stage => ({ stage, provider: `${stage}-${randomUUID()}` }));
+  const claimed: (Record<string, unknown> & { commandId: string })[] = [];
+  for (const { provider } of phases) {
+    await enqueue(runtime, shipment, provider, randomUUID());
+    claimed.push(JSON.parse((await claim(runtime, provider)).rows[0]!.value));
+    await enqueue(runtime, shipment, `${provider}-queued`, randomUUID());
+  }
+  expect(await bind(owner, f.ctx, order, selected)).toEqual(selected.binding);
+  await payForParcel(store, f, target);
+  const prior = (await census([shipment], owner)).rows;
+  const ledgerRows = JSON.parse(prior[0].commands) as { status: string; attempt_count: number; retry_budget: number }[];
+  expect(ledgerRows.map(r => r.status).sort()).toEqual(["claimed", "claimed", "claimed", "queued", "queued", "queued"]);
+  expect(ledgerRows.every(r => r.attempt_count === 0 && r.retry_budget === 3)).toBe(true);
+  const update = (id: string) => runtime.query(`UPDATE ${table} SET status='submitting',version=version+1,
+    attempt_count=attempt_count+1,last_reason_code='submission_started',updated_at=now() WHERE id=$1 RETURNING status`, [id]);
+  const legacy = await fixture(owner);
+  for (const [index, { stage, provider }] of phases.entries()) {
+    if (stage === "scrubbed") await runtime.query("SELECT public.commerce_destination_v2_erase($1)", [f.ctx.clientId]);
+    if (stage === "erased") {
+      const actor = await parcelPrivacyActor(owner);
+      await owner.query("UPDATE public.subscriptions SET status='cancelled' WHERE id=$1", [f.ctx.scopeRef]);
+      const { operations } = composeNativePrivacy({ store: createPostgresPrivacyStore(), unitOfWork: { run: work => ownerTransaction(runtime, work) } });
+      expect(await operations.erase(actor, { subject: { kind: "contact", contactId: f.ctx.clientId }, idempotencyKey: randomUUID() }))
+        .toMatchObject({ outcome: "ERASED" });
+    }
+    expect((await owner.query(`SELECT selection,service FROM ${orderBindingTable} WHERE order_id=$1`, [order])).rows)
+      .toEqual([stage === "live" ? { selection: { kind: "subscription", scopeRef: f.ctx.scopeRef, selectionRevision: selected.selectionRevision },
+        service: selected.service } : { selection: null, service: null }]);
+    expect((await owner.query("SELECT 1 FROM public.fulfillment_dispatch_refs WHERE shipment_id=$1", [shipment])).rows).toEqual([]);
+    await refusal(enqueue(runtime, shipment, `${provider}-fresh`, randomUUID()), exactDialect);
+    await refusal(enqueue(runtime, randomUUID(), provider, randomUUID()), plain("fulfillment_provider_command_fulfillment_not_found"));
+    await refusal(directInsert(shipment, order, `${provider}-direct`, runtime, true), exactDialect);
+    await refusal(directInsert(shipment, legacy.order, `${provider}-direct`, runtime, true), exactPair);
+    await refusal(submitting(runtime, fenceArgs(claimed[index])), exactDialect);
+    await refusal(update(claimed[index].commandId), exactDialect);
+    expect((await claim(runtime, `${provider}-queued`)).rows).toEqual([]);
+    expect((await census([shipment], owner)).rows).toEqual(prior);
+
+    // The same operations, including the versioned direct transition, are legal on an unmarked pair.
+    expect((await enqueue(runtime, legacy.shipment, `${provider}-queued`, randomUUID())).rows).toHaveLength(1);
+    const control = JSON.parse((await claim(runtime, `${provider}-queued`)).rows[0]!.value);
+    expect(control).toMatchObject({ fulfillmentRef: legacy.shipment, retryCount: 0, retryBudget: 3, status: "claimed" });
+    expect(JSON.parse((await submitting(runtime, fenceArgs(control))).rows[0]!.value)).toMatchObject({ status: "submitting", version: 3 });
+    expect((await directInsert(legacy.shipment, legacy.order, `${provider}-direct`, runtime, true)).rowCount).toBe(1);
+    await enqueue(runtime, legacy.shipment, provider, randomUUID());
+    const direct = JSON.parse((await claim(runtime, provider)).rows[0]!.value);
+    expect((await update(direct.commandId)).rows).toEqual([{ status: "submitting" }]);
+  }
+}, postgresSetupTimeoutMs);
+
+it("rechecks a newly committed marker after READ COMMITTED claim selection", async () => {
+  const store = await resources.installation("ledger-claim-recheck"), { owner, runtime } = store;
+  const f = await subject(store, false), target = await stagePreparation(owner, f);
+  const shipment = await seedShipment(owner, target.order), provider = "claim-recheck";
+  await enqueue(runtime, shipment, provider, randomUUID());
+  const before = (await census([shipment], owner)).rows;
+  const holder = await owner.connect(), claimant = await runtime.connect();
+  let selected: Promise<unknown> | undefined;
+  try {
+    await holder.query("BEGIN");
+    await holder.query("SELECT pg_advisory_xact_lock(1179665228,hashtext($1))", [shipment]);
+    await claimant.query("BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL statement_timeout='8s'");
+    const [pid, blocker] = await Promise.all([backendPid(claimant), backendPid(holder)]);
+    selected = claim(claimant, provider).then(result => result.rows, (error: unknown) => error);
+    // The shared cancellation fence is inside the candidate loop. Holding its exclusive
+    // counterpart proves the candidate was selected before the marker can be committed.
+    await expect.poll(async () => (await owner.query(`SELECT $2::int=ANY(pg_blocking_pids($1))
+      AND EXISTS(SELECT FROM pg_locks WHERE pid=$1 AND locktype='advisory' AND classid=1179665228
+        AND objid::bigint=(hashtext($3)::bigint & 4294967295) AND NOT granted AND mode='ShareLock') AS blocked`,
+    [pid, blocker, shipment])).rows[0]?.blocked, { timeout: 4_000 }).toBe(true);
+    expect((await owner.query(`SELECT 1 FROM ${orderBindingTable} WHERE order_id=$1`, [target.order])).rows).toEqual([]);
+    expect(await bind(owner, f.ctx, target.order, f.ny)).toEqual(f.ny.binding);
+    await holder.query("COMMIT");
+    expect(await selected).toEqual([]);
+    await claimant.query("COMMIT");
+    expect((await census([shipment], owner)).rows).toEqual(before);
+  } finally {
+    await holder.query("ROLLBACK"); holder.release();
+    await selected; await claimant.query("ROLLBACK"); claimant.release();
+  }
 }, postgresSetupTimeoutMs);

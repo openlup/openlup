@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createFulfillmentParcelContactPrivacyContributor } from "@openlup/platform/identity";
-import { Pool } from "pg";
+import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
+import { Pool, type PoolClient } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { restoreConnectedNativeStore } from "../../server/adapters/postgres/connectedStoreRestore.js";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
@@ -17,6 +18,8 @@ import { awaitReceiptWait, backendPid, markReceiptClientErased } from "./destina
 const resources = storeJourneyResources();
 let store: JourneyInstallation;
 const forward = units.find(unit => unit.file.endsWith("_fulfillment_destination_contact_v2.sql"))!.file;
+const verifierForward = units.find(unit => unit.file.endsWith("_fulfillment_verify_parcel_destination.sql"))!.file;
+const privateGuards = ["fulfillment_prelock_parcel", "fulfillment_prelock_parcel_contact", "fulfillment_verify_marked_parcel_contact"] as const;
 const port = "freeze-fixture";
 const legacyContact = { schemaVersion: 1, source: "contact", revision: 1, recipientName: "Fixture", contactEmail: null,
   contactPhone: "+00001", line1: "Example Lane", line2: "Unit A", city: "Example", postalCode: "00000", country: "XA",
@@ -51,7 +54,7 @@ async function pay({ owner, runtime }: Pick<JourneyInstallation, "owner" | "runt
     VALUES($1,$1,10,10,0,'sellable',clock_timestamp(),clock_timestamp()+interval '1 day',$1,$1,repeat('a',64))`, [sku]);
   await runtime.query(`SELECT public.fulfillment_reserve_purchase_order_items($1,$2,$3,$4,'succeeded',
     clock_timestamp()+interval '1 hour','{}',clock_timestamp())`, [`reserve:${order}`, order, sku, JSON.stringify([{ orderItemId: item, skuId: sku, quantity: 1 }])]);
-  return { order, actor };
+  return { order, actor, sku };
 }
 
 async function paidV2(input: { subject?: Awaited<ReturnType<typeof destinationContext>>; line?: Record<string, unknown>; name?: boolean; phone?: boolean } = {}) {
@@ -79,6 +82,10 @@ const handoff = (order: string, key = `handoff:${order}`, db = store.runtime) =>
 const oms = ({ order, actor }: { order: string; actor: string | null }, metadata: unknown = {}, key = `operator:${order}`) =>
   journeyRpc<{ fulfillmentOrderId: string }>(store.runtime, "fulfillment_operator_create_order", [key, order, port, actor, metadata]);
 const directCapture = (id: string, value: unknown) => journeyRpc(store.runtime, "fulfillment_capture_parcel_contact", [id, value]);
+const verify = async (db: Pool | PoolClient, shipment: string, order: string) =>
+  (await db.query("SELECT public.fulfillment_verify_marked_parcel_contact($1,$2) AS value", [shipment, order])).rows[0]!.value;
+const resolve = async (db: Pool | PoolClient, shipment: string) =>
+  (await db.query("SELECT public.fulfillment_resolve_parcel_contact($1) AS value", [shipment])).rows[0]!.value;
 const contactRows = async (db: Pool, client: string) => (await db.query(
   "SELECT shipment_id,contact,captured_at,erased_at FROM public.fulfillment_parcel_contacts WHERE client_id=$1 ORDER BY shipment_id", [client],
 )).rows;
@@ -102,27 +109,38 @@ async function refusal(call: Promise<unknown>, message: string, field?: string, 
 const invalid = (call: Promise<unknown>, field: string) => refusal(call, "address_invalid_input", field, "Correct the indicated input.");
 const unavailable = (call: Promise<unknown>) => refusal(call, "destination_evidence_unavailable", "shipmentId", "Re-obtain evidence through the authenticated owner.");
 const storedInvalid = (call: Promise<unknown>) => refusal(call, "destination_binding_invalid", "destination", "Send the retained evidence to the destination owner for review.");
+const busy = (call: Promise<unknown>, field = "shipmentId") => refusal(call, "destination_busy", field, "Retry the same scoped operation.", "55P03");
 
 it("keeps the private routines owner-only when default privileges grant EXECUTE", async () => {
   const routines = [
     ["public.fulfillment_destination_contact_v2(uuid,uuid)", "SELECT public.fulfillment_destination_contact_v2(NULL::uuid,NULL::uuid)"],
     ["public.fulfillment_freeze_destination_contact_v2(uuid,jsonb,text)", "SELECT public.fulfillment_freeze_destination_contact_v2(NULL::uuid,'{}'::jsonb,'resolve')"],
     ["public.fulfillment_destination_line_snapshot_v2(jsonb)", "SELECT public.fulfillment_destination_line_snapshot_v2('{}'::jsonb)"],
+    ...privateGuards.map(name => [`public.${name}(uuid,uuid)`, `SELECT public.${name}(NULL::uuid,NULL::uuid)`] as const),
   ] as const;
-  const roles = ["anon", "authenticated", "service_role", journeySelection.runtimeLogin];
   const signatures = routines.map(([signature]) => signature);
   const owner = await store.owner.connect();
   try {
     await owner.query("BEGIN");
+    const roles = (await owner.query<{ role: string }>(
+      "SELECT rolname::text AS role FROM pg_roles WHERE NOT rolsuper AND rolname !~ '^pg_' ORDER BY rolname",
+    )).rows.map(({ role }) => role);
+    expect(roles).toEqual(expect.arrayContaining(["anon", "authenticated", "service_role", journeySelection.runtimeLogin, journeySelection.restoreLogin]));
+    const acl = `SELECT role, signature FROM unnest($1::text[]) AS r(role)
+      CROSS JOIN unnest($2::text[]) AS f(signature) WHERE has_function_privilege(role, signature::regprocedure, 'EXECUTE')`;
+    expect((await owner.query(acl, [roles, signatures])).rows).toEqual([]);
     await owner.query(`DROP FUNCTION ${signatures.join(", ")};
       ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated;
-      ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO service_role;`);
+      ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO service_role;
+      CREATE FUNCTION public.parcel_default_acl_control() RETURNS boolean LANGUAGE sql AS 'SELECT true'`);
+    expect((await owner.query(`SELECT grantee::regrole::text AS role FROM pg_proc p, aclexplode(p.proacl)
+      WHERE p.oid='public.parcel_default_acl_control()'::regprocedure AND grantee NOT IN (0,p.proowner) ORDER BY role`)).rows)
+      .toEqual(["anon", "authenticated", "service_role"].map(role => ({ role })));
     await owner.query(readFileSync(forward, "utf8"));
-    expect((await owner.query(`SELECT role, signature FROM unnest($1::text[]) AS r(role)
-      CROSS JOIN unnest($2::text[]) AS f(signature) WHERE has_function_privilege(role, signature::regprocedure, 'EXECUTE')`,
-    [roles, signatures])).rows).toEqual([]);
+    await owner.query(readFileSync(verifierForward, "utf8"));
+    expect((await owner.query(acl, [roles, signatures])).rows).toEqual([]);
     for (const role of roles) {
-      await owner.query(`SET LOCAL ROLE ${role}`);
+      await owner.query(`SET LOCAL ROLE ${owner.escapeIdentifier(role)}`);
       for (const [, sql] of routines) {
         await owner.query("SAVEPOINT denied_call");
         await expect(owner.query(sql)).rejects.toMatchObject({ code: "42501" });
@@ -179,11 +197,13 @@ it("rejects unknown fields and non-scalar classification entries at the runtime 
   expect(await effects(f.order)).toEqual(state);
   await store.owner.query("UPDATE public.fulfillment_parcel_contacts SET contact=$2 WHERE shipment_id=$1", [fulfillmentRef, legacyContact]);
   await storedInvalid(directCapture(fulfillmentRef, expected));
+  await storedInvalid(verify(store.owner, fulfillmentRef, f.order));
   await store.owner.query("UPDATE public.fulfillment_parcel_contacts SET contact=$2 WHERE shipment_id=$1",
     [fulfillmentRef, { ...expected, service: { ...expected.service, adapterRevision: "changed" } }]);
   await storedInvalid(directCapture(fulfillmentRef, expected));
   await store.owner.query("DELETE FROM public.fulfillment_parcel_contacts WHERE shipment_id=$1", [fulfillmentRef]);
   await unavailable(directCapture(fulfillmentRef, expected));
+  await unavailable(verify(store.owner, fulfillmentRef, f.order));
   await unavailable(journeyRpc(store.runtime, "fulfillment_capture_order_contact_for_shipment", [fulfillmentRef]));
   expect(await contactRows(store.owner, f.client)).toEqual([]);
   expect(await effects(f.order)).toEqual(state);
@@ -264,13 +284,13 @@ it("rechecks erasure after the waiting subject guard", async () => {
   const f = await paidV2(), before = await effects(f.order);
   const eraser = await store.owner.connect(), opener = await store.runtime.connect();
   try {
-    await eraser.query("BEGIN");
+    await eraser.query("BEGIN; LOCK TABLE public.identity_privacy_erasures IN SHARE ROW EXCLUSIVE MODE");
     await eraser.query("SELECT id FROM public.clients WHERE id=$1 FOR UPDATE", [f.client]);
     const pid = await backendPid(opener);
     const result = opener.query("SELECT public.fulfillment_ensure_paid_handoff($1,$2,$3,$4)",
       [`handoff:${f.order}`, f.order, "paid-fact", port]).then(() => null, (error: unknown) => error);
-    await awaitReceiptWait(store.owner, pid, "transactionid", "ShareLock");
-    await markReceiptClientErased(eraser, f.client);
+    await blockedOnClient(eraser, pid);
+    await eraser.query("SELECT public.commerce_destination_v2_erase($1)", [f.client]);
     await eraser.query("COMMIT");
     const error = await result;
     expect(error).not.toBeNull();
@@ -278,6 +298,152 @@ it("rechecks erasure after the waiting subject guard", async () => {
     expect(await effects(f.order)).toEqual(before);
     expect(await contactRows(store.owner, f.client)).toEqual([]);
   } finally { await eraser.query("ROLLBACK"); eraser.release(); opener.release(); }
+});
+
+async function blockedOnClient(blocker: PoolClient, pid: number) {
+  const blockerPid = await backendPid(blocker);
+  await awaitReceiptWait(store.owner, pid, "transactionid", "ShareLock");
+  expect((await store.owner.query(`SELECT $2::int=ANY(pg_blocking_pids($1)) AS blocked,
+    EXISTS(SELECT FROM pg_locks WHERE pid=$1 AND locktype='tuple' AND relation='public.clients'::regclass) AS client,
+    EXISTS(SELECT FROM pg_locks WHERE pid=$1 AND locktype='advisory' AND granted) AS advisory`, [pid, blockerPid])).rows)
+    .toEqual([{ blocked: true, client: true, advisory: true }]);
+}
+
+it.each(["commerce_destination_v2_erase", "fulfillment_erase_parcel_contacts"] as const)(
+  "withholds evidence without a reverse wait during %s", async erase => {
+    const f = await paidV2(), { fulfillmentRef: shipment } = await handoff(f.order);
+    const before = await contactRows(store.owner, f.client);
+    const holder = await store.owner.connect(), resolver = await store.owner.connect();
+    let read: Promise<unknown> | undefined;
+    try {
+      await holder.query("BEGIN; SET LOCAL statement_timeout='8s'");
+      if (erase === "commerce_destination_v2_erase") await holder.query("LOCK TABLE public.identity_privacy_erasures IN SHARE ROW EXCLUSIVE MODE");
+      await holder.query("SELECT id FROM public.clients WHERE id=$1 FOR UPDATE", [f.client]);
+      await resolver.query("BEGIN; SET LOCAL statement_timeout='8s'");
+      const pid = await backendPid(resolver);
+      read = resolve(resolver, shipment).catch((error: unknown) => error);
+      await blockedOnClient(holder, pid);
+      await holder.query("SAVEPOINT reverse_verifier; SET LOCAL statement_timeout='2s'");
+      await busy(verify(holder, shipment, f.order));
+      await holder.query("ROLLBACK TO SAVEPOINT reverse_verifier; RELEASE SAVEPOINT reverse_verifier");
+      expect(await contactRows(store.owner, f.client)).toEqual(before);
+      await holder.query(`SELECT public.${erase}($1)`, [f.client]);
+      await holder.query("COMMIT");
+      await unavailable(Promise.reject(await read));
+      await resolver.query("ROLLBACK");
+      await unavailable(verify(store.owner, shipment, f.order));
+    } finally {
+      await holder.query("ROLLBACK"); holder.release();
+      await read; await resolver.query("ROLLBACK"); resolver.release();
+    }
+  },
+);
+
+it("prelocks shipment, order, client and frozen contact at the resolver's strength", async () => {
+  const f = await paidV2(), { fulfillmentRef: shipment } = await handoff(f.order);
+  const holder = await store.owner.connect(), verifier = await store.owner.connect();
+  const rows = await contactRows(store.owner, f.client);
+  try {
+    for (const [relation, key, id, field] of [
+      ["fulfillment_shipments", "id", shipment, "shipmentId"],
+      ["commerce_orders", "id", f.order, "orderId"],
+      ["clients", "id", f.client, "shipmentId"],
+      ["fulfillment_parcel_contacts", "shipment_id", shipment, "shipmentId"],
+    ]) {
+      await holder.query("BEGIN");
+      await holder.query(`SELECT FROM public.${relation} WHERE ${key}=$1 FOR UPDATE`, [id]);
+      await verifier.query("BEGIN; SET LOCAL statement_timeout='2s'");
+      await busy(verify(verifier, shipment, f.order), field);
+      await verifier.query("ROLLBACK");
+      await holder.query("ROLLBACK");
+      expect(await verify(store.owner, shipment, f.order)).toEqual(f.expected);
+      expect(await contactRows(store.owner, f.client)).toEqual(rows);
+    }
+  } finally {
+    await Promise.all([holder.query("ROLLBACK"), verifier.query("ROLLBACK")]); holder.release(); verifier.release();
+  }
+  await unavailable(verify(store.owner, shipment, randomUUID()));
+  await unavailable(journeyRpc(store.owner, "fulfillment_prelock_parcel", [randomUUID(), f.order]));
+});
+
+it("does not enter the resolver or acquire a parcel lock for an unmarked pair", async () => {
+  const ctx = await destinationContext(store.owner), order = await insertDestinationOrder(store.owner, ctx);
+  await pay(store, order, draftLine, true);
+  const { fulfillmentRef: shipment } = await handoff(order);
+  const holder = await store.owner.connect(), verifier = await store.owner.connect();
+  try {
+    await holder.query("BEGIN");
+    await holder.query("SELECT pg_advisory_xact_lock(hashtextextended('native-dispatch|'||$1,0))", [shipment]);
+    await holder.query("SELECT id FROM public.fulfillment_shipments WHERE id=$1 FOR UPDATE", [shipment]);
+    await verifier.query("BEGIN; SET LOCAL statement_timeout='2s'");
+    await unavailable(verify(verifier, shipment, order));
+    await verifier.query("ROLLBACK");
+  } finally { await holder.query("ROLLBACK"); holder.release(); await verifier.query("ROLLBACK"); verifier.release(); }
+  expect(await resolve(store.owner, shipment)).toEqual(legacyContact);
+});
+
+it("checks the guarded marker and refuses a mistyped resolver revision", async () => {
+  const f = await paidV2(), { fulfillmentRef: shipment } = await handoff(f.order);
+  const owner = await store.owner.connect();
+  try {
+    await owner.query("BEGIN; SAVEPOINT fault");
+    // Inject a lost marker between the two reads. The installed paths retain the marker even on erasure.
+    await owner.query(`CREATE OR REPLACE FUNCTION public.fulfillment_prelock_parcel_contact(p_shipment_id uuid,p_order_id uuid)
+      RETURNS void LANGUAGE sql AS 'DELETE FROM public.commerce_destination_v2_order_bindings WHERE order_id=p_order_id'`);
+    await unavailable(verify(owner, shipment, f.order));
+    await owner.query("ROLLBACK TO SAVEPOINT fault");
+    // Isolate the postcondition from the incumbent resolver's exact frozen-byte check.
+    await owner.query(`CREATE OR REPLACE FUNCTION public.fulfillment_resolve_parcel_contact(p_shipment_id uuid)
+      RETURNS jsonb LANGUAGE sql AS 'SELECT ''{"schemaVersion":2,"source":"destination_binding","revision":"1"}''::jsonb'`);
+    await unavailable(verify(owner, shipment, f.order));
+  } finally { await owner.query("ROLLBACK"); owner.release(); }
+  expect(await verify(store.owner, shipment, f.order)).toEqual(f.expected);
+});
+
+it("returns a scoped busy refusal while the installed replacement holds the predecessor", async () => {
+  const f = await paidV2(), { fulfillmentRef: shipment } = await handoff(f.order);
+  const holder = await store.owner.connect(), replacement = await store.runtime.connect();
+  const key = `replacement:${f.order}`;
+  let request: Promise<unknown> | undefined;
+  const replace = async (db: PoolClient, order: string, actor: string, source: string) =>
+    (await db.query("SELECT public.commerce_oms_request_replacement_shipment($1,$2,$3,$4,$5,$6,$7) AS value",
+      [key, order, "lost", actor, "provider", source, {}])).rows[0]!.value;
+  try {
+    await holder.query("BEGIN; SET LOCAL statement_timeout='8s'");
+    await holder.query("SELECT id FROM public.clients WHERE id=$1 FOR UPDATE", [f.client]);
+    await replacement.query("BEGIN; SET LOCAL statement_timeout='8s'");
+    const pid = await backendPid(replacement), before = await effects(f.order);
+    request = replace(replacement, f.order, f.actor, "fixture-stock").catch((error: unknown) => error);
+    await blockedOnClient(holder, pid);
+    await holder.query("SAVEPOINT reverse_verifier; SET LOCAL statement_timeout='2s'");
+    await busy(verify(holder, shipment, f.order));
+    await holder.query("ROLLBACK TO SAVEPOINT reverse_verifier; RELEASE SAVEPOINT reverse_verifier");
+    await holder.query("COMMIT");
+    await refusal(Promise.reject(await request), "commerce_destination_unavailable");
+    await replacement.query("ROLLBACK");
+    expect(await effects(f.order)).toEqual(before);
+    expect(await verify(store.owner, shipment, f.order)).toEqual(f.expected);
+  } finally {
+    await holder.query("ROLLBACK"); holder.release();
+    await request; await replacement.query("ROLLBACK"); replacement.release();
+  }
+
+  const prepare = (id: string) => journeyRpc(store.runtime, "fulfillment_read_replacement_preparation", [id]);
+  const ctx = await destinationContext(store.owner), order = await insertDestinationOrder(store.owner, ctx);
+  const legacy = await pay(store, order, draftLine, true);
+  await createPostgresDestinationPort(store.runtime).registerOrder({ idempotencyKey: `destination:${order}`, orderId: order,
+    address: { recipientName: legacyContact.recipientName, contactPhone: legacyContact.contactPhone, line1: legacyContact.line1,
+      city: legacyContact.city, postalCode: legacyContact.postalCode, country: legacyContact.country }, now: new Date().toISOString() });
+  await handoff(order);
+  const control = await journeyRpc<{ replacement: { fulfillmentOrderId: string } }>(store.runtime, "commerce_oms_request_replacement_shipment",
+    [`replacement:${order}`, order, "lost", legacy.actor, "provider", legacy.sku, {}]);
+  expect(await prepare(control.replacement.fulfillmentOrderId)).toMatchObject({
+    sequenceNo: 1, contact: legacyContact, lines: [{ sku: legacy.sku, title: "Fixture", quantity: 1, lotRef: draftLine.lotNumber, expirationDate: draftLine.expiresAt }],
+  });
+  const marked = (await store.owner.query(`INSERT INTO public.fulfillment_shipments
+    (order_id,port_key,provider_type,create_idempotency_key,sequence_no,replaces_shipment_id,replacement_reason)
+    VALUES($1,$2,'3pl',$3,1,$4,'lost') RETURNING id`, [f.order, port, randomUUID(), shipment])).rows[0]!.id;
+  await unavailable(prepare(marked));
 });
 
 it("frozen_dispatch_v1_bytes_unchanged", async () => {

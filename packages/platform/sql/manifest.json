@@ -1002,9 +1002,13 @@
       {
         "file": "db/platform/migrations/20261129160016_payment_provider_attempt_closed_settlement.sql",
         "sha256": "82cb06a2463257532d9a5188006b0c545966faf48eb6249469dda94f9606727e"
+      },
+      {
+        "file": "db/platform/migrations/20261129160017_fulfillment_verify_parcel_destination.sql",
+        "sha256": "e000a39a8f4cc446e156ecbd427ec9c6a3d70619b49e90e21f430a5c38c7e4af"
       }
     ],
-    "objectInventorySha256": "7cdc497b6ab1bc48d56b62fb1cdba7d73aa3b36da936d188f9593dd6b72e5efc",
+    "objectInventorySha256": "f3c262f08a3577368b63450dea95bf64ad1e8c22bbe1d342bfe3f456eadf3a18",
     "qualified": {
       "baseline": {
         "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2030,14 +2034,18 @@
         {
           "file": "db/platform/migrations/20261129160016_payment_provider_attempt_closed_settlement.sql",
           "sha256": "82cb06a2463257532d9a5188006b0c545966faf48eb6249469dda94f9606727e"
+        },
+        {
+          "file": "db/platform/migrations/20261129160017_fulfillment_verify_parcel_destination.sql",
+          "sha256": "e000a39a8f4cc446e156ecbd427ec9c6a3d70619b49e90e21f430a5c38c7e4af"
         }
       ],
       "objectInventorySha256": {
         "bootstrapMigrator": {
-          "withRestore": "aa6a9d20b98041cf5dc4731e6a6927d9ef0d8d0abed170207143ce97a7ae4a4a"
+          "withRestore": "e831a9ee9a35c0ad5d4ee556a167d576a325b368157d58c3daa6b7dc5a83ec77"
         },
         "separateMigrator": {
-          "withRestore": "bdbe40b553f5b597a6d704d25a608624bd2e8b724bbe89ab90329d9f8eaf41c2"
+          "withRestore": "fbd58dad09aa11c2afb2068a04c86fc2acdbd16e2c20966b28a3d5e6c1f13d14"
         }
       }
     },
@@ -3058,11 +3066,15 @@
         {
           "file": "db/platform/migrations/20261129160016_payment_provider_attempt_closed_settlement.sql",
           "sha256": "82cb06a2463257532d9a5188006b0c545966faf48eb6249469dda94f9606727e"
+        },
+        {
+          "file": "db/platform/migrations/20261129160017_fulfillment_verify_parcel_destination.sql",
+          "sha256": "e000a39a8f4cc446e156ecbd427ec9c6a3d70619b49e90e21f430a5c38c7e4af"
         }
       ],
       "objectInventorySha256": {
-        "installerManaged": "b053e95ee8f58d047872e65dfca948ae4f7e51fb6c7056b14a3b6e1d5dff8265",
-        "operatorProvisioned": "459f43b123e965b95979e8f3c3acb926dc1eaad9fcf441cdda5e0a03b5356f7d"
+        "installerManaged": "ceff8b46a338b7862eb598f9f6ee357f155f01b2011296a8b7c6879a2e8da1c2",
+        "operatorProvisioned": "5f7cac085efc66192a88c50ce532d3dfee83b4cbaaaac4d9623d60a3b040b26f"
       }
     }
   },
@@ -4316,6 +4328,11 @@
       "file": "20261129160016_payment_provider_attempt_closed_settlement.sql",
       "source": "db/platform/migrations/20261129160016_payment_provider_attempt_closed_settlement.sql",
       "sha256": "82cb06a2463257532d9a5188006b0c545966faf48eb6249469dda94f9606727e"
+    },
+    {
+      "file": "20261129160017_fulfillment_verify_parcel_destination.sql",
+      "source": "db/platform/migrations/20261129160017_fulfillment_verify_parcel_destination.sql",
+      "sha256": "e000a39a8f4cc446e156ecbd427ec9c6a3d70619b49e90e21f430a5c38c7e4af"
     },
     {
       "file": "q2_00000000000000_platform_baseline.sql",

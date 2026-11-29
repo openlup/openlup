@@ -10498,6 +10498,27 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "fulfillment-verify-parcel-destination",
+        "path": "db/platform/migrations/20261129160017_fulfillment_verify_parcel_destination.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.fulfillment_prelock_parcel(uuid,uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.fulfillment_prelock_parcel_contact(uuid,uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.fulfillment_verify_marked_parcel_contact(uuid,uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -15424,6 +15445,27 @@
           "signature": "public.payment_provider_attempt_record(text,uuid,text,text,text,text,text,jsonb,jsonb)",
           "beforeSha256": "b294d2a99c708ced08a1e6e8c4fa87e59811882de7f33da8555673ad4e2c7856",
           "afterSha256": "84e6d27fb13736c0ab9624a24bdb7d67e79b24240b24b8d8b198b97a273b8dc4"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261129160017_fulfillment_verify_parcel_destination.sql",
+      "sha256": "e000a39a8f4cc446e156ecbd427ec9c6a3d70619b49e90e21f430a5c38c7e4af",
+      "functions": [
+        {
+          "signature": "public.fulfillment_prelock_parcel(uuid,uuid)",
+          "beforeSha256": null,
+          "afterSha256": "c15dc1d476ef3e3dd6bd29294fd0b8069971e163743dd788878443eda08b4b07"
+        },
+        {
+          "signature": "public.fulfillment_prelock_parcel_contact(uuid,uuid)",
+          "beforeSha256": null,
+          "afterSha256": "e22f27cd05fb86ac8a5aefe82b007a9283ce52debb86f8c340473db31b2a8193"
+        },
+        {
+          "signature": "public.fulfillment_verify_marked_parcel_contact(uuid,uuid)",
+          "beforeSha256": null,
+          "afterSha256": "f9b37189acc5d8d6af40a2ac20c5777185e2852111bcc17425d78f1ae89ae59e"
         }
       ]
     }
