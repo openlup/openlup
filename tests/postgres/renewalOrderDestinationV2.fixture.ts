@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { canonicalCatalogDraftJson } from "@openlup/platform/catalog";
+import { createPostgresPaidFulfillmentHandoffStore } from "@openlup/platform/fulfillment";
 import type { Pool, PoolClient } from "pg";
 import type { JourneyInstallation } from "../helpers/storeJourney.js";
 import {
@@ -21,7 +22,7 @@ export type Destination = {
 };
 const digest = "a".repeat(64);
 const expires = "2099-01-01T00:00:00Z";
-const port = "renewal-destination-carrier";
+export const parcelPort = "renewal-destination-carrier";
 const amount = 200;
 
 export async function activate(db: Db, ctx: Context, order: string) {
@@ -31,7 +32,7 @@ export async function activate(db: Db, ctx: Context, order: string) {
   });
 }
 
-export async function subject({ owner, runtime }: Pick<JourneyInstallation, "owner" | "runtime">) {
+export async function subject({ owner, runtime }: Pick<JourneyInstallation, "owner" | "runtime">, assignment = true) {
   const root = await sandboxRenewal(owner);
   const context = await destinationContext(owner, root.client);
   const ctx = { ...context, scopeRef: root.subscription, owner: { ...context.owner, principalKind: "customer" as const } };
@@ -69,7 +70,7 @@ export async function subject({ owner, runtime }: Pick<JourneyInstallation, "own
     predecessor_order_id: origin, subscription_id: root.subscription, predecessor_cycle_id: predecessorCycle,
     captured_mode: "protect", state: "protected", evidence_kind: "missing_fulfillment",
   });
-  await insert(owner, "subscription_cycle_delivery_assignments", { obligation_ref: origin, assigned_cycle_key: cycleKey });
+  if (assignment) await insert(owner, "subscription_cycle_delivery_assignments", { obligation_ref: origin, assigned_cycle_key: cycleKey });
   return { root, ctx, checkout, ny, origin, pair, reservation };
 }
 
@@ -150,6 +151,59 @@ export async function insertLocalAttempt(db: PoolClient, f: Subject, prepared: T
   });
 }
 
+export async function stagePreparation(owner: Pool, f: Subject, selected = f.ny) {
+  const cycle = await bookCycle(owner, f);
+  return ownerTransaction(owner, async db => {
+    const target = await prepareGraph(db, f, selected, cycle);
+    // Satisfy the deferred payment references so the writer can run in a fresh transaction.
+    await insertLocalAttempt(db, f, target);
+    return target;
+  });
+}
+
+export const legacyParcelContact = { schemaVersion: 1, source: "contact", revision: 1,
+  recipientName: "Fixture", contactEmail: null, contactPhone: "+00001", line1: "Example Lane",
+  line2: null, city: "Example", postalCode: "00000", country: "XA", deliveryInstructions: null,
+  courierInstructions: null, selectedDelivery: { providerKind: "provider", providerRef: "provider", service: "service", carrierKind: "carrier" } };
+
+export async function payForParcel({ owner, runtime }: Pick<JourneyInstallation, "owner" | "runtime">, f: Subject, target?: Target) {
+  const order = target?.order ?? f.origin, item = randomUUID();
+  const { sku, quantity, unitAmountMinor } = f.root.snapshot.lines[0]!;
+  const skuId = (await owner.query("SELECT id FROM public.catalog_skus WHERE sku=$1", [sku])).rows[0]!.id;
+  await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES($1,'3pl',true) ON CONFLICT DO NOTHING", [parcelPort]);
+  await ownerTransaction(owner, async db => {
+    await db.query(`UPDATE public.commerce_orders SET status='paid',paid_at=clock_timestamp(),
+      total_amount_minor=$2,metadata=$3,renewal_operation_id=$4,renewal_operation_fingerprint=$5 WHERE id=$1`,
+    [order, amount, { orderDraftSnapshot: { context: { mode: target ? "subscription_cycle" : "subscription" }, lines: [{ sku, quantity }] },
+      runtimeFinalize: { deliveryContact: legacyParcelContact } }, target ? f.root.operation : null, target ? f.root.fingerprint : null]);
+    await insert(db, "commerce_order_items", { id: item, order_id: order, sku_id: skuId, line_ordinal: 1,
+      quantity, unit_amount_minor: unitAmountMinor, line_amount_minor: amount });
+    if (target) {
+      await db.query("UPDATE public.commerce_settlement_intents SET status='settled',settled_at=clock_timestamp() WHERE id=$1", [target.intent]);
+      await db.query("UPDATE public.subscription_cycles SET status='paid' WHERE id=$1", [target.cycle]);
+    } else {
+      await insert(db, "commerce_settlement_intents", { order_id: order, channel_key: "sandbox", status: "settled",
+        amount_minor: amount, currency_code: "XXX", open_idempotency_key: order, settled_at: new Date() });
+    }
+  });
+  if (!target) await call(runtime, "fulfillment_reserve_purchase_order_items",
+    [`reserve:${order}`, order, f.root.source, JSON.stringify([{ orderItemId: item, skuId, quantity }]), "succeeded", expires, {}, AT]);
+  return { order, item };
+}
+
+export const paidParcelStore = (db: Db) => createPostgresPaidFulfillmentHandoffStore(db, parcelPort);
+export const parcelObligation = (order: string) => ({ requestKey: `handoff:${order}`, orderRef: order, paidFactRef: `paid:${order}` });
+export const verifyParcel = (db: Db, shipment: string, order: string) =>
+  call(db, "fulfillment_verify_marked_parcel_contact", [shipment, order]);
+
+export async function parcelPrivacyActor(db: Db) {
+  const actor = randomUUID();
+  await insert(db, "platform_human_principals", { principal_id: actor, email: `${actor}@example.invalid` });
+  await insert(db, "platform_human_memberships", { principal_id: actor, role: "admin", membership_state: "active",
+    membership_provenance: "legacy", membership_accepted_at: new Date() });
+  return { principalId: actor };
+}
+
 export const bind = (db: Db, ctx: Context, order: string | null,
   selected: Omit<Destination, "selectionRevision"> & { selectionRevision: string | null }, id: string | null = ctx.scopeRef) =>
   call(db, registerName, [ctx, order, id, selected.selectionRevision, selected.binding, selected.service]);
@@ -171,9 +225,9 @@ export async function ownerTransaction<T>(owner: Pool, work: (db: PoolClient) =>
 
 export async function seedShipment(owner: Pool, order: string) {
   const shipment = randomUUID();
-  await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES($1,'3pl',true) ON CONFLICT DO NOTHING", [port]);
+  await owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES($1,'3pl',true) ON CONFLICT DO NOTHING", [parcelPort]);
   await insert(owner, "fulfillment_shipments", {
-    id: shipment, order_id: order, port_key: port, provider_type: "3pl", create_idempotency_key: shipment,
+    id: shipment, order_id: order, port_key: parcelPort, provider_type: "3pl", create_idempotency_key: shipment,
   });
   return shipment;
 }

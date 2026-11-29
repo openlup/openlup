@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -131,7 +131,124 @@ describe("release-index", () => {
         changed: ["update.me"],
       },
       starterEntriesCount: 2,
+      changes: [
+        { kind: "feature", audience: "npm", summary: "Add analytics subpath." },
+      ],
     });
+  });
+
+  it("populates compact changes[] with extracted subpaths that feed freeFixesOnYourImports in upgrade-impact", () => {
+    const f = gitFixture();
+
+    const entry = deriveReleaseIndexEntry({
+      root: f.root,
+      version: "1.5.0",
+      previousVersion: "1.4.0",
+      since: "openlup-core-v1.4.0",
+      fragments: [
+        {
+          path: "packages/platform/changes/catalog-reads-batching.md",
+          contents: [
+            "---",
+            "kind: fix",
+            "---",
+            "",
+            "- `@openlup/platform/catalog` batches history and draft list queries into constant-count queries per page.",
+            "",
+            "Migration: No action required; no public API or schema changes.",
+            "",
+          ].join("\n"),
+        },
+        {
+          path: "packages/platform/changes/renewal-template-check.md",
+          contents: [
+            "---",
+            "kind: action_required",
+            "---",
+            "",
+            "### Verify renewal template version on claim",
+            "",
+            "Validates snapshot versions in `@openlup/platform/subscriptions` before billing.",
+            "",
+            "Migration: Pause renewal builds and apply the forward migration shipped with `@openlup/core` before resuming.",
+            "",
+          ].join("\n"),
+        },
+        {
+          path: "packages/core/changes/starter-route-stub.md",
+          contents: [
+            "---",
+            "kind: fix",
+            "audience: starter",
+            "---",
+            "",
+            "Keep starter route stubs active across requests.",
+            "",
+          ].join("\n"),
+        },
+      ],
+    });
+
+    expect(entry.starterEntriesCount).toBe(1);
+    expect(entry.changes).toEqual([
+      {
+        kind: "action_required",
+        audience: "npm",
+        subpath: "@openlup/platform/subscriptions",
+        summary: "Verify renewal template version on claim",
+        migration: "Pause renewal builds and apply the forward migration shipped with `@openlup/core` before resuming.",
+      },
+      {
+        kind: "fix",
+        audience: "npm",
+        subpath: "@openlup/platform/catalog",
+        summary: "`@openlup/platform/catalog` batches history and draft list queries into constant-count queries per page.",
+      },
+    ]);
+
+    // Round-trip through release-index JSON and verify upgrade-impact matches freeFixesOnYourImports, actionRequiredOnYourImports, and counts starter entries exactly once.
+    const index = updateReleaseIndex(undefined, entry);
+    const serialized = formatReleaseIndex(index);
+    expect(parseReleaseIndex(serialized)).toEqual(index);
+
+    const appRoot = mkdtempSync(join(tmpdir(), "release-index-impact-"));
+    roots.push(appRoot);
+    const manifestPath = join(appRoot, "release-index.json");
+    writeFileSync(manifestPath, serialized);
+    mkdirSync(join(appRoot, "src"), { recursive: true });
+    writeFileSync(join(appRoot, "src/catalog.ts"), 'import { readCatalog } from "@openlup/platform/catalog";\nexport { readCatalog };\n');
+    writeFileSync(join(appRoot, "src/renewals.ts"), 'import { claimRenewal } from "@openlup/platform/subscriptions";\nexport { claimRenewal };\n');
+
+    const cli = resolve("packages/core/src/openlup-context.js");
+    const res = spawnSync(
+      process.execPath,
+      [cli, "impact", "--from", "1.4.0", "--to", "1.5.0", "--manifest", manifestPath, "--exclude-starter", "--format", "json"],
+      { cwd: appRoot, encoding: "utf8" },
+    );
+    expect(res.status, res.stderr).toBe(0);
+    const report = JSON.parse(res.stdout) as {
+      hiddenStarterEntriesCount: number;
+      freeFixesOnYourImports: unknown[];
+      actionRequiredOnYourImports: unknown[];
+    };
+    expect(report.hiddenStarterEntriesCount).toBe(1);
+    expect(report.freeFixesOnYourImports).toEqual([
+      expect.objectContaining({
+        version: "1.5.0",
+        subpath: "@openlup/platform/catalog",
+        matchedFiles: ["src/catalog.ts"],
+        summary: "`@openlup/platform/catalog` batches history and draft list queries into constant-count queries per page.",
+      }),
+    ]);
+    expect(report.actionRequiredOnYourImports).toEqual([
+      expect.objectContaining({
+        version: "1.5.0",
+        file: "src/renewals.ts",
+        subpath: "@openlup/platform/subscriptions",
+        kind: "action_required",
+        summary: "Verify renewal template version on claim",
+      }),
+    ]);
   });
 
   it("sets actionRequired false for pure additive feature/deprecation releases without SQL or removals", () => {

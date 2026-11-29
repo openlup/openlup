@@ -1270,6 +1270,24 @@ describe('workflow scope gate (--workflow-outputs)', () => {
 describe('PostgreSQL suite closures registry', () => {
   const canon = (obj: unknown) => `${JSON.stringify(obj, null, 2)}\n`;
 
+  it('selects mounted privacy suites for their shared fixture and scopes the replay record to cutover', () => {
+    const base = 'tests/postgres/privacyRequiredContributorsMounted';
+    const cutover = `${base}Cutover.test.ts`;
+    const occurrenceRuntime = `${base}OccurrenceRuntime.test.ts`;
+    const occurrenceUpgrade = `${base}OccurrenceUpgrade.test.ts`;
+    const unrelated = excludedToolingTests(['docs/platform/README.md']);
+    const shared = excludedToolingTests([`${base}.fixture.ts`]);
+    const replay = excludedToolingTests(['tests/postgres/fixtures/privacyReplayRecorded.json']);
+
+    for (const suite of [cutover, occurrenceRuntime, occurrenceUpgrade]) {
+      expect(unrelated).toContain(suite);
+      expect(shared).not.toContain(suite);
+    }
+    expect(replay).not.toContain(cutover);
+    expect(replay).toContain(occurrenceRuntime);
+    expect(replay).toContain(occurrenceUpgrade);
+  });
+
   it('stores valid canonical JSON, keeps control suites hardcoded, and retains agent-review-registry.test.ts on edits', () => {
     expect(POSTGRES_SUITE_CLOSURES_PATH).toBe('config/ci-postgres-suite-closures.json');
     const raw = readFileSync(POSTGRES_SUITE_CLOSURES_PATH, 'utf8');

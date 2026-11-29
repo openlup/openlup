@@ -1,3 +1,8 @@
+---
+kind: fix
+audience: starter
+---
+
 ### Starter browser specs keep their first-request stubs installed
 
 The starter's browser specs stub the first matching request through

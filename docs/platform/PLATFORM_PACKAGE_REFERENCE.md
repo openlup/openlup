@@ -3323,6 +3323,18 @@ registration is not projected. Lifecycle carriers copy typed facts only.
 The existing refusal handoff accepts a failure-reason string, not a typed
 adapter refusal envelope; envelope forwarding remains unsupported.
 
+During a native database upgrade, apply the complete platform migration chain.
+The native `recordAttempt` port refuses a fresh record when the payment intent
+is cancelled or an unsettled cycle intent belongs to a cancelled subscription.
+The existing `22023 / payment_control_attempt_intent_not_retryable` error applies
+to `paymentIntentId`. Use an eligible payment intent for a new attempt.
+
+Use the original request and idempotency key to replay a recorded acknowledgement.
+Settled intents keep their recording behavior, including first acknowledgements
+after subscription cancellation. After resume, use the intent issued by the next
+renewal. An authorized dunning retry on an active subscription still uses its
+original failed intent.
+
 ### Test a payment adapter offline
 
 `@openlup/platform/payments/testing` is a testing kit
