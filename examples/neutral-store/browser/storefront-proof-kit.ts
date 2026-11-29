@@ -422,7 +422,8 @@ export async function storefrontProofReport(root: string, tag: string, options: 
   const problems: string[] = [];
   for (const scenario of options.scenarios) {
     for (const width of proof.proofFile.widths) {
-      const run = manifest.findLast(item => item.scenario === scenario.id && item.width === width);
+      // The latest entry wins; the root test project's library has no findLast.
+      const run = [...manifest].reverse().find(item => item.scenario === scenario.id && item.width === width);
       const name = run === undefined ? null : `${scenario.id}.${String(width)}.${run.runId}.json`;
       const text = name === null ? null : await readFile(join(root, verdictDirectory, name), 'utf8').catch(() => null);
       if (run === undefined || text === null) {
