@@ -120,6 +120,12 @@ export type StoreDoubleSwitches = {
    * wait that ends before its first look at the page does not: every lookup the runner makes needs a real bound.
    */
   readonly boundedWaits?: boolean;
+  /**
+   * Buyer fields on the checkout that differ from a plain input, by field name: `absent` (the form has no such
+   * field), `hidden` (attached but not shown; `fill` rejects with a timeout error, as Playwright's does when it waits
+   * for a visible target) or `rejects` (shown, but `fill` rejects with a timeout error, as on a disabled input).
+   */
+  readonly fields?: Readonly<Record<string, "absent" | "hidden" | "rejects">>;
 };
 
 /** Every outcome kind the double's driver can produce. */
@@ -364,7 +370,7 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
     if (view === "cart") shown.set("action:proceed_to_checkout", true);
     if (view === "checkout") {
       shown.set("action:place_order", true);
-      for (const field of FIELDS) shown.set(`field:${field}`, true);
+      for (const field of FIELDS) if (switches.fields?.[field] !== "absent") shown.set(`field:${field}`, switches.fields?.[field] !== "hidden");
     }
     if (view === "awaiting_payment") {
       if (switches.wrongState === true) shown.set("state:declined", true);
@@ -494,6 +500,10 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
       const name = nameOf(target);
       acted(`fill ${name}`);
       if (unbounded(timeoutMs) || present().get(name) === undefined) return false;
+      const kind = switches.fields?.[name.slice("field:".length)];
+      if (kind === "hidden" || kind === "rejects") {
+        throw Object.assign(new Error(`locator.fill: Timeout ${timeoutMs}ms exceeded waiting for ${name} to be ${kind === "hidden" ? "visible" : "enabled"}`), { name: "TimeoutError" });
+      }
       focus(name);
       fields[name.slice("field:".length)] = value;
       if (typeof value === "string" && switches.quoteOn === "input") quote();

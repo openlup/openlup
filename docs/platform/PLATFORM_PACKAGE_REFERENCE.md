@@ -4724,7 +4724,11 @@ file declares `routes.selectionEntry` for the scenario's purchase mode writes no
 adapter: the default arrangement opens the selection entry, performs
 `proceed_to_checkout` and fills each field anchor it finds from the buyer
 values (`email` must resolve; it carries the run's subject,
-`storefront-<runId>-clean@example.test` or `…-control@example.test`). After a
+`storefront-<runId>-clean@example.test` or `…-control@example.test`; every
+other field gets `quietMs` to appear once it has). A field anchor that resolves
+but has no box or is hidden ends the run `not_run` with `anchor_hidden`, and a
+fill the page refuses ends it `not_run` with `arrange_failed` at that step;
+neither is skipped. After a
 reload a declared selection entry is arranged again; otherwise an adapter's
 `arrange` arranged the run and only the details are re-typed. Wherever the
 runner types the details (arrangement, re-arrangement, edited payload,

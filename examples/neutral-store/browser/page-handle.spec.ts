@@ -303,6 +303,7 @@ test('page handle: an anchor already attached is found with any bound, 0 include
   await page.setContent(`<!doctype html><html><head><meta charset="utf-8"></head><body><form>
     <input data-openlup-field="email"><input data-openlup-field="first_name">
     <label><input type="checkbox" data-openlup-field="terms_accepted"> Terms</label>
+    <input data-openlup-field="phone_hidden" style="display: none">
   </form></body></html>`);
   const handle = createPageHandle(page);
   for (const field of ['email', 'first_name', 'terms_accepted']) {
@@ -311,12 +312,14 @@ test('page handle: an anchor already attached is found with any bound, 0 include
     }
   }
   expect(await handle.find({ attribute: 'field', value: 'phone' }, { timeoutMs: 0 })).toBeNull();
+  // An attached but hidden field is measured as hidden, not reported absent: the runner ends such a field anchor_hidden.
+  expect(await handle.find({ attribute: 'field', value: 'phone_hidden' }, { timeoutMs: 0 })).toMatchObject({ hidden: true });
   expect(await handle.fill({ attribute: 'field', value: 'phone' }, '+15550100', { timeoutMs: 0 })).toBe(false);
   // The runner's defaults: the e-mail within 10 000 ms, every other field within the 3 000 ms quiet window.
   expect(await handle.fill({ attribute: 'field', value: 'email' }, 'buyer@example.test', { timeoutMs: 10_000 })).toBe(true);
   expect(await handle.fill({ attribute: 'field', value: 'first_name' }, 'Test', { timeoutMs: 3_000 })).toBe(true);
   expect(await handle.fill({ attribute: 'field', value: 'terms_accepted' }, true, { timeoutMs: 3_000 })).toBe(true);
-  expect(await page.evaluate(() => [...document.querySelectorAll('input')].map(input => input.type === 'checkbox' ? input.checked : input.value)))
+  expect(await page.evaluate(() => [...document.querySelectorAll<HTMLInputElement>('input:not([style])')].map(input => input.type === 'checkbox' ? input.checked : input.value)))
     .toEqual(['buyer@example.test', 'Test', true]);
 });
 

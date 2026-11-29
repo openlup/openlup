@@ -593,7 +593,10 @@ type StorefrontRunResult = {
  * arrangement, its repeat after a reload, an edited payload, and the re-typing
  * after a reload under an adapter's `arrange`), the e-mail field must appear
  * within `timeoutMs`; once it has, every other field is filled when it
- * appears within `quietMs` and skipped when it does not. It fills every text
+ * appears within `quietMs` and skipped when it does not. A field anchor that
+ * resolves but has no box or is hidden ends the run `not_run` with
+ * `anchor_hidden`; a fill the page refuses ends it `not_run` with
+ * `arrange_failed` at that step. Neither is skipped. It fills every text
  * field first (`page.fill` commits each), waits for the page to settle, sets consent
  * and other toggle fields (`terms_accepted`), waits for the page to settle
  * again and sets the toggles once more. A page that re-checks the details and

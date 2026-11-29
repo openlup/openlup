@@ -197,6 +197,11 @@ const texts = {
       cause: "The store's steps up to the first buyer action did not complete.",
       fix: "Declare routes.selectionEntry for the scenario's purchase mode in the proof file, or give the adapter an arrange function that completes.",
     },
+    field: {
+      observed: (f) => `${f.at}: filling ${f.name} rejected (${f.detail}).`,
+      cause: "The field anchor is shown, but the page refused the buyer's value within timeoutMs: the input is disabled, read-only, covered or replaced while the runner types.",
+      fix: "Keep the anchored input enabled, editable and uncovered while the buyer types, or arrange the buyer's details with an adapter arrange function.",
+    },
   } },
   observer_subject_unseen: { part: "observer", causes: {
     order_before_arrange: {

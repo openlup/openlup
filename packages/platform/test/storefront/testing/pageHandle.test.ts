@@ -299,13 +299,15 @@ describe("createPageHandle over a recording page (H1)", () => {
   });
 
   it("finds, performs and fills an anchor attached when the bound ends, 0 included, though the page's own wait timed out", async () => {
-    const fake = fakePage({ shortWaitsTimeOut: true, elements: { "#field": [shown], "#terms": [shown], "#go": [shown] } });
+    const fake = fakePage({ shortWaitsTimeOut: true, elements: { "#field": [shown], "#terms": [shown], "#go": [shown], "#hidden": [{ ...shown, hidden: true }] } });
     const handle = createPageHandle(fake.page);
     expect(await handle.find({ locator: "#field" }, { timeoutMs: 0 })).toEqual({
       width: 120, height: 40, insideScrollArea: true, hidden: false, transparent: false, coveredAtCentre: false,
     });
     expect(await handle.find({ locator: "#field" }, { timeoutMs: 1 })).not.toBeNull();
     expect(await handle.find({ locator: "#absent" }, { timeoutMs: 0 })).toBeNull();
+    // An attached but hidden match is measured too, not reported absent: the runner reads `hidden` and ends anchor_hidden.
+    expect(await handle.find({ locator: "#hidden" }, { timeoutMs: 0 })).toMatchObject({ hidden: true });
     expect(await handle.perform({ locator: "#go" }, { timeoutMs: 0 })).toBe(true);
     expect(await handle.fill({ locator: "#field" }, "Test", { timeoutMs: 0 })).toBe(true);
     expect(await handle.fill({ locator: "#terms" }, true, { timeoutMs: 1 })).toBe(true);
