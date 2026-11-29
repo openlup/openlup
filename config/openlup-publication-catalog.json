@@ -32334,7 +32334,19 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/subscriptionPublicRenewalCases.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/subscriptionPublicRenewalFixture.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/subscriptionPublicRenewalUpgradeAdmission.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/subscriptionPublicRenewalUpgradeRecovery.test.ts",
       "class": "public-output"
     },
     {

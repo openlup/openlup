@@ -348,14 +348,21 @@ describe('conservative tooling scope', () => {
       'tests/postgres/neutralStoreRecovery.test.ts',
       'tests/postgres/neutralStoreUuid.test.ts',
     ];
+    const renewalPgSuites = [
+      'tests/postgres/subscriptionPublicRenewal.test.ts',
+      'tests/postgres/subscriptionPublicRenewalUpgradeAdmission.test.ts',
+      'tests/postgres/subscriptionPublicRenewalUpgradeRecovery.test.ts',
+    ];
     const srcPgSuites = [
       'tests/postgres/accountSupportComposition.test.ts',
       'tests/postgres/acquisitionAdmission.test.ts',
       'tests/postgres/connectedStoreTransfer.test.ts',
       'tests/postgres/customerAccountMutations.test.ts',
       'tests/postgres/customerSavedAddresses.test.ts',
-      'tests/postgres/subscriptionPublicRenewal.test.ts',
+      ...renewalPgSuites,
     ];
+    const renewalCasesExcluded = excludedToolingTests(['tests/postgres/subscriptionPublicRenewalCases.ts']);
+    for (const suite of renewalPgSuites) expect(renewalCasesExcluded).not.toContain(suite);
     const scopedPgSuites = all.filter(test => test.startsWith('tests/postgres/'));
     expect(scopedPgSuites.length).toBeGreaterThanOrEqual(272);
 
