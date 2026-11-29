@@ -15450,7 +15450,7 @@
     },
     {
       "path": "db/platform/migrations/20261129160017_fulfillment_verify_parcel_destination.sql",
-      "sha256": "e000a39a8f4cc446e156ecbd427ec9c6a3d70619b49e90e21f430a5c38c7e4af",
+      "sha256": "c546882938ac7436272d764e0d706094eb4c0743d7454361d07070c031d18a87",
       "functions": [
         {
           "signature": "public.fulfillment_prelock_parcel(uuid,uuid)",
@@ -15465,7 +15465,7 @@
         {
           "signature": "public.fulfillment_verify_marked_parcel_contact(uuid,uuid)",
           "beforeSha256": null,
-          "afterSha256": "f9b37189acc5d8d6af40a2ac20c5777185e2852111bcc17425d78f1ae89ae59e"
+          "afterSha256": "1849616c5a46560eca374e8ecbcdfc49c137771e52531afe1d4f23b07fe5813e"
         }
       ]
     }

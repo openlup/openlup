@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Pool, type PoolClient } from "pg";
 import { afterAll, expect, it } from "vitest";
+import { createPostgresDestinationPortV2 } from "@openlup/platform/commerce/server/destinations";
 import { createPlatformPostgresMigrationRunner } from "@openlup/platform/migrations";
 import { createPostgresPrivacyStore } from "@openlup/platform/identity";
 import { readPlatformMigrations, type PlatformMigrationManifestEntry } from "../../scripts/platform-migration-manifest.js";
@@ -13,7 +14,8 @@ import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPo
 import { bindDestinationOrder, destinationContext, orderBindingTable, snapshot } from "./destinationDocumentFixture.js";
 import { backendPid } from "./destinationReceiptFixture.js";
 import { storeJourneyResources } from "../helpers/storeJourney.js";
-import { bind, edit, ownerTransaction, parcelPrivacyActor, payForParcel, seedShipment, stagePreparation, subject } from "./renewalOrderDestinationV2.fixture.js";
+import { bind, edit, ownerTransaction, paidParcelStore, parcelObligation, parcelPrivacyActor, payForParcel,
+  seedShipment, stagePreparation, subject, verifyParcel } from "./renewalOrderDestinationV2.fixture.js";
 
 const installation = { generation: "qualified-v2", roleMode: "installer-managed",
   bootstrapLogin: "postgres", migrationLogin: "postgres", runtimeLogin: "ledger_runtime", restoreLogin: "ledger_restore" } as const;
@@ -259,12 +261,20 @@ it("upgrades the qualified ledger, preserving legacy bytes and fencing fresh v2 
   expect((await ack()).rows).toEqual(ackBefore);
 }, postgresSetupTimeoutMs);
 
-it.each(["inherited", "direct"] as const)("fences every legacy initiation on %s renewal through scrub and full erasure", async origin => {
+it.each(["checkout", "inherited", "direct"] as const)("fences every legacy initiation on %s through scrub and full erasure", async origin => {
   const store = await resources.installation(`ledger-${origin}`);
   const { owner, runtime } = store, f = await subject(store, false);
   const selected = origin === "direct" ? await edit(owner, f.ctx, f.ny.selectionRevision) : f.ny;
-  const target = await stagePreparation(owner, f, selected);
-  const order = target.order, shipment = await seedShipment(owner, order);
+  const target = origin === "checkout" ? undefined : await stagePreparation(owner, f, selected);
+  const order = target?.order ?? f.origin;
+  if (!target) await payForParcel(store, f);
+  const shipment = target ? await seedShipment(owner, order)
+    : (await paidParcelStore(runtime).ensureObligation(parcelObligation(order))).fulfillmentRef;
+  const frozen = target ? undefined : await verifyParcel(owner, shipment, order);
+  // Stage prebinding legacy commands while preserving the checkout parcel opened by the paid handoff.
+  if (!target) expect((await owner.query(`DELETE FROM ${orderBindingTable} WHERE order_id=$1`, [order])).rowCount).toBe(1);
+  expect((await owner.query("SELECT public.fulfillment_order_has_destination_v2($1,$2) AS marked", [shipment, order])).rows)
+    .toEqual([{ marked: false }]);
   const phases = ["live", "scrubbed", "erased"].map(stage => ({ stage, provider: `${stage}-${randomUUID()}` }));
   const claimed: (Record<string, unknown> & { commandId: string })[] = [];
   for (const { provider } of phases) {
@@ -272,8 +282,19 @@ it.each(["inherited", "direct"] as const)("fences every legacy initiation on %s 
     claimed.push(JSON.parse((await claim(runtime, provider)).rows[0]!.value));
     await enqueue(runtime, shipment, `${provider}-queued`, randomUUID());
   }
-  expect(await bind(owner, f.ctx, order, selected)).toEqual(selected.binding);
-  await payForParcel(store, f, target);
+  if (target) {
+    expect(await bind(owner, f.ctx, order, selected)).toEqual(selected.binding);
+    await payForParcel(store, f, target);
+  } else {
+    expect(await ownerTransaction(owner, async db => {
+      await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+      return createPostgresDestinationPortV2(db).registerOrder(f.checkout, order, {
+        kind: "checkout", scopeRef: f.checkout.scopeRef, expectedSelectionRevision: selected.selectionRevision,
+        expectedBinding: selected.binding, expectedService: selected.service,
+      });
+    })).toEqual(selected.binding);
+    expect(await verifyParcel(owner, shipment, order)).toStrictEqual(frozen);
+  }
   const prior = (await census([shipment], owner)).rows;
   const ledgerRows = JSON.parse(prior[0].commands) as { status: string; attempt_count: number; retry_budget: number }[];
   expect(ledgerRows.map(r => r.status).sort()).toEqual(["claimed", "claimed", "claimed", "queued", "queued", "queued"]);
@@ -281,18 +302,39 @@ it.each(["inherited", "direct"] as const)("fences every legacy initiation on %s 
   const update = (id: string) => runtime.query(`UPDATE ${table} SET status='submitting',version=version+1,
     attempt_count=attempt_count+1,last_reason_code='submission_started',updated_at=now() WHERE id=$1 RETURNING status`, [id]);
   const legacy = await fixture(owner);
+  const actor = await parcelPrivacyActor(owner), subjectRef = { kind: "contact", contactId: f.ctx.clientId } as const;
+  const { operations } = composeNativePrivacy({ store: createPostgresPrivacyStore(), unitOfWork: { run: work => ownerTransaction(runtime, work) } });
+  const livePins = { selection: { kind: target ? "subscription" : "checkout",
+    scopeRef: target ? f.ctx.scopeRef : f.checkout.scopeRef, selectionRevision: selected.selectionRevision }, service: selected.service };
+  let capturedAt: string | undefined, issuedAt: string | undefined;
   for (const [index, { stage, provider }] of phases.entries()) {
     if (stage === "scrubbed") await runtime.query("SELECT public.commerce_destination_v2_erase($1)", [f.ctx.clientId]);
     if (stage === "erased") {
-      const actor = await parcelPrivacyActor(owner);
       await owner.query("UPDATE public.subscriptions SET status='cancelled' WHERE id=$1", [f.ctx.scopeRef]);
-      const { operations } = composeNativePrivacy({ store: createPostgresPrivacyStore(), unitOfWork: { run: work => ownerTransaction(runtime, work) } });
-      expect(await operations.erase(actor, { subject: { kind: "contact", contactId: f.ctx.clientId }, idempotencyKey: randomUUID() }))
+      expect(await operations.erase(actor, { subject: subjectRef, idempotencyKey: randomUUID() }))
         .toMatchObject({ outcome: "ERASED" });
     }
+    if (!target) {
+      const { documents, missingContributors } = await operations.export(actor, subjectRef);
+      expect(missingContributors).toEqual([]);
+      const parcels = documents.find(doc => doc.contributorId === "fulfillment-parcel-contacts");
+      const destinations = documents.find(doc => doc.contributorId === "destination-documents");
+      expect(parcels?.coverage.complete).toBe(true);
+      expect(destinations?.coverage.complete).toBe(true);
+      if (stage === "live") {
+        expect(parcels?.data).toStrictEqual([{ shipmentId: shipment, capturedAt: expect.any(String), erasedAt: null, contact: frozen }]);
+        expect(destinations?.data).toMatchObject([{ snapshotRef: selected.binding.snapshotRef, issuedAt: expect.any(String),
+          evidenceDisposition: "available", document: expect.any(Object), orderBindings: [{ orderId: order, ...livePins }] }]);
+        capturedAt = (parcels?.data as { capturedAt: string }[])[0]!.capturedAt;
+        issuedAt = (destinations?.data as { issuedAt: string }[])[0]!.issuedAt;
+      } else {
+        expect(destinations?.data).toStrictEqual([{ snapshotRef: selected.binding.snapshotRef, issuedAt, evidenceDisposition: "erased" }]);
+        expect(parcels?.data).toStrictEqual([{ shipmentId: shipment, capturedAt, erasedAt: stage === "erased" ? expect.any(String) : null,
+          contact: stage === "erased" ? {} : frozen }]);
+      }
+    }
     expect((await owner.query(`SELECT selection,service FROM ${orderBindingTable} WHERE order_id=$1`, [order])).rows)
-      .toEqual([stage === "live" ? { selection: { kind: "subscription", scopeRef: f.ctx.scopeRef, selectionRevision: selected.selectionRevision },
-        service: selected.service } : { selection: null, service: null }]);
+      .toEqual([stage === "live" ? livePins : { selection: null, service: null }]);
     expect((await owner.query("SELECT 1 FROM public.fulfillment_dispatch_refs WHERE shipment_id=$1", [shipment])).rows).toEqual([]);
     await refusal(enqueue(runtime, shipment, `${provider}-fresh`, randomUUID()), exactDialect);
     await refusal(enqueue(runtime, randomUUID(), provider, randomUUID()), plain("fulfillment_provider_command_fulfillment_not_found"));

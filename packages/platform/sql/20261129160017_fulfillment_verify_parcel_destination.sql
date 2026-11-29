@@ -35,6 +35,9 @@ RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg
 DECLARE
   evidence jsonb;
 BEGIN
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'destination_isolation_unsupported' USING ERRCODE = '22023';
+  END IF;
   -- An unmarked pair must never enter the legacy resolver or take parcel guards.
   IF public.fulfillment_order_has_destination_v2(p_shipment_id,p_order_id) IS TRUE THEN
     PERFORM public.fulfillment_prelock_parcel(p_shipment_id,p_order_id);

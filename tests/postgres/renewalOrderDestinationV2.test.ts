@@ -536,12 +536,14 @@ it("freezes checkout, inherited and direct renewal evidence through the installe
   await expect(paid.ensureObligation(parcelObligation(f.origin))).rejects.toMatchObject({
     code: "22023", message: "fulfillment_paid_obligation_requires_paid_order", detail: undefined, hint: undefined,
   });
+  const checkoutBuyer = await subject(store, false);
+  const checkoutEvidence = await port.read(checkoutBuyer.checkout, "order", checkoutBuyer.origin, checkoutBuyer.ny.binding);
   const parcels: {
     buyer: Subject; ctx: Subject["ctx"]; order: string; shipment: string; selected: Destination;
     contact: unknown; rows: Awaited<ReturnType<typeof parcelContactBytes>>; origin: "checkout" | "renewal";
   }[] = [];
   for (const [buyer, ctx, renewal, selected, expected, origin] of [
-    [f, f.checkout, undefined, f.ny, checkout, "checkout"],
+    [checkoutBuyer, checkoutBuyer.checkout, undefined, checkoutBuyer.ny, checkoutEvidence, "checkout"],
     [f, f.ctx, east, f.ny, checkout, "renewal"],
     [replacing, replacing.ctx, west, westSelection, frozen, "renewal"],
   ] as const) {
@@ -587,6 +589,7 @@ it("freezes checkout, inherited and direct renewal evidence through the installe
     }
   }
   expect(await edit(owner, f.ctx, f.ny.selectionRevision)).toMatchObject({ outcome: "applied_from_next_parcel" });
+  expect(await edit(owner, checkoutBuyer.ctx, checkoutBuyer.ny.selectionRevision)).toMatchObject({ outcome: "applied_from_next_parcel" });
   expect(await edit(owner, replacing.ctx, westSelection.selectionRevision, {
     ...westSelection.service, adapterRevision: "later-adapter",
   })).toMatchObject({ outcome: "applied_from_next_parcel" });
@@ -594,8 +597,7 @@ it("freezes checkout, inherited and direct renewal evidence through the installe
     expect(await call(owner, "fulfillment_resolve_parcel_contact", [shipment])).toStrictEqual(contact);
     expect(await verifyParcel(owner, shipment, order)).toStrictEqual(contact);
     expect(await parcelContactBytes(owner, shipment)).toEqual(rows);
-    if (origin === "checkout") continue;
-    for (const drift of ["fiscal", "checkout-shaped pins"]) await ownerTransaction(owner, async db => {
+    if (origin === "renewal") for (const drift of ["fiscal", "checkout-shaped pins"]) await ownerTransaction(owner, async db => {
       if (drift === "fiscal") expect((await driftFiscalService(db, buyer, order)).rowCount).toBe(1);
       else expect(await shapePinsAsCheckout(db, order)).toEqual([{ valid: true, verified: true }]);
       const reader = createPostgresDestinationPortV2(db);
@@ -623,6 +625,53 @@ it("freezes checkout, inherited and direct renewal evidence through the installe
 const parcelContactBytes = (db: Db, shipment: string) => data(db, `SELECT (c.xmin::text,c.*)::text AS bytes
   FROM public.fulfillment_parcel_contacts c WHERE shipment_id=$1`, [shipment]);
 const parcelBusy = { code: "55P03", message: "destination_busy", detail: "shipmentId", hint: "Retry the same scoped operation." };
+
+it.each(["REPEATABLE READ", "SERIALIZABLE"] as const)("refuses %s before reading the marker or locking a parcel", async isolation => {
+  const { owner, runtime } = store, f = await subject(store, false);
+  const { order } = await payForParcel(store, f);
+  const { fulfillmentRef: shipment } = await paidParcelStore(runtime).ensureObligation(parcelObligation(order));
+  const [{ contact }] = await data(owner, "SELECT contact FROM public.fulfillment_parcel_contacts WHERE shipment_id=$1", [shipment]);
+  const bytes = await parcelContactBytes(owner, shipment);
+  const verifyCurrent = () => ownerTransaction(owner, async db => {
+    await db.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+    return verifyParcel(db, shipment, order);
+  });
+  expect(contact).toMatchObject({ schemaVersion: 2, source: "destination_binding", revision: 1, binding: f.ny.binding });
+  expect(await verifyCurrent()).toStrictEqual(contact);
+
+  const reader = await owner.connect(), scrubber = await owner.connect();
+  try {
+    await reader.query(`BEGIN ISOLATION LEVEL ${isolation}; SET LOCAL statement_timeout='2s'`);
+    expect(await data(reader, "SELECT id FROM public.fulfillment_shipments WHERE id=$1", [shipment])).toEqual([{ id: shipment }]);
+    const pid = await backendPid(reader);
+    const locks = () => data(scrubber, `SELECT to_jsonb(l) - 'waitstart' AS lock FROM pg_locks l
+      WHERE pid=$1 ORDER BY (to_jsonb(l) - 'waitstart')::text`, [pid]);
+    const beforeWrites = await transactionWrites(reader);
+    const beforeLocks = await locks();
+    await scrubber.query("BEGIN");
+    await call(scrubber, "commerce_destination_v2_erase", [f.ctx.clientId]);
+    await scrubber.query("COMMIT");
+    for (const contested of [false, true]) {
+      if (contested) {
+        // A marker read would wait, and an early parcel advisory prelock would refuse as busy.
+        await scrubber.query("BEGIN; LOCK TABLE public.commerce_destination_v2_order_bindings IN ACCESS EXCLUSIVE MODE");
+        await scrubber.query("SELECT pg_advisory_xact_lock(hashtextextended('native-dispatch|'||$1,0))", [shipment]);
+      }
+      await reader.query("SAVEPOINT verify_parcel");
+      await expect(verifyParcel(reader, shipment, order)).rejects.toMatchObject({
+        code: "22023", message: "destination_isolation_unsupported", detail: undefined, hint: undefined,
+      });
+      await reader.query("ROLLBACK TO SAVEPOINT verify_parcel; RELEASE SAVEPOINT verify_parcel");
+      expect(await locks()).toStrictEqual(beforeLocks);
+      expect(await transactionWrites(reader)).toStrictEqual(beforeWrites);
+    }
+  } finally {
+    await Promise.allSettled([reader.query("ROLLBACK"), scrubber.query("ROLLBACK")]);
+    reader.release(); scrubber.release();
+  }
+  await expect(verifyCurrent()).rejects.toMatchObject(unavailable("shipmentId"));
+  expect(await parcelContactBytes(owner, shipment)).toStrictEqual(bytes);
+});
 
 it.each(["create", "route", "paid", "operator"] as const)("keeps the inherited edit nonblocking against the %s opener", async entry => {
   const { owner, runtime } = store, f = await subject(store, false);
@@ -1061,6 +1110,7 @@ it.each(["inherited", "explicit"] as const)("exports verified %s renewal pins an
 it("keeps checkout and renewal evidence through exact-current connected restore with owner-only helpers", async () => {
   const template = await resources.targetTemplate("subscription-destination-restore");
   const source = await template.clone("destination-acquisition-source"), target = await template.nextTarget();
+  const checkout = await subject(source, false);
   const inherited = await boundRenewal(source, "inherited"), explicit = await boundRenewal(source, "explicit");
   const actor = await parcelPrivacyActor(source.owner);
   const operations = (runtime: Pool) => composeNativePrivacy({
@@ -1074,39 +1124,41 @@ it("keeps checkout and renewal evidence through exact-current connected restore 
       destinations: documents.find(doc => doc.contributorId === "destination-documents"),
     };
   };
-  const capturePaidRenewal = async (renewal: typeof inherited) => {
-    const { f, target } = renewal;
-    const { order } = await payForParcel(source, f, target);
+  const capturePaidParcel = async (f: Subject, selected: Destination, renewal?: Target) => {
+    const { order } = await payForParcel(source, f, renewal);
     const { fulfillmentRef: shipment } = await paidParcelStore(source.runtime).ensureObligation(parcelObligation(order));
-    const contact = await verifyParcel(source.owner, shipment, order);
+    const [{ contact }] = await data(source.owner, "SELECT contact FROM public.fulfillment_parcel_contacts WHERE shipment_id=$1", [shipment]);
+    expect(await verifyParcel(source.owner, shipment, order)).toStrictEqual(contact);
     const subject = { kind: "contact" as const, contactId: f.ctx.clientId };
     const original = await exports(operations(source.runtime), subject);
     expect(original.parcels).toMatchObject({ coverage: { complete: true }, data: [{
       shipmentId: shipment, contact, capturedAt: expect.any(String), erasedAt: null,
     }] });
     expect(original.destinations).toMatchObject({ coverage: { complete: true }, data: expect.arrayContaining([
-      expect.objectContaining({ snapshotRef: renewal.selected.binding.snapshotRef, document: expect.any(Object) }),
+      expect.objectContaining({ snapshotRef: selected.binding.snapshotRef, document: expect.any(Object) }),
     ]) });
     const tombstones = (await call(source.runtime, "commerce_destination_v2_export", [f.ctx.clientId]))
       .map(({ snapshotRef, issuedAt }: { snapshotRef: string; issuedAt: string }) => ({ snapshotRef, issuedAt, evidenceDisposition: "erased" }));
     const [{ capturedAt }] = await call(source.runtime, "fulfillment_export_parcel_contacts", [f.ctx.clientId]);
-    return { ...renewal, order, shipment, subject, contact, original, tombstones, capturedAt };
+    return { f, selected, renewal, order, shipment, subject, contact, original, tombstones, capturedAt };
   };
-  const subjects = [await capturePaidRenewal(inherited), await capturePaidRenewal(explicit)];
+  const subjects = [await capturePaidParcel(checkout, checkout.ny)];
+  for (const { f, selected, target } of [inherited, explicit]) subjects.push(await capturePaidParcel(f, selected, target));
   const capture = await captureStoreJourney(source.owner, "destination-acquisition");
   const pristine = await captureStoreJourney(target.owner, "destination-acquisition-pristine");
   expect(await restoreConnectedNativeStore({ owner: target.owner, installation: journeySelection, packet: capture, freshTarget: pristine }))
     .toMatchObject({ replayed: false, captureSha256: capture.sha256 });
   const sourcePort = createPostgresDestinationPortV2(source.runtime), restored = createPostgresDestinationPortV2(target.runtime);
-  for (const { f, selected, target: renewal, order, shipment, subject, contact, original, tombstones, capturedAt } of subjects) {
+  for (const { f, selected, renewal, order, shipment, subject, contact, original, tombstones, capturedAt } of subjects) {
     expect(await restored.read(f.ctx, "subscription", f.ctx.scopeRef, null))
       .toStrictEqual(await sourcePort.read(f.ctx, "subscription", f.ctx.scopeRef, null));
-    expect(await restored.read(f.ctx, "order", renewal.order, selected.binding)).toMatchObject({ binding: selected.binding });
+    expect(await restored.read(renewal ? f.ctx : f.checkout, "order", order, selected.binding)).toMatchObject({ binding: selected.binding });
     expect(await restored.registerOrder(f.checkout, f.origin, checkoutCheck(f.checkout.scopeRef, f.ny))).toStrictEqual(f.ny.binding);
-    expect(await restored.registerOrder(f.ctx, renewal.order, checkoutCheck(f.ctx.scopeRef, selected))).toMatchObject({
+    if (renewal) expect(await restored.registerOrder(f.ctx, order, checkoutCheck(f.ctx.scopeRef, selected))).toMatchObject({
       code: "destination_order_binding_occupied", field: "orderId",
     });
     expect(await exportDocuments(target.runtime, f)).toStrictEqual(await exportDocuments(source.runtime, f));
+    const frozenBytes = await parcelContactBytes(target.owner, shipment);
     expect(await verifyParcel(target.owner, shipment, order)).toStrictEqual(contact);
     expect(await paidParcelStore(target.runtime).ensureObligation(parcelObligation(order))).toEqual({ fulfillmentRef: shipment, replayed: true });
     expect(await call(target.runtime, "fulfillment_capture_parcel_contact", [shipment, contact])).toEqual({ replayed: true, contact });
@@ -1127,6 +1179,7 @@ it("keeps checkout and renewal evidence through exact-current connected restore 
     expect(scrubbed.destinations?.coverage).toMatchObject({ complete: true });
     expect(scrubbed.destinations?.data).toStrictEqual(tombstones);
     await expect(verifyParcel(target.owner, shipment, order)).rejects.toMatchObject(unavailable("shipmentId"));
+    expect(await parcelContactBytes(target.owner, shipment)).toStrictEqual(frozenBytes);
     await expect(fence()).rejects.toMatchObject(dialectRefusal);
     await target.owner.query("UPDATE public.subscriptions SET status='cancelled' WHERE id=$1", [f.ctx.scopeRef]);
     expect(await privacy.erase(actor, { subject, idempotencyKey: randomUUID() })).toMatchObject({ outcome: "ERASED" });
