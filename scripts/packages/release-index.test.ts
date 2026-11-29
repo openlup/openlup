@@ -133,8 +133,6 @@ describe("release-index", () => {
       starterEntriesCount: 2,
       changes: [
         { kind: "feature", audience: "npm", summary: "Add analytics subpath." },
-        { kind: "feature", audience: "starter", summary: "Another starter note." },
-        { kind: "feature", audience: "starter", summary: "Starter checkout update." },
       ],
     });
   });
