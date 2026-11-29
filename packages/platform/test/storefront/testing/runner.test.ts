@@ -1037,8 +1037,9 @@ describe("consent after the page settled from the last text change (R48)", () =>
       expect(verdict.result).toBe(id === "duplicate_submit" ? "safety_only" : "passed");
       const arrangement = double.calls.slice(0, double.calls.indexOf("perform action:place_order"));
       const last = arrangement.lastIndexOf("fill field:postal_code");
-      expect(arrangement.slice(last, last + 6)).toEqual([
-        "fill field:postal_code", "settled", "find field:terms_accepted", "fill field:terms_accepted", "settled", "fill field:terms_accepted",
+      // The second tick goes through the same rule as the first: the toggle is looked up again before it is set.
+      expect(arrangement.slice(last, last + 7)).toEqual([
+        "fill field:postal_code", "settled", "find field:terms_accepted", "fill field:terms_accepted", "settled", "find field:terms_accepted", "fill field:terms_accepted",
       ]);
     });
 
@@ -1095,6 +1096,64 @@ describe("a real bound on every anchor lookup", () => {
     const reload = double.calls.indexOf("reload");
     const retyped = double.calls.slice(reload, double.calls.indexOf("perform action:place_order", reload));
     expect(fields.filter((field) => !retyped.includes(`fill field:${field}`))).toEqual([]);
+  });
+});
+
+describe("every field the runner fills or ticks: one rule (ADR-003 Decision 4)", () => {
+  // Real bounds, so the double's boundedWaits does not decide; the arrangement is the default one (step 0).
+  const bounds = { quietMs: 5, timeoutMs: 50 };
+  const filled = (double: Double, field: string) => double.calls.includes(`fill field:${field}`);
+
+  it.each([
+    // [field, state, result, finding code, cause text contains]
+    ["phone", undefined, "passed", null],
+    ["phone", "absent", "passed", null],
+    ["email", "absent", "not_run", "adapter_anchor_missing"],
+    ["phone", "hidden", "not_run", "anchor_hidden"],
+    ["email", "hidden", "not_run", "anchor_hidden"],
+    ["terms_accepted", "hidden", "not_run", "anchor_hidden"],
+    ["phone", "rejects", "not_run", "arrange_failed"],
+    ["terms_accepted", "rejects", "not_run", "arrange_failed"],
+  ] as const)("field:%s %s ends %s with %s", async (field, state, result, code) => {
+    const { verdict, double } = await run("lost_response_reload", { fields: state === undefined ? {} : { [field]: state } }, bounds);
+    expect(verdict.result).toBe(result);
+    expect(codes(verdict)).toEqual(code === null ? [] : [code]);
+    if (code !== null) expect(finding(verdict, code)).toMatchObject({ run: "clean", step: 0 });
+    if (code === "anchor_hidden") {
+      expect(finding(verdict, code)!.observed).toBe(`Step 0 (arrange) of the clean run: field:${field} resolved but is not visible (hidden).`);
+      expect(filled(double, field)).toBe(false);
+    }
+    if (code === "arrange_failed") {
+      expect(finding(verdict, code)!.observed).toMatch(new RegExp(`^Step 0 \\(arrange\\) of the clean run: filling field:${field} rejected \\(TimeoutError`));
+      expect(finding(verdict, code)!.cause).toBe(findingText("arrange_failed", "field", { at: "x" }).cause);
+    }
+    if (state === "absent" && field === "phone") expect(filled(double, "terms_accepted")).toBe(true);
+  });
+
+  // A custom arrange that types every field but the one under test, so the runner's own typing meets it at the rearrange.
+  const arrangeWithout = (skipped: string): StorefrontAdapter => ({
+    async arrange({ page, buyer }) {
+      await page.navigate("/select/one_time");
+      await page.perform({ attribute: "action", value: "proceed_to_checkout" }, { timeoutMs: 50 });
+      for (const [field, value] of Object.entries(buyer)) if (field !== skipped) await page.fill({ attribute: "field", value: field }, value, { timeoutMs: 50 });
+    },
+  });
+  const noEntry = { formatVersion: 1, configurations: ["default"], widths: [1280] } as const;
+
+  it("applies the same rule to the re-typing after a reload under a custom arrange", async () => {
+    const { verdict, double } = await run("lost_response_reload", { fields: { phone: "hidden" } }, { ...bounds, adapter: arrangeWithout("phone"), proofFile: noEntry });
+    expect(verdict.result).toBe("not_run");
+    expect(codes(verdict)).toEqual(["anchor_hidden"]);
+    expect(finding(verdict, "anchor_hidden")).toMatchObject({ run: "clean", step: 4 });
+    expect(filled(double, "phone")).toBe(false);
+  });
+
+  it("applies the same rule to an edited payload", async () => {
+    const { verdict } = await run("lost_response_edited_payload", { fields: { first_name: "rejects" } }, { ...bounds, adapter: arrangeWithout("first_name"), proofFile: noEntry });
+    expect(verdict.result).toBe("not_run");
+    expect(codes(verdict)).toEqual(["arrange_failed"]);
+    expect(finding(verdict, "arrange_failed")).toMatchObject({ run: "clean", step: 4 });
+    expect(finding(verdict, "arrange_failed")!.observed).toContain("filling field:first_name rejected");
   });
 });
 
