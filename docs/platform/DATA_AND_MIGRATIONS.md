@@ -885,6 +885,12 @@ Test-only grants, broader table access and owner execution cannot establish that
 a service call works. Assert negative browser permissions and runtime behavior
 separately from historical grant spellings or inherited CLI defaults.
 
+The mounted privacy witnesses cover the
+[renewal occurrence upgrade](../../tests/postgres/privacyRequiredContributorsMountedOccurrenceUpgrade.test.ts)
+from its measured predecessor and
+[runtime scope](../../tests/postgres/privacyRequiredContributorsMountedOccurrenceRuntime.test.ts)
+under concurrent access.
+
 ## Exact reviewed function forwards
 
 ### Co-located SQL and approval pins
