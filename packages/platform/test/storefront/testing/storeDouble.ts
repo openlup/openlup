@@ -72,6 +72,8 @@ export type StoreDoubleSwitches = {
   readonly progressWithoutRetry?: boolean;
   /** After a decline the page retries the payment by itself, the sandbox settles that retry at once, and the page reads the status. */
   readonly autoRetry?: boolean;
+  /** With `autoRetry`, the page learns the retry's outcome by replaying its create under the same key, never by a status read. */
+  readonly autoRetryLearnsByReplay?: boolean;
   /** When a status poll gets no answer while the page shows `awaiting_authority`, the page shows `paid` from its own state. */
   readonly paidFromLocalState?: boolean;
   /** A reload during a payment starts a new payment attempt. */
@@ -202,6 +204,8 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
   // Anchor reads while the page showed a decline, since the last buyer action; the page's own retry fires after two.
   let declinedReads = 0;
   let autoFired = false;
+  /** The key of the page's last create, kept for `autoRetryLearnsByReplay`. */
+  let placedKey: string | null = null;
   // Settles left before a slow status poll.
   let pollIn = 0;
   // Anchor reads that saw `paid_pending_activation`, and whether the page fell back from it.
@@ -330,6 +334,7 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
   };
 
   const submit = async (key: string, click: number) => {
+    placedKey = key;
     let answer = await send("POST", "/api/orders", key, click);
     if (switches.resubmitLoop === true) for (let again = 0; again < 3; again += 1) answer = await send("POST", "/api/orders", key);
     for (let again = 0; again < (switches.replaysOnFailure ?? 0) && answer === null; again += 1) answer = await send("POST", "/api/orders", key);
@@ -360,7 +365,10 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
         await send("POST", "/api/payments", null);
         const retry = payments.filter((payment) => payment.email === email).at(-1);
         if (retry !== undefined && retry.status === "open") settlePayment(retry, "settled");
-        await readStatus(true);
+        if (switches.autoRetryLearnsByReplay !== true) return readStatus(true);
+        const answer = await send("POST", "/api/orders", placedKey);
+        const latest = payments.filter((payment) => payment.email === email).at(-1);
+        if (answer !== null && latest !== undefined) show(VIEW_OF[latest.status]);
       })());
     }
     if (switches.progressWithoutRetry === true) {

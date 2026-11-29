@@ -138,8 +138,8 @@ const texts = {
   } },
   auto_progress_undeclared: { part: "ui", causes: {
     only: {
-      observed: (f) => `${f.at}: the page shows ${f.name} although the control omitted ${f.detail}; ${f.count} status reads were matched before it.`,
-      cause: "The page performed the omitted action by itself and read the status, without the proof file or adapter declaring it.",
+      observed: (f) => `${f.at}: the page shows ${f.name} although the control omitted ${f.detail}; ${f.count} status reads or same-key create replays were matched before it.`,
+      cause: "The page performed the omitted action by itself and read the status, or replayed its create to learn it, without the proof file or adapter declaring it.",
       fix: "Declare the action in autoProgress (proof file or adapter), so the runner leaves it to the page and blocks status reads instead.",
     },
   } },

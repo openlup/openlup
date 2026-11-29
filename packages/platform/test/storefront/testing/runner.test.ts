@@ -576,6 +576,27 @@ describe("declared auto-progress (R22, R23)", () => {
     expect(finding(verdict, "auto_progress_undeclared")!.fix).toContain("autoProgress");
     expect(finding(verdict, "auto_progress_undeclared")!.observed).toContain("retry_payment");
   });
+
+  it("names a page that retries by itself and learns the outcome by a same-key create replay, not a status read (R23)", async () => {
+    const { verdict } = await run("decline_retry", { autoRetry: true, autoRetryLearnsByReplay: true });
+    expect(verdict.result).toBe("not_run");
+    expect(codes(verdict)).toEqual(["auto_progress_undeclared"]);
+    expect(finding(verdict, "auto_progress_undeclared")).toMatchObject({ run: "control", step: 6 });
+    expect(finding(verdict, "auto_progress_undeclared")!.observed).toContain("1 status reads or same-key create replays were matched");
+    // The control run learned the state over the replay alone: no status read reached the store.
+    const learned = stepsOf(verdict, "control").filter((step) => step.index >= 5 && step.index <= 6).flatMap((step) => step.commands);
+    expect(learned.filter((command) => command.operation === "read")).toEqual([]);
+    expect(learned.filter((command) => command.operation === "create").map((command) => command.key.sameAs)).toEqual([0]);
+  });
+
+  it("negative controls: the declared replay page passes, and a page that learns over no matched request stays vacuous", async () => {
+    const declared = await run("decline_retry", { autoRetry: true, autoRetryLearnsByReplay: true }, { proofFile: proofWith({ autoProgress: ["retry_payment"] }) });
+    expect(declared.verdict.findings).toEqual([]);
+    expect(declared.verdict.result).toBe("passed");
+    expect(declared.verdict.control).toEqual({ kind: "block_read", negates: "paid", applied: true });
+    const unmatched = await run("decline_retry", { progressWithoutRetry: true });
+    expect(codes(unmatched.verdict)).toEqual(["vacuous_progress"]);
+  });
 });
 
 describe("the changed-payload policy (R24)", () => {
