@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createPreflightIntegrationFixture, verifyStaleApiReportRepair } from "./fixtures/preflight-integration-fixture.ts";
@@ -10,6 +11,7 @@ describe("real fast preflight (warm API and toolchain)", () => {
 
   it("refuses a stale API report with a warm-seeded cache, then accepts the owner's repair", () => {
     verifyStaleApiReportRepair(fixture, "warm-seeded", true);
+    expect(existsSync(fixture.path(".context/scratch/preflight/last-pass.json"))).toBe(false);
   }, 300000);
 
   it.each(["patch drift", "Node major mismatch", "npm major mismatch"])("checks the installed toolchain with %s", variant => {

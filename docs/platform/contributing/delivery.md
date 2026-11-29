@@ -397,6 +397,9 @@ reverted>; required checks: <the repository checks that must pass>.
 
 Codex may omit `authorSessionId` to use `CODEX_THREAD_ID`. Refresh the local main
 reference before preparation so the cheap merge preflight catches known conflicts.
+Prepare review only after `npm run preflight -- --affected` passes from a clean
+checkout of the committed head, or use `prepare --without-preflight "<reason>"`
+to proceed without a passing result for that tree.
 
 ```sh
 node scripts/agent-review-session.mjs --help

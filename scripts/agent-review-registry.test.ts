@@ -32,7 +32,12 @@ async function fixture(enabled = true, controls: string[] = [], initialFiles: Re
   const intent = { risk: 'behavior', criteria: 'Preserve the bounded fixture outcome' };
   const request = join(scratch, 'intent.json'); await writeFile(request, JSON.stringify({ authorSessionId: 'author', intent }));
   const env: { OPENLUP_STACK_BASE?: string } = {};
-  const cli = (...args: string[]) => sessionMain(args, { cwd, env });
+  const cli = async (...args: string[]) => {
+    if (args[0] === 'prepare') await write('.context/scratch/preflight/last-pass.json', JSON.stringify({
+      head: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD^{tree}'), mode: 'affected', at: new Date().toISOString(),
+    }));
+    return sessionMain(args, { cwd, env });
+  };
   const state = async () => JSON.parse(await readFile(join(scratch, 'agent-review/session.json'), 'utf8'));
   let reviewer = 0;
   const report = async (patch = {}) => {

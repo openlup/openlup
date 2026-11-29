@@ -43,6 +43,10 @@ async function fixture(reviewed = true, nodePin = process.versions.node, uiViola
   if (reviewed) {
     const intent = join(scratch, 'intent.json');
     await writeFile(intent, JSON.stringify({ intent: { risk: 'routine', criteria: 'preserve source' } }));
+    await mkdir(join(scratch, 'preflight'));
+    await writeFile(join(scratch, 'preflight', 'last-pass.json'), JSON.stringify({
+      head: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD^{tree}'), mode: 'affected', at: new Date().toISOString(),
+    }));
     await sessionMain(['prepare', intent], { cwd, env });
     const state = JSON.parse(await readFile(join(scratch, 'agent-review', 'session.json'), 'utf8'));
     const report = join(scratch, 'report.json');

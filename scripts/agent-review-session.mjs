@@ -1014,6 +1014,10 @@ async function boundedJson(path, limit = 1024 * 1024) {
     demand(bytesRead <= limit, 'JSON input exceeds size bound'); return JSON.parse(bytes.subarray(0, bytesRead).toString('utf8'));
   } finally { await handle.close(); }
 }
+async function requirePassingPreflight(cwd, tree) {
+  const stamp = await boundedJson(join(cwd, '.context', 'scratch', 'preflight', 'last-pass.json'), 4096).catch(() => null);
+  demand(stamp?.tree === tree, 'preflight has not passed for this tree. Run npm run preflight -- --affected from a clean checkout of the head, then retry prepare.');
+}
 async function saveState(path, state) {
   const bytes = `${JSON.stringify(state, null, 2)}\n`; demand(Buffer.byteLength(bytes) <= 8 * 1024 * 1024, 'session exceeds 8 MiB; previous state preserved');
   const temporary = `${path}.${randomUUID()}.tmp`;
@@ -1048,7 +1052,7 @@ export async function verifyCandidateCommand({ cwd, session, command, args = [],
 }
 const SESSION_HELP = `Usage:
   node scripts/agent-review-session.mjs --help
-  node scripts/agent-review-session.mjs prepare [--new] [intent.json]
+  node scripts/agent-review-session.mjs prepare [--new] [intent.json] [--without-preflight "<reason>"]
   node scripts/agent-review-session.mjs status [--explain]
   node scripts/agent-review-session.mjs record <report.json>
   node scripts/agent-review-session.mjs defer <findingId> --to <target> --decision <ref> --reason <text>
@@ -1077,9 +1081,18 @@ export async function sessionMain(argv = process.argv.slice(2), { cwd = process.
   try {
     let session; try { session = await boundedJson(path, 8 * 1024 * 1024); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     if (verb === 'prepare') {
+      const bypass = args.indexOf('--without-preflight');
+      let reason;
+      if (bypass !== -1) {
+        reason = args[bypass + 1]?.trim();
+        demand(reason && !reason.startsWith('--'), 'use --without-preflight "<reason>" with a nonempty reason');
+        args.splice(bypass, 2);
+      }
       const fresh = args[0] === '--new'; if (fresh) args.shift();
+      if (reason) demand(args.length <= 1 && !args[0]?.startsWith('--'), 'use prepare [--new] [intent.json] --without-preflight "<reason>"');
       const spec = await boundedJson(args[0] ?? join(directory, 'intent.json'));
       const observed = { ...await captureSessionCandidate(cwd, undefined, { env }), intent: spec.intent, authorSessionId: spec.authorSessionId ?? env.CODEX_THREAD_ID };
+      if (!reason) await requirePassingPreflight(cwd, observed.tree);
       if (!fresh && session?.candidate && session.candidate.head !== observed.head) {
         try { await git(cwd, 'merge-base', '--is-ancestor', session.candidate.head, observed.head); }
         catch { throw new Error('invalid: rebased history; use prepare --new'); }
@@ -1121,6 +1134,7 @@ export async function sessionMain(argv = process.argv.slice(2), { cwd = process.
       }
       const next = prepareCandidate(session, observed, now, fresh, deferOptions);
       await saveState(path, next);
+      if (reason) console.warn(`Warning: preparing review without preflight: ${reason.replace(/\s+/gu, ' ')}`);
       console.log(JSON.stringify(next, null, 2)); return 0;
     }
     demand([2, 3].includes(session?.version), 'prepare a version-2 session before review');

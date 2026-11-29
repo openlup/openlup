@@ -3,8 +3,8 @@
 // --area runs ESLint, Docker-free area tooling guards, and SQL admission;
 // --affected adds affected and repository-wide tests and the publication policy check.
 import { spawn, spawnSync, type SpawnOptions, type SpawnSyncOptions } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
@@ -1105,6 +1105,43 @@ async function areaPreflight(started: number, timings: CheckTiming[], toolchain:
   }]);
 }
 
+type PreflightMode = "affected" | "full";
+type PreflightHead = { head: string; tree: string };
+
+function cleanPreflightHead(): PreflightHead | undefined {
+  try {
+    if (git(["status", "--porcelain", "--untracked-files=all"], "stdout").trim()) return;
+    const [head, tree] = git(["rev-parse", "HEAD", "HEAD^{tree}"], "stdout").trim().split("\n");
+    if (head && tree) return { head, tree };
+  } catch { /* A pass can only certify a known committed tree. */ }
+}
+
+function updatePreflightStamp(root: string, passed: boolean, mode?: PreflightMode, candidate?: PreflightHead): void {
+  const stamp = ".context/scratch/preflight/last-pass.json";
+  const path = join(root, stamp);
+  try {
+    if (!passed) {
+      if (!existsSync(path)) return;
+      const head = git(["rev-parse", "HEAD"], "stdout").trim();
+      const previous = JSON.parse(readFileSync(path, "utf8"));
+      if (previous?.head === head) rmSync(path, { force: true });
+      return;
+    }
+    if (!mode || !candidate) return;
+    const current = cleanPreflightHead();
+    if (current?.head !== candidate.head || current.tree !== candidate.tree) return;
+    mkdirSync(dirname(path), { recursive: true });
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(temporary, `${JSON.stringify({ ...candidate, mode, at: new Date().toISOString() })}\n`, { flag: "wx" });
+      renameSync(temporary, path);
+    } finally {
+      rmSync(temporary, { force: true });
+    }
+    console.log(`preflight: wrote ${stamp}`);
+  } catch { /* Local stamp bookkeeping preserves the check result and output. */ }
+}
+
 export async function main(now: Date, args: readonly string[] = []): Promise<number> {
   const started = performance.now();
   const fast = args.includes("--fast");
@@ -1116,8 +1153,13 @@ export async function main(now: Date, args: readonly string[] = []): Promise<num
   }
   const optionalLocks = processEnvironment.GIT_OPTIONAL_LOCKS;
   processEnvironment.GIT_OPTIONAL_LOCKS = "0";
+  let root: string | undefined;
+  let candidate: PreflightHead | undefined;
+  let exit = 1;
+  const mode = fast || area ? undefined : affected ? "affected" : "full";
   try {
     process.chdir(git(["rev-parse", "--show-toplevel"], "stdout").trim());
+    root = process.cwd();
     const host = await runTimedCheck("toolchain", () => checkHostToolchain(fast));
     const toolchain = host.outcome[0]!;
     print(toolchain);
@@ -1127,8 +1169,11 @@ export async function main(now: Date, args: readonly string[] = []): Promise<num
       if (fast) console.log(JSON.stringify({ preflight: "fast", result: "fail", head: git(["rev-parse", "HEAD"], "stdout").trim(), failed: ["toolchain"] }));
       return 1;
     }
-    if (fast) return await fastPreflight(now, started, timings);
-    if (area) return await areaPreflight(started, timings, toolchain);
+    if (fast || area) {
+      exit = await (fast ? fastPreflight(now, started, timings) : areaPreflight(started, timings, toolchain));
+      return exit;
+    }
+    candidate = cleanPreflightHead();
     const fork = readForkChanges();
     if ("error" in fork) {
       print(fork.error);
@@ -1139,7 +1184,7 @@ export async function main(now: Date, args: readonly string[] = []): Promise<num
     let selection: TestSelection | undefined;
     let built = false;
     let typecheckPassed = false;
-    return await runCheckWaves(started, timings, toolchain, [
+    exit = await runCheckWaves(started, timings, toolchain, [
       {
         parallel: true,
         checks: [
@@ -1189,7 +1234,9 @@ export async function main(now: Date, args: readonly string[] = []): Promise<num
         ],
       },
     ]);
+    return exit;
   } finally {
+    if (root) updatePreflightStamp(root, exit === 0, mode, candidate);
     if (optionalLocks === undefined) delete processEnvironment.GIT_OPTIONAL_LOCKS;
     else processEnvironment.GIT_OPTIONAL_LOCKS = optionalLocks;
   }

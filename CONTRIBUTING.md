@@ -377,7 +377,10 @@ authority. Review evidence grants no merge, release, settings or credential righ
    or immediately for CI-only changes. Hosted CI on the integration merge ref is
    required and runs alongside review. Include fixes for CI failures in the
    repair delta.
-6. **Prepare native review.** Give fresh-context reviewers the approved criteria,
+6. **Prepare native review.** Prepare review only after `npm run preflight -- --affected`
+   passes from a clean checkout of the committed head, or use
+   `prepare --without-preflight "<reason>"` to proceed without a passing result for that tree.
+   Give fresh-context reviewers the approved criteria,
    exact diff, sufficient source context and open finding cards, without author
    conversation or other reviewers' verdicts. The floors are:
 

@@ -21,7 +21,16 @@ async function fixture(prefix = 'native-review-v2-') {
   const scratch = join(cwd, '.context', 'scratch'); await mkdir(scratch, { recursive: true });
   const statePath = join(scratch, 'agent-review', 'session.json');
   const env = { CODEX_THREAD_ID: 'author' };
-  const cli = (...args: string[]) => sessionMain(args, { cwd, env });
+  const stamp = async (revision = 'HEAD') => {
+    await mkdir(join(scratch, 'preflight'), { recursive: true });
+    await writeFile(join(scratch, 'preflight', 'last-pass.json'), JSON.stringify({
+      head: git('rev-parse', revision), tree: git('rev-parse', `${revision}^{tree}`), mode: 'affected', at: new Date().toISOString(),
+    }));
+  };
+  const cli = async (...args: string[]) => {
+    if (args[0] === 'prepare') await stamp();
+    return sessionMain(args, { cwd, env });
+  };
   async function review() {
     const request = join(scratch, 'intent.json'); await writeFile(request, JSON.stringify({ intent })); await cli('prepare', request);
     const session = JSON.parse(await readFile(statePath, 'utf8'));
@@ -30,8 +39,62 @@ async function fixture(prefix = 'native-review-v2-') {
     await cli('record', path); return JSON.parse(await readFile(statePath, 'utf8'));
   }
   vi.spyOn(console, 'log').mockImplementation(() => {});
-  return { cwd, git, base, head, commit, scratch, statePath, cli, review };
+  return { cwd, git, base, head, commit, scratch, statePath, cli, review, stamp, env };
 }
+
+describe('passing preflight before prepare', () => {
+  async function prepareFixture() {
+    const f = await fixture();
+    const request = join(f.scratch, 'intent.json');
+    await writeFile(request, JSON.stringify({ intent }));
+    return { ...f, prepare: (...args: string[]) => sessionMain(['prepare', request, ...args], { cwd: f.cwd, env: f.env }) };
+  }
+
+  it.each(['missing', 'different tree', 'malformed'])('refuses a %s stamp with the command to fix it', async (scenario) => {
+    const f = await prepareFixture();
+    if (scenario !== 'missing') await f.stamp(f.base);
+    if (scenario === 'malformed') await writeFile(join(f.scratch, 'preflight', 'last-pass.json'), '{');
+    await expect(f.prepare()).rejects.toThrow('Run npm run preflight -- --affected');
+    await expect(readFile(f.statePath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('matches the reviewed tree after a message-only commit and a disjoint main move', async () => {
+    const f = await prepareFixture();
+    await f.stamp();
+    const tree = f.git('rev-parse', 'HEAD^{tree}');
+    f.git('checkout', '-q', '--detach', f.base);
+    await writeFile(join(f.cwd, 'main.txt'), 'main addition\n');
+    f.git('add', 'main.txt'); f.git('commit', '-qm', 'main move');
+    f.git('update-ref', 'refs/remotes/origin/main', f.git('rev-parse', 'HEAD'));
+    f.git('checkout', '-q', '--detach', f.head);
+    f.git('commit', '--amend', '-qm', 'revised message');
+    const head = f.git('rev-parse', 'HEAD');
+    expect(head).not.toBe(f.head);
+    expect(f.git('merge-tree', '--write-tree', 'origin/main', 'HEAD')).not.toBe(tree);
+    await expect(f.prepare()).resolves.toBe(0);
+    expect(JSON.parse(await readFile(f.statePath, 'utf8')).candidate).toMatchObject({ head, tree });
+  });
+
+  it('prints a one-line warning for a bypass and leaves the reason out of session state', async () => {
+    const f = await prepareFixture();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(f.prepare('--without-preflight', 'Local check\nis unavailable')).resolves.toBe(0);
+    expect(warn.mock.calls).toEqual([['Warning: preparing review without preflight: Local check is unavailable']]);
+    const state = await readFile(f.statePath, 'utf8');
+    expect(JSON.parse(state).candidate.head).toBe(f.head);
+    expect(state).not.toContain('Local check');
+  });
+
+  it.each([{ reason: [] }, { reason: ['  '] }, { reason: ['--new'] }])('requires a nonempty reason for the bypass $reason', async ({ reason }) => {
+    const f = await prepareFixture();
+    await expect(f.prepare('--without-preflight', ...reason)).rejects.toThrow('nonempty reason');
+  });
+
+  it('refuses repeated bypass flags', async () => {
+    const f = await prepareFixture();
+    await expect(f.prepare('--without-preflight', 'First', '--without-preflight', 'Second')).rejects.toThrow('use prepare');
+  });
+});
 
 describe('six real Git witnesses', () => {
   it('keeps broker lane keywords independent of worktree names and keys scoped to each worktree', async () => {
@@ -306,6 +369,7 @@ describe('six real Git witnesses', () => {
     const predecessor = f.git('rev-parse', 'HEAD');
     f.git('checkout', '-q', '--detach', f.head); f.git('merge', '--no-ff', '-qm', 'integrate predecessor', predecessor);
     const env = { CODEX_THREAD_ID: 'author', OPENLUP_STACK_BASE: predecessor };
+    await f.stamp();
     await sessionMain(['prepare', join(f.scratch, 'intent.json')], { cwd: f.cwd, env });
     const session = JSON.parse(await readFile(f.statePath, 'utf8'));
     expect(session.candidate.base).toBe(predecessor);
@@ -330,6 +394,7 @@ describe('six real Git witnesses', () => {
     await expect(assertMergePreflight(f.cwd, candidate, { env: {} })).rejects.toThrow('merge_preflight');
     const request = join(f.scratch, 'stack-intent.json');
     await writeFile(request, JSON.stringify({ authorSessionId: 'author', intent }));
+    await f.stamp();
     await expect(sessionMain(['prepare', request], { cwd: f.cwd, env })).resolves.toBe(0);
     let session = JSON.parse(await readFile(f.statePath, 'utf8'));
     session = recordReport(session, { reviewer: 'stack-reviewer', cold: true, verdict: 'PASS', tree: session.candidate.tree, findings: [], closes: [], documentation: 'Fixture assessment: reviewed canonical guidance and secondary examples; no impact.' }, Date.now());

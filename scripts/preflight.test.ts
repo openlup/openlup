@@ -11,6 +11,14 @@ vi.mock("node:child_process", async (original) => {
   return { ...actual, execFileSync: vi.fn(actual.execFileSync), spawn: vi.fn(actual.spawn), spawnSync: vi.fn(actual.spawnSync) };
 });
 
+vi.mock("node:fs", async (original) => {
+  const actual = await original<typeof import("node:fs")>();
+  const { join } = await import("node:path");
+  // Keep mocked runs from reading the developer's stamp in the real checkout.
+  const checkoutStamp = join(process.cwd(), ".context/scratch/preflight/last-pass.json");
+  return { ...actual, existsSync: (file: Parameters<typeof existsSync>[0]) => file !== checkoutStamp && actual.existsSync(file) };
+});
+
 import {
   CLIENT_SECRET_BOUNDARY_TRIGGER, MIGRATION_MANIFEST_TRIGGER, SITE_ROUTES_TRIGGER,
   addedLines, affectedTestCandidates, areaGuardTests, checkMigrationManifestAndInventory, formatCheckLine, inventoryClosureDigest, isTestEntry, isTestFile, missingFragments, nearDates,
@@ -1042,6 +1050,83 @@ describe("preflight report", () => {
       { path: "a b.ts", deleted: false }, { path: "old.sql", deleted: true }, { path: "new\ttab.ts", deleted: false },
     ]);
     expect(parseNameStatus("")).toEqual([]);
+  });
+});
+
+describe("preflight stamp", () => {
+  const stamp = ".context/scratch/preflight/last-pass.json";
+  const head = "a".repeat(40), tree = "b".repeat(40), previous = "c".repeat(40);
+  let checkout: string, root: string, path: string;
+
+  beforeEach(() => {
+    checkout = process.cwd();
+    root = mkdtempSync(join(tmpdir(), "preflight-stamp-"));
+    path = join(root, stamp);
+    for (const file of [".nvmrc", "package.json"]) cpSync(join(checkout, file), join(root, file));
+  });
+  afterEach(() => {
+    process.chdir(checkout);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  async function run(args: string[], { fail = false, dirty = false, moved = false } = {}) {
+    let snapshots = 0;
+    mockChildProcesses((bin, args) => {
+      const call = `${bin} ${args?.join(" ")}`;
+      if (call === "git rev-parse --show-toplevel") return { status: 0, stdout: root };
+      if (call === "git status --porcelain --untracked-files=all") return { status: 0, stdout: dirty ? " M input.txt\n" : "" };
+      if (call === "git rev-parse HEAD HEAD^{tree}") return { status: 0, stdout: `${moved && snapshots++ > 0 ? previous : head}\n${tree}\n` };
+      if (call === "git rev-parse HEAD") return { status: 0, stdout: head };
+      if (call === "git merge-base HEAD origin/main") return { status: 0, stdout: previous };
+      if (call === "npm run prelint" && fail) return { status: 1 };
+      if (bin === "gitleaks") return { status: null, error: Object.assign(new Error("missing"), { code: "ENOENT" }) };
+      return { status: 0, stdout: "" };
+    });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const exit = await main(now, args);
+    return { exit, lines: log.mock.calls.map(([line]) => line) };
+  }
+
+  it.each(["affected", "full"])("writes the head and tree on a passing %s run", async (mode) => {
+    const result = await run(mode === "affected" ? ["--affected"] : []);
+    expect(result.exit).toBe(0);
+    expect(result.lines.at(-1)).toBe(`preflight: wrote ${stamp}`);
+    const entry = JSON.parse(readFileSync(path, "utf8"));
+    expect(entry).toEqual({ head, tree, mode, at: expect.any(String) });
+    expect(new Date(entry.at).toISOString()).toBe(entry.at);
+  });
+
+  it.each([head, previous])("invalidates a failed run's stamp only for the same head (%s)", async (stampedHead) => {
+    mkdirSync(join(root, ".context/scratch/preflight"), { recursive: true });
+    const bytes = JSON.stringify({ head: stampedHead, tree, mode: "affected", at: now.toISOString() });
+    writeFileSync(path, bytes);
+    const result = await run(["--affected"], { fail: true });
+    expect(result.exit).toBe(1);
+    expect(result.lines.at(-1)).toMatch(/^preflight: wall time/u);
+    if (stampedHead === head) expect(existsSync(path)).toBe(false);
+    else expect(readFileSync(path, "utf8")).toBe(bytes);
+  });
+
+  it.each([{ dirty: true }, { moved: true }])("leaves a passing status without stamping an unverified tree (%j)", async (options) => {
+    const { exit, lines } = await run(["--affected"], options);
+    expect(exit).toBe(0);
+    expect(lines.at(-1)).toMatch(/^preflight: wall time/u);
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("preserves the passing status and output if the stamp cannot be written", async () => {
+    writeFileSync(join(root, ".context"), "blocked");
+    const { exit, lines } = await run([]);
+    expect(exit).toBe(0);
+    expect(lines.at(-1)).toMatch(/^preflight: wall time/u);
+  });
+
+  it("does not stamp a passing area run", async () => {
+    const { exit, lines } = await run(["--area"]);
+    expect(exit).toBe(0);
+    expect(lines.at(-1)).toMatch(/^preflight: wall time/u);
+    expect(existsSync(path)).toBe(false);
   });
 });
 
