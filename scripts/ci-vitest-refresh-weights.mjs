@@ -2,16 +2,22 @@ import { stripVTControlCharacters } from "node:util";
 import { digestKeyForPath } from "./ci-vitest-duration-keys.ts";
 
 // Match Vitest project/file summaries, leaving individual cases and skipped files alone.
-const FILE_TIMING = /(?:^|\s)[✓❯]\s+(?:node|jsdom)\s+(\S+)\s+\(\d+ tests?[^)]*\)\s+(\d+)\s*ms\s*$/u;
+const FILE_TIMING = /(?:^|\s)[✓❯]\s+(?:(\S+)\s+)?(\S+)\s+\(\d+ tests?[^)]*\)\s+(\d+)\s*ms\s*$/u;
 const TEST_PATH = /^(?!\/)(?!.*(?:^|\/)\.\.?\/)[\w@./[\]-]+\.(?:test|spec)\.[cm]?[jt]sx?$/u;
+const ROOT_PROJECTS = new Set(["node", "dom"]); // Project names in vitest.config.ts.
 
 function readFileTimings(log) {
   const timings = new Map();
   // The hosted log CLI can render escape bytes as a visible caret sequence.
   for (const line of stripVTControlCharacters(log.replaceAll("^[[", "\u001b[")).split(/\r?\n/u)) {
     const match = FILE_TIMING.exec(line);
-    if (!match || !TEST_PATH.test(match[1])) continue;
-    const [, file, raw] = match;
+    if (!match) continue;
+    const [, label, file, raw] = match;
+    if (!TEST_PATH.test(file)) continue;
+    const project = label?.replace(/^\|(.+)\|$/u, "$1");
+    if (!ROOT_PROJECTS.has(project)) {
+      throw new Error(`Unrecognized Vitest project ${JSON.stringify(project ?? "")} in file timing for ${file}. Expected node or dom.`);
+    }
     const duration = Number(raw);
     if (!Number.isSafeInteger(duration)) continue;
     timings.set(file, Math.max(timings.get(file) ?? 1, duration));

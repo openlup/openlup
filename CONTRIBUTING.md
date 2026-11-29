@@ -330,9 +330,11 @@ authority. Review evidence grants no merge, release, settings or credential righ
 1. **Branch and worktree.** Start from fresh `main` in a dedicated task worktree;
    use the configured repository helper, or ordinary `git worktree`. Continue in
    an already assigned task worktree and leave other tasks' worktrees alone.
-   At the start of migration work, check open PRs for the next slot and resolve
-   any collision with `npm run landing:merge -- --re-slot` in the current
-   worktree, leaving the other PR untouched.
+   At the start of migration work, check open PRs for the next slot and choose
+   an unused slot before committing. If two PRs later collide, the writer of
+   the PR landing second fetches `origin/main` after the first PR lands and runs
+   `npm run landing:merge -- --re-slot` to re-slot against the updated main.
+   Make slot changes only in your own PR.
    Stacking on a predecessor branch is optional: the lead chooses it for a real
    dependency when it makes the work faster; otherwise branch from `main`.
    For a stack, export `OPENLUP_STACK_BASE=<full-predecessor-SHA>` before native

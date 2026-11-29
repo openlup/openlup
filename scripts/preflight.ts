@@ -208,16 +208,16 @@ async function checkHostToolchain(fast: boolean): Promise<CheckResult> {
   const pins = readToolchainPins(process.cwd());
   const nodeError = toolchainVersionError("Node", pins.node, process.versions.node);
   if (nodeError) return { check, status: "FAIL", detail: nodeError };
-  let npm = "unavailable";
-  try {
-    const version = fast
-      ? await executeAsync(process.execPath, [carrierNpmCli("preflight -- --fast"), "--version"], { timeout: 5_000 })
-      : await executeAsync("npm", ["--version"], { timeout: 5_000 });
-    if (version.timedOut) npm = "unavailable (timed out after 5 s)";
-    else if (version.code === 0) npm = version.stdout.trim() || "unavailable (empty output)";
-    else if (version.code !== null) npm = `unavailable (exit status ${version.code})`;
-  } catch {
-    // Report the known pin and selection remedy even when the probe fails.
+  const version = fast
+    ? await executeAsync(process.execPath, [carrierNpmCli("preflight -- --fast"), "--version"], { timeout: 5_000 })
+    : await executeAsync("npm", ["--version"], { timeout: 5_000 });
+  const npm = version.stdout.trim();
+  if (version.timedOut || version.code !== 0 || !npm) {
+    let reason = "npm --version did not complete";
+    if (version.timedOut) reason = "timed out after 5 s";
+    else if (version.code === 0) reason = "empty output";
+    else if (version.code !== null) reason = `exit status ${version.code}`;
+    return { check, status: "FAIL", detail: `Could not determine the npm version (${reason}). Check that npm --version runs under the selected Node version.` };
   }
   const npmError = toolchainVersionError("npm", pins.npm, npm);
   return npmError ? { check, status: "FAIL", detail: npmError }

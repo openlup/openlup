@@ -65,23 +65,33 @@ describe("ci-vitest-shard", () => {
   it("refreshes registered file weights from hosted logs, keeping unmeasured weights and the slowest retry", () => {
     const log = [
       "shard (1/8)\tTest\t✓ ^[[43m node ^[[0m scripts/z.test.ts (2 tests | 1 skipped) ^[[33m350^[[2mms",
-      "✓ jsdom scripts/a.test.ts (1 test) 0ms",
-      "❯ node scripts/z.test.ts (2 tests | 1 failed) 950ms",
+      "✓ dom src/components/PaymentRepairStatus.test.tsx (2 tests) 800ms",
+      "✓ |dom| src/components/example.test.tsx (1 test) 0ms",
+      "❯ |node| scripts/z.test.ts (2 tests | 1 failed) 950ms",
       "✓ node scripts/z.test.ts (2 tests) 200ms",
       "  ✓ case name 100ms",
       "↓ node scripts/unmeasured.test.ts (1 test | 1 skipped)",
       "✓ node scripts/removed.test.ts (1 test) 99ms",
     ].join("\n");
-    const files = new Set(["scripts/z.test.ts", "scripts/a.test.ts", "scripts/unmeasured.test.ts"]);
+    const files = new Set(["scripts/z.test.ts", "src/components/PaymentRepairStatus.test.tsx", "src/components/example.test.tsx", "scripts/unmeasured.test.ts"]);
     const manifest = { defaultDurationMs: 18, durationsMs: {
       [digestKeyForPath("scripts/z.test.ts")]: 50, "scripts/unmeasured.test.ts": 55,
+      "src/components/PaymentRepairStatus.test.tsx": 50,
     } };
     const { measured, weights } = refreshShardWeights(log, manifest, files);
-    expect(measured).toBe(2);
+    expect(measured).toBe(3);
     expect(weights.durationsMs).toEqual({
-      "scripts/unmeasured.test.ts": 55, [digestKeyForPath("scripts/a.test.ts")]: 1, [digestKeyForPath("scripts/z.test.ts")]: 950,
+      "scripts/unmeasured.test.ts": 55, "src/components/PaymentRepairStatus.test.tsx": 800,
+      [digestKeyForPath("src/components/example.test.tsx")]: 1, [digestKeyForPath("scripts/z.test.ts")]: 950,
     });
     expect(() => refreshShardWeights(log, manifest, new Set())).toThrow("No root Vitest file timings");
+  });
+
+  it("refuses file timings from unknown projects even when the log has known project timings", () => {
+    const log = "✓ node scripts/example.test.ts (1 test) 100ms\n✓ |other| scripts/other.test.ts (1 test) 800ms";
+    const manifest = { defaultDurationMs: 18, durationsMs: {} };
+    const files = new Set(["scripts/example.test.ts", "scripts/other.test.ts"]);
+    expect(() => refreshShardWeights(log, manifest, files)).toThrow('Unrecognized Vitest project "other" in file timing for scripts/other.test.ts');
   });
 
   it("parses valid CLI arguments and refuses malformed invocations", () => {
