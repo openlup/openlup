@@ -230,6 +230,11 @@ const texts = {
       cause: "The page kept sending create requests, so the run stopped before it could exhaust the store's request quota.",
       fix: "Send one create per buyer action and stop retrying a create on its own.",
     },
+    replay: {
+      observed: (f) => `${f.at}: one buyer action sent ${f.count} repeats of a create under the same key; ${f.limit} is allowed.`,
+      cause: "The page kept repeating the same create, so the run stopped before the repeats could exhaust the store's request quota.",
+      fix: "Repeat a create under its key at most once per buyer action, then read the order's status instead.",
+    },
   } },
   outcome_failed: { part: "outcome_driver", causes: {
     rejected: {

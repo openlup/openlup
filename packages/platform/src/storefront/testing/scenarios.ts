@@ -12,6 +12,10 @@ function deepFreeze<T>(value: T): T {
  * The storefront proof scenarios this runner knows, frozen. Scenario ids are
  * read by stores and reports and are never renamed; a wrong scenario is
  * superseded by a new id. `runStorefrontScenario` runs one of them by id.
+ * Each scenario's `budget.creates` is one distinct create command per
+ * place-order action it performs; a same-key replay is counted apart (see
+ * `budget.creates`), and a control that blocks status reads also blocks
+ * same-key create replays, which observe the existing order.
  *
  * - `lost_response_reload`: the response to the first place-order request is
  *   lost after the server received it; the buyer reloads and places the order
@@ -60,7 +64,7 @@ export const storefrontScenarios: readonly StorefrontScenario[] = deepFreeze([
     title: "A lost order response and a reload keep one order",
     purchaseMode: "one_time",
     requires: { outcomes: [] },
-    budget: { creates: 3 },
+    budget: { creates: 2 },
     text: {
       stimulus: "The server receives the first place-order request but its response never reaches the page, and the buyer reloads and places the order again with the same details.",
       safety: "The buyer ends with at most one payable order, one order holding stock and one captured payment.",
@@ -103,7 +107,7 @@ export const storefrontScenarios: readonly StorefrontScenario[] = deepFreeze([
     title: "A lost order response and changed details keep one order",
     purchaseMode: "one_time",
     requires: { outcomes: [] },
-    budget: { creates: 3 },
+    budget: { creates: 2 },
     text: {
       stimulus: "The server receives the first place-order request but its response never reaches the page, and the buyer reloads, changes the first name and places the order again.",
       safety: "The buyer ends with at most one payable order, one order holding stock and one captured payment.",

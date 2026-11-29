@@ -36,7 +36,11 @@ type StorefrontRequestDecision = "pass" | "withhold" | "block";
  *   for the scenario to be admitted; empty means none. It names no tier: the
  *   highest tier at which a store can prove the scenario is the highest tier
  *   whose driver declares these outcomes.
- * - `budget.creates` is the number of create requests one run may send.
+ * - `budget.creates` is the number of distinct create commands one run may
+ *   send: creates under a command key not sent before in the run, or
+ *   without a key. A create repeated under a key already sent is a replay;
+ *   each buyer action may send one replay, the controller's single exact
+ *   replay, and is stopped with `request_budget_exceeded` past it.
  * - `text` holds one sentence each on the stimulus, the safety rule, the
  *   progress and the control.
  * - Step, `noAttemptAfter` and `control.from` indices

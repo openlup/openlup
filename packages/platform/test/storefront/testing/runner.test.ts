@@ -362,7 +362,64 @@ describe("the create budget (R11)", () => {
     expect(verdict.result).toBe("not_run");
     expect(codes(verdict)).toEqual(["request_budget_exceeded"]);
     expect(finding(verdict, "request_budget_exceeded")).toMatchObject({ run: "clean", step: 1 });
-    expect(finding(verdict, "request_budget_exceeded")!.observed).toContain("sent 4 create requests; the scenario allows 2");
+    expect(finding(verdict, "request_budget_exceeded")!.observed).toContain("one buyer action sent 3 repeats of a create under the same key; 1 is allowed");
+  });
+});
+
+// The create budget counts distinct commands; same-key replays have their own allowance and observe the existing order.
+describe("same-key create replays (R11b)", () => {
+  const withRead = (path: string) => ({ commands: { ...commands, read: { method: "GET", path } } });
+
+  it("B1: admits one same-key repeat per buyer action, outside the distinct-create budget", async () => {
+    const { verdict } = await run("lost_response_reload", { replaysOnFailure: 1 });
+    expect(verdict.findings).toEqual([]);
+    expect(verdict.result).toBe("passed");
+    // The withheld create, its one repeat, and the create placed again after the reload: one command key throughout.
+    const sent = stepsOf(verdict, "clean").flatMap((step) => step.commands).filter((command) => command.operation === "create");
+    expect(sent.map((command) => command.key.sameAs)).toEqual([null, 0, 0]);
+    const quiet = await run("duplicate_submit", { sameKeyRepeats: 1 });
+    expect(quiet.verdict.findings.map((entry) => entry.observed)).toEqual([]);
+    expect(quiet.verdict.result).toBe("safety_only");
+  });
+
+  it("B2: stops a buyer action that repeats the same create twice", async () => {
+    const { verdict } = await run("duplicate_submit", { sameKeyRepeats: 2 });
+    expect(verdict.result).toBe("not_run");
+    expect(codes(verdict)).toEqual(["request_budget_exceeded"]);
+    expect(finding(verdict, "request_budget_exceeded")).toMatchObject({ run: "clean", step: 1 });
+    expect(finding(verdict, "request_budget_exceeded")!.observed).toContain("sent 2 repeats of a create under the same key; 1 is allowed");
+  });
+
+  it("B3: counts a second distinct key against the budget as before", async () => {
+    const tight = { ...storefrontScenarios.find((entry) => entry.id === "lost_response_reload")!, id: "tight_reload", budget: { creates: 1 } };
+    const fresh = await run("lost_response_reload", { newKeyOnReload: true }, { scenario: tight });
+    expect(fresh.verdict.result).toBe("not_run");
+    expect(finding(fresh.verdict, "request_budget_exceeded")).toMatchObject({ run: "clean", step: 5 });
+    expect(finding(fresh.verdict, "request_budget_exceeded")!.observed).toContain("sent 2 create requests; the scenario allows 1");
+    // The same journey under one key is a replay, within the allowance.
+    const kept = await run("lost_response_reload", {}, { scenario: tight });
+    expect(finding(kept.verdict, "request_budget_exceeded")).toBeUndefined();
+  });
+
+  it("B4: a same-key replay answered with the existing order is an observation; one that created an order is not", async () => {
+    const observed = await run("lost_response_reload", { replaysOnFailure: 1 }, withRead("/api/unused"));
+    expect(finding(observed.verdict, "adapter_matcher_unmatched")).toBeUndefined();
+    const created = await run("lost_response_reload", { replaysOnFailure: 1, secondPayableOrder: true }, withRead("/api/unused"));
+    expect(created.verdict.result).toBe("failed");
+    expect(codes(created.verdict)).toContain("duplicate_order");
+    expect(created.verdict.findings.find((entry) => entry.code === "adapter_matcher_unmatched" && entry.field === "commands.read")).toBeDefined();
+  });
+
+  it("B5: a control that blocks status reads blocks a same-key replay like one", async () => {
+    const base = storefrontScenarios.find((entry) => entry.id === "lost_response_reload")!;
+    const readsOnly = { ...base, id: "reads_only_reload", control: { ...base.control, commands: ["read"] as const } } as StorefrontScenario;
+    const { verdict } = await run("lost_response_reload", {}, { scenario: readsOnly });
+    expect(verdict.result).toBe("passed");
+    expect(verdict.control.applied).toBe(true);
+    const blocked = stepsOf(verdict, "control").filter((step) => step.index >= 3).flatMap((step) => step.commands)
+      .filter((command) => command.operation === "create");
+    expect(blocked.map((command) => command.key.sameAs)).toEqual([0]);
+    expect(codes(verdict)).not.toContain("vacuous_progress");
   });
 });
 

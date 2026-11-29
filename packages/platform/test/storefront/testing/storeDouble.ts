@@ -41,6 +41,13 @@ export type StoreDoubleSwitches = {
   readonly navigateRejects?: boolean;
   /** The page resends its create three more times after each answer. */
   readonly resubmitLoop?: boolean;
+  /**
+   * A create that gets no answer is repeated under the same key, up to this many times, as the package controller does
+   * once; like the controller, the page keeps the command's key after the answer, so placing the order again replays it.
+   */
+  readonly replaysOnFailure?: number;
+  /** Every create is followed by this many repeats under the same key, answered or not. */
+  readonly sameKeyRepeats?: number;
   /** The place-order control stays enabled while a create is unanswered, but a second click reuses the key. */
   readonly noSubmitGuardSameKey?: boolean;
   /** Each new order records two payment attempts. */
@@ -319,11 +326,13 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
   const submit = async (key: string, click: number) => {
     let answer = await send("POST", "/api/orders", key, click);
     if (switches.resubmitLoop === true) for (let again = 0; again < 3; again += 1) answer = await send("POST", "/api/orders", key);
+    for (let again = 0; again < (switches.replaysOnFailure ?? 0) && answer === null; again += 1) answer = await send("POST", "/api/orders", key);
+    for (let again = 0; again < (switches.sameKeyRepeats ?? 0); again += 1) answer = await send("POST", "/api/orders", key);
     placing = false;
     if (answer !== null) {
       view = answer === "refused" ? "details_changed" : "awaiting_payment";
       storage.cached = true;
-      delete storage.key;
+      if (switches.replaysOnFailure === undefined) delete storage.key;
     }
   };
 
