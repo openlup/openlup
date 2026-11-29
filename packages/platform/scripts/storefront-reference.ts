@@ -66,9 +66,23 @@ function known<T>(value: T | undefined, what: string): T {
   return value;
 }
 
-const meaningOf = (map: Readonly<Record<string, string>>, value: string, what: string) => known(map[value], `meaning for the ${what} ${value}`);
+function nonEmptyMeaning(value: string | undefined, what: string): string {
+  const meaning = known(value, `meaning for ${what}`);
+  if (meaning.trim() === "") throw new Error(`storefront reference: the package data has an empty meaning for ${what}.`);
+  return meaning;
+}
 
-function scenariosPage(): string {
+const meaningOf = (map: Readonly<Record<string, string>>, value: string, what: string) => nonEmptyMeaning(map[value], `the ${what} ${value}`);
+
+type StorefrontReferenceInputs = {
+  readonly capabilities?: typeof storefrontCapabilities;
+  readonly verdictSource?: string;
+  readonly resultMeanings?: Readonly<Record<string, string>>;
+  readonly tierMeanings?: Readonly<Record<string, string>>;
+  readonly outcomeMeanings?: Readonly<Record<string, string>>;
+};
+
+function scenariosPage(outcomes: Readonly<Record<string, string>>): string {
   const scenarios = storefrontScenarios.map((scenario) => [
     `## ${code(scenario.id)}`,
     `${scenario.title}.`,
@@ -82,7 +96,7 @@ function scenariosPage(): string {
     scenario.requires.outcomes.length === 0
       ? "Required outcomes: none, so every run admits the scenario."
       : ["Required outcomes, each of which the run's outcome driver must declare for the scenario to be admitted:", "",
-        ...scenario.requires.outcomes.map((outcome) => `- ${code(outcome)}: ${meaningOf(outcomeMeanings, outcome, "outcome kind")}`)].join("\n"),
+        ...scenario.requires.outcomes.map((outcome) => `- ${code(outcome)}: ${meaningOf(outcomes, outcome, "outcome kind")}`)].join("\n"),
   ].join("\n\n"));
   return page("Storefront scenarios", [
     "The storefront proof scenarios that `runStorefrontScenario` from `@openlup/platform/storefront/testing` runs, in the order of `storefrontScenarios`. A scenario id is never renamed; a wrong scenario is superseded by a new id. Each run writes one [storefront verdict](storefront-verdict.md).",
@@ -118,13 +132,12 @@ function codeSection(findingCode: string): string {
   return [`### ${code(findingCode)}`, table(["Case", "Observed", "Cause", "Fix", "Part at fault", "Result when first"], rows)].join("\n\n");
 }
 
-function verdictPage(): string {
-  const source = readFileSync(VERDICT_SOURCE, "utf8");
+function verdictPage(source: string, results: Readonly<Record<string, string>>, tiers: Readonly<Record<string, string>>, outcomes: Readonly<Record<string, string>>): string {
   const unknown = findingTextKeys.map(([findingCode]) => findingCode).filter((findingCode) => !(knownFindingCodes as readonly string[]).includes(findingCode));
   if (unknown.length > 0) throw new Error(`storefront reference: ${unknown.join(", ")} has a finding text but is not a known finding code.`);
   const fields = storefrontVerdictFields(source).map((field) => {
     const [provenance] = known(storefrontVerdictProvenance[field.path], `provenance for the field ${field.path}`);
-    return [code(field.path), fieldType(field), field.doc, provenanceLabels[provenance]];
+    return [code(field.path), fieldType(field), nonEmptyMeaning(field.doc, `the field ${field.path}`), provenanceLabels[provenance]];
   });
   const meanings = (values: readonly string[], map: Readonly<Record<string, string>>, what: string) => values.map((value) => [code(value), meaningOf(map, value, what)]);
   return page("Storefront verdict", [
@@ -137,13 +150,13 @@ function verdictPage(): string {
     table(["Field", "Type", "Meaning", "Source"], fields),
     "## Results",
     "What each result of a storefront verdict means. A verdict's result is the result its first finding gives in judgement order, listed per finding code under [Finding codes](#finding-codes).",
-    table(["Result", "Meaning"], meanings(knownResults, resultMeanings, "result")),
+    table(["Result", "Meaning"], meanings(knownResults, results, "result")),
     "## Tiers",
     "The tier a run claims. The caller supplies it, and the runner does not verify it.",
-    table(["Tier", "Meaning"], meanings(knownTiers, tierMeanings, "tier")),
+    table(["Tier", "Meaning"], meanings(knownTiers, tiers, "tier")),
     "## Outcome kinds",
     "The outcomes an outcome driver can declare and produce. Each implies a payment attempt in the ledger after it is produced.",
-    table(["Outcome", "Meaning"], meanings(knownOutcomes, outcomeMeanings, "outcome kind")),
+    table(["Outcome", "Meaning"], meanings(knownOutcomes, outcomes, "outcome kind")),
     "## Finding codes",
     "Each finding code names the part at fault. A code with several cases gives the cause and fix of the case observed. The last column is the verdict's result when the finding is the first in judgement order. The observed texts, and a cause that depends on the run, show the run's facts as placeholders:",
     Object.entries(placeholderMeanings).map(([fact, meaning]) => `- ${String(placeholders[fact as keyof FindingFacts])}: ${meaning}.`).join("\n"),
@@ -151,11 +164,16 @@ function verdictPage(): string {
   ]);
 }
 
-function capabilitiesPage(): string {
+function capabilitiesPage(capabilities: typeof storefrontCapabilities): string {
   const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  for (const capability of capabilities) {
+    if (capability.level !== "supported" && capability.level !== "unsupported") {
+      throw new Error(`storefront reference: capability ${capability.id} has unsupported level ${capability.level}.`);
+    }
+  }
   const entry = (capability: (typeof storefrontCapabilities)[number]) => [
     `### ${code(capability.id)}`,
-    capability.level === "supported" ? `${capability.statement}.` : `Not yet: ${capability.statement}.`,
+    capability.level === "unsupported" ? `Not yet: ${capability.statement}.` : `${capability.statement}.`,
     table(["Part", "Text"], [
       ["Applies to", `${capability.appliesTo.text} (${code(capability.appliesTo.id)}).`],
       ...(capability.meanwhile === null ? [] : [["Meanwhile", capability.meanwhile]]),
@@ -163,21 +181,26 @@ function capabilitiesPage(): string {
       ["Level", code(capability.level)],
     ]),
   ].join("\n\n");
-  const supported = storefrontCapabilities.filter((capability) => capability.level === "supported").toSorted(byId);
-  const others = storefrontCapabilities.filter((capability) => capability.level !== "supported").toSorted(byId);
+  const supported = capabilities.filter((capability) => capability.level === "supported").toSorted(byId);
+  const unsupported = capabilities.filter((capability) => capability.level === "unsupported").toSorted(byId);
   return page("Storefront capabilities", [
     "The capabilities a selling store may need, from `storefrontCapabilities` in `@openlup/platform/lifecycle`, each with its level in this installed version: `supported` or `unsupported`. The set of levels is open, so a reader keeps a default branch for a level added later. A capability id is never renamed, and links to a capability use its id as the anchor on this page.",
     "A capability matters only to the stores its condition names. Closed by names who must act to make it supported.",
     "## What a store cannot build yet",
-    ...(others.length === 0 ? ["Every capability in this list is supported."] : others.map(entry)),
+    ...(unsupported.length === 0 ? ["Every capability in this list is supported."] : unsupported.map(entry)),
     "## What is supported",
     ...(supported.length === 0 ? ["No capability in this list is supported yet."] : supported.map(entry)),
   ]);
 }
 
 /** Every page this script owns, rendered from the built package. */
-export function renderStorefrontReference(): Readonly<Record<StorefrontReferencePage, string>> {
-  return { "storefront-scenarios.md": scenariosPage(), "storefront-verdict.md": verdictPage(), "storefront-capabilities.md": capabilitiesPage() };
+export function renderStorefrontReference(inputs: StorefrontReferenceInputs = {}): Readonly<Record<StorefrontReferencePage, string>> {
+  const outcomes = inputs.outcomeMeanings ?? outcomeMeanings;
+  return {
+    "storefront-scenarios.md": scenariosPage(outcomes),
+    "storefront-verdict.md": verdictPage(inputs.verdictSource ?? readFileSync(VERDICT_SOURCE, "utf8"), inputs.resultMeanings ?? resultMeanings, inputs.tierMeanings ?? tierMeanings, outcomes),
+    "storefront-capabilities.md": capabilitiesPage(inputs.capabilities ?? storefrontCapabilities),
+  };
 }
 
 /** Where a page is committed. */

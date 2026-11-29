@@ -3,9 +3,9 @@ import { describe, expect, it } from "vitest";
 import { renderStorefrontReference, storefrontReferencePages, storefrontReferencePath } from "../../../scripts/storefront-reference.js";
 import { storefrontVerdictFields } from "../../../scripts/storefront-verdict-fields.js";
 import { storefrontCapabilities } from "../../../src/lifecycle/storefrontCapabilities.js";
-import { knownFindingCodes, knownResults, knownTiers } from "../../../src/lifecycle/storefrontVerdictSchema.js";
+import { knownFindingCodes, knownResults, knownTiers, resultMeanings, tierMeanings } from "../../../src/lifecycle/storefrontVerdictSchema.js";
 import { findingTextKeys, partLabels } from "../../../src/storefront/testing/findings.js";
-import { knownOutcomes } from "../../../src/storefront/testing/outcomes.js";
+import { knownOutcomes, outcomeMeanings } from "../../../src/storefront/testing/outcomes.js";
 import { storefrontScenarios } from "../../../src/storefront/testing/scenarios.js";
 
 const rendered = renderStorefrontReference();
@@ -81,7 +81,9 @@ describe("generated storefront reference pages", () => {
     const verdict = rendered["storefront-verdict.md"];
     const top = sections(verdict, "##");
     expect(firstColumn(top.get("Fields")!)).toEqual(fields.map((field) => ticked(field.path)));
-    expect(rows(top.get("Fields")!).every(([, , meaning]) => meaning !== "")).toBe(true);
+    for (const [section, meaningIndex] of [["Fields", 2], ["Results", 1], ["Tiers", 1], ["Outcome kinds", 1]] as const) {
+      for (const row of rows(top.get(section)!)) expect(row[meaningIndex]?.trim(), `${section}: ${row[0]}`).toBeTruthy();
+    }
     expect(firstColumn(top.get("Results")!)).toEqual(knownResults.map(ticked));
     expect(firstColumn(top.get("Tiers")!)).toEqual(knownTiers.map(ticked));
     expect(firstColumn(top.get("Outcome kinds")!)).toEqual(knownOutcomes.map(ticked));
@@ -102,12 +104,38 @@ describe("generated storefront reference pages", () => {
     expect(rendered["storefront-capabilities.md"].toLowerCase()).not.toContain("cannot sell");
     for (const entry of storefrontCapabilities) {
       const section = capabilities.get(ticked(entry.id))!;
-      expect(section.trimStart().startsWith("Not yet: "), entry.id).toBe(entry.level !== "supported");
+      expect(["supported", "unsupported"], entry.id).toContain(entry.level);
+      expect(section.trimStart().startsWith("Not yet: "), entry.id).toBe(entry.level === "unsupported");
       expect(rows(section).find(([part]) => part === "Applies to")?.[1], entry.id).toMatch(/^Stores (?:that|whose) /u);
     }
     const [cannot, supported] = rendered["storefront-capabilities.md"].split("## What is supported");
     expect(cannot).toContain("## What a store cannot build yet");
     expect(supported).not.toContain("Not yet:");
+  });
+
+  it("refuses an open-set capability level outside the two levels this page can describe", () => {
+    const capability = storefrontCapabilities[0]!;
+    expect(() => renderStorefrontReference({ capabilities: [{ ...capability, level: "planned" }, ...storefrontCapabilities.slice(1)] }))
+      .toThrow(`storefront reference: capability ${capability.id} has unsupported level planned.`);
+  });
+
+  it("refuses a verdict field whose walker documentation is blank", () => {
+    const verdictSource = `/** A verdict fixture. */
+export type StorefrontVerdict = {
+  /**   */
+  formatVersion: 1;
+};`;
+    expect(() => renderStorefrontReference({ verdictSource }))
+      .toThrow("storefront reference: the package data has an empty meaning for the field formatVersion.");
+  });
+
+  it.each([
+    ["result", knownResults[0]!, { resultMeanings: { ...resultMeanings, [knownResults[0]!]: " \t " } }],
+    ["tier", knownTiers[0]!, { tierMeanings: { ...tierMeanings, [knownTiers[0]!]: " \t " } }],
+    ["outcome kind", knownOutcomes[0]!, { outcomeMeanings: { ...outcomeMeanings, [knownOutcomes[0]!]: " \t " } }],
+  ] as const)("refuses a blank %s meaning", (kind, id, inputs) => {
+    expect(() => renderStorefrontReference(inputs))
+      .toThrow(`storefront reference: the package data has an empty meaning for the ${kind} ${id}.`);
   });
 
   it("R7 keeps every lookup row that targets a storefront page pointing at a heading the committed page holds", () => {
