@@ -3978,6 +3978,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/scripts/storefront-reference.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/scripts/storefront-verdict-fields.ts",
       "class": "public-output"
     },
@@ -11871,6 +11875,10 @@
     },
     {
       "path": "packages/platform/test/storefront/testing/storeDouble.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/storefront/testing/storefrontReference.test.ts",
       "class": "public-output"
     },
     {

@@ -582,6 +582,7 @@
     "packages/platform/test/storefront/testing/scenarios.test.ts": 35,
     "packages/platform/test/storefront/testing/serialize.test.ts": 15,
     "packages/platform/test/storefront/testing/sourceScan.test.ts": 98,
+    "packages/platform/test/storefront/testing/storefrontReference.test.ts": 20,
     "packages/platform/test/storefront/testing/utcInstant.test.ts": 119,
     "packages/platform/test/storefront/types.test.ts": 3598,
     "packages/platform/test/subscriptions/activationEditWindow.test.ts": 12,
