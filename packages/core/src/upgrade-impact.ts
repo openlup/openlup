@@ -138,7 +138,7 @@ export type SqlAndSettingsDelta = {
   sqlAdded: string[];
   settingsDelta: ReleaseIndexSettingsDelta;
   railNote?: string;
-  portableAdvisories?: unknown;
+  portableAdvisories?: unknown[];
 };
 
 export type AnalyzeUpgradeImpactOptions = {
@@ -165,6 +165,7 @@ export type UpgradeImpactReport = {
   importedDomains: string[];
   wildcardReexports: WildcardReexport[];
   hiddenStarterEntriesCount: number;
+  hiddenDormantSubpathsCount: number;
   actionRequiredOnYourImports: ActionRequiredMatch[];
   freeFixesOnYourImports: FreeFixMatch[];
   newOptInInYourDomains: OptInOpportunity[];
@@ -881,17 +882,28 @@ function loadReleaseIndex(root: string, manifestPath?: string): { index: Release
   return { index: parseReleaseIndexDocument(readFileSync(candidate, "utf8"), "meta/release-index.json"), packages };
 }
 
-function loadPortableAdvisories(packages: readonly InstalledPackage[]): unknown | undefined {
+function loadPortableAdvisories(
+  packages: readonly InstalledPackage[],
+  from: string,
+  to: string,
+): unknown[] | undefined {
   const platform = packages.find((pkg) => pkg.name === "@openlup/platform");
   if (!platform) return undefined;
   const candidate = join(platform.root, "sql", "portable-advisories.json");
   const realRoot = realpathSync(platform.root);
   if (!isContainedRegularFile(platform.root, realRoot, candidate)) return undefined;
+  let parsed: unknown;
   try {
-    return JSON.parse(readFileSync(candidate, "utf8"));
+    parsed = JSON.parse(readFileSync(candidate, "utf8"));
   } catch {
     return undefined;
   }
+  if (!isRecord(parsed) || !Array.isArray(parsed.advisories)) return undefined;
+  return parsed.advisories.filter((advisory) => {
+    if (!isRecord(advisory) || typeof advisory.introducedIn !== "string") return false;
+    if (!SEMVER_PATTERN.test(advisory.introducedIn)) return false;
+    return compareSemver(advisory.introducedIn, from) > 0 && compareSemver(advisory.introducedIn, to) <= 0;
+  });
 }
 
 function resolveSubpathTypesEntrypoint(pkg: InstalledPackage, subpath: string): string | undefined {
@@ -1010,6 +1022,7 @@ export function analyzeUpgradeImpact(options: AnalyzeUpgradeImpactOptions): Upgr
   }
 
   let hiddenStarterEntriesCount = 0;
+  let hiddenDormantSubpathsCount = 0;
 
   for (const release of selectedReleases) {
     const docRef = `docs/guide/upgrade/v${release.version.replaceAll(".", "-")}.md`;
@@ -1176,6 +1189,8 @@ export function analyzeUpgradeImpact(options: AnalyzeUpgradeImpactOptions): Upgr
           inActiveDomain,
           docRef,
         });
+      } else {
+        hiddenDormantSubpathsCount++;
       }
     }
 
@@ -1241,7 +1256,7 @@ export function analyzeUpgradeImpact(options: AnalyzeUpgradeImpactOptions): Upgr
     }
   }
 
-  const portableAdvisories = loadPortableAdvisories(packages);
+  const portableAdvisories = loadPortableAdvisories(packages, options.from, to);
   const sqlAndSettingsDelta: SqlAndSettingsDelta = {
     sqlAdded,
     settingsDelta: {
@@ -1272,6 +1287,7 @@ export function analyzeUpgradeImpact(options: AnalyzeUpgradeImpactOptions): Upgr
     importedDomains,
     wildcardReexports: scan.wildcardReexports,
     hiddenStarterEntriesCount,
+    hiddenDormantSubpathsCount,
     actionRequiredOnYourImports: actionRequired,
     freeFixesOnYourImports: freeFixes,
     newOptInInYourDomains: optIn,
@@ -1294,6 +1310,9 @@ export function formatUpgradeImpactMarkdown(report: UpgradeImpactReport): string
   }
   if (report.excludeStarter && report.hiddenStarterEntriesCount > 0) {
     lines.push(`- **Starter entries hidden:** ${report.hiddenStarterEntriesCount}`);
+  }
+  if (!report.includeDormant && report.hiddenDormantSubpathsCount > 0) {
+    lines.push(`- **Dormant new-domain subpaths hidden:** ${report.hiddenDormantSubpathsCount} (re-run with \`--include-dormant\` to inspect)`);
   }
 
   lines.push("", "## 1. Action required on your imports", "");
@@ -1346,8 +1365,8 @@ export function formatUpgradeImpactMarkdown(report: UpgradeImpactReport): string
   if (report.sqlAndSettingsDelta.railNote) {
     lines.push(`- **Rail note:** ${report.sqlAndSettingsDelta.railNote}`);
   }
-  if (report.sqlAndSettingsDelta.portableAdvisories !== undefined) {
-    lines.push("- **Portable SQL advisories:** present in installed `@openlup/platform/sql/portable-advisories.json` (inspect JSON output for details).");
+  if (report.sqlAndSettingsDelta.portableAdvisories && report.sqlAndSettingsDelta.portableAdvisories.length > 0) {
+    lines.push(`- **Portable SQL advisories:** ${report.sqlAndSettingsDelta.portableAdvisories.length} advisory(ies) in this upgrade window from installed \`@openlup/platform/sql/portable-advisories.json\` (inspect JSON output for details).`);
   }
 
   return `${lines.join("\n")}\n`;

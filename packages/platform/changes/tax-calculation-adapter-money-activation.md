@@ -1,3 +1,7 @@
+---
+kind: action_required
+---
+
 ### Sealed adapter money for native tax calculations
 
 Install the updated native completion writer and its PostgreSQL migration before
