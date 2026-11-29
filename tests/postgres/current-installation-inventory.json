@@ -2,10 +2,14 @@
   "current": {
     "profiles": {
       "legacy": {
-        "count": 249,
-        "exactTailCount": 139,
-        "objectInventorySha256": "975e7d838dbfb389c118eefb72a79059555a88f587397d1cf2e9c6a30a6c0e63",
+        "count": 250,
+        "exactTailCount": 140,
+        "objectInventorySha256": "7cdc497b6ab1bc48d56b62fb1cdba7d73aa3b36da936d188f9593dd6b72e5efc",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129160016_payment_provider_attempt_closed_settlement.sql",
+            "sha256": "82cb06a2463257532d9a5188006b0c545966faf48eb6249469dda94f9606727e"
+          },
           {
             "file": "db/platform/migrations/20261129160015_catalog_publication_tax_assignments.sql",
             "sha256": "47c891961fd89817daea0152c191f20955c3c125d485fff40599949c8a2f83f0"
@@ -1005,10 +1009,14 @@
         ]
       },
       "bootstrap": {
-        "count": 255,
-        "exactTailCount": 140,
-        "objectInventorySha256": "30a398a5c824a7e4c7cf81c6d40928c98b5102a70b07c1af0f3906440888533e",
+        "count": 256,
+        "exactTailCount": 141,
+        "objectInventorySha256": "aa6a9d20b98041cf5dc4731e6a6927d9ef0d8d0abed170207143ce97a7ae4a4a",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129160016_payment_provider_attempt_closed_settlement.sql",
+            "sha256": "82cb06a2463257532d9a5188006b0c545966faf48eb6249469dda94f9606727e"
+          },
           {
             "file": "db/platform/migrations/20261129160015_catalog_publication_tax_assignments.sql",
             "sha256": "47c891961fd89817daea0152c191f20955c3c125d485fff40599949c8a2f83f0"
@@ -2032,10 +2040,14 @@
         ]
       },
       "separate": {
-        "count": 255,
-        "exactTailCount": 140,
-        "objectInventorySha256": "af62c7cc631ab0a45e99c86f519404176e5eb29131dc7f878c575ecf95f1d89b",
+        "count": 256,
+        "exactTailCount": 141,
+        "objectInventorySha256": "bdbe40b553f5b597a6d704d25a608624bd2e8b724bbe89ab90329d9f8eaf41c2",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129160016_payment_provider_attempt_closed_settlement.sql",
+            "sha256": "82cb06a2463257532d9a5188006b0c545966faf48eb6249469dda94f9606727e"
+          },
           {
             "file": "db/platform/migrations/20261129160015_catalog_publication_tax_assignments.sql",
             "sha256": "47c891961fd89817daea0152c191f20955c3c125d485fff40599949c8a2f83f0"
@@ -3059,10 +3071,14 @@
         ]
       },
       "admin-managed": {
-        "count": 253,
-        "exactTailCount": 139,
-        "objectInventorySha256": "f7a273c58f5c2a90b41cbc257353c702869901ad3203f3f64828d790aa3748b8",
+        "count": 254,
+        "exactTailCount": 140,
+        "objectInventorySha256": "b053e95ee8f58d047872e65dfca948ae4f7e51fb6c7056b14a3b6e1d5dff8265",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129160016_payment_provider_attempt_closed_settlement.sql",
+            "sha256": "82cb06a2463257532d9a5188006b0c545966faf48eb6249469dda94f9606727e"
+          },
           {
             "file": "db/platform/migrations/20261129160015_catalog_publication_tax_assignments.sql",
             "sha256": "47c891961fd89817daea0152c191f20955c3c125d485fff40599949c8a2f83f0"
@@ -4078,10 +4094,14 @@
         ]
       },
       "admin-operator": {
-        "count": 253,
-        "exactTailCount": 139,
-        "objectInventorySha256": "49b45f3bbc7c7452e02220a875cade9650d34f92c39724a35a61a0318e63d09b",
+        "count": 254,
+        "exactTailCount": 140,
+        "objectInventorySha256": "459f43b123e965b95979e8f3c3acb926dc1eaad9fcf441cdda5e0a03b5356f7d",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129160016_payment_provider_attempt_closed_settlement.sql",
+            "sha256": "82cb06a2463257532d9a5188006b0c545966faf48eb6249469dda94f9606727e"
+          },
           {
             "file": "db/platform/migrations/20261129160015_catalog_publication_tax_assignments.sql",
             "sha256": "47c891961fd89817daea0152c191f20955c3c125d485fff40599949c8a2f83f0"

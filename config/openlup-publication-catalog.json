@@ -9670,6 +9670,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/commerce/checkoutRuntimeFixtures.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/commerce/checkoutTestFixtures.ts",
       "class": "public-output"
     },
@@ -32003,6 +32007,10 @@
     },
     {
       "path": "tests/postgres/paymentMethodRuntime.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/paymentProviderAttemptRecordUpgrade.test.ts",
       "class": "public-output"
     },
     {

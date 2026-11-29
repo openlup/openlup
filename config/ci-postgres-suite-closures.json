@@ -884,6 +884,12 @@
       "tests/postgres/subscriptionLifecycleClosureFixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
+    "tests/postgres/paymentProviderAttemptRecordUpgrade.test.ts": [
+      "@starter",
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/subscriptionLifecycleClosureFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts"
+    ],
     "tests/postgres/paymentProviderProfiles.test.ts": [
       "@starter",
       "tests/postgres/fixtures/",

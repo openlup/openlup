@@ -69,10 +69,10 @@ export async function recordRenewalMethod(db:Db,f:{client:string;subscription:st
   'card_rail','card',`customer:${f.client}`,reference,null,'active',true,null,{},{}]);
 }
 export type Renewal=Awaited<ReturnType<typeof renewal>>;
-export async function prepareOriginal(pool:Db,f:Renewal) {
+export async function prepareOriginal(pool:Db,f:Renewal,acknowledge=true) {
  await call(pool,'fulfillment_reserve_subscription_renewal',[f.operation,f.token,900,AT]);
  const prepared=await call(pool,'commerce_prepare_subscription_renewal',[f.operation,f.token,AT]);
- await call(pool,'commerce_acknowledge_subscription_renewal_attempt',[f.operation,f.fingerprint,'original-ack',AT]);
+ if (acknowledge) await call(pool,'commerce_acknowledge_subscription_renewal_attempt',[f.operation,f.fingerprint,'original-ack',AT]);
  return prepared;
 }
 export function failure(sequence=0,at=AT,classification='temporary') {
