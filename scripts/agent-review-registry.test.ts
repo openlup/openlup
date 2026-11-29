@@ -445,7 +445,7 @@ describe('real Git coverage histories', () => {
       execFileSync('/usr/bin/git', ['-C', other, 'fast-import', '--quiet'], { input: blobs });
       const plain = (cwd: string) => execFileSync('/usr/bin/git', ['-C', cwd, 'diff', '--binary', '--no-renames', prior.candidate.head, f.git('rev-parse', 'HEAD')], { encoding: 'utf8' });
       expect(plain(other)).not.toBe(plain(f.cwd));
-      return { f, other, plain, session: await f.state() };
+      return { f, other, plain, prior, session: await f.state() };
     };
     it('derives the same recorded delta in both clones', async () => {
       const { f, other, session } = await repaired();
@@ -467,6 +467,34 @@ describe('real Git coverage histories', () => {
       await expect(validateEconomySession(other, await f.state())).rejects.toThrow('recorded coverage proof differs');
       session.candidate.coverage.delta = 'a'.repeat(64); session.history.findLast(event => event.type === 'prepare').candidate.coverage.delta = 'a'.repeat(64);
       await expect(validateEconomySession(f.cwd, session)).rejects.toThrow('recorded coverage proof differs');
+    }, 30_000);
+    it('rebuilds an abbreviated repair round by re-recording an advice-only FAIL as PASS', async () => {
+      const { f, other, plain, prior, session } = await repaired();
+      const statePath = join(f.scratch, 'agent-review/session.json');
+      const legacy = digest(plain(f.cwd));
+      session.candidate.coverage.delta = legacy;
+      session.history.at(-1).candidate.coverage.delta = legacy;
+      await writeFile(statePath, JSON.stringify(session));
+      const findings = [{ id: 'advice', summary: 'Optional clarification', material: false }];
+      await f.report({ ordinary: true, delta: legacy, findings });
+      const historic = await f.state();
+      const { report } = historic.history.at(-1);
+      report.verdict = 'FAIL';
+      await writeFile(statePath, JSON.stringify(historic));
+      await expect(f.cli('verify')).rejects.toThrow('1 independent PASS reports required');
+      await expect(validateEconomySession(other, historic)).rejects.toThrow('recorded coverage proof differs');
+
+      await writeFile(statePath, JSON.stringify(prior));
+      await f.cli('prepare', f.request);
+      const delta = (await f.state()).candidate.coverage.delta;
+      expect(delta).not.toBe(legacy);
+      await expect(f.report({ ...report, delta })).rejects.toThrow('a FAIL needs a material finding');
+      await expect(f.report({ ...report, delta, verdict: 'PASS' })).resolves.toBe(0);
+      const rebuilt = await f.state();
+      expect(rebuilt.history.slice(0, prior.history.length)).toEqual(prior.history);
+      expect(rebuilt.history.at(-1).report).toMatchObject({ verdict: 'PASS', delta, findings });
+      await expect(f.cli('verify')).resolves.toBe(0);
+      await expect(validateEconomySession(other, rebuilt)).resolves.toBeUndefined();
     }, 30_000);
   });
   it('requires full reports for a first protected candidate and excludes partial observations from full expiry', async () => {
