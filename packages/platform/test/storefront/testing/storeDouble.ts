@@ -115,6 +115,11 @@ export type StoreDoubleSwitches = {
    * tick when it lands. Place-order sends nothing while terms are not ticked.
    */
   readonly quoteOn?: "input" | "change";
+  /**
+   * `find`, `perform` and `fill` bounded at 1 ms or less do not see an anchor, even one in the page, as a Playwright
+   * wait that ends before its first look at the page does not: every lookup the runner makes needs a real bound.
+   */
+  readonly boundedWaits?: boolean;
 };
 
 /** Every outcome kind the double's driver can produce. */
@@ -385,6 +390,8 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
     return shown;
   };
   const nameOf = (target: Target) => "locator" in target ? options.locators?.[target.locator] ?? `missing:${target.locator}` : `${target.attribute}:${target.value}`;
+  /** With `boundedWaits`, a lookup bounded at 1 ms or less, which sees nothing. */
+  const unbounded = (timeoutMs: number) => switches.boundedWaits === true && timeoutMs <= 1;
   const measure = (shown: boolean) => ({ width: 120, height: 40, insideScrollArea: true, hidden: !shown, transparent: false, coveredAtCentre: false });
 
   const page: PageHandle = {
@@ -423,7 +430,7 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
       const name = nameOf(target);
       calls.push(`find ${name}`);
       findTimeouts.push([name, timeoutMs]);
-      const shown = present().get(name);
+      const shown = unbounded(timeoutMs) ? undefined : present().get(name);
       return shown === undefined ? null : measure(shown);
     },
     async anchors(locators = {}) {
@@ -438,10 +445,10 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
       }
       return [...names].sort();
     },
-    async perform(target) {
+    async perform(target, { timeoutMs }) {
       const name = nameOf(target);
       acted(`perform ${name}`);
-      if (present().get(name) !== true) return false;
+      if (unbounded(timeoutMs) || present().get(name) !== true) return false;
       focus(name);
       if (name === "action:proceed_to_checkout") {
         view = "checkout";
@@ -483,10 +490,10 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
       }
       return true;
     },
-    async fill(target, value) {
+    async fill(target, value, { timeoutMs }) {
       const name = nameOf(target);
       acted(`fill ${name}`);
-      if (present().get(name) === undefined) return false;
+      if (unbounded(timeoutMs) || present().get(name) === undefined) return false;
       focus(name);
       fields[name.slice("field:".length)] = value;
       if (typeof value === "string" && switches.quoteOn === "input") quote();

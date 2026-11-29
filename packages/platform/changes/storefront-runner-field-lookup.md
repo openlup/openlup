@@ -1,0 +1,3 @@
+- `@openlup/platform/storefront/testing`: `createPageHandle`'s `find`, `perform` and `fill` count a target attached when their bound ends as appeared, so `timeoutMs: 0` checks for an attached match instead of usually missing it; `perform` and `fill` then act within the same bound and reject with the page's timeout error when they cannot. After the e-mail field appears, the runner gives every other buyer field `quietMs` to appear. Runs on real pages now fill every field the form has, consent included, and a negated state is seen even with `quietMs: 0`; a verdict that was `not_run` because those fields stayed empty may change.
+
+Migration: none. Each buyer field a form does not have now costs up to `quietMs` per fill of the details; lower `quietMs` to shorten it.
