@@ -351,7 +351,7 @@ export async function installAccountMutations(
 export async function installAccountMutationsBeforeForward(
   manifest: CompleteManifest,
   forwardPath: string,
-  profile: "bootstrap" | "admin-managed",
+  profile: "legacy" | "bootstrap" | "admin-managed",
   label: string,
 ): Promise<AccountMutationsStore> {
   const prefix = structuredClone(manifest);
@@ -363,7 +363,8 @@ export async function installAccountMutationsBeforeForward(
   return withPlatformCatalog(prefix, async root => {
     const store = await installAccountMutations(profile, true, label, root);
     try {
-      if (profile === "bootstrap") prefix.qualified.objectInventorySha256.bootstrapMigrator.withRestore = store.inventory;
+      if (profile === "legacy") prefix.objectInventorySha256 = store.inventory;
+      else if (profile === "bootstrap") prefix.qualified.objectInventorySha256.bootstrapMigrator.withRestore = store.inventory;
       else prefix.qualifiedAdmin.objectInventorySha256.installerManaged = store.inventory;
       writeFileSync(join(root, "config/platform-migration-manifest.json"), JSON.stringify(prefix));
       const verifier = createInventoryRunner(store.migrator.options.connectionString!, store.migrator, store.installation, () => {}, root);

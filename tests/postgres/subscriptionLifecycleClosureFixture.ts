@@ -6,6 +6,7 @@ import { Pool, type PoolClient } from "pg";
 import { expect } from "vitest";
 import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
 import { createPostgresRenewalReservationPort } from "@openlup/platform/inventory";
+import { createPostgresPaymentWebhookControlPort, createPostgresProviderPaymentControlPort } from "@openlup/platform/payments";
 import {
   createNativeRenewalCodec, createPostgresRenewalSettlementPort, createSandboxRenewalPolicy,
   type SubscriptionQueryExecutor,
@@ -19,7 +20,7 @@ import { qualifiedPostgresStartupOptions, qualifiedAdminPostgresStartupOptions,
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer, waitForPostgresTcpReady } from "../helpers/postgresContainer.js";
 import { tryLeaseTemplateDatabase } from "../helpers/pgTemplateBroker.js";
 import { fixture } from "../helpers/fulfillmentNative.js";
-import { AT, call, failure, later, prepareOriginal, sandboxRenewal as renewal } from "./subscriptionNativeFixture.js";
+import { AT, call, failure, later, prepareOriginal, renewal as nativeRenewal, sandboxRenewal as renewal } from "./subscriptionNativeFixture.js";
 
 export const lifecycleForward = "db/platform/migrations/20261106100000_subscription_lifecycle_closure.sql";
 export const lifecycleProfiles = ["legacy", "qualified-v2", "qualified-admin"] as const;
@@ -195,17 +196,42 @@ export async function lifecycleSubject(owner: Pool) {
   await owner.query("INSERT INTO public.subscription_method_states(subscription_id,health_state) VALUES($1,'healthy')", [f.subscription]);
   return { ...f, actor };
 }
-export async function lifecycleDeclined(owner: Pool) {
-  const f = await renewal(owner), original = await prepareOriginal(owner, f);
+export async function lifecycleDeclined(owner: Pool, native?: { runtime: Pool; channel: string }) {
+  const f = native ? await nativeRenewal(owner, 10, 1, randomUUID(), true, native.channel) : await renewal(owner);
+  const original = await prepareOriginal(owner, f, !native);
   await owner.query("UPDATE public.subscriptions SET started_at='2026-01-01T00:00:00Z' WHERE id=$1", [f.subscription]);
-  await call(owner, "subscription_retry_apply_failure", [f.operation, `failure:${f.operation}`, failure()]);
+  const decline = native && await retainNativeDecline(native.runtime, native.channel, f, original);
+  if (!native) await call(owner, "subscription_retry_apply_failure", [f.operation, `failure:${f.operation}`, failure()]);
   const advanced = await call(owner, "subscription_retry_open_case", [f.operation, "failed", "/recover"]);
   await owner.query("INSERT INTO public.subscription_method_states(subscription_id,health_state) VALUES($1,'healthy')", [f.subscription]);
   const caseId = String(advanced.caseId), tokenHash = randomUUID().replaceAll("-", "").repeat(2);
   const expiresAt = (await owner.query("SELECT now()+interval '30 days' AS at")).rows[0].at.toISOString();
   await call(owner, "dunning_lifecycle_issue_recovery_token", [caseId, tokenHash, expiresAt]);
   const token = (await owner.query("SELECT id FROM public.commerce_checkout_recovery_tokens WHERE token_hash=$1", [tokenHash])).rows[0].id;
-  return { ...f, original, caseId, token, actor: randomUUID() };
+  return { ...f, original, caseId, token, actor: randomUUID(), ...(decline ? { decline } : {}) };
+}
+
+async function retainNativeDecline(runtime: Pool, channel: string, f: Awaited<ReturnType<typeof nativeRenewal>>,
+  original: Awaited<ReturnType<typeof prepareOriginal>>) {
+  const control = createPostgresProviderPaymentControlPort(runtime, truth);
+  const webhook = createPostgresPaymentWebhookControlPort(runtime, truth);
+  const { id: paymentIntentId } = await control.createIntent({ idempotencyKey: `intent:${f.operation}`, targetKind: "subscription_cycle",
+    orderId: original.orderId, subscriptionId: f.subscription, subscriptionCycleId: original.cycleId,
+    amountMinor: f.snapshot.totalAmountMinor, currency: "XXX", metadata: {}, channelKey: channel, at: AT });
+  expect(paymentIntentId).toBe(original.settlementIntentId);
+  const providerAttemptId = `synthetic-decline:${f.operation}`;
+  const prepared = { paymentIntentId, providerIdempotencyKey: `execute:${f.operation}`, providerRequestFingerprint: "f".repeat(64) };
+  const { paymentAttemptId } = await control.prepareProviderAttempt({ ...prepared, idempotencyKey: `prepare:${f.operation}`,
+    provider: channel, providerFlow: "off_session_payment", paymentMethodRef: "method-1", requestPayload: {} });
+  await control.finalizeProviderAttempt({ ...prepared, paymentAttemptId, idempotencyKey: `finalize:${f.operation}`,
+    providerAttemptId, providerSessionId: null, attemptStatus: "processing", nextActionKind: null, requestPayload: {}, responsePayload: { providerCall: true } });
+  await call(runtime, "commerce_acknowledge_subscription_renewal_attempt", [f.operation, f.fingerprint, providerAttemptId, AT]);
+  const { paymentEventId } = await webhook.ingestPaymentEvent({ provider: channel, providerEventId: `decline:${f.operation}`,
+    providerPaymentId: providerAttemptId, paymentIntentId, eventType: "payment.failed", amountMinor: null, currency: "XXX",
+    occurredAt: AT, rawPayload: { synthetic: true } });
+  await control.applyPaymentResult({ idempotencyKey: `decline-result:${f.operation}`, paymentIntentId, paymentEventId,
+    resultStatus: "failed", failureReason: "declined", failureClass: "soft_retryable", occurredAt: AT });
+  return { paymentEventId, paymentAttemptId };
 }
 export async function lifecycleRows(owner: Pool, omitReceipt = false) {
   const output: Record<string, unknown> = {};

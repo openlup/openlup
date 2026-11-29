@@ -10463,6 +10463,20 @@
         ],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "path": "db/platform/migrations/20261129160015_payment_provider_attempt_closed_settlement.sql",
+        "row": "payment-provider-attempt-closed-settlement",
+        "replacedFunctions": [
+          {
+            "signature": "public.payment_provider_attempt_record(text,uuid,text,text,text,text,text,jsonb,jsonb)",
+            "beforeSha256": "b294d2a99c708ced08a1e6e8c4fa87e59811882de7f33da8555673ad4e2c7856",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -15357,6 +15371,17 @@
           "signature": "public.subscriptions__read_renewal_occurrences_for_privacy(uuid,uuid)",
           "beforeSha256": null,
           "afterSha256": "384d20b560cc0229cb7e3a19cd305537357a04180ab33534494a51d63dc9a1eb"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261129160015_payment_provider_attempt_closed_settlement.sql",
+      "sha256": "82cb06a2463257532d9a5188006b0c545966faf48eb6249469dda94f9606727e",
+      "functions": [
+        {
+          "signature": "public.payment_provider_attempt_record(text,uuid,text,text,text,text,text,jsonb,jsonb)",
+          "beforeSha256": "b294d2a99c708ced08a1e6e8c4fa87e59811882de7f33da8555673ad4e2c7856",
+          "afterSha256": "84e6d27fb13736c0ab9624a24bdb7d67e79b24240b24b8d8b198b97a273b8dc4"
         }
       ]
     }
