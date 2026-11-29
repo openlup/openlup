@@ -257,8 +257,8 @@ export type StorefrontVerdict = {
     /** What the runner advises changing. */
     fix: string;
     /**
-     * The command that runs the scenario again, with each `{scenario}` written as the scenario id, as supplied
-     * by the caller; not verified, else `Run scenario <id> again with the same harness.`.
+     * The recheck text, with each `{scenario}` written as the scenario id, as supplied by the caller; not
+     * verified, else `Run scenario <id> again with the same harness.`.
      */
     recheck: string;
   }[];
