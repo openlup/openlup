@@ -652,6 +652,12 @@ describe("area preflight", () => {
 });
 
 describe("preflight report", () => {
+  const candidateReads = [
+    "git rev-parse --show-toplevel",
+    "git status --porcelain --untracked-files=all",
+    "git rev-parse HEAD HEAD^{tree}",
+  ];
+
   it("fails before probing npm when the Node major differs from the pin", async () => {
     const pins = toolchain.readToolchainPins(process.cwd());
     const [major] = process.versions.node.split(".").map(Number);
@@ -665,7 +671,7 @@ describe("preflight report", () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     expect(await main(now, ["--affected"])).toBe(1);
-    expect(calls).toEqual(["git rev-parse --show-toplevel"]);
+    expect(calls).toEqual(candidateReads);
     expect(log.mock.calls[0]?.[0]).toBe(`FAIL toolchain: Node requires major ${major + 1} (${pinnedNode}); found ${process.versions.node}. Run nvm install && nvm use.`);
   });
 
@@ -682,7 +688,7 @@ describe("preflight report", () => {
     });
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     expect(await main(now, ["--affected"])).toBe(1);
-    expect(calls).toEqual(["git rev-parse --show-toplevel", "npm --version"]);
+    expect(calls).toEqual([...candidateReads, "npm --version"]);
     expect(log.mock.calls[0]?.[0]).toContain(observed);
     expect(log.mock.calls[0]?.[0]).toContain(remedy);
     expect(log.mock.calls[1]?.[0]).toMatch(/^preflight: wall time [\d.]+ s total; toolchain [\d.]+ s$/u);
@@ -1069,12 +1075,17 @@ describe("preflight stamp", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  async function run(args: string[], { fail = false, dirty = false, moved = false } = {}) {
+  async function run(args: string[], { fail = false, dirty = false, moved = false, dirtyAtEnd = false,
+    runGit }: { fail?: boolean; dirty?: boolean; moved?: boolean; dirtyAtEnd?: boolean; runGit?: (...args: string[]) => string } = {}) {
     let snapshots = 0;
+    let statusReads = 0;
     mockChildProcesses((bin, args) => {
+      if (bin === "git" && runGit) return { status: 0, stdout: runGit(...(args ?? [])) };
       const call = `${bin} ${args?.join(" ")}`;
       if (call === "git rev-parse --show-toplevel") return { status: 0, stdout: root };
-      if (call === "git status --porcelain --untracked-files=all") return { status: 0, stdout: dirty ? " M input.txt\n" : "" };
+      if (call === "git status --porcelain --untracked-files=all") {
+        return { status: 0, stdout: dirty || (dirtyAtEnd && statusReads++ > 0) ? " M input.txt\n" : "" };
+      }
       if (call === "git rev-parse HEAD HEAD^{tree}") return { status: 0, stdout: `${moved && snapshots++ > 0 ? previous : head}\n${tree}\n` };
       if (call === "git rev-parse HEAD") return { status: 0, stdout: head };
       if (call === "git merge-base HEAD origin/main") return { status: 0, stdout: previous };
@@ -1082,7 +1093,7 @@ describe("preflight stamp", () => {
       if (bin === "gitleaks") return { status: null, error: Object.assign(new Error("missing"), { code: "ENOENT" }) };
       return { status: 0, stdout: "" };
     });
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const log = vi.spyOn(console, "log").mockImplementation(() => {}).mockClear();
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const exit = await main(now, args);
     return { exit, lines: log.mock.calls.map(([line]) => line) };
@@ -1108,18 +1119,59 @@ describe("preflight stamp", () => {
     else expect(readFileSync(path, "utf8")).toBe(bytes);
   });
 
-  it.each([{ dirty: true }, { moved: true }])("leaves a passing status without stamping an unverified tree (%j)", async (options) => {
+  it.each([
+    [{ dirty: true }, "could not verify a clean committed tree at the start"],
+    [{ dirtyAtEnd: true }, "could not verify a clean committed tree at the end"],
+    [{ moved: true }, "HEAD or tree changed during the run"],
+  ] as const)("warns and leaves a passing status without stamping an unverified tree (%j)", async (options, reason) => {
     const { exit, lines } = await run(["--affected"], options);
     expect(exit).toBe(0);
-    expect(lines.at(-1)).toMatch(/^preflight: wall time/u);
+    expect(lines.at(-1)).toContain(`WARN preflight stamp: ${reason}`);
     expect(existsSync(path)).toBe(false);
   });
 
-  it("preserves the passing status and output if the stamp cannot be written", async () => {
-    writeFileSync(join(root, ".context"), "blocked");
-    const { exit, lines } = await run([]);
+  it("does not stamp a different head checked out while npm --version is pending", async () => {
+    const runGit = (...args: string[]) => execFileSync("git", [
+      "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false",
+      "-c", "core.hooksPath=/dev/null", ...args,
+    ], { cwd: root, encoding: "utf8", env: localFixtureEnvironment() });
+    runGit("init", "-q", "-b", "main");
+    runGit("add", ".nvmrc", "package.json");
+    runGit("commit", "-qm", "Pin the installed toolchain");
+    const startingHead = runGit("rev-parse", "HEAD").trim();
+    runGit("update-ref", "refs/remotes/origin/main", startingHead);
+    const wrongMajor = Number(process.versions.node.split(".")[0]) + 1;
+    writeFileSync(join(root, ".nvmrc"), `${wrongMajor}.0.0\n`);
+    runGit("commit", "-qam", "Change the required Node major");
+    const changedHead = runGit("rev-parse", "HEAD").trim();
+    runGit("checkout", "-q", "--detach", startingHead);
+
+    const pending = run(["--affected"], { runGit });
+    expect(vi.mocked(spawn).mock.calls.map(([bin, args]) => [bin, args])).toEqual([["npm", ["--version"]]]);
+    runGit("checkout", "-q", "--detach", changedHead);
+    const { exit, lines } = await pending;
     expect(exit).toBe(0);
-    expect(lines.at(-1)).toMatch(/^preflight: wall time/u);
+    expect(lines.at(-1)).toContain("WARN preflight stamp: HEAD or tree changed during the run");
+    expect(existsSync(path)).toBe(false);
+
+    const heldAtChangedHead = await run(["--affected"], { runGit });
+    expect(heldAtChangedHead.exit).toBe(1);
+    expect(heldAtChangedHead.lines).toContainEqual(expect.stringContaining(`FAIL toolchain: Node requires major ${wrongMajor}`));
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it.each(["stamp directory", "parent file"])("warns with the path and filesystem error if a %s obstructs the write", async (obstruction) => {
+    const directory = join(root, ".context/scratch/preflight");
+    if (obstruction === "stamp directory") mkdirSync(path, { recursive: true });
+    else {
+      mkdirSync(join(root, ".context/scratch"), { recursive: true });
+      writeFileSync(directory, "blocked");
+    }
+    const { exit, lines } = await run(["--affected"]);
+    expect(exit).toBe(0);
+    expect(lines.at(-1)).toContain("WARN preflight stamp: could not write");
+    expect(lines.at(-1)).toContain(stamp);
+    expect(lines.at(-1)).toMatch(/EISDIR|EEXIST|ENOTDIR/u);
   });
 
   it("does not stamp a passing area run", async () => {

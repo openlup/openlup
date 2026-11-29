@@ -58,6 +58,22 @@ describe('passing preflight before prepare', () => {
     await expect(readFile(f.statePath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it.each([
+    ['stamp directory', 'expected a regular file'],
+    ['parent file', 'ENOTDIR'],
+  ])('identifies the path to restore when a %s obstructs the stamp', async (obstruction, cause) => {
+    const f = await prepareFixture();
+    const directory = join(f.scratch, 'preflight');
+    const path = join(directory, 'last-pass.json');
+    if (obstruction === 'stamp directory') await mkdir(path, { recursive: true });
+    else await writeFile(directory, 'blocked');
+    const refusal = f.prepare();
+    await expect(refusal).rejects.toThrow(`Cannot read preflight stamp ${path}`);
+    await expect(refusal).rejects.toThrow(cause);
+    await expect(refusal).rejects.toThrow(`Restore ${directory} as a writable directory`);
+    await expect(readFile(f.statePath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('matches the reviewed tree after a message-only commit and a disjoint main move', async () => {
     const f = await prepareFixture();
     await f.stamp();

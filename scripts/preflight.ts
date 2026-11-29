@@ -1106,13 +1106,13 @@ async function areaPreflight(started: number, timings: CheckTiming[], toolchain:
 }
 
 type PreflightMode = "affected" | "full";
-type PreflightHead = { head: string; tree: string };
+type PreflightHead = { head: string; tree: string; clean: boolean };
 
-function cleanPreflightHead(): PreflightHead | undefined {
+function readPreflightHead(): PreflightHead | undefined {
   try {
-    if (git(["status", "--porcelain", "--untracked-files=all"], "stdout").trim()) return;
+    const clean = !git(["status", "--porcelain", "--untracked-files=all"], "stdout").trim();
     const [head, tree] = git(["rev-parse", "HEAD", "HEAD^{tree}"], "stdout").trim().split("\n");
-    if (head && tree) return { head, tree };
+    if (head && tree) return { head, tree, clean };
   } catch { /* A pass can only certify a known committed tree. */ }
 }
 
@@ -1127,19 +1127,29 @@ function updatePreflightStamp(root: string, passed: boolean, mode?: PreflightMod
       if (previous?.head === head) rmSync(path, { force: true });
       return;
     }
-    if (!mode || !candidate) return;
-    const current = cleanPreflightHead();
-    if (current?.head !== candidate.head || current.tree !== candidate.tree) return;
+    if (!mode) return;
+    const current = readPreflightHead();
+    if (!candidate?.clean || !current?.clean) {
+      print({ check: "preflight stamp", status: "WARN", detail: `could not verify a clean committed tree at the ${candidate?.clean ? "end" : "start"} of the run. Rerun preflight from a clean checkout.` });
+      return;
+    }
+    const { head, tree } = candidate;
+    if (current.head !== head || current.tree !== tree) {
+      print({ check: "preflight stamp", status: "WARN", detail: "HEAD or tree changed during the run. Rerun preflight for the current head." });
+      return;
+    }
     mkdirSync(dirname(path), { recursive: true });
     const temporary = `${path}.${randomUUID()}.tmp`;
     try {
-      writeFileSync(temporary, `${JSON.stringify({ ...candidate, mode, at: new Date().toISOString() })}\n`, { flag: "wx" });
+      writeFileSync(temporary, `${JSON.stringify({ head, tree, mode, at: new Date().toISOString() })}\n`, { flag: "wx" });
       renameSync(temporary, path);
     } finally {
       rmSync(temporary, { force: true });
     }
     console.log(`preflight: wrote ${stamp}`);
-  } catch { /* Local stamp bookkeeping preserves the check result and output. */ }
+  } catch (error) {
+    if (passed) print({ check: "preflight stamp", status: "WARN", detail: `could not write ${path} (${(error as Error).message}). Restore access to the stamp path and rerun preflight.` });
+  }
 }
 
 export async function main(now: Date, args: readonly string[] = []): Promise<number> {
@@ -1160,6 +1170,7 @@ export async function main(now: Date, args: readonly string[] = []): Promise<num
   try {
     process.chdir(git(["rev-parse", "--show-toplevel"], "stdout").trim());
     root = process.cwd();
+    if (mode) candidate = readPreflightHead();
     const host = await runTimedCheck("toolchain", () => checkHostToolchain(fast));
     const toolchain = host.outcome[0]!;
     print(toolchain);
@@ -1173,7 +1184,6 @@ export async function main(now: Date, args: readonly string[] = []): Promise<num
       exit = await (fast ? fastPreflight(now, started, timings) : areaPreflight(started, timings, toolchain));
       return exit;
     }
-    candidate = cleanPreflightHead();
     const fork = readForkChanges();
     if ("error" in fork) {
       print(fork.error);

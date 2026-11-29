@@ -1,8 +1,8 @@
 // Local Git and state adapters for native supervisor process evidence.
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, open, rename, rm, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { mkdir, open, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
@@ -1015,7 +1015,16 @@ async function boundedJson(path, limit = 1024 * 1024) {
   } finally { await handle.close(); }
 }
 async function requirePassingPreflight(cwd, tree) {
-  const stamp = await boundedJson(join(cwd, '.context', 'scratch', 'preflight', 'last-pass.json'), 4096).catch(() => null);
+  const path = join(cwd, '.context', 'scratch', 'preflight', 'last-pass.json');
+  let stamp;
+  try {
+    if (!(await stat(path)).isFile()) throw new Error('expected a regular file');
+    stamp = await boundedJson(path, 4096);
+  } catch (error) {
+    if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) {
+      throw new Error(`Cannot read preflight stamp ${path} (${error.message}). Restore ${dirname(path)} as a writable directory and remove or repair the stamp, then rerun preflight.`);
+    }
+  }
   demand(stamp?.tree === tree, 'preflight has not passed for this tree. Run npm run preflight -- --affected from a clean checkout of the head, then retry prepare.');
 }
 async function saveState(path, state) {
