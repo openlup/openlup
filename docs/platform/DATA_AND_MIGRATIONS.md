@@ -242,8 +242,11 @@ Frozen historical record (2026-11-13) archived in [Data and migrations evidence]
 `public.subscription_read_frozen_renewal_generation(uuid,uuid)` reads the original UTC anchor
 and frozen agreement by operation and commercial generation. Existing operations use their
 row UUID for both coordinates. The [projection contract](../../tests/postgres/subscriptionPublicRenewalFixture.ts)
-pins the exact keys, types and optional members. Unavailable scalar fields and singular
-objects are null. A missing required line member makes `lines` null, and missing retained
+pins the exact keys, types and optional members. The
+[upgrade recovery witness](../../tests/postgres/subscriptionPublicRenewalUpgradeRecovery.test.ts)
+checks the projection across takeover, late delivery and migration of occupied roots.
+Unavailable scalar fields and singular objects are null.
+A missing required line member makes `lines` null, and missing retained
 line provenance yields an empty array. The roster requires the stored acceptance fingerprint
 to match the operation fingerprint. `cycleNumber` is the persisted operation counter as a
 JSON string. Only line unit amount, flat shipping and free shipping threshold are JSON

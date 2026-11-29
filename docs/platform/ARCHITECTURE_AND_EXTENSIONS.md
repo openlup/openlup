@@ -2295,9 +2295,13 @@ database restart and fresh processes. Purchase composition inputs remain fixture
 until the joined checkout/payment proof. Matching succeeded or refused terminal
 history now replays before due eligibility, including after cancellation; changed
 identity, fingerprint or frozen input still refuses. Cancellation never admits
-new or nonterminal work. The [public renewal witness](../../tests/postgres/subscriptionPublicRenewal.test.ts)
+new or nonterminal work. The [public renewal replay witness](../../tests/postgres/subscriptionPublicRenewal.test.ts)
 checks zero-write terminal replay, actual unhealthy-method repair, exhaustion,
 stock wait and whole-day payment lateness using genuinely past schedules.
+The [upgrade admission witness](../../tests/postgres/subscriptionPublicRenewalUpgradeAdmission.test.ts)
+checks concurrent claims, accepted edits and delivery during cohort capture.
+The [upgrade recovery witness](../../tests/postgres/subscriptionPublicRenewalUpgradeRecovery.test.ts)
+checks provider-attempt reconciliation, retry handoffs and frozen-generation readback.
 
 The hosted failure port now carries applied-transition attribution end to end:
 `applyFailedResult` returns optional nullable `paymentAttemptId` and

@@ -1111,6 +1111,25 @@
       "packages/core/docs/guide/upgrade/v1-4-0.md",
       "tests/postgres/subscriptionNativeFixture.ts",
       "tests/postgres/subscriptionPublicRenewal.worker.mjs",
+      "tests/postgres/subscriptionPublicRenewalCases.ts",
+      "tests/postgres/subscriptionPublicRenewalFixture.ts",
+      "tests/postgres/subscriptionStockWaitCases.ts"
+    ],
+    "tests/postgres/subscriptionPublicRenewalUpgradeAdmission.test.ts": [
+      "@src",
+      "packages/core/docs/guide/upgrade/database-migrations.md",
+      "tests/postgres/subscriptionNativeFixture.ts",
+      "tests/postgres/subscriptionPublicRenewal.worker.mjs",
+      "tests/postgres/subscriptionPublicRenewalCases.ts",
+      "tests/postgres/subscriptionPublicRenewalFixture.ts",
+      "tests/postgres/subscriptionStockWaitCases.ts"
+    ],
+    "tests/postgres/subscriptionPublicRenewalUpgradeRecovery.test.ts": [
+      "@src",
+      "packages/core/docs/guide/upgrade/database-migrations.md",
+      "tests/postgres/subscriptionNativeFixture.ts",
+      "tests/postgres/subscriptionPublicRenewal.worker.mjs",
+      "tests/postgres/subscriptionPublicRenewalCases.ts",
       "tests/postgres/subscriptionPublicRenewalFixture.ts",
       "tests/postgres/subscriptionStockWaitCases.ts"
     ],
