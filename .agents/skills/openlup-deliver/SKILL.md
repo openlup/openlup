@@ -12,7 +12,7 @@ description: Use when writing, checking, or handing off a repository contributio
    Use the applicable owner for a setting or an adopter-code contribution.
    [Specification](../../../docs/platform/contributing/delivery.md#write-a-change-specification) · [Add a setting](../../../CONTRIBUTING.md#add-a-setting) · [Contribute existing adopter code, then refactor](../../../CONTRIBUTING.md#contribute-existing-adopter-code-then-refactor)
 3. Before review, check the candidate against the task record.
-   - Map every case in each matrix or table in the specification to a named test before reporting done.
+   - Map each case of the specification's matrices to the witness the specification names (a test, command or procedure).
    - Run `npm run test:hosted -- <test-files>` for root tests. Check that each
      changed branch has evidence, including refusal and replay where applicable.
      [Test scope](../../../CONTRIBUTING.md#test-scope-and-diagnostics)
@@ -24,24 +24,25 @@ description: Use when writing, checking, or handing off a repository contributio
      Use `git diff --numstat <base>` to reconcile the actual size with the estimate.
      [Parity and size](../../../docs/platform/contributing/delivery.md#changes-that-cross-a-contract-boundary)
 4. Run `npx --no -- ast-grep scan --error=no-suppress-all --error=unused-suppression`
-   after edits and `npm run lint` before committing. Run
-   `npm run preflight -- --affected` before review. Require exit zero, act on
+   after edits and `npm run lint` before committing.
+   [Contribution checks](../../../CONTRIBUTING.md#contribution-checks)
+5. Run `git commit --signoff`, then run `npm run preflight -- --affected` once
+   on the final committed HEAD as the blocking gate before push and prepare.
+   After a fix, rerun it once on the new HEAD. Require exit zero, act on
    `FAIL <check>` and its indented diagnostics, and explain each `WARN` in the
    task record. Report the total and longest check from `preflight: wall time`.
-   [Contribution checks](../../../CONTRIBUTING.md#contribution-checks) · [Run and inspect](../../../docs/platform/contributing/testing.md#run-and-inspect)
-5. Run `git commit --signoff`.
-   Run `npm run preflight -- --affected` on the final committed HEAD. After any fix, rerun it once on the new HEAD.
    Within submission authority, run
    `npm run pr:open -- create --title "$TITLE" --body-file "$TASK_RECORD"`
-   to push and open a draft, then `npm run pr:open -- ready "$PR"` when review starts.
-   [Delivery sequence](../../../CONTRIBUTING.md#deliver-a-change) · [PR commands](../../../docs/platform/contributing/delivery.md#agent-coordination-harness)
+   to push and open a draft. Promote it when review starts, or immediately for CI-only changes (reviewer floor zero).
+   Use `npm run pr:open -- ready "$PR" --skip-preflight --reason "Affected preflight passed on this HEAD"` after the gate passes on that same HEAD.
+   [Delivery sequence](../../../CONTRIBUTING.md#deliver-a-change) · [Run and inspect](../../../docs/platform/contributing/testing.md#run-and-inspect) · [PR commands](../../../docs/platform/contributing/delivery.md#agent-coordination-harness) · [Ready options](../../../scripts/harness/pr-open.mjs)
 6. Use the native review commands with the approved intent and confirmed reports.
    [Native review and accountability](../../../docs/platform/contributing/delivery.md#native-review-and-accountability)
 
    ```sh
    node scripts/agent-review-session.mjs prepare .context/scratch/agent-review/intent.json
    node scripts/agent-review-session.mjs status --explain
-   node scripts/agent-review-session.mjs record report.json
+   node scripts/agent-review-session.mjs record .context/scratch/agent-review/report.json
    node scripts/agent-review-session.mjs verify
    node scripts/agent-review-session.mjs receipt "$PR"
    ```

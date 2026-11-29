@@ -13,7 +13,8 @@ description: Use when independently reviewing a prepared repository change or ch
 2. Use `git diff <base> <head>` for full scope. When `coverage.ordinaryAllowed`
    permits a repair delta, diff from `coverage.cumulativeFrom` or the prior
    candidate in the brief. Check each `openFindings` item and record its closure.
-   When challenging a specification or reviewing a spec-driven change, check that each requirement can be enforced by a mechanism the repository allows, such as admission rules. Record any unenforceable requirement as a material spec finding.
+   When challenging a specification before implementation, check that each requirement can be enforced by a mechanism the repository allows, such as admission rules. Record any unenforceable requirement as a material spec finding.
+   In code review, treat an unenforceable requirement from an out-of-tree brief or specification as advice.
    Follow the full-review conditions and reviewer floor in the delivery rules.
    [Repair and review scope](../../../CONTRIBUTING.md#deliver-a-change)
 3. If the change touches money or subscriptions, trace the affected boundary
@@ -21,7 +22,7 @@ description: Use when independently reviewing a prepared repository change or ch
    invariant, idempotency and replay where applicable. Inspect success and
    refusal evidence against real PostgreSQL for changed durable behavior.
    [Risk tiers](../../../CONTRIBUTING.md#deliver-a-change) · [Boundary review](../../../docs/platform/contributing/delivery.md#changes-that-cross-a-contract-boundary) · [Subscription invariant](../../../AGENTS.md#architecture-rules) · [Database proof](../../../docs/platform/contributing/testing.md#separate-db-package-and-coverage-proof)
-4. Return a report for `node scripts/agent-review-session.mjs record report.json`.
+4. Return a report for `node scripts/agent-review-session.mjs record .context/scratch/agent-review/report.json`.
    Use `FAIL` only with a material finding. Give each finding a stable `id`
    and put `file:line`, the failing behavior and criterion, and the reproducing
    input or failing proof in `summary`. Use `PASS` for advice-only reports and
