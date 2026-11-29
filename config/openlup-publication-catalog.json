@@ -32102,7 +32102,19 @@
       "class": "public-output"
     },
     {
-      "path": "tests/postgres/privacyRequiredContributorsMounted.test.ts",
+      "path": "tests/postgres/privacyRequiredContributorsMounted.fixture.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/privacyRequiredContributorsMountedCutover.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/privacyRequiredContributorsMountedOccurrenceRuntime.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/privacyRequiredContributorsMountedOccurrenceUpgrade.test.ts",
       "class": "public-output"
     },
     {

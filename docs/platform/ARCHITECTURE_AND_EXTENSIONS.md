@@ -159,6 +159,8 @@ Direct and managed mounts retain the observed admin-mutation wrapper, including
 supplied handlers, with preflight after policy and a handler-level authority
 check. Settings imports only contracts/client code and keeps readback in
 subject/session-keyed memory.
+The [mounted cutover witness](../../tests/postgres/privacyRequiredContributorsMountedCutover.test.ts)
+exercises route admission, receipt reconciliation, and rollback.
 
 The direct operator store redeems invitations and challenges in one transaction.
 Reference defaults and caller-composed routes use the admin-mutation wrapper and
