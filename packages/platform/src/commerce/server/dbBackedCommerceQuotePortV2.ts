@@ -184,9 +184,10 @@ async function freshPin(deps: DbBackedCommerceQuotePortV2Deps, owner: QuoteOwner
   }
   const tax = deps.exclusive;
   if (!tax) throw infrastructure("/taxEvidence", new Error("Missing scoped tax binding"));
-  const result = planInput.listBasis === "exclusive" ? await dependency("/plan", async () => {
-    const published = tax.publishedTaxClasses;
-    if (!published) return;
+  let published: ExclusiveBinding["publishedTaxClasses"];
+  try { published = planInput.listBasis === "exclusive" ? tax.publishedTaxClasses : undefined; }
+  catch (cause) { throw infrastructure("/plan", cause); }
+  const result = published ? await dependency("/plan", async () => {
     const codes = Object.freeze([...new Set(planned.lines.map(line => line.sku))]);
     const { skuIdsByCode, expectedSelectionDigest } = await published.readSelection(owner, request, codes);
     const ids = new Map(skuIdsByCode);

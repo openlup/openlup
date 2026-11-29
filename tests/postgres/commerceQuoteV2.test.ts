@@ -796,6 +796,32 @@ it.each(["absent", "empty", "required"] as const)("unifies %s installed coverage
   expect(f.taxInputs).toHaveLength(0);
 });
 
+it.each(["exclusive", "inclusive"] as const)("R6B-1 pins the original %s evidence before the queued update", async basis => {
+  const f = await installed({ basis, units: [120] });
+  let coverage = f.coverage ?? null;
+  const readCoverage = vi.fn(async () => coverage);
+  f.deps.exclusive!.readCoverage = readCoverage;
+  const rate = f.now.fallbackRate;
+  const port = createDbBackedCommerceQuotePortV2({
+    ...f.deps,
+    async readLimits(rail) {
+      const limits = await bindCommerceMoneyLimitsV2Reader(f.deps.runtime, rail)();
+      queueMicrotask(() => queueMicrotask(() => queueMicrotask(() => {
+        coverage = null;
+        f.now.fallbackRate = 0;
+      })));
+      return limits;
+    },
+  });
+
+  expect(quote(await port.createQuote(f.owner, f.request)).amountBasis).toBe(basis);
+  expect(f.now.fallbackRate).toBe(0);
+  expect(readCoverage).toHaveBeenCalledTimes(basis === "exclusive" ? 1 : 0);
+  expect(await row(f)).toMatchObject({ state: "terminal", pin: basis === "exclusive"
+    ? { kind: "tax_calculation", coverage: { revision: "revision-a" } }
+    : { kind: "fiscal_profile", composition: { fiscal: { facts: { vatRateBps: rate } } } } });
+});
+
 it("recovers the exact original bytes and key after live inputs change", async () => {
   const f = await installed({ basis: "exclusive", vector: 1745 });
   f.now.throwTax = true;
