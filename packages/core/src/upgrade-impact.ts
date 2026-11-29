@@ -884,7 +884,6 @@ function loadReleaseIndex(root: string, manifestPath?: string): { index: Release
 
 function loadPortableAdvisories(
   packages: readonly InstalledPackage[],
-  hops: readonly string[],
   from: string,
   to: string,
 ): unknown[] | undefined {
@@ -900,7 +899,6 @@ function loadPortableAdvisories(
     return undefined;
   }
   if (!isRecord(parsed) || !Array.isArray(parsed.advisories)) return undefined;
-  if (hops.length === 0) return [];
   return parsed.advisories.filter((advisory) => {
     if (!isRecord(advisory) || typeof advisory.introducedIn !== "string") return false;
     if (!SEMVER_PATTERN.test(advisory.introducedIn)) return false;
@@ -1258,7 +1256,7 @@ export function analyzeUpgradeImpact(options: AnalyzeUpgradeImpactOptions): Upgr
     }
   }
 
-  const portableAdvisories = loadPortableAdvisories(packages, hops, options.from, to);
+  const portableAdvisories = loadPortableAdvisories(packages, options.from, to);
   const sqlAndSettingsDelta: SqlAndSettingsDelta = {
     sqlAdded,
     settingsDelta: {

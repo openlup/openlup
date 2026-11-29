@@ -413,6 +413,27 @@ describe("analyzeUpgradeImpact", () => {
       { id: "adv-140", introducedIn: "1.4.0", summary: "1.4.0 advisory" },
       { id: "adv-150", introducedIn: "1.5.0", summary: "1.5.0 advisory" },
     ]);
+
+    // When from < to has no matching index hops (missingIntermediateHops=true), advisories in (from, to] are still surfaced.
+    const missingHopRoot = createAppFixture({
+      coreVersion: "1.4.0",
+      platformVersion: "1.4.0",
+      releaseIndex: multiHopIndex,
+      portableAdvisories: {
+        schemaVersion: 1,
+        advisories: [
+          { id: "adv-140", introducedIn: "1.4.0", summary: "1.4.0 advisory" },
+          { id: "adv-150", introducedIn: "1.5.0", summary: "1.5.0 advisory" },
+        ],
+      },
+    });
+    writeAppFile(missingHopRoot, "src/index.ts", 'import { resolveShippingRate } from "@openlup/platform/shipping";\n');
+    const missingHopsReport = analyzeUpgradeImpact({ root: missingHopRoot, from: "1.4.0", to: "1.5.0" });
+    expect(missingHopsReport.hops).toEqual([]);
+    expect(missingHopsReport.missingIntermediateHops).toBe(true);
+    expect(missingHopsReport.sqlAndSettingsDelta.portableAdvisories).toEqual([
+      { id: "adv-150", introducedIn: "1.5.0", summary: "1.5.0 advisory" },
+    ]);
   });
 
   it("supports an explicit --manifest path without requiring installed meta/release-index.json", () => {

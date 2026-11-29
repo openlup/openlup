@@ -413,5 +413,17 @@ describe("application scaffold upgrade", () => {
       resolvedFrom: "root-override",
       argv: ["doctor", `--root=${appRoot}`, "--json"],
     });
+
+    // Reject symlinked bin escaping coreRoot via realpath containment check.
+    const escapedTarget = join(otherCwd, "escaped-context.mjs");
+    await put(otherCwd, "escaped-context.mjs", 'process.stdout.write("escaped\\n");\n');
+    await fs.rm(join(coreDir, "bin/context.mjs"));
+    await fs.symlink(escapedTarget, join(coreDir, "bin/context.mjs"));
+    const escapedRun = spawnSync(process.execPath, [cli, "doctor", "--root", appRoot, "--json"], {
+      cwd: otherCwd,
+      encoding: "utf8",
+    });
+    expect(escapedRun.status).toBe(74);
+    expect(escapedRun.stdout).not.toContain("escaped");
   });
 });

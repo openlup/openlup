@@ -86,7 +86,7 @@ function extractCompactSummary(prosePart: string): string {
   while (start < lines.length && lines[start]!.trim() === "") start++;
   if (start >= lines.length) return "";
   const first = lines[start]!.trim();
-  const heading = /^#{3,6}[ \t]+(.+)$/u.exec(first);
+  const heading = /^#{3,6}[ \t]+(\S[^\r\n]*)$/u.exec(first);
   if (heading) {
     return truncateCompact(collapseOneLine(heading[1]!), MAX_SUMMARY_LENGTH);
   }
@@ -122,6 +122,8 @@ function deriveChangesFromFragments(parsedFragments: readonly ParsedChangelogFra
   const changes: ReleaseIndexChange[] = [];
   const seen = new Set<string>();
   for (const { meta, body } of parsedFragments) {
+    // Starter fragments are already counted in starterEntriesCount and target starter templates, not npm subpaths.
+    if (meta.audience === "starter") continue;
     const migrationMatch = /(?:^|\r?\n)[ \t]*Migration:[ \t]*/u.exec(body);
     const prosePart = (migrationMatch ? body.slice(0, migrationMatch.index) : body).trim();
     const migrationRaw = migrationMatch ? body.slice(migrationMatch.index + migrationMatch[0].length).trim() : undefined;
@@ -148,7 +150,8 @@ function deriveChangesFromFragments(parsedFragments: readonly ParsedChangelogFra
     bytewise(a.kind, b.kind) ||
     bytewise(a.audience ?? "", b.audience ?? "") ||
     bytewise(a.subpath ?? "", b.subpath ?? "") ||
-    bytewise(a.summary, b.summary),
+    bytewise(a.summary, b.summary) ||
+    bytewise(a.migration ?? "", b.migration ?? ""),
   );
 }
 

@@ -176,9 +176,22 @@ describe("release-index", () => {
             "",
           ].join("\n"),
         },
+        {
+          path: "packages/core/changes/starter-route-stub.md",
+          contents: [
+            "---",
+            "kind: fix",
+            "audience: starter",
+            "---",
+            "",
+            "Keep starter route stubs active across requests.",
+            "",
+          ].join("\n"),
+        },
       ],
     });
 
+    expect(entry.starterEntriesCount).toBe(1);
     expect(entry.changes).toEqual([
       {
         kind: "action_required",
@@ -195,7 +208,7 @@ describe("release-index", () => {
       },
     ]);
 
-    // Round-trip through release-index JSON and verify upgrade-impact matches freeFixesOnYourImports and actionRequiredOnYourImports.
+    // Round-trip through release-index JSON and verify upgrade-impact matches freeFixesOnYourImports, actionRequiredOnYourImports, and counts starter entries exactly once.
     const index = updateReleaseIndex(undefined, entry);
     const serialized = formatReleaseIndex(index);
     expect(parseReleaseIndex(serialized)).toEqual(index);
@@ -211,14 +224,16 @@ describe("release-index", () => {
     const cli = resolve("packages/core/src/openlup-context.js");
     const res = spawnSync(
       process.execPath,
-      [cli, "impact", "--from", "1.4.0", "--to", "1.5.0", "--manifest", manifestPath, "--format", "json"],
+      [cli, "impact", "--from", "1.4.0", "--to", "1.5.0", "--manifest", manifestPath, "--exclude-starter", "--format", "json"],
       { cwd: appRoot, encoding: "utf8" },
     );
     expect(res.status, res.stderr).toBe(0);
     const report = JSON.parse(res.stdout) as {
+      hiddenStarterEntriesCount: number;
       freeFixesOnYourImports: unknown[];
       actionRequiredOnYourImports: unknown[];
     };
+    expect(report.hiddenStarterEntriesCount).toBe(1);
     expect(report.freeFixesOnYourImports).toEqual([
       expect.objectContaining({
         version: "1.5.0",

@@ -449,9 +449,11 @@ async function runCoreContextSubcommand(subcommand, forwardedArgs) {
     const relBin = manifest?.bin?.["openlup-context"];
     if (typeof relBin !== "string" || !relBin) throw new Error("missing_bin");
     const candidate = resolve(coreRoot, relBin);
-    const rel = relative(coreRoot, candidate);
-    if (isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) throw new Error("bin_escape");
-    binPath = candidate;
+    const [realCoreRoot, realCandidate] = await Promise.all([fs.realpath(coreRoot), fs.realpath(candidate)]);
+    const rel = relative(realCoreRoot, realCandidate);
+    if (!rel || rel === "." || isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) throw new Error("bin_escape");
+    if (!(await fs.stat(realCandidate)).isFile()) throw new Error("bin_not_file");
+    binPath = realCandidate;
   } catch {
     refuse(74, "OPENLUP_E_CLI_FAILURE", "Installed @openlup/core does not expose a valid openlup-context bin.", "Install a compatible @openlup/core version and rerun the command.");
     return;
