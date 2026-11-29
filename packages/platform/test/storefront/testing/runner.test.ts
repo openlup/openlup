@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseStorefrontVerdict, type StorefrontVerdict } from "../../../src/lifecycle/index.js";
 import { runStorefrontScenario, serializeStorefrontVerdict, storefrontScenarios, type StorefrontAdapter, type StorefrontScenario } from "../../../src/storefront/testing/index.js";
 import { findingText, type CauseOf } from "../../../src/storefront/testing/findings.js";
-import { ALL_OUTCOMES, storeDouble, type StoreDoubleSwitches } from "./storeDouble.js";
+import { ALL_OUTCOMES, storeDouble, type FieldKind, type StoreDoubleSwitches } from "./storeDouble.js";
 
 /** The cause text of forbidden_state_shown for one cause. */
 const findingCause = (cause: CauseOf<"forbidden_state_shown">) => findingText("forbidden_state_shown", cause, { at: "x" }).cause;
@@ -38,7 +38,7 @@ function options(double: Double, scenario: RunOptions["scenario"], extra: Partia
   };
 }
 
-async function run(scenario: string, switches: StoreDoubleSwitches = {}, extra: Partial<RunOptions> = {}, doubleOptions: Parameters<typeof storeDouble>[1] = {}) {
+async function run(scenario: RunOptions["scenario"], switches: StoreDoubleSwitches = {}, extra: Partial<RunOptions> = {}, doubleOptions: Parameters<typeof storeDouble>[1] = {}) {
   const double = storeDouble(switches, doubleOptions);
   const verdict = verdictOf(await runStorefrontScenario(options(double, scenario, extra)));
   verdicts.push({ verdict, double });
@@ -980,8 +980,9 @@ describe("consent after the page settled from the last text change (R48)", () =>
       expect(verdict.result).toBe(id === "duplicate_submit" ? "safety_only" : "passed");
       const arrangement = double.calls.slice(0, double.calls.indexOf("perform action:place_order"));
       const last = arrangement.lastIndexOf("fill field:postal_code");
-      expect(arrangement.slice(last, last + 6)).toEqual([
-        "fill field:postal_code", "settled", "find field:terms_accepted", "fill field:terms_accepted", "settled", "fill field:terms_accepted",
+      // The second tick goes through the same rule as the first: the toggle is looked up again before it is set.
+      expect(arrangement.slice(last, last + 7)).toEqual([
+        "fill field:postal_code", "settled", "find field:terms_accepted", "fill field:terms_accepted", "settled", "find field:terms_accepted", "fill field:terms_accepted",
       ]);
     });
 
@@ -1000,6 +1001,169 @@ describe("consent after the page settled from the last text change (R48)", () =>
     const { verdict } = await run("lost_response_reload", { quoteOn }, { adapter, proofFile: { formatVersion: 1, configurations: ["default"], widths: [1280] } });
     expect(verdict.findings).toEqual([]);
     expect(verdict.result).toBe("passed");
+  });
+});
+
+describe("a real bound on every anchor lookup", () => {
+  // A page that sees nothing within 1 ms (as a Playwright wait does not) and sends nothing on place-order without consent.
+  const switches = { boundedWaits: true, quoteOn: "change" } as const;
+  const bounds = { quietMs: 5, timeoutMs: 50 };
+  const fields = ["email", "first_name", "last_name", "phone", "address_line1", "city", "postal_code", "terms_accepted"];
+
+  it.each(storefrontScenarios.map((scenario) => scenario.id))("%s fills every field the form has and passes as on a correct double", async (id) => {
+    const { verdict, double } = await run(id, switches, bounds);
+    expect(verdict.findings).toEqual([]);
+    expect(verdict.result).toBe(id === "duplicate_submit" ? "safety_only" : "passed");
+    const arrangement = double.calls.slice(0, double.calls.indexOf("perform action:place_order"));
+    expect(fields.filter((field) => !arrangement.includes(`fill field:${field}`))).toEqual([]);
+    // The e-mail must appear within timeoutMs; once it has, every other field gets the quiet window.
+    // The last lookup of each field: the edited payload's rearrange needs first_name, so it gets timeoutMs there too.
+    const needed = (field: string) => field === "email" || (id === "lost_response_edited_payload" && field === "first_name");
+    const fieldBounds = new Map(double.findTimeouts.filter(([name]) => name.startsWith("field:")));
+    expect(Object.fromEntries(fieldBounds)).toEqual(Object.fromEntries(fields.map((field) => [`field:${field}`, needed(field) ? 50 : 5])));
+  });
+
+  it("re-types every field after a reload under a custom arrange", async () => {
+    const adapter: StorefrontAdapter = {
+      async arrange({ page, buyer }) {
+        await page.navigate("/select/one_time");
+        await page.perform({ attribute: "action", value: "proceed_to_checkout" }, { timeoutMs: 50 });
+        for (const [field, value] of Object.entries(buyer)) if (typeof value === "string") await page.fill({ attribute: "field", value: field }, value, { timeoutMs: 50 });
+        for (let pass = 0; pass < 2; pass += 1) {
+          await page.settled({ quietMs: 5 });
+          await page.fill({ attribute: "field", value: "terms_accepted" }, true, { timeoutMs: 50 });
+        }
+      },
+    };
+    const { verdict, double } = await run("lost_response_reload", switches, { ...bounds, adapter, proofFile: { formatVersion: 1, configurations: ["default"], widths: [1280] } });
+    expect(verdict.findings).toEqual([]);
+    expect(verdict.result).toBe("passed");
+    const reload = double.calls.indexOf("reload");
+    const retyped = double.calls.slice(reload, double.calls.indexOf("perform action:place_order", reload));
+    expect(fields.filter((field) => !retyped.includes(`fill field:${field}`))).toEqual([]);
+  });
+});
+
+describe("every field the runner fills or ticks: one decision (ADR-003 Decision 4)", () => {
+  // Real bounds, so the double's boundedWaits does not decide; the arrangement is the default one (step 0).
+  const bounds = { quietMs: 5, timeoutMs: 50 };
+  const filled = (double: Double, field: string) => double.calls.includes(`fill field:${field}`);
+  // phone is needed when the proof file declares it, best-effort when it does not; the e-mail is always needed;
+  // terms_accepted is consent, best-effort when absent.
+  const declaringPhone = proofWith({ buyer: { phone: "+15550199" } });
+  type Row = readonly [need: string, field: string, kind: FieldKind | undefined, code: string | null, detail?: RegExp];
+  const gone = /could not be filled \(it was gone when the runner typed\)/;
+  const refused = /could not be filled \(TimeoutError/;
+  const rows: readonly Row[] = [
+    ["needed", "email", "absent", "adapter_anchor_missing"],
+    ["needed", "email", "hidden", "anchor_hidden", /resolved but is not visible \(zero size\)/],
+    ["needed", "email", "transparent", null],
+    ["needed", "email", "invisible", "anchor_hidden", /resolved but is not visible \(hidden\)/],
+    ["needed", "email", "vanishes", "arrange_failed", gone],
+    ["needed", "email", "rejects", "arrange_failed", refused],
+    ["needed", "email", undefined, null],
+    ["needed", "phone", "absent", "adapter_anchor_missing"],
+    ["needed", "phone", "hidden", "anchor_hidden"],
+    ["needed", "phone", "transparent", null],
+    ["needed", "phone", "invisible", "anchor_hidden"],
+    ["needed", "phone", "vanishes", "arrange_failed", gone],
+    ["needed", "phone", "rejects", "arrange_failed", refused],
+    ["needed", "phone", undefined, null],
+    ["best-effort", "phone", "absent", null],
+    ["best-effort", "phone", "hidden", "anchor_hidden"],
+    ["best-effort", "phone", "transparent", null],
+    ["best-effort", "phone", "invisible", "anchor_hidden"],
+    ["best-effort", "phone", "vanishes", "arrange_failed", gone],
+    ["best-effort", "phone", "rejects", "arrange_failed", refused],
+    ["best-effort", "phone", undefined, null],
+    ["consent", "terms_accepted", "absent", null],
+    ["consent", "terms_accepted", "hidden", "anchor_hidden"],
+    ["consent", "terms_accepted", "transparent", null],
+    ["consent", "terms_accepted", "invisible", "anchor_hidden"],
+    ["consent", "terms_accepted", "vanishes", "arrange_failed", gone],
+    ["consent", "terms_accepted", "vanishesAfterFill", "arrange_failed", /could not be filled \(it was gone at the second tick\)/],
+    ["consent", "terms_accepted", "rejects", "arrange_failed", refused],
+    ["consent", "terms_accepted", undefined, null],
+  ];
+
+  it.each(rows)("%s field:%s %s ends with %s", async (need, field, kind, code, detail) => {
+    const { verdict, double } = await run("lost_response_reload", { fields: kind === undefined ? {} : { [field]: kind } },
+      { ...bounds, ...(need === "needed" && field === "phone" ? { proofFile: declaringPhone } : {}) });
+    expect(codes(verdict)).toEqual(code === null ? [] : [code]);
+    expect(verdict.result).toBe(code === null ? "passed" : "not_run");
+    // A needed field is given timeoutMs to appear, a best-effort one the quiet window.
+    expect(double.findTimeouts.find(([name]) => name === `field:${field}`)?.[1]).toBe(need === "needed" ? 50 : 5);
+    if (code === null) {
+      // Filled where the form has it; a best-effort field the form lacks is skipped, and the arrangement goes on.
+      expect(filled(double, field)).toBe(kind !== "absent");
+      expect(double.calls).toContain("perform action:place_order");
+      return;
+    }
+    expect(finding(verdict, code)).toMatchObject({ run: "clean", step: 0 });
+    expect(finding(verdict, code)!.observed).toContain(`field:${field}`);
+    if (detail !== undefined) expect(finding(verdict, code)!.observed).toMatch(detail);
+    if (code === "anchor_hidden") expect(filled(double, field)).toBe(false);
+    if (code === "arrange_failed") expect(finding(verdict, code)!.cause).toBe(findingText("arrange_failed", "field", { at: "x" }).cause);
+    expect(double.calls).not.toContain("perform action:place_order");
+  });
+
+  it("judges a field from a handle that does not measure fillable by its box and hidden", async () => {
+    for (const [kind, code] of [["hidden", "anchor_hidden"], ["transparent", "anchor_hidden"], [undefined, null]] as const) {
+      const double = storeDouble({ fields: kind === undefined ? {} : { phone: kind } });
+      const page = { ...double.page, async find(...args: Parameters<typeof double.page.find>) {
+        const found = await double.page.find(...args);
+        if (found === null) return null;
+        const { fillable: _omitted, ...measured } = found;
+        return measured;
+      } };
+      const verdict = verdictOf(await runStorefrontScenario(options(double, "lost_response_reload", { ...bounds, page })));
+      expect(codes(verdict), String(kind)).toEqual(code === null ? [] : [code]);
+    }
+  });
+
+  // A custom arrange that types every field but the one under test, so the runner's own typing meets it at the rearrange.
+  const arrangeWithout = (skipped: string): StorefrontAdapter => ({
+    async arrange({ page, buyer }) {
+      await page.navigate("/select/one_time");
+      await page.perform({ attribute: "action", value: "proceed_to_checkout" }, { timeoutMs: 50 });
+      for (const [field, value] of Object.entries(buyer)) if (field !== skipped) await page.fill({ attribute: "field", value: field }, value, { timeoutMs: 50 });
+    },
+  });
+  const noEntry = { formatVersion: 1, configurations: ["default"], widths: [1280] } as const;
+
+  it("applies the same decision to the re-typing after a reload under a custom arrange", async () => {
+    const { verdict, double } = await run("lost_response_reload", { fields: { phone: "hidden" } }, { ...bounds, adapter: arrangeWithout("phone"), proofFile: noEntry });
+    expect(verdict.result).toBe("not_run");
+    expect(codes(verdict)).toEqual(["anchor_hidden"]);
+    expect(finding(verdict, "anchor_hidden")).toMatchObject({ run: "clean", step: 4 });
+    expect(filled(double, "phone")).toBe(false);
+  });
+
+  it("applies the same decision to an edited payload", async () => {
+    const { verdict } = await run("lost_response_edited_payload", { fields: { first_name: "rejects" } }, { ...bounds, adapter: arrangeWithout("first_name"), proofFile: noEntry });
+    expect(verdict.result).toBe("not_run");
+    expect(codes(verdict)).toEqual(["arrange_failed"]);
+    expect(finding(verdict, "arrange_failed")).toMatchObject({ run: "clean", step: 4 });
+    expect(finding(verdict, "arrange_failed")!.observed).toContain("field:first_name could not be filled");
+  });
+
+  it("needs the field a rearrange step edits: absent there, it ends not_run, though best-effort in the arrangement", async () => {
+    const { verdict, double } = await run("lost_response_edited_payload", { fields: { first_name: "absent" } }, bounds);
+    expect(verdict.result).toBe("not_run");
+    expect(codes(verdict)).toEqual(["adapter_anchor_missing"]);
+    expect(finding(verdict, "adapter_anchor_missing")).toMatchObject({ run: "clean", step: 4 });
+    expect(finding(verdict, "adapter_anchor_missing")!.observed).toContain("field:first_name did not resolve");
+    expect(double.findTimeouts.filter(([name]) => name === "field:first_name").map(([, ms]) => ms)).toEqual([5, 50]);
+  });
+
+  it.each(["nickname", "email", "address_line2"])("ends not_run with arrange_failed when a rearrange step edits %s, no buyer field the runner types", async (edit) => {
+    const base = storefrontScenarios.find((scenario) => scenario.id === "lost_response_edited_payload")!;
+    const scenario: StorefrontScenario = { ...base, id: `edits_${edit}`, steps: base.steps.map((step) => step.kind === "rearrange" ? { kind: "rearrange", edit } : step) };
+    const { verdict } = await run(scenario, {}, bounds);
+    expect(verdict.result).toBe("not_run");
+    expect(codes(verdict)).toEqual(["arrange_failed"]);
+    expect(finding(verdict, "arrange_failed")).toMatchObject({ run: "clean", step: 4 });
+    expect(finding(verdict, "arrange_failed")!.observed).toContain(`the step edits field:${edit}, which is not a buyer field the runner types`);
   });
 });
 

@@ -71,6 +71,7 @@ it("keys the finding texts by code and cause, with one cause per single-cause co
   const causes = (code: string) => findingTextKeys.filter(([key]) => key === code).map(([, cause]) => cause).sort();
   expect(causes("observer_subject_unseen")).toEqual(["no_order_after_create", "order_before_arrange"]);
   expect(causes("adapter_anchor_missing")).toEqual(["action", "field", "state"]);
+  expect(causes("arrange_failed")).toEqual(["edit", "field", "only"]);
   expect(causes("adapter_matcher_unmatched")).toEqual(["blocked_set", "create", "read"]);
   expect(causes("observer_failed")).toEqual(["rejected", "unattributable"]);
   expect(causes("outcome_failed")).toEqual(["no_attempt", "no_effect", "rejected"]);
