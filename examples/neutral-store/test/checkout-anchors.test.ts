@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { storefrontAnchor } from '@openlup/platform/storefront';
-import { checkoutFieldAnchors, checkoutStateAnchors, paymentAttemptAnchor } from '../client/pages/checkout.ts';
+import { checkoutFieldAnchors, checkoutStateAnchors, paymentAttemptAnchor, paymentAttemptShown } from '../client/pages/checkout.ts';
 
 const root = new URL('..', import.meta.url).pathname;
 const files = (directory: string): string[] => readdirSync(directory).flatMap(name => {
@@ -31,6 +31,20 @@ test('the payment-status page maps attempt states to storefront state anchors', 
   assert.equal(paymentAttemptAnchor('dispatched'), storefrontAnchor.state.awaiting_authority);
   assert.equal(paymentAttemptAnchor('indeterminate'), storefrontAnchor.state.awaiting_authority);
   for (const other of ['captured', 'expired', null, undefined, 'unknown']) assert.equal(paymentAttemptAnchor(other), null, String(other));
+});
+
+// K3b: a sandbox decline records no payment method; the payment-status page still shows it, with its retry, while the
+// buyer holds the token a retry pays with. An attempt without a method in any other state keeps the payment form.
+test('the payment-status page shows a declined attempt without a method when the buyer can retry it', () => {
+  const declined = { attemptRef: 'a', state: 'refused', methodKey: null };
+  assert.equal(paymentAttemptShown(declined, 'token'), true);
+  assert.equal(paymentAttemptShown(declined, undefined), false);
+  assert.equal(paymentAttemptShown(declined, ''), false);
+  assert.equal(paymentAttemptShown({ attemptRef: 'a', state: 'dispatched', methodKey: null }, 'token'), false);
+  assert.equal(paymentAttemptShown({ attemptRef: 'a', state: 'dispatched', methodKey: 'primary' }, undefined), true);
+  assert.equal(paymentAttemptShown({ attemptRef: 'a', state: 'refused', methodKey: 'primary' }, undefined), true);
+  assert.equal(paymentAttemptShown({ attemptRef: null, state: 'refused', methodKey: null }, 'token'), false);
+  assert.equal(paymentAttemptShown(null, 'token'), false);
 });
 
 // K4: no anchor value is written by hand in the starter's page code. Anchors are markup, so the scan covers `client/`;

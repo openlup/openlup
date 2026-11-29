@@ -43,6 +43,16 @@ export function paymentAttemptAnchor(state: unknown): StateAnchor | null {
   return attemptAnchors.get(state) ?? null;
 }
 
+/**
+ * Whether the payment-status page shows the attempt itself rather than the payment form: an attempt with a payment
+ * method, or a declined one the buyer can retry with the token. A sandbox decline records no method, and showing the
+ * payment form for it would hide the decline.
+ */
+export function paymentAttemptShown(value: Record<string, unknown> | null, token: string | undefined): boolean {
+  if (value === null || typeof value.attemptRef !== 'string') return false;
+  return value.methodKey !== null || (value.state === 'refused' && typeof token === 'string' && token !== '');
+}
+
 /** The state anchor the checkout page's status line carries for each controller status; `null` names none. */
 export const checkoutStateAnchors = {
   idle: null,
@@ -773,7 +783,7 @@ export function completionPage(context: PageContext): HTMLElement {
       input: () => ({ token: inspected.token, executionRail: 'sandbox' }), onSuccess: () => { showState(null, el('p', {}, context.t('loading'))); void inspect(); } });
   const renderExecution = (inspected: {orderRef?: unknown;token?: string | undefined}, value: Record<string,unknown> | null): boolean => {
     if (value?.paymentBlocked === true) { showState(null, el('p', {}, context.t('recoveryUnavailable')),renderValue({orderRef:inspected.orderRef})); return true; }
-    if (value && typeof value.attemptRef === 'string' && value.methodKey !== null) {
+    if (value && paymentAttemptShown(value, inspected.token) && typeof value.attemptRef === 'string') {
       const attemptRef = value.attemptRef;
       const forms: HTMLElement[] = [];
       if (value.state === 'refused') {
