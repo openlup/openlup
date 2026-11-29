@@ -239,6 +239,8 @@ Each finding code names the part at fault. A code with several cases gives the c
 | Case | Observed | Cause | Fix | Part at fault | Result when first |
 | --- | --- | --- | --- | --- | --- |
 | `only` | ‹step›: the arrangement failed (‹detail›). | The store's steps up to the first buyer action did not complete. | Declare routes.selectionEntry for the scenario's purchase mode in the proof file, or give the adapter an arrange function that completes. | The harness | `not_run` |
+| `field` | ‹step›: ‹name› could not be filled (‹detail›). | The field anchor resolved and was fillable, but the page refused the buyer's value within timeoutMs or removed the input before the runner typed or ticked it: it is disabled, read-only, covered, or replaced or removed while the runner types. | Keep the anchored input in the page, enabled, editable and uncovered while the buyer types, or arrange the buyer's details with an adapter arrange function. | The harness | `not_run` |
+| `edit` | ‹step›: the step edits ‹name›, which is not a buyer field the runner types. | A rearrange step's edit names a field outside first_name, last_name, phone, address_line1, address_line2, city and postal_code, or address_line2 while the proof file declares no value for it, so the runner cannot change the payload the scenario names. | Name one of those buyer fields in the step's edit, and declare buyer.address_line2 in the proof file to edit that field. | The harness | `not_run` |
 
 ### `observer_subject_unseen`
 
