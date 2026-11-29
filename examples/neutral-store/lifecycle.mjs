@@ -12,7 +12,7 @@ import { actionPath } from './shared/action-path.ts';
 import { assertRuntimeIdentity, connectRuntime, mountedRuntimeLine, prepareRuntimeHandoff,
   runtimeAuthFailed, runtimeConnectionString, runtimeMounted, runtimeReadFailed, runtimeUrl } from './host/runtime-database.ts';
 import { applicationHealthcheck } from './host/healthcheck.ts';
-import { browserGroupConfigurations, browserJourneyGroups, storefrontProofGroupIndex } from './browser-groups.mjs';
+import { browserGroupConfigurations, browserJourneyGroups, storefrontProofGroupIndex, storefrontProofPlaywrightArguments } from './browser-groups.mjs';
 import { catalogueApplyFix, catalogueApplyRefusal, isSkuLocalPriceRefusal, localPortFix, operatorChallengeGuidance, repriceRecovery, starterGuidance, starterRefusals } from './lifecycle-refusals.mjs';
 import { installationFailure, installationFinding, installationReport, refusal } from './installation/refusals.ts';
 
@@ -983,11 +983,10 @@ async function storefrontProofPostgres(argv) {
     return;
   }
   const tag = (await import('node:crypto')).randomUUID();
-  const grep = `storefront proof ${argv.length === 2 ? `${argv[1]} ` : ''}`;
   const phases = {};
   let playwrightExit;
   try {
-    playwrightExit = await databaseBrowserRecipe(['--grep', grep, 'browser/storefront-runner.spec.ts', 'owned/browser/'], false,
+    playwrightExit = await databaseBrowserRecipe(storefrontProofPlaywrightArguments(argv.length === 2 ? argv[1] : undefined), false,
       { configurations: [proof.configuration], environment: { OPENLUP_STOREFRONT_PROOF_RUN: tag }, phases, returnTestExit: true });
   } finally {
     for (const [name, ms] of Object.entries(phases)) process.stdout.write(`storefront proof phase ${name}: ${ms} ms\n`);

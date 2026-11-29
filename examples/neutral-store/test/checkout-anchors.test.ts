@@ -33,16 +33,19 @@ test('the payment-status page maps attempt states to storefront state anchors', 
   for (const other of ['captured', 'expired', null, undefined, 'unknown']) assert.equal(paymentAttemptAnchor(other), null, String(other));
 });
 
-// K3b: a sandbox decline records no payment method; the payment-status page still shows it, with its retry, while the
-// buyer holds the token a retry pays with. An attempt without a method in any other state keeps the payment form.
-test('the payment-status page shows a declined attempt without a method when the buyer can retry it', () => {
+// K3b: a declined attempt is shown, with its retry, only while the buyer holds the token a retry pays with, whatever its
+// payment method (a sandbox decline records none). An attempt without a method in any other state keeps the payment form.
+test('the payment-status page shows a declined attempt only when the buyer can retry it', () => {
   const declined = { attemptRef: 'a', state: 'refused', methodKey: null };
   assert.equal(paymentAttemptShown(declined, 'token'), true);
   assert.equal(paymentAttemptShown(declined, undefined), false);
   assert.equal(paymentAttemptShown(declined, ''), false);
   assert.equal(paymentAttemptShown({ attemptRef: 'a', state: 'dispatched', methodKey: null }, 'token'), false);
   assert.equal(paymentAttemptShown({ attemptRef: 'a', state: 'dispatched', methodKey: 'primary' }, undefined), true);
-  assert.equal(paymentAttemptShown({ attemptRef: 'a', state: 'refused', methodKey: 'primary' }, undefined), true);
+  // A declined attempt is never shown without the token, whatever its method.
+  assert.equal(paymentAttemptShown({ attemptRef: 'a', state: 'refused', methodKey: 'primary' }, undefined), false);
+  assert.equal(paymentAttemptShown({ attemptRef: 'a', state: 'refused', methodKey: 'primary' }, ''), false);
+  assert.equal(paymentAttemptShown({ attemptRef: 'a', state: 'refused', methodKey: 'primary' }, 'token'), true);
   assert.equal(paymentAttemptShown({ attemptRef: null, state: 'refused', methodKey: null }, 'token'), false);
   assert.equal(paymentAttemptShown(null, 'token'), false);
 });

@@ -4,6 +4,7 @@ import type { PageHandle, StorefrontAdapter, StorefrontObserver, StorefrontScena
 import { findingText, type CauseOf, type FindingCode, type FindingFacts } from "./findings.js";
 import { JUDGEMENT } from "./judgement.js";
 import { knownOutcomes } from "./outcomes.js";
+import { classifyRequest, REPLAYS_PER_ACTION, type Operation, type RequestFacts } from "./requestClass.js";
 import { storefrontScenarios } from "./scenarios.js";
 import { utcInstant } from "./utcInstant.js";
 
@@ -15,7 +16,6 @@ type ScenarioStep = StorefrontScenario["steps"][number];
 type PageTarget = Parameters<PageHandle["find"]>[0];
 type Measurement = NonNullable<Awaited<ReturnType<PageHandle["find"]>>>;
 type RunName = "clean" | "control";
-type Operation = "create" | "read";
 type Progress = { readonly state: string; readonly offers: readonly string[] };
 
 /**
@@ -93,8 +93,6 @@ const POLICIES = ["refuse_changed", "update_in_place"] as const;
 const STOP_PREFIX = "checkout.";
 /** States that say the payment settled: the ledger must then show a capture and no payable order. */
 const PAID_STATES: ReadonlySet<string> = new Set(["state:paid", "state:paid_pending_activation"]);
-/** Same-key create replays one buyer action may send: the package controller's single exact replay of a create. */
-const REPLAYS_PER_ACTION = 1;
 const DEFAULT_BUYER: Readonly<Record<string, string>> = {
   first_name: "Test", last_name: "Buyer", phone: "+15550100", address_line1: "1 Example Street", city: "Example City", postal_code: "00000",
 };
@@ -359,14 +357,12 @@ type RunRecord = {
   readonly steps: VerdictStep[];
   stopped: boolean;
   readonly matched: Record<Operation, number>;
-  /** Creates under a command key not seen before in the run, or without a key: the scenario's create budget counts these. */
+  /** Distinct create commands (`classifyRequest` charge `creates`): the scenario's create budget counts these. */
   creates: number;
-  /** Same-key create replays that reached the store, and the most any one step sent. */
-  replays: number;
-  replaysInStep: number;
-  /** Same-key replays that observed the existing order: in a step that created no order beyond the distinct creates. */
-  replayObservations: number;
-  blocked: number;
+  /** Authoritative observations (`classifyRequest`'s `observes`) by step index: reads and replays answered with the existing order. */
+  readonly observedAt: Map<number, number>;
+  /** Requests the control blocked while they were observation channels: a read-blocking control is applied only by these. */
+  blockedObservations: number;
   blockedSetSeen: number;
   readonly createSteps: Set<number>;
   databaseBefore: number | null;
@@ -463,19 +459,28 @@ type RunRecord = {
  * decline, forbidden states per run; a paid state needs a capture
  * and no payable order) and, for an exclusive database, no payable order
  * outside the subjects; 5 the create budget kept: distinct create commands
- * within `budget.creates` and at most one same-key replay per step (a run over
+ * within `budget.creates` and, per buyer action, at most one same-key replay
+ * besides the action's own request, blocked or not, in both runs (a run over
  * either stopped before proving anything, but a violation it already caused
  * stands); 6 each matcher used matched (for the read matcher, a same-key
- * create replay answered with the existing order also counts, since it
- * observes the order as a status read does; a replay in a step whose ledger
- * shows an order beyond the distinct creates observed nothing) and each
+ * create replay that observed the existing order also counts) and each
  * needed anchor resolved and was visible; 7 the clean run
  * reached its expected state (the other policy's state is `policy_mismatch`);
- * 8 a `block_read` control blocked a request (a control that blocks reads also
- * blocks same-key create replays, which then count against no budget) and the negated state was not
+ * 8 a `block_read` control blocked a status read or a same-key replay sent
+ * after an order existed (blocking only a distinct create applies no control)
+ * and the negated state was not
  * reached, judged over every recorded control step even when the control run
  * stopped; under an `omit_action` control a negated state reached after a
- * status read or a same-key create replay is `auto_progress_undeclared`. Codes 0–3, 5 and 6 end `not_run`,
+ * status read or a replay that observed the existing order is
+ * `auto_progress_undeclared`. Replays: a create under a command key an
+ * earlier create of the run sent (a read's key never counts) is a replay. Only
+ * a buyer action the runner performs opens a new allowance; a replay in a step
+ * without one is charged to the last action's. The runner reads the ledger
+ * just before it decides a replay and cannot read the response, so a replay
+ * observed the existing order only when an order existed before it, the runner
+ * let it through, and its step ended with no new order; a replay that was
+ * withheld, blocked or followed by a new order observed nothing, and the
+ * ledger checks report an order it made. Codes 0–3, 5 and 6 end `not_run`,
  * as do `control_not_applied` and `auto_progress_undeclared`; a harness fault
  * is never `failed` or `passed`; a ledger violation is
  * `failed`; progress under the control is `vacuous`. Ledger harm a run proved
@@ -656,7 +661,7 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
     }
     buyer.terms_accepted = true;
     const record: RunRecord = {
-      run, steps: [], stopped: false, matched: { create: 0, read: 0 }, creates: 0, replays: 0, replaysInStep: 0, replayObservations: 0, blocked: 0, blockedSetSeen: 0,
+      run, steps: [], stopped: false, matched: { create: 0, read: 0 }, creates: 0, observedAt: new Map(), blockedObservations: 0, blockedSetSeen: 0,
       createSteps: new Set(), databaseBefore: null, databaseAfter: null, declines: new Map(), stoppedAt: null,
     };
     let stepIndex = -1;
@@ -665,13 +670,19 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
     let declines = 0;
     // The ledger at the end of the previous outcome step (none yet: zero).
     let beforeOutcome = { attempts: 0, captures: 0 };
+    // First ordinal of each command key over every matched request (the verdict's `sameAs`), and over creates only (replays).
     const keys = new Map<string, number>();
+    const createKeys = new Set<string>();
+    // The buyer action whose replay allowance is in use: whether its own create was sent, and the replays charged to it.
+    // Only an act step the runner performs opens a new one; the run starts with one, so a replay before any action is charged too.
+    let action = { requested: true, replays: 0 };
+    // The matched requests of the current step, judged by classifyRequest once the step's ledger is read.
+    let stepFacts: RequestFacts[] = [];
     let withhold: "idle" | "armed" | "applied" = "idle";
     let hold: { used: boolean; released: Promise<void> } | null = null;
     let exceededAt: number | null = null;
     let replayExceededAt: number | null = null;
-    // Same-key replays of this step that reached the store; each is an observation unless the step's ledger shows an order it created.
-    let stepReplays = 0;
+    let replayCount = 0;
     const at = (index: number) => describe(index, run);
     const underControl = (index: number) => run === "control" && index >= control.start;
     const checksAnchors = (index: number) => !underControl(index);
@@ -706,52 +717,66 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
       const current = ordinal;
       ordinal += 1;
       let sameAs: number | null = null;
+      let createKeySent = false;
       if (present) {
         const first = keys.get(value);
         if (first === undefined) keys.set(value, current);
         else sameAs = first;
+        if (operation === "create") {
+          createKeySent = createKeys.has(value);
+          createKeys.add(value);
+        }
       }
       commands.push({ operation, ordinal: current, key: { present, sameAs } });
       record.matched[operation] += 1;
-      // A create under a key already sent is a replay of that command. Answered with the existing order it is an
-      // authoritative observation, so the control blocks it as it blocks a status read.
-      const replay = operation === "create" && sameAs !== null;
-      const blocking = stepIndex >= control.start && (control.blocked.includes(operation) || (replay && control.blocked.includes("read")));
-      if (blocking) record.blockedSetSeen += 1;
       if (operation === "create") record.createSteps.add(stepIndex);
-      if (run === "control" && blocking && replay) {
-        record.blocked += 1;
-        return "block" as const;
+      const actionRequest = operation === "create" && !action.requested;
+      if (actionRequest) action.requested = true;
+      // A same-key create observes the existing order only when one existed before it: read the ledger before deciding.
+      let ordersBefore: number | null = null;
+      if (operation === "create" && createKeySent) {
+        const ledger = await fromObserver(stepIndex, () => observer.ledger(subject));
+        if (ledger === null) return "block" as const;
+        ordersBefore = ledger.orders;
       }
-      if (replay) {
-        // One replay per buyer action, the controller's single exact replay; more is a same-key loop.
-        record.replaysInStep += 1;
-        if (record.replaysInStep > REPLAYS_PER_ACTION) {
+      const facts: RequestFacts = { operation, createKeySent, actionRequest, ordersBefore };
+      const decided = (decision: "pass" | "withhold" | "block") => {
+        stepFacts.push({ ...facts, decision });
+        return decision;
+      };
+      const kind = classifyRequest(facts);
+      // The control blocks its commands; blocking reads also blocks a replay that can only observe the existing order.
+      const blocking = stepIndex >= control.start && (control.blocked.includes(operation) || (kind.observationChannel && control.blocked.includes("read")));
+      if (blocking) record.blockedSetSeen += 1;
+      if (kind.charge === "replays") {
+        // One replay per buyer action besides its own request, blocked or not, in both runs: more is a same-key loop.
+        action.replays += 1;
+        if (action.replays > REPLAYS_PER_ACTION) {
           replayExceededAt ??= stepIndex;
-          return "block" as const;
+          replayCount = action.replays;
+          return decided("block");
         }
-        record.replays += 1;
-        stepReplays += 1;
-      } else if (operation === "create") {
+      } else if (kind.charge === "creates") {
         record.creates += 1;
         if (record.creates > scenario.budget.creates) {
           exceededAt ??= stepIndex;
-          return "block" as const;
+          return decided("block");
         }
       }
       if (run === "control" && blocking) {
-        record.blocked += 1;
-        return "block" as const;
+        // Only a blocked read or a blocked replay that could only observe the existing order applies the control.
+        if (classifyRequest({ ...facts, decision: "block" }).blockedObservation) record.blockedObservations += 1;
+        return decided("block");
       }
       if (operation === "create" && withhold === "armed") {
         withhold = "applied";
-        return "withhold" as const;
+        return decided("withhold");
       }
       if (operation === "create" && hold !== null && !hold.used) {
         hold.used = true;
         await hold.released;
       }
-      return "pass" as const;
+      return decided("pass");
     };
 
     const seenNow = async () => (await page.anchors(locators)).join(", ");
@@ -881,8 +906,7 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
         const step = scenario.steps[index];
         stepIndex = index;
         commands = [];
-        record.replaysInStep = 0;
-        stepReplays = 0;
+        stepFacts = [];
         const begin = clock.now();
         let completed = false;
         let expected: Measurement | null = null;
@@ -890,6 +914,7 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
         let produced: string | null = null;
         // An act the UI performs by itself (both runs), or the act the control omits (control run).
         const skipped = step?.kind === "act" && (index === control.cleanSkip || (run === "control" && index === control.omit));
+        if (step?.kind === "act" && !skipped) action = { requested: false, replays: 0 };
         try {
           if (step?.kind === "arrange") {
             if (adapter?.arrange === undefined) completed = await defaultArrange(index, undefined);
@@ -963,9 +988,9 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
             if (!record.stopped) fault("page_failed", index, error);
           }
         }
-        // A replay is an observation only when the step's ledger shows no order beyond the distinct creates: a replay
-        // that created an order observed nothing, and the ledger checks report the order.
-        if (stepReplays > 0 && ledger !== null && ledger.orders <= record.creates) record.replayObservations += stepReplays;
+        // A replay observed the order only when the step ended with no order beyond those before it (classifyRequest).
+        const observed = stepFacts.filter((facts) => classifyRequest({ ...facts, ordersAfter: ledger?.orders ?? null }).observes).length;
+        if (observed > 0) record.observedAt.set(index, observed);
         const phase = step === undefined ? "settle" : underControl(index) ? "control"
           : step.kind === "arrange" || step.kind === "rearrange" ? "arrange" : step.kind === "expect" ? "observe" : "stimulus";
         const stepElapsed = elapsed(begin);
@@ -1030,7 +1055,7 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
           record.stopped = true;
         }
         if (replayExceededAt !== null) {
-          add("request_budget_exceeded", "replay", run, replayExceededAt, { at: at(replayExceededAt), count: record.replaysInStep, limit: REPLAYS_PER_ACTION });
+          add("request_budget_exceeded", "replay", run, replayExceededAt, { at: at(replayExceededAt), count: replayCount, limit: REPLAYS_PER_ACTION });
           record.stopped = true;
         }
       }
@@ -1119,12 +1144,12 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
     }
     if (run === "control") {
       // Judged over every recorded control step, also when the control run stopped.
-      if (control.kind === "block_read" && record.blocked === 0) add("control_not_applied", "only", run, null, { at: "The control run" });
+      if (control.kind === "block_read" && record.blockedObservations === 0) add("control_not_applied", "only", run, null, { at: "The control run" });
       const negated = control.negates === null ? null : `state:${control.negates}`;
       const reached = negated === null ? undefined : steps.find((step) => step.index >= control.start && step.observedAnchors.includes(negated));
       if (reached !== undefined) {
         const reads = steps.filter((step) => step.index >= control.start && step.index <= reached.index)
-          .reduce((sum, step) => sum + step.commands.filter((command) => command.operation === "read" || command.key.sameAs !== null).length, 0);
+          .reduce((sum, step) => sum + (record.observedAt.get(step.index) ?? 0), 0);
         if (control.kind === "omit_action" && reads > 0) {
           add("auto_progress_undeclared", "only", run, reached.index, { at: where(reached), name: negated!, detail: control.action!, count: reads });
         } else {
@@ -1148,7 +1173,7 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
     if (firstOrder !== undefined && !record.createSteps.has(firstOrder.index)) add("stimulus_not_create", "only", run, firstOrder.index, { at: where(firstOrder) });
     if (run === "clean") {
       if (record.matched.create === 0) add("adapter_matcher_unmatched", "create", run, null, { at: "The clean run" }, "commands.create");
-      if (control.blocked.includes("read") && record.matched.read === 0 && record.replayObservations === 0) {
+      if (control.blocked.includes("read") && [...record.observedAt.values()].every((count) => count === 0)) {
         add("adapter_matcher_unmatched", "read", run, null, { at: "The clean run" }, "commands.read");
       }
       if (control.blocked.length > 0 && record.blockedSetSeen === 0) {
@@ -1158,7 +1183,7 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
   }
   const controlRun = records.find((record) => record.run === "control");
   const applied = controlRun === undefined ? false
-    : control.kind === "block_read" ? controlRun.blocked > 0
+    : control.kind === "block_read" ? controlRun.blockedObservations > 0
       : control.kind === "omit_action" ? controlRun.steps.some((step) => step.index === control.omit)
         : control.kind === "other_policy";
   return finish({

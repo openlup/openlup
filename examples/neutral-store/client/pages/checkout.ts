@@ -44,13 +44,15 @@ export function paymentAttemptAnchor(state: unknown): StateAnchor | null {
 }
 
 /**
- * Whether the payment-status page shows the attempt itself rather than the payment form: an attempt with a payment
- * method, or a declined one the buyer can retry with the token. A sandbox decline records no method, and showing the
- * payment form for it would hide the decline.
+ * Whether the payment-status page shows the attempt itself rather than the payment form. A declined attempt is shown,
+ * with its retry, only while the buyer holds the token a retry pays with, whatever its payment method (a sandbox
+ * decline records none, and showing the payment form for it would hide the decline). Any other attempt is shown when
+ * it has a payment method.
  */
 export function paymentAttemptShown(value: Record<string, unknown> | null, token: string | undefined): boolean {
   if (value === null || typeof value.attemptRef !== 'string') return false;
-  return value.methodKey !== null || (value.state === 'refused' && typeof token === 'string' && token !== '');
+  if (value.state === 'refused') return typeof token === 'string' && token !== '';
+  return value.methodKey !== null;
 }
 
 /** The state anchor the checkout page's status line carries for each controller status; `null` names none. */

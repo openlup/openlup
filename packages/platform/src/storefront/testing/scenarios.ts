@@ -14,8 +14,9 @@ function deepFreeze<T>(value: T): T {
  * superseded by a new id. `runStorefrontScenario` runs one of them by id.
  * Each scenario's `budget.creates` is one distinct create command per
  * place-order action it performs; a same-key replay is counted apart (see
- * `budget.creates`), and a control that blocks status reads also blocks
- * same-key create replays, which observe the existing order.
+ * `budget.creates`), and a control that blocks status reads also blocks a
+ * same-key create replay sent after an order existed, which can only observe
+ * that order.
  *
  * - `lost_response_reload`: the response to the first place-order request is
  *   lost after the server received it; the buyer reloads and places the order

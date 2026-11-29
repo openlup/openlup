@@ -48,6 +48,12 @@ export type StoreDoubleSwitches = {
   readonly replaysOnFailure?: number;
   /** Every create is followed by this many repeats under the same key, answered or not. */
   readonly sameKeyRepeats?: number;
+  /** After a reload with a kept key, the page replays its create under that key by itself, with no buyer action. */
+  readonly replayOnReload?: boolean;
+  /** The first create the page sends is lost before the server: the page gets no answer and no order is made. */
+  readonly firstCreateLost?: boolean;
+  /** Entering checkout without a stored key picks the command key and sends a status read carrying it before any create. */
+  readonly keyedStatusReadOnCheckout?: boolean;
   /** The place-order control stays enabled while a create is unanswered, but a second click reuses the key. */
   readonly noSubmitGuardSameKey?: boolean;
   /** Each new order records two payment attempts. */
@@ -227,6 +233,7 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
   const fellBack = new Set<string>();
   let placing = false;
   let firstSubmitSkipped = false;
+  let firstCreateDropped = false;
   let keyCount = 0;
   let settlesSinceAction = 0;
   let paidRevealed = false;
@@ -313,6 +320,10 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
     if (method === "POST" && path === "/api/orders") events.push("create:start");
     const decision = decide === null ? "pass" : await decide({ method, path, header: (name) => name === "idempotency-key" ? key : null });
     if (decision === "block") return null;
+    if (switches.firstCreateLost === true && method === "POST" && path === "/api/orders" && !firstCreateDropped) {
+      firstCreateDropped = true;
+      return null;
+    }
     const answer = await serve(method, path, key, email, click, firstName);
     if (decision === "withhold") {
       if (method === "POST" && path === "/api/orders") withheld.set(email, (withheld.get(email) ?? 0) + 1);
@@ -337,6 +348,7 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
 
   const load = (reloaded: boolean) => {
     if (switches.newKeyOnReload === true) delete storage.key;
+    if (reloaded && switches.replayOnReload === true && storage.key !== undefined) void track(send("POST", "/api/orders", storage.key));
     if (storage.key !== undefined && switches.replayFromCache !== true) {
       void track(send("GET", "/api/orders/status", null).then((answered) => {
         if (answered !== null || !reloaded || switches.progressFromPageState !== true) return;
@@ -498,6 +510,10 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
         fields = {};
         void track(send("POST", "/api/quote", null));
         if (switches.statusReadOnFirstCheckout === true && storage.key === undefined) void track(send("GET", "/api/orders/status", null));
+        if (switches.keyedStatusReadOnCheckout === true && storage.key === undefined) {
+          storage.key = newKey();
+          void track(send("GET", "/api/orders/status", storage.key));
+        }
         return true;
       }
       if (name === "action:place_order") {

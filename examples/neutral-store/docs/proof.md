@@ -78,7 +78,8 @@ line per finding, then exits 0 only when every verdict is as expected. A
 | `paid_pending_activation` | `not_run`: the driver declares no `activation_pending` |
 
 To prove one scenario again, run
-`npm run proof:postgres -- --scenario <id>`. A proof file the kit refuses, or an
+`npm run proof:postgres -- --scenario <id>`; it runs only that scenario's
+runner tests, not the specs under `owned/browser/`. A proof file the kit refuses, or an
 unknown scenario, exits 2 with four parts before any Docker call. In
 `./lifecycle browser` the proof is its own browser group, which reads the proof
 file only when it runs; a refused file stops that group alone.

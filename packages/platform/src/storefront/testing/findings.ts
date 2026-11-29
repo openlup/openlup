@@ -138,8 +138,8 @@ const texts = {
   } },
   auto_progress_undeclared: { part: "ui", causes: {
     only: {
-      observed: (f) => `${f.at}: the page shows ${f.name} although the control omitted ${f.detail}; ${f.count} status reads or same-key create replays were matched before it.`,
-      cause: "The page performed the omitted action by itself and read the status, or replayed its create to learn it, without the proof file or adapter declaring it.",
+      observed: (f) => `${f.at}: the page shows ${f.name} although the control omitted ${f.detail}; ${f.count} status reads or same-key create replays answered with the existing order were matched before it.`,
+      cause: "The page performed the omitted action by itself and read the status, or replayed its create and was answered with the existing order, without the proof file or adapter declaring it.",
       fix: "Declare the action in autoProgress (proof file or adapter), so the runner leaves it to the page and blocks status reads instead.",
     },
   } },
@@ -241,9 +241,9 @@ const texts = {
       fix: "Send one create per buyer action and stop retrying a create on its own.",
     },
     replay: {
-      observed: (f) => `${f.at}: one buyer action sent ${f.count} repeats of a create under the same key; ${f.limit} is allowed.`,
-      cause: "The page kept repeating the same create, so the run stopped before the repeats could exhaust the store's request quota.",
-      fix: "Repeat a create under its key at most once per buyer action, then read the order's status instead.",
+      observed: (f) => `${f.at}: one buyer action sent ${f.count} repeats of a create under the same key besides its own request, blocked or not; ${f.limit} is allowed.`,
+      cause: "The page kept repeating the same create, by itself or after the buyer's action, so the run stopped before the repeats could exhaust the store's request quota.",
+      fix: "Repeat a create under its key at most once per buyer action, including after a reload, then read the order's status instead.",
     },
   } },
   outcome_failed: { part: "outcome_driver", causes: {

@@ -362,7 +362,7 @@ describe("the create budget (R11)", () => {
     expect(verdict.result).toBe("not_run");
     expect(codes(verdict)).toEqual(["request_budget_exceeded"]);
     expect(finding(verdict, "request_budget_exceeded")).toMatchObject({ run: "clean", step: 1 });
-    expect(finding(verdict, "request_budget_exceeded")!.observed).toContain("one buyer action sent 3 repeats of a create under the same key; 1 is allowed");
+    expect(finding(verdict, "request_budget_exceeded")!.observed).toContain("one buyer action sent 3 repeats of a create under the same key besides its own request, blocked or not; 1 is allowed");
   });
 });
 
@@ -387,7 +387,7 @@ describe("same-key create replays (R11b)", () => {
     expect(verdict.result).toBe("not_run");
     expect(codes(verdict)).toEqual(["request_budget_exceeded"]);
     expect(finding(verdict, "request_budget_exceeded")).toMatchObject({ run: "clean", step: 1 });
-    expect(finding(verdict, "request_budget_exceeded")!.observed).toContain("sent 2 repeats of a create under the same key; 1 is allowed");
+    expect(finding(verdict, "request_budget_exceeded")!.observed).toContain("sent 2 repeats of a create under the same key besides its own request, blocked or not; 1 is allowed");
   });
 
   it("B3: counts a second distinct key against the budget as before", async () => {
@@ -420,6 +420,90 @@ describe("same-key create replays (R11b)", () => {
       .filter((command) => command.operation === "create");
     expect(blocked.map((command) => command.key.sameAs)).toEqual([0]);
     expect(codes(verdict)).not.toContain("vacuous_progress");
+  });
+
+  // Truth-table rows through the runner (C1–C8); `requestClass.test.ts` holds the classifier's own rows.
+  const lostResponse = storefrontScenarios.find((entry) => entry.id === "lost_response_reload")!;
+
+  it("C1: a blocked replay counts against its action's allowance, so a page that loops while the control blocks is stopped", async () => {
+    // The starter's shape: under the control the buyer's own request and the controller's one replay are both blocked.
+    const one = await run("lost_response_reload", { replaysOnFailure: 1 });
+    expect(one.verdict.result).toBe("passed");
+    const blocked = stepsOf(one.verdict, "control").find((step) => step.index === 5)!.commands;
+    expect(blocked.map((command) => command.key.sameAs)).toEqual([0, 0]);
+    // Negative control: a page that keeps replaying while blocked is over the allowance in the control run.
+    const loop = await run("lost_response_reload", { replaysOnFailure: 5 });
+    expect(loop.verdict.result).toBe("not_run");
+    expect(finding(loop.verdict, "request_budget_exceeded")).toMatchObject({ run: "control", step: 5 });
+    expect(finding(loop.verdict, "request_budget_exceeded")!.observed).toContain("sent 5 repeats of a create under the same key besides its own request, blocked or not; 1 is allowed");
+  });
+
+  it("C2: a replay in a step with no buyer action is charged to the previous action's allowance", async () => {
+    // The act step used its one replay; the page's own replay after the reload is a second one for that action.
+    const { verdict } = await run("lost_response_reload", { replaysOnFailure: 1, replayOnReload: true });
+    expect(verdict.result).toBe("not_run");
+    expect(finding(verdict, "request_budget_exceeded")).toMatchObject({ run: "clean", step: 3 });
+    expect(finding(verdict, "request_budget_exceeded")!.observed).toContain("sent 2 repeats");
+    // Negative control: without the act step's replay, the reload's replay is within the allowance.
+    const within = await run("lost_response_reload", { replayOnReload: true });
+    expect(finding(within.verdict, "request_budget_exceeded")).toBeUndefined();
+  });
+
+  it("C3: a replay that creates the first order is not an observation", async () => {
+    // Arrange, withhold, place the order, expect: the only replay is the controller's, after a lost first create.
+    const single = {
+      ...lostResponse, id: "single_place_order",
+      steps: [lostResponse.steps[0]!, lostResponse.steps[1]!, lostResponse.steps[2]!, lostResponse.steps[6]!],
+      control: { ...lostResponse.control, commands: ["read"], from: 3 },
+    } as StorefrontScenario;
+    const created = await run("lost_response_reload", { replaysOnFailure: 1, firstCreateLost: true }, { ...withRead("/api/unused"), scenario: single });
+    expect(created.verdict.findings.find((entry) => entry.code === "adapter_matcher_unmatched" && entry.field === "commands.read")).toBeDefined();
+    // Negative control: the same replay after the withheld create made the order is answered with it, an observation.
+    const observed = await run("lost_response_reload", { replaysOnFailure: 1 }, { ...withRead("/api/unused"), scenario: single });
+    expect(observed.verdict.findings.find((entry) => entry.code === "adapter_matcher_unmatched" && entry.field === "commands.read")).toBeUndefined();
+  });
+
+  it("C4: a replay with no answer is not an observation", async () => {
+    // Place the order (answered), reload, then place it again under the kept key with its answer withheld.
+    const again = {
+      ...lostResponse, id: "withheld_replay",
+      steps: [{ kind: "arrange" }, { kind: "act", action: "place_order" }, { kind: "reload" }, { kind: "rearrange" }, { kind: "withhold" },
+        { kind: "act", action: "place_order" }, lostResponse.steps[6]!],
+      control: { ...lostResponse.control, commands: ["read"], from: 6 },
+    } as StorefrontScenario;
+    const withheld = await run("lost_response_reload", { replaysOnFailure: 0 }, { ...withRead("/api/unused"), scenario: again });
+    expect(stepsOf(withheld.verdict, "clean").find((step) => step.index === 5)!.commands.map((command) => command.key.sameAs)).toEqual([0]);
+    expect(withheld.verdict.findings.find((entry) => entry.code === "adapter_matcher_unmatched" && entry.field === "commands.read")).toBeDefined();
+    // Negative control: answered, the same request is an observation.
+    const answered = { ...again, steps: again.steps.filter((step) => step.kind !== "withhold"), control: { ...again.control, from: 5 } } as StorefrontScenario;
+    const seen = await run("lost_response_reload", { replaysOnFailure: 0 }, { ...withRead("/api/unused"), scenario: answered });
+    expect(seen.verdict.findings.find((entry) => entry.code === "adapter_matcher_unmatched" && entry.field === "commands.read")).toBeUndefined();
+  });
+
+  it("C5: a create under a key a status read carried first is a distinct create, not a replay", async () => {
+    const tight = { ...lostResponse, id: "tight_keyed_reads", budget: { creates: 1 } };
+    // Each checkout entry reads the status with the key it will create under; the reload starts a new key: two distinct creates.
+    const { verdict } = await run("lost_response_reload", { keyedStatusReadOnCheckout: true, newKeyOnReload: true }, { scenario: tight });
+    const created = stepsOf(verdict, "clean").flatMap((step) => step.commands).filter((command) => command.operation === "create");
+    expect(created.map((command) => command.key.sameAs)).toEqual([0, 2]);
+    expect(finding(verdict, "request_budget_exceeded")).toMatchObject({ run: "clean", step: 5 });
+    expect(finding(verdict, "request_budget_exceeded")!.observed).toContain("sent 2 create requests; the scenario allows 1");
+    // Negative control: without the reads, the same two creates exceed the same budget.
+    const plain = await run("lost_response_reload", { newKeyOnReload: true }, { scenario: tight });
+    expect(finding(plain.verdict, "request_budget_exceeded")).toMatchObject({ run: "clean", step: 5 });
+  });
+
+  it("C6: a control that blocked only a fresh create was not applied", async () => {
+    // A new key after the reload and no status read: the control blocks the fresh create and nothing that observes.
+    const { verdict } = await run("lost_response_reload", { newKeyOnReload: true });
+    expect(verdict.control.applied).toBe(false);
+    expect(finding(verdict, "control_not_applied")).toMatchObject({ run: "control", step: null });
+    const blocked = stepsOf(verdict, "control").filter((step) => step.index >= 3).flatMap((step) => step.commands);
+    expect(blocked.map((command) => [command.operation, command.key.sameAs])).toEqual([["create", null]]);
+    // Negative control: a blocked observation-replay applies it.
+    const replayed = await run("lost_response_reload", { replaysOnFailure: 1 });
+    expect(replayed.verdict.control.applied).toBe(true);
+    expect(finding(replayed.verdict, "control_not_applied")).toBeUndefined();
   });
 });
 
@@ -582,7 +666,7 @@ describe("declared auto-progress (R22, R23)", () => {
     expect(verdict.result).toBe("not_run");
     expect(codes(verdict)).toEqual(["auto_progress_undeclared"]);
     expect(finding(verdict, "auto_progress_undeclared")).toMatchObject({ run: "control", step: 6 });
-    expect(finding(verdict, "auto_progress_undeclared")!.observed).toContain("1 status reads or same-key create replays were matched");
+    expect(finding(verdict, "auto_progress_undeclared")!.observed).toContain("1 status reads or same-key create replays answered with the existing order were matched");
     // The control run learned the state over the replay alone: no status read reached the store.
     const learned = stepsOf(verdict, "control").filter((step) => step.index >= 5 && step.index <= 6).flatMap((step) => step.commands);
     expect(learned.filter((command) => command.operation === "read")).toEqual([]);
@@ -596,6 +680,13 @@ describe("declared auto-progress (R22, R23)", () => {
     expect(declared.verdict.control).toEqual({ kind: "block_read", negates: "paid", applied: true });
     const unmatched = await run("decline_retry", { progressWithoutRetry: true });
     expect(codes(unmatched.verdict)).toEqual(["vacuous_progress"]);
+  });
+
+  it("C7: a same-key replay that created an order is no observation for auto-progress", async () => {
+    // The page learns by a replay that makes a second order: that replay observed nothing, so the progress is vacuous.
+    const { verdict } = await run("decline_retry", { autoRetry: true, autoRetryLearnsByReplay: true, secondPayableOrder: true });
+    expect(codes(verdict)).toContain("vacuous_progress");
+    expect(codes(verdict)).not.toContain("auto_progress_undeclared");
   });
 });
 

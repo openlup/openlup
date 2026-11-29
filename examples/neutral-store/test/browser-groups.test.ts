@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { browserGroupConfigurations, browserJourneyGroups, journeySelections, storefrontProofGroupIndex } from '../browser-groups.mjs';
+import { browserGroupConfigurations, browserJourneyGroups, journeySelections, storefrontProofGroupIndex, storefrontProofPlaywrightArguments } from '../browser-groups.mjs';
 import { configurations } from '../owned/store.config.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -69,6 +69,16 @@ test('T7 rows 5-6: only the proof group narrows the configurations it installs',
   // Every other group installs every configuration even when no proof configuration was read for the run.
   assert.deepEqual(browserGroupConfigurations(0, undefined, all), all);
   assert.throws(() => browserGroupConfigurations(storefrontProofGroupIndex, undefined, all), /starter_browser_storefront_proof_configuration_required/);
+});
+
+// T5 row 11: the full proof runs the owned specs it promises (no title filter, which would leave out their titles); a
+// scenario id narrows the run to that scenario's runner tests.
+test('T5 row 11: proof:postgres runs the runner spec and every owned spec, and --scenario narrows to the runner tests', () => {
+  assert.deepEqual(storefrontProofPlaywrightArguments(undefined), ['browser/storefront-runner.spec.ts', 'owned/browser/']);
+  const narrowed = storefrontProofPlaywrightArguments('decline_retry');
+  assert.deepEqual(narrowed, ['--grep', 'storefront proof decline_retry ', 'browser/storefront-runner.spec.ts']);
+  assert.equal(matches(narrowed, 'storefront proof decline_retry at 1280'), true);
+  assert.equal(matches(narrowed, 'storefront proof decline_retry_later at 1280'), false);
 });
 
 test('T7 row 7: the database configuration accepts one or more unique known hosts and refuses every other hosts file', () => {

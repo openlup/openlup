@@ -50,10 +50,13 @@ type StorefrontRequestDecision = "pass" | "withhold" | "block";
  *   highest tier at which a store can prove the scenario is the highest tier
  *   whose driver declares these outcomes.
  * - `budget.creates` is the number of distinct create commands one run may
- *   send: creates under a command key not sent before in the run, or
- *   without a key. A create repeated under a key already sent is a replay;
- *   each buyer action may send one replay, the controller's single exact
- *   replay, and is stopped with `request_budget_exceeded` past it.
+ *   send: creates under a command key no earlier create of the run sent, or
+ *   without a key. A create under a key an earlier create sent is a replay.
+ *   A buyer action's own request under such a key is free; besides it, each
+ *   buyer action may send one replay, the controller's single exact replay,
+ *   blocked or not, and the run is stopped with `request_budget_exceeded`
+ *   past it. A replay in a step with no buyer action counts against the last
+ *   action's allowance.
  * - `text` holds one sentence each on the stimulus, the safety rule, the
  *   progress and the control.
  * - Step, `noAttemptAfter` and `control.from` indices
@@ -677,19 +680,28 @@ type StorefrontRunResult = {
  * decline, forbidden states per run; a paid state needs a capture
  * and no payable order) and, for an exclusive database, no payable order
  * outside the subjects; 5 the create budget kept: distinct create commands
- * within `budget.creates` and at most one same-key replay per step (a run over
+ * within `budget.creates` and, per buyer action, at most one same-key replay
+ * besides the action's own request, blocked or not, in both runs (a run over
  * either stopped before proving anything, but a violation it already caused
  * stands); 6 each matcher used matched (for the read matcher, a same-key
- * create replay answered with the existing order also counts, since it
- * observes the order as a status read does; a replay in a step whose ledger
- * shows an order beyond the distinct creates observed nothing) and each
+ * create replay that observed the existing order also counts) and each
  * needed anchor resolved and was visible; 7 the clean run
  * reached its expected state (the other policy's state is `policy_mismatch`);
- * 8 a `block_read` control blocked a request (a control that blocks reads also
- * blocks same-key create replays, which then count against no budget) and the negated state was not
+ * 8 a `block_read` control blocked a status read or a same-key replay sent
+ * after an order existed (blocking only a distinct create applies no control)
+ * and the negated state was not
  * reached, judged over every recorded control step even when the control run
  * stopped; under an `omit_action` control a negated state reached after a
- * status read or a same-key create replay is `auto_progress_undeclared`. Codes 0–3, 5 and 6 end `not_run`,
+ * status read or a replay that observed the existing order is
+ * `auto_progress_undeclared`. Replays: a create under a command key an
+ * earlier create of the run sent (a read's key never counts) is a replay. Only
+ * a buyer action the runner performs opens a new allowance; a replay in a step
+ * without one is charged to the last action's. The runner reads the ledger
+ * just before it decides a replay and cannot read the response, so a replay
+ * observed the existing order only when an order existed before it, the runner
+ * let it through, and its step ended with no new order; a replay that was
+ * withheld, blocked or followed by a new order observed nothing, and the
+ * ledger checks report an order it made. Codes 0–3, 5 and 6 end `not_run`,
  * as do `control_not_applied` and `auto_progress_undeclared`; a harness fault
  * is never `failed` or `passed`; a ledger violation is
  * `failed`; progress under the control is `vacuous`. Ledger harm a run proved
@@ -732,8 +744,9 @@ import type { StorefrontScenario } from "./contracts.js";
  * superseded by a new id. `runStorefrontScenario` runs one of them by id.
  * Each scenario's `budget.creates` is one distinct create command per
  * place-order action it performs; a same-key replay is counted apart (see
- * `budget.creates`), and a control that blocks status reads also blocks
- * same-key create replays, which observe the existing order.
+ * `budget.creates`), and a control that blocks status reads also blocks a
+ * same-key create replay sent after an order existed, which can only observe
+ * that order.
  *
  * - `lost_response_reload`: the response to the first place-order request is
  *   lost after the server received it; the buyer reloads and places the order

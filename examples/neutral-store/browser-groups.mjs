@@ -36,3 +36,12 @@ export function browserGroupConfigurations(index, proofConfiguration, allConfigu
   if (typeof proofConfiguration !== 'string') throw new Error('starter_browser_storefront_proof_configuration_required');
   return [proofConfiguration];
 }
+
+/**
+ * The Playwright arguments of `proof:postgres`: the runner spec and every spec under `owned/browser/`. A scenario id
+ * narrows the run to that scenario's runner tests, so the owned specs are left out of it.
+ */
+export function storefrontProofPlaywrightArguments(scenarioId) {
+  if (scenarioId === undefined) return ['browser/storefront-runner.spec.ts', 'owned/browser/'];
+  return ['--grep', `storefront proof ${scenarioId} `, 'browser/storefront-runner.spec.ts'];
+}

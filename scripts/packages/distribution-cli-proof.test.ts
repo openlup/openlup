@@ -477,7 +477,7 @@ it("prints a bounded installation hint after the existing refusal and preserves 
   write("package.json", { type: "module" });
   write(starterLifecycle, readFileSync(resolve("examples/neutral-store", starterLifecycle), "utf8"));
   write("lifecycle-refusals.mjs", readFileSync(resolve("examples/neutral-store/lifecycle-refusals.mjs"), "utf8"));
-  write("browser-groups.mjs", "export const browserJourneyGroups = []; export const storefrontProofGroupIndex = -1; export const browserGroupConfigurations = () => [];");
+  write("browser-groups.mjs", "export const browserJourneyGroups = []; export const storefrontProofGroupIndex = -1; export const browserGroupConfigurations = () => []; export const storefrontProofPlaywrightArguments = () => [];");
   write("host/healthcheck.ts", "export const applicationHealthcheck = () => undefined;");
   write("host/runtime-database.ts", readFileSync(resolve("examples/neutral-store/host/runtime-database.ts"), "utf8"));
   write("owned/store.config.ts", "export const selectConfiguration = () => ({});");
