@@ -323,19 +323,21 @@ test('page handle: an anchor already attached is found with any bound, 0 include
     .toEqual(['buyer@example.test', 'Test', true]);
 });
 
-// The runner fills a field it finds only when it is fillable: what Playwright's fill and setChecked wait for (a box,
-// visibility: visible, not display: none), never opacity. A styled zero-opacity consent box is fillable; the same box
-// under visibility: hidden is not, and the runner ends it anchor_hidden instead of a fill that waits timeoutMs.
-test('page handle: a zero-opacity checkbox is fillable though hidden to the buyer, and visibility: hidden is not', async ({ page }) => {
+// The runner fills a field it finds only when it is fillable: a box, visible CSS, and no display: none or
+// content-visibility: hidden. Opacity is not checked, so a styled zero-opacity consent box remains fillable.
+test('page handle: opacity-zero checkbox is fillable, visibility and content-visibility hidden are not', async ({ page }) => {
   await page.setContent(`<!doctype html><html><head><meta charset="utf-8"></head><body><form>
     <label><input type="checkbox" data-openlup-field="terms_accepted" style="opacity: 0"> Terms</label>
     <label><input type="checkbox" data-openlup-field="newsletter" style="opacity: 0; visibility: hidden"> News</label>
+    <section style="content-visibility: hidden"><label><input type="checkbox" data-openlup-field="content_hidden"> Hidden</label></section>
   </form></body></html>`);
   const handle = createPageHandle(page);
   expect(await handle.find({ attribute: 'field', value: 'terms_accepted' }, { timeoutMs: 0 }))
     .toMatchObject({ hidden: true, transparent: true, fillable: true });
   expect(await handle.find({ attribute: 'field', value: 'newsletter' }, { timeoutMs: 0 }))
     .toMatchObject({ hidden: true, transparent: true, fillable: false });
+  expect(await handle.find({ attribute: 'field', value: 'content_hidden' }, { timeoutMs: 0 }))
+    .toMatchObject({ hidden: true, fillable: false });
   expect(await handle.fill({ attribute: 'field', value: 'terms_accepted' }, true, { timeoutMs: 3_000 })).toBe(true);
   expect(await page.locator('[data-openlup-field="terms_accepted"]').isChecked()).toBe(true);
   await expect(handle.fill({ attribute: 'field', value: 'newsletter' }, true, { timeoutMs: 200 })).rejects.toThrow(/Timeout/);

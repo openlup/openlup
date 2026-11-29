@@ -491,7 +491,7 @@ function fakeDocument(styles: { root?: Record<string, string>; body?: Record<str
 function visibilityCases() {
   const { view, element, body, scrolls } = fakeDocument();
   const box = (top: number, left = 10) => ({ left, top, width: 120, height: 40 });
-  // Measured in the browser, `fillable` is always present: what a fill waits for, without opacity or content-visibility.
+  // Measured in the browser, `fillable` is always present: what a fill waits for, without judging opacity.
   const result = (over: Partial<Measured> = {}): Measured => ({ ...shown, fillable: true, ...over });
   const visible = element(box(10), { parent: body });
   const displayNone = element({ left: 0, top: 0, width: 0, height: 0 }, { parent: body, style: { display: "none" } });
@@ -720,17 +720,32 @@ describe("the visibility function is self-contained (H3)", () => {
     expect([doc.view.scrollX, doc.view.scrollY]).toEqual([0, 0]);
   });
 
-  it("asks the browser's own rendering check where there is one, and counts a failed check as hidden", async () => {
+  it("makes a boxed field under content-visibility: hidden unfillable when the browser's CSS visibility check fails", async () => {
     const { element, body } = fakeDocument();
     const asked: unknown[] = [];
-    const rendered = Object.assign(element({ left: 10, top: 10, width: 120, height: 40 }, { parent: body }), {
-      checkVisibility: (options: unknown) => { asked.push(options); return true; },
-    });
-    const notRendered = Object.assign(element({ left: 10, top: 60, width: 120, height: 40 }, { parent: body }), {
+    const section = element({ left: 10, top: 10, width: 120, height: 40 }, { parent: body, style: { contentVisibility: "hidden" } });
+    const field = Object.assign(element({ left: 10, top: 10, width: 120, height: 40 }, { parent: section, style: { visibility: "visible" } }), {
       checkVisibility: (options: unknown) => { asked.push(options); return false; },
     });
-    expect(await rebuilt([rendered, notRendered] as unknown as Element[], [])).toEqual([{ ...shown, fillable: true }, { ...shown, hidden: true, fillable: true }]);
-    expect(asked).toEqual(Array(2).fill({ checkOpacity: true, checkVisibilityCSS: true, contentVisibilityAuto: true }));
+    expect(await rebuilt([field] as unknown as Element[], [])).toEqual([{ ...shown, hidden: true, fillable: false }]);
+    expect(asked).toEqual([
+      { checkOpacity: true, checkVisibilityCSS: true, contentVisibilityAuto: true },
+      { checkVisibilityCSS: true },
+    ]);
+  });
+
+  it("keeps an opacity-zero field fillable when only the opacity rendering check fails", async () => {
+    const { element, body } = fakeDocument();
+    const parent = element({ left: 10, top: 10, width: 120, height: 40 }, { parent: body, style: { opacity: "0" } });
+    const asked: unknown[] = [];
+    const field = Object.assign(element({ left: 10, top: 10, width: 120, height: 40 }, { parent }), {
+      checkVisibility: (options: { checkOpacity?: boolean }) => { asked.push(options); return options.checkOpacity !== true; },
+    });
+    expect(await rebuilt([field] as unknown as Element[], [])).toEqual([{ ...shown, hidden: true, transparent: true, fillable: true }]);
+    expect(asked).toEqual([
+      { checkOpacity: true, checkVisibilityCSS: true, contentVisibilityAuto: true },
+      { checkVisibilityCSS: true },
+    ]);
   });
 
   it("measures a batch in order and reads the requested attributes", async () => {
