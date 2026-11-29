@@ -15418,6 +15418,14 @@
       "class": "public-output"
     },
     {
+      "path": "server/adapters/postgres/connectedStoreRestoreReplay.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "server/adapters/postgres/connectedStoreRestoreValidation.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/adapters/postgres/connectedTransferPacket.ts",
       "class": "public-output"
     },
