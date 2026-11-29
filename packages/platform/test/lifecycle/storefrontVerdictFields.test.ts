@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { storefrontVerdictFields, storefrontVerdictProvenance } from "../../scripts/storefront-verdict-fields.js";
 import { storefrontVerdictJsonSchema } from "../../src/lifecycle/storefrontVerdict.js";
-import { resultMeanings } from "../../src/lifecycle/storefrontVerdictSchema.js";
+import { knownFindingCodes, resultMeanings } from "../../src/lifecycle/storefrontVerdictSchema.js";
 
 const fields = storefrontVerdictFields(readFileSync(new URL("../../src/lifecycle/storefrontVerdict.ts", import.meta.url), "utf8"));
 
@@ -46,11 +46,19 @@ it("M3 keeps the result-meaning map the one owner of what not_run means", () => 
   expect(result.doc.split(/(?<=\.) /u)).toContain(meaning);
 });
 
-it("M4 tags every verdict field with one provenance, and an unverified copy says so", () => {
+/**
+ * A `caller` meaning, one sentence: what the field holds, the copy note, and at most the default written when
+ * nothing is supplied. Neither part may hold a further sentence or clause (`. `, `;`), nor the default a comma.
+ */
+const CALLER_MEANING = /^(?:(?!\. )[^;])+, as supplied by the caller; not verified(?:, else (?:(?!\. )[^;,])+)?\.$/u;
+/** Words of runner behaviour a `caller` meaning may not use: every known finding code and the runner's verbs. */
+const CALLER_DENIED = new RegExp(`\\b(?:${[...knownFindingCodes, "runner", "acts", "finds", "refuses", "sorted", "replaced"].join("|")})\\b`, "iu");
+
+it("M4 tags every verdict field with one provenance, and an unverified copy says so and nothing more", () => {
   expect(Object.keys(storefrontVerdictProvenance)).toEqual(fields.map((field) => field.path));
   const unsaid = fields.filter(({ path, doc }) => {
     const [provenance] = storefrontVerdictProvenance[path]!;
-    if (provenance === "caller") return !doc.includes("as supplied by the caller; not verified");
+    if (provenance === "caller") return !CALLER_MEANING.test(doc) || CALLER_DENIED.test(doc);
     if (provenance === "observer") return !(doc.includes("as the observer reports") && doc.includes("not verified"));
     return false;
   });

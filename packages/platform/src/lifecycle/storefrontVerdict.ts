@@ -68,6 +68,12 @@ export type StorefrontFindingCode =
  * own `__proto__` key, which is dropped so a reader's objects keep their
  * prototype; the runner neither reads nor writes unknown fields.
  *
+ * Two `build` identities are equal when the package set (`name`, `version`,
+ * `integrity`), the client digests (`name`, `digest`) and `proofFile` are equal;
+ * a package with `integrity` never equals one without, `integrity` is compared as
+ * written, and `source` is not part of equality. A verdict is reusable only for
+ * an equal identity; one read from a workspace is a claim whatever its `source`.
+ *
  * Within format version 1 fields are only added. Until the first release that
  * carries the storefront runner, format version 1 may still be amended without a
  * version bump; afterwards a removed field or changed meaning raises
@@ -94,14 +100,11 @@ export type StorefrontVerdict = {
    * object the caller passed and the runner found well shaped.
    */
   scenario: string;
-  /** The tier the run claims, as supplied by the caller; not verified, and admission does not depend on it. */
+  /** The tier the run claims, as supplied by the caller; not verified. */
   tier: "fixture_preview" | "postgres_sandbox" | (string & {});
   /** The store configuration id, as supplied by the caller; not verified. */
   profile: string;
-  /**
-   * The channel, as supplied by the caller; not verified, and `browser_ui` when none was given. The runner
-   * drives the page handle the same way on every channel; the channel only decides whether `width` is checked.
-   */
+  /** The channel, as supplied by the caller; not verified, else `browser_ui`. */
   channel: "browser_ui" | (string & {});
   /**
    * The viewport width in CSS pixels. For `browser_ui` the runner checks that it is a positive integer and,
@@ -165,9 +168,9 @@ export type StorefrontVerdict = {
      */
     phase: "arrange" | "stimulus" | "control" | "observe" | "settle" | (string & {});
     /**
-     * The buyer action of an `act` step, also when it was not performed; `null` for any other step, for the
-     * action the control run omits, and for an `omit_action` control's action that `harness.autoProgress`
-     * lists, which neither run performs.
+     * The buyer action of an `act` step, also when it was not performed; `null` for any other step and for
+     * the first `act` step of an `omit_action` control's action: in the control run, and in both runs when
+     * `harness.autoProgress` lists that action.
      */
     action: string | null;
     /**
@@ -177,14 +180,13 @@ export type StorefrontVerdict = {
      */
     expectedAnchor: string | null;
     /**
-     * The visible anchors after the step, as `state:<value>` and `action:<value>`, from the page handle as
-     * supplied by the caller; not verified. Empty when they were not read: the run stopped in this step
-     * before sampling, unless its arrangement completed, or the read failed.
+     * The visible anchors after the step, as `state:<value>` and `action:<value>`, from the page handle, as
+     * supplied by the caller; not verified, else empty when not read.
      */
     observedAnchors: string[];
     /**
-     * The page's path after the step, without query or fragment, from the page handle as supplied by the
-     * caller; not verified. `null` when it was not read, as for `observedAnchors`.
+     * The page's path after the step, without query or fragment, from the page handle, as supplied by the
+     * caller; not verified, else `null` when not read.
      */
     path: string | null;
     /**
@@ -214,8 +216,7 @@ export type StorefrontVerdict = {
     }[];
     /**
      * The run subject's counts read after the step, as the observer reports them; not verified. `null` when
-     * the runner skipped the read (the run stopped in this step before sampling, unless its arrangement
-     * completed) or the observer's read failed. A check that stops the run after the read keeps the counts.
+     * no counts were read.
      */
     ledger: {
       /** The subject's orders in any status, as the observer reports them; not verified. */
@@ -234,10 +235,7 @@ export type StorefrontVerdict = {
   findings: {
     /** What the check found: one of the finding codes, each naming the part at fault. */
     code: StorefrontFindingCode;
-    /**
-     * The run whose check failed; `null` for admission (`tier_unreachable`) and `client_state_unisolated`,
-     * which end the scenario before any run.
-     */
+    /** The run whose check failed; `null` for `tier_unreachable` and `client_state_unisolated`. */
     run: "clean" | "control" | (string & {}) | null;
     /**
      * Step index within that run, the settle window included; `null` for a check of a whole run or of the
@@ -256,26 +254,19 @@ export type StorefrontVerdict = {
     observed: string;
     /** Why that observation fails the check. */
     cause: string;
-    /** What to change so the check passes. */
+    /** What the runner advises changing. */
     fix: string;
     /**
-     * The command that runs the scenario again: the adapter's `recheck`, else the proof file's, as supplied by
-     * the caller; not verified, with `{scenario}` replaced by the scenario id; without either, a sentence
-     * naming the scenario.
+     * The command that runs the scenario again, with each `{scenario}` written as the scenario id, as supplied
+     * by the caller; not verified, else `Run scenario <id> again with the same harness.`.
      */
     recheck: string;
   }[];
-  /**
-   * The identity of the build the run claims to exercise, as supplied by the caller; not verified. Two
-   * identities are equal when the package set (`name`, `version`, `integrity`), the client digests (`name`,
-   * `digest`) and `proofFile` are equal; a package with `integrity` never equals one without, and `source` is
-   * not part of equality. A verdict is reusable only for an equal identity; one read from a workspace is a
-   * claim whatever its `source`.
-   */
+  /** The identity of the build the run claims to exercise, as supplied by the caller; not verified. */
   build: {
     /**
-     * Who states the identity, as supplied by the caller; not verified: `claimed`, the default, when the
-     * harness states it itself, `ci` when a CI job supplied it.
+     * Who states the identity, `claimed` for the harness itself or `ci` for a CI job, as supplied by the
+     * caller; not verified, else `claimed`.
      */
     source: "claimed" | "ci" | (string & {});
     /** The installed packages, as supplied by the caller; not verified. */
@@ -285,8 +276,8 @@ export type StorefrontVerdict = {
       /** The installed version, as supplied by the caller; not verified. */
       version: string;
       /**
-       * Absent, or a space-separated list of SRI hash expressions as npm writes it, with at least one
-       * SHA-256, SHA-384 or SHA-512 hash, as supplied by the caller; not verified, and compared as written.
+       * The package's integrity, a space-separated list of SRI hash expressions as npm writes it holding at
+       * least one SHA-256, SHA-384 or SHA-512 hash, as supplied by the caller; not verified, else absent.
        */
       integrity?: string;
     }[];
@@ -294,21 +285,15 @@ export type StorefrontVerdict = {
     clients: {
       /** The client build's name, as supplied by the caller; not verified. */
       name: string;
-      /**
-       * The client build's digest, such as one `digestStorefrontFiles` computes, as supplied by the caller;
-       * not verified, and the runner does not compute it.
-       */
+      /** The client build's digest, such as one `digestStorefrontFiles` computes, as supplied by the caller; not verified. */
       digest: string;
     }[];
-    /**
-     * The proof file's digest, or `null`, as supplied by the caller; not verified, and the runner does not
-     * compute it from the proof file it was given.
-     */
+    /** The proof file's digest, or `null`, as supplied by the caller; not verified. */
     proofFile: string | null;
   };
   /** What drove the run: the runner, its scenario catalogue, the adapter, the observer and the outcome driver. */
   harness: {
-    /** The installed runner's version, as supplied by the caller; not verified. */
+    /** The version of the installed package that ran the scenario, as supplied by the caller; not verified. */
     runnerVersion: string;
     /** The version of the runner's scenario catalogue: this runner writes 1, also for a scenario object the caller passed. */
     catalogueVersion: number;
@@ -316,30 +301,19 @@ export type StorefrontVerdict = {
     adapter: {
       /** `default` when no adapter was given, `custom` otherwise. */
       kind: "default" | "custom" | (string & {});
-      /** The names of the adapter's own fields that hold a value, sorted; empty for `default`. */
+      /** The names of the adapter's own enumerable string-keyed properties whose value is not `undefined`, sorted; empty for `default`. */
       fields: string[];
-      /**
-       * The digest of a `custom` adapter's module, as supplied by the caller; not verified. `null` when none was
-       * supplied, and for `default`.
-       */
+      /** The digest of a `custom` adapter's module, as supplied by the caller; not verified, else `null`. */
       digest: string | null;
     };
-    /**
-     * Action names the UI performs by itself: the adapter's `autoProgress`, else the proof file's, else none, as
-     * supplied by the caller; not verified. The runner acts on it only for an `omit_action` control's action,
-     * and finds it wrong with `auto_progress_not_performed` when the clean run shows otherwise.
-     */
+    /** The action names declared as ones the UI performs by itself, as supplied by the caller; not verified, else empty. */
     autoProgress: string[];
     /**
      * The observer's `kind`, as the observer reports it; not verified: `package` for the platform's
      * PostgreSQL observer, `fixture` or `store` for an observer the harness supplies.
      */
     observer: "fixture" | "package" | "store" | (string & {});
-    /**
-     * The outcome driver's declared capabilities, as supplied by the caller; not verified beyond each being a
-     * name, sorted; empty when the run had no driver. A scenario that needs an outcome outside it is
-     * `not_run`, never `passed`; readiness and promotion treat `not_run` as missing evidence.
-     */
+    /** The outcome driver's declared capabilities, each checked to be a name, sorted; empty when the run had no driver. */
     declaredOutcomes: string[];
   };
   /** The run's timing, by the caller's clock. */

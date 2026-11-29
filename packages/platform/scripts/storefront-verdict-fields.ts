@@ -88,7 +88,8 @@ function docOf(member: ts.PropertySignature): string {
  * - `checked`: the runner checks the value before writing it; the meaning says how.
  * - `derived`: the runner computes the value from the scenario, the run or its own constants.
  * - `caller`: the runner copies the value from its options, the adapter, the proof file or the page
- *   handle without verifying it; the meaning says "as supplied by the caller; not verified".
+ *   handle without verifying it; the meaning is exactly "<what it holds>, as supplied by the caller; not
+ *   verified[, else <default>]." and says nothing of what the runner does with the value.
  * - `observer`: the runner copies the value from the observer without verifying it; the meaning says
  *   "as the observer reports" and "not verified".
  */
@@ -159,11 +160,11 @@ export const storefrontVerdictProvenance: Readonly<Record<string, readonly [Stor
   "harness.catalogueVersion": ["derived", "CATALOGUE_VERSION"],
   "harness.adapter": ["derived", "verdictOf: default or custom"],
   "harness.adapter.kind": ["derived", "adapter === undefined"],
-  "harness.adapter.fields": ["derived", "adapterFields: the adapter's own keys with a value, sorted"],
+  "harness.adapter.fields": ["derived", "adapterFields: Object.keys(adapter) whose value is not undefined, sorted"],
   "harness.adapter.digest": ["caller", "options.harness.adapterDigest ?? null"],
   "harness.autoProgress": ["caller", "adapter.autoProgress ?? proofFile.autoProgress ?? []"],
   "harness.observer": ["observer", "observer.kind"],
-  "harness.declaredOutcomes": ["caller", "outcomes.capabilities, each refused unless a name, sorted"],
+  "harness.declaredOutcomes": ["checked", "outcomes.capabilities, each refused unless a name, sorted"],
   durations: ["derived", "finish"],
   "durations.totalMs": ["derived", "finish: clock.now() minus the first reading"],
   "durations.byPhase": ["derived", "byPhase: elapsedMs summed per phase"],
