@@ -257,6 +257,44 @@ export function bindNativeQuotes({ runtime, ...bindings }) {
 }
 ```
 
+To use published merchandise tax classes on fresh exclusive quotes, set the
+experimental `exclusive.publishedTaxClasses` binding.
+
+```js
+const quotePort = bindNativeQuotes({
+  ...bindings,
+  runtime,
+  exclusive: {
+    ...bindings.exclusive,
+    publishedTaxClasses: { runtime, readSelection },
+  },
+});
+```
+
+Use the restricted native runtime connection. Implement
+`readSelection(owner, request, skus)` to return `{ skuIdsByCode, expectedSelectionDigest }`.
+Resolve the supplied unique SKU codes to SKU IDs using the host's trusted
+selection. A digest pins that selection, and `null` selects the current
+publication. Each merchandise assignment reference binds the exact SKU set and
+its verified publications.
+
+The existing `readPlan` contract still applies. Supply a complete basis-aware
+plan, including valid merchandise assignment fields and host-owned delivery
+assignments. After admitting the plan and checking it against the invocation,
+the port replaces the merchandise tax class and assignment reference with the
+published pair. A selected product with inconsistent evidence refuses the
+quote before coverage, claim or dispatch. Corruption in an unrelated product
+leaves an otherwise-valid quote available. `catalog_publication_read_head()`
+checks catalogue-wide integrity.
+
+| Refusal | Field | Next action |
+|---|---|---|
+| `tax_invalid_input` | `/plan/skus` or `/plan/expectedSelectionDigest` | Supply the documented published SKU selection and its selection digest, then repeat the read. |
+| `catalog_tax_assignment_evidence_invalid` | `/plan/skus` | Have the catalogue owner reconcile the original selection and publication evidence, then repeat the read. |
+| `catalog_tax_assignment_head_changed` | `/plan/expectedSelectionDigest` | Read the published selection again and request a fresh quote. |
+| `catalog_tax_assignment_unpublished` | `/plan/skus` | Choose published merchandise or have the catalogue owner publish the intended SKU, then request a fresh quote. |
+| `tax_class_missing` | `/plan/skus` | Choose published merchandise whose product type declares an active tax class, or have the catalogue owner publish replacement merchandise with such a type, then request a fresh quote. |
+
 Call `createQuote` with the trusted linked customer and checkout scope. Reuse the
 same key and invocation to read the original evaluation. A pending result directs
 you to read that evaluation again. Only a qualified adapter can recover an
