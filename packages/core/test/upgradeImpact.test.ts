@@ -269,7 +269,7 @@ describe("analyzeUpgradeImpact", () => {
       coreVersion: "1.4.0",
       platformVersion: "1.4.0",
       releaseIndex: multiHopIndex,
-      portableAdvisories: { advisories: [{ id: "adv-1", note: "Verify search_path on managed rail." }] },
+      portableAdvisories: { advisories: [{ id: "adv-1", introducedIn: "1.4.0", note: "Verify search_path on managed rail." }] },
     });
     writeAppFile(root, "src/subs.ts", [
       'import { nextRetryAttemptAt, type RenewalCyclePolicy } from "@openlup/core/subscription";',
@@ -311,6 +311,7 @@ describe("analyzeUpgradeImpact", () => {
 
     // Bucket 3: active domains only (shipping + pricing), NO dormant tax, NO starter entries because excludeStarter=true
     expect(report.hiddenStarterEntriesCount).toBe(8); // 5 + 2 + 1 starter change
+    expect(report.hiddenDormantSubpathsCount).toBe(1); // @openlup/platform/tax
     expect(report.newOptInInYourDomains.some((item) => item.domain === "starter")).toBe(false);
     expect(report.newOptInInYourDomains.some((item) => item.domain === "tax")).toBe(false);
     expect(report.newOptInInYourDomains).toEqual(expect.arrayContaining([
@@ -329,9 +330,9 @@ describe("analyzeUpgradeImpact", () => {
       changed: ["shipping.addressRegions"],
     });
     expect(report.sqlAndSettingsDelta.railNote).toContain("Managed rail:");
-    expect(report.sqlAndSettingsDelta.portableAdvisories).toEqual({
-      advisories: [{ id: "adv-1", note: "Verify search_path on managed rail." }],
-    });
+    expect(report.sqlAndSettingsDelta.portableAdvisories).toEqual([
+      { id: "adv-1", introducedIn: "1.4.0", note: "Verify search_path on managed rail." },
+    ]);
 
     // includeDormant=true & excludeStarter=false exposes dormant domains + starter summary
     const expanded = analyzeUpgradeImpact({
@@ -341,14 +342,77 @@ describe("analyzeUpgradeImpact", () => {
       excludeStarter: false,
       includeDormant: true,
     });
+    expect(expanded.hiddenDormantSubpathsCount).toBe(0);
     expect(expanded.newOptInInYourDomains.some((item) => item.subpath === "@openlup/platform/tax" && !item.inActiveDomain)).toBe(true);
     expect(expanded.newOptInInYourDomains.some((item) => item.kind === "starter_entries")).toBe(true);
 
     const md = formatUpgradeImpactMarkdown(report);
     expect(md).toContain("# OpenLup Upgrade Impact (1.2.0 -> 1.4.0)");
+    expect(md).toContain("Dormant new-domain subpaths hidden:** 1 (re-run with `--include-dormant` to inspect)");
     expect(md).toContain("## 1. Action required on your imports");
     expect(md).toContain("Wildcard re-exports");
     expect(md).toContain("## 4. SQL and settings delta");
+    expect(md).toContain("1 advisory(ies) in this upgrade window");
+
+    const expandedMd = formatUpgradeImpactMarkdown(expanded);
+    expect(expandedMd).not.toContain("Dormant new-domain subpaths hidden");
+  });
+
+  it("filters sqlAndSettingsDelta.portableAdvisories strictly to the traversed upgrade window", () => {
+    const indexThrough150: ReleaseIndex = {
+      schemaVersion: 1,
+      currentVersion: "1.5.0",
+      releases: [
+        {
+          version: "1.5.0",
+          previousVersion: "1.4.0",
+          actionRequired: true,
+          subpathsAdded: [],
+          symbolsAdded: [],
+          symbolsDeprecated: [],
+          sqlAdded: ["db/platform/migrations/20261129160016_payment_provider_attempt_closed_settlement.sql"],
+          settingsDelta: { added: [], removed: [], changed: [] },
+          starterEntriesCount: 0,
+        },
+        ...multiHopIndex.releases,
+      ],
+    };
+    const root = createAppFixture({
+      coreVersion: "1.5.0",
+      platformVersion: "1.5.0",
+      releaseIndex: indexThrough150,
+      portableAdvisories: {
+        schemaVersion: 1,
+        advisories: [
+          { id: "adv-140", introducedIn: "1.4.0", summary: "1.4.0 advisory" },
+          { id: "adv-150", introducedIn: "1.5.0", summary: "1.5.0 advisory" },
+          { id: "adv-bad-semver", introducedIn: "not-semver", summary: "malformed version" },
+          { id: "adv-missing-version", summary: "missing introducedIn" },
+        ],
+      },
+    });
+    writeAppFile(root, "src/index.ts", 'import { resolveShippingRate } from "@openlup/platform/shipping";\n');
+
+    // Same-version check (--from 1.4.0 --to 1.4.0) has hops=[] and must return no stale advisories.
+    const sameVersion = analyzeUpgradeImpact({ root, from: "1.4.0", to: "1.4.0" });
+    expect(sameVersion.hops).toEqual([]);
+    expect(sameVersion.sqlAndSettingsDelta.portableAdvisories).toEqual([]);
+    expect(formatUpgradeImpactMarkdown(sameVersion)).not.toContain("Portable SQL advisories");
+
+    // 1.4.0 -> 1.5.0 includes only 1.5.0 advisories and excludes 1.4.0 and malformed entries.
+    const singleHop = analyzeUpgradeImpact({ root, from: "1.4.0", to: "1.5.0" });
+    expect(singleHop.hops).toEqual(["1.5.0"]);
+    expect(singleHop.sqlAndSettingsDelta.portableAdvisories).toEqual([
+      { id: "adv-150", introducedIn: "1.5.0", summary: "1.5.0 advisory" },
+    ]);
+
+    // 1.3.0 -> 1.5.0 includes both 1.4.0 and 1.5.0 advisories.
+    const multiHop = analyzeUpgradeImpact({ root, from: "1.3.0", to: "1.5.0" });
+    expect(multiHop.hops).toEqual(["1.4.0", "1.5.0"]);
+    expect(multiHop.sqlAndSettingsDelta.portableAdvisories).toEqual([
+      { id: "adv-140", introducedIn: "1.4.0", summary: "1.4.0 advisory" },
+      { id: "adv-150", introducedIn: "1.5.0", summary: "1.5.0 advisory" },
+    ]);
   });
 
   it("supports an explicit --manifest path without requiring installed meta/release-index.json", () => {

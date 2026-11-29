@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process";
 import { Console } from "node:console";
 import { promises as fs } from "node:fs";
-import { findPackageJSON } from "node:module";
+import { createRequire, findPackageJSON } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, types } from "node:util";
@@ -406,14 +406,36 @@ function runSettingsToolProcess(argv, stdin) {
   });
 }
 
+function extractRootOption(args) {
+  let rootArg;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--") break;
+    if (arg === "--root" && i + 1 < args.length) {
+      rootArg = args[++i];
+    } else if (arg.startsWith("--root=")) {
+      rootArg = arg.slice("--root=".length);
+    }
+  }
+  return rootArg ? resolve(rootArg) : undefined;
+}
+
 async function runCoreContextSubcommand(subcommand, forwardedArgs) {
+  const targetRoot = extractRootOption(forwardedArgs);
   let manifestPath;
-  try {
-    manifestPath = findPackageJSON("@openlup/core", join(process.cwd(), "package.json"));
-  } catch { /* fallback to import.meta.resolve below */ }
+  if (targetRoot) {
+    try {
+      manifestPath = findPackageJSON("@openlup/core", join(targetRoot, "package.json"));
+    } catch { /* fallback to installed sibling below */ }
+  }
   if (!manifestPath) {
     try {
-      manifestPath = fileURLToPath(import.meta.resolve("@openlup/core/package.json"));
+      manifestPath = createRequire(import.meta.url).resolve("@openlup/core/package.json");
+    } catch { /* fallback to process.cwd() below */ }
+  }
+  if (!manifestPath) {
+    try {
+      manifestPath = findPackageJSON("@openlup/core", join(process.cwd(), "package.json"));
     } catch { /* handled below */ }
   }
   if (!manifestPath) {

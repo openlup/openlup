@@ -169,20 +169,6 @@ Every domain module's detailed contracts, native PostgreSQL stores, refusal boun
 | Account, Operations, Risk & Channels | `./account-support`, `./operations`, `./risk`, `./channels`, `./company-identity` | [Account & support](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#account-and-support-contracts), [Operations](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#operations-and-diagnostics), [Risk](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#risk-controls), [Channels](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#channels) |
 | Lifecycle, Portability & Storefront | `./lifecycle`, `./portability`, `./storefront`, `./storefront/testing` | [Storefront continuation](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#storefront-continuation-contracts), [Application file upgrades](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/core/docs/guide/upgrade/application-files.md) |
 
-### Payments prepared attempts
-
-During a native database upgrade, apply the complete platform migration chain.
-The native `recordAttempt` port refuses a fresh record when the payment intent
-is cancelled or an unsettled cycle intent belongs to a cancelled subscription.
-The existing `22023 / payment_control_attempt_intent_not_retryable` error applies
-to `paymentIntentId`. Use an eligible payment intent for a new attempt.
-
-Use the original request and idempotency key to replay a recorded acknowledgement.
-Settled intents keep their recording behavior, including first acknowledgements
-after subscription cancellation. After resume, use the intent issued by the next
-renewal. An authorized dunning retry on an active subscription still uses its
-original failed intent.
-
 ## Scheduled jobs
 
 `./scheduler` provides transport-neutral `ScheduledJob` declarations, `createScheduledJobRegistry`, lease-aware runners, per-job PostgreSQL advisory locks, and constant-time `CRON_SECRET` bearer verification. The application binds a scheduler, implements effects, and owns host shutdown and external executor fencing. See [Scheduled jobs reference](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/docs/platform/PLATFORM_PACKAGE_REFERENCE.md#scheduled-jobs) for lock semantics and shutdown bounds.

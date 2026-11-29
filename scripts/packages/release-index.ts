@@ -1,4 +1,10 @@
-import { parseChangelogFragment, type ChangelogFragment } from "./changelog-fragments.ts";
+import {
+  parseChangelogFragment,
+  type ChangelogFragment,
+  type ChangelogFragmentAudience,
+  type ChangelogFragmentKind,
+  type ParsedChangelogFragment,
+} from "./changelog-fragments.ts";
 import {
   collectApiSurfaceSummary,
   collectSettingsDelta,
@@ -14,6 +20,18 @@ export const RELEASE_INDEX_MAX_RELEASES = 10;
 
 export type ReleaseIndexSettingsDelta = SettingsDelta;
 
+export type ReleaseIndexChange = {
+  kind: ChangelogFragmentKind;
+  audience?: ChangelogFragmentAudience;
+  subpath?: string;
+  symbol?: string;
+  domain?: string;
+  summary: string;
+  migration?: string;
+  docRef?: string;
+  rail?: "managed" | "native" | "both";
+};
+
 export type ReleaseIndexEntry = {
   version: string;
   previousVersion: string | null;
@@ -24,6 +42,7 @@ export type ReleaseIndexEntry = {
   sqlAdded: string[];
   settingsDelta: ReleaseIndexSettingsDelta;
   starterEntriesCount: number;
+  changes?: ReleaseIndexChange[];
 };
 
 export type ReleaseIndex = {
@@ -40,6 +59,135 @@ const isStringArray = (value: unknown): value is string[] =>
 
 const bytewise = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 const sortedUnique = (items: readonly string[]): string[] => [...new Set(items)].sort(bytewise);
+
+const VALID_CHANGE_KINDS = new Set<ChangelogFragmentKind>(["action_required", "deprecation", "fix", "feature"]);
+const VALID_CHANGE_AUDIENCES = new Set<ChangelogFragmentAudience>(["npm", "starter"]);
+const VALID_CHANGE_RAILS = new Set<NonNullable<ReleaseIndexChange["rail"]>>(["managed", "native", "both"]);
+const NON_SUBPATH_SEGMENTS = new Set(["docs", "skills", "src", "dist", "sql", "meta", "changes"]);
+const BACKTICK_SUBPATH_PATTERN = /`(@openlup\/(?:(?:core|platform)\/[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*|outbox(?:\/[a-z0-9][a-z0-9-]*)*))`/gu;
+const MAX_SUMMARY_LENGTH = 200;
+const MAX_MIGRATION_LENGTH = 240;
+
+function truncateCompact(text: string, maxLength: number): string {
+  if (text.length <= maxLength) return text;
+  const slice = text.slice(0, maxLength - 3);
+  const lastSpace = slice.lastIndexOf(" ");
+  const clipped = lastSpace >= Math.floor(maxLength * 0.6) ? slice.slice(0, lastSpace) : slice;
+  return `${clipped.trimEnd()}...`;
+}
+
+function collapseOneLine(text: string): string {
+  return text.replace(/\s+/gu, " ").trim();
+}
+
+function extractCompactSummary(prosePart: string): string {
+  const lines = prosePart.split(/\r?\n/u);
+  let start = 0;
+  while (start < lines.length && lines[start]!.trim() === "") start++;
+  if (start >= lines.length) return "";
+  const first = lines[start]!.trim();
+  const heading = /^#{3,6}[ \t]+(.+)$/u.exec(first);
+  if (heading) {
+    return truncateCompact(collapseOneLine(heading[1]!), MAX_SUMMARY_LENGTH);
+  }
+  const paragraphLines: string[] = [];
+  for (let i = start; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim();
+    if (!trimmed) break;
+    paragraphLines.push(trimmed);
+  }
+  const rawParagraph = paragraphLines.join(" ").replace(/^[-*+][ \t]+/u, "");
+  return truncateCompact(collapseOneLine(rawParagraph), MAX_SUMMARY_LENGTH);
+}
+
+function extractCompactMigration(migrationRaw: string | undefined): string | undefined {
+  if (!migrationRaw) return undefined;
+  const cleaned = collapseOneLine(migrationRaw.replace(/^[-*+][ \t]+/u, ""));
+  if (!cleaned || /^(?:none|no action required)\b/iu.test(cleaned)) return undefined;
+  return truncateCompact(cleaned, MAX_MIGRATION_LENGTH);
+}
+
+function extractSubpathsFromProse(prosePart: string): string[] {
+  const found: string[] = [];
+  for (const match of prosePart.matchAll(BACKTICK_SUBPATH_PATTERN)) {
+    const token = match[1]!;
+    const segments = token.split("/");
+    if (segments.length >= 3 && NON_SUBPATH_SEGMENTS.has(segments[2]!)) continue;
+    found.push(token);
+  }
+  return sortedUnique(found);
+}
+
+function deriveChangesFromFragments(parsedFragments: readonly ParsedChangelogFragment[]): ReleaseIndexChange[] {
+  const changes: ReleaseIndexChange[] = [];
+  const seen = new Set<string>();
+  for (const { meta, body } of parsedFragments) {
+    const migrationMatch = /(?:^|\r?\n)[ \t]*Migration:[ \t]*/u.exec(body);
+    const prosePart = (migrationMatch ? body.slice(0, migrationMatch.index) : body).trim();
+    const migrationRaw = migrationMatch ? body.slice(migrationMatch.index + migrationMatch[0].length).trim() : undefined;
+    const summary = extractCompactSummary(prosePart);
+    if (!summary) continue;
+    const migration = extractCompactMigration(migrationRaw);
+    const subpaths = extractSubpathsFromProse(prosePart);
+    const targets: Array<string | undefined> = subpaths.length > 0 ? subpaths : [undefined];
+    for (const subpath of targets) {
+      const entry: ReleaseIndexChange = {
+        kind: meta.kind,
+        audience: meta.audience,
+        ...(subpath ? { subpath } : {}),
+        summary,
+        ...(migration ? { migration } : {}),
+      };
+      const key = `${entry.kind}\0${entry.audience ?? ""}\0${entry.subpath ?? ""}\0${entry.summary}\0${entry.migration ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      changes.push(entry);
+    }
+  }
+  return changes.sort((a, b) =>
+    bytewise(a.kind, b.kind) ||
+    bytewise(a.audience ?? "", b.audience ?? "") ||
+    bytewise(a.subpath ?? "", b.subpath ?? "") ||
+    bytewise(a.summary, b.summary),
+  );
+}
+
+function validateReleaseIndexChanges(value: unknown, label: string): ReleaseIndexChange[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw new Error(`${label}: changes must be an array`);
+  return value.map((item, idx) => {
+    const itemLabel = `${label}.changes[${idx}]`;
+    if (!isRecord(item)) throw new Error(`${itemLabel}: change entry must be a plain object`);
+    if (typeof item.kind !== "string" || !VALID_CHANGE_KINDS.has(item.kind as ChangelogFragmentKind)) {
+      throw new Error(`${itemLabel}: kind must be one of action_required, deprecation, fix, feature`);
+    }
+    if (typeof item.summary !== "string" || item.summary.length === 0) {
+      throw new Error(`${itemLabel}: summary must be a non-empty string`);
+    }
+    if (item.audience !== undefined && (typeof item.audience !== "string" || !VALID_CHANGE_AUDIENCES.has(item.audience as ChangelogFragmentAudience))) {
+      throw new Error(`${itemLabel}: audience must be npm or starter`);
+    }
+    if (item.rail !== undefined && (typeof item.rail !== "string" || !VALID_CHANGE_RAILS.has(item.rail as NonNullable<ReleaseIndexChange["rail"]>))) {
+      throw new Error(`${itemLabel}: rail must be managed, native, or both`);
+    }
+    for (const field of ["subpath", "symbol", "domain", "migration", "docRef"] as const) {
+      if (item[field] !== undefined && typeof item[field] !== "string") {
+        throw new Error(`${itemLabel}: ${field} must be a string`);
+      }
+    }
+    return {
+      kind: item.kind as ChangelogFragmentKind,
+      summary: item.summary,
+      ...(item.audience !== undefined ? { audience: item.audience as ChangelogFragmentAudience } : {}),
+      ...(item.subpath !== undefined ? { subpath: item.subpath as string } : {}),
+      ...(item.symbol !== undefined ? { symbol: item.symbol as string } : {}),
+      ...(item.domain !== undefined ? { domain: item.domain as string } : {}),
+      ...(item.migration !== undefined ? { migration: item.migration as string } : {}),
+      ...(item.docRef !== undefined ? { docRef: item.docRef as string } : {}),
+      ...(item.rail !== undefined ? { rail: item.rail as NonNullable<ReleaseIndexChange["rail"]> } : {}),
+    };
+  });
+}
 
 function validateSettingsDelta(value: unknown, label: string): ReleaseIndexSettingsDelta {
   if (!isRecord(value) || !isStringArray(value.added) || !isStringArray(value.removed) || !isStringArray(value.changed)) {
@@ -66,6 +214,7 @@ function validateReleaseIndexEntry(value: unknown, label: string): ReleaseIndexE
   if (!Number.isSafeInteger(value.starterEntriesCount) || (value.starterEntriesCount as number) < 0) {
     throw new Error(`${label}: starterEntriesCount must be a non-negative integer`);
   }
+  const changes = validateReleaseIndexChanges(value.changes, label);
   return {
     version: value.version,
     previousVersion: value.previousVersion,
@@ -76,6 +225,7 @@ function validateReleaseIndexEntry(value: unknown, label: string): ReleaseIndexE
     sqlAdded: [...value.sqlAdded],
     settingsDelta: validateSettingsDelta(value.settingsDelta, label),
     starterEntriesCount: value.starterEntriesCount as number,
+    ...(changes !== undefined ? { changes } : {}),
   };
 }
 
@@ -109,6 +259,7 @@ export function buildReleaseIndexEntry(input: {
   const hasActionRequiredFragment = parsedFragments.some(({ meta }) => meta.kind === "action_required");
   const hasBreakingApiChange = input.apiSummary.symbolsRemoved.length > 0 || input.apiSummary.subpathsRemoved.length > 0;
   const actionRequired = hasActionRequiredFragment || input.sqlAdded.length > 0 || hasBreakingApiChange;
+  const changes = deriveChangesFromFragments(parsedFragments);
   return {
     version: input.version,
     previousVersion: input.previousVersion,
@@ -123,6 +274,7 @@ export function buildReleaseIndexEntry(input: {
       changed: sortedUnique(input.settingsDelta.changed),
     },
     starterEntriesCount,
+    ...(changes.length > 0 ? { changes } : {}),
   };
 }
 
