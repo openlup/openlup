@@ -415,6 +415,9 @@ export function recordReport(session, report, now, options = {}) {
   demand(closesSet.size === report.closes.length && report.closes.every(id => !findingIds.has(id) && (open.has(id) || closedInCurrentRound.has(id))), 'closes must name open material findings');
   const acceptsDefer = report.acceptsDefer ?? [];
   demand(acceptsDefer.every(id => !findingIds.has(id) && !closesSet.has(id) && (pendingDefer.has(id) || confirmedDefersInCurrentRound.has(id))), 'acceptsDefer must name pending deferred material findings');
+  demand(report.verdict === 'PASS' || report.findings.some(finding => finding.material) ||
+    [...open.keys()].some(id => !closesSet.has(id)),
+  'a FAIL needs a material finding or an open material finding left unclosed; record non-material findings as advice on a PASS');
   const next = structuredClone(session); next.history.push({ type: 'report', at: now, report: { ...report, at: now } }); return next;
 }
 export function deferFinding(session, { findingId, target, decision, reason }, now) {

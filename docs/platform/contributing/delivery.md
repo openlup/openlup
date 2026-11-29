@@ -424,7 +424,8 @@ Each fresh reviewer supplies a complete report:
 ```
 
 Findings have stable `id`, `summary` and `material` fields; a later report closes
-one through `closes: ["<id>"]`. Advice uses `material: false`. The `documentation`
+one through `closes: ["<id>"]`. Advice uses `material: false`, and a `FAIL` must
+report a material finding or leave an open material finding unclosed. The `documentation`
 assessment checks stale claims and related examples, including for documentation
 changes. Delta reports identify `candidate.coverage.delta` and include
 `"ordinary": true`. That digest covers the diff with full object names, so it does

@@ -989,7 +989,8 @@ describe('real Git coverage histories', () => {
     await f.write(protectedPath, source); await f.write('app.ts', 'first repair\n');
     const firstHead = f.commit(); await f.cli('prepare', f.request);
     const first = await f.state();
-    await f.report({ ordinary: true, delta: first.candidate.coverage.delta, verdict: 'FAIL' });
+    await f.report({ ordinary: true, delta: first.candidate.coverage.delta, verdict: 'FAIL',
+      findings: [{ id: 'F1', summary: 'first repair remains incomplete', material: true }] });
     const failed = await f.state();
     await f.write('app.ts', 'second repair\n'); const head = f.commit(); await f.cli('prepare', f.request);
     const next = await f.state();
@@ -1015,7 +1016,8 @@ describe('real Git coverage histories', () => {
   }, 30_000);
   it('prepares a full review when the cumulative patch exceeds the Git buffer', async () => {
     const f = await fixture(); await f.cli('prepare', f.request);
-    await f.report({ verdict: 'FAIL' }); await f.report({ verdict: 'FAIL' });
+    await f.report({ verdict: 'FAIL', findings: [{ id: 'F1', summary: 'initial repair needed', material: true }] });
+    await f.report({ verdict: 'FAIL' });
     const patchSize = 9 * 1024 * 1024;
     await f.write('first.txt', 'a'.repeat(patchSize) + '\n');
     f.commit(); await f.cli('prepare', f.request);
@@ -1037,7 +1039,12 @@ describe('real Git coverage histories', () => {
     const request = JSON.parse(await readFile(f.request, 'utf8')); request.intent.risk = 'routine';
     await writeFile(f.request, JSON.stringify(request));
     if (boundary !== 'no full prefix') {
-      await f.cli('prepare', f.request); await f.report({ verdict: 'FAIL' });
+      await f.cli('prepare', f.request);
+      await f.report();
+      // A stored legacy FAIL supplies a full report without a finding to close.
+      const prior = await f.state();
+      prior.history.at(-1).report.verdict = 'FAIL';
+      await writeFile(join(f.scratch, 'agent-review/session.json'), JSON.stringify(prior));
     }
     if (boundary === 'changed main base') f.git('update-ref', 'refs/remotes/origin/main', f.head);
     if (boundary === 'changed stack base') f.env.OPENLUP_STACK_BASE = f.head;
@@ -1052,11 +1059,39 @@ describe('real Git coverage histories', () => {
     await f.write('app.ts', 'first repair\n'); f.commit(); await f.cli('prepare', f.request);
     const first = await f.state();
     expect(first.candidate.coverage.kind).toBe('repair');
-    await f.report({ ordinary: true, delta: first.candidate.coverage.delta, verdict: 'FAIL' });
+    await f.report({ ordinary: true, delta: first.candidate.coverage.delta, verdict: 'FAIL',
+      findings: [{ id: 'F2', summary: 'first repair remains incomplete', material: true }] });
     await f.write('app.ts', 'second repair\n'); f.commit(); await f.cli('prepare', f.request);
     expect((await f.state()).candidate.coverage).toBeUndefined();
     await f.cli('status', '--explain');
     expect(JSON.parse(vi.mocked(console.log).mock.lastCall?.[0]).requirements).toMatchObject({ scope: 'full', floor: 1 });
+  });
+  it('refuses a new advice-only FAIL without writing state and replays one already stored', async () => {
+    const f = await fixture();
+    const session = await f.review();
+    expect(session.version).toBe(3);
+    const statePath = join(f.scratch, 'agent-review/session.json');
+    const before = await readFile(statePath, 'utf8');
+    const failure = {
+      verdict: 'FAIL',
+      findings: [{ id: 'A1', summary: 'optional polish', material: false }],
+    };
+    await expect(f.report(failure))
+      .rejects.toThrow('a FAIL needs a material finding or an open material finding left unclosed; record non-material findings as advice on a PASS');
+    expect(await readFile(statePath, 'utf8')).toBe(before);
+
+    const { report, at } = session.history.at(-1);
+    session.history.push({ type: 'report', at, report: { ...report, ...failure, reviewer: 'legacy-reviewer' } });
+    const stored = JSON.stringify(session);
+    await writeFile(statePath, stored);
+
+    await expect(f.cli('status')).resolves.toBe(0);
+    expect(JSON.parse(vi.mocked(console.log).mock.lastCall?.[0])).toEqual(session);
+    await expect(f.cli('status', '--explain')).resolves.toBe(0);
+    expect(JSON.parse(vi.mocked(console.log).mock.lastCall?.[0])).toMatchObject({ status: 'verify_required', openFindings: [] });
+    await expect(f.cli('verify')).resolves.toBe(0);
+    expect(vi.mocked(console.log).mock.lastCall?.[0]).toBe('reviewed');
+    expect(await readFile(statePath, 'utf8')).toBe(stored);
   });
   it('keeps integrations dependent on a passing prior verdict', async () => {
     const f = await fixture(); await f.cli('prepare', f.request);

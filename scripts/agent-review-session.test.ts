@@ -220,8 +220,8 @@ describe('native review decisions', () => {
     expect(verdict(state(), actual, now).code).toBe(code);
   });
   it('preserves v2 timestamp checks for PASS reports after the floor is met', () => {
-    const reviewed = recordReport(passed(), report({ reviewer: 'reviewer-2', verdict: 'FAIL' }), time);
-    reviewed.history.at(-1).report.at = time + 1;
+    const reviewed = passed();
+    reviewed.history.push({ type: 'report', at: time, report: { ...report({ reviewer: 'reviewer-2', verdict: 'FAIL' }), at: time + 1 } });
     expect(verdict(reviewed, observed, time).code).toBe('reviewed');
     expect(explainSession(reviewed, observed, time).status).toBe('verify_required');
 
@@ -249,6 +249,25 @@ describe('native review decisions', () => {
     { findings: [{ id: 'F1', summary: 'broken' }] }, { closes: ['unknown'] },
   ])('refuses invalid report %j', patch => {
     expect(() => recordReport(prepare(), report(patch), time)).toThrow('invalid:');
+  });
+  it('refuses advice-only FAIL and accepts the same advice on PASS', () => {
+    const session = prepare();
+    const advice = { id: 'A1', summary: 'optional polish', material: false };
+    expect(() => recordReport(session, report({ verdict: 'FAIL', findings: [advice] }), time))
+      .toThrow('a FAIL needs a material finding or an open material finding left unclosed; record non-material findings as advice on a PASS');
+    const recorded = recordReport(session, report({ findings: [advice] }), time);
+    expect(recorded.history.at(-1).report).toMatchObject({ verdict: 'PASS', findings: [advice] });
+  });
+  it('records FAIL with a new or still-open material finding and refuses closing the last one', () => {
+    const finding = { id: 'F1', summary: 'missing guard', material: true };
+    const opened = recordReport(prepare(), report({ verdict: 'FAIL', findings: [finding] }), time);
+    expect(opened.history.at(-1).report).toMatchObject({ verdict: 'FAIL', findings: [finding] });
+
+    const remaining = report({ reviewer: 'reviewer-2', verdict: 'FAIL' });
+    const recorded = recordReport(opened, remaining, time);
+    expect(recorded.history.at(-1).report).toMatchObject({ verdict: 'FAIL', findings: [], closes: [] });
+    expect(() => recordReport(opened, { ...remaining, closes: [finding.id] }, time))
+      .toThrow('a FAIL needs a material finding or an open material finding left unclosed; record non-material findings as advice on a PASS');
   });
   it('requires fresh unique reviewers across current and earlier candidates', () => {
     const session = passed();
