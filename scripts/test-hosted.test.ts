@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { devNull } from "node:os";
-import { resolve } from "node:path";
+import { delimiter, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { HOSTED_VITEST_WORKERS, hostedTestRun, resolveHostedPostgresGate } from "./test-hosted.mjs";
@@ -61,6 +61,14 @@ describe("hosted-parity test runs", () => {
     const run = hostedTestRun(["a.test.ts"], { SHELL: "/bin/sh", EMPTY: undefined, GITHUB_ACTIONS: "true" });
     expect(run.env).toMatchObject({ SHELL: "/bin/sh", GITHUB_ACTIONS: "true", CI: "true" });
     expect(run.env).not.toHaveProperty("EMPTY");
+  });
+
+  it("runs the test script directly when preflight already built the packages", () => {
+    const run = hostedTestRun(["--skip-pretest", "a.test.ts"], contributor);
+    expect(run.command).toBe(process.execPath);
+    expect(run.args).toEqual(["scripts/run-vitest.mjs", "run", "a.test.ts"]);
+    expect(run.env).toEqual({ ...hostedTestRun(["a.test.ts"], contributor).env,
+      PATH: `${resolve("node_modules/.bin")}${delimiter}${contributor.PATH}` });
   });
 
   it("refuses to run without a test file", () => {

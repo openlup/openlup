@@ -330,6 +330,11 @@ authority. Review evidence grants no merge, release, settings or credential righ
 1. **Branch and worktree.** Start from fresh `main` in a dedicated task worktree;
    use the configured repository helper, or ordinary `git worktree`. Continue in
    an already assigned task worktree and leave other tasks' worktrees alone.
+   At the start of migration work, check open PRs for the next slot and choose
+   an unused slot before committing. If two PRs later collide, the writer of
+   the PR landing second fetches `origin/main` after the first PR lands and runs
+   `npm run landing:merge -- --re-slot` to re-slot against the updated main.
+   Make slot changes only in your own PR.
    Stacking on a predecessor branch is optional: the lead chooses it for a real
    dependency when it makes the work faster; otherwise branch from `main`.
    For a stack, export `OPENLUP_STACK_BASE=<full-predecessor-SHA>` before native
@@ -352,6 +357,8 @@ authority. Review evidence grants no merge, release, settings or credential righ
    the repository-wide invariant tests and the publication policy check. Require
    a green result and explain each `WARN` in the task record. Full local
    verification is optional.
+   Before review, the writer checks that every changed branch has a test, that
+   CI selection covers the changed inputs and that each suite is registered with its runner.
 
    A PR that adds or changes a starter-owned file or its owned-file contract must
    include the packaged starter migration in a Core fragment and matching steps
@@ -411,8 +418,9 @@ authority. Review evidence grants no merge, release, settings or credential righ
    Pending checks may finish afterwards; required source and group checks must
    pass before the queue merges. Confirm the merge on `main`.
 8. **Record FAIL and repair within two rounds.** Run `record` for every FAIL
-   before starting repairs. Commit the fix once, then review only the cumulative
-   delta since the last candidate, with the open finding cards, the full review
+   before starting repairs. Start each repair round in a fresh writer session
+   with the open findings and rulings in its brief. Commit the fix once, then
+   review only the cumulative delta since the last candidate, with the open finding cards, the full review
    floor and one fresh reviewer (a prior reviewer may also return). Take a full
    review if no such candidate exists, the base, intent or author changed, or the
    repair history is no longer linear and merge-free. A new protected path or
@@ -421,13 +429,18 @@ authority. Review evidence grants no merge, release, settings or credential righ
    succeeds.
 
    Count at most two review rounds per campaign. After a second FAIL, stop
-   repairing and simplify, split or regroup. A repair fails to converge when a
+   repairing and simplify, split or regroup. A delta-only closure round beyond
+   the cap requires a recorded ruling by the accountable human, and any new
+   material finding blocks the PR. A repair fails to converge when a
    finding class recurs on another path, the count of material findings fails to
    fall, or the repair introduces a regression. Before a redesign forced by the
    budget, write a one-paragraph design choice and have a fresh read-only reviewer
    challenge it once. Have the reviewer independently identify each invariant's
    authoritative owner and root cause, the smallest design that prevents recurrence
    on every path, what survives, a PR split sized for review and the DX impact.
+   Always include byte and ordering parity with main on default and unset paths
+   in the design challenge criteria. The lead may decline the proposed split
+   when the parts cannot land or be reverted independently, recording the reason.
    Prefer a fix at the authoritative owner over a workaround layer. Take any
    change in scope, design or contract to the accountable human before
    implementing the regrouped approach once. Carry prior open findings and rulings

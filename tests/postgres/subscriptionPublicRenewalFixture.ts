@@ -222,24 +222,36 @@ async function applyWithCaptureBarrier(pool: Pool, apply: () => Promise<{ applie
   finally { pool.off("acquire", decorate); restore?.(); }
 }
 
+const measuredPrefixes = new Map<string, string[]>();
+
 export async function withOccupiedRenewalPrefix(work: (target: {
   owner: Pool; db: Pool; connectionString: string; applyForward: (barrier?: CaptureInstrumentation) => Promise<{ applied: string[] }>;
 }) => Promise<void>, isForward: (file: string) => boolean = file => file === generationForward) {
   const full = renewalCatalogue(), boundary = full.forward.findIndex(unit => isForward(unit.file));
   expect(boundary).toBeGreaterThan(0);
   const plans = [boundary, boundary + 1].map(end => ({ ...full, forward: full.forward.slice(0, end) }));
-  // Measure both bounded catalogues on a disposable installation before testing the occupied one.
-  await withFreshRenewalDatabase("renewal-catalogue", async ({ connectionString, migrator }) => {
-    for (const plan of plans) {
-      plan.objectInventorySha256 = "0".repeat(64);
-      let hash: string | undefined;
-      const runner = renewalFixtureRunner(connectionString, migrator, selection, plan, value => { hash = value; });
-      await expect(runner.apply()).rejects.toThrow("object inventory SHA-256 mismatch");
-      expect(hash).toMatch(/^[0-9a-f]{64}$/);
-      plan.objectInventorySha256 = hash!;
-      expect(await runner.apply()).toEqual({ applied: [] });
-    }
-  });
+  // Reuse only the verified pins for these exact ordered migration bytes and role profile.
+  // Each case still installs the predecessor on a fresh cluster and verifies its own upgrade.
+  const key = JSON.stringify([selection, plans[1]]);
+  let pins = measuredPrefixes.get(key);
+  if (!pins) {
+    pins = await withFreshRenewalDatabase("renewal-catalogue", async ({ connectionString, migrator }) => {
+      const measured: string[] = [];
+      for (const plan of plans) {
+        plan.objectInventorySha256 = "0".repeat(64);
+        let hash: string | undefined;
+        const runner = renewalFixtureRunner(connectionString, migrator, selection, plan, value => { hash = value; });
+        await expect(runner.apply()).rejects.toThrow("object inventory SHA-256 mismatch");
+        expect(hash).toMatch(/^[0-9a-f]{64}$/);
+        plan.objectInventorySha256 = hash!;
+        expect(await runner.apply()).toEqual({ applied: [] });
+        measured.push(hash!);
+      }
+      return measured;
+    });
+    measuredPrefixes.set(key, pins);
+  }
+  plans.forEach((plan, index) => { plan.objectInventorySha256 = pins[index]!; });
   await withFreshRenewalDatabase("renewal-predecessor", async ({ owner, migrator, db, connectionString, runtimeConnection }) => {
     const preceding = renewalFixtureRunner(connectionString, migrator, selection, plans[0]!);
     expect((await preceding.apply()).applied).toEqual([plans[0]!.baseline, ...plans[0]!.forward].map(unit => unit.file));

@@ -16,6 +16,7 @@ import { carrierLocale, carrierNpmCli, carrierPlan, describeCarrierToolchain, re
 import { TOOLING_INPUTS, excludedToolingTests } from "./ci-test-scope.mjs";
 import { readCommits, signOffVerdict } from "./dco-signoff-check.ts";
 import { isChangelogFragment, isChangelogFragmentArea } from "./packages/changelog-fragments.ts";
+import { readToolchainPins, toolchainVersionError } from "./local-toolchain.mjs";
 import { checkPlatformMigrationProjection } from "./packages/platform-migration-projection.ts";
 import {
   PLATFORM_MIGRATION_MANIFEST,
@@ -172,7 +173,7 @@ function executeAsync(command: string, args: readonly string[], options: SpawnOp
     let stderr = "";
     let settled = false;
     const child = spawn(command, args, {
-      shell: process.platform === "win32",
+      shell: process.platform === "win32" && command !== process.execPath,
       stdio: ["ignore", "pipe", "pipe"],
       ...(timeout !== undefined ? { timeout } : {}),
       ...spawnOptions,
@@ -202,16 +203,25 @@ async function command(check: string, bin: string, args: string[], options?: Spa
     notes: code === 0 ? undefined : tail(output) };
 }
 
-async function npmVersionForToolchain(npmCli: string, options: SpawnOptions): Promise<string> {
-  try {
-    const version = await executeAsync(process.execPath, [npmCli, "--version"], { ...options, timeout: 5_000 });
-    if (version.timedOut) return "unavailable (timed out after 5 s)";
-    if (version.code === 0) return version.stdout.trim() || "unavailable (empty output)";
-    if (version.code !== null) return `unavailable (exit status ${version.code})`;
-  } catch {
-    // Toolchain reporting is advisory even if the launch throws.
+async function checkHostToolchain(fast: boolean): Promise<CheckResult> {
+  const check = "toolchain";
+  const pins = readToolchainPins(process.cwd());
+  const nodeError = toolchainVersionError("Node", pins.node, process.versions.node);
+  if (nodeError) return { check, status: "FAIL", detail: nodeError };
+  const version = fast
+    ? await executeAsync(process.execPath, [carrierNpmCli("preflight -- --fast"), "--version"], { timeout: 5_000 })
+    : await executeAsync("npm", ["--version"], { timeout: 5_000 });
+  const npm = version.stdout.trim();
+  if (version.timedOut || version.code !== 0 || !npm) {
+    let reason = "npm --version did not complete";
+    if (version.timedOut) reason = "timed out after 5 s";
+    else if (version.code === 0) reason = "empty output";
+    else if (version.code !== null) reason = `exit status ${version.code}`;
+    return { check, status: "FAIL", detail: `Could not determine the npm version (${reason}). Check that npm --version runs under the selected Node version.` };
   }
-  return "unavailable (probe failed)";
+  const npmError = toolchainVersionError("npm", pins.npm, npm);
+  return npmError ? { check, status: "FAIL", detail: npmError }
+    : { check, status: "PASS", detail: describeCarrierToolchain(npm) };
 }
 
 function git(args: readonly string[], output: "output" | "stdout" = "output"): string {
@@ -237,11 +247,8 @@ export function neutralityVerdict(code: number | null, output: string, seconds: 
 }
 
 async function typecheck(): Promise<CheckResult> {
-  // The required typecheck job builds the packages through `npm run lint`'s prelint first.
-  const build = await executeAsync("npm", ["run", "prelint"]);
-  if (build.code !== 0) return { check: "typecheck", status: "FAIL", detail: "package build (npm run prelint) failed", notes: tail(build.output) };
   const result = await executeAsync("npm", ["run", "oss:published-tree", "--", "--typecheck"]);
-  const detail = `${lastLine(result.output)} (${build.seconds + result.seconds} s)`;
+  const detail = lastLine(result.output);
   return result.code === 0 ? { check: "typecheck", status: "PASS", detail } : { check: "typecheck", status: "FAIL", detail, notes: tail(result.output) };
 }
 
@@ -610,11 +617,11 @@ function discoverTests(changes: readonly Change[], affected = false): TestSelect
   return { files, separate, unknown: outside.filter((path) => !separate.some((entry) => entry.path === path)) };
 }
 
-async function hostedTests(selection: TestSelection | undefined): Promise<CheckResult> {
+async function hostedTests(selection: TestSelection | undefined, built: boolean): Promise<CheckResult> {
   if (!selection) return { check: "hosted tests", status: "FAIL", detail: "test discovery failed; restore discovery before running changed root tests" };
   const { files } = selection;
   if (files.length === 0) return { check: "hosted tests", status: "SKIP", detail: "no changed root Vitest file; see test discovery for separate runners and missing proof" };
-  const result = await executeAsync(process.execPath, ["scripts/test-hosted.mjs", ...files]);
+  const result = await executeAsync(process.execPath, ["scripts/test-hosted.mjs", ...(built ? ["--skip-pretest"] : []), ...files]);
   return result.code === 0
     ? { check: "hosted tests", status: "PASS", detail: `${files.length} file(s) passed in hosted parity (${result.seconds} s)` }
     : { check: "hosted tests", status: "FAIL", detail: `npm run test:hosted -- ${files.join(" ")} exited ${result.code ?? "on a signal"}`, notes: tail(result.output, 60) };
@@ -837,22 +844,29 @@ async function areaToolingGuards(changes: readonly Change[]): Promise<CheckResul
     : { check: "area guards", status: "FAIL", detail: `npm run test:hosted -- ${files.join(" ")} exited ${result.code ?? "on a signal"}`, notes: tail(result.output, 60) };
 }
 
-type FastEntry = { name: string; preamble?: string[]; outcome: CheckResult[] };
+type CheckTiming = { name: string; milliseconds: number };
+const elapsed = (started: number) => performance.now() - started;
+const seconds = (milliseconds: number) => `${(milliseconds / 1000).toFixed(2)} s`;
+function printTimings(started: number, timings: readonly CheckTiming[]): void {
+  const checks = timings.map(({ name, milliseconds }) => `${name} ${seconds(milliseconds)}`).join(", ");
+  console.log(`preflight: wall time ${seconds(elapsed(started))} total; ${checks}`);
+}
 
-async function runFastItem(name: string, work: () => Promise<CheckResult | CheckResult[] | { preamble?: string[]; outcome: CheckResult | CheckResult[] }> | CheckResult | CheckResult[]): Promise<FastEntry> {
+type TimedCheck = CheckTiming & { outcome: CheckResult[] };
+
+async function runTimedCheck(name: string, work: () => Promise<CheckResult | CheckResult[]> | CheckResult | CheckResult[]): Promise<TimedCheck> {
+  const started = performance.now();
   try {
-    const raw = await work();
-    if (raw && !Array.isArray(raw) && "outcome" in raw) {
-      return { name, preamble: raw.preamble, outcome: [raw.outcome].flat() };
-    }
-    return { name, outcome: [raw as CheckResult | CheckResult[]].flat() };
+    const result = work();
+    const outcome = [result instanceof Promise ? await result : result].flat();
+    return { name, milliseconds: elapsed(started), outcome };
   } catch (error) {
     const detail = (error as Error).message;
-    return { name, outcome: [{ check: name, status: "FAIL", detail, notes: tail(detail) }] };
+    return { name, milliseconds: elapsed(started), outcome: [{ check: name, status: "FAIL", detail, notes: tail(detail) }] };
   }
 }
 
-async function fastPreflight(now: Date): Promise<number> {
+async function fastPreflight(now: Date, started: number, timings: CheckTiming[]): Promise<number> {
   const head = git(["rev-parse", "HEAD"], "stdout").trim();
   if ((await executeAsync("git", ["fetch", "origin", "main"], { timeout: 5_000 })).code !== 0) {
     console.error("preflight: git fetch origin main failed. Using local origin/main.");
@@ -863,9 +877,10 @@ async function fastPreflight(now: Date): Promise<number> {
   const forkPoint = (): string => (fork ??= git(["merge-base", "HEAD", "origin/main"], "stdout").trim());
   let cachedChanges: Change[] | undefined;
   const fastChanges = (): Change[] => (cachedChanges ??= parseNameStatus(git(["diff", "--name-status", "--no-renames", "-z", forkPoint(), "HEAD"], "stdout")));
+  const cleanStarted = performance.now();
   const clean = !git(["status", "--porcelain", "--untracked-files=all"], "stdout").trim();
-  const cleanEntry: FastEntry = {
-    name: "clean",
+  const cleanEntry: TimedCheck = {
+    name: "clean", milliseconds: elapsed(cleanStarted),
     outcome: [{ check: "clean", status: clean ? "PASS" : "FAIL", detail: "worktree has uncommitted changes. Commit or remove them." }],
   };
   const checkCarrier = async (check: string, bin: string, args: string[], remedy?: string): Promise<CheckResult> => {
@@ -934,7 +949,7 @@ async function fastPreflight(now: Date): Promise<number> {
     packageManifestEntry,
     dcoEntry,
   ] = await Promise.all([
-    runFastItem("merge-clean", async () => {
+    runTimedCheck("merge-clean", async () => {
       const stackBase = processEnvironment.OPENLUP_STACK_BASE;
       if (stackBase !== undefined && STACK_BASE_SHA.test(stackBase)
         && (await executeAsync("git", ["merge-base", "--is-ancestor", stackBase, "HEAD"])).code === 0
@@ -943,57 +958,46 @@ async function fastPreflight(now: Date): Promise<number> {
       }
       return command("merge-clean", "git", ["merge-tree", "--write-tree", "origin/main", "HEAD"]);
     }),
-    runFastItem("neutrality", () => neutrality(requireFork())),
-    runFastItem("ui-neutrality", () => command("ui-neutrality", process.execPath, ["--experimental-strip-types", "packages/ui/smoke/neutrality.ts"])),
-    runFastItem("ast-grep", () => astGrep(offlineNpm)),
-    runFastItem("ast-grep-hygiene", () => astGrepHygiene(offlineNpm)),
-    runFastItem("eslint-changed", () => eslintChanged(requireChanges(), offlineNpm)),
-    runFastItem("client-secret-boundary", () => runTriggeredGuard(
+    runTimedCheck("neutrality", () => neutrality(requireFork())),
+    runTimedCheck("ui-neutrality", () => command("ui-neutrality", process.execPath, ["--experimental-strip-types", "packages/ui/smoke/neutrality.ts"])),
+    runTimedCheck("ast-grep", () => astGrep(offlineNpm)),
+    runTimedCheck("ast-grep-hygiene", () => astGrepHygiene(offlineNpm)),
+    runTimedCheck("eslint-changed", () => eslintChanged(requireChanges(), offlineNpm)),
+    runTimedCheck("client-secret-boundary", () => runTriggeredGuard(
       "client-secret-boundary", requireChanges(), CLIENT_SECRET_BOUNDARY_TRIGGER,
       ["--experimental-strip-types", "scripts/check-client-secret-boundary.ts"],
       "no client-secret-boundary inputs changed", offlineNpm,
     )),
-    runFastItem("site-routes", () => runTriggeredGuard(
+    runTimedCheck("site-routes", () => runTriggeredGuard(
       "site-routes", requireChanges(), SITE_ROUTES_TRIGGER,
       ["scripts/site-routes.mjs", "--public-reference"],
       "no site route inputs changed", offlineNpm,
     )),
-    runFastItem("publication", async () => {
-      let npmCli: string;
-      let npmVersion = "unavailable (npm CLI path missing or relative)";
-      const preamble: string[] = [];
-      try {
-        npmCli = carrierNpmCli(npmInvocation);
-        npmVersion = await npmVersionForToolchain(npmCli, offlineNpm);
-      } catch (error) {
-        preamble.push(describeCarrierToolchain(npmVersion));
-        const detail = (error as Error).message;
-        return { preamble, outcome: { check: "publication", status: "FAIL", detail, notes: tail(detail) } };
-      }
-      preamble.push(describeCarrierToolchain(npmVersion));
+    runTimedCheck("publication", async () => {
+      const npmCli = carrierNpmCli(npmInvocation);
       const result = await command("publication", process.execPath, [npmCli, "run", "oss:published-tree", "--", "--self-check",
         ...publicationBaseArgs(requireFork),
       ], offlineNpm);
       const missing = result.notes?.find(line => /materialized output inventory mismatch .*; extra (?!none\))/u.test(line));
       if (missing) result.detail = `${missing}. Add the reviewed classification in config/openlup-publication-catalog.json.`;
-      return { preamble, outcome: result };
+      return result;
     }),
-    runFastItem("migration projection", () => {
+    runTimedCheck("migration projection", () => {
       if (!clean) return { check: "migration projection", status: "SKIP", detail: "clean committed checkout required" };
       const errors = checkMigrationManifestAndInventory(process.cwd());
       return { check: "migration projection", status: errors.length ? "FAIL" : "PASS", detail: errors[0] ?? "fresh", notes: errors };
     }),
-    runFastItem("fragments", () => fragments(requireChanges())),
-    runFastItem("settings-candidates", () => settingsCandidateGuard(requireFork(), requireChanges(), new Set(), "HEAD")),
-    runFastItem("test-lines", () => testLineChecks(changedTestLines(requireFork(), requireChanges(), new Set(), "HEAD"), now)),
-    runFastItem("gitleaks", () => gitleaks(requireFork(), [])),
-    runFastItem("guide-check", () => requireChanges().some(({ path }) => GUIDE_TRIGGER.test(path))
+    runTimedCheck("fragments", () => fragments(requireChanges())),
+    runTimedCheck("settings-candidates", () => settingsCandidateGuard(requireFork(), requireChanges(), new Set(), "HEAD")),
+    runTimedCheck("test-lines", () => testLineChecks(changedTestLines(requireFork(), requireChanges(), new Set(), "HEAD"), now)),
+    runTimedCheck("gitleaks", () => gitleaks(requireFork(), [])),
+    runTimedCheck("guide-check", () => requireChanges().some(({ path }) => GUIDE_TRIGGER.test(path))
       ? command("guide-check", process.execPath, ["--experimental-strip-types", "packages/core/scripts/documentation-contract.ts", "--check-guide", "packages/core"], offlineNpm)
       : { check: "guide-check", status: "SKIP", detail: "no guide or rule files changed" }),
-    runFastItem("package-manifest", () => requireChanges().some(({ path }) => PACKAGE_MANIFEST_TRIGGER.test(path))
+    runTimedCheck("package-manifest", () => requireChanges().some(({ path }) => PACKAGE_MANIFEST_TRIGGER.test(path))
       ? command("package-manifest", "npm", ["run", "packages:check", "--", "--manifest-only"], offlineNpm)
       : { check: "package-manifest", status: "SKIP", detail: "no package manifests or config/openlup-packages.json changed" }),
-    runFastItem("dco", () => {
+    runTimedCheck("dco", () => {
       const upstream = git(["rev-parse", "origin/main"], "stdout").trim();
       const commits = readCommits(process.cwd(), upstream, head);
       const { missing } = signOffVerdict(commits);
@@ -1002,17 +1006,16 @@ async function fastPreflight(now: Date): Promise<number> {
     }),
   ]);
   // Wave 2: carrier builds mutate packages/*/dist/, so run after Wave 1 finishes.
-  const carriersEntry = await runFastItem("carriers", carrierChecks);
+  const carriersEntry = await runTimedCheck("carriers", carrierChecks);
 
-  const ordered: FastEntry[] = [
+  const ordered: TimedCheck[] = [
     cleanEntry, mergeCleanEntry, neutralityEntry, uiNeutralityEntry, astGrepEntry, astGrepHygieneEntry,
     eslintChangedEntry, clientSecretBoundaryEntry, siteRoutesEntry,
     publicationEntry, carriersEntry, migrationProjectionEntry, fragmentsEntry, settingsCandidatesEntry,
     testLinesEntry, gitleaksEntry, guideCheckEntry, packageManifestEntry, dcoEntry,
   ];
   const failed: string[] = [];
-  for (const { name, preamble, outcome } of ordered) {
-    for (const line of preamble ?? []) console.log(line);
+  for (const { name, outcome } of ordered) {
     for (const result of outcome) {
       const label = outcome.length > 1 || name === "carriers" ? result.check : name;
       if (result.status === "PASS") {
@@ -1036,6 +1039,7 @@ async function fastPreflight(now: Date): Promise<number> {
       for (const line of increases.length ? increases : notes.slice(-15)) console.log(`    ${line}`);
     }
   }
+  printTimings(started, [...timings, ...ordered]);
   console.log(JSON.stringify({ preflight: "fast", result: failed.length ? "fail" : "pass", head, failed }));
   return failed.length ? 1 : 0;
 }
@@ -1055,49 +1059,42 @@ function readForkChanges(): ForkChanges | { error: CheckResult } {
   return { base, untrackedPaths, changes };
 }
 
-type CheckSpec = readonly [string, () => Promise<CheckResult | CheckResult[]> | CheckResult | CheckResult[]];
+type CheckSpec = Readonly<Parameters<typeof runTimedCheck>>;
 
-async function executeCheckSpec([name, check]: CheckSpec): Promise<CheckResult[]> {
-  try {
-    return [await check()].flat();
-  } catch (error) {
-    return [{ check: name, status: "FAIL", detail: (error as Error).message }];
-  }
-}
-
-async function runCheckWaves(started: number, waves: ReadonlyArray<{ parallel: boolean; checks: ReadonlyArray<CheckSpec> }>): Promise<number> {
-  const results: CheckResult[] = [];
+async function runCheckWaves(started: number, timings: CheckTiming[], initial: CheckResult, waves: ReadonlyArray<{ parallel: boolean; checks: ReadonlyArray<CheckSpec> }>): Promise<number> {
+  const results = [initial];
+  const run = (spec: CheckSpec) => runTimedCheck(...spec);
+  const report = ({ name, outcome, milliseconds }: TimedCheck) => {
+    timings.push({ name, milliseconds });
+    for (const result of outcome) print(result);
+    results.push(...outcome);
+  };
   for (const wave of waves) {
     if (wave.parallel) {
       process.stderr.write(`preflight: running ${wave.checks.map(([name]) => name).join(", ")} in parallel\n`);
-      const outcomes = await Promise.all(wave.checks.map(executeCheckSpec));
-      for (const outcome of outcomes) {
-        for (const result of outcome) print(result);
-        results.push(...outcome);
-      }
+      (await Promise.all(wave.checks.map(run))).forEach(report);
     } else {
       for (const spec of wave.checks) {
         process.stderr.write(`preflight: running ${spec[0]}\n`);
-        const outcome = await executeCheckSpec(spec);
-        for (const result of outcome) print(result);
-        results.push(...outcome);
+        report(await run(spec));
       }
     }
   }
   const count = (status: Status) => results.filter((result) => result.status === status).length;
-  console.log(`preflight: ${count("PASS")} PASS, ${count("WARN")} WARN, ${count("SKIP")} SKIP, ${count("FAIL")} FAIL in ${Math.round((Date.now() - started) / 1000)} s`);
+  console.log(`preflight: ${count("PASS")} PASS, ${count("WARN")} WARN, ${count("SKIP")} SKIP, ${count("FAIL")} FAIL in ${seconds(elapsed(started))}`);
+  printTimings(started, timings);
   return count("FAIL") > 0 ? 1 : 0;
 }
 
-async function areaPreflight(): Promise<number> {
-  const started = Date.now();
+async function areaPreflight(started: number, timings: CheckTiming[], toolchain: CheckResult): Promise<number> {
   const fork = readForkChanges();
   if ("error" in fork) {
     print(fork.error);
+    printTimings(started, timings);
     return 1;
   }
   const { changes } = fork;
-  return runCheckWaves(started, [{
+  return runCheckWaves(started, timings, toolchain, [{
     parallel: false,
     checks: [
       ["eslint changed", () => eslintChanged(changes)],
@@ -1109,6 +1106,7 @@ async function areaPreflight(): Promise<number> {
 }
 
 export async function main(now: Date, args: readonly string[] = []): Promise<number> {
+  const started = performance.now();
   const fast = args.includes("--fast");
   const area = args.includes("--area");
   const affected = args.includes("--affected");
@@ -1116,32 +1114,32 @@ export async function main(now: Date, args: readonly string[] = []): Promise<num
     console.error("preflight: --fast, --area, and --affected are mutually exclusive");
     return 2;
   }
-  if (fast) {
-    const optionalLocks = processEnvironment.GIT_OPTIONAL_LOCKS;
-    processEnvironment.GIT_OPTIONAL_LOCKS = "0";
-    try {
-      process.chdir(git(["rev-parse", "--show-toplevel"], "stdout").trim());
-      return await fastPreflight(now);
-    } finally {
-      if (optionalLocks === undefined) delete processEnvironment.GIT_OPTIONAL_LOCKS;
-      else processEnvironment.GIT_OPTIONAL_LOCKS = optionalLocks;
-    }
-  }
-  process.chdir(git(["rev-parse", "--show-toplevel"], "stdout").trim());
-  if (area) return await areaPreflight();
-  const started = Date.now();
-  const fork = readForkChanges();
-  if ("error" in fork) {
-    print(fork.error);
-    return 1;
-  }
-  const { base, untrackedPaths, changes } = fork;
-  let selection: TestSelection | undefined;
-  let typecheckPassed = false;
   const optionalLocks = processEnvironment.GIT_OPTIONAL_LOCKS;
   processEnvironment.GIT_OPTIONAL_LOCKS = "0";
   try {
-    return await runCheckWaves(started, [
+    process.chdir(git(["rev-parse", "--show-toplevel"], "stdout").trim());
+    const host = await runTimedCheck("toolchain", () => checkHostToolchain(fast));
+    const toolchain = host.outcome[0]!;
+    print(toolchain);
+    const timings: CheckTiming[] = [host];
+    if (toolchain.status === "FAIL") {
+      printTimings(started, timings);
+      if (fast) console.log(JSON.stringify({ preflight: "fast", result: "fail", head: git(["rev-parse", "HEAD"], "stdout").trim(), failed: ["toolchain"] }));
+      return 1;
+    }
+    if (fast) return await fastPreflight(now, started, timings);
+    if (area) return await areaPreflight(started, timings, toolchain);
+    const fork = readForkChanges();
+    if ("error" in fork) {
+      print(fork.error);
+      printTimings(started, timings);
+      return 1;
+    }
+    const { base, untrackedPaths, changes } = fork;
+    let selection: TestSelection | undefined;
+    let built = false;
+    let typecheckPassed = false;
+    return await runCheckWaves(started, timings, toolchain, [
       {
         parallel: true,
         checks: [
@@ -1174,10 +1172,20 @@ export async function main(now: Date, args: readonly string[] = []): Promise<num
       {
         parallel: false,
         checks: [
-          ["typecheck", async () => { const res = await typecheck(); typecheckPassed = res.status === "PASS"; return res; }],
+          ["package build", async () => {
+            const result = await command("package build", "npm", ["run", "prelint"]);
+            built = result.status === "PASS";
+            return result;
+          }],
+          ["typecheck", async () => {
+            if (!built) return { check: "typecheck", status: "SKIP", detail: "package build (npm run prelint) failed" };
+            const result = await typecheck();
+            typecheckPassed = result.status === "PASS";
+            return result;
+          }],
           ["release-gates headroom", () => releaseGatesHeadroom(changes, typecheckPassed)],
           ["inventory", () => inventory(changes)],
-          ["hosted tests", () => hostedTests(selection)],
+          ["hosted tests", () => hostedTests(selection, built)],
         ],
       },
     ]);

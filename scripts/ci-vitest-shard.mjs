@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
+import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { pinnedDurationMs } from "./ci-vitest-duration-keys.ts";
 import {
@@ -15,6 +16,7 @@ import {
 } from "./ci-quarantine.mjs";
 import { isHostedCi, reportFlakyRetries } from "./ci-flaky-retry.mjs";
 import { RUN_ERRORS_REPORT_ENV } from "./ci-vitest-run-errors-reporter.mjs";
+import { refreshShardWeights } from "./ci-vitest-refresh-weights.mjs";
 
 const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const DEFAULT_WEIGHTS_PATH = "config/vitest-shard-weights.json";
@@ -342,7 +344,8 @@ export function parseShardArgs(argv) {
 
   if (!Number.isInteger(total) || total < 1) {
     throw new Error(
-      "Usage: node scripts/ci-vitest-shard.mjs (--shard <1..N> --total <N> [--plan <path>] | --total <N> --plan-out <path>) [--weights <path>] [--quarantine <path>] [--print-files] [--skip-pretest] [-- <vitest-args...>]",
+      "Usage: node scripts/ci-vitest-shard.mjs (--shard <1..N> --total <N> [--plan <path>] | --total <N> --plan-out <path>) [--weights <path>] [--quarantine <path>] [--print-files] [--skip-pretest] [-- <vitest-args...>]\n"
+      + "Refresh from a hosted run log: node scripts/ci-vitest-shard.mjs --refresh-weights < <log-path>",
     );
   }
   if (planPath === "") {
@@ -639,7 +642,7 @@ export function runShardInvocations(
   }
 }
 
-function withLocalBinOnPath(env, rootDir = REPOSITORY_ROOT) {
+export function withLocalBinOnPath(env, rootDir = REPOSITORY_ROOT) {
   const localBin = resolve(rootDir, "node_modules", ".bin");
   const currentPath = env.PATH ?? "";
   const entries = currentPath ? currentPath.split(delimiter) : [];
@@ -652,7 +655,17 @@ function withLocalBinOnPath(env, rootDir = REPOSITORY_ROOT) {
   };
 }
 
-function main(argv = process.argv.slice(2)) {
+async function main(argv = process.argv.slice(2)) {
+  if (argv.length === 1 && argv[0] === "--refresh-weights") {
+    const log = await text(process.stdin);
+    const env = { ...processEnvironment };
+    delete env.OPENLUP_VITEST_EXCLUDE_FILE;
+    const files = new Set(listVitestFiles(REPOSITORY_ROOT, env));
+    const { measured, weights } = refreshShardWeights(log, loadShardWeights(), files);
+    writeFileSync(resolve(REPOSITORY_ROOT, DEFAULT_WEIGHTS_PATH), `${JSON.stringify(weights, null, 2)}\n`);
+    console.log(`Refreshed ${measured} file timings in ${DEFAULT_WEIGHTS_PATH}.`);
+    return 0;
+  }
   const { shard, total, weightsPath, quarantinePath, planPath, planOutPath, printFiles, skipPretest, extraArgs } = parseShardArgs(argv);
 
   if (planOutPath !== null) {
@@ -708,10 +721,8 @@ function main(argv = process.argv.slice(2)) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    process.exitCode = main();
-  } catch (error) {
+  main().then(code => { process.exitCode = code; }, error => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 2;
-  }
+  });
 }

@@ -28,8 +28,10 @@ describe("real fast preflight (warm API and toolchain)", () => {
       "import { assertCarrierToolchain } from './scripts/agent-review-landing.mjs'; console.log(assertCarrierToolchain(process.cwd()));");
     if (variant === "Node major mismatch") {
       expect(check).toThrow(`requires the Node major pinned by .nvmrc (${pinnedNode}); found Node ${node}. Run nvm install && nvm use.`);
+      fixture.fast("wrong Node major", ["toolchain"], `(${pinnedNode}); found ${node}`, "Run nvm install && nvm use.");
     } else if (variant === "npm major mismatch") {
       expect(check).toThrow(`requires the npm major pinned by packageManager (${pinnedNpm}); found npm@${npm}. Run npm install --global ${pinnedNpm}.`);
+      fixture.fast("wrong npm major", ["toolchain"], `(${pinnedNpm}); found ${npm}`, `Run npm install --global ${pinnedNpm}`);
     } else {
       expect(check()).toBe(`carrier toolchain: Node ${node}, npm ${npm}, ICU ${process.versions.icu}`);
     }

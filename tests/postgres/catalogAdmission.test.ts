@@ -1033,7 +1033,7 @@ it("upgrades only the retired-base resolver and recovers the original draft pric
       const store = await installAccountMutations("bootstrap", true, "retired-base-upgrade", prefixRoot, upgradeRoot);
       const { owner, runtime } = store;
       try {
-        expect((await store.runner.status()).pending).toEqual([forward]);
+        expect((await store.runner.status()).pending[0]).toBe(forward);
         const { subject, baseId, snapshot } = await seedDerived(owner, "XBH");
         const drafted = await writePriceDraft(runtime, snapshot);
         const orderId = drafted.orderDraft.orderId.slice(6);

@@ -39,6 +39,7 @@ import {
   settleFileRetry,
 } from "./ci-vitest-shard.mjs";
 import RunErrorsReporter, { RUN_ERRORS_REPORT_ENV } from "./ci-vitest-run-errors-reporter.mjs";
+import { refreshShardWeights } from "./ci-vitest-refresh-weights.mjs";
 
 type Manifest = { defaultDurationMs: number; durationsMs: Record<string, number> };
 const weightOf = (manifest: Manifest) => (file: string) =>
@@ -61,6 +62,57 @@ function expectGitFixtureSpread(shards: { files: string[] }[], weightMs: (file: 
 }
 
 describe("ci-vitest-shard", () => {
+  it("refreshes registered file weights from hosted logs, keeping unmeasured weights and the slowest retry", () => {
+    const log = [
+      "shard (1/8)\tTest\t✓ ^[[43m node ^[[0m scripts/z.test.ts (2 tests | 1 skipped) ^[[33m350^[[2mms",
+      "✓ dom src/components/PaymentRepairStatus.test.tsx (2 tests) 800ms",
+      "✓ |dom| src/components/example.test.tsx (1 test) 0ms",
+      "❯ |node| scripts/z.test.ts (2 tests | 1 failed) 950ms",
+      "✓ node scripts/z.test.ts (2 tests) 200ms",
+      "  ✓ case name 100ms",
+      "↓ node scripts/unmeasured.test.ts (1 test | 1 skipped)",
+      "✓ node scripts/removed.test.ts (1 test) 99ms",
+    ].join("\n");
+    const files = new Set(["scripts/z.test.ts", "src/components/PaymentRepairStatus.test.tsx", "src/components/example.test.tsx", "scripts/unmeasured.test.ts"]);
+    const manifest = { defaultDurationMs: 18, durationsMs: {
+      [digestKeyForPath("scripts/z.test.ts")]: 50, "scripts/unmeasured.test.ts": 55,
+      "src/components/PaymentRepairStatus.test.tsx": 50,
+    } };
+    const { measured, weights } = refreshShardWeights(log, manifest, files);
+    expect(measured).toBe(3);
+    expect(weights.durationsMs).toEqual({
+      "scripts/unmeasured.test.ts": 55, "src/components/PaymentRepairStatus.test.tsx": 800,
+      [digestKeyForPath("src/components/example.test.tsx")]: 1, [digestKeyForPath("scripts/z.test.ts")]: 950,
+    });
+    expect(() => refreshShardWeights(log, manifest, new Set())).toThrow("No root Vitest file timings");
+  });
+
+  it("refuses file timings from unknown projects even when the log has known project timings", () => {
+    const log = "✓ node scripts/example.test.ts (1 test) 100ms\n✓ |other| scripts/other.test.ts (1 test) 800ms";
+    const manifest = { defaultDurationMs: 18, durationsMs: {} };
+    const files = new Set(["scripts/example.test.ts", "scripts/other.test.ts"]);
+    expect(() => refreshShardWeights(log, manifest, files)).toThrow('Unrecognized Vitest project "other" in file timing for scripts/other.test.ts');
+  });
+
+  it("refreshes root weights from a whole-run log with package test timings", () => {
+    const log = [
+      "install-packages\tTest\t✓ test/factory.test.ts (15 tests) 30ms",
+      "✓ |package| test/adapter.test.ts (1 test) 20ms",
+      "✓ dom src/components/example.test.tsx (8 tests) 1168ms",
+      "✓ node scripts/example.test.ts (2 tests) 50ms",
+      "✓ scripts/legacy.test.ts (1 test) 10ms",
+    ].join("\n");
+    const files = new Set(["src/components/example.test.tsx", "scripts/example.test.ts", "scripts/legacy.test.ts"]);
+    const manifest = { defaultDurationMs: 18, durationsMs: {} };
+    const { measured, weights } = refreshShardWeights(log, manifest, files);
+    expect(measured).toBe(3);
+    expect(weights.durationsMs).toEqual({
+      [digestKeyForPath("src/components/example.test.tsx")]: 1168,
+      [digestKeyForPath("scripts/example.test.ts")]: 50,
+      [digestKeyForPath("scripts/legacy.test.ts")]: 10,
+    });
+  });
+
   it("parses valid CLI arguments and refuses malformed invocations", () => {
     expect(parseShardArgs(["--shard", "4", "--total", "8"])).toEqual({
       shard: 4,

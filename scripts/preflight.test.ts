@@ -22,6 +22,7 @@ import {
 } from "./agent-review-landing.mjs";
 import { MATURITY_REFERENCE, generatedCarrier, ownerOutputCarrier, runDerivedOutputGenerators, syncMaturityReference } from "./agent-review-generators.mjs";
 import { localFixtureEnvironment } from "./fixtures/landing-test-environment.ts";
+import * as toolchain from "./local-toolchain.mjs";
 
 type FakeSpawnResult = { status: number | null; stdout?: string; stderr?: string; error?: NodeJS.ErrnoException };
 function mockChildProcesses(handler: (bin: string, args: readonly string[] | undefined, options: SpawnSyncOptions | SpawnOptions | undefined) => FakeSpawnResult): void {
@@ -38,7 +39,10 @@ function mockChildProcesses(handler: (bin: string, args: readonly string[] | und
     (child as unknown as { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean }).stderr = stderr;
     (child as unknown as { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean }).kill = () => true;
     queueMicrotask(() => {
-      if (res.stdout) stdout.emit("data", res.stdout);
+      const version = res.status === 0 && res.stdout === "" && args?.at(-1) === "--version"
+        ? JSON.parse(readFileSync("package.json", "utf8")).packageManager.slice("npm@".length)
+        : res.stdout;
+      if (version) stdout.emit("data", version);
       if (res.stderr) stderr.emit("data", res.stderr);
       if (res.error) child.emit("error", res.error);
       else child.emit("close", res.status);
@@ -228,20 +232,35 @@ describe("fast preflight", () => {
     args?.[0] === npmCli && args[1] === "run" && ["build", "api:check"].includes(args[2]);
   const clean = { dirty: false, offline: false, warnings: false, failures: [], exit: 0 };
   beforeEach(() => { vi.stubEnv("npm_execpath", npmCli); });
+
+  it.each([undefined, "npm-cli.js"])("gives the npm invocation guidance when npm_execpath is %s", async (cli) => {
+    vi.stubEnv("npm_execpath", cli);
+    const head = "a".repeat(40);
+    const calls: string[] = [];
+    mockChildProcesses((bin, args) => {
+      const call = `${bin} ${args?.join(" ")}`;
+      calls.push(call);
+      return { status: 0, stdout: call === "git rev-parse --show-toplevel" ? process.cwd() : head };
+    });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    expect(await main(now, ["--fast"])).toBe(1);
+    expect(calls).toEqual(["git rev-parse --show-toplevel", "git rev-parse HEAD"]);
+    expect(log.mock.calls[0]?.[0]).toBe("FAIL toolchain: carrier build requires npm's CLI path; run through npm run preflight -- --fast");
+    expect(JSON.parse(log.mock.calls.at(-1)?.[0])).toEqual({ preflight: "fast", result: "fail", head, failed: ["toolchain"] });
+  });
+
   it.each([
     { ...clean, name: "clean" },
-    { ...clean, name: "clean with an npm version timeout", npmVersion: "unavailable (timed out after 5 s)",
-      versionProbe: { status: null, stdout: "", error: Object.assign(new Error("npm version timed out"), { code: "ETIMEDOUT" }) } },
-    { ...clean, name: "clean with a non-zero npm version exit", npmVersion: "unavailable (exit status 1)",
-      versionProbe: { status: 1, stdout: "11.19.1\n" } },
-    { ...clean, name: "clean with empty npm version output", npmVersion: "unavailable (empty output)",
-      versionProbe: { status: 0, stdout: " \n" } },
-    { ...clean, name: "clean when launching the npm version probe throws", npmVersion: "unavailable (probe failed)",
-      versionProbe: new Error("npm version probe could not launch") },
     { name: "clean with Git stderr warnings", dirty: false, offline: false, warnings: true, failures: [], exit: 0 },
     { name: "dirty with a failed fetch", dirty: true, offline: true, warnings: false, failures: ["clean"], exit: 1 },
     { name: "multiple failures", dirty: false, offline: false, warnings: false, failures: ["merge-clean", "neutrality", "publication", "dco"], exit: 1 },
-  ])("reports every check and ends with JSON for a $name fixture", async ({ dirty, offline, warnings, failures, exit, npmVersion = "11.19.1", versionProbe }) => {
+  ])("reports every check and ends with JSON for a $name fixture", async ({ dirty, offline, warnings, failures, exit }) => {
+    const pins = toolchain.readToolchainPins(process.cwd());
+    const [nodeMajor, nodeMinor, nodePatch] = process.versions.node.split(".").map(Number);
+    const [npmMajor, npmMinor, npmPatch] = pins.npm.slice("npm@".length).split(".").map(Number);
+    const npmVersion = `${npmMajor}.${npmMinor + 1}.${npmPatch + 1}`;
+    vi.spyOn(toolchain, "readToolchainPins").mockReturnValue({ ...pins, node: `${nodeMajor}.${nodeMinor + 1}.${nodePatch + 1}` });
     const head = "a".repeat(40), fork = "b".repeat(40), upstream = "c".repeat(40);
     const increase = '"scripts/example.ts": brand increased 0 -> 1';
     const conflict = "CONFLICT (content): Merge conflict in example.ts";
@@ -269,7 +288,7 @@ describe("fast preflight", () => {
     const outputs = new Map([
       [expected[0], process.cwd()], [expected[1], head], [expected[3], dirty ? "?? local.txt\n" : ""],
       [expected[4], conflict], [expected[5], fork], [expected[6], increase],
-      [expected[11], "11.19.1\n"], [expected[12], `${mismatch}\n${closing}`], [expected[15], upstream],
+      [expected[11], `${npmVersion}\n`], [expected[12], `${mismatch}\n${closing}`], [expected[15], upstream],
     ]);
     mockChildProcesses((bin, args, options) => {
       const call = `${bin} ${(args ?? []).join(" ")}`;
@@ -277,11 +296,6 @@ describe("fast preflight", () => {
       if (bin === "git") expect(processEnvironment.GIT_OPTIONAL_LOCKS).toBe("0");
       if (bin === "npx") {
         expect(options?.env).toMatchObject({ npm_config_offline: "true", npm_config_update_notifier: "false" });
-      }
-      if (call === expected[11] && versionProbe) {
-        expect(options?.timeout).toBe(5_000);
-        if (versionProbe instanceof Error) throw versionProbe;
-        return { ...versionProbe, stderr: "" };
       }
       if (bin === "gitleaks") {
         return { status: null, stdout: "", stderr: "", error: Object.assign(new Error("missing"), { code: "ENOENT" }) };
@@ -313,7 +327,6 @@ describe("fast preflight", () => {
       dco: `missing Signed-off-by on ${head.slice(0, 12)}`,
     };
     const skipLines: Record<string, string> = {
-      "carrier toolchain": `carrier toolchain: Node ${process.versions.node}, npm ${npmVersion}, ICU ${process.versions.icu}`,
       fragments: "fragments: skip no released package source changed",
       "settings-candidates": "settings-candidates: skip no packages/platform/src/**/*.ts files changed",
       "test dates": "test dates: skip no new or changed test files",
@@ -327,11 +340,19 @@ describe("fast preflight", () => {
       ...(dirty ? { "migration projection": "migration projection: skip clean committed checkout required" } : {}),
       "package-manifest": "package-manifest: skip no package manifests or config/openlup-packages.json changed",
     };
+    expect(lines.shift()).toContain(`PASS toolchain: carrier toolchain: Node ${process.versions.node}, npm ${npmVersion},`);
+    const phases = [
+      "toolchain", "clean", "merge-clean", "neutrality", "ui-neutrality", "ast-grep", "ast-grep-hygiene",
+      "eslint-changed", "client-secret-boundary", "site-routes", "publication", "carriers", "migration projection",
+      "fragments", "settings-candidates", "test-lines", "gitleaks", "guide-check", "package-manifest", "dco",
+    ];
+    const durations = phases.map((name) => `${name} \\d+\\.\\d{2} s`).join(", ");
+    expect(lines.pop()).toMatch(new RegExp(`^preflight: wall time \\d+\\.\\d{2} s total; ${durations}$`, "u"));
     expect(lines.filter((line) => !line.startsWith("    ")).map((line) => line.replace(/ \(\d+ s\)$/u, "")))
       .toEqual([
         "clean", "merge-clean", "neutrality", "ui-neutrality", "ast-grep", "ast-grep-hygiene",
         "eslint-changed", "client-secret-boundary", "site-routes",
-        "carrier toolchain", "publication", "carriers", "migration projection",
+        "publication", "carriers", "migration projection",
         "fragments", "settings-candidates", "test dates", "test expiries", "gitleaks", "guide-check", "package-manifest", "dco",
       ].map((name) => skipLines[name] ?? `${name}: ${failures.includes(name) ? `FAIL ${reasons[name]}` : "ok"}`));
     expect(lines.filter((line) => line.startsWith("    "))).toEqual(
@@ -623,6 +644,43 @@ describe("area preflight", () => {
 });
 
 describe("preflight report", () => {
+  it("fails before probing npm when the Node major differs from the pin", async () => {
+    const pins = toolchain.readToolchainPins(process.cwd());
+    const [major] = process.versions.node.split(".").map(Number);
+    const pinnedNode = `${major + 1}.0.0`;
+    vi.spyOn(toolchain, "readToolchainPins").mockReturnValue({ ...pins, node: pinnedNode });
+    const calls: string[] = [];
+    mockChildProcesses((bin, args) => {
+      calls.push(`${bin} ${args?.join(" ")}`);
+      return { status: 0, stdout: process.cwd() };
+    });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    expect(await main(now, ["--affected"])).toBe(1);
+    expect(calls).toEqual(["git rev-parse --show-toplevel"]);
+    expect(log.mock.calls[0]?.[0]).toBe(`FAIL toolchain: Node requires major ${major + 1} (${pinnedNode}); found ${process.versions.node}. Run nvm install && nvm use.`);
+  });
+
+  it.each([
+    { npm: "1.0.0", error: undefined, observed: "1.0.0", remedy: "Run npm install --global npm@" },
+    { npm: "", error: "ETIMEDOUT", observed: "timed out after 5 s", remedy: "Check that npm --version runs under the selected Node version." },
+  ])("fails before finding the fork point when npm is $observed", async ({ npm, error, observed, remedy }) => {
+    const calls: string[] = [];
+    mockChildProcesses((bin, args, options) => {
+      calls.push(`${bin} ${args?.join(" ")}`);
+      if (bin === "git") return { status: 0, stdout: process.cwd() };
+      expect(options?.timeout).toBe(5_000);
+      return { status: error ? null : 0, stdout: npm, error: error ? Object.assign(new Error(error), { code: error }) : undefined };
+    });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    expect(await main(now, ["--affected"])).toBe(1);
+    expect(calls).toEqual(["git rev-parse --show-toplevel", "npm --version"]);
+    expect(log.mock.calls[0]?.[0]).toContain(observed);
+    expect(log.mock.calls[0]?.[0]).toContain(remedy);
+    expect(log.mock.calls[1]?.[0]).toMatch(/^preflight: wall time [\d.]+ s total; toolchain [\d.]+ s$/u);
+  });
+
+
   it("confirms a real root test while leaving a wrong suffix undiscovered", async () => {
     const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
     vi.mocked(spawnSync).mockImplementation(actual.spawnSync);
@@ -651,7 +709,7 @@ describe("preflight report", () => {
     const build = calls.indexOf("npm run prelint");
     expect(build).toBeGreaterThan(calls.findIndex((call) => call.includes("ast-grep")));
     expect(build).toBeGreaterThan(calls.findIndex((call) => call.includes("public-ci-neutrality")));
-    expect(log.mock.calls.flat().join("\n")).toContain("FAIL typecheck: package build (npm run prelint) failed");
+    expect(log.mock.calls.flat().join("\n")).toContain("FAIL package build: broken package build");
     expect(calls.some((call) => call.includes("--typecheck"))).toBe(false);
   });
 
@@ -1238,12 +1296,12 @@ describe("shift-left preflight guards and --affected discovery", () => {
       const diff = `${sourceChange}M\0scripts/preflight.test.ts\0`;
       const ordinary = await runPreflight([], diff);
       expect(ordinary.exit).toBe(0);
-      expect(ordinary.hostedCalls).toEqual([["scripts/test-hosted.mjs", "scripts/preflight.test.ts"]]);
+      expect(ordinary.hostedCalls).toEqual([["scripts/test-hosted.mjs", "--skip-pretest", "scripts/preflight.test.ts"]]);
 
       const affected = await runPreflight(["--affected"], diff);
       expect(affected.exit).toBe(0);
       expect(affected.hostedCalls).toEqual([[
-        "scripts/test-hosted.mjs",
+        "scripts/test-hosted.mjs", "--skip-pretest",
         "packages/platform/test/packageBoundary.test.ts",
         "packages/platform/test/storefront/exports.test.ts",
         "packages/platform/test/storefront/testing/exports.test.ts",
@@ -1253,8 +1311,9 @@ describe("shift-left preflight guards and --affected discovery", () => {
         "scripts/packages/package-size-policy.test.ts",
         "scripts/preflight.test.ts",
         "scripts/strip-types-entrypoint-specifiers.test.ts",
+        "scripts/test-hosted.test.ts",
       ]]);
-      expect(affected.lines.some((line) => line.startsWith("PASS hosted tests: 9 file(s) passed"))).toBe(true);
+      expect(affected.lines.some((line) => line.startsWith("PASS hosted tests: 10 file(s) passed"))).toBe(true);
     });
 
     it("propagates a hosted test failure in affected mode", async () => {
@@ -1447,6 +1506,8 @@ describe("shift-left preflight guards and --affected discovery", () => {
           process.chdir(prevCwd);
           const events: string[] = [];
           const lines: string[] = [];
+          cpSync(join(prevCwd, ".nvmrc"), join(dir, ".nvmrc"));
+          cpSync(join(prevCwd, "package.json"), join(dir, "package.json"));
           let migrationFailedBeforePrelint = false;
           mockChildProcesses((bin, args) => {
             const call = `${bin} ${(args ?? []).join(" ")}`;
