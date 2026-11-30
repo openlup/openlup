@@ -82,11 +82,12 @@ test('T5 row 11: proof:postgres runs the runner spec and every owned spec, and -
 });
 
 test('T7 row 7: the database configuration accepts one or more unique known hosts and refuses every other hosts file', () => {
-  const [first, second] = Object.keys(configurations) as [string, string];
+  const [first, second] = Object.keys(configurations) as [string, string | undefined];
   const host = (id: string, port: number) => ({ id, baseURL: `http://127.0.0.1:${port}` });
   const rows: Array<[string, unknown, boolean]> = [
     ['one entry', [host(first, 4401)], true],
-    ['two entries', [host(first, 4401), host(second, 4402)], true],
+    // A store with one configuration has no second host to accept.
+    ...(second === undefined ? [] : [['two entries', [host(first, 4401), host(second, 4402)], true] as [string, unknown, boolean]]),
     ['no entry', [], false],
     ['a duplicate id', [host(first, 4401), host(first, 4402)], false],
     ['an unknown id', [host('unknown-configuration', 4401)], false],
