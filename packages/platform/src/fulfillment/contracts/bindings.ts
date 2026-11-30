@@ -28,5 +28,6 @@ export interface FulfillmentServices {
   runDispatch(): Promise<FulfillmentNativeUnsupported | { kind: 'refused'; refusal: FulfillmentRefusal } | {
     ok: boolean; skipped: boolean; checked: number; updated: number; failures: number;
     mode: DispatchRecord['mode']; replayed: number; providerCalls: number; readBacks: number; reason: string | undefined;
+    refusal?: FulfillmentRefusal | { reason: 'destination_busy'; phase: 'prepare' | 'claim' | 'begin'; retryable: true };
   }>;
 }

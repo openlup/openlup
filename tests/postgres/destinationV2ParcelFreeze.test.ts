@@ -86,6 +86,9 @@ const verify = async (db: Pool | PoolClient, shipment: string, order: string) =>
   (await db.query("SELECT public.fulfillment_verify_marked_parcel_contact($1,$2) AS value", [shipment, order])).rows[0]!.value;
 const resolve = async (db: Pool | PoolClient, shipment: string) =>
   (await db.query("SELECT public.fulfillment_resolve_parcel_contact($1) AS value", [shipment])).rows[0]!.value;
+const readDispatch = async (db: Pool | PoolClient, shipment: string) =>
+  (await db.query("SELECT public.fulfillment_native_dispatch_read_candidate($1,$2) AS value",
+    [shipment, testServicePin.providerRef])).rows[0]!.value;
 const contactRows = async (db: Pool, client: string) => (await db.query(
   "SELECT shipment_id,contact,captured_at,erased_at FROM public.fulfillment_parcel_contacts WHERE client_id=$1 ORDER BY shipment_id", [client],
 )).rows;
@@ -326,12 +329,16 @@ it.each(["commerce_destination_v2_erase", "fulfillment_erase_parcel_contacts"] a
       await holder.query("SAVEPOINT reverse_verifier; SET LOCAL statement_timeout='2s'");
       await busy(verify(holder, shipment, f.order));
       await holder.query("ROLLBACK TO SAVEPOINT reverse_verifier; RELEASE SAVEPOINT reverse_verifier");
+      await holder.query("SAVEPOINT reverse_dispatch");
+      await busy(readDispatch(holder, shipment));
+      await holder.query("ROLLBACK TO SAVEPOINT reverse_dispatch");
       expect(await contactRows(store.owner, f.client)).toEqual(before);
       await holder.query(`SELECT public.${erase}($1)`, [f.client]);
       await holder.query("COMMIT");
       await unavailable(Promise.reject(await read));
       await resolver.query("ROLLBACK");
       await unavailable(verify(store.owner, shipment, f.order));
+      await refusal(readDispatch(store.runtime, shipment), "not_dispatchable");
     } finally {
       await holder.query("ROLLBACK"); holder.release();
       await read; await resolver.query("ROLLBACK"); resolver.release();
@@ -418,11 +425,15 @@ it("returns a scoped busy refusal while the installed replacement holds the pred
     await holder.query("SAVEPOINT reverse_verifier; SET LOCAL statement_timeout='2s'");
     await busy(verify(holder, shipment, f.order));
     await holder.query("ROLLBACK TO SAVEPOINT reverse_verifier; RELEASE SAVEPOINT reverse_verifier");
+    await holder.query("SAVEPOINT reverse_dispatch");
+    await busy(readDispatch(holder, shipment));
+    await holder.query("ROLLBACK TO SAVEPOINT reverse_dispatch");
     await holder.query("COMMIT");
     await refusal(Promise.reject(await request), "commerce_destination_unavailable");
     await replacement.query("ROLLBACK");
     expect(await effects(f.order)).toEqual(before);
     expect(await verify(store.owner, shipment, f.order)).toEqual(f.expected);
+    expect(await readDispatch(store.runtime, shipment)).toMatchObject({ fulfillmentRef: shipment });
   } finally {
     await holder.query("ROLLBACK"); holder.release();
     await request; await replacement.query("ROLLBACK"); replacement.release();

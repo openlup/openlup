@@ -166,7 +166,7 @@ export const legacyParcelContact = { schemaVersion: 1, source: "contact", revisi
   line2: null, city: "Example", postalCode: "00000", country: "XA", deliveryInstructions: null,
   courierInstructions: null, selectedDelivery: { providerKind: "provider", providerRef: "provider", service: "service", carrierKind: "carrier" } };
 
-export async function payForParcel({ owner, runtime }: Pick<JourneyInstallation, "owner" | "runtime">, f: Subject, target?: Target) {
+export async function payForParcel({ owner, runtime }: Pick<JourneyInstallation, "owner" | "runtime">, f: Subject, target?: Target, lotNumber?: string) {
   const order = target?.order ?? f.origin, item = randomUUID();
   const { sku, quantity, unitAmountMinor } = f.root.snapshot.lines[0]!;
   const skuId = (await owner.query("SELECT id FROM public.catalog_skus WHERE sku=$1", [sku])).rows[0]!.id;
@@ -174,7 +174,7 @@ export async function payForParcel({ owner, runtime }: Pick<JourneyInstallation,
   await ownerTransaction(owner, async db => {
     await db.query(`UPDATE public.commerce_orders SET status='paid',paid_at=clock_timestamp(),
       total_amount_minor=$2,metadata=$3,renewal_operation_id=$4,renewal_operation_fingerprint=$5 WHERE id=$1`,
-    [order, amount, { orderDraftSnapshot: { context: { mode: target ? "subscription_cycle" : "subscription" }, lines: [{ sku, quantity }] },
+    [order, amount, { orderDraftSnapshot: { context: { mode: target ? "subscription_cycle" : "subscription" }, lines: [{ sku, quantity, lotNumber }] },
       runtimeFinalize: { deliveryContact: legacyParcelContact } }, target ? f.root.operation : null, target ? f.root.fingerprint : null]);
     await insert(db, "commerce_order_items", { id: item, order_id: order, sku_id: skuId, line_ordinal: 1,
       quantity, unit_amount_minor: unitAmountMinor, line_amount_minor: amount });
@@ -191,7 +191,7 @@ export async function payForParcel({ owner, runtime }: Pick<JourneyInstallation,
   return { order, item };
 }
 
-export const paidParcelStore = (db: Db) => createPostgresPaidFulfillmentHandoffStore(db, parcelPort);
+export const paidParcelStore = (db: Db, port = parcelPort) => createPostgresPaidFulfillmentHandoffStore(db, port);
 export const parcelObligation = (order: string) => ({ requestKey: `handoff:${order}`, orderRef: order, paidFactRef: `paid:${order}` });
 export const verifyParcel = (db: Db, shipment: string, order: string) =>
   call(db, "fulfillment_verify_marked_parcel_contact", [shipment, order]);

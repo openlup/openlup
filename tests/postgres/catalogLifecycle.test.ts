@@ -526,6 +526,25 @@ it.each(["first-shipment creation", "pending attachment completion"] as const)(
       }
     });
 
+    const dispatch = shipment ? undefined : await transaction(pool, async db => {
+      const item = (await db.query("SELECT id FROM public.commerce_order_items WHERE order_id=$1", [order])).rows[0].id;
+      await db.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES($1,'3pl',true) ON CONFLICT DO NOTHING", [port]);
+      await db.query("UPDATE public.commerce_orders SET metadata=jsonb_build_object('orderDraftSnapshot',jsonb_build_object('context',jsonb_build_object('mode','subscription'))) WHERE id=$1", [order]);
+      await db.query("INSERT INTO public.commerce_settlement_intents(order_id,channel_key,status,amount_minor,currency_code,open_idempotency_key,settled_at) VALUES($1,'sandbox','settled',100,'XXX',$1::uuid::text,now())", [order]);
+      await db.query(`INSERT INTO public.fulfillment_stock_current(source_key,sku,total_quantity,for_sale_quantity,reserved_unavailable_quantity,inventory_class,last_synced_at,stale_after,sync_run_id,idempotency_key,operation_fingerprint)
+        VALUES($1,$2,10,10,0,'sellable',now(),now()+interval '1 day',$1,$1,repeat('a',64))`, [key, sku]);
+      await db.query("SELECT public.fulfillment_reserve_purchase_order_items($1,$2,$3,$4,'succeeded',now()+interval '1 hour','{}',now())",
+        [key, order, key, json([{ orderItemId: item, skuId: first.skuId, quantity: 1 }])]);
+      const [{ value: { fulfillmentRef: ref } }] = (await db.query("SELECT public.fulfillment_ensure_paid_handoff($1,$2,'paid',$3) AS value", [key, order, port])).rows;
+      const contactRevision = { schemaVersion: 2, source: "destination_binding", revision: 1 };
+      const evidence = { contactRevision, providerRef: "provider", carrierRef: "carrier", serviceRef: "service", commandFingerprint: "a".repeat(64) };
+      await db.query("INSERT INTO public.fulfillment_dispatch_contexts(shipment_id,contact_revision,provider_ref,withheld) VALUES($1,$2,'provider',false)", [ref, json(contactRevision)]);
+      const claim = (tx: PoolClient) => tx.query("SELECT public.fulfillment_dispatch_claim($1,$2,$3,NULL,'stage',$4) AS value", [key, ref, order, json(evidence)]);
+      const [{ value: { record } }] = (await claim(db)).rows;
+      return [claim, ...["fulfillment_dispatch_begin", "fulfillment_native_dispatch_begin"].map(fn =>
+        (tx: PoolClient) => tx.query(`SELECT public.${fn}($1,$2) AS value`, [record.dispatchRef, evidence.commandFingerprint]))];
+    });
+
     const editor = await pool.connect(), incumbent = await runtime.connect();
     try {
       const begin = "BEGIN; SET LOCAL statement_timeout='10s'";
@@ -544,6 +563,13 @@ it.each(["first-shipment creation", "pending attachment completion"] as const)(
       const writes = async () => (await editor.query(`SELECT relid,n_tup_ins,n_tup_upd,n_tup_del
         FROM pg_stat_xact_user_tables ORDER BY relid`)).rows;
       const before = await writes();
+      for (const entry of dispatch ?? []) {
+        await editor.query("SAVEPOINT order_guard; SET LOCAL statement_timeout='2s'");
+        await expect(entry(editor)).rejects.toMatchObject({
+          code: "55P03", message: "destination_busy", detail: "orderId", hint: "Retry the same scoped operation.",
+        });
+        await editor.query("ROLLBACK TO SAVEPOINT order_guard; RELEASE SAVEPOINT order_guard");
+      }
       const edit = () => editSubscriptionDestination(editor, ctx, issued.selection.selectionRevision, undefined, key);
       expect(await edit()).toMatchObject({ outcome: "refused", code: "destination_busy", field: "subscriptionId",
         fix: "Retry the same scoped operation.", recheck: "Roll back and retry with the same authenticated evidence." });
@@ -551,6 +577,13 @@ it.each(["first-shipment creation", "pending attachment completion"] as const)(
       await editor.query("COMMIT");
       expect((await competing).rows[0].result).toMatchObject(shipment ? { replayed: false } : { subscriptionId: ctx.scopeRef, replayed: false });
       await incumbent.query("COMMIT");
+      if (dispatch) await transaction(runtime, async db => {
+        for (const [index, entry] of dispatch.entries()) {
+          await db.query("SAVEPOINT retry_dispatch");
+          expect((await entry(db)).rows[0].value).toMatchObject({ kind: index === 0 ? "claimed" : "begun" });
+          await db.query("ROLLBACK TO SAVEPOINT retry_dispatch; RELEASE SAVEPOINT retry_dispatch");
+        }
+      });
       expect(await edit()).toMatchObject({ outcome: "applied_from_next_parcel", replayed: false });
     } finally {
       await Promise.all([editor.query("ROLLBACK"), incumbent.query("ROLLBACK")]);

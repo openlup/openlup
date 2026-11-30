@@ -1,6 +1,6 @@
 import type { DispatchRecord, FulfillmentDispatchPort, FulfillmentDispatchRequest, FulfillmentDispatchResult, FulfillmentStorePort } from "./contracts/index.js";
 import { durableStrings, acceptedProviderProof, dispatchEvidence, dispatchResult, localFailureReason, shadowDispatchEvidence } from "./dispatchProjection.js";
-import { acknowledgeAcceptedDispatch, recoverDispatchAcceptanceWrite } from "./providerDispatchAcceptance.js";
+import { acknowledgeAcceptedDispatch, recoverDispatchAcceptanceWrite, recoveryIdentity } from "./providerDispatchAcceptance.js";
 import { unknownDispatchFailure } from "./providerDispatchError.js";
 
 export async function runFulfillmentDispatchWorker(input: {
@@ -36,11 +36,12 @@ export async function runFulfillmentDispatchWorker(input: {
       let readBack = await input.store.read(requestKey);
       if (readBack) result.readBacks += 1;
       if (acceptedProviderProof(readBack)) {
-        const ack = await acknowledgeAcceptedDispatch({ store: input.store, record: readBack, keys: input.keys.acceptance(candidate.fulfillmentRef) });
+        const ack = await acknowledgeAcceptedDispatch({ store: input.store, record: readBack, candidate, requestKey, keys: input.keys.acceptance(candidate.fulfillmentRef) });
         if (ack.replayed) result.replayed += 1;
         result.updated += ack.replayed ? 0 : 1;
         continue;
       }
+      if (recoveryIdentity.has(candidate)) throw new Error("fulfillment_dispatch_ack_key_conflict");
       let preparedCandidate: FulfillmentDispatchRequest | null;
       if (input.store.prepareCandidate) {
         stage = "dispatch_prepare_failed";
@@ -132,7 +133,8 @@ export async function runFulfillmentDispatchWorker(input: {
           const concurrent = await input.store.read(requestKey);
           if (concurrent) result.readBacks += 1;
           if (acceptedProviderProof(concurrent)) {
-            const ack = await acknowledgeAcceptedDispatch({ store: input.store, record: concurrent, keys: input.keys.acceptance(mappedCandidate.fulfillmentRef) });
+            const ack = await acknowledgeAcceptedDispatch({ store: input.store, record: concurrent, candidate: mappedCandidate, requestKey,
+              expected: submission.record, keys: input.keys.acceptance(mappedCandidate.fulfillmentRef) });
             if (ack.replayed) result.replayed += 1;
             result.updated += ack.replayed ? 0 : 1;
           } else { result.replayed += 1; }
@@ -161,13 +163,19 @@ export async function runFulfillmentDispatchWorker(input: {
         const ack = await input.store.acknowledge({ dispatchRef: dispatchRef.dispatchRef, acceptance });
         if (ack.replayed) result.replayed += 1;
       } catch (error) {
-        const recovery = await recoverDispatchAcceptanceWrite({ store: input.store, requestKey, dispatchRef: dispatchRef.dispatchRef, acceptance, error });
+        const recovery = await recoverDispatchAcceptanceWrite({ store: input.store, dispatch: dispatchRef, acceptance, error });
         result.readBacks += recovery.readBacks;
         if (recovery.committed) { result.updated += 1; continue; }
         result.ok = false; result.failures += 1; result.reason ??= "dispatch_proof_write_failed_after_provider_acceptance"; break;
       }
       result.updated += 1;
     } catch (error) {
+      const diagnostic = error as { code?: string; message?: string } | null;
+      if (diagnostic?.code === "55P03" && diagnostic.message === "destination_busy") {
+        result.ok = false; result.failures += 1; result.reason ??= "destination_busy";
+        return { ...result, ...diagnostics(), refusal: { reason: "destination_busy" as const,
+          phase: stage === "dispatch_begin_failed" ? "begin" as const : stage === "dispatch_claim_failed" ? "claim" as const : "prepare" as const, retryable: true as const } };
+      }
       result.ok = false; result.failures += 1; result.reason ??= failure(stage, error);
     }
   }
