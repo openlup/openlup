@@ -11,10 +11,12 @@ import { PLATFORM_MODULE_GRAPH } from "../../eslint.config.js";
 import { parsePackagesConfig } from "./package-manifest-policy.ts";
 import { checkTarballEntries } from "./package-tarball-gate.ts";
 import { browserEntryBytes, checkBrowserEntry, checkPackBudget, measurePack, readPackBudget, type PackBudget } from "./package-size-policy.ts";
+// eslint-disable-next-line no-restricted-imports -- witness that both pack checkers class guide paths alike
+import { packFileClass } from "../../packages/core/scripts/release-npm-checks.ts";
 
 const entry = { name: "@openlup/example", directory: "packages/example", publish: true };
 const budget: PackBudget = { code: { maxPackedBytes: 1000, maxFiles: 10 }, docs: { maxPackedBytes: 1000, maxFiles: 10 }, maxPackedBytes: 2000, maxUnpackedBytes: 4000, maxFiles: 20, baseline: { version: "0.16.0", packedBytes: 1000 }, browserEntries: {} };
-const measurement = { packedBytes: 1000, unpackedBytes: 2000, files: 10, code: { packedBytes: 500, files: 8 }, docs: { packedBytes: 300, files: 2 }, guide: { packedBytes: 20, files: 0 } };
+const measurement = { packedBytes: 1000, unpackedBytes: 2000, files: 10, code: { packedBytes: 500, files: 8 }, docs: { packedBytes: 300, files: 2 }, guide: { packedBytes: 20, files: 0 }, upgrade: { packedBytes: 20, files: 0 } };
 const roots: string[] = [];
 const root = process.cwd();
 const publishedPackages = parsePackagesConfig(readFileSync(join(root, "config/openlup-packages.json"), "utf8")).packages.filter(({ publish }) => publish);
@@ -58,14 +60,32 @@ describe("package artifact limits", () => {
       { path: "docs/guide/nested/page.md", bytes: Buffer.from("nested") },
       { path: "README.md", bytes: Buffer.from("root") },
       { path: "docs/guide/README.md", bytes: Buffer.from("guide") },
+      { path: "docs/guide/upgrade/v1-5-0.md", bytes: Buffer.from("release") },
       { path: "docs/SUBSCRIPTION_ENGINE.md", bytes: Buffer.from("engine") },
       { path: "dist/index.js", bytes: Buffer.from("code") },
     ];
     const measured = measurePack(entries, 500);
     expect(measured.guide).toEqual({ files: 2, packedBytes: gzipSync(Buffer.from("guidenested")).length });
+    expect(measured.upgrade).toEqual({ files: 1, packedBytes: gzipSync(Buffer.from("release")).length });
     expect(measured.code).toEqual({ files: 1, packedBytes: gzipSync(Buffer.from("code")).length });
     expect(measured.docs).toEqual({ files: 1, packedBytes: gzipSync(Buffer.from("root")).length });
-    expect(measured.files).toBe(5);
+    expect(measured.files).toBe(6);
+  });
+  it("classes guide paths as release-npm-checks does", () => {
+    const paths = ["docs/guide/README.md", "docs/guide/upgrade/README.md", "docs/guide/upgrade/application-files.md", "docs/guide/upgrade/database-migrations.md",
+      "docs/guide/upgrade/v1-5-0.md", "docs/guide/upgrade/v1-5-0-rc-1.md", "docs/guide/upgrade/v1-5-0.txt", "docs/guide/upgrade/old/v1-0-0.md", "docs/guide/upgrade/v9-9-9.md"];
+    const measured = (path: string) => (["guide", "upgrade"] as const).filter((kind) => measurePack([{ path, bytes: Buffer.from("x") }], 1)[kind].files === 1);
+    for (const path of paths) expect(measured(path), path).toEqual([packFileClass(path)]);
+  });
+  it("moves each versioned upgrade page from the guide group to the upgrade group", () => {
+    const base = [{ path: "docs/guide/README.md", bytes: Buffer.from("guide") }, { path: "docs/guide/upgrade/README.md", bytes: Buffer.from("procedure") }];
+    const counts = (names: string[]) => {
+      const measured = measurePack([...base, ...names.map((name) => ({ path: `docs/guide/upgrade/${name}.md`, bytes: Buffer.from(name) }))], 1);
+      return [measured.guide.files, measured.upgrade.files];
+    };
+    const k = 3;
+    expect(counts(Array.from({ length: k }, (_, i) => `v1-${i}-0`))).toEqual([2, k]);
+    expect(counts(Array.from({ length: k }, (_, i) => `notes-${i}`))).toEqual([2 + k, 0]);
   });
   it("refuses guide file and byte overflows and guide files without a budget", () => {
     const guide = { maxPackedBytes: 100, maxFiles: 2 };
@@ -75,6 +95,16 @@ describe("package artifact limits", () => {
       expect(checkPackBudget(entry, { ...budget, guide }, { ...measured, guide: { ...measured.guide, [field]: value } })).toContainEqual(expect.objectContaining({ rule: "package-size-cap", detail: expect.stringContaining(label) }));
     }
     expect(checkPackBudget(entry, budget, measured)).toContainEqual(expect.objectContaining({ rule: "package-size-cap", detail: expect.stringContaining("pack.guide is missing") }));
+  });
+  it("caps upgrade pages and refuses versioned upgrade pages without pack.upgrade", () => {
+    const upgrade = { maxPackedBytes: 100, maxFiles: 2, maxPageBytes: 1000 };
+    const measured = { ...measurement, upgrade: { files: 2, packedBytes: 100 } };
+    expect(checkPackBudget(entry, { ...budget, upgrade }, measured)).toEqual([]);
+    for (const [field, value, label] of [["files", 3, "upgrade files 3 exceeds cap 2"], ["packedBytes", 101, "upgrade packed bytes 101 exceeds cap 100"]] as const) {
+      expect(checkPackBudget(entry, { ...budget, upgrade }, { ...measured, upgrade: { ...measured.upgrade, [field]: value } })).toContainEqual({ subject: entry.name, rule: "package-size-cap", detail: `${label}; raise the cap in a reviewed PR` });
+    }
+    expect(checkPackBudget(entry, budget, measured)).toEqual([{ subject: entry.name, rule: "package-size-cap", detail: "pack.upgrade is missing; the tarball packs 2 versioned upgrade pages. Fix: add pack.upgrade to release-gates.json" }]);
+    expect(checkPackBudget(entry, budget, measurement)).toEqual([]);
   });
   it("validates optional guide caps and accepts an outbox-style budget without guide", () => {
     const directory = mkdtempSync(join(tmpdir(), "openlup-pack-budget-")); roots.push(directory);
@@ -86,8 +116,14 @@ describe("package artifact limits", () => {
     for (const guide of [null, {}, { maxPackedBytes: 0, maxFiles: 2 }, { maxPackedBytes: 100, maxFiles: -1 }, { maxPackedBytes: 1.5, maxFiles: 2 }]) {
       expect(read({ ...budget, guide })).toThrow(/positive integer caps/);
     }
+    const upgrade = { maxPackedBytes: 100, maxFiles: 2, maxPageBytes: 1000 };
+    expect(read({ ...budget, upgrade })().upgrade).toEqual(upgrade);
+    for (const invalid of [null, {}, { ...upgrade, maxPageBytes: 0 }, { ...upgrade, maxFiles: -1 }, { ...upgrade, maxPackedBytes: 1.5 }, { maxPackedBytes: 100, maxFiles: 2 }]) {
+      expect(read({ ...budget, upgrade: invalid })).toThrow(/positive integer caps/);
+    }
     const outbox = publishedPackages.find(({ name }) => name === "@openlup/outbox")!;
     expect(readPackBudget(root, outbox).guide).toBeUndefined();
+    expect(readPackBudget(root, outbox).upgrade).toBeUndefined();
   });
   it("passes PR-mode growth above 30% without release notes", () => {
     expect(check({ ...measurement, packedBytes: 1301 })).toEqual([]);
