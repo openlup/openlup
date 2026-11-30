@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, readFile, writeFile, access, lstat, mkdtemp, readdir, rename, rm, rmdir, unlink } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile, access, lstat, mkdtemp, readdir, rename, rm, rmdir, stat, unlink } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
@@ -88,9 +88,11 @@ function commandRefusal(error, stage, allowLegacy = false) {
   if (command === 'up' && stage === '/arguments' && code === 'starter_port_invalid')
     return installationFinding(refusal(code, stage, observed, 'The local starter requires a supported listener port.',
       `${localPortFix} Run \`./lifecycle up\` again.`));
+  const [commandFix, commandRecheck] = command === 'refusals'
+    ? ['Use `./lifecycle refusals` with at most one `--json` option.', 'Repeat the refusals command with the corrected options.']
+    : command === 'origin' ? ['Run `./lifecycle origin` without arguments.', 'Run `./lifecycle origin`.'] : [];
   return installationFinding(refusal(code, diagnostic?.guidance?.path ?? stage, observed, cause,
-    command === 'refusals' ? 'Use `./lifecycle refusals` with at most one `--json` option.' : diagnostic?.guidance?.fix ?? fix,
-    command === 'refusals' ? 'Repeat the refusals command with the corrected options.' : recheck));
+    commandFix ?? diagnostic?.guidance?.fix ?? fix, commandRecheck ?? recheck));
 }
 
 function installReport(configuration, packs, finding) {
@@ -515,8 +517,17 @@ if (command === 'refusals') {
   delegate(binary, ['upgrade', ...args]);
 } else if (command === 'ownership') {
   process.stdout.write(await readFile(resolve(root, 'ownership.json'), 'utf8'));
+} else if (command === 'origin') {
+  try {
+    if (args.length) throw starterDiagnostic('starter_argument_unknown');
+    process.stdout.write(JSON.stringify(await starterOrigin()) + '\n');
+  } catch (error) {
+    const finding = commandRefusal(error, '/arguments');
+    process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
+    process.exitCode = 2;
+  }
 } else {
-  process.stderr.write('Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | proof postgres [--scenario <id>] | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify | upgrade <args> | ownership\n');
+  process.stderr.write('Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | proof postgres [--scenario <id>] | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify | upgrade <args> | ownership | origin\n');
   process.exitCode = 2;
 }
 
@@ -939,6 +950,43 @@ async function catalogueApply(argv) {
     }
     return report(refusalFinding(error));
   } finally { terminal?.close(); }
+}
+
+/**
+ * `./lifecycle origin`: the starter version this store was extracted from, read from the record extraction wrote.
+ * Only the output fields are printed, so the output does not grow when the record does.
+ */
+async function starterOrigin() {
+  const path = '.starter-origin.json', file = resolve(root, path);
+  const refuse = (code, observed) => refusal(code, path, observed, starterRefusals[code].cause, starterRefusals[code].fix, starterRefusals[code].recheck);
+  let text;
+  try {
+    // A directory or another special entry is not read, so a FIFO cannot block the command.
+    if ((await stat(file)).isFile()) text = await readFile(file, 'utf8');
+  } catch (error) {
+    // Only a path with no entry at all is absent; a dangling link or any other entry that cannot be read refuses.
+    if (error?.code === 'ENOENT' && !await lstat(file).then(() => true, () => false))
+      throw refuse('starter_origin_missing', `${path} is absent from the store root.`);
+    throw refuse('starter_origin_unreadable', `${path} exists but cannot be read as a file (${error?.code ?? 'unknown error'}).`);
+  }
+  if (text === undefined) throw refuse('starter_origin_unreadable', `${path} exists but is not a regular file.`);
+  let record;
+  try { record = JSON.parse(text); } catch { throw refuse('starter_origin_invalid', `${path} is not valid JSON.`); }
+  if (!record || typeof record !== 'object' || Array.isArray(record)) throw refuse('starter_origin_invalid', `${path} is not a JSON object.`);
+  const { schemaVersion, setVersion, sourceRevision } = record;
+  if (schemaVersion !== 1 && schemaVersion !== 2)
+    throw refuse('starter_origin_unsupported', `${path} has schemaVersion ${String(JSON.stringify(schemaVersion) ?? 'absent').slice(0, 40)}; this command reads 1 or 2.`);
+  // Schema 2 names the extraction mode; schema 1, written for a local candidate, names its kind.
+  const mode = schemaVersion === 2 ? record.mode : record.kind;
+  const version = value => typeof value === 'string' && /^\d+\.\d+\.\d+$/u.test(value);
+  const revision = value => typeof value === 'string' && /^[a-f0-9]{40}$/u.test(value);
+  const wrong = schemaVersion === 2
+    ? (!['released', 'reconstructed', 'candidate'].includes(mode) && 'mode') || (!version(setVersion) && 'setVersion')
+      || (!revision(sourceRevision) && 'sourceRevision')
+    : (!(typeof mode === 'string' && mode) && 'kind') || (setVersion !== null && !version(setVersion) && 'setVersion')
+      || (sourceRevision !== null && !revision(sourceRevision) && 'sourceRevision');
+  if (wrong) throw refuse('starter_origin_invalid', `${path} schemaVersion ${schemaVersion} has an invalid ${wrong} field.`);
+  return { schemaVersion: 1, starterVersion: setVersion, mode, sourceRevision, record: path };
 }
 
 /** Prints a kit refusal's code and four parts on stderr. */

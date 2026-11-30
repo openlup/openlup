@@ -1,5 +1,7 @@
 # Customize the starter store
 
+Requires starter 1.4.0 or later; check `.starter-origin.json`.
+
 Change the starter's identity, presentation and offer rules in your application.
 Start with owned configuration and fragments; take ownership of a page when the
 change reaches its structure or workflow.
@@ -13,6 +15,10 @@ application source that you can customize in your own repository.
 The database-login, project-record, and lifecycle settings steps in this
 guide apply to starters extracted from this release or later. For the 1.1.0
 demo store, follow its README.
+
+In a starter extracted from a release after 1.4.0, `./lifecycle origin` prints
+the starter version the store was extracted from, read from
+`.starter-origin.json`. An upgraded store still reports its extraction version.
 
 For the historical **0.43.0 starter recipe** below, use Node 24, npm 11.19.0,
 Git, curl and tar. Start in a directory with no application named `my-store`.
