@@ -72,6 +72,8 @@ async function start(): Promise<void> {
     if (renderReady) render(false);
   }, () => products);
   let catalogueSettled = false;
+  // The page on screen's disposers: every render runs them before it builds the next page and replaces the content.
+  const disposers: Array<() => void> = [];
   function navigate(path: string, options: { replace?: boolean } = {}): void {
     if (!path.startsWith('/') || path.startsWith('//')) throw new Error('starter_navigation_not_local');
     if (options.replace) history.replaceState(null, '', path);
@@ -79,6 +81,7 @@ async function start(): Promise<void> {
     render(true);
   }
   function render(focus: boolean): void {
+    for (const dispose of disposers.splice(0)) dispose();
     captureCompletionEntry();
     captureRecoveryEntry();
     const route = resolveRoute(location.pathname, config.market);
@@ -93,6 +96,7 @@ async function start(): Promise<void> {
       getCart: cart.get,
       setCart: cart.set,
       navigate,
+      onDispose: callback => { disposers.push(callback); },
     };
     document.documentElement.lang = locale;
     const main = el('main', { id: 'content', tabindex: '-1' }, pages[route.key](context));

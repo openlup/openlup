@@ -43,19 +43,33 @@ const wire = z.union([
 const batchInput = z.object({ skuCodes: z.array(code).min(1).max(100).refine(codes => new Set(codes).size === codes.length), expectedHeadDigest: digest }).strict();
 const subject = z.object({ ...evidence, product: catalogPublishedProductSchema, sku: catalogPublishedSkuSchema }).strict();
 const missing = z.literal("price_readiness_missing"), shape = z.literal("price_shape_invalid");
+const absentItem = z.object({ skuCode: code, evidence: z.null(), primaryPresent: z.null(), priceReasons: z.tuple([]) }).strict();
+const presentItem = { skuCode: code, evidence: subject, primaryPresent: z.boolean() };
 const batchItem = z.union([
-  z.object({ skuCode: code, evidence: z.null(), primaryPresent: z.null(), priceReasons: z.tuple([]) }).strict(),
-  z.object({ skuCode: code, evidence: subject, primaryPresent: z.boolean(),
+  absentItem,
+  z.object({ ...presentItem,
     priceReasons: z.union([z.tuple([]), z.tuple([missing]), z.tuple([shape]), z.tuple([missing, shape])]) }).strict(),
 ]);
+const exclusivePriceReason = z.enum(["base_price_amount_kind_invalid", "price_shape_invalid", "base_price_ambiguous",
+  "catalog_publication_sku_price_not_ready"]);
+const classUnavailable = "catalog_publication_tax_class_unavailable";
+const mapMismatch = "catalog_publication_price_class_map_mismatch";
+const priceContextSchema = z.object({ priceListId: id, regionCode: z.string().regex(/^[A-Z]{2}$/u),
+  currency: z.string().regex(/^[A-Z]{3}$/u), amountBasis: z.literal("tax_exclusive") }).strict();
+const exclusiveItem = z.union([absentItem, z.object({ ...presentItem, taxClassKey: z.string().min(1).refine(key => key.length <= 120).nullable(),
+  priceReasons: z.union([z.tuple([]), z.tuple([exclusivePriceReason])]) }).strict()]);
+const batch = { protocol: z.literal("governed"), headDigest: digest };
 const batchWire = z.union([
-  z.object({ kind: z.literal("batch"), value: z.object({ protocol: z.literal("governed"), headDigest: digest, items: z.array(batchItem).min(1).max(100) }).strict() }).strict(),
+  z.object({ kind: z.literal("batch"), value: z.object({ ...batch, items: z.array(batchItem).min(1).max(100) }).strict() }).strict(),
+  z.object({ kind: z.literal("batch"), value: z.object({ ...batch, priceContext: priceContextSchema,
+    items: z.array(exclusiveItem).min(1).max(100).refine(items => items.some(item => item.evidence !== null)) }).strict() }).strict(),
   z.object({ kind: z.literal("refusal"), reason: z.enum(["invalid_request", "invalid_transaction_mode", "legacy", "head_moved"]) }).strict(),
   z.object({ kind: z.literal("refusal"), reason: z.literal("inconsistent_evidence"), detail: z.enum(["catalog_publication_live_drift",
     "active_price_list_ambiguous", "catalog_price_setup_settlement_context_unverified"]).optional() }).strict(),
 ]);
-// SQL alone owns the two price reasons; installed rules can add other reasons only.
-const installedReasons = z.array(z.string().regex(/^[a-z][a-z0-9_]{0,159}$/u).refine(reason => !["price_readiness_missing", "price_shape_invalid"].includes(reason)));
+const installedReasons = z.array(z.string().regex(/^[a-z][a-z0-9_]{0,159}$/u).refine(reason => reason !== missing.value && reason !== shape.value));
+const exclusiveInstalledReasons = installedReasons.refine(reasons =>
+  reasons.every(reason => ![...exclusivePriceReason.options, classUnavailable, mapMismatch].includes(reason)));
 
 /** @experimental */
 export type CatalogMembershipCursor = { skuId: string; headDigest: string; offerVersion: string; mode: "one_time" | "subscription" | null };
@@ -87,6 +101,9 @@ export type CatalogActivationReadinessResult = { protocol: "governed"; headDiges
 export type CatalogInstalledReadiness = {
   registry: CatalogProductTypeRegistry;
   assess(subject: { product: RulesProduct; sku: RulesSku; evidence: CatalogDiscoveryEvidence }): readonly string[];
+  /** Check the composed checkout map for this exclusive settlement context after the transaction closes. */
+  hasTaxClassMapping?(context: { priceListId: string; regionCode: string; currency: string;
+    amountBasis: "tax_exclusive"; taxClassKey: string }): boolean;
 };
 
 const unavailable = { outcome: "dependency_unavailable", reason: "catalog_publication_read_unavailable" } as const;
@@ -143,6 +160,13 @@ const certified = ({ product, sku, head, document, skuRevision }: z.output<typeo
   sku.code === skuCode && sku.productId === product.id && skuRevision.skuId === sku.id && document.productId === product.id
   && head.documentDigest === document.digest && canonicalCatalogPublicationJson(product.document) === canonicalCatalogPublicationJson(document);
 
+function observeThenable(value: unknown): boolean {
+  const then = (value as Partial<PromiseLike<unknown>> | null | undefined)?.then;
+  if (typeof then !== "function") return false;
+  Reflect.apply(then, value, [() => undefined, () => undefined]);
+  return true;
+}
+
 /** Wait behind publication, read activation readiness on the named owner lane, then apply installed rules.
  * @experimental
  */
@@ -173,12 +197,16 @@ export async function readPostgresCatalogActivationReadiness(transactions: Pick<
       : { outcome: "validation_issue", reason: "catalog_publication_readiness_transaction_invalid" };
   }
   const { headDigest, items } = decoded.data.value;
+  const priceContext = "priceContext" in decoded.data.value ? decoded.data.value.priceContext : undefined;
+  const skuIds = items.flatMap(item => item.evidence ? [item.evidence.sku.id] : []);
   if (headDigest !== expectedHeadDigest || items.length !== skuCodes.length
+    || new Set(skuIds).size !== skuIds.length
     || items.some((item, index) => item.skuCode !== skuCodes[index] || (item.evidence && !certified(item.evidence, item.skuCode)))) return unavailable;
   const assessed: CatalogActivationReadinessItem[] = [];
   // Host rules see detached copies; certified IDs and evidence are kept from the decoded result.
   try {
-    for (const { skuCode, evidence: observed, primaryPresent, priceReasons } of items) {
+    for (const item of items) {
+      const { skuCode, evidence: observed, primaryPresent, priceReasons } = item;
       if (!observed) {
         assessed.push({ skuCode, skuId: null, logisticsRef: null, evidence: null, ready: false, reasons: ["sku_not_materialized"] });
         continue;
@@ -197,16 +225,25 @@ export async function readPostgresCatalogActivationReadiness(transactions: Pick<
       try { assertCatalogPublicationGrossMass(sku.netContent, sku.grossMass, definition); }
       catch (error) { if (!(error instanceof CatalogPublicationError)) throw error; reasons.push(error.code); }
       reasons.push(...priceReasons);
+      if (priceContext && "taxClassKey" in item) {
+        const { taxClassKey } = item;
+        if (taxClassKey === null || taxClassKey !== definition.taxClass) reasons.push(classUnavailable);
+        else {
+          try {
+            const covered: unknown = installed.hasTaxClassMapping === undefined ? false
+              : installed.hasTaxClassMapping({ ...priceContext, taxClassKey });
+            if (observeThenable(covered) || typeof covered !== "boolean") return installedInvalid;
+            if (!covered) reasons.push(mapMismatch);
+          } catch (error) {
+            return Object.defineProperty({ ...installedInvalid }, "cause", { value: error });
+          }
+        }
+      }
       if (!product.presentation) reasons.push("presentation_missing");
       if (!sku.memberships.some(row => row.admitted)) reasons.push("offer_membership_missing");
       const assessment: unknown = installed.assess(structuredClone({ product, sku, evidence: references }));
-      const then = (assessment as Partial<PromiseLike<unknown>> | null | undefined)?.then;
-      if (typeof then === "function") {
-        // The assessor contract is synchronous. Observe a returned thenable before refusing it.
-        Reflect.apply(then, assessment, [() => undefined, () => undefined]);
-        return installedInvalid;
-      }
-      const extra = installedReasons.safeParse(assessment);
+      if (observeThenable(assessment)) return installedInvalid;
+      const extra = (priceContext ? exclusiveInstalledReasons : installedReasons).safeParse(assessment);
       if (!extra.success) return installedInvalid;
       const combined = [...new Set([...reasons, ...extra.data])];
       const verdict = publicationReadinessVerdict.safeParse({ ready: combined.length === 0, reasons: combined });

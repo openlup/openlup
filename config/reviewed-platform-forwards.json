@@ -10521,8 +10521,32 @@
         "dataStatements": []
       },
       {
+        "row": "catalog-price-readiness-v2",
+        "path": "db/platform/migrations/20261129160019_catalog_price_readiness_v2.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_price_setup_preview(uuid,uuid,integer)",
+            "beforeSha256": "0abdda851e2eed09194f47e7fa81c103f21b68d108f222232b3a58fa3430a53c",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.catalog_publication_price_reasons(uuid[],timestamptz)",
+            "beforeSha256": "c363cfd663b991fbf2d5e5bbc3e756243a44f98957b07405f54b08da6ae78568",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.catalog_publication_readiness_snapshot(text[],text,timestamptz)",
+            "beforeSha256": "d1211da47ff68f18f32fa899ab03f8b40920704aaf89fc961d9406fdf528aa4e",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
         "row": "fulfillment-verified-dispatch",
-        "path": "db/platform/migrations/20261129160018_fulfillment_verified_dispatch.sql",
+        "path": "db/platform/migrations/20261129160020_fulfillment_verified_dispatch.sql",
         "replacedFunctions": [
           {
             "signature": "public.fulfillment_native_dispatch_refusal(uuid,text)",
@@ -15534,7 +15558,28 @@
       ]
     },
     {
-      "path": "db/platform/migrations/20261129160018_fulfillment_verified_dispatch.sql",
+      "path": "db/platform/migrations/20261129160019_catalog_price_readiness_v2.sql",
+      "sha256": "b3f8e75e3d01b8cf10236874d3c52dd3b9caf530f50802adf34373347fd3c0cd",
+      "functions": [
+        {
+          "signature": "public.catalog_price_setup_preview(uuid,uuid,integer)",
+          "beforeSha256": "0abdda851e2eed09194f47e7fa81c103f21b68d108f222232b3a58fa3430a53c",
+          "afterSha256": "27e7f0dd02d6e0d16a7ce51e1eb1e1f673dcaa641f17935cc45b7fa2ecb47f9c"
+        },
+        {
+          "signature": "public.catalog_publication_price_reasons(uuid[],timestamptz)",
+          "beforeSha256": "c363cfd663b991fbf2d5e5bbc3e756243a44f98957b07405f54b08da6ae78568",
+          "afterSha256": "a89ad2e8130fdfb5b9919c96b149516bfdfe1ced7cada73719486363378a23a8"
+        },
+        {
+          "signature": "public.catalog_publication_readiness_snapshot(text[],text,timestamptz)",
+          "beforeSha256": "d1211da47ff68f18f32fa899ab03f8b40920704aaf89fc961d9406fdf528aa4e",
+          "afterSha256": "1c0aa03f880396f6137430e0de56c7bcfb795483ae73f963aeea1801e5cde8ed"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261129160020_fulfillment_verified_dispatch.sql",
       "sha256": "db97510ddefcc273497a08589f630186ec0cae0e20b5d3fd533ac9a185a5c30b",
       "functions": [
         {

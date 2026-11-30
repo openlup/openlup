@@ -2313,12 +2313,31 @@ The read waits for an in-flight publication, then reads the sealed head, SKU
 evidence and price readiness in one snapshot. It writes nothing. A moved head
 is a retryable conflict and a legacy catalogue is `unsupported`. A code with no
 sealed or governed live SKU is `sku_not_materialized`; damaged evidence refuses
-the whole batch. SQL alone reports `price_readiness_missing` and
-`price_shape_invalid`, at one evaluation instant; overlapping effective price
+the whole batch. Gross readiness reports `price_readiness_missing` and
+`price_shape_invalid` at one evaluation instant. Overlapping effective price
 lists refuse the batch. After the transaction closes, `installed.assess`
 receives a copy of each certified subject and may add other reasons. Pass
 `assess: () => []` when there are no installed rules. An item is ready when it
 has no reasons.
+
+For an exclusive list, apply the ordered migrations through
+`20261129160019_catalog_price_readiness_v2.sql` and deploy the matching reader.
+The reader reports the first pricing issue per SKU. Configure a positive
+one-time base and a compatible subscription entry or policy where required.
+The reader calls the optional synchronous `installed.hasTaxClassMapping`
+with the list ID, settlement region and currency, `tax_exclusive` basis and
+certified class key. Return `true` only when the checkout map covers that
+class in the supplied context. Bind the same map used by checkout and verify
+both consumers with a shared fixture.
+
+For `catalog_publication_tax_class_unavailable`, choose an installed definition
+with a matching active tax class. For
+`catalog_publication_price_class_map_mismatch`, configure the required class
+in the map used by checkout. Rerun activation readiness after either repair.
+If rolling back the reader, suspend exclusive readiness until the matching
+reader is deployed again. For an exclusive-list refusal from v1 price preview,
+select an eligible gross list for the configured settlement region and
+currency, then retry the same preview.
 
 Run `openlup catalogue project --trusted-packs ./owned/catalogue.ts --json`
 to check trusted pack definitions and fixtures with their content validators.

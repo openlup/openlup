@@ -1,52 +1,94 @@
 import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { canonicalCatalogPriceSetupCommand } from "@openlup/platform/pricing";
 import { restoreConnectedNativeStore } from "../../server/adapters/postgres/connectedStoreRestore.js";
+import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
+import { withPlatformCatalog } from "../helpers/issuedPlatformCatalog.js";
 import { captureStoreJourney, journeyCensus, journeySelection, storeJourneyResources, type JourneyInstallation } from "../helpers/storeJourney.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
+import { actorId, fixture, graph, insertGraph, installPublicationActors, transaction } from "./catalogPublicationFixture.js";
 
-const resources = storeJourneyResources(), actor = randomUUID(), sku = randomUUID(), list = randomUUID();
-let source: JourneyInstallation, target: JourneyInstallation;
+const resources = storeJourneyResources();
+const publication = fixture(), list = randomUUID();
+let target: JourneyInstallation;
 let original: Awaited<ReturnType<typeof journeyCensus>>;
 let packet: Awaited<ReturnType<typeof captureStoreJourney>>, pristine: typeof packet;
-let bytes: string, fingerprint: string, receipt: unknown;
+let bytes: string, fingerprint: string, replay: Buffer, receipt: Buffer;
+
+const readPrice = (store: JourneyInstallation) => transaction(store.owner, async db => {
+  await db.query("SET LOCAL ROLE authenticated");
+  await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: actorId, role: "authenticated" })]);
+  return Buffer.from((await db.query("SELECT public.catalog_price_setup_apply($1,$2)::text AS result", [bytes, fingerprint])).rows[0].result, "utf8");
+});
+const publicationReceipt = async (store: JourneyInstallation) => Buffer.from((await store.owner.query(
+  "SELECT result FROM public.catalog_operator_receipts WHERE kind='publish' AND scope_id=$1", [publication.productId])).rows[0].result, "utf8");
+const effectCounts = (census: typeof original) => Object.fromEntries(
+  ["price_entries", "catalog_price_setup_receipts", "catalog_operator_receipts", "catalog_publications", "catalog_publication_heads"]
+    .map(table => [table, census[table]!.length]));
+
 beforeAll(async () => {
-  source = await resources.installation("price-source"); target = await resources.installation("price-target");
+  const predecessor = JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8")) as Parameters<typeof withPlatformCatalog>[0];
+  const boundary = /_catalog_price_readiness_v2\.sql$/u;
+  const forward = predecessor.qualified.forward.find(unit => boundary.test(unit.file))!.file;
+  for (const plan of [predecessor, predecessor.qualified, predecessor.qualifiedAdmin]) {
+    const index = plan.forward.findIndex(unit => boundary.test(unit.file));
+    expect(index).toBeGreaterThanOrEqual(0);
+    plan.forward = plan.forward.slice(0, index);
+  }
+  await withPlatformCatalog(predecessor, async root => {
+    const old = storeJourneyResources({ catalogueRoot: root });
+    try {
+      const source = await old.installation("price-source");
+      await installPublicationActors(source.owner);
+      await transaction(source.owner, async db => insertGraph(db, await graph(db, publication)));
+      await source.owner.query("INSERT INTO public.price_lists(id,name,region_code,currency,valid_from) VALUES($1,'Synthetic','ZZ','XXX',statement_timestamp()-interval '1 hour')", [list]);
+      const previous = randomUUID();
+      await source.owner.query(`INSERT INTO public.price_entries(id,price_list_id,variant_id,mode,unit_price_minor,valid_from)
+        VALUES($3,$1,$2,'one_time',1000,statement_timestamp()-interval '1 hour'),
+        (gen_random_uuid(),$1,$2,'subscription',900,statement_timestamp()-interval '1 hour')`, [list, publication.skuId, previous]);
+      await source.owner.query(`INSERT INTO public.commerce_settings(key,value_text) VALUES('settlement_region','ZZ'),('settlement_currency','XXX')
+        ON CONFLICT(key) DO UPDATE SET value_text=excluded.value_text`);
+      await source.runtime.query("SELECT public.commerce_capture_offer_policy_v2_legacy_baseline()");
+      bytes = canonicalCatalogPriceSetupCommand({ schemaVersion: 1, commandKey: "example:transfer-price", variantId: publication.skuId, priceListId: list,
+        mode: "one_time", minQty: 1, amountKind: "gross", unitPriceMinor: 1200, expected: { entryId: previous, unitPriceMinor: 1000 } });
+      fingerprint = createHash("sha256").update(bytes).digest("hex");
+      expect(JSON.parse((await readPrice(source)).toString())).toMatchObject({ outcome: "committed" });
+      const effects = effectCounts(await journeyCensus(source.owner));
+      replay = await readPrice(source);
+      expect(JSON.parse(replay.toString())).toMatchObject({ outcome: "replayed" });
+      receipt = await publicationReceipt(source);
+      await source.owner.query("UPDATE public.price_entries SET unit_price_minor=1250 WHERE price_list_id=$1 AND mode='one_time' AND active", [list]);
+      expect(await readPrice(source)).toEqual(replay);
+      expect(await publicationReceipt(source)).toEqual(receipt);
+      expect(effectCounts(await journeyCensus(source.owner))).toEqual(effects);
+
+      const runner = createPostgresMigrationRunner({ connectionString: source.owner.options.connectionString! }, {
+        installation: journeySelection, poolFactory: () => source.owner,
+      });
+      const upgrade = await runner.apply();
+      expect(upgrade.applied[0]).toBe(forward);
+      expect(await runner.apply()).toEqual({ applied: [] });
+      expect(await readPrice(source)).toEqual(replay);
+      expect(await publicationReceipt(source)).toEqual(receipt);
+      original = await journeyCensus(source.owner);
+      expect(effectCounts(original)).toEqual(effects);
+      packet = await captureStoreJourney(source.owner, "price-source");
+    } finally { await old.close(); }
+  });
+  target = await resources.installation("price-target");
   pristine = await captureStoreJourney(target.owner, "price-pristine");
-  await source.owner.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,'price-transfer@example.invalid')", [actor]);
-  await source.owner.query("INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at) VALUES($1,'admin','active','legacy',statement_timestamp())", [actor]);
-  await source.owner.query("INSERT INTO public.catalog_products(id,slug,name) VALUES($1,'transfer-price','Synthetic price')", [sku]);
-  await source.owner.query("INSERT INTO public.catalog_skus(id,product_id,sku,title) VALUES($1,$1,'TRANSFER-PRICE','Synthetic price')", [sku]);
-  await source.owner.query("INSERT INTO public.price_lists(id,name,region_code,currency,valid_from) VALUES($1,'Synthetic','ZZ','XXX',statement_timestamp()-interval '1 hour')", [list]);
-  await source.owner.query("INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor,valid_from) VALUES($1,$2,'one_time',1000,statement_timestamp()-interval '1 hour'),($1,$2,'subscription',900,statement_timestamp()-interval '1 hour')", [list, sku]);
-  await source.owner.query("INSERT INTO public.commerce_settings(key,value_text) VALUES('settlement_region','ZZ'),('settlement_currency','XXX') ON CONFLICT(key) DO UPDATE SET value_text=excluded.value_text");
-  await source.runtime.query("SELECT public.commerce_capture_offer_policy_v2_legacy_baseline()");
-  const previous = (await source.owner.query("SELECT id FROM public.price_entries WHERE mode='one_time'")).rows[0].id;
-  bytes = canonicalCatalogPriceSetupCommand({ schemaVersion: 1, commandKey: "example:transfer-price", variantId: sku, priceListId: list,
-    mode: "one_time", minQty: 1, amountKind: "gross", unitPriceMinor: 1200, expected: { entryId: previous, unitPriceMinor: 1000 } });
-  fingerprint = createHash("sha256").update(bytes).digest("hex");
-  const db = await source.owner.connect();
-  try {
-    await db.query("BEGIN"); await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: actor })]);
-    receipt = (await db.query("SELECT public.catalog_price_setup_apply($1,$2) AS result", [bytes, fingerprint])).rows[0].result;
-    expect(receipt).toMatchObject({ outcome: "committed" }); await db.query("COMMIT");
-  } finally { db.release(); }
-  original = await journeyCensus(source.owner); packet = await captureStoreJourney(source.owner, "price-source");
 }, postgresSetupTimeoutMs);
 afterAll(() => resources.close(), postgresTeardownTimeoutMs);
 
-it("transfer_preserves_base_price_receipts_history_and_exact_replay", async () => {
+it("preserves raw replay, publication receipt and durable effects after same-profile exact-current restore", async () => {
   expect(await restoreConnectedNativeStore({ owner: target.owner, installation: journeySelection, packet, freshTarget: pristine }))
     .toEqual({ captureSha256: packet.sha256, replayed: false, neutralizedHistoricalHoldNotifications: 0 });
   expect(await journeyCensus(target.owner)).toEqual(original);
-  expect(original.catalog_price_setup_receipts).toHaveLength(1);
-  const db = await target.owner.connect();
-  try {
-    await db.query("BEGIN"); await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: actor })]);
-    expect((await db.query("SELECT public.catalog_price_setup_apply($1,$2) AS result", [bytes, fingerprint])).rows[0].result)
-      .toEqual({ ...(receipt as Record<string, unknown>), outcome: "replayed" });
-    await db.query("COMMIT");
-  } finally { db.release(); }
+  expect(effectCounts(original)).toEqual({
+    price_entries: 3, catalog_price_setup_receipts: 1, catalog_operator_receipts: 2, catalog_publications: 1, catalog_publication_heads: 1,
+  });
+  expect(await readPrice(target)).toEqual(replay);
+  expect(await publicationReceipt(target)).toEqual(receipt);
   expect(await journeyCensus(target.owner)).toEqual(original);
-  expect((await restoreConnectedNativeStore({ owner: target.owner, installation: journeySelection, packet, freshTarget: pristine })).replayed).toBe(true);
 });
