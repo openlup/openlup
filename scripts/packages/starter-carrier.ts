@@ -5,6 +5,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { documentationGit } from "../documentation-routing.ts";
 import { isolatedConsumerEnv } from "./pack-manifest-input.ts";
 import { decodeStrictUtf8, encodeStarterSnapshot, isStarterSnapshotPath, readStarterCarrierSnapshot, STARTER_SET_VERSION,
   starterSnapshotPaths } from "./starter-snapshot.ts";
@@ -113,8 +114,7 @@ export function checkStarterCarriers(root: string): string[] {
 
 type TreeEntry = { mode: string; type: string; oid: string };
 function carrierTree(root: string, revision: string): Map<string, TreeEntry> {
-  const rows = execFileSync("git", ["ls-tree", "-r", "-z", "--full-tree", revision, "--", `${STARTER_CARRIER_ROOT}/`], { cwd: root, maxBuffer: 64 * 1024 * 1024 })
-    .toString("utf8").split("\0").filter(Boolean);
+  const rows = documentationGit(root, ["ls-tree", "-r", "-z", "--full-tree", revision, "--", `${STARTER_CARRIER_ROOT}/`]).toString("utf8").split("\0").filter(Boolean);
   return new Map(rows.map((row) => {
     const match = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t(.+)$/su.exec(row);
     if (!match) throw new Error(`starter_carrier_tree_unreadable: ${row}`);
@@ -130,7 +130,7 @@ function carrierTree(root: string, revision: string): Map<string, TreeEntry> {
 export function assertStarterCarriersAppendOnly(root: string, base: string, head: string): string[] {
   const recheck = "npm run oss:published-tree -- --policy";
   for (const [label, revision] of [["base", base], ["head", head]] as const) {
-    try { execFileSync("git", ["rev-parse", "--verify", "--quiet", `${revision}^{commit}`], { cwd: root, stdio: "pipe" }); } catch {
+    try { documentationGit(root, ["rev-parse", "--verify", "--quiet", `${revision}^{commit}`]); } catch {
       refuse("starter_carrier_base_unreadable", `${label} ${revision}`, "the append-only guard compares committed carriers with a readable base (fail closed)",
         "fetch the comparison base, for example git fetch origin main", recheck);
     }
