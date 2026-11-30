@@ -1,65 +1,14 @@
-import { z } from "../../lib/validation/zod.js";
+import {
+  channelOrderOpsResponseSchema,
+  type ChannelOrderOpsResponse,
+} from "@openlup/platform/channels";
 
-// What an operator staring at a channel-sourced order needs, and nothing else.
-//
-// THE QUESTION THIS ANSWERS is the one the order row cannot: an order that arrived from a selling
-// surface has a SECOND life story — the ingest run that built it — and when something looks wrong
-// the answer is almost always in that story rather than in the order. Where did the run stop? Did
-// it stop on stock, on a refusal, or not at all? And is this one order in trouble, or is the whole
-// surface backed up behind an operator queue nobody has drained?
-//
-// TWO FACTS, DELIBERATELY. The ledger row for THIS order, and the number of open quarantine rows
-// for the channel it came from. The second is a COUNT rather than a list on purpose: the drawer has
-// its own surface, and a panel that started listing rows would become a second, worse version of it
-// that has to be kept in step. A count is enough to tell an operator whether to go there.
-//
-// AN ORDER WITH NO CHANNEL IS NOT AN ERROR. Most orders are storefront orders. The response says
-// `channel: null` and the panel renders nothing, rather than the read failing or the caller having
-// to know in advance which orders have a story to tell.
-
-export const channelOrderOpsResponseSchema = z
-  .object({
-    contractVersion: z.literal("channels.ops.v1"),
-    orderId: z.string(),
-    /** Null for an order this deployment did not ingest from a selling surface. */
-    channel: z
-      .object({ slug: z.string(), displayName: z.string(), status: z.string() })
-      .nullable(),
-    /**
-     * Null when the order names a channel but no ledger row points at it — which is possible for
-     * an order created before the ledger existed, and is reported rather than smoothed over.
-     */
-    ingest: z
-      .object({
-        ledgerId: z.string(),
-        status: z.string(),
-        externalOrderRef: z.string(),
-        externalOrderRevision: z.string().nullable(),
-        lastError: z.string().nullable(),
-        updatedAt: z.string(),
-      })
-      .nullable(),
-    /** Open rows in the channel's quarantine drawer. Zero is a real answer. */
-    openQuarantineCount: z.number().int().nonnegative(),
-  })
-  .strict();
-
-export type ChannelOrderOpsResponse = z.infer<typeof channelOrderOpsResponseSchema>;
-
-/**
- * The statuses that mean "this run stopped and is waiting for a person". Stated here so the panel
- * and any later alert read the same list, and derived from the ledger's own halted set rather than
- * from how a status happens to read.
- */
-export const CHANNEL_INGEST_ATTENTION_STATUSES = [
-  "blocked_stock",
-  "quarantined",
-  "failed",
-] as const;
-
-export function channelIngestNeedsAttention(status: string | null | undefined): boolean {
-  return (CHANNEL_INGEST_ATTENTION_STATUSES as readonly string[]).includes(status ?? "");
-}
+export {
+  CHANNEL_INGEST_ATTENTION_STATUSES,
+  channelIngestNeedsAttention,
+  channelOrderOpsResponseSchema,
+  type ChannelOrderOpsResponse,
+} from "@openlup/platform/channels";
 
 /**
  * A read that could not happen because this deployment chose not to run the feature is NOT a
