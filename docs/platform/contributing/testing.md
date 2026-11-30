@@ -114,6 +114,8 @@ only when a check reports `FAIL`. It reads the change since
 one `PASS`, `WARN`, `SKIP` or `FAIL` line per check:
 
 - the published-tree typecheck of the required `typecheck` job, after the package build;
+- `core smoke typecheck`: `npm run typecheck:smoke -w packages/core` after the package build
+  when a path included by `packages/core/tsconfig.smoke.json` changed;
 - the ast-grep scan from [lint rules](ci-checks.md#commands-and-lint-rules);
 - `ast-grep hygiene`: the first-line file-wide `ast-grep-ignore` check and
   `ast-grep` rule tests (`ast-grep test --skip-snapshot-tests`);
