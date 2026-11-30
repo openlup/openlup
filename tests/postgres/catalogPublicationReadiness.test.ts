@@ -1,10 +1,13 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { Pool, type PoolClient } from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { catalogDefinitionDigest, createCatalogProductTypeRegistry, createPostgresCatalogDraftStoreV3, createPostgresCatalogPublicationCommands,
   readPostgresCatalogActivationReadiness, withCatalogPublicationRules, type CatalogHeadRef, type CatalogInstalledReadiness } from "@openlup/platform/catalog";
 import { canonicalCatalogDraftJson, type CatalogDraftPayloadV3 } from "@openlup/platform/catalog/contracts";
+import { readPublishedSkuTaxAssignments } from "@openlup/platform/commerce/server";
 import type { PgQueryExecutor } from "@openlup/platform/data";
 import { closePostgres, runPostgresContainer, waitForPostgresTcpReady, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, type PostgresContainer } from "../helpers/postgresContainer.js";
 import { actorId, authoredPublicationDocument, fixture, graph, hash, insertGraph, installAfter, installCatalogueReadGrants, installPublicationActors, json,
@@ -21,6 +24,16 @@ const headMoved = { outcome: "conflict", reason: "catalog_publication_head_moved
 const drift = { kind: "refusal", reason: "inconsistent_evidence", detail: "catalog_publication_live_drift" };
 const inconsistent = { kind: "refusal", reason: "inconsistent_evidence" };
 let container: PostgresContainer, pool: Pool;
+
+async function releasedReadinessReader(): Promise<typeof readPostgresCatalogActivationReadiness> {
+  const source = execFileSync("git", ["show", "openlup-platform-v1.4.0:packages/platform/src/catalog/postgresPublicationDiscovery.ts"],
+    { encoding: "utf8" });
+  const catalog = import.meta.resolve("@openlup/platform/catalog");
+  const javascript = stripTypeScriptTypes(source).replace(/from "(\.\/[^"]+)"/gu,
+    (_match, specifier: string) => `from "${new URL(specifier, catalog).href}"`);
+  const released = await import(/* @vite-ignore */ `data:text/javascript,${encodeURIComponent(javascript)}`);
+  return released.readPostgresCatalogActivationReadiness;
+}
 
 const artifact = Buffer.from(`
   const wire = value => JSON.stringify(Object.fromEntries(Object.entries(value).sort(([a],[b]) => a < b ? -1 : 1)));
@@ -80,6 +93,9 @@ type Lane = Parameters<typeof readPostgresCatalogActivationReadiness>[0];
 const lane = (around?: (db: PoolClient, work: () => Promise<unknown>) => Promise<unknown>): Lane => ({
   run: <T>(work: (db: PgQueryExecutor) => Promise<T>) => transaction(pool, db => (around ? around(db, () => work(db)) : work(db)) as Promise<T>),
 });
+const packetLane = (packet: unknown): Lane => ({ run: work => work({
+  query: async sql => ({ rows: sql.startsWith("SELECT") ? [{ result: packet }] : [] }),
+}) });
 const read = (installed: CatalogInstalledReadiness, skuCodes: string[], expectedHeadDigest: string, transactions = lane()) =>
   readPostgresCatalogActivationReadiness(transactions, installed, { skuCodes, expectedHeadDigest });
 async function headDigest(db: Pool | PoolClient = pool) {
@@ -613,8 +629,9 @@ const missingMap = "catalog_publication_price_class_map_mismatch";
 const classKey = "standard";
 const settlementRefusal = { kind: "refusal", reason: "inconsistent_evidence", detail: "catalog_price_setup_settlement_context_unverified" };
 
-async function exclusiveFixture(db: PoolClient) {
+async function exclusiveFixture(db: PoolClient, skuFacts: Partial<Awaited<ReturnType<typeof graph>>["facts"]> = {}) {
   const issue = await graph(db, fixture(), null, true, { lifecycle: "active" });
+  Object.assign(issue.facts, skuFacts);
   await insertGraph(db, issue);
   const digest = await headDigest(db), codes = ["absent-code", issue.facts.code];
   const list = await priceList(db, { basis: exclusiveBasis });
@@ -630,6 +647,25 @@ async function exclusiveFixture(db: PoolClient) {
   };
   return { issue, list, priceContext, digest, codes, snapshot, item };
 }
+
+it("clears the installed exclusive price refusal with the net-price remedy from the catalogue schema", async () => {
+  await installExclusivePrefix();
+  const { codes } = JSON.parse(execFileSync(process.execPath,
+    ["packages/platform/src/lifecycle/openlup.mjs", "catalogue", "schema", "--json"], { encoding: "utf8" }));
+  const remedy = codes.find((row: { code: string }) => row.code === notReady);
+  expect(remedy.fixVariants).toEqual([
+    { when: "Gross publication", fix: remedy.fix },
+    { when: "Exclusive activation readiness", fix: expect.stringMatching(/^Set a positive net base price at minimum quantity 1 /u) },
+  ]);
+  await rolledBack(async db => {
+    const { issue, list, codes, digest } = await exclusiveFixture(db);
+    await price(db, list, issue.skuId, "subscription", { kind: "net" });
+    const readPriceReasons = async () => (await direct(db, codes, digest)).value.items[1].priceReasons;
+    expect(await readPriceReasons()).toEqual([remedy.code]);
+    await price(db, list, issue.skuId, "one_time", { kind: "net" });
+    expect(await readPriceReasons()).toEqual([]);
+  });
+});
 
 it("projects the exclusive verdict's winning price reason and requires subscription for standalone core SKUs", async () => {
   await installExclusivePrefix();
@@ -699,12 +735,52 @@ it.each(["list", "entry", "finite policy", "closed policy"] as const)("honors bo
   });
 });
 
-async function installClass(db: PoolClient, status: "active" | "retired") {
+async function storeClass(db: PoolClient, taxClass: unknown) {
   await db.query("SET LOCAL session_replication_role=replica");
-  await db.query("UPDATE public.catalog_type_versions SET definition=$1 WHERE type_key='example:article' AND version=1", [{ taxClass: classKey }]);
+  await db.query("UPDATE public.catalog_type_versions SET definition=$1 WHERE type_key='example:article' AND version=1", [{ taxClass }]);
   await db.query("SET LOCAL session_replication_role=origin");
-  await db.query("INSERT INTO public.catalog_tax_classes(key,label,status) VALUES($1,'Standard',$2)", [classKey, status]);
 }
+
+async function installClass(db: PoolClient, status: "active" | "retired", key = classKey) {
+  await storeClass(db, key);
+  await db.query("INSERT INTO public.catalog_tax_classes(key,label,status) VALUES($1,'Standard',$2)", [key, status]);
+}
+
+it("refuses malformed stored tax classes on the same otherwise ready SKU in readiness and checkout", async () => {
+  await installExclusivePrefix();
+  await rolledBack(async db => {
+    const key = "123";
+    const { issue, list, codes, digest } = await exclusiveFixture(db, { logisticsRef: "example:stock",
+      grossMass: { dimension: "mass", unit: "openlup:g", unscaled: "120", scale: 0 },
+      identifiers: [{ scheme: "gs1:gtin", issuer: "gs1", value: "5901234123457", packagingLevel: "unit",
+        quantity: 1, isPrimary: true, label: null, sourceRef: null }],
+      memberships: [{ offerVersion: "example:offer", admitted: true }] });
+    await db.query(`UPDATE public.catalog_skus SET gross_mass_dimension='mass',gross_mass_unit='openlup:g',
+      gross_mass_unscaled=120,gross_mass_scale=0 WHERE id=$1`, [issue.skuId]);
+    await installClass(db, "active", key);
+    await price(db, list, issue.skuId, "one_time", { kind: "net" });
+    await price(db, list, issue.skuId, "subscription", { kind: "net" });
+    const hasTaxClassMapping = vi.fn((context: { taxClassKey: string }) => context.taxClassKey === key);
+    const installed = { assess: none.assess, hasTaxClassMapping,
+      registry: { resolve: () => ({ ...registry.resolve({ key: "example:article", version: 1 })!, taxClass: key }) } };
+    const expectReadiness = async (expectedKey: string | null, reasons: string[]) => {
+      const packet = await direct(db, codes, digest);
+      expect(packet.value.items[1]).toMatchObject({ taxClassKey: expectedKey, priceReasons: [] });
+      const result = await read(installed, codes, digest, packetLane(packet));
+      expect(result).toMatchObject({ items: [absent(codes[0]!), { skuId: issue.skuId, ready: reasons.length === 0, reasons }] });
+    };
+    const request = { expectedSelectionDigest: null, skus: [{ skuId: issue.skuId, sku: issue.facts.code }] };
+    await expectReadiness(key, []);
+    expect(await readPublishedSkuTaxAssignments(db, request)).toMatchObject({ kind: "published", assignments: [{ skuId: issue.skuId, taxClassKey: key }] });
+    expect(hasTaxClassMapping).toHaveBeenCalledTimes(1);
+    for (const malformed of [123, null, { key }]) {
+      await storeClass(db, malformed);
+      await expectReadiness(null, [unavailableClass]);
+      await expect(readPublishedSkuTaxAssignments(db, request)).rejects.toMatchObject({ code: "catalog_tax_assignment_evidence_invalid" });
+    }
+    expect(hasTaxClassMapping).toHaveBeenCalledTimes(1);
+  });
+});
 
 it("certifies head and class evidence before returning an exclusive packet", async () => {
   await installExclusivePrefix();
@@ -730,7 +806,7 @@ it("certifies head and class evidence before returning an exclusive packet", asy
 
 it("decodes actual gross and exclusive producer packets before any installed callback", async () => {
   await installExclusivePrefix();
-  const { gross, exclusive, digest, codes, skuId, priceContext } = await rolledBack(async db => {
+  const { gross, unset, exclusive, digest, codes, skuId, priceContext } = await rolledBack(async db => {
     const { issue, list, digest, codes, priceContext } = await exclusiveFixture(db);
     await installClass(db, "active");
     const exclusive = await direct(db, codes, digest);
@@ -738,18 +814,26 @@ it("decodes actual gross and exclusive producer packets before any installed cal
     await price(db, list, issue.skuId, "one_time", { kind: "net" });
     const gross = await direct(db, codes, digest);
     expect(gross.value.items[1].priceReasons).toEqual(["price_readiness_missing", "price_shape_invalid"]);
-    return { gross, exclusive, digest, codes, skuId: issue.skuId, priceContext };
+    await db.query("UPDATE public.price_lists SET amount_basis=NULL WHERE id=$1", [list]);
+    const unset = await direct(db, codes, digest);
+    expect(JSON.stringify(unset)).toBe(JSON.stringify(gross));
+    return { gross, unset, exclusive, digest, codes, skuId: issue.skuId, priceContext };
   });
   expect(exclusive.value.items[1]).toMatchObject({ taxClassKey: classKey, priceReasons: [notReady] });
   const resolve = vi.fn(() => ({ ...registry.resolve({ key: "example:article", version: 1 })!, taxClass: classKey }));
   const assess = vi.fn(() => []), hasTaxClassMapping = vi.fn(() => true);
   const installed = { registry: { resolve }, assess, hasTaxClassMapping };
-  const decode = (packet: unknown) => read(installed, codes, digest, { run: work => work({
-    query: async sql => ({ rows: sql.startsWith("SELECT") ? [{ result: packet }] : [] }),
-  }) });
+  const decode = (packet: unknown, reader = readPostgresCatalogActivationReadiness) =>
+    reader(packetLane(packet), installed, { skuCodes: codes, expectedHeadDigest: digest });
   expect(await decode(gross)).toMatchObject({ protocol: "governed", items: [absent(codes[0]!), { skuId, reasons: [
     ...intrinsic, "price_readiness_missing", "price_shape_invalid", "offer_membership_missing",
   ] }] });
+  const released = await releasedReadinessReader();
+  for (const packet of [unset, gross]) expect(JSON.stringify(await decode(packet, released))).toBe(JSON.stringify(await decode(packet)));
+  resolve.mockClear(); assess.mockClear();
+  expect(await decode(exclusive, released)).toEqual(unavailable);
+  expect(resolve).not.toHaveBeenCalled();
+  expect(assess).not.toHaveBeenCalled();
   expect(hasTaxClassMapping).not.toHaveBeenCalled();
   expect(await decode(exclusive)).toMatchObject({ protocol: "governed", items: [absent(codes[0]!), { skuId, reasons: [
     ...intrinsic, notReady, "offer_membership_missing",

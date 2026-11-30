@@ -419,7 +419,7 @@ test('catalogue_apply_reports_and_bounds', async () => {
   const variantId = randomUUID(), priceListId = randomUUID(), revisionId = randomUUID(), actorId = randomUUID();
   const config = selectConfiguration();
   const policy = { revisionId, discountBps: 500, roundingQuantumMinor: 10, roundingRule: 'FLOOR_TO_QUANTUM' };
-  const validTarget = { priceListId, currency: config.market.currency, basis: null, policies: [policy], valid: true };
+  const validTarget = { priceListId, currency: config.market.currency, basis: null as null | 'tax_exclusive', policies: [policy], valid: true };
   let target = validTarget, inGate = false, switchListOnPreview = false, successorStarts: string | undefined;
   const previewAt = '2026-11-25T10:00:00.000123Z';
   const pendingReadAt = '2026-11-25T10:00:02.000Z';
@@ -545,6 +545,10 @@ test('catalogue_apply_reports_and_bounds', async () => {
       assert.deepEqual(await price(previewInput, context), { ok: false, code: 'starter_catalogue_d2c_policy_required' });
       assert.equal(trace.includes('asActor'), false);
     }
+    trace.length = 0;
+    target = { ...validTarget, basis: 'tax_exclusive' };
+    assert.deepEqual(await price(previewInput, context), { ok: false, code: 'catalog_price_setup_basis_mismatch' });
+    assert.equal(trace.includes('asActor'), false);
     target = validTarget;
     successorStarts = '2026-11-25T10:00:01.000Z';
     assert.ok(Date.parse(previewAt) < Date.parse(successorStarts) && Date.parse(successorStarts) <= Date.parse(pendingReadAt));

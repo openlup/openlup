@@ -1007,10 +1007,10 @@
     },
     {
       "file": "db/platform/migrations/20261129160019_catalog_price_readiness_v2.sql",
-      "sha256": "28c5af579395a1be09e77c74176f434356241bbef188654dca3719787dcf043e"
+      "sha256": "b3f8e75e3d01b8cf10236874d3c52dd3b9caf530f50802adf34373347fd3c0cd"
     }
   ],
-  "objectInventorySha256": "dd2de62dd57406f6571171635ee6b7569eebb1c8835c60179e4cbce786e9c626",
+  "objectInventorySha256": "c720468af7379850f48bb9dca62a04effa806e2bf2e7420644b3a74f37e53051",
   "qualified": {
     "baseline": {
       "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2043,15 +2043,15 @@
       },
       {
         "file": "db/platform/migrations/20261129160019_catalog_price_readiness_v2.sql",
-        "sha256": "28c5af579395a1be09e77c74176f434356241bbef188654dca3719787dcf043e"
+        "sha256": "b3f8e75e3d01b8cf10236874d3c52dd3b9caf530f50802adf34373347fd3c0cd"
       }
     ],
     "objectInventorySha256": {
       "bootstrapMigrator": {
-        "withRestore": "fe3e781c0a84ec6956472373532fc28c76569694ce068cde04c4125a6ec5cbd2"
+        "withRestore": "19db2a71368238b33a72abe1fb5285943f7436a0a026c4ebbdc41993a599f207"
       },
       "separateMigrator": {
-        "withRestore": "c03830f7e675a0ed4045bfa6cce45f19fab40295a80d5db6c417100beebdd2cb"
+        "withRestore": "9b89ec9d5e2bb5333ae61f2e057b90982b7eece67bf46452ad93d0775adcb360"
       }
     }
   },
@@ -3079,12 +3079,12 @@
       },
       {
         "file": "db/platform/migrations/20261129160019_catalog_price_readiness_v2.sql",
-        "sha256": "28c5af579395a1be09e77c74176f434356241bbef188654dca3719787dcf043e"
+        "sha256": "b3f8e75e3d01b8cf10236874d3c52dd3b9caf530f50802adf34373347fd3c0cd"
       }
     ],
     "objectInventorySha256": {
-      "installerManaged": "5d0cf117a297d8413e658c349e03bfe22df8e3462c393b3ef0c8481c18601185",
-      "operatorProvisioned": "5fab1fdb74c6be3c3a8a9810493da2334a6d9051c58702a148f8239d6e8b38a8"
+      "installerManaged": "15367e35f40813cf5520297802f08d0e21a0832a30fd38183e876565ab36a887",
+      "operatorProvisioned": "df30fd305c14bc3fcffedc91b47913b6ad94d51431aea9817ea7c9be39e982f2"
     }
   }
 }

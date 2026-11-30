@@ -15495,7 +15495,7 @@
     },
     {
       "path": "db/platform/migrations/20261129160019_catalog_price_readiness_v2.sql",
-      "sha256": "28c5af579395a1be09e77c74176f434356241bbef188654dca3719787dcf043e",
+      "sha256": "b3f8e75e3d01b8cf10236874d3c52dd3b9caf530f50802adf34373347fd3c0cd",
       "functions": [
         {
           "signature": "public.catalog_price_setup_preview(uuid,uuid,integer)",
@@ -15510,7 +15510,7 @@
         {
           "signature": "public.catalog_publication_readiness_snapshot(text[],text,timestamptz)",
           "beforeSha256": "d1211da47ff68f18f32fa899ab03f8b40920704aaf89fc961d9406fdf528aa4e",
-          "afterSha256": "7be01828115f038e6a4989d49d2f00d743f5eeb7296345c568ed9ae184009eda"
+          "afterSha256": "1c0aa03f880396f6137430e0de56c7bcfb795483ae73f963aeea1801e5cde8ed"
         }
       ]
     }

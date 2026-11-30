@@ -293,7 +293,8 @@ BEGIN
    || CASE WHEN price_context IS NOT NULL AND jsonb_typeof(s->'skuId')='string' THEN
     jsonb_build_object('taxClassKey',(SELECT c.key FROM public.catalog_type_versions t
      JOIN public.catalog_tax_classes c ON c.key=t.definition->>'taxClass' AND c.status='active'
-     WHERE t.type_key=s #>> '{evidence,product,type,key}' AND t.version=(s #>> '{evidence,product,type,version}')::integer))
+     WHERE t.type_key=s #>> '{evidence,product,type,key}' AND t.version=(s #>> '{evidence,product,type,version}')::integer
+      AND public.catalog_publication_text_valid(t.definition->'taxClass',120,false)))
    ELSE '{}'::jsonb END ORDER BY x.position) END INTO items
  FROM jsonb_array_elements(subjects) WITH ORDINALITY AS x(s,position)
  LEFT JOIN LATERAL (SELECT count(*) AS copies,(array_agg(r->'reasons'))[1] AS reasons
