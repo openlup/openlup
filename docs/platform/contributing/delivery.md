@@ -515,17 +515,23 @@ an object with optional `priorSnapshot`, `subjects` and `attestations`.
 Both modes read at most 8 MiB from standard input. The report labels
 independently attested links and leaves unsupported historical links unknown.
 
-On `pull_request`, when no receipt comment exists for the current head (and no
-malformed receipt comment is present), `native-review` fails fast after the six
-mechanical checks pass so the run completes immediately instead of idling.
+On `pull_request`, `native-review` runs as soon as the fast mechanical checks
+(`dco`, `typecheck`, `self-check`, `gitleaks`) pass, in parallel with `test` and
+`install-proof` (all six mechanical checks plus `native-review` remain independently
+required by `Queue Handoff` and the protected-main ruleset). When no receipt comment
+exists for the current head (and no malformed receipt comment is present),
+`native-review` fails fast so review status is reported immediately instead of idling.
 `merge_group` runs and `pull_request` runs that already have a current-head or
 malformed receipt comment retain the bounded three-minute wait. Where it is
 activated, a new receipt comment from an owner, member or collaborator with
 write, maintain or admin permission starts the trusted
 [receipt rerun](../../../.github/workflows/native-review-receipt-rerun.yml). It reruns the
-failed jobs once, with the built-in token's `actions: write`, only when the newest
+failed jobs once, with the built-in token's `actions: write`, when the newest
 run for the PR's current head, branch and repository is complete and `native-review`
-is its only failed job. After an automatic rerun, confirm that the PR entered the
+is its only failed job — either immediately on `issue_comment` (`created`) if the run
+already completed, or on `workflow_run` (`Published Tree CI`, `completed`, attempt 1)
+if the trusted receipt comment was posted after `native-review` started while heavy
+jobs were still in progress. After an automatic rerun, confirm that the PR entered the
 queue: whether Queue Handoff fires for an attempt requested with the built-in token
 is unwitnessed until the first hosted rerun. In any other state, after a PR
 `native-review` failure or receipt timeout, submit or check the receipt and rerun
