@@ -1,6 +1,6 @@
 // The payment-status page's status reads as one state machine, proven with fake timers and fake event targets: every
 // cell of its states × events table, the gap after completion, the read budget, the limit, the visibility guard of the
-// one entry, and the router's disposal hook.
+// one entry, the router's disposal hook, and the wiring that leaves the payment-status page no read-start of its own.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -726,7 +726,8 @@ test('every cell of the transition table', async t => {
   }
 });
 
-// The wiring: the router runs the outgoing page's disposers before it replaces the content.
+// The wiring: the router runs the outgoing page's disposers before it replaces the content, and the payment-status
+// page has no read-start of its own.
 test('client routing disposes the outgoing page before it replaces the content', async () => {
   const main = await readFile(join(root, 'client/main.ts'), 'utf8');
   const render = main.slice(main.indexOf('function render('), main.indexOf('\n  }\n', main.indexOf('function render(')));
@@ -740,3 +741,31 @@ test('client routing disposes the outgoing page before it replaces the content',
   assert.match(context, /onDispose: \(callback: \(\) => void\) => void;/);
 });
 
+test('the payment-status page starts every status read through the machine, each request with the remaining budget', async () => {
+  const source = await readFile(join(root, 'client/pages/checkout.ts'), 'utf8');
+  const page = source.slice(source.indexOf('export function completionPage'), source.indexOf('\nexport function', source.indexOf('export function completionPage') + 1));
+  assert.match(page, /context\.onDispose\(\(\) => \{ reread\.dispose\(\); \}\);/);
+  // The inspection is called only by the machine, and the first load is the machine's start.
+  assert.deepEqual(page.match(/\binspect\(/g), ['inspect('], 'only the machine calls the inspection');
+  assert.match(page, /read: \(\{ kind, budget \}\) => inspect\(kind, budget\),/);
+  assert.equal(page.match(/reread\.start\(\);/g)?.length, 1);
+  assert.doesNotMatch(page, /void inspect|\binspectOnce\b/);
+  // One status request site; it reads the budget once and never passes no timeout.
+  assert.equal(page.match(/\bact\(/g)?.length, 1);
+  assert.match(page, /const timeoutMs = reading\.remaining\(\);\s*if \(timeoutMs === null\) return null;\s*const result = await act\(operation, input, crypto\.randomUUID\(\), timeoutMs\);/);
+  // The inspection returns before any request when the machine invalidated the read.
+  const inspect = page.slice(page.indexOf('const inspect = async'));
+  assert.ok(inspect.indexOf('if (!reading.current()) return noAnswer;') < inspect.indexOf("ask({ operation: 'checkout."));
+  // A loop reading of a shown pending attempt ends at a definite refusal of the payment read, before any view of it;
+  // elsewhere the refusal keeps the payment form.
+  const paymentRead = inspect.slice(inspect.indexOf("const execution = await ask({ operation: 'checkout.payment'"));
+  const stop = 'if (!execution.ok && loop && shownAttempt !== null) return refusal(execution.code);';
+  assert.ok(paymentRead.length > 0 && paymentRead.indexOf(stop) > 0 && paymentRead.indexOf(stop) < paymentRead.indexOf('renderExecution('),
+    'a loop reading returns the refusal before any view of the payment read');
+  assert.equal(paymentRead.match(/return refusal\(/g)?.length, 1, 'no other refusal of the payment read');
+  assert.match(paymentRead, /const value = execution\.ok && isRecord\(execution\.value\) \? execution\.value : null;/);
+  // A new payment refused while an earlier attempt has no known outcome shows the wait and re-enters through the machine.
+  const unresolved = page.slice(page.indexOf('if (!paymentOutcomePending.has(code)) return;'));
+  assert.ok(unresolved.length > 0 && unresolved.indexOf('reread.action();') > 0
+    && unresolved.indexOf('reread.action();') < unresolved.indexOf('})));'),'the outcome-pending refusal calls reread.action()');
+});

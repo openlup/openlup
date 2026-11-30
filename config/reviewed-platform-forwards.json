@@ -10623,8 +10623,37 @@
         "dataStatements": []
       },
       {
+        "row": "tax-ledger-storage",
+        "path": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.tax_ledger_storage_guard_v1()",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.tax_ledger_activation_v1()",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": [],
+        "createdTriggers": [
+          {
+            "name": "tax_transactions_storage_guard",
+            "table": "public.tax_transactions",
+            "sha256": "873200219c033e064f3f69f68088706966aa0b684266833f9b99c94557c0ec5d"
+          },
+          {
+            "name": "tax_reporting_cases_storage_guard",
+            "table": "public.tax_reporting_cases",
+            "sha256": "159935d648e9fbc9b85356c9f506e5831b328c9375be6b474fc1d2f8778900bb"
+          }
+        ]
+      },
+      {
         "row": "checkout-money-seal-and-expired-recovery",
-        "path": "db/platform/migrations/20261129160022_checkout_money_seal_and_expired_recovery.sql",
+        "path": "db/platform/migrations/20261129160023_checkout_money_seal_and_expired_recovery.sql",
         "replacedFunctions": [
           {
             "signature": "public.commerce_order_money_v2_assert(uuid,boolean,boolean,jsonb,jsonb)",
@@ -15694,7 +15723,23 @@
       ]
     },
     {
-      "path": "db/platform/migrations/20261129160022_checkout_money_seal_and_expired_recovery.sql",
+      "path": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
+      "sha256": "0a31772d75608338319c479e08a20eae82db5acc457235973d48cc10e7ad8a52",
+      "functions": [
+        {
+          "signature": "public.tax_ledger_storage_guard_v1()",
+          "beforeSha256": null,
+          "afterSha256": "5e52e0cd595ea085d20024051efbacfb35564c10da55611d70b707213500302f"
+        },
+        {
+          "signature": "public.tax_ledger_activation_v1()",
+          "beforeSha256": null,
+          "afterSha256": "c2f739e27a4e2c11e3072d7356d48f10c236ce2da4e2aa000f5e85384ab7ff27"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261129160023_checkout_money_seal_and_expired_recovery.sql",
       "sha256": "8119534063cfc4b39e17d967a5b80faccecca95c1049362824723b8b43c68fc2",
       "functions": [
         {

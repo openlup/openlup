@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { browserGroupConfigurations, browserJourneyGroups, journeySelections, storefrontProofGroupIndex, storefrontProofPlaywrightArguments } from '../browser-groups.mjs';
@@ -19,7 +20,7 @@ function matches(selection: string[], title: string) {
 const groupsOf = (title: string) => browserJourneyGroups.flatMap((group, index) => matches(group, title) ? [index] : []);
 
 test('the named groups and remainder partition journey titles', () => {
-  assert.equal(browserJourneyGroups.length, 8);
+  assert.equal(browserJourneyGroups.length, 12);
   for (const title of ['database subscription care pause', 'database subscription care en: portal recovery', 'database subscription care en: recovery extension payment', 'database subscription care en: operator operations refund', 'database subscription care en: returns portal request', 'database subscription care pl: payment guidance refusal', 'database subscription care en: shipment operations label', 'database subscription care pl: account preferences saved selection', 'database subscription care en: payment retry replay', 'database subscription care pl: embedded browser handoff', 'en: follows T01', 'sandbox purchase']) {
     assert.equal(browserJourneyGroups.filter(group => matches(group, title)).length, 1);
   }
@@ -43,21 +44,41 @@ test('one additional specific pattern partitions a nested journey without duplic
   }
 });
 
-test('T7 rows 1-4 and 9: the storefront proof is group 6, and the remainder is the last group, 7', () => {
+test('T7 rows 1-4 and 9: the storefront proof is group 6, and the remainder is the last group, 11', () => {
   assert.equal(storefrontProofGroupIndex, 6);
-  assert.equal(browserJourneyGroups.length - 1, 7);
+  assert.equal(browserJourneyGroups.length - 1, 11);
   // Playwright greps the project, the file path relative to testDir and the titles.
   for (const title of ['storefront proof lost_response_reload at 1280', 'supplements browser/storefront-runner.spec.ts storefront proof decline_retry at 390']) {
     assert.deepEqual(groupsOf(title), [6], title);
   }
   for (const title of ['page handle: clears client state', 'lost response: reload keeps one order', 'checkout controller: resumes',
     'storefront anchors: payment status', 'sandbox purchase', 'coffee browser/storefront-anchors.spec.ts storefront anchors: checkout form']) {
-    assert.deepEqual(groupsOf(title), [7], title);
+    assert.deepEqual(groupsOf(title), [11], title);
   }
   const pinned: Array<[string, number]> = [['database subscription care pause', 0], ['database subscription care en: portal recovery', 1],
     ['database subscription care en: recovery extension payment', 2], ['database subscription care en: returns portal request', 3],
     ['database subscription care pl: embedded browser handoff', 4], ['database subscription care en: payment retry replay', 5]];
   for (const [title, index] of pinned) assert.deepEqual(groupsOf(title), [index], title);
+});
+
+// Each title of a database journey in the acquisition spec, as Playwright greps it, with `${locale}` read as both locales.
+async function acquisitionTitles(): Promise<string[]> {
+  const source = await readFile(join(root, 'browser/acquisition.spec.ts'), 'utf8');
+  const titles = [...source.matchAll(/\btest\(`([^`]+)`/gu)].map(match => match[1]!);
+  return titles.flatMap(title => title.includes('${locale}') ? ['en', 'pl'].map(locale => title.replaceAll('${locale}', locale)) : [title])
+    .map(title => `supplements browser/acquisition.spec.ts database subscription care ${title}`);
+}
+
+test('the pending-attempt journeys run in groups of their own, so subscription care keeps its time and checkout quota', async () => {
+  const titles = await acquisitionTitles();
+  const pending = titles.filter(title => / (?:en|pl): (?:pending attempt |pending recreated attempt |payment status before a first attempt )/u.test(title));
+  assert.equal(pending.length, 26, 'thirteen pending-attempt journeys in each locale');
+  for (const title of titles) assert.equal(groupsOf(title).length, 1, title);
+  const owners = new Set(pending.flatMap(title => groupsOf(title)));
+  assert.deepEqual([...owners].sort((left, right) => left - right), [7, 8, 9, 10]);
+  for (const title of pending) assert.ok(!matches(browserJourneyGroups[0]!, title), title);
+  // The proof scenario of the same name stays in the proof group.
+  assert.deepEqual(groupsOf('storefront proof reload_pending_attempt at 1280'), [storefrontProofGroupIndex]);
 });
 
 test('T7 rows 5-6: only the proof group narrows the configurations it installs', () => {

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { assertSimulatedUpgradePage, documentedAdapters } from "./packages/release-docs-pass.ts";
 import { addReleaseSection } from "./packages/release-bump.ts";
+import { coreGatesWithUpgradeBudget } from "./packages/upgrade-budget-fixture.ts";
 import { allowedPaymentAdapterWords, allowedFulfillmentAdapterWords, documentedAdapterPairs, reviewedPinnedIntroductions, neutralityIncreases, scanSnapshots, seededIntroductions, storeTermCounts, unreviewedPinnedIntroductionIncreases, validateBaseline, validateReviewedPinnedIntroductions } from "./public-ci-neutrality.mjs";
 
 vi.mock("node:child_process", async importOriginal => {
@@ -1170,6 +1171,7 @@ it("admits the generated tax adapter section and inline fragment reference", () 
       { name: "@openlup/core", directory: "packages/core", publish: true },
     ], unreleased: [] }),
     "packages/core/package.json": '{"name":"@openlup/core","version":"0.4.0"}',
+    "packages/core/release-gates.json": JSON.stringify(coreGatesWithUpgradeBudget()),
   });
   git(root, ["tag", "openlup-core-v0.4.0"]);
   const provider = ["str", "ipe"].join("");

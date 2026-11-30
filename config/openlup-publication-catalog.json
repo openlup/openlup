@@ -14014,6 +14014,10 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/packages/upgrade-budget-fixture.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/partner-acquisition-schema.test.ts",
       "class": "public-output"
     },
@@ -32447,6 +32451,18 @@
     },
     {
       "path": "tests/postgres/taxCoverageRevisions.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/taxLedgerStorage.fixture.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/taxLedgerStorage.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/taxLedgerStoragePgtap.test.ts",
       "class": "public-output"
     },
     {

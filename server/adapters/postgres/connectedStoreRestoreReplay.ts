@@ -14,7 +14,6 @@ import {
   connectedStoreRestoreOrder,
   connectedStoreSettingsTables,
 } from "./connectedStoreDomains/index.js";
-import { tablesForRenewalUpgradeCohort } from "./connectedStoreDomains/subscriptions.js";
 import {
   digest,
   quoteRestoreIdentifier as quoted,
@@ -97,16 +96,16 @@ export async function replayRetainedTables(input: {
   packet: ConnectedNativeStoreCapture;
   source: Map<TableName, Rows>;
   manifestCatalogueId: string;
-  cohortInstalled: boolean;
+  profileTables: readonly TableName[];
   xid: string;
 }): Promise<{ neutralized: number; erasedOrders: string[] }> {
-  const { client, packet, source, manifestCatalogueId, cohortInstalled, xid } = input;
+  const { client, packet, source, manifestCatalogueId, profileTables, xid } = input;
   const governedProducts = new Set(source.get("catalog_publications")!.rows.map(row => (JSON.parse(row) as { product_id: string }).product_id));
   const erasedOrders = source.get("commerce_order_tax_snapshots")!.rows
     .map(row => JSON.parse(row) as { order_id: string; destination_erased: boolean })
     .filter(row => row.destination_erased).map(row => row.order_id);
   let neutralized = 0;
-  for (const table of tablesForRenewalUpgradeCohort(order, cohortInstalled)) {
+  for (const table of order.filter(table => profileTables.includes(table))) {
     const rows = source.get(table)!;
     if (table === "commerce_orders" && erasedOrders.length > 0) {
       await client.query("SELECT public.commerce_order_money_v2_mark_restore_orders($1::uuid[])", [erasedOrders]);

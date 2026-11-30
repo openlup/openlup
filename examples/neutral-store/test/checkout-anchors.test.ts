@@ -33,15 +33,23 @@ test('the payment-status page maps attempt states to storefront state anchors', 
   for (const other of ['captured', 'expired', null, undefined, 'unknown']) assert.equal(paymentAttemptAnchor(other), null, String(other));
 });
 
-// K3b: an attempt with a payment method is shown as the attempt (a recovery link reaches a declined one without the
-// token). A declined attempt without a method (a sandbox decline) keeps the payment form, named as a decline with its pay
-// button as the retry, while the buyer holds the token the retry pays with. Anything else keeps the plain payment form.
-test('the payment-status page shows a declined attempt the buyer can see or retry', () => {
+// K3b: an attempt with a payment method, and a pending attempt with or without one, is shown as the attempt (a recovery
+// link reaches a declined one without the token; a pending one offers only the controls that settle it). A declined
+// attempt without a method (a sandbox decline) keeps the payment form, named as a decline with its pay button as the
+// retry, while the buyer holds the token the retry pays with. Anything else keeps the plain payment form.
+test('the payment-status page shows a pending attempt, and a declined attempt the buyer can see or retry', () => {
   const rows: Array<[Record<string, unknown> | null, string | undefined, 'attempt' | 'declined' | 'form']> = [
     [{ attemptRef: 'a', state: 'refused', methodKey: null }, 'token', 'declined'],
     [{ attemptRef: 'a', state: 'refused', methodKey: null }, undefined, 'form'],
     [{ attemptRef: 'a', state: 'refused', methodKey: null }, '', 'form'],
-    [{ attemptRef: 'a', state: 'dispatched', methodKey: null }, 'token', 'form'],
+    [{ attemptRef: 'a', state: 'dispatched', methodKey: null }, 'token', 'attempt'],
+    [{ attemptRef: 'a', state: 'dispatched', methodKey: null }, undefined, 'attempt'],
+    [{ attemptRef: 'a', state: 'indeterminate', methodKey: null }, 'token', 'attempt'],
+    [{ attemptRef: 'a', state: 'indeterminate', methodKey: null }, undefined, 'attempt'],
+    [{ attemptRef: 'a', state: 'indeterminate', methodKey: 'primary' }, 'token', 'attempt'],
+    [{ attemptRef: 'a', state: 'expired', methodKey: null }, 'token', 'form'],
+    [{ attemptRef: 'a', state: 'captured', methodKey: null }, 'token', 'form'],
+    [{ attemptRef: null, state: 'indeterminate', methodKey: null }, 'token', 'form'],
     [{ attemptRef: 'a', state: 'dispatched', methodKey: 'primary' }, undefined, 'attempt'],
     [{ attemptRef: 'a', state: 'refused', methodKey: 'primary' }, undefined, 'attempt'],
     [{ attemptRef: 'a', state: 'refused', methodKey: 'primary' }, '', 'attempt'],

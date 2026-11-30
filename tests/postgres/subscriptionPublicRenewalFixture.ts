@@ -226,6 +226,7 @@ const measuredPrefixes = new Map<string, string[]>();
 
 export async function withOccupiedRenewalPrefix(work: (target: {
   owner: Pool; db: Pool; connectionString: string; applyForward: (barrier?: CaptureInstrumentation) => Promise<{ applied: string[] }>;
+  applyCurrent: () => Promise<{ applied: string[] }>;
 }) => Promise<void>, isForward: (file: string) => boolean = file => file === generationForward) {
   const full = renewalCatalogue(), boundary = full.forward.findIndex(unit => isForward(unit.file));
   expect(boundary).toBeGreaterThan(0);
@@ -257,7 +258,11 @@ export async function withOccupiedRenewalPrefix(work: (target: {
     expect((await preceding.apply()).applied).toEqual([plans[0]!.baseline, ...plans[0]!.forward].map(unit => unit.file));
     await seedRenewalDatabase(owner, db);
     const through = renewalFixtureRunner(connectionString, migrator, selection, plans[1]!);
-    await work({ owner, db, connectionString: runtimeConnection, applyForward: barrier => barrier ? applyWithCaptureBarrier(migrator, () => through.apply(), barrier) : through.apply() });
+    await work({
+      owner, db, connectionString: runtimeConnection,
+      applyForward: barrier => barrier ? applyWithCaptureBarrier(migrator, () => through.apply(), barrier) : through.apply(),
+      applyCurrent: () => renewalFixtureRunner(connectionString, migrator, selection, full).apply(),
+    });
   });
 }
 
