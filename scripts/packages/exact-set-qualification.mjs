@@ -14,6 +14,7 @@ import { needsStarterCareUpgrade, previousPublishedSet, proveDistributionCliCons
 import { assertInstalledPackages, isolatedConsumerEnv, readCurrentPackManifest } from './pack-manifest-input.ts';
 import { parsePackagesConfig } from './package-manifest-policy.ts';
 import { generateExactSetReleaseBom } from './generate-release-bom.ts';
+import { runStarterSourceTests } from './starter-source-tests.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
@@ -87,7 +88,7 @@ export function proveNeutralStarterConsumer(checkout, input, packInstalled = und
       const copied = new Set([...ownership.owned, ...ownership.managed, ...(ownership.providerQualification?.managed ?? [])]);
       const sourceTests = readdirSync(join(starter, "test")).map(name => "test/" + name).filter(path => !copied.has(path)).sort();
       assert(sourceTests.length > 0, "Starter source-only tests are missing");
-      run(process.execPath, ["--experimental-strip-types", "--test", ...sourceTests], starter);
+      runStarterSourceTests(starter, sourceTests, environment);
       run(process.execPath, [join(starter, "extract.mjs"), extracted], temporary);
     }
     assert.equal(execute("git", ["rev-parse", "--show-toplevel"], extracted).trim(), realpathSync(extracted));
