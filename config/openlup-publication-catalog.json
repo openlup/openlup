@@ -2222,6 +2222,26 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v0.43.0/snapshot.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.1.0/snapshot.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.2.0/snapshot.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.3.0/snapshot.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/release-inputs/openlup-core-v1.4.0/snapshot.json",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/action-path.ts",
       "class": "public-output"
     },
@@ -13919,6 +13939,18 @@
     },
     {
       "path": "scripts/packages/set-release.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/starter-carrier.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/starter-carrier.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/starter-snapshot.ts",
       "class": "public-output"
     },
     {
