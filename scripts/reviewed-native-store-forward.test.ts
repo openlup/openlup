@@ -9,6 +9,7 @@ import { captureCommittedReviewCandidate, git as reviewGit } from "./agent-revie
 import { prepareCandidate, receiptSummary, recordReport, RECEIPT_MARKER } from "./agent-review-decide.mjs";
 import { definitionPath, definitionPin, definitionSlot, definitionSql, grantPath, grantSlot, grantSql, NATIVE_STORE_GUARD_CATALOGS } from "../tests/helpers/issuedPlatformCatalog.ts";
 import { nativeStoreRevokePublicMessages } from "./reviewed-platform-forward.ts";
+import { catalogOriginBindings, catalogOriginCensus, catalogOriginCutoverPath, catalogOriginGuard, catalogOriginLock } from "./migrations/native-store-admission.ts";
 import { assertAppendOnlyPostgresSuiteClosures, PG_SUITE_CLOSURES_PATH, renderCheckoutOwnerGrant, renderNativeStoreSettingsOwnerWindow, NATIVE_SUCCESSOR_TABLE_SQL, NATIVE_CATALOG_CONTROLS, isNativeStoreMigrationPath, assertCoLocatedForwardApproval, assertNativeStoreForward, assertReviewedPlatformForward, assertSecurityDefinerSearchPath, assertUnchangedForwardApproval, checkConstraintSha256, expectedReplacedFunctionAttrs, nativeStoreFunctionDefinitions, nativeStoreAddedForeignKeys, reviewedFunctionDefinitions, renderQualifiedSecurityDefiner, qualifiedCatalogueStorageSelectSql, sqlStatements, isExpandOnlyPlatformForward, changedForwardApprovals, readReviewedForwardRegistry, sqlSha256, type NativeStoreForwardClass, type NativeStoreSlot, type ReviewedForwardRegistry } from "./reviewed-platform-forward.ts";
 
 it("keeps dormant publication pricing out of package and host code", () => {
@@ -25,6 +26,97 @@ const fixture = (path: string) => readFileSync(`scripts/fixtures/reviewed-native
 const control = JSON.parse(fixture("registry.json").toString()) as NativeStoreForwardClass;
 const before = fixture("before.sql");
 const production = readReviewedForwardRegistry(readFileSync("config/reviewed-platform-forwards.json"));
+function issuedRegistry() {
+  const value = structuredClone(production);
+  const issued = new Set(value.nativeStoreForwards!.map(pin => pin.path));
+  value.nativeStoreForwardClass!.slots = value.nativeStoreForwardClass!.slots.filter(slot => issued.has(slot.path));
+  return value;
+}
+
+describe("governed draft origin cutover admission", () => {
+  const slot = production.nativeStoreForwardClass!.slots.find(slot => slot.path === catalogOriginCutoverPath)!;
+  const originals = slot.replacedFunctions.map(fn => {
+    const pin = production.nativeStoreForwards!.find(pin => pin.functions.some(definition =>
+      definition.signature === fn.signature && definition.afterSha256 === fn.beforeSha256))!;
+    return sqlStatements(readFileSync(pin.path, "utf8"), false, false, true).find(statement => sqlSha256(statement) === fn.beforeSha256)!;
+  });
+  const replacements = originals.map(statement => statement.replace(/^CREATE (?:OR REPLACE )?FUNCTION /u, "CREATE OR REPLACE FUNCTION ")
+    .replace("AS $$", () => "AS $$\n-- Verify a reviewed replacement."));
+  const additions = catalogOriginBindings.filter(binding => !binding.existing);
+  const modes = catalogOriginBindings.map(binding => binding.enable);
+  const forward = [catalogOriginLock, catalogOriginCensus, ...replacements, ...additions.map(binding => binding.create), ...modes].join("\n");
+  const prefix = Buffer.from(originals.join("\n"));
+  const slotRegistry = () => {
+    const value = registry();
+    value.nativeStoreForwardClass!.slots = [structuredClone(slot)];
+    return value;
+  };
+  const admit = (sql = forward, edit?: (slot: NativeStoreSlot) => void, preimage = prefix) => {
+    const value = slotRegistry(), candidate = value.nativeStoreForwardClass!.slots[0]!;
+    edit?.(candidate);
+    bind(value, 0, sql);
+    return assertNativeStoreForward(value, candidate.path, Buffer.from(sql), [{ path: PLATFORM_BASELINE_FILE, bytes: preimage }]);
+  };
+
+  it("accepts the exact reserved slot with both replacement preimages and all six always modes", () => {
+    expect(admit().ordinaryProof.size).toBe(3);
+  });
+  it.each([
+    ["lock bytes", forward.replace("SHARE ROW EXCLUSIVE", "ACCESS EXCLUSIVE"), /exact lock and census first/u],
+    ["census bytes", forward.replace("'read committed'", "'repeatable read'"), /exact lock and census first/u],
+    ["reversed lock and census", forward.replace(catalogOriginLock + "\n" + catalogOriginCensus, catalogOriginCensus + "\n" + catalogOriginLock), /exact lock and census first/u],
+    ["replacement before census", forward.replace(catalogOriginCensus + "\n" + replacements[0], () => replacements[0] + "\n" + catalogOriginCensus), /exact lock and census first/u],
+    ...[catalogOriginLock, catalogOriginCensus].flatMap((statement, index) => [
+      [`missing statement ${index}`, forward.replace(statement, ""), /exact lock and census first/u],
+      [`duplicate statement ${index}`, forward + "\n" + statement, /closed statement count/u],
+    ] as const),
+    ["binding before replacement", [catalogOriginLock, catalogOriginCensus, additions[0]!.create, ...replacements,
+      ...additions.slice(1).map(binding => binding.create), ...modes].join("\n"), /in-place guard replacement first/u],
+    ...additions.flatMap(({ table, name, create, enable }) => [
+      [`${name} identity`, forward.replace(create, create.replace(name, "unlisted_guard")), /unlisted, duplicate or drifted trigger/u],
+      [`${name} relation`, forward.replace(create, create.replace(table, "public.commerce_orders")), /unlisted, duplicate or drifted trigger/u],
+      [`${table} function target`, forward.replace(create, create.replace(catalogOriginGuard, "public.catalog_order_receipt_acceptance_trigger()")), /unlisted, duplicate or drifted trigger/u],
+      [`${table} events`, forward.replace(create, create.replace(" OR DELETE", "")), /unlisted, duplicate or drifted trigger/u],
+      [`${table} mode before binding`, forward.replace(enable, "").replace(create, enable + "\n" + create), /ENABLE ALWAYS after its binding/u],
+    ] as const),
+    ...modes.flatMap((mode, i) => [
+      [`origin mode ${i + 1}`, forward.replace(mode, mode.replace(" ALWAYS", "")), /trigger mutation refused/u],
+      [`missing mode ${i + 1}`, forward.replace(mode, ""), /closed statement count/u],
+      [`duplicate instead of mode ${i + 1}`, forward.replace(mode, modes[(i + 1) % modes.length]!), /ENABLE ALWAYS after its binding/u],
+    ] as const),
+    ["additional DO", forward + "\nDO $$ BEGIN NULL; END; $$;", /closed statement count/u],
+    ["additional ACL", forward + "\nGRANT EXECUTE ON FUNCTION public.catalog_admission_owner_origin_guard() TO authenticated;", /closed statement count/u],
+  ] as const)("refuses %s even with a fresh forward hash", (_label, sql, reason) => {
+    expect(() => admit(sql)).toThrow(reason);
+  });
+  it.each([
+    ["path", (candidate: NativeStoreSlot) => { candidate.path = candidate.path.replace("170000_", "170001_"); }],
+    ["row", (candidate: NativeStoreSlot) => { candidate.row = "unlisted-cutover"; }],
+    ["lock pin", (candidate: NativeStoreSlot) => { candidate.row = candidate.row.replace(/[a-f0-9]{64}(?=-)/u, "0".repeat(64)); }],
+    ["census pin", (candidate: NativeStoreSlot) => { candidate.row = candidate.row.replace(/[a-f0-9]{64}$/u, "0".repeat(64)); }],
+    ["qualification", (candidate: NativeStoreSlot) => { candidate.row = "catalog-governed-draft-origin-cutover"; }],
+  ] as const)("refuses changes to the reserved %s", (_label, edit) => {
+    expect(() => admit(forward, edit)).toThrow("catalog origin cutover requires its exact slot");
+  });
+  it("preserves the reviewed function preimage and attributes", () => {
+    expect(() => admit(forward, undefined, Buffer.from(prefix.toString().replace("DECLARE owned", "DECLARE\nowned")))).toThrow("actual base function before-hash drifted");
+    expect(() => admit(forward.replace("SECURITY INVOKER", "SECURITY DEFINER"))).toThrow("replacement header drifted");
+  });
+  it.each(["scripts/migrations/native-store-admission.ts", "scripts/ci-test-scope.mjs", "tests/postgres/nativeStoreForwardCatalog.shared.ts"])(
+    "refuses co-location with %s while allowing the SQL against approved tooling", controlPath => {
+      nativeGitFixture(({ folder, put, commit }) => {
+        const value = slotRegistry();
+        put(PLATFORM_BASELINE_FILE, prefix); put("config/reviewed-platform-forwards.json", encode(value)); const base = commit();
+        bind(value, 0, forward);
+        put("config/reviewed-platform-forwards.json", encode(value)); put(slot.path, forward); const head = commit();
+        expect(() => assertCoLocatedForwardApproval(folder, base, head)).not.toThrow();
+        put(controlPath, "// Changed control"); const colocated = commit();
+        expect(() => assertCoLocatedForwardApproval(folder, base, colocated)).toThrow("admission machinery must be approved separately before co-located SQL/pins");
+      });
+    },
+  );
+});
+
 const purposeDrop = "ALTER TABLE public.communication_native_sync_state DROP CONSTRAINT communication_native_sync_state_purpose_check;";
 const purposeAdd = "ALTER TABLE public.communication_native_sync_state ADD CONSTRAINT communication_native_sync_state_purpose_check CHECK (purpose IN ('marketing_launch_offer','marketing_newsletter','account_gifts'));";
 const g6AddColumn = "ALTER TABLE public.payment_truth_events ADD COLUMN review_required_at timestamptz;";
@@ -791,7 +883,7 @@ describe("grant-only PUBLIC revoke", () => {
     ];
     slot.grantOnlyFunctions = targets.map(signature => ({ signature, revokePublic: true, grantTo: ["service_role"], revokeFrom: [] }));
     const text = sql(...targets.map(signature => `REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC;`), block("service_role", "GRANT EXECUTE", targets.join(", ")));
-    const value = structuredClone(production);
+    const value = issuedRegistry();
     const slots = value.nativeStoreForwardClass!.slots;
     slots.push(slot);
     bind(value, slots.length - 1, text);
@@ -3534,7 +3626,7 @@ describe("SECURITY DEFINER trailing pg_temp rule", () => {
   it("preserves admission of every already-landed historical native-store slot on main", () => {
     const manifest = JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8")) as { baseline: { file: string }; forward: { file: string }[] };
     const all = [manifest.baseline, ...manifest.forward].map(unit => ({ path: unit.file, bytes: readFileSync(unit.file) }));
-    const landedSlots = production.nativeStoreForwardClass!.slots;
+    const landedSlots = issuedRegistry().nativeStoreForwardClass!.slots;
     expect(landedSlots.length).toBeGreaterThanOrEqual(77);
     for (const slot of landedSlots) {
       const bytes = readFileSync(slot.path);
@@ -3546,7 +3638,7 @@ describe("SECURITY DEFINER trailing pg_temp rule", () => {
 
 describe("native-store replacement search_path pg_temp tightening", () => {
   it("admits a later replacement of the installed channel listing function with its compact defining header", () => {
-    const value = structuredClone(production);
+    const value = issuedRegistry();
     const slot = emptySlot("db/platform/migrations/20990101000000_fixture_followup.sql", "FixtureFollowup");
     const signature = "public.channel_listing_read(uuid,uuid)";
     const priorClause = "SET search_path=pg_catalog,public";
