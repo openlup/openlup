@@ -32610,6 +32610,18 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/taxLedgerStorage.fixture.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/taxLedgerStorage.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/taxLedgerStoragePgtap.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/preview/account/a11y.spec.ts",
       "class": "public-output"
     },

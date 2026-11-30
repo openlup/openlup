@@ -623,6 +623,14 @@ sensitive owner transfer stream. It has no parent relation. Connected restore
 copies the full history, including original actor references and recorded
 times. The owner appends through the
 [installed coverage operation](../PLATFORM_PACKAGE_REFERENCE.md#install-and-inspect-tax-coverage).
+
+### Native tax ledger evidence
+
+Exact-current connected-store capture carries tax transactions and reporting
+cases in the private owner packet. Restore inserts them after the orders,
+settlement transitions and tax calculations they reference. Capture records
+only the count and ownership of the source activation relation. Restore uses a
+pristine target with an empty activation relation, and the gate stays off.
 The runtime has execution access to the scoped reader alone. The reader's
 arguments filter a trusted host's query scope.
 

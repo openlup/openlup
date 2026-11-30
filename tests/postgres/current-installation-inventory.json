@@ -2,10 +2,14 @@
   "current": {
     "profiles": {
       "legacy": {
-        "count": 253,
-        "exactTailCount": 143,
-        "objectInventorySha256": "761d54bb6ad9a5d55dcaa2bce9a6c81da613a199a359717604d5f073b6e57fbb",
+        "count": 254,
+        "exactTailCount": 144,
+        "objectInventorySha256": "3e274812f7fec15235081aec57d9de6d4dcaf65a29af346760ee1b8a7ecf1373",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
+            "sha256": "0a31772d75608338319c479e08a20eae82db5acc457235973d48cc10e7ad8a52"
+          },
           {
             "file": "db/platform/migrations/20261129160020_fulfillment_verified_dispatch.sql",
             "sha256": "db97510ddefcc273497a08589f630186ec0cae0e20b5d3fd533ac9a185a5c30b"
@@ -1021,10 +1025,14 @@
         ]
       },
       "bootstrap": {
-        "count": 259,
-        "exactTailCount": 144,
-        "objectInventorySha256": "061b88e6545dc3f5630fb31b396d3d319a4bb7b0d8af37f07321dbf312167a64",
+        "count": 260,
+        "exactTailCount": 145,
+        "objectInventorySha256": "f45d74f95969e4e1bbf0f1378935722d846491f9ac59f39fdeb0c6f84de6b667",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
+            "sha256": "0a31772d75608338319c479e08a20eae82db5acc457235973d48cc10e7ad8a52"
+          },
           {
             "file": "db/platform/migrations/20261129160020_fulfillment_verified_dispatch.sql",
             "sha256": "db97510ddefcc273497a08589f630186ec0cae0e20b5d3fd533ac9a185a5c30b"
@@ -2064,10 +2072,14 @@
         ]
       },
       "separate": {
-        "count": 259,
-        "exactTailCount": 144,
-        "objectInventorySha256": "0471f8ad42b78c4a1f9c9babc9748652149a47570500dc665ab3d20543a1f54b",
+        "count": 260,
+        "exactTailCount": 145,
+        "objectInventorySha256": "56fc0104a5a988825e583e279ce74eda5f4254d197622e473a468ec5a6acd25b",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
+            "sha256": "0a31772d75608338319c479e08a20eae82db5acc457235973d48cc10e7ad8a52"
+          },
           {
             "file": "db/platform/migrations/20261129160020_fulfillment_verified_dispatch.sql",
             "sha256": "db97510ddefcc273497a08589f630186ec0cae0e20b5d3fd533ac9a185a5c30b"
@@ -3107,10 +3119,14 @@
         ]
       },
       "admin-managed": {
-        "count": 257,
-        "exactTailCount": 143,
-        "objectInventorySha256": "b9255ea4023e3fd1a2d3d12c5f438c369f805604807e57889873ad6fbb6a47fc",
+        "count": 258,
+        "exactTailCount": 144,
+        "objectInventorySha256": "2cd1df35dd89036478b6f7fb81691715c6403359693b11fa52a91ab10294894c",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
+            "sha256": "0a31772d75608338319c479e08a20eae82db5acc457235973d48cc10e7ad8a52"
+          },
           {
             "file": "db/platform/migrations/20261129160020_fulfillment_verified_dispatch.sql",
             "sha256": "db97510ddefcc273497a08589f630186ec0cae0e20b5d3fd533ac9a185a5c30b"
@@ -4142,10 +4158,14 @@
         ]
       },
       "admin-operator": {
-        "count": 257,
-        "exactTailCount": 143,
-        "objectInventorySha256": "310368144736a431765115ea7c444839fd7e58765d5baf343b12f462ae64b2f4",
+        "count": 258,
+        "exactTailCount": 144,
+        "objectInventorySha256": "b15f4ff3f22fed49d868c0c7d344fe2bfa3b406de7191a2c029d7af60eac25c7",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
+            "sha256": "0a31772d75608338319c479e08a20eae82db5acc457235973d48cc10e7ad8a52"
+          },
           {
             "file": "db/platform/migrations/20261129160020_fulfillment_verified_dispatch.sql",
             "sha256": "db97510ddefcc273497a08589f630186ec0cae0e20b5d3fd533ac9a185a5c30b"
@@ -5177,7 +5197,7 @@
         ]
       }
     },
-    "connectedTableCount": 198
+    "connectedTableCount": 200
   },
   "historical": {}
 }
