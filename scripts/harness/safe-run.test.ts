@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { isDirectCliInvocation, normalizePath } from './exec.mjs';
+import { isDirectCliInvocation, nodeVersionSatisfiesRange, normalizePath } from './exec.mjs';
 import {
   detectXcodeLicenseError,
   parseSafeRunArgs,
@@ -60,6 +60,9 @@ describe('exec.normalizePath', () => {
       platform: 'darwin',
       delimiter: ':',
       existsSync: () => true,
+      execPath: '/usr/local/bin/node',
+      nodeVersion: 'v22.11.0',
+      enginesNode: '24.x',
     });
     expect(p).toBe('/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:/usr/bin:/bin');
   });
@@ -76,8 +79,64 @@ describe('exec.normalizePath', () => {
       platform: 'darwin',
       delimiter: ':',
       existsSync: () => false,
+      execPath: '',
     });
     expect(darwinMissing).toBe('/usr/bin:/bin');
+  });
+
+  const darwin = {
+    platform: 'darwin',
+    delimiter: ':',
+    existsSync: () => true,
+    execPath: '/x/node-24.21/bin/node',
+    enginesNode: '24.x',
+  };
+
+  it('puts the active Node 24 directory ahead of the Homebrew prefixes on darwin', () => {
+    const p = normalizePath('/usr/bin:/bin', { ...darwin, nodeVersion: 'v24.21.0' });
+    expect(p).toBe(
+      '/x/node-24.21/bin:/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:/usr/bin:/bin',
+    );
+  });
+
+  it('moves an active Node directory already on PATH to the front without duplicating it', () => {
+    const p = normalizePath('/usr/bin:/x/node-24.21/bin:/opt/homebrew/bin:/bin', {
+      ...darwin,
+      nodeVersion: 'v24.21.0',
+    });
+    expect(p).toBe(
+      '/x/node-24.21/bin:/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:/usr/bin:/bin',
+    );
+  });
+
+  it('keeps Homebrew Node 24 first on darwin when the running Node is outside engines.node', () => {
+    const p = normalizePath('/usr/bin:/bin', { ...darwin, nodeVersion: 'v22.11.0' });
+    expect(p).toBe('/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:/usr/bin:/bin');
+  });
+
+  it('keeps Homebrew first when engines.node is unreadable', () => {
+    const p = normalizePath('/usr/bin', { ...darwin, nodeVersion: 'v24.21.0', enginesNode: null });
+    expect(p).toBe('/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:/usr/bin');
+  });
+
+  it('ignores the active Node directory on non-darwin platforms', () => {
+    const p = normalizePath('/usr/bin:/bin', {
+      ...darwin,
+      platform: 'linux',
+      nodeVersion: 'v24.21.0',
+    });
+    expect(p).toBe('/usr/bin:/bin');
+  });
+});
+
+describe('exec.nodeVersionSatisfiesRange', () => {
+  it('matches the simple ranges the root manifest uses and rejects others', () => {
+    expect(nodeVersionSatisfiesRange('v24.21.0', '24.x')).toBe(true);
+    expect(nodeVersionSatisfiesRange('v22.11.0', '24.x')).toBe(false);
+    expect(nodeVersionSatisfiesRange('v24.21.0', '24.21.0')).toBe(true);
+    expect(nodeVersionSatisfiesRange('v24.15.0', '24.21.x')).toBe(false);
+    expect(nodeVersionSatisfiesRange('v24.21.0', '>=24')).toBe(false);
+    expect(nodeVersionSatisfiesRange('', '24.x')).toBe(false);
   });
 });
 
