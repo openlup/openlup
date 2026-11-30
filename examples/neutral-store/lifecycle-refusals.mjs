@@ -12,6 +12,7 @@ const argumentsForUp = {
   fix: 'Use the documented options once each and supply a configuration ID when using the configuration option.',
   recheck: 'Run `./lifecycle up --json` with the corrected options.',
 };
+const origin = 'Run `./lifecycle origin`.';
 const candidate = { fix: 'Supply one matching Core, Outbox and Platform tarball from the same candidate set.', recheck: 'Repeat `./lifecycle candidate` with the three qualified tarballs.' };
 
 const reviewCommand = 'npm run catalogue:apply -- --reprice';
@@ -203,6 +204,10 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_market_invalid: checkConfig,
   starter_offer_invalid: checkConfig,
   starter_order_controls_configuration_invalid: checkConfig,
+  starter_origin_invalid: { cause: 'The extraction record is not the JSON object extraction writes.', fix: 'Restore `.starter-origin.json` from the commit that added it; do not edit it by hand.', recheck: origin },
+  starter_origin_missing: { cause: 'The store root has no extraction record.', fix: 'Run the command in a store extracted with `extract.mjs`. A released, reconstructed or candidate extraction commits `.starter-origin.json`: restore it with `git checkout $(git rev-list --max-parents=0 HEAD) -- .starter-origin.json`.', recheck: origin },
+  starter_origin_unreadable: { cause: 'The extraction record exists but is not a readable regular file.', fix: 'Make `.starter-origin.json` the readable regular file that extraction wrote.', recheck: origin },
+  starter_origin_unsupported: { cause: 'The extraction record has a schemaVersion this lifecycle command does not read.', fix: 'Restore `.starter-origin.json` from the commit that added it, or upgrade the managed starter files.', recheck: origin },
   starter_pause_presets_invalid: checkConfig,
   starter_policy_seed_conflict: verifySeed,
   starter_port_invalid: { fix: `Direct host: ${hostPortFix} Lifecycle commands: ${localPortFix}`, recheck: 'Rerun the command that refused the port.' },

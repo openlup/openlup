@@ -464,7 +464,12 @@ The summary table is a convenience; admission verifies only the machine block.
 Queue Handoff serializes its admission jobs from the occupancy check through
 exact-head readback. GitHub's UI and CLI retain their existing entry behavior.
 
-The queue builds and tests the integration tree. A source review carries over
+The queue builds and tests the integration tree. When `main` has not moved since
+the PR's latest green `pull_request` run and the PR touches no CI or reuse control
+files, `reuse-gate` verifies exact-tree and base-parent equality via the per-run
+`pr-tested-tree` artifact and skips duplicate heavy checks while still running
+`dco`, `self-check`, `gitleaks` and `native-review`; whenever `main` moves or
+evidence is absent, the queue runs the full suite. A source review carries over
 when its base is on main and the group tree is the reviewed tree or the clean
 `git merge-tree` result on the queue base. A clean registry-carrier union or verified derived landing also
 preserves review; only the remaining resolution needs review. The required checks
