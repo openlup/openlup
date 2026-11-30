@@ -1448,9 +1448,12 @@
     },
     {
       "id": "distribution-starter-inputs",
-      "when": "Immutable per-tag released-starter manifest and registry lock inputs",
+      "when": "Append-only per-tag starter carriers: managed-file snapshot, released manifest and registry lock; their encoder, check and guard",
       "paths": [
-        "examples/neutral-store/release-inputs/**"
+        "examples/neutral-store/release-inputs/**",
+        "scripts/packages/starter-carrier.ts",
+        "scripts/packages/starter-carrier.test.ts",
+        "scripts/packages/starter-snapshot.ts"
       ],
       "doc": "docs/platform/DISTRIBUTION_EVIDENCE.md",
       "anchor": "#released-starter-inputs"

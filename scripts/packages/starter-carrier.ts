@@ -1,0 +1,389 @@
+/** Builds and admits starter carriers under release-inputs/, and keeps every committed carrier file unchanged. */
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { isolatedConsumerEnv } from "./pack-manifest-input.ts";
+import { decodeStrictUtf8, encodeStarterSnapshot, isStarterSnapshotPath, readStarterCarrierSnapshot, STARTER_SET_VERSION,
+  starterSnapshotPaths } from "./starter-snapshot.ts";
+
+export const STARTER_CARRIER_ROOT = "examples/neutral-store/release-inputs";
+const SNAPSHOT = "snapshot.json", MANIFEST = "manifest.json", LOCK = "package-lock.json";
+const PAIR = [MANIFEST, LOCK] as const;
+const CARRIER_NAME = /^openlup-core-v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/u;
+const COMMAND = "node --experimental-strip-types scripts/packages/starter-carrier.ts";
+const SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
+
+/** Every refusal names its code, what was observed, the cause, the fix and the recheck. */
+function refuse(code: string, observed: string, cause: string, fix: string, recheck: string): never {
+  throw new Error(`${code}: ${observed}\n  observed: ${observed}\n  cause: ${cause}\n  fix: ${fix}\n  recheck: ${recheck}`);
+}
+
+const compareVersions = (left: string, right: string): number => {
+  const a = left.split(".").map(Number), b = right.split(".").map(Number);
+  return a[0]! - b[0]! || a[1]! - b[1]! || a[2]! - b[2]!;
+};
+const plainObject = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+// ---------------------------------------------------------------------------------------------
+// check: admission of one carrier directory.
+
+/** Admits one directory under release-inputs/ or throws the first refusal of the carrier table. */
+export function checkStarterCarrier(root: string, name: string): void {
+  const relative = `${STARTER_CARRIER_ROOT}/${name}`, directory = join(root, relative);
+  const recheck = `${COMMAND} check ${relative}`;
+  const match = CARRIER_NAME.exec(name);
+  if (!match) refuse("starter_carrier_name_invalid", relative, "a carrier directory is named openlup-core-v<MAJOR.MINOR.PATCH>",
+    "rename the directory to the core tag it carries", recheck);
+  const version = match[1]!;
+  const core = (JSON.parse(readFileSync(join(root, "packages/core/package.json"), "utf8")) as { version?: unknown }).version;
+  if (typeof core !== "string" || !STARTER_SET_VERSION.test(core) || compareVersions(version, core) > 0)
+    refuse("starter_carrier_version_unreleased", `${relative} (core package version ${String(core)})`,
+      "a carrier is added only for a version that the core package has reached", "remove the directory or prepare it with the release that sets this version", recheck);
+  if (!lstatSync(directory).isDirectory()) refuse("starter_carrier_entry_invalid", relative, "a carrier is a directory",
+    "replace the entry with a directory that holds the carrier files", recheck);
+  const entries = readdirSync(directory, { withFileTypes: true }).sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
+  const present = new Set<string>();
+  for (const entry of entries) {
+    const path = `${relative}/${entry.name}`;
+    if (!entry.isFile()) refuse("starter_carrier_entry_invalid", path, "a carrier holds only regular files",
+      "replace the entry with a regular file or remove it", recheck);
+    if (![SNAPSHOT, ...PAIR].includes(entry.name)) refuse("starter_carrier_file_extra", path,
+      "a carrier holds only snapshot.json, manifest.json and package-lock.json", "remove the file", recheck);
+    try { readFileSync(join(directory, entry.name)); } catch {
+      refuse("starter_carrier_entry_invalid", path, "a carrier file must be readable", "restore the committed file and its permissions", recheck);
+    }
+    present.add(entry.name);
+  }
+  if (!present.has(SNAPSHOT)) refuse("starter_carrier_snapshot_missing", relative, "every carrier holds the managed-file snapshot of its starter",
+    `run ${COMMAND} snapshot --tag ${name} --out ${relative}/${SNAPSHOT}`, recheck);
+  if (present.has(MANIFEST) !== present.has(LOCK)) refuse("starter_carrier_pair_incomplete", `${relative} holds only ${present.has(MANIFEST) ? MANIFEST : LOCK}`,
+    "the released manifest and lock are added together", "add the other file of the released pair, or remove this one", recheck);
+  const snapshotPath = `${relative}/${SNAPSHOT}`;
+  let text = "", parsed: unknown;
+  try { text = decodeStrictUtf8(readFileSync(join(directory, SNAPSHOT)), snapshotPath); parsed = JSON.parse(text); } catch {
+    refuse("starter_carrier_snapshot_unparseable", snapshotPath, "the snapshot is UTF-8 JSON", "regenerate it with the snapshot command", recheck);
+  }
+  if (`${JSON.stringify(parsed, null, 2)}\n` !== text) refuse("starter_carrier_snapshot_encoding", snapshotPath,
+    "the snapshot bytes are not the canonical two-space encoding of their value (duplicate keys, indentation or final newline)",
+    "regenerate it with the snapshot command", recheck);
+  if (!plainObject(parsed) || Object.keys(parsed).join(",") !== "version,files") refuse("starter_carrier_snapshot_keys",
+    `${snapshotPath} keys ${plainObject(parsed) ? Object.keys(parsed).join(", ") : typeof parsed}`,
+    "a snapshot holds exactly version and files, in that order; the schema range is derived when an upgrade runs", "regenerate it with the snapshot command", recheck);
+  if (parsed.version !== version) refuse("starter_carrier_version_mismatch", `${snapshotPath} version ${String(parsed.version)}`,
+    "the snapshot version equals the directory version", "regenerate the snapshot from this directory's tag", recheck);
+  const files = parsed.files;
+  if (!plainObject(files)) refuse("starter_carrier_snapshot_invalid", `${snapshotPath} files`, "files is an object of path to content", "regenerate it with the snapshot command", recheck);
+  const keys = Object.keys(files);
+  const invalid = keys.find((path, index) => !isStarterSnapshotPath(path) || typeof files[path] !== "string" || (index > 0 && keys[index - 1]! >= path));
+  if (invalid !== undefined) refuse("starter_carrier_snapshot_invalid", `${snapshotPath} entry ${JSON.stringify(invalid)}`,
+    "paths are sorted printable-ASCII relative paths and every content is a string", "regenerate it with the snapshot command", recheck);
+  let ownership: unknown;
+  try { ownership = JSON.parse(String(files["ownership.json"])); } catch { ownership = undefined; }
+  if (typeof files["ownership.json"] !== "string" || !plainObject(ownership) || !Array.isArray(ownership.managed) || !Array.isArray(ownership.generated))
+    refuse("starter_carrier_ownership_missing", `${snapshotPath} ownership.json`, "the snapshot carries its starter's ownership.json with managed and generated lists",
+      "regenerate it with the snapshot command", recheck);
+  let expected: string[] = [];
+  try { expected = starterSnapshotPaths(ownership); } catch { expected = []; }
+  if (expected.join("\n") !== keys.join("\n")) refuse("starter_carrier_snapshot_incomplete",
+    `${snapshotPath}: ${expected.filter((path) => !keys.includes(path)).length} missing, ${keys.filter((path) => !expected.includes(path)).length} extra paths`,
+    "files holds exactly the managed, not generated and not owned paths of its ownership.json", "regenerate it with the snapshot command", recheck);
+  const listed = new Set((JSON.parse(readFileSync(join(root, "examples/neutral-store/ownership.json"), "utf8")) as { sourceOnly?: string[] }).sourceOnly ?? []);
+  for (const file of present) if (!listed.has(`release-inputs/${name}/${file}`)) refuse("starter_carrier_unlisted", `${relative}/${file}`,
+    "every carrier file is a source-only path of the starter", `add "release-inputs/${name}/${file}" to sourceOnly in examples/neutral-store/ownership.json`, recheck);
+}
+
+/** Admits every carrier directory; the set is the directory listing, not a kept list. */
+export function checkStarterCarriers(root: string): string[] {
+  const directory = join(root, STARTER_CARRIER_ROOT);
+  if (!existsSync(directory)) return [];
+  const names = readdirSync(directory).sort();
+  for (const name of names) if (!lstatSync(join(directory, name)).isDirectory())
+    refuse("starter_carrier_entry_invalid", `${STARTER_CARRIER_ROOT}/${name}`, `${STARTER_CARRIER_ROOT}/ holds only carrier directories`,
+      "move or remove the entry", `${COMMAND} check`);
+  for (const name of names) checkStarterCarrier(root, name);
+  return names;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The append-only guard, at the policy comparison base.
+
+type TreeEntry = { mode: string; type: string; oid: string };
+function carrierTree(root: string, revision: string): Map<string, TreeEntry> {
+  const rows = execFileSync("git", ["ls-tree", "-r", "-z", "--full-tree", revision, "--", `${STARTER_CARRIER_ROOT}/`], { cwd: root, maxBuffer: 64 * 1024 * 1024 })
+    .toString("utf8").split("\0").filter(Boolean);
+  return new Map(rows.map((row) => {
+    const match = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t(.+)$/su.exec(row);
+    if (!match) throw new Error(`starter_carrier_tree_unreadable: ${row}`);
+    return [match[4]!, { mode: match[1]!, type: match[2]!, oid: match[3]! }];
+  }));
+}
+
+/**
+ * Compared with the base, an existing carrier file never changes and is never deleted. Only two additions
+ * are allowed: manifest.json and package-lock.json together, to a directory that holds neither, and
+ * snapshot.json, to a directory that holds none. A new directory is additions under the same rule.
+ */
+export function assertStarterCarriersAppendOnly(root: string, base: string, head: string): string[] {
+  const recheck = "npm run oss:published-tree -- --policy";
+  for (const [label, revision] of [["base", base], ["head", head]] as const) {
+    try { execFileSync("git", ["rev-parse", "--verify", "--quiet", `${revision}^{commit}`], { cwd: root, stdio: "pipe" }); } catch {
+      refuse("starter_carrier_base_unreadable", `${label} ${revision}`, "the append-only guard compares committed carriers with a readable base (fail closed)",
+        "fetch the comparison base, for example git fetch origin main", recheck);
+    }
+  }
+  const before = carrierTree(root, base), after = carrierTree(root, head);
+  const fix = "restore the committed bytes and mode; a carrier file never changes once added";
+  for (const [path, old] of before) {
+    const next = after.get(path);
+    if (!next) refuse("starter_carrier_file_deleted", path, "committed carrier files are append-only (a rename is a deletion)", fix, recheck);
+    if (next.mode !== old.mode || next.oid !== old.oid || next.type !== old.type)
+      refuse("starter_carrier_file_changed", `${path} ${old.mode} ${old.oid.slice(0, 12)} -> ${next.mode} ${next.oid.slice(0, 12)}`,
+        "committed carrier files are append-only", fix, recheck);
+  }
+  const held = new Map<string, Set<string>>(), added = new Map<string, string[]>();
+  const split = (path: string) => path.slice(STARTER_CARRIER_ROOT.length + 1).split("/");
+  for (const path of before.keys()) {
+    const parts = split(path);
+    if (parts.length === 2) held.set(parts[0]!, (held.get(parts[0]!) ?? new Set()).add(parts[1]!));
+  }
+  const observations: string[] = [];
+  for (const [path, entry] of after) {
+    if (before.has(path)) continue;
+    const parts = split(path);
+    if (parts.length !== 2 || ![SNAPSHOT, ...PAIR].includes(parts[1]!))
+      refuse("starter_carrier_file_added", path, "only snapshot.json, or manifest.json with package-lock.json, may be added to a carrier directory",
+        "remove the file", recheck);
+    if (entry.mode !== "100644" || entry.type !== "blob")
+      refuse("starter_carrier_entry_invalid", `${path} ${entry.mode}`, "a carrier file is a regular non-executable file", "add it as a regular file", recheck);
+    added.set(parts[0]!, [...added.get(parts[0]!) ?? [], parts[1]!]);
+    observations.push(`added ${path}`);
+  }
+  for (const [name, files] of added) {
+    const existing = held.get(name) ?? new Set<string>();
+    const pair = files.filter((file) => (PAIR as readonly string[]).includes(file));
+    if (pair.length === 0) continue;
+    if (PAIR.some((file) => existing.has(file)))
+      refuse("starter_carrier_file_added", `${STARTER_CARRIER_ROOT}/${name}/${pair.join(", ")}`,
+        "the released pair is added only to a directory that holds neither of its files", "remove the added file", recheck);
+    if (pair.length !== PAIR.length)
+      refuse("starter_carrier_pair_incomplete", `${STARTER_CARRIER_ROOT}/${name}/${pair[0]}`, "manifest.json and package-lock.json are added together",
+        "add both files of the released pair in one change", recheck);
+  }
+  return observations;
+}
+
+// ---------------------------------------------------------------------------------------------
+// snapshot: a released (or candidate) extraction by the tree's own extractor.
+
+/** The first differing path, "version", or "encoding" when only the bytes differ; undefined when equal. */
+export function firstSnapshotDifference(expected: string, actual: string): string | undefined {
+  if (expected === actual) return undefined;
+  let left: { version?: unknown; files?: Record<string, unknown> }, right: typeof left;
+  try { left = JSON.parse(expected); right = JSON.parse(actual); } catch { return "encoding"; }
+  if (left?.version !== right?.version) return "version";
+  const files = [...new Set([...Object.keys(left?.files ?? {}), ...Object.keys(right?.files ?? {})])].sort();
+  return files.find((path) => left.files?.[path] !== right.files?.[path]) ?? "encoding";
+}
+
+const git = (cwd: string, args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 }).trim();
+
+/** Archives one revision with line-ending conversion pinned off, so the bytes do not depend on local Git settings. */
+function archiveRevision(repository: string, revision: string, destination: string): void {
+  mkdirSync(destination, { recursive: true });
+  const archive = `${destination}.tar`;
+  execFileSync("git", ["-c", "core.autocrlf=false", "archive", "--format=tar", "-o", archive, revision], { cwd: repository, stdio: "pipe" });
+  execFileSync("tar", ["-xf", archive, "-C", destination], { stdio: "pipe" });
+  rmSync(archive, { force: true });
+}
+
+function archivedCoreVersion(archive: string): string {
+  const version = (JSON.parse(readFileSync(join(archive, "packages/core/package.json"), "utf8")) as { version?: unknown }).version;
+  if (typeof version !== "string" || !STARTER_SET_VERSION.test(version))
+    refuse("starter_snapshot_version_invalid", String(version), "the source tree sets a MAJOR.MINOR.PATCH core version", "set the release version first", `${COMMAND} snapshot`);
+  return version;
+}
+
+function extract(work: string, archive: string, mode: "released" | "candidate", version: string, revision: string, manifest: string, lockfile: string): string {
+  const target = join(work, "store");
+  try {
+    execFileSync(process.execPath, [join(archive, "examples/neutral-store/extract.mjs"), target, "--source", join(archive, "examples/neutral-store"),
+      "--mode", mode, "--set-version", version, "--source-revision", revision, "--manifest", resolve(manifest), "--lockfile", resolve(lockfile)],
+    { cwd: work, env: isolatedConsumerEnv(), stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 });
+  } catch (error) {
+    const detail = String((error as { stderr?: unknown }).stderr ?? error).trim().split("\n").filter(Boolean).slice(-3).join(" | ");
+    refuse("starter_snapshot_extraction_failed", detail, `the tree's own extract.mjs refused the ${mode} inputs`,
+      "supply the manifest and lock of this exact revision and set version", `${COMMAND} snapshot`);
+  }
+  return encodeStarterSnapshot(readStarterCarrierSnapshot(target, version));
+}
+
+/**
+ * Prepares a manifest and a lock from the public registry for one extraction only. A lock resolved
+ * today is not that release's inputs: it is discarded and never committed.
+ */
+function registryInputs(work: string, archive: string, version: string, revision: string): { manifest: string; lockfile: string } {
+  const directory = join(work, "registry-inputs");
+  mkdirSync(directory);
+  const application = JSON.parse(readFileSync(join(archive, "examples/neutral-store/package.json"), "utf8")) as Record<string, Record<string, string>>;
+  const profile = application.providerQualification;
+  delete application.providerQualification;
+  if (profile && application.scripts) delete application.scripts["provider:qualify"];
+  for (const section of SECTIONS) for (const name of Object.keys(application[section] ?? {})) if (name.startsWith("@openlup/")) application[section]![name] = version;
+  writeFileSync(join(directory, "package.json"), `${JSON.stringify(application, null, 2)}\n`);
+  writeFileSync(join(directory, ".npmrc"), "registry=https://registry.npmjs.org/\n");
+  const userconfig = join(work, "empty-npmrc");
+  writeFileSync(userconfig, "");
+  execFileSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--fund=false"],
+    { cwd: directory, env: { ...isolatedConsumerEnv(), npm_config_userconfig: userconfig }, stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 });
+  const lockfile = join(directory, "package-lock.json");
+  const lock = JSON.parse(readFileSync(lockfile, "utf8")) as { packages?: Record<string, { integrity?: string }> };
+  const inventory = JSON.parse(readFileSync(join(archive, "config/openlup-packages.json"), "utf8")) as { packages: Array<{ name: string; publish: boolean }> };
+  const packages = inventory.packages.filter((row) => row.publish)
+    .map(({ name }) => ({ name, version, integrity: lock.packages?.[`node_modules/${name}`]?.integrity }));
+  const manifest = join(directory, "manifest.json");
+  writeFileSync(manifest, JSON.stringify({ schemaVersion: 2, commit: revision, packages }));
+  return { manifest, lockfile };
+}
+
+/** A committed carrier's snapshot from its tag's own extractor; the retained pair when present, otherwise registry inputs. */
+export function snapshotFromTag(repository: string, tag: string): string {
+  const match = CARRIER_NAME.exec(tag);
+  if (!match) refuse("starter_snapshot_tag_invalid", tag, "a starter tag is openlup-core-v<MAJOR.MINOR.PATCH>", "name an existing core release tag", `${COMMAND} snapshot --tag <tag>`);
+  const version = match[1]!;
+  let revision = "";
+  try { revision = git(repository, ["rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`]); } catch {
+    refuse("starter_snapshot_tag_missing", tag, "the tag is not in this clone",
+      `git fetch --no-tags --depth=1 origin refs/tags/${tag}:refs/tags/${tag}`, `${COMMAND} snapshot --tag ${tag}`);
+  }
+  const work = mkdtempSync(join(tmpdir(), "openlup-starter-carrier-"));
+  try {
+    const archive = join(work, "archive");
+    archiveRevision(repository, revision, archive);
+    const carrier = join(repository, STARTER_CARRIER_ROOT, tag);
+    const retained = PAIR.every((file) => existsSync(join(carrier, file)));
+    const inputs = retained ? { manifest: join(carrier, MANIFEST), lockfile: join(carrier, LOCK) } : registryInputs(work, archive, version, revision);
+    return extract(work, archive, "released", version, revision, inputs.manifest, inputs.lockfile);
+  } finally { rmSync(work, { recursive: true, force: true }); }
+}
+
+/** A release candidate's snapshot from a clean tree's HEAD, in released or candidate mode; never with provider qualification. */
+export function snapshotFromTree(tree: string, manifest: string, lockfile: string, candidate?: string): string {
+  if (candidate !== undefined && resolve(candidate) !== resolve(manifest))
+    refuse("starter_snapshot_arguments_invalid", `--candidate ${candidate}`, "candidate extraction reads the verified packs manifest as its manifest",
+      "pass the same packs manifest to --candidate and --manifest", `${COMMAND} snapshot --tree <dir>`);
+  const status = git(tree, ["status", "--porcelain"]);
+  if (status) refuse("starter_snapshot_tree_dirty", status.split("\n")[0]!, "a snapshot is a function of a committed revision",
+    "commit or remove the changes", `${COMMAND} snapshot --tree ${tree}`);
+  const top = git(tree, ["rev-parse", "--show-toplevel"]), revision = git(tree, ["rev-parse", "HEAD"]);
+  const work = mkdtempSync(join(tmpdir(), "openlup-starter-carrier-"));
+  try {
+    const archive = join(work, "archive");
+    archiveRevision(top, revision, archive);
+    return extract(work, archive, candidate === undefined ? "released" : "candidate", archivedCoreVersion(archive), revision, manifest, lockfile);
+  } finally { rmSync(work, { recursive: true, force: true }); }
+}
+
+function writeOrCheck(snapshot: string, options: Map<string, string>): void {
+  const out = options.get("--out"), check = options.get("--check");
+  if (out !== undefined) {
+    if (existsSync(out)) {
+      if (readFileSync(out, "utf8") !== snapshot) refuse("starter_snapshot_out_exists", out, "an existing snapshot is never replaced with different bytes",
+        "compare with --check, or choose another path", `${COMMAND} snapshot … --check ${out}`);
+      process.stdout.write(`${out}: unchanged\n`);
+      return;
+    }
+    mkdirSync(dirname(resolve(out)), { recursive: true });
+    writeFileSync(out, snapshot, { flag: "wx" });
+    process.stdout.write(`${out}: ${Buffer.byteLength(snapshot)} bytes, sha256 ${createHash("sha256").update(snapshot).digest("hex")}\n`);
+    return;
+  }
+  const committed = existsSync(check!) ? readFileSync(check!, "utf8") : undefined;
+  const difference = committed === undefined ? "missing" : firstSnapshotDifference(committed, snapshot);
+  if (difference !== undefined) refuse("starter_snapshot_differs", difference, `${check} is not the snapshot of this extraction`,
+    "regenerate the snapshot in the change that alters managed starter files", `${COMMAND} snapshot … --check ${check}`);
+  process.stdout.write(`${check}: matches\n`);
+}
+
+/** H1: regenerates every committed snapshot from its tag and compares the bytes; a one-byte edit must be refused. */
+export function verifyCommittedSnapshots(repository: string, log: (line: string) => void): void {
+  const names = checkStarterCarriers(repository);
+  if (names.length === 0) refuse("starter_carrier_snapshot_missing", STARTER_CARRIER_ROOT, "there is no committed carrier to verify", "restore the carriers", `${COMMAND} verify-committed`);
+  const failures: string[] = [];
+  for (const name of names) {
+    const committed = readFileSync(join(repository, STARTER_CARRIER_ROOT, name, SNAPSHOT), "utf8");
+    const difference = firstSnapshotDifference(committed, snapshotFromTag(repository, name));
+    const middle = Math.floor(committed.length / 2);
+    const edited = `${committed.slice(0, middle)}${committed[middle] === "a" ? "b" : "a"}${committed.slice(middle + 1)}`;
+    const control = firstSnapshotDifference(committed, edited) ?? firstSnapshotDifference(edited, committed);
+    if (difference !== undefined) failures.push(`${name}: differs at ${difference}`);
+    if (control === undefined) failures.push(`${name}: the one-byte control was not refused`);
+    log(`${name}: ${difference === undefined ? "matches its tag" : `differs at ${difference}`}; one-byte control refused at ${control ?? "nothing"}`);
+  }
+  if (failures.length) refuse("starter_snapshot_differs", failures.join("; "), "a committed snapshot is not its tag's extraction",
+    "investigate the tag and the extractor; committed carriers never change", `${COMMAND} verify-committed`);
+}
+
+// ---------------------------------------------------------------------------------------------
+
+const USAGE = `usage:
+  starter-carrier.ts snapshot --tag openlup-core-v<version> (--out <file> | --check <file>)
+  starter-carrier.ts snapshot --tree <dir> --manifest <file> --lockfile <file> [--candidate <packs-manifest>] (--out <file> | --check <file>)
+  starter-carrier.ts check [<release-inputs directory>...]
+  starter-carrier.ts verify-committed
+`;
+
+function snapshotOptions(argv: string[]): Map<string, string> {
+  const options = new Map<string, string>();
+  const invalid = (detail: string): never => refuse("starter_snapshot_arguments_invalid", detail, "the snapshot command takes --tag, or --tree with --manifest and --lockfile, and one of --out or --check",
+    "correct the arguments", `${COMMAND} snapshot`);
+  for (let index = 0; index < argv.length; index += 2) {
+    const flag = argv[index]!, value = argv[index + 1];
+    if (!["--tag", "--tree", "--manifest", "--lockfile", "--candidate", "--out", "--check"].includes(flag) || !value || value.startsWith("--") || options.has(flag))
+      invalid(argv.slice(index, index + 2).join(" "));
+    options.set(flag, value!);
+  }
+  if (options.has("--out") === options.has("--check")) invalid("exactly one of --out and --check");
+  if (options.has("--tag") === options.has("--tree")) invalid("exactly one of --tag and --tree");
+  if (options.has("--tag") && ["--manifest", "--lockfile", "--candidate"].some((flag) => options.has(flag))) invalid("--tag derives its own inputs");
+  if (options.has("--tree") && !(options.has("--manifest") && options.has("--lockfile"))) invalid("--tree needs --manifest and --lockfile");
+  return options;
+}
+
+export function main(argv: string[], cwd: string): number {
+  const [command, ...rest] = argv;
+  if (command === "snapshot") {
+    const options = snapshotOptions(rest);
+    const snapshot = options.has("--tag") ? snapshotFromTag(git(cwd, ["rev-parse", "--show-toplevel"]), options.get("--tag")!)
+      : snapshotFromTree(options.get("--tree")!, options.get("--manifest")!, options.get("--lockfile")!, options.get("--candidate"));
+    writeOrCheck(snapshot, options);
+    return 0;
+  }
+  if (command === "check") {
+    if (rest.length === 0) { for (const name of checkStarterCarriers(cwd)) process.stdout.write(`${name}: admitted\n`); return 0; }
+    const carriers = realpathSync(join(cwd, STARTER_CARRIER_ROOT));
+    for (const directory of rest) {
+      if (!existsSync(directory) || realpathSync(dirname(resolve(cwd, directory))) !== carriers)
+        refuse("starter_carrier_entry_invalid", directory, `check admits directories directly under ${STARTER_CARRIER_ROOT}/`, "name a carrier directory", `${COMMAND} check`);
+      checkStarterCarrier(cwd, basename(directory));
+      process.stdout.write(`${basename(directory)}: admitted\n`);
+    }
+    return 0;
+  }
+  if (command === "verify-committed" && rest.length === 0) {
+    verifyCommittedSnapshots(git(cwd, ["rev-parse", "--show-toplevel"]), (line) => process.stdout.write(`${line}\n`));
+    return 0;
+  }
+  process.stderr.write(USAGE);
+  return 2;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  try { process.exitCode = main(process.argv.slice(2), process.cwd()); } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  }
+}
