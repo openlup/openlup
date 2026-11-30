@@ -42,6 +42,9 @@ export function createPostgresExpiredCheckoutRuntime<Result>(lane:ExpiredRecover
   const current=(await db.query('SELECT client_id,status,subscription_cycle_id,created_at,total_amount_minor,currency_code,recreated_from_order_id FROM public.commerce_orders WHERE id=$1::uuid FOR UPDATE',[orderId])).rows[0];
   if(!source||!current||String(source.client_id)!==input.clientId||String(current.client_id)!==input.clientId
    ||source.subscription_cycle_id!==null||current.recreated_from_order_id!==input.source.orderId.toLowerCase())throw new ExpiredCheckoutRecoveryError('unavailable');
+  // The binding's foreign key serializes with the order locks. Read after both waits.
+  const eligible=(await db.query('SELECT public.commerce_expired_recovery_runtime_eligible($1::uuid,$2::uuid) AS eligible',[input.source.orderId,orderId])).rows[0]?.eligible;
+  if(eligible!==true)throw new ExpiredCheckoutRecoveryError('unavailable');
   // An open replacement intent is not evidence of a prior payment admission.
   // Check even when it exists; native owners retain their guarded replay below.
   await db.query('SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1::uuid ORDER BY id FOR UPDATE',[input.source.orderId]);
