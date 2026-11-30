@@ -1,6 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { readPostgresCatalogActivationReadiness, readPostgresCatalogMembershipPage, type CatalogInstalledReadiness } from "../../src/catalog/index.js";
 import type { CatalogProductTypeDefinition } from "../../src/catalog/contracts/index.js";
+import { localRateTable, makeTaxQuoteRequest } from "../../src/tax/index.js";
+import { localInput, localOptions } from "../tax/fixtures.js";
 
 const input = { offerVersion: "test:offer", limit: 1 };
 const digest = "a".repeat(64);
@@ -268,4 +270,74 @@ it("assesses detached certified subjects after the owner lane closes and keeps p
     expect(await readPostgresCatalogActivationReadiness(next, installed as never, readiness))
       .toEqual({ outcome: "dependency_unavailable", reason: "catalog_installed_readiness_invalid" });
   }
+});
+
+it("checks the composed map only after certified class evidence and preserves callback failure causes", async () => {
+  const taxClassKey = "standard";
+  const priceContext = { priceListId: productId, regionCode: "ZZ", currency: "XXX", amountBasis: "tax_exclusive" as const };
+  const packet = (key: string | null = taxClassKey, priceReasons: string[] = []) =>
+    ({ kind: "batch", value: { ...batch([{ ...subject, taxClassKey: key, priceReasons }, absentItem]).value, priceContext } });
+  const open = owner(packet());
+  const installed = { registry: { resolve: () => ({ ...definition, taxClass: taxClassKey }) }, assess: () => [] };
+  const seen = vi.fn((context: Parameters<NonNullable<CatalogInstalledReadiness["hasTaxClassMapping"]>>[0]) => {
+    expect(open.isOpen()).toBe(false);
+    expect(context).toEqual({ ...priceContext, taxClassKey });
+    context.currency = "ZZZ";
+    return true;
+  });
+  const read = (rules: CatalogInstalledReadiness, value = packet()) => readPostgresCatalogActivationReadiness(owner(value).lane, rules, readiness);
+  expect(await readPostgresCatalogActivationReadiness(open.lane, { ...installed, hasTaxClassMapping: seen }, readiness))
+    .toEqual({ protocol: "governed", headDigest: digest, items: readyItems });
+  expect(seen).toHaveBeenCalledOnce();
+  expect(priceContext.currency).toBe("XXX");
+  for (const rules of [installed, { ...installed, hasTaxClassMapping: () => false }]) {
+    expect(await read(rules)).toMatchObject({ items: [{ reasons: ["catalog_publication_price_class_map_mismatch"] }, readyItems[1]] });
+  }
+  seen.mockClear();
+  for (const key of [null, "unmatched"]) expect(await read({ ...installed, hasTaxClassMapping: seen }, packet(key, ["base_price_ambiguous"])))
+    .toMatchObject({ items: [{ reasons: ["base_price_ambiguous", "catalog_publication_tax_class_unavailable"] }, readyItems[1]] });
+  expect(seen).not.toHaveBeenCalled();
+  const failure = new Error("mapping callback failure");
+  const invalid = { outcome: "dependency_unavailable", reason: "catalog_installed_readiness_invalid" };
+  const fault = await read({ ...installed, hasTaxClassMapping: () => { throw failure; } });
+  expect(fault).toEqual(invalid);
+  expect(Object.getOwnPropertyDescriptor(fault, "cause")).toMatchObject({ value: failure, enumerable: false });
+  const then = vi.fn((_resolve, reject) => reject(failure));
+  for (const reply of [1, "true", null, { then }]) {
+    expect(await read({ ...installed, hasTaxClassMapping: (() => reply) as never })).toEqual(invalid);
+  }
+  expect(then).toHaveBeenCalledOnce();
+  expect(await read({ ...installed, hasTaxClassMapping: (async () => { throw failure; }) as never })).toEqual(invalid);
+  expect(await read({ ...installed, hasTaxClassMapping: null as never })).toEqual(invalid);
+  for (const resolved of [undefined, { ...definition, key: "example:unexpected" }, { ...definition, version: 2 }]) {
+    expect(await read({ ...installed, registry: { resolve: () => resolved }, hasTaxClassMapping: seen })).toEqual(invalid);
+  }
+  expect(seen).not.toHaveBeenCalled();
+  for (const code of ["price_readiness_missing", "price_shape_invalid", "base_price_amount_kind_invalid", "base_price_ambiguous",
+    "catalog_publication_sku_price_not_ready", "catalog_publication_tax_class_unavailable", "catalog_publication_price_class_map_mismatch"]) {
+    expect(await read({ ...installed, hasTaxClassMapping: () => true, assess: () => [code] })).toEqual(invalid);
+  }
+});
+
+it("composes readiness and checkout with the same tax class map", async () => {
+  const quote = localInput(), marketPack = localOptions();
+  let rules = marketPack.rules;
+  const taxClassKey = quote.lines[0]!.taxClass;
+  const priceContext = { priceListId: productId, regionCode: "XX", currency: marketPack.currency, amountBasis: "tax_exclusive" as const };
+  const payload = batch([{ ...subject, taxClassKey }, absentItem]);
+  const { lane } = owner({ ...payload, value: { ...payload.value, priceContext } });
+  const resolve = () => ({ ...definition, taxClass: taxClassKey });
+  const read = () => readPostgresCatalogActivationReadiness(lane, { registry: { resolve }, assess: () => [],
+    hasTaxClassMapping: context => context.priceListId === priceContext.priceListId && context.regionCode === priceContext.regionCode
+      && context.currency === marketPack.currency && rules.some(rule => rule.taxClass === context.taxClassKey),
+  }, readiness);
+  const checkout = () => localRateTable({ ...marketPack, rules }).quote(makeTaxQuoteRequest("shared-class-map", quote));
+  expect(await read()).toMatchObject({ items: [{ ready: true }, readyItems[1]] });
+  expect(await checkout()).toMatchObject({ kind: "final" });
+  rules = rules.filter(rule => rule.taxClass !== taxClassKey);
+  expect(await checkout()).toMatchObject({ kind: "refused", code: "tax_rule_missing" });
+  expect(await read()).toMatchObject({ items: [{ reasons: ["catalog_publication_price_class_map_mismatch"] }, readyItems[1]] });
+  rules = marketPack.rules;
+  expect(await read()).toMatchObject({ items: [{ ready: true }, readyItems[1]] });
+  expect(await checkout()).toMatchObject({ kind: "final" });
 });

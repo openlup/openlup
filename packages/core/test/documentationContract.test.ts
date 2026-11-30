@@ -1663,8 +1663,6 @@ it("refusal_codes_page_contains_catalog_publication_tax_class_unavailable_with_f
     ["catalog_publication_tax_class_unavailable"],
     ["catalog_publication_gtin_conflict",
       "This GTIN is already assigned in the store, either to another SKU or to this SKU under a different issuer."],
-    ["catalog_publication_sku_price_not_ready",
-      "The SKU fails the effective price list's readiness checks. There must be exactly one active, effective one-time entry at minimum quantity 1, and its gross amount must be positive. With no D2C subscription pricing policy history, there must be exactly one active, effective subscription entry, with a positive gross amount at minimum quantity 1. With policy history, exactly one valid policy revision must be effective and derive a positive price, and there must be no active, effective explicit subscription entry."],
   ] as const) {
     const owner = publication.split("\n").find(line => line.startsWith(`  ${code}: [`))!;
     const [reason, fix, cause] = JSON.parse(owner.slice(owner.indexOf("["), -1));
@@ -1672,6 +1670,10 @@ it("refusal_codes_page_contains_catalog_publication_tax_class_unavailable_with_f
     const row = rows.find(line => line.startsWith(`| \`${code}\` |`));
     expect(row).toBe(`| \`${code}\` | \`${reason}\` | ${expectedCause ?? cause} | ${fix} |`);
   }
+  const price = rows.find(line => line.startsWith("| `catalog_publication_sku_price_not_ready` |"))!;
+  expect(price).toContain("| `publication_sku_price_not_ready` | **Gross publication.** The SKU fails the effective price list's readiness checks.");
+  expect(price).toContain("| **Gross publication.** Set a positive gross base price and check the subscription price for this SKU in the effective price list.");
+  expect(price).toContain("**Exclusive activation readiness.** Set a positive net base price at minimum quantity 1 in the effective price list.");
   const violations: string[] = [];
   assertCatalogueRecipeReachability(rendered, repository, violations);
   expect(violations).toEqual([]);

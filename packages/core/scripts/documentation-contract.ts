@@ -949,15 +949,24 @@ function renderCatalogueRefusals(repositoryRoot: string): string {
   const rows: string[][] = [];
   for (const [code, entry] of catalogueFields(publication.get("publicationRefusals"), true)) {
     if (!code.startsWith("catalog_publication_")) continue;
-    let reason: ts.Expression | undefined, fix: ts.Expression | undefined, cause: ts.Expression | undefined;
+    let reason: ts.Expression | undefined, fix: ts.Expression | undefined, cause: ts.Expression | undefined, scope: ts.Expression | undefined;
     if (ts.isArrayLiteralExpression(entry)) {
-      [reason, fix, cause] = entry.elements;
+      [reason, fix, cause, scope] = entry.elements;
     } else {
       const fields = catalogueFields(entry);
       fix = fields.get("fix");
       cause = fields.get("cause");
     }
-    rows.push([codeLiteral(code), reason ? codeLiteral(catalogueText(reason)) : "", cause ? catalogueText(cause) : "", catalogueText(fix, publication)]);
+    let fixText = catalogueText(fix, publication);
+    let causeText = cause ? catalogueText(cause) : "";
+    if (scope) {
+      const fields = catalogueFields(scope);
+      const when = catalogueText(fields.get("when"));
+      const alternative = catalogueFields(fields.get("alternative"));
+      if (causeText) causeText = `**${when}.** ${causeText}`;
+      fixText = `**${when}.** ${fixText} **${catalogueText(alternative.get("when"))}.** ${catalogueText(alternative.get("fix"))}`;
+    }
+    rows.push([codeLiteral(code), reason ? codeLiteral(catalogueText(reason)) : "", causeText, fixText]);
   }
   rows.sort(([left], [right]) => left! < right! ? -1 : left! > right! ? 1 : 0);
   const refusal = catalogueFields(builder.get("releaseDraftRefusal"));
