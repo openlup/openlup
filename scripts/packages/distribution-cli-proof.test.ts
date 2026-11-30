@@ -10,6 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { env } from "node:process";
 import { imageReference, readCiImage } from "../ci-image-pull.mjs";
+import { readToolchainPins } from "../local-toolchain.mjs";
 import { browserContainerArguments, starterBrowserFailure } from "../starter-browser-ci.mjs";
 import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
 import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimeProof, ProofFailures, site, previousPublishedSet, migrateStarterOwned,
@@ -367,6 +368,15 @@ function fixture(ownedDirectory?: string) {
   write("package.json", { dependencies: { "@openlup/core": "0.40.0" } });
   write("node_modules/@openlup/core/package.json", { version: "0.40.0" });
   return { directory, write };
+}
+
+function copyQualificationSource(source: string) {
+  const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+  cpSync(join(repository, "scripts"), join(source, "scripts"), { recursive: true });
+  for (const path of ["config/ci-images.json", "examples/neutral-store/test/catalogue-upgrade-fixture.ts"]) {
+    mkdirSync(dirname(join(source, path)), { recursive: true });
+    cpSync(join(repository, path), join(source, path));
+  }
 }
 
 const browserStartupFailed = "starter_catalogue_browser_startup_failed";
@@ -901,6 +911,35 @@ it("retains a failed pair receipt when published visibility refuses before execu
     expect(receipt.result).toBe("FAIL"); expect(receipt.upgrade.result).toBe("FAIL");
     expect(receipt.upgrade.endedAt).toBe(receipt.endedAt);
   } finally { if (previous === undefined) delete env.OPENLUP_REGISTRY_READY; else env.OPENLUP_REGISTRY_READY = previous; }
+});
+
+it.each(["Node", "npm", "repository"])("refuses a qualification toolchain patch mismatch from the %s pins", pin => {
+  const { directory, write } = fixture();
+  const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+  const realPins = readToolchainPins(repository);
+  const nextPatch = (version: string) => version.replace(/\d+$/u, patch => String(Number(patch) + 1));
+  const observedNpm = nextPatch(realPins.npm.slice("npm@".length));
+  const nodePin = pin === "Node" ? nextPatch(process.versions.node) : process.versions.node;
+  const npmPin = "npm@" + (pin === "npm" ? nextPatch(observedNpm) : observedNpm);
+  const source = pin === "repository" ? repository : join(directory, "source");
+  if (pin !== "repository") {
+    copyQualificationSource(source);
+    write("source/.nvmrc", nodePin + "\n");
+    write("source/package.json", { type: "module", packageManager: npmPin });
+  }
+  write("bin/npm", `#!/bin/sh\n[ "$1" = --version ] || exit 2\nprintf '%s\\n' '${observedNpm}'\n`);
+  chmodSync(join(directory, "bin/npm"), 0o755);
+  const receipt = join(directory, "receipt.json");
+  const result = spawnSync(process.execPath, [join(source, "scripts/packages/exact-set-qualification.mjs"),
+    "openlup-core-v1.0.0", "a".repeat(40), receipt, "--candidate", join(directory, "manifest.json")],
+    { cwd: directory, env: { ...env, PATH: join(directory, "bin") + ":" + env.PATH }, encoding: "utf8", timeout: 10_000 });
+  const requiredNode = "v" + (pin === "repository" ? realPins.node : nodePin).replace(/^v/u, "");
+  const error = requiredNode === process.version
+    ? `Qualification requires ${pin === "repository" ? realPins.npm : npmPin}. Found npm@${observedNpm}.`
+    : `Qualification requires Node ${requiredNode}. Found ${process.version}.`;
+  expect(result.status, result.error?.message ?? result.stderr).toBe(1);
+  expect(result.stderr).toContain(error);
+  expect(JSON.parse(readFileSync(receipt, "utf8"))).toMatchObject({ result: "FAIL", error: expect.stringContaining(error) });
 });
 
 it.each(["1.0.0", "1.1.0"])("migrates the 0.43 starter contracts and creates only the documented target-only owned files through the %s CLI", version => {
@@ -1491,10 +1530,12 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
   try {
     const { directory, write } = fixture(realpathSync(root)), source = join(directory, "source"), packs = join(directory, "packs"), version = "999999.0.0";
     const run = (command: string, args: string[], cwd = source) => execFileSync(command, args, { cwd, encoding: "utf8", stdio: "pipe" });
-    cpSync(resolve("scripts"), join(source, "scripts"), { recursive: true }); mkdirSync(packs); write("source/package.json", { type: "module" }); write("source/config/ci-images.json", readFileSync(resolve("config/ci-images.json"), "utf8"));
+    copyQualificationSource(source);
+    mkdirSync(packs);
+    const npmCli = resolve(dirname(process.execPath), "../lib/node_modules/npm/bin/npm-cli.js");
+    write("source/.nvmrc", process.versions.node + "\n");
+    write("source/package.json", { type: "module", packageManager: "npm@" + run(process.execPath, [npmCli, "--version"]).trim() });
     write("source/examples/neutral-store/extract.mjs", readFileSync(resolve("examples/neutral-store/extract.mjs"), "utf8"));
-    const catalogueFixture = "examples/neutral-store/test/catalogue-upgrade-fixture.ts";
-    write("source/" + catalogueFixture, readFileSync(resolve(catalogueFixture), "utf8"));
     const names = ["core", "outbox", "platform"], dependencies = Object.fromEntries(names.map(name => ["@openlup/" + name, version]));
     write("source/config/openlup-packages.json", { schemaVersion: 2, packages: names.map(name => ({ name: "@openlup/" + name, directory: "packages/" + name, publish: true })), unreleased: [] });
     const packages = names.map(name => {
@@ -1542,7 +1583,7 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
     const commit = run("git", ["rev-parse", "HEAD"]).trim(), manifest = join(packs, "packages-manifest.json"), receipt = join(directory, "receipt.json");
     writeFileSync(manifest, JSON.stringify({ schemaVersion: 2, commit, packages }));
     write("deny.mjs", `import http from 'node:http'; import https from 'node:https'; import {existsSync,readFileSync,appendFileSync} from 'node:fs'; const p=existsSync('package.json')?JSON.parse(readFileSync('package.json')):{}; if (Object.values(p.dependencies??{}).some(v=>String(v).includes('${version}'))) for (const m of [http,https]) {const request=m.request; m.request=(...args)=>{const url=String(args[0]?.href??args[0]?.path??args[0]); if(decodeURIComponent(url).includes('@openlup/')) {appendFileSync(${JSON.stringify(join(directory, "denied"))},url); throw Error('candidate registry request denied');} return request.apply(m,args);};}`);
-    write("bin/npm", `#!/bin/sh\nif [ "$1" = view ]; then printf '%s\\n' '["1.1.0"]'; exit 0; fi\nexec "${process.execPath}" --import "${join(directory, "deny.mjs")}" "${resolve(dirname(process.execPath), "../lib/node_modules/npm/bin/npm-cli.js")}" "$@"\n`); chmodSync(join(directory, "bin/npm"), 0o755);
+    write("bin/npm", `#!/bin/sh\nif [ "$1" = view ]; then printf '%s\\n' '["1.1.0"]'; exit 0; fi\nexec "${process.execPath}" --import "${join(directory, "deny.mjs")}" "${npmCli}" "$@"\n`); chmodSync(join(directory, "bin/npm"), 0o755);
     const qualificationStarted = performance.now();
     const result = spawnSync(process.execPath, [join(source, "scripts/packages/exact-set-qualification.mjs"), "openlup-core-v" + version, commit, receipt, "--candidate", manifest], { cwd: source, env: { ...env, PATH: join(directory, "bin") + ":" + env.PATH }, encoding: "utf8", timeout: 180_000 });
     process.stdout.write(`Retained candidate ${missing} qualification child ${Math.round(performance.now() - qualificationStarted)} ms\n`);

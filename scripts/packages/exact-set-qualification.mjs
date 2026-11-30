@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 import { env } from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { imageReference, pullWithRetry, readCiImage } from '../ci-image-pull.mjs';
+import { readToolchainPins } from '../local-toolchain.mjs';
 import { needsStarterCareUpgrade, previousPublishedSet, proveDistributionCliConsumer, proveStarterRuntimeUpgrade, proveSettingsDiscovery, proveSettingsMcp,
   StarterRuntimeProofError, ProofFailures, completeStarterRuntimeProof, site, starterCareJourney, starterCareWitness, starterSettingsHost } from './distribution-cli-proof.ts';
 import { assertInstalledPackages, isolatedConsumerEnv, readCurrentPackManifest } from './pack-manifest-input.ts';
@@ -501,8 +502,11 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
   };
   try {
     if (!candidateManifest && env.OPENLUP_REGISTRY_READY !== undefined && env.OPENLUP_REGISTRY_READY !== 'true') refuse('published set not visible on npm');
-    assert.equal(process.version, 'v24.21.0');
-    assert.equal(run('npm', ['--version']).trim(), '11.19.0');
+    const pins = readToolchainPins(root);
+    const requiredNode = 'v' + pins.node.replace(/^v/u, '');
+    assert.equal(process.version, requiredNode, `Qualification requires Node ${requiredNode}. Found ${process.version}. Run nvm install && nvm use in the qualification checkout.`);
+    const npm = run('npm', ['--version']).trim();
+    assert.equal('npm@' + npm, pins.npm, `Qualification requires ${pins.npm}. Found npm@${npm}. Run npm install --global ${pins.npm} under the selected Node version.`);
     if (upgrade) {
       const versions = json(join(root, 'config/openlup-packages.json')).packages.filter(p => p.publish)
         .map(p => JSON.parse(run('npm', ['view', p.name, 'versions', '--json'])));
