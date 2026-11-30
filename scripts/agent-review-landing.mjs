@@ -2,7 +2,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { env as processEnvironment } from 'node:process';
@@ -634,7 +634,7 @@ export async function finalizeLanding(cwd, { head, main, base, ref, moves, check
   return finalizationEnvironment.run(carrierEnv, async () => {
     const mergeState = await landingPreflight(cwd);
     const run = runCommand ?? ((command, args, options) => execFileSync(command, args, {
-      cwd, stdio: 'inherit', timeout: 900000, env: carrierEnv, ...options,
+      cwd, stdio: ['ignore', 'inherit', 'inherit'], timeout: 900000, env: carrierEnv, ...options,
     }));
     const slotChanges = moves.filter(({ sourcePath, targetPath }) => sourcePath !== targetPath)
       .map(({ sourcePath, targetPath }) => ({ path: sourcePath, target: targetPath }));
@@ -685,7 +685,7 @@ async function runLanding(cwd, runCommand, diagnostics, reSlot, verify = false, 
     if (slotChanges.length) await assertNoAuthoredSlotReferences(cwd, base, head, slotChanges);
   }
   const carrierEnv = { ...processEnvironment, ...carrierLocale };
-  const run = runCommand ?? ((command, args, options) => execFileSync(command, args, { cwd, stdio: 'inherit', timeout: 900000, ...options }));
+  const run = runCommand ?? ((command, args, options) => execFileSync(command, args, { cwd, stdio: ['ignore', 'inherit', 'inherit'], timeout: 900000, ...options }));
   checkLandingToolchain(run, carrierEnv);
   const landed = await mergeWithRollback(cwd, { head, main, base, run, carrierEnv, diagnostics, slotChanges, mainMigrations, ...mergeState });
   if (!verify) return landed;
@@ -793,12 +793,12 @@ async function landMergedCheckout(cwd, { head, main, base, run, carrierEnv, diag
   const mergedModule = path => JSON.stringify(pathToFileURL(resolve(cwd, path)).href);
   const generators = mergedModule('scripts/agent-review-generators.mjs');
   // Load the merged owners in a fresh process, including the early authored-conflict check.
-  const runGenerators = (script, input = '') => {
+  const runGenerators = (script, args = []) => {
     try {
       execFileSync(process.execPath, ['--input-type=module', '-e', `import { readFileSync } from 'node:fs';
         const owners = await import(${generators});
-        try { ${script} } catch (error) { console.error(error.message); process.exitCode = 1; }`],
-      { cwd, input, encoding: 'utf8', stdio: ['pipe', 'inherit', 'pipe'], timeout: 900000, env: carrierEnv });
+        try { ${script} } catch (error) { console.error(error.message); process.exitCode = 1; }`, ...args],
+      { cwd, encoding: 'utf8', stdio: ['ignore', 'inherit', 'pipe'], timeout: 900000, env: carrierEnv });
     } catch (error) { throw new Error(error.stderr?.trim() || error.message, { cause: error }); }
   };
   const prPaths = pathsFrom(await git(cwd, 'diff', '--name-only', '--no-renames', '-z', base, head));
@@ -931,8 +931,18 @@ async function landMergedCheckout(cwd, { head, main, base, run, carrierEnv, diag
   const generated = pathsFrom(await git(cwd, 'ls-files', '--others', '--exclude-standard', '-z'))
     .filter(path => generatedCarrier(path) || outputs.includes(path));
   const paths = [...new Set([...tracked, ...generated])];
-  await guarded({ files: [...packageOutputs, PUBLICATION_CATALOGUE, 'docs/platform/SOURCE_MAP.md', SQL_REFERENCE] }, () =>
-    runGenerators("owners.runLandingGenerators(process.cwd(), readFileSync(0, 'utf8').split('\\0').filter(Boolean));", paths.join('\0')));
+  await guarded({ files: [...packageOutputs, PUBLICATION_CATALOGUE, 'docs/platform/SOURCE_MAP.md', SQL_REFERENCE] }, async () => {
+    // A synchronous pipe can stall on this checkout-sized input. Pass the exact path list through a private file.
+    const gitDir = (await git(cwd, 'rev-parse', '--absolute-git-dir')).replace(/\n$/u, '');
+    const directory = mkdtempSync(resolve(gitDir, 'landing-paths-'));
+    try {
+      const pathList = resolve(directory, 'paths');
+      writeFileSync(pathList, paths.join('\0'), { mode: 0o600 });
+      runGenerators("owners.runLandingGenerators(process.cwd(), readFileSync(process.argv[1], 'utf8').split('\\0').filter(Boolean));", [pathList]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
   const staged = [...new Set([...MIGRATION_REGISTRIES, INVENTORY_PATH, ...paths.filter(generatedCarrier), ...outputs])];
   await guarded({ index: staged }, () => git(cwd, '--literal-pathspecs', 'add', '--', ...staged));
   if ((await git(cwd, 'diff', '--name-only', '--diff-filter=U')).trim()) throw new LandingConflict('landing: unresolved conflicts remain');

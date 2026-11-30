@@ -7,7 +7,7 @@ import { Pool } from "pg";
 import { expect, it, vi } from "vitest";
 import { INVENTORY_PATH, inventoryEnvelope } from "../../scripts/agent-review-derived.mjs";
 import { carrierLocale, isolatedInventoryFile } from "../../scripts/agent-review-landing.mjs";
-import { fixtureNpmCli, linkFixtureInstallation, localFixtureEnvironment } from "../../scripts/fixtures/landing-test-environment.ts";
+import { fixtureNpmCli, linkFixtureInstallation, localFixtureEnvironment, runFixtureCommand } from "../../scripts/fixtures/landing-test-environment.ts";
 import { applyMigrationFinalization, parseMigrationGrant, readFinalizationPlan, verifyFinalizedMigrationHead } from "../../scripts/migration-finalize.mjs";
 import { checkPlatformMigrationProjection } from "../../scripts/packages/platform-migration-projection.ts";
 
@@ -59,7 +59,7 @@ it("finalizes dependent portable forwards, measures five PostgreSQL ledgers and 
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "openlup-finalize-postgres-")));
   const checkout = join(scratch, "repo");
   const git = (cwd: string, ...args: string[]) => execFileSync("git", ["--no-replace-objects", "-C", cwd, "-c", "core.hooksPath=/dev/null", ...args],
-    { env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 30_000 }).trim();
+    { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, timeout: 30_000 }).trim();
   const read = (path: string) => readFileSync(join(checkout, path), "utf8");
   const write = (path: string, value: string) => writeFileSync(join(checkout, path), value);
   const commit = (message: string, options: string[] = []) => {
@@ -111,7 +111,7 @@ it("finalizes dependent portable forwards, measures five PostgreSQL ledgers and 
     }));
     const options = { base: main, head: draft, pr: 17, now: () => now, repositoryId: 123, prNodeId: "PR_fixture" };
     const run = (command: string, args: string[], runOptions: { env?: NodeJS.ProcessEnv } = {}) => {
-      execFileSync(command, args, { cwd: checkout, env: { ...runOptions.env, ...env }, stdio: "inherit", timeout: 540_000 });
+      runFixtureCommand(command, args, { cwd: checkout, env: { ...runOptions.env, ...env }, timeout: 540_000 });
     };
     const bystander = "concurrent-witness.txt";
     for (const failAtInventory of [true, false]) {

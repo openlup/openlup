@@ -82,7 +82,7 @@ it('lands owner-exact reports and settings from parents with zero carrier edits'
     f.fixtureCommand(process.execPath, ['scripts/settings-catalogue.ts', '--write']);
     expect(f.git('status', '--porcelain', '--untracked-files=all')).toBe('');
     const fast = spawnSync(process.execPath, [npmCli, 'run', 'preflight', '--', '--fast'], {
-      cwd: f.root, env: fixtureEnvironment, encoding: 'utf8', timeout: 300000,
+      cwd: f.root, env: fixtureEnvironment, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 300000,
     });
     expect(fast.status, fast.stdout + fast.stderr).toBe(0);
     expect(JSON.parse(fast.stdout.trimEnd().split('\n').at(-1)!)).toEqual({ preflight: 'fast', result: 'pass', head: landed, failed: [] });

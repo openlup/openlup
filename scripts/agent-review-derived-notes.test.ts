@@ -54,7 +54,9 @@ it.each([
         await captureCommittedReviewCandidate(f.root, right, landed));
       expect(integration).toMatchObject({ kind: 'derived', derived: true });
     } else {
-      const cli = spawnSync(process.execPath, [npmCli, 'run', 'landing:merge', '--', '--no-verify'], { cwd: f.root, env: fixtureEnvironment, encoding: 'utf8', timeout: 240000 });
+      const cli = spawnSync(process.execPath, [npmCli, 'run', 'landing:merge', '--', '--no-verify'], {
+        cwd: f.root, env: fixtureEnvironment, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 240000,
+      });
       expect(cli.status, `landing:merge (${owner}/${note}) in ${f.root}: error=${cli.error?.message ?? 'none'}\n${cli.stderr}`).toBe(1);
       expect(cli.stderr).toContain(`landing: @openlup/${owner} API snapshots changed; add or modify ${directory}/changes/*.md or ${directory}/CHANGELOG.md on the first parent and retain it in the merge`);
       expect(cli.stderr).toContain('OPENLUP_E_LANDING_ABORTED: merge aborted; the checkout is back at HEAD');
