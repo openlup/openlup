@@ -12802,6 +12802,14 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/agent-context/matrix-exit.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-context/matrix-exit.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/agent-review-decide.mjs",
       "class": "public-output"
     },
