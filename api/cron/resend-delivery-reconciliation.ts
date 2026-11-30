@@ -1,3 +1,4 @@
+import { cronSecretMatches } from "@openlup/platform/scheduler";
 import type { VercelRequest, VercelResponse } from "../../server/_lib/types/vercel.js";
 import { createSupabaseDataGateway } from "../../server/adapters/supabase/dataGateway.js";
 import {
@@ -52,7 +53,7 @@ export async function runResendDeliveryReconciliationCron(
   if (!expected) {
     return { status: 503, body: { ok: false, error: "cron_secret_required" } };
   }
-  if (req.headers.authorization !== `Bearer ${expected}`) {
+  if (!cronSecretMatches(typeof req.headers.authorization === "string" ? req.headers.authorization : null, `Bearer ${expected}`)) {
     return { status: 401, body: { ok: false, error: "unauthorized" } };
   }
 

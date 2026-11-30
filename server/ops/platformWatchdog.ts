@@ -1,3 +1,4 @@
+import { cronSecretMatches } from "@openlup/platform/scheduler";
 import siteRoutesManifest from "../../config/site-routes.json" with { type: "json" };
 import type { VercelRequest } from "../_lib/types/vercel.js";
 import { createSupabaseDataGateway } from "../adapters/supabase/dataGateway.js";
@@ -139,7 +140,7 @@ export async function runPlatformWatchdogRoute(
       },
     };
   }
-  if (bearerToken(req) !== env.CRON_SECRET) {
+  if (!cronSecretMatches(bearerToken(req), env.CRON_SECRET)) {
     return { status: 401, body: { ok: false, error: "unauthorized" } };
   }
 
