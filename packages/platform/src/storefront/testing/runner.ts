@@ -1101,22 +1101,8 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
     return record;
   };
 
-  const clean = await runOnce("clean");
-  if (stopState !== undefined) {
-    if (clean.stoppedAt !== null) return { kind: "stopped", stoppedAt: options.stopAt!, steps: clean.steps };
-    const last = clean.steps.at(-1);
-    const first = [...judged].sort((a, b) => a.group - b.group || a.rank - b.rank || a.order - b.order)[0];
-    throw refuse("storefront_stop_state_unreached",
-      `${last === undefined ? `The clean run of ${scenario.id} recorded no step, so ${stopState} was never visible`
-        : first !== undefined ? `${describe(last.index, "clean")} was the last step; stop-at counts ${stopState} only while the run has raised no finding`
-          : `${describe(last.index, "clean")} was the last step, and ${stopState} was not visible after any step`}${first === undefined ? "" : ` (first finding: ${first.finding.code})`}.`,
-      "stop-at drives the clean run only until the state is visible while the run has raised no finding, and the run ended first.",
-      "Fix what the first finding names, or stop at a state this store reaches; run the scenario without stopAt for a full verdict.");
-  }
-  const records: RunRecord[] = [clean];
-  if (!clean.stopped && control.kind !== "none") records.push(await runOnce("control"));
-
-  for (const record of records) {
+  // Ledger safety and forbidden states, judged over the steps a run recorded: valid for a run stopped early too.
+  const judgeSafety = (record: RunRecord) => {
     const { run, steps } = record;
     const where = (step: VerdictStep) => describe(step.index, run);
     const safety = scenario.safety;
@@ -1175,6 +1161,32 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
         }
       }
     }
+  };
+
+  const clean = await runOnce("clean");
+  if (stopState !== undefined) {
+    if (clean.stoppedAt !== null) {
+      // The steps driven to the stop are judged for safety; a safety finding refuses the stop like any other finding.
+      const before = judged.length;
+      judgeSafety(clean);
+      if (judged.length === before) return { kind: "stopped", stoppedAt: options.stopAt!, steps: clean.steps };
+    }
+    const last = clean.steps.at(-1);
+    const first = [...judged].sort((a, b) => a.group - b.group || a.rank - b.rank || a.order - b.order)[0];
+    throw refuse("storefront_stop_state_unreached",
+      `${last === undefined ? `The clean run of ${scenario.id} recorded no step, so ${stopState} was never visible`
+        : first !== undefined ? `${describe(last.index, "clean")} was the last step; stop-at counts ${stopState} only while the run has raised no finding`
+          : `${describe(last.index, "clean")} was the last step, and ${stopState} was not visible after any step`}${first === undefined ? "" : ` (first finding: ${first.finding.code})`}.`,
+      "stop-at drives the clean run only until the state is visible while the run has raised no finding, and the run ended first.",
+      "Fix what the first finding names, or stop at a state this store reaches; run the scenario without stopAt for a full verdict.");
+  }
+  const records: RunRecord[] = [clean];
+  if (!clean.stopped && control.kind !== "none") records.push(await runOnce("control"));
+
+  for (const record of records) {
+    const { run, steps } = record;
+    const where = (step: VerdictStep) => describe(step.index, run);
+    judgeSafety(record);
     if (run === "control") {
       // Judged over every recorded control step, also when the control run stopped.
       if (control.kind === "block_read" && record.blockedObservations === 0) add("control_not_applied", "only", run, null, { at: "The control run" });

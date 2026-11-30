@@ -978,6 +978,15 @@ describe("stop-at (R30)", () => {
       .rejects.toThrow(/^storefront_stop_state_unreached: The settle window of the clean run was the last step; stop-at counts state:awaiting_payment only while the run has raised no finding \(first finding: stimulus_not_applied\)\. Cause: /);
   });
 
+  it("refuses a stop after steps that broke ledger safety, naming the safety finding", async () => {
+    const orders = storeDouble({ newKeyOnReload: true });
+    await expect(runStorefrontScenario({ ...options(orders, "lost_response_reload"), stopAt: "checkout.awaiting_payment" }))
+      .rejects.toThrow(/^storefront_stop_state_unreached: .+ stop-at counts state:awaiting_payment only while the run has raised no finding \(first finding: duplicate_order\)\. Cause: /);
+    const attempts = storeDouble({ twoAttempts: true });
+    await expect(runStorefrontScenario({ ...options(attempts, "decline_retry"), stopAt: "checkout.awaiting_payment" }))
+      .rejects.toThrow(/^storefront_stop_state_unreached: .+ \(first finding: second_attempt\)\. Cause: /);
+  });
+
   it("refuses a state the run never showed, naming the last step", async () => {
     const double = storeDouble({ neverDeclines: true });
     await expect(runStorefrontScenario({ ...options(double, "decline_retry"), stopAt: "checkout.declined" }))
