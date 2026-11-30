@@ -654,6 +654,7 @@ describe("area preflight", () => {
 describe("preflight report", () => {
   const candidateReads = [
     "git rev-parse --show-toplevel",
+    "git rev-parse --git-path logs/HEAD",
     "git status --porcelain --untracked-files=all",
     "git rev-parse HEAD HEAD^{tree}",
   ];
@@ -1076,13 +1077,18 @@ describe("preflight stamp", () => {
   });
 
   async function run(args: string[], { fail = false, dirty = false, moved = false, dirtyAtEnd = false,
-    runGit }: { fail?: boolean; dirty?: boolean; moved?: boolean; dirtyAtEnd?: boolean; runGit?: (...args: string[]) => string } = {}) {
+    runGit, runCheck }: { fail?: boolean; dirty?: boolean; moved?: boolean; dirtyAtEnd?: boolean;
+    runGit?: (...args: string[]) => string; runCheck?: (bin: string, args: readonly string[]) => FakeSpawnResult | undefined } = {}) {
+    if (!runGit) writeFileSync(join(root, "head-reflog"), `${head}\n`);
     let snapshots = 0;
     let statusReads = 0;
     mockChildProcesses((bin, args) => {
       if (bin === "git" && runGit) return { status: 0, stdout: runGit(...(args ?? [])) };
+      const result = runCheck?.(bin, args ?? []);
+      if (result) return result;
       const call = `${bin} ${args?.join(" ")}`;
       if (call === "git rev-parse --show-toplevel") return { status: 0, stdout: root };
+      if (call === "git rev-parse --git-path logs/HEAD") return { status: 0, stdout: "head-reflog\n" };
       if (call === "git status --porcelain --untracked-files=all") {
         return { status: 0, stdout: dirty || (dirtyAtEnd && statusReads++ > 0) ? " M input.txt\n" : "" };
       }
@@ -1097,6 +1103,20 @@ describe("preflight stamp", () => {
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const exit = await main(now, args);
     return { exit, lines: log.mock.calls.map(([line]) => line) };
+  }
+
+  function fixtureGit(...args: string[]): string {
+    return execFileSync("git", [
+      "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false",
+      "-c", "core.hooksPath=/dev/null", "-c", "core.logAllRefUpdates=true", ...args,
+    ], { cwd: root, encoding: "utf8", env: localFixtureEnvironment() });
+  }
+
+  function initFixtureGit(): void {
+    fixtureGit("init", "-q", "-b", "main");
+    fixtureGit("add", ".nvmrc", "package.json");
+    fixtureGit("commit", "-qm", "Pin the installed toolchain");
+    fixtureGit("update-ref", "refs/remotes/origin/main", "HEAD");
   }
 
   it.each(["affected", "full"])("writes the head and tree on a passing %s run", async (mode) => {
@@ -1131,32 +1151,78 @@ describe("preflight stamp", () => {
   });
 
   it("does not stamp a different head checked out while npm --version is pending", async () => {
-    const runGit = (...args: string[]) => execFileSync("git", [
-      "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false",
-      "-c", "core.hooksPath=/dev/null", ...args,
-    ], { cwd: root, encoding: "utf8", env: localFixtureEnvironment() });
-    runGit("init", "-q", "-b", "main");
-    runGit("add", ".nvmrc", "package.json");
-    runGit("commit", "-qm", "Pin the installed toolchain");
-    const startingHead = runGit("rev-parse", "HEAD").trim();
-    runGit("update-ref", "refs/remotes/origin/main", startingHead);
+    initFixtureGit();
     const wrongMajor = Number(process.versions.node.split(".")[0]) + 1;
     writeFileSync(join(root, ".nvmrc"), `${wrongMajor}.0.0\n`);
-    runGit("commit", "-qam", "Change the required Node major");
-    const changedHead = runGit("rev-parse", "HEAD").trim();
-    runGit("checkout", "-q", "--detach", startingHead);
+    fixtureGit("commit", "-qam", "Change the required Node major");
+    const changedHead = fixtureGit("rev-parse", "HEAD").trim();
+    fixtureGit("checkout", "-q", "--detach", "origin/main");
 
-    const pending = run(["--affected"], { runGit });
+    const pending = run(["--affected"], { runGit: fixtureGit });
     expect(vi.mocked(spawn).mock.calls.map(([bin, args]) => [bin, args])).toEqual([["npm", ["--version"]]]);
-    runGit("checkout", "-q", "--detach", changedHead);
+    fixtureGit("checkout", "-q", "--detach", changedHead);
     const { exit, lines } = await pending;
     expect(exit).toBe(0);
     expect(lines.at(-1)).toContain("WARN preflight stamp: HEAD or tree changed during the run");
     expect(existsSync(path)).toBe(false);
 
-    const heldAtChangedHead = await run(["--affected"], { runGit });
+    const heldAtChangedHead = await run(["--affected"], { runGit: fixtureGit });
     expect(heldAtChangedHead.exit).toBe(1);
     expect(heldAtChangedHead.lines).toContainEqual(expect.stringContaining(`FAIL toolchain: Node requires major ${wrongMajor}`));
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("does not stamp the starting head after checks run on a temporary checkout", async () => {
+    initFixtureGit();
+    writeFileSync(join(root, "candidate.ts"), "export const candidate = true;\n");
+    fixtureGit("add", "candidate.ts");
+    fixtureGit("commit", "-qm", "Add candidate source");
+    const startingHead = fixtureGit("rev-parse", "HEAD").trim();
+    fixtureGit("checkout", "-q", "--detach", "origin/main");
+    writeFileSync(join(root, "input.txt"), "An unrelated change\n");
+    fixtureGit("add", "input.txt");
+    fixtureGit("commit", "-qm", "Add text input");
+    const temporaryHead = fixtureGit("rev-parse", "HEAD").trim();
+    fixtureGit("checkout", "-q", "--detach", startingHead);
+
+    const neutralityHeads: string[] = [];
+    const runCheck = (bin: string, args: readonly string[]): FakeSpawnResult | undefined => {
+      if (args[0] === "scripts/public-ci-neutrality.mjs") {
+        const checkedHead = fixtureGit("rev-parse", "HEAD").trim();
+        neutralityHeads.push(checkedHead);
+        if (checkedHead === startingHead) return { status: 1, stderr: "fixture neutrality failure" };
+      }
+      if (args.includes("eslint") && args.includes("candidate.ts")) return { status: 1, stderr: "fixture ESLint failure" };
+      if (bin === "npm" && args.join(" ") === "run prelint") fixtureGit("checkout", "-q", "--detach", startingHead);
+    };
+    const pending = run(["--affected"], { runGit: fixtureGit, runCheck });
+    expect(vi.mocked(spawn).mock.calls.map(([bin, args]) => [bin, args])).toEqual([["npm", ["--version"]]]);
+    fixtureGit("checkout", "-q", "--detach", temporaryHead);
+
+    const { exit, lines } = await pending;
+    expect(neutralityHeads).toEqual([temporaryHead]);
+    expect(fixtureGit("rev-parse", "HEAD").trim()).toBe(startingHead);
+    expect(exit).toBe(0);
+    expect(lines.at(-1)).toContain("WARN preflight stamp: HEAD or tree changed during the run");
+    expect(existsSync(path)).toBe(false);
+
+    const heldAtStartingHead = await run(["--affected"], { runGit: fixtureGit, runCheck });
+    expect(heldAtStartingHead.exit).toBe(1);
+    expect(heldAtStartingHead.lines).toContainEqual(expect.stringContaining("FAIL neutrality:"));
+    expect(heldAtStartingHead.lines).toContainEqual(expect.stringContaining("FAIL eslint changed:"));
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it.each(["start", "end"])("does not stamp when the HEAD reflog is unavailable at the %s", async (phase) => {
+    initFixtureGit();
+    const reflog = join(root, fixtureGit("rev-parse", "--git-path", "logs/HEAD").trim());
+    if (phase === "start") rmSync(reflog);
+    const pending = run(["--affected"], { runGit: fixtureGit });
+    if (phase === "end") rmSync(reflog);
+
+    const { exit, lines } = await pending;
+    expect(exit).toBe(0);
+    expect(lines.at(-1)).toContain(`WARN preflight stamp: could not read the HEAD reflog at the ${phase}`);
     expect(existsSync(path)).toBe(false);
   });
 

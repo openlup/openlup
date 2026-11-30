@@ -1108,6 +1108,13 @@ async function areaPreflight(started: number, timings: CheckTiming[], toolchain:
 type PreflightMode = "affected" | "full";
 type PreflightHead = { head: string; tree: string; clean: boolean };
 
+function readHeadReflogCount(): number | undefined {
+  try {
+    const path = git(["rev-parse", "--git-path", "logs/HEAD"], "stdout").trim();
+    return readFileSync(path, "utf8").split("\n").length - 1;
+  } catch { /* A pass cannot certify an unchanged HEAD without its reflog. */ }
+}
+
 function readPreflightHead(): PreflightHead | undefined {
   try {
     const clean = !git(["status", "--porcelain", "--untracked-files=all"], "stdout").trim();
@@ -1116,7 +1123,7 @@ function readPreflightHead(): PreflightHead | undefined {
   } catch { /* A pass can only certify a known committed tree. */ }
 }
 
-function updatePreflightStamp(root: string, passed: boolean, mode?: PreflightMode, candidate?: PreflightHead): void {
+function updatePreflightStamp(root: string, passed: boolean, mode?: PreflightMode, candidate?: PreflightHead, startingReflogCount?: number): void {
   const stamp = ".context/scratch/preflight/last-pass.json";
   const path = join(root, stamp);
   try {
@@ -1129,12 +1136,18 @@ function updatePreflightStamp(root: string, passed: boolean, mode?: PreflightMod
     }
     if (!mode) return;
     const current = readPreflightHead();
+    const endingReflogCount = readHeadReflogCount();
+    if (startingReflogCount === undefined || endingReflogCount === undefined) {
+      const phase = startingReflogCount === undefined ? "start" : "end";
+      print({ check: "preflight stamp", status: "WARN", detail: `could not read the HEAD reflog at the ${phase} of the run. Restore access to the HEAD reflog and rerun preflight.` });
+      return;
+    }
     if (!candidate?.clean || !current?.clean) {
       print({ check: "preflight stamp", status: "WARN", detail: `could not verify a clean committed tree at the ${candidate?.clean ? "end" : "start"} of the run. Rerun preflight from a clean checkout.` });
       return;
     }
     const { head, tree } = candidate;
-    if (current.head !== head || current.tree !== tree) {
+    if (current.head !== head || current.tree !== tree || endingReflogCount !== startingReflogCount) {
       print({ check: "preflight stamp", status: "WARN", detail: "HEAD or tree changed during the run. Rerun preflight for the current head." });
       return;
     }
@@ -1165,12 +1178,16 @@ export async function main(now: Date, args: readonly string[] = []): Promise<num
   processEnvironment.GIT_OPTIONAL_LOCKS = "0";
   let root: string | undefined;
   let candidate: PreflightHead | undefined;
+  let startingReflogCount: number | undefined;
   let exit = 1;
   const mode = fast || area ? undefined : affected ? "affected" : "full";
   try {
     process.chdir(git(["rev-parse", "--show-toplevel"], "stdout").trim());
     root = process.cwd();
-    if (mode) candidate = readPreflightHead();
+    if (mode) {
+      startingReflogCount = readHeadReflogCount();
+      candidate = readPreflightHead();
+    }
     const host = await runTimedCheck("toolchain", () => checkHostToolchain(fast));
     const toolchain = host.outcome[0]!;
     print(toolchain);
@@ -1246,7 +1263,7 @@ export async function main(now: Date, args: readonly string[] = []): Promise<num
     ]);
     return exit;
   } finally {
-    if (root) updatePreflightStamp(root, exit === 0, mode, candidate);
+    if (root) updatePreflightStamp(root, exit === 0, mode, candidate, startingReflogCount);
     if (optionalLocks === undefined) delete processEnvironment.GIT_OPTIONAL_LOCKS;
     else processEnvironment.GIT_OPTIONAL_LOCKS = optionalLocks;
   }
