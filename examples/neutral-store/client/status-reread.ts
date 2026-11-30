@@ -6,11 +6,14 @@
  * fakes.
  *
  * One entry starts every read: only while the document is visible and the page not disposed, one at a time, each with
- * `budgetMs` in total. A read asked for while the document is hidden stays owed, and only the document becoming visible
- * starts it: a `pageshow` that arrives while it is still hidden, as a page restored from the back-forward cache receives
- * it, starts nothing. After a read that showed a pending attempt, or had no host answer, the next loop reading starts `gapMs` after it
- * finished. A final answer, a refusal, a dispose and `limit` loop readings stop the loop; a hide pauses it, and showing
- * the page again reads once when a read was cut short or owed. A limit or refusal stop holds for the attempt it stopped
+ * `budgetMs` in total. A read the machine cut short still counts as in flight until its promise settles, whatever the
+ * transport did with it: a read asked for meanwhile waits, and starts when the cut read settled only if the document is
+ * visible and no hide, dispose or new attempt dropped it by then. A read asked for while the document is hidden stays
+ * owed, and only the document becoming visible starts it: a `pageshow` that arrives while it is still hidden, as a page
+ * restored from the back-forward cache receives it, starts nothing. After a read that showed a pending attempt, or had
+ * no host answer, the next loop reading starts `gapMs` after it finished. A final answer, a refusal, a dispose and
+ * `limit` loop readings stop the loop; a hide pauses it, and showing the page again reads once when a read was cut short
+ * or owed. A limit or refusal stop holds for the attempt it stopped
  * on: an action's read for that attempt starts no loop.
  */
 
@@ -80,8 +83,10 @@ export function createStatusReread(options: StatusRereadOptions): StatusReread {
   let paused: StatusRereadState = 'idle';
   // The current read; any other read's answer is stale and ignored.
   let current = 0;
-  // An action answered while a read was in flight: read again once that read settled.
-  let again = false;
+  // Reads whose promise has not settled, the current one or one cut short: never more than one.
+  let outstanding = 0;
+  // While `reading` with a cut read still in flight: the read owed once it settled.
+  let queued: StatusReadKind | null = null;
   let count = 0;
   // The pending attempt last shown, and the attempt a limit or refusal stop holds for.
   let attempt: string | null = null;
@@ -92,7 +97,7 @@ export function createStatusReread(options: StatusRereadOptions): StatusReread {
     if (timer !== null) timers.clearTimeout(timer);
     timer = null;
   };
-  const invalidate = () => { current += 1; again = false; };
+  const invalidate = () => { current += 1; queued = null; };
   const stop = (reason: StatusRereadStop) => {
     clear();
     sticky = reason === 'limit' || reason === 'refused' ? { stop: reason, attempt } : null;
@@ -105,26 +110,32 @@ export function createStatusReread(options: StatusRereadOptions): StatusReread {
     timer = timers.setTimeout(() => { timer = null; read('loop'); }, options.gapMs);
   };
   // The one entry: every read begins here, and only while the document is visible. Asked while it is hidden, the read
-  // stays owed until the document becomes visible.
+  // stays owed until the document becomes visible. Asked while a read is in flight, it cuts that read short and is owed
+  // until that read settled.
   const read = (kind: StatusReadKind) => {
     clear();
     if (events.document.visibilityState === 'hidden') { invalidate(); owed = true; state = 'hidden'; return; }
-    if (kind === 'loop') count += 1;
     invalidate();
-    const own = current;
     state = 'reading';
+    if (outstanding > 0) { queued = kind; return; }
+    if (kind === 'loop') count += 1;
+    outstanding += 1;
+    const own = current;
     const deadline = timers.now() + options.budgetMs;
     const budget: StatusRereadBudget = {
       remaining: () => { const left = deadline - timers.now(); return left > 0 ? left : null; },
-      current: () => own === current && state === 'reading' && !again,
+      current: () => own === current && state === 'reading',
     };
     let answer: Promise<StatusReading>;
     try { answer = options.read({ kind, budget }); } catch { answer = Promise.resolve(noAnswer); }
-    void answer.catch(() => noAnswer).then(result => { settle(own, kind, result); });
+    void answer.catch(() => noAnswer).then(result => { outstanding -= 1; settle(own, kind, result); });
   };
   const settle = (own: number, kind: StatusReadKind, answer: StatusReading) => {
-    if (own !== current || state !== 'reading') return;
-    if (again) { read('action'); return; }
+    if (own !== current) {
+      // A cut read settled: the read owed behind it starts, unless a hide, a dispose or a new attempt dropped it.
+      if (state === 'reading' && queued !== null) read(queued);
+      return;
+    }
     if (answer.kind === 'final') { attempt = null; stop('terminal'); return; }
     if (answer.kind === 'refused') { stop('refused'); return; }
     if (answer.kind === 'pending') attempt = answer.attempt;
@@ -166,8 +177,7 @@ export function createStatusReread(options: StatusRereadOptions): StatusReread {
       read('initial');
     },
     action() {
-      if (state === 'reading') again = true;
-      else if (state === 'hidden') owed = true;
+      if (state === 'hidden') owed = true;
       else if (state !== 'idle' && state !== 'stopped(disposed)') read('action');
     },
     recreated(next) {

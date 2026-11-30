@@ -59,6 +59,9 @@ const final: StatusReading = { kind: 'final' };
 const refused: StatusReading = { kind: 'refused' };
 const noAnswer: StatusReading = { kind: 'no_answer' };
 
+/** Reads any fake machine began while another of its reads was in flight. */
+let overlapping = 0;
+
 /**
  * The machine over a fake read. Without `auto` each read waits for `answer`; with it, each read answers by itself after
  * `takes` ms on the fake clock.
@@ -67,13 +70,16 @@ function machine(options: { hidden?: boolean; auto?: (index: number, kind: Statu
   const clock = fakeClock();
   const document = Object.assign(fakeTarget(), { visibilityState: options.hidden ? 'hidden' : 'visible' });
   const window = fakeTarget();
-  const reads: Array<{ kind: StatusReadKind; budget: StatusRereadBudget; at: number; ended?: number; answer(reading: StatusReading): Promise<void> }> = [];
+  // `inFlight` and `visibility`: the reads in flight, this one included, and the document's visibility when it began.
+  const reads: Array<{ kind: StatusReadKind; budget: StatusRereadBudget; at: number; inFlight: number; visibility: string; ended?: number; answer(reading: StatusReading): Promise<void> }> = [];
   let inFlight = 0, maxInFlight = 0;
   const reread = createStatusReread({
     read: ({ kind, budget }) => new Promise<StatusReading>(resolve => {
       const index = reads.length;
       inFlight += 1; maxInFlight = Math.max(maxInFlight, inFlight);
-      const entry = { kind, budget, at: clock.at(), answer: async (reading: StatusReading) => {
+      if (inFlight > 1) overlapping += 1;
+      const entry = { kind, budget, at: clock.at(), inFlight, visibility: document.visibilityState, answer: async (reading: StatusReading) => {
+        if (entry.ended !== undefined) return;
         entry.ended = clock.at(); inFlight -= 1; resolve(reading); await flush(); } } as (typeof reads)[number];
       reads.push(entry);
       if (options.auto) void (async () => { if (options.takes) await clock.after(options.takes); await entry.answer(options.auto!(index, kind)); })();
@@ -209,7 +215,7 @@ test('dispose clears the timer synchronously and removes every listener', async 
   assert.equal(run.document.count() + run.window.count(), 0);
 });
 
-test('a return read cut short by a second hide is owed: the next show reads once and the loop resumes', async () => {
+test('a return read cut short by a second hide is owed: the next show reads once the cut read settled, and the loop resumes', async () => {
   const run = machine();
   run.reread.start();
   await run.answer(pending());
@@ -220,12 +226,91 @@ test('a return read cut short by a second hide is owed: the next show reads once
   await run.hide();
   assert.equal(cut.budget.current(), false);
   await run.show();
-  assert.equal(run.reads.length, 3, 'the second show reads once');
-  assert.equal(run.last().kind, 'return');
+  assert.equal(run.reread.state, 'reading');
+  assert.equal(run.reads.length, 2, 'the owed read waits while the cut read is in flight');
   await cut.answer(pending());
-  assert.equal(run.reread.state, 'reading', 'the cut read is stale');
+  assert.equal(run.reads.length, 3, 'the second show reads once, after the cut read settled');
+  assert.equal(run.last().kind, 'return');
+  assert.equal(run.maxInFlight(), 1);
   await run.answer(pending());
   assert.equal(run.reread.state, 'waiting');
+});
+
+test('a transport that ignores abort still never has two reads in flight', async () => {
+  // Each read answers 5,000 ms after it began, past its budget, and never looks at `current()`.
+  const run = machine({ auto: () => pending(), takes: 5_000 });
+  run.reread.start();
+  await run.clock.advance(1_000); await run.hide();
+  await run.clock.advance(500); await run.show();
+  assert.equal(run.reads.length, 1, 'the return read waits while the cut read is in flight');
+  await run.clock.advance(3_500);
+  assert.equal(run.reads.length, 2, 'the return read starts when the cut read settled');
+  assert.deepEqual([run.reads[1]!.kind, run.reads[1]!.at], ['return', 5_000]);
+  // A new attempt during a read: the gap ends while the cut read is still in flight.
+  run.reread.recreated('B');
+  await run.clock.advance(gap);
+  assert.equal(run.reads.length, 2, 'the loop reading waits while the cut read is in flight');
+  await run.clock.advance(1_000);
+  assert.deepEqual([run.reads.length, run.last().kind, run.last().at], [3, 'loop', 10_000]);
+  assert.equal(run.maxInFlight(), 1);
+});
+
+test('random sequences of events never start a second read, a read while hidden or a read after a stop', async () => {
+  const seed = 20_261_130;
+  let state = seed;
+  // mulberry32: a fixed seed gives the same sequences on every run.
+  const random = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let value = Math.imul(state ^ (state >>> 15), 1 | state);
+    value = (value + Math.imul(value ^ (value >>> 7), 61 | value)) ^ value;
+    return ((value ^ (value >>> 14)) >>> 0) / 4_294_967_296;
+  };
+  const kinds = ['start', 'hide', 'show', 'pageshow', 'pending A', 'pending B', 'final', 'read-failed', 'refusal',
+    'action', 'dispose', 'recreated', 'tick'] as const;
+  const sequences = 500, length = 40;
+  for (let sequence = 0; sequence < sequences; sequence += 1) {
+    const run = machine();
+    const events: string[] = [];
+    const violations: string[] = [];
+    let disposed = false, stopped = false, checked = 0;
+    const check = () => {
+      for (; checked < run.reads.length; checked += 1) {
+        const read = run.reads[checked]!;
+        if (read.inFlight > 1) violations.push(`read ${checked} began with ${read.inFlight - 1} other read(s) in flight`);
+        if (read.visibility === 'hidden') violations.push(`read ${checked} began while hidden`);
+        if (disposed) violations.push(`read ${checked} began after dispose`);
+        else if (stopped) violations.push(`read ${checked} began after ${run.reread.state} with no action or new attempt`);
+      }
+      if (run.reread.state === 'stopped(disposed)') disposed = true;
+      else if (run.reread.state.startsWith('stopped(')) stopped = true;
+    };
+    for (let step = 0; step < length && violations.length === 0; step += 1) {
+      const kind = kinds[Math.floor(random() * kinds.length)]!;
+      const open = run.reads.find(read => read.ended === undefined);
+      const answer = (reading: StatusReading) => open ? open.answer(reading) : flush();
+      events.push(kind);
+      if (kind === 'start') run.reread.start();
+      else if (kind === 'hide') await run.hide();
+      else if (kind === 'show') await run.show();
+      else if (kind === 'pageshow') { if (run.document.visibilityState !== 'hidden') await run.leave(); await run.pageshow(); }
+      else if (kind === 'pending A') await answer(pending('A'));
+      else if (kind === 'pending B') await answer(pending('B'));
+      else if (kind === 'final') await answer(final);
+      else if (kind === 'read-failed') await answer(noAnswer);
+      else if (kind === 'refusal') await answer(refused);
+      else if (kind === 'action') { stopped = false; run.reread.action(); }
+      else if (kind === 'dispose') run.reread.dispose();
+      else if (kind === 'recreated') { stopped = false; run.reread.recreated(random() < 0.5 ? 'A' : 'B'); }
+      else await run.clock.advance(Math.floor(random() * 2 * gap));
+      await flush();
+      check();
+    }
+    if (violations.length > 0) {
+      const message = `seed ${seed}, sequence ${sequence}: ${events.join(' → ')}: ${violations[0]}`;
+      console.error(message);
+      assert.fail(message);
+    }
+  }
 });
 
 test('the one entry starts no read while the document is hidden, whatever asks for it: the read stays owed', async () => {
@@ -290,33 +375,44 @@ test('a read whose first request answered and a later request was refused ends i
   }
 });
 
-// Every cell of the states × events table. Each cell reaches its state, fires its event, and checks the next state,
-// the reads begun and the timers left. `gap` in a state other than `waiting` cannot occur: every check below of a
-// state other than `waiting` also proves that no timer is left.
-type Cell = { state: string; event: string; run(): Promise<void> };
+// Every cell of the states × events table. A row is a state, and for `reading`, `waiting`, `stopped(disposed)` and
+// `hidden` also whether a read cut short is still in flight (`+cut`): it counts as in flight until it settles. Each cell
+// reaches its row, fires its event, and checks the next state, the reads begun, the reads in flight and the timers left.
+// `gap` outside `waiting` cannot occur: every check below of a state other than `waiting` also proves that no timer is
+// left. A read's answer cannot occur in a row with no read in flight.
+type Row = StatusRereadState | 'reading+cut' | 'waiting+cut' | 'stopped(disposed)+cut' | 'hidden+cut';
+type Cell = { state: Row; event: string; run(): Promise<void> };
 const cells: Cell[] = [];
-const cell = (state: string, event: string, run: () => Promise<void>) => { cells.push({ state, event, run }); };
+const cell = (state: Row, event: string, run: () => Promise<void>) => { cells.push({ state, event, run }); };
+const readEvents = [['read-done', pending()], ['read-failed', noAnswer], ['refusal', refused]] as const;
 
-/** Reaches a state. `stale`: with the first read still unanswered and already invalidated. */
-async function reach(state: StatusRereadState | 'hidden(nothing owed)', stale = false): Promise<Machine> {
+/** Reaches a row. In each `+cut` row the cut read is the first read, still unanswered. */
+async function reach(state: Row | 'hidden(nothing owed)'): Promise<Machine> {
   const run = machine();
   if (state === 'idle') return run;
   run.reread.start();
   if (state === 'reading') return run;
-  if (state === 'stopped(disposed)') { run.reread.dispose(); return run; }
-  if (state === 'hidden') { if (!stale) await run.answer(pending()); await run.hide(); return run; }
-  if (stale) run.reread.recreated('A'); else await run.answer(pending());
+  if (state === 'reading+cut') { run.reread.action(); return run; }
+  if (state === 'waiting+cut') { run.reread.recreated('A'); return run; }
+  if (state === 'stopped(disposed)+cut') { run.reread.dispose(); return run; }
+  if (state === 'hidden+cut') { await run.hide(); return run; }
+  await run.answer(pending());
   if (state === 'waiting') return run;
+  if (state === 'stopped(disposed)') { run.reread.dispose(); return run; }
+  if (state === 'hidden') { await run.hide(); return run; }
   if (state === 'stopped(terminal)' || state === 'hidden(nothing owed)') await loopReadings(run, 1, final);
   if (state === 'stopped(refused)') await loopReadings(run, 1, refused);
   if (state === 'stopped(limit)') await loopReadings(run, pendingAttemptRereadLimit, pending());
   if (state === 'hidden(nothing owed)') await run.hide();
   return run;
 }
-const expect = (run: Machine, state: StatusRereadState, reads: number, label: string) => {
+/** `inFlight`: the reads begun and not yet settled, the current one or one cut short. */
+const expect = (run: Machine, state: StatusRereadState, reads: number, label: string, inFlight = state === 'reading' ? 1 : 0) => {
   assert.equal(run.reread.state, state, `${label}: state`);
   assert.equal(run.reads.length, reads, `${label}: reads begun`);
+  assert.equal(run.reads.filter(read => read.ended === undefined).length, inFlight, `${label}: reads in flight`);
   assert.equal(run.clock.pending(), state === 'waiting' ? 1 : 0, `${label}: timers left`);
+  assert.ok(run.maxInFlight() <= 1, `${label}: at most one read in flight, saw ${run.maxInFlight()}`);
 };
 const stops = ['stopped(terminal)', 'stopped(limit)', 'stopped(refused)'] as const;
 const readsTo = (state: string) => state === 'stopped(limit)' ? 1 + pendingAttemptRereadLimit
@@ -341,11 +437,11 @@ cell('idle', 'dispose', async () => {
 });
 cell('idle', 'recreated', async () => { const run = await reach('idle'); run.reread.recreated('B'); expect(run, 'idle', 0, 'recreated'); });
 
-// reading
+// reading: the current read in flight.
 cell('reading', 'start', async () => { const run = await reach('reading'); run.reread.start(); expect(run, 'reading', 1, 'start'); });
 cell('reading', 'action', async () => {
   const run = await reach('reading'); const first = run.last();
-  run.reread.action(); expect(run, 'reading', 1, 'one read in flight'); assert.equal(first.budget.current(), false);
+  run.reread.action(); expect(run, 'reading', 1, 'the read is cut short and stays in flight'); assert.equal(first.budget.current(), false);
   await first.answer(pending()); expect(run, 'reading', 2, 'the action reads when it settled'); assert.equal(run.last().kind, 'action');
 });
 cell('reading', 'read-done', async () => {
@@ -371,7 +467,7 @@ cell('reading', 'refusal', async () => {
 });
 cell('reading', 'hide', async () => {
   const run = await reach('reading'); const cut = run.last();
-  await run.hide(); expect(run, 'hidden', 1, 'hide'); assert.equal(cut.budget.current(), false);
+  await run.hide(); expect(run, 'hidden', 1, 'hide', 1); assert.equal(cut.budget.current(), false);
   await cut.answer(pending()); expect(run, 'hidden', 1, 'the cut read is stale');
   await run.show(); expect(run, 'reading', 2, 'owed'); assert.equal(run.last().kind, 'return');
 });
@@ -379,25 +475,150 @@ cell('reading', 'show', async () => { const run = await reach('reading'); await 
 cell('reading', 'pageshow', async () => { const run = await reach('reading'); await run.pageshow(); expect(run, 'reading', 1, 'pageshow'); });
 cell('reading', 'dispose', async () => {
   const run = await reach('reading'); const cut = run.last();
-  run.reread.dispose(); expect(run, 'stopped(disposed)', 1, 'dispose'); assert.equal(cut.budget.current(), false);
+  run.reread.dispose(); expect(run, 'stopped(disposed)', 1, 'dispose', 1); assert.equal(cut.budget.current(), false);
   await cut.answer(pending()); expect(run, 'stopped(disposed)', 1, 'stale');
 });
 cell('reading', 'recreated', async () => {
   const run = await reach('reading'); const cut = run.last();
-  run.reread.recreated('B'); expect(run, 'waiting', 1, 'recreated'); assert.equal(cut.budget.current(), false);
+  run.reread.recreated('B'); expect(run, 'waiting', 1, 'recreated', 1); assert.equal(cut.budget.current(), false);
   await cut.answer(final); expect(run, 'waiting', 1, 'stale');
 });
 
-// waiting, the three stops, disposed and hidden: the answer of an invalidated read is stale in each.
+// reading+cut: a read cut short is still in flight, and the read owed behind it waits for it to settle.
+for (const event of ['start', 'show', 'pageshow'] as const) {
+  cell('reading+cut', event, async () => {
+    const run = await reach('reading+cut');
+    if (event === 'start') run.reread.start(); else if (event === 'show') await run.show(); else await run.pageshow();
+    expect(run, 'reading', 1, `${event} is ignored`);
+    await run.reads[0]!.answer(pending()); expect(run, 'reading', 2, 'one owed read'); assert.equal(run.last().kind, 'action');
+  });
+}
+cell('reading+cut', 'action', async () => {
+  const run = await reach('waiting+cut'); await run.clock.advance(gap); expect(run, 'reading', 1, 'a loop reading waits');
+  run.reread.action(); expect(run, 'reading', 1, 'still one read in flight');
+  await run.reads[0]!.answer(pending()); expect(run, 'reading', 2, 'one read, for the action'); assert.equal(run.last().kind, 'action');
+});
+for (const [event, reading] of readEvents) {
+  cell('reading+cut', event, async () => {
+    const run = await reach('reading+cut'); await run.reads[0]!.answer(reading);
+    expect(run, 'reading', 2, `the owed read starts after a stale ${event}`); assert.equal(run.last().kind, 'action');
+    const hidden = await reach('reading+cut'); hidden.document.visibilityState = 'hidden'; await hidden.reads[0]!.answer(reading);
+    expect(hidden, 'hidden', 1, 'hidden by then: the read stays owed');
+    await hidden.show(); expect(hidden, 'reading', 2, 'shown'); assert.equal(hidden.last().kind, 'return');
+  });
+}
+cell('reading+cut', 'hide', async () => {
+  const run = await reach('reading+cut'); await run.hide(); expect(run, 'hidden', 1, 'hide', 1);
+  await run.show(); expect(run, 'reading', 1, 'shown: the return read waits for the cut read');
+  await run.reads[0]!.answer(pending()); expect(run, 'reading', 2, 'the return read'); assert.equal(run.last().kind, 'return');
+});
+cell('reading+cut', 'dispose', async () => {
+  const run = await reach('reading+cut'); run.reread.dispose(); expect(run, 'stopped(disposed)', 1, 'dispose', 1);
+  await run.reads[0]!.answer(pending()); expect(run, 'stopped(disposed)', 1, 'no read after dispose');
+});
+cell('reading+cut', 'recreated', async () => {
+  const run = await reach('reading+cut'); run.reread.recreated('B'); expect(run, 'waiting', 1, 'recreated', 1);
+  await run.reads[0]!.answer(pending()); expect(run, 'waiting', 1, 'the owed action read was dropped');
+  await run.clock.advance(gap); expect(run, 'reading', 2, 'gap'); assert.equal(run.last().kind, 'loop');
+});
+
+// waiting+cut: the gap timer is set while a read cut short is still in flight.
+for (const event of ['start', 'show', 'pageshow'] as const) {
+  cell('waiting+cut', event, async () => {
+    const run = await reach('waiting+cut');
+    if (event === 'start') run.reread.start(); else if (event === 'show') await run.show(); else await run.pageshow();
+    expect(run, 'waiting', 1, `${event} is ignored`, 1);
+  });
+}
+cell('waiting+cut', 'action', async () => {
+  const run = await reach('waiting+cut'); run.reread.action(); expect(run, 'reading', 1, 'the action read waits');
+  await run.reads[0]!.answer(pending()); expect(run, 'reading', 2, 'it starts when the cut read settled'); assert.equal(run.last().kind, 'action');
+});
+for (const [event, reading] of readEvents) {
+  cell('waiting+cut', event, async () => {
+    const run = await reach('waiting+cut'); await run.reads[0]!.answer(reading);
+    expect(run, 'waiting', 1, `a stale ${event} keeps the timer`);
+    await run.clock.advance(gap); expect(run, 'reading', 2, 'gap'); assert.equal(run.last().kind, 'loop');
+  });
+}
+cell('waiting+cut', 'hide', async () => {
+  const run = await reach('waiting+cut'); await run.hide(); expect(run, 'hidden', 1, 'hide', 1);
+  await run.show(); expect(run, 'reading', 1, 'shown: the return read waits');
+  await run.reads[0]!.answer(pending()); expect(run, 'reading', 2, 'the return read'); assert.equal(run.last().kind, 'return');
+});
+cell('waiting+cut', 'dispose', async () => {
+  const run = await reach('waiting+cut'); run.reread.dispose(); expect(run, 'stopped(disposed)', 1, 'dispose', 1);
+  await run.reads[0]!.answer(pending()); await run.clock.advance(gap * 2); expect(run, 'stopped(disposed)', 1, 'no read after dispose');
+});
+cell('waiting+cut', 'recreated', async () => {
+  const run = await reach('waiting+cut'); await run.clock.advance(gap / 2);
+  run.reread.recreated('B'); expect(run, 'waiting', 1, 'recreated', 1);
+  await run.clock.advance(gap - 1); expect(run, 'waiting', 1, 'the timer was reset', 1);
+  await run.clock.advance(1); expect(run, 'reading', 1, 'the loop reading waits for the cut read');
+  await run.reads[0]!.answer(pending()); expect(run, 'reading', 2, 'loop'); assert.equal(run.last().kind, 'loop');
+});
+cell('waiting+cut', 'gap', async () => {
+  const run = await reach('waiting+cut'); await run.clock.advance(gap); expect(run, 'reading', 1, 'the loop reading waits');
+  await run.reads[0]!.answer(pending()); expect(run, 'reading', 2, 'it starts when the cut read settled'); assert.equal(run.last().kind, 'loop');
+  const hidden = await reach('waiting+cut'); hidden.document.visibilityState = 'hidden'; await hidden.clock.advance(gap);
+  expect(hidden, 'hidden', 1, 'the gap while hidden: owed', 1);
+});
+
+// stopped(disposed)+cut: nothing reads again, and the cut read's answer is stale.
+for (const event of ['start', 'action', 'hide', 'show', 'pageshow', 'dispose', 'recreated'] as const) {
+  cell('stopped(disposed)+cut', event, async () => {
+    const run = await reach('stopped(disposed)+cut');
+    if (event === 'start') run.reread.start(); else if (event === 'action') run.reread.action();
+    else if (event === 'hide') await run.hide(); else if (event === 'show') await run.show();
+    else if (event === 'pageshow') await run.pageshow(); else if (event === 'dispose') run.reread.dispose();
+    else run.reread.recreated('B');
+    expect(run, 'stopped(disposed)', 1, event, 1);
+  });
+}
+for (const [event, reading] of readEvents) {
+  cell('stopped(disposed)+cut', event, async () => {
+    const run = await reach('stopped(disposed)+cut'); await run.reads[0]!.answer(reading);
+    await run.clock.advance(gap * 2); expect(run, 'stopped(disposed)', 1, `stale ${event}`);
+  });
+}
+
+// hidden+cut: hidden with a read owed while the read the hide cut short is still in flight.
+cell('hidden+cut', 'start', async () => { const run = await reach('hidden+cut'); run.reread.start(); expect(run, 'hidden', 1, 'start', 1); });
+cell('hidden+cut', 'action', async () => {
+  const run = await reach('hidden+cut'); run.reread.action(); expect(run, 'hidden', 1, 'owed', 1);
+  await run.show(); expect(run, 'reading', 1, 'shown: waits');
+  await run.reads[0]!.answer(pending()); expect(run, 'reading', 2, 'read once'); assert.equal(run.last().kind, 'return');
+});
+for (const [event, reading] of readEvents) {
+  cell('hidden+cut', event, async () => {
+    const run = await reach('hidden+cut'); await run.reads[0]!.answer(reading); expect(run, 'hidden', 1, `stale ${event}`);
+    await run.show(); expect(run, 'reading', 2, 'owed'); assert.equal(run.last().kind, 'return');
+  });
+}
+cell('hidden+cut', 'hide', async () => {
+  const run = await reach('hidden+cut'); run.window.fire('pagehide'); await flush(); expect(run, 'hidden', 1, 'hide', 1);
+});
+// The finding's order: start, hide, show with the first read still in flight.
+cell('hidden+cut', 'show', async () => {
+  const run = await reach('hidden+cut'); await run.show(); expect(run, 'reading', 1, 'the return read waits for the cut read');
+  await run.show(); expect(run, 'reading', 1, 'a second show starts nothing');
+  await run.reads[0]!.answer(pending()); expect(run, 'reading', 2, 'the return read'); assert.equal(run.last().kind, 'return');
+});
+cell('hidden+cut', 'pageshow', async () => {
+  const run = await reach('hidden+cut'); await run.leave(); await run.pageshow(); expect(run, 'hidden', 1, 'pageshow while hidden', 1);
+  await run.show(); expect(run, 'reading', 1, 'visible: waits for the cut read');
+});
+cell('hidden+cut', 'dispose', async () => {
+  const run = await reach('hidden+cut'); run.reread.dispose(); expect(run, 'stopped(disposed)', 1, 'dispose', 1);
+  await run.reads[0]!.answer(pending()); await run.show(); expect(run, 'stopped(disposed)', 1, 'never reads');
+});
+cell('hidden+cut', 'recreated', async () => {
+  const run = await reach('hidden+cut'); run.reread.recreated('B'); expect(run, 'hidden', 1, 'owed', 1);
+  await run.reads[0]!.answer(pending()); await run.show(); expect(run, 'reading', 2, 'read once'); assert.equal(run.last().kind, 'return');
+});
+
+// waiting, the three stops, disposed and hidden, each with no read in flight.
 for (const state of ['waiting', ...stops, 'stopped(disposed)', 'hidden'] as const) {
-  for (const [event, reading] of [['read-done', pending()], ['read-failed', noAnswer], ['refusal', refused]] as const) {
-    cell(state, event, async () => {
-      const run = await reach(state, true);
-      const before = run.reads.length;
-      await run.reads[0]!.answer(reading);
-      expect(run, state, before, `${state} stale ${event}`);
-    });
-  }
   cell(state, 'start', async () => { const run = await reach(state); const before = run.reads.length; run.reread.start(); expect(run, state, before, 'start'); });
   if (state === 'hidden') continue;
   cell(state, 'show', async () => { const run = await reach(state); const before = run.reads.length; await run.show(); expect(run, state, before, 'show'); });
@@ -479,19 +700,30 @@ cell('hidden', 'recreated', async () => {
 
 test('every cell of the transition table', async t => {
   const events = ['start', 'action', 'read-done', 'read-failed', 'refusal', 'hide', 'show', 'pageshow', 'dispose', 'recreated', 'gap'];
-  const states = ['idle', 'reading', 'waiting', ...stops, 'stopped(disposed)', 'hidden'];
-  // The ten cells that cannot occur: no read before the first load, and no timer outside `waiting`.
-  const impossible = new Set(['idle/read-done', 'idle/read-failed', 'idle/refusal',
-    ...states.filter(state => state !== 'waiting').map(state => `${state}/gap`)]);
+  const states = ['idle', 'reading', 'reading+cut', 'waiting', 'waiting+cut', ...stops, 'stopped(disposed)',
+    'stopped(disposed)+cut', 'hidden', 'hidden+cut'];
+  // The cells that cannot occur: no timer outside `waiting`, and no read's answer in a row with no read in flight.
+  const idle = ['idle', 'waiting', ...stops, 'stopped(disposed)', 'hidden'];
+  const impossible = new Set([
+    ...states.filter(state => !state.startsWith('waiting')).map(state => `${state}/gap`),
+    ...idle.flatMap(state => ['read-done', 'read-failed', 'refusal'].map(event => `${state}/${event}`)),
+  ]);
   const covered = new Set(cells.map(entry => `${entry.state}/${entry.event}`));
   assert.equal(covered.size, cells.length, 'each cell once');
   for (const state of states) for (const event of events) {
     const name = `${state}/${event}`;
     assert.ok(covered.has(name) !== impossible.has(name), `${name}: witnessed or impossible, not both`);
   }
-  assert.equal(covered.size, 78);
-  assert.equal(impossible.size, 10);
-  for (const entry of cells) await t.test(`${entry.state} × ${entry.event}`, entry.run);
+  assert.equal(states.length * events.length, 132);
+  assert.equal(covered.size, 101);
+  assert.equal(impossible.size, 31);
+  for (const entry of cells) {
+    await t.test(`${entry.state} × ${entry.event}`, async () => {
+      const before = overlapping;
+      await entry.run();
+      assert.equal(overlapping, before, 'a read began while another was in flight');
+    });
+  }
 });
 
 // The wiring: the router runs the outgoing page's disposers before it replaces the content.
