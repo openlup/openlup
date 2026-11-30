@@ -1826,6 +1826,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/status-reread.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/style.css",
       "class": "public-output"
     },
@@ -2503,6 +2507,10 @@
     },
     {
       "path": "examples/neutral-store/test/sessions.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/status-reread.test.ts",
       "class": "public-output"
     },
     {

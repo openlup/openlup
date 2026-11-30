@@ -279,13 +279,16 @@ each of which must fail. It is not a required context of its own; the required
 See [Test scope and diagnostics](testing.md#test-scope-and-diagnostics) for selection,
 sharding, discovery and test-author guidance.
 
-The required `install-proof` context aggregates `install-packages` and all six
+The required `install-proof` context aggregates `install-packages` and all
 `install-browser` shards. It requires actual success from both dependencies; failed,
-cancelled or skipped jobs refuse admission. On main pushes, `install-packages`
-checks `scripts/public-ci-reuse.mjs`; browser shards share its decision so a
-reused producer never leaves a consumer without artifacts. Expensive steps skip
-only with successful exact-commit merge-group evidence, leaving successful
-dependency jobs for the aggregate. The six required context names and native-review dependencies stay fixed.
+cancelled or skipped jobs refuse admission. On main pushes and merge groups, `reuse-gate`
+runs `scripts/public-ci-reuse.mjs`; dependent heavy jobs share its decision so a
+reused producer never leaves a consumer without artifacts. On main pushes, expensive steps skip
+only with successful exact-commit merge-group evidence; on merge groups, they skip
+only when the PR's latest `pull_request` run succeeded on the exact same Git tree and
+unchanged `main` base parent (proven via the per-run `pr-tested-tree` artifact) and touched
+no CI or reuse control files. Event-bound cheap checks (`dco`, `self-check`, `gitleaks`,
+`native-review`) always run, and the six required context names and native-review dependencies stay fixed.
 
 `install-packages` runs the shared package gate after both reference-profile builds,
 independently of the required `test` job in a separate checkout and installation. It discovers every publishable package from `config/openlup-packages.json` and its actual npm workspace, and refuses missing `api:check`, `ci:required` or `test:consumer` scripts before packing. The existing cold producer emits one current-set manifest. All API checks run before any package's `ci:required`, which receives the same verified manifest and exact checkout commit through `OPENLUP_PACK_MANIFEST` and `OPENLUP_PACK_COMMIT`. Cold preparation clears each workspace per target, so the API phase restores each package's built declarations and prerequisites through the existing build helper; it leaves the retained tarballs untouched and includes that cost in its timing. There is no missing-script skip or package-name routing table. A new module must supply installed-artifact consumer coverage, meaningful failure cases and its owning required batch; script declarations alone do not prove that those assertions are sound. Review checks that the batch actually invokes its consumer and preserves its required tests. Keep API checks out of that batch because the shared phase already runs them.

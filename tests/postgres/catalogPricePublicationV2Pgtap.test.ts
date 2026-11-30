@@ -7,7 +7,7 @@ import { createPostgresMigrationRunner } from "../../server/adapters/postgres/mi
 import { withPlatformCatalog } from "../helpers/issuedPlatformCatalog.js";
 import { runManagedCompatPostgres } from "../helpers/managedCompatPostgres.js";
 import { closePostgres, postgresSetupTimeoutMs } from "../helpers/postgresContainer.js";
-import { actorId, documentRow, fixture, graph, hash, installPublicationActors, json, sealedState, stageProductRows, transaction } from "./catalogPublicationFixture.js";
+import { actorId, documentRow, fixture, graph, hash, insertGraph, installPublicationActors, json, sealedState, stageProductRows, transaction } from "./catalogPublicationFixture.js";
 import { installAccountMutations, type AccountMutationsStore, type AccountProfile } from "./customerAccountMutations.fixture.js";
 
 const catalogPath = "config/platform-migration-manifest.json";
@@ -15,6 +15,7 @@ const current = () => JSON.parse(readFileSync(catalogPath, "utf8")) as Parameter
 const listForward = /_catalog_price_list_basis_select\.sql$/u;
 const recorderForward = /_catalog_price_publication_recorder_v2\.sql$/u;
 const coreModesForward = /_catalog_price_core_sku_modes_v2\.sql$/u;
+const readinessForward = /_catalog_price_readiness_v2\.sql$/u;
 const basisGate = "public.catalog_price_basis_gate(text)";
 const validator = "public.catalog_price_setup_v2_command_valid(jsonb)";
 const apply = "public.catalog_price_setup_apply(text,text)";
@@ -32,6 +33,10 @@ const privateRoutines = [mutation, lockedV2, decision, assessment,
   "public.catalog_publication_lock_price_plan_v2(jsonb,jsonb,jsonb)",
   "public.catalog_publication_price_receipt_facts_v2(public.catalog_price_setup_receipts,jsonb,jsonb,uuid,timestamptz)"];
 const replaced = [recorder, "public.catalog_price_setup_apply_claimed(jsonb,timestamptz)", targetVerdict];
+const preview = "public.catalog_price_setup_preview(uuid,uuid,integer)";
+const activation = "public.catalog_publication_activation_readiness(text[],text)";
+const snapshot = "public.catalog_publication_readiness_snapshot(text[],text,timestamptz)";
+const prices = "public.catalog_publication_price_reasons(uuid[],timestamptz)";
 const refusal = '{"reason": "command_invalid", "outcome": "validation_issue"}';
 const actorClaims = () => JSON.stringify({ sub: actorId, role: "authenticated" });
 const pairedGrants = () => readFileSync("tests/postgres/fixtures/catalogPricePublicationV2/grants.sql", "utf8");
@@ -60,14 +65,15 @@ async function verifyPrefix(manifest: ReturnType<typeof current>, root: string, 
 }
 
 async function withPriceUpgrade(profile: Extract<AccountProfile, "legacy" | "bootstrap" | "admin-managed">,
-  forward: RegExp, label: string, verify: (prior: AccountMutationsStore, fresh: AccountMutationsStore, upgrade: () => Promise<void>) => Promise<void>) {
+  forward: RegExp, label: string, verify: (prior: AccountMutationsStore, fresh: AccountMutationsStore, upgrade: () => Promise<void>) => Promise<void>,
+  options?: { legacyServiceRole?: boolean }) {
   const predecessor = prefix(forward);
   const candidate = prefix(forward, true);
   await withPlatformCatalog(candidate, afterRoot => withPlatformCatalog(predecessor, async beforeRoot => {
-    const prior = await installAccountMutations(profile, true, `${label}-before`, beforeRoot, afterRoot);
+    const prior = await installAccountMutations(profile, true, `${label}-before`, beforeRoot, afterRoot, options);
     try {
       await verifyPrefix(predecessor, beforeRoot, prior);
-      const fresh = await installAccountMutations(profile, true, `${label}-fresh`, afterRoot);
+      const fresh = await installAccountMutations(profile, true, `${label}-fresh`, afterRoot, undefined, options);
       try {
         await verifyPrefix(candidate, afterRoot, fresh);
         const upgrade = async () => {
@@ -712,8 +718,8 @@ it("refuses a below-quantum edit for an inherited standalone core SKU at issuanc
 function insertSubscriptionPolicy(db: Pool | PoolClient, listId: string, quantum: number, id = randomUUID(), expires: string | null = null) {
   return db.query(`INSERT INTO public.subscription_price_policy_revisions
     (id,revision_no,price_list_id,region_code,currency,channel,effective_from,effective_to,discount_bps,rounding_quantum_minor,rounding_rule,digest)
-    VALUES ($1,1,$2,'ZZ','XXX','D2C','2000-01-01Z',$4,0,$3,'FLOOR_TO_QUANTUM',
-      public.catalog_price_setup_policy_digest($1,1,$2,'ZZ','XXX','D2C','2000-01-01Z',$4,0,$3,'FLOOR_TO_QUANTUM'))`,
+    VALUES ($1,1,$2,'ZZ','XXX','D2C','2000-01-01T00:00:00Z',$4,0,$3,'FLOOR_TO_QUANTUM',
+      public.catalog_price_setup_policy_digest($1,1,$2,'ZZ','XXX','D2C','2000-01-01T00:00:00Z',$4,0,$3,'FLOOR_TO_QUANTUM'))`,
   [id, listId, quantum, expires]);
 }
 
@@ -1236,8 +1242,116 @@ it("finds no native v2 writer or gate on the managed rail", async () => {
         await db.query(readFileSync(`supabase/migrations/${file}`, "utf8").replace(/^\\(?:un)?restrict .*$/gmu,""));
       }
       expect(await routineAttributes(owner,
-        [apply, applyV2, ...privateRoutines, targetVerdict, recorder, basisGate, validator])).toEqual([]);
+        [apply, applyV2, ...privateRoutines, targetVerdict, recorder, basisGate, validator, preview, activation, snapshot, prices])).toEqual([]);
       expect((await db.query("SELECT to_regclass('public.catalog_price_setup_receipts') AS receipts")).rows).toEqual([{ receipts: null }]);
     } finally { db.release(); }
   } finally { await closePostgres(managed, owner); }
+}, postgresSetupTimeoutMs);
+
+it.each(["legacy", "admin-managed", "bootstrap"] as const)("preserves installed readiness authority and gross packets across %s installs", async profile => {
+  await withPriceUpgrade(profile, readinessForward, "activation-readiness", async (prior, fresh, upgrade) => {
+    const signatures = [preview, activation, snapshot, prices, targetVerdict];
+    const original = await routineAttributes(prior.owner, signatures);
+    expect(original).toHaveLength(signatures.length);
+    expect(original.map(({ definer, volatility }) => [definer, volatility])).toEqual([
+      [true, "v"], [true, "v"], [false, "s"], [false, "s"], [false, "s"],
+    ]);
+    const graphBefore = await installedRoutines(prior.owner);
+    const grossWitness = async (store: AccountMutationsStore, issue: Awaited<ReturnType<typeof graph>>, list: string) => transaction(store.owner, async db => {
+      const { rows: [{ digest }] } = await db.query("SELECT public.catalog_publication_read_head()->>'headDigest' AS digest");
+      const result: string[] = [];
+      for (const basis of [null, "tax_inclusive"]) {
+        await db.query("UPDATE public.price_lists SET amount_basis=$2 WHERE id=$1", [list, basis]);
+        await db.query("SET LOCAL ROLE authenticated");
+        await db.query("SELECT set_config('request.jwt.claims',$1,true)", [actorClaims()]);
+        const { rows } = await db.query(`SELECT public.catalog_price_setup_preview($1,$2,p.amount)::text AS bytes
+          FROM unnest(ARRAY[NULL,1500,0]::int[]) WITH ORDINALITY p(amount,n) ORDER BY n`, [issue.skuId, list]);
+        expect(rows.map(row => JSON.parse(row.bytes).outcome)).toEqual(["preview", "preview", "validation_issue"]);
+        result.push(...rows.map(row => row.bytes));
+        await db.query("RESET ROLE");
+        const observe = (codes: string[], head: string) => db.query(
+          "SELECT public.catalog_publication_activation_readiness($1,$2)::text AS bytes", [codes, head]);
+        const codes = ["absent", issue.facts.code];
+        for (const rows of [(await observe(codes, digest)).rows, (await observe(codes, "f".repeat(64))).rows]) {
+          result.push(rows[0].bytes);
+        }
+        await db.query("SAVEPOINT shape_probe");
+        await db.query(`INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor,amount_kind,valid_from)
+          VALUES($1,$2,'any',1000,'net','2000-01-01T00:00:00Z')`, [list, issue.skuId]);
+        const cumulative = (await observe(codes, digest)).rows[0].bytes;
+        expect(JSON.parse(cumulative).value.items[1].priceReasons).toEqual(["price_readiness_missing", "price_shape_invalid"]);
+        result.push(cumulative);
+        await db.query("ROLLBACK TO SAVEPOINT shape_probe");
+      }
+      return result;
+    });
+    const setup = (store: AccountMutationsStore) => transaction(store.owner, async db => {
+      const issue = await graph(db, fixture());
+      // The fixture produces the released pre-lifecycle packet.
+      await insertGraph(db, issue);
+      const list = randomUUID();
+      await db.query(`INSERT INTO public.commerce_settings(key,value_text) VALUES('settlement_region','ZZ'),('settlement_currency','XXX')
+        ON CONFLICT(key) DO UPDATE SET value_text=EXCLUDED.value_text`);
+      await db.query("SELECT public.commerce_capture_offer_policy_v2_legacy_baseline()");
+      await db.query("INSERT INTO public.price_lists(id,name,region_code,currency,valid_from) VALUES($1,'List','ZZ','XXX','2000-01-01T00:00:00Z')", [list]);
+      await db.query(`INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor,valid_from)
+        VALUES($1,$2,'one_time',1000,'2000-01-01T00:00:00Z')`, [list, issue.skuId]);
+      return { issue, list };
+    });
+    await installPublicationActors(prior.owner);
+    const { issue, list } = await setup(prior);
+    const before = await grossWitness(prior, issue, list);
+    await upgrade();
+    expect(await grossWitness(prior, issue, list)).toEqual(before);
+    await installPublicationActors(fresh.owner);
+    const clean = await setup(fresh);
+    for (const [store, subject, priceList] of [[prior, issue, list], [fresh, clean.issue, clean.list]] as const) {
+      expect(await routineAttributes(store.owner, signatures)).toEqual(original);
+      const after = await installedRoutines(store.owner);
+      const routine = (all: InstalledRoutine[], name: string) => all.find(entry => entry.identity === name)!;
+      for (const name of [...installedPriceEntries, decisionIdentity, landedIdentity, activation]) {
+        expect(routine(after, name).definition).toBe(routine(graphBefore, name).definition);
+      }
+      for (const [caller, callee] of [[activation, snapshot], [snapshot, prices], [prices, targetVerdict]] as const) {
+        const identity = (s: string) => s.replace("timestamptz", "timestamp with time zone");
+        const fn = routine(after, identity(caller));
+        expect(installedCalls(fn, installedBody(fn), after)).toContain(identity(callee));
+      }
+      const { rows: [{ present }] } = await store.owner.query("SELECT to_regrole('openlup_catalog_publication') IS NOT NULL AS present");
+      if (!present) {
+        await store.owner.query("CREATE ROLE openlup_catalog_publication LOGIN NOINHERIT");
+        const grant = current().forward.find(unit => unit.file.endsWith("_catalogue_read_grant.sql"))!;
+        await store.owner.query(readFileSync(grant.file, "utf8"));
+      }
+      const acl = await store.owner.query(`SELECT r.rolname, f, has_function_privilege(r.oid,to_regprocedure(f),'EXECUTE') AS allowed
+        FROM pg_roles r CROSS JOIN unnest($1::text[]) f
+        WHERE r.rolname IN ('anon','authenticated','service_role','openlup_catalog_publication')`, [signatures]);
+      for (const { rolname, f, allowed } of acl.rows) expect(allowed, `${profile}: ${rolname} ${f}`).toBe(
+        (rolname === "authenticated" && f === preview) || (f === activation &&
+          (rolname === "service_role" || (rolname === "openlup_catalog_publication" && profile === "bootstrap"))));
+      await assertDormant(store);
+      await store.owner.query("UPDATE public.price_lists SET amount_basis='tax_exclusive' WHERE id=$1", [priceList]);
+      await transaction(store.owner, async db => {
+        await db.query("SET LOCAL ROLE authenticated");
+        await db.query("SELECT set_config('request.jwt.claims',$1,true)", [actorClaims()]);
+        expect((await db.query("SELECT public.catalog_price_setup_preview($1,$2) AS value", [subject.skuId, priceList])).rows[0].value)
+          .toEqual({ outcome: "validation_issue", reason: "catalog_price_setup_basis_mismatch" });
+      });
+      const { rows: [{ digest }] } = await store.owner.query("SELECT public.catalog_publication_read_head()->>'headDigest' AS digest");
+      for (const role of ["service_role", ...(profile === "bootstrap" ? ["openlup_catalog_publication"] : [])]) {
+        await transaction(store.owner, async db => {
+          await db.query(`SET LOCAL ROLE ${role}`);
+          expect((await db.query("SELECT public.catalog_publication_activation_readiness($1,$2) AS value", [[subject.facts.code], digest])).rows[0].value)
+            .toMatchObject({ kind: "batch", value: { priceContext: { priceListId: priceList },
+              items: [{ taxClassKey: null, priceReasons: ["base_price_amount_kind_invalid"] }] } });
+          for (const call of ["catalog_publication_readiness_snapshot(NULL,NULL,NULL)", "catalog_publication_price_reasons(NULL,NULL)",
+            "catalog_publication_target_price_verdict(NULL,NULL)"]) {
+            await db.query("SAVEPOINT private_read");
+            await expect(db.query(`SELECT public.${call}`)).rejects.toMatchObject({ code: "42501" });
+            await db.query("ROLLBACK TO SAVEPOINT private_read");
+          }
+        });
+      }
+    }
+  }, { legacyServiceRole: true });
 }, postgresSetupTimeoutMs);

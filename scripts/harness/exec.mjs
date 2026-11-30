@@ -1,13 +1,43 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { env as processEnvironment, platform as processPlatform } from 'node:process';
+import {
+  env as processEnvironment,
+  execPath as processExecPath,
+  platform as processPlatform,
+  version as processVersion,
+} from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 export const DARWIN_PREFERRED_PATH_PREFIXES = [
   '/opt/homebrew/opt/node@24/bin',
   '/opt/homebrew/bin',
 ];
+
+const ROOT_PACKAGE_JSON = fileURLToPath(new URL('../../package.json', import.meta.url));
+
+/** Reads `engines.node` from the root package.json; null when unavailable. */
+export function readEnginesNodeRange(packageJsonPath = ROOT_PACKAGE_JSON) {
+  try {
+    const range = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'))?.engines?.node;
+    return typeof range === 'string' ? range : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True only for the single supported shape: `engines.node` is `N.x` and the
+ * running Node is a plain release `vN.M.P` of major N. Any other range shape,
+ * a prerelease or build suffix, or a missing range is false, so the caller
+ * keeps the Homebrew-first ordering.
+ */
+function runningNodeMatchesEngines(version, range) {
+  if (typeof range !== 'string') return false;
+  const wanted = /^(0|[1-9]\d*)\.x$/.exec(range);
+  const actual = /^v?(0|[1-9]\d*)\.\d+\.\d+$/.exec(String(version ?? ''));
+  return Boolean(wanted && actual && wanted[1] === actual[1]);
+}
 
 function resolveCanonicalPath(filePath) {
   try {
@@ -34,7 +64,11 @@ export function isDirectCliInvocation(metaUrl, argv1) {
 
 /**
  * Normalizes PATH without duplicating entries. On macOS, prepends existing
- * Homebrew Node 24 / Homebrew bin directories when present on disk.
+ * Homebrew Node 24 / Homebrew bin directories when present on disk, so a
+ * caller whose PATH starts with an older Node still runs workers on Node 24.
+ * When the running Node already satisfies the root `engines.node` range, its
+ * own directory goes first, ahead of those prefixes, so workers keep the
+ * caller's selected patch version.
  */
 export function normalizePath(
   existingPath = processEnvironment.PATH ?? '',
@@ -44,6 +78,9 @@ export function normalizePath(
     platform = processPlatform,
     delimiter = path.delimiter,
     existsSync = fs.existsSync,
+    execPath = processExecPath,
+    nodeVersion = processVersion,
+    enginesNode = readEnginesNodeRange(),
   } = options;
 
   const parts = String(existingPath ?? '')
@@ -61,6 +98,14 @@ export function normalizePath(
           }
         })
       : [];
+
+  const activeNodeDir =
+    platform === 'darwin' && execPath && runningNodeMatchesEngines(nodeVersion, enginesNode)
+      ? path.dirname(execPath)
+      : null;
+  if (activeNodeDir) {
+    prefixes.unshift(activeNodeDir);
+  }
 
   const seen = new Set();
   const ordered = [];

@@ -523,7 +523,10 @@ describe("complete public CI", () => {
   it("keeps lint fatal after installation and never filters the diagnostic root command", () => {
     const typecheck = workflowJob("typecheck");
     expect(workflowCommands(workflowJob("reuse-gate"))).toEqual(["node scripts/public-ci-reuse.mjs"]);
-    expect(workflowCommands(workflowJob("scope-gate"))).toEqual(["node scripts/ci-test-scope.mjs --workflow-outputs"]);
+    expect(workflowCommands(workflowJob("scope-gate"))).toEqual([
+      "node scripts/ci-test-scope.mjs --workflow-outputs",
+      'node scripts/public-ci-reuse.mjs --write-pr-tree "$RUNNER_TEMP/pr-tested-tree.json"',
+    ]);
     expect(workflowJob("scope-gate")).not.toContain("npm ci");
     expect(workflowJob("scope-gate")).toContain("          fetch-depth: 0\n");
     expect(workflowJob("scope-gate")).toContain("          package-manager-cache: false\n");
@@ -873,13 +876,18 @@ describe("what the workflow may not contain", () => {
 });
 
 describe("the workflow stays in step with what it claims to run", () => {
-  it("allows only expensive main-push work to reuse exact-commit group proof", () => {
+  it("allows only expensive main-push and exact-tree merge-group work to reuse verified proof", () => {
     const gate = workflowJob("reuse-gate");
-    expect(gate).toContain("    if: ${{ github.event.repository.private == false && github.event_name == 'push' }}\n");
+    expect(gate).toContain("    if: ${{ github.event.repository.private == false && (github.event_name == 'push' || github.event_name == 'merge_group') }}\n");
     expect(gate).toContain("    outputs:\n      reuse: ${{ steps.reused.outputs.reuse }}\n");
     expect(gate).toContain("id: reused\n");
     expect(gate).toContain("run: node scripts/public-ci-reuse.mjs\n");
-    expect(workflow.match(/node scripts\/public-ci-reuse\.mjs/gu)).toHaveLength(1);
+    expect(gate).toContain("fetch-depth: 0\n");
+    expect(gate).toContain("pull-requests: read\n");
+    const scopeGate = workflowJob("scope-gate");
+    expect(scopeGate).toContain("run: node scripts/public-ci-reuse.mjs --write-pr-tree \"$RUNNER_TEMP/pr-tested-tree.json\"\n");
+    expect(scopeGate).toContain("name: pr-tested-tree\n");
+    expect(workflow.match(/node scripts\/public-ci-reuse\.mjs/gu)).toHaveLength(2);
     const typecheck = workflowJob("typecheck");
     expect(typecheck).not.toContain("scripts/public-ci-reuse.mjs");
     const typecheckSteps = typecheck.split(/(?=^ {6}- )/mu).filter(step => step.startsWith("      - "));
@@ -937,7 +945,7 @@ describe("the workflow stays in step with what it claims to run", () => {
     expect(workflow).toContain(`  typecheck:\n    name: typecheck\n    needs: [reuse-gate]\n${reusePredicate}\n`);
     expect(workflow).toContain(`  install-pack:\n    name: install-pack\n    needs: [reuse-gate, scope-gate]\n${packPredicate}\n`);
     expect(workflow).toContain(`  pgtap:\n    name: pgtap\n    needs: [reuse-gate, scope-gate]\n${pgtapPredicate}\n`);
-    expect(workflow).toContain("  reuse-gate:\n    name: reuse-gate\n    if: ${{ github.event.repository.private == false && github.event_name == 'push' }}\n");
+    expect(workflow).toContain("  reuse-gate:\n    name: reuse-gate\n    if: ${{ github.event.repository.private == false && (github.event_name == 'push' || github.event_name == 'merge_group') }}\n");
     expect(workflow.replace("    name: dco", "    name: dco-renamed")).not.toContain(`  dco:\n    name: dco\n${predicate}\n`);
     expect(workflow.replace(predicate, `${predicate.slice(0, -3)} && false }}`)).not.toContain(`  dco:\n    name: dco\n${predicate}\n`);
   });
