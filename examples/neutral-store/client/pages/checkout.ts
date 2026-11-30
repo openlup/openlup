@@ -883,7 +883,9 @@ export function completionPage(context: PageContext): HTMLElement {
         execution=read.ok&&isRecord(read.value)?read.value:null;
         const admittedExecution = value.recoverable === true && value.recoveryKind !== 'recreate_expired'
           || isRecord(value.recreatedExecution) || execution?.continuationAvailable === true;
-        const shown = admittedExecution ? renderExecution({orderRef:value.latestOrderRef,token:credential.token},execution,keep) : null;
+        // The attempt a recovery payment started, without a method, is shown below with the recovery controls that settle it.
+        const recreatedAttempt = isRecord(value.recreatedExecution) && execution?.methodKey === null && execution.paymentBlocked !== true;
+        const shown = admittedExecution && !recreatedAttempt ? renderExecution({orderRef:value.latestOrderRef,token:credential.token},execution,keep) : null;
         if (shown) return shown;
       }
       if (!value.terminalStatus && isRecord(value.recreatedExecution) && value.recreatedExecution.state !== 'captured') return showStarted({...value.recreatedExecution,canTokenPay:execution?.canTokenPay===true}, keep);
