@@ -2,10 +2,14 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
-import { UPGRADE_PAGE_MAX_BYTES, addUpgradeIndexLink, assembleUpgradePage, assertReleaseNotePackagedContent, assertSimulatedUpgradePage, collectApiSurfaceSummary, collectSettingsDelta, extractDeclarationSymbolName, formatReleaseDocumentation, listReleaseDocumentation, previousCoreTag, renderUpgradePage, summarizeApiDiff, summarizeSemanticApiDiff, upgradePagePath } from "./release-docs-pass.ts";
+import { addUpgradeIndexLink, assembleUpgradePage, assertReleaseNotePackagedContent, assertSimulatedUpgradePage, collectApiSurfaceSummary, collectSettingsDelta, extractDeclarationSymbolName, formatReleaseDocumentation, listReleaseDocumentation, previousCoreTag, renderUpgradePage, summarizeApiDiff, summarizeSemanticApiDiff, upgradePagePath } from "./release-docs-pass.ts";
 import { addReleaseSection } from "./release-bump.ts";
 import { isGuidePage, validateGuidePage } from "../oss-publication-policy.ts";
+import { DEFAULT_UPGRADE_BUDGET, coreGatesWithUpgradeBudget } from "./upgrade-budget-fixture.ts";
+// eslint-disable-next-line no-restricted-imports -- witness generated page paths against Core's pack class
+import { UPGRADE_VERSION_PAGE } from "../../packages/core/scripts/release-npm-checks.ts";
 // eslint-disable-next-line no-restricted-imports -- witness Core's installed docs:check path on the same rendered fixture
 import { assertDocumentationContract } from "../../packages/core/scripts/documentation-contract.ts";
 
@@ -16,6 +20,8 @@ const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const api = "packages/core/api/core.api.md", peer = "packages/core/api/peer.api.md", catalog = "config/openlup-publication-catalog.json";
 const guide = "packages/core/docs/guide/how-to/change.md", routed = "packages/core/docs/guide/reference/api.md";
+const coreGates = "packages/core/release-gates.json";
+const gatesJson = (gates?: Record<string, unknown>) => JSON.stringify(coreGatesWithUpgradeBudget(gates));
 
 function fixture(reports = { [api]: report("// API\nexport declare const oldName: string;\nexport declare const kept: string;\n") }) {
   const root = mkdtempSync(join(tmpdir(), "release-docs-pass-")); roots.push(root);
@@ -24,6 +30,7 @@ function fixture(reports = { [api]: report("// API\nexport declare const oldName
   const commit = () => { git("add", "."); git("commit", "-qm", "fixture"); };
   write("config/openlup-packages.json", JSON.stringify({ schemaVersion: 2, packages: ["core", "outbox"].map((name) => ({ name: `@openlup/${name}`, directory: `packages/${name}`, publish: true })), unreleased: [] }));
   write("packages/core/package.json", JSON.stringify({ name: "@openlup/core", version: "0.4.0" }));
+  write(coreGates, gatesJson());
   write("config/documentation-guide-allowlist.json", JSON.stringify({ schemaVersion: 1, terms: ["B2B"] }));
   write("config/doc-routing.json", JSON.stringify({ version: 2, surfaces: [
     { id: "api", when: "API declarations", paths: ["packages/*/api/*.api.md", routed], doc: "docs/platform/API.md", anchor: "#api" },
@@ -210,7 +217,7 @@ describe("upgrade page assembly", () => {
 
   it.each([false, true])("names declared subpaths with existing declarations (removal: %s)", (remove) => {
     const gates = "packages/core/release-gates.json";
-    const surface = (subpath?: string) => JSON.stringify({ packageSurface: {
+    const surface = (subpath?: string) => gatesJson({ packageSurface: {
       "./peer": { snapshot: "api/peer.api.md" }, ...(subpath ? { [subpath]: { snapshot: "api/core.api.md" } } : {}),
     } });
     const shared = declarationFile("shared", "export declare const shared: string;\n");
@@ -271,13 +278,13 @@ describe("upgrade page assembly", () => {
     const first = declarationFile("shared", "export type Value = string;\n");
     const gates = "packages/core/release-gates.json", stale = "packages/core/api/z-stale.api.md";
     const peerSurface = { "./peer": { snapshot: "api/peer.api.md" } };
-    const f = fixture({ [api]: first, [gates]: JSON.stringify({ packageSurface: { ".": { snapshot: "api/core.api.md" }, ...peerSurface } }) });
+    const f = fixture({ [api]: first, [gates]: gatesJson({ packageSurface: { ".": { snapshot: "api/core.api.md" }, ...peerSurface } }) });
     f.write(peer, declarationFile("shared", "export type Value = number;\n")); f.commit();
     const assemble = () => assembleUpgradePage({ root: f.root, version: "0.5.0", since: previousCoreTag(f.root), fragments: [] });
     expect(assemble).toThrow(
       `packages/core: ${api} and ${peer} have conflicting bodies for dist/shared.d.ts at HEAD; regenerate the API snapshots: run \`npm run api:update -w packages/core\`, commit the snapshot changes, then rerun release:bump.`,
     );
-    f.write(gates, JSON.stringify({ packageSurface: peerSurface }));
+    f.write(gates, gatesJson({ packageSurface: peerSurface }));
     f.write(stale, first); f.commit();
     expect(assemble).toThrow(
       `packages/core: ${api} and ${peer} and ${stale} have conflicting bodies for dist/shared.d.ts at HEAD; ` +
@@ -628,7 +635,7 @@ describe("shift-left simulated upgrade-page audit", () => {
     const manifest = JSON.parse(readFileSync(join(f.root, "packages/core/package.json"), "utf8"));
     f.write("packages/core/package.json", JSON.stringify({ ...manifest, version: "0.5.0" }));
     f.write(guide, "# Change\n");
-    f.write("packages/core/release-gates.json", '{"kind":"kernel"}');
+    f.write(coreGates, gatesJson({ kind: "kernel" }));
     f.write("packages/core/.gitignore", "/coverage/\n/dist/\n/node_modules/\n/release/\n");
     f.write("packages/core/CHANGELOG.md", addReleaseSection("packages/core/CHANGELOG.md", "## [Unreleased]\n\n", "0.5.0", fixtureTag,
       fragment === coreFragment ? [{ path: fragment, contents }] : []));
@@ -980,8 +987,8 @@ describe("shift-left simulated upgrade-page audit", () => {
     expect(() => assertSimulatedUpgradePage(f.root)).toThrow(`Fix: correct ${path}\nRecheck: npm run preflight -- --fast`);
   });
 
-  it("exposes a 160 KiB default byte cap and accepts a valid simulated upgrade page without writing files", () => {
-    expect(UPGRADE_PAGE_MAX_BYTES).toBe(160 * 1024);
+  it("reads the byte cap from Core's gates and accepts a valid simulated upgrade page without writing files", () => {
+    expect(JSON.parse(readFileSync(coreGates, "utf8")).pack.upgrade.maxPageBytes).toBe(160 * 1024);
     const f = fixture();
     f.write("packages/core/package.json", JSON.stringify({ name: "@openlup/core", version: "0.4.0" }));
     f.write("packages/core/changes/allowlisted.md", `- Documented ${allowlistedSubpath} contract update.\n`);
@@ -994,7 +1001,7 @@ describe("shift-left simulated upgrade-page audit", () => {
       version: "0.5.0",
       since: "openlup-core-v0.4.0",
       path: "packages/core/docs/guide/upgrade/v0-5-0.md",
-      maxBytes: UPGRADE_PAGE_MAX_BYTES,
+      maxBytes: DEFAULT_UPGRADE_BUDGET.maxPageBytes,
       prepared: false,
     });
     expect(audit!.bytes).toBe(Buffer.byteLength(audit!.text, "utf8"));
@@ -1021,6 +1028,64 @@ describe("shift-left simulated upgrade-page audit", () => {
     expect(() => assertSimulatedUpgradePage(f.root, { maxBytes: 512 })).toThrow(
       /simulated upgrade page packages\/core\/docs\/guide\/upgrade\/v0-5-0\.md \(in-memory since openlup-core-v0\.4\.0\) is \d+ bytes, exceeding the 512-byte cap/u,
     );
+  });
+
+  it("takes the page cap from pack.upgrade.maxPageBytes, and options.maxBytes still overrides it", () => {
+    const f = fixture();
+    f.write("packages/core/changes/huge.md", `- ${"x".repeat(2048)}\n`);
+    f.write(coreGates, gatesJson({ pack: { upgrade: { maxPageBytes: 1024 } } }));
+    f.commit();
+    expect(() => assertSimulatedUpgradePage(f.root)).toThrow(/is \d+ bytes, exceeding the 1024-byte cap/u);
+    f.write(coreGates, gatesJson()); f.commit();
+    expect(assertSimulatedUpgradePage(f.root)?.maxBytes).toBe(DEFAULT_UPGRADE_BUDGET.maxPageBytes);
+    expect(() => assertSimulatedUpgradePage(f.root, { maxBytes: 512 })).toThrow(/exceeding the 512-byte cap/u);
+  });
+
+  it.each(["1.5.0", "1.4.1", "2.0.0-rc.1"])("names the %s page with a path in Core's upgrade pack class", (version) => {
+    const path = upgradePagePath(version);
+    expect(path.slice("packages/core/".length)).toMatch(UPGRADE_VERSION_PAGE);
+    expect(path).not.toMatch(UPGRADE_VERSION_PAGE);
+    expect("docs/guide/upgrade/README.md").not.toMatch(UPGRADE_VERSION_PAGE);
+  });
+
+  it("projects committed versioned pages plus the candidate against pack.upgrade", () => {
+    const f = fixture();
+    const committed = ["v0-2-0", "v0-3-0", "v0-4-0"].map((name) => `packages/core/docs/guide/upgrade/${name}.md`);
+    for (const [index, path] of committed.entries()) f.write(path, `# Upgrading to 0.${index + 2}.0\n\n- ${"Release note. ".repeat(40)}\n`);
+    f.write("packages/core/docs/guide/upgrade/README.md", "# Upgrade procedure\n");
+    f.commit();
+    const audit = assertSimulatedUpgradePage(f.root)!;
+    const packed = gzipSync(Buffer.concat([...committed.map((path) => readFileSync(join(f.root, path))), Buffer.from(audit.text)])).length;
+    const budget = (upgrade: Record<string, number>) => { f.write(coreGates, gatesJson({ pack: { upgrade } })); f.commit(); };
+    budget({ maxPackedBytes: packed, maxFiles: 4 });
+    expect(() => assertSimulatedUpgradePage(f.root)).not.toThrow();
+    budget({ maxPackedBytes: packed - 1, maxFiles: 4 });
+    expect(() => assertSimulatedUpgradePage(f.root)).toThrow(
+      `simulated upgrade page ${audit.path} (in-memory since openlup-core-v0.4.0): the upgrade pages would pack ${packed} bytes against cap ${packed - 1}. `
+      + "Fix: trim the candidate page or raise `pack.upgrade` in a reviewed PR. Recheck: `npm run preflight -- --fast`",
+    );
+    budget({ maxPackedBytes: packed, maxFiles: 3 });
+    expect(() => assertSimulatedUpgradePage(f.root)).toThrow("the upgrade pages would pack 4 files against cap 3.");
+    // options.maxBytes overrides only the page cap; the projection still runs.
+    expect(() => assertSimulatedUpgradePage(f.root, { maxBytes: 1_000_000 })).toThrow("the upgrade pages would pack 4 files against cap 3.");
+  });
+
+  it.each([
+    { name: "missing", gates: undefined },
+    { name: "unparseable", gates: "{" },
+    { name: "kernel-only", gates: '{"kind":"kernel"}' },
+    { name: "incomplete", gates: JSON.stringify({ pack: { upgrade: { maxPackedBytes: 1, maxFiles: 1 } } }) },
+  ])("refuses a $name Core gates file without a valid pack.upgrade", ({ gates }) => {
+    const f = fixture();
+    if (gates === undefined) f.git("rm", "-q", coreGates);
+    else f.write(coreGates, gates);
+    f.commit();
+    const refusal = "upgrade page budget missing: packages/core/release-gates.json has no pack.upgrade. "
+      + "Fix: add pack.upgrade { maxPackedBytes, maxFiles, maxPageBytes }. Recheck: npm run preflight -- --fast";
+    expect(() => assertSimulatedUpgradePage(f.root)).toThrow(refusal);
+    expect(() => assertSimulatedUpgradePage(f.root, { maxBytes: 1_000_000 })).toThrow(refusal);
+    f.write(coreGates, gatesJson()); f.commit();
+    expect(assertSimulatedUpgradePage(f.root)).not.toBeNull();
   });
 
   it("admits an exact addition summary for an approved adapter report", () => {
