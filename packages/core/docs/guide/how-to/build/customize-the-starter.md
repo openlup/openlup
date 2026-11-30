@@ -16,6 +16,10 @@ The database-login, project-record, and lifecycle settings steps in this
 guide apply to starters extracted from this release or later. For the 1.1.0
 demo store, follow its README.
 
+In a starter extracted from this release or later, `./lifecycle origin` prints
+the starter version the store was extracted from, read from
+`.starter-origin.json`. An upgraded store still reports its extraction version.
+
 For the historical **0.43.0 starter recipe** below, use Node 24, npm 11.19.0,
 Git, curl and tar. Start in a directory with no application named `my-store`.
 The extractor refuses a nonempty destination.

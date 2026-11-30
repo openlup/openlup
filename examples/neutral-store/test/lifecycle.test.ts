@@ -4,7 +4,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -1420,4 +1420,183 @@ test('T7 row 11: ./lifecycle browser with selection flags never reads the proof 
     assert.match(result.stderr, /starter_database_browser_command_failed/u);
     assert.equal(io(), 'npx\n');
   } finally { rmSync(app, { recursive: true, force: true }); }
+});
+
+/** A copy of the lifecycle command under .context, with `docker` and `npx` stubs that record every call. */
+function originApplication() {
+  const scratch = join(root, '.context');
+  mkdirSync(scratch, { recursive: true });
+  const app = mkdtempSync(join(scratch, 'origin-'));
+  for (const path of ['lifecycle', 'lifecycle.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs', 'host/healthcheck.ts',
+    'host/runtime-database.ts', 'installation/refusals.ts', 'shared/refusals.ts', 'shared/seed-physical.ts', 'shared/action-path.ts']) {
+    mkdirSync(join(app, path, '..'), { recursive: true });
+    cpSync(join(root, path), join(app, path));
+  }
+  writeFileSync(join(app, 'package.json'), '{"type":"module"}');
+  for (const tool of ['docker', 'npx']) writeFileSync(join(app, tool), `#!/bin/sh\nprintf "${tool}\\n" >> io\nexit 70\n`, { mode: 0o755 });
+  writeFileSync(join(app, 'io'), '');
+  const env = { ...processEnv, PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
+  const record = join(app, '.starter-origin.json');
+  const plant = (value: unknown) => writeFileSync(record, typeof value === 'string' ? value : JSON.stringify(value, null, 2) + '\n');
+  const invoke = (...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', 'origin', ...args], { cwd: app, env, encoding: 'utf8', timeout: 30_000 });
+  return { app, record, plant, invoke, io: () => readFileSync(join(app, 'io'), 'utf8') };
+}
+const originOutput = (starterVersion: string | null, mode: string, sourceRevision: string | null) =>
+  JSON.stringify({ schemaVersion: 1, starterVersion, mode, sourceRevision, record: '.starter-origin.json' }) + '\n';
+const originRefusal = /^(starter_[a-z_]+)\nObserved: .+\nCause: .+\nFix: .+\nRecheck: Run `\.\/lifecycle origin`\.\n$/u;
+const originRevision = '6facc3e72441ade5813397f65ac7edbe34fd1d0f';
+const releasedRecord = (mode: string, setVersion = '1.4.0') => ({ schemaVersion: 2, mode, setVersion, sourceRevision: originRevision,
+  sourceRevisionVerification: 'supplied', lockfileSha256: 'a'.repeat(64), contentSha256: 'b'.repeat(64) });
+function assertOriginRefused(result: { status: number | null; stdout: string; stderr: string }, code: string, io: string) {
+  assert.equal(result.status, 2, result.stderr);
+  assert.equal(result.stdout, '');
+  assert.equal(originRefusal.exec(result.stderr)?.[1], code, result.stderr);
+  assert.equal(io, '');
+}
+
+test('origin O1 and O3: a released, reconstructed or candidate record, or schema 1 with a semver setVersion, names its starter', () => {
+  const { app, plant, invoke, io } = originApplication();
+  try {
+    for (const mode of ['released', 'reconstructed', 'candidate']) {
+      plant({ ...releasedRecord(mode, '0.43.0'), ...(mode === 'reconstructed' ? { reason: 'Earlier extractor' } : {}) });
+      const result = invoke();
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, originOutput('0.43.0', mode, originRevision));
+      assert.equal(result.stderr, '');
+    }
+    plant({ schemaVersion: 1, kind: 'released', setVersion: '1.1.0', sourceRevision: originRevision });
+    const legacy = invoke();
+    assert.equal(legacy.status, 0, legacy.stderr);
+    assert.equal(legacy.stdout, originOutput('1.1.0', 'released', originRevision));
+    assert.equal(io(), '');
+  } finally { rmSync(app, { recursive: true, force: true }); }
+});
+
+test('origin O2: a local candidate record prints a null starter version and revision', () => {
+  const { app, plant, invoke, io } = originApplication();
+  try {
+    plant({ schemaVersion: 1, kind: 'local-candidate', setVersion: null, sourceRevision: null });
+    const result = invoke();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, originOutput(null, 'local-candidate', null));
+    assert.equal(io(), '');
+  } finally { rmSync(app, { recursive: true, force: true }); }
+});
+
+test('origin O4: a store without the record is refused as missing', () => {
+  const { app, invoke, io } = originApplication();
+  try {
+    const result = invoke();
+    assertOriginRefused(result, 'starter_origin_missing', io());
+    assert.match(result.stderr, /\nFix: .*extract\.mjs.*\.starter-origin\.json/u);
+  } finally { rmSync(app, { recursive: true, force: true }); }
+});
+
+test('origin O5: a directory, a dangling link or an unreadable record is refused as unreadable', () => {
+  const { app, record, plant, invoke, io } = originApplication();
+  try {
+    mkdirSync(record);
+    assertOriginRefused(invoke(), 'starter_origin_unreadable', io());
+    rmSync(record, { recursive: true });
+    symlinkSync(join(app, 'no-such-record.json'), record);
+    assertOriginRefused(invoke(), 'starter_origin_unreadable', io());
+    rmSync(record);
+    if (process.getuid?.() !== 0) {
+      plant(releasedRecord('released'));
+      chmodSync(record, 0o000);
+      assertOriginRefused(invoke(), 'starter_origin_unreadable', io());
+      chmodSync(record, 0o644);
+    }
+  } finally { rmSync(app, { recursive: true, force: true }); }
+});
+
+test('origin O6: a record that is not JSON, not an object, or has a field of the wrong type is refused as invalid', () => {
+  const { app, plant, invoke, io } = originApplication();
+  try {
+    const local = { schemaVersion: 1, kind: 'local-candidate', setVersion: null, sourceRevision: null };
+    for (const value of ['not json', '', 'null', '[]', '"1.4.0"', '2',
+      { ...releasedRecord('released'), setVersion: 140 }, { ...releasedRecord('released'), setVersion: null },
+      { ...releasedRecord('released'), setVersion: '1.4' }, { ...releasedRecord('released'), mode: 'local-candidate' },
+      { ...releasedRecord('released'), mode: undefined }, { ...releasedRecord('released'), sourceRevision: null },
+      { ...releasedRecord('released'), sourceRevision: 'main' },
+      { ...local, kind: null }, { ...local, kind: '' }, { ...local, setVersion: undefined }, { ...local, setVersion: 'latest' },
+      { ...local, sourceRevision: 7 }]) {
+      plant(value);
+      assertOriginRefused(invoke(), 'starter_origin_invalid', io());
+    }
+  } finally { rmSync(app, { recursive: true, force: true }); }
+});
+
+test('origin O7: a record without schemaVersion 1 or 2 is refused as unsupported', () => {
+  const { app, plant, invoke, io } = originApplication();
+  try {
+    const { schemaVersion: _, ...unversioned } = releasedRecord('released');
+    for (const schemaVersion of [undefined, 0, 3, '2', null, 2.5]) {
+      plant({ ...unversioned, ...(schemaVersion === undefined ? {} : { schemaVersion }) });
+      assertOriginRefused(invoke(), 'starter_origin_unsupported', io());
+    }
+  } finally { rmSync(app, { recursive: true, force: true }); }
+});
+
+test('origin O8: any argument is refused with starter_argument_unknown before the record is read', () => {
+  const { app, record, plant, invoke, io } = originApplication();
+  try {
+    plant(releasedRecord('released'));
+    for (const args of [['--json'], ['extra'], ['--configuration', 'coffee'], ['']]) {
+      const result = invoke(...args);
+      assertOriginRefused(result, 'starter_argument_unknown', io());
+      assert.match(result.stderr, /\nObserved: The lifecycle command received an unsupported option\.\n/u);
+    }
+    rmSync(record);
+    assertOriginRefused(invoke('--json'), 'starter_argument_unknown', io());
+  } finally { rmSync(app, { recursive: true, force: true }); }
+});
+
+test('origin O9 (harm): a valid record with extra fields prints only the output fields', () => {
+  const { app, plant, invoke, io } = originApplication();
+  try {
+    plant({ ...releasedRecord('candidate'), verificationSource: 'candidate, local digest-verified', laterField: { nested: true } });
+    const result = invoke();
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(Object.keys(oneLine(result.stdout)), ['schemaVersion', 'starterVersion', 'mode', 'sourceRevision', 'record']);
+    assert.equal(result.stdout, originOutput('1.4.0', 'candidate', originRevision));
+    assert.equal(io(), '');
+  } finally { rmSync(app, { recursive: true, force: true }); }
+});
+
+test('origin O4 and O9 on real layouts: the source checkout has no record, and a store reads the record extraction wrote', () => {
+  const env = { PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
+  const origin = (cwd: string) => spawnSync('./lifecycle', ['origin'], { cwd, env, encoding: 'utf8', timeout: 30_000 });
+  const expected = (record: Record<string, unknown>) => originOutput(record.setVersion as string | null,
+    (record.schemaVersion === 2 ? record.mode : record.kind) as string, record.sourceRevision as string | null);
+  if (existsSync(join(root, '.starter-origin.json'))) {
+    const result = origin(root);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, expected(JSON.parse(readFileSync(join(root, '.starter-origin.json'), 'utf8'))));
+    return;
+  }
+  assertOriginRefused(origin(root), 'starter_origin_missing', '');
+  const scratch = join(root, '.context');
+  mkdirSync(scratch, { recursive: true });
+  const target = join(mkdtempSync(join(scratch, 'origin-extract-')), 'store');
+  try {
+    execFileSync(process.execPath, ['extract.mjs', target], { cwd: root, stdio: 'pipe' });
+    const written = JSON.parse(readFileSync(join(target, '.starter-origin.json'), 'utf8'));
+    const result = origin(target);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, expected(written));
+    writeFileSync(join(target, '.starter-origin.json'), JSON.stringify({ ...written, laterField: 'ignored' }));
+    assert.equal(origin(target).stdout, expected(written));
+  } finally { rmSync(dirname(target), { recursive: true, force: true }); }
+});
+
+test('origin refusals are listed by ./lifecycle refusals with cause, fix and recheck', () => {
+  const listed = spawnSync('./lifecycle', ['refusals', '--json'], { cwd: root, encoding: 'utf8', env: { PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) } });
+  assert.equal(listed.status, 0, listed.stderr);
+  const table = oneLine(listed.stdout);
+  for (const code of ['starter_origin_invalid', 'starter_origin_missing', 'starter_origin_unreadable', 'starter_origin_unsupported']) {
+    const { cause, fix, recheck } = table[code] ?? {};
+    assert.ok(cause && fix, code);
+    assert.equal(recheck, 'Run `./lifecycle origin`.', code);
+  }
 });
