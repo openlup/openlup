@@ -421,7 +421,8 @@ jobs:
             || { echo "::error::ripgrep 16.0.0 archive SHA-256 does not match the pinned checksum; refusing to use it"; exit 1; }
           tar -xzf "$archive" -C "$install_dir" --strip-components=1 ripgrep-16.0.0-x86_64-unknown-linux-musl/rg
           rg_version="$("$install_dir/rg" --version | head -n 1)"
-          test "$rg_version" = "ripgrep 16.0.0" || { echo "::error::extracted rg reports '$rg_version', not ripgrep 16.0.0; refusing to use it"; exit 1; }
+          rg_version_pattern='^ripgrep 16\.0\.0( \(rev [0-9a-f]+\))?$'
+          [[ "$rg_version" =~ $rg_version_pattern ]] || { echo "::error::extracted rg reports '$rg_version', not ripgrep 16.0.0 with an optional (rev <hex>) suffix; refusing to use it"; exit 1; }
           echo "$install_dir" >> "$GITHUB_PATH"
       - name: Lookup matrix against an empty consumer
         run: |

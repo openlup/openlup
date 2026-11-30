@@ -739,7 +739,7 @@ describe("complete public CI", () => {
     expect(matrix).not.toMatch(/packages:check|required-package-gates/u);
     expect(matrix).toContain('node scripts/agent-context/evaluate.mjs "$consumer"');
     expect(matrix).toContain("npm install --offline --registry=http://127.0.0.1:9 ");
-    // The only download outside npm is the pinned ripgrep asset, refused before use unless its SHA-256 matches, mirroring gitleaks.
+    // The only download outside npm is the pinned ripgrep asset, fetched anonymously with no token and refused before use unless its SHA-256 matches.
     const ripgrepUrl = "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz";
     const [beforeRipgrep, ripgrepTail] = matrix.split("      - name: Install checksum-verified ripgrep 16.0.0\n        run: |\n");
     const ripgrepStep = ripgrepTail?.split("\n      - name: ")[0] ?? "";
@@ -750,8 +750,27 @@ describe("complete public CI", () => {
     expect(ripgrepStep).toContain(`curl --proto '=https' --tlsv1.2 --fail --retry 3 --retry-all-errors --silent --show-error --location --output "$archive" \\\n            ${ripgrepUrl}\n`);
     expect(ripgrepStep).toContain('echo "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0  $archive" | sha256sum --check --strict \\\n            || { echo "::error::');
     expect(ripgrepStep.indexOf("sha256sum --check --strict")).toBeLessThan(ripgrepStep.indexOf("tar -xzf"));
-    const versionCheck = 'test "$rg_version" = "ripgrep 16.0.0" || { echo "::error::';
+    // Release binaries print "ripgrep 16.0.0 (rev <hex>)"; the step runs in GitHub's default bash, so it uses a bash regex.
+    const versionCheck = "rg_version_pattern='^ripgrep 16\\.0\\.0( \\(rev [0-9a-f]+\\))?$'\n          [[ \"$rg_version\" =~ $rg_version_pattern ]] || { echo \"::error::";
     expect(ripgrepStep).toContain('rg_version="$("$install_dir/rg" --version | head -n 1)"\n          ' + versionCheck);
+    expect(matrix).not.toMatch(/\n {6}shell:/u);
+    // Every refusal in the step stops it: the architecture, checksum and version checks each end in exit 1.
+    const ripgrepLines = ripgrepStep.split("\n");
+    const failBranches = [
+      ripgrepLines.find((line) => line.startsWith('          test "$(uname -m)" = "x86_64" || {')),
+      ripgrepLines[ripgrepLines.findIndex((line) => line.includes("sha256sum --check --strict")) + 1],
+      ripgrepLines.find((line) => line.startsWith('          [[ "$rg_version" =~ $rg_version_pattern ]] || {')),
+    ];
+    for (const branch of failBranches) expect(branch).toMatch(/\|\| \{ echo "::error::[^"]+"; exit 1; \}$/u);
+    const versionSnippet = ripgrepLines.filter((line) => line.startsWith("          rg_version_pattern=") || line.startsWith('          [[ "$rg_version" =~ ')).join("\n");
+    const acceptsVersion = (line: string) => spawnSync("bash", ["-e", "-c", `rg_version="$SAMPLE"\n${versionSnippet}\necho accepted`], { env: { ...process.env, SAMPLE: line }, encoding: "utf8", timeout: 10_000 });
+    for (const line of ["ripgrep 16.0.0", "ripgrep 16.0.0 (rev 4649aa9700)"]) expect(acceptsVersion(line)).toMatchObject({ status: 0, stdout: "accepted\n" });
+    for (const line of ["ripgrep 16.0.01", "ripgrep 16.0.0-beta", "ripgrep 16.0.0 (rev )", "ripgrep 16.0.0 (rev xyz)", "ripgrep 16.0.0 (rev 4649aa9700) ", "ripgrep 15.1.0", ""]) {
+      const result = acceptsVersion(line);
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain("::error::extracted rg reports");
+      expect(result.stdout).not.toContain("accepted");
+    }
     expect(ripgrepStep.indexOf("tar -xzf")).toBeLessThan(ripgrepStep.indexOf(versionCheck));
     expect(ripgrepStep.indexOf(versionCheck)).toBeLessThan(ripgrepStep.indexOf('>> "$GITHUB_PATH"'));
     expect(ripgrepStep.match(/curl /gu)).toHaveLength(1);

@@ -366,7 +366,8 @@ hermetic: read-only permissions, no secrets, and no network after `npm ci`
 except one pinned release asset. The runner image has no `rg`, so the job
 downloads the ripgrep 16.0.0 x86_64 musl archive, refuses it unless its SHA-256
 matches the checksum pinned in the workflow and the extracted `rg` reports
-`ripgrep 16.0.0`, and puts that `rg` on `PATH`. It
+ripgrep 16.0.0, optionally followed by the release build's git revision, and
+puts that `rg` on `PATH`. It
 uses the same pin-and-verify model as the `gitleaks` job, but fetches the public
 asset anonymously, with no token. It packs the set's one runtime dependency,
 `zod`, from the lockfile install and installs offline against an unreachable
