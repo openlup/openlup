@@ -11,10 +11,12 @@ import type { MandatoryNotificationControlReadiness } from "../../server/domains
 import { activeCustomerEmailFlowFlags } from "../../server/domains/communications/customerEmailFlowReadiness.js";
 import { readAccountingRuntimeConfig } from "../../server/domains/accounting/accountingRuntimeConfig.js";
 import type { DataGatewayPort } from "../../src/domains/platform-runtime/ports.js";
+import { authorizeCron } from "./authorizeCron.js";
 import {
   readOutboxHandlerGroupReadiness,
   type OutboxHandlerGroup,
 } from "./outboxHandlerGroupReadiness.js";
+import { safeMessage } from "./safeMessage.js";
 
 /** Query-only, provider-neutral delivery monitor; returns 503 for health and readiness breaches. */
 
@@ -118,15 +120,8 @@ export async function runEmailHealthWatchdogCron(
   now: () => number = () => Date.now(),
   nativeHealth?: () => Promise<Record<string,unknown>>,
 ): Promise<{ status: number; body: Record<string, unknown> }> {
-  if (req.method !== "GET" && req.method !== "POST") {
-    return { status: 405, body: { ok: false, error: "method_not_allowed" } };
-  }
-  if (!env.CRON_SECRET) {
-    return { status: 503, body: { ok: false, error: "cron_secret_required" } };
-  }
-  if (bearerToken(req) !== env.CRON_SECRET) {
-    return { status: 401, body: { ok: false, error: "unauthorized" } };
-  }
+  const denied = authorizeCron(req, env);
+  if (denied) return denied;
   if (env.PLATFORM_BUNDLE === "node-postgres") {
     if(env.COMMERCE_EMAIL_HEALTH_WATCHDOG_ENABLED!=="true")return {status:200,body:{ok:true,skipped:true,reason:"email_health_watchdog_disabled"}};
     if(!nativeHealth)return {status:503,body:{ok:false,error:"native_health_binding_required"}};
@@ -226,14 +221,4 @@ export async function runEmailHealthWatchdogCron(
 
   // 503 on breach so Vercel marks the cron failed and surfaces it to ops.
   return { status: healthy ? 200 : 503, body };
-}
-
-function bearerToken(req: VercelRequest): string | null {
-  const auth = req.headers.authorization;
-  const header = Array.isArray(auth) ? auth[0] : auth;
-  return header?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim() ?? null;
-}
-
-function safeMessage(error: unknown): string {
-  return (error instanceof Error ? error.message : String(error)).slice(0, 180);
 }

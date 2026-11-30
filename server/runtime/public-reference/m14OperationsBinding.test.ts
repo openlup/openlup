@@ -79,12 +79,12 @@ describe("portable operations reference default", () => {
       const malformedCanary = `${canary}-malformed`;
       const beforeMalformed = preflightAuthorize.mock.calls.length;
       const malformed = await httpRead(origin, "/api/bff/admin/platform/alerts", { cookie: malformedCookie, "x-request-id": malformedCanary });
-      expect(malformed.status).toBe(503);
+      expect(malformed.status).toBe(401);
       expect(malformed.headers["x-request-id"]).toBe(malformedCanary);
-      expect(malformed.body).toMatchObject({ ok: false, error: { code: "UPSTREAM_UNAVAILABLE" }, meta: { requestId: malformedCanary } });
+      expect(malformed.body).toMatchObject({ ok: false, error: { code: "UNAUTHORIZED" }, meta: { requestId: malformedCanary } });
       expect(preflightAuthorize).toHaveBeenCalledTimes(beforeMalformed);
       expect(logs().filter(row => row.request_id === malformedCanary)).toEqual([
-        expect.objectContaining({ route: "/api/bff/admin/platform/alerts", status: 503, outcome: "error" }),
+        expect.objectContaining({ route: "/api/bff/admin/platform/alerts", status: 401 }),
       ]);
       expect(JSON.stringify([malformed, logs()])).not.toContain(malformedCookie);
       const beforeMethod = preflightAuthorize.mock.calls.length;

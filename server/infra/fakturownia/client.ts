@@ -6,7 +6,12 @@ import {
 export interface FakturowniaClientConfig {
   baseUrl: string;
   apiToken: string;
+  timeoutMs?: number;
 }
+
+const DEFAULT_TIMEOUT_MS = 15_000;
+const MAX_JSON_RESPONSE_BYTES = 1 * 1024 * 1024;
+const MAX_BINARY_RESPONSE_BYTES = 5 * 1024 * 1024;
 
 export interface FakturowniaClient {
   createInvoice(payload: Record<string, unknown>): Promise<FakturowniaInvoiceResult>;
@@ -152,6 +157,7 @@ async function requestBinary(
     accept: string;
     fallbackContentType: string;
     query?: Record<string, string>;
+    signal?: AbortSignal;
   },
 ): Promise<FakturowniaPdfResult> {
   const url = new URL(path, config.baseUrl);
@@ -159,15 +165,37 @@ async function requestBinary(
   for (const [key, value] of Object.entries(options.query ?? {})) {
     url.searchParams.set(key, value);
   }
-  const response = await fetchImpl(url, {
-    method: "GET",
-    headers: { Accept: options.accept },
+  return withRequestTimeout(config.timeoutMs ?? DEFAULT_TIMEOUT_MS, options.signal, async (signal, isTimeout) => {
+    let response: Response;
+    try {
+      response = await fetchImpl(url, {
+        method: "GET",
+        redirect: "manual",
+        signal,
+        headers: { Accept: options.accept },
+      });
+    } catch (error) {
+      throw sanitizeTransportError("binary", error, config.apiToken, isTimeout());
+    }
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`accounting_binary_redirect_refused:${response.status}`);
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`fakturownia_binary_request_failed:${response.status}`);
+    }
+    let content: Buffer;
+    try {
+      content = await readBoundedBytes(response, signal, MAX_BINARY_RESPONSE_BYTES);
+    } catch (error) {
+      throw sanitizeTransportError("binary", error, config.apiToken, isTimeout());
+    }
+    return {
+      content,
+      contentType: response.headers?.get("content-type") ?? options.fallbackContentType,
+    };
   });
-  if (!response.ok) throw new Error(`fakturownia_binary_request_failed:${response.status}`);
-  return {
-    content: Buffer.from(await response.arrayBuffer()),
-    contentType: response.headers.get("content-type") ?? options.fallbackContentType,
-  };
 }
 
 async function requestJson(
@@ -181,19 +209,188 @@ async function requestJson(
   if ((init.method ?? "GET").toUpperCase() === "GET" || options.apiTokenInQuery) {
     url.searchParams.set("api_token", config.apiToken);
   }
-  const response = await fetchImpl(url, {
-    ...init,
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      ...(init.headers ?? {}),
-    },
+  return withRequestTimeout(config.timeoutMs ?? DEFAULT_TIMEOUT_MS, init.signal ?? undefined, async (signal, isTimeout) => {
+    let response: Response;
+    try {
+      response = await fetchImpl(url, {
+        ...init,
+        redirect: "manual",
+        signal,
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          ...(init.headers ?? {}),
+        },
+      });
+    } catch (error) {
+      throw sanitizeTransportError("json", error, config.apiToken, isTimeout());
+    }
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`accounting_redirect_refused:${response.status}`);
+    }
+    let text: string;
+    try {
+      text = await readBoundedText(response, signal, MAX_JSON_RESPONSE_BYTES);
+    } catch (error) {
+      if (!response.ok && !isTimeout()) {
+        throw new Error(`fakturownia_request_failed:${response.status}:`);
+      }
+      throw sanitizeTransportError("json", error, config.apiToken, isTimeout());
+    }
+    if (!response.ok) {
+      throw new Error(`fakturownia_request_failed:${response.status}:${sanitizeProviderErrorText(text, config.apiToken)}`);
+    }
+    if (!text) return {};
+    try {
+      return JSON.parse(text);
+    } catch (error) {
+      throw sanitizeTransportError("json", error, config.apiToken, isTimeout());
+    }
   });
-  const text = await response.text();
-  if (!response.ok) {
-    throw new Error(`fakturownia_request_failed:${response.status}:${sanitizeProviderErrorText(text)}`);
+}
+
+class ResponseBodyTooLargeError extends Error {
+  constructor() {
+    super("response_body_too_large");
+    this.name = "ResponseBodyTooLargeError";
   }
-  return text ? JSON.parse(text) : {};
+}
+
+async function withRequestTimeout<T>(
+  timeoutMs: number,
+  callerSignal: AbortSignal | undefined,
+  fn: (signal: AbortSignal, isTimeout: () => boolean) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error("request_timeout"));
+  }, timeoutMs);
+
+  let onCallerAbort: (() => void) | undefined;
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason);
+    } else {
+      onCallerAbort = () => controller.abort(callerSignal.reason);
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+  }
+
+  try {
+    return await fn(controller.signal, () => timedOut);
+  } finally {
+    clearTimeout(timeout);
+    if (callerSignal && onCallerAbort) {
+      callerSignal.removeEventListener("abort", onCallerAbort);
+    }
+  }
+}
+
+async function readBoundedBytes(response: Response, signal: AbortSignal, maxBytes: number): Promise<Buffer> {
+  signal.throwIfAborted();
+  checkContentLength(response, maxBytes);
+  const body = response.body;
+  if (body == null) {
+    const buffer = await raceAbort(response.arrayBuffer(), signal);
+    if (buffer.byteLength > maxBytes) throw new ResponseBodyTooLargeError();
+    return Buffer.from(buffer);
+  }
+  return readStreamBounded(body, signal, maxBytes);
+}
+
+async function readBoundedText(response: Response, signal: AbortSignal, maxBytes: number): Promise<string> {
+  signal.throwIfAborted();
+  checkContentLength(response, maxBytes);
+  const body = response.body;
+  if (body == null) {
+    const text = await raceAbort(response.text(), signal);
+    if (Buffer.byteLength(text, "utf8") > maxBytes) throw new ResponseBodyTooLargeError();
+    return text;
+  }
+  const bytes = await readStreamBounded(body, signal, maxBytes);
+  return bytes.toString("utf8");
+}
+
+function checkContentLength(response: Response, maxBytes: number): void {
+  const contentLength = response.headers?.get("content-length") ?? null;
+  if (contentLength !== null && /^\d+$/u.test(contentLength.trim()) && Number(contentLength.trim()) > maxBytes) {
+    void response.body?.cancel().catch(() => {});
+    throw new ResponseBodyTooLargeError();
+  }
+}
+
+async function readStreamBounded(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+  maxBytes: number,
+): Promise<Buffer> {
+  const reader = body.getReader();
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    const fail = () => {
+      reject(signal.reason ?? new Error("response_body_aborted"));
+      void reader.cancel().catch(() => {});
+    };
+    if (signal.aborted) {
+      fail();
+      return;
+    }
+    onAbort = fail;
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  aborted.catch(() => {});
+  try {
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    for (;;) {
+      const chunk = await Promise.race([reader.read(), aborted]);
+      signal.throwIfAborted();
+      if (chunk.done) break;
+      totalBytes += chunk.value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new ResponseBodyTooLargeError();
+      }
+      chunks.push(chunk.value);
+    }
+    return Buffer.concat(chunks, totalBytes);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+    try { reader.releaseLock(); } catch { /* stream already cancelled or locked */ }
+  }
+}
+
+async function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(signal.reason ?? new Error("response_body_aborted"));
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  aborted.catch(() => {});
+  try {
+    const value = await Promise.race([promise, aborted]);
+    signal.throwIfAborted();
+    return value;
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
+function sanitizeTransportError(
+  kind: "binary" | "json",
+  error: unknown,
+  apiToken: string,
+  timedOut: boolean,
+): Error {
+  const prefix = kind === "binary" ? "accounting_binary" : "accounting";
+  if (timedOut) return new Error(`${prefix}_request_timeout`);
+  if (error instanceof ResponseBodyTooLargeError) return new Error(`${prefix}_response_too_large`);
+  const rawMessage = error instanceof Error ? error.message : String(error ?? "unknown");
+  return new Error(`${prefix}_transport_failed:${sanitizeProviderErrorText(rawMessage, apiToken)}`);
 }
 
 function withApiToken(payload: Record<string, unknown>, apiToken: string): Record<string, unknown> {
@@ -237,8 +434,16 @@ function sanitizeProviderResponse(input: Record<string, unknown>): Record<string
   return Object.fromEntries(Object.entries(input).filter(([key]) => !blocked.has(key)));
 }
 
-function sanitizeProviderErrorText(value: string): string {
-  return value
+function sanitizeProviderErrorText(value: string, apiToken?: string): string {
+  let sanitized = value;
+  if (apiToken) {
+    sanitized = sanitized.split(apiToken).join("[redacted]");
+    const encodedToken = encodeURIComponent(apiToken);
+    if (encodedToken !== apiToken) {
+      sanitized = sanitized.split(encodedToken).join("[redacted]");
+    }
+  }
+  return sanitized
     .replace(/api_token=[^"&\s]+/gi, "api_token=[redacted]")
     .replace(/"api_token"\s*:\s*"[^"]+"/gi, "\"api_token\":\"[redacted]\"")
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[redacted-email]")

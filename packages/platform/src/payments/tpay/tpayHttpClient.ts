@@ -76,6 +76,8 @@ interface OAuthToken {
 
 const TOKEN_REFRESH_SKEW_MS = 60_000;
 const DEFAULT_TPAY_TIMEOUT_MS = 10_000;
+const MAX_RESPONSE_BYTES = 1 * 1024 * 1024;
+const MAX_FAILURE_BODY_BYTES = 16_384;
 
 export function createTpayHttpClient({
   baseUrl,
@@ -109,12 +111,17 @@ export function createTpayHttpClient({
         const body = new URLSearchParams({ client_id: clientId, client_secret: clientSecret });
         // Always run the shared OAuth fetch with the client's full timeoutMs so a nearly-expired
         // caller (e.g. a 401 GET retry) never aborts /oauth/auth for fresh concurrent callers.
-        const response = await fetchWithTimeout(fetchImpl, `${normalizedBaseUrl}/oauth/auth`, {
+        const timed = await openFetchWithTimeout(fetchImpl, `${normalizedBaseUrl}/oauth/auth`, {
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: body.toString(),
         }, timeoutMs, "tpay_oauth_timeout");
-        const json = await readJson(response, "tpay_oauth_failed");
+        let json: Record<string, unknown>;
+        try {
+          json = await readJson(timed.response, "tpay_oauth_failed", timed.signal, "tpay_oauth_timeout");
+        } finally {
+          timed.release();
+        }
         const accessToken = readString(json, "access_token");
         const expiresIn = readNumber(json, "expires_in");
         const nextToken = { accessToken, expiresAtMs: now() + expiresIn * 1000 };
@@ -149,21 +156,27 @@ export function createTpayHttpClient({
         headers["Content-Type"] = "application/json";
         body = JSON.stringify(init.body);
       }
-      return fetchWithTimeout(fetchImpl, `${normalizedBaseUrl}${path}`, {
+      return openFetchWithTimeout(fetchImpl, `${normalizedBaseUrl}${path}`, {
         method,
         headers,
         body,
       }, remainingTimeoutMs(deadline, "tpay_request_timeout", now), "tpay_request_timeout");
     };
     const usedToken = await bearer(deadline);
-    let response = await send(usedToken);
-    if (response.status === 401) {
-      invalidateToken(usedToken);
-      if (method === "GET") {
-        response = await send(await bearer(deadline));
+    let timed = await send(usedToken);
+    try {
+      if (timed.response.status === 401) {
+        invalidateToken(usedToken);
+        if (method === "GET") {
+          await cancelResponseBody(timed.response);
+          timed.release();
+          timed = await send(await bearer(deadline));
+        }
       }
+      return await readJson(timed.response, "tpay_request_failed", timed.signal, "tpay_request_timeout");
+    } finally {
+      timed.release();
     }
-    return readJson(response, "tpay_request_failed");
   }
 
   return {
@@ -178,20 +191,30 @@ export function createTpayHttpClient({
           timeoutMs: remainingTimeoutMs(deadline, "tpay_request_deadline_exhausted", now),
         }),
         dispatch: async ({ accessToken, headers, body, timeoutMs: dispatchTimeoutMs }) => {
-          const response = await fetchWithTimeout(
+          const timed = await openFetchWithTimeout(
             fetchImpl,
             `${normalizedBaseUrl}/transactions`,
             { method: "POST", headers, body },
             dispatchTimeoutMs,
             "tpay_request_timeout",
           );
-          if (response.status === 401) {
-            invalidateToken(accessToken);
+          try {
+            if (timed.response.status === 401) {
+              invalidateToken(accessToken);
+            }
+            return timed;
+          } catch (error) {
+            timed.release();
+            throw error;
           }
-          return response;
         },
-        decode: async (response) => {
-          const json = await readJson(response, "tpay_request_failed");
+        decode: async (timed) => {
+          let json: Record<string, unknown>;
+          try {
+            json = await readJson(timed.response, "tpay_request_failed", timed.signal, "tpay_request_timeout");
+          } finally {
+            timed.release();
+          }
           const payments = asRecord(json.payments);
           return {
             transactionId: readString(json, "transactionId"),
@@ -271,24 +294,45 @@ async function awaitWithTimeout<T>(
   }
 }
 
-async function fetchWithTimeout(
+interface TimedResponse {
+  response: Awaited<ReturnType<TpayFetchLike>>;
+  signal: AbortSignal;
+  release: () => void;
+}
+
+interface StreamableResponse {
+  ok: boolean;
+  status: number;
+  json(): Promise<unknown>;
+  text(): Promise<string>;
+  headers?: { get(name: string): string | null };
+  body?: ReadableStream<Uint8Array> | null;
+}
+
+async function openFetchWithTimeout(
   fetchImpl: TpayFetchLike,
   url: string,
   init: Parameters<TpayFetchLike>[1],
   timeoutMs: number,
   timeoutCode: string,
-): ReturnType<TpayFetchLike> {
+): Promise<TimedResponse> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const release = () => clearTimeout(timeout);
   try {
-    return await fetchImpl(url, { ...init, signal: controller.signal });
+    const requestInit = {
+      ...init,
+      redirect: "manual",
+      signal: controller.signal,
+    } as Parameters<TpayFetchLike>[1];
+    const response = await fetchImpl(url, requestInit);
+    return { response, signal: controller.signal, release };
   } catch (error) {
+    release();
     if (controller.signal.aborted) {
       throw new TpayHttpError(timeoutCode, 504);
     }
     throw error;
-  } finally {
-    clearTimeout(timeout);
   }
 }
 
@@ -308,14 +352,194 @@ function readPaymentErrors(value: unknown): TpayPaymentError[] {
   });
 }
 
-async function readJson(response: Awaited<ReturnType<TpayFetchLike>>, code: string): Promise<Record<string, unknown>> {
+async function cancelResponseBody(response: StreamableResponse): Promise<void> {
+  await response.body?.cancel().catch(() => {});
+}
+
+async function readJson(
+  response: StreamableResponse,
+  code: string,
+  signal: AbortSignal,
+  timeoutCode: string,
+): Promise<Record<string, unknown>> {
+  if (response.status >= 300 && response.status < 400) {
+    await cancelResponseBody(response);
+    throw new TpayHttpError(code, response.status);
+  }
   if (!response.ok) {
-    const failure = await readTpayHttpFailure(response);
+    const failureText = await readBoundedFailureBody(response, signal, MAX_FAILURE_BODY_BYTES, timeoutCode);
+    const failure = await readTpayHttpFailure({
+      status: response.status,
+      async text() {
+        if (failureText === null) throw new Error("failure_body_unreadable");
+        return failureText;
+      },
+    });
     throw new TpayHttpError(code, response.status, failure.diagnostic, failure.refusedBeforeTransaction);
   }
-  const json = await response.json();
+  const json = await readBoundedJson(response, signal, MAX_RESPONSE_BYTES, timeoutCode);
   if (!json || typeof json !== "object") throw new TpayHttpError("tpay_invalid_response", response.status);
   return json as Record<string, unknown>;
+}
+
+async function readBoundedFailureBody(
+  response: StreamableResponse,
+  signal: AbortSignal,
+  maxBytes: number,
+  timeoutCode: string,
+): Promise<string | null> {
+  if (signal.aborted) {
+    await cancelResponseBody(response);
+    throw new TpayHttpError(timeoutCode, 504);
+  }
+  const contentLength = response.headers?.get("content-length") ?? null;
+  if (contentLength !== null && /^\d+$/u.test(contentLength.trim()) && Number(contentLength.trim()) > maxBytes) {
+    await cancelResponseBody(response);
+    return null;
+  }
+  const stream = response.body;
+  if (stream == null || typeof stream.getReader !== "function") {
+    try {
+      const text = await raceWithSignal(response.text(), signal, timeoutCode);
+      return Buffer.byteLength(text, "utf8") > maxBytes ? null : text;
+    } catch (error) {
+      if (error instanceof TpayHttpError) throw error;
+      if (signal.aborted) throw new TpayHttpError(timeoutCode, 504);
+      return null;
+    }
+  }
+  const reader = stream.getReader();
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    const fail = () => {
+      reject(new TpayHttpError(timeoutCode, 504));
+      void reader.cancel().catch(() => {});
+    };
+    if (signal.aborted) {
+      fail();
+      return;
+    }
+    onAbort = fail;
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  aborted.catch(() => {});
+  try {
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    for (;;) {
+      const chunk = await Promise.race([reader.read(), aborted]);
+      if (signal.aborted) throw new TpayHttpError(timeoutCode, 504);
+      if (chunk.done) break;
+      totalBytes += chunk.value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(chunk.value);
+    }
+    return Buffer.concat(chunks, totalBytes).toString("utf8");
+  } catch (error) {
+    if (error instanceof TpayHttpError) throw error;
+    if (signal.aborted) throw new TpayHttpError(timeoutCode, 504);
+    return null;
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+    try { reader.releaseLock(); } catch { /* stream already cancelled or locked */ }
+  }
+}
+
+async function readBoundedJson(
+  response: StreamableResponse,
+  signal: AbortSignal,
+  maxBytes: number,
+  timeoutCode: string,
+): Promise<unknown> {
+  if (signal.aborted) throw new TpayHttpError(timeoutCode, 504);
+  const contentLength = response.headers?.get("content-length") ?? null;
+  if (contentLength !== null && /^\d+$/u.test(contentLength.trim()) && Number(contentLength.trim()) > maxBytes) {
+    await cancelResponseBody(response);
+    throw new TpayHttpError("tpay_invalid_response", response.status);
+  }
+  const stream = response.body;
+  if (stream == null || typeof stream.getReader !== "function") {
+    return raceWithSignal(response.json(), signal, timeoutCode);
+  }
+  const reader = stream.getReader();
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    const fail = () => {
+      reject(new TpayHttpError(timeoutCode, 504));
+      void reader.cancel().catch(() => {});
+    };
+    if (signal.aborted) {
+      fail();
+      return;
+    }
+    onAbort = fail;
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  aborted.catch(() => {});
+  let rawText: string;
+  try {
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    for (;;) {
+      const chunk = await Promise.race([reader.read(), aborted]);
+      if (signal.aborted) throw new TpayHttpError(timeoutCode, 504);
+      if (chunk.done) break;
+      totalBytes += chunk.value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new TpayHttpError("tpay_invalid_response", response.status);
+      }
+      chunks.push(chunk.value);
+    }
+    rawText = Buffer.concat(chunks, totalBytes).toString("utf8");
+  } catch (error) {
+    if (error instanceof TpayHttpError) throw error;
+    if (signal.aborted) throw new TpayHttpError(timeoutCode, 504);
+    throw error;
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+    try { reader.releaseLock(); } catch { /* stream already cancelled or locked */ }
+  }
+  try {
+    return JSON.parse(rawText) as unknown;
+  } catch {
+    throw new TpayHttpError("tpay_invalid_response", response.status);
+  }
+}
+
+async function raceWithSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  timeoutCode: string,
+  onCancel?: () => Promise<void>,
+): Promise<T> {
+  if (signal.aborted) {
+    await onCancel?.();
+    throw new TpayHttpError(timeoutCode, 504);
+  }
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => {
+      void onCancel?.();
+      reject(new TpayHttpError(timeoutCode, 504));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  aborted.catch(() => {});
+  try {
+    const value = await Promise.race([promise, aborted]);
+    if (signal.aborted) throw new TpayHttpError(timeoutCode, 504);
+    return value;
+  } catch (error) {
+    if (error instanceof TpayHttpError) throw error;
+    if (signal.aborted) throw new TpayHttpError(timeoutCode, 504);
+    throw error;
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
 }
 
 function mapChannel(value: unknown): TpayPaymentChannel {

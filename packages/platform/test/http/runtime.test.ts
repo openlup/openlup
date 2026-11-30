@@ -91,6 +91,27 @@ describe("HTTP request precedence", () => {
     },
   );
 
+  it.each([
+    ["//evil.example", 404, undefined],
+    ["//evil.example/", 308, "/evil.example"],
+    ["/a/..//evil.example/", 308, "/evil.example"],
+    ["/a/..//evil.example/?next=1", 308, "/evil.example?next=1"],
+    ["///evil.example", 404, undefined],
+    ["///evil.example/", 308, "/evil.example"],
+    ["/a/..///", 308, "/"],
+  ] as const)(
+    "never emits a protocol-relative redirect for %s", async (inputPath, expectedStatus, expectedLocation) => {
+      const res = await get(options(), inputPath);
+      expect(res.statusCode).toBe(expectedStatus);
+      const location = res.getHeader("location");
+      expect(location).toBe(expectedLocation);
+      if (typeof location === "string") {
+        expect(location.startsWith("/")).toBe(true);
+        expect(location.startsWith("//")).toBe(false);
+      }
+    },
+  );
+
   it("mounts the CSP report entrypoint before extra entries and preserves its raw body", async () => {
     const extra = loader();
     const handler = vi.fn(async (req: HttpRequest, res: HttpResponse) => {

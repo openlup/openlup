@@ -10,6 +10,8 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
   const candidates = (await db.query(`SELECT *,to_char(next_cycle_at AT TIME ZONE 'UTC',
     'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS renewal_at FROM public.dunning_lifecycle_scan_at_risk_service($1,$2,$3)`,
   [policy.atRiskMinDays, policy.atRiskMaxDays, limit])).rows;
+  const templateSlug = "subscription-renewal-at-risk";
+  let enabled: boolean | undefined;
   for (const row of candidates) {
     const cause = row.health_state === "method_missing" ? "missing" : row.health_state === "mandate_not_chargeable_unattended" ? "mandate" : null;
     if (!cause) { result.skipped++; continue; }
@@ -36,9 +38,11 @@ export async function runAtRiskNotices(options: NativeLifecycleMessagesOptions, 
       const identity = `at-risk:${cause}:${day}`;
       const payload = { cause, renewalDay: day, renewalAt };
       const stored = await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.at_risk", identity, payload);
-      const key = `subscription-notice:event:${stored.id}`, templateSlug = "subscription-renewal-at-risk";
-      const enabled = (await db.query("SELECT public.communications_notification_control_enabled($1::text[]) AS enabled", [[templateSlug]])).rows[0]?.enabled;
-      if (enabled !== true) {
+      const key = `subscription-notice:event:${stored.id}`;
+      if (enabled === undefined) {
+        enabled = (await db.query("SELECT public.communications_notification_control_enabled($1::text[]) AS enabled", [[templateSlug]])).rows[0]?.enabled === true;
+      }
+      if (!enabled) {
         await systemNoticeIdentity(db, String(row.subscription_id), "subscription.notice.at_risk_outcome",
           `at-risk-outcome:${cause}:${day}`, { ...payload, noticeId: stored.id, outcome: "disabled" }, true);
         if (stored.outbox) await completeSystemNotice(db, stored.id);

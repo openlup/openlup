@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runOutboxDispatchWorker } from "./outboxDispatchWorker.js";
+import { runOutboxDispatchWorker } from "@openlup/outbox";
 import {
   EVENT_TYPE,
   makeClock,

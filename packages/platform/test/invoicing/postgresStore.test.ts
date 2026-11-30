@@ -652,3 +652,65 @@ it("accepts an explicit zero-value fiscal line and zero totals", async () => {
   expect(await createPostgresInvoiceStore({ query }).installFacts({ dutyId: "duty-zero", facts: zero })).toEqual({ dutyId: "duty-zero", status: "owed" });
   expect(query).toHaveBeenCalledOnce();
 });
+
+it("batches claimDeliveries document lookups in O(1) queries while preserving claimed order and empty-batch behavior", async () => {
+  const runCase = async (count: number) => {
+    const claimedRows = Array.from({ length: count }, (_, i) => ({
+      delivery_id: `20000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+      document_id: `30000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+      channel: "email",
+      recipient_reference: `recipient-${i + 1}@example.invalid`,
+      claim_token: `token-${i + 1}`,
+      generation: i + 1,
+    }));
+    const docRows = [...claimedRows].reverse().map((row, idx) => ({
+      id: row.document_id,
+      order_id: `40000000-0000-4000-8000-${String(count - idx).padStart(12, "0")}`,
+      provider_reference: `prov-${row.document_id.slice(-4)}`,
+    }));
+    const query = vi.fn(async (sql: string): Promise<{ rows: Record<string, unknown>[] }> => {
+      if (sql.includes("invoicing_claim_deliveries")) return { rows: [{ response: claimedRows }] };
+      if (sql.includes("FROM public.accounting_documents WHERE id = ANY($1::uuid[])")) return { rows: docRows };
+      return { rows: [{ response: { kind: "failed_before_send" } }] };
+    });
+    const docsById = new Map(docRows.map(d => [d.id, d]));
+    const store = createPostgresInvoiceStore({ query }, {
+      projectDelivery: async input => {
+        const doc = docsById.get(input.documentId)!;
+        return {
+          identity: {
+            documentRef: input.documentId,
+            providerDocumentRef: doc.provider_reference,
+            orderRef: `ORD-${input.documentId.slice(-4)}`,
+            invoiceRef: `INV-${input.documentId.slice(-4)}`,
+          },
+          delivery: {
+            deliveryRef: input.deliveryRef,
+            documentRef: input.documentId,
+            orderId: doc.order_id,
+            providerDocumentRef: doc.provider_reference,
+            attemptCount: input.attemptCount,
+            orderRef: `ORD-${input.documentId.slice(-4)}`,
+            invoiceRef: `INV-${input.documentId.slice(-4)}`,
+            requestKey: `req-${input.deliveryRef}`,
+            recipient: input.recipientRef,
+          },
+        };
+      },
+    });
+    const claims = await store.claimDeliveries({ limit: Math.max(1, count), visibilitySeconds: 120, requireClearance: false });
+    return { claims, queryCalls: query.mock.calls.length, sqls: query.mock.calls.map(c => c[0]) };
+  };
+
+  const empty = await runCase(0);
+  expect(empty.claims).toEqual([]);
+  expect(empty.queryCalls).toBe(1);
+
+  const small = await runCase(3);
+  const large = await runCase(15);
+  expect(small.queryCalls).toBe(2);
+  expect(large.queryCalls).toBe(2);
+  expect(Array.isArray(small.claims)).toBe(true);
+  expect((small.claims as readonly { token: string }[]).map(c => c.token)).toEqual(["token-1", "token-2", "token-3"]);
+  expect((large.claims as readonly unknown[]).length).toBe(15);
+});

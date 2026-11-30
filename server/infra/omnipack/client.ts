@@ -38,6 +38,10 @@ export {
 const DEFAULT_PRODUCT_PATH = "/products";
 const DEFAULT_INBOUND_PATH = "/shipments";
 const PRODUCT_PACKS_SEGMENT = "packs";
+const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
+const BASE_RETRY_BACKOFF_MS = 25;
+const MAX_RETRY_BACKOFF_MS = 1_000;
+const MAX_RETRY_AFTER_MS = 10_000;
 
 export interface OmnipackClientConfig {
   baseUrl: string;
@@ -176,9 +180,25 @@ async function requestJson(
   let lastError: unknown = null;
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    let retryDelayMs: number | null = null;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), config.timeoutMs);
     try {
-      const response = await fetchWithTimeout(fetchImpl, new URL(path, config.baseUrl), config, init);
-      const body = await readJsonBody(response);
+      const response = await fetchWithSignal(fetchImpl, new URL(path, config.baseUrl), config, init, controller.signal);
+      if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel().catch(() => {});
+        throw new OmnipackProviderError({
+          operation,
+          status: response.status,
+          code: "redirect_refused",
+          retryable: false,
+          mayHaveSucceeded: mayPostHaveSucceeded(method, response.status),
+        });
+      }
+      const body = await readJsonBody(response, controller.signal, MAX_RESPONSE_BYTES).catch((error) => {
+        if (response.ok) throw error;
+        return null;
+      });
       if (response.ok) return body;
 
       const retryable = method === "GET" && isRetryableStatus(response.status);
@@ -190,56 +210,160 @@ async function requestJson(
         mayHaveSucceeded: mayPostHaveSucceeded(method, response.status),
       });
       if (!retryable || attempt === attempts) throw lastError;
+      retryDelayMs = computeRetryDelayMs(response.headers?.get("retry-after") ?? null, attempt, config.timeoutMs);
     } catch (error) {
-      const retryable = method === "GET" && attempt < attempts;
-      lastError = error instanceof OmnipackProviderError
-        ? error
-        : new OmnipackProviderError({
-          operation,
-          status: null,
-          code: "network_error",
-          retryable,
-          mayHaveSucceeded: mayPostHaveSucceeded(method, null),
-        });
+      if (error instanceof OmnipackProviderError) {
+        throw error;
+      }
+      const tooLarge = error instanceof ResponseBodyTooLargeError;
+      const retryable = !tooLarge && method === "GET" && attempt < attempts;
+      lastError = new OmnipackProviderError({
+        operation,
+        status: null,
+        code: tooLarge ? "response_too_large" : "network_error",
+        retryable,
+        mayHaveSucceeded: mayPostHaveSucceeded(method, null),
+      });
       if (!retryable) throw lastError;
+      retryDelayMs = computeRetryDelayMs(null, attempt, config.timeoutMs);
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (retryDelayMs !== null && retryDelayMs > 0) {
+      await waitMs(retryDelayMs);
     }
   }
 
   throw lastError;
 }
 
-async function fetchWithTimeout(
+class ResponseBodyTooLargeError extends Error {
+  constructor() {
+    super("Response body exceeded byte limit");
+    this.name = "ResponseBodyTooLargeError";
+  }
+}
+
+async function fetchWithSignal(
   fetchImpl: typeof fetch,
   url: URL,
   config: OmnipackClientConfig,
   init: RequestInit,
+  signal: AbortSignal,
 ): Promise<Response> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), config.timeoutMs);
+  return await fetchImpl(url, {
+    ...init,
+    redirect: "manual",
+    signal,
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      Authorization: `Basic ${Buffer.from(`${config.username}:${config.password}`).toString("base64")}`,
+      ...(init.headers ?? {}),
+    },
+  });
+}
+
+async function readJsonBody(response: Response, signal: AbortSignal, maxBytes: number): Promise<unknown> {
+  signal.throwIfAborted();
+  const contentLength = response.headers?.get("content-length") ?? null;
+  if (contentLength !== null && /^\d+$/u.test(contentLength.trim()) && Number(contentLength.trim()) > maxBytes) {
+    await response.body?.cancel().catch(() => {});
+    throw new ResponseBodyTooLargeError();
+  }
+  const body = response.body;
+  if (body == null) {
+    if (typeof response.text !== "function") return {};
+    const text = await raceAbort(response.text(), signal);
+    if (Buffer.byteLength(text, "utf8") > maxBytes) throw new ResponseBodyTooLargeError();
+    return parseJsonText(text);
+  }
+  const reader = body.getReader();
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    const fail = () => {
+      reject(signal.reason ?? new Error("Response body aborted"));
+      void reader.cancel().catch(() => {});
+    };
+    if (signal.aborted) {
+      fail();
+      return;
+    }
+    onAbort = fail;
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  aborted.catch(() => {});
   try {
-    return await fetchImpl(url, {
-      ...init,
-      signal: controller.signal,
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-        Authorization: `Basic ${Buffer.from(`${config.username}:${config.password}`).toString("base64")}`,
-        ...(init.headers ?? {}),
-      },
-    });
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    for (;;) {
+      const chunk = await Promise.race([reader.read(), aborted]);
+      signal.throwIfAborted();
+      if (chunk.done) break;
+      totalBytes += chunk.value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new ResponseBodyTooLargeError();
+      }
+      chunks.push(chunk.value);
+    }
+    return parseJsonText(Buffer.concat(chunks, totalBytes).toString("utf8"));
   } finally {
-    clearTimeout(timeout);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+    try { reader.releaseLock(); } catch { /* stream already cancelled or locked */ }
   }
 }
 
-async function readJsonBody(response: Response): Promise<unknown> {
-  const text = await response.text();
+function parseJsonText(text: string): unknown {
   if (!text) return {};
   try {
     return sanitizeOmnipackPayload(JSON.parse(text) as Record<string, unknown>);
   } catch {
     return {};
   }
+}
+
+async function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(signal.reason ?? new Error("Response body aborted"));
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  aborted.catch(() => {});
+  try {
+    const value = await Promise.race([promise, aborted]);
+    signal.throwIfAborted();
+    return value;
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
+function parseRetryAfterMs(header: string | null): number | null {
+  if (!header) return null;
+  const trimmed = header.trim();
+  if (!trimmed) return null;
+  if (/^\d+(?:\.\d+)?$/u.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) && seconds >= 0 ? Math.ceil(seconds * 1000) : null;
+  }
+  const dateMs = Date.parse(trimmed);
+  return Number.isFinite(dateMs) ? Math.max(0, dateMs - Date.now()) : null;
+}
+
+function computeRetryDelayMs(retryAfterHeader: string | null, attempt: number, timeoutMs: number): number {
+  const cap = Math.min(MAX_RETRY_AFTER_MS, timeoutMs);
+  const retryAfterMs = parseRetryAfterMs(retryAfterHeader);
+  if (retryAfterMs !== null) return Math.min(cap, retryAfterMs);
+  const backoff = BASE_RETRY_BACKOFF_MS * (2 ** Math.min(attempt - 1, 10));
+  return Math.min(MAX_RETRY_BACKOFF_MS, cap, backoff);
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 // A non-retried JSON POST init (mutations must not be silently re-sent — requestJson keys retry

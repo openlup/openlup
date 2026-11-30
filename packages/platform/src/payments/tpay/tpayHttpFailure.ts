@@ -73,8 +73,8 @@ export async function readTpayHttpFailure(response: {
 }): Promise<TpayHttpFailure> {
   const base = emptyDiagnostic(response.status);
   try {
-    const body = await response.text();
-    if (body.length > MAX_FAILURE_BODY_BYTES) return unreadableFailure(base);
+    const body = await readBoundedFailureText(response);
+    if (body === null) return unreadableFailure(base);
     const parsed = JSON.parse(body) as unknown;
     const root = asRecord(parsed);
     const payment = asRecord(root.payments);
@@ -91,6 +91,45 @@ export async function readTpayHttpFailure(response: {
     };
   } catch {
     return unreadableFailure(base);
+  }
+}
+
+interface StreamableFailureResponse {
+  status: number;
+  text(): Promise<string>;
+  headers?: { get(name: string): string | null };
+  body?: ReadableStream<Uint8Array> | null;
+}
+
+async function readBoundedFailureText(response: StreamableFailureResponse): Promise<string | null> {
+  const contentLength = response.headers?.get("content-length") ?? null;
+  if (contentLength !== null && /^\d+$/u.test(contentLength.trim()) && Number(contentLength.trim()) > MAX_FAILURE_BODY_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    return null;
+  }
+  const stream = response.body;
+  if (stream == null || typeof stream.getReader !== "function") {
+    const text = await response.text();
+    if (Buffer.byteLength(text, "utf8") > MAX_FAILURE_BODY_BYTES) return null;
+    return text;
+  }
+  const reader = stream.getReader();
+  try {
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      totalBytes += chunk.value.byteLength;
+      if (totalBytes > MAX_FAILURE_BODY_BYTES) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(chunk.value);
+    }
+    return Buffer.concat(chunks, totalBytes).toString("utf8");
+  } finally {
+    try { reader.releaseLock(); } catch { /* stream already cancelled or locked */ }
   }
 }
 

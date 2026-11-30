@@ -1,3 +1,4 @@
+import { cronSecretMatches } from "@openlup/platform/scheduler";
 import type { VercelRequest, VercelResponse } from "../../server/_lib/types/vercel.js";
 import { createSupabaseDataGateway } from "../../server/adapters/supabase/dataGateway.js";
 import {
@@ -12,6 +13,7 @@ import {
 } from "../../server/adapters/managed/commerce/reservationSweepPort.js";
 import type { DataGatewayPort } from "../../src/domains/platform-runtime/ports.js";
 import { claimJobRun, finishJobRun } from "../_cron/platformJobRunner.js";
+import { safeMessage as safeCronMessage } from "../_cron/safeMessage.js";
 
 export const config = { maxDuration: 60 };
 
@@ -49,7 +51,7 @@ export async function runCommerceReservationAutoExpiryCron(
   if (!expected) {
     return { status: 503, body: { ok: false, error: "cron_secret_required" } };
   }
-  if (req.headers.authorization !== `Bearer ${expected}`) {
+  if (!cronSecretMatches(typeof req.headers.authorization === "string" ? req.headers.authorization : null, `Bearer ${expected}`)) {
     return { status: 401, body: { ok: false, error: "unauthorized" } };
   }
 
@@ -137,5 +139,5 @@ function zeroRetryCounts(): RetryHoldSweepCounts {
 }
 
 function safeMessage(error: unknown): string {
-  return (error instanceof Error ? error.message : String(error)).slice(0, 240);
+  return safeCronMessage(error, { maxLength: 240 });
 }

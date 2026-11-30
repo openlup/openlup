@@ -1659,7 +1659,7 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
     const guide = readFileSync(resolve("docs/platform/DEVELOPMENT_AND_RELEASE.md"), "utf8");
     const preparation = [...guide.matchAll(/^( *)```sh\n([\s\S]*?)^\1```$/gmu)].map(([, , body]) => body!.split("\n").map(line => line.trim()).filter(Boolean))
       .find(lines => lines.some(line => line.includes("exact-set-qualification.mjs openlup-core-v<version>")));
-    // Proof boundary: lines 2-4 and snapshot equality are proven from a hand-built packs manifest. Line 1 is checked only as text, to detect documentation drift; its pack-to-manifest handoff is proven separately.
+    // Proof boundary: lines 2-4 and snapshot equality are proven from a hand-built packs manifest. Line 1 is checked here only as text, to detect documentation drift. Its handoff to line 2 is proven at unit level in set-release.test.ts, where packages:check --cold writes the manifest over fixture packages and readCurrentPackManifest admits it unchanged; the full cold build of every package is not run by either witness.
     expect(preparation?.[0]).toMatch(/^npm run packages:check -- --cold --out <packs> --release-set <version>$/u);
     const documented = () => preparation!.slice(1).map(line => line.replaceAll("<packs>", packs).replaceAll("<receipt>", receipt).replaceAll("<version>", version).replaceAll("<commit>", commit));
     const options = { cwd: source, env: { ...env, PATH: join(directory, "bin") + ":" + env.PATH }, encoding: "utf8", timeout: 180_000 } as const;

@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createPostgresCommerceOmsPort } from "./omsControl.js";
-import { createPostgresCommerceOmsControlPlane } from "./omsControlPlane.js";
+import { createPostgresCommerceOmsControlPlane, createPostgresCommerceOmsPort } from "@openlup/platform/commerce/server/postgres";
 
 describe("Postgres OMS control port", () => {
   it("maps the public hold response to the neutral OMS contract", async () => {

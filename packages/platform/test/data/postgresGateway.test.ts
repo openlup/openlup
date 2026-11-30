@@ -314,4 +314,68 @@ describe("createPostgresDataGateway", () => {
     await expect(asyncLane.run(async () => "nope")).rejects.toThrow("synthetic async unavailable");
     await expect(asyncLane.close()).rejects.toThrow("synthetic async unavailable");
   });
+
+  it("discards the pooled client when ROLLBACK rejects and keeps it when ROLLBACK succeeds", async () => {
+    const makePool = (failRollback: boolean) => {
+      const release = vi.fn();
+      const queries: string[] = [];
+      const pool = {
+        async connect() {
+          return {
+            async query(text: string) {
+              queries.push(text);
+              if (failRollback && text === "ROLLBACK") throw new Error("rollback failed");
+              return { rows: [] };
+            },
+            release,
+          };
+        },
+      };
+      return { pool: pool as never, release, queries };
+    };
+
+    // 1. createPostgresTransactionRunner: ROLLBACK succeeds -> release(false)
+    const runnerOk = makePool(false);
+    await expect(
+      createPostgresTransactionRunner(runnerOk.pool).withTransaction(async () => {
+        throw new Error("runner work failed");
+      }),
+    ).rejects.toThrow("runner work failed");
+    expect(runnerOk.queries).toEqual(["BEGIN", "ROLLBACK"]);
+    expect(runnerOk.release).toHaveBeenCalledOnce();
+    expect(runnerOk.release).toHaveBeenCalledWith(false);
+
+    // 2. createPostgresTransactionRunner: ROLLBACK rejects -> release(true)
+    const runnerFail = makePool(true);
+    await expect(
+      createPostgresTransactionRunner(runnerFail.pool).withTransaction(async () => {
+        throw new Error("runner work failed");
+      }),
+    ).rejects.toThrow("runner work failed");
+    expect(runnerFail.queries).toEqual(["BEGIN", "ROLLBACK"]);
+    expect(runnerFail.release).toHaveBeenCalledOnce();
+    expect(runnerFail.release).toHaveBeenCalledWith(true);
+
+    // 3. createPostgresDataGateway (withClient): ROLLBACK succeeds -> release(false)
+    const gwOk = makePool(false);
+    await expect(
+      createPostgresDataGateway({ connectionString: "postgres://local" }, { pool: gwOk.pool }).asService(async () => {
+        throw new Error("gateway work failed");
+      }),
+    ).rejects.toThrow("gateway work failed");
+    expect(gwOk.queries).toEqual(["BEGIN", "SET LOCAL ROLE service_role", "ROLLBACK"]);
+    expect(gwOk.release).toHaveBeenCalledOnce();
+    expect(gwOk.release).toHaveBeenCalledWith(false);
+
+    // 4. createPostgresDataGateway (withClient): ROLLBACK rejects -> release(true)
+    const gwFail = makePool(true);
+    await expect(
+      createPostgresDataGateway({ connectionString: "postgres://local" }, { pool: gwFail.pool }).asService(async () => {
+        throw new Error("gateway work failed");
+      }),
+    ).rejects.toThrow("gateway work failed");
+    expect(gwFail.queries).toEqual(["BEGIN", "SET LOCAL ROLE service_role", "ROLLBACK"]);
+    expect(gwFail.release).toHaveBeenCalledOnce();
+    expect(gwFail.release).toHaveBeenCalledWith(true);
+  });
 });

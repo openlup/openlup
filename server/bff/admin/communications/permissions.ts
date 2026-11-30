@@ -71,11 +71,11 @@ async function handleRead(
   try {
     const result = await permissionsPort.readByEmail(email);
     res.status(200).json({ ok: true, data: result });
-  } catch (error) {
+  } catch {
     sendBffError(
       res,
       "UPSTREAM_UNAVAILABLE",
-      error instanceof Error ? error.message : "Communication contact read failed",
+      "Communication contact read failed",
     );
   }
 }
@@ -110,11 +110,11 @@ async function handlePatch(
       metadata: isRecord(body.metadata) ? body.metadata : {},
     });
     res.status(200).json({ ok: true, data: result });
-  } catch (error) {
+  } catch {
     sendBffError(
       res,
       "UPSTREAM_UNAVAILABLE",
-      error instanceof Error ? error.message : "Communication contact write failed",
+      "Communication contact write failed",
     );
   }
 }

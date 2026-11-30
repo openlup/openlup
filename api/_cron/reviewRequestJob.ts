@@ -15,7 +15,9 @@ import { createSupabaseReviewRequestEnqueuePort } from "../../server/adapters/su
 import { resolveBundleId } from "../../server/domains/platform-runtime/platformKernel.js";
 import { resolveSubscriberRetentionMessagingBinding } from "../../server/runtime/subscription/subscriberRetentionMessagingBinding.js";
 import type { DataGatewayPort } from "../../src/domains/platform-runtime/ports.js";
+import { authorizeCron } from "./authorizeCron.js";
 import { claimJobRun, finishJobRun } from "./platformJobRunner.js";
+import { safeMessage } from "./safeMessage.js";
 
 type Env = Record<string, string | undefined> & {
   CRON_SECRET?: string;
@@ -34,31 +36,14 @@ export const REVIEW_REQUEST_JOB_NAME = "review-request";
 const JOB_LEASE_SECONDS = 120;
 const ENQUEUE_LIMIT = 200;
 
-function bearerToken(req: VercelRequest): string | null {
-  const auth = req.headers.authorization;
-  const header = Array.isArray(auth) ? auth[0] : auth;
-  return header?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim() ?? null;
-}
-
-function safeMessage(error: unknown): string {
-  return (error instanceof Error ? error.message : String(error)).slice(0, 180);
-}
-
 export async function runReviewRequestCron(
   req: VercelRequest,
   env: Env = process.env,
   gatewayFactory: GatewayFactory = createSupabaseDataGateway,
   retentionBindingResolver: typeof resolveSubscriberRetentionMessagingBinding = resolveSubscriberRetentionMessagingBinding,
 ): Promise<{ status: number; body: Record<string, unknown> }> {
-  if (req.method !== "GET" && req.method !== "POST") {
-    return { status: 405, body: { ok: false, error: "method_not_allowed" } };
-  }
-  if (!env.CRON_SECRET) {
-    return { status: 503, body: { ok: false, error: "cron_secret_required" } };
-  }
-  if (bearerToken(req) !== env.CRON_SECRET) {
-    return { status: 401, body: { ok: false, error: "unauthorized" } };
-  }
+  const denied = authorizeCron(req, env);
+  if (denied) return denied;
 
   // Env kill-switch exits before any client/ledger work so a long-duration
   // disable stays silent (zero platform_job_runs writes).

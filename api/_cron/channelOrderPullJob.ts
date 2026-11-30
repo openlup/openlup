@@ -1,6 +1,7 @@
 import type { VercelRequest } from "../../server/_lib/types/vercel.js";
 import { authorizeCron } from "./authorizeCron.js";
 import { claimJobRun, finishJobRun } from "./platformJobRunner.js";
+import { safeMessage } from "./safeMessage.js";
 import { createSupabaseDataGateway } from "../../server/adapters/supabase/dataGateway.js";
 import {
   readSupabaseDataGatewayEnv,
@@ -292,8 +293,4 @@ async function runSafely(
   } catch (error) {
     return { ...emptyResult(), ok: false, reason: safeMessage(error) };
   }
-}
-
-function safeMessage(error: unknown): string {
-  return (error instanceof Error ? error.message : String(error)).slice(0, 180);
 }

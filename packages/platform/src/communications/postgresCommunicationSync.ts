@@ -86,13 +86,22 @@ export function createPostgresCommunicationSyncStore(env: PostgresDataGatewayEnv
       nativeInteger(input.batchSize,1,100); nativeInteger(input.visibilitySeconds,60,3600); nativeInteger(input.maxAttempts,1,20);
       return lane.run(async db => {
         const work = await options.rail(db).claimBatch({ eventTypes: [eventType], knownEventTypes: [eventType], batchSize: input.batchSize,visibilitySeconds: input.visibilitySeconds,maxAttempts: input.maxAttempts });
+        if (!work.length) return [];
+        const ids = work.map(row => row.id);
+        const states = (await db.query("UPDATE public.communication_native_sync_state SET max_attempts=$4 WHERE work_id = ANY($1::uuid[]) AND binding=$2 AND provider_kind=$3 RETURNING *", [ids,binding,provider,input.maxAttempts])).rows;
+        const statesById = new Map(states.map(state => [nativeText(state.work_id), state]));
+        for (const row of work) {
+          if (!statesById.has(nativeText(row.id))) throw new Error("native_sync_sidecar_missing");
+        }
+        const payloads = (await db.query("SELECT id,payload FROM public.outbox_events WHERE id = ANY($1::uuid[])", [ids])).rows;
+        const payloadsById = new Map(payloads.map(item => [nativeText(item.id), item.payload]));
         const events: NewsletterSyncEvent[] = [];
         for (const row of work) {
-          const state = (await db.query("UPDATE public.communication_native_sync_state SET max_attempts=$4 WHERE work_id=$1 AND binding=$2 AND provider_kind=$3 RETURNING *", [row.id,binding,provider,input.maxAttempts])).rows[0];
-          if (!state) throw new Error("native_sync_sidecar_missing");
-          const payload = (await db.query("SELECT payload FROM public.outbox_events WHERE id=$1", [row.id])).rows[0]!.payload;
+          const id = nativeText(row.id);
+          const state = statesById.get(id)!;
+          const payload = payloadsById.get(id);
           nativeJson(payload);
-          events.push({ id: nativeText(row.id), claimToken: nativeText(row.metadata.claimToken), contactId: nativeText(state.contact_id), normalizedEmail: nativeEmail(state.normalized_email), eventType: state.event_kind as NewsletterSyncEventType,
+          events.push({ id, claimToken: nativeText(row.metadata.claimToken), contactId: nativeText(state.contact_id), normalizedEmail: nativeEmail(state.normalized_email), eventType: state.event_kind as NewsletterSyncEventType,
             purpose: state.purpose as NewsletterMarketingPurpose,payload: payload as Record<string,unknown>, attemptCount: nativeInteger(row.attempts-1,0,19),
             originProviderKind: state.origin_provider_kind as string | null,originProviderEventId: state.origin_provider_event_id as string | null,remoteProfileId: state.remote_profile_id as string | null,remoteListId: state.remote_list_id as string | null });
         }
