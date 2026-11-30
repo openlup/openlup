@@ -739,7 +739,20 @@ describe("complete public CI", () => {
     expect(matrix).not.toMatch(/packages:check|required-package-gates/u);
     expect(matrix).toContain('node scripts/agent-context/evaluate.mjs "$consumer"');
     expect(matrix).toContain("npm install --offline --registry=http://127.0.0.1:9 ");
-    expect(matrix).not.toMatch(/apt-get|curl |wget |secrets\.|write/u);
+    // The only download outside npm is the pinned ripgrep asset, refused before use unless its SHA-256 matches, mirroring gitleaks.
+    const ripgrepUrl = "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz";
+    const [beforeRipgrep, ripgrepTail] = matrix.split("      - name: Install checksum-verified ripgrep 16.0.0\n        run: |\n");
+    const ripgrepStep = ripgrepTail?.split("\n      - name: ")[0] ?? "";
+    const outsideRipgrep = beforeRipgrep + (ripgrepTail?.slice(ripgrepStep.length) ?? "");
+    expect(ripgrepStep).toContain(`curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --output "$archive" \\\n            ${ripgrepUrl}\n`);
+    expect(ripgrepStep).toContain('echo "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0  $archive" | sha256sum --check --strict \\\n            || { echo "::error::');
+    expect(ripgrepStep.indexOf("sha256sum --check --strict")).toBeLessThan(ripgrepStep.indexOf("tar -xzf"));
+    expect(ripgrepStep.indexOf("tar -xzf")).toBeLessThan(ripgrepStep.indexOf('>> "$GITHUB_PATH"'));
+    expect(ripgrepStep.match(/curl /gu)).toHaveLength(1);
+    expect([...ripgrepStep.matchAll(/https?:\/\/\S+/gu)].map((match) => match[0])).toEqual([ripgrepUrl]);
+    expect(ripgrepStep).not.toMatch(/apt-get|wget |gh api|GH_TOKEN|github\.token|secrets\.|\$\{\{/u);
+    expect(outsideRipgrep).not.toMatch(/apt-get|apt install|curl |wget |gh api|https:\/\/|secrets\.|GH_TOKEN|github\.token|write/u);
+    expect(outsideRipgrep).toContain('test "$(command -v rg)" = "$RUNNER_TEMP/ripgrep/rg"');
     expect(browser).toContain('--manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --groups "$BROWSER_GROUPS"');
   });
   it("runs package proof, root shards and database diagnostics independently", () => {
@@ -1110,6 +1123,8 @@ describe("the workflow stays in step with what it claims to run", () => {
     }
     expect(workflow).toContain("gitleaks_8.30.1_linux_x64.tar.gz");
     expect(workflow).toContain("551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb");
+    expect(workflow).toContain("ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz");
+    expect(workflow).toContain("54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0");
     expect(workflow).toContain("gitleaks git . --config config/gitleaks.toml --redact --no-banner");
   });
 

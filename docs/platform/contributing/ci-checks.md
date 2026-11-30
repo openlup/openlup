@@ -362,16 +362,19 @@ for the selected journeys and the separate local proofs.
 the same verified pack after `install-pack`, installs it into an empty consumer
 and runs the [lookup smoke matrix](../../../scripts/agent-context/evaluate.mjs)
 against it; it skips with the pack. Its deadline is 6 minutes. The job is
-hermetic: read-only permissions, no secrets, and no network after `npm ci`. It
-packs the set's one runtime dependency, `zod`, from the lockfile install,
-installs offline against an unreachable registry, and refuses rather than
-downloads when the runner image has no `rg`.
+hermetic: read-only permissions, no secrets, and no network after `npm ci`
+except one pinned release asset. The runner image has no `rg`, so the job
+downloads the ripgrep 16.0.0 x86_64 musl archive, refuses it unless its SHA-256
+matches the checksum pinned in the workflow, and puts that `rg` on `PATH`, the
+same way the `gitleaks` job installs its scanner. It packs the set's one
+runtime dependency, `zod`, from the lockfile install and installs offline
+against an unreachable registry.
 
 A red result means a gated lookup row regressed: a ranking no longer puts the
 row's target in the cited hits (or first, for a `first` row), its `direct` `rg`
 comparator lost the target in its first eight lines, or a declared maturity
 read differs. An exploratory row only reports. Reproduce it from a clean
-committed checkout after `npm ci`:
+committed checkout after `npm ci`, with any local `rg` on `PATH`:
 
 ```sh
 npm run packages:check -- --cold --out /tmp/lookup-packs

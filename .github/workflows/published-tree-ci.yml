@@ -10,7 +10,7 @@
 # checks (dco, typecheck, self-check, gitleaks) while heavy suites run in parallel;
 # Queue Handoff and protected-main rules still require all six mechanical checks
 # plus native-review to succeed. Nothing here deploys or publishes.
-# The gitleaks release download is checksum-verified before use.
+# The gitleaks and ripgrep release downloads are pinned and checksum-verified before use.
 #
 # The workflow stays product-name-neutral so a future rename does not churn CI. The current public
 # name is settled as OpenLup; neutrality here is an automation-maintenance choice, not indecision.
@@ -376,7 +376,8 @@ jobs:
         run: node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --groups "$BROWSER_GROUPS"
 
   # Advisory: the lookup smoke matrix against an empty consumer of the shared cold pack. It is not a required context.
-  # Hermetic: no secrets, read-only permissions, and no network after npm ci from the lockfile.
+  # Hermetic: no secrets, read-only permissions, and no network after npm ci from the lockfile except one
+  # pinned, checksum-verified ripgrep release asset.
   lookup-matrix:
     name: lookup-matrix
     if: ${{ !cancelled() && needs.install-pack.result == 'success' && needs.install-pack.outputs.run_pack != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
@@ -407,9 +408,23 @@ jobs:
         with:
           name: install-packages
           path: ${{ runner.temp }}/package-gates
+      # The one fetch outside npm: this exact release asset, refused unless its SHA-256 matches. No token is used.
+      - name: Install checksum-verified ripgrep 16.0.0
+        run: |
+          test "$(uname -m)" = "x86_64" || { echo "::error::the pinned ripgrep asset is x86_64 only; runner is $(uname -m)"; exit 1; }
+          archive="$RUNNER_TEMP/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz"
+          install_dir="$RUNNER_TEMP/ripgrep"
+          mkdir -p "$install_dir"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --output "$archive" \
+            https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz
+          echo "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0  $archive" | sha256sum --check --strict \
+            || { echo "::error::ripgrep 16.0.0 archive SHA-256 does not match the pinned checksum; refusing to use it"; exit 1; }
+          tar -xzf "$archive" -C "$install_dir" --strip-components=1 ripgrep-16.0.0-x86_64-unknown-linux-musl/rg
+          echo "$install_dir" >> "$GITHUB_PATH"
+          "$install_dir/rg" --version
       - name: Lookup matrix against an empty consumer
         run: |
-          command -v rg >/dev/null || { echo "::error::lookup-matrix needs ripgrep (rg) on the runner image; it is never downloaded"; exit 1; }
+          test "$(command -v rg)" = "$RUNNER_TEMP/ripgrep/rg" || { echo "::error::lookup-matrix must use the pinned ripgrep at $RUNNER_TEMP/ripgrep/rg"; exit 1; }
           consumer="$RUNNER_TEMP/lookup-consumer"
           mkdir -p "$consumer/vendor"
           # The packed set's one runtime dependency is packed from the lockfile install; the dead registry refuses any fetch.
