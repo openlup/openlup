@@ -1,11 +1,7 @@
 import { expect, it } from "vitest";
-import * as nativeCommerce from "@openlup/platform/commerce/server/postgres";
 import * as nativeSupport from "@openlup/platform/account-support/postgres";
 import * as packageErrors from "@openlup/platform/account-support";
 import * as readContracts from "@openlup/platform/account-support/read-contracts";
-import * as rootOms from "../../server/adapters/postgres/omsControl.js";
-import * as rootControl from "../../server/adapters/postgres/omsControlPlane.js";
-import * as rootReturns from "../../server/adapters/postgres/returnsControl.js";
 import * as rootJourney from "../../server/adapters/postgres/customerSupportJourney.js";
 import * as rootCommands from "../../server/domains/support/customerRecoveryCommand.js";
 import { CustomerSupportOperatorInactiveError } from "../../server/runtime/support/customerJourneyBinding.js";
@@ -13,10 +9,6 @@ import * as rootPortable from "../../src/domains/clients/portableContracts.js";
 import * as rootCustomer360 from "../../src/domains/support/customer360Contracts.js";
 
 it("keeps reference factory, refusal constructor and validation schema identities", () => {
-  expect(rootOms.createPostgresCommerceOmsPort).toBe(nativeCommerce.createPostgresCommerceOmsPort);
-  expect(rootOms.createPostgresProviderExceptionHealPort).toBe(nativeCommerce.createPostgresProviderExceptionHealPort);
-  expect(rootControl.createPostgresCommerceOmsControlPlane).toBe(nativeCommerce.createPostgresCommerceOmsControlPlane);
-  expect(rootReturns.createPostgresCommerceReturnsPort).toBe(nativeCommerce.createPostgresCommerceReturnsPort);
   expect(rootJourney.createPostgresCustomerSupportJourneyPort).toBe(nativeSupport.createPostgresCustomerSupportJourneyPort);
   expect(CustomerSupportOperatorInactiveError).toBe(packageErrors.CustomerSupportOperatorInactiveError);
   expect(rootCommands.CustomerSupportCommandInvalidError).toBe(packageErrors.CustomerSupportCommandInvalidError);

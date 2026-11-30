@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { runExecutionConformance } from "./eventConformanceRunner.js";
+import { runExecutionConformance } from "@openlup/platform/payments";
 import { createLocalReferenceDemoPaymentExecutionPort } from "../../adapters/localReferenceStoreAdapter.js";
 import { paymentExecutionBaseContractInput } from "../../adapters/paymentExecutionPortContract.testFixtures.js";
 

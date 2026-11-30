@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createPostgresCommerceReturnsPort } from "./returnsControl.js";
+import { createPostgresCommerceReturnsPort } from "@openlup/platform/commerce/server/postgres";
 
 describe("Postgres commerce returns port", () => {
   it("maps a request into the public function and parses replay", async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createSupabaseCommerceOmsPort, type CommerceOmsSupabaseClient } from "./commerceOmsPort.js";
-import { createSupabaseCommerceOmsControlPlanePort } from "./commerceOmsControlPlane.js";
+import { createManagedCommerceOmsControlPlanePort as createSupabaseCommerceOmsControlPlanePort } from "@openlup/platform/commerce/server";
 
 function fakeClient(rpcResult: { data?: unknown; error?: { code?: string; message?: string } }): CommerceOmsSupabaseClient {
   return {

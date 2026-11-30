@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 import { createPostgresOutboxStore } from "./outboxStore.js";
-import { runOutboxDispatchWorker } from "../../domains/commerce/outboxDispatchWorker.js";
+import { runOutboxDispatchWorker } from "@openlup/outbox";
 
 interface RecordedClient {
   queries: Array<{ text: string; values?: unknown[] }>;

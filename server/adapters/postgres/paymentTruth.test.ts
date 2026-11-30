@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { createPostgresPaymentTruthPort } from "./paymentTruth.js";
+import { createPostgresPaymentTruthPort } from "@openlup/platform/payments";
 import type { PaymentTruthEvent } from "../../domains/payment/paymentTruth.js";
 
 const EVENT_ID = "22222222-2222-4222-8222-222222222222";
