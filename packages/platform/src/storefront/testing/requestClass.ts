@@ -7,8 +7,9 @@ type Decision = Awaited<ReturnType<Parameters<PageHandle["intercept"]>[0]>>;
 export type Operation = "create" | "read";
 
 /**
- * Same-key creates one buyer action may send besides its own request: the
- * package controller's single exact replay of a create.
+ * Same-key creates an action that submits a create, with the steps up to the
+ * next such action, may send besides its own request: the package
+ * controller's single exact replay of a create.
  */
 export const REPLAYS_PER_ACTION = 1;
 
@@ -20,8 +21,17 @@ export type RequestFacts = {
   readonly operation: Operation;
   /** For a create: an earlier create of the run carried the same command key. A read's key never counts. */
   readonly createKeySent: boolean;
-  /** The first create of a buyer action the runner performed in this step: the action's own request. */
-  readonly actionRequest: boolean;
+  /**
+   * The first create the runner saw in a step that performs an act declared `submitsCreate`: the slot of the
+   * action's own request. The slot is the step's alone: it closes at the end of the step whether or not a create
+   * was sent, and no other step has one.
+   */
+  readonly ownRequestSlot: boolean;
+  /**
+   * For a create holding the own-request slot: whether a create under a key no earlier create sent followed it in
+   * the same step. Settled at the end of the step; absent while the step runs.
+   */
+  readonly freshCreateFollowed?: boolean;
   /** For a same-key create: the orders in the subject's ledger just before the runner decided it; `null` when unread. */
   readonly ordersBefore: number | null;
   /** What the runner did with the request; absent while it decides. */
@@ -58,10 +68,17 @@ export type RequestClass = {
  * control's application and `auto_progress_undeclared` all count by it.
  *
  * Only creates register command keys, so a read never makes a later create a
- * replay. A buyer action's own request is charged to the budget when its key
- * is new and to nothing when it reuses a key (placing the order again under
- * the retained key); every other same-key create is charged to the replay
- * allowance of the last buyer action, blocked or not.
+ * replay. Whether a buyer action sends a create is read from the scenario
+ * (`submitsCreate` on its act step), never from the page: only the first
+ * create of such a step holds the slot of the action's own request. A
+ * distinct create is charged to the budget wherever it falls. A same-key
+ * create holding the slot is the action's own request (placing the order
+ * again under the retained key) and is charged to nothing, unless a distinct
+ * create followed it in its step: then that distinct create was the action's
+ * request and the same-key one a replay, charged to the allowance once the
+ * step ended. Every other same-key create is a replay charged to the
+ * allowance of the last action that submits a create, blocked or not. While
+ * the step runs, a create holding the slot is not yet charged.
  */
 export function classifyRequest(facts: RequestFacts): RequestClass {
   if (facts.operation === "read") {
@@ -75,7 +92,7 @@ export function classifyRequest(facts: RequestFacts): RequestClass {
   const after = facts.ordersAfter ?? null;
   return {
     kind: "replay",
-    charge: facts.actionRequest ? null : "replays",
+    charge: facts.ownRequestSlot && facts.freshCreateFollowed !== true ? null : "replays",
     observationChannel: existed,
     observes: existed && facts.decision === "pass" && after !== null && after <= before,
     blockedObservation: existed && facts.decision === "block",

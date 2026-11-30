@@ -178,6 +178,9 @@ function scenarioProblem(scenario: StorefrontScenario): string | null {
   for (const [index, step] of steps.entries()) {
     if (!isRecord(step) || typeof step.kind !== "string" || !STEP_KINDS.has(step.kind)) return `step ${index} must have one of the kinds ${[...STEP_KINDS].join(", ")}`;
     if (step.kind === "act" && (!isName(step.action) || (step.twice !== undefined && typeof step.twice !== "boolean"))) return `step ${index} (act) needs an action name`;
+    // Whether an action sends a create decides its own-request slot and the replay allowance: the scenario states it, the runner never guesses.
+    if (step.kind === "act" && typeof step.submitsCreate !== "boolean") return `step ${index} (act) needs submitsCreate: true when the action sends a create, false when it does not`;
+    if (step.kind === "act" && step.twice === true && step.submitsCreate !== true) return `step ${index} (act) performs its action twice to hold the first create, so it needs submitsCreate: true`;
     if (step.kind === "expect" && (!isProgress(step) || (step.byPolicy !== undefined && (!isRecord(step.byPolicy) || !Object.values(step.byPolicy).every(isProgress))))) {
       return `step ${index} (expect) needs a state name and a list of offered actions, also per policy`;
     }
@@ -459,8 +462,8 @@ type RunRecord = {
  * decline, forbidden states per run; a paid state needs a capture
  * and no payable order) and, for an exclusive database, no payable order
  * outside the subjects; 5 the create budget kept: distinct create commands
- * within `budget.creates` and, per buyer action, at most one same-key replay
- * besides the action's own request, blocked or not, in both runs (a run over
+ * within `budget.creates` and, per action that submits a create, at most one
+ * same-key replay besides the action's own request, blocked or not, in both runs (a run over
  * either stopped before proving anything, but a violation it already caused
  * stands); 6 each matcher used matched (for the read matcher, a same-key
  * create replay that observed the existing order also counts) and each
@@ -473,9 +476,12 @@ type RunRecord = {
  * stopped; under an `omit_action` control a negated state reached after a
  * status read or a replay that observed the existing order is
  * `auto_progress_undeclared`. Replays: a create under a command key an
- * earlier create of the run sent (a read's key never counts) is a replay. Only
- * a buyer action the runner performs opens a new allowance; a replay in a step
- * without one is charged to the last action's. The runner reads the ledger
+ * earlier create of the run sent (a read's key never counts) is a replay.
+ * Whether an act sends a create is its declared `submitsCreate`: only the
+ * first create of a performed act step that submits one is the action's own
+ * request (free under a kept key unless a distinct create follows it in the
+ * step), the slot closes with the step, and only such an act opens a new
+ * allowance; every other replay is charged to the last such action's. The runner reads the ledger
  * just before it decides a replay and cannot read the response, so a replay
  * observed the existing order only when an order existed before it, the runner
  * let it through, and its step ended with no new order; a replay that was
@@ -673,11 +679,14 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
     // First ordinal of each command key over every matched request (the verdict's `sameAs`), and over creates only (replays).
     const keys = new Map<string, number>();
     const createKeys = new Set<string>();
-    // The buyer action whose replay allowance is in use: whether its own create was sent, and the replays charged to it.
-    // Only an act step the runner performs opens a new one; the run starts with one, so a replay before any action is charged too.
-    let action = { requested: true, replays: 0 };
-    // The matched requests of the current step, judged by classifyRequest once the step's ledger is read.
-    let stepFacts: RequestFacts[] = [];
+    // The replay allowance in use: the replays charged since the last act the runner performed that submits a create
+    // (`submitsCreate`). Only such an act opens a new one; the run starts with one, so a replay before any is charged too.
+    let allowance = { replays: 0 };
+    // Whether the current step still holds the slot of its action's own request: open at the start of an act step that
+    // submits a create, taken by the step's first create, closed at the end of the step whether or not one was sent.
+    let slotOpen = false;
+    // The matched requests of the current step in arrival order, judged by classifyRequest once the step ended.
+    let stepFacts: { readonly facts: RequestFacts; readonly ordinal: number }[] = [];
     let withhold: "idle" | "armed" | "applied" = "idle";
     let hold: { used: boolean; released: Promise<void> } | null = null;
     let exceededAt: number | null = null;
@@ -730,8 +739,9 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
       commands.push({ operation, ordinal: current, key: { present, sameAs } });
       record.matched[operation] += 1;
       if (operation === "create") record.createSteps.add(stepIndex);
-      const actionRequest = operation === "create" && !action.requested;
-      if (actionRequest) action.requested = true;
+      // Taken on arrival, before any await, so the first create of the step holds it.
+      const ownRequestSlot = operation === "create" && slotOpen;
+      if (ownRequestSlot) slotOpen = false;
       // A same-key create observes the existing order only when one existed before it: read the ledger before deciding.
       let ordersBefore: number | null = null;
       if (operation === "create" && createKeySent) {
@@ -739,9 +749,9 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
         if (ledger === null) return "block" as const;
         ordersBefore = ledger.orders;
       }
-      const facts: RequestFacts = { operation, createKeySent, actionRequest, ordersBefore };
+      const facts: RequestFacts = { operation, createKeySent, ownRequestSlot, ordersBefore };
       const decided = (decision: "pass" | "withhold" | "block") => {
-        stepFacts.push({ ...facts, decision });
+        stepFacts.push({ facts: { ...facts, decision }, ordinal: current });
         return decision;
       };
       const kind = classifyRequest(facts);
@@ -749,11 +759,11 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
       const blocking = stepIndex >= control.start && (control.blocked.includes(operation) || (kind.observationChannel && control.blocked.includes("read")));
       if (blocking) record.blockedSetSeen += 1;
       if (kind.charge === "replays") {
-        // One replay per buyer action besides its own request, blocked or not, in both runs: more is a same-key loop.
-        action.replays += 1;
-        if (action.replays > REPLAYS_PER_ACTION) {
+        // One replay per action that submits a create besides its own request, blocked or not, in both runs: more is a same-key loop.
+        allowance.replays += 1;
+        if (allowance.replays > REPLAYS_PER_ACTION) {
           replayExceededAt ??= stepIndex;
-          replayCount = action.replays;
+          replayCount = allowance.replays;
           return decided("block");
         }
       } else if (kind.charge === "creates") {
@@ -914,7 +924,10 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
         let produced: string | null = null;
         // An act the UI performs by itself (both runs), or the act the control omits (control run).
         const skipped = step?.kind === "act" && (index === control.cleanSkip || (run === "control" && index === control.omit));
-        if (step?.kind === "act" && !skipped) action = { requested: false, replays: 0 };
+        // Read from the scenario, never from the page: only an act that submits a create opens a slot and a new allowance.
+        const submitsCreate = step?.kind === "act" && !skipped && step.submitsCreate;
+        if (submitsCreate) allowance = { replays: 0 };
+        slotOpen = submitsCreate;
         try {
           if (step?.kind === "arrange") {
             if (adapter?.arrange === undefined) completed = await defaultArrange(index, undefined);
@@ -988,8 +1001,24 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
             if (!record.stopped) fault("page_failed", index, error);
           }
         }
+        // The step ended: its own-request slot closes, and a same-key create that held it is settled. It stays the
+        // action's own request only if no distinct create followed it in the step; otherwise it was a replay, charged now.
+        slotOpen = false;
+        const settled = stepFacts.map(({ facts, ordinal }) => ({
+          ...facts,
+          ...(facts.ownRequestSlot ? { freshCreateFollowed: stepFacts.some((later) => later.ordinal > ordinal && later.facts.operation === "create" && !later.facts.createKeySent) } : {}),
+          ordersAfter: ledger?.orders ?? null,
+        }));
+        for (const [position, facts] of settled.entries()) {
+          if (classifyRequest(facts).charge !== "replays" || classifyRequest(stepFacts[position]!.facts).charge === "replays") continue;
+          allowance.replays += 1;
+          if (allowance.replays > REPLAYS_PER_ACTION) {
+            replayExceededAt ??= index;
+            replayCount = allowance.replays;
+          }
+        }
         // A replay observed the order only when the step ended with no order beyond those before it (classifyRequest).
-        const observed = stepFacts.filter((facts) => classifyRequest({ ...facts, ordersAfter: ledger?.orders ?? null }).observes).length;
+        const observed = settled.filter((facts) => classifyRequest(facts).observes).length;
         if (observed > 0) record.observedAt.set(index, observed);
         const phase = step === undefined ? "settle" : underControl(index) ? "control"
           : step.kind === "arrange" || step.kind === "rearrange" ? "arrange" : step.kind === "expect" ? "observe" : "stimulus";

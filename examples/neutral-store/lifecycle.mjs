@@ -957,7 +957,13 @@ async function storefrontProofPostgres(argv) {
   let scenarios = storefrontScenarios;
   let proof;
   try {
-    if (argv.length > 0 && (argv.length !== 2 || argv[0] !== '--scenario')) throw starterDiagnostic('starter_argument_unknown');
+    if (argv.length > 0 && (argv.length !== 2 || argv[0] !== '--scenario')) {
+      throw Object.assign(new Error('starter_argument_unknown'), { code: 'starter_argument_unknown', path: 'argv',
+        observed: `proof postgres received ${JSON.stringify(argv.join(' '))}, which it does not accept.`,
+        causeText: 'The proof takes only an optional --scenario <id>; the proof file states everything else.',
+        fix: 'Use `./lifecycle proof postgres [--scenario <id>]`.',
+        recheck: 'Run `npm run proof:postgres` again.' });
+    }
     if (argv.length === 2) {
       scenarios = storefrontScenarios.filter(scenario => scenario.id === argv[1]);
       if (scenarios.length === 0) {
@@ -970,9 +976,7 @@ async function storefrontProofPostgres(argv) {
     }
     proof = await kit.readStorefrontProof(root);
   } catch (error) {
-    if (error?.observed === undefined && error?.message === 'starter_argument_unknown') {
-      process.stderr.write('starter_argument_unknown\nFix: Use `./lifecycle proof postgres [--scenario <id>]`.\n');
-    } else writeProofRefusal(error);
+    writeProofRefusal(error);
     process.exitCode = 2;
     return;
   }

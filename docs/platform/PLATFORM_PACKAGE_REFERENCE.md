@@ -4680,7 +4680,11 @@ and never in a buyer's bundle: a browser bundle of the entry fails, and the
   parts. A harness writes one file per run
   under `.context/storefront-verdicts/`; the entry writes no file.
 - **`storefrontScenarios`.** The frozen scenario catalogue, by id; ids are
-  never renamed.
+  never renamed. Every act step states `submitsCreate`: `true` for an action
+  that sends the create command (placing the order), `false` otherwise
+  (continuing or retrying a payment). Only such an act holds the slot of its
+  own request and opens a new replay allowance; a scenario object whose act
+  step omits it is refused as `storefront_run_input_invalid`.
 - **`runStorefrontScenario(options)`.** Runs one scenario, given by id or as a
   scenario object shaped like the catalogue's entries, against a
   `PageHandle` and an observer and resolves `{ kind: "verdict", verdict }`,

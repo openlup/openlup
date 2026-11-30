@@ -241,9 +241,9 @@ const texts = {
       fix: "Send one create per buyer action and stop retrying a create on its own.",
     },
     replay: {
-      observed: (f) => `${f.at}: one buyer action sent ${f.count} repeats of a create under the same key besides its own request, blocked or not; ${f.limit} is allowed.`,
+      observed: (f) => `${f.at}: one action that submits a create and the steps up to the next such action sent ${f.count} repeats of a create under the same key besides its own request, blocked or not; ${f.limit} is allowed.`,
       cause: "The page kept repeating the same create, by itself or after the buyer's action, so the run stopped before the repeats could exhaust the store's request quota.",
-      fix: "Repeat a create under its key at most once per buyer action, including after a reload, then read the order's status instead.",
+      fix: "Repeat a create under its key at most once per action that submits a create, including after a reload or another action, then read the order's status instead.",
     },
   } },
   outcome_failed: { part: "outcome_driver", causes: {

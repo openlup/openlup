@@ -1380,7 +1380,8 @@ test('proof postgres T5 rows 1 and 9: refusals of the proof file, the scenario o
     assert.equal(fourParts.exec(unknown.stderr)?.[1], 'starter_storefront_scenario_unknown');
     const extra = invoke('proof', 'postgres', '--width', '1280');
     assert.equal(extra.status, 2);
-    assert.match(extra.stderr, /^starter_argument_unknown\n/u);
+    assert.equal(fourParts.exec(extra.stderr)?.[1], 'starter_argument_unknown');
+    assert.match(extra.stderr, /Observed: proof postgres received "--width 1280", which it does not accept\.\nCause: .+\nFix: Use `\.\/lifecycle proof postgres \[--scenario <id>\]`\.\nRecheck: Run `npm run proof:postgres` again\.\n$/u);
     assert.equal(io(), '');
     // A platform whose page handle has no clearClientState: the runner cannot isolate the two buyers.
     // Every subpath forwards to the installed platform, except a createPageHandle without the member.

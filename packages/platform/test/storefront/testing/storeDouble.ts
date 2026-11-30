@@ -50,6 +50,10 @@ export type StoreDoubleSwitches = {
   readonly sameKeyRepeats?: number;
   /** After a reload with a kept key, the page replays its create under that key by itself, with no buyer action. */
   readonly replayOnReload?: boolean;
+  /** The page sends this many creates under the key of its last create when the buyer performs this action, which itself sends no create. */
+  readonly replaysOnAction?: { readonly action: "continue_payment" | "retry_payment"; readonly count: number };
+  /** Placing the order with a kept key first resends the create under that key, then places it under a new key. */
+  readonly staleKeyThenNew?: boolean;
   /** The first create the page sends is lost before the server: the page gets no answer and no order is made. */
   readonly firstCreateLost?: boolean;
   /** Entering checkout without a stored key picks the command key and sends a status read carrying it before any create. */
@@ -534,10 +538,28 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
         placing = true;
         storage.email = buyer();
         storage.record = buyer();
-        if (switches.noSubmitGuard === true || storage.key === undefined) storage.key = newKey();
         clicks += 1;
+        if (switches.staleKeyThenNew === true && storage.key !== undefined) {
+          const stale = storage.key;
+          const fresh = newKey();
+          storage.key = fresh;
+          const click = clicks;
+          void track((async () => {
+            await send("POST", "/api/orders", stale);
+            await submit(fresh, click);
+          })());
+          return true;
+        }
+        if (switches.noSubmitGuard === true || storage.key === undefined) storage.key = newKey();
         void track(submit(storage.key, clicks));
         return true;
+      }
+      const replays = switches.replaysOnAction;
+      if (replays !== undefined && name === `action:${replays.action}` && placedKey !== null) {
+        const key = placedKey;
+        void track((async () => {
+          for (let again = 0; again < replays.count; again += 1) await send("POST", "/api/orders", key);
+        })());
       }
       if (name === "action:continue_payment") {
         pay(switches.continueSendsNothing === true ? 0 : 1);

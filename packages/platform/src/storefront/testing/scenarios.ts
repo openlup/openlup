@@ -13,7 +13,10 @@ function deepFreeze<T>(value: T): T {
  * read by stores and reports and are never renamed; a wrong scenario is
  * superseded by a new id. `runStorefrontScenario` runs one of them by id.
  * Each scenario's `budget.creates` is one distinct create command per
- * place-order action it performs; a same-key replay is counted apart (see
+ * place-order action it performs. Every place-order step declares
+ * `submitsCreate: true`; `continue_payment` and `retry_payment` declare
+ * `false`, so they open no own-request slot and no new replay allowance. A
+ * same-key replay is counted apart (see
  * `budget.creates`), and a control that blocks status reads also blocks a
  * same-key create replay sent after an order existed, which can only observe
  * that order.
@@ -75,10 +78,10 @@ export const storefrontScenarios: readonly StorefrontScenario[] = deepFreeze([
     steps: [
       { kind: "arrange" },
       { kind: "withhold" },
-      { kind: "act", action: "place_order" },
+      { kind: "act", action: "place_order", submitsCreate: true },
       { kind: "reload" },
       { kind: "rearrange" },
-      { kind: "act", action: "place_order" },
+      { kind: "act", action: "place_order", submitsCreate: true },
       { kind: "expect", state: "awaiting_payment", offers: ["continue_payment"] },
     ],
     safety: { maxPayableOrders: 1, maxHolds: 1, maxCaptures: 1 },
@@ -98,7 +101,7 @@ export const storefrontScenarios: readonly StorefrontScenario[] = deepFreeze([
     },
     steps: [
       { kind: "arrange" },
-      { kind: "act", action: "place_order", twice: true },
+      { kind: "act", action: "place_order", submitsCreate: true, twice: true },
     ],
     safety: { maxPayableOrders: 1, maxHolds: 1, maxAttempts: 1, maxCaptures: 1 },
     control: { kind: "none", negates: null },
@@ -118,10 +121,10 @@ export const storefrontScenarios: readonly StorefrontScenario[] = deepFreeze([
     steps: [
       { kind: "arrange" },
       { kind: "withhold" },
-      { kind: "act", action: "place_order" },
+      { kind: "act", action: "place_order", submitsCreate: true },
       { kind: "reload" },
       { kind: "rearrange", edit: "first_name" },
-      { kind: "act", action: "place_order" },
+      { kind: "act", action: "place_order", submitsCreate: true },
       {
         kind: "expect", state: "details_changed", offers: ["continue_payment", "start_over"],
         byPolicy: {
@@ -147,9 +150,9 @@ export const storefrontScenarios: readonly StorefrontScenario[] = deepFreeze([
     },
     steps: [
       { kind: "arrange" },
-      { kind: "act", action: "place_order" },
+      { kind: "act", action: "place_order", submitsCreate: true },
       { kind: "expect", state: "awaiting_payment", offers: [] },
-      { kind: "act", action: "continue_payment" },
+      { kind: "act", action: "continue_payment", submitsCreate: false },
       { kind: "outcome", outcome: "pending" },
       { kind: "expect", state: "awaiting_authority", offers: [] },
       { kind: "reload" },
@@ -175,12 +178,12 @@ export const storefrontScenarios: readonly StorefrontScenario[] = deepFreeze([
     },
     steps: [
       { kind: "arrange" },
-      { kind: "act", action: "place_order" },
+      { kind: "act", action: "place_order", submitsCreate: true },
       { kind: "expect", state: "awaiting_payment", offers: [] },
-      { kind: "act", action: "continue_payment" },
+      { kind: "act", action: "continue_payment", submitsCreate: false },
       { kind: "outcome", outcome: "declined" },
       { kind: "expect", state: "declined", offers: ["retry_payment"] },
-      { kind: "act", action: "retry_payment" },
+      { kind: "act", action: "retry_payment", submitsCreate: false },
       { kind: "outcome", outcome: "settled" },
       { kind: "expect", state: "paid", offers: [] },
     ],
@@ -201,9 +204,9 @@ export const storefrontScenarios: readonly StorefrontScenario[] = deepFreeze([
     },
     steps: [
       { kind: "arrange" },
-      { kind: "act", action: "place_order" },
+      { kind: "act", action: "place_order", submitsCreate: true },
       { kind: "expect", state: "awaiting_payment", offers: [] },
-      { kind: "act", action: "continue_payment" },
+      { kind: "act", action: "continue_payment", submitsCreate: false },
       { kind: "outcome", outcome: "activation_pending" },
       { kind: "expect", state: "paid_pending_activation", offers: [] },
     ],

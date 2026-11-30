@@ -362,7 +362,7 @@ describe("the create budget (R11)", () => {
     expect(verdict.result).toBe("not_run");
     expect(codes(verdict)).toEqual(["request_budget_exceeded"]);
     expect(finding(verdict, "request_budget_exceeded")).toMatchObject({ run: "clean", step: 1 });
-    expect(finding(verdict, "request_budget_exceeded")!.observed).toContain("one buyer action sent 3 repeats of a create under the same key besides its own request, blocked or not; 1 is allowed");
+    expect(finding(verdict, "request_budget_exceeded")!.observed).toContain("one action that submits a create and the steps up to the next such action sent 3 repeats of a create under the same key besides its own request, blocked or not; 1 is allowed");
   });
 });
 
@@ -438,7 +438,7 @@ describe("same-key create replays (R11b)", () => {
     expect(finding(loop.verdict, "request_budget_exceeded")!.observed).toContain("sent 5 repeats of a create under the same key besides its own request, blocked or not; 1 is allowed");
   });
 
-  it("C2: a replay in a step with no buyer action is charged to the previous action's allowance", async () => {
+  it("C2: a replay in a reload step is charged to the allowance of the last action that submits a create (no reset at a reload)", async () => {
     // The act step used its one replay; the page's own replay after the reload is a second one for that action.
     const { verdict } = await run("lost_response_reload", { replaysOnFailure: 1, replayOnReload: true });
     expect(verdict.result).toBe("not_run");
@@ -467,8 +467,8 @@ describe("same-key create replays (R11b)", () => {
     // Place the order (answered), reload, then place it again under the kept key with its answer withheld.
     const again = {
       ...lostResponse, id: "withheld_replay",
-      steps: [{ kind: "arrange" }, { kind: "act", action: "place_order" }, { kind: "reload" }, { kind: "rearrange" }, { kind: "withhold" },
-        { kind: "act", action: "place_order" }, lostResponse.steps[6]!],
+      steps: [{ kind: "arrange" }, { kind: "act", action: "place_order", submitsCreate: true }, { kind: "reload" }, { kind: "rearrange" }, { kind: "withhold" },
+        { kind: "act", action: "place_order", submitsCreate: true }, lostResponse.steps[6]!],
       control: { ...lostResponse.control, commands: ["read"], from: 6 },
     } as StorefrontScenario;
     const withheld = await run("lost_response_reload", { replaysOnFailure: 0 }, { ...withRead("/api/unused"), scenario: again });
@@ -504,6 +504,73 @@ describe("same-key create replays (R11b)", () => {
     const replayed = await run("lost_response_reload", { replaysOnFailure: 1 });
     expect(replayed.verdict.control.applied).toBe(true);
     expect(finding(replayed.verdict, "control_not_applied")).toBeUndefined();
+  });
+});
+
+// The own-request slot and the replay allowance follow the scenario's `submitsCreate`, never the page (codex-r1352c-1).
+describe("the own-request slot and the allowance by submitsCreate (R11c)", () => {
+  const declineRetry = storefrontScenarios.find((entry) => entry.id === "decline_retry")!;
+  const lostResponse = storefrontScenarios.find((entry) => entry.id === "lost_response_reload")!;
+
+  it("D1: an act that submits no create opens no slot, so continue_payment followed by two same-key replays is over the allowance", async () => {
+    expect(declineRetry.steps[3]).toEqual({ kind: "act", action: "continue_payment", submitsCreate: false });
+    const { verdict } = await run("decline_retry", { replaysOnAction: { action: "continue_payment", count: 2 } });
+    expect(verdict.result).toBe("not_run");
+    expect(finding(verdict, "request_budget_exceeded")).toMatchObject({ run: "clean", step: 3 });
+    expect(finding(verdict, "request_budget_exceeded")!.observed).toContain("sent 2 repeats of a create under the same key besides its own request, blocked or not; 1 is allowed");
+    // Negative control: one replay is the place-order action's one replay.
+    const one = await run("decline_retry", { replaysOnAction: { action: "continue_payment", count: 1 } });
+    expect(finding(one.verdict, "request_budget_exceeded")).toBeUndefined();
+    expect(one.verdict.result).toBe("passed");
+  });
+
+  it("D2: retry_payment followed by two same-key replays is over the allowance", async () => {
+    expect(declineRetry.steps[6]).toEqual({ kind: "act", action: "retry_payment", submitsCreate: false });
+    const { verdict } = await run("decline_retry", { replaysOnAction: { action: "retry_payment", count: 2 } });
+    expect(verdict.result).toBe("not_run");
+    expect(finding(verdict, "request_budget_exceeded")).toMatchObject({ run: "clean", step: 6 });
+    expect(finding(verdict, "request_budget_exceeded")!.observed).toContain("sent 2 repeats");
+    // Negative control: one replay passes.
+    const one = await run("decline_retry", { replaysOnAction: { action: "retry_payment", count: 1 } });
+    expect(finding(one.verdict, "request_budget_exceeded")).toBeUndefined();
+    expect(one.verdict.result).toBe("passed");
+  });
+
+  // Place the order (answered, key kept), reload, place it again where the page answers from its cache and sends
+  // nothing, then continue to payment, where the page replays its create under the kept key.
+  const silentAgain = {
+    ...lostResponse, id: "silent_place_order_again",
+    steps: [{ kind: "arrange" }, { kind: "act", action: "place_order", submitsCreate: true }, { kind: "reload" }, { kind: "rearrange" },
+      { kind: "act", action: "place_order", submitsCreate: true }, { kind: "act", action: "continue_payment", submitsCreate: false }],
+    control: { kind: "none", negates: null },
+  } as StorefrontScenario;
+
+  it("D3: the slot of a create-submitting step that sent nothing closes with the step and is never carried to a later replay", async () => {
+    const { verdict } = await run(silentAgain, { replaysOnFailure: 0, replayFromCache: true, replaysOnAction: { action: "continue_payment", count: 2 } });
+    expect(stepsOf(verdict, "clean").find((step) => step.index === 4)!.commands).toEqual([]);
+    expect(finding(verdict, "request_budget_exceeded")).toMatchObject({ run: "clean", step: 5 });
+    expect(finding(verdict, "request_budget_exceeded")!.observed).toContain("sent 2 repeats");
+    // Negative control: one replay after the silent step is that step's one replay.
+    const one = await run(silentAgain, { replaysOnFailure: 0, replayFromCache: true, replaysOnAction: { action: "continue_payment", count: 1 } });
+    expect(finding(one.verdict, "request_budget_exceeded")).toBeUndefined();
+    expect(one.verdict.result).toBe("safety_only");
+  });
+
+  it("D4: a same-key create followed by a distinct create in its step was a replay, charged when the step ended", async () => {
+    // Placed again: the kept key first, then a new key and the controller's one repeat of it.
+    const { verdict } = await run("lost_response_reload", { replaysOnFailure: 0, sameKeyRepeats: 1, staleKeyThenNew: true });
+    const sent = stepsOf(verdict, "clean").find((step) => step.index === 5)!.commands.map((command) => command.key.sameAs);
+    // The kept key, a new key, and the repeat of the new key (its first ordinal is the create just before it).
+    expect(sent[0]).toBe(0);
+    expect(sent[1]).toBeNull();
+    expect(sent[2]).not.toBeNull();
+    expect(sent[2]).not.toBe(0);
+    expect(finding(verdict, "request_budget_exceeded")).toMatchObject({ run: "clean", step: 5 });
+    expect(finding(verdict, "request_budget_exceeded")!.observed).toContain("sent 2 repeats");
+    // Negative control: under the kept key alone, the first create is the action's own request and its repeat the one replay.
+    const kept = await run("lost_response_reload", { replaysOnFailure: 0, sameKeyRepeats: 1 });
+    expect(stepsOf(kept.verdict, "clean").find((step) => step.index === 5)!.commands.map((command) => command.key.sameAs)).toEqual([0, 0]);
+    expect(finding(kept.verdict, "request_budget_exceeded")).toBeUndefined();
   });
 });
 
@@ -552,6 +619,16 @@ describe("input and admission", () => {
     ["a scenario object without a budget", { scenario: { ...storefrontScenarios[1]!, id: "broken_two", budget: undefined } as never }, "storefront_run_input_invalid"],
     ["a scenario object with a negative budget", { scenario: { ...storefrontScenarios[1]!, id: "broken_three", budget: { creates: -1 } } }, "storefront_run_input_invalid"],
     ["a scenario object with an act and no action", { scenario: { ...storefrontScenarios[1]!, id: "broken_four", steps: [{ kind: "arrange" }, { kind: "act" }] } as never }, "storefront_run_input_invalid"],
+    // Whether an act sends a create decides its own-request slot and allowance: it is stated, never guessed.
+    ["a scenario object with an act that does not say whether it submits a create", {
+      scenario: { ...storefrontScenarios[1]!, id: "broken_twelve", steps: [{ kind: "arrange" }, { kind: "act", action: "place_order", twice: true }] } as never,
+    }, "storefront_run_input_invalid: Scenario object broken_twelve: step 1 \\(act\\) needs submitsCreate"],
+    ["a scenario object with a submitsCreate that is not a boolean", {
+      scenario: { ...storefrontScenarios[1]!, id: "broken_thirteen", steps: [{ kind: "arrange" }, { kind: "act", action: "place_order", submitsCreate: "yes" }] } as never,
+    }, "storefront_run_input_invalid: Scenario object broken_thirteen: step 1 \\(act\\) needs submitsCreate"],
+    ["a scenario object performing twice an act that submits no create", {
+      scenario: { ...storefrontScenarios[1]!, id: "broken_fourteen", steps: [{ kind: "arrange" }, { kind: "act", action: "place_order", submitsCreate: false, twice: true }] },
+    }, "storefront_run_input_invalid: Scenario object broken_fourteen: step 1 \\(act\\) performs its action twice"],
     ["a scenario object whose control starts past its steps", { scenario: { ...storefrontScenarios[0]!, id: "broken_five", control: { ...storefrontScenarios[0]!.control, from: 9 } } }, "storefront_run_input_invalid"],
     ["a scenario object without requires", { scenario: { ...storefrontScenarios[1]!, id: "broken_six", requires: undefined } as never }, "storefront_run_input_invalid"],
     ["a scenario object with an outcome step and no outcome", { scenario: { ...storefrontScenarios[1]!, id: "broken_seven", steps: [{ kind: "arrange" }, { kind: "outcome" }] } as never }, "storefront_run_input_invalid"],
