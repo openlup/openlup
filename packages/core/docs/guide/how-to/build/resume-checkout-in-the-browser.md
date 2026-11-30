@@ -456,8 +456,9 @@ see [`mixed_purchase_modes_per_order`](../../reference/storefront-capabilities.m
 
 `@openlup/platform/storefront` is a stable subpath. Its identity types and
 their constructors, the continuation record and its four functions, the
-storage, transport, identifier and failure-classifier bindings,
-`recoverAmbiguousSubmit` and `StorageFailurePolicy` follow the stable policy.
+storage, transport, identifier and failure-classifier bindings with
+`SubmitFailureClass`, `recoverAmbiguousSubmit` with `AmbiguousSubmitRecovery`,
+and `StorageFailurePolicy` follow the stable policy.
 Every other symbol of the entry is tagged `@experimental` and may still change
 in a minor release, among them the controller and its snapshot, the
 pending-resume functions, the outcome classification, the changed-payload

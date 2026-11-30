@@ -4553,15 +4553,16 @@ and provider facts only through the host bindings a store passes in.
   `Parameters<typeof createPurchaseContinuation<TPayload, TRequest, TResult, TOptions>>[0]`
   and a member as, for example, `…[0]["transport"]`.
 - **Markup anchors.** Production markup reads its `data-openlup-*` attribute
-  names and the action, state and field names from the constant instead of
-  string literals. Names are only added; a wrong one is superseded, not renamed.
+  names and the action, state and field names from the `storefrontAnchor`
+  constant (experimental) instead of string literals. Names are only added; a
+  wrong one is superseded, not renamed.
 - **Maturity.** The entry is `stable`. The identity types and constructors, the
   continuation record, its storage, transport, identifier and failure-classifier
-  bindings, the four continuation-record functions, `recoverAmbiguousSubmit`
-  with `AmbiguousSubmitRecovery`, and `StorageFailurePolicy` carry the stable
-  promise. Every other symbol is tagged `@experimental` and stays outside it
-  until promoted on its own evidence. As with every export, a name is not
-  removed once a release carries it.
+  bindings with `SubmitFailureClass`, the four continuation-record functions,
+  `recoverAmbiguousSubmit` with `AmbiguousSubmitRecovery`, and
+  `StorageFailurePolicy` carry the stable promise. Every other symbol is tagged
+  `@experimental` and stays outside it until promoted on its own evidence. As
+  with every export, a name is not removed once a release carries it.
 
 The entry is a leaf: it imports no other platform module and bundles for a
 browser without Node built-ins. The declarations are in the
