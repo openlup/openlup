@@ -170,6 +170,8 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_configuration_unknown: { fix: 'Select an ID exported by owned/store.config.ts.', recheck: up },
   starter_customer_session_binding_required: { fix: 'Restore the native customer session binding for the starter runtime.', recheck: up },
   starter_database_browser_command_failed: browser('Correct the failed command in the browser recipe.'),
+  starter_database_browser_configuration_unknown: browser('Name a configuration that owned/store.config.ts defines in owned/storefront-proof.json.'),
+  starter_storefront_scenario_unknown: { fix: 'Name a scenario id of the installed storefront scenario catalogue, or leave --scenario out.', recheck: 'Run `npm run proof:postgres` again.' },
   starter_database_browser_host_unavailable: browser('Check that the disposable starter host starts and serves its health endpoint.'),
   starter_database_browser_installation_incomplete: browser('Verify the installed platform packages and complete the disposable database migrations.'),
   starter_database_browser_port_required: browser('Allow the browser recipe to bind a local port.'),

@@ -1,5 +1,5 @@
 // Storefront anchors on the checkout form and the payment-status page, against installed PostgreSQL hosts.
-// CI: titles start "storefront anchors:", so the file runs in the remainder browser group (shard 6).
+// CI: titles start "storefront anchors:", so the file runs in the remainder browser group.
 // Quota: each case makes at most one metered create under a key of its own; beforeAll truncates the attempt ledger
 // once per project, as the lost-response witness does.
 import { readFile } from 'node:fs/promises';

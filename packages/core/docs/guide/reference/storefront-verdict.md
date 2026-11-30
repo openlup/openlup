@@ -198,7 +198,7 @@ Each finding code names the part at fault. A code with several cases gives the c
 
 | Case | Observed | Cause | Fix | Part at fault | Result when first |
 | --- | --- | --- | --- | --- | --- |
-| `only` | ‹step›: the page shows ‹name› although the control omitted ‹detail›; ‹count› status reads were matched before it. | The page performed the omitted action by itself and read the status, without the proof file or adapter declaring it. | Declare the action in autoProgress (proof file or adapter), so the runner leaves it to the page and blocks status reads instead. | The UI | `not_run` |
+| `only` | ‹step›: the page shows ‹name› although the control omitted ‹detail›; ‹count› status reads or same-key create replays answered with the existing order were matched before it. | The page performed the omitted action by itself and read the status, or replayed its create and was answered with the existing order, without the proof file or adapter declaring it. | Declare the action in autoProgress (proof file or adapter), so the runner leaves it to the page and blocks status reads instead. | The UI | `not_run` |
 
 ### `auto_progress_not_performed`
 
@@ -293,6 +293,7 @@ Each finding code names the part at fault. A code with several cases gives the c
 | Case | Observed | Cause | Fix | Part at fault | Result when first |
 | --- | --- | --- | --- | --- | --- |
 | `only` | ‹step›: the run sent ‹count› create requests; the scenario allows ‹limit›. | The page kept sending create requests, so the run stopped before it could exhaust the store's request quota. | Send one create per buyer action and stop retrying a create on its own. | The harness | `not_run` |
+| `replay` | ‹step›: one action that submits a create and the steps up to the next such action sent ‹count› repeats of a create under the same key besides its own request, blocked or not; ‹limit› is allowed. | The page kept repeating the same create, by itself or after the buyer's action, so the run stopped before the repeats could exhaust the store's request quota. | Repeat a create under its key at most once per action that submits a create, including after a reload or another action, then read the order's status instead. | The harness | `not_run` |
 
 ### `client_state_unisolated`
 

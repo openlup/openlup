@@ -180,6 +180,7 @@
     "browser/route-stub.ts",
     "test/checkout-anchors.test.ts",
     "browser/storefront-proof-kit.ts",
+    "browser/storefront-runner.spec.ts",
     "shared/action-path.ts",
     "test/storefront-proof-kit.test.ts",
     "client/quote-acceptance.ts",

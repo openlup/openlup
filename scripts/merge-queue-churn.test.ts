@@ -64,6 +64,16 @@ describe('merge queue churn', () => {
     expect(report.groups).toMatchObject({ observedJobSeconds: 32, wastedJobSeconds: 32 });
   });
 
+  it('keeps every browser shard name with the group commit it ran on, and no other name', () => {
+    const groupSha = 'c'.repeat(40);
+    const shard = (attempt: number, name: string) => ({ id: `${20 + attempt}:1`, groupSha, conclusion: 'failure', completedAt: time(attempt),
+      jobs: [{ id: String(60 + attempt), name, conclusion: 'failure', startedAt: time(attempt - 1), completedAt: time(attempt) }] });
+    const names = ['install-browser (6)', 'install-browser (7)', 'install-browser (8)'];
+    const report = buildQueueChurnReport({ since, until, coverage, events: [], attempts: names.map((name, index) => shard(index + 1, name)) });
+    expect(report.groups.failures.map(({ jobName, groupSha: commit }: { jobName: string; groupSha: string }) => [jobName, commit]))
+      .toEqual([['install-browser (6)', groupSha], ['install-browser (7)', groupSha], ['unknown', groupSha]]);
+  });
+
   it('keeps an incomplete migration sample distinct from verified churn', () => {
     const migrations = [
       { id: 'one', kind: 'rename', verified: true, reviewPhase: 'before', createdAt: time(4) },

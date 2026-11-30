@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { storefrontAnchor } from '@openlup/platform/storefront';
-import { checkoutFieldAnchors, checkoutStateAnchors, paymentAttemptAnchor } from '../client/pages/checkout.ts';
+import { checkoutFieldAnchors, checkoutStateAnchors, paymentAttemptAnchor, paymentStatusView } from '../client/pages/checkout.ts';
 
 const root = new URL('..', import.meta.url).pathname;
 const files = (directory: string): string[] => readdirSync(directory).flatMap(name => {
@@ -31,6 +31,25 @@ test('the payment-status page maps attempt states to storefront state anchors', 
   assert.equal(paymentAttemptAnchor('dispatched'), storefrontAnchor.state.awaiting_authority);
   assert.equal(paymentAttemptAnchor('indeterminate'), storefrontAnchor.state.awaiting_authority);
   for (const other of ['captured', 'expired', null, undefined, 'unknown']) assert.equal(paymentAttemptAnchor(other), null, String(other));
+});
+
+// K3b: an attempt with a payment method is shown as the attempt (a recovery link reaches a declined one without the
+// token). A declined attempt without a method (a sandbox decline) keeps the payment form, named as a decline with its pay
+// button as the retry, while the buyer holds the token the retry pays with. Anything else keeps the plain payment form.
+test('the payment-status page shows a declined attempt the buyer can see or retry', () => {
+  const rows: Array<[Record<string, unknown> | null, string | undefined, 'attempt' | 'declined' | 'form']> = [
+    [{ attemptRef: 'a', state: 'refused', methodKey: null }, 'token', 'declined'],
+    [{ attemptRef: 'a', state: 'refused', methodKey: null }, undefined, 'form'],
+    [{ attemptRef: 'a', state: 'refused', methodKey: null }, '', 'form'],
+    [{ attemptRef: 'a', state: 'dispatched', methodKey: null }, 'token', 'form'],
+    [{ attemptRef: 'a', state: 'dispatched', methodKey: 'primary' }, undefined, 'attempt'],
+    [{ attemptRef: 'a', state: 'refused', methodKey: 'primary' }, undefined, 'attempt'],
+    [{ attemptRef: 'a', state: 'refused', methodKey: 'primary' }, '', 'attempt'],
+    [{ attemptRef: 'a', state: 'refused', methodKey: 'primary' }, 'token', 'attempt'],
+    [{ attemptRef: null, state: 'refused', methodKey: null }, 'token', 'form'],
+    [null, 'token', 'form'],
+  ];
+  for (const [value, token, view] of rows) assert.equal(paymentStatusView(value, token), view, JSON.stringify([value, token]));
 });
 
 // K4: no anchor value is written by hand in the starter's page code. Anchors are markup, so the scan covers `client/`;

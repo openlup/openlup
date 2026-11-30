@@ -41,6 +41,25 @@ export type StoreDoubleSwitches = {
   readonly navigateRejects?: boolean;
   /** The page resends its create three more times after each answer. */
   readonly resubmitLoop?: boolean;
+  /**
+   * A create that gets no answer is repeated under the same key, up to this many times, as the package controller does
+   * once; like the controller, the page keeps the command's key after the answer, so placing the order again replays it.
+   */
+  readonly replaysOnFailure?: number;
+  /** Every create is followed by this many repeats under the same key, answered or not. */
+  readonly sameKeyRepeats?: number;
+  /** Same-key create repeats sent after the page already shows the order: the state is visible at the step that repeats. */
+  readonly sameKeyRepeatsAfterShown?: number;
+  /** After a reload with a kept key, the page replays its create under that key by itself, with no buyer action. */
+  readonly replayOnReload?: boolean;
+  /** The page sends this many creates under the key of its last create when the buyer performs this action, which itself sends no create. */
+  readonly replaysOnAction?: { readonly action: "continue_payment" | "retry_payment"; readonly count: number };
+  /** Placing the order with a kept key first resends the create under that key, then places it under a new key. */
+  readonly staleKeyThenNew?: boolean;
+  /** The first create the page sends is lost before the server: the page gets no answer and no order is made. */
+  readonly firstCreateLost?: boolean;
+  /** Entering checkout without a stored key picks the command key and sends a status read carrying it before any create. */
+  readonly keyedStatusReadOnCheckout?: boolean;
   /** The place-order control stays enabled while a create is unanswered, but a second click reuses the key. */
   readonly noSubmitGuardSameKey?: boolean;
   /** Each new order records two payment attempts. */
@@ -65,6 +84,8 @@ export type StoreDoubleSwitches = {
   readonly progressWithoutRetry?: boolean;
   /** After a decline the page retries the payment by itself, the sandbox settles that retry at once, and the page reads the status. */
   readonly autoRetry?: boolean;
+  /** With `autoRetry`, the page learns the retry's outcome by replaying its create under the same key, never by a status read. */
+  readonly autoRetryLearnsByReplay?: boolean;
   /** When a status poll gets no answer while the page shows `awaiting_authority`, the page shows `paid` from its own state. */
   readonly paidFromLocalState?: boolean;
   /** A reload during a payment starts a new payment attempt. */
@@ -208,6 +229,8 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
   // Anchor reads while the page showed a decline, since the last buyer action; the page's own retry fires after two.
   let declinedReads = 0;
   let autoFired = false;
+  /** The key of the page's last create, kept for `autoRetryLearnsByReplay`. */
+  let placedKey: string | null = null;
   // Settles left before a slow status poll.
   let pollIn = 0;
   // Anchor reads that saw `paid_pending_activation`, and whether the page fell back from it.
@@ -216,6 +239,7 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
   const fellBack = new Set<string>();
   let placing = false;
   let firstSubmitSkipped = false;
+  let firstCreateDropped = false;
   let keyCount = 0;
   let settlesSinceAction = 0;
   let paidRevealed = false;
@@ -302,6 +326,10 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
     if (method === "POST" && path === "/api/orders") events.push("create:start");
     const decision = decide === null ? "pass" : await decide({ method, path, header: (name) => name === "idempotency-key" ? key : null });
     if (decision === "block") return null;
+    if (switches.firstCreateLost === true && method === "POST" && path === "/api/orders" && !firstCreateDropped) {
+      firstCreateDropped = true;
+      return null;
+    }
     const answer = await serve(method, path, key, email, click, firstName);
     if (decision === "withhold") {
       if (method === "POST" && path === "/api/orders") withheld.set(email, (withheld.get(email) ?? 0) + 1);
@@ -326,6 +354,7 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
 
   const load = (reloaded: boolean) => {
     if (switches.newKeyOnReload === true) delete storage.key;
+    if (reloaded && switches.replayOnReload === true && storage.key !== undefined) void track(send("POST", "/api/orders", storage.key));
     if (storage.key !== undefined && switches.replayFromCache !== true) {
       void track(send("GET", "/api/orders/status", null).then((answered) => {
         if (answered !== null || !reloaded || switches.progressFromPageState !== true) return;
@@ -336,14 +365,18 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
   };
 
   const submit = async (key: string, click: number) => {
+    placedKey = key;
     let answer = await send("POST", "/api/orders", key, click);
     if (switches.resubmitLoop === true) for (let again = 0; again < 3; again += 1) answer = await send("POST", "/api/orders", key);
+    for (let again = 0; again < (switches.replaysOnFailure ?? 0) && answer === null; again += 1) answer = await send("POST", "/api/orders", key);
+    for (let again = 0; again < (switches.sameKeyRepeats ?? 0); again += 1) answer = await send("POST", "/api/orders", key);
     placing = false;
     if (answer !== null) {
       view = answer === "refused" ? "details_changed" : "awaiting_payment";
       storage.cached = true;
-      delete storage.key;
+      if (switches.replaysOnFailure === undefined) delete storage.key;
     }
+    for (let again = 0; again < (switches.sameKeyRepeatsAfterShown ?? 0); again += 1) await send("POST", "/api/orders", key);
   };
 
   /** Starts a payment attempt for the page's buyer and shows `paying`. */
@@ -364,7 +397,10 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
         await send("POST", "/api/payments", null);
         const retry = payments.filter((payment) => payment.email === email).at(-1);
         if (retry !== undefined && retry.status === "open") settlePayment(retry, "settled");
-        await readStatus(true);
+        if (switches.autoRetryLearnsByReplay !== true) return readStatus(true);
+        const answer = await send("POST", "/api/orders", placedKey);
+        const latest = payments.filter((payment) => payment.email === email).at(-1);
+        if (answer !== null && latest !== undefined) show(VIEW_OF[latest.status]);
       })());
     }
     if (switches.progressWithoutRetry === true) {
@@ -481,6 +517,10 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
         fields = {};
         void track(send("POST", "/api/quote", null));
         if (switches.statusReadOnFirstCheckout === true && storage.key === undefined) void track(send("GET", "/api/orders/status", null));
+        if (switches.keyedStatusReadOnCheckout === true && storage.key === undefined) {
+          storage.key = newKey();
+          void track(send("GET", "/api/orders/status", storage.key));
+        }
         return true;
       }
       if (name === "action:place_order") {
@@ -501,10 +541,28 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
         placing = true;
         storage.email = buyer();
         storage.record = buyer();
-        if (switches.noSubmitGuard === true || storage.key === undefined) storage.key = newKey();
         clicks += 1;
+        if (switches.staleKeyThenNew === true && storage.key !== undefined) {
+          const stale = storage.key;
+          const fresh = newKey();
+          storage.key = fresh;
+          const click = clicks;
+          void track((async () => {
+            await send("POST", "/api/orders", stale);
+            await submit(fresh, click);
+          })());
+          return true;
+        }
+        if (switches.noSubmitGuard === true || storage.key === undefined) storage.key = newKey();
         void track(submit(storage.key, clicks));
         return true;
+      }
+      const replays = switches.replaysOnAction;
+      if (replays !== undefined && name === `action:${replays.action}` && placedKey !== null) {
+        const key = placedKey;
+        void track((async () => {
+          for (let again = 0; again < replays.count; again += 1) await send("POST", "/api/orders", key);
+        })());
       }
       if (name === "action:continue_payment") {
         pay(switches.continueSendsNothing === true ? 0 : 1);
