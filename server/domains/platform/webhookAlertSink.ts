@@ -91,13 +91,15 @@ async function sendWebhook({
   const timeoutMs = normalizedTimeoutMs(options.timeoutMs);
   const abortController = new AbortController();
   const timeout = setTimeout(() => abortController.abort(), timeoutMs);
+  let response: Response | undefined;
   try {
-    const response = await fetchImpl(webhookUrl, {
+    response = await fetchImpl(webhookUrl, {
       method: "POST",
       ...request,
+      redirect: "manual",
       signal: abortController.signal,
     });
-    if (!response.ok) {
+    if ((response.status >= 300 && response.status < 400) || !response.ok) {
       return {
         channel: "webhook",
         status: "failed",
@@ -125,7 +127,13 @@ async function sendWebhook({
         : safeError(error instanceof Error ? error.message : String(error)),
     };
   } finally {
-    clearTimeout(timeout);
+    try {
+      await response?.body?.cancel().catch(() => {});
+    } catch {
+      // ignore body cancel errors during cleanup
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 }
 

@@ -239,6 +239,29 @@ async function reconcileClaimedMedia(
   return tasks.length;
 }
 
+export async function runOrderReviewPoolTransaction<T>(
+  pool: Pick<import("pg").Pool, "connect">,
+  work: (executor: PgQueryExecutor) => Promise<T>,
+): Promise<T> {
+  const client = await pool.connect();
+  let discard = false;
+  try {
+    await client.query("BEGIN");
+    const value = await work(client);
+    await client.query("COMMIT");
+    return value;
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      discard = true;
+    }
+    throw error;
+  } finally {
+    client.release(discard);
+  }
+}
+
 async function createResources(connectionString: string): Promise<DirectResources> {
   const pg = await import("pg");
   const PoolCtor = (pg.default?.Pool ?? pg.Pool) as typeof import("pg").Pool;
@@ -249,20 +272,7 @@ async function createResources(connectionString: string): Promise<DirectResource
   return {
     executor: { query: (sql, values) => pool.query(sql, values) },
     transaction: {
-      async run<T>(work: (executor: PgQueryExecutor) => Promise<T>): Promise<T> {
-        const client = await pool.connect();
-        try {
-          await client.query("BEGIN");
-          const value = await work(client);
-          await client.query("COMMIT");
-          return value;
-        } catch (error) {
-          await client.query("ROLLBACK").catch(() => undefined);
-          throw error;
-        } finally {
-          client.release();
-        }
-      },
+      run: <T>(work: (executor: PgQueryExecutor) => Promise<T>) => runOrderReviewPoolTransaction(pool, work),
     },
     close: () => pool.end(),
   };

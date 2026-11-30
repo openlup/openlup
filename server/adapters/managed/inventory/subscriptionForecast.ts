@@ -13,6 +13,8 @@ import { InventoryPersistenceError } from "../../../../src/domains/inventory/por
 import type { ManagedInventoryClient } from "./inventoryPort.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const POSTGREST_PAGE_SIZE = 1000;
+const IN_FILTER_CHUNK_SIZE = 200;
 
 export async function readSubscriptionForecast(
   client: ManagedInventoryClient,
@@ -20,34 +22,42 @@ export async function readSubscriptionForecast(
 ): Promise<InventorySubscriptionForecastResponse> {
   const generatedAt = new Date().toISOString();
   const [providerRows, subscriptionRows, reservationRows, stockRows, supplyRows] = await Promise.all([
-    readRows<ProviderStockCurrentRow>(
-      client
-        .from("fulfillment_provider_stock_current")
-        .select("catalog_sku_id, sku, provider_for_sale_quantity, last_synced_at, stale_after")
-        .eq("provider_kind", "omnipack"),
+    readAllPages<ProviderStockCurrentRow>(
+      () =>
+        client
+          .from("fulfillment_provider_stock_current")
+          .select("catalog_sku_id, sku, provider_for_sale_quantity, last_synced_at, stale_after")
+          .eq("provider_kind", "omnipack"),
       "OmniPack provider-current stock read failed",
+      "sku",
     ),
-    readRows<SubscriptionRow>(
-      client
-        .from("subscriptions")
-        .select("id, status, cadence_days, next_cycle_at")
-        .in("status", ["active", "paused", "cancelled"])
-        .order("next_cycle_at", { ascending: true }),
+    readAllPages<SubscriptionRow>(
+      () =>
+        client
+          .from("subscriptions")
+          .select("id, status, cadence_days, next_cycle_at")
+          .in("status", ["active", "paused", "cancelled"])
+          .order("next_cycle_at", { ascending: true }),
       "Subscription forecast subscriptions read failed",
     ),
-    readRows<InventoryReservationForecastRow>(
-      client
-        .from("inventory_reservations")
-        .select("sku_id, quantity, metadata")
-        .eq("status", "reserved"),
+    readAllPages<InventoryReservationForecastRow>(
+      () =>
+        client
+          .from("inventory_reservations")
+          .select("sku_id, quantity, metadata")
+          .eq("status", "reserved"),
       "Subscription forecast reservations read failed",
     ),
-    readRows<InventoryBalanceForecastRow>(stockQuery(client), "Subscription forecast stock read failed"),
-    readRows<InventorySupplyPlanForecastRow>(
-      client
-        .from("inventory_supply_plans")
-        .select("sku_id, quantity, expected_at, status")
-        .order("expected_at", { ascending: true }),
+    readAllPages<InventoryBalanceForecastRow>(
+      () => stockQuery(client),
+      "Subscription forecast stock read failed",
+    ),
+    readAllPages<InventorySupplyPlanForecastRow>(
+      () =>
+        client
+          .from("inventory_supply_plans")
+          .select("sku_id, quantity, expected_at, status")
+          .order("expected_at", { ascending: true }),
       "Subscription forecast supply plans read failed",
     ),
   ]);
@@ -86,25 +96,36 @@ async function readSubscriptionLines(
   client: ManagedInventoryClient,
   subscriptionIds: string[],
 ): Promise<SubscriptionLineForecastRow[]> {
-  if (subscriptionIds.length === 0) return [];
-  return readRows<SubscriptionLineForecastRow>(
-    client
-      .from("subscription_lines")
-      .select("subscription_id, variant_id, qty")
-      .in("subscription_id", subscriptionIds),
-    "Subscription forecast subscription lines read failed",
-  );
+  const uniqueIds = [...new Set(subscriptionIds.filter(Boolean))];
+  if (uniqueIds.length === 0) return [];
+  const rows: SubscriptionLineForecastRow[] = [];
+  for (let offset = 0; offset < uniqueIds.length; offset += IN_FILTER_CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(offset, offset + IN_FILTER_CHUNK_SIZE);
+    const chunkRows = await readAllPages<SubscriptionLineForecastRow>(
+      () =>
+        client
+          .from("subscription_lines")
+          .select("subscription_id, variant_id, qty")
+          .in("subscription_id", chunk),
+      "Subscription forecast subscription lines read failed",
+    );
+    rows.push(...chunkRows);
+  }
+  return rows;
 }
 
 async function readSkuMap(client: ManagedInventoryClient, skuIds: string[]): Promise<Map<string, string>> {
   const ids = [...new Set(skuIds.filter(Boolean))];
   const map = new Map<string, string>();
   if (ids.length === 0) return map;
-  const rows = await readRows<SkuRow>(
-    client.from("catalog_skus").select("id, sku").in("id", ids),
-    "Subscription forecast catalog SKU read failed",
-  );
-  for (const row of rows) map.set(row.id, row.sku);
+  for (let offset = 0; offset < ids.length; offset += IN_FILTER_CHUNK_SIZE) {
+    const chunk = ids.slice(offset, offset + IN_FILTER_CHUNK_SIZE);
+    const rows = await readAllPages<SkuRow>(
+      () => client.from("catalog_skus").select("id, sku").in("id", chunk),
+      "Subscription forecast catalog SKU read failed",
+    );
+    for (const row of rows) map.set(row.id, row.sku);
+  }
   return map;
 }
 
@@ -144,10 +165,29 @@ function buildDemand(input: {
   });
 }
 
-async function readRows<T>(query: PromiseLike<ManagedQueryResult>, message: string): Promise<T[]> {
-  const result = await query;
-  if (result.error) throw new InventoryPersistenceError(message);
-  return Array.isArray(result.data) ? result.data as T[] : [];
+async function readAllPages<T>(
+  buildQuery: () => ReturnType<ManagedInventoryClient["from"]>,
+  message: string,
+  orderColumn: string = "id",
+): Promise<T[]> {
+  const rows: T[] = [];
+  for (let offset = 0; ; offset += POSTGREST_PAGE_SIZE) {
+    const query = buildQuery();
+    const ordered = typeof query.order === "function"
+      ? query.order(orderColumn, { ascending: true })
+      : query;
+    const hasRange = typeof ordered.range === "function";
+    const result = hasRange
+      ? await ordered.range(offset, offset + POSTGREST_PAGE_SIZE - 1)
+      : await ordered;
+    if (result.error) throw new InventoryPersistenceError(message);
+    const page = Array.isArray(result.data) ? result.data as T[] : [];
+    rows.push(...page);
+    if (!hasRange || page.length < POSTGREST_PAGE_SIZE) {
+      break;
+    }
+  }
+  return rows;
 }
 
 function stockQuery(client: ManagedInventoryClient) {
@@ -213,11 +253,6 @@ function groupBy<T>(values: T[], key: (value: T) => string): Map<string, T[]> {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-interface ManagedQueryResult {
-  data: unknown;
-  error: { message?: string } | null;
 }
 
 interface ProviderStockCurrentRow {

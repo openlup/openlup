@@ -199,8 +199,55 @@ describe("webhook alert sink", () => {
       error: "webhook_request_timed_out_after_100ms",
     });
     expect(fetchImpl).toHaveBeenCalledWith("https://alerts.example.test", expect.objectContaining({
+      redirect: "manual",
       signal: expect.any(AbortSignal),
     }));
+  });
+
+  it("refuses 302 redirects without following and cancels the response body", async () => {
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    const fetchImpl = vi.fn(async () => ({
+      ok: false,
+      status: 302,
+      headers: new Headers({ location: "https://redirect.example.test/alerts" }),
+      body: { cancel },
+    } as unknown as Response)) as unknown as typeof fetch;
+
+    const sink = createWebhookAlertSink({
+      fetchImpl,
+      webhookUrl: "https://alerts.example.test",
+    });
+
+    const outcome = await sink.send(decision(), alert());
+    expect(outcome).toMatchObject({
+      channel: "webhook",
+      status: "failed",
+      provider: "webhook",
+      providerResponse: { status: 302 },
+      error: "webhook_http_302",
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).toHaveBeenCalledWith("https://alerts.example.test", expect.objectContaining({
+      redirect: "manual",
+    }));
+  });
+
+  it("cancels the response body on 200 OK", async () => {
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      body: { cancel },
+    } as unknown as Response)) as unknown as typeof fetch;
+
+    const sink = createWebhookAlertSink({
+      fetchImpl,
+      webhookUrl: "https://alerts.example.test",
+    });
+
+    const outcome = await sink.send(decision(), alert());
+    expect(outcome).toMatchObject({ status: "sent", providerResponse: { status: 200 } });
+    expect(cancel).toHaveBeenCalledTimes(1);
   });
 });
 

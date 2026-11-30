@@ -10026,6 +10026,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/commerce/nativeAcquisitionCheckoutPersistence.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/commerce/nativeCheckoutHostPort.test.ts",
       "class": "public-output"
     },
@@ -10339,6 +10343,10 @@
     },
     {
       "path": "packages/platform/test/communications/nativeSync.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/communications/postgresEcommerceEvents.test.ts",
       "class": "public-output"
     },
     {
