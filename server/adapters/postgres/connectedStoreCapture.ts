@@ -161,6 +161,14 @@ export async function captureConnectedNativeStore(input: {
         const present = relations.some(relation => relation.schema === "public" && relation.table === table);
         if (present !== facts.tax_ledger_installed) throw new PostgresTransferError("schema_conflict", table);
       }
+      if (facts.tax_ledger_installed) {
+        const { rows: [probe] } = await db.query<{ present: boolean }>(`SELECT EXISTS (
+          SELECT 1 FROM pg_catalog.pg_proc
+          WHERE oid = pg_catalog.to_regprocedure('public.tax_ledger_activation_v1()')
+            AND prokind = 'f' AND NOT proretset AND proallargtypes IS NULL
+            AND prorettype = 'pg_catalog.bool'::pg_catalog.regtype) AS present`);
+        if (!probe?.present) throw new PostgresTransferError("schema_conflict", "tax_ledger_activation_v1");
+      }
       const allowed = new Set<string>([...compatible, ...ownedTables]);
       const emptyOutsideProfile: string[] = [];
       const outsideProfileCensus: ConnectedNativeStoreCapture["outsideProfileCensus"] = [];

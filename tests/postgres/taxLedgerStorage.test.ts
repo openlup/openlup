@@ -79,6 +79,16 @@ it("upgrades the measured native predecessor and restores ledger evidence with t
     expect(packet.owned.find(entry => entry.table === "tax_reporting_cases")?.rows)
       .toEqual(expect.arrayContaining([expect.stringContaining("9007199254740993")]));
 
+    await source.owner.query("DELETE FROM public.tax_ledger_activation");
+    const probeConflict = { code: "schema_conflict", table: "tax_ledger_activation_v1" };
+    await source.owner.query("ALTER FUNCTION public.tax_ledger_activation_v1() RENAME TO fixture_ledger_activation");
+    await expect(capture(source.owner, source.inventory)).rejects.toMatchObject(probeConflict);
+    await source.owner.query("ALTER FUNCTION public.fixture_ledger_activation() RENAME TO tax_ledger_activation_v1");
+    await source.owner.query("DROP FUNCTION public.tax_ledger_activation_v1()");
+    await expect(capture(source.owner, source.inventory)).rejects.toMatchObject(probeConflict);
+    await source.owner.query("CREATE FUNCTION public.tax_ledger_activation_v1() RETURNS integer LANGUAGE sql AS 'SELECT 0'");
+    await expect(capture(source.owner, source.inventory)).rejects.toMatchObject(probeConflict);
+
     const target = await installAccountMutations("bootstrap", false, "tax-ledger-target");
     try {
       if (target.installation.generation !== "qualified-v2") throw new Error("Qualified runtime required");

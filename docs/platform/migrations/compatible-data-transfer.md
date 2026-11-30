@@ -623,14 +623,6 @@ sensitive owner transfer stream. It has no parent relation. Connected restore
 copies the full history, including original actor references and recorded
 times. The owner appends through the
 [installed coverage operation](../PLATFORM_PACKAGE_REFERENCE.md#install-and-inspect-tax-coverage).
-
-### Native tax ledger evidence
-
-Exact-current connected-store capture carries tax transactions and reporting
-cases in the private owner packet. Restore inserts them after the orders,
-settlement transitions and tax calculations they reference. Capture records
-only the count and ownership of the source activation relation. Restore uses a
-pristine target with an empty activation relation, and the gate stays off.
 The runtime has execution access to the scoped reader alone. The reader's
 arguments filter a trusted host's query scope.
 
@@ -641,4 +633,19 @@ this operator audit history. There is no customer link for absorption.
 The forward is native-only. A connected settings read on the managed rail
 refuses with `commerce_setting_read_unavailable`. Use a qualified native
 PostgreSQL installation with a host-bound reader to inspect this history.
+
+### Native tax ledger evidence
+
+Exact-current connected-store capture carries tax transactions and reporting
+cases in the private owner packet. Include this evidence in the privacy
+inventory. The `order_id` foreign key links transactions and order-linked cases
+to the customer through `commerce_orders.client_id`.
+
+Restore inserts the evidence after the orders, settlement transitions and tax
+calculations it references. Capture records only the count and ownership of the
+source activation relation. The runtime can check the gate with the
+zero-argument `public.tax_ledger_activation_v1()` function, which returns a
+boolean. Capture refuses with `schema_conflict` if the ledger forward is
+installed and that signature is missing. Restore uses a pristine target with
+an empty activation relation, and the gate stays off.
 
