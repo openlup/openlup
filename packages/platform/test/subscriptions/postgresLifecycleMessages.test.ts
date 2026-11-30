@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createPostgresLifecycleMessages } from "../../src/subscriptions/postgresLifecycleMessages.js";
+import { runAtRiskNotices } from "../../src/subscriptions/postgresNoticeExtensions.js";
 import type { SubscriptionQueryExecutor } from "../../src/subscriptions/postgresRenewalStore.js";
 
 describe("createPostgresLifecycleMessages dispatch policy and error visibility", () => {
@@ -68,5 +69,69 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
       sendError,
     );
     expect(unlocked).toHaveLength(1);
+  });
+
+  it("checks communications_notification_control_enabled at most once in runAtRiskNotices regardless of batch size", async () => {
+    const policy = {
+      renewalMinSeconds: 3600,
+      renewalMaxSeconds: 86400,
+      ordinaryFreshnessSeconds: 3600,
+      starterFreshnessSeconds: 3600,
+      pauseWindowSeconds: 86400,
+      atRiskMinDays: 1,
+      atRiskMaxDays: 7,
+      atRiskMaxDaysPerCause: 3,
+      operatorLeaseSeconds: 60,
+      operatorMaxAttempts: 3,
+      operatorHorizonSeconds: 3600,
+      operatorTransientBackoffSeconds: 60,
+    };
+
+    const runCase = async (count: number, enabled: boolean) => {
+      const candidates = Array.from({ length: count }, (_, i) => ({
+        subscription_id: `50000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+        client_id: `60000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+        health_state: i % 2 === 0 ? "method_missing" : "mandate_not_chargeable_unattended",
+        renewal_at: "2026-11-10T10:00:00.000000Z",
+      }));
+      const querySpy = vi.fn(async (text: string): Promise<{ rows: Record<string, unknown>[] }> => {
+        if (text.includes("dunning_lifecycle_scan_at_risk_service")) return { rows: candidates };
+        if (text.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
+        if (text.includes("SELECT DISTINCT n.payload->>'renewalDay'")) return { rows: [] };
+        if (text.includes("dunning_lifecycle_recipient")) return { rows: [{ recipient: { email: "customer@example.test", firstName: "Alex", country: null } }] };
+        if (text.includes("FROM public.subscription_events")) return { rows: [{ id: "evt-legacy" }] };
+        if (text.includes("communications_notification_control_enabled")) return { rows: [{ enabled }] };
+        return { rows: [] };
+      });
+      const result = { sent: 0, replayed: 0, requeued: 0, failed: 0, skipped: 0, busy: 0, stale: 0 };
+      await runAtRiskNotices({
+        withSession: work => work({ query: querySpy }),
+        delivery: {
+          readReceipt: vi.fn(async () => null),
+          send: vi.fn(async () => ({ state: "accepted" as const, deliveryReference: "ref-1" })),
+        },
+        bind: vi.fn(async () => ({ recipientReference: "cli", templateReference: "subscription-renewal-at-risk" })),
+      }, { query: querySpy }, Math.max(1, count), policy, result);
+      const controlQueries = querySpy.mock.calls.filter(([sql]) => sql.includes("communications_notification_control_enabled"));
+      return { result, controlCalls: controlQueries.length };
+    };
+
+    const empty = await runCase(0, true);
+    expect(empty.controlCalls).toBe(0);
+    expect(empty.result.sent).toBe(0);
+
+    const smallEnabled = await runCase(3, true);
+    const largeEnabled = await runCase(10, true);
+    expect(smallEnabled.controlCalls).toBe(1);
+    expect(largeEnabled.controlCalls).toBe(1);
+    expect(smallEnabled.result.sent).toBe(3);
+    expect(largeEnabled.result.sent).toBe(10);
+
+    const smallDisabled = await runCase(3, false);
+    const largeDisabled = await runCase(10, false);
+    expect(smallDisabled.controlCalls).toBe(1);
+    expect(largeDisabled.controlCalls).toBe(1);
+    expect(smallDisabled.result.skipped).toBe(3);
+    expect(largeDisabled.result.skipped).toBe(10);
   });
 });
