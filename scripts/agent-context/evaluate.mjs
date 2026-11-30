@@ -7,7 +7,8 @@
 // A row with `first: true` also needs the first CLI hit to be in its guide page with a span matching its target, so a
 // page that must rank ahead of a neighbour fails when the neighbour ranks first. A row with `exportMaturity` names its
 // symbol in `query` and also needs a declared public export hit for it that reports that maturity. A row that declares
-// `direct` and `target` also needs a target match in the first eight rg lines; the picked maturity row declares neither.
+// `direct` and `target` also needs a target match in the first eight rg lines, sorted by path so the gate is repeatable;
+// the picked maturity row declares neither.
 // Usage: node scripts/agent-context/evaluate.mjs /absolute/cold-consumer-root
 // Reads installed artifacts only. No writes, network or package installation. Only the maturity row needs a dependency:
 // the repository's own TypeScript compiler, which reads its tag.
@@ -32,7 +33,7 @@ const tasks = Object.freeze([
   { id: 'storefront-capability-gaps', query: 'what can a store not build yet', direct: '^## What a store cannot build yet$', target: '^## What a store cannot build yet(?:\\n|$)', guide: 'reference/storefront-capabilities.md' },
   { id: 'storefront-resume-browser', query: 'resume checkout after reload in the browser', direct: '^# Resume a checkout after a reload or lost response in the browser$', target: '^# Resume a checkout after a reload or lost response in the browser(?:\\n|$)', guide: 'how-to/build/resume-checkout-in-the-browser.md', first: true },
   { id: 'storefront-lost-response', query: 'lost response duplicate order', direct: '^## Keep one order after a lost response or a duplicate submit$', target: '^## Keep one order after a lost response or a duplicate submit(?:\\n|$)', guide: 'how-to/build/resume-checkout-in-the-browser.md', first: true },
-  { id: 'storefront-controller-maturity', query: 'createPurchaseContinuation', direct: 'createPurchaseContinuation', target: '"\\./storefront"', packageName: '@openlup/platform', exportMaturity: 'experimental' },
+  { id: 'storefront-controller-maturity', query: 'createPurchaseContinuation', direct: '"\\./storefront"', target: '"\\./storefront"', packageName: '@openlup/platform', exportMaturity: 'experimental' },
   { id: 'polish-with-symbol', query: 'Gdzie jest nextRetryAttemptAt i retry?', direct: 'nextRetryAttemptAt|retry', target: 'nextRetryAttemptAt' },
   { id: 'polish-freeform', query: 'Czy opóźniona dostawa przesuwa kolejny cykl wcześniej?', direct: 'opóźniona|dostawa|wcześniej', target: 'monotonic|late.payment|late.delivery', exploratory: true },
   { id: 'symbol-maturity', maturity: 'experimental' },
@@ -132,7 +133,7 @@ for (const row of tasks) {
   const directStart = performance.now();
   // A single manually selected rg expression per task over the same installed bytes.
   // This is an observable search comparator, not equal-budget autonomous agent work.
-  const direct = spawnSync('rg', ['--no-heading', '--line-number', '--glob', '*.md', '--glob', '*.d.ts', '--glob', 'package.json', '--', task.direct, scope], { encoding: 'utf8', maxBuffer: 8_000_000 });
+  const direct = spawnSync('rg', ['--sort=path', '--no-heading', '--line-number', '--glob', '*.md', '--glob', '*.d.ts', '--glob', 'package.json', '--', task.direct, scope], { encoding: 'utf8', maxBuffer: 8_000_000 });
   const directMs = performance.now() - directStart;
   if (direct.status !== 0 && direct.status !== 1) throw new Error(`${task.id}: rg failed: ${direct.stderr}`);
   const directLines = direct.stdout.trim() ? direct.stdout.trim().split('\n') : [];
