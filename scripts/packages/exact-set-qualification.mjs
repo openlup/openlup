@@ -20,6 +20,21 @@ const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const refuse = detail => { throw new Error(`exact-set-qualification: ${detail}`); };
 
+const runNpmVersion = () => execFileSync('npm', ['--version'], { encoding: 'utf8' });
+
+function qualificationNpmVersion(pins, readVersion = runNpmVersion) {
+  const npm = readVersion().trim();
+  assert.equal('npm@' + npm, pins.npm, `Qualification requires ${pins.npm}. Found npm@${npm}. Run npm install --global ${pins.npm} under the selected Node version.`);
+  return npm;
+}
+
+function assertQualificationToolchain(readVersion) {
+  const pins = readToolchainPins(root);
+  const requiredNode = 'v' + pins.node.replace(/^v/u, '');
+  assert.equal(process.version, requiredNode, `Qualification requires Node ${requiredNode}. Found ${process.version}. Run nvm install && nvm use in the qualification checkout.`);
+  qualificationNpmVersion(pins, readVersion);
+}
+
 /**
  * Required dependencies remain explicit inputs even when npm will refuse their platform.
  * @param {{ os?: string | readonly string[], cpu?: string | readonly string[], libc?: string | readonly string[] }} manifest
@@ -361,8 +376,7 @@ export function buildQualifiedImage(application, commit, archive, reference = im
 
 /** Inventory the verified lock and the same single-manifest archive that the BOM binds. */
 export async function qualifiedSboms(application, archive, image, packages, output) {
-  const npmVersion = execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim();
-  assert.equal(npmVersion, '11.19.0');
+  const npmVersion = qualificationNpmVersion(readToolchainPins(root));
   const packageBytes = execFileSync('npm', ['sbom', '--sbom-format', 'cyclonedx', '--package-lock-only'], { cwd: application, maxBuffer: 32 * 1024 * 1024 });
   assertSbomPackages(JSON.parse(packageBytes), packages);
   writeFileSync(output + '.packages.cdx.json', packageBytes);
@@ -455,8 +469,7 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
       const database = 'qualification_schema_' + process.pid;
       try {
         assert(env.OPENLUP_QUALIFICATION_DATABASE_URL, 'qualification PostgreSQL connection required');
-        assert.equal(process.version, 'v24.21.0');
-        assert.equal(execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim(), '11.19.0');
+        assertQualificationToolchain();
         execFileSync('npm', ['ci', '--prefer-offline', '--no-audit', '--fund=false'], { cwd: root, stdio: 'inherit' });
         execFileSync('npm', ['run', 'pretest'], { cwd: root, stdio: 'inherit' });
         const { default: pg } = await import('pg'), { tsImport } = await import('tsx/esm/api');
@@ -502,11 +515,7 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
   };
   try {
     if (!candidateManifest && env.OPENLUP_REGISTRY_READY !== undefined && env.OPENLUP_REGISTRY_READY !== 'true') refuse('published set not visible on npm');
-    const pins = readToolchainPins(root);
-    const requiredNode = 'v' + pins.node.replace(/^v/u, '');
-    assert.equal(process.version, requiredNode, `Qualification requires Node ${requiredNode}. Found ${process.version}. Run nvm install && nvm use in the qualification checkout.`);
-    const npm = run('npm', ['--version']).trim();
-    assert.equal('npm@' + npm, pins.npm, `Qualification requires ${pins.npm}. Found npm@${npm}. Run npm install --global ${pins.npm} under the selected Node version.`);
+    assertQualificationToolchain(() => run('npm', ['--version']));
     if (upgrade) {
       const versions = json(join(root, 'config/openlup-packages.json')).packages.filter(p => p.publish)
         .map(p => JSON.parse(run('npm', ['view', p.name, 'versions', '--json'])));

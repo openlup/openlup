@@ -10,6 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { env } from "node:process";
 import { imageReference, readCiImage } from "../ci-image-pull.mjs";
+import { fixtureNpmCli } from "../fixtures/landing-test-environment.ts";
 import { readToolchainPins } from "../local-toolchain.mjs";
 import { browserContainerArguments, starterBrowserFailure } from "../starter-browser-ci.mjs";
 import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
@@ -942,6 +943,74 @@ it.each(["Node", "npm", "repository"])("refuses a qualification toolchain patch 
   expect(JSON.parse(readFileSync(receipt, "utf8"))).toMatchObject({ result: "FAIL", error: expect.stringContaining(error) });
 });
 
+it("moves qualification, schema upgrade, package SBOM and release BOM together on an npm pin update", () => {
+  const { directory, write } = fixture(), source = join(directory, "source");
+  const realPins = readToolchainPins(resolve(import.meta.dirname, "../.."));
+  const updatedNpm = realPins.npm.slice("npm@".length).replace(/\d+$/u, patch => String(Number(patch) + 1));
+  const tag = "openlup-core-v1.0.0", commit = "a".repeat(40), receipt = join(directory, "receipt.json");
+  copyQualificationSource(source);
+  write("source/.nvmrc", process.versions.node + "\n");
+  const pin = (packageManager: string) => write("source/package.json", { type: "module", packageManager });
+  pin(realPins.npm);
+  write("bin/npm", `#!/bin/sh
+case "$1" in
+  --version) printf '%s\n' '${updatedNpm}' ;;
+  ci) printf '%s\n' 'schema install reached' >&2; exit 42 ;;
+  sbom) printf '%s\n' '{}' ;;
+  *) exit 2 ;;
+esac
+`);
+  write("bin/skopeo", "#!/bin/sh\nprintf '%s\\n' 'different manifest'\n");
+  for (const command of ["npm", "skopeo"]) chmodSync(join(directory, "bin", command), 0o755);
+  const run = (...args: string[]) => spawnSync(process.execPath, args, {
+    cwd: source, encoding: "utf8", timeout: 10_000,
+    env: { ...env, PATH: join(directory, "bin") + ":" + env.PATH, OPENLUP_QUALIFICATION_DATABASE_URL: "postgresql://localhost/unused" },
+  });
+  const script = "scripts/packages/exact-set-qualification.mjs";
+  const qualify = () => run(script, tag, commit, receipt, "--candidate", join(directory, "manifest.json"));
+  const schema = () => {
+    write("receipt.json", { ...qualificationReceipt(tag, commit), result: "PASS", upgrade: { result: "PASS" } });
+    return run(script, tag, commit, receipt, "--schema-upgrade");
+  };
+  const sbom = () => run("--input-type=module", "--eval", `
+    import { qualifiedSboms } from "./${script}";
+    await qualifiedSboms(".", "unused.tar", { manifestDigest: "different digest" }, [], ${JSON.stringify(receipt)});
+  `);
+  const scanner = readCiImage("qualification-syft");
+  const digest = "sha256:" + "c".repeat(64);
+  const bom = () => run("--input-type=module", "--eval", `
+    import { generateExactSetReleaseBom } from "./scripts/packages/generate-release-bom.ts";
+    generateExactSetReleaseBom(".", ".", ${JSON.stringify({
+      image: { name: "ghcr.io/openlup/neutral-store-starter", platform: "linux/amd64", manifestDigest: digest, baseImageDigest: readCiImage("starter-node").digest },
+      sbom: {
+        packages: { sha256: "a".repeat(64), tool: { name: "npm", version: updatedNpm } },
+        image: { sha256: "b".repeat(64), subjectDigest: digest, tool: { name: "syft", version: scanner.tag.slice(1), imageDigest: scanner.digest } },
+      },
+      setVersion: "invalid",
+    })});
+  `);
+  const npmMismatch = `Qualification requires ${realPins.npm}. Found npm@${updatedNpm}.`;
+  const expectRefusal = (result: ReturnType<typeof run>, reason: string) => {
+    expect(result.status, result.error?.message ?? result.stderr).toBe(1);
+    expect(result.stderr).toContain(reason);
+  };
+  for (const stage of [qualify, schema, sbom]) expectRefusal(stage(), npmMismatch);
+  expectRefusal(bom(), "sbom_identity_mismatch");
+  expect(existsSync(receipt + ".packages.cdx.json")).toBe(false);
+
+  pin("npm@" + updatedNpm);
+  // Each deliberately incomplete input reaches the next check only after the version passes.
+  expectRefusal(qualify(), "no such file or directory, open");
+  expectRefusal(schema(), "schema install reached");
+  expectRefusal(sbom(), "sbom_image_digest_mismatch");
+  expect(readFileSync(receipt + ".packages.cdx.json", "utf8")).toBe("{}\n");
+  expectRefusal(bom(), "set_identity_mismatch");
+
+  const otherNode = process.versions.node.replace(/\d+$/u, patch => String(Number(patch) + 1));
+  write("source/.nvmrc", otherNode + "\n");
+  expectRefusal(schema(), `Qualification requires Node v${otherNode}. Found ${process.version}.`);
+});
+
 it.each(["1.0.0", "1.1.0"])("migrates the 0.43 starter contracts and creates only the documented target-only owned files through the %s CLI", version => {
   const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
   const created = ["owned/quote-shipping.ts", "owned/renewal-policy.ts", "owned/catalogue.json"];
@@ -1532,7 +1601,7 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
     const run = (command: string, args: string[], cwd = source) => execFileSync(command, args, { cwd, encoding: "utf8", stdio: "pipe" });
     copyQualificationSource(source);
     mkdirSync(packs);
-    const npmCli = resolve(dirname(process.execPath), "../lib/node_modules/npm/bin/npm-cli.js");
+    const npmCli = fixtureNpmCli();
     write("source/.nvmrc", process.versions.node + "\n");
     write("source/package.json", { type: "module", packageManager: "npm@" + run(process.execPath, [npmCli, "--version"]).trim() });
     write("source/examples/neutral-store/extract.mjs", readFileSync(resolve("examples/neutral-store/extract.mjs"), "utf8"));
