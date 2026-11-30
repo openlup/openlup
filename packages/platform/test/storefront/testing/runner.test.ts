@@ -954,7 +954,7 @@ describe("stop-at (R30)", () => {
   it("refuses a stop at a step that went over the replay allowance, naming the budget finding", async () => {
     const over = storeDouble({ replaysOnFailure: 1, sameKeyRepeatsAfterShown: 1 });
     await expect(runStorefrontScenario({ ...options(over, "lost_response_reload"), stopAt: "checkout.awaiting_payment" }))
-      .rejects.toThrow(/^storefront_stop_state_unreached: Step \d+ \(act place_order\) of the clean run stopped the run on a finding; stop-at counts state:awaiting_payment only after a step without one \(first finding: request_budget_exceeded\)\. Cause: /);
+      .rejects.toThrow(/^storefront_stop_state_unreached: Step \d+ \([a-z_ ]+\) of the clean run was the last step; stop-at counts state:awaiting_payment only while the run has raised no finding \(first finding: request_budget_exceeded\)\. Cause: /);
     // Negative control: the same journey within the allowance stops at the state.
     const within = storeDouble({ replaysOnFailure: 1 });
     const result = await runStorefrontScenario({ ...options(within, "lost_response_reload"), stopAt: "checkout.awaiting_payment" });
@@ -965,17 +965,23 @@ describe("stop-at (R30)", () => {
     const tight = { ...storefrontScenarios.find((entry) => entry.id === "lost_response_reload")!, id: "tight_reload", budget: { creates: 1 } };
     const over = storeDouble({ newKeyOnReload: true });
     await expect(runStorefrontScenario({ ...options(over, "lost_response_reload"), scenario: tight, stopAt: "checkout.awaiting_payment" }))
-      .rejects.toThrow(/^storefront_stop_state_unreached: Step \d+ \(act place_order\) of the clean run stopped the run on a finding; stop-at counts state:awaiting_payment only after a step without one \(first finding: request_budget_exceeded\)\. Cause: /);
+      .rejects.toThrow(/^storefront_stop_state_unreached: Step \d+ \([a-z_ ]+\) of the clean run was the last step; stop-at counts state:awaiting_payment only while the run has raised no finding \(first finding: request_budget_exceeded\)\. Cause: /);
     // Negative control: the same journey under one key stays within the budget and stops at the state.
     const kept = storeDouble();
     const result = await runStorefrontScenario({ ...options(kept, "lost_response_reload"), scenario: tight, stopAt: "checkout.awaiting_payment" });
     expect(result.kind).toBe("stopped");
   });
 
+  it("refuses a stop after a finding that did not end the run, naming that finding", async () => {
+    const nothing = storeDouble({ firstSubmitSendsNothing: true });
+    await expect(runStorefrontScenario({ ...options(nothing, "lost_response_reload"), stopAt: "checkout.awaiting_payment" }))
+      .rejects.toThrow(/^storefront_stop_state_unreached: The settle window of the clean run was the last step; stop-at counts state:awaiting_payment only while the run has raised no finding \(first finding: stimulus_not_applied\)\. Cause: /);
+  });
+
   it("refuses a state the run never showed, naming the last step", async () => {
     const double = storeDouble({ neverDeclines: true });
     await expect(runStorefrontScenario({ ...options(double, "decline_retry"), stopAt: "checkout.declined" }))
-      .rejects.toThrow(/^storefront_stop_state_unreached: Step 7 \(outcome settled\) of the clean run stopped the run on a finding; stop-at counts state:declined only after a step without one \(first finding: /);
+      .rejects.toThrow(/^storefront_stop_state_unreached: Step 7 \(outcome settled\) of the clean run was the last step; stop-at counts state:declined only while the run has raised no finding \(first finding: /);
     expect(double.calls.at(-1)).toBe("unintercept");
   });
 });

@@ -912,6 +912,8 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
         fault("page_failed", null, error);
         return record;
       }
+      // Stop-at counts its state only while this run has raised no finding, fatal or not.
+      const findingsAtRunStart = judged.length;
       for (let index = 0; index <= scenario.steps.length && !record.stopped; index += 1) {
         const step = scenario.steps[index];
         stepIndex = index;
@@ -1079,8 +1081,8 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
           add("request_budget_exceeded", "replay", run, replayExceededAt, { at: at(replayExceededAt), count: replayCount, limit: REPLAYS_PER_ACTION });
           record.stopped = true;
         }
-        // A step that stopped the run on a finding, its request budget included, never counts as reaching the stop state.
-        if (stopState !== undefined && !record.stopped && observedAnchors.includes(stopState)) {
+        // A run that raised any finding by the end of this step, its request budget included, never counts as reaching the stop state.
+        if (stopState !== undefined && !record.stopped && judged.length === findingsAtRunStart && observedAnchors.includes(stopState)) {
           record.stoppedAt = index;
           break;
         }
@@ -1106,9 +1108,9 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
     const first = [...judged].sort((a, b) => a.group - b.group || a.rank - b.rank || a.order - b.order)[0];
     throw refuse("storefront_stop_state_unreached",
       `${last === undefined ? `The clean run of ${scenario.id} recorded no step, so ${stopState} was never visible`
-        : clean.stopped ? `${describe(last.index, "clean")} stopped the run on a finding; stop-at counts ${stopState} only after a step without one`
+        : first !== undefined ? `${describe(last.index, "clean")} was the last step; stop-at counts ${stopState} only while the run has raised no finding`
           : `${describe(last.index, "clean")} was the last step, and ${stopState} was not visible after any step`}${first === undefined ? "" : ` (first finding: ${first.finding.code})`}.`,
-      "stop-at drives the clean run only until the state is visible after a step that raised no finding, and the run ended first.",
+      "stop-at drives the clean run only until the state is visible while the run has raised no finding, and the run ended first.",
       "Fix what the first finding names, or stop at a state this store reaches; run the scenario without stopAt for a full verdict.");
   }
   const records: RunRecord[] = [clean];
