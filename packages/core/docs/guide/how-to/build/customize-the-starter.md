@@ -16,7 +16,7 @@ The database-login, project-record, and lifecycle settings steps in this
 guide apply to starters extracted from this release or later. For the 1.1.0
 demo store, follow its README.
 
-In a starter extracted from this release or later, `./lifecycle origin` prints
+In a starter extracted from a release after 1.4.0, `./lifecycle origin` prints
 the starter version the store was extracted from, read from
 `.starter-origin.json`. An upgraded store still reports its extraction version.
 
