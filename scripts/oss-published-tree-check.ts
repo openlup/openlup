@@ -11,7 +11,7 @@ import { carriesPrivateOperationalCoordinate } from "./oss-public-coordinate-det
 import { runPlatformMigrationManifestCheck } from "./platform-migration-manifest.ts";
 import { comparePublicTypecheck, readPublicTypecheckCompatibility, runPublicTypecheckProjects, summarizePublicDiagnostics } from "./oss-public-typecheck.ts";
 import { assertDocumentationNavigation, readDocumentationState } from "./documentation-routing.ts";
-import { documentationGit, resolveDocumentationBase } from "./documentation-git.ts";
+import { documentationGit, resolveDocumentationBase, type DocumentationBase } from "./documentation-git.ts";
 import { evaluatePlatformMigrationManifest, evaluatePlatformMigrationManifestHistory, isQualifiedPlatformMigrationPath, type PlatformMigrationManifest } from "./platform-migration-manifest.ts";
 import { assertAdmittedPlatformForward, deriveSourceReleaseContract } from "./oss-source-release-contract.ts";
 import { AGENT_GUIDE_PATH, renderAgentGuide, renderDocumentationSourceMap, SOURCE_MAP_PATH } from "./documentation-navigation.ts";
@@ -20,6 +20,7 @@ import { isChangelogFragment, isChangelogFragmentArea } from "./packages/changel
 import { PACKAGES_CONFIG_PATH } from "./packages/package-manifest-policy.ts";
 import { isUtcMigrationSlot, migrationIdentity } from "./migration-slots.mjs";
 import { assertMigrationBlocks } from "./packages/packages-check.ts";
+import { assertStarterCarriersAppendOnly, checkStarterCarriers } from "./packages/starter-carrier.ts";
 import { RELEASE_NOTE_PACKAGED_CONTENT_REMEDY, assertSimulatedUpgradePage, findReleaseNotePackagedContentViolations } from "./packages/release-docs-pass.ts";
 export { assertMaterializedOutputInventory, materializedOutputPaths } from "./oss-published-tree-output.ts";
 
@@ -489,6 +490,8 @@ function assertDocumentationAndMigrations(root: string, options: ReadonlyMap<str
     throw new Error(`${AGENT_GUIDE_PATH} differs from its generated form; run --policy --docs-update to restore the pointer page`);
   assertDocumentationNavigation(state);
   const ok = runVerdict();
+  const carriers = checkStarterCarriers(root);
+  if (carriers.length) log(`- starter carriers admitted: ${carriers.join(", ")}`);
   const base = resolveDocumentationBase(root, { base: options.get("--docs-base") });
   log(`- documentation comparison: ${base.base} (${base.provenance})`);
   if (existsSync(join(root, PACKAGES_CONFIG_PATH))) {
@@ -498,17 +501,26 @@ function assertDocumentationAndMigrations(root: string, options: ReadonlyMap<str
       log(`- ${kind} upgrade page: ${audit.path} (${audit.bytes}/${audit.maxBytes} bytes since ${audit.since})`);
     }
   }
-  if (base.provenance === "pull-request" || base.provenance === "merge-group"
-    || base.provenance === "explicit" || base.provenance === "merge-base") {
-    const head = documentationGit(root, ["rev-parse", "HEAD"]).toString("utf8").trim();
-    if (base.provenance === "pull-request" || base.provenance === "merge-group" || head !== base.base) {
-      for (const observation of assertAppendOnlyMigrationHistory(root, base.base, head)) log(`- migration slot observation: ${observation}`);
-      log(`- append-only migration history: ${base.base}..${head}`);
-      assertMigrationBlocks(root, base.base, head);
-      log(`- package API changes carry Migration blocks: ${base.base}..${head}`);
-    }
-  }
+  assertComparisonBase(root, base, log);
   return ok;
+}
+
+/**
+ * Runs the base comparisons. The append-only carrier guard runs for every provenance, a push against
+ * its pre-push commit included; an unreadable base refuses inside the guard.
+ */
+export function assertComparisonBase(root: string, base: DocumentationBase, log: (line: string) => void): void {
+  const head = documentationGit(root, ["rev-parse", "HEAD"]).toString("utf8").trim();
+  // The carrier guard runs first and unconditionally, so no base, HEAD itself included, returns before it.
+  for (const observation of assertStarterCarriersAppendOnly(root, base.base, head)) log(`- starter carrier ${observation}`);
+  log(`- append-only starter carriers: ${base.base}..${head}`);
+  if (base.provenance !== "pull-request" && base.provenance !== "merge-group" && head === base.base) return;
+  if (base.provenance !== "push") {
+    for (const observation of assertAppendOnlyMigrationHistory(root, base.base, head)) log(`- migration slot observation: ${observation}`);
+    log(`- append-only migration history: ${base.base}..${head}`);
+    assertMigrationBlocks(root, base.base, head);
+    log(`- package API changes carry Migration blocks: ${base.base}..${head}`);
+  }
 }
 
 export function documentationPolicyCommand(root: string, argv: string[], log: (line: string) => void): number {

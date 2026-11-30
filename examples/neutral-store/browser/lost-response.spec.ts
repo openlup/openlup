@@ -1,5 +1,5 @@
 // Witness of one checkout key per purchase in a tab, against installed PostgreSQL hosts.
-// CI: titles start "lost response:", so the file runs in the remainder browser group (shard 6). Locally it adds
+// CI: titles start "lost response:", so the file runs in the remainder browser group. Locally it adds
 // about 20 s of Playwright time for its 16 tests in both projects; the case-independent cases run in one project.
 // Quota: each case makes at most 3 metered creates and 5 repeats under keys of its own, well inside the 36 creates and
 // 36 repeats per requester per 180 s (12 repeats per key); beforeAll truncates the attempt ledger once per project.

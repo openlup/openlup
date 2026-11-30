@@ -180,6 +180,7 @@
     "browser/route-stub.ts",
     "test/checkout-anchors.test.ts",
     "browser/storefront-proof-kit.ts",
+    "browser/storefront-runner.spec.ts",
     "shared/action-path.ts",
     "test/storefront-proof-kit.test.ts",
     "client/quote-acceptance.ts",
@@ -282,6 +283,11 @@
     "test/subscription-models.test.ts",
     "test/subscription-routes.test.ts",
     "release-inputs/openlup-core-v0.43.0/manifest.json",
-    "release-inputs/openlup-core-v0.43.0/package-lock.json"
+    "release-inputs/openlup-core-v0.43.0/package-lock.json",
+    "release-inputs/openlup-core-v0.43.0/snapshot.json",
+    "release-inputs/openlup-core-v1.1.0/snapshot.json",
+    "release-inputs/openlup-core-v1.2.0/snapshot.json",
+    "release-inputs/openlup-core-v1.3.0/snapshot.json",
+    "release-inputs/openlup-core-v1.4.0/snapshot.json"
   ]
 }

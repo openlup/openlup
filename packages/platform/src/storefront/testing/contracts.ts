@@ -36,7 +36,20 @@ type StorefrontRequestDecision = "pass" | "withhold" | "block";
  *   for the scenario to be admitted; empty means none. It names no tier: the
  *   highest tier at which a store can prove the scenario is the highest tier
  *   whose driver declares these outcomes.
- * - `budget.creates` is the number of create requests one run may send.
+ * - `budget.creates` is the number of distinct create commands one run may
+ *   send: creates under a command key no earlier create of the run sent, or
+ *   without a key. A create under a key an earlier create sent is a replay.
+ *   Whether a buyer action sends a create is stated by its act step's
+ *   `submitsCreate`, never inferred from the page. The first create of a step
+ *   whose act submits a create is the action's own request: under a new key
+ *   it is a distinct create, under a kept key it is free, unless a distinct
+ *   create follows it in the same step, which makes it a replay. The slot of
+ *   the own request is the step's alone and closes when the step ends, sent
+ *   or not. Besides it, each action that submits a create may send one
+ *   replay, the controller's single exact replay, blocked or not, counted
+ *   with every replay up to the next such action (an act that sends no
+ *   create, a reload or a wait opens no new allowance), and the run is
+ *   stopped with `request_budget_exceeded` past it.
  * - `text` holds one sentence each on the stimulus, the safety rule, the
  *   progress and the control.
  * - Step, `noAttemptAfter` and `control.from` indices
@@ -58,8 +71,13 @@ export type StorefrontScenario = {
     | { readonly kind: "rearrange"; readonly edit?: string }
     /** Withhold the response to the first create the next `act` sends. */
     | { readonly kind: "withhold" }
-    /** Perform a buyer action; `twice` performs it twice and holds the first create until the second was attempted. */
-    | { readonly kind: "act"; readonly action: string; readonly twice?: boolean }
+    /**
+     * Perform a buyer action. `submitsCreate` states whether the action sends the create command (placing the
+     * order) or not (continuing or retrying a payment): it is required, because only such an action holds the slot
+     * of its own request and opens a new replay allowance (see `budget.creates`). `twice` performs it twice and
+     * holds the first create until the second was attempted, so it needs `submitsCreate: true`.
+     */
+    | { readonly kind: "act"; readonly action: string; readonly submitsCreate: boolean; readonly twice?: boolean }
     | { readonly kind: "reload" }
     /** Wait for a state and the actions it must offer; `byPolicy` replaces both per changed-payload policy. */
     | (StorefrontExpectedProgress & { readonly kind: "expect"; readonly byPolicy?: Readonly<Record<string, StorefrontExpectedProgress>> })

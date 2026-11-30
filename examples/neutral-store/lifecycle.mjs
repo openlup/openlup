@@ -12,7 +12,7 @@ import { actionPath } from './shared/action-path.ts';
 import { assertRuntimeIdentity, connectRuntime, mountedRuntimeLine, prepareRuntimeHandoff,
   runtimeAuthFailed, runtimeConnectionString, runtimeMounted, runtimeReadFailed, runtimeUrl } from './host/runtime-database.ts';
 import { applicationHealthcheck } from './host/healthcheck.ts';
-import { browserJourneyGroups } from './browser-groups.mjs';
+import { browserGroupConfigurations, browserJourneyGroups, storefrontProofGroupIndex, storefrontProofPlaywrightArguments } from './browser-groups.mjs';
 import { catalogueApplyFix, catalogueApplyRefusal, isSkuLocalPriceRefusal, localPortFix, operatorChallengeGuidance, repriceRecovery, starterGuidance, starterRefusals } from './lifecycle-refusals.mjs';
 import { installationFailure, installationFinding, installationReport, refusal } from './installation/refusals.ts';
 
@@ -439,6 +439,8 @@ if (command === 'refusals') {
   process.exit(process.exitCode ?? 0);
 } else if (command === 'browser') {
   await databaseBrowserRecipe(args);
+} else if (command === 'proof' && args[0] === 'postgres') {
+  await storefrontProofPostgres(args.slice(1));
 } else if (command === 'settings' && args.slice(0, [...args, '--'].indexOf('--')).includes('--help')) {
   delegate(resolve(root, 'node_modules/.bin/openlup'), ['settings', ...args]);
 } else if (['checkout-recovery', 'care', 'renewal', 'settings'].includes(command)) {
@@ -514,7 +516,7 @@ if (command === 'refusals') {
 } else if (command === 'ownership') {
   process.stdout.write(await readFile(resolve(root, 'ownership.json'), 'utf8'));
 } else {
-  process.stderr.write('Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify | upgrade <args> | ownership\n');
+  process.stderr.write('Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | proof postgres [--scenario <id>] | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify | upgrade <args> | ownership\n');
   process.exitCode = 2;
 }
 
@@ -939,12 +941,91 @@ async function catalogueApply(argv) {
   } finally { terminal?.close(); }
 }
 
-/** Disposable installed-PostgreSQL recipe; never a production or customer database. */
-async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true) {
-  if (argv.length === 0) {
-    for (const selection of browserJourneyGroups) await databaseBrowserRecipe(selection, selection === browserJourneyGroups.at(-1));
+/** Prints a kit refusal's code and four parts on stderr. */
+function writeProofRefusal(error) {
+  if (typeof error?.observed !== 'string') throw error;
+  process.stderr.write(`${error.code}\nPath: ${error.path}\nObserved: ${error.observed}\nCause: ${error.causeText}\nFix: ${error.fix}\nRecheck: ${error.recheck}\n`);
+}
+
+/**
+ * `./lifecycle proof postgres [--scenario <id>]`: the storefront proof against disposable PostgreSQL, with only the
+ * proof file's configuration installed. Every refusal of its inputs comes before any Docker call.
+ */
+async function storefrontProofPostgres(argv) {
+  const kit = await import('./browser/storefront-proof-kit.ts');
+  const { createPageHandle, storefrontScenarios } = await import('@openlup/platform/storefront/testing');
+  let scenarios = storefrontScenarios;
+  let proof;
+  try {
+    if (argv.length > 0 && (argv.length !== 2 || argv[0] !== '--scenario')) {
+      throw Object.assign(new Error('starter_argument_unknown'), { code: 'starter_argument_unknown', path: 'argv',
+        observed: `proof postgres received ${JSON.stringify(argv.join(' '))}, which it does not accept.`,
+        causeText: 'The proof takes only an optional --scenario <id>; the proof file states everything else.',
+        fix: 'Use `./lifecycle proof postgres [--scenario <id>]`.',
+        recheck: 'Run `npm run proof:postgres` again.' });
+    }
+    if (argv.length === 2) {
+      scenarios = storefrontScenarios.filter(scenario => scenario.id === argv[1]);
+      if (scenarios.length === 0) {
+        throw Object.assign(new Error('starter_storefront_scenario_unknown'), { code: 'starter_storefront_scenario_unknown', path: '--scenario',
+          observed: `--scenario names ${JSON.stringify(argv[1])}, which the installed scenario catalogue does not have.`,
+          causeText: 'The proof runs scenarios of the installed @openlup/platform catalogue by their ids.',
+          fix: `Name one of ${storefrontScenarios.map(scenario => scenario.id).join(', ')}, or leave --scenario out.`,
+          recheck: 'Run `npm run proof:postgres` again.' });
+      }
+    }
+    proof = await kit.readStorefrontProof(root);
+  } catch (error) {
+    writeProofRefusal(error);
+    process.exitCode = 2;
     return;
   }
+  const version = JSON.parse(await readFile(resolve(root, 'node_modules/@openlup/platform/package.json'), 'utf8')).version;
+  try { kit.assertRunnerIsolates(createPageHandle({}), version); } catch (error) {
+    writeProofRefusal(error);
+    process.exitCode = 1;
+    return;
+  }
+  const tag = (await import('node:crypto')).randomUUID();
+  const phases = {};
+  let playwrightExit;
+  try {
+    playwrightExit = await databaseBrowserRecipe(storefrontProofPlaywrightArguments(argv.length === 2 ? argv[1] : undefined), false,
+      { configurations: [proof.configuration], environment: { OPENLUP_STOREFRONT_PROOF_RUN: tag }, phases, returnTestExit: true });
+  } finally {
+    for (const [name, ms] of Object.entries(phases)) process.stdout.write(`storefront proof phase ${name}: ${ms} ms\n`);
+  }
+  const identity = await kit.storefrontBuildIdentity(root, proof);
+  const report = await kit.storefrontProofReport(root, tag, { proof, identity, scenarios, playwrightExit });
+  process.stdout.write(`${report.text}\n`);
+  process.exitCode = report.exitCode;
+}
+
+/**
+ * Disposable installed-PostgreSQL recipe; never a production or customer database. Without selection flags it runs
+ * every browser group; the storefront proof group reads the proof file and installs only its configuration, and a
+ * proof-file refusal stops that group alone. With flags it installs every configuration and never reads the file.
+ */
+async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, options = {}) {
+  if (argv.length === 0) {
+    let refused = false;
+    for (const [index, selection] of browserJourneyGroups.entries()) {
+      let selected;
+      if (index === storefrontProofGroupIndex) {
+        try { selected = browserGroupConfigurations(index, (await (await import('./browser/storefront-proof-kit.ts')).readStorefrontProof(root)).configuration, []); }
+        catch (error) { writeProofRefusal(error); refused = true; continue; }
+      }
+      await databaseBrowserRecipe(selection, selection === browserJourneyGroups.at(-1), selected ? { configurations: selected } : {});
+    }
+    if (refused) process.exitCode = 2;
+    return;
+  }
+  const phases = options.phases ?? {};
+  let phase = 'build', phaseStarted = performance.now();
+  const enter = next => {
+    phases[phase] = (phases[phase] ?? 0) + Math.round(performance.now() - phaseStarted);
+    phase = next; phaseStarted = performance.now();
+  };
   const { spawn } = await import('node:child_process');
   const { once } = await import('node:events');
   const { randomBytes, randomUUID } = await import('node:crypto');
@@ -966,11 +1047,11 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true) {
   const containers = [], hosts = [], pools = new Set();
   const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const delay = (ms) => new Promise(done => setTimeout(done, ms));
-  async function child(command, args) {
-    const process = spawn(command, args, { cwd: application, stdio: 'inherit' });
+  async function child(command, args, environment) {
+    const process = spawn(command, args, { cwd: application, stdio: 'inherit', ...(environment ? { env: { ...env, ...environment } } : {}) });
     const [code] = await once(process, 'exit');
     if (code !== 0)
-      throw new Error('starter_database_browser_command_failed');
+      throw Object.assign(new Error('starter_database_browser_command_failed'), { exitCode: code ?? 1 });
   }
   async function seedLegacyCancel(owner, runtime, terms) {
     const email = `legacy-${randomUUID()}@example.test`;
@@ -1005,7 +1086,10 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true) {
     await writeFile(viteConfig, `export default {root:${JSON.stringify(application)}};\n`, { mode: 0o600 });
     await child('npx', ['--no', '--', 'vite', 'build', '--config', viteConfig]);
     const entries = [];
-    for (const config of Object.values(configurations)) {
+    const installed = Object.values(configurations).filter(config => !options.configurations || options.configurations.includes(config.id));
+    if (options.configurations && installed.length !== options.configurations.length) throw new Error('starter_database_browser_configuration_unknown');
+    for (const config of installed) {
+      enter('postgres');
       const name = `starter-care-${process.pid}-${config.id}-${randomUUID().slice(0, 8)}`;
       containers.push(name);
       docker('run', '--detach', '--name', name, '--tmpfs', '/var/lib/postgresql/data:rw', '--label', 'dev.disposable=1', '--label', `dev.disposable.owner.pid=${process.pid}`, '--label', `dev.disposable.host=${hostname()}`, '--label', `dev.disposable.started=${Math.floor(Date.now() / 1000)}`, '--env', 'POSTGRES_HOST_AUTH_METHOD=trust', '--env', 'POSTGRES_DB=neutral_store', '--publish', '127.0.0.1::5432', 'postgres:16');
@@ -1044,10 +1128,12 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true) {
           legacy = Object.fromEntries(legacy);
         } finally { await priorRuntime.end(); }
       }
+      enter('migrations');
       const applied = await runner.apply();
       if (previousMigrations && !applied.applied.length) throw new Error('starter_database_browser_upgrade_required');
       if ((await runner.status()).pending.length)
         throw new Error('starter_database_browser_installation_incomplete');
+      enter('seed');
       await owner.query(`COMMENT ON DATABASE neutral_store IS '${demonstrationMarker}'`);
       await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime',
         catalogueRules: readStarterCatalogueRules(), close: async () => { } });
@@ -1066,6 +1152,7 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true) {
         try { await control.query('CREATE DATABASE catalogue_browser_template TEMPLATE neutral_store'); }
         finally { await control.end(); }
       }
+      enter('host');
       const probe = createServer().listen(0, '127.0.0.1');
       await once(probe, 'listening');
       const address = probe.address();
@@ -1101,9 +1188,21 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true) {
     }
     await writeFile(resolve(application, '.context/database-ui-hosts.json'), JSON.stringify(entries.map(({ id, baseURL }) => ({ id, baseURL }))), { mode: 0o600 });
     await writeFile(resolve(directory, 'fixtures.json'), JSON.stringify(entries), { mode: 0o600 });
-    await child('npx', ['--no', '--', 'playwright', 'test', '--config', 'playwright.database.config.ts', '--workers', '1', ...argv]);
+    enter('browser');
+    try {
+      await child('npx', ['--no', '--', 'playwright', 'test', '--config', 'playwright.database.config.ts', '--workers', '1', ...argv], options.environment);
+    } catch (error) {
+      if (!options.returnTestExit || error.exitCode === undefined) throw error;
+      return error.exitCode;
+    }
+    return 0;
+  }
+  catch (error) {
+    if (options.returnTestExit) process.stderr.write(`storefront proof phase ${phase} failed: ${error.message}\n`);
+    throw error;
   }
   finally {
+    enter('cleanup');
     for (const host of hosts) {
       if (host.exitCode === null && host.signalCode === null) {
         const exit = once(host, 'exit');

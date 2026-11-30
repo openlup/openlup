@@ -93,8 +93,8 @@ redaction; `shared/storefront-bindings.ts` owns the checkout continuation record
 that keeps one checkout key per purchase. Neither is an account authority. No demo customer seed or mandatory purchase sign-in exists.
 
 `playwright.database.config.ts` is the managed real-database UI recipe. Its
-ignored `.context/database-ui-hosts.json` contains two non-secret loopback UI
-origins, never database URLs or capabilities. The proof operator starts those
+ignored `.context/database-ui-hosts.json` contains one non-secret loopback UI
+origin per installed configuration, never database URLs or capabilities. The proof operator starts those
 hosts with installed runtime connections. Browser tracing is disabled because
 request bodies carry private capabilities. The required purchase spec remains
 byte-identical. Focused regressions live in `test/checkout-recovery.test.ts`.
@@ -180,8 +180,8 @@ Support customer reads and catalogue administration remain unbound. Their
 composition is outside this acquisition change.
 
 `playwright.database.config.ts` is the managed real-database UI recipe. Its
-ignored `.context/database-ui-hosts.json` contains two non-secret loopback UI
-origins, never database URLs or capabilities. The proof operator starts those
+ignored `.context/database-ui-hosts.json` contains one non-secret loopback UI
+origin per installed configuration, never database URLs or capabilities. The proof operator starts those
 hosts with installed runtime connections. Browser tracing is disabled because
 request bodies carry private capabilities. The required purchase spec remains
 byte-identical. Focused regressions live in `test/checkout-recovery.test.ts`.

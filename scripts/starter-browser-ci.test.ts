@@ -10,7 +10,8 @@ import pg from 'pg';
 import { assertCanaryImage, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
 import { imageReference, readCiImage } from './ci-image-pull.mjs';
 import { decideBrowserGroupRetry, defaultRetryBudgetMs, runBrowserGroups as runBrowserGroupsWithRetry, starterBrowserRetryBudgetMs, withCleanup as withGroupCleanup } from './starter-browser-ci.mjs';
-import { browserJourneyGroups } from '../examples/neutral-store/browser-groups.mjs';
+import { browserCommandTimeoutMs, groupCommandTimeoutMs, readSelectedStorefrontProof, storefrontProofCommandTimeoutMs, storefrontVerdictDirectory } from './starter-browser-ci.mjs';
+import { browserJourneyGroups, storefrontProofGroupIndex } from '../examples/neutral-store/browser-groups.mjs';
 
 const args = ['--manifest', '/tmp/packs/packages-manifest.json', '--expected-commit', 'a'.repeat(40)];
 
@@ -90,7 +91,7 @@ describe('installed starter browser CI', () => {
         started.push(index);
         if (index === 0) throw failure;
       }, () => 'journeys')).rejects.toBe(failure);
-      expect(started).toEqual([0, 1, 2, 3, 4, 5, 6]);
+      expect(started).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
       expect(report).toHaveBeenCalledWith('Starter browser group 1 failed during journeys');
     } finally { report.mockRestore(); }
   });
@@ -117,7 +118,7 @@ describe('installed starter browser CI', () => {
     const source = readFileSync('scripts/starter-browser-ci.mjs', 'utf8');
     expect(source).toContain("phase, options.groups, { retryJourneys: isHostedCi(processEnvironment), budgetMs: starterBrowserRetryBudgetMs(),");
   });
-  it.each(['mirror', 'local'] as const)('replays once with the resolved %s image for the owning group', async source => {
+  it.each(['mirror', 'local'] as const)('replays once with the resolved %s image for the owning group, never for the storefront proof group', async source => {
     vi.stubEnv('CI', source === 'mirror' ? 'true' : '');
     const image = readCiImage('starter-browser');
     const localImage = source === 'local' ? imageReference(image, 'mcr.microsoft.com/playwright') : undefined;
@@ -128,7 +129,7 @@ describe('installed starter browser CI', () => {
     expect(resolved).toBe(reference);
     const prove = vi.fn();
     await runCatalogueUpgrade({ ...options, groups: [0] }, resolved, prove);
-    await runCatalogueUpgrade({ ...options, groups: [6] }, resolved, prove);
+    await runCatalogueUpgrade({ ...options, groups: [storefrontProofGroupIndex] }, resolved, prove);
     expect(prove).not.toHaveBeenCalled();
     await runCatalogueUpgrade({ ...options, groups: [1, 2] }, resolved, prove);
     const expected = [[args[1], args[3], { reference, localImage, containerArguments: browserContainerArguments }]];
@@ -137,7 +138,7 @@ describe('installed starter browser CI', () => {
     await runCatalogueUpgrade(options, resolved, prove);
     expect(prove.mock.calls).toEqual(expected);
   });
-  it.each(['', '0,0', '-1', '7', '1,7', '1.5', '01', '0,', ',0', '0, 1', '1e0', 'NaN'])('refuses an invalid group subset: %s', groups => {
+  it.each(['', '0,0', '-1', '8', '1,8', '1.5', '01', '0,', ',0', '0, 1', '1e0', 'NaN'])('refuses an invalid group subset: %s', groups => {
     expect(() => parseArguments([...args, '--groups', groups])).toThrow('starter_browser_arguments_invalid');
   });
   it.each([[], args.slice(0, -1), [...args, '--preview', 'true'], [...args, '--manifest', 'duplicate.json'],
@@ -211,6 +212,10 @@ describe('installed starter browser CI', () => {
     expect(command).toContain('type=bind,src=/tmp/starter,dst=/app,readonly');
     expect(command).toContain('type=bind,src=/tmp/starter/.context/care-browser,dst=/app/.context/care-browser');
     expect(command).toContain('type=bind,src=/tmp/starter/.context/catalogue-builds,dst=/app/.context/catalogue-builds');
+    // The storefront proof writes its verdicts and run manifest through a writable mount of their own.
+    expect(command).toContain(`type=bind,src=/tmp/starter/${storefrontVerdictDirectory},dst=/app/${storefrontVerdictDirectory}`);
+    expect(command.join(' ')).not.toContain('OPENLUP_STOREFRONT_PROOF_RUN');
+    expect(browserArguments('/tmp/starter', reference, 'proof', undefined, 'run-tag-0001')).toContain('OPENLUP_STOREFRONT_PROOF_RUN=run-tag-0001');
     expect(command[command.indexOf('--user') + 1]).toBe(`${process.getuid!()}:${process.getgid!()}`);
     expect(command).toContain('--workers=1');
     expect(command).toContain('--retries=0');
@@ -218,7 +223,7 @@ describe('installed starter browser CI', () => {
     expect(command).not.toContain('install');
     expect(() => browserArguments('/tmp/starter', 'mcr.microsoft.com/playwright:latest', 'proof')).toThrow('starter_browser_mirror_required');
     const config = readFileSync('examples/neutral-store/playwright.database.config.ts', 'utf8');
-    for (const setting of ["trace: 'off'", "screenshot: 'off'", "video: 'off'", "'journey.spec.ts'", "'acquisition.spec.ts'", "'lost-response.spec.ts'", "'page-handle.spec.ts'"]) expect(config).toContain(setting);
+    for (const setting of ["trace: 'off'", "screenshot: 'off'", "video: 'off'", "'browser/journey.spec.ts'", "'browser/acquisition.spec.ts'", "'browser/lost-response.spec.ts'", "'browser/page-handle.spec.ts'", "'browser/storefront-runner.spec.ts'"]) expect(config).toContain(setting);
   });
   it('writes both private care fixtures and credential-free UI origins inside cleanup', async () => {
     const app = await mkdtemp(join(tmpdir(), 'starter-care-fixtures-'));
@@ -233,6 +238,7 @@ describe('installed starter browser CI', () => {
       expect((await stat(fixture)).mode & 0o777).toBe(0o600);
       expect((await stat(join(app, '.context/care-browser'))).mode & 0o777).toBe(0o700);
       expect((await stat(join(app, '.context/catalogue-builds'))).mode & 0o777).toBe(0o700);
+      expect((await stat(join(app, storefrontVerdictDirectory))).mode & 0o777).toBe(0o700);
       expect(JSON.parse(await readFile(join(app, '.context/database-ui-hosts.json'), 'utf8')))
         .toEqual(entries.map(({ id, baseURL }) => ({ id, baseURL })));
       throw new Error('journey failed');
@@ -295,6 +301,44 @@ describe('installed starter browser CI', () => {
     expect(groups.filter(index => index === catalogueUpgradeGroupIndex)).toHaveLength(1);
     expect(groups.sort((left, right) => left - right)).toEqual(browserJourneyGroups.map((_, index) => index));
     expect(workflow).toContain('needs: [dco, typecheck, install-proof, test, self-check, gitleaks]');
+    // The storefront proof group has a shard of its own, and the remainder stays the last group.
+    expect(install.match(/groups: \[(.*)\]/u)![1]!.replaceAll("'", '').split(', ')).toContain(String(storefrontProofGroupIndex));
+    expect(browserJourneyGroups.length - 1).not.toBe(storefrontProofGroupIndex);
+  });
+  it('gives only the storefront proof group its own Playwright command time limit', () => {
+    expect(storefrontProofCommandTimeoutMs).toBe(540_000);
+    expect(browserCommandTimeoutMs).toBe(300_000);
+    for (const index of browserJourneyGroups.keys()) {
+      expect(groupCommandTimeoutMs(index)).toBe(index === storefrontProofGroupIndex ? storefrontProofCommandTimeoutMs : browserCommandTimeoutMs);
+    }
+    // Under the 12-minute job, with room for install and cleanup.
+    expect(storefrontProofCommandTimeoutMs).toBeLessThan(12 * 60_000 - 120_000);
+    const source = readFileSync('scripts/starter-browser-ci.mjs', 'utf8');
+    expect(source).toContain('...selection], root, processEnvironment, groupCommandTimeoutMs(groupIndex))');
+  });
+  it('T7 rows 10-11: reads the proof file only for the proof group, and refuses before any database starts', async () => {
+    const proof = { configuration: 'second' };
+    const read = vi.fn(async () => proof);
+    expect(await readSelectedStorefrontProof('/app', [0, 7], read)).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    expect(await readSelectedStorefrontProof('/app', [storefrontProofGroupIndex], read)).toBe(proof);
+    expect(await readSelectedStorefrontProof('/app', undefined, read)).toBe(proof);
+    const refused = Object.assign(new Error('starter_storefront_proof_configuration_unknown'), { code: 'starter_storefront_proof_configuration_unknown',
+      observed: 'names x', causeText: 'cause', fix: 'fix', recheck: 'recheck' });
+    const log = vi.fn();
+    const start = vi.fn();
+    await expect(withCleanup(async defer => {
+      await readSelectedStorefrontProof('/app', [storefrontProofGroupIndex], async () => { throw refused; }, log);
+      await acquireStarterPostgres(defer, { start, ready: async () => true });
+    })).rejects.toThrow('starter_browser_storefront_proof_refused');
+    expect(start).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith('starter_storefront_proof_configuration_unknown: observed names x cause cause fix fix recheck recheck');
+    expect(starterBrowserFailure(new Error('starter_browser_storefront_proof_refused'), 'application').message).toBe('starter_browser_storefront_proof_refused');
+    // In the shard, the read follows the build and precedes the first PostgreSQL acquisition.
+    const source = readFileSync('scripts/starter-browser-ci.mjs', 'utf8');
+    const body = source.slice(source.indexOf('export async function runStarterBrowser'));
+    expect(body.indexOf("command('npm', ['run', 'build']")).toBeLessThan(body.indexOf('readSelectedStorefrontProof('));
+    expect(body.indexOf('readSelectedStorefrontProof(')).toBeLessThan(body.indexOf('acquireStarterPostgres('));
   });
 });
 

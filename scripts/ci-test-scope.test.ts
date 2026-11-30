@@ -88,7 +88,7 @@ describe('conservative tooling scope', () => {
     expect(excludedToolingTests(['config/doc-routing.json'])).toEqual(all.filter(test =>
       test !== 'scripts/agent-review-derived-inventory.test.ts'));
     expect(excludedToolingTests(['config/openlup-packages.json'])).toEqual(all.filter(test =>
-      !['agent-review-derived-inventory', 'distribution-cli-proof', 'distribution-cli-settings', 'outbox-consumer-proof', 'package-manifest-policy', 'package-size-policy', 'packages-check'].some(name => test.endsWith(`${name}.test.ts`))));
+      !['agent-review-derived-inventory', 'distribution-cli-proof', 'distribution-cli-settings', 'outbox-consumer-proof', 'package-manifest-policy', 'package-size-policy', 'packages-check', 'starter-carrier'].some(name => test.endsWith(`${name}.test.ts`))));
   });
   it.each(ROOT_DOC_FILES)(
     'does not disable all exclusions for root doc %s while retaining doc and policy checks',

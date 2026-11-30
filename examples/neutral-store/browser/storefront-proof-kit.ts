@@ -356,6 +356,96 @@ export async function writeStorefrontVerdict(root: string, verdict: StorefrontVe
   return path;
 }
 
+/** The runner's quiet window and wait per step, in ms; the spec passes neither, so these defaults apply. */
+const runnerQuietMs = 3_000;
+const runnerTimeoutMs = 10_000;
+
+/**
+ * The time limit of one storefront proof test: every step, and one more, may take a full wait and quiet window, once
+ * in the clean and once in the control run, plus 30 s to open the page and write the verdict. It grows with the
+ * scenario, so a long scenario never meets a fixed limit before its own waits end.
+ */
+export function storefrontTestTimeoutMs(scenario: Pick<StorefrontScenario, 'steps'>): number {
+  return (scenario.steps.length + 1) * (runnerQuietMs + runnerTimeoutMs) * 2 + 30_000;
+}
+
+/** One run of the spec: the verdict file it wrote is `<scenario>.<width>.<runId>.json`. */
+export type StorefrontRunEntry = { runId: string; scenario: string; width: number };
+const runTagPattern = /^[A-Za-z0-9-]{8,64}$/;
+function manifestPath(root: string, tag: string): string {
+  if (!runTagPattern.test(tag)) {
+    throw refusal('starter_storefront_run_tag_invalid', 'OPENLUP_STOREFRONT_PROOF_RUN', `The proof run tag is ${JSON.stringify(tag).slice(0, 80)}.`,
+      'The tag names the run manifest file, so it is 8 to 64 letters, digits and hyphens.', 'Start the proof through `npm run proof:postgres`, which sets a fresh tag.', proofRecheck);
+  }
+  return join(root, verdictDirectory, `run-${tag}.json`);
+}
+
+/** The runs a proof run's manifest names, in the order they were recorded; an absent manifest names none. */
+export async function readStorefrontRunManifest(root: string, tag: string): Promise<StorefrontRunEntry[]> {
+  const path = manifestPath(root, tag);
+  let text: string;
+  try { text = await readFile(path, 'utf8'); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  const entries: unknown = JSON.parse(text);
+  if (!Array.isArray(entries) || entries.some(entry => typeof entry?.runId !== 'string' || typeof entry?.scenario !== 'string' || !Number.isSafeInteger(entry?.width))) {
+    throw refusal('starter_storefront_run_manifest_invalid', `${verdictDirectory}/run-${tag}.json`, 'The run manifest is not a list of { runId, scenario, width }.',
+      'Only the runner spec writes the manifest; a verdict is selected by the run ids it names.', 'Delete the manifest and run the proof again.', proofRecheck);
+  }
+  return entries as StorefrontRunEntry[];
+}
+
+/** Adds one run to the proof run's manifest, readable by the owner only. Tests run one at a time, so a rewrite is safe. */
+export async function recordStorefrontRun(root: string, tag: string, entry: StorefrontRunEntry): Promise<void> {
+  const path = manifestPath(root, tag);
+  const entries = await readStorefrontRunManifest(root, tag);
+  await mkdir(join(root, verdictDirectory), { recursive: true, mode: 0o700 });
+  const recorded = entries.concat({ runId: entry.runId, scenario: entry.scenario, width: entry.width });
+  await writeFile(path, JSON.stringify(recorded) + '\n', { mode: 0o600 });
+  await chmod(path, 0o600);
+}
+
+/**
+ * The result of one proof run: the verdicts its manifest names (never other files in the directory), each judged
+ * against the expected result of its scenario, as the summary and a finding line for every expected (scenario, width)
+ * with no verdict or with a file that does not parse. Exit 0 only when Playwright exited 0 and every expected
+ * verdict is present and green.
+ */
+export async function storefrontProofReport(root: string, tag: string, options: {
+  proof: StorefrontProof; identity: BuildIdentity; scenarios: readonly StorefrontScenario[]; playwrightExit: number;
+}): Promise<{ exitCode: 0 | 1; text: string }> {
+  const { proof, identity } = options;
+  const manifest = await readStorefrontRunManifest(root, tag);
+  const declared = Object.keys(starterSandboxOutcomes);
+  const entries: Array<{ verdict: StorefrontVerdict; judgement: StorefrontJudgement }> = [];
+  const problems: string[] = [];
+  for (const scenario of options.scenarios) {
+    for (const width of proof.proofFile.widths) {
+      // The latest entry wins; the root test project's library has no findLast.
+      const run = [...manifest].reverse().find(item => item.scenario === scenario.id && item.width === width);
+      const name = run === undefined ? null : `${scenario.id}.${String(width)}.${run.runId}.json`;
+      const text = name === null ? null : await readFile(join(root, verdictDirectory, name), 'utf8').catch(() => null);
+      if (run === undefined || text === null) {
+        problems.push(redact(`  ${scenario.id} at ${String(width)}: starter_storefront_verdict_missing (whole scenario): observed No verdict of run ${tag} names `
+          + `${scenario.id} at ${String(width)}. cause Every expected scenario and width writes one verdict, even when it fails. fix Read the Playwright output above for the test `
+          + `"storefront proof ${scenario.id} at ${String(width)}". recheck ${proofRecheck}`));
+        continue;
+      }
+      const parsed = parseStorefrontVerdict(text);
+      if (!parsed.ok) {
+        const { code, observed, cause, fix, recheck } = parsed.refusal;
+        problems.push(redact(`  ${verdictDirectory}/${name}: ${code}: observed ${observed} cause ${cause} fix ${fix} recheck ${recheck}`));
+        continue;
+      }
+      entries.push({ verdict: parsed.verdict, judgement: judgeStorefrontVerdict(expectedStorefrontResult(scenario, declared), parsed.verdict, { runId: run.runId, scenario: scenario.id, width, proof, identity }) });
+    }
+  }
+  const summary = formatStorefrontProofSummary(entries, { configuration: proof.configuration, clientDigest: identity.build.clients[0]?.digest ?? 'none' });
+  const green = options.playwrightExit === 0 && problems.length === 0 && entries.every(entry => entry.judgement.ok);
+  return { exitCode: green ? 0 : 1, text: [summary, ...problems].join('\n') };
+}
+
 /** A run subject's e-mail, which names the run; summaries print `<subject>` instead. */
 const runSubject = /storefront-[A-Za-z0-9-]+@example\.test/g;
 const redact = (text: string) => text.replace(runSubject, '<subject>');

@@ -315,12 +315,13 @@ jobs:
       contents: read
       actions: read
       packages: read
-    # Six balanced shards isolate the heavy remainder journeys (group 6), group 1 (catalogue upgrade), and group 2 on separate runners.
+    # Seven shards isolate the heavy remainder journeys (group 7), group 1 (catalogue upgrade), group 2 and the
+    # storefront proof (group 6, one configuration, its own Playwright time limit) on separate runners.
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 7
       matrix:
-        groups: ['0', '6', '1', '2', '3,5', '4']
+        groups: ['0', '7', '1', '2', '3,5', '4', '6']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -490,7 +491,7 @@ jobs:
     name: self-check
     if: ${{ github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -514,6 +515,19 @@ jobs:
         env:
           NEUTRALITY_BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: node scripts/public-ci-neutrality.mjs --base-commit "$NEUTRALITY_BASE_COMMIT"
+      # Each committed starter snapshot is regenerated from its fetched tag by that tag's own extractor
+      # (its retained manifest and lock, otherwise a registry lock used once and discarded) and compared
+      # byte for byte, with a one-byte-edit control. It runs when the event changes a carrier or the
+      # carrier tooling, and whenever the event base cannot be compared.
+      - name: Regenerate committed starter snapshots from their tags
+        env:
+          CARRIER_BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          if git diff --quiet "$CARRIER_BASE_COMMIT" HEAD -- examples/neutral-store/release-inputs scripts/packages/starter-carrier.ts scripts/packages/starter-snapshot.ts .github/workflows/published-tree-ci.yml; then
+            echo "No starter carrier input changed since $CARRIER_BASE_COMMIT."
+          else
+            node --experimental-strip-types scripts/packages/starter-carrier.ts verify-committed
+          fi
 
   gitleaks:
     name: gitleaks

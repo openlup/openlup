@@ -43,6 +43,18 @@ export function paymentAttemptAnchor(state: unknown): StateAnchor | null {
   return attemptAnchors.get(state) ?? null;
 }
 
+/**
+ * The view the payment-status page shows for the latest payment attempt. `attempt`: the attempt itself, for an attempt
+ * with a payment method (a recovery link reaches a declined one without the token). `declined`: the payment form, named
+ * as a decline with its pay button as the retry, for a declined attempt without a method (a sandbox decline records
+ * none) while the buyer holds the token the retry pays with. `form`: the payment form, for anything else.
+ */
+export function paymentStatusView(value: Record<string, unknown> | null, token: string | undefined): 'attempt' | 'declined' | 'form' {
+  if (value === null || typeof value.attemptRef !== 'string') return 'form';
+  if (value.methodKey !== null) return 'attempt';
+  return value.state === 'refused' && typeof token === 'string' && token !== '' ? 'declined' : 'form';
+}
+
 /** The state anchor the checkout page's status line carries for each controller status; `null` names none. */
 export const checkoutStateAnchors = {
   idle: null,
@@ -773,7 +785,7 @@ export function completionPage(context: PageContext): HTMLElement {
       input: () => ({ token: inspected.token, executionRail: 'sandbox' }), onSuccess: () => { showState(null, el('p', {}, context.t('loading'))); void inspect(); } });
   const renderExecution = (inspected: {orderRef?: unknown;token?: string | undefined}, value: Record<string,unknown> | null): boolean => {
     if (value?.paymentBlocked === true) { showState(null, el('p', {}, context.t('recoveryUnavailable')),renderValue({orderRef:inspected.orderRef})); return true; }
-    if (value && typeof value.attemptRef === 'string' && value.methodKey !== null) {
+    if (value && paymentStatusView(value, inspected.token) === 'attempt' && typeof value.attemptRef === 'string') {
       const attemptRef = value.attemptRef;
       const forms: HTMLElement[] = [];
       if (value.state === 'refused') {
@@ -859,11 +871,13 @@ export function completionPage(context: PageContext): HTMLElement {
     if (!page.isConnected || generation !== inspectionGeneration) return;
     const value = execution.ok && isRecord(execution.value) ? execution.value : null;
     if (renderExecution(inspected,value)) return;
-    showState(storefrontAnchor.state.awaiting_payment, el('p', {}, context.t('sandboxOnly')), renderValue(result.value),
+    // A declined attempt without a method keeps the payment form; the state line names the decline and paying again is the retry.
+    const declined = paymentStatusView(value, inspected.token) === 'declined';
+    showState(declined ? storefrontAnchor.state.declined : storefrontAnchor.state.awaiting_payment, el('p', {}, context.t('sandboxOnly')), renderValue(result.value),
       ...(isRecord(result.value.recoveryGuidance) ? [el('section', { 'data-payment-guidance': '' },
         el('h2', {}, context.t('guidanceTitle')), el('p', {}, context.t('guidanceBody')))] : []),
       el('h2', {}, context.t('payment')),
-      ...(inspected.token ? [freshPay(inspected)] : []),
+      ...(inspected.token ? [freshPay(inspected, declined)] : []),
       ...(value?.continuationAvailable === true && typeof inspected.orderRef === 'string' && isEmbeddedCheckoutBrowser() ? [buyerLinkControl(context, inspected.orderRef)] : []),
       ...(['captured', 'refused', 'expired', 'indeterminate'] as const).map(outcome => actionForm(context, {
         operation: 'payment.simulate', sandboxOutcome: outcome,

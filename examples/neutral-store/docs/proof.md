@@ -53,6 +53,37 @@ database bindings; UI navigation or a captured sandbox receipt does not qualify
 a live provider. See [application setup](../README.md) and the installed guide
 at `node_modules/@openlup/core/docs/guide/reference/limits.md`.
 
+## Storefront proof
+
+`npm run proof:postgres` proves the storefront through the managed pages. It
+installs, migrates and seeds one disposable PostgreSQL database for the
+configuration that `owned/storefront-proof.json` names. It then runs
+`browser/storefront-runner.spec.ts` and any specs under `owned/browser/`.
+Without the file, the proof uses the shipped values.
+
+The runner spec runs every scenario of the installed catalogue at every width
+of the proof file, each with its control run. It writes one verdict per run to
+`.context/storefront-verdicts/`. The command reads only the verdicts named in
+its own run manifest. It prints the time of each phase, one summary line and one
+line per finding, then exits 0 only when every verdict is as expected. A
+`not_run` is missing evidence, never a pass. On the pristine starter:
+
+| Scenario | Result |
+| --- | --- |
+| `lost_response_reload` | `passed` |
+| `lost_response_edited_payload` | `passed` |
+| `decline_retry` | `passed` |
+| `duplicate_submit` | `safety_only` |
+| `reload_pending_attempt` | `not_run`: the sandbox driver declares no `pending` or `settled_after_pending` |
+| `paid_pending_activation` | `not_run`: the driver declares no `activation_pending` |
+
+To prove one scenario again, run
+`npm run proof:postgres -- --scenario <id>`; it runs only that scenario's
+runner tests, not the specs under `owned/browser/`. A proof file the kit refuses, an
+unknown scenario or an unknown option exits 2 with four parts before any Docker call. In
+`./lifecycle browser` the proof is its own browser group, which reads the proof
+file only when it runs; a refused file stops that group alone.
+
 ## Occupied file upgrade proof
 
 The installed upgrade proof settles a sandbox order on the predecessor. It
