@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { COMPRESSED_RECEIPT_MARKER, ECONOMY_RECEIPT_MARKER, RECEIPT_MARKER } from "./agent-review-decide.mjs";
-import { RECEIPT_MARKER_PREFIX, RERUN_JOB, WORKFLOW_PATH, WRITE_PERMISSIONS, hasWriteAccess, latestRun, receiptComment, receiptRerun, selectRerun } from "./ci-receipt-rerun.mjs";
+import { RECEIPT_MARKER_PREFIX, RERUN_JOB, WORKFLOW_PATH, WRITE_PERMISSIONS, hasWriteAccess, latestRun, receiptComment, receiptRerun, selectRerun, workflowRunReceiptRerun } from "./ci-receipt-rerun.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const head = "a".repeat(40);
@@ -281,15 +281,17 @@ describe("receipt rerun workflow controls", () => {
   const source = readFileSync(join(ROOT, ".github/workflows/native-review-receipt-rerun.yml"), "utf8");
   const permissionBlocks = (value: string) => [...value.matchAll(/^( *)permissions:([^\n]*)\n((?:\1 +[^\n]*\n)*)/gmu)].map(([block]) => block.trimEnd());
   const assertControls = (value: string) => {
-    expect(value.match(/^on:\n(?: +[^\n]*\n|\n)*/mu)?.[0].trimEnd()).toBe("on:\n  issue_comment:\n    types: [created]");
+    expect(value.match(/^on:\n(?: +[^\n]*\n|\n)*/mu)?.[0].trimEnd()).toBe(
+      "on:\n  issue_comment:\n    types: [created]\n  workflow_run:\n    workflows: [Published Tree CI]\n    types: [completed]",
+    );
     expect(permissionBlocks(value)).toEqual(["permissions: {}",
-      "    permissions:\n      actions: write\n      contents: read\n      pull-requests: read"]);
-    expect(value).toContain("concurrency:\n  group: native-review-receipt-rerun-${{ github.event.comment.id }}\n  cancel-in-progress: false\n");
+      "    permissions:\n      actions: write\n      contents: read\n      issues: read\n      pull-requests: read"]);
+    expect(value).toContain("concurrency:\n  group: native-review-receipt-rerun-${{ github.event_name }}-${{ github.event.comment.id || github.event.workflow_run.id }}\n  cancel-in-progress: false\n");
     expect([...(value.split("\njobs:\n")[1] ?? "").matchAll(/^ {2}([a-z-]+):$/gmu)].map((match) => match[1])).toEqual(["rerun"]);
     const condition = /^ {4}if: \$\{\{ (.+) \}\}$/mu.exec(value)?.[1] ?? "";
-    expect(condition.split(" && ")).toEqual(["github.repository == 'openlup/openlup'", "vars.OPENLUP_NATIVE_QUEUE == 'enabled'",
-      "github.event.issue.pull_request", `startsWith(github.event.comment.body, '${RECEIPT_MARKER_PREFIX}')`,
-      "contains(fromJSON('[\"OWNER\",\"MEMBER\",\"COLLABORATOR\"]'), github.event.comment.author_association)"]);
+    expect(condition).toBe(
+      `github.repository == 'openlup/openlup' && vars.OPENLUP_NATIVE_QUEUE == 'enabled' && ((github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '${RECEIPT_MARKER_PREFIX}') && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) || (github.event_name == 'workflow_run' && github.ref == 'refs/heads/main' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1))`,
+    );
     // The untrusted body appears only in the job condition, never in a step.
     expect(value.match(/github\.event\.comment\.body/gu)).toHaveLength(1);
     expect(value).not.toMatch(/secrets\.|pull_request\.head|issue\.title|github\.head_ref|upload-artifact|download-artifact|npm |write-all/u);
@@ -301,19 +303,20 @@ describe("receipt rerun workflow controls", () => {
     expect(value).toContain("        env:\n          GH_TOKEN: ${{ github.token }}\n        run: node scripts/ci-receipt-rerun.mjs\n");
   };
 
-  it("runs trusted default-branch code once per comment with least privilege", () => assertControls(source));
+  it("runs trusted default-branch code once per comment or attempt-1 completion with least privilege", () => assertControls(source));
 
   it.each([
     ["  issue_comment:\n    types: [created]", "  issue_comment:\n    types: [created, edited]"],
     ["  issue_comment:\n", "  pull_request_target:\n  issue_comment:\n"],
     ["permissions: {}\n", "permissions: write-all\n"],
-    ["      actions: write\n", "      actions: write\n      issues: write\n"],
+    ["      issues: read\n", "      issues: write\n"],
     ["      contents: read\n", "      contents: write\n"],
     ["      pull-requests: read\n", "      pull-requests: write\n"],
     ["cancel-in-progress: false", "cancel-in-progress: true"],
-    ["${{ github.event.comment.id }}", "${{ github.event.issue.number }}"],
+    ["${{ github.event.comment.id || github.event.workflow_run.id }}", "${{ github.event.issue.number }}"],
     ["github.repository == 'openlup/openlup' && ", ""],
     ["github.event.issue.pull_request && ", ""],
+    ["github.event.workflow_run.run_attempt == 1", "github.event.workflow_run.run_attempt >= 1"],
     ["\"OWNER\",\"MEMBER\",\"COLLABORATOR\"", "\"OWNER\",\"MEMBER\",\"COLLABORATOR\",\"CONTRIBUTOR\""],
     ["ref: ${{ github.sha }}", "ref: refs/pull/${{ github.event.issue.number }}/head"],
     ["persist-credentials: false", "persist-credentials: true"],
@@ -325,6 +328,116 @@ describe("receipt rerun workflow controls", () => {
     expect(() => assertControls(source.replace(before, after))).toThrow();
   });
 
+});
+
+describe("workflow_run completion-triggered receipt rerun", () => {
+  const head = "c".repeat(40);
+  const runStarted = "2030-01-01T15:03:00Z";
+  const receiptPostedAfter = "2030-01-01T15:10:00Z";
+  const receiptPostedBefore = "2030-01-01T15:01:00Z";
+
+  function completionFixture() {
+    const pr = { number: 42, state: "open", base: { ref: "main" }, head: { sha: head, ref: "feat/early-review", repo: { id: 777 } } };
+    const run = {
+      id: 900,
+      run_attempt: 1,
+      event: "pull_request",
+      path: WORKFLOW_PATH,
+      head_sha: head,
+      head_branch: "feat/early-review",
+      head_repository: { id: 777, owner: { login: "openlup" } },
+      status: "completed",
+      conclusion: "failure",
+    };
+    const jobs = [
+      { id: 1, run_id: 900, run_attempt: 1, head_sha: head, name: "dco", status: "completed", conclusion: "success", started_at: "2030-01-01T15:00:00Z" },
+      { id: 2, run_id: 900, run_attempt: 1, head_sha: head, name: "typecheck", status: "completed", conclusion: "success", started_at: "2030-01-01T15:00:00Z" },
+      { id: 3, run_id: 900, run_attempt: 1, head_sha: head, name: "test", status: "completed", conclusion: "success", started_at: "2030-01-01T15:00:00Z" },
+      { id: 4, run_id: 900, run_attempt: 1, head_sha: head, name: "install-proof", status: "completed", conclusion: "success", started_at: "2030-01-01T15:00:00Z" },
+      { id: 5, run_id: 900, run_attempt: 1, head_sha: head, name: RERUN_JOB, status: "completed", conclusion: "failure", started_at: runStarted },
+    ];
+    const comments = [
+      {
+        id: 501,
+        body: `${RECEIPT_MARKER_PREFIX} v3 -->\n...`,
+        author_association: "OWNER",
+        user: { login: "maintainer", type: "User" },
+        created_at: receiptPostedAfter,
+      },
+    ];
+    const state = { pr, run, runs: [structuredClone(run)], jobs, comments, permission: "admin" };
+    const posts: string[] = [];
+    const logs: string[] = [];
+    const api = {
+      get: async (path: string) => {
+        if (path.includes("/pulls?")) return [state.pr];
+        if (path.endsWith(`/pulls/${state.pr.number}`)) return state.pr;
+        if (path.includes("/runs?")) return { total_count: state.runs.length, workflow_runs: state.runs };
+        if (path.includes("/jobs?")) return { total_count: state.jobs.length, jobs: state.jobs };
+        if (path.includes("/comments?")) return state.comments;
+        if (path.includes("/collaborators/")) return { permission: state.permission };
+        if (path.endsWith(`/actions/runs/${state.run.id}`)) return state.run;
+        throw new Error(`unexpected GET ${path}`);
+      },
+      post: async (path: string) => { posts.push(path); },
+    };
+    const input = {
+      event: { action: "completed", workflow_run: state.run },
+      repository: "openlup/openlup",
+      api,
+      log: (line: string) => logs.push(line),
+    };
+    return { input, state, posts, logs };
+  }
+
+  it("reruns failed jobs once when attempt 1 completes with only native-review failed and a trusted receipt arrived after native-review started", async () => {
+    const f = completionFixture();
+    const res = await workflowRunReceiptRerun(f.input);
+    expect(res.rerun).toBe(true);
+    expect(f.posts).toEqual(["repos/openlup/openlup/actions/runs/900/rerun-failed-jobs"]);
+  });
+
+  it("does not rerun when no receipt arrived after native-review started (prevents invalid-receipt loops)", async () => {
+    const f = completionFixture();
+    f.state.comments[0]!.created_at = receiptPostedBefore;
+    const res = await workflowRunReceiptRerun(f.input);
+    expect(res.rerun).toBe(false);
+    expect(f.posts).toEqual([]);
+  });
+
+  it("does not rerun on run_attempt > 1 (single-shot ceiling)", async () => {
+    const f = completionFixture();
+    f.state.run.run_attempt = 2;
+    f.state.runs[0]!.run_attempt = 2;
+    const res = await workflowRunReceiptRerun(f.input);
+    expect(res.rerun).toBe(false);
+    expect(f.posts).toEqual([]);
+  });
+
+  it("does not rerun when another job also failed or commenter lacks write permission", async () => {
+    const otherFailed = completionFixture();
+    otherFailed.state.jobs[2]!.conclusion = "failure";
+    expect((await workflowRunReceiptRerun(otherFailed.input)).rerun).toBe(false);
+    expect(otherFailed.posts).toEqual([]);
+
+    const untrusted = completionFixture();
+    untrusted.state.permission = "read";
+    expect((await workflowRunReceiptRerun(untrusted.input)).rerun).toBe(false);
+    expect(untrusted.posts).toEqual([]);
+  });
+
+  it("does not rerun if PR head changed before posting rerun (TOCTOU)", async () => {
+    const f = completionFixture();
+    const origGet = f.input.api.get;
+    f.input.api.get = async path => {
+      if (path.endsWith(`/pulls/${f.state.pr.number}`)) {
+        return { ...f.state.pr, head: { ...f.state.pr.head, sha: "d".repeat(40) } };
+      }
+      return origGet(path);
+    };
+    expect((await workflowRunReceiptRerun(f.input)).rerun).toBe(false);
+    expect(f.posts).toEqual([]);
+  });
 });
 
 // Workflow tests in this repository read YAML as text; it has no YAML parser dependency.
@@ -390,7 +503,7 @@ describe("native-review aggregation", () => {
 
   it("reads the real job graph and finds no job in any workflow that needs native-review", () => {
     const graph = jobNeeds(ci);
-    expect(graph.get(RERUN_JOB)).toEqual(["dco", "typecheck", "install-proof", "test", "self-check", "gitleaks"]);
+    expect(graph.get(RERUN_JOB)).toEqual(["dco", "typecheck", "self-check", "gitleaks"]);
     expect(graph.get("test")).toEqual(["reuse-gate", "scope-gate", "test-full-shard", "pgtap"]);
     expect(graph.get("install-proof")).toEqual(["reuse-gate", "install-pack", "install-packages", "install-browser"]);
     expect(graph.get("install-packages")).toEqual(["install-pack"]);
