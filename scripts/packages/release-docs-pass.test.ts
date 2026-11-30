@@ -594,6 +594,23 @@ describe("shift-left simulated upgrade-page audit", () => {
     expect(assertSimulatedUpgradePage(f.root)?.text).toContain("- Follow the migration.");
   });
 
+  it("passes a fragment that names a starter file newer than the baseline starter without a required-starter line", () => {
+    const f = fixture();
+    const ownership = (owned: string[]) => JSON.stringify({ owned, managed: [], generated: [] });
+    f.write("examples/neutral-store/ownership.json", ownership(["owned/brand.ts", "owned/settings-host.ts"]));
+    f.write("examples/neutral-store/release-inputs/openlup-core-v1.1.0/snapshot.json",
+      JSON.stringify({ version: "1.1.0", files: { "ownership.json": ownership(["owned/brand.ts"]) } }));
+    const fragment = "packages/outbox/changes/settings-host.md";
+    f.write(fragment, "- Edit `owned/settings-host.ts`.\n");
+    f.commit();
+    expect(assertSimulatedUpgradePage(f.root)?.text).toContain("- Edit `owned/settings-host.ts`.");
+
+    // A failing page checks each fragment on its own; the starter file adds no refusal there either.
+    f.write(fragment, "- Edit `owned/settings-host.ts`; see the [guide](../how-to/missing.md).\n");
+    const refusal = expectFragmentRefusal(f, [`${fragment}: dangling local link ../how-to/missing.md`], fragment);
+    expect(refusal).not.toContain("starter");
+  });
+
   const fixtureFragment = "packages/outbox/changes/guide.md";
   const coreFragment = "packages/core/changes/guide.md";
   const platformFragment = "packages/platform/changes/guide.md";

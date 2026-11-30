@@ -1,5 +1,7 @@
 # Catalogue extension recipes
 
+Requires starter 1.3.0 or later; check `.starter-origin.json`.
+
 Use matching installed `@openlup/*` versions and Node 24. Check an application-owned
 pack with `catalogue project --trusted-packs`. The module exports
 `catalogueConformance`, whose `packs` list pairs each authoring pack with its

@@ -241,6 +241,12 @@ in `scripts/ci-test-scope.mjs`: unlisted tests always run. The contract refuses:
   terms such as product and algorithm names are admitted by exact,
   case-sensitive matching in
   [`config/documentation-guide-allowlist.json`](../../config/documentation-guide-allowlist.json);
+- a guide page outside `upgrade/` that names an owned or managed starter file
+  missing from the 1.1.0 starter snapshot under
+  `examples/neutral-store/release-inputs/` but lacks exactly one line
+  `Requires starter X or later; check .starter-origin.json.` (code-formatted file
+  name) outside code blocks, where X is at least the earliest committed snapshot
+  holding all those files and at most the next minor after the newest snapshot;
 - an `AGENTS.md` at a package root or the repository root above 200 lines or
   10240 bytes.
 

@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { agentsFileCap, assertCatalogueRecipeReachability, catalogueRecipeLinks, assertCompiledFences, assertDocumentationContract, assertGuideContract, assertPackageDocumentation, assertPublishableReadmeContent, assertRefusalCodeReachability, declaredSymbolMaturities, listOpenRefusalTypes, planPackageDocumentationUpdates, providerSpecificKeys, README_MAX_BYTES, refusalTypeSuffixes, renderGeneratedRegion, syncGeneratedRegions } from "../scripts/documentation-contract.ts";
+import { assertRequiredStarter } from "../scripts/documentation-guide-content.ts";
 
 const roots: string[] = [];
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -1728,4 +1729,160 @@ it("ignores links and indexed calls inside fenced code blocks in publishable REA
   expect(proseViolations).toEqual([
     "README.md: bare relative link docs/guide.md breaks on npmjs.com; use a tag-pinned GitHub URL or in-page #anchor",
   ]);
+});
+
+describe("required-starter line", () => {
+  const line = (version: string) => `Requires starter ${version} or later; check \`.starter-origin.json\`.`;
+  const page = (body: string) => `# Page\n\n${body}\n`;
+  const fence = (body: string) => `\`\`\`text\n${body}\n\`\`\``;
+  const recheck = "Recheck: npm run docs:check -w packages/core";
+  // Starter history: 1.3.0 adds owned/settings-host.ts, 1.4.0 adds shared/storefront-bindings.ts, and
+  // owned/storefront-proof.json is in no committed snapshot. owned/catalogue.json left after 1.1.0.
+  const snapshotOwnership: Record<string, { owned: string[]; managed: string[] }> = {
+    "1.1.0": { owned: ["owned/brand.ts", "owned/catalogue.json"], managed: ["host/server.ts"] },
+    "1.3.0": { owned: ["owned/brand.ts", "owned/settings-host.ts"], managed: ["host/server.ts"] },
+    "1.4.0": { owned: ["owned/brand.ts", "owned/settings-host.ts"], managed: ["host/server.ts", "shared/storefront-bindings.ts"] },
+    "1.5.0": { owned: ["owned/brand.ts", "owned/settings-host.ts", "owned/storefront-proof.json"], managed: ["host/server.ts", "shared/storefront-bindings.ts"] },
+  };
+
+  function plantSnapshot(root: string, version: string): void {
+    const directory = join(root, `examples/neutral-store/release-inputs/openlup-core-v${version}`);
+    mkdirSync(directory, { recursive: true });
+    const ownership = JSON.stringify({ ...snapshotOwnership[version], generated: [] });
+    writeFileSync(join(directory, "snapshot.json"), JSON.stringify({ version, files: { "ownership.json": ownership } }));
+  }
+
+  function starterRoot({ snapshots = ["1.1.0", "1.3.0", "1.4.0"], current = true } = {}): string {
+    const root = mkdtempSync(join(tmpdir(), "core-required-starter-"));
+    roots.push(root);
+    mkdirSync(join(root, "packages/core"), { recursive: true });
+    writeFileSync(join(root, "packages/core/package.json"), JSON.stringify({ version: "1.4.0" }));
+    mkdirSync(join(root, "examples/neutral-store"), { recursive: true });
+    if (current) writeFileSync(join(root, "examples/neutral-store/ownership.json"), JSON.stringify({
+      owned: ["owned/brand.ts", "owned/settings-host.ts", "owned/storefront-proof.json"],
+      managed: ["host/server.ts", "shared/storefront-bindings.ts"],
+      providerQualification: { managed: ["host/provider-transport.ts"] },
+      generated: [],
+    }));
+    for (const version of snapshots) plantSnapshot(root, version);
+    return root;
+  }
+
+  function verdict(source: string, { root = starterRoot(), label = "docs/guide/how-to/page.md", fragmentPath }: { root?: string; label?: string; fragmentPath?: string } = {}): string[] {
+    const violations: string[] = [];
+    assertRequiredStarter({ label, source, repositoryRoot: root, fragmentPath }, violations);
+    return violations;
+  }
+
+  // T1: guide page x content -> verdict. Each row names its witness.
+  it.each([
+    { row: "1 upgrade page (R14)", label: "docs/guide/upgrade/README.md", source: page("Edit `owned/settings-host.ts`."), fails: [] },
+    { row: "1 fragment (R15)", fragmentPath: "packages/core/changes/x.md", source: "- Edit `owned/settings-host.ts`.\n", fails: [] },
+    { row: "2 no starter path", source: page("Plain prose."), fails: [] },
+    { row: "2 no starter path, one line", source: page(`${line("1.3.0")}\n\nPlain prose.`), fails: [] },
+    { row: "3 only 1.1.0 paths (R7)", source: page("Edit `owned/brand.ts` and `host/server.ts`."), fails: [] },
+    { row: "4 missing line (R1)", source: page("Edit `owned/settings-host.ts`."), fails: ["owned/settings-host.ts", "add the line", line("1.3.0")] },
+    { row: "5 correct line (R2)", source: page(`${line("1.3.0")}\n\nEdit \`owned/settings-host.ts\`.`), fails: [] },
+    { row: "5 line at n", source: page(`${line("1.5.0")}\n\nEdit \`owned/settings-host.ts\`.`), fails: [] },
+    { row: "5 newest path sets the minimum", source: page(`${line("1.4.0")}\n\nEdit \`owned/settings-host.ts\` and \`shared/storefront-bindings.ts\`.`), fails: [] },
+    { row: "5 a path in no snapshot needs the next minor", source: page(`${line("1.5.0")}\n\nEdit \`owned/storefront-proof.json\`.`), fails: [] },
+    { row: "6 X below min (R3)", source: page(`${line("1.1.0")}\n\nEdit \`owned/settings-host.ts\`.`), fails: ["raise X to 1.3.0"] },
+    { row: "6 X below the next minor (R3)", source: page(`${line("1.4.0")}\n\nEdit \`owned/storefront-proof.json\`.`), fails: ["raise X to 1.5.0"] },
+    { row: "7 X above n (R4)", source: page(`${line("1.6.0")}\n\nEdit \`owned/settings-host.ts\`.`), fails: ["no starter after 1.5.0 can be named yet"] },
+    { row: "8 two lines (R5)", source: page(`${line("1.3.0")}\n\n${line("1.3.0")}\n\nEdit \`owned/settings-host.ts\`.`), fails: ["keep one line"] },
+    { row: "8 two lines, N empty (R5)", source: page(`${line("1.3.0")}\n\n${line("1.4.0")}`), fails: ["keep one line"] },
+    { row: "9 malformed line, N not empty (R6)", source: page("Requires starter 1.3 or later.\n\nEdit `owned/settings-host.ts`."), fails: ["correct the line to", line("1.3.0")] },
+    { row: "9 malformed line, N empty (R6)", source: page("Requires starter 1.3.0 or later; check .starter-origin.json."), fails: ["correct the line to"] },
+    { row: "10 repository-relative path (R8)", source: page("See `examples/neutral-store/owned/settings-host.ts`."), fails: [] },
+    { row: "10 pinned repository URL (R8)", source: page("[Host](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/examples/neutral-store/owned/settings-host.ts)"), fails: [] },
+    { row: "11 ./ prefix (R9)", source: page("Edit ./owned/settings-host.ts"), fails: ["add the line"] },
+    { row: "11 sentence-final period (R9)", source: page("Edit owned/settings-host.ts."), fails: ["add the line"] },
+    { row: "12 longer name .tsx (R10)", source: page("Edit `owned/settings-host.tsx`."), fails: [] },
+    { row: "12 longer name .ts.bak (R10)", source: page("Edit `owned/settings-host.ts.bak`."), fails: [] },
+    { row: "12 directory (R10)", source: page("Edit files under `owned/`."), fails: [] },
+    { row: "12 two ./ prefixes", source: page("Edit ././owned/settings-host.ts"), fails: [] },
+    { row: "13 provider-qualification path (R11)", source: page("Edit `host/provider-transport.ts`."), fails: [] },
+    { row: "14 path no longer in the current ownership", source: page("Edit `owned/catalogue.json`."), fails: [] },
+    { row: "15 path inside a fence (R13)", source: page(fence("owned/settings-host.ts")), fails: ["add the line"] },
+    { row: "15 line inside a fence (R13)", source: page(`${fence(line("1.3.0"))}\n\nEdit \`owned/settings-host.ts\`.`), fails: ["add the line"] },
+  ])("T1 row $row", ({ label, fragmentPath, source, fails }) => {
+    const violations = verdict(source, { label, fragmentPath });
+    if (fails.length === 0) {
+      expect(violations).toEqual([]);
+      return;
+    }
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toMatch(/^docs\/guide\/how-to\/page\.md: /u);
+    for (const text of [...fails, recheck]) expect(violations[0]).toContain(text);
+  });
+
+  it("names every new path and the minimum starter in a refusal", () => {
+    const [violation] = verdict(page("Edit `owned/settings-host.ts` and `shared/storefront-bindings.ts`."));
+    expect(violation).toContain("owned/settings-host.ts, shared/storefront-bindings.ts");
+    expect(violation).toContain(line("1.4.0"));
+  });
+
+  it("T1 rows 16 and 17: skips a root without starter ownership and refuses one without the baseline snapshot (R16)", () => {
+    expect(verdict(page("Edit `owned/settings-host.ts`."), { root: starterRoot({ current: false }) })).toEqual([]);
+    const violations = verdict(page("Plain prose."), { root: starterRoot({ snapshots: ["1.3.0", "1.4.0"] }) });
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toContain("starter baseline snapshot missing");
+    expect(violations[0]).toContain(recheck);
+  });
+
+  it("T1 row 18: a later snapshot keeps X = min green and a core bump alone changes no verdict (R17)", () => {
+    const root = starterRoot();
+    const pages = [
+      page(`${line("1.5.0")}\n\nEdit \`owned/storefront-proof.json\`.`),
+      page(`${line("1.6.0")}\n\nEdit \`owned/settings-host.ts\`.`),
+      page("Edit `owned/settings-host.ts`."),
+    ];
+    const before = pages.map((source) => verdict(source, { root }));
+    expect(before.map((violations) => violations.length)).toEqual([0, 1, 1]);
+    writeFileSync(join(root, "packages/core/package.json"), JSON.stringify({ version: "1.5.0" }));
+    expect(pages.map((source) => verdict(source, { root }))).toEqual(before);
+    plantSnapshot(root, "1.5.0");
+    expect(verdict(pages[0]!, { root })).toEqual([]);
+    expect(verdict(pages[1]!, { root })).toEqual([]);
+  });
+
+  it("applies the line rule through the guide contract and exempts upgrade pages (R1, R2, R14)", () => {
+    const fixtureRoots = guideFixture("# Guide\n", {
+      "how-to/page.md": page("Edit `owned/settings-host.ts`."),
+      "upgrade/README.md": page("Edit `owned/settings-host.ts`."),
+    });
+    cpDir(join(starterRoot(), "examples"), join(fixtureRoots.repository, "examples"));
+    expect(() => checkGuide(fixtureRoots)).toThrow("docs/guide/how-to/page.md: names starter files");
+    writeFileSync(join(fixtureRoots.core, "docs/guide/how-to/page.md"), page(`${line("1.3.0")}\n\nEdit \`owned/settings-host.ts\`.`));
+    expect(() => checkGuide(fixtureRoots)).not.toThrow();
+  });
+
+  const guideRoot = join(packageRoot, "docs/guide");
+  const repositoryRoot = resolve(packageRoot, "../..");
+  const guidePages = (directory: string): string[] => readdirSync(directory, { withFileTypes: true })
+    .flatMap((entry) => entry.isDirectory() ? guidePages(join(directory, entry.name)) : entry.name.endsWith(".md") ? [join(directory, entry.name)] : []);
+
+  it("passes the real guide (R12)", () => {
+    const violations: string[] = [];
+    for (const file of guidePages(guideRoot)) {
+      const label = `docs/guide/${relative(guideRoot, file).split(sep).join("/")}`;
+      assertRequiredStarter({ label, source: readFileSync(file, "utf8"), repositoryRoot }, violations);
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it.each([
+    "concepts/starter-ownership.md",
+    "how-to/build/customize-the-starter.md",
+    "how-to/extend/catalogue-extension.md",
+    "how-to/operate/configure-settings.md",
+  ])("fails the real %s without its line (R12)", (path) => {
+    const source = readFileSync(join(guideRoot, path), "utf8");
+    const lines = source.split("\n").filter((text) => text.startsWith("Requires starter "));
+    expect(lines).toHaveLength(1);
+    const violations: string[] = [];
+    assertRequiredStarter({ label: `docs/guide/${path}`, source: source.replace(`${lines[0]}\n`, ""), repositoryRoot }, violations);
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toContain("add the line");
+  });
 });

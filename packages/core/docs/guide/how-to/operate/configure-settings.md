@@ -1,5 +1,7 @@
 # Configure settings
 
+Requires starter 1.3.0 or later; check `.starter-origin.json`.
+
 The settings tool answers four questions before you change store behavior: what can be changed, where the value lives, what changing it does (including which existing records keep their original values) and how to check a proposed edit. It is available through two equivalent entry points: the command line (`openlup settings ...` or your starter's `settings` script) and a read-only MCP server (`openlup settings mcp`). It writes nothing: discovery, check and preview are strictly read-only. The [Settings catalogue](settings-catalogue.md) covers platform settings, capabilities and invariants; your application's settings script adds settings declared by the app. This discovery surface is experimental.
 
 ## Find a setting

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { repositoryUrl } from "./documentation-sql-inventory.ts";
 
@@ -402,6 +402,106 @@ export function assertPackageMarkdown(
   }
 }
 
+const starterDirectory = "examples/neutral-store";
+const starterBaselineVersion = "1.1.0";
+const requiredStarterLine = /^Requires starter (\d+\.\d+\.\d+) or later; check `\.starter-origin\.json`\.$/u;
+const requiredStarterText = (version: string) => `Requires starter ${version} or later; check \`.starter-origin.json\`.`;
+type StarterHistory = { paths: ReadonlySet<string>; baseline?: ReadonlySet<string>; snapshots: ReadonlyArray<{ version: string; paths: ReadonlySet<string> }>; next?: string };
+const starterHistories = new Map<string, { key: string; history: StarterHistory }>();
+
+function ownedOrManaged(ownership: unknown): string[] {
+  const { owned, managed } = (ownership ?? {}) as { owned?: unknown; managed?: unknown };
+  return [owned, managed].flatMap((list) => Array.isArray(list) ? list.filter((path): path is string => typeof path === "string") : []);
+}
+
+function compareStarterVersions(left: string, right: string): number {
+  const a = left.split(".").map(Number), b = right.split(".").map(Number);
+  return (a[0]! - b[0]!) || (a[1]! - b[1]!) || (a[2]! - b[2]!);
+}
+
+/** Current starter paths and the owned and managed paths of each committed starter snapshot; undefined without starter ownership. */
+function readStarterHistory(repositoryRoot: string): StarterHistory | undefined {
+  const ownershipFile = join(repositoryRoot, starterDirectory, "ownership.json");
+  if (!existsSync(ownershipFile)) return undefined;
+  const inputs = join(repositoryRoot, starterDirectory, "release-inputs");
+  const snapshotFiles = (existsSync(inputs) ? readdirSync(inputs) : []).flatMap((name) => {
+    const version = /^openlup-core-v(\d+\.\d+\.\d+)$/u.exec(name)?.[1];
+    const file = join(inputs, name, "snapshot.json");
+    return version && existsSync(file) ? [{ version, file }] : [];
+  });
+  // Every guide page reads the same history, so parse the snapshots again only after a file changes.
+  const key = [ownershipFile, ...snapshotFiles.map(({ file }) => file)].map((file) => {
+    const { size, mtimeMs } = statSync(file);
+    return `${file}\0${size}\0${mtimeMs}`;
+  }).join("\n");
+  const cached = starterHistories.get(repositoryRoot);
+  if (cached?.key === key) return cached.history;
+  const current = JSON.parse(readFileSync(ownershipFile, "utf8")) as { providerQualification?: { managed?: unknown } };
+  // Provider-qualification files are opt-in and never part of a released starter.
+  const optIn = new Set(ownedOrManaged({ managed: current.providerQualification?.managed }));
+  const snapshots = snapshotFiles.map(({ version, file }) => {
+    const ownership = (JSON.parse(readFileSync(file, "utf8")) as { files?: Record<string, unknown> }).files?.["ownership.json"];
+    return { version, paths: new Set(ownedOrManaged(typeof ownership === "string" ? JSON.parse(ownership) : undefined)) };
+  }).sort((left, right) => compareStarterVersions(left.version, right.version));
+  const latest = snapshots.at(-1)?.version.split(".").map(Number);
+  const history: StarterHistory = {
+    paths: new Set(ownedOrManaged(current).filter((path) => !optIn.has(path))),
+    baseline: snapshots.find(({ version }) => version === starterBaselineVersion)?.paths,
+    snapshots,
+    next: latest && `${latest[0]}.${latest[1]! + 1}.0`,
+  };
+  starterHistories.set(repositoryRoot, { key, history });
+  return history;
+}
+
+/** Starter paths a page names: a whole path token, optionally after one `./` or before one sentence-final `.`. */
+function namedStarterPaths(source: string, paths: ReadonlySet<string>): string[] {
+  const named = new Set<string>();
+  for (const [token] of source.matchAll(/[A-Za-z0-9._/-]+/gu)) {
+    const unprefixed = token.startsWith("./") ? token.slice(2) : token;
+    for (const candidate of [unprefixed, unprefixed.endsWith(".") ? unprefixed.slice(0, -1) : undefined]) {
+      if (candidate && paths.has(candidate)) named.add(candidate);
+    }
+  }
+  return [...named].sort();
+}
+
+/**
+ * A guide page that names a starter file the baseline starter lacked carries one line naming the earliest
+ * committed starter with all of them. Upgrade pages and change fragments name newer files by design.
+ */
+export function assertRequiredStarter(
+  { label, source, repositoryRoot, fragmentPath }: { label: string; source: string; repositoryRoot: string; fragmentPath?: string },
+  violations: string[],
+): void {
+  if (fragmentPath || label.startsWith("docs/guide/upgrade/")) return;
+  const history = readStarterHistory(repositoryRoot);
+  if (!history) return;
+  const recheck = "Recheck: npm run docs:check -w packages/core";
+  if (!history.baseline || !history.next) {
+    violations.push(`${label}: starter baseline snapshot missing (${starterDirectory}/release-inputs/openlup-core-v${starterBaselineVersion}/snapshot.json). Fix: restore it from the default branch. ${recheck}`);
+    return;
+  }
+  const { baseline, snapshots, next } = history;
+  const added = namedStarterPaths(source, history.paths).filter((path) => !baseline.has(path));
+  const minimum = snapshots.find(({ paths }) => added.every((path) => paths.has(path)))?.version ?? next;
+  const lines = withoutFencedCode(source).split(/\r?\n/u).filter((line) => line.startsWith("Requires starter"));
+  const version = lines.length === 1 ? requiredStarterLine.exec(lines[0]!)?.[1] : undefined;
+  const expected = `"${requiredStarterText(added.length ? minimum : "<version>")}"`;
+  let problem: string;
+  if (lines.length > 1) problem = `has ${lines.length} required-starter lines. Fix: keep one line${added.length ? `, ${expected}` : ""}`;
+  else if (lines.length === 1 && !version) problem = `has the malformed line "${lines[0]}". Fix: correct the line to ${expected}`;
+  else if (!added.length) return;
+  else if (!version) problem = `has no required-starter line. Fix: add the line ${expected} as its own paragraph outside code blocks`;
+  else if (compareStarterVersions(version, minimum) < 0) problem = `claims starter ${version}. Fix: raise X to ${minimum}, ${expected}`;
+  else if (compareStarterVersions(version, next) > 0) problem = `claims starter ${version}, but no starter after ${next} can be named yet. Fix: correct the line to ${expected}`;
+  else return;
+  const named = added.length
+    ? `names starter files the ${starterBaselineVersion} starter did not have (${added.join(", ")}); the earliest starter with all of them is ${minimum}`
+    : `names no starter file newer than the ${starterBaselineVersion} starter`;
+  violations.push(`${label}: ${named}; the page ${problem}. ${recheck}`);
+}
+
 type GuidePage = PackageMarkdown & {
   repositoryRoot: string;
   guideRoot: string;
@@ -430,6 +530,7 @@ export function assertGuidePage(page: GuidePage, violations: string[]): Fence[] 
   count = violations.length;
   assertReaderLanguage(diagnosticLabel, guideSource, allowed, violations);
   assertPackageMarkdown(page, true, violations, diagnosticLabel);
+  assertRequiredStarter({ label, source: guideSource, repositoryRoot, fragmentPath }, violations);
   const fences = checkedTypeScriptFences(diagnosticLabel, source, violations);
   if (violations.length > count) fixes?.add("content");
   return fences;
