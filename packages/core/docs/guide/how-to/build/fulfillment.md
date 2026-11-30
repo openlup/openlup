@@ -95,7 +95,7 @@ Map these before serving your own entry points.
 The selected capability can declare `intakeMode: "polling"`; the native binding
 then records `poll` ACK evidence. Omitted or `webhook` intake records `push`.
 Install the complete native SQL catalogue through
-`20261129160018_fulfillment_verified_dispatch.sql` before composing the dispatch
+`20261129160020_fulfillment_verified_dispatch.sql` before composing the dispatch
 store or native binding, including with host-authoritative preparation.
 Existing accepted receipts keep their original channel on replay.
 

@@ -3604,7 +3604,7 @@ raise `23505`; no rewrite is supplied. See the [migration owner](https://github.
 for upgrade and operational-dependency proof.
 
 The updated fulfillment dispatch store and native binding require the complete
-catalogue through `20261129160018_fulfillment_verified_dispatch.sql`.
+catalogue through `20261129160020_fulfillment_verified_dispatch.sql`.
 Its explicit intake parameter defaults to push through the legacy SQL wrapper;
 polling descriptors record poll evidence. Existing receipts, acceptance keys and
 replay remain unchanged. `receiptKey` is an optional byte-equal `labelKey` alias;

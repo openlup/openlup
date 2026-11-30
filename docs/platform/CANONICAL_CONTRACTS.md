@@ -1433,7 +1433,7 @@ collectors and synthetic host data.
 
 Native dispatch acknowledgement takes the selected intake declaration as a SQL
 parameter, outside command evidence and retained acceptance JSON. Install the
-complete catalogue through `20261129160018_fulfillment_verified_dispatch.sql` before
+complete catalogue through `20261129160020_fulfillment_verified_dispatch.sql` before
 using the updated dispatch store or native binding. The four-argument `fulfillment_dispatch_finish`
 accepts only `push` or `poll`; its three-argument compatibility wrapper supplies
 `push`. Created acceptance replay preserves the original receipt and channel,
