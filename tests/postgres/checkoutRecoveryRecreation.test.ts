@@ -106,6 +106,22 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
  const noEffects={destinations:0,reservations:0,intents:0,attempts:0};
  const runtimeInput=(f:Subject,id:string)=>({idempotencyKey:`checkout-recovery-recreate:${f.id}`,orderDraft:{orderId:id},
   source:{...f.order,quoteSnapshot:f.frozen},quoteSnapshot:f.frozen,clientId:f.client});
+ function tracedRuntime(){
+  const trace: [string, unknown[] | undefined][]=[];
+  const runtimeLane:typeof lane={run:work=>transaction(env.runtime,async db=>{
+   await db.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+   const traced:CheckoutRecoveryWriteExecutor={query:async(sql,values)=>{trace.push([sql,values]);return db.query(sql,values);}};
+   return work(traced);
+  })};
+  return {runtimeLane,trace};
+ }
+ const priorPaymentTrace=(f:Subject,id:string)=>[
+  ['SELECT client_id,subscription_cycle_id,total_amount_minor,currency_code FROM public.commerce_orders WHERE id=$1::uuid FOR UPDATE',[f.id]],
+  ['SELECT client_id,status,subscription_cycle_id,created_at,total_amount_minor,currency_code,recreated_from_order_id FROM public.commerce_orders WHERE id=$1::uuid FOR UPDATE',[id]],
+  ['SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1::uuid ORDER BY id FOR UPDATE',[f.id]],
+  ['SELECT id,channel_key,status,amount_minor,currency_code FROM public.commerce_settlement_intents WHERE order_id=$1::uuid',[f.id]],
+  ['SELECT public.payment_simulator_read_attempt($1::uuid,NULL::uuid) AS result',[f.intentId]],
+ ];
 
  it.each(['source','replacement'] as const)('refuses a fresh link when the %s is marked before admission',async side=>{
   const f=await subject('one_time'),id=await replacement(f),mark=await marker(f);
@@ -166,6 +182,26 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
     expect(await children(f.id)).toEqual([{id,status:'cancelled',subscription_cycle_id:null}]);
     expect(await effects(id)).toMatchObject(noEffects);
    }
+  });
+
+ it.each([[null,false],['source',true],['source',false],['replacement',false]] as const)(
+  'checks the %s marker before reporting late capture (marker first=%s)',async (side,markerFirst)=>{
+   const f=await subject('one_time'),id=await replacement(f);
+   await admission(env.runtime,f,id);
+   const mark=side?await marker(f):undefined,markedId=side==='source'?f.id:id;
+   if(markerFirst)await mark?.(env.owner,markedId);
+   await simulator().recordObservation({attemptId:f.attemptId,idempotencyKey:`late-capture:${f.id}`,outcome:'captured',occurredAt:at()});
+   if(!markerFirst)await mark?.(env.owner,markedId);
+   const before=await effects(id),reserve=vi.fn(),payment=vi.fn();
+   expect(before).toMatchObject(noEffects);
+   const {runtimeLane,trace}=tracedRuntime();
+   const {runtime}=service(f,{runtimeLane,beforeReserve:reserve,beforePayment:payment});
+   await expect(runtime.startRuntime(runtimeInput(f,id))).rejects.toMatchObject(side?unavailable:{...unavailable,reason:'paid'});
+   expect(trace).toEqual([...priorPaymentTrace(f,id),
+    ['SELECT public.commerce_expired_recovery_runtime_eligible($1::uuid,$2::uuid) AS eligible',[f.id,id]],
+   ]);
+   expect(await effects(id)).toEqual(before);
+   expect(reserve).not.toHaveBeenCalled();expect(payment).not.toHaveBeenCalled();
   });
 
  it.each(['admission','runtime'] as const)('creates then compensates the service draft when a marker fences %s',async phase=>{
@@ -517,25 +553,15 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
   const f=await subject(),s=service(f,{fail:true});await expect(recreate(f,s)).rejects.toMatchObject({reason:'execution_failed'});
   const [child]=await children(f.id);expect(child.status).toBe('cancelled');
   expect((await env.owner.query('SELECT status FROM public.fulfillment_inventory_reservations WHERE purchase_order_id=$1',[child.id])).rows).toEqual([]);
-  const trace: [string, unknown[] | undefined][]=[];
-  const runtime=createPostgresExpiredCheckoutRuntime({run:work=>transaction(env.runtime,async db=>{
-   await db.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
-   const traced:CheckoutRecoveryWriteExecutor={query:async(sql,values)=>{trace.push([sql,values]);return db.query(sql,values);}};
-   return work(traced);
-  })},{stockSourceKey:f.stockSource,reservationLifetimeMs:1800000,channelKey:'sandbox',
+  const {runtimeLane,trace}=tracedRuntime();
+  const runtime=createPostgresExpiredCheckoutRuntime(runtimeLane,{stockSourceKey:f.stockSource,reservationLifetimeMs:1800000,channelKey:'sandbox',
    verifyPriorPayment:async(input,db)=>{
     const safety=await createPostgresSandboxExpiredCheckoutSafety(db).verifyPriorPayment(input);
     expect(safety).toBe('safe');return safety;
    },reserveOrderItems:vi.fn(),startPayment:vi.fn()});
   await expect(runtime.startRuntime({idempotencyKey:`checkout-recovery-recreate:${f.id}`,orderDraft:{orderId:child.id},
    source:{...f.order,quoteSnapshot:f.frozen},quoteSnapshot:f.frozen,clientId:f.client})).rejects.toMatchObject({name:'ExpiredCheckoutRecoveryError',reason:'unavailable'});
-  expect(trace).toEqual([
-   ['SELECT client_id,subscription_cycle_id,total_amount_minor,currency_code FROM public.commerce_orders WHERE id=$1::uuid FOR UPDATE',[f.id]],
-   ['SELECT client_id,status,subscription_cycle_id,created_at,total_amount_minor,currency_code,recreated_from_order_id FROM public.commerce_orders WHERE id=$1::uuid FOR UPDATE',[child.id]],
-   ['SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1::uuid ORDER BY id FOR UPDATE',[f.id]],
-   ['SELECT id,channel_key,status,amount_minor,currency_code FROM public.commerce_settlement_intents WHERE order_id=$1::uuid',[f.id]],
-   ['SELECT public.payment_simulator_read_attempt($1::uuid,NULL::uuid) AS result',[f.intentId]],
-  ]);
+  expect(trace).toEqual(priorPaymentTrace(f,child.id));
   await expect(recreate(f)).rejects.toMatchObject({reason:'unavailable'});expect(await children(f.id)).toHaveLength(1);
  });
  it('refuses money observed after the safety read, under the writer locks',async()=>{
