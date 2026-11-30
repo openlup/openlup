@@ -70,6 +70,11 @@ describe("connectedStoreDomains composition", () => {
     expect(pos("fulfillment_shipments")).toBeLessThan(pos("commerce_order_holds"));
     expect(pos("commerce_order_holds")).toBeLessThan(pos("subscription_delivery_alignment_cases"));
     expect(pos("invoicing_cutover")).toBeLessThan(pos("invoicing_duties"));
+    for (const table of ["tax_transactions", "tax_reporting_cases"] as const) {
+      expect(pos("commerce_orders")).toBeLessThan(pos(table));
+      expect(pos("commerce_settlement_transitions")).toBeLessThan(pos(table));
+      expect(pos("tax_calculations")).toBeLessThan(pos(table));
+    }
   });
 
   it("builds a frozen prototype-null allowed insert-trigger map covering only profile tables", () => {

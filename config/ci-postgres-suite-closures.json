@@ -1272,6 +1272,21 @@
     "tests/postgres/taxCoverageRevisions.test.ts": [
       "tests/postgres/fixtures/taxCoverage/corpus.ts",
       "tests/postgres/fixtures/taxCoverage/settings.ts"
+    ],
+    "tests/postgres/taxLedgerStorage.test.ts": [
+      "@api",
+      "@examples",
+      "@src",
+      "tests/postgres/catalogPublicationFixture.ts",
+      "tests/postgres/customerAccountMutations.fixture.ts",
+      "tests/postgres/fixtures/paymentProvider/setup.sql",
+      "tests/postgres/taxLedgerStorage.fixture.ts"
+    ],
+    "tests/postgres/taxLedgerStoragePgtap.test.ts": [
+      "@managedCompat",
+      "tests/postgres/catalogPublicationFixture.ts",
+      "tests/postgres/fixtures/paymentProvider/setup.sql",
+      "tests/postgres/taxLedgerStorage.fixture.ts"
     ]
   }
 }
