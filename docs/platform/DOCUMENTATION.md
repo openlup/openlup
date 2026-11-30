@@ -186,8 +186,8 @@ these Markdown pages alongside package `AGENTS.md`, `README.md`, declarations
 and exports, with `CHANGELOG.md` included for upgrade questions. Nested headings
 produce disjoint spans. The optional `--package-code` scan provides bounded
 installed `src/` leads; results never prove application composition or database
-state. The [lookup smoke matrix](../../scripts/agent-context/evaluate.mjs) is frozen
-except for one per-symbol maturity row, which picks its symbol at run time with the
+state. The [lookup smoke matrix](../../scripts/agent-context/evaluate.mjs) gains a row
+only in the change that adds the guide page it targets. Its per-symbol maturity row picks its symbol at run time with the
 repository's TypeScript compiler; that row is skipped only when no `.d.ts` file under a
 stable subpath's directory mentions `@experimental`, and fails when one does but no symbol
 can be picked. The
