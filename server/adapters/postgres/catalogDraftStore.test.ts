@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { CatalogDraftStoreError } from "../../../src/domains/catalog/catalogDraftPorts.js";
-import { createPostgresCatalogDraftStore } from "./catalogDraftStore.js";
+import { createPostgresCatalogDraftStore } from "@openlup/platform/catalog";
 
 const draftId = "00000000-0000-4000-8000-000000000001";
 const productId = "00000000-0000-4000-8000-000000000002";

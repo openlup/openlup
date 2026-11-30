@@ -14670,10 +14670,6 @@
       "class": "public-output"
     },
     {
-      "path": "server/adapters/captured/accountingDocumentDelivery.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/adapters/captured/transactionalDelivery.test.ts",
       "class": "public-output"
     },
@@ -15298,19 +15294,7 @@
       "class": "public-output"
     },
     {
-      "path": "server/adapters/postgres/bundleCatalogQueries.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/adapters/postgres/bundleCatalogStore.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/adapters/postgres/catalogDraftStore.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/adapters/postgres/catalogDraftStore.ts",
       "class": "public-output"
     },
     {
@@ -15331,10 +15315,6 @@
     },
     {
       "path": "server/adapters/postgres/catalogSkuEnvelope.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/adapters/postgres/catalogSkuEnvelope.ts",
       "class": "public-output"
     },
     {
@@ -15367,26 +15347,6 @@
     },
     {
       "path": "server/adapters/postgres/checkoutRecoveryOperations.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/adapters/postgres/clients/acquisitionCaseRoutines.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/adapters/postgres/commerce/orderReviewLifecycle.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/adapters/postgres/commerce/orderReviewLifecycle.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/adapters/postgres/commerce/orderReviewMedia.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/adapters/postgres/commerce/orderReviewMedia.ts",
       "class": "public-output"
     },
     {
@@ -15423,10 +15383,6 @@
     },
     {
       "path": "server/adapters/postgres/communicationsLifecycle.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/adapters/postgres/communicationsLifecycle.ts",
       "class": "public-output"
     },
     {
@@ -15610,14 +15566,6 @@
       "class": "public-output"
     },
     {
-      "path": "server/adapters/postgres/inventory/renewalReservation.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/adapters/postgres/marketing/acquisitionEvidenceRoutines.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/adapters/postgres/migrationRunner.test.ts",
       "class": "public-output"
     },
@@ -15630,15 +15578,7 @@
       "class": "public-output"
     },
     {
-      "path": "server/adapters/postgres/omsControl.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/adapters/postgres/omsControlPlane.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/adapters/postgres/omsControlPlane.ts",
       "class": "public-output"
     },
     {
@@ -15686,10 +15626,6 @@
       "class": "public-output"
     },
     {
-      "path": "server/adapters/postgres/paymentTruth.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/adapters/postgres/platformControlPlane.test.ts",
       "class": "public-output"
     },
@@ -15730,23 +15666,11 @@
       "class": "public-output"
     },
     {
-      "path": "server/adapters/postgres/rdsControlRoles.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/adapters/postgres/returnsControl.test.ts",
       "class": "public-output"
     },
     {
-      "path": "server/adapters/postgres/returnsControl.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/adapters/postgres/riskControl.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/adapters/postgres/riskControl.ts",
       "class": "public-output"
     },
     {
@@ -16414,22 +16338,6 @@
       "class": "public-output"
     },
     {
-      "path": "server/adapters/supabase/commerce/orderFeedbackSubmit.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/adapters/supabase/commerce/orderFeedbackSubmit.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/adapters/supabase/commerce/orderFeedbackTokenCheck.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/adapters/supabase/commerce/orderFeedbackTokenCheck.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/adapters/supabase/commerce/orderPaidEmailLines.test.ts",
       "class": "public-output"
     },
@@ -16543,14 +16451,6 @@
     },
     {
       "path": "server/adapters/supabase/commerceFulfillmentPort.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/adapters/supabase/commerceOmsControlPlane.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/adapters/supabase/commerceOmsControlPlane.ts",
       "class": "public-output"
     },
     {
@@ -19126,10 +19026,6 @@
       "class": "public-output"
     },
     {
-      "path": "server/domains/catalog/catalogDraftValidation.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/domains/catalog/catalogHandlers.test.ts",
       "class": "public-output"
     },
@@ -20078,38 +19974,6 @@
       "class": "public-output"
     },
     {
-      "path": "server/domains/commerce/orderReviewAdminHandlers.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/commerce/orderReviewAdminHandlers.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/commerce/orderReviewHandlers.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/commerce/orderReviewHandlers.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/commerce/orderReviewPorts.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/commerce/orderReviewPorts.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/commerce/orderReviewRawUploadHandler.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/commerce/orderReviewRawUploadHandler.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/domains/commerce/outboxAbandonedCartEmailHandler.ts",
       "class": "public-output"
     },
@@ -20159,10 +20023,6 @@
     },
     {
       "path": "server/domains/commerce/outboxDispatchWorker.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/commerce/outboxDispatchWorker.ts",
       "class": "public-output"
     },
     {
@@ -21118,10 +20978,6 @@
       "class": "public-output"
     },
     {
-      "path": "server/domains/marketing/research/acquisitionEvidencePorts.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/domains/marketing/research/adminSurveyResponsesHandler.ts",
       "class": "public-output"
     },
@@ -21214,10 +21070,6 @@
       "class": "public-output"
     },
     {
-      "path": "server/domains/payment/eventConformanceRunner.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/domains/payment/paidActivationGapPort.ts",
       "class": "public-output"
     },
@@ -21238,19 +21090,11 @@
       "class": "public-output"
     },
     {
-      "path": "server/domains/payment/paymentAttemptSilenceWindow.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/domains/payment/paymentMethodLifecycle.ts",
       "class": "public-output"
     },
     {
       "path": "server/domains/payment/paymentProviderReconciliationAbsenceReopen.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/payment/paymentProviderReconciliationAbsenceReopen.ts",
       "class": "public-output"
     },
     {
@@ -21526,14 +21370,6 @@
       "class": "public-output"
     },
     {
-      "path": "server/domains/platform/platformWatchdogDeliveryPolicy.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/platform/platformWatchdogDeliveryPolicy.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/domains/platform/platformWatchdogService.test.ts",
       "class": "public-output"
     },
@@ -21587,10 +21423,6 @@
     },
     {
       "path": "server/domains/risk/orderPaidRiskPort.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/risk/orderPaidRiskPort.ts",
       "class": "public-output"
     },
     {
