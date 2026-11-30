@@ -1882,7 +1882,8 @@ describe("required-starter line", () => {
     return violations;
   }
 
-  it.each([
+  type ReleaseRow = { row: string; source: string; release: string; planted?: Record<string, string>; label?: string; fragmentPath?: string; fails: string[] };
+  it.each<ReleaseRow>([
     { row: "P1", source: proof("1.5.0"), release: "1.5.0", fails: [] },
     { row: "P2", source: proof("1.5.0"), release: "1.5.0", planted: { "1.5.0": "1.5.0" }, fails: [] },
     { row: "P3", source: proof("1.6.0"), release: "1.5.0", planted: { "1.5.0": "1.5.0" }, fails: ["claims starter 1.6.0, above release 1.5.0", "earliest starter with all of them is 1.5.0", `correct the line to "${line("1.5.0")}"`] },
