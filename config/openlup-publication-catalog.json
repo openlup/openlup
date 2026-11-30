@@ -610,6 +610,10 @@
       "class": "public-output"
     },
     {
+      "path": "api/csp-report.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "api/csp-report.ts",
       "class": "public-output"
     },
@@ -13782,6 +13786,10 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/packages/exact-set-qualification.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/packages/fixtures/settings-upgrade-host.ts",
       "class": "public-output"
     },
@@ -13979,6 +13987,14 @@
     },
     {
       "path": "scripts/packages/starter-snapshot.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/starter-source-tests.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/starter-source-tests.test.ts",
       "class": "public-output"
     },
     {

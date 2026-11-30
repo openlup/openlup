@@ -2235,6 +2235,42 @@ export declare function runFulfillmentDispatchWorker(input: {
     providerCalls: number;
     readBacks: number;
 } | {
+    refusal: {
+        reason: "destination_busy";
+        phase: "claim" | "begin" | "prepare";
+        retryable: true;
+        cause?: undefined;
+    };
+    redactedFieldCount: number;
+    ok: boolean;
+    skipped: boolean;
+    checked: number;
+    updated: number;
+    failures: number;
+    mode: "stage" | "live" | "shadow";
+    replayed: number;
+    providerCalls: number;
+    readBacks: number;
+    reason: string | undefined;
+} | {
+    refusal: {
+        reason: "destination_busy";
+        phase: "claim" | "begin" | "prepare";
+        retryable: true;
+        cause?: undefined;
+    };
+    redactedFieldCount?: undefined;
+    ok: boolean;
+    skipped: boolean;
+    checked: number;
+    updated: number;
+    failures: number;
+    mode: "stage" | "live" | "shadow";
+    replayed: number;
+    providerCalls: number;
+    readBacks: number;
+    reason: string | undefined;
+} | {
     redactedFieldCount: number;
     ok: boolean;
     skipped: boolean;

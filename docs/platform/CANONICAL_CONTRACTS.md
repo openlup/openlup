@@ -1433,11 +1433,20 @@ collectors and synthetic host data.
 
 Native dispatch acknowledgement takes the selected intake declaration as a SQL
 parameter, outside command evidence and retained acceptance JSON. Install the
-complete catalogue through `20261120110000_fulfillment_dispatch_outcomes.sql` before
-using the updated dispatch store. The four-argument `fulfillment_dispatch_finish`
+complete catalogue through `20261129160020_fulfillment_verified_dispatch.sql` before
+using the updated dispatch store or native binding. The four-argument `fulfillment_dispatch_finish`
 accepts only `push` or `poll`; its three-argument compatibility wrapper supplies
 `push`. Created acceptance replay preserves the original receipt and channel,
 including after a descriptor changes. No historical evidence is relabelled.
+
+Apply the verified dispatch forward before restarting native fulfillment
+consumers. Fresh marked dispatch rechecks the original parcel's frozen contact
+and provider selection in a read-committed transaction. If evidence is
+unavailable, route the refusal to the authorized order or shipment owner.
+Roll back and retry the same operation on `55P03 destination_busy`. Native
+listing skips later contended rows so a held parcel cannot stall the batch.
+Recovery checks the exact persisted acceptance and original ACK keys under the
+dispatch guard, including after destination scrub.
 
 Accepted dispatch `receiptKey` is an optional byte-equal alias of required
 `labelKey`. Omission retains the legacy projection exactly; mismatches refuse

@@ -23,6 +23,7 @@ export function createPostgresFulfillmentDispatchStore(db: PgExecutor, host: {
   /** Selected native commerce composition adds its recorded-parcel admission fence. */
   begin?: FulfillmentStorePort['begin'];
 }): FulfillmentStorePort & { commandLedger: ReturnType<typeof createFulfillmentCommandLedger> } {
+  const intake = host.intakeMode === 'polling' ? 'poll' : 'push';
   return {
     readCandidate: ref => host.readCandidate(ref),
     prepare: ref => host.prepare(ref),
@@ -34,8 +35,8 @@ export function createPostgresFulfillmentDispatchStore(db: PgExecutor, host: {
     claim: input => nativeCall(db, 'fulfillment_dispatch_claim', [input.requestKey, input.fulfillmentRef, input.orderRef, input.parcelRef, input.mode, JSON.stringify(dispatchEvidence(input.evidence))]),
     recordProviderAttempt: (key, ref, evidence, mode) => nativeCall(db, 'fulfillment_record_provider_attempt', [key, ref, JSON.stringify(dispatchEvidence(evidence)), mode]),
     begin: host.begin ?? (input => nativeCall(db, 'fulfillment_dispatch_begin', [input.dispatchRef, input.commandFingerprint])),
-    finalize: input => nativeCall(db, 'fulfillment_dispatch_finish', [input.dispatchRef, JSON.stringify(dispatchResult(input.result)), false, host.intakeMode === 'polling' ? 'poll' : 'push']),
-    acknowledge: input => nativeCall(db, 'fulfillment_dispatch_finish', [input.dispatchRef, JSON.stringify(dispatchResult(input.acceptance)), true, host.intakeMode === 'polling' ? 'poll' : 'push']),
+    finalize: input => nativeCall(db, 'fulfillment_dispatch_finish', [input.dispatchRef, JSON.stringify(dispatchResult(input.result)), false, intake]),
+    acknowledge: input => nativeCall(db, 'fulfillment_dispatch_finish', [input.dispatchRef, JSON.stringify(dispatchResult(input.acceptance)), true, intake]),
     async markStaleSubmissionsUncertain(staleBefore) {
       return nativeCall(db, 'fulfillment_dispatch_mark_stale_submissions_uncertain', [staleBefore]);
     },

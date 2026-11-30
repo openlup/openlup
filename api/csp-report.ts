@@ -22,6 +22,7 @@ import type { VercelRequest, VercelResponse } from "../server/_lib/types/vercel.
 const MAX_BODY_BYTES = 16 * 1024; // 16 KB — a report is ~1-2 KB; more = abuse.
 const DEDUPE_WINDOW_MS = 5 * 60 * 1000;
 const SUMMARY_EVERY_N_DUPLICATES = 25;
+const MAX_DEDUPE_ENTRIES = 2_000;
 
 interface DedupeEntry {
   windowStartedAt: number;
@@ -38,12 +39,16 @@ const reportDedupe = new Map<string, DedupeEntry>();
 const CLEANUP_INTERVAL_MS = DEDUPE_WINDOW_MS;
 let lastCleanupAt = 0;
 
-function pruneDedupe(now: number): void {
-  if (now - lastCleanupAt < CLEANUP_INTERVAL_MS) return;
+function evictExpiredDedupe(now: number): void {
   lastCleanupAt = now;
   for (const [key, entry] of reportDedupe) {
     if (now - entry.windowStartedAt > DEDUPE_WINDOW_MS) reportDedupe.delete(key);
   }
+}
+
+function pruneDedupe(now: number): void {
+  if (now - lastCleanupAt < CLEANUP_INTERVAL_MS) return;
+  evictExpiredDedupe(now);
 }
 
 async function readBody(req: VercelRequest): Promise<unknown> {
@@ -136,6 +141,16 @@ function shouldLogReport(report: Record<string, unknown>, now = Date.now()): { l
   const key = reportSignature(report);
   const current = reportDedupe.get(key);
   if (!current || now - current.windowStartedAt > DEDUPE_WINDOW_MS) {
+    if (current) {
+      reportDedupe.delete(key);
+    } else if (reportDedupe.size >= MAX_DEDUPE_ENTRIES) {
+      evictExpiredDedupe(now);
+      while (reportDedupe.size >= MAX_DEDUPE_ENTRIES) {
+        const oldestKey = reportDedupe.keys().next().value;
+        if (oldestKey === undefined) break;
+        reportDedupe.delete(oldestKey);
+      }
+    }
     reportDedupe.set(key, { windowStartedAt: now, duplicateCount: 0 });
     return { log: true };
   }

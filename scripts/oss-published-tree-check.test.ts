@@ -949,15 +949,15 @@ describe("the workflow stays in step with what it claims to run", () => {
     expect(workflow.replace("    name: dco", "    name: dco-renamed")).not.toContain(`  dco:\n    name: dco\n${predicate}\n`);
     expect(workflow.replace(predicate, `${predicate.slice(0, -3)} && false }}`)).not.toContain(`  dco:\n    name: dco\n${predicate}\n`);
   });
-  it("native admission uses trusted main and refuses every non-success mechanical result", () => {
+  it("native admission uses trusted main and refuses every non-success fast mechanical result", () => {
     const admission = workflow.split("  native-review:\n")[1]!;
     const jobIf = admission.split("\n").find((line) => line.startsWith("    if:"))!;
-    expect(jobIf).toContain("!cancelled() && needs.dco.result == 'success' && needs.typecheck.result == 'success' && needs.install-proof.result == 'success' && needs.test.result == 'success' && needs.self-check.result == 'success' && needs.gitleaks.result == 'success' && vars.OPENLUP_NATIVE_QUEUE == 'enabled'");
+    expect(jobIf).toContain("!cancelled() && needs.dco.result == 'success' && needs.typecheck.result == 'success' && needs.self-check.result == 'success' && needs.gitleaks.result == 'success' && vars.OPENLUP_NATIVE_QUEUE == 'enabled'");
     expect(admission).toContain("github.event.repository.private == false");
     expect(admission).toContain("github.event_name == 'merge_group'");
     expect(admission).toContain("github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.draft == false");
     expect(admission).toContain("github.event.pull_request.user.login != 'dependabot[bot]'");
-    expect(admission).toContain("needs: [dco, typecheck, install-proof, test, self-check, gitleaks]");
+    expect(admission).toContain("needs: [dco, typecheck, self-check, gitleaks]");
     expect(admission).toContain("timeout-minutes: 15");
     expect(admission).not.toContain("Require six actual mechanical successes");
     expect(admission).toContain("id: toolchain");

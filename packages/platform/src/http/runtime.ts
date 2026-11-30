@@ -31,7 +31,15 @@ const ROBOTS_CONTENT_TYPE = "text/plain; charset=utf-8";
 const EMPTY_ROUTING = { legacyRedirects: [], ssgPaths: [], csrFallback: { exactPaths: [], routeFamilies: [] } };
 
 function requestUrl(req: HttpRequest): URL {
-  return new URL(req.url ?? "/", "http://node.local");
+  const raw = req.url ?? "/";
+  // Prevent scheme-relative paths like `//evil.example/` from being parsed as an authority host.
+  const safePath = /^[/\\]{2,}/.test(raw) ? `/${raw.replace(/^[/\\]+/, "")}` : raw;
+  return new URL(safePath, "http://node.local");
+}
+
+function safeRelativeRedirectPath(pathname: string): string {
+  const stripped = pathname.replace(/\/+$/, "").replace(/^\/+/, "/");
+  return stripped.startsWith("/") ? stripped : `/${stripped}`;
 }
 
 function capturesFor(source: string, pathname: string): Record<string, string> | null {
@@ -192,7 +200,7 @@ export function createRequestHandler(options: NodeHttpRuntimeOptions): HttpRunti
       applySecurityHeaders(res, pathname, host, options.security);
       if (pathname.length > 1 && pathname.endsWith("/")) {
         res.statusCode = 308;
-        res.setHeader("location", `${pathname.replace(/\/+$/, "")}${url.search}`);
+        res.setHeader("location", `${safeRelativeRedirectPath(pathname)}${url.search}`);
         return finalize(res);
       }
       // 1. Standalone entrypoints (filesystem-parity with api/*.ts).
@@ -254,8 +262,11 @@ export function createRequestHandler(options: NodeHttpRuntimeOptions): HttpRunti
 
       const legacyLocation = legacyRedirect(pathname, routing.legacyRedirects);
       if (legacyLocation) {
+        const safeLocation = legacyLocation.startsWith("//")
+          ? legacyLocation.replace(/^\/+/, "/")
+          : legacyLocation;
         res.statusCode = 308;
-        res.setHeader("location", `${legacyLocation}${url.search}`);
+        res.setHeader("location", `${safeLocation}${url.search}`);
         return finalize(res);
       }
       const fallback = matchPathEntrypoint(options.fallbackPathEntrypoints, pathname);
