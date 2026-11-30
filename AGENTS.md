@@ -14,6 +14,7 @@ Reader documentation for installing, composing, extending, operating and upgradi
 lives in the [reader guide](packages/core/docs/guide/README.md).
 Change rules and contributor process stay in `AGENTS.md` and `CONTRIBUTING.md`;
 do not duplicate reader guide content here.
+Load the delivery and review skills from [`.agents/skills/`](.agents/skills/).
 
 Settings: [catalogue](packages/core/docs/guide/how-to/operate/settings-catalogue.md), [Configure](packages/core/docs/guide/how-to/operate/configure-settings.md), [Add](CONTRIBUTING.md#add-a-setting); starters query settings by goal via their settings script.
 Evaluate every new or changed policy variable as a settings candidate.

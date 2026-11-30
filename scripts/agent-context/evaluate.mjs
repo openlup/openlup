@@ -1,5 +1,6 @@
-// Frozen static query smoke matrix, 2026-10-29, plus one per-symbol maturity row. This is not an agent-outcome benchmark.
-// The maturity row is the one deliberate exception to a frozen matrix: it names no symbol in advance. It takes the first
+// Static query smoke matrix. This is not an agent-outcome benchmark. A row is added in the change that adds the guide page
+// it targets, and a storefront reference row's target heading is checked against its committed page by that page's test.
+// The maturity row names no symbol in advance. It takes the first
 // symbol declared experimental inside a stable subpath of the installed core, so promoting a symbol never breaks the matrix.
 // The row is skipped (and passes) only when no `.d.ts` file under a stable subpath's directory mentions @experimental; if one does
 // and no symbol can be picked, the row fails, so a blind picker is never mistaken for a clean core.
@@ -22,6 +23,9 @@ const tasks = Object.freeze([
   { id: 'transaction-outbox', query: 'PostgreSQL enqueue transaction', direct: 'enqueue|transaction', target: 'enqueue', packageName: '@openlup/outbox' },
   { id: 'catalogue-net-content', query: 'publish net content ml', direct: 'Discover the grammar', target: '^## Discover the grammar(?:\\n|$)', guide: 'how-to/extend/catalogue-extension.md' },
   { id: 'catalogue-refusal-fix', query: 'catalogue refusal code fix', direct: 'Catalogue refusal code fixes', target: '^## Catalogue refusal code fixes(?:\\n|$)', guide: 'reference/refusal-codes.md' },
+  { id: 'storefront-result-meaning', query: 'what does vacuous mean in a storefront verdict', direct: '^## Results$', target: '^## Results(?:\\n|$)', guide: 'reference/storefront-verdict.md' },
+  { id: 'storefront-verdict-format', query: 'storefront verdict format', direct: '^# Storefront verdict$', target: '^# Storefront verdict(?:\\n|$)', guide: 'reference/storefront-verdict.md' },
+  { id: 'storefront-capability-gaps', query: 'what can a store not build yet', direct: '^## What a store cannot build yet$', target: '^## What a store cannot build yet(?:\\n|$)', guide: 'reference/storefront-capabilities.md' },
   { id: 'polish-with-symbol', query: 'Gdzie jest nextRetryAttemptAt i retry?', direct: 'nextRetryAttemptAt|retry', target: 'nextRetryAttemptAt' },
   { id: 'polish-freeform', query: 'Czy opóźniona dostawa przesuwa kolejny cykl wcześniej?', direct: 'opóźniona|dostawa|wcześniej', target: 'monotonic|late.payment|late.delivery', exploratory: true },
   { id: 'symbol-maturity', maturity: 'experimental' },
@@ -32,7 +36,7 @@ const root = realpathSync(resolve(process.argv[2] ?? '.'));
 const cli = join(root, 'node_modules/@openlup/core/dist/agent-context-cli.js');
 const scope = join(root, 'node_modules/@openlup');
 for (const name of ['core', 'outbox', 'platform']) {
-  if (!existsSync(join(scope, name, 'package.json'))) throw new Error(`The frozen matrix requires the selected ${name} artifact; use a full-set consumer`);
+  if (!existsSync(join(scope, name, 'package.json'))) throw new Error(`The matrix requires the selected ${name} artifact; use a full-set consumer`);
 }
 const mentionsExperimental = (text) => /@experimental(?![\w$-])/u.test(text);
 const declarationFiles = (directory) => readdirSync(directory, { withFileTypes: true }).flatMap((entry) =>

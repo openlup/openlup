@@ -76,6 +76,9 @@ public/llms.txt
 # stage without an input manifest — i.e. almost all of them.
 outputs/
 .claude/
+!/.claude/
+/.claude/*
+!/.claude/skills/
 .gstack/
 SESSION_FINDINGS.md
 .context/scratch/

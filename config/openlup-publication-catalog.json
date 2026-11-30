@@ -2,6 +2,22 @@
   "schemaVersion": 3,
   "publicPaths": [
     {
+      "path": ".agents/skills/openlup-deliver/SKILL.md",
+      "class": "agent-guidance"
+    },
+    {
+      "path": ".agents/skills/openlup-review/SKILL.md",
+      "class": "agent-guidance"
+    },
+    {
+      "path": ".claude/skills/openlup-deliver/SKILL.md",
+      "class": "agent-guidance"
+    },
+    {
+      "path": ".claude/skills/openlup-review/SKILL.md",
+      "class": "agent-guidance"
+    },
+    {
       "path": ".dockerignore",
       "class": "public-output"
     },
@@ -3979,6 +3995,10 @@
     },
     {
       "path": "packages/platform/scripts/consumer-proof.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/scripts/storefront-reference.ts",
       "class": "public-output"
     },
     {
@@ -11883,6 +11903,10 @@
     },
     {
       "path": "packages/platform/test/storefront/testing/storeDouble.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/storefront/testing/storefrontReference.test.ts",
       "class": "public-output"
     },
     {

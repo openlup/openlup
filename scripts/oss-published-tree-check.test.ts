@@ -1387,8 +1387,8 @@ describe("the materialized output inventory", () => {
 
 describe("the materialized public catalogue", () => {
   it("refuses a duplicate JSON key in a publication catalogue entry", () => {
-    const source = readFileSync(PUBLICATION_CATALOG_PATH, "utf8");
-    const duplicate = source.replace('"path": ".dockerignore"', '"path": false, "path": ".dockerignore"');
+    const { contents } = createPublicPublicationCatalog([{ path: "README.md", class: "entrypoint" }], []);
+    const duplicate = contents.replace('"path": "README.md"', '"path": false, "path": "README.md"');
     expect(() => parsePublicPublicationCatalog(duplicate)).toThrow(
       `${PUBLICATION_CATALOG_PATH}: duplicate JSON key "path" at $["publicPaths"][0]["path"]`,
     );
