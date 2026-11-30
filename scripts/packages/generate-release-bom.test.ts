@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { generateExactSetReleaseBom, generateReleaseBom } from "./generate-release-bom.ts";
 import { readCiImage } from "../ci-image-pull.mjs";
+import { readToolchainPins } from "../local-toolchain.mjs";
 import { qualifyReleasedSet } from "./exact-set-qualification.mjs";
 
 const roots: string[] = [];
@@ -37,6 +38,9 @@ function fixture(version = "0.36.0") {
 
 function exactFixture(schema = true, major = 16, version = "0.36.0") {
   const f = fixture(version), application = join(f.root, "application"), digest = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const pins = readToolchainPins(resolve(import.meta.dirname, "../.."));
+  f.put(".nvmrc", pins.node + "\n");
+  f.put("package.json", { packageManager: pins.npm });
   const paths = [".dockerignore", ".npmrc", "Dockerfile", "compose.yaml", "installation/install.ts", "lifecycle.mjs", "package.json"];
   f.put("examples/neutral-store/ownership.json", { owned: [], managed: paths });
   if (schema) f.put("packages/outbox/sql/manifest.json", { schemaVersion: 1, migrations: [{ file: "first.sql", sha256: "a".repeat(64) }, { file: "second.sql", sha256: "b".repeat(64) }] });
@@ -49,7 +53,7 @@ function exactFixture(schema = true, major = 16, version = "0.36.0") {
   f.put("application/package-lock.json", { packages: Object.fromEntries(packages.map(pkg => [`node_modules/${pkg.name}`, pkg])) });
   const extraction = { schemaVersion: 2, mode: "released", setVersion: version, sourceRevision: commit, contentSha256: digest(JSON.stringify(paths.sort().map(path => [path, digest(readFileSync(join(application, path)))]))), lockfileSha256: digest(readFileSync(join(application, "package-lock.json"))) };
   f.put("application/.starter-origin.json", extraction);
-  const sbom = { packages: { sha256: digest("package SBOM"), tool: { name: "npm", version: "11.19.0" } }, image: { sha256: digest("image SBOM"), subjectDigest: "sha256:" + "c".repeat(64), tool: { name: "syft", version: "1.38.0", imageDigest: readCiImage("qualification-syft").digest } } };
+  const sbom = { packages: { sha256: digest("package SBOM"), tool: { name: "npm", version: pins.npm.slice("npm@".length) } }, image: { sha256: digest("image SBOM"), subjectDigest: "sha256:" + "c".repeat(64), tool: { name: "syft", version: "1.38.0", imageDigest: readCiImage("qualification-syft").digest } } };
   const evidence = { sbom, setVersion: version, tag: `openlup-core-v${version}`, tagCommit: commit, packages, extraction, image: { name: "ghcr.io/openlup/neutral-store-starter", platform: "linux/amd64", manifestDigest: "sha256:" + "c".repeat(64), baseImageDigest: readCiImage("starter-node").digest } };
   return { ...f, application, evidence, bom: () => generateExactSetReleaseBom(f.root, application, evidence) };
 }
@@ -87,13 +91,14 @@ describe("release-set BOM", () => {
     expect(bom.verificationSha256).toBe(createHash("sha256").update(JSON.stringify(bom.packages)).digest("hex"));
   });
 
-  it.each(["missing", "hash", "subject", "tool", "version", "scanner"])("refuses SBOM %s substitution", kind => {
+  it.each(["missing", "hash", "subject", "tool", "version", "npm version type", "scanner"])("refuses SBOM %s substitution", kind => {
     const f = exactFixture();
     if (kind === "missing") Reflect.deleteProperty(f.evidence, "sbom");
     if (kind === "hash") f.evidence.sbom.packages.sha256 = "short";
     if (kind === "subject") f.evidence.sbom.image.subjectDigest = "sha256:" + "d".repeat(64);
     if (kind === "tool") f.evidence.sbom.image.tool.name = "other";
     if (kind === "version") f.evidence.sbom.image.tool.version = "other";
+    if (kind === "npm version type") Reflect.set(f.evidence.sbom.packages.tool, "version", [f.evidence.sbom.packages.tool.version]);
     if (kind === "scanner") f.evidence.sbom.image.tool.imageDigest = "sha256:" + "d".repeat(64);
     expect(() => f.bom()).toThrow("sbom_identity_mismatch");
   });
