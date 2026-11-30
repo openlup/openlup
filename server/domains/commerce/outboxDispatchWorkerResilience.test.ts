@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OutboxHandler, OutboxHandlerOutcome } from "./outboxDispatchContracts.js";
-import { runOutboxDispatchWorker } from "./outboxDispatchWorker.js";
+import { runOutboxDispatchWorker } from "@openlup/outbox";
 import {
   EVENT_TYPE,
   makeClock,

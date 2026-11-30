@@ -1016,11 +1016,15 @@
         "sha256": "db97510ddefcc273497a08589f630186ec0cae0e20b5d3fd533ac9a185a5c30b"
       },
       {
-        "file": "db/platform/migrations/20261129160021_checkout_money_seal_and_expired_recovery.sql",
+        "file": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
+        "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
+      },
+      {
+        "file": "db/platform/migrations/20261129160022_checkout_money_seal_and_expired_recovery.sql",
         "sha256": "8119534063cfc4b39e17d967a5b80faccecca95c1049362824723b8b43c68fc2"
       }
     ],
-    "objectInventorySha256": "da04f9b53794403187b8a0c94cbbd154d7937aa559f058414b23c0a4d3b9bde0",
+    "objectInventorySha256": "6a7506d19ec925b8f71e858341af18617049e3273b97ab2705e1c1d37ffb54a6",
     "qualified": {
       "baseline": {
         "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2060,16 +2064,20 @@
           "sha256": "db97510ddefcc273497a08589f630186ec0cae0e20b5d3fd533ac9a185a5c30b"
         },
         {
-          "file": "db/platform/migrations/20261129160021_checkout_money_seal_and_expired_recovery.sql",
+          "file": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
+          "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
+        },
+        {
+          "file": "db/platform/migrations/20261129160022_checkout_money_seal_and_expired_recovery.sql",
           "sha256": "8119534063cfc4b39e17d967a5b80faccecca95c1049362824723b8b43c68fc2"
         }
       ],
       "objectInventorySha256": {
         "bootstrapMigrator": {
-          "withRestore": "0f9c37c3147ff9537e1342ea90805df40b77180a7b82d592c80fe497b43f4873"
+          "withRestore": "a1c86ef35121be37ee3f72d1d05ab795f0b10673d175668a32e58392787ef580"
         },
         "separateMigrator": {
-          "withRestore": "56d56c600aef530310cf383e452f27fbdab406be0c0fc56fb891ebaab652abda"
+          "withRestore": "68514e745d33293641558983b56861baa0f7efc7a27d4ada25070b9b8f3daa98"
         }
       }
     },
@@ -3104,13 +3112,17 @@
           "sha256": "db97510ddefcc273497a08589f630186ec0cae0e20b5d3fd533ac9a185a5c30b"
         },
         {
-          "file": "db/platform/migrations/20261129160021_checkout_money_seal_and_expired_recovery.sql",
+          "file": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
+          "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
+        },
+        {
+          "file": "db/platform/migrations/20261129160022_checkout_money_seal_and_expired_recovery.sql",
           "sha256": "8119534063cfc4b39e17d967a5b80faccecca95c1049362824723b8b43c68fc2"
         }
       ],
       "objectInventorySha256": {
-        "installerManaged": "e7e5b1a9a83f07a1df9eef1cb0516892cd39ad87f8f22c67d159017a7afce336",
-        "operatorProvisioned": "7ce8ccf2fe3c760150b30736ce7ae5758216c3ce1ebdda0cbc07cbccb0f89dbf"
+        "installerManaged": "226b42314b606d8ffbcf828293d9e074ee31aebda50c575f641539782be799e1",
+        "operatorProvisioned": "a63dfdfe265c3f8709d48a677a2d5460f7497bd7058346e424aaaeac54e28a5f"
       }
     }
   },
@@ -4381,8 +4393,13 @@
       "sha256": "db97510ddefcc273497a08589f630186ec0cae0e20b5d3fd533ac9a185a5c30b"
     },
     {
-      "file": "20261129160021_checkout_money_seal_and_expired_recovery.sql",
-      "source": "db/platform/migrations/20261129160021_checkout_money_seal_and_expired_recovery.sql",
+      "file": "20261129160021_catalog_governed_draft_origin_marker.sql",
+      "source": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
+      "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
+    },
+    {
+      "file": "20261129160022_checkout_money_seal_and_expired_recovery.sql",
+      "source": "db/platform/migrations/20261129160022_checkout_money_seal_and_expired_recovery.sql",
       "sha256": "8119534063cfc4b39e17d967a5b80faccecca95c1049362824723b8b43c68fc2"
     },
     {

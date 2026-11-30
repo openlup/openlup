@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { silenceIsOverdue } from "./paymentAttemptSilenceWindow.js";
+import { silenceIsOverdue } from "@openlup/platform/payments";
 import type { ClaimedPaymentAttempt } from "./paymentProviderReconciliationContracts.js";
 
 /**

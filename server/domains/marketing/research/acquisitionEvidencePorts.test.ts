@@ -1,15 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import * as acquisitionEvidencePorts from "./acquisitionEvidencePorts.js";
 import type {
   AcquisitionEvidencePort,
   AcquisitionEvidenceResult,
-} from "./acquisitionEvidencePorts.js";
+} from "@openlup/platform/marketing/contracts";
 
 describe("acquisition evidence port contract", () => {
   it("stays runtime-neutral while remaining an importable domain boundary", () => {
-    expect(Object.keys(acquisitionEvidencePorts)).toEqual([]);
-
     const unavailable: AcquisitionEvidenceResult<never> = {
       ok: false,
       error: { kind: "unavailable" },

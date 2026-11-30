@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createPostgresCommerceOmsControlPlane } from "./omsControlPlane.js";
+import { createPostgresCommerceOmsControlPlane } from "@openlup/platform/commerce/server/postgres";
 
 describe("Postgres OMS control-plane adapter", () => {
   it("resolves least-privilege identity and reads only the neutral spine", async () => {

@@ -48,7 +48,7 @@ query/building and executor surfaces do not by themselves establish an
 installation, role graph, database-wide compatibility or a connected-store
 transfer. The migration-runner and qualified-session files have the narrower
 installer owner below; connected-store capture/restore has the separate
-transfer owner. The fixed [RDS role inventory](postgres/rdsControlRoles.ts) is
+transfer owner. The fixed [RDS role inventory](../../packages/platform/src/migrations/rdsControlRoles.ts) is
 shared by recipe freshness and RDS-scoped installation admission. It is
 installation data under the narrower installer contract below; the names alone
 grant no authority.
@@ -927,8 +927,8 @@ order is unchanged. See the [transport contract](../infra/email/README.md#contra
 for alternate-sender composition and the trust boundary.
 
 
-Native communications adapters re-export the four factories through
-[`postgres/communicationsLifecycle.ts`](postgres/communicationsLifecycle.ts).
+Native communications adapters export the four factories through
+`@openlup/platform/communications`.
 Each capability uses the existing role-free transaction lane under explicit host
 owner authority and refuses unsafe effective browser/PUBLIC/column/inherited ACLs.
 Directory requests additionally need a verified active human communications
