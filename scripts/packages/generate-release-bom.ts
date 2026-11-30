@@ -5,6 +5,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join, sep } from "node:path";
 import { SET_VERSION, parsePackagesConfig } from "./package-manifest-policy.ts";
 import { readCiImage } from "../ci-image-pull.mjs";
+import { readToolchainPins } from "../local-toolchain.mjs";
 import { assertInstalledPackages, readPackManifest } from "./pack-manifest-input.ts";
 
 const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -50,9 +51,10 @@ export function generateExactSetReleaseBom(root: string, application: string, ev
   const { setVersion, tag, tagCommit, image } = evidence;
   if (image?.name !== "ghcr.io/openlup/neutral-store-starter" || image.platform !== "linux/amd64"
     || !/^sha256:[a-f0-9]{64}$/u.test(image.manifestDigest) || image.baseImageDigest !== readCiImage("starter-node").digest) refuse("image_identity_mismatch");
-  const sbom = evidence.sbom, scanner = readCiImage("qualification-syft");
+  const sbom = evidence.sbom, scanner = readCiImage("qualification-syft"), pins = readToolchainPins(root);
   if (!sbom || !/^[a-f0-9]{64}$/u.test(sbom.packages?.sha256) || !/^[a-f0-9]{64}$/u.test(sbom.image?.sha256)
-    || sbom.packages.tool.name !== "npm" || sbom.packages.tool.version !== "11.19.0" || sbom.image.subjectDigest !== image.manifestDigest
+    || sbom.packages.tool.name !== "npm" || typeof sbom.packages.tool.version !== "string" || "npm@" + sbom.packages.tool.version !== pins.npm
+    || sbom.image.subjectDigest !== image.manifestDigest
     || sbom.image.tool.name !== "syft" || "v" + sbom.image.tool.version !== scanner.tag || sbom.image.tool.imageDigest !== scanner.digest) refuse("sbom_identity_mismatch");
   if (!SET_VERSION.test(setVersion) || tag !== `openlup-core-v${setVersion}` || !/^[a-f0-9]{40}$/u.test(tagCommit)) refuse("set_identity_mismatch");
   const read = (path: string) => {

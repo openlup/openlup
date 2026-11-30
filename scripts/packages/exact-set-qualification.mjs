@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 import { env } from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { imageReference, pullWithRetry, readCiImage } from '../ci-image-pull.mjs';
+import { readToolchainPins } from '../local-toolchain.mjs';
 import { needsStarterCareUpgrade, previousPublishedSet, proveDistributionCliConsumer, proveStarterRuntimeUpgrade, proveSettingsDiscovery, proveSettingsMcp,
   StarterRuntimeProofError, ProofFailures, completeStarterRuntimeProof, site, starterCareJourney, starterCareWitness, starterSettingsHost } from './distribution-cli-proof.ts';
 import { assertInstalledPackages, isolatedConsumerEnv, readCurrentPackManifest } from './pack-manifest-input.ts';
@@ -82,6 +83,21 @@ export function retainStarterCarrier(receipt, { application, source, input }, ou
   receipt.starterCarrier = { directory: `${STARTER_CARRIER_ROOT}/${receipt.tag}`, committedSnapshot,
     ...(difference === undefined ? {} : { differsAt: difference }),
     snapshotSha256: sha256(snapshot), manifestSha256: sha256(manifest), lockfileSha256: sha256(lock) };
+}
+
+const runNpmVersion = () => execFileSync('npm', ['--version'], { encoding: 'utf8' });
+
+function qualificationNpmVersion(pins, readVersion = runNpmVersion) {
+  const npm = readVersion().trim();
+  assert.equal('npm@' + npm, pins.npm, `Qualification requires ${pins.npm}. Found npm@${npm}. Run npm install --global ${pins.npm} under the selected Node version.`);
+  return npm;
+}
+
+function assertQualificationToolchain(readVersion) {
+  const pins = readToolchainPins(root);
+  const requiredNode = 'v' + pins.node.replace(/^v/u, '');
+  assert.equal(process.version, requiredNode, `Qualification requires Node ${requiredNode}. Found ${process.version}. Run nvm install && nvm use in the qualification checkout.`);
+  qualificationNpmVersion(pins, readVersion);
 }
 
 /**
@@ -425,8 +441,7 @@ export function buildQualifiedImage(application, commit, archive, reference = im
 
 /** Inventory the verified lock and the same single-manifest archive that the BOM binds. */
 export async function qualifiedSboms(application, archive, image, packages, output) {
-  const npmVersion = execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim();
-  assert.equal(npmVersion, '11.19.0');
+  const npmVersion = qualificationNpmVersion(readToolchainPins(root));
   const packageBytes = execFileSync('npm', ['sbom', '--sbom-format', 'cyclonedx', '--package-lock-only'], { cwd: application, maxBuffer: 32 * 1024 * 1024 });
   assertSbomPackages(JSON.parse(packageBytes), packages);
   writeFileSync(output + '.packages.cdx.json', packageBytes);
@@ -519,8 +534,7 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
       const database = 'qualification_schema_' + process.pid;
       try {
         assert(env.OPENLUP_QUALIFICATION_DATABASE_URL, 'qualification PostgreSQL connection required');
-        assert.equal(process.version, 'v24.21.0');
-        assert.equal(execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim(), '11.19.0');
+        assertQualificationToolchain();
         execFileSync('npm', ['ci', '--prefer-offline', '--no-audit', '--fund=false'], { cwd: root, stdio: 'inherit' });
         execFileSync('npm', ['run', 'pretest'], { cwd: root, stdio: 'inherit' });
         const { default: pg } = await import('pg'), { tsImport } = await import('tsx/esm/api');
@@ -566,8 +580,7 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
   };
   try {
     if (!candidateManifest && env.OPENLUP_REGISTRY_READY !== undefined && env.OPENLUP_REGISTRY_READY !== 'true') refuse('published set not visible on npm');
-    assert.equal(process.version, 'v24.21.0');
-    assert.equal(run('npm', ['--version']).trim(), '11.19.0');
+    assertQualificationToolchain(() => run('npm', ['--version']));
     if (upgrade && candidateManifest) {
       // The committed snapshot is compared with a candidate extraction without provider qualification, before any upgrade proof.
       const directory = join(temporary, 'snapshot'); mkdirSync(directory);
