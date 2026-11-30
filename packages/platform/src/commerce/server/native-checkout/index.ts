@@ -164,6 +164,7 @@ export function createPostgresAcquisitionCheckoutPersistence(pool: NativeAcquisi
   return {
     async createOrderDraft(request: NativeCheckoutDraftRequest, identity?: { clientId?: string | null }) {
       const db = await pool.connect();
+      let discard = false;
       try {
         await db.query("BEGIN ISOLATION LEVEL READ COMMITTED");
         const key = commerceIdempotencyKeySchema.parse(request.idempotencyKey);
@@ -172,14 +173,19 @@ export function createPostgresAcquisitionCheckoutPersistence(pool: NativeAcquisi
           const context = input.quoteSnapshot.quote.context;
           if (context?.mode !== "subscription") return;
           const policy = options.financialPolicy;
-          const read = async () => (await db.query("SELECT promotion_id,definition,active FROM public.commerce_promotion_definitions ORDER BY promotion_id")).rows;
+          const read = async () => (await db.query('SELECT promotion_id,definition,active FROM public.commerce_promotion_definitions ORDER BY promotion_id COLLATE "C"')).rows;
           const scoped = (row: Record<string, unknown>) => {
             const definition = row.definition as PromotionRow;
             return policy.facts(definition).regionCodes.includes(options.regionCode)
               && (policy.facts(definition).metadataPresent || policy.classify(definition).canonicalRow);
           };
           const before = (await read()).filter(scoped);
-          for (const row of before) await db.query("SELECT * FROM public.commerce_promotion_lock_definition($1::text)", [row.promotion_id]);
+          if (before.length > 0) {
+            await db.query(
+              'WITH ordered AS MATERIALIZED (SELECT promotion_id FROM unnest($1::text[]) AS ids(promotion_id) ORDER BY promotion_id COLLATE "C") SELECT locked.* FROM ordered CROSS JOIN LATERAL public.commerce_promotion_lock_definition(ordered.promotion_id) AS locked',
+              [before.map(row => row.promotion_id)],
+            );
+          }
           const current = (await read()).filter(scoped);
           const changed = () => { throw new Error("acquisition_terms_changed"); };
           if (JSON.stringify(current.map(row => row.promotion_id)) !== JSON.stringify(before.map(row => row.promotion_id))) changed();
@@ -218,8 +224,16 @@ export function createPostgresAcquisitionCheckoutPersistence(pool: NativeAcquisi
         const result = await persistence.createOrderDraft(request, identity);
         await db.query("COMMIT");
         return result;
-      } catch (error) { await db.query("ROLLBACK"); throw error; }
-      finally { db.release(); }
+      } catch (error) {
+        try {
+          await db.query("ROLLBACK");
+        } catch {
+          discard = true;
+        }
+        throw error;
+      } finally {
+        (db.release as (err?: Error | boolean) => void)(discard);
+      }
     },
   };
 }

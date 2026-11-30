@@ -37,6 +37,7 @@ export function createPostgresTransactionRunner(pool: Pool): PostgresTransaction
     async withTransaction<T>(work: (client: SqlExecutor) => Promise<T>): Promise<T> {
       const client = await pool.connect();
       const executor = asPostgresSqlExecutor(client);
+      let discard = false;
       try {
         await client.query("BEGIN");
         const result = await work(executor);
@@ -46,11 +47,11 @@ export function createPostgresTransactionRunner(pool: Pool): PostgresTransaction
         try {
           await client.query("ROLLBACK");
         } catch {
-          // ignore rollback failure; surface the original error
+          discard = true;
         }
         throw error;
       } finally {
-        client.release();
+        client.release(discard);
       }
     },
   };
@@ -186,6 +187,7 @@ function createPooledPostgresTransactions(
   ): Promise<T> {
     const activePool = await getPool();
     const client = await activePool.connect();
+    let discard = false;
     try {
       await client.query("BEGIN");
       await setup(client);
@@ -196,11 +198,11 @@ function createPooledPostgresTransactions(
       try {
         await client.query("ROLLBACK");
       } catch {
-        // ignore rollback failure; surface the original error
+        discard = true;
       }
       throw error;
     } finally {
-      client.release();
+      client.release(discard);
     }
   }
 
