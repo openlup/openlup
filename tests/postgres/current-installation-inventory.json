@@ -2,10 +2,18 @@
   "current": {
     "profiles": {
       "legacy": {
-        "count": 254,
-        "exactTailCount": 144,
-        "objectInventorySha256": "fa60336db90f34381782997e03f6abff07167f46aa7472d7030f55ed96e33b76",
+        "count": 256,
+        "exactTailCount": 146,
+        "objectInventorySha256": "7fdf7b6614ffad9ac990fd257b000219334d9bc62ae4327aa727bc055fa731ad",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129170001_catalog_governed_order_readiness.sql",
+            "sha256": "e36668ac7880993d701052f779b22264a628bb358350bcaabf86ec07a7967140"
+          },
+          {
+            "file": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
+            "sha256": "80d468e816ab81e24cc7cbf33655549f1444953f1e37710f3d0e8eb052e6a095"
+          },
           {
             "file": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
             "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
@@ -1025,10 +1033,18 @@
         ]
       },
       "bootstrap": {
-        "count": 260,
-        "exactTailCount": 145,
-        "objectInventorySha256": "746625c3991088121b595c63e9e2bb67539439b73601472bf27d0a22a55d1d88",
+        "count": 262,
+        "exactTailCount": 147,
+        "objectInventorySha256": "d7e984dd38f3f2219df368f4545a8d903adced2e2ed4e5534a225e781c2bab8b",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129170001_catalog_governed_order_readiness.sql",
+            "sha256": "e36668ac7880993d701052f779b22264a628bb358350bcaabf86ec07a7967140"
+          },
+          {
+            "file": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
+            "sha256": "80d468e816ab81e24cc7cbf33655549f1444953f1e37710f3d0e8eb052e6a095"
+          },
           {
             "file": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
             "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
@@ -2072,10 +2088,18 @@
         ]
       },
       "separate": {
-        "count": 260,
-        "exactTailCount": 145,
-        "objectInventorySha256": "3cc56836f87e561e2c0b5d7cdbd43d6c9d7a45e0b04a4aeec561a843b8ac1292",
+        "count": 262,
+        "exactTailCount": 147,
+        "objectInventorySha256": "479064d9c20a6f3f6f771412a262d25bedd4d97aecab39772bb9807bca48f827",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129170001_catalog_governed_order_readiness.sql",
+            "sha256": "e36668ac7880993d701052f779b22264a628bb358350bcaabf86ec07a7967140"
+          },
+          {
+            "file": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
+            "sha256": "80d468e816ab81e24cc7cbf33655549f1444953f1e37710f3d0e8eb052e6a095"
+          },
           {
             "file": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
             "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
@@ -3119,10 +3143,18 @@
         ]
       },
       "admin-managed": {
-        "count": 258,
-        "exactTailCount": 144,
-        "objectInventorySha256": "b38c82cf08217c455314bc6faa450309f66dd83ddae4ca3c45a0d03d6638d606",
+        "count": 260,
+        "exactTailCount": 146,
+        "objectInventorySha256": "d3fd1cc446d28fcdb495e7819f401066a5cea2f2d4b8afbdb3139c0b6ec023e6",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129170001_catalog_governed_order_readiness.sql",
+            "sha256": "e36668ac7880993d701052f779b22264a628bb358350bcaabf86ec07a7967140"
+          },
+          {
+            "file": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
+            "sha256": "80d468e816ab81e24cc7cbf33655549f1444953f1e37710f3d0e8eb052e6a095"
+          },
           {
             "file": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
             "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
@@ -4158,10 +4190,18 @@
         ]
       },
       "admin-operator": {
-        "count": 258,
-        "exactTailCount": 144,
-        "objectInventorySha256": "b8c155c76ac36161ecba6d3f9729fa31cdf3469e77f9f8b48a2bb4c621833aad",
+        "count": 260,
+        "exactTailCount": 146,
+        "objectInventorySha256": "2361d2df91a11bead903b7b1c2d6e700f5f1a492c58589b6a8b28fd7203f2a97",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261129170001_catalog_governed_order_readiness.sql",
+            "sha256": "e36668ac7880993d701052f779b22264a628bb358350bcaabf86ec07a7967140"
+          },
+          {
+            "file": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
+            "sha256": "80d468e816ab81e24cc7cbf33655549f1444953f1e37710f3d0e8eb052e6a095"
+          },
           {
             "file": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
             "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"

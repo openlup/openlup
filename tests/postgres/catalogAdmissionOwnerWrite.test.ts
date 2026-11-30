@@ -480,6 +480,33 @@ const promotionMismatch = {
 const adjustmentSeal = "commerce_order_adjustments_00_catalog_owner_origin_guard";
 const claimSeal = "commerce_promotion_claims_catalog_owner_origin_guard";
 
+it("reaches the provenance adjustment seal ahead of the append-only trigger", async () => {
+  const db = await store.owner.connect();
+  const readModes = async () => (await store.owner.query(`SELECT tgname,tgenabled FROM pg_trigger
+    WHERE tgrelid='public.commerce_order_adjustments'::regclass ORDER BY tgname`)).rows;
+  const before = await readModes();
+  expect(before).toContainEqual({ tgname: adjustmentSeal, tgenabled: "A" });
+  try {
+    await db.query("BEGIN");
+    for (const [prefix, args] of [
+      ["UPDATE public.commerce_order_adjustments SET amount_minor=amount_minor+1", [order.id, productPromotion]],
+      ["DELETE FROM public.commerce_order_adjustments", [order.id, productPromotion]],
+    ] as const) {
+      const statement = prefix + " WHERE order_id=$1 AND promotion_id=$2";
+      await db.query("SAVEPOINT adjustment_precedence");
+      await expect(db.query(statement, [...args])).rejects.toMatchObject({ ...immutable, constraint: "catalog_owner_origin" });
+      await db.query("ROLLBACK TO adjustment_precedence");
+      await db.query(`ALTER TABLE public.commerce_order_adjustments DISABLE TRIGGER ${adjustmentSeal}`);
+      await expect(db.query(statement, [...args])).rejects.toMatchObject({
+        code: "55000", message: "commerce_order_adjustments_append_only",
+      });
+      await db.query("ROLLBACK TO adjustment_precedence");
+      await db.query("RELEASE SAVEPOINT adjustment_precedence");
+    }
+  } finally { await db.query("ROLLBACK"); db.release(); }
+  expect(await readModes()).toEqual(before);
+});
+
 it.each([
   ["item", `UPDATE public.commerce_order_items SET promotion_allocation_fingerprint=repeat('a',64)
     WHERE order_id=$1 AND line_ordinal=1`, itemMismatch],
@@ -621,6 +648,11 @@ it("seals provenance on both outbox event classes and preserves dispatcher compl
   const refused = { ...immutable, constraint: "catalog_owner_origin" };
   const insert = `INSERT INTO public.outbox_events(aggregate_type,aggregate_id,event_type,idempotency_key,payload,metadata)
     VALUES('commerce_order',$1,$2,$3,'{}',$4) RETURNING id`;
+  const seal = "outbox_events_catalog_owner_origin_guard";
+  const sealMode = async () => (await store.owner.query(
+    "SELECT tgenabled FROM pg_trigger WHERE tgrelid='public.outbox_events'::regclass AND tgname=$1", [seal],
+  )).rows[0]!.tgenabled;
+  expect(await sealMode()).toBe("A");
   async function fault(sql: string, args: unknown[], refusal: { code: string; message?: string; constraint?: string } = refused) {
     await db.query("SAVEPOINT outbox_fault");
     await expect(db.query(sql, args)).rejects.toMatchObject(refusal);
@@ -653,6 +685,20 @@ it("seals provenance on both outbox event classes and preserves dispatcher compl
     await fault("SELECT public.outbox_mark_processed($1,$2,$3)", [eventId, lease.metadata.claimToken, { boundary: null }]);
     expect((await db.query("SELECT public.outbox_mark_processed($1,$2,$3) AS completed",
       [eventId, lease.metadata.claimToken, { dispatcherNote: "completed" }])).rows).toEqual([{ completed: true }]);
+    await db.query("ROLLBACK");
+    await store.owner.query(`ALTER TABLE public.outbox_events DISABLE TRIGGER ${seal}`);
+    try {
+      await db.query("BEGIN");
+      await fault("DELETE FROM public.outbox_events WHERE id=$1", [eventId],
+        { code: "42501", message: "permission denied for table outbox_events" });
+      await db.query("SELECT public.fixture_delete_outbox_event()");
+      expect(await db.query("SELECT id FROM public.outbox_events WHERE id=$1", [eventId])).toMatchObject({ rowCount: 0 });
+    } finally {
+      await db.query("ROLLBACK");
+      await store.owner.query(`ALTER TABLE public.outbox_events ENABLE ALWAYS TRIGGER ${seal}`);
+    }
+    expect(await sealMode()).toBe("A");
+    expect(await db.query("SELECT id FROM public.outbox_events WHERE id=$1", [eventId])).toMatchObject({ rowCount: 1 });
   } finally {
     await db.query("ROLLBACK");
     db.release();

@@ -10662,6 +10662,25 @@
             "sha256": "ed0f8100e774ed0edf8fa27fd1ec4d56845bd6ed04c396f17ca51ccc3029f83a"
           }
         ]
+      },
+      {
+        "row": "catalog-governed-order-readiness",
+        "path": "db/platform/migrations/20261129170001_catalog_governed_order_readiness.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_price_setup_assert_order_guards(timestamptz)",
+            "beforeSha256": "83696c790072209c04727f1cc3fb9d316416f4d6b83fe564907a1b9820a8e293",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.catalog_price_setup_governed_order_verified(uuid,jsonb,jsonb)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -15728,6 +15747,22 @@
           "signature": "public.catalog_order_acceptance_final(uuid)",
           "beforeSha256": "4a430a2fc48c2f13888f6c4f33b5e0d11bbaf5a01e83dd1d37e76aa1226af709",
           "afterSha256": "c09d743e081e5df0ed7e74b9bf0788ff5f78b2d66398ec1d4a160cd347fd72df"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261129170001_catalog_governed_order_readiness.sql",
+      "sha256": "e36668ac7880993d701052f779b22264a628bb358350bcaabf86ec07a7967140",
+      "functions": [
+        {
+          "signature": "public.catalog_price_setup_assert_order_guards(timestamptz)",
+          "beforeSha256": "83696c790072209c04727f1cc3fb9d316416f4d6b83fe564907a1b9820a8e293",
+          "afterSha256": "2fad7ba8ce69c8b02af9256e52be862924460a9b5a9f8c9f497e703f73adbcc6"
+        },
+        {
+          "signature": "public.catalog_price_setup_governed_order_verified(uuid,jsonb,jsonb)",
+          "beforeSha256": null,
+          "afterSha256": "2b65d3d61dffc76cf17801ac40e7fd72015b773d0668d1a319ea19ba0d941ffe"
         }
       ]
     }

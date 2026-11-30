@@ -10,29 +10,32 @@ import { buildCatalogOwnerQuote } from "../../packages/platform/dist/catalog/cat
 import { fixture, graph, hash, insertGraph, installPublicationActors, transaction } from "./catalogPublicationFixture.js";
 import { governedCore, ownerSql, sampleDraftTime } from "./catalogAdmissionOwnerWrite.fixture.js";
 
-const currency = "XXX";
 const pricingPolicy = { offerPolicyVersion: "commerce.offer-policy.v2", promotionEngineVersion: "promotion-engine.v2" } as const;
 
-export async function seedGovernedOneTimeCatalogue(owner: Pool) {
+export async function seedGovernedOneTimeCatalogue(owner: Pool, effectiveList?: string) {
+  const currency = "XXX";
   await installPublicationActors(owner);
   const issued = await transaction(owner, async db => {
     const row = await graph(db, fixture(), null, true, { lifecycle: "active", subscriptionEligible: true });
     await insertGraph(db, row);
     return row;
   });
-  const priceListId = (await owner.query(`INSERT INTO public.price_lists(name,region_code,currency,status,valid_from)
+  const priceListId = effectiveList ?? (await owner.query(`INSERT INTO public.price_lists(name,region_code,currency,status,valid_from)
     VALUES('Fixture prices','ZZ',$1,'active',clock_timestamp()-interval '1 day') RETURNING id`, [currency])).rows[0]!.id as string;
   await owner.query(`INSERT INTO public.price_entries(price_list_id,variant_id,mode,min_qty,unit_price_minor,amount_kind,valid_from)
-    VALUES($1,$2,'one_time',1,1490,'gross',clock_timestamp()-interval '1 day'),
-          ($1,$2,'subscription',1,1340,'gross',clock_timestamp()-interval '1 day')`, [priceListId, issued.skuId]);
-  await owner.query(`INSERT INTO public.commerce_settings(key,value_text) VALUES('settlement_region','ZZ'),('settlement_currency',$1)
-    ON CONFLICT(key) DO UPDATE SET value_text=excluded.value_text`, [currency]);
-  await owner.query("SELECT public.commerce_capture_offer_policy_v2_legacy_baseline()");
+    SELECT $1,$2,mode,1,amount,'gross',clock_timestamp()-interval '1 day'
+    FROM (VALUES ('one_time',1490),('subscription',1340)) p(mode,amount)
+    WHERE mode='one_time' OR $3`, [priceListId, issued.skuId, effectiveList === undefined]);
+  if (!effectiveList) {
+    await owner.query(`INSERT INTO public.commerce_settings(key,value_text) VALUES('settlement_region','ZZ'),('settlement_currency',$1)
+      ON CONFLICT(key) DO UPDATE SET value_text=excluded.value_text`, [currency]);
+    await owner.query("SELECT public.commerce_capture_offer_policy_v2_legacy_baseline()");
+  }
   return { issued, priceListId };
 }
 
 export async function writeGovernedOneTimeOwnerOrder(owner: Pool, catalogue: Awaited<ReturnType<typeof seedGovernedOneTimeCatalogue>>,
-  { signedIn, shipping }: { signedIn: boolean; shipping: number }) {
+  { signedIn, shipping, quantity = 2 }: { signedIn: boolean; shipping: number; quantity?: number }) {
   const { issued } = catalogue;
   const { skuId, skuRevisionId, productId } = issued;
   const skuCode = issued.facts.code;
@@ -43,16 +46,18 @@ export async function writeGovernedOneTimeOwnerOrder(owner: Pool, catalogue: Awa
       [`${key}@example.invalid`, actorRef])).rows[0]!.id as string;
     await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [key]);
     await db.query("LOCK public.catalog_products,public.price_lists,public.price_entries IN SHARE MODE");
+    const { currency, region_code: regionCode } = (await db.query<{ currency: string; region_code: string }>(
+      "SELECT currency,region_code FROM public.price_lists WHERE id=$1", [catalogue.priceListId])).rows[0]!;
     const atTime = await sampleDraftTime(db);
-    const selection = { mode: "one_time" as const, cadenceDays: null, lines: [{ sku: skuCode, quantity: 2 }], promoCodes: [] };
-    const tax = { included: true as const, country: "ZZ", category: "standard", vatRateBps: 0, legalBasis: "Fixture" };
+    const selection = { mode: "one_time" as const, cadenceDays: null, lines: [{ sku: skuCode, quantity }], promoCodes: [] };
+    const tax = { included: true as const, country: regionCode, category: "standard", vatRateBps: 0, legalBasis: "Fixture" };
     const builder = createDbBackedCommerceQuotePort({
       quoteCatalogReadPort: { listQuoteCatalogItems: async () => [{
         skuId, skuCode, variantId: skuId, productSlug: issued.product.slug, netWeightG: 100, isAddon: false,
         sellability: { oneTime: true, subscription: true }, documentRevision: { id: issued.documentId, digest: issued.document.digest },
       }] },
       commercePriceAuthorityPort: createCommercePriceAuthorityPort(createPostgresCommercePriceAuthorityReadPort(db)),
-      isStrictD1Quote: true, taxProfile: tax, supportedTaxProfiles: [tax], currency, regionCode: "ZZ", now: () => atTime,
+      isStrictD1Quote: true, taxProfile: tax, supportedTaxProfiles: [tax], currency, regionCode, now: () => atTime,
       shippingFlatMinor: async () => shipping, lineContext: () => ({}), hasPromotionCodePort: false,
       quoteContext: () => () => ({ mode: "one_time" as const, cadenceDays: null, promoCodes: [], atTime }),
       resolveAutomaticQuotePromotions: async () => ({ discounts: [], codeRejections: [] }),
@@ -61,7 +66,7 @@ export async function writeGovernedOneTimeOwnerOrder(owner: Pool, catalogue: Awa
     const quoteSnapshot = await builder.createServerAuthoritativeQuote(selection, { pricingPolicy });
     const payable = quoteSnapshot.quote.totalGross;
     const original = { key, clientId, ...(actorRef && { actorRef }), ownerNamespace: "example:checkout", lane: "starter-checkout", selection };
-    const lineBindings = [{ sourceOrdinal: 1, skuId, skuCode, skuRevisionId, quantity: 2,
+    const lineBindings = [{ sourceOrdinal: 1, skuId, skuCode, skuRevisionId, quantity,
       mode: "one_time", role: "core", source: "fresh" }] as const;
     const { evidence } = buildCatalogOwnerQuote({
       quote: quoteSnapshot, consultedHeads: [{ productId, ...issued.head }], lineBindings: [...lineBindings],

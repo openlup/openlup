@@ -86,6 +86,16 @@
       "@starter"
     ],
     "tests/postgres/catalogDraftV2.test.ts": [],
+    "tests/postgres/catalogGovernedOrderReadiness.test.ts": [
+      "@starter",
+      "tests/postgres/catalogAdmissionOwnerWrite.fixture.ts",
+      "tests/postgres/catalogGovernedOneTime.fixture.ts",
+      "tests/postgres/catalogGovernedOrderStarter.fixture.ts",
+      "tests/postgres/catalogPublicationFixture.ts",
+      "tests/postgres/fixtures/catalogPricePublicationV2/grants.sql",
+      "tests/postgres/subscriptionLifecycleClosureFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts"
+    ],
     "tests/postgres/catalogLifecycle.test.ts": [
       "tests/postgres/catalogPublicationFixture.ts",
       "tests/postgres/destinationDocumentFixture.ts",

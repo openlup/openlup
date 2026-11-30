@@ -1388,6 +1388,7 @@ it("appends governed draft finality in place and preserves the installed runtime
   const forward = findGovernedDraftOwnerForward();
   const prefix = JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8")) as PlatformMigrationManifest;
   if (prefix.schemaVersion !== 3) throw new Error("Expected the complete platform migration catalogue");
+  const cutoverPlan = structuredClone(prefix);
   const through = structuredClone(prefix);
   through.qualified.objectInventorySha256.bootstrapMigrator.withRestore =
     "746625c3991088121b595c63e9e2bb67539439b73601472bf27d0a22a55d1d88";
@@ -1435,6 +1436,28 @@ it("appends governed draft finality in place and preserves the installed runtime
       expect((await db.query(`UPDATE public.commerce_orders SET metadata=metadata||'{"catalogAdmissionOwnerOrigin":{"stray":true}}'
         WHERE id=ANY($1) AND catalog_acceptance IS NULL`, [Object.values(ids)])).rowCount).toBe(Object.keys(cases).length);
       return ids;
+    });
+    await installPublicationActors(store.owner);
+    const accepted = await transaction(store.owner, async db => {
+      const value = await graph(db, { ...fixture(), skuCode: "ARTICLE-ACCEPTED" }, null, true, { lifecycle: "active" });
+      await insertGraph(db, value);
+      return value;
+    });
+    const planted = (await store.owner.query(`INSERT INTO public.commerce_orders(client_id,status,currency_code,total_amount_minor)
+      VALUES($1,'cancelled','XXX',0) RETURNING id`, [customer])).rows[0]!.id;
+    expect(await store.runtime.query(`UPDATE public.commerce_orders SET metadata=metadata||'{"catalogAdmissionOwnerOrigin":{"stray":true}}'
+      WHERE id=$1 AND catalog_acceptance IS NULL`, [planted])).toMatchObject({ rowCount: 1 });
+    const facts = accepted.facts as typeof accepted.facts & { optionDigest: string };
+    const product = accepted.product as typeof accepted.product & { definitionDigest: string };
+    const acceptance = { schemaVersion: 2, lines: [{ schemaVersion: 2, skuId: accepted.skuId, skuCode: facts.code,
+      skuRevisionId: accepted.skuRevisionId, publicationHead: accepted.head, typeRef: product.type,
+      netContent: facts.netContent, optionDigest: facts.optionDigest, definitionDigest: product.definitionDigest }] };
+    const receiptKey = randomUUID();
+    await transaction(store.owner, async db => {
+      await db.query("SELECT public.catalog_attach_order_acceptance($1,$2,$3,$4)", [planted, acceptance, receiptKey, { [facts.code]: 1 }]);
+      await db.query(`INSERT INTO public.commerce_order_draft_receipts(idempotency_key,request_fingerprint,order_id,response_payload)
+        VALUES($1,repeat('a',32),$2,$3)`, [receiptKey, planted, { orderDraft: { orderId: `order_${planted}`,
+        quoteSnapshot: { quote: { lines: [{ sku: facts.code, quantity: 1 }] } } } }]);
     });
     const scratch = (await store.owner.query(`INSERT INTO public.commerce_orders(status,currency_code,total_amount_minor,metadata)
       VALUES('pending_payment','XXX',0,'{"catalogAdmissionOwnerOrigin":null}') RETURNING id`)).rows[0]!.id;
@@ -1522,5 +1545,17 @@ it("appends governed draft finality in place and preserves the installed runtime
       provolatile: "i", runtime: true, public: false }]);
     await expect(store.runtime.query("SELECT public.catalog_admission_runtime_checkout('write',$1,NULL,'{}')", [randomUUID()]))
       .rejects.toMatchObject(closed);
+    const readPlanted = async () => (await store.owner.query(`SELECT o.metadata->'catalogAdmissionOwnerOrigin' AS marker,
+      o.catalog_acceptance AS acceptance, to_jsonb(r) AS receipt
+      FROM public.commerce_orders o JOIN public.commerce_order_draft_receipts r ON r.order_id=o.id WHERE o.id=$1`, [planted])).rows[0];
+    const retained = await readPlanted();
+    expect(retained).toMatchObject({ marker: { stray: true }, acceptance, receipt: { idempotency_key: receiptKey } });
+    await expect(withPlatformCatalog(cutoverPlan, root => createPostgresMigrationRunner(
+      { connectionString: store.migrator.options.connectionString! },
+      { root, installation: store.installation, poolFactory: () => store.migrator },
+    ).apply())).rejects.toThrow(
+      `catalog_origin_cutover_unproven_rows (orders=${Object.keys(cases).length + 1} receipts=0 outbox_events=0)`,
+    );
+    expect(await readPlanted()).toEqual(retained);
   } finally { await store.close(); }
 }, postgresSetupTimeoutMs);

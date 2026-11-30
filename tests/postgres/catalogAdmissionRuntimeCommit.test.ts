@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { draftEffectCounts, draftHandoff, governedCore, ownerSql, prelockDraft, productPromotion,
@@ -371,6 +372,45 @@ describe("governed origin cutover", () => {
     expect(faulted).toMatchObject({ ledger: clean.ledger, triggers: clean.triggers, routines: clean.routines });
     await editEvidence("remove");
     expect(await retainedCutoverState()).toEqual(clean);
+
+    const census = readFileSync(cutover, "utf8").split("$catalog_origin_census$;")[0] + "$catalog_origin_census$;";
+    const keyTest = " ? 'catalogAdmissionOwnerOrigin'";
+    const scanCases = [
+      [`UPDATE public.commerce_orders SET metadata='{"catalogAdmissionOwnerOrigin":null}' WHERE id=$1`,
+        orderId, guardOrder, "commerce_orders", "metadata" + keyTest + ";", "false;", "orders=1 receipts=0 outbox_events=0"],
+      [`UPDATE public.commerce_order_draft_receipts SET response_payload=response_payload || '{"catalogAdmissionOwnerOrigin":null}' WHERE order_id=$1`,
+        orderId, guardReceipt, "commerce_order_draft_receipts", "response_payload" + keyTest, "false", "orders=0 receipts=1 outbox_events=0"],
+      [`UPDATE public.commerce_order_draft_receipts SET response_payload=jsonb_set(response_payload,'{orderDraft,catalogAdmissionOwnerOrigin}','null') WHERE order_id=$1`,
+        orderId, guardReceipt, "commerce_order_draft_receipts", "(response_payload->'orderDraft')" + keyTest, "false", "orders=0 receipts=1 outbox_events=0"],
+      [`UPDATE public.outbox_events SET metadata=metadata || '{"catalogAdmissionOwnerOrigin":null}' WHERE id=$1`,
+        eventRows.rows.find(row => row.event_type === "example.order.created")!.id, null, null,
+        "AND (metadata" + keyTest, "AND (false", "orders=0 receipts=0 outbox_events=1"],
+      [`UPDATE public.outbox_events SET metadata='{"boundary":"catalog_admission_write_governed_draft"}' WHERE id=$1`,
+        eventId, null, null, "OR (event_type = 'commerce.order_draft.created' AND metadata->>'boundary' = 'catalog_admission_write_governed_draft')",
+        "OR false", "orders=0 receipts=0 outbox_events=1"],
+    ] as const;
+    for (const [edit, id, guard, relation, predicate, removed, counts] of scanCases) {
+      const db = await successor.migration.connect();
+      try {
+        await db.query("BEGIN");
+        if (guard) await db.query(`ALTER TABLE public.${relation} DISABLE TRIGGER ${guard}`);
+        expect(await db.query(edit, [id])).toMatchObject({ rowCount: 1 });
+        await db.query("SET CONSTRAINTS ALL IMMEDIATE");
+        if (guard) await db.query(`ALTER TABLE public.${relation} ENABLE TRIGGER ${guard}`);
+        await db.query("SAVEPOINT census_fault");
+        await expect(db.query(census)).rejects.toMatchObject({
+          code: "55000", message: `catalog_origin_cutover_unproven_rows (${counts})`,
+          hint: "Use the documented owner lookup to identify and review the retained rows before retrying.",
+        });
+        await db.query("ROLLBACK TO census_fault");
+        expect(census.split(predicate)).toHaveLength(2);
+        await db.query(census.replace(predicate, removed));
+      } finally {
+        await db.query("ROLLBACK");
+        db.release();
+      }
+    }
+    expect(await retainedCutoverState()).toEqual(clean);
   });
 
   it("commits stored and derived promotions through the installed guard and deferred helper", async () => {
@@ -394,7 +434,7 @@ describe("governed origin cutover", () => {
     expect(runtimeDefiner).not.toBe(darkCheckout);
     await successor.owner.query(runtimeDefiner);
     async function commitDraft(current: GovernedFixture, derived?: { id: string; digest: string },
-      fault?: { phase: "write" | "commit"; refusal: { code: string; message: string } }) {
+      fault?: { phase: "write" | "commit"; refusal: { code: string; message: string; constraint?: string } } | { phase: "rollback" }) {
       const db = await successor.runtime.connect();
       let orderId: string, at: string;
       try {
@@ -421,6 +461,7 @@ describe("governed origin cutover", () => {
         expect((await db.query(identity)).rows[0]).toEqual(before);
         expect((await db.query(markerAbsent)).rows).toEqual([{ absent: true }]);
         expect((await successor.owner.query("SELECT id FROM public.commerce_orders WHERE id=$1", [orderId])).rowCount).toBe(0);
+        if (fault?.phase === "rollback") return;
         if (fault?.phase === "commit") {
           await expect(db.query("COMMIT")).rejects.toMatchObject(fault.refusal);
           return;
@@ -439,6 +480,31 @@ describe("governed origin cutover", () => {
         .toEqual([{ off: 3, status: "reserved", event_key: `reserved:${orderId}`, same_at: true }]);
     }
 
+    const guard = await definition("public.catalog_admission_owner_origin_guard()");
+    const markerFaults = [
+      [`GRANT SELECT (order_id) ON TABLE ${marker} TO service_role`,
+        "AND NOT EXISTS (SELECT 1 FROM aclexplode(a.attacl) WHERE grantee <> owner_oid)", ""],
+      [`UPDATE ${marker} SET order_id = gen_random_uuid()`, "WHERE m.order_id = upcoming", ""],
+    ] as const;
+    const beforeMarkers = await draftEffectCounts(successor.owner);
+    for (const [fault, predicate, removed] of markerFaults) {
+      expect(guard.split(predicate)).toHaveLength(2);
+      await successor.owner.query(`CREATE FUNCTION public.fixture_change_cutover_marker() RETURNS trigger
+        LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+        BEGIN ${fault}; RETURN NEW; END $$;
+        CREATE TRIGGER a_fixture_change_cutover_marker BEFORE INSERT ON public.commerce_orders
+          FOR EACH ROW EXECUTE FUNCTION public.fixture_change_cutover_marker()`);
+      try {
+        await commitDraft(fixture, undefined, { phase: "write", refusal: immutable });
+        await successor.owner.query(guard.replace(predicate, removed));
+        await commitDraft(fixture, undefined, { phase: "rollback" });
+      } finally {
+        await successor.owner.query(guard);
+        await successor.owner.query(`DROP TRIGGER a_fixture_change_cutover_marker ON public.commerce_orders;
+          DROP FUNCTION public.fixture_change_cutover_marker()`);
+      }
+      expect(await draftEffectCounts(successor.owner)).toEqual(beforeMarkers);
+    }
     await commitDraft(fixture);
     await successor.owner.query(`UPDATE public.price_entries SET active=false,valid_to=clock_timestamp()
       WHERE price_list_id=$1 AND mode IN ('subscription','any')`, [fixture.profile.priceListId]);

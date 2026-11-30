@@ -1343,6 +1343,12 @@ constraint checks before restoring a disabled trigger to its captured mode.
 Roll back if any check or restoration fails. After committing, verify the mode
 from a second connection and retry the unchanged forward.
 
+The price readiness check recognizes a sealed, initial governed one-time
+order with a matching draft receipt, retained prices and a verified sandbox
+capture. If readiness reports `native_order_guard_unverified`, recover the
+original draft and its capture evidence before retrying. Do not edit the
+retained stamp or use another order's receipt.
+
 `absorptionCensusTables` may list qualified `public.<table>` names with unquoted
 lowercase ASCII identifiers for new
 client-referencing block tables. Each listed table must be created earlier in

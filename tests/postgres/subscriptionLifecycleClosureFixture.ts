@@ -34,14 +34,14 @@ const priorInventories = {
   "qualified-v2": "110468fa4e15f48e27a8bf2f22ccc4021d03ec0986f9cbb677643a322ae870ae",
   "qualified-admin": "67f5e319f3724f45e1136ad939b11150a07e64d79bfacf746e05c9e28de46fdf"
 } as const;
-async function prepareLifecycleCluster(profile: LifecycleProfile, label = "current") {
+async function prepareLifecycleCluster(profile: LifecycleProfile, label = "current", runtimeLogin = "lifecycle_r") {
   const container = await runPostgresContainer({ name: `lifecycle-closure-${profile}-${label}-${process.pid}`, password: "synthetic-conformance" });
   const pools: Pool[] = [];
   const pool = (connectionString: string, options?: string) => { const p = new Pool({ connectionString, options: `${options ?? ""} -c timezone=${lifecycleTimeZone}` }); pools.push(p); return p; };
   try {
     if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("Lifecycle PostgreSQL unavailable");
     const owner = pool(container.connectionString), password = randomUUID();
-    const m = "lifecycle_m", r = "lifecycle_r", s = "lifecycle_s";
+    const m = "lifecycle_m", r = runtimeLogin, s = "lifecycle_s";
     const login = (name: string) => { const url = new URL(container.connectionString); url.username = name; if (name !== "postgres") url.password = password; return url.toString(); };
     if (profile === "qualified-admin") {
       await owner.query(`CREATE ROLE ${m} LOGIN NOINHERIT NOSUPERUSER CREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
@@ -98,8 +98,8 @@ async function prepareLifecycleCluster(profile: LifecycleProfile, label = "curre
   } catch (error) { await closePostgres(container, pools); throw error; }
 }
 
-export async function prepareLifecycleMigrationPrefix(profile: LifecycleProfile, label: string) {
-  const cluster = await prepareLifecycleCluster(profile, label);
+export async function prepareLifecycleMigrationPrefix(profile: LifecycleProfile, label: string, runtimeLogin?: "starter_runtime") {
+  const cluster = await prepareLifecycleCluster(profile, label, runtimeLogin);
   return cluster.makeHandle();
 }
 
