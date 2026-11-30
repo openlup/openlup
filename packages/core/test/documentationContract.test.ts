@@ -1805,6 +1805,10 @@ describe("required-starter line", () => {
     { row: "14 path no longer in the current ownership", source: page("Edit `owned/catalogue.json`."), fails: [] },
     { row: "15 path inside a fence (R13)", source: page(fence("owned/settings-host.ts")), fails: ["add the line"] },
     { row: "15 line inside a fence (R13)", source: page(`${fence(line("1.3.0"))}\n\nEdit \`owned/settings-host.ts\`.`), fails: ["add the line"] },
+    { row: "15 unclosed backtick fence (R13)", source: page(`Edit \`owned/settings-host.ts\`.\n\n\`\`\`text\n${line("1.3.0")}`), fails: ["add the line"] },
+    { row: "15 unclosed tilde fence (R13)", source: page(`Edit \`owned/settings-host.ts\`.\n\n~~~text\n${line("1.3.0")}`), fails: ["add the line"] },
+    { row: "15 shorter closer stays open (R13)", source: page(`Edit \`owned/settings-host.ts\`.\n\n\`\`\`\`text\nx\n\`\`\`\n\n${line("1.3.0")}`), fails: ["add the line"] },
+    { row: "15 line after closed fence (R13)", source: page(`${fence("owned/settings-host.ts")}\n\n${line("1.3.0")}`), fails: [] },
   ])("T1 row $row", ({ label, fragmentPath, source, fails }) => {
     const violations = verdict(source, { label, fragmentPath });
     if (fails.length === 0) {

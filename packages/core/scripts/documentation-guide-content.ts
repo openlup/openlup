@@ -467,6 +467,30 @@ function namedStarterPaths(source: string, paths: ReadonlySet<string>): string[]
 }
 
 /**
+ * Lines outside CommonMark fenced code. A fence opens with 0-3 spaces and 3 or more backticks or tildes
+ * (a backtick fence's info string has no backtick), closes with at least as many of the same character
+ * followed only by spaces or tabs, and runs to the end of the text when it never closes.
+ */
+function linesOutsideFences(source: string): string[] {
+  const outside: string[] = [];
+  let open: { marker: string; length: number } | undefined;
+  for (const line of source.split(/\r?\n/u)) {
+    if (open) {
+      const closer = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(line)?.[1];
+      if (closer && closer[0] === open.marker && closer.length >= open.length) open = undefined;
+      continue;
+    }
+    const opener = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+    if (opener && !(opener[1]![0] === "`" && opener[2]!.includes("`"))) {
+      open = { marker: opener[1]![0]!, length: opener[1]!.length };
+      continue;
+    }
+    outside.push(line);
+  }
+  return outside;
+}
+
+/**
  * A guide page that names a starter file the baseline starter lacked carries one line naming the earliest
  * committed starter with all of them. Upgrade pages and change fragments name newer files by design.
  */
@@ -485,7 +509,7 @@ export function assertRequiredStarter(
   const { baseline, snapshots, next } = history;
   const added = namedStarterPaths(source, history.paths).filter((path) => !baseline.has(path));
   const minimum = snapshots.find(({ paths }) => added.every((path) => paths.has(path)))?.version ?? next;
-  const lines = withoutFencedCode(source).split(/\r?\n/u).filter((line) => line.startsWith("Requires starter"));
+  const lines = linesOutsideFences(source).filter((line) => line.startsWith("Requires starter"));
   const version = lines.length === 1 ? requiredStarterLine.exec(lines[0]!)?.[1] : undefined;
   const expected = `"${requiredStarterText(added.length ? minimum : "<version>")}"`;
   let problem: string;
