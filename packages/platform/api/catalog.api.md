@@ -4706,6 +4706,14 @@ export type CatalogInstalledReadiness = {
         sku: RulesSku;
         evidence: CatalogDiscoveryEvidence;
     }): readonly string[];
+    /** Check the composed checkout map for this exclusive settlement context after the transaction closes. */
+    hasTaxClassMapping?(context: {
+        priceListId: string;
+        regionCode: string;
+        currency: string;
+        amountBasis: "tax_exclusive";
+        taxClassKey: string;
+    }): boolean;
 };
 /** Read one governed page in the caller's statement snapshot.
  * @experimental
