@@ -56,16 +56,27 @@ function parseQuery(req: IncomingMessage): Record<string, string | string[] | un
   return query;
 }
 
+const FORBIDDEN_COOKIE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function safeDecodeCookieValue(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 function parseCookies(req: IncomingMessage): Record<string, string> {
   const header = req.headers.cookie;
-  if (!header) return {};
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
+  if (!header) return out;
   for (const part of header.split(";")) {
     const idx = part.indexOf("=");
     if (idx < 0) continue;
     const key = part.slice(0, idx).trim();
+    if (!key || FORBIDDEN_COOKIE_KEYS.has(key)) continue;
     const value = part.slice(idx + 1).trim();
-    if (key) out[key] = decodeURIComponent(value);
+    out[key] = safeDecodeCookieValue(value);
   }
   return out;
 }
