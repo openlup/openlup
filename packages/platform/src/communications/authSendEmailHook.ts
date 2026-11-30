@@ -78,9 +78,24 @@ function hookError(res: VercelResponse, httpCode: number, message: string): void
   json(res, httpCode, { error: { http_code: httpCode, message } });
 }
 
-async function readRawBody(req: VercelRequest): Promise<string> {
+const MAX_AUTH_SEND_EMAIL_BODY_BYTES = 256 * 1024;
+
+class AuthHookBodyTooLargeError extends Error {
+  constructor() {
+    super("Auth send-email hook body exceeds maximum size");
+    this.name = "AuthHookBodyTooLargeError";
+  }
+}
+
+async function readRawBody(req: VercelRequest, maxBytes = MAX_AUTH_SEND_EMAIL_BODY_BYTES): Promise<string> {
   const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  let totalBytes = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.byteLength;
+    if (totalBytes > maxBytes) throw new AuthHookBodyTooLargeError();
+    chunks.push(buf);
+  }
   return Buffer.concat(chunks).toString("utf8");
 }
 
@@ -218,7 +233,10 @@ export function createAuthSendEmailHookCandidate(deps: AuthSendEmailHookDeps, ho
 
     let rawBody: string;
     try { rawBody = await readRawBody(req); }
-    catch { return hookError(res, 400, "Invalid JSON payload"); }
+    catch (error) {
+      if (error instanceof AuthHookBodyTooLargeError) return hookError(res, 413, "Payload Too Large");
+      return hookError(res, 400, "Invalid JSON payload");
+    }
     const valid = await verifyStandardWebhookSignature({
       headers: {
         id: typeof req.headers["webhook-id"] === "string" ? req.headers["webhook-id"] : null,
