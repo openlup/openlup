@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertStarterCarriersAppendOnly, checkStarterCarrier, checkStarterCarriers, firstSnapshotDifference,
-  STARTER_CARRIER_ROOT } from "./starter-carrier.ts";
+  snapshotBytesDifference, STARTER_CARRIER_ROOT } from "./starter-carrier.ts";
+import { resolveDocumentationBase } from "../documentation-git.ts";
+import { assertComparisonBase } from "../oss-published-tree-check.ts";
 import { encodeStarterSnapshot, readStarterCarrierSnapshot, starterUpgradeSnapshot } from "./starter-snapshot.ts";
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -181,6 +183,46 @@ describe("snapshot --tree", () => {
     expect(readFileSync(out, "utf8")).toBe(`${bytes} `);
   });
 
+  it("S5: --out and --check compare bytes, so an invalid byte in place of a literal U+FFFD refuses", () => {
+    const fixture = sourceTree();
+    put(fixture.tree, "examples/neutral-store/lib/a.ts", "export const a = \"\uFFFD\";\n");
+    commit(fixture.tree);
+    const bytes = Buffer.from(treeSnapshot(fixture), "utf8"), replacement = Buffer.from("\uFFFD", "utf8");
+    const at = bytes.indexOf(replacement);
+    expect(at).toBeGreaterThan(-1);
+    const planted = Buffer.concat([bytes.subarray(0, at), Buffer.from([0xff]), bytes.subarray(at + replacement.length)]);
+    expect(planted.toString("utf8")).toBe(bytes.toString("utf8"));
+    const { manifest, lockfile } = inputs(fixture);
+    const out = join(fixture.work, "planted.json");
+    writeFileSync(out, planted);
+    const refused = run(["snapshot", "--tree", fixture.tree, "--manifest", manifest, "--lockfile", lockfile, "--out", out]);
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("starter_snapshot_out_exists");
+    expect(readFileSync(out).equals(planted)).toBe(true);
+    const check = run(["snapshot", "--tree", fixture.tree, "--manifest", manifest, "--lockfile", lockfile, "--check", out]);
+    expect(check.status).toBe(1);
+    expect(check.stderr).toContain("starter_snapshot_differs: encoding");
+  });
+
+  it("a managed path named __proto__ round-trips as an ordinary file and is checked", () => {
+    const store = temporary("starter-carrier-proto-");
+    const ownership = { owned: [], managed: ["__proto__", "lib/a.ts", "ownership.json"], generated: [] };
+    put(store, "ownership.json", `${JSON.stringify(ownership)}\n`);
+    put(store, "__proto__", "prototype-named file\n");
+    put(store, "lib/a.ts", "a\n");
+    const snapshot = readStarterCarrierSnapshot(store, "1.2.0");
+    expect(Object.keys(snapshot.files)).toEqual(["__proto__", "lib/a.ts", "ownership.json"]);
+    expect(Object.getOwnPropertyDescriptor(snapshot.files, "__proto__")?.value).toBe("prototype-named file\n");
+    const encoded = encodeStarterSnapshot(snapshot);
+    expect(Object.keys(JSON.parse(encoded).files)).toEqual(["__proto__", "lib/a.ts", "ownership.json"]);
+    const root = carrierRoot(within("openlup-core-v1.2.0", { "snapshot.json": encoded }));
+    expect(() => checkStarterCarrier(root, "openlup-core-v1.2.0")).not.toThrow();
+    expect(firstSnapshotDifference(encoded, encoded.replace("prototype-named file", "changed file"))).toBe("__proto__");
+    const missing = carrierRoot(within("openlup-core-v1.2.0", { "snapshot.json": encodeStarterSnapshot({ version: "1.2.0",
+      files: Object.fromEntries(Object.entries(snapshot.files).filter(([path]) => path !== "__proto__")) }) }));
+    expect(() => checkStarterCarrier(missing, "openlup-core-v1.2.0")).toThrow("starter_carrier_snapshot_incomplete");
+  });
+
   it("S7: refuses a dirty tree; core.autocrlf=true gives the bytes of false", () => {
     const fixture = sourceTree(), lf = treeSnapshot(fixture);
     git(fixture.tree, "config", "core.autocrlf", "true");
@@ -219,6 +261,52 @@ describe("H1 comparison", () => {
     expect(firstSnapshotDifference(expected, expected.replace("\"y\"", "\"z\""))).toBe("b");
     expect(firstSnapshotDifference(expected, expected.replace("1.0.0", "1.0.1"))).toBe("version");
     expect(firstSnapshotDifference(expected, `${expected} `)).toBe("encoding");
+    expect(snapshotBytesDifference(Buffer.from(expected), expected)).toBeUndefined();
+    expect(snapshotBytesDifference(Buffer.concat([Buffer.from(expected), Buffer.from([0xff])]), expected)).toBe("encoding");
+  });
+
+  // The hosted step is a shell script; run it with GitHub's bash flags and a recording node stub.
+  const workflowPath = ".github/workflows/published-tree-ci.yml";
+  function h1Step(workflow = readFileSync(join(repository, workflowPath), "utf8")) {
+    const start = workflow.indexOf("      - name: Regenerate committed starter snapshots from their tags\n");
+    expect(start).toBeGreaterThan(-1);
+    const block = workflow.slice(start), end = block.slice(1).search(/\n {6}- |\n {2}\S/u);
+    const lines = (end < 0 ? block : block.slice(0, end + 1)).split("\n");
+    const env = lines.find((line) => line.startsWith("          CARRIER_BASE_COMMIT: ")) ?? "";
+    const runAt = lines.findIndex((line) => line.startsWith("        run: "));
+    expect(runAt).toBeGreaterThan(-1);
+    const script = lines[runAt] === "        run: |"
+      ? lines.slice(runAt + 1).filter((line) => line === "" || line.startsWith("          ")).map((line) => line.slice(10)).join("\n")
+      : lines[runAt]!.slice("        run: ".length);
+    return { env, script };
+  }
+  function runStep(script: string, change: ((root: string) => void) | null, base?: string) {
+    const root = temporary("starter-carrier-h1-"), bin = temporary("starter-carrier-h1-bin-"), calls = join(bin, "calls");
+    git(root, "init", "-q", "--initial-branch=main");
+    for (const path of [`${STARTER_CARRIER_ROOT}/openlup-core-v1.2.0/snapshot.json`, "scripts/packages/starter-carrier.ts",
+      "scripts/packages/starter-snapshot.ts", workflowPath, "README.md"]) put(root, path, "before\n");
+    const before = commit(root, "base");
+    change?.(root);
+    commit(root, "head");
+    writeFileSync(join(bin, "node"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${calls}"\n`, { mode: 0o755 });
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+      { cwd: root, encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, CARRIER_BASE_COMMIT: base ?? before } });
+    expect(result.status).toBe(0);
+    return existsSync(calls) ? readFileSync(calls, "utf8").trim() : "";
+  }
+  const verify = "--experimental-strip-types scripts/packages/starter-carrier.ts verify-committed";
+  it("H1: the hosted step regenerates on carrier, tooling or workflow changes and on an unknown base", () => {
+    const { env, script } = h1Step();
+    for (const expression of ["github.event.pull_request.base.sha", "github.event.merge_group.base_sha", "github.event.before"]) expect(env).toContain(expression);
+    for (const path of [`${STARTER_CARRIER_ROOT}/openlup-core-v1.2.0/snapshot.json`, `${STARTER_CARRIER_ROOT}/openlup-core-v1.3.0/snapshot.json`,
+      "scripts/packages/starter-carrier.ts", "scripts/packages/starter-snapshot.ts", workflowPath])
+      expect(runStep(script, (root) => put(root, path, "after\n")), path).toBe(verify);
+    expect(runStep(script, (root) => put(root, "README.md", "after\n"))).toBe("");
+    for (const base of ["f".repeat(40), ""]) expect(runStep(script, null, base), `base ${JSON.stringify(base)}`).toBe(verify);
+    // Negative control: a step that only reports never regenerates, so this harness refuses it.
+    const echoed = h1Step(readFileSync(join(repository, workflowPath), "utf8")
+      .replace("node --experimental-strip-types scripts/packages/starter-carrier.ts verify-committed", "echo verify-committed")).script;
+    expect(runStep(echoed, (root) => put(root, "scripts/packages/starter-carrier.ts", "after\n"))).toBe("");
   });
 });
 
@@ -389,6 +477,22 @@ describe("append-only guard (G)", () => {
     put(root, "README.md", "x\n");
     const head = commit(root);
     expect(() => assertStarterCarriersAppendOnly(root, "0".repeat(40), head)).toThrow("starter_carrier_base_unreadable");
+  });
+  it("G13: a push compares carriers with its pre-push commit and refuses a whitespace-only change", () => {
+    const root = temporary("starter-carrier-push-");
+    git(root, "init", "-q", "--initial-branch=main");
+    put(root, `${STARTER_CARRIER_ROOT}/openlup-core-v0.43.0/manifest.json`, "{}\n");
+    put(root, `${STARTER_CARRIER_ROOT}/openlup-core-v0.43.0/package-lock.json`, "{}\n");
+    const before = commit(root, "base");
+    put(root, `${STARTER_CARRIER_ROOT}/openlup-core-v0.43.0/manifest.json`, "{ }\n");
+    const head = commit(root, "head");
+    const eventPath = join(temporary("starter-carrier-event-"), "event.json");
+    writeFileSync(eventPath, JSON.stringify({ repository: { full_name: "openlup/openlup", private: false }, before, after: head }));
+    const base = resolveDocumentationBase(root, { env: { GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: "openlup/openlup", GITHUB_EVENT_NAME: "push",
+      GITHUB_EVENT_PATH: eventPath, GITHUB_SHA: head, PATH: process.env.PATH } });
+    expect(base).toMatchObject({ base: before, provenance: "push" });
+    expect(() => assertComparisonBase(root, base, () => {})).toThrow("starter_carrier_file_changed");
+    expect(() => assertComparisonBase(root, { ...base, base: "f".repeat(40) }, () => {})).toThrow("starter_carrier_base_unreadable");
   });
   it("G12: this change's carriers are allowed over the base that held only the 0.43.0 pair", () => {
     const current = join(repository, STARTER_CARRIER_ROOT);

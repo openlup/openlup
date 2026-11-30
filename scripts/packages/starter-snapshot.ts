@@ -48,7 +48,7 @@ export function starterSnapshotPaths(ownership: unknown): string[] {
 
 /** The carrier encoding: version and files only, two-space JSON and one final newline. */
 export function encodeStarterSnapshot(snapshot: StarterCarrierSnapshot): string {
-  const files = Object.fromEntries(Object.keys(snapshot.files).sort().map((path) => [path, snapshot.files[path]!]));
+  const files = Object.fromEntries(Object.keys(snapshot.files).sort().map((path) => [path, Object.getOwnPropertyDescriptor(snapshot.files, path)!.value as string]));
   return `${JSON.stringify({ version: snapshot.version, files }, null, 2)}\n`;
 }
 
@@ -56,7 +56,7 @@ export function encodeStarterSnapshot(snapshot: StarterCarrierSnapshot): string 
 export function readStarterCarrierSnapshot(directory: string, version: string): StarterCarrierSnapshot {
   if (!STARTER_SET_VERSION.test(version)) throw new Error(`starter_snapshot_version_invalid: ${version}`);
   const ownership: unknown = JSON.parse(decodeStrictUtf8(readFileSync(join(directory, "ownership.json")), "ownership.json"));
-  const files: Record<string, string> = {};
-  for (const path of starterSnapshotPaths(ownership)) files[path] = decodeStrictUtf8(readFileSync(join(directory, path)), path);
+  // Own data properties, so a managed path named like an Object.prototype member (__proto__) stays a file.
+  const files = Object.fromEntries(starterSnapshotPaths(ownership).map((path) => [path, decodeStrictUtf8(readFileSync(join(directory, path)), path)]));
   return { version, files };
 }

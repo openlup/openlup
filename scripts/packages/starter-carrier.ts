@@ -189,6 +189,14 @@ export function firstSnapshotDifference(expected: string, actual: string): strin
   return files.find((path) => left.files?.[path] !== right.files?.[path]) ?? "encoding";
 }
 
+/** Compares committed bytes with a generated snapshot: equal bytes only; otherwise the first difference, or "encoding" for bytes that are not UTF-8. */
+export function snapshotBytesDifference(committed: Uint8Array, generated: string): string | undefined {
+  if (Buffer.from(committed).equals(Buffer.from(generated, "utf8"))) return undefined;
+  let text: string;
+  try { text = decodeStrictUtf8(committed, SNAPSHOT); } catch { return "encoding"; }
+  return firstSnapshotDifference(text, generated) ?? "encoding";
+}
+
 const git = (cwd: string, args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 }).trim();
 
 /** Archives one revision with line-ending conversion pinned off, so the bytes do not depend on local Git settings. */
@@ -291,7 +299,7 @@ function writeOrCheck(snapshot: string, options: Map<string, string>): void {
   const out = options.get("--out"), check = options.get("--check");
   if (out !== undefined) {
     if (existsSync(out)) {
-      if (readFileSync(out, "utf8") !== snapshot) refuse("starter_snapshot_out_exists", out, "an existing snapshot is never replaced with different bytes",
+      if (!readFileSync(out).equals(Buffer.from(snapshot, "utf8"))) refuse("starter_snapshot_out_exists", out, "an existing snapshot is never replaced with different bytes",
         "compare with --check, or choose another path", `${COMMAND} snapshot … --check ${out}`);
       process.stdout.write(`${out}: unchanged\n`);
       return;
@@ -301,8 +309,7 @@ function writeOrCheck(snapshot: string, options: Map<string, string>): void {
     process.stdout.write(`${out}: ${Buffer.byteLength(snapshot)} bytes, sha256 ${createHash("sha256").update(snapshot).digest("hex")}\n`);
     return;
   }
-  const committed = existsSync(check!) ? readFileSync(check!, "utf8") : undefined;
-  const difference = committed === undefined ? "missing" : firstSnapshotDifference(committed, snapshot);
+  const difference = existsSync(check!) ? snapshotBytesDifference(readFileSync(check!), snapshot) : "missing";
   if (difference !== undefined) refuse("starter_snapshot_differs", difference, `${check} is not the snapshot of this extraction`,
     "regenerate the snapshot in the change that alters managed starter files", `${COMMAND} snapshot … --check ${check}`);
   process.stdout.write(`${check}: matches\n`);
@@ -314,11 +321,11 @@ export function verifyCommittedSnapshots(repository: string, log: (line: string)
   if (names.length === 0) refuse("starter_carrier_snapshot_missing", STARTER_CARRIER_ROOT, "there is no committed carrier to verify", "restore the carriers", `${COMMAND} verify-committed`);
   const failures: string[] = [];
   for (const name of names) {
-    const committed = readFileSync(join(repository, STARTER_CARRIER_ROOT, name, SNAPSHOT), "utf8");
-    const difference = firstSnapshotDifference(committed, snapshotFromTag(repository, name));
-    const middle = Math.floor(committed.length / 2);
-    const edited = `${committed.slice(0, middle)}${committed[middle] === "a" ? "b" : "a"}${committed.slice(middle + 1)}`;
-    const control = firstSnapshotDifference(committed, edited) ?? firstSnapshotDifference(edited, committed);
+    const committed = readFileSync(join(repository, STARTER_CARRIER_ROOT, name, SNAPSHOT));
+    const difference = snapshotBytesDifference(committed, snapshotFromTag(repository, name));
+    const edited = Buffer.from(committed), middle = Math.floor(edited.length / 2);
+    edited[middle] = edited[middle] === 0x61 ? 0x62 : 0x61;
+    const control = snapshotBytesDifference(edited, decodeStrictUtf8(committed, SNAPSHOT));
     if (difference !== undefined) failures.push(`${name}: differs at ${difference}`);
     if (control === undefined) failures.push(`${name}: the one-byte control was not refused`);
     log(`${name}: ${difference === undefined ? "matches its tag" : `differs at ${difference}`}; one-byte control refused at ${control ?? "nothing"}`);
