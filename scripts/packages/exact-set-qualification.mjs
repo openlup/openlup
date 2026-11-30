@@ -13,11 +13,67 @@ import { needsStarterCareUpgrade, previousPublishedSet, proveDistributionCliCons
 import { assertInstalledPackages, isolatedConsumerEnv, readCurrentPackManifest } from './pack-manifest-input.ts';
 import { parsePackagesConfig } from './package-manifest-policy.ts';
 import { generateExactSetReleaseBom } from './generate-release-bom.ts';
+import { snapshotBytesDifference, STARTER_CARRIER_ROOT } from './starter-carrier.ts';
+import { encodeStarterSnapshot, readStarterCarrierSnapshot } from './starter-snapshot.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const refuse = detail => { throw new Error(`exact-set-qualification: ${detail}`); };
+
+/** A carrier refusal names its code, what was observed, the cause, the fix and the recheck. */
+const refuseCarrier = (code, observed, cause, fix, recheck) => {
+  throw new Error(`${code}: ${observed}\n  observed: ${observed}\n  cause: ${cause}\n  fix: ${fix}\n  recheck: ${recheck}`);
+};
+const carrierSnapshotPath = version => `${STARTER_CARRIER_ROOT}/openlup-core-v${version}/snapshot.json`;
+const SNAPSHOT_FIX = 'node --experimental-strip-types scripts/packages/starter-carrier.ts snapshot --tree';
+
+/**
+ * Before release approval, the target's committed snapshot must equal the managed files of its
+ * candidate extraction. A late managed-file change without a refreshed snapshot refuses here.
+ */
+export function assertCandidateStarterSnapshot(source, application, version, generatedOutput = undefined) {
+  const relative = carrierSnapshotPath(version), committed = join(source, relative);
+  const generated = encodeStarterSnapshot(readStarterCarrierSnapshot(application, version));
+  const present = existsSync(committed);
+  const difference = present ? snapshotBytesDifference(readFileSync(committed), generated) : undefined;
+  if (present && difference === undefined) return;
+  // A refused run keeps this extraction's snapshot beside its receipt for comparison.
+  if (generatedOutput) writeFileSync(generatedOutput, generated);
+  const fix = `produce ${relative} in the release preparation pull request with ${SNAPSHOT_FIX}`
+    + (generatedOutput ? `; this extraction's snapshot is at ${generatedOutput}` : '');
+  if (!present) refuseCarrier('starter_carrier_snapshot_missing', relative,
+    'every release set commits the snapshot of its starter before release approval', fix, 'dispatch the set again');
+  refuseCarrier('starter_snapshot_differs', `${relative} differs at ${difference}`,
+    'the committed snapshot is not the candidate extraction of this target; a managed starter file changed after it was produced', fix, 'dispatch the set again');
+}
+
+/**
+ * Keeps the qualified manifest, lock and snapshot of a released extraction as one carrier directory.
+ * The snapshot must equal the one committed at the tag. A tag that predates its carrier has none:
+ * its comparison with the default branch's backfilled snapshot is recorded, not enforced, because
+ * that snapshot came from the tag's own extractor and this extraction uses the trusted one.
+ */
+export function retainStarterCarrier(receipt, { application, source, input }, output, defaultBranch = root) {
+  const relative = carrierSnapshotPath(receipt.setVersion);
+  const snapshot = encodeStarterSnapshot(readStarterCarrierSnapshot(application, receipt.setVersion));
+  const atTag = join(source, relative), backfilled = join(defaultBranch, relative);
+  const committedSnapshot = existsSync(atTag) ? 'tag' : existsSync(backfilled) ? 'default-branch' : 'none';
+  const difference = committedSnapshot === 'none' ? undefined
+    : snapshotBytesDifference(readFileSync(committedSnapshot === 'tag' ? atTag : backfilled), snapshot);
+  if (committedSnapshot === 'tag' && difference !== undefined) refuseCarrier('starter_snapshot_differs', `${receipt.tag}:${relative} differs at ${difference}`,
+    'the released extraction is not the snapshot committed at the tag', 'investigate the tag and the extractor; committed carriers never change',
+    'dispatch the qualification again for this tag');
+  const manifest = readFileSync(join(input, 'manifest.json')), lock = readFileSync(join(input, 'package-lock.json'));
+  const directory = join(output, receipt.tag);
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, 'manifest.json'), manifest);
+  writeFileSync(join(directory, 'package-lock.json'), lock);
+  writeFileSync(join(directory, 'snapshot.json'), snapshot);
+  receipt.starterCarrier = { directory: `${STARTER_CARRIER_ROOT}/${receipt.tag}`, committedSnapshot,
+    ...(difference === undefined ? {} : { differsAt: difference }),
+    snapshotSha256: sha256(snapshot), manifestSha256: sha256(manifest), lockfileSha256: sha256(lock) };
+}
 
 /**
  * Required dependencies remain explicit inputs even when npm will refuse their platform.
@@ -503,6 +559,13 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
     if (!candidateManifest && env.OPENLUP_REGISTRY_READY !== undefined && env.OPENLUP_REGISTRY_READY !== 'true') refuse('published set not visible on npm');
     assert.equal(process.version, 'v24.21.0');
     assert.equal(run('npm', ['--version']).trim(), '11.19.0');
+    if (upgrade && candidateManifest) {
+      // The committed snapshot is compared with a candidate extraction without provider qualification, before any upgrade proof.
+      const directory = join(temporary, 'snapshot'); mkdirSync(directory);
+      const target = prepareReleasedStarter(qualificationReceipt(tag, expectedCommit), directory, run, candidateManifest, false);
+      assertCandidateStarterSnapshot(target.source, target.application, receipt.setVersion, resolve(receiptPath + '.snapshot.json'));
+      rmSync(directory, { recursive: true, force: true });
+    }
     if (upgrade) {
       const versions = json(join(root, 'config/openlup-packages.json')).packages.filter(p => p.publish)
         .map(p => JSON.parse(run('npm', ['view', p.name, 'versions', '--json'])));
@@ -545,6 +608,8 @@ export function qualifyReleasedSet(tag, expectedCommit, receiptPath, upgrade = f
       pair.result = 'PASS';
     } else {
       const input = prepareReleasedStarter(receipt, temporary, run);
+      // Snapshot the managed files before the consumer proof runs in the application.
+      if (receipt.extraction?.mode === 'released') retainStarterCarrier(receipt, { ...input, input: join(temporary, 'input') }, resolve(receiptPath + '.starter-carrier'));
       proveReleasedStarter(receipt, input, run, environment);
       const extracted = input.application;
       receipt.postgresImage = imageReference(readCiImage('install-proof-postgres'));

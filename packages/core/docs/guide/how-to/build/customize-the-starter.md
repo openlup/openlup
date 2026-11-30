@@ -8,9 +8,15 @@ change reaches its structure or workflow.
 
 ## Prepare the application
 
-Start from the 1.1.0 demo store (`openlup/demo-store` on GitHub) or use
-release-matched starter inputs when available. The starter is separate
-application source that you can customize in your own repository.
+Start from the 1.1.0 demo store (`openlup/demo-store` on GitHub) or from your
+release's starter carrier,
+`examples/neutral-store/release-inputs/openlup-core-v<version>/` on the default
+branch. Extract from a carrier only once it holds `manifest.json` and
+`package-lock.json` beside `snapshot.json`; that pair is added after the
+release is published and never changes once added. Extraction and `npm ci`
+verify it, as [adopting from npm](../../start/adopt-from-npm.md#select-the-packages)
+describes. The starter is separate application source that you can customize
+in your own repository.
 
 The database-login, project-record, and lifecycle settings steps in this
 guide apply to starters extracted from this release or later. For the 1.1.0

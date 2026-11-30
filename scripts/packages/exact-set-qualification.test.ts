@@ -1,0 +1,148 @@
+// The starter carrier of a release set: the candidate snapshot check before approval and the released carrier artifact.
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { assertCandidateStarterSnapshot, qualificationReceipt, retainStarterCarrier } from "./exact-set-qualification.mjs";
+import { encodeStarterSnapshot } from "./starter-snapshot.ts";
+
+const CARRIERS = "examples/neutral-store/release-inputs";
+const version = "1.5.0", tag = `openlup-core-v${version}`, commit = "c".repeat(40);
+const sha256 = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+const ownership = `${JSON.stringify({ owned: ["owned/store.config.ts"], managed: ["lifecycle.mjs", "ownership.json", "server/app.ts", "server/generated.ts"], generated: ["server/generated.ts"] }, null, 2)}\n`;
+const managed = { "lifecycle.mjs": "// Managed by OpenLup.\nexport {};\n", "server/app.ts": "// Managed by OpenLup.\nexport const app = 1;\n" };
+const snapshotOf = (files: Record<string, string>) => encodeStarterSnapshot({ version, files: { ...files, "ownership.json": ownership } });
+
+const directories: string[] = [];
+afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
+
+function write(base: string, path: string, text: string | Buffer) {
+  mkdirSync(dirname(join(base, path)), { recursive: true });
+  writeFileSync(join(base, path), text);
+}
+
+/** An extracted application, the archived source at the target and the extraction inputs beside it. */
+function fixture({ committed, defaultBranch }: { committed?: string; defaultBranch?: string } = {}) {
+  const directory = mkdtempSync(join(tmpdir(), "openlup-carrier-qualification-"));
+  directories.push(directory);
+  const application = join(directory, "application"), source = join(directory, "source"), input = join(directory, "input");
+  const branch = join(directory, "default-branch"), output = join(directory, "starter-carrier");
+  write(application, "ownership.json", ownership);
+  write(application, "owned/store.config.ts", "export default {};\n");
+  write(application, "server/generated.ts", "// generated\n");
+  for (const [path, text] of Object.entries(managed)) write(application, path, text);
+  mkdirSync(join(source, CARRIERS), { recursive: true });
+  if (committed !== undefined) write(source, `${CARRIERS}/${tag}/snapshot.json`, committed);
+  mkdirSync(join(branch, CARRIERS), { recursive: true });
+  if (defaultBranch !== undefined) write(branch, `${CARRIERS}/${tag}/snapshot.json`, defaultBranch);
+  const manifest = JSON.stringify({ schemaVersion: 2, commit, packages: [{ name: "@openlup/core", version, integrity: `sha512-${"A".repeat(86)}==` }] });
+  const lock = `${JSON.stringify({ name: "store", lockfileVersion: 3, packages: { "": { name: "store" } } }, null, 2)}\n`;
+  write(input, "manifest.json", manifest);
+  write(input, "package-lock.json", lock);
+  return { application, source, input, branch, output, manifest, lock };
+}
+
+/** Every refusal names its code, what was observed, the cause, the fix and the recheck. */
+function refusal(action: () => unknown): string {
+  try { action(); } catch (error) { return (error as Error).message; }
+  throw new Error("expected a refusal");
+}
+const expectActionable = (message: string, code: string) => {
+  expect(message.startsWith(`${code}: `)).toBe(true);
+  for (const field of ["observed", "cause", "fix", "recheck"]) expect(message).toMatch(new RegExp(`\\n {2}${field}: \\S`, "u"));
+};
+
+describe("the candidate starter snapshot check before release approval", () => {
+  it("passes when the committed snapshot is the candidate extraction's managed files", () => {
+    const { application, source } = fixture({ committed: snapshotOf(managed) });
+    expect(() => assertCandidateStarterSnapshot(source, application, version)).not.toThrow();
+  });
+
+  it("refuses a target without its committed snapshot, before any tag", () => {
+    const { application, source } = fixture();
+    const message = refusal(() => assertCandidateStarterSnapshot(source, application, version));
+    expectActionable(message, "starter_carrier_snapshot_missing");
+    expect(message).toContain(`${CARRIERS}/${tag}/snapshot.json`);
+    expect(message).toContain("release preparation pull request");
+    expect(message).toContain("starter-carrier.ts snapshot --tree");
+    expect(message).toContain("recheck: dispatch the set again");
+  });
+
+  it("refuses a committed snapshot that a later managed-file change made stale, naming the first difference", () => {
+    const { application, source } = fixture({ committed: snapshotOf({ ...managed, "server/app.ts": "// Managed by OpenLup.\nexport const app = 0;\n" }) });
+    const message = refusal(() => assertCandidateStarterSnapshot(source, application, version));
+    expectActionable(message, "starter_snapshot_differs");
+    expect(message).toContain("differs at server/app.ts");
+    expect(message).toContain("recheck: dispatch the set again");
+  });
+
+  it("keeps a refused run's extraction snapshot beside its receipt, and writes nothing when the snapshot matches", () => {
+    const stale = fixture({ committed: snapshotOf({}) });
+    const kept = join(dirname(stale.source), "receipt.json.snapshot.json");
+    expect(refusal(() => assertCandidateStarterSnapshot(stale.source, stale.application, version, kept))).toContain(`this extraction's snapshot is at ${kept}`);
+    expect(readFileSync(kept, "utf8")).toBe(snapshotOf(managed));
+    const matching = fixture({ committed: snapshotOf(managed) });
+    const unused = join(dirname(matching.source), "receipt.json.snapshot.json");
+    assertCandidateStarterSnapshot(matching.source, matching.application, version, unused);
+    expect(existsSync(unused)).toBe(false);
+  });
+
+  it("refuses the same content in another encoding and a snapshot of another version", () => {
+    const committed = snapshotOf(managed);
+    const { application, source } = fixture({ committed: committed.replace(/\n$/u, "") });
+    expectActionable(refusal(() => assertCandidateStarterSnapshot(source, application, version)), "starter_snapshot_differs");
+    const other = fixture({ committed: committed.replace(`"version": "${version}"`, '"version": "1.4.0"') });
+    expect(refusal(() => assertCandidateStarterSnapshot(other.source, other.application, version))).toContain("differs at version");
+  });
+});
+
+describe("the released starter carrier artifact", () => {
+  const receipt = () => qualificationReceipt(tag, commit, { image: "fixture" });
+
+  it("holds the qualified manifest, lock and snapshot under the carrier directory name, equal to the tag's committed snapshot", () => {
+    const snapshot = snapshotOf(managed);
+    const { application, source, input, branch, output, manifest, lock } = fixture({ committed: snapshot, defaultBranch: "not compared when the tag holds a snapshot" });
+    const qualified = receipt();
+    retainStarterCarrier(qualified, { application, source, input }, output, branch);
+    expect(readdirSync(output)).toEqual([tag]);
+    expect(readdirSync(join(output, tag)).sort()).toEqual(["manifest.json", "package-lock.json", "snapshot.json"]);
+    expect(readFileSync(join(output, tag, "manifest.json"), "utf8")).toBe(manifest);
+    expect(readFileSync(join(output, tag, "package-lock.json"), "utf8")).toBe(lock);
+    expect(readFileSync(join(output, tag, "snapshot.json"), "utf8")).toBe(snapshot);
+    expect(qualified.starterCarrier).toEqual({ directory: `${CARRIERS}/${tag}`, committedSnapshot: "tag",
+      snapshotSha256: sha256(snapshot), manifestSha256: sha256(manifest), lockfileSha256: sha256(lock) });
+  });
+
+  it("refuses when the released extraction differs from the snapshot committed at the tag, and writes no artifact", () => {
+    const { application, source, input, branch, output } = fixture({ committed: snapshotOf({ ...managed, "lifecycle.mjs": "// edited\n" }) });
+    const qualified = receipt();
+    const message = refusal(() => retainStarterCarrier(qualified, { application, source, input }, output, branch));
+    expectActionable(message, "starter_snapshot_differs");
+    expect(message).toContain("differs at lifecycle.mjs");
+    expect(message).toContain(`${tag}:${CARRIERS}/${tag}/snapshot.json`);
+    expect(existsSync(output)).toBe(false);
+    expect(qualified.starterCarrier).toBeUndefined();
+  });
+
+  it("records, without enforcing, how a tag that predates its carrier compares with the default branch's backfilled snapshot", () => {
+    const snapshot = snapshotOf(managed);
+    const backfilled = fixture({ defaultBranch: snapshot });
+    const qualified = receipt();
+    retainStarterCarrier(qualified, backfilled, backfilled.output, backfilled.branch);
+    expect(qualified.starterCarrier).toMatchObject({ committedSnapshot: "default-branch", snapshotSha256: sha256(snapshot) });
+    expect(qualified.starterCarrier).not.toHaveProperty("differsAt");
+    const stale = fixture({ defaultBranch: snapshotOf({ ...managed, "server/app.ts": "// other\n" }) });
+    const recorded = receipt();
+    retainStarterCarrier(recorded, stale, stale.output, stale.branch);
+    expect(recorded.starterCarrier).toMatchObject({ committedSnapshot: "default-branch", differsAt: "server/app.ts" });
+  });
+
+  it("records a historical tag with no committed snapshot anywhere instead of refusing it", () => {
+    const { application, source, input, branch, output } = fixture();
+    const qualified = receipt();
+    retainStarterCarrier(qualified, { application, source, input }, output, branch);
+    expect(qualified.starterCarrier).toMatchObject({ committedSnapshot: "none", snapshotSha256: sha256(snapshotOf(managed)) });
+    expect(readFileSync(join(output, tag, "snapshot.json"), "utf8")).toBe(snapshotOf(managed));
+  });
+});

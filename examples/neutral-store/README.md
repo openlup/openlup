@@ -5,8 +5,8 @@ from its npm workspaces. It combines public package entries with application-own
 configuration, browser pages and a local demonstration host.
 
 Start your application from the [1.1.0 demo store](https://github.com/openlup/demo-store)
-or use [release-matched starter inputs](../../docs/platform/DISTRIBUTION_EVIDENCE.md#released-starter-inputs)
-when available.
+or from your release's [starter carrier](../../docs/platform/DISTRIBUTION_EVIDENCE.md#released-starter-inputs)
+once its manifest and lock are added.
 This starter application includes both one-time and subscription purchases.
 
 Read the [guide](../../packages/core/docs/guide/README.md), follow the small
@@ -118,8 +118,14 @@ account to reconcile it. Run the command again only for a new qualification.
 ## Start from an exact source archive
 
 Start from the [1.1.0 demo store](https://github.com/openlup/demo-store) or use
-the starter inputs that match your selected release when available. The recipe
-below is historical. It selects `openlup-core-v0.43.0`, source commit
+the starter carrier of your selected release:
+`release-inputs/openlup-core-v<version>/` beside this README on the default
+branch. Its `manifest.json` and `package-lock.json` are added after the release
+is published and never change once added; a directory that holds only
+`snapshot.json` cannot be extracted. Fetch them from that default-branch path
+or from the input commit named in the next release's upgrade page or in the
+recipe below; never use a regenerated lock. The recipe below is historical. It
+selects `openlup-core-v0.43.0`, source commit
 `6facc3e72441ade5813397f65ac7edbe34fd1d0f`, and input commit
 `87dadb251b27b72a18718b08ac39951dd4f1fdd0`. The exact
 [manifest](https://github.com/openlup/openlup/blob/87dadb251b27b72a18718b08ac39951dd4f1fdd0/examples/neutral-store/release-inputs/openlup-core-v0.43.0/manifest.json)

@@ -235,6 +235,15 @@ jobs:
             ${{ runner.temp }}/exact-set-qualification.json
           if-no-files-found: error
           retention-days: 1
+      # Only a completed qualification hands over its manifest, lock and snapshot; an ordinary
+      # contribution commits them under examples/neutral-store/release-inputs/<tag>/.
+      - name: Retain the qualified starter carrier
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: starter-carrier
+          path: ${{ runner.temp }}/exact-set-qualification.json.starter-carrier/
+          if-no-files-found: error
+          retention-days: 90
       - name: Seal an incomplete qualification receipt
         if: always()
         env:
