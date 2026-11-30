@@ -1,8 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { readPostgresCatalogActivationReadiness, readPostgresCatalogMembershipPage, type CatalogInstalledReadiness } from "../../src/catalog/index.js";
 import type { CatalogProductTypeDefinition } from "../../src/catalog/contracts/index.js";
-import { planQuote } from "../../src/tax/stripe/plan.js";
-import { fixture as taxQuoteFixture } from "../tax/stripe/fixtures.js";
+import { localRateTable, makeTaxQuoteRequest } from "../../src/tax/index.js";
+import { localInput, localOptions } from "../tax/fixtures.js";
 
 const input = { offerVersion: "test:offer", limit: 1 };
 const digest = "a".repeat(64);
@@ -320,22 +320,24 @@ it("checks the composed map only after certified class evidence and preserves ca
 });
 
 it("composes readiness and checkout with the same tax class map", async () => {
-  const { input: quote, marketPack } = taxQuoteFixture();
+  const quote = localInput(), marketPack = localOptions();
+  let rules = marketPack.rules;
   const taxClassKey = quote.lines[0]!.taxClass;
   const priceContext = { priceListId: productId, regionCode: "XX", currency: marketPack.currency, amountBasis: "tax_exclusive" as const };
   const payload = batch([{ ...subject, taxClassKey }, absentItem]);
   const { lane } = owner({ ...payload, value: { ...payload.value, priceContext } });
   const resolve = () => ({ ...definition, taxClass: taxClassKey });
   const read = () => readPostgresCatalogActivationReadiness(lane, { registry: { resolve }, assess: () => [],
-    hasTaxClassMapping: context => context.priceListId === priceContext.priceListId && context.regionCode === "XX"
-      && context.currency === marketPack.currency && /^txcd_[0-9]+$/u.test(marketPack.taxCodes[context.taxClassKey] ?? ""),
+    hasTaxClassMapping: context => context.priceListId === priceContext.priceListId && context.regionCode === priceContext.regionCode
+      && context.currency === marketPack.currency && rules.some(rule => rule.taxClass === context.taxClassKey),
   }, readiness);
+  const checkout = () => localRateTable({ ...marketPack, rules }).quote(makeTaxQuoteRequest("shared-class-map", quote));
   expect(await read()).toMatchObject({ items: [{ ready: true }, readyItems[1]] });
-  expect(planQuote(quote, marketPack).components[0]?.code).toBe(marketPack.taxCodes[taxClassKey]);
-  marketPack.taxCodes = { "delivery-a": marketPack.taxCodes["delivery-a"]! };
-  expect(() => planQuote(quote, marketPack)).toThrow("The frozen class has no provider code");
+  expect(await checkout()).toMatchObject({ kind: "final" });
+  rules = rules.filter(rule => rule.taxClass !== taxClassKey);
+  expect(await checkout()).toMatchObject({ kind: "refused", code: "tax_rule_missing" });
   expect(await read()).toMatchObject({ items: [{ reasons: ["catalog_publication_price_class_map_mismatch"] }, readyItems[1]] });
-  marketPack.taxCodes = { ...marketPack.taxCodes, [taxClassKey]: "txcd_101" };
+  rules = marketPack.rules;
   expect(await read()).toMatchObject({ items: [{ ready: true }, readyItems[1]] });
-  expect(planQuote(quote, marketPack).components[0]?.code).toBe("txcd_101");
+  expect(await checkout()).toMatchObject({ kind: "final" });
 });
