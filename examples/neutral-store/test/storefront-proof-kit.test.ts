@@ -200,7 +200,7 @@ function scenario(id: string, outcomes: string[], control: StorefrontScenario['c
   return {
     id, title: id, purchaseMode: 'one_time', requires: { outcomes }, budget: { creates: 2 },
     text: { stimulus: 's', safety: 's', progress: 'p', control: 'c' },
-    steps: [{ kind: 'arrange' }, { kind: 'act', action: 'place_order' }],
+    steps: [{ kind: 'arrange' }, { kind: 'act', action: 'place_order', submitsCreate: true }],
     safety: {}, control: { kind: control, negates: control === 'none' ? null : 'awaiting_payment' },
   };
 }
