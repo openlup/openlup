@@ -661,7 +661,7 @@ test('K12b: the payment-status page renders its three simulate groups into one s
   const groups = [
     { operation: 'checkout.recoverySimulate', branch: 'const showStarted' },
     { operation: 'checkout.paymentSimulate', branch: "['dispatched','indeterminate'].includes(String(value.state))" },
-    { operation: 'payment.simulate', branch: 'showState(storefrontAnchor.state.awaiting_payment' },
+    { operation: 'payment.simulate', branch: ': storefrontAnchor.state.awaiting_payment, el(' },
   ];
   for (const group of groups) {
     const at = page.indexOf(`operation: '${group.operation}'`);
