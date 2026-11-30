@@ -2180,6 +2180,15 @@ for (const locale of market.locales) {
     await expect(stateLine(page)).toContainText(checkoutStateCopy.awaiting_authority[locale]);
     await expect(page.locator('main [data-starter-sandbox-outcome]')).toHaveCount(0);
     expect(await attemptRows(f.orderRef)).toBe(1);
+    // The page reads the status again through its re-read: over a gap the wait stays, still with no control to start another.
+    await page.waitForTimeout(4_000 + 1_000);
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
+    await expect(page.locator('main [data-starter-sandbox-outcome]')).toHaveCount(0);
+    // The attempt settles elsewhere, with the buyer's token: the page shows paid through its own re-read.
+    const attemptRef = (await owner.query('SELECT a.id::text AS id FROM public.payment_simulator_attempts a JOIN public.commerce_settlement_intents i ON i.id=a.settlement_intent_id WHERE i.order_id=$1', [f.orderRef])).rows[0].id as string;
+    expect((await call(page, 'checkout.paymentSimulate', { orderRef: f.orderRef, token: f.token, attemptRef, outcome: 'captured' })).ok).toBe(true);
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.paid, { timeout: 10_000 });
+    expect(await attemptRows(f.orderRef)).toBe(1);
   });
 }
 

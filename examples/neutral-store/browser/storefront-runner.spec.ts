@@ -64,6 +64,32 @@ test.beforeAll(async ({ baseURL, browser }, info) => {
 });
 test.afterAll(async () => { await observer?.close(); observer = undefined; });
 
+/**
+ * A harness check of the late answer against this database, before its first settle: inside a transaction that is
+ * rolled back, the subject also owns an order without a settlement intent, and the late answer refuses before any request.
+ */
+async function lateAnswerRefusesAnotherOrder(subject: string, credential: () => Promise<unknown>): Promise<void> {
+  const client = new pg.Client({ connectionString: material.ownerUrl });
+  await client.connect();
+  try {
+    await client.query('BEGIN');
+    const other = await client.query('INSERT INTO public.commerce_orders (client_id) SELECT c.id FROM public.clients c WHERE lower(c.email) = lower($1::text) RETURNING id', [subject]);
+    expect(other.rowCount, 'one other order for the subject').toBe(1);
+    const posts: string[] = [];
+    const lateAnswer = createStarterLateAnswer({
+      request: { async post(url) { posts.push(url); throw new Error('starter_storefront_late_answer_request_unexpected'); } },
+      baseURL: material.baseURL, ownerUrl: material.ownerUrl, credential,
+      query: async (text, values) => ({ rows: (await client.query(text, [...values])).rows as Record<string, unknown>[] }),
+    });
+    const refused = await lateAnswer(subject).then(() => null, (error: unknown) => error as Record<string, unknown>);
+    expect(refused?.code, 'the late answer refuses a subject that owns another order').toBe('starter_storefront_late_answer_subject');
+    expect(posts).toEqual([]);
+  } finally {
+    await client.query('ROLLBACK').catch(() => undefined);
+    await client.end();
+  }
+}
+
 for (const scenario of storefrontScenarios) {
   for (const width of declaredWidths()) {
     test(`storefront proof ${scenario.id} at ${String(width)}`, async ({ page }, info) => {
@@ -72,14 +98,19 @@ for (const scenario of storefrontScenarios) {
       await page.setViewportSize({ width, height: 900 });
       const handle = createPageHandle(page, { origin: material.baseURL });
       const runId = randomUUID();
+      const credential = () => page.evaluate(key => JSON.parse(sessionStorage.getItem(key) ?? 'null') as unknown, purchaseRecordKey(proof.configuration));
+      const lateAnswer = createStarterLateAnswer({ request: page.request, baseURL: material.baseURL, ownerUrl: material.ownerUrl, credential });
+      let lateAnswerChecked = false;
       const result = await runStorefrontScenario({
         scenario, profile: proof.configuration, width, page: handle, observer: observer!.observer, tier: 'postgres_sandbox',
         commands: starterStorefrontCommands, proofFile: proof.proofFile, build: identity.build, harness: identity.harness,
         runId, clock: { now: () => Date.now() },
         outcomes: createStarterOutcomeDriver(handle, { timeoutMs: 10_000, counter: page,
           // The late answer settles the pending attempt over HTTP with the buyer's token from the page's purchase record.
-          lateAnswer: createStarterLateAnswer({ request: page.request, baseURL: material.baseURL, ownerUrl: material.ownerUrl,
-            credential: () => page.evaluate(key => JSON.parse(sessionStorage.getItem(key) ?? 'null') as unknown, purchaseRecordKey(proof.configuration)) }) }),
+          lateAnswer: async subject => {
+            if (!lateAnswerChecked) { lateAnswerChecked = true; await lateAnswerRefusesAnotherOrder(subject, credential); }
+            await lateAnswer(subject);
+          } }),
       });
       if (result.kind !== 'verdict') throw new Error('starter_storefront_run_stopped');
       const { verdict } = result;

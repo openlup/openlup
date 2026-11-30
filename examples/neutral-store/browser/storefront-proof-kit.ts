@@ -233,11 +233,14 @@ export type LateAnswerRequest = {
 /** A read-only query over the owner database; the default opens one session over `ownerUrl` per call. */
 export type LateAnswerQuery = (text: string, values: readonly unknown[]) => Promise<{ rows: readonly Record<string, unknown>[] }>;
 
-/** Every sandbox order of the subject with each of its sandbox payment attempts; an order without one has a null attempt. */
-const lateAnswerSubjectSql = `SELECT o.id::text AS order_ref, a.id::text AS attempt_ref
+/**
+ * Every order the subject owns, with each of its sandbox settlement intents and each of their payment attempts: an order
+ * without a sandbox intent has a null intent, and an intent without an attempt a null attempt.
+ */
+const lateAnswerSubjectSql = `SELECT o.id::text AS order_ref, i.id::text AS intent_ref, a.id::text AS attempt_ref
   FROM public.commerce_orders o
   JOIN public.clients c ON c.id = o.client_id
-  JOIN public.commerce_settlement_intents i ON i.order_id = o.id AND i.channel_key = 'sandbox'
+  LEFT JOIN public.commerce_settlement_intents i ON i.order_id = o.id AND i.channel_key = 'sandbox'
   LEFT JOIN public.payment_simulator_attempts a ON a.settlement_intent_id = i.id
   WHERE lower(c.email) = lower($1::text)`;
 
@@ -258,10 +261,10 @@ function ownerQuery(ownerUrl: string): LateAnswerQuery {
 
 /**
  * The driver's late answer: test harness code that settles the subject's pending attempt through the existing
- * `checkout.paymentSimulate`, exactly as a client would. It finds the subject's single sandbox order and that order's
- * single attempt through the owner database, takes the buyer's recovery token from the record the payment-status page
+ * `checkout.paymentSimulate`, exactly as a client would. It finds the subject's single order, which must have a sandbox
+ * intent, and that order's single attempt through the owner database, takes the buyer's recovery token from the record the payment-status page
  * reads (`credential` returns it), and posts the capture with the configured origin, the starter request header and a
- * fresh idempotency key. Anything other than one order with one attempt, or a record for another order, refuses
+ * fresh idempotency key. Anything other than one owned order with one attempt, or a record for another order, refuses
  * before any request; a refused settle fails with the operation's code.
  */
 export function createStarterLateAnswer(options: {
@@ -276,16 +279,17 @@ export function createStarterLateAnswer(options: {
   return async subject => {
     const { rows } = await query(lateAnswerSubjectSql, [subject]);
     const orders = [...new Set(rows.map(row => row.order_ref))];
+    const sandboxOrders = [...new Set(rows.filter(row => typeof row.intent_ref === 'string').map(row => row.order_ref))];
     const attempts = rows.filter(row => typeof row.attempt_ref === 'string');
     const stored = await options.credential();
     const record = stored !== null && typeof stored === 'object' ? stored as Record<string, unknown> : {};
     const orderRef = orders[0], attemptRef = attempts[0]?.attempt_ref;
-    if (orders.length !== 1 || attempts.length !== 1 || typeof orderRef !== 'string' || typeof attemptRef !== 'string'
+    if (orders.length !== 1 || sandboxOrders.length !== 1 || attempts.length !== 1 || typeof orderRef !== 'string' || typeof attemptRef !== 'string'
       || record.orderRef !== orderRef || typeof record.token !== 'string' || record.token === '') {
       throw refusal('starter_storefront_late_answer_subject', 'outcome driver',
-        `The subject has ${orders.length} sandbox order(s) and ${attempts.length} payment attempt(s); the page's purchase record ${record.orderRef === orderRef && typeof record.token === 'string' ? 'names that order' : 'does not name that order with a token'}.`,
+        `The subject has ${orders.length} order(s), ${sandboxOrders.length} with a sandbox intent, and ${attempts.length} payment attempt(s); the page's purchase record ${record.orderRef === orderRef && typeof record.token === 'string' ? 'names that order' : 'does not name that order with a token'}.`,
         'The late answer settles exactly one pending attempt, the one the buyer is waiting for, with the buyer\'s own token.',
-        'Run the late answer only after one order with one pending attempt, while the payment-status page holds that order\'s purchase record.', proofRecheck);
+        'Run the late answer only for a subject that owns one order, with one sandbox intent and one pending attempt, while the payment-status page holds that order\'s purchase record.', proofRecheck);
     }
     const response = await options.request.post(`${origin}${actionPath('checkout.paymentSimulate')}`, {
       data: { orderRef, attemptRef, token: record.token, outcome: 'captured' },

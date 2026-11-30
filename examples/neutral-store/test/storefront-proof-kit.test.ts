@@ -460,6 +460,7 @@ test('K6 T6 rows 8-11: an undeclared outcome rejects before any page call', asyn
 // The late answer: the existing settle operation over HTTP, for the subject's single order and attempt
 
 const lateOrder = '11111111-1111-4111-8111-111111111111', lateAttempt = '22222222-2222-4222-8222-222222222222';
+const lateIntent = '55555555-5555-4555-8555-555555555555';
 function lateAnswerOf(rows: Array<Record<string, unknown>>, answer: { status: number; body: unknown } = { status: 200, body: { ok: true, value: {} } },
   stored: unknown = { orderRef: lateOrder, token: 'buyer-token' }) {
   const posts: Array<{ url: string; data: unknown; headers: Record<string, string> }> = [];
@@ -474,7 +475,7 @@ function lateAnswerOf(rows: Array<Record<string, unknown>>, answer: { status: nu
 }
 
 test('the late answer posts checkout.paymentSimulate captured for the subject\'s single order and attempt with the buyer token', async () => {
-  const { lateAnswer, posts, queries } = lateAnswerOf([{ order_ref: lateOrder, attempt_ref: lateAttempt }]);
+  const { lateAnswer, posts, queries } = lateAnswerOf([{ order_ref: lateOrder, intent_ref: lateIntent, attempt_ref: lateAttempt }]);
   await lateAnswer('storefront-run-0001-abcd-clean@example.test');
   assert.equal(queries.length, 1);
   assert.deepEqual(queries[0]!.values, ['storefront-run-0001-abcd-clean@example.test']);
@@ -485,21 +486,25 @@ test('the late answer posts checkout.paymentSimulate captured for the subject\'s
   assert.equal(headers.Origin, 'http://127.0.0.1:4173');
   assert.equal(headers['X-Starter-Request'], '1');
   assert.match(headers['Idempotency-Key']!, /^[0-9a-f-]{36}$/);
-  const second = lateAnswerOf([{ order_ref: lateOrder, attempt_ref: lateAttempt }]);
+  const second = lateAnswerOf([{ order_ref: lateOrder, intent_ref: lateIntent, attempt_ref: lateAttempt }]);
   await second.lateAnswer('x');
   assert.notEqual(second.posts[0]!.headers['Idempotency-Key'], headers['Idempotency-Key'], 'a fresh key per call');
 });
 
-test('the late answer refuses a subject without exactly one order and one attempt, or without that order\'s token, and posts nothing', async () => {
+test('the late answer refuses a subject without exactly one owned order, with a sandbox intent and one attempt, or without that order\'s token, and posts nothing', async () => {
   const otherOrder = '44444444-4444-4444-8444-444444444444';
   const cases: Array<[Array<Record<string, unknown>>, unknown]> = [
     [[], { orderRef: lateOrder, token: 'buyer-token' }],
-    [[{ order_ref: lateOrder, attempt_ref: null }], { orderRef: lateOrder, token: 'buyer-token' }],
-    [[{ order_ref: lateOrder, attempt_ref: lateAttempt }, { order_ref: lateOrder, attempt_ref: '33333333-3333-4333-8333-333333333333' }], { orderRef: lateOrder, token: 'buyer-token' }],
-    [[{ order_ref: lateOrder, attempt_ref: lateAttempt }, { order_ref: otherOrder, attempt_ref: null }], { orderRef: lateOrder, token: 'buyer-token' }],
-    [[{ order_ref: lateOrder, attempt_ref: lateAttempt }], null],
-    [[{ order_ref: lateOrder, attempt_ref: lateAttempt }], { orderRef: otherOrder, token: 'other' }],
-    [[{ order_ref: lateOrder, attempt_ref: lateAttempt }], { orderRef: lateOrder }],
+    [[{ order_ref: lateOrder, intent_ref: lateIntent, attempt_ref: null }], { orderRef: lateOrder, token: 'buyer-token' }],
+    [[{ order_ref: lateOrder, intent_ref: lateIntent, attempt_ref: lateAttempt }, { order_ref: lateOrder, intent_ref: lateIntent, attempt_ref: '33333333-3333-4333-8333-333333333333' }], { orderRef: lateOrder, token: 'buyer-token' }],
+    [[{ order_ref: lateOrder, intent_ref: lateIntent, attempt_ref: lateAttempt }, { order_ref: otherOrder, intent_ref: '66666666-6666-4666-8666-666666666666', attempt_ref: null }], { orderRef: lateOrder, token: 'buyer-token' }],
+    // Another order the subject owns, without a sandbox intent.
+    [[{ order_ref: lateOrder, intent_ref: lateIntent, attempt_ref: lateAttempt }, { order_ref: otherOrder, intent_ref: null, attempt_ref: null }], { orderRef: lateOrder, token: 'buyer-token' }],
+    // The one order has no sandbox intent.
+    [[{ order_ref: lateOrder, intent_ref: null, attempt_ref: null }], { orderRef: lateOrder, token: 'buyer-token' }],
+    [[{ order_ref: lateOrder, intent_ref: lateIntent, attempt_ref: lateAttempt }], null],
+    [[{ order_ref: lateOrder, intent_ref: lateIntent, attempt_ref: lateAttempt }], { orderRef: otherOrder, token: 'other' }],
+    [[{ order_ref: lateOrder, intent_ref: lateIntent, attempt_ref: lateAttempt }], { orderRef: lateOrder }],
   ];
   for (const [rows, stored] of cases) {
     const { lateAnswer, posts } = lateAnswerOf(rows, undefined, stored);
@@ -509,7 +514,7 @@ test('the late answer refuses a subject without exactly one order and one attemp
 });
 
 test('the late answer fails with the operation\'s code when the settle is refused', async () => {
-  const { lateAnswer, posts } = lateAnswerOf([{ order_ref: lateOrder, attempt_ref: lateAttempt }], { status: 409, body: { ok: false, code: 'starter_recovery_unavailable' } });
+  const { lateAnswer, posts } = lateAnswerOf([{ order_ref: lateOrder, intent_ref: lateIntent, attempt_ref: lateAttempt }], { status: 409, body: { ok: false, code: 'starter_recovery_unavailable' } });
   const error = await refusalOf(() => lateAnswer('x'));
   assertFourParts(error, 'starter_storefront_late_answer_refused');
   assert.ok(error.observed.includes('starter_recovery_unavailable'), error.observed);

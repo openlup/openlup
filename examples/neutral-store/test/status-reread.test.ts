@@ -764,4 +764,8 @@ test('the payment-status page starts every status read through the machine, each
     'a loop reading returns the refusal before any view of the payment read');
   assert.equal(paymentRead.match(/return refusal\(/g)?.length, 1, 'no other refusal of the payment read');
   assert.match(paymentRead, /const value = execution\.ok && isRecord\(execution\.value\) \? execution\.value : null;/);
+  // A new payment refused while an earlier attempt has no known outcome shows the wait and re-enters through the machine.
+  const unresolved = page.slice(page.indexOf('if (!paymentOutcomePending.has(code)) return;'));
+  assert.ok(unresolved.length > 0 && unresolved.indexOf('reread.action();') > 0
+    && unresolved.indexOf('reread.action();') < unresolved.indexOf('},'), 'the outcome-pending refusal calls reread.action()');
 });
