@@ -3281,10 +3281,17 @@ const disabled=createNativeFulfillmentBinding(options);
 assert.equal((await disabled.prepare(request.fulfillmentRef)).refusal.reason,"disabled");assert.equal(calls.length,0);
 const binding=createNativeFulfillmentBinding({...options,enabled:true});
 assert.deepEqual(await binding.prepare(request.fulfillmentRef),{disposition:"ready",contactRevision:1});
-const lockAt=calls.findIndex(([sql])=>sql.includes("pg_advisory_xact_lock"));
-assert(lockAt===0||(lockAt===1&&calls[0][0].includes("fulfillment_marked_dispatch_decision")));
-assert(calls[lockAt+1][0].includes("FOR UPDATE"));assert(calls[lockAt+2][0].includes("INSERT INTO public.fulfillment_dispatch_contexts"));
+const markerRead=/^SELECT public\\.fulfillment_marked_dispatch_decision\\(id,order_id,NULL,NULL,'prepare'\\) AS marked\\b/;
+const preparationLock=trace=>{const at=trace.findIndex(([sql])=>sql.includes("pg_advisory_xact_lock"));
+  return (at===0||(at===1&&markerRead.test(trace[0][0])))&&trace[at+1]?.[0].includes("FOR UPDATE")&&trace[at+2]?.[0].includes("INSERT INTO public.fulfillment_dispatch_contexts")?at:-1;};
+const lockAt=preparationLock(calls);assert(lockAt>=0);
 assert.deepEqual(JSON.parse(calls[lockAt+2][1][1]),request.contactRevision);
+const lockCall=["SELECT pg_advisory_xact_lock(1)"],rowLock=["SELECT id FROM public.fulfillment_shipments FOR UPDATE"],contextWrite=["INSERT INTO public.fulfillment_dispatch_contexts"];
+const marker=["SELECT public.fulfillment_marked_dispatch_decision(id,order_id,NULL,NULL,'prepare') AS marked"],other=["SELECT 1"];
+assert.equal(preparationLock([marker,lockCall,rowLock,contextWrite]),1);
+for(const trace of [[other,lockCall,rowLock,contextWrite],[marker,marker,lockCall,rowLock,contextWrite],[marker,other,lockCall,rowLock,contextWrite],
+  [marker,lockCall,other,rowLock,contextWrite],[marker,rowLock,contextWrite],[["SELECT to_regproc('public.fulfillment_marked_dispatch_decision')"],lockCall,rowLock,contextWrite]])
+  assert.equal(preparationLock(trace),-1);
 assert(!("contributions" in binding));
 const contribution=createFulfillmentContribution({version:binding.version,requiredSchema:binding.requiredSchema,fulfillment:{dispatch:binding.dispatch},handlers:[],schedules:[],routes:[]});
 assert.deepEqual(contribution.contributions[0].schedules,[]);
