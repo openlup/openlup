@@ -1,0 +1,1 @@
+- Each release set now commits its starter snapshot, and after publication its manifest and lock, under `examples/neutral-store/release-inputs/openlup-core-v<version>/` on the default branch. The adoption and starter guide pages name that directory.

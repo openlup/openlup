@@ -4,7 +4,7 @@ import type { HttpResponse } from '@openlup/platform/http';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createPostgresFulfillmentOperatorPort, createPostgresParcelReservationConsumption, createNativeFulfillmentBinding, createPostgresFulfillmentCommerceMutationPort } from '@openlup/platform/fulfillment/native';
+import { createPostgresFulfillmentOperatorPort, createPostgresParcelReservationConsumption, createNativeFulfillmentBinding, createPostgresFulfillmentDispatchComposition, createPostgresFulfillmentCommerceMutationPort } from '@openlup/platform/fulfillment/native';
 import type { FulfillmentDispatchRequest, FulfillmentCapabilityDescriptor, DispatchEvidence, FulfillmentDispatchResult } from '@openlup/platform/fulfillment/contracts';
 import { createPostgresFulfillmentTransactionLane } from '../../server/adapters/postgres/dataGateway.js';
 import { createPostgresDestinationPort } from '@openlup/platform/commerce/server/destinations';
@@ -397,8 +397,10 @@ for (const generation of lifecycleProfiles) describe(`operator parcel journeys o
   function selected(f: Subject, mode: 'shadow' | 'stage' = 'stage', hooks: {
     dispatch?: (request: FulfillmentDispatchRequest, evidence: DispatchEvidence) => Promise<FulfillmentDispatchResult>;
     batchLimit?: number;
+    hostCandidate?: FulfillmentDispatchRequest;
     query?: (sql: string, values: unknown[] | undefined, execute: (sql: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>) => Promise<{ rows: Record<string, unknown>[] }>;
   } = {}) {
+    const { hostCandidate } = hooks;
     const lane = createPostgresFulfillmentTransactionLane({ connectionString: 'fixture-unused' }, { poolFactory: () => h.runtime });
     const fingerprint = (r: FulfillmentDispatchRequest) => createHash('sha256').update(JSON.stringify([r.recipient, r.lines])).digest('hex');
     const profile = { providerRef: 'warehouse', role: 'warehouse', defaultOff: true, selected: true, readiness: { ready: true },
@@ -411,9 +413,10 @@ for (const generation of lifecycleProfiles) describe(`operator parcel journeys o
         const db = gateway as { query(sql: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> };
         return work({ query: (sql: string, values?: unknown[]) => hooks.query ? hooks.query(sql, values, (s, v) => db.query(s, v)) : db.query(sql, values) });
       }); }, async close() {},
-    }, nativeDispatch: { portKey: `f1-${f.order}`, providerRef: 'warehouse' },
+    }, ...(hostCandidate ? { preparation: { async readAuthoritative() { return { candidate: hostCandidate, withheld: false }; } } }
+      : { nativeDispatch: { portKey: `f1-${f.order}`, providerRef: 'warehouse' } }),
     services: { selection: { providerRef: 'warehouse', carrierRef: 'carrier', serviceRef: 'service', deliveryKind: 'courier', pickupPoint: null },
-      capability: profile, readiness: async () => ({ ready: true }), shadowCommandFingerprint: fingerprint,
+      capability: profile, readiness: async () => ({ ready: true }), shadowCommandFingerprint: fingerprint, listCandidates: async () => [],
       config: { mode, batchLimit: hooks.batchLimit ?? 100 }, keys: { request: r => r.requestKey, mappedAttempt: (key, i) => `${key}:mapped:${i}`,
         acceptance: ref => ({ providerAttemptKey: `accepted-${ref}`, labelKey: `receipt-${ref}` }) },
       provider: { async prepare(r) { return { kind: 'prepared', evidence: { commandFingerprint: fingerprint(r), contactRevision: r.contactRevision,
@@ -427,6 +430,28 @@ for (const generation of lifecycleProfiles) describe(`operator parcel journeys o
     return { binding, calls: () => calls, fingerprint };
   }
   const readRef = async (f: Subject) => (await h.owner.query('SELECT * FROM public.fulfillment_dispatch_refs WHERE shipment_id=$1', [f.shipment])).rows[0];
+  it.each(['host', 'native'] as const)('commits an unmarked %s edit while the order row is held', async path => {
+    const f = await dispatchSubject(), context = 'SELECT contact_revision,provider_ref,withheld FROM public.fulfillment_dispatch_contexts WHERE shipment_id=$1';
+    const composition = createPostgresFulfillmentDispatchComposition(h.runtime, { portKey: `f1-${f.order}`, providerRef: 'warehouse' });
+    const [candidate] = await composition.listCandidates(1);
+    expect(candidate?.fulfillmentRef).toBe(f.shipment);
+    const { binding } = selected(f, 'stage', { hostCandidate: path === 'host' ? candidate : undefined });
+    const holder = await h.owner.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT id FROM public.commerce_orders WHERE id=$1 FOR UPDATE', [f.order]);
+      expect((await h.owner.query(context, [f.shipment])).rows).toEqual([]);
+      const result = await binding.editAuthoritative({ fulfillmentRef: f.shipment!, actorUserId: f.actor, idempotencyKey: `edit-${f.order}` },
+        async db => { await db.query("SET LOCAL statement_timeout='2s'"); });
+      expect(result).toStrictEqual({ disposition: 'ready', contactRevision: 1 });
+      expect((await h.owner.query(context, [f.shipment])).rows).toStrictEqual([
+        { contact_revision: { schemaVersion: 1, source: 'contact', revision: 1 }, provider_ref: 'warehouse', withheld: false },
+      ]);
+    } finally {
+      await holder.query('ROLLBACK');
+      holder.release();
+    }
+  });
   it('creates only a local reserved obligation, returns current status on replay and keeps operator attempts separate', async () => {
     const f = await dispatchSubject();
     expect(await creation(f)).toMatchObject({ fulfillmentOrderId: f.shipment, replayed: true });
@@ -621,23 +646,70 @@ for (const generation of lifecycleProfiles) describe(`operator parcel journeys o
     expect(await readRef(old)).toBeUndefined();
     expect(await readRef(ready)).toMatchObject({ status: 'created' });
   });
-  it('preserves accepted proof after lost ACK and repairs ahead of absent contact or current holds', async () => {
+  it.each(['matching', 'conflicting', 'committed'] as const)('recovers unmarked acceptance after a lost ACK (%s)', async scenario => {
     const f = await dispatchSubject(); let refuseAck = true;
     const run = selected(f, 'stage', { query: async (sql, values, execute) => {
-      if (refuseAck && sql.includes('fulfillment_dispatch_finish') && values?.[2] === true) throw new Error('synthetic_ack_failed');
+      if (refuseAck && sql.includes('fulfillment_dispatch_finish') && values?.[2] === true) {
+        if (scenario === 'committed') await h.runtime.query(sql, values);
+        throw new Error('synthetic_ack_failed');
+      }
       return execute(sql, values);
     } });
-    expect(await run.binding.services.runDispatch()).toMatchObject({ ok: false, providerCalls: 1 });
-    expect(await readRef(f)).toMatchObject({ status: 'uncertain', external_ref: `external-${f.shipment}` });
+    expect(await run.binding.services.runDispatch()).toMatchObject({ ok: scenario === 'committed', providerCalls: 1 });
+    const accepted = await readRef(f);
+    expect(accepted).toMatchObject({ status: scenario === 'committed' ? 'created' : 'uncertain', external_ref: `external-${f.shipment}` });
     await h.owner.query('DELETE FROM public.fulfillment_parcel_contacts WHERE shipment_id=$1', [f.shipment]);
     await h.owner.query("INSERT INTO public.commerce_order_holds(order_id,reason,status,idempotency_key) VALUES($1::uuid,'manual_support','active',$1::text)", [f.order]);
     await withhold(f, 'succeeded_attempt');
     await withhold(f, 'missing_links');
     await withhold(f, 'unknown_mode');
+    if (scenario === 'conflicting') await h.runtime.query("SELECT public.fulfillment_dispatch_finish($1,$2,false,'push')",
+      [accepted.id, { ...accepted.acceptance, labelKey: 'conflicting-label' }]);
+    const before = await readRef(f);
     refuseAck = false;
-    expect(await run.binding.services.runDispatch()).toMatchObject({ ok: true, providerCalls: 0 });
-    expect(await readRef(f)).toMatchObject({ status: 'created', outcome: null }); expect(run.calls()).toBe(1);
+    const result = await run.binding.services.runDispatch();
+    const after = await readRef(f);
+    if (!("ok" in result)) throw new Error("Expected a configured dispatch worker");
+    expect({ ok: result.ok, calls: result.providerCalls, status: after.status }).toEqual({
+      ok: scenario !== 'conflicting', calls: 0, status: scenario === 'conflicting' ? 'uncertain' : 'created',
+    });
+    if (scenario !== 'matching') expect(after).toEqual(before);
+    expect(run.calls()).toBe(1);
     expect((await h.owner.query('SELECT * FROM public.fulfillment_parcel_contacts WHERE shipment_id=$1', [f.shipment])).rows).toEqual([]);
+    if (scenario === 'matching') {
+      expect(after.acceptance).toEqual({ ...before.acceptance, recovery: {
+        noProviderPost: true, source: 'persisted_acceptance', proof: 'persisted_external_ref',
+      } });
+      expect(await run.binding.services.runDispatch()).toMatchObject({ ok: true, replayed: 1, providerCalls: 0 });
+      expect(await readRef(f)).toEqual(after);
+    }
+  });
+
+  it('keeps unmarked list order and fills the limit across a contended later parcel', async () => {
+    const a = await dispatchSubject(), b = await dispatchSubject(), c = await dispatchSubject();
+    const portKey = `f1-${a.order}`;
+    for (const [index, f] of [a, b, c].entries()) await h.owner.query(
+      "UPDATE public.fulfillment_shipments SET port_key=$2,created_at='2000-01-01'::timestamptz+$3::int*interval '1 minute' WHERE id=$1",
+      [f.shipment, portKey, index]);
+    const holder = await h.owner.connect(), reader = await h.runtime.connect();
+    const list = createPostgresFulfillmentDispatchComposition(reader, { portKey, providerRef: 'warehouse' });
+    const ids = async () => (await list.listCandidates(2)).map(row => row.fulfillmentRef);
+    try {
+      expect(await ids()).toEqual([a.shipment, b.shipment]);
+      await holder.query('BEGIN');
+      await holder.query("SELECT pg_advisory_xact_lock(hashtextextended('native-dispatch|'||$1,0))", [b.shipment]);
+      const { rows: [{ pid }] } = await reader.query('SELECT pg_backend_pid() AS pid');
+      let completed = false, waited = false;
+      const listing = ids().finally(() => { completed = true; });
+      void listing.catch(() => {});
+      await expect.poll(async () => {
+        waited ||= (await holder.query('SELECT pg_backend_pid()=ANY(pg_blocking_pids($1)) AS waiting', [pid])).rows[0].waiting;
+        return waited || completed;
+      }).toBe(true);
+      await holder.query('ROLLBACK');
+      expect({ waited, ids: await listing }).toEqual({ waited: false, ids: [a.shipment, c.shipment] });
+      expect(await ids()).toEqual([a.shipment, b.shipment]);
+    } finally { await holder.query('ROLLBACK'); holder.release(); reader.release(); }
   });
   it.each([false, true])('retries a stale contact only once per invocation (repeated=%s)', async repeated => {
     const f = await dispatchSubject(); let begins = 0;

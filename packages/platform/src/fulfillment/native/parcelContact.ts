@@ -57,3 +57,27 @@ export function applyFrozenParcel(candidate: FulfillmentDispatchRequest, value: 
     lines: Array.isArray(payload.lines) ? payload.lines.map(raw => { const line = record(raw); return { skuRef: required(line.sku), title: text(line.title), quantity: Number(line.quantity), productRef: null, packRef: null, lotRef: text(line.lotRef), expirationDate: text(line.expirationDate) }; }) : candidate.lines,
   };
 }
+
+export const verifiedDestinationCandidates = new WeakSet<FulfillmentDispatchRequest>();
+
+export type VerifiedDestination = FulfillmentDispatchRequest['contactRevision'] & {
+  service: { providerRef: string; carrierRef: string; serviceRef: string };
+  address: Pick<FulfillmentDispatchRequest['recipient'], 'line1' | 'city' | 'postalCode' | 'country'> & { line2?: string };
+  recipient: { recipientName: string; contactPhone: string; contactEmail?: string; deliveryInstructions?: string; courierInstructions?: string };
+};
+
+/** Only the locked native SQL reader supplies this dialect. */
+export function applyVerifiedDestination(
+  identity: Pick<FulfillmentDispatchRequest, 'requestKey' | 'fulfillmentRef' | 'orderRef' | 'orderNumber' | 'parcelRef' | 'lines'>,
+  { schemaVersion, source, revision, service, address, recipient }: VerifiedDestination,
+): FulfillmentDispatchRequest {
+  return {
+    ...identity,
+    contactRevision: { schemaVersion, source, revision },
+    selection: { providerRef: service.providerRef, carrierRef: service.carrierRef, serviceRef: service.serviceRef,
+      deliveryKind: 'courier', pickupPoint: null },
+    recipient: { name: recipient.recipientName, phone: recipient.contactPhone, email: recipient.contactEmail ?? null,
+      line1: address.line1, line2: address.line2 ?? null, city: address.city, postalCode: address.postalCode, country: address.country,
+      deliveryInstructions: recipient.deliveryInstructions ?? null, courierInstructions: recipient.courierInstructions ?? null },
+  };
+}

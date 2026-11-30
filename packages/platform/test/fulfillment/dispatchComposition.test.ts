@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createPostgresFulfillmentDispatchComposition } from "../../src/fulfillment/native/dispatchComposition.js";
 import type { PgExecutor } from "../../src/fulfillment/postgresDispatchStore.js";
 
@@ -37,51 +37,22 @@ function candidateRow(id: string) {
   };
 }
 
-describe("createPostgresFulfillmentDispatchComposition batch listCandidates", () => {
-  it("hydrates N candidates in 2 queries using unnest WITH ORDINALITY", async () => {
-    const queries: string[] = [];
-    const db: PgExecutor = {
-      async query(text) {
-        queries.push(text);
-        if (text.includes("fulfillment_native_dispatch_candidate_ids")) {
-          return { rows: [{ shipment_id: "s-1" }, { shipment_id: "s-2" }, { shipment_id: "s-3" }] };
-        }
-        if (text.includes("FROM unnest")) {
-          return {
-            rows: [
-              { shipment_id: "s-1", response: candidateRow("s-1") },
-              { shipment_id: "s-2", response: null },
-              { shipment_id: "s-3", response: candidateRow("s-3") },
-            ],
-          };
-        }
-        throw new Error(`unexpected query: ${text}`);
-      },
-    };
-    const comp = createPostgresFulfillmentDispatchComposition(db, { portKey: "warehouse", providerRef: "warehouse-a" });
-    const list = await comp.listCandidates(10);
-    expect(list.map((c) => c.fulfillmentRef)).toEqual(["s-1", "s-3"]);
-    expect(queries).toHaveLength(2);
+describe("native dispatch composition", () => {
+  it("reads one ordered SQL result for the entire batch and keeps legacy mapping", async () => {
+    const rows = [candidateRow("s-1"), candidateRow("s-3")];
+    const query = vi.fn<PgExecutor["query"]>().mockResolvedValue({ rows: rows.map(response => ({ response })) });
+    const comp = createPostgresFulfillmentDispatchComposition({ query }, { portKey: "warehouse", providerRef: "warehouse-a" });
+    const list = await comp.listCandidates(2);
+    expect(list.map(c => c.fulfillmentRef)).toEqual(["s-1", "s-3"]);
+    expect(list[0]).toMatchObject({ contactRevision: { schemaVersion: 1, source: "checkout", revision: 1 } });
+    expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("fulfillment_native_dispatch_candidates"), ["warehouse", "warehouse-a", 2]);
   });
 
-  it("falls back to per-row isolation when batch read hits SQLSTATE 22023", async () => {
-    const db: PgExecutor = {
-      async query(text, values) {
-        if (text.includes("fulfillment_native_dispatch_candidate_ids")) {
-          return { rows: [{ shipment_id: "s-bad" }, { shipment_id: "s-ok" }] };
-        }
-        if (text.includes("FROM unnest")) {
-          throw Object.assign(new Error("row refused"), { code: "22023" });
-        }
-        if (text.includes("fulfillment_native_dispatch_read_candidate")) {
-          if (values?.[0] === "s-bad") throw Object.assign(new Error("row refused"), { code: "22023" });
-          return { rows: [{ response: candidateRow("s-ok") }] };
-        }
-        throw new Error(`unexpected query: ${text}`);
-      },
-    };
-    const comp = createPostgresFulfillmentDispatchComposition(db, { portKey: "warehouse", providerRef: "warehouse-a" });
-    const list = await comp.listCandidates(10);
-    expect(list.map((c) => c.fulfillmentRef)).toEqual(["s-ok"]);
+  it("leaves unrelated SQL failures visible and rejects missing SQL responses", async () => {
+    const error = Object.assign(new Error("unrecognized_refusal"), { code: "22023" });
+    const query = vi.fn<PgExecutor["query"]>().mockRejectedValueOnce(error).mockResolvedValueOnce({ rows: [{}] });
+    const comp = createPostgresFulfillmentDispatchComposition({ query }, { portKey: "warehouse", providerRef: "warehouse-a" });
+    await expect(comp.listCandidates(2)).rejects.toBe(error);
+    await expect(comp.listCandidates(2)).rejects.toThrow("fulfillment_native_response_missing");
   });
 });

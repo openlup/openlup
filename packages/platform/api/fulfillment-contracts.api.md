@@ -89,6 +89,11 @@ export interface FulfillmentServices {
         providerCalls: number;
         readBacks: number;
         reason: string | undefined;
+        refusal?: FulfillmentRefusal | {
+            reason: 'destination_busy';
+            phase: 'prepare' | 'claim' | 'begin';
+            retryable: true;
+        };
     }>;
 }
 ```

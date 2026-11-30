@@ -813,6 +813,11 @@ export declare function createNativeFulfillmentBinding(input: {
         providerCalls: number;
         readBacks: number;
         reason: string | undefined;
+        refusal?: import("../contracts/dispatch.js").FulfillmentRefusal | {
+            reason: "destination_busy";
+            phase: "prepare" | "claim" | "begin";
+            retryable: true;
+        };
     }>) | null;
     /** No scheduler is registered. Preparation itself is also off until explicitly selected. */
     prepare(ref: string): Promise<import("../contracts/nativeUnsupported.js").FulfillmentNativeUnsupported | {

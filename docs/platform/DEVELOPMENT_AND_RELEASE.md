@@ -446,20 +446,50 @@ determines the publishable set. Source snapshots are separate. The sequence is:
    compute live bindings and allow a stale committed snapshot while still
    validating structure, authored fields and derivation. Useful migration notes may move from Unreleased
    to the unique candidate-version section only for a real coherent new set;
-   unchanged-version historical notes cannot cover an API change. Recheck the
-   registry version before dispatch; a conflict requires a reviewed repair.
+   unchanged-version historical notes cannot cover an API change. In the same
+   preparation PR, after every managed starter change, add the `sourceOnly` row
+   `release-inputs/openlup-core-v<version>/snapshot.json` to
+   `examples/neutral-store/ownership.json` and commit. Then produce the starter
+   snapshot that the set dispatch's preflight compares, as the
+   [starter carrier channel](DISTRIBUTION_EVIDENCE.md#released-starter-inputs)
+   describes. From the clean committed head, pack the set into an empty
+   `<packs>` directory outside the checkout, run the candidate qualification
+   with `<commit>` set to the full head SHA and `<receipt>` a path outside the
+   checkout and `<packs>`, and copy the snapshot it keeps:
+
+   ```sh
+   npm run packages:check -- --cold --out <packs> --release-set <version>
+   node --experimental-strip-types scripts/packages/exact-set-qualification.mjs openlup-core-v<version> <commit> <receipt> --candidate <packs>/packages-manifest.json
+   mkdir -p examples/neutral-store/release-inputs/openlup-core-v<version>
+   cp <receipt>.snapshot.json examples/neutral-store/release-inputs/openlup-core-v<version>/snapshot.json
+   ```
+
+   The qualification extracts the target as a candidate without provider
+   qualification, as the preflight does. It refuses with
+   `starter_carrier_snapshot_missing`, or `starter_snapshot_differs` for a stale
+   snapshot, and keeps its extraction's snapshot at `<receipt>.snapshot.json`.
+   It needs the Node version in `.nvmrc` and the npm version in the
+   `packageManager` field, which the script requires exactly, and read access to
+   the npm registry for third-party dependencies; it publishes nothing. Commit
+   the copied snapshot.
+   Against a current snapshot, the same command continues into the adjacent
+   upgrade proof instead. Every set needs a snapshot, patches included. Recheck
+   the registry version before dispatch; a conflict requires a reviewed repair.
 2. Select the exact reviewed main commit that carries the version and check its
    six mechanical contexts, then run `packages:check` with
    `--cold --out <outside-checkout-directory> --release-set <version>`.
 3. With explicit authority, dispatch `publish-package.yml` from main with package
-   `all`, the set version, the exact SHA and reviewed note bytes. Its unprivileged
+   `all`, the set version, the exact SHA and reviewed note bytes; the notes name
+   the set's carrier directory,
+   `examples/neutral-store/release-inputs/openlup-core-v<version>/`. Its unprivileged
    preflight refuses while any package release or publication is in flight, checks
    ancestry, contexts, a byte-identical fresh source snapshot at the exact Git
    target, the set version of every publishable package and, for a
    patch set, each unchanged API snapshot. It cold-packs every package through
    the shared inventory-based prerequisite route. Before release planning, a set
    dispatch runs the adjacent starter upgrade against the retained, manifest-verified
-   local tarballs, then scans every tarball and
+   local tarballs and refuses a target whose committed starter snapshot is
+   missing or differs from its candidate extraction, then scans every tarball and
    decides each package by its tag, release and npm state, before protected
    `release` approval; dispatch itself is not approval. The release gate that
    decides ancestry, contexts and the tag's commit runs as it is at the dispatched
@@ -484,6 +514,12 @@ determines the publishable set. Source snapshots are separate. The sequence is:
 6. Observe package-workflow success and verify the exact registry version,
    integrity and provenance before offering adoption. A release success alone
    cannot prove npm success.
+7. After exact-set qualification passes, download its `starter-carrier`
+   artifact and commit the qualified `manifest.json` and `package-lock.json`
+   beside the committed snapshot in an ordinary PR, with the hosted extraction
+   proof the carrier check describes. Add their `sourceOnly` rows in the same
+   PR. Never regenerate either file. The next set's upgrade page names the
+   commit that added the pair as the previous carrier's input commit.
 
 After a successful core publication, the separate
 [Guide tutorial against the npm registry](../../.github/workflows/registry-tutorial.yml)
