@@ -30826,6 +30826,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/catalogGovernedOneTime.fixture.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/postgres/catalogLifecycle.test.ts",
       "class": "public-output"
     },

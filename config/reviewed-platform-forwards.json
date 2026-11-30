@@ -15709,6 +15709,27 @@
           "afterSha256": "daa61043c6ea433893ea8d9ffeb6bc4f21fdcd66c5ae208f51f5e92143fa4441"
         }
       ]
+    },
+    {
+      "path": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
+      "sha256": "80d468e816ab81e24cc7cbf33655549f1444953f1e37710f3d0e8eb052e6a095",
+      "functions": [
+        {
+          "signature": "public.catalog_admission_owner_origin_guard()",
+          "beforeSha256": "7ee06e2cdb159a4cecc239557a43fa3f2c7267ea56aa6b058a3f03d3a2782ecc",
+          "afterSha256": "84c2f24d538c9e7d9ec4f0a4987b53b76861503ae3347d561126ccd48a792cf7"
+        },
+        {
+          "signature": "public.catalog_admission_guard_purchase_item(public.commerce_order_items)",
+          "beforeSha256": "2baed9ae9b18cafdbb469788dc8fd46f21977a907ccb4fb65357b94aebf21bcc",
+          "afterSha256": "6467e89a37259b59465903ab41905dbca4f31acf7ce204fb1a9f13ed70cd6615"
+        },
+        {
+          "signature": "public.catalog_order_acceptance_final(uuid)",
+          "beforeSha256": "4a430a2fc48c2f13888f6c4f33b5e0d11bbaf5a01e83dd1d37e76aa1226af709",
+          "afterSha256": "c09d743e081e5df0ed7e74b9bf0788ff5f78b2d66398ec1d4a160cd347fd72df"
+        }
+      ]
     }
   ],
   "managedExactForwards": [

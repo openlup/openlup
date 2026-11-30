@@ -94,9 +94,10 @@ export async function restoreConnectedNativeStore(input: {
   for (const capture of [source, baseline]) {
     for (const table of ["commerce_orders", "outbox_events"] as const) {
       const stamped = capture.get(table)!.rows.some(row => {
-        const { metadata } = JSON.parse(row) as { metadata?: { boundary?: unknown } | null };
+        const { metadata, event_type } = JSON.parse(row) as { metadata?: { boundary?: unknown } | null; event_type?: unknown };
         return hasOwnerOriginKey(metadata)
-          || (table === "outbox_events" && metadata?.boundary === "catalog_admission_write_governed_draft");
+          || (table === "outbox_events" && event_type === "commerce.order_draft.created"
+            && metadata?.boundary === "catalog_admission_write_governed_draft");
       });
       if (stamped) refuseStampedRestore(table);
     }

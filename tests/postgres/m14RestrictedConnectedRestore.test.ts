@@ -264,6 +264,11 @@ restoreTest("refuses each receipt provenance key on import and repeat before ope
     }
 
     for (const [index, path] of paths.entries()) {
+      const readMode = async () => (await target.owner.query<{ tgenabled: string }>(`SELECT tgenabled FROM pg_trigger
+        WHERE tgrelid='public.commerce_order_draft_receipts'::regclass
+          AND tgname='commerce_order_draft_receipts_catalog_owner_origin_guard'`)).rows[0]!.tgenabled;
+      const mode = await readMode();
+      expect(["O", "A"]).toContain(mode);
       const db = await target.owner.connect();
       try {
         await db.query("BEGIN");
@@ -273,12 +278,13 @@ restoreTest("refuses each receipt provenance key on import and repeat before ope
           SET response_payload=jsonb_set($1::jsonb,$2::text[],'null') WHERE idempotency_key=$3`,
         [JSON.parse(rows(equalClean)[0]!).response_payload, path, original.key]);
         await db.query("SET CONSTRAINTS ALL IMMEDIATE");
-        await db.query("ALTER TABLE public.commerce_order_draft_receipts ENABLE TRIGGER commerce_order_draft_receipts_catalog_owner_origin_guard");
+        await db.query(`ALTER TABLE public.commerce_order_draft_receipts ENABLE ${mode === "A" ? "ALWAYS " : ""}TRIGGER commerce_order_draft_receipts_catalog_owner_origin_guard`);
         await db.query("COMMIT");
       } finally {
         await db.query("ROLLBACK");
         db.release();
       }
+      expect(await readMode()).toBe(mode);
       const equalFaulted = await captureRestrictedStore(target, "faulted-receipt-repeat");
       const packet = faulted[index]!;
       expect(retained(equalFaulted)).toStrictEqual(retained(packet));
@@ -493,18 +499,21 @@ restoreTest("restores unstamped rows with exactly the installed INSERT triggers"
     await source.owner.query(`INSERT INTO public.commerce_orders(id,status,currency_code,total_amount_minor,created_at,updated_at,metadata)
       VALUES('10000000-0000-4000-8000-000000000001','pending_payment','XTS',0,
         '2026-01-02T03:04:05.123456Z','2026-01-02T03:04:05.123456Z','{"source":"fixture"}')`);
+    await source.owner.query(`INSERT INTO public.outbox_events(aggregate_type,aggregate_id,event_type,idempotency_key,payload,metadata)
+      VALUES('commerce_order','10000000-0000-4000-8000-000000000001','example.order.created','ordinary-event','{}',
+        '{"boundary":"catalog_admission_write_governed_draft"}')`);
     const packet = await captureRestrictedStore(source, "unstamped-order");
     const freshTarget = await captureRestrictedStore(target, "unstamped-pristine");
     const tables = [...packet.compatible.tables, ...packet.owned].map(table => table.table);
-    const forward = findGovernedDraftOwnerForward();
+    const forwards = [findGovernedDraftOwnerForward(), "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql"];
     // The runner commits each forward and its ledger row in the same transaction.
     const { rows: triggers } = await target.owner.query<{ name: string; carried: boolean; installed: boolean }>(`
-      SELECT c.relname || '.' || t.tgname AS name, c.relname=ANY($2::text[]) AS carried, t.xmin=m.xmin AS installed
+      SELECT c.relname || '.' || t.tgname AS name, c.relname=ANY($2::text[]) AS carried,
+        EXISTS (SELECT 1 FROM public.platform_schema_migrations m WHERE m.catalog_path=ANY($1::text[]) AND t.xmin=m.xmin) AS installed
       FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
       JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-      CROSS JOIN public.platform_schema_migrations m
-      WHERE m.catalog_path=$1 AND n.nspname='public' AND NOT t.tgisinternal
-        AND (t.tgtype & 4)<>0 AND t.tgenabled IN ('O','A')`, [forward, tables]);
+      WHERE n.nspname='public' AND NOT t.tgisinternal
+        AND (t.tgtype & 4)<>0 AND t.tgenabled IN ('O','A')`, [forwards, tables]);
     const incumbent = triggers.filter(trigger => trigger.carried && !trigger.installed).map(trigger => trigger.name);
     const installed = triggers.filter(trigger => trigger.installed).map(trigger => trigger.name);
     // The existing allowlist also covers the optional publication authority rail.
@@ -514,7 +523,7 @@ restoreTest("restores unstamped rows with exactly the installed INSERT triggers"
     ].map(table => `${table}.catalog_publication_live_write`);
     publicationAuthority.push("catalog_publications.catalog_publication_record_write_binding",
       "catalog_publications.catalog_publications_open_draft");
-    expect(installed).toHaveLength(5);
+    expect(installed).toHaveLength(8);
     const allowed = Object.entries(connectedStoreAllowedInsertTriggers)
       .flatMap(([table, names]) => names.map(name => `${table}.${name}`)).sort();
     expect(allowed).toStrictEqual([...new Set([...incumbent, ...publicationAuthority]), ...installed].sort());
@@ -524,6 +533,8 @@ restoreTest("restores unstamped rows with exactly the installed INSERT triggers"
     const restored = await captureRestrictedStore(target, packet.compatible.sourceId);
     expect(restored.owned).toStrictEqual(packet.owned);
     expect(restored.compatible).toStrictEqual(packet.compatible);
+    await expect(restoreConnectedNativeStore({ owner: target.owner, installation: target.selection, packet, freshTarget }))
+      .resolves.toMatchObject({ replayed: true });
     const order = restored.compatible.tables.find(table => table.table === "commerce_orders")!;
     expect(order.rows).toHaveLength(1);
     // The same unstamped order restored on the predecessor schema yields these bytes.
@@ -561,6 +572,12 @@ restoreTest("refuses stamped drafts and their marked events before connecting wh
       JSON.parse(row).metadata?.boundary === "catalog_admission_write_governed_draft");
     expect(markedEvent).toBeDefined();
     table(markedEventOnly, "outbox_events").rows.push(markedEvent!);
+    const withEvent = (capture: typeof legacy, eventType: string) => {
+      const fault = structuredClone(capture);
+      table(fault, "outbox_events").rows.push(JSON.stringify({ ...JSON.parse(markedEvent!), event_type: eventType,
+        metadata: { catalogAdmissionOwnerOrigin: null } }));
+      return reseal(fault);
+    };
 
     let connections = 0;
     const unopened = { async connect() { connections++; throw new Error("Unexpected target connection"); } } as unknown as Pool;
@@ -569,9 +586,18 @@ restoreTest("refuses stamped drafts and their marked events before connecting wh
       [stamped, "commerce_orders"],
       [reseal(nullMarker), "commerce_orders"],
       [reseal(markedEventOnly), "outbox_events"],
+      [withEvent(legacy, "commerce.order_draft.created"), "outbox_events"],
+      [withEvent(legacy, "example.order.created"), "outbox_events"],
     ] as const) {
       await expect(restoreConnectedNativeStore({ ...input, owner: unopened, packet }))
         .rejects.toMatchObject({ name: "PostgresTransferError", code: "unsupported_table", table: relation, remedy });
+    }
+    for (const badBaseline of [
+      withEvent(freshTarget, "commerce.order_draft.created"),
+      withEvent(freshTarget, "example.order.created"),
+    ]) {
+      await expect(restoreConnectedNativeStore({ ...input, owner: unopened, packet: legacy, freshTarget: badBaseline }))
+        .rejects.toMatchObject({ code: "unsupported_table", table: "outbox_events", remedy });
     }
     expect(connections).toBe(0);
     expect(await draftEffectCounts(target.owner)).toEqual(before);

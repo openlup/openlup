@@ -1388,6 +1388,14 @@ it("appends governed draft finality in place and preserves the installed runtime
   const forward = findGovernedDraftOwnerForward();
   const prefix = JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8")) as PlatformMigrationManifest;
   if (prefix.schemaVersion !== 3) throw new Error("Expected the complete platform migration catalogue");
+  const through = structuredClone(prefix);
+  through.qualified.objectInventorySha256.bootstrapMigrator.withRestore =
+    "746625c3991088121b595c63e9e2bb67539439b73601472bf27d0a22a55d1d88";
+  for (const plan of [through, through.qualified, through.qualifiedAdmin]) {
+    const end = plan.forward.findIndex(unit => unit.file.endsWith("_catalog_governed_draft_origin_cutover.sql"));
+    expect(end).toBeGreaterThan(0);
+    plan.forward = plan.forward.slice(0, end);
+  }
   for (const plan of [prefix, prefix.qualified, prefix.qualifiedAdmin]) {
     const start = plan.forward.findIndex(unit => unit.file === forward);
     expect(start).toBeGreaterThan(0);
@@ -1443,7 +1451,11 @@ it("appends governed draft finality in place and preserves the installed runtime
     ) INSERT INTO public.commerce_promotion_claims(promotion_id,definition_fingerprint,adjustment_id,order_id,client_id,amount_off_minor,expires_at)
       SELECT promotion_id,definition_fingerprint,id,order_id,$2,amount_minor,clock_timestamp()+interval '1 hour' FROM adjustment`,
     [stale, customer]);
-    expect((await store.runner.apply()).applied.slice(0, 1)).toEqual([forward]);
+    const upgrade = await withPlatformCatalog(through, root => createPostgresMigrationRunner(
+      { connectionString: store.migrator.options.connectionString! },
+      { root, installation: store.installation, poolFactory: () => store.migrator },
+    ).apply());
+    expect(upgrade.applied[0]).toBe(forward);
     expect(await fingerprints()).toEqual(before);
     expect((await store.owner.query("SELECT metadata ? 'catalogAdmissionOwnerOrigin' AS stamped FROM public.commerce_orders WHERE id=$1", [legacy])).rows)
       .toEqual([{ stamped: false }]);

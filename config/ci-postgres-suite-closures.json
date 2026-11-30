@@ -70,6 +70,7 @@
     "tests/postgres/catalogAdmissionRuntimeCommit.test.ts": [
       "@starter",
       "tests/postgres/catalogAdmissionOwnerWrite.fixture.ts",
+      "tests/postgres/catalogGovernedOneTime.fixture.ts",
       "tests/postgres/catalogPublicationFixture.ts",
       "tests/postgres/subscriptionLifecycleClosureFixture.ts",
       "tests/postgres/subscriptionNativeFixture.ts"

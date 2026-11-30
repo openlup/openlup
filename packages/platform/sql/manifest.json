@@ -1018,6 +1018,10 @@
       {
         "file": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
         "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
+      },
+      {
+        "file": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
+        "sha256": "80d468e816ab81e24cc7cbf33655549f1444953f1e37710f3d0e8eb052e6a095"
       }
     ],
     "objectInventorySha256": "fa60336db90f34381782997e03f6abff07167f46aa7472d7030f55ed96e33b76",
@@ -2062,6 +2066,10 @@
         {
           "file": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
           "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
+        },
+        {
+          "file": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
+          "sha256": "80d468e816ab81e24cc7cbf33655549f1444953f1e37710f3d0e8eb052e6a095"
         }
       ],
       "objectInventorySha256": {
@@ -3106,6 +3114,10 @@
         {
           "file": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
           "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
+        },
+        {
+          "file": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
+          "sha256": "80d468e816ab81e24cc7cbf33655549f1444953f1e37710f3d0e8eb052e6a095"
         }
       ],
       "objectInventorySha256": {
@@ -4384,6 +4396,11 @@
       "file": "20261129160021_catalog_governed_draft_origin_marker.sql",
       "source": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
       "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
+    },
+    {
+      "file": "20261129170000_catalog_governed_draft_origin_cutover.sql",
+      "source": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
+      "sha256": "80d468e816ab81e24cc7cbf33655549f1444953f1e37710f3d0e8eb052e6a095"
     },
     {
       "file": "q2_00000000000000_platform_baseline.sql",

@@ -33,6 +33,6 @@ export const communicationsDomain = {
     ],
   },
   allowedInsertTriggers: {
-    outbox_events: ["channel_purchase_outbox_guard", "communication_event_source_guard"],
+    outbox_events: ["channel_purchase_outbox_guard", "communication_event_source_guard", "outbox_events_catalog_owner_origin_guard"],
   },
 } as const;

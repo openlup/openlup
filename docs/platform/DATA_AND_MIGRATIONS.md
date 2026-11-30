@@ -711,7 +711,7 @@ its original acceptance on replay.
 | `catalog_acceptance_invalid` | Supply a schema-2 acceptance with 1 to 100 distinct SKU identities and codes. |
 | `catalog_acceptance_line_mismatch` | For governed adjustment or claim mismatches, recreate the draft from the frozen quote and its promotion records. For line mismatches, follow the SQL hint to register matching purchase lines from the persisted draft, preview and apply a fresh edit quote, or rebuild the snapshot from the current due subscription. |
 | `catalog_acceptance_receipt_mismatch` | Use this order's persisted draft receipt and its original key. |
-| `catalog_acceptance_snapshot_mismatch` | Use the stored renewal operation, its original acceptance and its frozen snapshot. |
+| `catalog_acceptance_snapshot_mismatch` | For a governed draft, use its original acceptance and frozen snapshot. For a renewal, use the stored operation, its original acceptance and frozen snapshot. |
 | `catalog_acceptance_snapshot_immutable` | Replay the renewal operation with its original acceptance and frozen snapshot. |
 | `catalog_acceptance_immutable` | For a reserved-name collision, drop or rename the caller's temporary relation `pg_temp.catalog_admission_owner_origin_writes`, or use a fresh session, then retry. For inherited marker grants, inspect `pg_default_acl` and use `ALTER DEFAULT PRIVILEGES` to revoke the order owner's default table grants to other roles that apply to temporary tables, then retry. For acceptance or evidence mismatches, replay the owner command with its original acceptance and evidence. |
 | `catalog_acceptance_order_missing` | Persist the order and its draft receipt before attaching the acceptance. |
@@ -1305,6 +1305,43 @@ order draft. It checks both captures before connecting to the target, including
 on repeat requests. Keep the capture for a version that supports their restore.
 If capture refuses outside-profile source data, clean the source or use a supported source.
 If restore refuses outside-profile target data, provision a pristine target of the same profile.
+
+### Review older draft provenance before upgrading
+
+`catalog_origin_cutover_unproven_rows` reports counts by relation and rolls back
+the forward. In an owner session, identify the affected rows using their UUIDs.
+
+```sql
+SELECT id FROM public.commerce_orders
+WHERE jsonb_typeof(metadata) = 'object' AND metadata ? 'catalogAdmissionOwnerOrigin';
+
+SELECT order_id FROM public.commerce_order_draft_receipts
+WHERE (jsonb_typeof(response_payload) = 'object' AND response_payload ? 'catalogAdmissionOwnerOrigin')
+   OR (jsonb_typeof(response_payload->'orderDraft') = 'object'
+       AND (response_payload->'orderDraft') ? 'catalogAdmissionOwnerOrigin');
+
+SELECT id FROM public.outbox_events
+WHERE jsonb_typeof(metadata) = 'object'
+  AND (metadata ? 'catalogAdmissionOwnerOrigin'
+       OR (event_type = 'commerce.order_draft.created'
+           AND metadata->>'boundary' = 'catalog_admission_write_governed_draft'));
+```
+
+Preserve ambiguous rows for owner review. For a confirmed stray value, open a
+dedicated owner transaction in origin mode. Take a `SHARE ROW EXCLUSIVE` lock on
+the affected relation, then confirm the UUID, the exact value and the installed
+trigger mode. If needed, disable only
+`commerce_orders_catalog_owner_origin_guard` or
+`commerce_order_draft_receipts_catalog_owner_origin_guard` on its own relation.
+Keep the outbox triggers and deferred checks active.
+
+Remove the confirmed key at its exact JSON location, including both receipt
+locations if both are confirmed. Remove a stray `boundary` label only on a
+draft-created event. Require one matching row and compare the other values,
+including its acceptance, receipt identity or event association. Drain queued
+constraint checks before restoring a disabled trigger to its captured mode.
+Roll back if any check or restoration fails. After committing, verify the mode
+from a second connection and retry the unchanged forward.
 
 `absorptionCensusTables` may list qualified `public.<table>` names with unquoted
 lowercase ASCII identifiers for new

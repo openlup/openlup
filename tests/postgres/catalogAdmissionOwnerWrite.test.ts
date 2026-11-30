@@ -477,6 +477,8 @@ const itemMismatch = {
 const promotionMismatch = {
   ...governedMismatch, hint: "Recreate the draft from the frozen quote and its promotion records to reconcile adjustments and claims.",
 };
+const adjustmentSeal = "commerce_order_adjustments_00_catalog_owner_origin_guard";
+const claimSeal = "commerce_promotion_claims_catalog_owner_origin_guard";
 
 it.each([
   ["item", `UPDATE public.commerce_order_items SET promotion_allocation_fingerprint=repeat('a',64)
@@ -489,25 +491,35 @@ it.each([
       SELECT promotion_id,definition_fingerprint,id,order_id,$2,amount_minor,now()+interval '1 hour' FROM adjustment`, promotionMismatch],
   ["claim", `UPDATE public.commerce_promotion_claims SET amount_off_minor=amount_off_minor+1
     WHERE order_id=$1 AND promotion_id=$2`, promotionMismatch],
+  ["adjustment alone", `INSERT INTO public.commerce_order_adjustments(order_id,kind,scope,amount_minor,promotion_id,definition_fingerprint)
+    SELECT $1,'promotion_discount','order_total',1,promotion_id,definition_fingerprint
+    FROM public.commerce_promotion_definitions WHERE promotion_id='example:late'`, promotionMismatch],
 ] as const)("rejects a governed %s mismatch with its remedy at ordinary COMMIT", async (kind, sql, refusal) => {
   expect((await store.owner.query(`SELECT catalog_acceptance->'admission' IS NOT NULL AS accepted,
     metadata->'catalogAdmissionOwnerOrigin' IS NOT NULL AS stamped FROM public.commerce_orders WHERE id=$1`, [order.id])).rows)
     .toEqual([{ accepted: true, stamped: true }]);
-  if (kind === "adjustment") {
+  if (kind === "adjustment" || kind === "adjustment alone") {
     await store.owner.query(`INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active)
       SELECT 'example:late',jsonb_set(definition,'{id}','"example:late"'),active
-      FROM public.commerce_promotion_definitions WHERE promotion_id=$1`, [productPromotion]);
+      FROM public.commerce_promotion_definitions WHERE promotion_id=$1 ON CONFLICT DO NOTHING`, [productPromotion]);
   }
-  const db = await (kind === "item" ? store.owner : store.runtime).connect();
+  const db = await store.owner.connect();
+  const modes = async () => (await store.owner.query(
+    "SELECT tgname,tgenabled FROM pg_trigger WHERE tgname=ANY($1) ORDER BY tgname",
+    [[adjustmentSeal, claimSeal, "commerce_order_items_catalog_owner_origin_guard", "commerce_promotion_claim_money_freeze_trigger"]])).rows;
+  const before = await modes();
   try {
     await db.query("BEGIN");
     if (kind === "item") {
       await db.query(`ALTER TABLE public.commerce_order_items DISABLE TRIGGER commerce_order_items_catalog_owner_origin_guard;
         ALTER TABLE public.commerce_order_items DISABLE TRIGGER commerce_promotion_claim_money_freeze_trigger`);
+    } else {
+      if (kind !== "claim") await db.query(`ALTER TABLE public.commerce_order_adjustments DISABLE TRIGGER ${adjustmentSeal}`);
+      if (kind !== "adjustment alone") await db.query(`ALTER TABLE public.commerce_promotion_claims DISABLE TRIGGER ${claimSeal}`);
+      await db.query("SET LOCAL ROLE service_role");
     }
-    // The extra adjustment has a matching claim, so only the adjustment comparison can fail.
     const values = kind === "item" ? [order.id] : kind === "claim" ? [order.id, productPromotion]
-      : [order.id, fixture.original.clientId];
+      : kind === "adjustment alone" ? [order.id] : [order.id, fixture.original.clientId];
     expect((await db.query(sql, values)).rowCount).toBe(1);
     await expect(db.query("COMMIT")).rejects.toMatchObject(refusal);
     expect((await db.query("SELECT count(*)::integer AS extras FROM public.commerce_order_adjustments WHERE promotion_id='example:late'")).rows)
@@ -518,6 +530,46 @@ it.each([
     await db.query("ROLLBACK");
     db.release();
   }
+  expect(await modes()).toEqual(before);
+});
+
+it("refuses an extra owner-context receipt during finality", async () => {
+  const db = await store.owner.connect();
+  const counts = await draftEffectCounts(store.owner);
+  try {
+    await db.query("BEGIN");
+    // Drop only the per-order uniqueness check in this rollback-scoped fixture.
+    // The distinct receipt key still goes through the primary key and all triggers.
+    await db.query("ALTER TABLE public.commerce_order_draft_receipts DROP CONSTRAINT commerce_order_draft_receipts_order_id_key");
+    expect(await db.query(`INSERT INTO public.commerce_order_draft_receipts
+      (idempotency_key,request_fingerprint,order_id,response_payload,created_at)
+      SELECT $2,request_fingerprint,order_id,response_payload,created_at
+      FROM public.commerce_order_draft_receipts WHERE order_id=$1`, [order.id, randomUUID()]))
+      .toMatchObject({ rowCount: 1 });
+    const signature = "public.catalog_order_acceptance_final(uuid)";
+    const installed = (await db.query<{ body: string }>("SELECT pg_get_functiondef($1::regprocedure) AS body", [signature])).rows[0]!.body;
+    const previousReceiptCheck = installed
+      .replace("IF (SELECT count(*)=1 AND bool_and(r.idempotency_key=target.catalog_receipt_key", "IF NOT EXISTS (SELECT 1")
+      .replace("   AND r.request_fingerprint=fingerprint AND r.created_at=target.created_at AND r.response_payload=", "   FROM public.commerce_order_draft_receipts r WHERE r.order_id=p_order_id\n   AND r.idempotency_key=target.catalog_receipt_key AND r.request_fingerprint=fingerprint AND r.response_payload=")
+      .replace("'replayed',false)))\n   FROM public.commerce_order_draft_receipts r WHERE r.order_id=p_order_id) IS DISTINCT FROM true",
+        "'replayed',false)))");
+    expect(previousReceiptCheck).not.toBe(installed);
+    await db.query("SAVEPOINT receipt_set_revert");
+    await db.query(previousReceiptCheck);
+    await expect(db.query("SELECT public.catalog_order_acceptance_final($1)", [order.id])).resolves.toMatchObject({ rowCount: 1 });
+    await db.query("ROLLBACK TO SAVEPOINT receipt_set_revert");
+    await expect(db.query("COMMIT")).rejects.toMatchObject({
+      code: "22023", message: "catalog_acceptance_receipt_mismatch", constraint: "catalog_owner_origin",
+      where: expect.stringContaining("catalog_order_acceptance_final"),
+    });
+  } finally {
+    await db.query("ROLLBACK");
+    db.release();
+  }
+  expect(await draftEffectCounts(store.owner)).toEqual(counts);
+  expect((await store.owner.query(`SELECT count(*)::int AS keys FROM pg_constraint
+    WHERE conrelid='public.commerce_order_draft_receipts'::regclass
+      AND conname='commerce_order_draft_receipts_order_id_key'`)).rows).toEqual([{ keys: 1 }]);
 });
 
 it("re-derives the saved graph and detects missing, extra and changed companions", async () => {
@@ -549,5 +601,61 @@ it("re-derives the saved graph and detects missing, extra and changed companions
   } finally {
     await db.query("ROLLBACK");
     db.release();
+  }
+});
+
+it("seals provenance on both outbox event classes and preserves dispatcher completion", async () => {
+  const marker = "catalogAdmissionOwnerOrigin";
+  const label = "catalog_admission_write_governed_draft";
+  const draft = "commerce.order_draft.created";
+  const unrelated = "example.order.created";
+  const eventId = (await store.owner.query("SELECT id FROM public.outbox_events WHERE aggregate_id=$1 AND event_type=$2",
+    [order.id, draft])).rows[0]!.id as string;
+  expect(eventId).toMatch(/^[a-f0-9-]{36}$/u);
+  await store.owner.query(`CREATE FUNCTION public.fixture_delete_outbox_event() RETURNS void
+    LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS
+    $$ DELETE FROM public.outbox_events WHERE id='${eventId}'::uuid $$;
+    REVOKE ALL ON FUNCTION public.fixture_delete_outbox_event() FROM PUBLIC;
+    GRANT EXECUTE ON FUNCTION public.fixture_delete_outbox_event() TO service_role`);
+  const db = await store.runtime.connect();
+  const refused = { ...immutable, constraint: "catalog_owner_origin" };
+  const insert = `INSERT INTO public.outbox_events(aggregate_type,aggregate_id,event_type,idempotency_key,payload,metadata)
+    VALUES('commerce_order',$1,$2,$3,'{}',$4) RETURNING id`;
+  async function fault(sql: string, args: unknown[], refusal: { code: string; message?: string; constraint?: string } = refused) {
+    await db.query("SAVEPOINT outbox_fault");
+    await expect(db.query(sql, args)).rejects.toMatchObject(refusal);
+    await db.query("ROLLBACK TO SAVEPOINT outbox_fault");
+    await db.query("RELEASE SAVEPOINT outbox_fault");
+  }
+  try {
+    await db.query("BEGIN");
+    const plainId = (await db.query(insert, [order.id, unrelated, randomUUID(), { boundary: label }])).rows[0]!.id;
+    const unmarkedDraft = (await db.query(insert, [order.id, draft, randomUUID(), {}])).rows[0]!.id;
+    for (const [type, id] of [[unrelated, plainId], [draft, unmarkedDraft]] as const) {
+      await fault(insert, [order.id, type, randomUUID(), { [marker]: null }]);
+      await fault("UPDATE public.outbox_events SET metadata=metadata || $2 WHERE id=$1", [id, { [marker]: null }]);
+    }
+    await fault(insert, [order.id, draft, randomUUID(), { boundary: label }]);
+    await fault("UPDATE public.outbox_events SET metadata=$2 WHERE id=$1", [unmarkedDraft, { boundary: label }]);
+    await fault("UPDATE public.outbox_events SET metadata=metadata-'boundary' WHERE id=$1", [eventId]);
+    await fault("UPDATE public.outbox_events SET aggregate_id=gen_random_uuid() WHERE id=$1", [eventId]);
+    await fault("UPDATE public.outbox_events SET event_type=$2 WHERE id=$1", [eventId, unrelated]);
+    await fault("UPDATE public.outbox_events SET event_type=$2 WHERE id=$1", [plainId, draft]);
+    await fault("DELETE FROM public.outbox_events WHERE id=$1", [eventId],
+      { code: "42501", message: "permission denied for table outbox_events" });
+    await fault("SELECT public.fixture_delete_outbox_event()", []);
+    expect(await db.query("UPDATE public.outbox_events SET metadata=$2 WHERE id=$1",
+      [plainId, { boundary: label, dispatcherNote: "completed" }])).toMatchObject({ rowCount: 1 });
+    const claimed = (await db.query("SELECT id,metadata FROM public.outbox_claim_batch($1,$1)", [[draft]])).rows;
+    const lease = claimed.find(event => event.id === eventId)!;
+    expect(lease.metadata.boundary).toBe(label);
+    await fault("SELECT public.outbox_mark_processed($1,$2,$3)", [eventId, lease.metadata.claimToken, { [marker]: null }]);
+    await fault("SELECT public.outbox_mark_processed($1,$2,$3)", [eventId, lease.metadata.claimToken, { boundary: null }]);
+    expect((await db.query("SELECT public.outbox_mark_processed($1,$2,$3) AS completed",
+      [eventId, lease.metadata.claimToken, { dispatcherNote: "completed" }])).rows).toEqual([{ completed: true }]);
+  } finally {
+    await db.query("ROLLBACK");
+    db.release();
+    await store.owner.query("DROP FUNCTION public.fixture_delete_outbox_event()");
   }
 });

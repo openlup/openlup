@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -15,6 +15,8 @@ import type { RenewalPaymentEvidence, RenewalPaymentRail } from "@openlup/platfo
 import { createRenewalJob } from "../../examples/neutral-store/host/renewal-job.ts";
 import { demoRenewalConfig } from "../../examples/neutral-store/owned/renewal.config.ts";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
+import { createPlatformPostgresMigrationRunner } from "@openlup/platform/migrations";
+import { readPlatformMigrationManifest, readPlatformMigrations, type PlatformMigrationManifest } from "../../scripts/platform-migration-manifest.js";
 import { qualifiedPostgresStartupOptions, qualifiedAdminPostgresStartupOptions,
   type QualifiedPostgresInstallation, type QualifiedAdminPostgresInstallation } from "../../server/adapters/postgres/qualifiedInstall.js";
 import { closePostgres, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, runPostgresContainer, waitForPostgresTcpReady } from "../helpers/postgresContainer.js";
@@ -32,8 +34,8 @@ const priorInventories = {
   "qualified-v2": "110468fa4e15f48e27a8bf2f22ccc4021d03ec0986f9cbb677643a322ae870ae",
   "qualified-admin": "67f5e319f3724f45e1136ad939b11150a07e64d79bfacf746e05c9e28de46fdf"
 } as const;
-async function prepareLifecycleCluster(profile: LifecycleProfile) {
-  const container = await runPostgresContainer({ name: `lifecycle-closure-${profile}-${process.pid}`, password: "synthetic-conformance" });
+async function prepareLifecycleCluster(profile: LifecycleProfile, label = "current") {
+  const container = await runPostgresContainer({ name: `lifecycle-closure-${profile}-${label}-${process.pid}`, password: "synthetic-conformance" });
   const pools: Pool[] = [];
   const pool = (connectionString: string, options?: string) => { const p = new Pool({ connectionString, options: `${options ?? ""} -c timezone=${lifecycleTimeZone}` }); pools.push(p); return p; };
   try {
@@ -52,10 +54,35 @@ async function prepareLifecycleCluster(profile: LifecycleProfile) {
     const migration = pool(url, installation.generation === "qualified-v2" ? qualifiedPostgresStartupOptions(installation)
       : installation.generation === "qualified-admin" ? qualifiedAdminPostgresStartupOptions(installation) : undefined);
     const runner = (sourceRoot = process.cwd()) => createPostgresMigrationRunner({ connectionString: url }, { root: sourceRoot, installation, poolFactory: () => migration });
+    const runnerBefore = (stopBefore: string) => {
+      const manifest = readPlatformMigrationManifest(process.cwd()) as PlatformMigrationManifest;
+      if (manifest.schemaVersion !== 3) throw new Error("Expected the three-generation platform catalogue");
+      const projection = "test migration prefix; production inventory is checked separately";
+      const digest = createHash("sha256").update(projection).digest("hex");
+      manifest.objectInventorySha256 = digest;
+      manifest.qualified.objectInventorySha256.bootstrapMigrator.withRestore = digest;
+      manifest.qualifiedAdmin.objectInventorySha256.installerManaged = digest;
+      const plans = [manifest, manifest.qualified, manifest.qualifiedAdmin];
+      for (const plan of plans) {
+        plan.forward = plan.forward.filter(({ file }) => file < stopBefore || !/^db\/platform\/migrations\/\d/u.test(file));
+      }
+      const included = new Set(plans.flatMap(plan =>
+        [plan.baseline.file, ...plan.forward.map(({ file }) => file)]));
+      return createPlatformPostgresMigrationRunner({ connectionString: url }, {
+        installation, poolFactory: () => migration, catalogProjectionPayload: async () => projection,
+        catalog: {
+          readManifest: () => manifest,
+          readMigrations: root => {
+            const { migrations, errors } = readPlatformMigrations(root);
+            return { migrations: migrations.filter(({ file }) => included.has(file)), errors };
+          },
+        },
+      });
+    };
     const makeHandle = (cleanupExtra?: () => void) => {
       const runtime = profile === "legacy" ? owner : pool(login(r), "-c role=service_role");
       return {
-        owner, migration, runtime, runner: runner(), profile,
+        owner, migration, runtime, runner: runner(), runnerBefore, profile,
         close: async () => { try { await closePostgres(container, pools); } finally { cleanupExtra?.(); } },
         async actor<T>(principal: string, work: (client: PoolClient) => Promise<T>) {
           // Owner is fixture setup only until SET ROLE; the operation has exactly actor privileges.
@@ -69,6 +96,11 @@ async function prepareLifecycleCluster(profile: LifecycleProfile) {
     };
     return { container, pools, owner, runner, makeHandle };
   } catch (error) { await closePostgres(container, pools); throw error; }
+}
+
+export async function prepareLifecycleMigrationPrefix(profile: LifecycleProfile, label: string) {
+  const cluster = await prepareLifecycleCluster(profile, label);
+  return cluster.makeHandle();
 }
 
 /** Direct current-manifest installation for tests that do not witness the prefix-to-current upgrade diff. */
