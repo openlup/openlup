@@ -1071,14 +1071,6 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
             else add("adapter_anchor_missing", "state", run, index, facts, fieldOf("state", progress.state));
           }
         }
-        if (stopState !== undefined && observedAnchors.includes(stopState)) {
-          record.stoppedAt = index;
-          break;
-        }
-        if (skipToSettle && index < scenario.steps.length) {
-          skipToSettle = false;
-          index = scenario.steps.length - 1;
-        }
         if (exceededAt !== null) {
           add("request_budget_exceeded", "only", run, exceededAt, { at: at(exceededAt), count: record.creates, limit: scenario.budget.creates });
           record.stopped = true;
@@ -1086,6 +1078,15 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
         if (replayExceededAt !== null) {
           add("request_budget_exceeded", "replay", run, replayExceededAt, { at: at(replayExceededAt), count: replayCount, limit: REPLAYS_PER_ACTION });
           record.stopped = true;
+        }
+        // A step that stopped the run on a finding, its request budget included, never counts as reaching the stop state.
+        if (stopState !== undefined && !record.stopped && observedAnchors.includes(stopState)) {
+          record.stoppedAt = index;
+          break;
+        }
+        if (skipToSettle && index < scenario.steps.length) {
+          skipToSettle = false;
+          index = scenario.steps.length - 1;
         }
       }
       if (!record.stopped && record.stoppedAt === null && observer.payableOrdersInDatabase !== undefined) {
@@ -1105,8 +1106,9 @@ export async function runStorefrontScenario(options: StorefrontRunOptions): Prom
     const first = [...judged].sort((a, b) => a.group - b.group || a.rank - b.rank || a.order - b.order)[0];
     throw refuse("storefront_stop_state_unreached",
       `${last === undefined ? `The clean run of ${scenario.id} recorded no step, so ${stopState} was never visible`
-        : `${describe(last.index, "clean")} was the last step, and ${stopState} was not visible after any step`}${first === undefined ? "" : ` (first finding: ${first.finding.code})`}.`,
-      "stop-at drives the clean run only until the state is visible, and the run ended without showing it.",
+        : clean.stopped ? `${describe(last.index, "clean")} stopped the run on a finding; stop-at counts ${stopState} only after a step without one`
+          : `${describe(last.index, "clean")} was the last step, and ${stopState} was not visible after any step`}${first === undefined ? "" : ` (first finding: ${first.finding.code})`}.`,
+      "stop-at drives the clean run only until the state is visible after a step that raised no finding, and the run ended first.",
       "Fix what the first finding names, or stop at a state this store reaches; run the scenario without stopAt for a full verdict.");
   }
   const records: RunRecord[] = [clean];

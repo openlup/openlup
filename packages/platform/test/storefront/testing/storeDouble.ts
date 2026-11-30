@@ -48,6 +48,8 @@ export type StoreDoubleSwitches = {
   readonly replaysOnFailure?: number;
   /** Every create is followed by this many repeats under the same key, answered or not. */
   readonly sameKeyRepeats?: number;
+  /** Same-key create repeats sent after the page already shows the order: the state is visible at the step that repeats. */
+  readonly sameKeyRepeatsAfterShown?: number;
   /** After a reload with a kept key, the page replays its create under that key by itself, with no buyer action. */
   readonly replayOnReload?: boolean;
   /** The page sends this many creates under the key of its last create when the buyer performs this action, which itself sends no create. */
@@ -374,6 +376,7 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
       storage.cached = true;
       if (switches.replaysOnFailure === undefined) delete storage.key;
     }
+    for (let again = 0; again < (switches.sameKeyRepeatsAfterShown ?? 0); again += 1) await send("POST", "/api/orders", key);
   };
 
   /** Starts a payment attempt for the page's buyer and shows `paying`. */
