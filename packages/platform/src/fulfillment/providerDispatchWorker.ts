@@ -174,7 +174,7 @@ export async function runFulfillmentDispatchWorker(input: {
       if (diagnostic?.code === "55P03" && diagnostic.message === "destination_busy") {
         result.ok = false; result.failures += 1; result.reason ??= "destination_busy";
         return { ...result, ...diagnostics(), refusal: { reason: "destination_busy" as const,
-          phase: stage === "dispatch_begin_failed" ? "begin" as const : stage === "dispatch_claim_failed" ? "claim" as const : "prepare" as const, retryable: true } };
+          phase: stage === "dispatch_begin_failed" ? "begin" as const : stage === "dispatch_claim_failed" ? "claim" as const : "prepare" as const, retryable: true as const } };
       }
       result.ok = false; result.failures += 1; result.reason ??= failure(stage, error);
     }

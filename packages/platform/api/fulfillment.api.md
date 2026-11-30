@@ -2238,7 +2238,7 @@ export declare function runFulfillmentDispatchWorker(input: {
     refusal: {
         reason: "destination_busy";
         phase: "claim" | "begin" | "prepare";
-        retryable: boolean;
+        retryable: true;
         cause?: undefined;
     };
     redactedFieldCount: number;
@@ -2256,7 +2256,7 @@ export declare function runFulfillmentDispatchWorker(input: {
     refusal: {
         reason: "destination_busy";
         phase: "claim" | "begin" | "prepare";
-        retryable: boolean;
+        retryable: true;
         cause?: undefined;
     };
     redactedFieldCount?: undefined;

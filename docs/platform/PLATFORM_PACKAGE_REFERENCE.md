@@ -3603,8 +3603,8 @@ metadata. Mismatches, including legacy 0.22.0 whole-input fingerprints, still
 raise `23505`; no rewrite is supplied. See the [migration owner](https://github.com/openlup/openlup/blob/main/packages/core/docs/guide/upgrade/database-migrations.md#select-the-complete-catalogue)
 for upgrade and operational-dependency proof.
 
-The updated fulfillment dispatch store also requires the complete catalogue
-through `20261120110000_fulfillment_dispatch_outcomes.sql` (canonical position 137).
+The updated fulfillment dispatch store and native binding require the complete
+catalogue through `20261129160018_fulfillment_verified_dispatch.sql`.
 Its explicit intake parameter defaults to push through the legacy SQL wrapper;
 polling descriptors record poll evidence. Existing receipts, acceptance keys and
 replay remain unchanged. `receiptKey` is an optional byte-equal `labelKey` alias;

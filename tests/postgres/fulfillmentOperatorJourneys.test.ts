@@ -397,8 +397,10 @@ for (const generation of lifecycleProfiles) describe(`operator parcel journeys o
   function selected(f: Subject, mode: 'shadow' | 'stage' = 'stage', hooks: {
     dispatch?: (request: FulfillmentDispatchRequest, evidence: DispatchEvidence) => Promise<FulfillmentDispatchResult>;
     batchLimit?: number;
+    hostCandidate?: FulfillmentDispatchRequest;
     query?: (sql: string, values: unknown[] | undefined, execute: (sql: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>) => Promise<{ rows: Record<string, unknown>[] }>;
   } = {}) {
+    const { hostCandidate } = hooks;
     const lane = createPostgresFulfillmentTransactionLane({ connectionString: 'fixture-unused' }, { poolFactory: () => h.runtime });
     const fingerprint = (r: FulfillmentDispatchRequest) => createHash('sha256').update(JSON.stringify([r.recipient, r.lines])).digest('hex');
     const profile = { providerRef: 'warehouse', role: 'warehouse', defaultOff: true, selected: true, readiness: { ready: true },
@@ -411,9 +413,10 @@ for (const generation of lifecycleProfiles) describe(`operator parcel journeys o
         const db = gateway as { query(sql: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> };
         return work({ query: (sql: string, values?: unknown[]) => hooks.query ? hooks.query(sql, values, (s, v) => db.query(s, v)) : db.query(sql, values) });
       }); }, async close() {},
-    }, nativeDispatch: { portKey: `f1-${f.order}`, providerRef: 'warehouse' },
+    }, ...(hostCandidate ? { preparation: { async readAuthoritative() { return { candidate: hostCandidate, withheld: false }; } } }
+      : { nativeDispatch: { portKey: `f1-${f.order}`, providerRef: 'warehouse' } }),
     services: { selection: { providerRef: 'warehouse', carrierRef: 'carrier', serviceRef: 'service', deliveryKind: 'courier', pickupPoint: null },
-      capability: profile, readiness: async () => ({ ready: true }), shadowCommandFingerprint: fingerprint,
+      capability: profile, readiness: async () => ({ ready: true }), shadowCommandFingerprint: fingerprint, listCandidates: async () => [],
       config: { mode, batchLimit: hooks.batchLimit ?? 100 }, keys: { request: r => r.requestKey, mappedAttempt: (key, i) => `${key}:mapped:${i}`,
         acceptance: ref => ({ providerAttemptKey: `accepted-${ref}`, labelKey: `receipt-${ref}` }) },
       provider: { async prepare(r) { return { kind: 'prepared', evidence: { commandFingerprint: fingerprint(r), contactRevision: r.contactRevision,
@@ -427,6 +430,28 @@ for (const generation of lifecycleProfiles) describe(`operator parcel journeys o
     return { binding, calls: () => calls, fingerprint };
   }
   const readRef = async (f: Subject) => (await h.owner.query('SELECT * FROM public.fulfillment_dispatch_refs WHERE shipment_id=$1', [f.shipment])).rows[0];
+  it.each(['host', 'native'] as const)('commits an unmarked %s edit while the order row is held', async path => {
+    const f = await dispatchSubject(), context = 'SELECT contact_revision,provider_ref,withheld FROM public.fulfillment_dispatch_contexts WHERE shipment_id=$1';
+    const composition = createPostgresFulfillmentDispatchComposition(h.runtime, { portKey: `f1-${f.order}`, providerRef: 'warehouse' });
+    const [candidate] = await composition.listCandidates(1);
+    expect(candidate?.fulfillmentRef).toBe(f.shipment);
+    const { binding } = selected(f, 'stage', { hostCandidate: path === 'host' ? candidate : undefined });
+    const holder = await h.owner.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT id FROM public.commerce_orders WHERE id=$1 FOR UPDATE', [f.order]);
+      expect((await h.owner.query(context, [f.shipment])).rows).toEqual([]);
+      const result = await binding.editAuthoritative({ fulfillmentRef: f.shipment!, actorUserId: f.actor, idempotencyKey: `edit-${f.order}` },
+        async db => { await db.query("SET LOCAL statement_timeout='2s'"); });
+      expect(result).toStrictEqual({ disposition: 'ready', contactRevision: 1 });
+      expect((await h.owner.query(context, [f.shipment])).rows).toStrictEqual([
+        { contact_revision: { schemaVersion: 1, source: 'contact', revision: 1 }, provider_ref: 'warehouse', withheld: false },
+      ]);
+    } finally {
+      await holder.query('ROLLBACK');
+      holder.release();
+    }
+  });
   it('creates only a local reserved obligation, returns current status on replay and keeps operator attempts separate', async () => {
     const f = await dispatchSubject();
     expect(await creation(f)).toMatchObject({ fulfillmentOrderId: f.shipment, replayed: true });

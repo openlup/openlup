@@ -35,13 +35,13 @@ export function createNativeFulfillmentBinding(input: {
   const preparation = native ?? input.preparation;
   const listCandidates = native?.listCandidates ?? input.services.listCandidates;
   const bound = typeof transactions?.run === 'function' && typeof preparation?.readAuthoritative === 'function' && typeof listCandidates === 'function';
-  async function guard(db: Executor, ref: string, phase: 'prepare' | 'edited') {
-    const { rows } = await db.query(`SELECT public.fulfillment_marked_dispatch_decision(id,order_id,NULL,NULL,$2) AS marked
-      FROM public.fulfillment_shipments WHERE id=$1`, [ref, phase]);
+  async function guard(db: Executor, ref: string) {
+    const { rows } = await db.query(`SELECT public.fulfillment_marked_dispatch_decision(id,order_id,NULL,NULL,'prepare') AS marked
+      FROM public.fulfillment_shipments WHERE id=$1`, [ref]);
     return rows[0]?.marked === true;
   }
   async function lock(db: Executor, ref: string) {
-    const marked = await guard(db, ref, 'prepare');
+    const marked = await guard(db, ref);
     if (marked && !native) throw Object.assign(new Error('not_dispatchable'), { code: '22023' });
     await db.query("SELECT pg_advisory_xact_lock(hashtextextended('native-dispatch|' || $1::uuid::text,0))", [ref]);
     const { rows } = await db.query('SELECT id, order_id, replaces_shipment_id FROM public.fulfillment_shipments WHERE id=$1 FOR UPDATE', [ref]);
@@ -139,7 +139,7 @@ export function createNativeFulfillmentBinding(input: {
         return run(async db => {
           const shipment = await lock(db, attribution.fulfillmentRef);
           await apply(db, attribution);
-          const marked = await guard(db, attribution.fulfillmentRef, 'edited');
+          const marked = await guard(db, attribution.fulfillmentRef);
           if (marked && !native) throw Object.assign(new Error('not_dispatchable'), { code: '22023' });
           const { disposition, contactRevision } = await synchronize(db, attribution.fulfillmentRef, shipment.order_id, shipment.replaces_shipment_id, true);
           return { disposition, contactRevision };

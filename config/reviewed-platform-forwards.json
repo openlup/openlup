@@ -15535,7 +15535,7 @@
     },
     {
       "path": "db/platform/migrations/20261129160018_fulfillment_verified_dispatch.sql",
-      "sha256": "af9134974893d990431f243c6e0da9449d5024ef08632cfc728140ec709ae1b9",
+      "sha256": "db97510ddefcc273497a08589f630186ec0cae0e20b5d3fd533ac9a185a5c30b",
       "functions": [
         {
           "signature": "public.fulfillment_native_dispatch_refusal(uuid,text)",
@@ -15580,7 +15580,7 @@
         {
           "signature": "public.fulfillment_marked_dispatch_decision(uuid,uuid,text,jsonb,text)",
           "beforeSha256": null,
-          "afterSha256": "b5804826e9da4c8ad1eeec4b214c974c5f2dec703b9588f520cfa496d38fec8a"
+          "afterSha256": "afc88a2e1d32140e1c5572fc5f350064dddf088136fd5445be3269a226949a59"
         },
         {
           "signature": "public.fulfillment_read_dispatch_candidate(uuid,text,boolean)",

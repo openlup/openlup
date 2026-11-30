@@ -6,7 +6,7 @@ import { createDestinationDocumentPrivacyContributor, createPostgresPrivacyStore
 import { createNativeFulfillmentBinding, createPostgresFulfillmentDispatchComposition } from "@openlup/platform/fulfillment/native";
 import type { DispatchEvidence, FulfillmentCapabilityDescriptor, FulfillmentDispatchRequest } from "@openlup/platform/fulfillment/contracts";
 import type { Pool, PoolClient } from "pg";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, expectTypeOf, it } from "vitest";
 import { readPlatformMigrationManifest, type PlatformMigrationManifest } from "../../scripts/platform-migration-manifest.js";
 import { restoreConnectedNativeStore } from "../../server/adapters/postgres/connectedStoreRestore.js";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
@@ -1000,6 +1000,16 @@ it("acquires marked guards before preparation, claim and either begin, and retri
   const { f, ship, order, key, portKey } = parcel;
   const binding = nativeDispatch(store, portKey);
   const read = (db: Db = runtime) => call(db, dispatchRead, [ship, "provider"]);
+  const [marker] = await data(owner, "DELETE FROM public.commerce_destination_v2_order_bindings WHERE order_id=$1 RETURNING *", [order]);
+  await ownerTransaction(owner, async holder => {
+    await expect(binding.editAuthoritative({ fulfillmentRef: ship, actorUserId: "operator", idempotencyKey: key }, async db => {
+      await db.query("SET LOCAL statement_timeout='2s'");
+      await owner.query(`INSERT INTO public.commerce_destination_v2_order_bindings
+        SELECT * FROM jsonb_populate_record(NULL::public.commerce_destination_v2_order_bindings,$1)`, [marker]);
+      await dispatchHolders(parcel).order(holder);
+    })).rejects.toMatchObject({ ...parcelBusy, detail: "orderId" });
+    expect(await data(owner, "SELECT 1 FROM public.fulfillment_dispatch_contexts WHERE shipment_id=$1", [ship])).toEqual([]);
+  }, false);
   const composition = createPostgresFulfillmentDispatchComposition(runtime, { portKey, providerRef: "provider" });
   const evidence = dispatchEvidenceFor((await composition.listCandidates(1))[0]!);
   const claim = (db: Db = runtime) => call(db, "fulfillment_dispatch_claim", [key, ship, order, null, "stage", evidence]);
@@ -1086,13 +1096,6 @@ it.each(["advisory", "shipment", "order", "client"] as const)("skips later marke
       await dispatchHolders(b)[guard](tx);
       expect(await ids()).toEqual([a.ship, c.ship]);
       expect(await found()).toEqual([a.ship, c.ship]);
-      if (dialect === "legacy" && guard === "order") {
-        const binding = nativeDispatch(store, portKey);
-        let applied = false;
-        await expect(binding.editAuthoritative({ fulfillmentRef: b.ship, actorUserId: "operator", idempotencyKey: b.key },
-          async () => { applied = true; })).rejects.toMatchObject({ ...parcelBusy, detail: "orderId" });
-        expect(applied).toBe(true);
-      }
     }, false);
     expect(await ids()).toEqual([a.ship, b.ship]);
     expect(await found()).toEqual([a.ship, b.ship]);
@@ -1111,7 +1114,10 @@ it("skips only scoped row errors and reports a retryable worker guard", async ()
       }
       return db.query(sql, values);
     };
-    expect(await binding.services.runDispatch()).toMatchObject({ providerCalls: 0, refusal: { reason: "destination_busy", phase: "prepare", retryable: true } });
+    const result = await binding.services.runDispatch();
+    if (!("ok" in result) || result.refusal?.reason !== "destination_busy") throw new Error("Expected a scoped dispatch refusal");
+    expectTypeOf(result.refusal.retryable).toEqualTypeOf<true>();
+    expect(result).toMatchObject({ providerCalls: 0, refusal: { phase: "prepare", retryable: true } });
     expect(await dispatchRows(owner, ship)).toEqual([]);
   }, false);
   seen.query = undefined;
@@ -1621,10 +1627,23 @@ it("keeps checkout and renewal evidence through exact-current connected restore 
     return tx.query(sql, values);
   };
   expect(await nativeDispatch(source, dispatch.portKey, pending).services.runDispatch()).toMatchObject({ providerCalls: 1, ok: false });
+  const fresh = await dispatchParcel(source);
+  expect(await dispatchRows(source.owner, fresh.ship)).toEqual([]);
   const capture = await captureStoreJourney(source.owner, "destination-acquisition");
   const pristine = await captureStoreJourney(target.owner, "destination-acquisition-pristine");
   expect(await restoreConnectedNativeStore({ owner: target.owner, installation: journeySelection, packet: capture, freshTarget: pristine }))
     .toMatchObject({ replayed: false, captureSha256: capture.sha256 });
+  expect(await dispatchRows(target.owner, fresh.ship)).toEqual([]);
+  const seen = sightings();
+  expect(await nativeDispatch(target, fresh.portKey, seen).services.runDispatch())
+    .toMatchObject({ ok: true, checked: 1, updated: 1, providerCalls: 1 });
+  expect(seen.prepared).toEqual([expect.objectContaining({ fulfillmentRef: fresh.ship, contactRevision: {
+    schemaVersion: 2, source: "destination_binding", revision: 1,
+  } })]);
+  expect(seen.sent).toStrictEqual(seen.prepared);
+  for (const entry of ["fulfillment_marked_dispatch_decision", "fulfillment_dispatch_claim", "fulfillment_native_dispatch_begin"]) {
+    expect(seen.sql.filter(sql => sql.includes(entry))).toHaveLength(1);
+  }
   const recovery = await call(source.runtime, dispatchRead, [dispatch.ship, "provider"]);
   expect(await call(target.runtime, dispatchRead, [dispatch.ship, "provider"])).toEqual(recovery);
   expect(recovery).toMatchObject({ recovery: true, fulfillmentRef: beforeDispatch.fulfillmentRef });

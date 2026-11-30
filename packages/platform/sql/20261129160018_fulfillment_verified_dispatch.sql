@@ -60,12 +60,12 @@ CREATE FUNCTION public.fulfillment_marked_dispatch_decision(p_shipment uuid,p_or
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE contact jsonb;
 BEGIN
- IF p_phase='edited' OR public.fulfillment_order_has_destination_v2(p_shipment,p_order) THEN
+ IF public.fulfillment_order_has_destination_v2(p_shipment,p_order) THEN
   PERFORM public.fulfillment_prelock_parcel(p_shipment,p_order);
   IF p_phase='lock' THEN RETURN true; END IF;
   IF p_phase IN ('begin','begin_lock') THEN PERFORM public.fulfillment_prelock_dispatch_order(p_order); END IF;
   IF p_phase='begin_lock' THEN RETURN true; END IF;
-  IF p_phase IN ('prepare','edited') THEN
+  IF p_phase='prepare' THEN
    PERFORM public.fulfillment_prelock_parcel_contact(p_shipment,p_order);
    RETURN public.fulfillment_order_has_destination_v2(p_shipment,p_order);
   END IF;
