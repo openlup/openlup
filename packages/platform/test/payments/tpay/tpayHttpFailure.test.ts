@@ -45,6 +45,28 @@ describe("Tpay HTTP failure diagnostics", () => {
     });
   });
 
+  it("cancels oversized streaming failure bodies before buffering the entire stream", async () => {
+    let chunksPulled = 0;
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksPulled += 1;
+        controller.enqueue(new Uint8Array(8 * 1024));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const streamingResponse = new Response(stream, { status: 400 });
+
+    await expect(readTpayHttpFailure(streamingResponse)).resolves.toEqual({
+      diagnostic: { httpStatus: 400, requestId: null, providerErrorCodes: [], fieldNames: [] },
+      refusedBeforeTransaction: false,
+    });
+    expect(cancelled).toBe(true);
+    expect(chunksPulled).toBeLessThanOrEqual(4);
+  });
+
   /**
    * The release decision this verdict feeds can only be wrong in one direction
    * that costs money, so every case that is not a positively recognized Tpay
