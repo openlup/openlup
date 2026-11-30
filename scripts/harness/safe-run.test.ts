@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { isDirectCliInvocation, nodeVersionSatisfiesRange, normalizePath } from './exec.mjs';
+import { isDirectCliInvocation, normalizePath } from './exec.mjs';
 import {
   detectXcodeLicenseError,
   parseSafeRunArgs,
@@ -129,14 +129,55 @@ describe('exec.normalizePath', () => {
   });
 });
 
-describe('exec.nodeVersionSatisfiesRange', () => {
-  it('matches the simple ranges the root manifest uses and rejects others', () => {
-    expect(nodeVersionSatisfiesRange('v24.21.0', '24.x')).toBe(true);
-    expect(nodeVersionSatisfiesRange('v22.11.0', '24.x')).toBe(false);
-    expect(nodeVersionSatisfiesRange('v24.21.0', '24.21.0')).toBe(true);
-    expect(nodeVersionSatisfiesRange('v24.15.0', '24.21.x')).toBe(false);
-    expect(nodeVersionSatisfiesRange('v24.21.0', '>=24')).toBe(false);
-    expect(nodeVersionSatisfiesRange('', '24.x')).toBe(false);
+describe('exec.normalizePath engines.node shapes', () => {
+  const homebrewFirst = '/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:/usr/bin:/bin';
+  const activeFirst = `/x/node/bin:${homebrewFirst}`;
+  const base = {
+    platform: 'darwin',
+    delimiter: ':',
+    existsSync: () => true,
+    execPath: '/x/node/bin/node',
+  };
+
+  it.each([
+    ['24.x', 'v24.21.0', activeFirst],
+    ['24.x', '24.21.0', activeFirst],
+    ['24.x', 'v22.11.0', homebrewFirst],
+    ['24', 'v24.21.0', homebrewFirst],
+    ['24.21', 'v24.21.0', homebrewFirst],
+    ['24.21.x', 'v24.21.0', homebrewFirst],
+    ['24.21.0', 'v24.21.0', homebrewFirst],
+    ['24.x.0', 'v24.21.0', homebrewFirst],
+    ['>=24', 'v24.21.0', homebrewFirst],
+    ['^24', 'v24.21.0', homebrewFirst],
+    ['~24', 'v24.21.0', homebrewFirst],
+    ['24.x || 22.x', 'v24.21.0', homebrewFirst],
+    ['24.X', 'v24.21.0', homebrewFirst],
+    ['24.x', 'v24.0.0-rc.1', homebrewFirst],
+    ['24.x', 'v24.21.0+build5', homebrewFirst],
+    ['24.x', 'v24.21', homebrewFirst],
+    [null, 'v24.21.0', homebrewFirst],
+  ])('engines %j with running %j', (enginesNode, nodeVersion, expected) => {
+    expect(normalizePath('/usr/bin:/bin', { ...base, enginesNode, nodeVersion })).toBe(expected);
+  });
+
+  it('does not duplicate an active directory already on PATH', () => {
+    const p = normalizePath('/usr/bin:/x/node/bin:/opt/homebrew/bin:/bin', {
+      ...base,
+      enginesNode: '24.x',
+      nodeVersion: 'v24.21.0',
+    });
+    expect(p).toBe(activeFirst);
+  });
+
+  it('leaves non-darwin unchanged', () => {
+    const p = normalizePath('/usr/bin:/bin', {
+      ...base,
+      platform: 'linux',
+      enginesNode: '24.x',
+      nodeVersion: 'v24.21.0',
+    });
+    expect(p).toBe('/usr/bin:/bin');
   });
 });
 

@@ -27,19 +27,15 @@ export function readEnginesNodeRange(packageJsonPath = ROOT_PACKAGE_JSON) {
 }
 
 /**
- * Zero-dependency check for the simple ranges the root manifest uses
- * (`24.x`, `24`, `24.21.x`, `24.21.0`). Any other shape returns false so the
- * caller keeps the conservative ordering.
+ * True only for the single supported shape: `engines.node` is `N.x` and the
+ * running Node is a plain release `vN.M.P` of major N. Any other range shape,
+ * a prerelease or build suffix, or a missing range is false, so the caller
+ * keeps the Homebrew-first ordering.
  */
-export function nodeVersionSatisfiesRange(version, range) {
-  const actual = /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(version ?? '').trim());
-  const wanted = /^v?(\d+)(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?$/.exec(String(range ?? '').trim());
-  if (!actual || !wanted) {
-    return false;
-  }
-  return wanted.slice(1).every((part, index) => {
-    return part === undefined || /^[xX*]$/.test(part) || Number(part) === Number(actual[index + 1]);
-  });
+function runningNodeMatchesEngines(version, range) {
+  const wanted = /^(\d+)\.x$/.exec(String(range ?? ''));
+  const actual = /^v?(\d+)\.\d+\.\d+$/.exec(String(version ?? ''));
+  return Boolean(wanted && actual && Number(wanted[1]) === Number(actual[1]));
 }
 
 function resolveCanonicalPath(filePath) {
@@ -103,7 +99,7 @@ export function normalizePath(
       : [];
 
   const activeNodeDir =
-    platform === 'darwin' && execPath && nodeVersionSatisfiesRange(nodeVersion, enginesNode)
+    platform === 'darwin' && execPath && runningNodeMatchesEngines(nodeVersion, enginesNode)
       ? path.dirname(execPath)
       : null;
   if (activeNodeDir) {
