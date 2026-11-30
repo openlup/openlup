@@ -73,6 +73,7 @@ storage with a checked JSON codec and posts JSON to the store's own routes.
 classifiers from [Classify answers](#classify-answers).
 
 ```ts
+import { checkoutContinuationJourneyIdSchema } from "@openlup/platform/commerce";
 import {
   createPurchaseContinuation,
   toAttemptNumber,
@@ -145,8 +146,8 @@ function classifySubmitFailure(error: unknown): SubmitFailureClass {
 export const checkout = createPurchaseContinuation<Payload, CheckoutRequest, CheckoutAnswer>({
   storage,
   identifier: {
-    next: () => crypto.randomUUID(),
-    accepts: (value) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(value),
+    next: () => `checkout:${crypto.randomUUID()}`,
+    accepts: (value) => checkoutContinuationJourneyIdSchema.safeParse(value).success,
   },
   changedPayload: "refuse_changed",
   commandKeyFor: ({ continuationId, attempt }) => toCommandKey(`${continuationId}:${attempt}`),
@@ -175,8 +176,9 @@ The abandon route answers `closed: true` only when the server cancelled or
 closed the purchase, or confirmed that none exists and none can still arrive.
 That confirmation waits out your own request timeout plus the server's bound on
 a late create since the last unanswered create: the controller has no timeout
-of its own. A store whose server checks the identity format applies the
-commerce entry's `checkoutContinuationJourneyIdSchema` in `accepts`. Resolve
+of its own. The identity follows the commerce entry's
+`checkoutContinuationJourneyIdSchema`, so a server that checks that format
+accepts it and one that checks none is unaffected. Resolve
 the purchase or clear the record before a sign-in or sign-out changes whose
 purchase the key belongs to.
 
@@ -216,8 +218,8 @@ const byStatus: { readonly [status in AsyncCheckoutStatus]: (answer: Answer) => 
   processing: () => "awaiting_authority",
   // The attempt ended; the order stays payable under a new attempt.
   failed: () => "declined",
-  // The server refuses the next attempt if the order is no longer payable.
-  expired: () => "declined",
+  // Only an attempt expired; an expired order stays `unknown`.
+  expired: (answer) => (answer.orderStatus === "pending_payment" ? "declined" : "unknown"),
 };
 
 export function classifyCheckoutAnswer(answer: unknown): SubmitOutcomeClass {
@@ -230,7 +232,11 @@ export function classifyCheckoutAnswer(answer: unknown): SubmitOutcomeClass {
 ```
 
 These answers carry no status that says the key is finished, so this
-classifier never returns `closed`.
+classifier never returns `closed`. A payment-status answer `expired` with
+`orderStatus: "pending_payment"` ended only the attempt, so the buyer retries.
+When the order itself expired, its reservation is released and the purchase
+cannot be paid, so show `start_over`: `startOver` asks your server to give the
+purchase up and clears it on a `terminal` answer.
 
 For an action result of the store's own, where `ok: false` carries the
 server's refusal code:
