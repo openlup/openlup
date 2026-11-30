@@ -1,5 +1,7 @@
 # Customize the starter store
 
+Requires starter 1.4.0 or later; check `.starter-origin.json`.
+
 Change the starter's identity, presentation and offer rules in your application.
 Start with owned configuration and fragments; take ownership of a page when the
 change reaches its structure or workflow.

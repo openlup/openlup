@@ -1,5 +1,7 @@
 # Who owns what in the starter
 
+Requires starter 1.4.0 or later; check `.starter-origin.json`.
+
 Use the starter's ownership inventory to decide which application files you
 customize and which updates need review.
 
