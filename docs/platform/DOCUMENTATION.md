@@ -187,7 +187,11 @@ and exports, with `CHANGELOG.md` included for upgrade questions. Nested headings
 produce disjoint spans. The optional `--package-code` scan provides bounded
 installed `src/` leads; results never prove application composition or database
 state. The [lookup smoke matrix](../../scripts/agent-context/evaluate.mjs) gains a row
-only in the change that adds the guide page it targets. Its per-symbol maturity row picks its symbol at run time with the
+only in the change that adds the guide page it targets. A row marked `first`
+passes only when the first hit is its guide page's target span, and a row with
+`exportMaturity` only when a declared public export hit for the symbol it names
+reports that maturity; every row keeps its `rg` comparator, which still gates a
+guide row. The per-symbol maturity row picks its symbol at run time with the
 repository's TypeScript compiler; that row is skipped only when no `.d.ts` file under a
 stable subpath's directory mentions `@experimental`, and fails when one does but no symbol
 can be picked. The

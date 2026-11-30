@@ -74,6 +74,13 @@ const CONTRACT_PIN_RULES = [
     ],
   },
   {
+    // The static lookup-row test reads the matrix as text, so no import edge selects it.
+    match: (filePath) => filePath === "scripts/agent-context/evaluate.mjs",
+    tests: [
+      "packages/platform/test/storefront/testing/storefrontReference.test.ts",
+    ],
+  },
+  {
     match: (filePath) => filePath === "config/openlup-publication-catalog.json",
     tests: [
       "scripts/oss-published-tree-check.test.ts",
