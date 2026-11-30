@@ -524,9 +524,12 @@ test('the payment-status page starts every status read through the machine, each
   // The inspection returns before any request when the machine invalidated the read.
   const inspect = page.slice(page.indexOf('const inspect = async'));
   assert.ok(inspect.indexOf('if (!reading.current()) return noAnswer;') < inspect.indexOf("ask({ operation: 'checkout."));
-  // A definite refusal of the payment read after the order read answered is the machine's refusal, never a missing attempt.
+  // A loop reading of a shown pending attempt ends at a definite refusal of the payment read, before any view of it;
+  // elsewhere the refusal keeps the payment form.
   const paymentRead = inspect.slice(inspect.indexOf("const execution = await ask({ operation: 'checkout.payment'"));
-  assert.ok(paymentRead.length > 0 && paymentRead.indexOf('if (!execution.ok) return refusal(execution.code);') > 0
-    && paymentRead.indexOf('if (!execution.ok) return refusal(execution.code);') < paymentRead.indexOf('renderExecution('),
-  'the refusal returns before any view of the payment read');
+  const stop = 'if (!execution.ok && loop && shownAttempt !== null) return refusal(execution.code);';
+  assert.ok(paymentRead.length > 0 && paymentRead.indexOf(stop) > 0 && paymentRead.indexOf(stop) < paymentRead.indexOf('renderExecution('),
+    'a loop reading returns the refusal before any view of the payment read');
+  assert.equal(paymentRead.match(/return refusal\(/g)?.length, 1, 'no other refusal of the payment read');
+  assert.match(paymentRead, /const value = execution\.ok && isRecord\(execution\.value\) \? execution\.value : null;/);
 });

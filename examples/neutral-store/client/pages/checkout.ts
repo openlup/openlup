@@ -124,6 +124,8 @@ function buyerLinkControl(context: PageContext, orderRef: string): HTMLElement {
 let panelCounter = 0;
 /** A status read with no host answer: the read keeps the view and the loop goes on. */
 const noHostAnswer: ReadonlySet<string> = new Set(['starter_transport_unavailable', 'starter_response_invalid']);
+/** The sandbox simulator's refusals of a new attempt while an earlier one has no known outcome. */
+const paymentOutcomePending: ReadonlySet<string> = new Set(['payment_simulator_attempt_unresolved', 'payment_simulator_truth_unresolved']);
 const finalAnswer: RereadAnswer = { kind: 'final' };
 const refusedAnswer: RereadAnswer = { kind: 'refused' };
 const noAnswer: RereadAnswer = { kind: 'no_answer' };
@@ -917,10 +919,11 @@ export function completionPage(context: PageContext): HTMLElement {
     rememberPurchase(context.config.id, inspected);
     const execution = await ask({ operation: 'checkout.payment', input: { action: 'inspect', ...inspected } });
     if (execution === null) return noAnswer;
-    // A definite refusal after the order read is shown and stops the loop. It is never read as a missing attempt: the
-    // form below would begin another attempt while one may be pending.
-    if (!execution.ok) return refusal(execution.code);
-    const value = isRecord(execution.value) ? execution.value : null;
+    // A loop reading of a pending attempt already shown ends at a definite refusal of the payment read, and never shows
+    // the form below. Elsewhere the refusal keeps the form: before a first attempt, a signed-in buyer may hold neither a
+    // token nor a continuation, and the host refuses a second attempt while one is pending.
+    if (!execution.ok && loop && shownAttempt !== null) return refusal(execution.code);
+    const value = execution.ok && isRecord(execution.value) ? execution.value : null;
     const shown = renderExecution(inspected, value, keep);
     if (shown) return shown;
     // A declined attempt without a method keeps the payment form; the state line names the decline and paying again is the retry.
@@ -936,6 +939,8 @@ export function completionPage(context: PageContext): HTMLElement {
         submit: outcome === 'captured' ? 'simulatePaid' : outcome === 'refused' ? 'simulateDeclined' : outcome === 'expired' ? 'simulateExpired' : 'simulateIndeterminate',
         input: () => ({ ...inspected, outcome }),
         onSuccess: () => { reread.action(); },
+        // An attempt whose outcome is not known yet refused this one: the payment is still waiting for its outcome.
+        onFailure: code => { if (paymentOutcomePending.has(code)) showState(storefrontAnchor.state.awaiting_authority, renderValue({ orderRef: inspected.orderRef }), el('code', {}, code)); },
       })));
     return finalAnswer;
   };
