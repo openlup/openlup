@@ -197,6 +197,8 @@ repository's TypeScript compiler; that row is skipped only when no `.d.ts` file 
 stable subpath's directory mentions `@experimental`, and fails when one does but no symbol
 can be picked. The
 matrix checks static query targets in installed core, outbox and platform artifacts.
+It exits non-zero when a gated row fails; a row marked `exploratory` reports its
+result and never sets the exit code.
 Both pack checkers enforce a separate `guide` sub-budget from core's
 `release-gates.json` (`pack.guide`), measured like the code and docs classes;
 the total tarball limits also apply.
