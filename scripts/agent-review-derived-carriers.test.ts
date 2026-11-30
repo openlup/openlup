@@ -1,9 +1,9 @@
 import childProcess, { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { INVENTORY_PATH } from './agent-review-derived.mjs';
@@ -47,6 +47,45 @@ it('runs a fixture command while its caller keeps stdin open', async () => {
   const result = await promisify(childProcess.execFile)(process.execPath, ['--input-type=module', '-e', script], { timeout: 10_000 });
   expect(result).toEqual({ stdout: 'stdout\n', stderr: 'stderr\n' });
 });
+
+it('lands with a trailing space in the Git directory and gives the path list mode 0600', async () => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'landing-git-dir-')));
+  const gitDir = join(scratch, 'metadata ');
+  const dotGit = join(f.root, '.git');
+  const previousUmask = process.umask(0o022);
+  const execute = childProcess.execFileSync;
+  const pathLists: { path: string; mode: number }[] = [];
+  const direct = vi.spyOn(childProcess, 'execFileSync').mockImplementation((command, args, options) => {
+    if (command === process.execPath && args?.[2]?.includes('owners.runLandingGenerators(')) {
+      const path = args[3]!;
+      pathLists.push({ path, mode: statSync(path).mode & 0o777 });
+    }
+    return execute(command, args, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    f.git('init', '--separate-git-dir', gitDir);
+    f.git('commit', '--allow-empty', '-qm', 'Main fixture');
+    const right = f.git('rev-parse', 'HEAD');
+    f.setMain(right);
+    f.checkout(f.base);
+    const left = f.commit();
+    const { head } = await f.land();
+    expect(f.git('show', '-s', '--format=%P', head)).toBe(`${left} ${right}`);
+    expect(pathLists).toEqual([{ path: expect.any(String), mode: 0o600 }]);
+    expect(dirname(dirname(pathLists[0]!.path))).toBe(gitDir);
+  } finally {
+    direct.mockRestore();
+    syncBuiltinESMExports();
+    process.umask(previousUmask);
+    if (existsSync(gitDir)) {
+      rmSync(dotGit);
+      renameSync(gitDir, dotGit);
+    }
+    rmSync(scratch, { recursive: true, force: true });
+    f.restoreDerivedFixture();
+  }
+}, 60000);
 
 it('lands cold owner bytes after an added Core export and version bump on a warm incremental cache', () => {
   try {

@@ -933,11 +933,11 @@ async function landMergedCheckout(cwd, { head, main, base, run, carrierEnv, diag
   const paths = [...new Set([...tracked, ...generated])];
   await guarded({ files: [...packageOutputs, PUBLICATION_CATALOGUE, 'docs/platform/SOURCE_MAP.md', SQL_REFERENCE] }, async () => {
     // A synchronous pipe can stall on this checkout-sized input. Pass the exact path list through a private file.
-    const gitDir = (await git(cwd, 'rev-parse', '--absolute-git-dir')).trimEnd();
+    const gitDir = (await git(cwd, 'rev-parse', '--absolute-git-dir')).replace(/\n$/u, '');
     const directory = mkdtempSync(resolve(gitDir, 'landing-paths-'));
     try {
       const pathList = resolve(directory, 'paths');
-      writeFileSync(pathList, paths.join('\0'));
+      writeFileSync(pathList, paths.join('\0'), { mode: 0o600 });
       runGenerators("owners.runLandingGenerators(process.cwd(), readFileSync(process.argv[1], 'utf8').split('\\0').filter(Boolean));", [pathList]);
     } finally {
       rmSync(directory, { recursive: true, force: true });
