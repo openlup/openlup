@@ -819,6 +819,13 @@ function nextCandidateVersion(root: string, since: string): { version: string; b
   return { version: parsed ? `${parsed[1]}.${Number(parsed[2]) + 1}.0` : "0.1.0", bumpedAboveTag: false };
 }
 
+/** The core version prepared on this commit: the manifest version when it is above the previous core tag, otherwise undefined. */
+export function preparedCoreVersion(root: string): string | undefined {
+  const since = previousCoreTag(root);
+  const candidate = since ? nextCandidateVersion(root, since) : undefined;
+  return candidate?.bumpedAboveTag ? candidate.version : undefined;
+}
+
 function findOffendingUpgradeSections(path: string, text: string): string[] {
   const sections: Array<{ heading: string; lines: string[] }> = [];
   let current = { heading: "# (preamble)", lines: [] as string[] };

@@ -21,7 +21,9 @@ import { PACKAGES_CONFIG_PATH } from "./packages/package-manifest-policy.ts";
 import { isUtcMigrationSlot, migrationIdentity } from "./migration-slots.mjs";
 import { assertMigrationBlocks } from "./packages/packages-check.ts";
 import { assertStarterCarriersAppendOnly, checkStarterCarriers } from "./packages/starter-carrier.ts";
-import { RELEASE_NOTE_PACKAGED_CONTENT_REMEDY, assertSimulatedUpgradePage, findReleaseNotePackagedContentViolations } from "./packages/release-docs-pass.ts";
+import { RELEASE_NOTE_PACKAGED_CONTENT_REMEDY, assertSimulatedUpgradePage, findReleaseNotePackagedContentViolations, preparedCoreVersion } from "./packages/release-docs-pass.ts";
+// eslint-disable-next-line no-restricted-imports -- the policy check reports Core's release form of the required-starter rule in-process
+import { requiredStarterReleaseViolations } from "../packages/core/scripts/documentation-guide-content.ts";
 export { assertMaterializedOutputInventory, materializedOutputPaths } from "./oss-published-tree-output.ts";
 
 /** Append-only migration history at the PR, merge-group, or local committed comparison boundary. */
@@ -500,9 +502,23 @@ function assertDocumentationAndMigrations(root: string, options: ReadonlyMap<str
       const kind = audit.prepared ? "prepared" : "simulated";
       log(`- ${kind} upgrade page: ${audit.path} (${audit.bytes}/${audit.maxBytes} bytes since ${audit.since})`);
     }
+    reportPreparedRequiredStarter(root, log);
   }
   assertComparisonBase(root, base, log);
   return ok;
+}
+
+/**
+ * Between the preparation merge and the tag, reports the required-starter lines the release preflight would
+ * refuse at the prepared version. It never refuses: a change in that window may document a starter file
+ * that only the next minor ships, which the ordinary rule then requires.
+ */
+export function reportPreparedRequiredStarter(root: string, log: (line: string) => void): void {
+  const prepared = preparedCoreVersion(root);
+  if (!prepared) return;
+  const violations = requiredStarterReleaseViolations(root, prepared);
+  log(`- required-starter lines against prepared ${prepared}: ${violations.length} would refuse at release`);
+  for (const violation of violations) log(`  ${violation}`);
 }
 
 /**

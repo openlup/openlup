@@ -34,6 +34,7 @@ import {
   materializedOutputPaths,
   policyVerdict,
   publicInventoryVerdict,
+  reportPreparedRequiredStarter,
   selfCheckCommand,
   selfCheckVerdict,
   syncPublicOutputCatalog,
@@ -1783,6 +1784,34 @@ describe("shift-left release-note fragment audit and bare-Node dependency bounda
       expect(audit!.bytes).toBeLessThanOrEqual(audit!.maxBytes);
     } else {
       expect(audit).toBeNull();
+    }
+  });
+
+  it("reports, without refusing, required-starter lines the prepared release would refuse (W2)", () => {
+    const root = mkdtempSync(join(tmpdir(), "openlup-prepared-starter-"));
+    try {
+      const write = (path: string, text: string) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); };
+      const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "core.hooksPath=/dev/null", ...args], { cwd: root, encoding: "utf8" });
+      const ownership = (owned: string[]) => JSON.stringify({ owned, managed: [], generated: [] });
+      write("packages/core/package.json", JSON.stringify({ version: "1.4.0" }));
+      write("examples/neutral-store/ownership.json", ownership(["owned/brand.ts", "owned/storefront-proof.json"]));
+      for (const version of ["1.1.0", "1.4.0", "1.5.0"]) {
+        write(`examples/neutral-store/release-inputs/openlup-core-v${version}/snapshot.json`, JSON.stringify({ version, files: { "ownership.json": ownership(["owned/brand.ts"]) } }));
+      }
+      // The file joined the starter after the prepared 1.5.0 snapshot, so the ordinary rule requires 1.6.0.
+      write("packages/core/docs/guide/how-to/page.md", "# Page\n\nRequires starter 1.6.0 or later; check `.starter-origin.json`.\n\nEdit `owned/storefront-proof.json`.\n");
+      git("init", "--quiet"); git("add", "--all"); git("commit", "--quiet", "-m", "fixture"); git("tag", "openlup-core-v1.4.0");
+      const lines: string[] = [];
+      reportPreparedRequiredStarter(root, (line) => lines.push(line));
+      expect(lines).toEqual([]);
+      write("packages/core/package.json", JSON.stringify({ version: "1.5.0" }));
+      expect(() => reportPreparedRequiredStarter(root, (line) => lines.push(line))).not.toThrow();
+      expect(lines[0]).toBe("- required-starter lines against prepared 1.5.0: 1 would refuse at release");
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toContain("docs/guide/how-to/page.md: ");
+      expect(lines[1]).toContain("starter snapshot 1.5.0 lacks owned/storefront-proof.json");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
