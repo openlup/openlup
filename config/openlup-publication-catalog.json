@@ -610,6 +610,10 @@
       "class": "public-output"
     },
     {
+      "path": "api/csp-report.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "api/csp-report.ts",
       "class": "public-output"
     },
@@ -13779,6 +13783,10 @@
     },
     {
       "path": "scripts/packages/exact-set-qualification.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/exact-set-qualification.test.ts",
       "class": "public-output"
     },
     {

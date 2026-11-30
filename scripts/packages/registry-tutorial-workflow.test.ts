@@ -332,6 +332,20 @@ describe("exact published-set qualification", () => {
       expect(script(cleanup)).toContain(`docker ${list} --filter label=com.docker.compose.project --format '{{.${field}}} {{.Label "com.docker.compose.project"}}' | awk '$2 ~ /^canary-/ {print $1}' | xargs -r docker ${remove}`);
   });
 
+  it("retains the qualified starter carrier only after complete qualification, with the receipt's retention", () => {
+    const carrier = step(qualification, "Retain the qualified starter carrier");
+    const receipt = step(qualification, "Retain the qualification receipt");
+    expect(carrier).toBe([
+      "        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1\n        with:\n          name: starter-carrier\n",
+      "          path: ${{ runner.temp }}/exact-set-qualification.json.starter-carrier/\n",
+      "          if-no-files-found: error\n          retention-days: 90\n",
+    ].join(""));
+    expect(receipt.match(/retention-days: \d+/u)?.[0]).toBe("retention-days: 90");
+    const order = ["Exercise the BOM-bound archive before publication", "Retain the qualified starter carrier", "Seal an incomplete qualification receipt"]
+      .map((name) => qualification.indexOf(`      - name: ${name}\n`));
+    expect(order.every((index, position) => index > 0 && (position === 0 || index > order[position - 1]!))).toBe(true);
+  });
+
   it("records a failed-by-default receipt and refuses malformed released inputs", () => {
     const receipt = qualificationReceipt(tag, commit, { image: "fixture" });
     expect(receipt).toMatchObject({ schemaVersion: 1, setVersion: version, tag, tagCommit: commit, result: "FAIL", packages: [], checks: [], extraction: null, endedAt: null, runnerImage: { image: "fixture" } });

@@ -24,3 +24,19 @@ it('default-off binding refuses every entry before invoking a worker, transactio
 it('keeps the public package entry and built package constructor identical', () => {
   expect(createNativeFulfillmentBinding).toBe(builtBinding);
 });
+
+it('refuses host-supplied destination revision before a context or contact write', async () => {
+  const candidate = request();
+  const query = vi.fn().mockResolvedValue({ rows: [{ order_id: candidate.orderRef }] });
+  const readAuthoritative = vi.fn().mockResolvedValue({ candidate: { ...candidate,
+    contactRevision: { schemaVersion: 2, source: 'destination_binding', revision: 1 } }, withheld: false });
+  const binding = createNativeFulfillmentBinding({ enabled: true, transactions: {
+    run: async work => work({ query }), close: async () => {},
+  }, preparation: { readAuthoritative },
+  services: { selection: candidate.selection, capability: profile(), readiness: async () => ({ ready: true }), listCandidates: async () => [],
+    config: { mode: 'shadow', batchLimit: 1 }, keys: { request: v => v.requestKey, mappedAttempt: key => key, acceptance: ref => ({ providerAttemptKey: ref, labelKey: ref }) } },
+  version: '0.21.0', requiredSchema: { version: 'fixture', migration: 'fixture', objects: [] } });
+  await expect(binding.prepare(candidate.fulfillmentRef)).rejects.toThrow('fulfillment_preparation_identity_invalid');
+  expect(readAuthoritative).toHaveBeenCalledTimes(1);
+  expect(query.mock.calls.map(([sql]) => sql)).not.toEqual(expect.arrayContaining([expect.stringMatching(/INSERT|capture_parcel_contact/u)]));
+});

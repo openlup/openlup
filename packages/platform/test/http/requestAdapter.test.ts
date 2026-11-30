@@ -74,6 +74,16 @@ describe("adaptRequest", () => {
     expect(req.cookies).toEqual({ session: "sample value", mode: "dark", token: "a=b" });
   });
 
+  it("handles malformed percent-encoding and ignores prototype-polluting cookie keys", async () => {
+    const req = input("/api/bff/status");
+    req.headers.cookie = "bad=%E0%A4%A; __proto__=polluted; constructor=bad; prototype=bad; ok=good%20value";
+    await adaptRequest(req, "/api/bff/status");
+    expect(req.cookies).toEqual({ bad: "%E0%A4%A", ok: "good value" });
+    expect(Object.getPrototypeOf(req.cookies)).toBeNull();
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(Object.prototype).not.toHaveProperty("polluted");
+  });
+
   it.each([
     ["", undefined], [" \n ", undefined], [' [1, 2] ', [1, 2]],
     [' {"broken": ', '{"broken":'], ["  plain text  ", "plain text"],

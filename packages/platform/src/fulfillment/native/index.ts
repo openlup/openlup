@@ -1,9 +1,10 @@
 import { createFulfillmentServices, createPostgresFulfillmentDispatchStore } from '../index.js';
 import type { FulfillmentDispatchRequest, FulfillmentServicesOptions, FulfillmentStorePort } from '../contracts/index.js';
 import type { RequiredSchema } from '@openlup/core/readiness';
-import { applyParcelContact, parcelContact, applyFrozenParcel } from './parcelContact.js';
+import { applyParcelContact, parcelContact, applyFrozenParcel, verifiedDestinationCandidates } from './parcelContact.js';
 import { createPostgresFulfillmentDispatchComposition } from './dispatchComposition.js';
 import { nativeCall } from '../postgresDispatchStore.js';
+import { nativeRecovery } from '../providerDispatchAcceptance.js';
 
 type Executor = { query(sql: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> };
 type Attribution = { fulfillmentRef: string; actorUserId: string; idempotencyKey: string };
@@ -34,13 +35,21 @@ export function createNativeFulfillmentBinding(input: {
   const preparation = native ?? input.preparation;
   const listCandidates = native?.listCandidates ?? input.services.listCandidates;
   const bound = typeof transactions?.run === 'function' && typeof preparation?.readAuthoritative === 'function' && typeof listCandidates === 'function';
+  async function guard(db: Executor, ref: string) {
+    const { rows } = await db.query(`SELECT public.fulfillment_marked_dispatch_decision(id,order_id,NULL,NULL,'prepare') AS marked
+      FROM public.fulfillment_shipments WHERE id=$1`, [ref]);
+    return rows[0]?.marked === true;
+  }
   async function lock(db: Executor, ref: string) {
+    const marked = await guard(db, ref);
+    if (marked && !native) throw Object.assign(new Error('not_dispatchable'), { code: '22023' });
     await db.query("SELECT pg_advisory_xact_lock(hashtextextended('native-dispatch|' || $1::uuid::text,0))", [ref]);
     const { rows } = await db.query('SELECT id, order_id, replaces_shipment_id FROM public.fulfillment_shipments WHERE id=$1 FOR UPDATE', [ref]);
     if (!rows[0]) throw new Error('fulfillment_preparation_shipment_missing');
     return rows[0];
   }
-  async function synchronize(db: Executor, ref: string, order: unknown, replacement: unknown, sourceEdit = false, readContact = false) {
+  async function synchronize(db: Executor, ref: string, order: unknown, replacement: unknown, sourceEdit = false, readContact = false):
+  Promise<{ candidate: FulfillmentDispatchRequest | null; disposition: 'ready' | 'withheld'; contactRevision: number | null }> {
     const prepared = await preparation!.readAuthoritative(db, ref);
     let candidate = prepared.candidate;
     const { withheld } = prepared;
@@ -48,7 +57,9 @@ export function createNativeFulfillmentBinding(input: {
       await db.query('DELETE FROM public.fulfillment_dispatch_contexts WHERE shipment_id=$1', [ref]);
       return { candidate: null, disposition: 'withheld' as const, contactRevision: null };
     }
-    if (replacement) {
+    const verified = native !== null && verifiedDestinationCandidates.has(candidate);
+    if (!verified && candidate.contactRevision.schemaVersion === 2) throw new Error('fulfillment_preparation_identity_invalid');
+    if (replacement && !verified) {
       const result = await db.query('SELECT public.fulfillment_read_replacement_preparation($1::uuid) AS value', [ref]);
       candidate = applyFrozenParcel(candidate, result.rows[0]?.value);
     }
@@ -65,6 +76,8 @@ export function createNativeFulfillmentBinding(input: {
       VALUES($1,$2,$3,$4) ON CONFLICT(shipment_id) DO UPDATE
       SET contact_revision=EXCLUDED.contact_revision,${sourceEdit ? 'provider_ref=EXCLUDED.provider_ref,' : ''}withheld=EXCLUDED.withheld`,
     [ref, JSON.stringify(pinned), provider, withheld]);
+    if (verified) return { candidate: readContact ? candidate : null,
+      disposition: withheld ? 'withheld' as const : 'ready' as const, contactRevision: pinned.revision };
     // Ordinary first capture is immutable. A correction supplies payload and
     // revision together before this transaction can return to claim or begin.
     const captured = await db.query('SELECT public.fulfillment_capture_parcel_contact($1::uuid,$2::jsonb) AS value', [ref, JSON.stringify(parcelContact(candidate))]);
@@ -102,6 +115,8 @@ export function createNativeFulfillmentBinding(input: {
     async readCandidate(ref) { return (await readPrepared(ref, true)).candidate; },
     async prepareCandidate(ref) { return readPrepared(ref, true); },
   }) : null;
+  if (store) nativeRecovery.set(store, record => nativeCall(executor, 'fulfillment_dispatch_recover_ack',
+    [JSON.stringify(record), input.services.capability?.intakeMode === 'polling' ? 'poll' : 'push']));
   const services = createFulfillmentServices({ ...input.services, listCandidates: listCandidates ?? (async () => []), enabled: input.enabled, store });
   async function whenReady<T>(work: () => Promise<T>) {
     const state = await services.readiness();
@@ -124,6 +139,8 @@ export function createNativeFulfillmentBinding(input: {
         return run(async db => {
           const shipment = await lock(db, attribution.fulfillmentRef);
           await apply(db, attribution);
+          const marked = await guard(db, attribution.fulfillmentRef);
+          if (marked && !native) throw Object.assign(new Error('not_dispatchable'), { code: '22023' });
           const { disposition, contactRevision } = await synchronize(db, attribution.fulfillmentRef, shipment.order_id, shipment.replaces_shipment_id, true);
           return { disposition, contactRevision };
         });
