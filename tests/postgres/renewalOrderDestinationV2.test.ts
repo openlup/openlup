@@ -1,8 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createPostgresDestinationPort, createPostgresDestinationPortV2 } from "@openlup/platform/commerce/server/destinations";
 import { createDestinationDocumentPrivacyContributor, createPostgresPrivacyStore } from "@openlup/platform/identity";
+import { createNativeFulfillmentBinding, createPostgresFulfillmentDispatchComposition } from "@openlup/platform/fulfillment/native";
+import type { DispatchEvidence, FulfillmentCapabilityDescriptor, FulfillmentDispatchRequest } from "@openlup/platform/fulfillment/contracts";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { readPlatformMigrationManifest, type PlatformMigrationManifest } from "../../scripts/platform-migration-manifest.js";
@@ -32,6 +34,7 @@ if (!migration) throw new Error("Renewal destination migration missing");
 const acquisition = manifest.forward.find(entry => entry.file.endsWith("_subscription_destination_renewal_acquisition_v2.sql"));
 if (!acquisition) throw new Error("Subscription destination acquisition migration missing");
 const parcelVerification = manifest.forward.find(entry => entry.file.endsWith("_fulfillment_verify_parcel_destination.sql"));
+const verifiedDispatch = manifest.forward.find(entry => entry.file.endsWith("_fulfillment_verified_dispatch.sql"))!;
 const replayGuidance = manifest.forward.find(entry => entry.file.endsWith("_commerce_destination_v2_renewal_replay_guidance.sql"));
 if (!parcelVerification || !replayGuidance) throw new Error("Parcel evidence upgrade boundaries missing");
 
@@ -738,6 +741,9 @@ it("keeps full native erasure ahead of the resolver without waiting in reverse",
         await holder.query("SAVEPOINT reverse_verifier; SET LOCAL statement_timeout='2s'");
         await expect(verifyParcel(holder, shipment, order)).rejects.toMatchObject(parcelBusy);
         await holder.query("ROLLBACK TO SAVEPOINT reverse_verifier; RELEASE SAVEPOINT reverse_verifier");
+        await holder.query("SAVEPOINT reverse_dispatch");
+        await expect(call(holder, dispatchRead, [shipment, "provider"])).rejects.toMatchObject(parcelBusy);
+        await holder.query("ROLLBACK TO SAVEPOINT reverse_dispatch");
         expect(await parcelContactBytes(holder, shipment)).toEqual(rows);
         return resolved;
       };
@@ -748,6 +754,7 @@ it("keeps full native erasure ahead of the resolver without waiting in reverse",
     expect(await read).toMatchObject(unavailable("shipmentId"));
     await resolver.query("ROLLBACK");
     await expect(verifyParcel(owner, shipment, order)).rejects.toMatchObject(unavailable("shipmentId"));
+    await expect(call(store.runtime, dispatchRead, [shipment, "provider"])).rejects.toMatchObject(dispatchWithheld);
   } finally { await read; await resolver.query("ROLLBACK"); resolver.release(); }
 });
 
@@ -768,10 +775,472 @@ it("preserves outstanding delivery obligations on commit and forced rollback wit
   expect(await invariant(owner, f)).toStrictEqual(delivery);
   await ownerTransaction(owner, async db => {
     await db.query("SET LOCAL track_functions='pl'");
-    await prepare(db, f, f.ny, cycle);
+    const target = await prepareGraph(db, f, f.ny, cycle);
+    expect(await bind(db, f.ctx, target.order, f.ny)).toStrictEqual(f.ny.binding);
+    expect(await data(db, "SELECT 1 FROM public.payment_provider_attempts WHERE id=$1", [target.attempt])).toEqual([]);
+    expect(await invariant(db, f)).toStrictEqual(delivery);
     await noReplacementConfirmation(db);
+    await insertLocalAttempt(db, f, target);
   });
   expect(await invariant(owner, f)).toStrictEqual(delivery);
+});
+
+
+const dispatchRead = "fulfillment_native_dispatch_read_candidate";
+const dispatchIds = "fulfillment_native_dispatch_candidate_ids";
+const draftRefusals = (phase: "claim" | "begin") => ({ kind: "refused", refusal: { reason: "not_dispatchable", phase, retryable: false } });
+const dispatchWithheld = { code: "22023", message: "not_dispatchable", detail: undefined, hint: undefined };
+const ackKeys = (ref: string) => ({ providerAttemptKey: "accepted:" + ref, labelKey: "receipt:" + ref });
+const dispatchRows = (db: Db, ship: string) => data(db, "SELECT * FROM public.fulfillment_dispatch_refs WHERE shipment_id=$1", [ship]);
+const dispatchEvidenceFor = (request: FulfillmentDispatchRequest): DispatchEvidence => ({
+  commandFingerprint: createHash("sha256").update(JSON.stringify(request)).digest("hex"),
+  contactRevision: request.contactRevision, providerRef: request.selection.providerRef!, carrierRef: request.selection.carrierRef,
+  serviceRef: request.selection.serviceRef,
+});
+type DispatchDb = Pick<JourneyInstallation, "owner" | "runtime">;
+type DispatchSightings = {
+  prepared: FulfillmentDispatchRequest[]; sent: FulfillmentDispatchRequest[]; sql: string[];
+  query?: (sql: string, values: unknown[] | undefined, tx: PoolClient) => Promise<{ rows: Record<string, unknown>[] }>;
+};
+const sightings = (): DispatchSightings => ({ prepared: [], sent: [], sql: [] });
+function nativeDispatch(db: DispatchDb, portKey: string, seen = sightings(), providerRef = "provider", limit = 10) {
+  const selection = { providerRef, carrierRef: "carrier", serviceRef: "service", deliveryKind: "courier" as const, pickupPoint: null };
+  const unsupported = { supported: false, reason: "not_exposed" } as const;
+  const capability: FulfillmentCapabilityDescriptor = { providerRef, role: "warehouse", defaultOff: true, selected: true,
+    readiness: { ready: true }, authentication: "token", freshness: "not_available",
+    operations: { dispatch: { supported: true }, cancel: unsupported, readback: unsupported, exactAbsence: unsupported,
+      verifyObservation: unsupported, syncStock: unsupported, syncProducts: unsupported, labelCreate: unsupported,
+      labelRead: unsupported, labelVoid: unsupported, pickupPoint: unsupported, courierPickup: unsupported },
+    ownsDeliveredNotification: false, stockAuthority: "external_stock_master_with_local_reservations", labelReadOwner: "host_storage",
+    actionPolicy: { providerSpecificAdminActions: false, genericAdminActions: true, mutationSurface: "provider_adapter" } };
+  return createNativeFulfillmentBinding({ enabled: true, transactions: {
+    run: work => ownerTransaction(db.runtime, async tx => work({ query: async (sql: string, values?: unknown[]) => {
+      seen.sql.push(sql);
+      return seen.query ? seen.query(sql, values, tx) : tx.query(sql, values);
+    } })), close: async () => {},
+  }, nativeDispatch: { portKey, providerRef }, services: {
+    selection, capability, readiness: async () => ({ ready: true }),
+    config: { mode: "stage", batchLimit: limit }, keys: { request: r => r.requestKey, mappedAttempt: key => key + ":mapped", acceptance: ackKeys },
+    provider: {
+      async prepare(request) { seen.prepared.push(request); return { kind: "prepared", evidence: dispatchEvidenceFor(request) }; },
+      async dispatch(request, evidence) {
+        seen.sent.push(request);
+        expect((await dispatchRows(db.owner, request.fulfillmentRef))[0].status).toBe("submitting");
+        return { kind: "accepted", evidence, externalRef: "external:" + request.fulfillmentRef, ...ackKeys(request.fulfillmentRef) };
+      },
+    },
+  }, version: "fixture", requiredSchema: { version: "fixture", migration: "fixture", objects: [] } });
+}
+
+async function dispatchParcel(db: DispatchDb, kind: "explicit" | "checkout" | "legacy" = "explicit",
+  portKey = randomUUID(), service?: Destination["service"]) {
+  const marked = kind !== "legacy";
+  const { f, target, selected } = kind === "explicit" ? await boundRenewal(db, "explicit", service)
+    : { f: await subject(db, false), target: undefined, selected: undefined };
+  if (!marked) {
+    await db.owner.query("DELETE FROM public.commerce_destination_v2_order_bindings WHERE order_id=$1", [f.origin]);
+    const { recipientName, contactPhone, line1, city, postalCode, country } = legacyParcelContact;
+    await createPostgresDestinationPort(db.runtime).registerOrder({ idempotencyKey: f.origin, orderId: f.origin,
+      address: { recipientName, contactPhone, line1, city, postalCode, country }, now: AT });
+  }
+  const { order } = await payForParcel(db, f, target, "lot:frozen");
+  await db.owner.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES($1,'3pl',true) ON CONFLICT DO NOTHING", [portKey]);
+  const { fulfillmentRef: ship } = await paidParcelStore(db.runtime, portKey).ensureObligation(parcelObligation(order));
+  const [{ key }] = await data(db.owner, "SELECT create_idempotency_key AS key FROM public.fulfillment_shipments WHERE id=$1", [ship]);
+  return { f, order, ship, key, portKey, selected: selected ?? f.ny };
+}
+
+const dispatchEffects = (db: Db, ship: string) => data(db, `SELECT
+  (SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM public.fulfillment_dispatch_refs r WHERE shipment_id=$1) AS refs,
+  (SELECT jsonb_agg(to_jsonb(a) ORDER BY attempt_key) FROM public.fulfillment_provider_attempts a WHERE shipment_id=$1) AS attempts,
+  (SELECT jsonb_agg(to_jsonb(e) ORDER BY id) FROM public.fulfillment_shipment_operations e WHERE shipment_id=$1 AND operation_type='evidence_recorded') AS evidence,
+  (SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM public.commerce_fulfillment_provider_commands c WHERE shipment_id=$1) AS commands,
+  (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.commerce_fulfillment_provider_command_transitions t
+    JOIN public.commerce_fulfillment_provider_commands c ON c.id=t.command_id WHERE c.shipment_id=$1) AS transitions`,
+[ship]);
+
+it("dispatches a verified paid renewal parcel once and recovers only identical persisted acceptance after scrub", async () => {
+  const { owner, runtime } = store, { f, ship, order, key, portKey } = await dispatchParcel(store);
+  const seen = sightings();
+  seen.query = async (sql, values, tx) => {
+    if (sql.includes("fulfillment_dispatch_finish") && values?.[2] === true) throw new Error("fixture_ack_failed");
+    return tx.query(sql, values);
+  };
+  expect(await dispatchRows(owner, ship)).toEqual([]);
+  expect(await nativeDispatch(store, portKey, seen).services.runDispatch()).toMatchObject({ providerCalls: 1, ok: false });
+  const [{ sku, title, quantity }] = await data(owner, "SELECT sku,title,quantity FROM public.fulfillment_parcel_lines WHERE shipment_id=$1", [ship]);
+  const request = { requestKey: key, fulfillmentRef: ship, orderRef: order, orderNumber: null, parcelRef: null,
+    lines: [{ skuRef: sku, title, quantity, productRef: null, packRef: null, lotRef: "lot:frozen", expirationDate: null }],
+    contactRevision: { schemaVersion: 2, source: "destination_binding", revision: 1 },
+    selection: { providerRef: "provider", carrierRef: "carrier", serviceRef: "service", deliveryKind: "courier", pickupPoint: null },
+    recipient: { name: "West Recipient", phone: "+15550100102", email: null, line1: "Sample Avenue", line2: null, city: "Sacramento",
+      postalCode: "95814", country: "US", deliveryInstructions: null, courierInstructions: null } };
+  expect(seen.prepared).toEqual([request]);
+  expect(seen.sent).toEqual([request]);
+  expect(seen.sql.filter(sql => sql.includes("capture_parcel_contact"))).toEqual([]);
+  const [ref] = await dispatchRows(owner, ship);
+  expect(ref.status).toBe("uncertain");
+  expect(ref.evidence).toStrictEqual({ ...dispatchEvidenceFor(seen.sent[0]!), mapping: { source: "dispatch_worker", mode: "stage", shadowMode: false } });
+  expect(ref.acceptance).toMatchObject(ackKeys(ship));
+
+  await call(runtime, "commerce_destination_v2_erase", [f.ctx.clientId]);
+  expect(await call(runtime, dispatchRead, [ship, "provider"])).toStrictEqual({
+    requestKey: key, fulfillmentRef: ship, orderRef: order, orderNumber: null, parcelRef: null, recovery: true,
+    recoveryIdentity: { requestKey: key, fulfillmentRef: ship, orderRef: order, parcelRef: null, dispatchRef: ref.id,
+      externalRef: ref.external_ref, mode: "stage", providerRef: "provider" },
+  });
+
+  const disputed = { ...ref.acceptance, labelKey: "concurrent-receipt" };
+  let changed: unknown, guardedError: unknown;
+  const race = sightings();
+  race.query = async (sql, values, tx) => {
+    try {
+      const rows = await tx.query(sql, values);
+      if (sql.includes("FROM public.fulfillment_dispatch_refs ref WHERE request_key")) {
+        await call(runtime, "fulfillment_dispatch_finish", [ref.id, disputed, false, "push"]);
+        changed = await dispatchEffects(owner, ship);
+      }
+      return rows;
+    } catch (error) { if (sql.includes("fulfillment_dispatch_recover_ack")) guardedError = error; throw error; }
+  };
+  expect(await nativeDispatch(store, portKey, race).services.runDispatch()).toMatchObject({ ok: false, checked: 1, providerCalls: 0 });
+  expect(guardedError).toMatchObject({ code: "23505", message: "fulfillment_dispatch_ack_key_conflict" });
+  expect(await dispatchEffects(owner, ship)).toStrictEqual(changed);
+  const repair = sightings(), binding = nativeDispatch(store, portKey, repair);
+  expect(await binding.services.runDispatch()).toMatchObject({ ok: false, providerCalls: 0 });
+  await owner.query("UPDATE public.fulfillment_dispatch_refs SET acceptance=NULL WHERE id=$1", [ref.id]);
+  expect(await binding.services.runDispatch()).toMatchObject({ ok: false, providerCalls: 0 });
+  expect([...race.sql, ...repair.sql].filter(sql => /dispatch_claim|dispatch_contexts|capture_parcel_contact/u.test(sql))).toEqual([]);
+  expect([...race.prepared, ...repair.prepared, ...race.sent, ...repair.sent]).toEqual([]);
+
+  await call(runtime, "fulfillment_dispatch_finish", [ref.id, ref.acceptance, false, "push"]);
+  repair.query = async (sql, values, tx) => {
+    if (sql.includes("fulfillment_dispatch_recover_ack")) await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    try { return await tx.query(sql, values); } catch (error) { guardedError = error; throw error; }
+  };
+  expect(await binding.services.runDispatch()).toMatchObject({ ok: false, providerCalls: 0 });
+  expect(guardedError).toMatchObject(dispatchIsolation);
+  repair.query = undefined;
+  expect(await binding.services.runDispatch()).toMatchObject({ ok: true, updated: 1, providerCalls: 0 });
+  const created = await dispatchEffects(owner, ship);
+  expect(await binding.services.runDispatch()).toMatchObject({ ok: true, replayed: 1, providerCalls: 0 });
+  expect(await dispatchEffects(owner, ship)).toStrictEqual(created);
+});
+
+it("checks typed marked evidence before claim and either begin, and remaps a stale draft", async () => {
+  const { owner, runtime } = store, { f, ship, order, key, portKey, selected } = await dispatchParcel(store);
+  const binding = nativeDispatch(store, portKey);
+  const composition = createPostgresFulfillmentDispatchComposition(runtime, { portKey, providerRef: "provider" });
+  expect(await binding.prepare(ship)).toEqual({ disposition: "ready", contactRevision: 1 });
+  const evidence = dispatchEvidenceFor((await composition.listCandidates(1))[0]!);
+  const revision = (contact: unknown, provider = "provider") => owner.query(
+    "UPDATE public.fulfillment_dispatch_contexts SET contact_revision=$2,provider_ref=$3 WHERE shipment_id=$1", [ship, contact, provider]);
+  const claim = (e = evidence, db: Db = runtime) => call(db, "fulfillment_dispatch_claim", [key, ship, order, null, "stage", e]);
+  for (const invalid of [{ ...evidence, providerRef: "other" }, ...[2, "1"].map(value => ({
+    ...evidence, contactRevision: { ...evidence.contactRevision, revision: value } as typeof evidence.contactRevision,
+  }))]) {
+    await revision(invalid.contactRevision, invalid.providerRef);
+    expect(await claim(invalid)).toEqual(draftRefusals("claim"));
+  }
+  expect(await dispatchRows(owner, ship)).toEqual([]);
+  await revision(evidence.contactRevision);
+  const { record } = await claim();
+  const begin = (fn: string, db: Db = runtime) => call(db, fn, [record.dispatchRef, evidence.commandFingerprint]);
+  const begins = ["fulfillment_native_dispatch_begin", "fulfillment_dispatch_begin"];
+  const setEvidence = (contact: unknown) => owner.query(`UPDATE public.fulfillment_dispatch_refs SET
+    evidence=jsonb_set(evidence,'{contactRevision}',$2),outcome='{"code":"previous"}' WHERE id=$1`, [record.dispatchRef, contact]);
+  for (const value of [2, "1"]) {
+    const contact = { ...evidence.contactRevision, revision: value };
+    await revision(contact);
+    await setEvidence(contact);
+    const unchanged = await dispatchRows(owner, ship);
+    for (const fn of begins) expect(await begin(fn)).toEqual(draftRefusals("begin"));
+    expect(await dispatchRows(owner, ship)).toStrictEqual(unchanged);
+  }
+  await revision(evidence.contactRevision);
+  expect(await claim()).toMatchObject({ record: { dispatchRef: record.dispatchRef, evidence, replayed: false } });
+  expect((await dispatchRows(owner, ship))[0].remap_count).toBe(1);
+  await owner.query("UPDATE public.fulfillment_dispatch_refs SET external_ref='unexpected' WHERE id=$1", [record.dispatchRef]);
+  expect(await begin(begins[0]!)).toMatchObject({ refusal: { reason: "provider_proof_requires_acknowledgement" } });
+  expect(await begin(begins[1]!)).toEqual(draftRefusals("begin"));
+  await owner.query("UPDATE public.fulfillment_dispatch_refs SET external_ref=NULL WHERE id=$1", [record.dispatchRef]);
+  await expect(call(runtime, dispatchRead, [ship, "other"])).rejects.toMatchObject(dispatchWithheld);
+  for (const field of ["carrierRef", "serviceRef", "providerRef"] as const) {
+    const service = { ...selected.service, [field]: "invalid/ref" };
+    const invalid = await dispatchParcel(store, "explicit", randomUUID(), service);
+    expect(await verifyParcel(owner, invalid.ship, invalid.order)).toMatchObject({ service });
+    await expect(call(runtime, dispatchRead, [invalid.ship, service.providerRef])).rejects.toMatchObject(dispatchWithheld);
+  }
+  await call(runtime, "commerce_destination_v2_erase", [f.ctx.clientId]);
+  const before = await dispatchEffects(owner, ship);
+  expect(await composition.listCandidates(1)).toEqual([]);
+  await expect(binding.prepare(ship)).rejects.toMatchObject(dispatchWithheld);
+  await expect(call(runtime, dispatchRead, [ship, "provider"])).rejects.toMatchObject(dispatchWithheld);
+  expect(await claim()).toEqual(draftRefusals("claim"));
+  for (const fn of begins) expect(await begin(fn)).toEqual(draftRefusals("begin"));
+  expect(await dispatchEffects(owner, ship)).toStrictEqual(before);
+});
+
+
+const holdDispatch = (db: Db, ship: string) => db.query("SELECT pg_advisory_xact_lock(hashtextextended('native-dispatch|'||$1::uuid::text,0))", [ship]);
+const rowLock = (db: Db, [table, key, id]: readonly [string, string, string]) => db.query(`SELECT 1 FROM public.${table} WHERE ${key}=$1 FOR UPDATE`, [id]);
+function dispatchHolders({ ship, order, f }: Awaited<ReturnType<typeof dispatchParcel>>) {
+  return {
+    advisory: (db: Db) => holdDispatch(db, ship),
+    shipment: (db: Db) => rowLock(db, ["fulfillment_shipments", "id", ship]),
+    order: (db: Db) => rowLock(db, ["commerce_orders", "id", order]),
+    client: (db: Db) => rowLock(db, ["clients", "id", f.ctx.clientId]),
+    contact: (db: Db) => rowLock(db, ["fulfillment_parcel_contacts", "shipment_id", ship]),
+  };
+}
+const dispatchIsolation = { code: "22023", message: "destination_isolation_unsupported", detail: undefined, hint: undefined };
+
+it("acquires marked guards before preparation, claim and either begin, and retries without state changes", async () => {
+  const { owner, runtime } = store, parcel = await dispatchParcel(store, "checkout");
+  const { f, ship, order, key, portKey } = parcel;
+  const binding = nativeDispatch(store, portKey);
+  const read = (db: Db = runtime) => call(db, dispatchRead, [ship, "provider"]);
+  const composition = createPostgresFulfillmentDispatchComposition(runtime, { portKey, providerRef: "provider" });
+  const evidence = dispatchEvidenceFor((await composition.listCandidates(1))[0]!);
+  const claim = (db: Db = runtime) => call(db, "fulfillment_dispatch_claim", [key, ship, order, null, "stage", evidence]);
+  await binding.prepare(ship);
+  const { record } = await claim();
+  const begins = ["fulfillment_native_dispatch_begin", "fulfillment_dispatch_begin"];
+  const begin = (fn: string, db: Db) => call(db, fn, [record.dispatchRef, evidence.commandFingerprint]);
+  const entries = [read, claim, ...begins.map(fn => (db: Db) => begin(fn, db))];
+  const before = await dispatchEffects(owner, ship);
+  let edited = false;
+  const editContact = () => binding.editAuthoritative({ fulfillmentRef: ship, actorUserId: "operator", idempotencyKey: key },
+    async () => { edited = true; });
+  for (const [guard, hold] of Object.entries(dispatchHolders(parcel))) {
+    const busy = { ...parcelBusy, detail: guard === "order" ? "orderId" : "shipmentId" };
+    await ownerTransaction(owner, async holder => {
+      await hold(holder);
+      for (const run of entries) await ownerTransaction(runtime, async tx => {
+        await tx.query("SET LOCAL statement_timeout='2s'");
+        await expect(run(tx)).rejects.toMatchObject(busy);
+      }, false);
+      await expect(binding.prepare(ship)).rejects.toMatchObject(busy);
+      await expect(editContact()).rejects.toMatchObject(busy);
+      expect(edited).toBe(false);
+    }, false);
+    expect(await dispatchEffects(owner, ship)).toStrictEqual(before);
+    expect(await binding.prepare(ship)).toMatchObject({ disposition: "ready" });
+  }
+
+  for (const guard of ["advisory", "shipment"] as const) await ownerTransaction(owner, async parent => {
+    await rowLock(parent, ["subscriptions", "id", f.ctx.scopeRef]);
+    await ownerTransaction(owner, async holder => {
+      await dispatchHolders(parcel)[guard](holder);
+      await parent.query("SAVEPOINT contention; SET LOCAL statement_timeout='2s'");
+      await expect(read(parent)).rejects.toMatchObject(parcelBusy);
+      await parent.query("ROLLBACK TO SAVEPOINT contention");
+    }, false);
+    expect(await read(parent)).toMatchObject({ fulfillmentRef: ship });
+  }, false);
+
+  for (const run of entries) await ownerTransaction(runtime, async tx => {
+    await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    await expect(run(tx)).rejects.toMatchObject(dispatchIsolation);
+  }, false);
+  for (const fn of begins) await ownerTransaction(runtime, async tx => {
+    expect(await begin(fn, tx)).toMatchObject({ begun: true, record: { status: "submitting" } });
+  }, false);
+  expect(await dispatchEffects(owner, ship)).toStrictEqual(before);
+
+  // Stage an otherwise supersedable command from the unmarked predecessor.
+  const bindingRow = (await data(owner, "DELETE FROM public.commerce_destination_v2_order_bindings WHERE order_id=$1 RETURNING *", [order]))[0];
+  const hash = "a".repeat(64);
+  const { commandId } = await call(runtime, "commerce_fulfillment_enqueue_provider_command",
+    [ship, "provider", "dispatch_create", "1", randomUUID(), hash, hash, null, hash, hash, hash, 3]);
+  await owner.query(`INSERT INTO public.commerce_destination_v2_order_bindings
+    SELECT * FROM jsonb_populate_record(NULL::public.commerce_destination_v2_order_bindings,$1)`, [bindingRow]);
+  const withCommand = await dispatchEffects(owner, ship);
+  for (const fn of begins) {
+    await ownerTransaction(owner, async holder => {
+      await rowLock(holder, ["commerce_fulfillment_provider_commands", "id", commandId]);
+      await ownerTransaction(runtime, async tx => {
+        await tx.query("SET LOCAL statement_timeout='2s'");
+        await expect(begin(fn, tx)).rejects.toMatchObject(parcelBusy);
+      }, false);
+      expect(await dispatchEffects(owner, ship)).toStrictEqual(withCommand);
+    }, false);
+    await ownerTransaction(runtime, async tx => expect(await begin(fn, tx)).toMatchObject({ begun: true }), false);
+  }
+});
+
+it.each(["advisory", "shipment", "order", "client"] as const)("skips later marked and unmarked rows under %s contention", async guard => {
+  const { owner, runtime } = store, portKey = randomUUID();
+  const a = await dispatchParcel(store, "checkout", portKey), c = await dispatchParcel(store, "checkout", portKey);
+  const ordered = async (parcels: (typeof a)[]) => {
+    for (const [index, { ship }] of parcels.entries()) await owner.query(
+      "UPDATE public.fulfillment_shipments SET created_at='2000-01-01'::timestamptz+$2::int*interval '1 minute' WHERE id=$1", [ship, index]);
+  };
+  const list = createPostgresFulfillmentDispatchComposition(runtime, { portKey, providerRef: "provider" });
+  const ids = async () => (await data(runtime, `SELECT shipment_id FROM public.${dispatchIds}($1,'provider',2)`, [portKey])).map(row => row.shipment_id);
+  const found = async () => (await list.listCandidates(2)).map(r => r.fulfillmentRef);
+  for (const dialect of ["legacy", "checkout"] as const) {
+    const b = await dispatchParcel(store, dialect, portKey);
+    await ordered([a,b,c]);
+    await ownerTransaction(owner, async tx => {
+      await dispatchHolders(b)[guard](tx);
+      expect(await ids()).toEqual([a.ship, c.ship]);
+      expect(await found()).toEqual([a.ship, c.ship]);
+      if (dialect === "legacy" && guard === "order") {
+        const binding = nativeDispatch(store, portKey);
+        let applied = false;
+        await expect(binding.editAuthoritative({ fulfillmentRef: b.ship, actorUserId: "operator", idempotencyKey: b.key },
+          async () => { applied = true; })).rejects.toMatchObject({ ...parcelBusy, detail: "orderId" });
+        expect(applied).toBe(true);
+      }
+    }, false);
+    expect(await ids()).toEqual([a.ship, b.ship]);
+    expect(await found()).toEqual([a.ship, b.ship]);
+    await owner.query("UPDATE public.fulfillment_shipments SET created_at='2000-02-01' WHERE id=$1", [b.ship]);
+  }
+});
+
+it("skips only scoped row errors and reports a retryable worker guard", async () => {
+  const { owner, runtime } = store, { ship, portKey } = await dispatchParcel(store, "checkout");
+  const seen = sightings(), binding = nativeDispatch(store, portKey, seen);
+  await ownerTransaction(owner, async holder => {
+    seen.query = async (sql, values, db) => {
+      if (sql.includes("fulfillment_marked_dispatch_decision")) {
+        await holdDispatch(holder, ship);
+        await db.query("SET LOCAL statement_timeout='2s'");
+      }
+      return db.query(sql, values);
+    };
+    expect(await binding.services.runDispatch()).toMatchObject({ providerCalls: 0, refusal: { reason: "destination_busy", phase: "prepare", retryable: true } });
+    expect(await dispatchRows(owner, ship)).toEqual([]);
+  }, false);
+  seen.query = undefined;
+  expect(await binding.services.runDispatch()).toMatchObject({ providerCalls: 1, ok: true });
+  await owner.query("DELETE FROM public.fulfillment_dispatch_refs WHERE shipment_id=$1", [ship]);
+  await ownerTransaction(owner, async tx => {
+    await tx.query(`CREATE OR REPLACE FUNCTION public.fulfillment_verify_marked_parcel_contact(p_shipment_id uuid,p_order_id uuid)
+      RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
+      BEGIN RAISE EXCEPTION 'unrecognized_refusal' USING ERRCODE='22023'; END; $$`);
+    await tx.query("SAVEPOINT list_probe");
+    await expect(call(tx, dispatchIds, [portKey, "provider", 1])).rejects.toMatchObject({ code: "22023", message: "unrecognized_refusal" });
+    await tx.query("ROLLBACK TO SAVEPOINT list_probe");
+  }, false);
+  await expect(call(runtime, dispatchRead, [ship, "provider"])).resolves.toMatchObject({ fulfillmentRef: ship });
+});
+
+
+const dispatchPrivate = [
+  "fulfillment_prelock_dispatch_order(uuid)", "fulfillment_verified_dispatch_contact(uuid,uuid,text)",
+  "fulfillment_read_dispatch_candidate(uuid,text,boolean)",
+];
+const dispatchService = [
+  "fulfillment_marked_dispatch_decision(uuid,uuid,text,jsonb,text)", "fulfillment_native_dispatch_candidates(text,text,integer)",
+  "fulfillment_dispatch_recover_ack(jsonb,text)",
+];
+const dispatchReplaced = [
+  "fulfillment_dispatch_claim(text,uuid,uuid,text,text,jsonb)", "fulfillment_dispatch_begin(uuid,text)",
+  "fulfillment_native_dispatch_begin(uuid,text)", "fulfillment_native_dispatch_refusal(uuid,text)",
+  "fulfillment_native_dispatch_read_candidate(uuid,text)", "fulfillment_native_dispatch_candidate_ids(text,text,integer)",
+];
+
+it("upgrades the measured parcel evidence catalogue with exact unmarked dispatch and preserved owners", async () => {
+  expect(catalogueAt(verifiedDispatch.file, false).qualified.forward.at(-1)?.file).toBe(parcelVerification.file);
+  await measuredUpgrade(verifiedDispatch.file, "verified-dispatch-upgrade", async (base, replaySuffix) => {
+    const { owner, runtime } = base, legacy = await dispatchParcel(base, "legacy");
+    const { ship, key, order, portKey } = legacy;
+    const marked = await dispatchParcel(base, "checkout");
+    const row = await call(runtime, dispatchRead, [ship, "provider"]);
+    const evidence = { commandFingerprint: "a".repeat(64), contactRevision: { schemaVersion: 1, source: "contact", revision: 1 },
+      providerRef: "provider", serviceRef: "service", carrierRef: "carrier" };
+    await owner.query("INSERT INTO public.fulfillment_dispatch_contexts(shipment_id,contact_revision,provider_ref,withheld) VALUES($1,$2,'provider',false)",
+      [ship, evidence.contactRevision]);
+    const claim = (db: Db, provided = evidence) => call(db, "fulfillment_dispatch_claim", [key, ship, order, null, "stage", provided]);
+    const { record } = await claim(runtime);
+    const accepted = { ...ackKeys(ship), kind: "accepted", evidence, externalRef: "external:" + ship };
+    const observe = () => ownerTransaction(runtime, async tx => {
+      const ids = await data(tx, `SELECT shipment_id FROM public.${dispatchIds}($1,'provider',10)`, [portKey]);
+      expect(ids).toEqual([{ shipment_id: ship }]);
+      const read = await call(tx, dispatchRead, [ship, "provider"]);
+      const claimed = await claim(tx);
+      const stale = await claim(tx, { ...evidence, contactRevision: { ...evidence.contactRevision, revision: 2 } });
+      const began: unknown[] = [];
+      for (const fn of ["fulfillment_dispatch_begin", "fulfillment_native_dispatch_begin"]) {
+        await tx.query("SAVEPOINT begin_control");
+        began.push(await call(tx, fn, [record.dispatchRef, evidence.commandFingerprint]));
+        await tx.query("ROLLBACK TO SAVEPOINT begin_control; RELEASE SAVEPOINT begin_control");
+      }
+      await call(tx, "fulfillment_native_dispatch_begin", [record.dispatchRef, evidence.commandFingerprint]);
+      const uncertain = await call(tx, "fulfillment_dispatch_finish", [record.dispatchRef, accepted, false, "push"]);
+      const { recoveryIdentity: _identity, ...recovery } = await call(tx, dispatchRead, [ship, "provider"]);
+      const ack = await call(tx, "fulfillment_dispatch_finish", [record.dispatchRef, accepted, true, "push"]);
+      const replay = await call(tx, "fulfillment_dispatch_finish", [record.dispatchRef, accepted, true, "push"]);
+      return encode({ ids, read, claimed, stale, began, uncertain, recovery, ack, replay });
+    }, false);
+    const catalogue = () => data(owner, `SELECT oid::regprocedure::text AS signature, pg_get_functiondef(oid) AS body,
+      proacl, proowner, prosecdef, proconfig FROM pg_proc WHERE pronamespace='public'::regnamespace AND prokind='f' ORDER BY signature`);
+    const original = await catalogue(), bytes = await observe();
+    await expect(call(runtime, dispatchRead, [marked.ship, "provider"])).rejects.toMatchObject(dispatchWithheld);
+    expect(await base.runner.apply()).toEqual({ applied: [verifiedDispatch.file] });
+    expect(await observe()).toEqual(bytes);
+    expect(await call(runtime, dispatchRead, [ship, "provider"])).toStrictEqual(row);
+    expect(await call(runtime, dispatchRead, [marked.ship, "provider"])).toMatchObject({ verifiedDestination: true });
+    const changed = new Set([...dispatchPrivate, ...dispatchService, ...dispatchReplaced]);
+    const upgraded = await catalogue();
+    expect(upgraded.filter(x => !changed.has(x.signature))).toStrictEqual(original.filter(x => !changed.has(x.signature)));
+    const attributes = (rows: typeof original) => rows.filter(x => dispatchReplaced.includes(x.signature)).map(({ body: _body, ...attrs }) => attrs);
+    expect(attributes(upgraded)).toEqual(attributes(original));
+    await replaySuffix();
+  });
+}, postgresSetupTimeoutMs);
+
+
+it("preserves the installed destination, parcel and dispatch owners and call edges", async () => {
+  const routes = [
+    ["subscription_destination_v2_current(jsonb,uuid)", "private", "subscription_destination_v2_current"],
+    ["subscription_destination_v2_current(jsonb,uuid,subscription_activations[])", "private", "classify_order_destination"],
+    ["subscription_destination_v2_read(jsonb,uuid,jsonb,uuid,jsonb,boolean)", "private", "classify_order_destination"],
+    [checkoutSignature.slice(7), "service", "commerce_destination_v2_check_retained"],
+    ["commerce_destination_v2_export(uuid)", "service", "classify_order_destination"],
+    ["fulfillment_ensure_paid_handoff(text,uuid,text,text)", "service", "fulfillment_create_shipment"],
+    ["fulfillment_ack_paid_handoff(text,uuid)", "service", "fulfillment_paid_handoffs"],
+    ["fulfillment_create_shipment(text,uuid,text,jsonb,timestamptz)", "public", "fulfillment_open_shipment"],
+    ["fulfillment_open_shipment(text,uuid,text,jsonb,timestamptz)", "public", "fulfillment_capture_order_contact_for_shipment"],
+    ["fulfillment_route_order(text,uuid,text,timestamptz)", "public", "fulfillment_open_shipment"],
+    ["fulfillment_capture_order_contact_for_shipment(uuid)", "service", "fulfillment_capture_parcel_contact"],
+    ["fulfillment_capture_parcel_contact(uuid,jsonb)", "service", "fulfillment_freeze_destination_contact_v2"],
+    ["fulfillment_freeze_destination_contact_v2(uuid,jsonb,text)", "private", "fulfillment_destination_contact_v2"],
+    ["fulfillment_destination_contact_v2(uuid,uuid)", "private", "commerce_destination_v2_check_retained"],
+    ["fulfillment_resolve_parcel_contact(uuid)", "private", "fulfillment_freeze_destination_contact_v2"],
+    ["commerce_oms_request_replacement_shipment(text,uuid,text,uuid,text,text,jsonb)", "service", "fulfillment_resolve_parcel_contact"],
+    ["fulfillment_read_replacement_preparation(uuid)", "service", "fulfillment_resolve_parcel_contact"],
+    ["fulfillment_operator_create_order(text,uuid,text,uuid,jsonb)", "service", "fulfillment_create_shipment"],
+    ...[...dispatchPrivate, ...dispatchService, ...dispatchReplaced].map(signature => [signature,
+      dispatchPrivate.includes(signature) || signature === "fulfillment_native_dispatch_refusal(uuid,text)" ? "private" : "service", "public."]),
+  ];
+  for (const [signature, access, edge] of routes) expect(await data(store.owner, `SELECT
+    strpos(prosrc,$2)>0 AS edge, proowner=(SELECT relowner FROM pg_class WHERE oid='public.fulfillment_shipments'::regclass) AS owned,
+    EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) WHERE grantee=0 AND privilege_type='EXECUTE') AS browser,
+    has_function_privilege('service_role',oid,'EXECUTE') AS runtime FROM pg_proc WHERE oid=$1::regprocedure`,
+  ["public." + signature, edge]), signature).toEqual([{ edge: true, owned: true, browser: access === "public", runtime: access !== "private" }]);
+});
+
+it("revokes default browser and service execution on new private dispatch routines", async () => {
+  await ownerTransaction(store.owner, async tx => {
+    await tx.query(`ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role;
+      DROP FUNCTION ${[...dispatchPrivate, ...dispatchService].map(name => "public." + name).join(", ")}`);
+    await tx.query(readFileSync(verifiedDispatch.file, "utf8"));
+    for (const role of ["anon", "authenticated", "service_role"]) {
+      expect(await data(tx, `SELECT signature, has_function_privilege($1,('public.'||signature)::regprocedure,'EXECUTE') AS allowed
+        FROM unnest($2::text[]) AS signature`, [role, [...dispatchPrivate, ...dispatchService]])).toEqual(
+        [...dispatchPrivate, ...dispatchService].map(signature => ({ signature, allowed: role === "service_role" && dispatchService.includes(signature) })));
+      for (const routine of dispatchPrivate) {
+        const [name, args] = routine.slice(0, -1).split("(") as [string, string];
+        await tx.query(`SAVEPOINT acl_probe; SET LOCAL ROLE ${role}`);
+        await expect(call(tx, name, args.split(",").map(() => null))).rejects.toMatchObject({ code: "42501" });
+        await tx.query("ROLLBACK TO SAVEPOINT acl_probe; RELEASE SAVEPOINT acl_probe");
+      }
+    }
+  }, false);
 });
 
 it("refuses stale snapshot, policy, selection and each service pin at the same payable without committing effects", async () => {
@@ -925,9 +1394,9 @@ it("prioritizes superseded acquisition availability over malformed request pins 
 
 const sharedUnavailable = { outcome: "refused", code: "destination_evidence_unavailable", field: "subscriptionId",
   recheck: "Repeat the authorized subscription lookup." };
-async function boundRenewal(db: JourneyInstallation, kind: "inherited" | "explicit") {
+async function boundRenewal(db: DispatchDb, kind: "inherited" | "explicit", service?: Destination["service"]) {
   const f = await subject(db);
-  const selected = kind === "explicit" ? await edit(db.owner, f.ctx, f.ny.selectionRevision) as Destination : f.ny;
+  const selected = kind === "explicit" ? await edit(db.owner, f.ctx, f.ny.selectionRevision, service) as Destination : f.ny;
   const target = await stagePreparation(db.owner, f, selected);
   expect(await bind(db.owner, f.ctx, target.order, selected)).toStrictEqual(selected.binding);
   return { f, selected, target };
@@ -1144,10 +1613,24 @@ it("keeps checkout and renewal evidence through exact-current connected restore 
   };
   const subjects = [await capturePaidParcel(checkout, checkout.ny)];
   for (const { f, selected, target } of [inherited, explicit]) subjects.push(await capturePaidParcel(f, selected, target));
+  const dispatch = await dispatchParcel(source);
+  const beforeDispatch = await call(source.runtime, dispatchRead, [dispatch.ship, "provider"]);
+  const pending = sightings();
+  pending.query = async (sql, values, tx) => {
+    if (sql.includes("fulfillment_dispatch_finish") && values?.[2] === true) throw new Error("fixture_ack_failed");
+    return tx.query(sql, values);
+  };
+  expect(await nativeDispatch(source, dispatch.portKey, pending).services.runDispatch()).toMatchObject({ providerCalls: 1, ok: false });
   const capture = await captureStoreJourney(source.owner, "destination-acquisition");
   const pristine = await captureStoreJourney(target.owner, "destination-acquisition-pristine");
   expect(await restoreConnectedNativeStore({ owner: target.owner, installation: journeySelection, packet: capture, freshTarget: pristine }))
     .toMatchObject({ replayed: false, captureSha256: capture.sha256 });
+  const recovery = await call(source.runtime, dispatchRead, [dispatch.ship, "provider"]);
+  expect(await call(target.runtime, dispatchRead, [dispatch.ship, "provider"])).toEqual(recovery);
+  expect(recovery).toMatchObject({ recovery: true, fulfillmentRef: beforeDispatch.fulfillmentRef });
+  await call(target.runtime, "commerce_destination_v2_erase", [dispatch.f.ctx.clientId]);
+  expect(await nativeDispatch(target, dispatch.portKey).services.runDispatch()).toMatchObject({ ok: true, providerCalls: 0, updated: 1 });
+  expect(await nativeDispatch(target, dispatch.portKey).services.runDispatch()).toMatchObject({ ok: true, providerCalls: 0, replayed: 1 });
   const sourcePort = createPostgresDestinationPortV2(source.runtime), restored = createPostgresDestinationPortV2(target.runtime);
   for (const { f, selected, renewal, order, shipment, subject, contact, original, tombstones, capturedAt } of subjects) {
     expect(await restored.read(f.ctx, "subscription", f.ctx.scopeRef, null))
@@ -1196,7 +1679,9 @@ it("keeps checkout and renewal evidence through exact-current connected restore 
     [registerName, Array<null>(6).fill(null)], ["classify_order_destination", [null, null, null]],
     ["subscription_destination_v2_current_for_edit", [null, null]],
     ["fulfillment_prelock_parcel", [null, null]], ["fulfillment_prelock_parcel_contact", [null, null]],
-    ["fulfillment_verify_marked_parcel_contact", [null, null]],
+    ["fulfillment_verify_marked_parcel_contact", [null, null]], ["fulfillment_freeze_destination_contact_v2", [null, null, null]],
+    ["fulfillment_destination_contact_v2", [null, null]], ["fulfillment_prelock_dispatch_order", [null]],
+    ["fulfillment_verified_dispatch_contact", [null, null, null]], ["fulfillment_read_dispatch_candidate", [null, null, null]],
   ] as const) await expect(call(login, name, [...args])).rejects.toMatchObject({ code: "42501" });
 }, postgresSetupTimeoutMs);
 
