@@ -415,13 +415,14 @@ jobs:
           archive="$RUNNER_TEMP/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz"
           install_dir="$RUNNER_TEMP/ripgrep"
           mkdir -p "$install_dir"
-          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --output "$archive" \
+          curl --proto '=https' --tlsv1.2 --fail --retry 3 --retry-all-errors --silent --show-error --location --output "$archive" \
             https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz
           echo "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0  $archive" | sha256sum --check --strict \
             || { echo "::error::ripgrep 16.0.0 archive SHA-256 does not match the pinned checksum; refusing to use it"; exit 1; }
           tar -xzf "$archive" -C "$install_dir" --strip-components=1 ripgrep-16.0.0-x86_64-unknown-linux-musl/rg
+          rg_version="$("$install_dir/rg" --version | head -n 1)"
+          test "$rg_version" = "ripgrep 16.0.0" || { echo "::error::extracted rg reports '$rg_version', not ripgrep 16.0.0; refusing to use it"; exit 1; }
           echo "$install_dir" >> "$GITHUB_PATH"
-          "$install_dir/rg" --version
       - name: Lookup matrix against an empty consumer
         run: |
           test "$(command -v rg)" = "$RUNNER_TEMP/ripgrep/rg" || { echo "::error::lookup-matrix must use the pinned ripgrep at $RUNNER_TEMP/ripgrep/rg"; exit 1; }

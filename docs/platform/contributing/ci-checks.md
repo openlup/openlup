@@ -365,10 +365,13 @@ against it; it skips with the pack. Its deadline is 6 minutes. The job is
 hermetic: read-only permissions, no secrets, and no network after `npm ci`
 except one pinned release asset. The runner image has no `rg`, so the job
 downloads the ripgrep 16.0.0 x86_64 musl archive, refuses it unless its SHA-256
-matches the checksum pinned in the workflow, and puts that `rg` on `PATH`, the
-same way the `gitleaks` job installs its scanner. It packs the set's one
-runtime dependency, `zod`, from the lockfile install and installs offline
-against an unreachable registry.
+matches the checksum pinned in the workflow and the extracted `rg` reports
+`ripgrep 16.0.0`, and puts that `rg` on `PATH`. It
+uses the same pin-and-verify model as the `gitleaks` job, but fetches the public
+asset anonymously, with no token. It packs the set's one runtime dependency,
+`zod`, from the lockfile install and installs offline against an unreachable
+registry. The job becomes a required check after 7 consecutive green days or 20
+runs on `main`, whichever comes later; any red run on `main` restarts the count.
 
 A red result means a gated lookup row regressed: a ranking no longer puts the
 row's target in the cited hits (or first, for a `first` row), its `direct` `rg`

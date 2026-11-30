@@ -744,14 +744,22 @@ describe("complete public CI", () => {
     const [beforeRipgrep, ripgrepTail] = matrix.split("      - name: Install checksum-verified ripgrep 16.0.0\n        run: |\n");
     const ripgrepStep = ripgrepTail?.split("\n      - name: ")[0] ?? "";
     const outsideRipgrep = beforeRipgrep + (ripgrepTail?.slice(ripgrepStep.length) ?? "");
-    expect(ripgrepStep).toContain(`curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --output "$archive" \\\n            ${ripgrepUrl}\n`);
+    expect(matrix).toContain("    runs-on: ubuntu-24.04\n    timeout-minutes: 6\n    permissions:\n      contents: read\n      actions: read\n    steps:\n");
+    expect(ripgrepStep).toContain('test "$(uname -m)" = "x86_64" || { echo "::error::');
+    expect(ripgrepStep).toContain(' --strip-components=1 ripgrep-16.0.0-x86_64-unknown-linux-musl/rg\n');
+    expect(ripgrepStep).toContain(`curl --proto '=https' --tlsv1.2 --fail --retry 3 --retry-all-errors --silent --show-error --location --output "$archive" \\\n            ${ripgrepUrl}\n`);
     expect(ripgrepStep).toContain('echo "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0  $archive" | sha256sum --check --strict \\\n            || { echo "::error::');
     expect(ripgrepStep.indexOf("sha256sum --check --strict")).toBeLessThan(ripgrepStep.indexOf("tar -xzf"));
-    expect(ripgrepStep.indexOf("tar -xzf")).toBeLessThan(ripgrepStep.indexOf('>> "$GITHUB_PATH"'));
+    const versionCheck = 'test "$rg_version" = "ripgrep 16.0.0" || { echo "::error::';
+    expect(ripgrepStep).toContain('rg_version="$("$install_dir/rg" --version | head -n 1)"\n          ' + versionCheck);
+    expect(ripgrepStep.indexOf("tar -xzf")).toBeLessThan(ripgrepStep.indexOf(versionCheck));
+    expect(ripgrepStep.indexOf(versionCheck)).toBeLessThan(ripgrepStep.indexOf('>> "$GITHUB_PATH"'));
     expect(ripgrepStep.match(/curl /gu)).toHaveLength(1);
     expect([...ripgrepStep.matchAll(/https?:\/\/\S+/gu)].map((match) => match[0])).toEqual([ripgrepUrl]);
     expect(ripgrepStep).not.toMatch(/apt-get|wget |gh api|GH_TOKEN|github\.token|secrets\.|\$\{\{/u);
     expect(outsideRipgrep).not.toMatch(/apt-get|apt install|curl |wget |gh api|https:\/\/|secrets\.|GH_TOKEN|github\.token|write/u);
+    // The only plain-HTTP text outside the ripgrep step is the unreachable offline registry.
+    expect(outsideRipgrep.replace("--registry=http://127.0.0.1:9 ", "")).not.toContain("http://");
     expect(outsideRipgrep).toContain('test "$(command -v rg)" = "$RUNNER_TEMP/ripgrep/rg"');
     expect(browser).toContain('--manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --groups "$BROWSER_GROUPS"');
   });
