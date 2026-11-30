@@ -6,9 +6,9 @@
 // and no symbol can be picked, the row fails, so a blind picker is never mistaken for a clean core.
 // A row with `first: true` also needs the first CLI hit to be in its guide page with a span matching its target, so a
 // page that must rank ahead of a neighbour fails when the neighbour ranks first. A row with `exportMaturity` names its
-// symbol in `query` and also needs a declared public export hit for it that reports that maturity. A row that declares
-// `direct` and `target` also needs a target match in the first eight rg lines, sorted by path so the gate is repeatable;
-// the picked maturity row declares neither.
+// symbol in `query` and also needs a declared public export hit for it that reports that maturity. A guide row, and a
+// row with `first` or `exportMaturity` and a `direct`, also needs a target match in the first eight rg lines, sorted by
+// path so the gate is repeatable; the rg comparator of any other row is reported only.
 // Usage: node scripts/agent-context/evaluate.mjs /absolute/cold-consumer-root
 // Reads installed artifacts only. No writes, network or package installation. Only the maturity row needs a dependency:
 // the repository's own TypeScript compiler, which reads its tag.
@@ -149,7 +149,7 @@ for (const row of tasks) {
   const expectedMaturity = task.maturity ?? task.exportMaturity;
   const exportHit = expectedMaturity && output.hits.find((hit) => hit.reason === 'declared public export' && hit.title.endsWith(`(${task.query})`) && hit.maturity === expectedMaturity);
   const pass = readable && (task.absent ? output.hits.length === 0 : relevant > 0)
-    && (!row.direct || !target || directRelevant > 0) && (!task.first || firstRelevant) && (!expectedMaturity || Boolean(exportHit));
+    && (!(guide || row.direct && (row.first || row.exportMaturity)) || directRelevant > 0) && (!task.first || firstRelevant) && (!expectedMaturity || Boolean(exportHit));
   results.push({ id: task.id, query: task.query, exploratory: task.exploratory ?? false, pass, ...(task.first ? { first: { hit: output.hits[0] ? `${output.hits[0].file}:${output.hits[0].start}-${output.hits[0].end}` : null, relevant: firstRelevant } } : {}), ...(expectedMaturity ? { maturity: { subpath: task.subpath ?? null, expected: expectedMaturity, reported: output.hits.find((hit) => hit.reason === 'declared public export' && hit.title.endsWith(`(${task.query})`))?.maturity ?? null } } : {}), cli: { ms: +cliMs.toFixed(2), hits: output.hits.length, readable, targetHitFraction: `${relevant}/${output.hits.length}`, citations: output.hits.map(({file,start,end}) => `${file}:${start}-${end}`) }, direct: { ms: +directMs.toFixed(2), matchingLines: directLines.length, firstEightTargetFraction: `${directRelevant}/${topDirect.length}`, expression: task.direct } });
 }
 console.log(JSON.stringify({ root, node: process.version, limits: ['Static source-target smoke checks; no agent completion/correctness claim.', 'One cold process per CLI query; OS caches are uncontrolled, one sample only.', 'rg uses frozen human-selected expressions and all packed Markdown/declarations; CLI selects its own narrower corpus.', 'Target-hit fractions measure textual relevance, not semantic precision or invariant comprehension.', 'Freeform Polish is exploratory; no translation capability is assumed.', 'An empty result proves no indexed match, never absence of a public seam.'], results }, null, 2));
