@@ -1809,6 +1809,8 @@ describe("required-starter line", () => {
     { row: "15 unclosed tilde fence (R13)", source: page(`Edit \`owned/settings-host.ts\`.\n\n~~~text\n${line("1.3.0")}`), fails: ["add the line"] },
     { row: "15 shorter closer stays open (R13)", source: page(`Edit \`owned/settings-host.ts\`.\n\n\`\`\`\`text\nx\n\`\`\`\n\n${line("1.3.0")}`), fails: ["add the line"] },
     { row: "15 line after closed fence (R13)", source: page(`${fence("owned/settings-host.ts")}\n\n${line("1.3.0")}`), fails: [] },
+    { row: "15 lone CR line ending (R13)", source: `# Page\r${line("1.3.0")}\rEdit owned/settings-host.ts.`, fails: [] },
+    { row: "15 CR before a fence opener (R13)", source: `# Page\nEdit owned/settings-host.ts.\r\`\`\`text\n${line("1.3.0")}`, fails: ["add the line"] },
   ])("T1 row $row", ({ label, fragmentPath, source, fails }) => {
     const violations = verdict(source, { label, fragmentPath });
     if (fails.length === 0) {

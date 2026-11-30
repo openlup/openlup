@@ -466,6 +466,11 @@ function namedStarterPaths(source: string, paths: ReadonlySet<string>): string[]
   return [...named].sort();
 }
 
+/** CommonMark line endings (CRLF, lone CR, LF) as LF, so every line scanner sees the same lines. */
+function withLfLineEndings(source: string): string {
+  return source.replace(/\r\n?/gu, "\n");
+}
+
 /**
  * Lines outside CommonMark fenced code. A fence opens with 0-3 spaces and 3 or more backticks or tildes
  * (a backtick fence's info string has no backtick), closes with at least as many of the same character
@@ -474,7 +479,7 @@ function namedStarterPaths(source: string, paths: ReadonlySet<string>): string[]
 function linesOutsideFences(source: string): string[] {
   const outside: string[] = [];
   let open: { marker: string; length: number } | undefined;
-  for (const line of source.split(/\r?\n/u)) {
+  for (const line of source.split("\n")) {
     if (open) {
       const closer = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(line)?.[1];
       if (closer && closer[0] === open.marker && closer.length >= open.length) open = undefined;
@@ -495,10 +500,12 @@ function linesOutsideFences(source: string): string[] {
  * committed starter with all of them. Upgrade pages and change fragments name newer files by design.
  */
 export function assertRequiredStarter(
-  { label, source, repositoryRoot, fragmentPath }: { label: string; source: string; repositoryRoot: string; fragmentPath?: string },
+  { label, source: rawSource, repositoryRoot, fragmentPath }: { label: string; source: string; repositoryRoot: string; fragmentPath?: string },
   violations: string[],
 ): void {
   if (fragmentPath || label.startsWith("docs/guide/upgrade/")) return;
+  // Callers outside the guide-page check pass file text as read.
+  const source = withLfLineEndings(rawSource);
   const history = readStarterHistory(repositoryRoot);
   if (!history) return;
   const recheck = "Recheck: npm run docs:check -w packages/core";
@@ -539,7 +546,9 @@ type GuidePage = PackageMarkdown & {
 export type GuidePageFix = "unpinned-blob" | "relative-link" | "repository-target" | "generated-region" | "content";
 
 /** Apply the installed contract's page rules to Markdown before compiling its checked fences. */
-export function assertGuidePage(page: GuidePage, violations: string[]): Fence[] {
+export function assertGuidePage(rawPage: GuidePage, violations: string[]): Fence[] {
+  // Normalise once here so every page scanner below sees LF line endings.
+  const page = { ...rawPage, source: withLfLineEndings(rawPage.source) };
   const { source, label, file, repositoryRoot, guideRoot, allowed, tag, syncRegions, fragmentPath, fixes } = page;
   const diagnosticLabel = fragmentPath ?? label;
   if (!syncRegions && source.includes("<!-- generated:")) {
