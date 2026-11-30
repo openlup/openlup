@@ -12,8 +12,8 @@ vi.mock("node:child_process", async (original) => {
 });
 
 import {
-  CLIENT_SECRET_BOUNDARY_TRIGGER, MIGRATION_MANIFEST_TRIGGER, SITE_ROUTES_TRIGGER,
-  addedLines, affectedTestCandidates, areaGuardTests, checkMigrationManifestAndInventory, formatCheckLine, inventoryClosureDigest, isTestEntry, isTestFile, missingFragments, nearDates,
+  CLIENT_SECRET_BOUNDARY_TRIGGER, CORE_SMOKE_TSCONFIG, MIGRATION_MANIFEST_TRIGGER, SITE_ROUTES_TRIGGER,
+  addedLines, affectedTestCandidates, areaGuardTests, checkMigrationManifestAndInventory, coreSmokeTypecheckTrigger, formatCheckLine, inventoryClosureDigest, isTestEntry, isTestFile, missingFragments, nearDates,
   parseNameStatus, main, neutralityVerdict, releasedPackageSource, separateTestFiles, shortExpiries,
   sqlTreeChanges, testDiscoveryVerdict, vitestFiles, type AddedLine, type Change,
 } from "./preflight.ts";
@@ -974,6 +974,53 @@ describe("preflight report", () => {
     });
     expect(fail.exit).toBe(1);
     expect(fail.lines).toContainEqual(expect.stringMatching(/^FAIL release-gates headroom: packages\/platform pack budget exceeded/u));
+  });
+
+  it("derives the core smoke typecheck trigger from the smoke tsconfig include", () => {
+    const trigger = coreSmokeTypecheckTrigger((JSON.parse(readFileSync(CORE_SMOKE_TSCONFIG, "utf8")) as { include: string[] }).include);
+    for (const path of ["packages/core/test/a.test.ts", "packages/core/test/nested/b.ts", "packages/core/smoke/c.ts", "packages/core/src/d.ts",
+      "packages/core/scripts/core-package-consumer-proof.ts", "packages/core/vitest.config.ts"]) expect(trigger.test(path)).toBe(true);
+    for (const path of ["packages/platform/test/a.test.ts", "packages/core/test/a.md", "packages/core/README.md", "scripts/preflight.ts",
+      "packages/core/xvitest.config.ts", "packages/core/scripts/other.ts"]) expect(trigger.test(path)).toBe(false);
+  });
+
+  it("runs the core smoke typecheck only on its inputs and reports its failure with the tsc tail", async () => {
+    const run = async (changed: string, options: { failSmoke?: boolean; failBuild?: boolean } = {}) => {
+      const calls: string[] = [];
+      mockChildProcesses((command, args) => {
+        const call = `${command} ${(args ?? []).join(" ")}`; calls.push(call);
+        if (command === "git") {
+          if (args?.includes("--show-toplevel")) return { status: 0, stdout: process.cwd() };
+          if (args?.includes("merge-base")) return { status: 0, stdout: "a".repeat(40) };
+          if (args?.includes("--name-status")) return { status: 0, stdout: `M\0${changed}\0` };
+          return { status: 0, stdout: "" };
+        }
+        if (options.failBuild && call === "npm run prelint") return { status: 1, stderr: "prelint failed" };
+        if (options.failSmoke && call === "npm run typecheck:smoke -w packages/core") {
+          return { status: 2, stdout: "test/a.test.ts(3,7): error TS2322: Type 'number' is not assignable to type 'string'.\n" };
+        }
+        if (command === "gitleaks") return { status: null, error: Object.assign(new Error("missing"), { code: "ENOENT" }) };
+        return { status: 0, stdout: "" };
+      });
+      const lines: string[] = [];
+      vi.spyOn(console, "log").mockImplementation((value) => { lines.push(String(value)); });
+      vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      const exit = await main(now);
+      return { exit, lines, smoke: calls.filter((call) => call.includes("typecheck:smoke")) };
+    };
+    const pass = await run("packages/core/test/a.test.ts");
+    expect(pass.smoke).toEqual(["npm run typecheck:smoke -w packages/core"]);
+    expect(pass.lines).toContainEqual(expect.stringMatching(/^PASS core smoke typecheck: packages\/core\/tsconfig\.smoke\.json typechecks after 1 matching change/u));
+    const unrelated = await run("docs/platform/README.md");
+    expect(unrelated.smoke).toEqual([]);
+    expect(unrelated.lines).toContainEqual("SKIP core smoke typecheck: no path included by packages/core/tsconfig.smoke.json changed");
+    const failed = await run("packages/core/test/a.test.ts", { failSmoke: true });
+    expect(failed.exit).toBe(1);
+    expect(failed.lines).toContainEqual(expect.stringMatching(/^FAIL core smoke typecheck: npm run typecheck:smoke -w packages\/core exited 2; fix the type errors below/u));
+    expect(failed.lines.join("\n")).toContain("error TS2322");
+    const unbuilt = await run("packages/core/smoke/a.ts", { failBuild: true });
+    expect(unbuilt.smoke).toEqual([]);
+    expect(unbuilt.lines).toContainEqual("SKIP core smoke typecheck: package build (npm run prelint) failed");
   });
 
   it("distinguishes undiscovered tests from confirmed separate suites and discovered files", () => {

@@ -202,6 +202,8 @@ result and never sets the exit code.
 Both pack checkers enforce a separate `guide` sub-budget from core's
 `release-gates.json` (`pack.guide`), measured like the code and docs classes;
 the total tarball limits also apply.
+Versioned upgrade pages (`docs/guide/upgrade/v<version>.md`) count toward their own
+`upgrade` class (`pack.upgrade`) instead, whose `maxPageBytes` also caps one page.
 The `docs:check` script of each publishable package runs the
 [documentation contract](../../packages/core/scripts/documentation-contract.ts).
 Guide Markdown pages link relatively to one another; non-Markdown assets use

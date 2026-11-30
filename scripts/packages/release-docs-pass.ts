@@ -4,6 +4,7 @@
  * Set preparation also uses the assembler before it writes files or consumes fragments.
  */
 import { execFileSync } from "node:child_process";
+import { gzipSync } from "node:zlib";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -13,11 +14,13 @@ import { assertReleaseNotePackagedContent, documentedAdapters, findReleaseNotePa
 // eslint-disable-next-line no-restricted-imports -- bare Node 24 self-check reuses Core's reader-guide Markdown rules in-process
 import { assertGuidePage, assertPackageMarkdown, guideAllowListPath, pinGuideReleaseLinks, readGuideAllowList, type GuidePageFix } from "../../packages/core/scripts/documentation-guide-content.ts";
 // eslint-disable-next-line no-restricted-imports -- match the Core contract's npm pack inventory without loading its compiler
-import { packDryRun } from "../../packages/core/scripts/release-npm-checks.ts";
+import { UPGRADE_VERSION_PAGE, packDryRun } from "../../packages/core/scripts/release-npm-checks.ts";
 import { isChangelogFragment, parseChangelogFragment, readChangelogFragments, validateChangelogFragment, type ChangelogFragment } from "./changelog-fragments.ts";
 import { PACKAGES_CONFIG_PATH, RELEASE_VERSION, parsePackagesConfig, releaseVersionAbove } from "./package-manifest-policy.ts";
 export { assertReleaseNotePackagedContent, documentedAdapters, findReleaseNotePackagedContentViolations };
 
+const CORE = "packages/core/";
+const CORE_GATES = "packages/core/release-gates.json";
 const GUIDE = "packages/core/docs/guide";
 const API_REPORT = /^packages\/[^/]+\/api\/[^/]+\.api\.md$/u;
 export type ReleaseChange = { status: string; path: string; previousPath?: string };
@@ -663,8 +666,34 @@ function apiSections(root: string, since: string): string[] {
   return sections;
 }
 
-/** Upper bound (160 KiB) on a simulated or prepared upgrade page: headroom over real releases (1.4.0 measured about 131 KiB), catches runaway API diffs early. */
-export const UPGRADE_PAGE_MAX_BYTES = 160 * 1024;
+type UpgradeBudget = { maxPackedBytes: number; maxFiles: number; maxPageBytes: number };
+
+/** Core's `pack.upgrade` owns the page cap and the versioned upgrade pages' class caps. */
+function readUpgradeBudget(root: string): UpgradeBudget {
+  let budget: Partial<UpgradeBudget> | undefined;
+  try {
+    budget = (JSON.parse(readFileSync(join(root, CORE_GATES), "utf8")) as { pack?: { upgrade?: Partial<UpgradeBudget> } }).pack?.upgrade;
+  } catch {
+    budget = undefined;
+  }
+  if (!budget || ![budget.maxPackedBytes, budget.maxFiles, budget.maxPageBytes].every((value) => Number.isSafeInteger(value) && (value as number) > 0)) {
+    throw new Error(`upgrade page budget missing: ${CORE_GATES} has no pack.upgrade. Fix: add pack.upgrade { maxPackedBytes, maxFiles, maxPageBytes }. Recheck: npm run preflight -- --fast`);
+  }
+  return budget as UpgradeBudget;
+}
+
+/** The committed versioned pages plus the candidate, measured as Core's pack check measures the upgrade class. */
+function assertUpgradeClassFits(root: string, path: string, text: string, budget: UpgradeBudget, label: string): void {
+  const own = path.slice(CORE.length);
+  const committed = documentationGit(root, ["ls-files", "-z", "--", `${GUIDE}/upgrade`]).toString("utf8").split("\0")
+    .filter((file) => file.startsWith(CORE) && file.slice(CORE.length) !== own && UPGRADE_VERSION_PAGE.test(file.slice(CORE.length)) && existsSync(join(root, file)));
+  const pages: Array<[string, Buffer]> = [...committed.map((file): [string, Buffer] => [file.slice(CORE.length), readFileSync(join(root, file))]), [own, Buffer.from(text, "utf8")]];
+  pages.sort(([a], [b]) => bytewise(a, b));
+  const packed = gzipSync(Buffer.concat(pages.map(([, bytes]) => bytes))).length;
+  const over = packed > budget.maxPackedBytes ? `${packed} bytes against cap ${budget.maxPackedBytes}`
+    : pages.length > budget.maxFiles ? `${pages.length} files against cap ${budget.maxFiles}` : undefined;
+  if (over) throw new Error(`${label}: the upgrade pages would pack ${over}. Fix: trim the candidate page or raise \`pack.upgrade\` in a reviewed PR. Recheck: \`npm run preflight -- --fast\``);
+}
 export const RELEASE_NOTE_PACKAGED_CONTENT_REMEDY =
   "wrap approved adapter subpaths in inline code (for example `@openlup/platform/<family>/<adapter>`) "
   + "or remove downstream/provider terms from the offending changelog fragment or API declaration";
@@ -894,7 +923,7 @@ function preparedPageFixes(path: string, fixes: ReadonlySet<GuidePageFix>, tag: 
  * when the core manifest is already bumped above the previous core tag and the
  * prepared upgrade page exists on disk, audits that prepared page; otherwise
  * renders the candidate upgrade page in memory from current fragments + API diffs.
- * Enforces the size cap, packed Core release-note neutrality and the Core Markdown contract for the guide page and Core changelog fragments.
+ * Enforces the page cap and the upgrade pack class from Core's `pack.upgrade`, packed Core release-note neutrality and the Core Markdown contract for the guide page and Core changelog fragments.
  * The only additional subprocess is Core's npm pack dry run.
  * Returns null when no ancestor core release tag exists to diff against.
  */
@@ -904,7 +933,8 @@ export function assertSimulatedUpgradePage(
 ): SimulatedUpgradePageAudit | null {
   const since = options.since ?? previousCoreTag(root);
   if (!since) return null;
-  const maxBytes = options.maxBytes ?? UPGRADE_PAGE_MAX_BYTES;
+  const budget = readUpgradeBudget(root);
+  const maxBytes = options.maxBytes ?? budget.maxPageBytes;
   const candidate = nextCandidateVersion(root, since);
   const version = options.version ?? candidate.version;
   const path = upgradePagePath(version);
@@ -940,6 +970,7 @@ export function assertSimulatedUpgradePage(
         : "trim verbose fragments or fix accidental API snapshot churn before release:bump"),
     );
   }
+  assertUpgradeClassFits(root, path, text, budget, label);
   const violations = findReleaseNotePackagedContentViolations(path, text);
   if (violations.length > 0) {
     const offendingSections = findOffendingUpgradeSections(path, text);

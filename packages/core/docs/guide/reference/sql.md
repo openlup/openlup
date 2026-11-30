@@ -279,6 +279,7 @@ in [Upgrade the database](../upgrade/database-migrations.md).
 | [`20261129160019_catalog_price_readiness_v2.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/20261129160019_catalog_price_readiness_v2.sql) |
 | [`20261129160020_fulfillment_verified_dispatch.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/20261129160020_fulfillment_verified_dispatch.sql) |
 | [`20261129160021_catalog_governed_draft_origin_marker.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/20261129160021_catalog_governed_draft_origin_marker.sql) |
+| [`20261129160022_tax_ledger_storage.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/20261129160022_tax_ledger_storage.sql) |
 | [`q2_00000000000000_platform_baseline.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/q2_00000000000000_platform_baseline.sql) |
 | [`q2_20260810180001_self_host_actor_auth.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/q2_20260810180001_self_host_actor_auth.sql) |
 | [`q2_20260816140000_acquisition_case_foundation.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/q2_20260816140000_acquisition_case_foundation.sql) |
