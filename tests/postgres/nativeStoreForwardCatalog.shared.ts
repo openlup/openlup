@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Pool, type PoolClient } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { PLATFORM_BASELINE_FILE, type PlatformMigrationManifest } from "../../scripts/platform-migration-manifest.js";
-import { catalogOriginBindings, catalogOriginCensus, catalogOriginCutoverPath, catalogOriginGuard, catalogOriginLock } from "../../scripts/migrations/native-store-admission.js";
+import { catalogOriginBindings, catalogOriginCensus, catalogOriginCutoverPath, catalogOriginGuard, catalogOriginLock, catalogOriginLockTimeout } from "../../scripts/migrations/native-store-admission.js";
 import { qualifiedCatalogueStorageSelectSql, renderNativeStoreSettingsOwnerWindow, NATIVE_SUCCESSOR_TABLE_SQL, assertNativeStoreForward, checkConstraintSha256, expectedReplacedFunctionAttrs, matchesBoundedFormatPattern, parseBoundedFormatPattern, previewNoopAcceptanceSql, readReviewedForwardRegistry, renderNativeDeferredTrigger, renderQualifiedSecurityDefiner, nativeStoreFunctionDefinitions, nativeStoreAddedForeignKeys, nativeStoreCreatedTable, nativeStoreTriggerDefinition, sqlSha256, sqlStatements, type NativeDeferredTrigger, type NativeStoreSlot, type ReviewedForwardRegistry } from "../../scripts/reviewed-platform-forward.js";
 import { nativeStoreRevokePublicMessages } from "../../scripts/reviewed-platform-forward.js";
 import { definitionPath, definitionSql, grantPath, grantSql, NATIVE_STORE_GUARD_CATALOGS } from "../helpers/issuedPlatformCatalog.js";
@@ -1626,7 +1626,7 @@ async function proveCatalogOriginCutover(pool: Pool, prefix: Parameters<typeof a
       .replace("AS $$", () => "AS $$\n-- Exercise an in-place body replacement.");
   });
   const additions = catalogOriginBindings.filter(binding => !binding.existing);
-  const forward = [catalogOriginLock, catalogOriginCensus, ...replacements, ...additions.map(binding => binding.create),
+  const forward = [catalogOriginLockTimeout, catalogOriginLock, catalogOriginCensus, ...replacements, ...additions.map(binding => binding.create),
     ...catalogOriginBindings.map(binding => binding.enable)].join("\n");
   const candidate = { ...registry, nativeStoreForwardClass: { ...registry.nativeStoreForwardClass!, slots },
     nativeStoreForwards: [...registry.nativeStoreForwards!.filter(pin => pin.path < slot.path),

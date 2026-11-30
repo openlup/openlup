@@ -3,13 +3,13 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync,
 import { dirname, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { PLATFORM_BASELINE_FILE, readPlatformMigrationManifest, type PlatformMigrationManifest } from "./platform-migration-manifest.ts";
-import { assertAdmittedPlatformForward } from "./oss-source-release-contract.ts";
+import { assertAdmittedPlatformForward, evaluateMigrationLockSafety } from "./oss-source-release-contract.ts";
 import { waitNativeAdmission } from "./agent-review-queue.mjs";
 import { captureCommittedReviewCandidate, git as reviewGit } from "./agent-review-session.mjs";
 import { prepareCandidate, receiptSummary, recordReport, RECEIPT_MARKER } from "./agent-review-decide.mjs";
 import { definitionPath, definitionPin, definitionSlot, definitionSql, grantPath, grantSlot, grantSql, NATIVE_STORE_GUARD_CATALOGS } from "../tests/helpers/issuedPlatformCatalog.ts";
 import { nativeStoreRevokePublicMessages } from "./reviewed-platform-forward.ts";
-import { catalogOriginBindings, catalogOriginCensus, catalogOriginCutoverPath, catalogOriginGuard, catalogOriginLock } from "./migrations/native-store-admission.ts";
+import { catalogOriginBindings, catalogOriginCensus, catalogOriginCutoverPath, catalogOriginGuard, catalogOriginLock, catalogOriginLockTimeout } from "./migrations/native-store-admission.ts";
 import { assertAppendOnlyPostgresSuiteClosures, PG_SUITE_CLOSURES_PATH, renderCheckoutOwnerGrant, renderNativeStoreSettingsOwnerWindow, NATIVE_SUCCESSOR_TABLE_SQL, NATIVE_CATALOG_CONTROLS, isNativeStoreMigrationPath, assertCoLocatedForwardApproval, assertNativeStoreForward, assertReviewedPlatformForward, assertSecurityDefinerSearchPath, assertUnchangedForwardApproval, checkConstraintSha256, expectedReplacedFunctionAttrs, nativeStoreFunctionDefinitions, nativeStoreAddedForeignKeys, reviewedFunctionDefinitions, renderQualifiedSecurityDefiner, qualifiedCatalogueStorageSelectSql, sqlStatements, isExpandOnlyPlatformForward, changedForwardApprovals, readReviewedForwardRegistry, sqlSha256, type NativeStoreForwardClass, type NativeStoreSlot, type ReviewedForwardRegistry } from "./reviewed-platform-forward.ts";
 
 it("keeps dormant publication pricing out of package and host code", () => {
@@ -44,7 +44,8 @@ describe("governed draft origin cutover admission", () => {
     .replace("AS $$", () => "AS $$\n-- Verify a reviewed replacement."));
   const additions = catalogOriginBindings.filter(binding => !binding.existing);
   const modes = catalogOriginBindings.map(binding => binding.enable);
-  const forward = [catalogOriginLock, catalogOriginCensus, ...replacements, ...additions.map(binding => binding.create), ...modes].join("\n");
+  const preamble = [catalogOriginLockTimeout, catalogOriginLock, catalogOriginCensus];
+  const forward = [...preamble, ...replacements, ...additions.map(binding => binding.create), ...modes].join("\n");
   const prefix = Buffer.from(originals.join("\n"));
   const slotRegistry = () => {
     const value = registry();
@@ -58,19 +59,30 @@ describe("governed draft origin cutover admission", () => {
     return assertNativeStoreForward(value, candidate.path, Buffer.from(sql), [{ path: PLATFORM_BASELINE_FILE, bytes: preimage }]);
   };
 
-  it("accepts the exact reserved slot with both replacement preimages and all six always modes", () => {
+  it("admits the exact reserved slot through native admission and lock safety", () => {
+    expect(evaluateMigrationLockSafety(forward, slot.path)).toEqual([]);
     expect(admit().ordinaryProof.size).toBe(3);
   });
+  it("requires a bounded lock timeout on both hot tables", () => {
+    const violations = evaluateMigrationLockSafety(forward.replace(catalogOriginLockTimeout, ""), slot.path);
+    expect(violations.map(({ rule, table }) => [rule, table])).toEqual([
+      ["hot_table_missing_lock_timeout", "commerce_orders"],
+      ["hot_table_missing_lock_timeout", "outbox_events"],
+    ]);
+  });
+  const preambleRefusal = /exact lock timeout, lock and census first/u;
   it.each([
-    ["lock bytes", forward.replace("SHARE ROW EXCLUSIVE", "ACCESS EXCLUSIVE"), /exact lock and census first/u],
-    ["census bytes", forward.replace("'read committed'", "'repeatable read'"), /exact lock and census first/u],
-    ["reversed lock and census", forward.replace(catalogOriginLock + "\n" + catalogOriginCensus, catalogOriginCensus + "\n" + catalogOriginLock), /exact lock and census first/u],
-    ["replacement before census", forward.replace(catalogOriginCensus + "\n" + replacements[0], () => replacements[0] + "\n" + catalogOriginCensus), /exact lock and census first/u],
-    ...[catalogOriginLock, catalogOriginCensus].flatMap((statement, index) => [
-      [`missing statement ${index}`, forward.replace(statement, ""), /exact lock and census first/u],
+    ["timeout bytes", forward.replace(catalogOriginLockTimeout, "SET LOCAL lock_timeout = '2s';"), preambleRefusal],
+    ["timeout after lock", forward.replace(preamble.join("\n"), () => [catalogOriginLock, catalogOriginLockTimeout, catalogOriginCensus].join("\n")), preambleRefusal],
+    ["lock bytes", forward.replace("SHARE ROW EXCLUSIVE", "ACCESS EXCLUSIVE"), preambleRefusal],
+    ["census bytes", forward.replace("'read committed'", "'repeatable read'"), preambleRefusal],
+    ["reversed lock and census", forward.replace(catalogOriginLock + "\n" + catalogOriginCensus, catalogOriginCensus + "\n" + catalogOriginLock), preambleRefusal],
+    ["replacement before census", forward.replace(catalogOriginCensus + "\n" + replacements[0], () => replacements[0] + "\n" + catalogOriginCensus), preambleRefusal],
+    ...preamble.flatMap((statement, index) => [
+      [`missing statement ${index}`, forward.replace(statement, ""), preambleRefusal],
       [`duplicate statement ${index}`, forward + "\n" + statement, /closed statement count/u],
     ] as const),
-    ["binding before replacement", [catalogOriginLock, catalogOriginCensus, additions[0]!.create, ...replacements,
+    ["binding before replacement", [...preamble, additions[0]!.create, ...replacements,
       ...additions.slice(1).map(binding => binding.create), ...modes].join("\n"), /in-place guard replacement first/u],
     ...additions.flatMap(({ table, name, create, enable }) => [
       [`${name} identity`, forward.replace(create, create.replace(name, "unlisted_guard")), /unlisted, duplicate or drifted trigger/u],
@@ -109,6 +121,7 @@ describe("governed draft origin cutover admission", () => {
         put(PLATFORM_BASELINE_FILE, prefix); put("config/reviewed-platform-forwards.json", encode(value)); const base = commit();
         bind(value, 0, forward);
         put("config/reviewed-platform-forwards.json", encode(value)); put(slot.path, forward); const head = commit();
+        expect(() => assertAdmittedPlatformForward(folder, base, head, slot.path, Buffer.from(forward))).not.toThrow();
         expect(() => assertCoLocatedForwardApproval(folder, base, head)).not.toThrow();
         put(controlPath, "// Changed control"); const colocated = commit();
         expect(() => assertCoLocatedForwardApproval(folder, base, colocated)).toThrow("admission machinery must be approved separately before co-located SQL/pins");

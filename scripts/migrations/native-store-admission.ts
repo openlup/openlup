@@ -18,6 +18,7 @@ const deferredTriggerMessages = {
 const nativeStoreRoles = ["anon", "authenticated", "service_role"];
 export const catalogOriginCutoverPath = "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql";
 export const catalogOriginGuard = "public.catalog_admission_owner_origin_guard()";
+export const catalogOriginLockTimeout = "SET LOCAL lock_timeout = '5s';";
 export const catalogOriginBindings = [
   { table: "public.commerce_orders", name: "commerce_orders_catalog_owner_origin_guard", existing: true },
   { table: "public.commerce_order_items", name: "commerce_order_items_catalog_owner_origin_guard", existing: true },
@@ -83,6 +84,7 @@ BEGIN
   PERFORM set_config('search_path', saved_path, true);
 END;
 $catalog_origin_census$;`;
+const catalogOriginPreamble = [catalogOriginLockTimeout, catalogOriginLock, catalogOriginCensus];
 // The existing sealed row identity carries both pins so older trusted registry readers can approve the unbound slot.
 const catalogOriginRowPrefix = "catalog-governed-draft-origin-cutover-";
 const catalogOriginCutoverRow = `${catalogOriginRowPrefix}${sqlSha256(catalogOriginLock)}-${sqlSha256(catalogOriginCensus)}`;
@@ -1715,9 +1717,9 @@ export function assertNativeStoreForward(registry: ReviewedForwardRegistry, path
   const statements = scanNativeStoreSql(path, () => sqlStatements(bytes.toString("utf8"), false, false, true));
   const originBindings = path === catalogOriginCutoverPath ? catalogOriginBindings : [];
   const enabledOriginBindings = new Set<string>();
-  if (originBindings.length && (statements[0] !== catalogOriginLock || statements[1] !== catalogOriginCensus
-    || statements.length !== 2 + catalogOriginFunctions.length + catalogOriginNewTriggers.length + originBindings.length)) {
-    throw new Error("reviewed native store catalog origin cutover requires the exact lock and census first and its closed statement count");
+  if (originBindings.length && (catalogOriginPreamble.some((statement, index) => statements[index] !== statement)
+    || statements.length !== catalogOriginPreamble.length + catalogOriginFunctions.length + catalogOriginNewTriggers.length + originBindings.length)) {
+    throw new Error("reviewed native store catalog origin cutover requires the exact lock timeout, lock and census first and its closed statement count");
   }
   const pinnedMessage = (pin: NativeDeferredTrigger, name = pin.name) => {
     const digest = created.has(pin.function) && forward.functions.find(binding => binding.signature === pin.function)?.afterSha256;
@@ -1838,7 +1840,7 @@ export function assertNativeStoreForward(registry: ReviewedForwardRegistry, path
   let droppedCheck = false, addedCheck = false, existingTablePosition = 0, insertSelectPolicy = false;
   for (let index = 0; index < statements.length; index++) {
     const statement = statements[index]!;
-    if (originBindings.length && index < 2) continue;
+    if (originBindings.length && index < catalogOriginPreamble.length) continue;
     const enableOrigin = originBindings.find(binding => binding.enable === statement);
     if (enableOrigin) {
       if (enabledOriginBindings.has(statement) || (!enableOrigin.existing && !triggers.has(enableOrigin.name))) {

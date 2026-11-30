@@ -1930,12 +1930,23 @@ operator a forward creates for another operand type cannot hide what it adds:
   privileges on server parameters); and, for the relations that
   existed before the forward, PostgreSQL's own included, `pg_trigger`, `pg_policy`
   and `pg_rewrite` (a view's own rule included).
-  Left out of the comparison: each row's own OID, parser positions inside stored
-  node trees, temporary schemas and the two transaction-horizon columns of
-  `pg_database`. Every trigger that existed before the forward, an internal one and
-  its enabled state included, stays as it was; additions are limited to the declared row triggers above and the
-  enforcement trigger PostgreSQL creates internally for a constraint the forward
-  itself adds.
+  The comparison omits row OIDs except for the three trigger OIDs listed below.
+  It also omits parser positions inside stored node trees, temporary schemas and
+  the two transaction-horizon columns of `pg_database`. Existing trigger facts,
+  including internal triggers and deferred trigger modes, are preserved subject
+  to the three mode transitions below. Additions are limited to the declared
+  row triggers and the enforcement trigger PostgreSQL creates internally for a
+  constraint the forward itself adds.
+- In `20261129170000_catalog_governed_draft_origin_cutover.sql`, the verifier
+  requires exactly these existing bindings to move from `O` (origin) to `A`
+  (always).
+
+  - `commerce_orders_catalog_owner_origin_guard` on `public.commerce_orders`
+  - `commerce_order_items_catalog_owner_origin_guard` on `public.commerce_order_items`
+  - `commerce_order_draft_receipts_catalog_owner_origin_guard` on `public.commerce_order_draft_receipts`
+
+  The verifier checks that each keeps its trigger OID, relation OID and every
+  other trigger fact.
 
 The privileges it reads are those on functions, relations and their columns, schemas,
 databases, default privileges and server parameters, with role membership through the
