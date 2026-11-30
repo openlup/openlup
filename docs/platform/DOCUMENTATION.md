@@ -253,7 +253,10 @@ in `scripts/ci-test-scope.mjs`: unlisted tests always run. The contract refuses:
   `examples/neutral-store/release-inputs/` but lacks exactly one line
   `Requires starter X or later; check .starter-origin.json.` (code-formatted file
   name) outside code blocks, where X is at least the earliest committed snapshot
-  holding all those files and at most the next minor after the newest snapshot;
+  holding all those files and at most the next minor after the newest snapshot.
+  The release preflight recomputes every such line against the dispatched version P,
+  counting only snapshots up to P, with P in place of the next minor; between
+  preparation and the tag, `--policy` only reports the lines that would refuse;
 - an `AGENTS.md` at a package root or the repository root above 200 lines or
   10240 bytes.
 
