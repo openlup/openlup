@@ -157,6 +157,21 @@ describe('exec.normalizePath engines.node shapes', () => {
     ['24.x', 'v24.21.0+build5', homebrewFirst],
     ['24.x', 'v24.21', homebrewFirst],
     [null, 'v24.21.0', homebrewFirst],
+    [['24.x'], 'v24.21.0', homebrewFirst],
+    [{ node: '24.x' }, 'v24.21.0', homebrewFirst],
+    [
+      {
+        toString() {
+          throw new Error('engines value must not be coerced');
+        },
+      },
+      'v24.21.0',
+      homebrewFirst,
+    ],
+    ['9007199254740992.x', 'v9007199254740993.0.0', homebrewFirst],
+    ['024.x', 'v24.21.0', homebrewFirst],
+    ['24.x', 'v024.1.0', homebrewFirst],
+    ['024.x', 'v024.1.0', homebrewFirst],
   ])('engines %j with running %j', (enginesNode, nodeVersion, expected) => {
     expect(normalizePath('/usr/bin:/bin', { ...base, enginesNode, nodeVersion })).toBe(expected);
   });

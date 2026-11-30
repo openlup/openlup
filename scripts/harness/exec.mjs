@@ -33,9 +33,10 @@ export function readEnginesNodeRange(packageJsonPath = ROOT_PACKAGE_JSON) {
  * keeps the Homebrew-first ordering.
  */
 function runningNodeMatchesEngines(version, range) {
-  const wanted = /^(\d+)\.x$/.exec(String(range ?? ''));
-  const actual = /^v?(\d+)\.\d+\.\d+$/.exec(String(version ?? ''));
-  return Boolean(wanted && actual && Number(wanted[1]) === Number(actual[1]));
+  if (typeof range !== 'string') return false;
+  const wanted = /^(0|[1-9]\d*)\.x$/.exec(range);
+  const actual = /^v?(0|[1-9]\d*)\.\d+\.\d+$/.exec(String(version ?? ''));
+  return Boolean(wanted && actual && wanted[1] === actual[1]);
 }
 
 function resolveCanonicalPath(filePath) {
