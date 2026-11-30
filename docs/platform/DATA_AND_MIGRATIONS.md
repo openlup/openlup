@@ -1736,8 +1736,16 @@ earlier native slot. The registry pins the definition file's path, its whole-fil
 SHA-256 and the exact `CREATE FUNCTION` statement's after-hash. The grant's
 approval base must already contain the same definition bytes and bindings.
 The predecessor files and intervening native files must tokenize completely.
-Admission requires the issued `PUBLIC` revoke and refuses later static changes
-to any target definition. For price setup, PB-1's PostgreSQL witness covers
+Each original definition still requires its issued `PUBLIC` revoke.
+The literal `price-setup-execute` grant row permits one replacement
+of `public.catalog_price_setup_apply_v2(text,text,uuid)` in an earlier
+`*_catalog_price_setup_replay_binding.sql` native slot with row
+`catalog-price-setup-replay-binding`. Admission checks the replacement's
+effective preimage and after-hash. Its exact SQL bytes, native slot record
+and forward pin must already be present on the grant's approval base. Further
+static changes to either target before the grant are refused, including any
+change to the locked reader. Other grant rows require the original targets.
+For price setup, the PostgreSQL witness covers
 changes reached through dynamic SQL in earlier admitted routines
 and verifies the effective owner, function attributes and privileges under the
 installed profiles.

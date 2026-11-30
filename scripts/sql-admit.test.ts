@@ -367,6 +367,104 @@ END; $$;
   }, 20_000);
 });
 
+describe("issued price-setup writer replacement in sql:admit and hosted checks", () => {
+  const signatures = ["public.catalog_price_setup_apply_v2(text,text,uuid)", "public.catalog_publication_lock_effective_base_price_v2(uuid,uuid,uuid)"] as const;
+  const replacement = "db/platform/migrations/20990103000000_catalog_price_setup_replay_binding.sql";
+  const grant = "db/platform/migrations/20990104000000_price_setup_execute.sql";
+  const guarded = `DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='openlup_catalog_publication')
+${ledgerGuard}  THEN
+    EXECUTE 'GRANT EXECUTE ON FUNCTION ${signatures.join(",\n      ")} TO openlup_catalog_publication;';
+  END IF;
+END; $$;
+`;
+  const unissued = `reviewed native store qualified price setup EXECUTE predecessor must already be issued: ${replacement}`;
+  const exactGrant = "reviewed native store qualified price setup EXECUTE forward must contain only the exact guarded grant with final LF";
+
+  it.each([
+    ["issued exact replacement", null],
+    ["replacement co-introduced with grant", unissued],
+    ["replacement SQL missing at approval", unissued],
+    ["different SQL bytes at approval", unissued],
+    ["different forward pin at approval", unissued],
+    ["different slot only at approval", unissued],
+    ["grant missing final LF", exactGrant],
+    ["replacement combined with grant", exactGrant],
+  ] as const)("checks %s through trusted admission", (scenario, refusal) => {
+    const f = fixture(), value = registry();
+    const slots = value.nativeStoreForwardClass!.slots, pins = value.nativeStoreForwards!;
+    const creates = new Map<string, string>();
+    for (const [index, signature] of signatures.entries()) {
+      const path = `db/platform/migrations/2099010${index + 1}000000_price_setup_definition.sql`;
+      const definition = `CREATE FUNCTION ${signature} RETURNS text LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$ SELECT 'original'; $$;`;
+      const sql = `${definition}\nREVOKE ALL ON FUNCTION ${signature} FROM PUBLIC;\n`;
+      creates.set(path, sql);
+      slots.push({ ...slot(path, `definition-${index}`), createdFunctions: [{ signature, searchPath: "pg_catalog, pg_temp" }] });
+      pins.push({ path, sha256: sha256(sql), functions: [{ signature, beforeSha256: null, afterSha256: sha256(definition) }] });
+    }
+    const commit = (registry: ReviewedForwardRegistry, sql: ReadonlyMap<string, string>) => {
+      f.put(REVIEWED_FORWARD_PATH, encode(registry));
+      f.put(PLATFORM_MIGRATION_MANIFEST, manifest([...sql].map(([file, text]) => ({ file, sha256: sha256(text) }))));
+      for (const [path, text] of sql) f.put(path, text);
+      return f.commit();
+    };
+    let base = commit(value, creates);
+    const [writer] = signatures;
+    const writerDefinition = [...creates.values()][0]!.split("\n")[0]!;
+    const nextDefinition = writerDefinition.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION").replace("'original'", "'replay bound'");
+    const replacementSql = `${nextDefinition}\n`;
+    const beforeSha256 = pins[0]!.functions[0]!.afterSha256;
+    const issuedSlot = { ...slot(replacement, "catalog-price-setup-replay-binding"),
+      replacedFunctions: [{ signature: writer, beforeSha256, searchPath: "pg_catalog, pg_temp" }] };
+    const issuedPin = { path: replacement, sha256: sha256(replacementSql),
+      functions: [{ signature: writer, beforeSha256, afterSha256: sha256(nextDefinition) }] };
+    slots.push(issuedSlot);
+    pins.push(issuedPin);
+
+    const text = scenario === "grant missing final LF" ? guarded.slice(0, -1)
+      : scenario === "replacement combined with grant" ? replacementSql + guarded : guarded;
+    const grantSlot = { ...slot(grant, "price-setup-execute"), qualifiedPriceSetupExecute: true as const };
+    const grantPin = { path: grant, sha256: sha256(text), functions: [] };
+    const issuedFiles = new Map([...creates, [replacement, replacementSql]]);
+    if (scenario !== "replacement co-introduced with grant") {
+      const approved = structuredClone(value);
+      const approvedSlots = approved.nativeStoreForwardClass!.slots, approvedPins = approved.nativeStoreForwards!;
+      if (scenario.includes("at approval")) {
+        // Preapprove the grant so release reaches its own predecessor proof even
+        // when the queue's append-only checks independently refuse the fixture.
+        approvedSlots.push(grantSlot);
+        approvedPins.push(grantPin);
+      }
+      const approvedFiles = new Map(issuedFiles);
+      if (scenario === "replacement SQL missing at approval") approvedFiles.delete(replacement);
+      if (scenario === "different SQL bytes at approval") approvedFiles.set(replacement, `${replacementSql}\n`);
+      if (scenario === "different forward pin at approval") approvedPins[2]!.functions[0]!.afterSha256 = "f".repeat(64);
+      if (scenario === "different slot only at approval") approvedSlots[2]!.row = "fixture-other-replay-binding";
+      base = commit(approved, approvedFiles);
+    }
+    slots.push(grantSlot);
+    pins.push(grantPin);
+    const head = commit(value, new Map([...issuedFiles, [grant, text]]));
+
+    const result = cli(f.root, ["--base", base, "--head", head, STALE]);
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(refusal ? 1 : 0);
+    const verdicts = verdictLines(result.stdout);
+    expect(verdicts).toEqual(directVerdicts(f, base, head).verdicts);
+    if (scenario === "different SQL bytes at approval") {
+      expect(verdicts).toContainEqual(["REFUSED", unissued]);
+      expect(verdicts).toContainEqual(["REFUSED", `migration history refuses an edit, deletion, mode change or unsupported addition: ${replacement}`]);
+    } else if (scenario === "different forward pin at approval") expect(result.stdout).toContain("reviewed native store issued bindings and slots are immutable");
+    else if (scenario === "different slot only at approval") expect(result.stdout).toContain("reviewed native store sealed slot prefix is immutable");
+    else if (refusal) expect(verdicts).toContainEqual(["REFUSED", refusal]);
+    else expect(verdicts).toEqual([["PASS"], ["PASS"], ["PASS"], ["PASS"]]);
+
+    const release = () => assertAdmittedPlatformForward(f.root, f.base, head, grant, Buffer.from(text), true);
+    if (refusal) expect(release).toThrow(refusal);
+    else expect(release).not.toThrow();
+  }, 20_000);
+});
+
 const previewNoopSql = `ALTER TABLE public.subscription_quote_previews ADD COLUMN accepted_noop_receipt_id uuid REFERENCES public.subscription_command_receipts(id);
 ALTER TABLE public.subscription_quote_previews DROP CONSTRAINT subscription_quote_previews_acceptance_check;
 ALTER TABLE public.subscription_quote_previews ADD CONSTRAINT subscription_quote_previews_acceptance_check CHECK (
