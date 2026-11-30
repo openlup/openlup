@@ -713,7 +713,7 @@ its original acceptance on replay.
 | `catalog_acceptance_receipt_mismatch` | Use this order's persisted draft receipt and its original key. |
 | `catalog_acceptance_snapshot_mismatch` | Use the stored renewal operation, its original acceptance and its frozen snapshot. |
 | `catalog_acceptance_snapshot_immutable` | Replay the renewal operation with its original acceptance and frozen snapshot. |
-| `catalog_acceptance_immutable` | Replay the owner command with its original acceptance and evidence. |
+| `catalog_acceptance_immutable` | For a reserved-name collision, drop or rename the caller's temporary relation `pg_temp.catalog_admission_owner_origin_writes`, or use a fresh session, then retry. For inherited marker grants, inspect `pg_default_acl` and use `ALTER DEFAULT PRIVILEGES` to revoke the order owner's default table grants to other roles that apply to temporary tables, then retry. For acceptance or evidence mismatches, replay the owner command with its original acceptance and evidence. |
 | `catalog_acceptance_order_missing` | Persist the order and its draft receipt before attaching the acceptance. |
 
 The archive census reads active and paused templates and retained terms,

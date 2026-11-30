@@ -8,8 +8,9 @@ import { lifecycleInstallation, type LifecycleInstallation } from "./subscriptio
 const marker = "pg_temp.catalog_admission_owner_origin_writes";
 const markerAbsent = `SELECT to_regclass('${marker}') IS NULL AS absent`;
 const identity = "SELECT current_user,session_user,current_setting('role') AS role,pg_backend_pid() pid,pg_current_xact_id()::text xid";
-const immutable = { code: "55000", message: "catalog_acceptance_immutable", constraint: "catalog_owner_origin",
-  hint: "Replay the owner command with its original acceptance and evidence." };
+const immutable = { code: "55000", message: "catalog_acceptance_immutable", constraint: "catalog_owner_origin" };
+const replayHint = "Replay the owner command with its original acceptance and evidence.";
+const collisionHint = "Drop or rename the caller's temporary relation pg_temp.catalog_admission_owner_origin_writes, or use a fresh session, then retry.";
 const governedCheckoutClosed = { code: "55000", message: "catalog_admission_quote_authority_required" };
 let store: LifecycleInstallation, fixture: GovernedFixture;
 beforeAll(async () => {
@@ -68,7 +69,9 @@ beforeAll(async () => {
         IF matches THEN RETURN NEW; END IF;
       END IF;
       RAISE EXCEPTION 'catalog_acceptance_immutable' USING ERRCODE='55000', CONSTRAINT='catalog_owner_origin',
-        HINT='Replay the owner command with its original acceptance and evidence.';
+        HINT=CASE WHEN current_setting('test.owner_origin_fault',true)='guard_acl' THEN
+          'Revoke the direct SELECT (order_id) grant on ${marker} to service_role, then retry.'
+          ELSE 'Replay the owner command with its original acceptance and evidence.' END;
     END;
     $$;
     REVOKE ALL ON FUNCTION public.fixture_require_owner_origin() FROM PUBLIC;`);
@@ -104,7 +107,8 @@ it("writes a real promotion through the restricted login and keeps governed chec
     expect((await db.query(identity)).rows[0]).toEqual(before);
     expect((await db.query(markerAbsent)).rows).toEqual([{ absent: true }]);
     await db.query("SAVEPOINT after_write");
-    await expect(db.query("SELECT public.fixture_insert_receipt_again($1)", [id])).rejects.toMatchObject(immutable);
+    await expect(db.query("SELECT public.fixture_insert_receipt_again($1)", [id]))
+      .rejects.toMatchObject({ ...immutable, hint: replayHint });
     await db.query("ROLLBACK TO SAVEPOINT after_write");
     expect((await db.query(identity)).rows[0]).toEqual(before);
     const { rows: claims } = await db.query(`SELECT a.promotion_id,a.amount_minor::integer amount,a.kind,a.scope,
@@ -138,12 +142,14 @@ it("keeps the governed writer private to the order owner", async () => {
 });
 
 it.each([
-  { fault: "issuer_acl", setup: "SET LOCAL test.owner_origin_fault='issuer_acl'", reachesOrder: false },
-  { fault: "guard_acl", setup: "SET LOCAL test.owner_origin_fault='guard_acl'", reachesOrder: true },
-  { fault: "wrong_order", setup: "SET LOCAL test.owner_origin_fault='wrong_order'", reachesOrder: true },
-  { fault: "caller table", setup: `CREATE TEMP TABLE ${marker}(order_id uuid PRIMARY KEY)`, reachesOrder: false },
-  { fault: "wrong relation kind", setup: `CREATE TEMP VIEW ${marker} AS SELECT gen_random_uuid() AS order_id`, reachesOrder: false },
-])("refuses $fault at its own boundary and retries on the same backend", async ({ setup, reachesOrder }) => {
+  { fault: "issuer_acl", setup: "SET LOCAL test.owner_origin_fault='issuer_acl'", reachesOrder: false,
+    hint: "The marker inherited a grant from the order owner's default privileges. Inspect pg_default_acl and use ALTER DEFAULT PRIVILEGES to revoke the order owner's default table grants to other roles that apply to temporary tables, then retry." },
+  { fault: "guard_acl", setup: "SET LOCAL test.owner_origin_fault='guard_acl'", reachesOrder: true,
+    hint: "Revoke the direct SELECT (order_id) grant on pg_temp.catalog_admission_owner_origin_writes to service_role, then retry." },
+  { fault: "wrong_order", setup: "SET LOCAL test.owner_origin_fault='wrong_order'", reachesOrder: true, hint: replayHint },
+  { fault: "caller table", setup: `CREATE TEMP TABLE ${marker}(order_id uuid PRIMARY KEY)`, reachesOrder: false, hint: collisionHint },
+  { fault: "wrong relation kind", setup: `CREATE TEMP VIEW ${marker} AS SELECT gen_random_uuid() AS order_id`, reachesOrder: false, hint: collisionHint },
+])("refuses $fault at its own boundary and retries on the same backend", async ({ setup, reachesOrder, hint }) => {
   const db = await store.runtime.connect();
   const current = { ...fixture, original: { ...fixture.original, key: randomUUID() } };
   const { key, clientId } = current.original;
@@ -158,7 +164,7 @@ it.each([
     const inserts = await probe();
     await db.query("SAVEPOINT before_fault");
     await db.query(setup);
-    await expect(db.query(runtimeSql, args)).rejects.toMatchObject(immutable);
+    await expect(db.query(runtimeSql, args)).rejects.toMatchObject({ ...immutable, hint });
     await db.query("ROLLBACK TO SAVEPOINT before_fault");
     expect(await probe()).toEqual(reachesOrder
       ? { last_value: inserts.last_value + Number(inserts.is_called), is_called: true } : inserts);

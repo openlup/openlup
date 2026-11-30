@@ -13,7 +13,6 @@ DECLARE
  subtotal bigint:=0; product_discount bigint; shipping bigint; shipping_discount bigint; total bigint;
  order_id uuid; fingerprint text; response jsonb;
  order_owner oid; marker_oid oid;
- origin_hint constant text:='Replay the owner command with its original acceptance and evidence.';
 BEGIN
  <<validate>>
  BEGIN
@@ -224,7 +223,8 @@ BEGIN
    OR to_regclass('pg_temp.catalog_admission_owner_origin_writes') IS NOT NULL
    OR EXISTS (SELECT 1 FROM pg_type WHERE typnamespace=pg_my_temp_schema()
     AND typname='catalog_admission_owner_origin_writes') THEN
-   RAISE EXCEPTION 'catalog_acceptance_immutable' USING ERRCODE='55000', CONSTRAINT='catalog_owner_origin', HINT=origin_hint;
+   RAISE EXCEPTION 'catalog_acceptance_immutable' USING ERRCODE='55000', CONSTRAINT='catalog_owner_origin',
+    HINT='Drop or rename the caller''s temporary relation pg_temp.catalog_admission_owner_origin_writes, or use a fresh session, then retry.';
   END IF;
   CREATE TEMP TABLE pg_temp.catalog_admission_owner_origin_writes (order_id uuid PRIMARY KEY) USING heap ON COMMIT DROP;
   marker_oid:=to_regclass('pg_temp.catalog_admission_owner_origin_writes');
@@ -236,7 +236,8 @@ BEGIN
     AND NOT EXISTS (SELECT 1 FROM aclexplode(coalesce(c.relacl,acldefault('r',order_owner))) WHERE grantee<>order_owner)
     AND NOT EXISTS (SELECT 1 FROM aclexplode(a.attacl) WHERE grantee<>order_owner)
   ) THEN
-   RAISE EXCEPTION 'catalog_acceptance_immutable' USING ERRCODE='55000', CONSTRAINT='catalog_owner_origin', HINT=origin_hint;
+   RAISE EXCEPTION 'catalog_acceptance_immutable' USING ERRCODE='55000', CONSTRAINT='catalog_owner_origin',
+    HINT='The marker inherited a grant from the order owner''s default privileges. Inspect pg_default_acl and use ALTER DEFAULT PRIVILEGES to revoke the order owner''s default table grants to other roles that apply to temporary tables, then retry.';
   END IF;
   INSERT INTO pg_temp.catalog_admission_owner_origin_writes VALUES (order_id);
   INSERT INTO public.commerce_orders(id,client_id,status,currency_code,total_amount_minor,created_at,updated_at,

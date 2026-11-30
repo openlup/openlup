@@ -15530,12 +15530,12 @@
     },
     {
       "path": "db/platform/migrations/20261129160020_catalog_governed_draft_origin_marker.sql",
-      "sha256": "525e057669b6c0ac1e35b60e31abc66f450ad05157a56ed6f9b328f0084a64db",
+      "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9",
       "functions": [
         {
           "signature": "public.catalog_admission_write_governed_draft(text,uuid,jsonb)",
           "beforeSha256": "055cbcaa53d7374a42ed7a19c2b09f40806ea318ae5a855af63519a9410c4491",
-          "afterSha256": "f0fca0d02ed4157751e493b3be9fd275e9fddeb95d8d14e2bf361e060a7788da"
+          "afterSha256": "daa61043c6ea433893ea8d9ffeb6bc4f21fdcd66c5ae208f51f5e92143fa4441"
         }
       ]
     }
