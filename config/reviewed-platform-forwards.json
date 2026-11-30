@@ -10623,7 +10623,7 @@
         "dataStatements": []
       },
       {
-        "row": "catalog-governed-draft-origin-cutover-fb371464181901d638de8c9afabb5683f7b4892d5a1d5225e4027e18a023d56a-030d2a42867ebe6126ccc26e7a7ce2b38e5589272097ae69b28075f1c5b06422",
+        "row": "catalog-governed-draft-origin-cutover-fb371464181901d638de8c9afabb5683f7b4892d5a1d5225e4027e18a023d56a-0585dda588b9409ee9130e1894be5bc70c56670764aed9ed78e8861f84d482af",
         "path": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
         "replacedFunctions": [
           {
@@ -10635,6 +10635,11 @@
             "signature": "public.catalog_admission_guard_purchase_item(public.commerce_order_items)",
             "beforeSha256": "2baed9ae9b18cafdbb469788dc8fd46f21977a907ccb4fb65357b94aebf21bcc",
             "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.catalog_order_acceptance_final(uuid)",
+            "beforeSha256": "4a430a2fc48c2f13888f6c4f33b5e0d11bbaf5a01e83dd1d37e76aa1226af709",
+            "searchPath": "pg_catalog, public, pg_temp"
           }
         ],
         "createdFunctions": [],

@@ -40,6 +40,10 @@ DECLARE
   relations oid[];
   owner_oid oid;
   roster text;
+  core oid;
+  guard oid;
+  routine_pin text;
+  restore_oid oid;
   orders bigint; receipts bigint; events bigint;
 BEGIN
   PERFORM pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true);
@@ -49,10 +53,19 @@ BEGIN
   END IF;
   relations := ARRAY[${catalogOriginRelations}];
   SELECT oid INTO STRICT owner_oid FROM pg_roles WHERE rolname = current_user;
-  IF (SELECT count(*) FROM pg_class WHERE oid = ANY(relations) AND relowner = owner_oid AND relkind = 'r' AND relpersistence = 'p') <> 6
+  IF session_user <> current_user OR current_setting('role') <> 'none'
+    OR NOT has_database_privilege(owner_oid, current_database(), 'TEMP')
+  THEN
+    RAISE EXCEPTION 'catalog_origin_cutover_authority_unverified' USING ERRCODE = '55000',
+      HINT = 'Connect as the unswitched migration owner with effective database TEMP before retrying.';
+  END IF;
+  core := to_regprocedure('public.catalog_admission_write_governed_draft(text,uuid,jsonb)');
+  guard := to_regprocedure('${catalogOriginGuard}');
+  IF core IS NULL OR guard IS NULL
+    OR (SELECT count(*) FROM pg_class WHERE oid = ANY(relations) AND relowner = owner_oid AND relkind = 'r' AND relpersistence = 'p') <> 6
     OR EXISTS (SELECT 1 FROM pg_rewrite WHERE ev_class = ANY(relations))
     OR EXISTS (SELECT 1 FROM pg_proc p
-        WHERE p.oid IN ('${catalogOriginGuard}'::regprocedure, 'public.catalog_admission_write_governed_draft(text,uuid,jsonb)'::regprocedure)
+        WHERE p.oid IN (guard, core)
         AND (p.proowner <> owner_oid
           OR EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE a.grantee <> owner_oid)))
   THEN
@@ -67,6 +80,50 @@ BEGIN
     RAISE EXCEPTION 'catalog_origin_cutover_trigger_roster_unverified' USING ERRCODE = '55000',
       HINT = 'Restore the reviewed trigger definitions and modes on the six locked relations before retrying.';
   END IF;
+  SELECT oid INTO restore_oid FROM pg_roles
+    WHERE rolname = current_setting('openlup.qualified.restore_login', true);
+  -- The installed callable closure includes invoker dependencies of privileged
+  -- routines and routines entered by triggers. Compare definitions and grants.
+  WITH platform_routines AS (
+    SELECT p.oid::regprocedure::text AS identity,
+      jsonb_build_array(p.oid::regprocedure::text,
+        CASE WHEN p.proowner = owner_oid THEN '@owner' ELSE p.proowner::regrole::text END,
+        pg_get_functiondef(p.oid),
+        ARRAY(SELECT jsonb_build_array(
+          CASE WHEN a.grantee=0 THEN 'PUBLIC' WHEN a.grantee=p.proowner THEN '@owner'
+            WHEN a.grantee=restore_oid AND n.nspname='public'
+              AND p.proname IN ('client_import_retained_row','subscription_cycle_import_retained_row') THEN '@restore'
+            ELSE a.grantee::regrole::text END,
+          CASE WHEN a.grantor=p.proowner THEN '@owner' ELSE a.grantor::regrole::text END, a.privilege_type, a.is_grantable)::text
+          FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+          ORDER BY (a.grantee=0), (a.grantee=p.proowner),
+            CASE WHEN a.grantee NOT IN (0,p.proowner) THEN a.grantee::regrole::text END COLLATE "C", a.is_grantable)
+      )::text AS body
+    FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE p.prokind IN ('f','p') AND n.nspname IN ('public','auth','acquisition_private')
+      AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid='pg_proc'::regclass
+        AND d.objid=p.oid AND d.refclassid='pg_extension'::regclass AND d.deptype='e')
+  )
+  SELECT encode(sha256(convert_to(string_agg(body,E'\\n' ORDER BY identity COLLATE "C"),'UTF8')),'hex')
+    INTO routine_pin FROM platform_routines;
+  IF (routine_pin IS DISTINCT FROM CASE
+      WHEN EXISTS (SELECT 1 FROM public.platform_schema_migrations
+        WHERE catalog_path='db/platform/migrations/q2_00000000000000_platform_baseline.sql')
+        THEN '004cf7f306c8b288a6d96c3e1dacbc894ad6d3c441075c6f64efb9973b4bc6dc'
+      WHEN EXISTS (SELECT 1 FROM public.platform_schema_migrations
+        WHERE catalog_path='db/platform/migrations/qa_00000000000000_platform_baseline.sql')
+        THEN 'd7eaf671a21d300c943a289eea0fe817aacf4f3466c5a7b39e297b4916555bcd'
+      WHEN to_regrole('service_role') IS NOT NULL
+        THEN 'a25122bf571bee2120a5818768d944e1ee1f6159a3f79874e34e7111863db8aa'
+      ELSE '2e3ba9d0b8e50c7e3544240084cf86c6d8b975a6c54238f153d17819a4520b98' END)
+    OR (SELECT encode(sha256(convert_to(pg_get_functiondef(core),'UTF8')),'hex'))
+      <> '64b160355d34678f0b32e6d8116eedcae4108884ea4e057f10ee1cd637f965c6'
+    OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid <> core AND p.prosrc ILIKE '%catalog_admission_owner_origin_writes%')
+  THEN
+    RAISE EXCEPTION 'catalog_origin_cutover_callable_roster_unverified' USING ERRCODE = '55000',
+      HINT = 'Restore the reviewed privileged routines and the private marker issuer before retrying.';
+  END IF;
+
   PERFORM set_config('row_security', 'off', true);
   SELECT count(*) INTO orders FROM public.commerce_orders
     WHERE jsonb_typeof(metadata) = 'object' AND metadata ? 'catalogAdmissionOwnerOrigin';
@@ -76,8 +133,8 @@ BEGIN
   SELECT count(*) INTO events FROM public.outbox_events WHERE jsonb_typeof(metadata) = 'object'
     AND (metadata ? 'catalogAdmissionOwnerOrigin' OR (event_type = 'commerce.order_draft.created' AND metadata->>'boundary' = 'catalog_admission_write_governed_draft'));
   IF orders <> 0 OR receipts <> 0 OR events <> 0 THEN
-    RAISE EXCEPTION 'catalog_origin_cutover_unproven_rows' USING ERRCODE = '55000',
-      DETAIL = format('orders=%s receipts=%s outbox_events=%s', orders, receipts, events),
+    RAISE EXCEPTION 'catalog_origin_cutover_unproven_rows (orders=% receipts=% outbox_events=%)',
+      orders, receipts, events USING ERRCODE = '55000',
       HINT = 'Use the documented owner lookup to identify and review the retained rows before retrying.';
   END IF;
   PERFORM set_config('row_security', saved_rls, true);
@@ -90,7 +147,11 @@ const catalogOriginRowPrefix = "catalog-governed-draft-origin-cutover-";
 const catalogOriginCutoverRow = `${catalogOriginRowPrefix}${sqlSha256(catalogOriginLock)}-${sqlSha256(catalogOriginCensus)}`;
 const catalogOriginNewTriggers = catalogOriginBindings.filter(binding => !binding.existing)
   .map(({ name, table, create }) => ({ name, table, sha256: sqlSha256(create) }));
-const catalogOriginFunctions = [catalogOriginGuard, "public.catalog_admission_guard_purchase_item(public.commerce_order_items)"];
+const catalogOriginFunctions = [
+  [catalogOriginGuard, "pg_catalog, pg_temp"],
+  ["public.catalog_admission_guard_purchase_item(public.commerce_order_items)", "pg_catalog, pg_temp"],
+  ["public.catalog_order_acceptance_final(uuid)", "pg_catalog, public, pg_temp"],
+];
 
 const cataloguePublicationRole = "openlup_catalog_publication";
 export const qualifiedCatalogueReadTargets = [
@@ -677,7 +738,7 @@ export function validateNativeStoreClass(registry: ReviewedForwardRegistry, path
       if (slot.path !== catalogOriginCutoverPath || slot.row !== catalogOriginCutoverRow
         || keys !== "createdFunctions,createdTriggers,dataStatements,grantOnlyFunctions,path,replacedFunctions,row"
         || canonical(slot.createdTriggers) !== canonical(catalogOriginNewTriggers)
-        || canonical(slot.replacedFunctions.map(fn => [fn?.signature, fn?.searchPath])) !== canonical(catalogOriginFunctions.map(signature => [signature, "pg_catalog, pg_temp"]))
+        || canonical(slot.replacedFunctions.map(fn => [fn?.signature, fn?.searchPath])) !== canonical(catalogOriginFunctions)
         || [slot.createdFunctions, slot.grantOnlyFunctions, slot.dataStatements].some(list => canonical(list) !== "[]")) {
         throw new Error("reviewed native store catalog origin cutover requires its exact slot, statement pins, function inventory and trigger identities");
       }

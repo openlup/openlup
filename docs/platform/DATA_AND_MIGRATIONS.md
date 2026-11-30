@@ -1949,6 +1949,14 @@ operator a forward creates for another operand type cannot hide what it adds:
   The verifier checks that each keeps its trigger OID, relation OID and every
   other trigger fact.
 
+  The cutover census verifies callable definitions and grants, including the
+  private marker issuer. The slot also replaces the governed finalizer in place
+  to check the complete receipt set while preserving its attributes and grants.
+  After the SQL returns, the platform runner rechecks installation authority
+  while the relation locks are held and before recording the forward. Exclude
+  concurrent role, default and replication administration and out-of-band DDL
+  or ACL changes throughout the operation. Legacy stamps remain owner-asserted.
+
 The privileges it reads are those on functions, relations and their columns, schemas,
 databases, default privileges and server parameters, with role membership through the
 guard catalogs. The ACLs on types, languages, foreign data wrappers and servers, large

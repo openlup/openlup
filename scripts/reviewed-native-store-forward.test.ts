@@ -63,6 +63,15 @@ describe("governed draft origin cutover admission", () => {
     expect(evaluateMigrationLockSafety(forward, slot.path)).toEqual([]);
     expect(admit().ordinaryProof.size).toBe(3);
   });
+  it("admits only the pinned in-place finalizer replacement", () => {
+    const signature = "public.catalog_order_acceptance_final(uuid)";
+    expect(admit().slot.replacedFunctions.map(fn => fn.signature)).toContain(signature);
+    const finalizer = replacements.find(statement => statement.includes(signature.split("(")[0] + "("))!;
+    expect(() => admit(forward.replace(finalizer, ""))).toThrow("feature signature or before-hash drifted");
+    expect(() => admit(forward.replace(finalizer, () => finalizer.replace("SECURITY INVOKER", "SECURITY DEFINER"))))
+      .toThrow("replacement header drifted");
+    expect(() => admit(forward, slot => { slot.replacedFunctions.pop(); })).toThrow("requires its exact slot");
+  });
   it("requires a bounded lock timeout on both hot tables", () => {
     const violations = evaluateMigrationLockSafety(forward.replace(catalogOriginLockTimeout, ""), slot.path);
     expect(violations.map(({ rule, table }) => [rule, table])).toEqual([

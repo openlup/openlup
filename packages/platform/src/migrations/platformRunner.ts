@@ -17,6 +17,7 @@ import { readSelectedCatalogProjection, selectedCatalogProjectionPayload } from 
 import { assertQualifiedPostgresSelection, assertQualifiedPostgresSession, qualifiedPostgresCatalogPayload,
   qualifiedPostgresStartupOptions, assertQualifiedAdminPostgresSelection, assertQualifiedAdminPostgresSession,
   qualifiedAdminPostgresCatalogPayload, qualifiedAdminPostgresStartupOptions, assertQualifiedCheckoutOwnerState,
+  assertGovernedOriginCutoverAuthority,
   type QualifiedPostgresInstallation, type QualifiedAdminPostgresInstallation } from "./qualifiedInstall.js";
 import { readPackagedPlatformCatalog } from "./packagedCatalog.js";
 import { attachPgErrorListener } from "./pgErrorListener.js";
@@ -113,9 +114,10 @@ function configuredPlatformMigrationRunner(env: PostgresMigrationRunnerEnv, opti
   if (installation.generation === "legacy" && Object.keys(installation).some(key => key !== "generation")) throw new Error("legacy migrations refuse qualified installation fields");
   if (installation.generation === "qualified-v2") assertQualifiedPostgresSelection(installation);
   if (installation.generation === "qualified-admin") assertQualifiedAdminPostgresSelection(installation);
+  const source = platformMigrationSource(installation, options.catalog);
   return createBoundPostgresMigrationRunner(env, {
     lockName: MIGRATION_LOCK_NAME,
-    source: platformMigrationSource(installation, options.catalog),
+    source,
     catalogProjectionPayload: options.catalogProjectionPayload ?? (installation.generation === "legacy"
       ? canonicalCatalogProjectionPayload : installation.generation === "qualified-v2"
         ? client => qualifiedPostgresCatalogPayload(client, installation, MIGRATION_LOCK_NAME)
@@ -133,5 +135,9 @@ function configuredPlatformMigrationRunner(env: PostgresMigrationRunnerEnv, opti
       return attachPgErrorListener(new PoolCtor({ connectionString: url.toString() }), "platform-migration-runner", options.onPoolError);
     } : undefined),
   }, installation.generation === "legacy" ? undefined : (client, applied, requirement) =>
-    assertQualifiedCheckoutOwnerState(client, applied, installation, MIGRATION_LOCK_NAME, requirement));
+    assertQualifiedCheckoutOwnerState(client, applied, installation, MIGRATION_LOCK_NAME, requirement),
+  async (client, applied) => {
+    await source.assertSession?.(client, applied);
+    await assertGovernedOriginCutoverAuthority(client, installation);
+  });
 }
