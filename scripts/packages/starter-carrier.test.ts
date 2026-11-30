@@ -494,6 +494,16 @@ describe("append-only guard (G)", () => {
     expect(() => assertComparisonBase(root, base, () => {})).toThrow("starter_carrier_file_changed");
     expect(() => assertComparisonBase(root, { ...base, base: "f".repeat(40) }, () => {})).toThrow("starter_carrier_base_unreadable");
   });
+  it("G14: a base equal to HEAD still runs the carrier guard before any early return", () => {
+    const root = temporary("starter-carrier-head-base-");
+    git(root, "init", "-q", "--initial-branch=main");
+    put(root, `${STARTER_CARRIER_ROOT}/openlup-core-v0.43.0/manifest.json`, "{}\n");
+    put(root, `${STARTER_CARRIER_ROOT}/openlup-core-v0.43.0/package-lock.json`, "{}\n");
+    const head = commit(root, "head");
+    const lines: string[] = [];
+    assertComparisonBase(root, { base: head, head, provenance: "explicit" }, (line) => lines.push(line));
+    expect(lines).toContain(`- append-only starter carriers: ${head}..${head}`);
+  });
   it("G12: this change's carriers are allowed over the base that held only the 0.43.0 pair", () => {
     const current = join(repository, STARTER_CARRIER_ROOT);
     const files = Object.fromEntries(readdirSync(current).flatMap((name) => readdirSync(join(current, name))

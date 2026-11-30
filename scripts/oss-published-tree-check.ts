@@ -511,6 +511,9 @@ function assertDocumentationAndMigrations(root: string, options: ReadonlyMap<str
  */
 export function assertComparisonBase(root: string, base: DocumentationBase, log: (line: string) => void): void {
   const head = documentationGit(root, ["rev-parse", "HEAD"]).toString("utf8").trim();
+  // The carrier guard runs first and unconditionally, so no base, HEAD itself included, returns before it.
+  for (const observation of assertStarterCarriersAppendOnly(root, base.base, head)) log(`- starter carrier ${observation}`);
+  log(`- append-only starter carriers: ${base.base}..${head}`);
   if (base.provenance !== "pull-request" && base.provenance !== "merge-group" && head === base.base) return;
   if (base.provenance !== "push") {
     for (const observation of assertAppendOnlyMigrationHistory(root, base.base, head)) log(`- migration slot observation: ${observation}`);
@@ -518,8 +521,6 @@ export function assertComparisonBase(root: string, base: DocumentationBase, log:
     assertMigrationBlocks(root, base.base, head);
     log(`- package API changes carry Migration blocks: ${base.base}..${head}`);
   }
-  for (const observation of assertStarterCarriersAppendOnly(root, base.base, head)) log(`- starter carrier ${observation}`);
-  log(`- append-only starter carriers: ${base.base}..${head}`);
 }
 
 export function documentationPolicyCommand(root: string, argv: string[], log: (line: string) => void): number {
