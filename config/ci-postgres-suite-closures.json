@@ -75,7 +75,9 @@
       "tests/postgres/subscriptionNativeFixture.ts"
     ],
     "tests/postgres/catalogAttributeProjection.test.ts": [],
-    "tests/postgres/catalogBasePriceTransfer.test.ts": [],
+    "tests/postgres/catalogBasePriceTransfer.test.ts": [
+      "tests/postgres/catalogPublicationFixture.ts"
+    ],
     "tests/postgres/catalogBasePriceWriter.test.ts": [
       "tests/postgres/acquisitionAdmissionFixture.ts"
     ],

@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { CATALOG_QUANTITY_UNITS } from "@openlup/core/catalog";
@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 import { CATALOG_CONFORMANCE_RULES } from "../../src/catalog/catalogConformance.js";
 import { CATALOG_DRAFT_MAX_BYTES, CATALOG_DRAFT_MAX_PAGE } from "../../src/catalog/contracts/draft.js";
 import { CATALOG_MAX_AXES } from "../../src/catalog/productTypeIssues.js";
-import { publicationRefusals, type PlatformCode } from "../../src/catalog/publicationError.js";
+import { catalogPublicationAdmissionRefusal, publicationRefusals, type PlatformCode } from "../../src/catalog/publicationError.js";
 import { buildCatalogReleaseDraftV3, catalogInternalGtin, type CatalogProductInput } from "../../src/catalog/index.js";
 import { describeReleaseDraftRefusal } from "../../src/catalog/releaseDraftBuilder.js";
 
@@ -96,7 +96,7 @@ it("schema_codes_cover_dictionaries", () => {
   for (const [code, owner] of Object.entries(publicationRefusals)) {
     if ("rule" in owner) continue;
     const fix = "fix" in owner ? owner.fix : owner[1];
-    const cause = "fix" in owner ? ("cause" in owner ? owner.cause : undefined) : owner.at(2);
+    const cause = "fix" in owner ? ("cause" in owner ? owner.cause : undefined) : owner[2];
     const row = required(code, fix);
     expect(row.severity, code).toBe("error");
     if (cause === undefined) expect(row, code).not.toHaveProperty("cause");
@@ -147,6 +147,20 @@ it("schema_codes_cover_dictionaries", () => {
       message: expect.stringContaining(`\nCause: ${cause}\nFix: ${matching[0]!.fix}\n`),
     }));
   }
+});
+
+it("scopes price readiness fixes by basis and preserves the released gross refusal", () => {
+  const code = "catalog_publication_sku_price_not_ready";
+  const released = execFileSync("git", ["show", "openlup-platform-v1.4.0:packages/platform/src/catalog/publicationError.ts"],
+    { encoding: "utf8" });
+  const row = released.split("\n").find(line => line.startsWith(`  ${code}: [`))!;
+  const [reason, fix, cause] = JSON.parse(row.slice(row.indexOf("["), -1));
+  expect(JSON.stringify(catalogPublicationAdmissionRefusal({ code: "23514", constraint: code })))
+    .toBe(JSON.stringify({ outcome: "validation_issue", reason, message: fix }));
+  expect(report().codes.find(entry => entry.code === code)).toMatchObject({ cause, fix, fixVariants: [
+    { when: "Gross publication", fix },
+    { when: "Exclusive activation readiness", fix: expect.stringContaining("positive net base price at minimum quantity 1") },
+  ] });
 });
 
 it.each([
