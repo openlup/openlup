@@ -90,19 +90,86 @@ describe("readSubscriptionForecast", () => {
       }),
     ]);
   });
+
+  it("paginates beyond 1000 rows and chunks .in() filters at 200 unique IDs", async () => {
+    const dueAt = new Date(Date.now() + 5 * DAY_MS).toISOString();
+    const totalSubscriptions = 1005;
+    const activeCount = 205;
+    const subscriptions = Array.from({ length: totalSubscriptions }, (_, idx) => ({
+      id: `sub-${String(idx).padStart(4, "0")}`,
+      status: idx < activeCount ? "active" : "paused",
+      cadence_days: 30,
+      next_cycle_at: dueAt,
+    }));
+    const skuIds = Array.from({ length: activeCount }, (_, idx) =>
+      `22222222-2222-4222-8222-${String(idx).padStart(12, "0")}`,
+    );
+    const subscriptionLines = skuIds.map((skuId, idx) => ({
+      id: `line-${String(idx).padStart(4, "0")}`,
+      subscription_id: subscriptions[idx]!.id,
+      variant_id: skuId,
+      qty: 1,
+    }));
+    const catalogSkus = skuIds.map((skuId, idx) => ({
+      id: skuId,
+      sku: `SKU-${String(idx).padStart(4, "0")}`,
+    }));
+
+    const rangeCalls: Array<{ table: string; from: number; to: number }> = [];
+    const inCalls: Array<{ table: string; column: string; size: number }> = [];
+
+    const forecast = await readSubscriptionForecast(client({
+      fulfillment_provider_stock_current: [],
+      subscriptions,
+      subscription_lines: subscriptionLines,
+      catalog_skus: catalogSkus,
+      inventory_reservations: [],
+      inventory_balances: [],
+      inventory_supply_plans: [],
+    }, { rangeCalls, inCalls }) as never, { horizonDays: 30, protectionDays: 15 });
+
+    expect(forecast.totals.activeSubscriptionCount).toBe(activeCount);
+    expect(forecast.totals.excludedSubscriptionCount).toBe(totalSubscriptions - activeCount);
+    expect(forecast.skus).toHaveLength(activeCount);
+
+    expect(rangeCalls.filter((call) => call.table === "subscriptions")).toEqual([
+      { table: "subscriptions", from: 0, to: 999 },
+      { table: "subscriptions", from: 1000, to: 1999 },
+    ]);
+    expect(inCalls.filter((call) => call.table === "subscription_lines").map((call) => call.size)).toEqual([200, 5]);
+    expect(inCalls.filter((call) => call.table === "catalog_skus").map((call) => call.size)).toEqual([200, 5]);
+  });
 });
 
-function client(tables: Record<string, Array<Record<string, unknown>>>) {
+function client(
+  tables: Record<string, Array<Record<string, unknown>>>,
+  spies?: {
+    rangeCalls: Array<{ table: string; from: number; to: number }>;
+    inCalls: Array<{ table: string; column: string; size: number }>;
+  },
+) {
   return {
     from(table: string) {
-      return query(tables[table] ?? []);
+      return query(table, tables[table] ?? [], spies);
     },
   };
 }
 
-function query(rows: Array<Record<string, unknown>>) {
+function query(
+  table: string,
+  rows: Array<Record<string, unknown>>,
+  spies?: {
+    rangeCalls: Array<{ table: string; from: number; to: number }>;
+    inCalls: Array<{ table: string; column: string; size: number }>;
+  },
+) {
   const filters: Array<{ column: string; value: unknown }> = [];
   const inFilters: Array<{ column: string; values: unknown[] }> = [];
+  const applyFilters = () =>
+    rows.filter((row) =>
+      filters.every((filter) => row[filter.column] === filter.value)
+      && inFilters.every((filter) => filter.values.includes(row[filter.column]))
+    );
   const builder = {
     select: () => builder,
     eq: (column: string, value: unknown) => {
@@ -111,15 +178,16 @@ function query(rows: Array<Record<string, unknown>>) {
     },
     in: (column: string, values: unknown[]) => {
       inFilters.push({ column, values });
+      spies?.inCalls.push({ table, column, size: values.length });
       return builder;
     },
     order: () => builder,
+    range: (from: number, to: number) => {
+      spies?.rangeCalls.push({ table, from, to });
+      return Promise.resolve({ data: applyFilters().slice(from, to + 1), error: null });
+    },
     then: (resolve: (value: { data: unknown[]; error: null }) => unknown) => {
-      const data = rows.filter((row) =>
-        filters.every((filter) => row[filter.column] === filter.value)
-        && inFilters.every((filter) => filter.values.includes(row[filter.column]))
-      );
-      return Promise.resolve({ data, error: null }).then(resolve);
+      return Promise.resolve({ data: applyFilters(), error: null }).then(resolve);
     },
   };
   return builder;
