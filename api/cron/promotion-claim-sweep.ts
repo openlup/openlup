@@ -1,3 +1,4 @@
+import { cronSecretMatches } from "@openlup/platform/scheduler";
 import type { VercelRequest, VercelResponse } from "../../server/_lib/types/vercel.js";
 import {
   resolvePromotionClaimsBinding,
@@ -47,7 +48,7 @@ export async function runPromotionClaimSweepCron(
   if (!env.CRON_SECRET) {
     return { status: 503, body: { ok: false, error: "cron_secret_required" } };
   }
-  if (req.headers.authorization !== `Bearer ${env.CRON_SECRET}`) {
+  if (!cronSecretMatches(typeof req.headers.authorization === "string" ? req.headers.authorization : null, `Bearer ${env.CRON_SECRET}`)) {
     return { status: 401, body: { ok: false, error: "unauthorized" } };
   }
   const driver = readPromotionClaimSweepDriver(req, env);

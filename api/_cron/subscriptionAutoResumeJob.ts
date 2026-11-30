@@ -10,6 +10,7 @@ import { resolveBundleId } from "../../server/domains/platform-runtime/platformK
 import { resolveSubscriberRetentionMessagingBinding } from "../../server/runtime/subscription/subscriberRetentionMessagingBinding.js";
 import type { DataGatewayPort } from "../../src/domains/platform-runtime/ports.js";
 import { claimJobRun, finishJobRun } from "./platformJobRunner.js";
+import { safeMessage } from "./safeMessage.js";
 
 type Env = Record<string, string | undefined> & {
   CRON_SECRET?: string;
@@ -28,10 +29,6 @@ export const SUBSCRIPTION_AUTO_RESUME_JOB_NAME = "subscription-auto-resume";
 const JOB_LEASE_SECONDS = 120;
 const BATCH_LIMIT = 100;
 const RPC_NAME = "subscription_auto_resume_due";
-
-function safeMessage(error: unknown): string {
-  return (error instanceof Error ? error.message : String(error)).slice(0, 180);
-}
 
 export async function runSubscriptionAutoResumeCron(
   req: VercelRequest,

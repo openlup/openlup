@@ -338,6 +338,14 @@
       "class": "public-output"
     },
     {
+      "path": "api/_cron/safeMessage.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "api/_cron/safeMessage.ts",
+      "class": "public-output"
+    },
+    {
       "path": "api/_cron/stagingBridgeInvokerRouteContract.test.ts",
       "class": "public-output"
     },
@@ -17946,6 +17954,10 @@
       "class": "public-output"
     },
     {
+      "path": "server/bff/admin/communications/notification-controls.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/bff/admin/communications/notification-controls.ts",
       "class": "public-output"
     },
@@ -17963,6 +17975,10 @@
     },
     {
       "path": "server/bff/admin/communications/packaging-digest-test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "server/bff/admin/communications/permissions.test.ts",
       "class": "public-output"
     },
     {

@@ -1,3 +1,4 @@
+import { cronSecretMatches } from "@openlup/platform/scheduler";
 import type { VercelRequest } from "../_lib/types/vercel.js";
 import { createSupabaseDataGateway } from "../adapters/supabase/dataGateway.js";
 import {
@@ -40,7 +41,7 @@ export async function runCronAudit(
     return { status: 500, body: { ok: false, error: "cron_secret_not_configured" } };
   }
 
-  if (bearerToken(req) !== cronSecret) {
+  if (!cronSecretMatches(bearerToken(req), cronSecret)) {
     return { status: 401, body: { ok: false, error: "unauthorized" } };
   }
 

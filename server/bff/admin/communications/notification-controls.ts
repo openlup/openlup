@@ -60,8 +60,8 @@ async function handleList(
 ): Promise<void> {
   try {
     sendBffSuccess(res, { controls: await port.listControls() });
-  } catch (error) {
-    sendBffError(res, "INTERNAL", error instanceof Error ? error.message : "Failed to read notification controls");
+  } catch {
+    sendBffError(res, "INTERNAL", "Failed to read notification controls");
     return;
   }
 }
@@ -87,8 +87,8 @@ async function handleSet(
 
   try {
     sendBffSuccess(res, await port.setControl(slug, enabled));
-  } catch (error) {
-    sendBffError(res, "INTERNAL", error instanceof Error ? error.message : "Failed to update notification control");
+  } catch {
+    sendBffError(res, "INTERNAL", "Failed to update notification control");
     return;
   }
 }

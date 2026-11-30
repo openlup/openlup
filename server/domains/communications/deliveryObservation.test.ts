@@ -70,7 +70,7 @@ describe("reference callback characterization", () => {
     });
     const response = await h.invoke({ type: "email.delivered", data: { email_id: "message-1" } });
     expect(response).toEqual(fault === "lookup" || fault === "apply"
-      ? { status: 500, body: { error: `Error: ${fault}` } }
+      ? { status: 500, body: { error: "webhook_processing_failed" } }
       : { status: 200, body: fault === "missing" ? { ignored: true, reason: "send_not_found" } : { success: true } });
     if (fault === "lookup" || fault === "apply") expect(h.calls.some(c => (c as unknown[])[0] === "attempt")).toBe(false);
     if (fault === "missing") expect(h.clock).not.toHaveBeenCalled();
@@ -82,7 +82,7 @@ describe("reference callback characterization", () => {
     const response = await h.invoke({ type: branch === "unsupported" ? "unknown" : "email.delivered",
       data: { email_id: "message-1", ...(branch === "foreign" ? { tags: [{ name: "environment", value: "production" }] } : {}) } });
     expect(response).toEqual(branch === "unsupported" ? { status: 200, body: { ignored: true } }
-      : { status: 500, body: { error: "Error: factory" } });
+      : { status: 500, body: { error: "webhook_processing_failed" } });
   });
 
   it.each([[now, "1", now, "provider_created_at"], ["bad", "1", "1970-01-01T00:00:01.000Z", "svix_timestamp"],

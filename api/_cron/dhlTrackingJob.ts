@@ -1,3 +1,4 @@
+import { cronSecretMatches } from "@openlup/platform/scheduler";
 import type { VercelRequest } from "../../server/_lib/types/vercel.js";
 import type { DhlTrackingRefreshRunner, DhlTrackingRuntimeEnv } from "../../server/adapters/dhl/trackingRefreshAdapter.js";
 
@@ -38,7 +39,7 @@ export async function runDhlTrackingCron(
     };
   }
 
-  if (bearerToken(req) !== cronSecret) {
+  if (!cronSecretMatches(bearerToken(req), cronSecret)) {
     return {
       status: 401,
       body: { ok: false, error: "unauthorized" },
