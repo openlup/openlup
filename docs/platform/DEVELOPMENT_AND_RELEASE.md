@@ -468,8 +468,10 @@ determines the publishable set. Source snapshots are separate. The sequence is:
    qualification, as the preflight does. It refuses with
    `starter_carrier_snapshot_missing`, or `starter_snapshot_differs` for a stale
    snapshot, and keeps its extraction's snapshot at `<receipt>.snapshot.json`.
-   It needs Node 24.21.0, npm 11.19.0 and read access to the npm registry for
-   third-party dependencies; it publishes nothing. Commit the copied snapshot.
+   It needs the Node version in `.nvmrc` and the npm version in the
+   `packageManager` field, which the script requires exactly, and read access to
+   the npm registry for third-party dependencies; it publishes nothing. Commit
+   the copied snapshot.
    Against a current snapshot, the same command continues into the adjacent
    upgrade proof instead. Every set needs a snapshot, patches included. Recheck
    the registry version before dispatch; a conflict requires a reviewed repair.
