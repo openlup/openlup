@@ -1,7 +1,9 @@
 # The checks this tree runs on itself.
 #
 # Main pushes reuse expensive checks only after exact-commit merge-group proof;
-# unavailable evidence runs the ordinary commands. Event-bound cheap checks always run.
+# merge groups reuse expensive checks only after exact-tree pull-request proof
+# with unchanged base parent and no CI/reuse file edits. Unavailable evidence
+# runs the ordinary commands. Event-bound cheap checks always run.
 # Six required mechanical checks preserve the protected-main contract. Root test shards
 # feed the required test aggregate; pgTAP creates a disposable local CLI stack
 # as a raw diagnostic. The optional native context admits current review only after
@@ -105,20 +107,25 @@ jobs:
 
   reuse-gate:
     name: reuse-gate
-    if: ${{ github.event.repository.private == false && github.event_name == 'push' }}
+    if: ${{ github.event.repository.private == false && (github.event_name == 'push' || github.event_name == 'merge_group') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     outputs:
       reuse: ${{ steps.reused.outputs.reuse }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24.21.0
           package-manager-cache: false
-      - name: Check completed merge-group evidence for this main push
+      - name: Check completed reuse evidence for this main push or merge group
         id: reused
         env:
           GH_TOKEN: ${{ github.token }}
@@ -149,6 +156,18 @@ jobs:
       - name: Compute fail-closed workflow scope from the event diff
         id: scope
         run: node scripts/ci-test-scope.mjs --workflow-outputs
+      - name: Record pull_request tested tree for exact-tree merge-group reuse
+        id: pr_tree
+        if: github.event_name == 'pull_request'
+        run: node scripts/public-ci-reuse.mjs --write-pr-tree "$RUNNER_TEMP/pr-tested-tree.json"
+      - name: Share pull_request tested tree proof
+        if: github.event_name == 'pull_request' && steps.pr_tree.outputs.wrote == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr-tested-tree
+          path: ${{ runner.temp }}/pr-tested-tree.json
+          if-no-files-found: error
+          retention-days: 1
 
   typecheck:
     name: typecheck
