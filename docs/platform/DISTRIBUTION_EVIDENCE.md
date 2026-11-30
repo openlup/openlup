@@ -40,7 +40,13 @@ This qualifies the 1.0.0 npm set without an image; it remains superseded by 1.1.
 ## Released starter inputs
 
 Start from the [1.1.0 demo store](https://github.com/openlup/demo-store) or use
-release-matched starter inputs when available. This repository retains the
+the starter carrier of the selected release,
+`examples/neutral-store/release-inputs/openlup-core-v<version>/` on the default
+branch, once it holds the released `manifest.json` and `package-lock.json`.
+Release 0.43.0 and every release from 1.1.0 have a carrier directory; 1.0.0
+and releases before 0.43.0 have none. That pair is committed only after the
+release is published, so a carrier can hold `snapshot.json` alone. Without a
+carrier or its pair, use the demo store. This repository retains the
 historical 0.43.0 pair described below.
 
 The source-only pairs under `examples/neutral-store/release-inputs/<tag>/`
@@ -51,8 +57,10 @@ assets: the [package publisher](../../scripts/packages/package-release.ts)
 requires immutable, assetless releases. Preserve every committed carrier file unchanged;
 add a new directory for another tag. The [historical 0.43.0 starter recipe](../../packages/core/docs/guide/how-to/build/customize-the-starter.md#prepare-the-application)
 selects input commit `87dadb251b27b72a18718b08ac39951dd4f1fdd0` separately
-from the released source commit. Fetch both inputs from that exact commit,
-never from a moving branch or an independently resolved replacement lock.
+from the released source commit. Fetch a carrier's inputs from its
+default-branch path or from the input commit named in the next release's
+upgrade page or in that recipe; never use a regenerated lock. The append-only
+guard below keeps the default-branch path byte-stable once a file is added.
 
 Each directory `examples/neutral-store/release-inputs/openlup-core-v<version>/`
 is a starter carrier. It holds `snapshot.json` and, when they were retained,
@@ -63,11 +71,12 @@ the released `manifest.json` and `package-lock.json`:
   released mode from a `git -c core.autocrlf=false archive` of the tag. It
   holds no schema range and no producer data. The snapshots of 0.43.0, 1.1.0,
   1.2.0, 1.3.0 and 1.4.0 were backfilled; only 0.43.0 also retains its pair.
-  Produce one with
-  `node --experimental-strip-types scripts/packages/starter-carrier.ts snapshot --tag openlup-core-v<version> --out <file>`,
-  or with `--tree <dir> --manifest <file> --lockfile <file>` from a clean
-  release-preparation tree. Without a retained pair, `--tag` resolves a
-  registry lock for that one extraction and discards it.
+  Produce one for a published tag with
+  `node --experimental-strip-types scripts/packages/starter-carrier.ts snapshot --tag openlup-core-v<version> --out <file>`.
+  Without a retained pair, `--tag` resolves a registry lock for that one
+  extraction and discards it. A release set's own snapshot comes from the
+  candidate qualification in its [preparation pull request](DEVELOPMENT_AND_RELEASE.md#releasing-a-package),
+  because its packages are not on the registry yet.
 - **Check.** `starter-carrier.ts check` admits a directory: its name and
   version, its regular files, the canonical snapshot encoding, a `files` set
   equal to the managed-minus-generated paths of the snapshot's own
@@ -85,6 +94,22 @@ the released `manifest.json` and `package-lock.json`:
   committed snapshot. Hosted CI regenerates every committed snapshot from its
   tag with `starter-carrier.ts verify-committed` when a carrier or the carrier
   tooling changes.
+- **Release wiring.** Every release set, minor or patch, commits its
+  `snapshot.json` in the release preparation pull request; each set adds a
+  `sourceOnly` row to the managed `ownership.json`, so consecutive snapshots
+  always differ. Before release approval, the set dispatch's adjacent-upgrade
+  step extracts the target as a candidate, without provider qualification, and
+  refuses with `starter_carrier_snapshot_missing` or `starter_snapshot_differs`
+  when the committed snapshot is absent or differs; the fix is a refreshed
+  snapshot in the preparation pull request, and the recheck is another
+  dispatch. After publication, [exact-set qualification](#exact-published-set-qualification)
+  asserts that the snapshot of its released extraction equals the one committed
+  at the tag and retains the qualified `manifest.json`, `package-lock.json` and
+  `snapshot.json` as the `starter-carrier` artifact for 90 days, the receipt's
+  retention. A tag that predates its carrier records its comparison with the
+  default branch's backfilled snapshot in the receipt instead. An ordinary
+  contribution then commits the pair beside the snapshot, with the hosted
+  extraction proof described under trust root.
 
 The [0.43.0 manifest](../../examples/neutral-store/release-inputs/openlup-core-v0.43.0/manifest.json)
 and [lock](../../examples/neutral-store/release-inputs/openlup-core-v0.43.0/package-lock.json)

@@ -24,8 +24,18 @@ declarations and shipped source when checking an option or port. The [upgrade pr
 owns package, database and application-file upgrades.
 
 Installing packages requires no OpenLup clone. For a starter application, start
-from the 1.1.0 demo store (`openlup/demo-store` on GitHub) or use release-matched
-starter inputs when available. The
+from the 1.1.0 demo store (`openlup/demo-store` on GitHub) or from your
+release's starter carrier. A carrier is the directory
+`examples/neutral-store/release-inputs/openlup-core-v<version>/` on the
+default branch of `openlup/openlup`. Release 0.43.0 and every release from
+1.1.0 have one; 1.0.0 and releases before 0.43.0 do not. A carrier holds
+`snapshot.json`, the managed starter files of that release. Its extraction
+inputs, `manifest.json` and `package-lock.json`, are committed only after the
+release is published and never change once added; until both are present, the
+carrier cannot be extracted. If your release has no carrier, or its carrier
+holds only `snapshot.json`, use the demo store instead. The extractor checks that the manifest names the source revision and
+that the lock pins each package's exact integrity, and `npm ci` verifies every
+installed package against the lock. The
 [starter guide](../how-to/build/customize-the-starter.md#prepare-the-application)
 retains the historical 0.43.0 recipe and input pair. Local candidate archives
 are a contributor workflow.
