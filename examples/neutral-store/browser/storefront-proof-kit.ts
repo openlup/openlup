@@ -9,6 +9,7 @@
  * can import it.
  */
 import { lstat, mkdir, chmod, readFile, readdir, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import pg from 'pg';
 import {
@@ -162,11 +163,19 @@ export const starterStorefrontCommands = Object.freeze({
   keyHeader: 'idempotency-key',
 });
 
-/** The outcomes the starter's sandbox produces at this tier, each with the marker value of its simulate button. */
+/**
+ * The outcomes the starter's sandbox produces at this tier, each with the marker value of its simulate button.
+ * `settled_after_pending` clicks nothing: after the reload the page shows its settle controls only after a status
+ * read, which the scenario's control blocks, so the driver settles through the late answer instead.
+ */
 export const starterSandboxOutcomes: Readonly<Record<string, 'captured' | 'refused' | 'expired' | 'indeterminate'>> = Object.freeze({
   declined: 'refused',
+  pending: 'indeterminate',
   settled: 'captured',
+  settled_after_pending: 'captured',
 });
+/** The outcome the driver produces through its late answer, never by a page click. */
+const lateOutcome = 'settled_after_pending';
 
 /** The one selector the kit builds: a sandbox simulate button with this outcome value. */
 function sandboxOutcomeSelector(value: string): string {
@@ -180,15 +189,23 @@ export type ElementCounter = { locator: (selector: string) => { count(): Promise
  * The outcome driver over the sandbox simulate buttons. `produce` waits up to `timeoutMs` for the button marked with
  * the outcome's value, refuses when more than one element carries that value (nothing is clicked), and clicks it
  * through the page handle. A missing, disabled or ambiguous control rejects with a four-part refusal.
+ * `settled_after_pending` calls `lateAnswer` with the run's subject and makes no page call; a driver built without it
+ * does not declare that outcome.
  */
-export function createStarterOutcomeDriver(page: Pick<PageHandle, 'find' | 'perform'>, options: { readonly timeoutMs: number; readonly counter: ElementCounter }) {
+export function createStarterOutcomeDriver(page: Pick<PageHandle, 'find' | 'perform'>,
+  options: { readonly timeoutMs: number; readonly counter: ElementCounter; readonly lateAnswer?: (subject: string) => Promise<void> }) {
+  const capabilities = Object.keys(starterSandboxOutcomes).filter(outcome => outcome !== lateOutcome || options.lateAnswer !== undefined);
   return {
-    capabilities: Object.keys(starterSandboxOutcomes),
-    async produce(outcome: string, _context?: { readonly subject: string }): Promise<void> {
-      if (!Object.hasOwn(starterSandboxOutcomes, outcome)) {
+    capabilities,
+    async produce(outcome: string, context?: { readonly subject: string }): Promise<void> {
+      if (!capabilities.includes(outcome)) {
         throw refusal('starter_storefront_outcome_undeclared', 'outcome driver', `The runner asked for the outcome ${JSON.stringify(outcome)}.`,
-          `The starter's sandbox driver declares only ${Object.keys(starterSandboxOutcomes).join(' and ')}, so the runner never admits a scenario needing another outcome.`,
+          `The starter's sandbox driver declares only ${capabilities.join(', ')}, so the runner never admits a scenario needing another outcome.`,
           'Run the scenario with an outcome driver that declares this outcome.', proofRecheck);
+      }
+      if (outcome === lateOutcome) {
+        await options.lateAnswer!(context?.subject ?? '');
+        return;
       }
       const value = starterSandboxOutcomes[outcome]!;
       const target = { locator: sandboxOutcomeSelector(value) };
@@ -206,6 +223,83 @@ export function createStarterOutcomeDriver(page: Pick<PageHandle, 'find' | 'perf
       }
       if (!await page.perform(target, { timeoutMs: options.timeoutMs })) throw missing('could be clicked');
     },
+  };
+}
+
+/** A request client that posts JSON; a Playwright `APIRequestContext` satisfies it. */
+export type LateAnswerRequest = {
+  post(url: string, options: { data: unknown; headers: Record<string, string> }): Promise<{ status(): number; json(): Promise<unknown> }>;
+};
+/** A read-only query over the owner database; the default opens one session over `ownerUrl` per call. */
+export type LateAnswerQuery = (text: string, values: readonly unknown[]) => Promise<{ rows: readonly Record<string, unknown>[] }>;
+
+/** Every sandbox order of the subject with each of its sandbox payment attempts; an order without one has a null attempt. */
+const lateAnswerSubjectSql = `SELECT o.id::text AS order_ref, a.id::text AS attempt_ref
+  FROM public.commerce_orders o
+  JOIN public.clients c ON c.id = o.client_id
+  JOIN public.commerce_settlement_intents i ON i.order_id = o.id AND i.channel_key = 'sandbox'
+  LEFT JOIN public.payment_simulator_attempts a ON a.settlement_intent_id = i.id
+  WHERE lower(c.email) = lower($1::text)`;
+
+function ownerQuery(ownerUrl: string): LateAnswerQuery {
+  return async (text, values) => {
+    const client = new pg.Client({ connectionString: ownerUrl });
+    await client.connect();
+    try {
+      await client.query('BEGIN READ ONLY');
+      const result = await client.query(text, [...values]);
+      await client.query('COMMIT');
+      return { rows: result.rows };
+    } finally {
+      await client.end();
+    }
+  };
+}
+
+/**
+ * The driver's late answer: test harness code that settles the subject's pending attempt through the existing
+ * `checkout.paymentSimulate`, exactly as a client would. It finds the subject's single sandbox order and that order's
+ * single attempt through the owner database, takes the buyer's recovery token from the record the payment-status page
+ * reads (`credential` returns it), and posts the capture with the configured origin, the starter request header and a
+ * fresh idempotency key. Anything other than one order with one attempt, or a record for another order, refuses
+ * before any request; a refused settle fails with the operation's code.
+ */
+export function createStarterLateAnswer(options: {
+  readonly request: LateAnswerRequest;
+  readonly baseURL: string;
+  readonly ownerUrl: string;
+  readonly credential: () => Promise<unknown>;
+  readonly query?: LateAnswerQuery;
+}): (subject: string) => Promise<void> {
+  const query = options.query ?? ownerQuery(options.ownerUrl);
+  const origin = new URL(options.baseURL).origin;
+  return async subject => {
+    const { rows } = await query(lateAnswerSubjectSql, [subject]);
+    const orders = [...new Set(rows.map(row => row.order_ref))];
+    const attempts = rows.filter(row => typeof row.attempt_ref === 'string');
+    const stored = await options.credential();
+    const record = stored !== null && typeof stored === 'object' ? stored as Record<string, unknown> : {};
+    const orderRef = orders[0], attemptRef = attempts[0]?.attempt_ref;
+    if (orders.length !== 1 || attempts.length !== 1 || typeof orderRef !== 'string' || typeof attemptRef !== 'string'
+      || record.orderRef !== orderRef || typeof record.token !== 'string' || record.token === '') {
+      throw refusal('starter_storefront_late_answer_subject', 'outcome driver',
+        `The subject has ${orders.length} sandbox order(s) and ${attempts.length} payment attempt(s); the page's purchase record ${record.orderRef === orderRef && typeof record.token === 'string' ? 'names that order' : 'does not name that order with a token'}.`,
+        'The late answer settles exactly one pending attempt, the one the buyer is waiting for, with the buyer\'s own token.',
+        'Run the late answer only after one order with one pending attempt, while the payment-status page holds that order\'s purchase record.', proofRecheck);
+    }
+    const response = await options.request.post(`${origin}${actionPath('checkout.paymentSimulate')}`, {
+      data: { orderRef, attemptRef, token: record.token, outcome: 'captured' },
+      headers: { Origin: origin, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() },
+    });
+    const answer: unknown = await response.json().catch(() => null);
+    const ok = answer !== null && typeof answer === 'object' && (answer as Record<string, unknown>).ok === true;
+    if (!ok) {
+      const code = answer !== null && typeof answer === 'object' ? (answer as Record<string, unknown>).code : undefined;
+      throw refusal('starter_storefront_late_answer_refused', 'outcome driver',
+        `checkout.paymentSimulate answered ${response.status()} with ${typeof code === 'string' ? code : 'no code'} for the subject's attempt.`,
+        'The late answer settles the pending attempt only through the existing operation, which refused it.',
+        'Make the attempt the order\'s active, uncaptured attempt and the order payable, then settle it again.', proofRecheck);
+    }
   };
 }
 

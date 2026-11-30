@@ -13,7 +13,7 @@ import { storefrontAnchor } from '@openlup/platform/storefront';
 import { serializeStorefrontVerdict, storefrontScenarios, type StorefrontScenario } from '@openlup/platform/storefront/testing';
 import { digestStorefrontFiles, parseStorefrontVerdict, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import {
-  assertRunnerIsolates, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary,
+  assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary,
   judgeStorefrontVerdict, readStorefrontProof, readStorefrontRunManifest, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
   starterStorefrontCommands, storefrontBuildIdentity, storefrontProofReport, storefrontTestTimeoutMs, writeStorefrontVerdict, type StorefrontProof,
 } from '../browser/storefront-proof-kit.ts';
@@ -235,9 +235,9 @@ const notAdmittedFindings = () => [finding('tier_unreachable', null, null)];
 test('K1: expected result follows admission and the control', () => {
   assert.equal(expectedStorefrontResult(scenario('a', ['declined'], 'block_read'), declared).result, 'passed');
   assert.equal(expectedStorefrontResult(scenario('b', [], 'none'), declared).result, 'safety_only');
-  const unreached = expectedStorefrontResult(scenario('c', ['pending', 'settled'], 'block_read'), declared);
+  const unreached = expectedStorefrontResult(scenario('c', ['activation_pending', 'settled'], 'block_read'), declared);
   assert.equal(unreached.result, 'not_run');
-  assert.deepEqual(unreached.missing, ['pending']);
+  assert.deepEqual(unreached.missing, ['activation_pending']);
   // A declared kind the runner does not know is still missing.
   assert.deepEqual(expectedStorefrontResult(scenario('d', ['later_kind'], 'none'), [...declared, 'later_kind']).missing, ['later_kind']);
 });
@@ -253,7 +253,7 @@ function verdictOfKind(target: StorefrontScenario, kind: string): StorefrontVerd
 }
 // Rows 1-30 of T1: admitted x control none x verdict kind; green only where the table says so.
 for (const admitted of [true, false]) for (const none of [false, true]) for (const kind of results) {
-  const target = scenario(`s_${admitted ? 'admitted' : 'unreached'}_${none ? 'none' : 'control'}`, admitted ? ['declined'] : ['pending'], none ? 'none' : 'block_read');
+  const target = scenario(`s_${admitted ? 'admitted' : 'unreached'}_${none ? 'none' : 'control'}`, admitted ? ['declined'] : ['activation_pending'], none ? 'none' : 'block_read');
   const green = admitted ? (none ? kind === 'safety_only' : kind === 'passed') : kind === 'not_run:tier_unreachable';
   test(`K1 T1: admitted ${admitted}, control none ${none}, verdict ${kind}: ${green ? 'green' : 'red'}`, () => {
     const judgement = judge(target, verdictOfKind(target, kind));
@@ -262,7 +262,7 @@ for (const admitted of [true, false]) for (const none of [false, true]) for (con
 }
 
 test('K1 rows 19 and 20: a not-admitted verdict is green only with every row-19 field', () => {
-  const target = scenario('unreached', ['pending'], 'block_read');
+  const target = scenario('unreached', ['activation_pending'], 'block_read');
   assert.deepEqual(judge(target, verdictFor(target, 'not_run', notAdmittedFindings())), { ok: true });
   const variants: Array<[string, (verdict: StorefrontVerdict) => void]> = [
     ['two findings', v => { v.findings.push(finding('tier_unreachable', null, null)); }],
@@ -330,7 +330,7 @@ const notRunCauses = ['tier_unreachable', 'page_failed', 'observer_failed', 'obs
   'client_state_unisolated'];
 test('K4 T4: a not_run verdict with each of the 21 causes is red, except tier_unreachable on an expected row', () => {
   assert.equal(notRunCauses.length, 21);
-  const admitted = scenario('admitted', ['declined'], 'block_read'), unreached = scenario('unreached', ['pending'], 'block_read');
+  const admitted = scenario('admitted', ['declined'], 'block_read'), unreached = scenario('unreached', ['activation_pending'], 'block_read');
   for (const [row, code] of notRunCauses.entries()) {
     const scoped = code === 'tier_unreachable' ? [finding(code, null, null)] : [finding(code)];
     assert.equal(judge(admitted, verdictFor(admitted, 'not_run', scoped)).ok, false, `row ${row + 1} admitted ${code}`);
@@ -345,7 +345,7 @@ test('K5 T5: the summary line, finding lines, subject redaction, unexpected resu
   const context = { configuration: firstConfiguration, clientDigest };
   const empty = formatStorefrontProofSummary([], context);
   assert.deepEqual(empty.split('\n'), [`storefront proof: tier postgres_sandbox; configuration ${firstConfiguration}; client root dist; client digest ${clientDigest}; verdicts .context/storefront-verdicts; 0 passed, 0 safety_only, 0 not_run (declared), 0 other`]);
-  const admitted = scenario('admitted_one', ['declined'], 'block_read'), safety = scenario('safety_one', [], 'none'), unreached = scenario('unreached_one', ['pending'], 'block_read');
+  const admitted = scenario('admitted_one', ['declined'], 'block_read'), safety = scenario('safety_one', [], 'none'), unreached = scenario('unreached_one', ['activation_pending'], 'block_read');
   const subjectFinding = (run: 'clean' | 'control') => ({ ...finding('stimulus_not_applied', run, 3),
     observed: `The page sent no create for storefront-${runId}-${run}@example.test.`, cause: `Subject storefront-${runId}-clean@example.test and storefront-${runId}-control@example.test.` });
   const entries = [
@@ -392,15 +392,18 @@ function recordingPage(buttons: Array<{ value: string; enabled: boolean }>) {
   } };
   return { page, counter, calls };
 }
-const driverOf = (buttons: Array<{ value: string; enabled: boolean }>) => {
+const driverOf = (buttons: Array<{ value: string; enabled: boolean }>, lateAnswer?: (subject: string) => Promise<void>) => {
   const recorded = recordingPage(buttons);
-  return { ...recorded, driver: createStarterOutcomeDriver(recorded.page as never, { timeoutMs: 250, counter: recorded.counter }) };
+  return { ...recorded, driver: createStarterOutcomeDriver(recorded.page as never, { timeoutMs: 250, counter: recorded.counter, ...(lateAnswer ? { lateAnswer } : {}) }) };
 };
+const clicked = [['declined', 'refused'], ['pending', 'indeterminate'], ['settled', 'captured']] as const;
+const allMarkers = () => ['captured', 'refused', 'expired', 'indeterminate'].map(value => ({ value, enabled: true }));
+const noLateAnswer = async () => { assert.fail('the late answer is not called for a page outcome'); };
 
-test('K6 T6 rows 1 and 4: one enabled marker button per declared outcome is clicked', async () => {
-  for (const [outcome, value] of [['declined', 'refused'], ['settled', 'captured']] as const) {
-    const { driver, calls } = driverOf([{ value: 'captured', enabled: true }, { value: 'refused', enabled: true }, { value: 'expired', enabled: true }]);
-    assert.deepEqual(driver.capabilities, ['declined', 'settled']);
+test('K6 T6 rows 1 and 4: one enabled marker button per page outcome is clicked', async () => {
+  for (const [outcome, value] of clicked) {
+    const { driver, calls } = driverOf(allMarkers(), noLateAnswer);
+    assert.deepEqual(driver.capabilities, ['declined', 'pending', 'settled', 'settled_after_pending']);
     await driver.produce(outcome, { subject: 'storefront-run-0001-abcd-clean@example.test' });
     const selector = `[${sandboxOutcomeAttribute}="${value}"]`;
     assert.deepEqual(calls, [`find ${JSON.stringify({ locator: selector })} 250`, `count ${selector}`, `perform ${JSON.stringify({ locator: selector })} 250`]);
@@ -408,7 +411,7 @@ test('K6 T6 rows 1 and 4: one enabled marker button per declared outcome is clic
 });
 
 test('K6 T6 rows 2, 3, 5 and 6: no button or a disabled one rejects naming the outcome and the marker value', async () => {
-  for (const [outcome, value] of [['declined', 'refused'], ['settled', 'captured']] as const) {
+  for (const [outcome, value] of clicked) {
     for (const buttons of [[], [{ value, enabled: false }]]) {
       const { driver } = driverOf(buttons);
       const error = await refusalOf(() => driver.produce(outcome, { subject: 'x' }));
@@ -419,7 +422,7 @@ test('K6 T6 rows 2, 3, 5 and 6: no button or a disabled one rejects naming the o
 });
 
 test('K6 T6 row 7: more than one matching button rejects naming the count, and nothing is clicked', async () => {
-  for (const [outcome, value] of [['declined', 'refused'], ['settled', 'captured']] as const) {
+  for (const [outcome, value] of clicked) {
     const { driver, calls } = driverOf([{ value, enabled: true }, { value, enabled: true }]);
     const error = await refusalOf(() => driver.produce(outcome, { subject: 'x' }));
     assertFourParts(error, 'starter_storefront_outcome_control_ambiguous');
@@ -428,26 +431,102 @@ test('K6 T6 row 7: more than one matching button rejects naming the count, and n
   }
 });
 
+test('K6: settled_after_pending calls the late answer once with the subject and makes no page call', async () => {
+  const subjects: string[] = [];
+  const { driver, calls } = driverOf(allMarkers(), async subject => { subjects.push(subject); });
+  await driver.produce('settled_after_pending', { subject: 'storefront-run-0001-abcd-clean@example.test' });
+  assert.deepEqual(subjects, ['storefront-run-0001-abcd-clean@example.test']);
+  assert.deepEqual(calls, []);
+});
+
+test('K6: a driver without the late answer does not declare settled_after_pending and rejects it before any page call', async () => {
+  const { driver, calls } = driverOf(allMarkers());
+  assert.deepEqual(driver.capabilities, ['declined', 'pending', 'settled']);
+  assertFourParts(await refusalOf(() => driver.produce('settled_after_pending', { subject: 'x' })), 'starter_storefront_outcome_undeclared');
+  assert.deepEqual(calls, []);
+});
+
 test('K6 T6 rows 8-11: an undeclared outcome rejects before any page call', async () => {
-  for (const outcome of ['pending', 'settled_after_pending', 'activation_pending', 'a_later_kind', 'constructor', '__proto__']) {
-    const { driver, calls } = driverOf([{ value: 'captured', enabled: true }]);
+  for (const outcome of ['activation_pending', 'a_later_kind', 'constructor', '__proto__']) {
+    const subjects: string[] = [];
+    const { driver, calls } = driverOf(allMarkers(), async subject => { subjects.push(subject); });
     assertFourParts(await refusalOf(() => driver.produce(outcome, { subject: 'x' })), 'starter_storefront_outcome_undeclared');
     assert.deepEqual(calls, []);
+    assert.deepEqual(subjects, []);
   }
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// The late answer: the existing settle operation over HTTP, for the subject's single order and attempt
+
+const lateOrder = '11111111-1111-4111-8111-111111111111', lateAttempt = '22222222-2222-4222-8222-222222222222';
+function lateAnswerOf(rows: Array<Record<string, unknown>>, answer: { status: number; body: unknown } = { status: 200, body: { ok: true, value: {} } },
+  stored: unknown = { orderRef: lateOrder, token: 'buyer-token' }) {
+  const posts: Array<{ url: string; data: unknown; headers: Record<string, string> }> = [];
+  const queries: Array<{ text: string; values: readonly unknown[] }> = [];
+  const lateAnswer = createStarterLateAnswer({
+    request: { async post(url, options) { posts.push({ url, ...options }); return { status: () => answer.status, json: async () => answer.body }; } },
+    baseURL: 'http://127.0.0.1:4173', ownerUrl: 'postgresql://unused.invalid/none',
+    query: async (text, values) => { queries.push({ text, values }); return { rows }; },
+    credential: async () => stored,
+  });
+  return { lateAnswer, posts, queries };
+}
+
+test('the late answer posts checkout.paymentSimulate captured for the subject\'s single order and attempt with the buyer token', async () => {
+  const { lateAnswer, posts, queries } = lateAnswerOf([{ order_ref: lateOrder, attempt_ref: lateAttempt }]);
+  await lateAnswer('storefront-run-0001-abcd-clean@example.test');
+  assert.equal(queries.length, 1);
+  assert.deepEqual(queries[0]!.values, ['storefront-run-0001-abcd-clean@example.test']);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0]!.url, `http://127.0.0.1:4173${actionPath('checkout.paymentSimulate')}`);
+  assert.deepEqual(posts[0]!.data, { orderRef: lateOrder, attemptRef: lateAttempt, token: 'buyer-token', outcome: 'captured' });
+  const headers = posts[0]!.headers;
+  assert.equal(headers.Origin, 'http://127.0.0.1:4173');
+  assert.equal(headers['X-Starter-Request'], '1');
+  assert.match(headers['Idempotency-Key']!, /^[0-9a-f-]{36}$/);
+  const second = lateAnswerOf([{ order_ref: lateOrder, attempt_ref: lateAttempt }]);
+  await second.lateAnswer('x');
+  assert.notEqual(second.posts[0]!.headers['Idempotency-Key'], headers['Idempotency-Key'], 'a fresh key per call');
+});
+
+test('the late answer refuses a subject without exactly one order and one attempt, or without that order\'s token, and posts nothing', async () => {
+  const otherOrder = '44444444-4444-4444-8444-444444444444';
+  const cases: Array<[Array<Record<string, unknown>>, unknown]> = [
+    [[], { orderRef: lateOrder, token: 'buyer-token' }],
+    [[{ order_ref: lateOrder, attempt_ref: null }], { orderRef: lateOrder, token: 'buyer-token' }],
+    [[{ order_ref: lateOrder, attempt_ref: lateAttempt }, { order_ref: lateOrder, attempt_ref: '33333333-3333-4333-8333-333333333333' }], { orderRef: lateOrder, token: 'buyer-token' }],
+    [[{ order_ref: lateOrder, attempt_ref: lateAttempt }, { order_ref: otherOrder, attempt_ref: null }], { orderRef: lateOrder, token: 'buyer-token' }],
+    [[{ order_ref: lateOrder, attempt_ref: lateAttempt }], null],
+    [[{ order_ref: lateOrder, attempt_ref: lateAttempt }], { orderRef: otherOrder, token: 'other' }],
+    [[{ order_ref: lateOrder, attempt_ref: lateAttempt }], { orderRef: lateOrder }],
+  ];
+  for (const [rows, stored] of cases) {
+    const { lateAnswer, posts } = lateAnswerOf(rows, undefined, stored);
+    assertFourParts(await refusalOf(() => lateAnswer('x')), 'starter_storefront_late_answer_subject');
+    assert.equal(posts.length, 0, JSON.stringify([rows, stored]));
+  }
+});
+
+test('the late answer fails with the operation\'s code when the settle is refused', async () => {
+  const { lateAnswer, posts } = lateAnswerOf([{ order_ref: lateOrder, attempt_ref: lateAttempt }], { status: 409, body: { ok: false, code: 'starter_recovery_unavailable' } });
+  const error = await refusalOf(() => lateAnswer('x'));
+  assertFourParts(error, 'starter_storefront_late_answer_refused');
+  assert.ok(error.observed.includes('starter_recovery_unavailable'), error.observed);
+  assert.equal(posts.length, 1);
 });
 
 // ---------------------------------------------------------------------------------------------------------------
 // Declaration pin (K7)
 
-test('K7: the kit declares exactly declined and settled, and admission follows from it', () => {
-  assert.deepEqual(Object.keys(starterSandboxOutcomes), ['declined', 'settled']);
-  assert.deepEqual({ ...starterSandboxOutcomes }, { declined: 'refused', settled: 'captured' });
+test('K7: the kit declares exactly declined, pending, settled and settled_after_pending, and admission follows from it', () => {
+  assert.deepEqual(Object.keys(starterSandboxOutcomes), ['declined', 'pending', 'settled', 'settled_after_pending']);
+  assert.deepEqual({ ...starterSandboxOutcomes }, { declined: 'refused', pending: 'indeterminate', settled: 'captured', settled_after_pending: 'captured' });
   assert.ok(Object.isFrozen(starterSandboxOutcomes));
   const admitted = storefrontScenarios.filter(item => expectedStorefrontResult(item, declared).result !== 'not_run').map(item => item.id).sort();
-  assert.deepEqual(admitted, ['decline_retry', 'duplicate_submit', 'lost_response_edited_payload', 'lost_response_reload']);
-  for (const id of ['reload_pending_attempt', 'paid_pending_activation']) {
-    assert.equal(expectedStorefrontResult(storefrontScenarios.find(item => item.id === id)!, declared).result, 'not_run', id);
-  }
+  assert.deepEqual(admitted, ['decline_retry', 'duplicate_submit', 'lost_response_edited_payload', 'lost_response_reload', 'reload_pending_attempt']);
+  assert.equal(expectedStorefrontResult(storefrontScenarios.find(item => item.id === 'reload_pending_attempt')!, declared).result, 'passed');
+  assert.equal(expectedStorefrontResult(storefrontScenarios.find(item => item.id === 'paid_pending_activation')!, declared).result, 'not_run');
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -816,7 +895,7 @@ test('P12: each catalogue scenario gets (steps + 1) x 13 s x 2 + 30 s, never bel
 const tag = 'proof-run-0001';
 const admitted = scenario('admitted', [], 'block_read');
 const safety = scenario('safety', [], 'none');
-const unreachable = scenario('unreachable', ['pending'], 'block_read');
+const unreachable = scenario('unreachable', ['activation_pending'], 'block_read');
 const pristine = [admitted, safety, unreachable];
 const pristineVerdicts = () => [verdictFor(admitted, 'passed'), verdictFor(safety, 'safety_only'), verdictFor(unreachable, 'not_run', notAdmittedFindings())];
 

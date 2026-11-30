@@ -5,7 +5,9 @@ import { checkoutContinuationCopy } from '../shared/limits.ts';
 
 interface Purchase { orderRef?: string; token?: string }
 const memory = new Map<string, Purchase>();
-const key = (configuration: string) => `neutral-store:purchase:v2:${configuration}`;
+/** The session storage key of the purchase record the payment-status page reads. */
+export const purchaseRecordKey = (configuration: string) => `neutral-store:purchase:v2:${configuration}`;
+const key = purchaseRecordKey;
 let entry: string | null = null;
 
 /** Run synchronously at bootstrap and navigation, before rendering or query propagation. */

@@ -13,11 +13,12 @@ import pg from 'pg';
 import { test, expect } from '@playwright/test';
 import { createPageHandle, runStorefrontScenario, storefrontScenarios, type StorefrontObserver } from '@openlup/platform/storefront/testing';
 import {
-  assertRunnerIsolates, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
+  assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
   openStorefrontObserver, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
   starterStorefrontCommands, storefrontBuildIdentity, storefrontTestTimeoutMs, writeStorefrontVerdict,
   type StorefrontProof,
 } from './storefront-proof-kit.ts';
+import { purchaseRecordKey } from '../client/purchase.ts';
 
 interface Material { id: string; baseURL: string; ownerUrl: string }
 const root = process.cwd();
@@ -75,7 +76,10 @@ for (const scenario of storefrontScenarios) {
         scenario, profile: proof.configuration, width, page: handle, observer: observer!.observer, tier: 'postgres_sandbox',
         commands: starterStorefrontCommands, proofFile: proof.proofFile, build: identity.build, harness: identity.harness,
         runId, clock: { now: () => Date.now() },
-        outcomes: createStarterOutcomeDriver(handle, { timeoutMs: 10_000, counter: page }),
+        outcomes: createStarterOutcomeDriver(handle, { timeoutMs: 10_000, counter: page,
+          // The late answer settles the pending attempt over HTTP with the buyer's token from the page's purchase record.
+          lateAnswer: createStarterLateAnswer({ request: page.request, baseURL: material.baseURL, ownerUrl: material.ownerUrl,
+            credential: () => page.evaluate(key => JSON.parse(sessionStorage.getItem(key) ?? 'null') as unknown, purchaseRecordKey(proof.configuration)) }) }),
       });
       if (result.kind !== 'verdict') throw new Error('starter_storefront_run_stopped');
       const { verdict } = result;

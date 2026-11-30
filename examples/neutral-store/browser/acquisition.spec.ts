@@ -23,8 +23,12 @@ import type { Locale } from '../shared/config.ts';
 import { createPrivateCapture } from '../host/private-capture.ts';
 import { runScheduledCare } from '../host/scheduled-renewal.ts';
 import { test, expect, type BrowserContext, type Page, type Locator } from '@playwright/test';
+import { storefrontAnchor } from '@openlup/platform/storefront';
+import { createPageHandle } from '@openlup/platform/storefront/testing';
 import { copy } from '../owned/copy.ts';
 import { routes } from '../shared/routes.ts';
+import { purchaseRecordKey } from '../client/purchase.ts';
+import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
 
 test('a discounted first-subscription purchase settled through the sandbox', async ({ page }) => {
   await page.goto(routes.builder[market.defaultLocale]);
@@ -972,6 +976,26 @@ async function pendingCheckout(page: Page, locale: Locale, mode: 'one_time' | 's
   expect(created.ok).toBe(true);
   return { email, orderRef: created.value.orderRef as string, token: created.value.token as string };
 }
+async function attemptRows(orderRef: string): Promise<number> {
+  return (await owner.query('SELECT count(*)::int AS n FROM public.payment_simulator_attempts a JOIN public.commerce_settlement_intents i ON i.id=a.settlement_intent_id WHERE i.order_id=$1', [orderRef])).rows[0].n;
+}
+const stateLine = (page: Page) => page.locator(`main [${storefrontAnchor.attribute.state}]`);
+/** The page as a browser reports a hidden tab: the visibility state and its event. */
+async function hidePage(page: Page) {
+  await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); });
+}
+async function showPage(page: Page) {
+  await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' }); document.dispatchEvent(new Event('visibilitychange')); });
+}
+/** Every status request the page itself makes (not the test's own calls), with when it started. */
+function statusReads(page: Page) {
+  const reads: Array<{ at: number; path: 'recovery' | 'payment' | 'read' }> = [];
+  page.on('request', request => {
+    const operation = /\/api\/actions\/checkout\.(recovery|payment|read)$/.exec(new URL(request.url()).pathname)?.[1] as 'recovery' | 'payment' | 'read' | undefined;
+    if (operation && (operation === 'read' || request.postDataJSON()?.action === 'inspect')) reads.push({ at: Date.now(), path: operation });
+  });
+  return reads;
+}
 async function portalOperator(page: Page, locale: Locale, role: 'admin' | 'distributor' = 'admin') {
   let root = (await owner.query(`SELECT p.principal_id,p.email FROM public.platform_human_principals p
     JOIN public.platform_human_memberships m USING(principal_id) WHERE m.role='admin' AND m.membership_state='active' LIMIT 1`)).rows[0];
@@ -1843,7 +1867,7 @@ for (const locale of market.locales) {
     expect((await call(page, 'checkout.read', { orderRef: other.orderRef, token: other.token })).code).toBe('starter_recovery_unavailable');
   });
 
-  test(`${locale}: payment guidance absent evidence and indeterminate attempts retain the legacy display`, async ({ page }) => {
+  test(`${locale}: payment guidance absent evidence and indeterminate attempts show the authority wait without guidance`, async ({ page }) => {
     const f = await pendingCheckout(page, locale, 'subscription');
     const input = { orderRef: f.orderRef, token: f.token };
     expect((await call(page, 'checkout.read', input)).value.recoveryGuidance).toBeUndefined();
@@ -1863,6 +1887,262 @@ for (const locale of market.locales) {
     await simulator.recordObservation({ attemptId: attempt!.id, idempotencyKey: randomUUID(), outcome: 'captured', occurredAt: new Date().toISOString() });
     const observed = await call(page, 'checkout.read', credential);
     expect(observed.ok).toBe(true); expect(observed.value.status).toBe('pending_payment'); expect(observed.value.recoveryGuidance).toBeUndefined();
+  });
+
+  test(`${locale}: pending attempt shows the authority wait, settles once by decline and stays payable`, async ({ page }) => {
+    const f = await pendingCheckout(page, locale), input = { orderRef: f.orderRef, token: f.token };
+    expect((await call(page, 'payment.simulate', { ...input, outcome: 'indeterminate' })).ok).toBe(true);
+    await page.goto(routes.completion[locale] + '?token=' + encodeURIComponent(f.token));
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
+    // Only the controls that settle this attempt: no payment form and no control that begins another attempt.
+    await expect(page.getByRole('button', { name: copy[locale].recoveryPay, exact: true })).toHaveCount(0);
+    await expect(page.locator('[data-starter-sandbox-outcome="refused"]')).toHaveCount(1);
+    const settle = page.waitForRequest(request => request.url().endsWith('/api/actions/checkout.paymentSimulate'));
+    await page.getByRole('button', { name: copy[locale].simulateDeclined, exact: true }).click();
+    const attemptRef = (await settle).postDataJSON().attemptRef as string;
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.declined);
+    const effects = async () => (await owner.query(`SELECT
+      (SELECT count(*) FROM public.commerce_settlement_transitions t JOIN public.commerce_settlement_intents i ON i.id=t.intent_id WHERE i.order_id=$1 AND t.outcome='failed')::int AS failed,
+      (SELECT count(*) FROM public.payment_truth_events e JOIN public.commerce_settlement_intents i ON i.id=e.settlement_intent_id WHERE i.order_id=$1)::int AS truth,
+      (SELECT count(*) FROM public.payment_truth_events e JOIN public.commerce_settlement_intents i ON i.id=e.settlement_intent_id WHERE i.order_id=$1 AND e.state='open')::int AS open,
+      (SELECT count(*) FROM public.payment_simulator_observations WHERE attempt_id=$2 AND outcome='refused')::int AS observations`, [f.orderRef, attemptRef])).rows[0];
+    // The decline records its own truth record and settles the open indeterminate one with the same failed transition.
+    const declined = await effects();
+    expect(declined).toEqual({ failed: 1, truth: 2, open: 0, observations: 1 });
+    // The identical settle again, before any retry: the same answer and no second effect.
+    expect((await call(page, 'checkout.paymentSimulate', { ...input, attemptRef, outcome: 'refused' })).ok).toBe(true);
+    expect(await effects()).toEqual(declined);
+    // Only then pay again: the decline settled the open indeterminate record, so a second attempt begins.
+    await page.getByRole('button', { name: copy[locale].recoveryPay, exact: true }).click();
+    await expect.poll(async () => (await attemptRows(f.orderRef))).toBe(2);
+    await expect(page.locator('main')).not.toContainText('payment_simulator_truth_unresolved');
+  });
+
+  test(`${locale}: pending attempt re-read shows the late settlement within 10 s and stops on hide and leave`, async ({ page }) => {
+    const f = await pendingCheckout(page, locale), input = { orderRef: f.orderRef, token: f.token };
+    expect((await call(page, 'payment.simulate', { ...input, outcome: 'indeterminate' })).ok).toBe(true);
+    const reads: Array<{ at: number; path: string }> = [];
+    page.on('request', request => { const path = new URL(request.url()).pathname;
+      if (/\/api\/actions\/checkout\.(?:recovery|payment|read|continuation)$/.test(path)) reads.push({ at: Date.now(), path }); });
+    await page.goto(routes.completion[locale] + '?token=' + encodeURIComponent(f.token));
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
+    // A reload and three gaps begin no attempt.
+    await page.reload();
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
+    await page.waitForTimeout(3 * 4_000 + 1_000);
+    expect(await attemptRows(f.orderRef)).toBe(1);
+    // The page settles between readings: a proof harness's 3 s quiet window is met while it is pending.
+    await createPageHandle(page).settled({ quietMs: 3_000, timeoutMs: 13_000 });
+    // Mid-reading hide: a hidden page starts no further request of the reading in flight and renders nothing late.
+    await page.route('**/api/actions/checkout.recovery', async route => { await new Promise(resolve => setTimeout(resolve, 1_500)); await route.continue(); });
+    await page.waitForRequest(request => request.url().endsWith('/api/actions/checkout.recovery'), { timeout: 6_000 });
+    await hidePage(page);
+    const hiddenAt = Date.now();
+    await page.waitForTimeout(3 * 4_000);
+    expect(reads.filter(read => read.at > hiddenAt)).toEqual([]);
+    await page.unroute('**/api/actions/checkout.recovery');
+    // Shown again: one reading and a new loop. Status routes are slowed by 1 s per request; the late settle shows paid within 10 s.
+    await page.route(/\/api\/actions\/checkout\.(?:recovery|payment|read)$/, async route => { await new Promise(resolve => setTimeout(resolve, 1_000)); await route.continue(); });
+    await showPage(page);
+    const attemptRef = (await call(page, 'checkout.payment', { action: 'inspect', ...input })).value.attemptRef as string;
+    expect((await call(page, 'checkout.paymentSimulate', { ...input, attemptRef, outcome: 'captured' })).ok).toBe(true);
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.paid, { timeout: 10_000 });
+    await page.unrouteAll();
+    // Leaving through client navigation disposes the loop: no status request over three gaps.
+    const other = await pendingCheckout(page, locale);
+    expect((await call(page, 'payment.simulate', { orderRef: other.orderRef, token: other.token, outcome: 'indeterminate' })).ok).toBe(true);
+    await page.goto(routes.completion[locale] + '?token=' + encodeURIComponent(other.token));
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
+    await page.locator('main a').filter({ hasText: copy[locale].account }).first().click();
+    const leftAt = Date.now();
+    await page.waitForTimeout(3 * 4_000);
+    expect(reads.filter(read => read.at > leftAt)).toEqual([]);
+  });
+
+  test(`${locale}: pending attempt hidden while a sandbox action awaits its response starts no status request`, async ({ page }) => {
+    const f = await pendingCheckout(page, locale);
+    expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'indeterminate' })).ok).toBe(true);
+    await page.goto(routes.completion[locale] + '?token=' + encodeURIComponent(f.token));
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
+    let answered = 0;
+    await page.route('**/api/actions/checkout.paymentSimulate', async route => {
+      await new Promise(resolve => setTimeout(resolve, 1_500)); await route.continue(); answered = Date.now(); });
+    const reads: number[] = [];
+    page.on('request', request => { if (/\/api\/actions\/checkout\.(?:recovery|payment|read|continuation)$/.test(new URL(request.url()).pathname)) reads.push(Date.now()); });
+    await page.getByRole('button', { name: copy[locale].simulateIndeterminate, exact: true }).click();
+    await hidePage(page);
+    const hiddenAt = Date.now();
+    await expect.poll(() => answered, { timeout: 5_000 }).toBeGreaterThan(0);
+    await page.waitForTimeout(2 * 4_000);
+    expect(reads.filter(at => at > hiddenAt)).toEqual([]);
+  });
+
+  test(`${locale}: pending recreated attempt starts the re-read on the payment answer and after a reload`, async ({ page }) => {
+    const f = await expiredCheckout(page, locale);
+    await owner.query("UPDATE public.commerce_orders SET created_at=now()-interval '2 days' WHERE id=$1", [f.orderRef]);
+    await owner.query("UPDATE public.commerce_checkout_recovery_tokens SET created_at=now()-interval '2 days',expires_at=now()-interval '1 day' WHERE order_id=$1", [f.orderRef]);
+    const reads = statusReads(page);
+    await page.goto(routes.completion[locale] + '?' + new URLSearchParams({ token: f.token }));
+    await page.getByRole('button', { name: copy[locale].recoveryPay, exact: true }).click();
+    await expect(page.getByRole('button', { name: copy[locale].simulatePaid, exact: true })).toBeVisible();
+    // The payment's own answer shows the pending attempt: a loop reading follows one gap later.
+    const shownAt = Date.now();
+    await expect.poll(() => reads.filter(read => read.at > shownAt).length, { timeout: 6_000 }).toBeGreaterThan(0);
+    // After a reload the recovery read shows it again, and the late settle is shown within 10 s.
+    await page.reload();
+    await expect(page.getByRole('button', { name: copy[locale].simulatePaid, exact: true })).toBeVisible();
+    const replacement = (await runtime.query('SELECT id FROM public.commerce_orders WHERE recreated_from_order_id=$1', [f.orderRef])).rows[0].id as string;
+    const attemptRef = (await owner.query('SELECT a.id FROM public.payment_simulator_attempts a JOIN public.commerce_settlement_intents i ON i.id=a.settlement_intent_id WHERE i.order_id=$1', [replacement])).rows[0].id as string;
+    expect((await call(page, 'checkout.recoverySimulate', { token: f.token, orderRef: replacement, attemptRef, outcome: 'captured' })).ok).toBe(true);
+    await expect(page.locator('main')).toContainText(copy[locale].recoveryPaid, { timeout: 10_000 });
+  });
+
+  test(`${locale}: pending attempt after 60 readings reads once for a sandbox action and starts no loop`, async ({ page }) => {
+    const f = await pendingCheckout(page, locale);
+    expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'indeterminate' })).ok).toBe(true);
+    await page.clock.install();
+    const reads = statusReads(page);
+    let open = 0;
+    page.on('request', request => { if (request.url().includes('/api/actions/checkout.')) open += 1; });
+    const closed = (request: { url(): string }) => { if (request.url().includes('/api/actions/checkout.')) open -= 1; };
+    page.on('requestfinished', closed); page.on('requestfailed', closed);
+    const readings = () => reads.filter(read => read.path === 'recovery').length;
+    const idle = async () => { await expect.poll(() => open).toBe(0); await page.waitForTimeout(150); await expect.poll(() => open).toBe(0); };
+    await page.goto(routes.completion[locale] + '?token=' + encodeURIComponent(f.token));
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
+    const first = readings();
+    for (let reading = 1; reading <= 60; reading += 1) {
+      await idle();
+      await page.clock.runFor(4_000);
+      await expect.poll(readings).toBe(first + reading);
+    }
+    await idle();
+    await page.clock.runFor(4_000 * 3);
+    await idle();
+    expect(readings()).toBe(first + 60);
+    // The buyer's action on the same attempt is answered by one read; the limit stop holds.
+    await page.getByRole('button', { name: copy[locale].simulateIndeterminate, exact: true }).click();
+    await expect.poll(readings).toBe(first + 61);
+    await idle();
+    await page.clock.runFor(4_000 * 5);
+    await idle();
+    expect(readings()).toBe(first + 61);
+  });
+
+  test(`${locale}: pending attempt re-read gives every status request the remaining budget as its timeout`, async ({ page }) => {
+    const f = await pendingCheckout(page, locale);
+    expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'indeterminate' })).ok).toBe(true);
+    await page.goto(routes.completion[locale] + '?token=' + encodeURIComponent(f.token));
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
+    const reads = statusReads(page);
+    await page.route('**/api/actions/checkout.recovery', async route => {
+      await new Promise(resolve => setTimeout(resolve, 12_000)); await route.abort().catch(() => undefined); });
+    // Each reading of the clock moves it 1.5 s on, so a second reading of a budget lands past its deadline.
+    await page.evaluate(() => { const real = Date.now.bind(Date); let offset = 0; Date.now = () => { offset += 1_500; return real() + offset; }; });
+    // A hung request is cut at what remained of the budget, never at the transport's 20 s default.
+    await expect.poll(() => reads.filter(read => read.path === 'recovery').length, { timeout: 14_000 }).toBeGreaterThanOrEqual(2);
+    const [cut, next] = reads.filter(read => read.path === 'recovery');
+    expect(next!.at - cut!.at).toBeLessThan(8_000);
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  });
+
+  test(`${locale}: pending attempt shown twice before the return read answers reads once more`, async ({ page }) => {
+    const f = await pendingCheckout(page, locale);
+    expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'indeterminate' })).ok).toBe(true);
+    await page.goto(routes.completion[locale] + '?token=' + encodeURIComponent(f.token));
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
+    const reads = statusReads(page);
+    // Unrouting hands an in-flight request on, so a late continue may find it handled.
+    await page.route('**/api/actions/checkout.recovery', async route => { await new Promise(resolve => setTimeout(resolve, 1_500)); await route.continue().catch(() => undefined); });
+    await hidePage(page);
+    const returned = page.waitForRequest(request => request.url().endsWith('/api/actions/checkout.recovery'));
+    await showPage(page);
+    await returned;
+    await hidePage(page);
+    const shownAgain = Date.now();
+    await showPage(page);
+    // The owed read; the next reading starts one gap after it finished, so the count stays at one until then.
+    await expect.poll(() => reads.filter(read => read.at > shownAgain && read.path === 'recovery').length, { timeout: 4_000 }).toBe(1);
+    // The owed read finds the attempt pending, so the loop resumes.
+    await expect.poll(() => reads.filter(read => read.at > shownAgain && read.path === 'recovery').length, { timeout: 12_000 }).toBe(2);
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  });
+
+  test(`${locale}: pending attempt loop reading ends at a definite refusal with no further status request`, async ({ page }) => {
+    const f = await pendingCheckout(page, locale);
+    expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'indeterminate' })).ok).toBe(true);
+    const reads = statusReads(page);
+    for (const refusing of ['recovery', 'payment'] as const) {
+      await page.goto(routes.completion[locale] + '?token=' + encodeURIComponent(f.token));
+      await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
+      const from = reads.length;
+      await page.route(`**/api/actions/checkout.${refusing}`, route => route.request().postDataJSON()?.action === 'inspect'
+        ? route.fulfill({ json: { ok: false, code: 'starter_recovery_unavailable' } }) : route.fallback());
+      await expect.poll(() => reads.slice(from).some(read => read.path === refusing), { timeout: 6_000 }).toBe(true);
+      await page.waitForTimeout(2 * 4_000 + 1_000);
+      const loop = reads.slice(from);
+      expect(loop.map(read => read.path), refusing).toEqual(refusing === 'recovery' ? ['recovery'] : ['recovery', 'payment']);
+      await expect(page.locator('main p', { hasText: copy[locale].recoveryUnavailable })).toHaveCount(1);
+      await page.unrouteAll();
+    }
+  });
+
+  test(`${locale}: pending attempt first load cut short by a hide reads once when shown again`, async ({ page }) => {
+    const f = await pendingCheckout(page, locale);
+    expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'indeterminate' })).ok).toBe(true);
+    const reads = statusReads(page);
+    await page.route('**/api/actions/checkout.recovery', async route => { await new Promise(resolve => setTimeout(resolve, 1_500)); await route.continue(); });
+    const loading = page.waitForRequest(request => request.url().endsWith('/api/actions/checkout.recovery'));
+    await page.goto(routes.completion[locale] + '?token=' + encodeURIComponent(f.token));
+    await loading;
+    await hidePage(page);
+    const shownAt = Date.now();
+    await showPage(page);
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority, { timeout: 8_000 });
+    expect(reads.filter(read => read.at > shownAt && read.path === 'recovery').length).toBeGreaterThanOrEqual(1);
+  });
+
+  test(`${locale}: pending attempt restored by a pageshow while still hidden reads only once the page is visible`, async ({ page }) => {
+    const f = await pendingCheckout(page, locale);
+    expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'indeterminate' })).ok).toBe(true);
+    await page.goto(routes.completion[locale] + '?token=' + encodeURIComponent(f.token));
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
+    const reads = statusReads(page);
+    // The back-forward cache order: hidden, then pagehide; restored, pageshow arrives before the page is visible.
+    await hidePage(page);
+    await page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); });
+    const restoredAt = Date.now();
+    await page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
+    await page.waitForTimeout(4_000 + 1_000);
+    expect(reads.filter(read => read.at > restoredAt)).toEqual([]);
+    const shownAt = Date.now();
+    await showPage(page);
+    await expect.poll(() => reads.filter(read => read.at > shownAt && read.path === 'recovery').length, { timeout: 4_000 }).toBe(1);
+  });
+
+  test(`${locale}: pending attempt read without a token after the continuation lapsed shows the refusal and offers no new attempt`, async ({ page, context }) => {
+    const f = await pendingCheckout(page, locale);
+    expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'indeterminate' })).ok).toBe(true);
+    await signIn(page, f.email, locale);
+    // The continuation cookie has lapsed, and the page's purchase record names the order without a token.
+    await context.clearCookies({ name: sandboxRecoveryPolicy.cookieName });
+    await page.evaluate(([key, orderRef]) => { sessionStorage.setItem(key, JSON.stringify({ orderRef })); }, [purchaseRecordKey(material.id), f.orderRef] as const);
+    // The order read succeeds through the customer's authority; the payment read is definitely refused.
+    expect((await call(page, 'checkout.read', { orderRef: f.orderRef })).ok).toBe(true);
+    expect((await call(page, 'checkout.payment', { action: 'inspect', orderRef: f.orderRef })).code).toBe('starter_continuation_required');
+    const reads = statusReads(page);
+    await page.goto(routes.completion[locale]);
+    await expect(page.locator('main code', { hasText: 'starter_continuation_required' })).toHaveCount(1);
+    await expect(page.locator('main p', { hasText: copy[locale].recoveryUnavailable })).toHaveCount(1);
+    // No control that begins another attempt: no payment form and no sandbox payment.
+    await expect(page.locator(`main [data-starter-sandbox-outcome]`)).toHaveCount(0);
+    await expect(page.locator('main form')).toHaveCount(0);
+    // The refusal stops the loop: no status request over two gaps, and no attempt is added.
+    const shownAt = Date.now();
+    await page.waitForTimeout(2 * 4_000 + 1_000);
+    expect(reads.filter(read => read.at > shownAt)).toEqual([]);
+    expect(await attemptRows(f.orderRef)).toBe(1);
   });
 }
 

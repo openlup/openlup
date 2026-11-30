@@ -1,6 +1,6 @@
 // The payment-status page's status reads as one state machine, proven with fake timers and fake event targets: every
 // cell of its states × events table, the gap after completion, the read budget, the limit, the visibility guard of the
-// one entry, and the router's disposal hook.
+// one entry, the router's disposal hook, and the wiring that leaves the payment-status page no read-start of its own.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -494,7 +494,8 @@ test('every cell of the transition table', async t => {
   for (const entry of cells) await t.test(`${entry.state} × ${entry.event}`, entry.run);
 });
 
-// The wiring: the router runs the outgoing page's disposers before it replaces the content.
+// The wiring: the router runs the outgoing page's disposers before it replaces the content, and the payment-status
+// page has no read-start of its own.
 test('client routing disposes the outgoing page before it replaces the content', async () => {
   const main = await readFile(join(root, 'client/main.ts'), 'utf8');
   const render = main.slice(main.indexOf('function render('), main.indexOf('\n  }\n', main.indexOf('function render(')));
@@ -508,3 +509,24 @@ test('client routing disposes the outgoing page before it replaces the content',
   assert.match(context, /onDispose: \(callback: \(\) => void\) => void;/);
 });
 
+test('the payment-status page starts every status read through the machine, each request with the remaining budget', async () => {
+  const source = await readFile(join(root, 'client/pages/checkout.ts'), 'utf8');
+  const page = source.slice(source.indexOf('export function completionPage'), source.indexOf('\nexport function', source.indexOf('export function completionPage') + 1));
+  assert.match(page, /context\.onDispose\(\(\) => \{ reread\.dispose\(\); \}\);/);
+  // The inspection is called only by the machine, and the first load is the machine's start.
+  assert.deepEqual(page.match(/\binspect\(/g), ['inspect('], 'only the machine calls the inspection');
+  assert.match(page, /read: \(\{ kind, budget \}\) => inspect\(kind, budget\),/);
+  assert.equal(page.match(/reread\.start\(\);/g)?.length, 1);
+  assert.doesNotMatch(page, /void inspect|\binspectOnce\b/);
+  // One status request site; it reads the budget once and never passes no timeout.
+  assert.equal(page.match(/\bact\(/g)?.length, 1);
+  assert.match(page, /const timeoutMs = reading\.remaining\(\);\s*if \(timeoutMs === null\) return null;\s*const result = await act\(operation, input, crypto\.randomUUID\(\), timeoutMs\);/);
+  // The inspection returns before any request when the machine invalidated the read.
+  const inspect = page.slice(page.indexOf('const inspect = async'));
+  assert.ok(inspect.indexOf('if (!reading.current()) return noAnswer;') < inspect.indexOf("ask({ operation: 'checkout."));
+  // A definite refusal of the payment read after the order read answered is the machine's refusal, never a missing attempt.
+  const paymentRead = inspect.slice(inspect.indexOf("const execution = await ask({ operation: 'checkout.payment'"));
+  assert.ok(paymentRead.length > 0 && paymentRead.indexOf('if (!execution.ok) return refusal(execution.code);') > 0
+    && paymentRead.indexOf('if (!execution.ok) return refusal(execution.code);') < paymentRead.indexOf('renderExecution('),
+  'the refusal returns before any view of the payment read');
+});

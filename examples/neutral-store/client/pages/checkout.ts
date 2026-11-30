@@ -3,7 +3,7 @@ import { authenticatedRepairPage } from '../recovery-page.ts';
 import type { PageContext } from '../context.ts';
 import { validateCart, isRecord } from '../../shared/offer.ts';
 import { routes } from '../../shared/routes.ts';
-import type { ActionResult } from '../../shared/api.ts';
+import type { ActionInput, ActionResult, Operation } from '../../shared/api.ts';
 import { checkoutContinuationCopy, checkoutStateCopy } from '../../shared/limits.ts';
 import {
   CheckoutAnswerUncertain, CheckoutStorageUnavailable, checkoutRecordKey, classifyCheckoutAnswer, createCheckoutBindings, storageAvailable,
@@ -18,6 +18,10 @@ import { continuationMessage, currentPurchase, forgetPurchase, rememberPurchase,
   type CheckoutContinuationText } from '../purchase.ts';
 import { embeddedCheckoutBrowserMarkers } from '../../owned/quote-copy.ts';
 import { createPurchaseContinuation, storefrontAnchor, type PurchaseContinuationSnapshot, type StatusReading } from '@openlup/platform/storefront';
+import {
+  createStatusReread, pendingAttemptReadBudgetMs, pendingAttemptRereadGapMs, pendingAttemptRereadLimit,
+  type StatusReading as RereadAnswer, type StatusReadKind, type StatusRereadBudget,
+} from '../status-reread.ts';
 
 /** The checkout form's fields and the storefront field anchor each one carries. */
 export const checkoutFieldAnchors = {
@@ -45,13 +49,15 @@ export function paymentAttemptAnchor(state: unknown): StateAnchor | null {
 
 /**
  * The view the payment-status page shows for the latest payment attempt. `attempt`: the attempt itself, for an attempt
- * with a payment method (a recovery link reaches a declined one without the token). `declined`: the payment form, named
- * as a decline with its pay button as the retry, for a declined attempt without a method (a sandbox decline records
- * none) while the buyer holds the token the retry pays with. `form`: the payment form, for anything else.
+ * with a payment method (a recovery link reaches a declined one without the token) and for a pending attempt with or
+ * without one, which offers only the controls that settle it: a payment form would begin a second attempt, which the
+ * host refuses while one is open. `declined`: the payment form, named as a decline with its pay button as the retry,
+ * for a declined attempt without a method (a sandbox decline records none) while the buyer holds the token the retry
+ * pays with. `form`: the payment form, for anything else.
  */
 export function paymentStatusView(value: Record<string, unknown> | null, token: string | undefined): 'attempt' | 'declined' | 'form' {
   if (value === null || typeof value.attemptRef !== 'string') return 'form';
-  if (value.methodKey !== null) return 'attempt';
+  if (value.methodKey !== null || value.state === 'dispatched' || value.state === 'indeterminate') return 'attempt';
   return value.state === 'refused' && typeof token === 'string' && token !== '' ? 'declined' : 'form';
 }
 
@@ -116,6 +122,11 @@ function buyerLinkControl(context: PageContext, orderRef: string): HTMLElement {
 }
 
 let panelCounter = 0;
+/** A status read with no host answer: the read keeps the view and the loop goes on. */
+const noHostAnswer: ReadonlySet<string> = new Set(['starter_transport_unavailable', 'starter_response_invalid']);
+const finalAnswer: RereadAnswer = { kind: 'final' };
+const refusedAnswer: RereadAnswer = { kind: 'refused' };
+const noAnswer: RereadAnswer = { kind: 'no_answer' };
 
 /** What the page shows for one answer: its code and texts, the choices still offered and the payment link. */
 export interface ContinuationView {
@@ -768,25 +779,41 @@ export function completionPage(context: PageContext): HTMLElement {
     const storage = tabStorage();
     if (storage) rememberOrderState(storage, context.config.id, { ok: true, value });
   };
-  const showStarted = (result: unknown) => {
-    if (!isRecord(result) || typeof result.latestOrderRef !== 'string' || typeof result.attemptRef !== 'string') return;
-    if (result.state === 'captured') { showState(null, el('p', {}, context.t('loading'))); void inspect(); return; }
+  // The attempt view on screen and the node that starts it, so a re-read naming the same attempt and state keeps it.
+  let shownAttempt: { key: string; node: Node } | null = null;
+  const pendingAttempt = (orderRef: unknown, attemptRef: string, state: unknown): RereadAnswer | null =>
+    state === 'dispatched' || state === 'indeterminate' ? { kind: 'pending', attempt: JSON.stringify([orderRef, attemptRef]) } : null;
+  /** The attempt a recovery payment started. `keep`: a re-read, which keeps the shown view of the same attempt and state. */
+  const showStarted = (result: unknown, keep = false): RereadAnswer => {
+    if (!isRecord(result) || typeof result.latestOrderRef !== 'string' || typeof result.attemptRef !== 'string') return finalAnswer;
+    if (result.state === 'captured') { showState(null, el('p', {}, context.t('loading'))); reread.action(); return finalAnswer; }
+    const answer = pendingAttempt(result.latestOrderRef, result.attemptRef, result.state) ?? finalAnswer;
+    const key = JSON.stringify(['started', result.latestOrderRef, result.attemptRef, result.state]);
+    if (keep && shownAttempt?.key === key && shownAttempt.node.parentNode === state) return answer;
     const started = Object.freeze({ token: credential.token, orderRef: result.latestOrderRef, attemptRef: result.attemptRef });
-    showState(paymentAttemptAnchor(result.state), renderValue(result), ...(result.state==='refused' && result.canTokenPay===true ? [freshPay({orderRef:result.latestOrderRef,token:credential.token}, true)] : []), ...(['captured', 'refused', 'expired', 'indeterminate'] as const).map(outcome =>
+    const first = renderValue(result);
+    showState(paymentAttemptAnchor(result.state), first, ...(result.state==='refused' && result.canTokenPay===true ? [freshPay({orderRef:result.latestOrderRef,token:credential.token}, true)] : []), ...(['captured', 'refused', 'expired', 'indeterminate'] as const).map(outcome =>
       actionForm(context, { operation: 'checkout.recoverySimulate', sandboxOutcome: outcome,
         submit: outcome === 'captured' ? 'simulatePaid' : outcome === 'refused' ? 'simulateDeclined' : outcome === 'expired' ? 'simulateExpired' : 'simulateIndeterminate',
-        input: () => ({ ...started, outcome }), onSuccess: () => { void inspect(); } })));
+        input: () => ({ ...started, outcome }), onSuccess: () => { reread.action(); } })));
+    shownAttempt = { key, node: first };
+    return answer;
   };
   // After a refused attempt, paying again is the buyer's retry; the first payment is not.
   const freshPay = (inspected: {orderRef?: unknown;token?: string | undefined}, retry = false) => actionForm(context, { operation: 'checkout.tokenPay', submit: 'recoveryPay',
       ...(retry ? { submitAnchor: storefrontAnchor.action.retry_payment } : {}),
       fields: [{ name: 'methodKey', label: 'sandboxChoice', type: 'select', options: [
         { value: 'primary', text: context.t('sandboxPrimary') }, { value: 'secondary', text: context.t('sandboxSecondary') }] }],
-      input: () => ({ token: inspected.token, executionRail: 'sandbox' }), onSuccess: () => { showState(null, el('p', {}, context.t('loading'))); void inspect(); } });
-  const renderExecution = (inspected: {orderRef?: unknown;token?: string | undefined}, value: Record<string,unknown> | null): boolean => {
-    if (value?.paymentBlocked === true) { showState(null, el('p', {}, context.t('recoveryUnavailable')),renderValue({orderRef:inspected.orderRef})); return true; }
+      input: () => ({ token: inspected.token, executionRail: 'sandbox' }), onSuccess: () => { showState(null, el('p', {}, context.t('loading'))); reread.action(); } });
+  const renderExecution = (inspected: {orderRef?: unknown;token?: string | undefined}, value: Record<string,unknown> | null,
+    keep: boolean): RereadAnswer | null => {
+    if (value?.paymentBlocked === true) { showState(null, el('p', {}, context.t('recoveryUnavailable')),renderValue({orderRef:inspected.orderRef})); return finalAnswer; }
     if (value && paymentStatusView(value, inspected.token) === 'attempt' && typeof value.attemptRef === 'string') {
       const attemptRef = value.attemptRef;
+      const answer = pendingAttempt(inspected.orderRef, attemptRef, value.state) ?? finalAnswer;
+      const key = JSON.stringify([inspected.orderRef, attemptRef, value.state]);
+      // A re-read that names the shown attempt and state does not re-render, so a control the buyer is about to press stays.
+      if (keep && shownAttempt?.key === key && shownAttempt.node.parentNode === state) return answer;
       const forms: HTMLElement[] = [];
       if (value.state === 'refused') {
         if (value.canInlineRetry === true) {
@@ -795,82 +822,107 @@ export function completionPage(context: PageContext): HTMLElement {
             fields: [{ name: 'methodKey', label: 'sandboxChoice', type: 'select', options: [
               { value: 'primary', text: context.t('sandboxPrimary') }, { value: 'secondary', text: context.t('sandboxSecondary') }] }],
             input: () => ({ orderRef: inspected.orderRef, expectedAttemptRef: attemptRef, retryRequestId, executionRail: 'sandbox' }),
-            onSuccess: () => { void inspect(); }, onFailure: code => { if (code !== 'starter_transport_unavailable') void inspect(); } }));
+            onSuccess: () => { reread.action(); }, onFailure: code => { if (code !== 'starter_transport_unavailable') reread.action(); } }));
         } else if (inspected.token) forms.push(freshPay(inspected, true));
       } else if (['dispatched','indeterminate'].includes(String(value.state))) {
         forms.push(...(['captured','refused','expired','indeterminate'] as const).map(outcome => actionForm(context, {
           operation: 'checkout.paymentSimulate', sandboxOutcome: outcome, submit: outcome === 'captured' ? 'simulatePaid' : outcome === 'refused' ? 'simulateDeclined' : outcome === 'expired' ? 'simulateExpired' : 'simulateIndeterminate',
-          input: () => ({ ...inspected, attemptRef, outcome }), onSuccess: () => { void inspect(); } })));
+          input: () => ({ ...inspected, attemptRef, outcome }), onSuccess: () => { reread.action(); } })));
       }
-      showState(paymentAttemptAnchor(value.state), el('p', {}, context.t('sandboxOnly')), renderValue({ orderRef: inspected.orderRef, attemptRef, state: value.state }),
+      const first = el('p', {}, context.t('sandboxOnly'));
+      showState(paymentAttemptAnchor(value.state), first, renderValue({ orderRef: inspected.orderRef, attemptRef, state: value.state }),
         ...(isRecord(value.recoveryGuidance) ? [el('section', { 'data-payment-guidance': '' }, el('h2', {}, context.t('guidanceTitle')), el('p', {}, context.t('guidanceBody')))] : []),
         ...forms, ...(value.continuationAvailable === true && typeof inspected.orderRef === 'string' && isEmbeddedCheckoutBrowser() ? [buyerLinkControl(context, inspected.orderRef)] : []));
-      return true;
+      shownAttempt = { key, node: first };
+      return answer;
     }
 
-    return false;
+    return null;
   };
-  let inspectionGeneration = 0;
-  const inspect = async () => {
-    const generation = ++inspectionGeneration;
-    const recovered = credential.token ? await act('checkout.recovery', { token: credential.token, action: 'inspect' }, crypto.randomUUID()) : null;
-    if (!page.isConnected || generation !== inspectionGeneration) return;
+  /** A definite host refusal, shown with its code. */
+  const refusal = (code: string): RereadAnswer => {
+    showState(null, el('p', {}, context.t(code === 'starter_recovery_expired' ? 'recoveryExpired'
+      : code === 'starter_recovery_cancelled' ? 'recoveryCancelled' : 'recoveryUnavailable')), el('code', {}, code));
+    return refusedAnswer;
+  };
+  /**
+   * One status read. Only the machine below calls it, once at a time. A loop reading ends at any definite refusal; the
+   * first load, an action's answer and a return fall back from the recovery read to the order read. A loop reading or a
+   * return keeps a view whose attempt and state are unchanged. A read with no host answer never re-renders.
+   */
+  const inspect = async (kind: StatusReadKind, reading: StatusRereadBudget): Promise<RereadAnswer> => {
+    if (!reading.current()) return noAnswer;
+    // A page detached without its disposer is disposed here; the first load runs before the page is attached.
+    if (kind !== 'initial' && !page.isConnected) { reread.dispose(); return noAnswer; }
+    const loop = kind === 'loop';
+    const keep = kind === 'loop' || kind === 'return';
+    // Every request takes what remains of the read's budget once, as its explicit timeout; null: spent or no longer current.
+    const ask = async ({ operation, input }: { operation: Operation; input: ActionInput }): Promise<ActionResult | null> => {
+      const timeoutMs = reading.remaining();
+      if (timeoutMs === null) return null;
+      const result = await act(operation, input, crypto.randomUUID(), timeoutMs);
+      return page.isConnected && reading.current() && !(!result.ok && noHostAnswer.has(result.code)) ? result : null;
+    };
+    const recovered = credential.token ? await ask({ operation: 'checkout.recovery', input: { token: credential.token, action: 'inspect' } }) : undefined;
+    if (recovered === null) return noAnswer;
+    if (recovered && !recovered.ok && loop) return refusal(recovered.code);
     if (recovered?.ok && isRecord(recovered.value)) {
       const value = recovered.value;
       learned(value);
       if (value.terminalStatus === 'paid') {
         settled(value);
-        showState(storefrontAnchor.state.paid, el('p', {}, context.t('recoveryPaid')), renderValue(value)); return;
+        showState(storefrontAnchor.state.paid, el('p', {}, context.t('recoveryPaid')), renderValue(value)); return finalAnswer;
       }
       let execution: Record<string,unknown> | null = null;
       if (!value.terminalStatus && typeof value.latestOrderRef === 'string') {
-        const read=await act('checkout.payment',{action:'inspect',orderRef:value.latestOrderRef,token:credential.token},crypto.randomUUID());
-        if (!page.isConnected || generation !== inspectionGeneration) return;
+        const read = await ask({ operation: 'checkout.payment', input: { action: 'inspect', orderRef: value.latestOrderRef, token: credential.token } });
+        if (read === null) return noAnswer;
+        if (!read.ok && loop) return refusal(read.code);
         execution=read.ok&&isRecord(read.value)?read.value:null;
         const admittedExecution = value.recoverable === true && value.recoveryKind !== 'recreate_expired'
           || isRecord(value.recreatedExecution) || execution?.continuationAvailable === true;
-        if (admittedExecution && renderExecution({orderRef:value.latestOrderRef,token:credential.token},execution)) return;
+        const shown = admittedExecution ? renderExecution({orderRef:value.latestOrderRef,token:credential.token},execution,keep) : null;
+        if (shown) return shown;
       }
-      if (!value.terminalStatus && isRecord(value.recreatedExecution) && value.recreatedExecution.state !== 'captured') { showStarted({...value.recreatedExecution,canTokenPay:execution?.canTokenPay===true}); return; }
+      if (!value.terminalStatus && isRecord(value.recreatedExecution) && value.recreatedExecution.state !== 'captured') return showStarted({...value.recreatedExecution,canTokenPay:execution?.canTokenPay===true}, keep);
       if (value.recoverable === true && value.recoveryKind === 'recreate_expired') {
         const pay = actionForm(context, { operation: 'checkout.recovery', submit: 'recoveryPay',
           input: () => ({ token: credential.token, action: 'pay' }),
-          onSuccess: showStarted,
+          onSuccess: result => { const answer = showStarted(result); if (answer.kind === 'pending') reread.recreated(answer.attempt); },
           onFailure: code => { showState(null, el('p', {}, context.t(code === 'starter_recovery_order_changed' ? 'recoveryChanged' : 'recoveryUnavailable')), link(context.t('builder'), routes.builder[context.locale])); },
         });
-        showState(null, renderValue(value), pay); return;
+        showState(null, renderValue(value), pay); return finalAnswer;
       }
       if (value.terminalStatus === 'order_changed' || value.terminalStatus === 'cancelled') {
         if (value.terminalStatus === 'cancelled') settled(value);
         showState(null, el('p', {}, context.t(value.terminalStatus === 'cancelled' ? 'recoveryCancelled' : 'recoveryChanged')), renderValue(value),
-          link(context.t('builder'), routes.builder[context.locale])); return;
+          link(context.t('builder'), routes.builder[context.locale])); return finalAnswer;
       }
     }
-    const result = await act('checkout.read', credential, crypto.randomUUID());
-    if (!page.isConnected || generation !== inspectionGeneration) return;
-    if (!result.ok || !isRecord(result.value)) {
-      const code = result.ok ? 'starter_recovery_unavailable' : result.code;
-      showState(null, el('p', {}, context.t(code === 'starter_recovery_expired' ? 'recoveryExpired'
-        : code === 'starter_recovery_cancelled' ? 'recoveryCancelled' : 'recoveryUnavailable')), el('code', {}, code));
-      return;
-    }
+    const result = await ask({ operation: 'checkout.read', input: credential });
+    if (result === null) return noAnswer;
+    if (!result.ok || !isRecord(result.value)) return refusal(result.ok ? 'starter_recovery_unavailable' : result.code);
     learned(result.value);
     if (result.value.status === 'paid') {
       settled(result.value);
       showState(storefrontAnchor.state.paid, el('p', {}, context.t('recoveryPaid')), renderValue(result.value));
-      return;
+      return finalAnswer;
     }
     if (result.value.status !== 'pending_payment') {
       if (result.value.status === 'cancelled' || result.value.status === 'expired') settled(result.value);
       showState(null, el('p', {}, context.t(result.value.status === 'cancelled' ? 'recoveryCancelled' : result.value.status === 'expired' ? 'recoveryExpired' : 'recoveryUnavailable')), renderValue({ orderRef: result.value.orderRef, status: result.value.status }));
-      return;
+      return finalAnswer;
     }
     const inspected = Object.freeze({ ...credential, orderRef: result.value.orderRef });
     rememberPurchase(context.config.id, inspected);
-    const execution = await act('checkout.payment', { action: 'inspect', ...inspected }, crypto.randomUUID());
-    if (!page.isConnected || generation !== inspectionGeneration) return;
-    const value = execution.ok && isRecord(execution.value) ? execution.value : null;
-    if (renderExecution(inspected,value)) return;
+    const execution = await ask({ operation: 'checkout.payment', input: { action: 'inspect', ...inspected } });
+    if (execution === null) return noAnswer;
+    // A definite refusal after the order read is shown and stops the loop. It is never read as a missing attempt: the
+    // form below would begin another attempt while one may be pending.
+    if (!execution.ok) return refusal(execution.code);
+    const value = isRecord(execution.value) ? execution.value : null;
+    const shown = renderExecution(inspected, value, keep);
+    if (shown) return shown;
     // A declined attempt without a method keeps the payment form; the state line names the decline and paying again is the retry.
     const declined = paymentStatusView(value, inspected.token) === 'declined';
     showState(declined ? storefrontAnchor.state.declined : storefrontAnchor.state.awaiting_payment, el('p', {}, context.t('sandboxOnly')), renderValue(result.value),
@@ -883,10 +935,19 @@ export function completionPage(context: PageContext): HTMLElement {
         operation: 'payment.simulate', sandboxOutcome: outcome,
         submit: outcome === 'captured' ? 'simulatePaid' : outcome === 'refused' ? 'simulateDeclined' : outcome === 'expired' ? 'simulateExpired' : 'simulateIndeterminate',
         input: () => ({ ...inspected, outcome }),
-        onSuccess: () => { void inspect(); },
+        onSuccess: () => { reread.action(); },
       })));
+    return finalAnswer;
   };
-  void inspect();
+  // Every status read of this page starts in this machine: the first load, each action's answer, a return and the loop.
+  const reread = createStatusReread({
+    read: ({ kind, budget }) => inspect(kind, budget),
+    gapMs: pendingAttemptRereadGapMs, budgetMs: pendingAttemptReadBudgetMs, limit: pendingAttemptRereadLimit,
+    timers: { setTimeout: (callback, ms) => window.setTimeout(callback, ms), clearTimeout: handle => { window.clearTimeout(handle as number); }, now: () => Date.now() },
+    events: { document, window },
+  });
+  context.onDispose(() => { reread.dispose(); });
+  reread.start();
   return page;
 }
 
