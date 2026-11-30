@@ -357,6 +357,13 @@ way as a flaky Vitest file (`flaky-retry-passed: starter browser group <n>`). Se
 [starter proof recipe](../../../examples/neutral-store/docs/proof.md#database-backed-purchase-acceptance-recipe)
 for the selected journeys and the separate local proofs.
 
+`lookup-matrix` downloads the same verified pack after `install-pack`, installs
+it into an empty consumer and runs the
+[lookup smoke matrix](../../../scripts/agent-context/evaluate.mjs) against it.
+A failed gated row fails the job; an exploratory row only reports. It is not a
+required context and not part of `install-proof`, and it skips with the pack.
+Its deadline is 6 minutes.
+
 Dependency security has two boundaries. PR/merge-group admission refuses newly
 selected vulnerable production dependencies against the exact comparison base;
 an advisory affecting an unchanged dependency inherited from that base remains a

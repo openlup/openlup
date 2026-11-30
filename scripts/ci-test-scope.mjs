@@ -271,6 +271,8 @@ const WORKFLOW_PACKAGE_GATES_INPUTS = [
   'db/platform/migrations/',
   'server/',
   'docs/platform/communications-conformance.mjs',
+  // The lookup matrix runs against the shared pack, so a matrix change packs the candidate.
+  'scripts/agent-context/evaluate.mjs',
   'config/openlup-packages.json',
   'config/ci-images.json',
   'config/platform-migration-manifest.json',

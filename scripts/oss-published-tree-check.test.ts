@@ -722,7 +722,7 @@ describe("complete public CI", () => {
     }
   });
   it("transfers only public verified packs with pinned official artifact actions", () => {
-    const pack = workflowJob("install-pack"), packages = workflowJob("install-packages"), browser = workflowJob("install-browser");
+    const pack = workflowJob("install-pack"), packages = workflowJob("install-packages"), browser = workflowJob("install-browser"), matrix = workflowJob("lookup-matrix");
     expect(browser).toContain("run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false");
     const upload = pack.split("      - name: Share verified candidate packages\n")[1]!;
     expect(upload).toContain("if: needs.scope-gate.outputs.run_install_pack != 'false'");
@@ -730,18 +730,20 @@ describe("complete public CI", () => {
     expect(upload).toContain("name: install-packages\n");
     expect(upload).toContain("path: |\n            ${{ runner.temp }}/package-gates/packages-manifest.json\n            ${{ runner.temp }}/package-gates/*.tgz\n");
     expect(upload).toContain("if-no-files-found: error\n          retention-days: 1");
-    for (const consumer of [packages, browser]) {
+    for (const consumer of [packages, browser, matrix]) {
       expect(consumer).toContain("uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c");
       expect(consumer).toContain("name: install-packages\n          path: ${{ runner.temp }}/package-gates");
       expect(consumer).not.toContain("upload-artifact");
     }
     expect(browser).not.toMatch(/packages:check|required-package-gates|upload-artifact/u);
+    expect(matrix).not.toMatch(/packages:check|required-package-gates/u);
+    expect(matrix).toContain('node scripts/agent-context/evaluate.mjs "$consumer"');
     expect(browser).toContain('--manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --groups "$BROWSER_GROUPS"');
   });
   it("runs package proof, root shards and database diagnostics independently", () => {
     expect(workflowJob("test-prep")).toContain("    needs: [reuse-gate]\n");
     for (const name of ["install-pack", "pgtap"]) expect(workflowJob(name)).toContain("    needs: [reuse-gate, scope-gate]\n");
-    for (const name of ["install-packages", "install-browser"]) expect(workflowJob(name)).toContain("    needs: [install-pack]\n");
+    for (const name of ["install-packages", "install-browser", "lookup-matrix"]) expect(workflowJob(name)).toContain("    needs: [install-pack]\n");
     expect(workflowJob("test-full-shard")).toContain("    needs: [reuse-gate, test-prep]\n");
     for (const [name, timeoutMinutes] of [["install-pack", 5], ["install-packages", 20], ["install-browser", 12], ["test-prep", 10], ["test-full-shard", 35]] as const) {
       const job = workflowJob(name);
@@ -902,7 +904,7 @@ describe("the workflow stays in step with what it claims to run", () => {
       expect(job).not.toContain("scripts/public-ci-reuse.mjs");
       expect(job.split("\n").find(line => line.startsWith("    if:"))).toContain("needs.reuse-gate.outputs.reuse != 'true'");
     }
-    for (const name of ["install-packages", "install-browser"]) {
+    for (const name of ["install-packages", "install-browser", "lookup-matrix"]) {
       const job = workflowJob(name);
       expect(job).not.toContain("scripts/public-ci-reuse.mjs");
       expect(job.split("\n").find(line => line.startsWith("    if:"))).toContain("needs.install-pack.result == 'success'");
@@ -927,7 +929,7 @@ describe("the workflow stays in step with what it claims to run", () => {
   });
   it("exposes six required contexts, one raw diagnostic and optional native admission with trusted event fences", () => {
     const jobs = [...(workflow.split("\njobs:\n")[1] ?? "").matchAll(/^ {2}([a-z][a-z-]*):$/gm)].map((match) => match[1]);
-    expect(jobs).toEqual(["dco", "reuse-gate", "scope-gate", "typecheck", "install-pack", "install-packages", "install-browser", "install-proof", "test-prep", "test-full-shard", "test", "self-check", "gitleaks", "pgtap", "native-review"]);
+    expect(jobs).toEqual(["dco", "reuse-gate", "scope-gate", "typecheck", "install-pack", "install-packages", "install-browser", "lookup-matrix", "install-proof", "test-prep", "test-full-shard", "test", "self-check", "gitleaks", "pgtap", "native-review"]);
     expect(workflow).not.toContain("needs: applies");
     const predicate = "    if: ${{ github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}";
     const reusePredicate = predicate.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && ");
@@ -1096,7 +1098,7 @@ describe("the workflow stays in step with what it claims to run", () => {
     expect(uses.length).toBeGreaterThan(0);
     expect(uses.every((sha) => /^[a-f0-9]{40}$/u.test(sha))).toBe(true);
     expect(readFileSync(join(ROOT, ".nvmrc"), "utf8").trim()).toBe("24.21.0");
-    for (const name of ["typecheck", "install-pack", "install-packages", "install-browser", "test-prep", "test-full-shard", "pgtap"]) {
+    for (const name of ["typecheck", "install-pack", "install-packages", "install-browser", "lookup-matrix", "test-prep", "test-full-shard", "pgtap"]) {
       const job = workflowJob(name);
       expect(job).toContain('test "$(node -p \'process.versions.node.split(".")[0]\')" = "24"');
       expect(job).toContain('test "$(npm --version)" = "11.19.0"');
