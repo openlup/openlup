@@ -26,7 +26,16 @@ const refuseCarrier = (code, observed, cause, fix, recheck) => {
   throw new Error(`${code}: ${observed}\n  observed: ${observed}\n  cause: ${cause}\n  fix: ${fix}\n  recheck: ${recheck}`);
 };
 const carrierSnapshotPath = version => `${STARTER_CARRIER_ROOT}/openlup-core-v${version}/snapshot.json`;
-const SNAPSHOT_FIX = 'node --experimental-strip-types scripts/packages/starter-carrier.ts snapshot --tree';
+/**
+ * Release preparation produces exactly the snapshot this check compares: the set packed at the committed head, then
+ * this candidate check, which refuses and keeps its extraction's snapshot. DEVELOPMENT_AND_RELEASE.md documents these lines.
+ */
+export const STARTER_SNAPSHOT_PREPARATION = [
+  'npm run packages:check -- --cold --out <packs> --release-set <version>',
+  'node --experimental-strip-types scripts/packages/exact-set-qualification.mjs openlup-core-v<version> <commit> <receipt> --candidate <packs>/packages-manifest.json',
+  'mkdir -p examples/neutral-store/release-inputs/openlup-core-v<version>',
+  'cp <receipt>.snapshot.json examples/neutral-store/release-inputs/openlup-core-v<version>/snapshot.json',
+];
 
 /**
  * Before release approval, the target's committed snapshot must equal the managed files of its
@@ -40,7 +49,7 @@ export function assertCandidateStarterSnapshot(source, application, version, gen
   if (present && difference === undefined) return;
   // A refused run keeps this extraction's snapshot beside its receipt for comparison.
   if (generatedOutput) writeFileSync(generatedOutput, generated);
-  const fix = `produce ${relative} in the release preparation pull request with ${SNAPSHOT_FIX}`
+  const fix = `in the release preparation pull request, from its committed head, run ${STARTER_SNAPSHOT_PREPARATION.join('; ')}; then commit the copied snapshot`
     + (generatedOutput ? `; this extraction's snapshot is at ${generatedOutput}` : '');
   if (!present) refuseCarrier('starter_carrier_snapshot_missing', relative,
     'every release set commits the snapshot of its starter before release approval', fix, 'dispatch the set again');

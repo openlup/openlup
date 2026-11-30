@@ -11,11 +11,12 @@ change reaches its structure or workflow.
 Start from the 1.1.0 demo store (`openlup/demo-store` on GitHub) or from your
 release's starter carrier,
 `examples/neutral-store/release-inputs/openlup-core-v<version>/` on the default
-branch. Extract from a carrier only once it holds `manifest.json` and
-`package-lock.json` beside `snapshot.json`; that pair is added after the
-release is published and never changes once added. Extraction and `npm ci`
-verify it, as [adopting from npm](../../start/adopt-from-npm.md#select-the-packages)
-describes. The starter is separate application source that you can customize
+branch. Every release from 1.1.0 has a carrier. Extract from it only once it
+holds `manifest.json` and `package-lock.json` beside `snapshot.json`; that pair
+is committed only after the release is published and never changes once added.
+Extraction and `npm ci` verify it, as [adopting from npm](../../start/adopt-from-npm.md#select-the-packages)
+describes. While your release's carrier holds only `snapshot.json`, it cannot
+be extracted: start from the demo store and follow its README. The starter is separate application source that you can customize
 in your own repository.
 
 The database-login, project-record, and lifecycle settings steps in this

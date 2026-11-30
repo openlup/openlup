@@ -1544,13 +1544,21 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
     writeFileSync(manifest, JSON.stringify({ schemaVersion: 2, commit, packages }));
     write("deny.mjs", `import http from 'node:http'; import https from 'node:https'; import {existsSync,readFileSync,appendFileSync} from 'node:fs'; const p=existsSync('package.json')?JSON.parse(readFileSync('package.json')):{}; if (Object.values(p.dependencies??{}).some(v=>String(v).includes('${version}'))) for (const m of [http,https]) {const request=m.request; m.request=(...args)=>{const url=String(args[0]?.href??args[0]?.path??args[0]); if(decodeURIComponent(url).includes('@openlup/')) {appendFileSync(${JSON.stringify(join(directory, "denied"))},url); throw Error('candidate registry request denied');} return request.apply(m,args);};}`);
     write("bin/npm", `#!/bin/sh\nif [ "$1" = view ]; then printf '%s\\n' '["1.1.0"]'; exit 0; fi\nexec "${process.execPath}" --import "${join(directory, "deny.mjs")}" "${resolve(dirname(process.execPath), "../lib/node_modules/npm/bin/npm-cli.js")}" "$@"\n`); chmodSync(join(directory, "bin/npm"), 0o755);
-    const qualify = () => spawnSync(process.execPath, [join(source, "scripts/packages/exact-set-qualification.mjs"), "openlup-core-v" + version, commit, receipt, "--candidate", manifest], { cwd: source, env: { ...env, PATH: join(directory, "bin") + ":" + env.PATH }, encoding: "utf8", timeout: 180_000 });
+    // The documented release preparation commands after packing, with this fixture's packs, receipt, version and commit.
+    const guide = readFileSync(resolve("docs/platform/DEVELOPMENT_AND_RELEASE.md"), "utf8");
+    const preparation = [...guide.matchAll(/^( *)```sh\n([\s\S]*?)^\1```$/gmu)].map(([, , body]) => body!.split("\n").map(line => line.trim()).filter(Boolean))
+      .find(lines => lines.some(line => line.includes("exact-set-qualification.mjs openlup-core-v<version>")));
+    expect(preparation?.[0]).toMatch(/^npm run packages:check -- --cold --out <packs> --release-set <version>$/u);
+    const documented = () => preparation!.slice(1).map(line => line.replaceAll("<packs>", packs).replaceAll("<receipt>", receipt).replaceAll("<version>", version).replaceAll("<commit>", commit));
+    const options = { cwd: source, env: { ...env, PATH: join(directory, "bin") + ":" + env.PATH }, encoding: "utf8", timeout: 180_000 } as const;
+    const qualify = () => spawnSync(process.execPath, documented()[0]!.split(" ").slice(1), options);
     // Without its committed snapshot the target refuses before any upgrade proof; the refused run keeps the extraction's snapshot.
     const unsnapshotted = qualify();
     expect(unsnapshotted.status, unsnapshotted.stderr).toBe(1);
     expect(unsnapshotted.stderr).toContain(`starter_carrier_snapshot_missing: examples/neutral-store/release-inputs/openlup-core-v${version}/snapshot.json`);
     expect(JSON.parse(readFileSync(receipt, "utf8")).upgrade.phases).toEqual([]);
-    write(`source/examples/neutral-store/release-inputs/openlup-core-v${version}/snapshot.json`, readFileSync(receipt + ".snapshot.json", "utf8"));
+    for (const line of documented().slice(1)) run("sh", ["-c", line]);
+    expect(readFileSync(join(source, `examples/neutral-store/release-inputs/openlup-core-v${version}/snapshot.json`), "utf8")).toBe(readFileSync(receipt + ".snapshot.json", "utf8"));
     rmSync(receipt); rmSync(receipt + ".snapshot.json");
     run("git", ["add", "."]);
     run("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "-c", "commit.gpgsign=false", "commit", "-m", "Candidate snapshot"]);

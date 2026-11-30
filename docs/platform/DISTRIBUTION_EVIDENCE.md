@@ -43,7 +43,11 @@ Start from the [1.1.0 demo store](https://github.com/openlup/demo-store) or use
 the starter carrier of the selected release,
 `examples/neutral-store/release-inputs/openlup-core-v<version>/` on the default
 branch, once it holds the released `manifest.json` and `package-lock.json`.
-This repository retains the historical 0.43.0 pair described below.
+Release 0.43.0 and every release from 1.1.0 have a carrier directory; 1.0.0
+and releases before 0.43.0 have none. That pair is committed only after the
+release is published, so a carrier can hold `snapshot.json` alone. Without a
+carrier or its pair, use the demo store. This repository retains the
+historical 0.43.0 pair described below.
 
 The source-only pairs under `examples/neutral-store/release-inputs/<tag>/`
 retain the exact `manifest.json` and `package-lock.json` bytes from
@@ -67,11 +71,12 @@ the released `manifest.json` and `package-lock.json`:
   released mode from a `git -c core.autocrlf=false archive` of the tag. It
   holds no schema range and no producer data. The snapshots of 0.43.0, 1.1.0,
   1.2.0, 1.3.0 and 1.4.0 were backfilled; only 0.43.0 also retains its pair.
-  Produce one with
-  `node --experimental-strip-types scripts/packages/starter-carrier.ts snapshot --tag openlup-core-v<version> --out <file>`,
-  or with `--tree <dir> --manifest <file> --lockfile <file>` from a clean
-  release-preparation tree. Without a retained pair, `--tag` resolves a
-  registry lock for that one extraction and discards it.
+  Produce one for a published tag with
+  `node --experimental-strip-types scripts/packages/starter-carrier.ts snapshot --tag openlup-core-v<version> --out <file>`.
+  Without a retained pair, `--tag` resolves a registry lock for that one
+  extraction and discards it. A release set's own snapshot comes from the
+  candidate qualification in its [preparation pull request](DEVELOPMENT_AND_RELEASE.md#releasing-a-package),
+  because its packages are not on the registry yet.
 - **Check.** `starter-carrier.ts check` admits a directory: its name and
   version, its regular files, the canonical snapshot encoding, a `files` set
   equal to the managed-minus-generated paths of the snapshot's own

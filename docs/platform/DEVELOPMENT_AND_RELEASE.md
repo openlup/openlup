@@ -449,12 +449,30 @@ determines the publishable set. Source snapshots are separate. The sequence is:
    unchanged-version historical notes cannot cover an API change. In the same
    preparation PR, after every managed starter change, add the `sourceOnly` row
    `release-inputs/openlup-core-v<version>/snapshot.json` to
-   `examples/neutral-store/ownership.json`, commit, then produce the starter
-   snapshot from that clean tree with `starter-carrier.ts snapshot --tree`
-   and `--out examples/neutral-store/release-inputs/openlup-core-v<version>/snapshot.json`,
-   as the [starter carrier channel](DISTRIBUTION_EVIDENCE.md#released-starter-inputs)
-   describes. Every set needs one, patches included. Recheck the
-   registry version before dispatch; a conflict requires a reviewed repair.
+   `examples/neutral-store/ownership.json` and commit. Then produce the starter
+   snapshot that the set dispatch's preflight compares, as the
+   [starter carrier channel](DISTRIBUTION_EVIDENCE.md#released-starter-inputs)
+   describes. From the clean committed head, pack the set into an empty
+   `<packs>` directory outside the checkout, run the candidate qualification
+   with `<commit>` set to the full head SHA and `<receipt>` a path outside the
+   checkout and `<packs>`, and copy the snapshot it keeps:
+
+   ```sh
+   npm run packages:check -- --cold --out <packs> --release-set <version>
+   node --experimental-strip-types scripts/packages/exact-set-qualification.mjs openlup-core-v<version> <commit> <receipt> --candidate <packs>/packages-manifest.json
+   mkdir -p examples/neutral-store/release-inputs/openlup-core-v<version>
+   cp <receipt>.snapshot.json examples/neutral-store/release-inputs/openlup-core-v<version>/snapshot.json
+   ```
+
+   The qualification extracts the target as a candidate without provider
+   qualification, as the preflight does. It refuses with
+   `starter_carrier_snapshot_missing`, or `starter_snapshot_differs` for a stale
+   snapshot, and keeps its extraction's snapshot at `<receipt>.snapshot.json`.
+   It needs Node 24.21.0, npm 11.19.0 and read access to the npm registry for
+   third-party dependencies; it publishes nothing. Commit the copied snapshot.
+   Against a current snapshot, the same command continues into the adjacent
+   upgrade proof instead. Every set needs a snapshot, patches included. Recheck
+   the registry version before dispatch; a conflict requires a reviewed repair.
 2. Select the exact reviewed main commit that carries the version and check its
    six mechanical contexts, then run `packages:check` with
    `--cold --out <outside-checkout-directory> --release-set <version>`.

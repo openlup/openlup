@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { assertCandidateStarterSnapshot, qualificationReceipt, retainStarterCarrier } from "./exact-set-qualification.mjs";
+import { assertCandidateStarterSnapshot, qualificationReceipt, retainStarterCarrier, STARTER_SNAPSHOT_PREPARATION } from "./exact-set-qualification.mjs";
 import { encodeStarterSnapshot } from "./starter-snapshot.ts";
 
 const CARRIERS = "examples/neutral-store/release-inputs";
@@ -13,6 +13,13 @@ const sha256 = (bytes: string | Buffer) => createHash("sha256").update(bytes).di
 const ownership = `${JSON.stringify({ owned: ["owned/store.config.ts"], managed: ["lifecycle.mjs", "ownership.json", "server/app.ts", "server/generated.ts"], generated: ["server/generated.ts"] }, null, 2)}\n`;
 const managed = { "lifecycle.mjs": "// Managed by OpenLup.\nexport {};\n", "server/app.ts": "// Managed by OpenLup.\nexport const app = 1;\n" };
 const snapshotOf = (files: Record<string, string>) => encodeStarterSnapshot({ version, files: { ...files, "ownership.json": ownership } });
+
+/** The fenced snapshot preparation block of the release steps, without its list indentation. */
+function documentedPreparation(): string[] | undefined {
+  const guide = readFileSync(new URL("../../docs/platform/DEVELOPMENT_AND_RELEASE.md", import.meta.url), "utf8");
+  return [...guide.matchAll(/^( *)```sh\n([\s\S]*?)^\1```$/gmu)].map(([, , body]) => body!.split("\n").map((line) => line.trim()).filter(Boolean))
+    .find((lines) => lines.some((line) => line.includes("exact-set-qualification.mjs openlup-core-v<version>")));
+}
 
 const directories: string[] = [];
 afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
@@ -65,7 +72,6 @@ describe("the candidate starter snapshot check before release approval", () => {
     expectActionable(message, "starter_carrier_snapshot_missing");
     expect(message).toContain(`${CARRIERS}/${tag}/snapshot.json`);
     expect(message).toContain("release preparation pull request");
-    expect(message).toContain("starter-carrier.ts snapshot --tree");
     expect(message).toContain("recheck: dispatch the set again");
   });
 
@@ -86,6 +92,16 @@ describe("the candidate starter snapshot check before release approval", () => {
     const unused = join(dirname(matching.source), "receipt.json.snapshot.json");
     assertCandidateStarterSnapshot(matching.source, matching.application, version, unused);
     expect(existsSync(unused)).toBe(false);
+  });
+
+  it("gives both refusals the release preparation procedure that the release steps document as their fix", () => {
+    const documented = documentedPreparation();
+    expect(documented).toEqual(STARTER_SNAPSHOT_PREPARATION);
+    for (const committed of [undefined, snapshotOf({})]) {
+      const { application, source } = fixture(committed === undefined ? {} : { committed });
+      const fix = /\n {2}fix: (.*)\n/u.exec(refusal(() => assertCandidateStarterSnapshot(source, application, version)))?.[1];
+      expect(fix).toBe(`in the release preparation pull request, from its committed head, run ${documented!.join("; ")}; then commit the copied snapshot`);
+    }
   });
 
   it("refuses the same content in another encoding and a snapshot of another version", () => {
