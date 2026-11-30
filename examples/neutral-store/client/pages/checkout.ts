@@ -841,17 +841,6 @@ export function completionPage(context: PageContext): HTMLElement {
 
     return null;
   };
-  // The order whose new payment the host refused because an earlier attempt has no known outcome yet, with that code.
-  let awaited: { orderRef: unknown; code: string } | null = null;
-  let awaitedNode: Node | null = null;
-  /** That wait, shown with its code and no control that begins another attempt; the re-read goes on until it settles. */
-  const showAwaited = (wait: { orderRef: unknown; code: string }, keep: boolean): RereadAnswer => {
-    const answer: RereadAnswer = { kind: 'pending', attempt: JSON.stringify([wait.orderRef, null]) };
-    if (keep && awaitedNode?.parentNode === state) return answer;
-    awaitedNode = renderValue({ orderRef: wait.orderRef });
-    showState(storefrontAnchor.state.awaiting_authority, awaitedNode, el('code', {}, wait.code));
-    return answer;
-  };
   /** A definite host refusal, shown with its code. */
   const refusal = (code: string): RereadAnswer => {
     showState(null, el('p', {}, context.t(code === 'starter_recovery_expired' ? 'recoveryExpired'
@@ -930,9 +919,6 @@ export function completionPage(context: PageContext): HTMLElement {
     rememberPurchase(context.config.id, inspected);
     const execution = await ask({ operation: 'checkout.payment', input: { action: 'inspect', ...inspected } });
     if (execution === null) return noAnswer;
-    // After the host refused a new payment for this order because an earlier attempt has no known outcome yet, a refused
-    // payment read keeps that wait and the re-read goes on: the order read above shows the outcome once it is known.
-    if (!execution.ok && awaited !== null && awaited.orderRef === inspected.orderRef) return showAwaited(awaited, keep);
     // A loop reading of a pending attempt already shown ends at a definite refusal of the payment read, and never shows
     // the form below. Elsewhere the refusal keeps the form: before a first attempt, a signed-in buyer may hold neither a
     // token nor a continuation, and the host refuses a second attempt while one is pending.
@@ -954,11 +940,10 @@ export function completionPage(context: PageContext): HTMLElement {
         input: () => ({ ...inspected, outcome }),
         onSuccess: () => { reread.action(); },
         // An attempt whose outcome is not known yet refused this one: the payment is still waiting for its outcome, and
-        // the page reads the status again through the machine until that outcome is known.
+        // the page reads the status once more through the machine.
         onFailure: code => {
           if (!paymentOutcomePending.has(code)) return;
-          awaited = { orderRef: inspected.orderRef, code };
-          showAwaited(awaited, false);
+          showState(storefrontAnchor.state.awaiting_authority, renderValue({ orderRef: inspected.orderRef }), el('code', {}, code));
           reread.action();
         },
       })));

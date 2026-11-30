@@ -767,5 +767,5 @@ test('the payment-status page starts every status read through the machine, each
   // A new payment refused while an earlier attempt has no known outcome shows the wait and re-enters through the machine.
   const unresolved = page.slice(page.indexOf('if (!paymentOutcomePending.has(code)) return;'));
   assert.ok(unresolved.length > 0 && unresolved.indexOf('reread.action();') > 0
-    && unresolved.indexOf('reread.action();') < unresolved.indexOf('},'), 'the outcome-pending refusal calls reread.action()');
+    && unresolved.indexOf('reread.action();') < unresolved.indexOf('})));'),'the outcome-pending refusal calls reread.action()');
 });

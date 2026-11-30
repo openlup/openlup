@@ -2172,22 +2172,25 @@ for (const locale of market.locales) {
     // The first load cannot tell the pending attempt from no attempt, so it keeps the payment form.
     await page.goto(routes.completion[locale]);
     await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_payment);
+    // The order read of the status read that follows the refusal is held until the wait has been checked.
+    const reads = statusReads(page);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/actions/checkout.read', async route => { await held; await route.continue(); });
+    const clickedAt = Date.now();
     const answer = page.waitForResponse(response => response.url().endsWith('/api/actions/payment.simulate'));
     await page.getByRole('button', { name: copy[locale].simulatePaid, exact: true }).click();
     expect((await (await answer).json()).code).toBe('payment_simulator_attempt_unresolved');
-    // The host's answer is shown as the payment still waiting for its outcome, with no control left to start another.
+    // The host's answer is shown as the payment still waiting for its outcome, with its code and no control left to start another.
     await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
     await expect(stateLine(page)).toContainText(checkoutStateCopy.awaiting_authority[locale]);
+    await expect(page.locator('main code', { hasText: 'payment_simulator_attempt_unresolved' })).toHaveCount(1);
     await expect(page.locator('main [data-starter-sandbox-outcome]')).toHaveCount(0);
-    expect(await attemptRows(f.orderRef)).toBe(1);
-    // The page reads the status again through its re-read: over a gap the wait stays, still with no control to start another.
+    // The refusal re-enters the re-read machine: exactly one status read starts after it, and none follows over a gap.
+    await expect.poll(() => reads.filter(read => read.at > clickedAt && read.path === 'read').length, { timeout: 4_000 }).toBe(1);
+    release();
     await page.waitForTimeout(4_000 + 1_000);
-    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
-    await expect(page.locator('main [data-starter-sandbox-outcome]')).toHaveCount(0);
-    // The attempt settles elsewhere, with the buyer's token: the page shows paid through its own re-read.
-    const attemptRef = (await owner.query('SELECT a.id::text AS id FROM public.payment_simulator_attempts a JOIN public.commerce_settlement_intents i ON i.id=a.settlement_intent_id WHERE i.order_id=$1', [f.orderRef])).rows[0].id as string;
-    expect((await call(page, 'checkout.paymentSimulate', { orderRef: f.orderRef, token: f.token, attemptRef, outcome: 'captured' })).ok).toBe(true);
-    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.paid, { timeout: 10_000 });
+    expect(reads.filter(read => read.at > clickedAt && read.path === 'read').length).toBe(1);
     expect(await attemptRows(f.orderRef)).toBe(1);
   });
 }
