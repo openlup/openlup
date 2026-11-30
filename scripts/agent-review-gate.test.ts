@@ -13,7 +13,7 @@ const intent = { risk: 'routine', criteria: 'Preserve the reviewed source' };
 const trailerMessage = 'docs: explain unchanged guidance\n\nOpenLup-Doc-Impact: {"unit":"tooling","digest":"sha256-' + 'a'.repeat(64) + '","reason":"The current guidance still applies."}\nSigned-off-by: Fixture <fixture@example.invalid>';
 async function fixture(prefix = 'native-review-v2-') {
   const cwd = await mkdtemp(join(tmpdir(), prefix)); directories.push(cwd);
-  const git = (...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', ...args], { encoding: 'utf8' }).trim();
+  const git = (...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const commit = () => { git('add', 'source.txt'); git('commit', '-qm', 'fixture'); };
   git('init', '-q', '-b', 'main'); await writeFile(join(cwd, 'source.txt'), 'before\n'); commit();
   const base = git('rev-parse', 'HEAD'); git('update-ref', 'refs/remotes/origin/main', base);

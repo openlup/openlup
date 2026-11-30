@@ -63,7 +63,7 @@ it('imports agent-review-queue.mjs and agent-review-session.mjs in bare Node wit
     const output = execFileSync(
       process.execPath,
       ['--input-type=module', '-e', "const q = await import('./scripts/agent-review-queue.mjs'); const s = await import('./scripts/agent-review-session.mjs'); console.log(typeof q.enqueueAfterChecks, typeof q.probeToolchainNeeded, typeof q.reportQueueCliError, typeof q.createGitHubReadApi, q.EXIT_AWAITING_RECEIPT, typeof s.proveReviewIntegration);"],
-      { cwd: isolated, env: { PATH: processEnvironment.PATH ?? '' }, encoding: 'utf8', timeout: 30000 },
+      { cwd: isolated, env: { PATH: processEnvironment.PATH ?? '' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000 },
     );
     expect(output.trim()).toBe('function function function function 78 function');
   } finally {

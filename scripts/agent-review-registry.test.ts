@@ -16,7 +16,7 @@ const DAY = 86400000;
 async function fixture(enabled = true, controls: string[] = [], initialFiles: Record<string, string> = {}) {
   await mkdir('.context/scratch', { recursive: true });
   const cwd = await mkdtemp(join(process.cwd(), '.context/scratch/review-economy-')); roots.push(cwd);
-  const git = (...args: string[]) => execFileSync('/usr/bin/git', ['--no-replace-objects', '-C', cwd, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+  const git = (...args: string[]) => execFileSync('/usr/bin/git', ['--no-replace-objects', '-C', cwd, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const write = async (path: string, value: string) => { await mkdir(dirname(join(cwd, path)), { recursive: true }); await writeFile(join(cwd, path), value); };
   git('init', '-q', '-b', 'main'); await write('.gitignore', '.context/\n');
   if (enabled) await write('scripts/agent-review-decide.mjs', 'export const REVIEW_RULES_VERSION = 3;\n');
@@ -286,7 +286,7 @@ describe('shard weights registry union', () => {
     const files = { base: source, branch, main };
     for (const [name, value] of Object.entries(files)) await writeFile(join(scratch, name), value);
     // Git sees a text conflict for this shape; the union removes the hand resolution.
-    expect(() => execFileSync('/usr/bin/git', ['merge-file', '-p', join(scratch, 'branch'), join(scratch, 'base'), join(scratch, 'main')], { stdio: 'pipe' })).toThrow();
+    expect(() => execFileSync('/usr/bin/git', ['merge-file', '-p', join(scratch, 'branch'), join(scratch, 'base'), join(scratch, 'main')], { stdio: ['ignore', 'pipe', 'pipe'] })).toThrow();
     const union = registryUnion(weightsPath, source, branch, main);
     expect(union).toBe(weights(sortedWeights({ ...recalibrated, ...added }), JSON.parse(source).defaultDurationMs));
     expect(readRegistry(weightsPath, union).lists[0]).toEqual(Object.keys(sortedWeights({ ...recalibrated, ...added })));
@@ -386,7 +386,7 @@ describe('pg suite closures registry union', () => {
     const files = { base: source, branch, main };
     for (const [name, value] of Object.entries(files)) await writeFile(join(scratch, name), value);
     // Adjacent suites make Git merge-file conflict; the closed union resolves cleanly.
-    expect(() => execFileSync('/usr/bin/git', ['merge-file', '-p', join(scratch, 'branch'), join(scratch, 'base'), join(scratch, 'main')], { stdio: 'pipe' })).toThrow();
+    expect(() => execFileSync('/usr/bin/git', ['merge-file', '-p', join(scratch, 'branch'), join(scratch, 'base'), join(scratch, 'main')], { stdio: ['ignore', 'pipe', 'pipe'] })).toThrow();
     const expected = { ...mainSuites, [keys[0].replace(/\.test\.ts$/u, 'ZzzBranchA.test.ts')]: ['@api'], [keys.at(-1)!.replace(/\.test\.ts$/u, 'ZzzBranchB.test.ts')]: ['@starter'] };
     const union = registryUnion(pgClosuresPath, source, branch, main);
     expect(union).toBe(closures(expected));
@@ -439,11 +439,13 @@ describe('real Git coverage histories', () => {
       const f = await fixture(); const prior = await f.review();
       await f.write('tests/demo.test.ts', 'repair fixture\n'); f.commit(); await f.cli('prepare', f.request);
       const other = await mkdtemp(join(process.cwd(), '.context/scratch/review-economy-clone-')); roots.push(other);
-      execFileSync('/usr/bin/git', ['clone', '-q', '--no-local', f.cwd, other]);
+      execFileSync('/usr/bin/git', ['clone', '-q', '--no-local', f.cwd, other], { stdio: ['ignore', 'pipe', 'pipe'] });
       // 40,000 extra objects lengthen git's automatic abbreviation from seven to eight digits.
       const blobs = Array.from({ length: 40000 }, (_, index) => `blob\ndata ${`extra ${index}\n`.length}\nextra ${index}\n`).join('');
       execFileSync('/usr/bin/git', ['-C', other, 'fast-import', '--quiet'], { input: blobs });
-      const plain = (cwd: string) => execFileSync('/usr/bin/git', ['-C', cwd, 'diff', '--binary', '--no-renames', prior.candidate.head, f.git('rev-parse', 'HEAD')], { encoding: 'utf8' });
+      const plain = (cwd: string) => execFileSync('/usr/bin/git', ['-C', cwd, 'diff', '--binary', '--no-renames', prior.candidate.head, f.git('rev-parse', 'HEAD')], {
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      });
       expect(plain(other)).not.toBe(plain(f.cwd));
       return { f, other, plain, session: await f.state() };
     };

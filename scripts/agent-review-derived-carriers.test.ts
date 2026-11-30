@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { INVENTORY_PATH } from './agent-review-derived.mjs';
 import { landingMerge, parseLandingCliOptions } from './agent-review-landing.mjs';
@@ -35,6 +36,16 @@ beforeAll(async () => {
 
 afterAll(() => {
   f?.cleanup();
+});
+
+it('runs a fixture command while its caller keeps stdin open', async () => {
+  const helper = new URL('./fixtures/landing-test-environment.ts', import.meta.url).href;
+  const readStdin = "require('node:fs').readFileSync(0); console.log('stdout'); console.error('stderr');";
+  const script = `import { runFixtureCommand } from ${JSON.stringify(helper)};
+    runFixtureCommand(process.execPath, ['-e', ${JSON.stringify(readStdin)}], { timeout: 5_000 });`;
+  // execFile gives the caller an open pipe. Leave it open and wait for the command to exit.
+  const result = await promisify(childProcess.execFile)(process.execPath, ['--input-type=module', '-e', script], { timeout: 10_000 });
+  expect(result).toEqual({ stdout: 'stdout\n', stderr: 'stderr\n' });
 });
 
 it('lands cold owner bytes after an added Core export and version bump on a warm incremental cache', () => {
@@ -372,7 +383,8 @@ it.each(['merged check', 'npm ci'])('aborts when the merged toolchain still fail
       if (command === '--version') console.log(${JSON.stringify(f.fixtureNpm('--version').trim())});
       else if (command !== 'ci') exit(1);\n`);
     const cli = spawnSync(process.execPath, ['scripts/agent-review-landing.mjs'], {
-      cwd: f.root, env: { ...fixtureEnvironment, AI_RESOURCE_GATE_ACTIVE: '1', npm_execpath: join(f.root, npmShim) }, encoding: 'utf8', timeout: 180000,
+      cwd: f.root, env: { ...fixtureEnvironment, AI_RESOURCE_GATE_ACTIVE: '1', npm_execpath: join(f.root, npmShim) },
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 180000,
     });
     expect(cli.status).toBe(1);
     expect(cli.stderr).toContain(`OPENLUP_E_LANDING_TOOLCHAIN: ${diagnostic}\nafter npm ci from the merged lock`);
@@ -597,6 +609,7 @@ it('parses landing CLI flags with verify enabled by default, --no-verify opt-out
     cwd: f.root,
     env: fixtureEnvironment,
     encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 30000,
   });
   expect(cliError.status).toBe(1);

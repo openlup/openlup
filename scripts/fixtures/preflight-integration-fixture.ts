@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -17,7 +17,10 @@ export function createPreflightIntegrationFixture() {
   let root = "";
   let fork = "";
 
-  const options = () => ({ cwd: root, env, encoding: "utf8" as const, timeout: 180000, maxBuffer: 16 * 1024 * 1024 });
+  const options = (): ExecFileSyncOptionsWithStringEncoding => ({
+    cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+    timeout: 180000, maxBuffer: 16 * 1024 * 1024,
+  });
   const run = (bin: string, ...args: string[]) => execFileSync(bin, args, options()).trim();
   const git = (...args: string[]) => run("git", ...args);
   const path = (file: string) => join(root, file);
@@ -35,7 +38,7 @@ export function createPreflightIntegrationFixture() {
   function setup() {
     directory = mkdtempSync(join(tmpdir(), "openlup-fast-preflight-"));
     root = join(directory, "fixture");
-    execFileSync("git", ["clone", "--shared", "--no-hardlinks", "-q", source, root], { env, timeout: 30000 });
+    execFileSync("git", ["clone", "--shared", "--no-hardlinks", "-q", source, root], { env, stdio: ["ignore", "pipe", "pipe"], timeout: 30000 });
     git("checkout", "-q", "--detach");
     for (const file of [
       "scripts/preflight.ts",
