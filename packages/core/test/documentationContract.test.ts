@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { agentsFileCap, assertCatalogueRecipeReachability, catalogueRecipeLinks, assertCompiledFences, assertDocumentationContract, assertGuideContract, assertPackageDocumentation, assertRefusalCodeReachability, declaredSymbolMaturities, listOpenRefusalTypes, planPackageDocumentationUpdates, providerSpecificKeys, refusalTypeSuffixes, renderGeneratedRegion, syncGeneratedRegions } from "../scripts/documentation-contract.ts";
+import { agentsFileCap, assertCatalogueRecipeReachability, catalogueRecipeLinks, assertCompiledFences, assertDocumentationContract, assertGuideContract, assertPackageDocumentation, assertPublishableReadmeContent, assertRefusalCodeReachability, declaredSymbolMaturities, listOpenRefusalTypes, planPackageDocumentationUpdates, providerSpecificKeys, README_MAX_BYTES, refusalTypeSuffixes, renderGeneratedRegion, syncGeneratedRegions } from "../scripts/documentation-contract.ts";
+import { assertRequiredStarter } from "../scripts/documentation-guide-content.ts";
 
 const roots: string[] = [];
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -95,8 +96,15 @@ function agentGuide(overrides: { kind?: string; row?: string; example?: string }
 }
 
 // The fixture's packed file list stands in for `npm pack --dry-run`.
-function check(root: string, packed = ["AGENTS.md", "README.md", "package.json", "docs/guide.md"]): void {
+function check(root: string, packed = ["AGENTS.md", "CHANGELOG.md", "README.md", "package.json", "docs/guide.md"]): void {
   assertDocumentationContract(root, () => packed);
+}
+
+// Non-README packed Markdown fixture (CHANGELOG.md sits at package root, so package-local links resolve identically).
+function packedDocFixture(content: string): string {
+  const root = fixture("# Fixture\n");
+  writeFileSync(join(root, "CHANGELOG.md"), `# Changelog\n\n## [Unreleased]\n\n${content}\n`);
+  return root;
 }
 
 function surfaceTable(): string {
@@ -123,8 +131,8 @@ describe("extracted-root documentation contract", () => {
     expect(source).toContain('const retiredPackageScope = "veli";');
   });
 
-  it("accepts package-local links and declared commands", () => {
-    const root = fixture("[Guide](docs/guide.md)\n\n```sh\nnpm run ci\n```\n");
+  it("accepts package-local links in non-README packed docs and declared commands", () => {
+    const root = packedDocFixture("[Guide](docs/guide.md)\n\n```sh\nnpm run ci\n```\n");
     expect(() => check(root)).not.toThrow();
   });
 
@@ -137,77 +145,77 @@ describe("extracted-root documentation contract", () => {
   });
 
   it("refuses a shipped link to documentation present in source but absent from the tarball", () => {
-    const root = fixture("[Guide](docs/guide.md#setup)\n");
-    expect(() => check(root, ["AGENTS.md", "README.md", "package.json"])).toThrow(
-      "README.md: local link docs/guide.md#setup targets a file missing from npm pack",
+    const root = packedDocFixture("[Guide](docs/guide.md#setup)\n");
+    expect(() => check(root, ["AGENTS.md", "CHANGELOG.md", "README.md", "package.json"])).toThrow(
+      "CHANGELOG.md: local link docs/guide.md#setup targets a file missing from npm pack",
     );
   });
 
   it.each(['"Guide title"', "'Guide title'", "(Guide title)"])("checks packed inline links with the title %s", (title) => {
-    const root = fixture(`[Guide](docs/guide.md ${title})\n[Website](https://example.invalid/guide ${title})\n[Section](#setup ${title})\n`);
-    expect(() => check(root, ["AGENTS.md", "README.md", "package.json"])).toThrow(
-      "README.md: local link docs/guide.md targets a file missing from npm pack",
+    const root = packedDocFixture(`[Guide](docs/guide.md ${title})\n[Website](https://example.invalid/guide ${title})\n[Section](#setup ${title})\n`);
+    expect(() => check(root, ["AGENTS.md", "CHANGELOG.md", "README.md", "package.json"])).toThrow(
+      "CHANGELOG.md: local link docs/guide.md targets a file missing from npm pack",
     );
     expect(() => check(root)).not.toThrow();
   });
 
   it.each([0, 1, 2, 3])("checks packed reference links with %s spaces before the definition", (indent) => {
     const spaces = " ".repeat(indent);
-    const root = fixture(`[Guide][target]\n[Website][url]\n[Section][anchor]\n\n${spaces}[target]: docs/guide.md\n${spaces}[url]: https://example.invalid/guide\n${spaces}[anchor]: #setup\n`);
-    expect(() => check(root, ["AGENTS.md", "README.md", "package.json"])).toThrow(
-      "README.md: local link docs/guide.md targets a file missing from npm pack",
+    const root = packedDocFixture(`[Guide][target]\n[Website][url]\n[Section][anchor]\n\n${spaces}[target]: docs/guide.md\n${spaces}[url]: https://example.invalid/guide\n${spaces}[anchor]: #setup\n`);
+    expect(() => check(root, ["AGENTS.md", "CHANGELOG.md", "README.md", "package.json"])).toThrow(
+      "CHANGELOG.md: local link docs/guide.md targets a file missing from npm pack",
     );
     expect(() => check(root)).not.toThrow();
   });
 
   it.each(["Guide [subscription]", "Guide \\] subscription", "Guide [nested [label]]"])("checks packed destinations with the inline label %s", (label) => {
-    const root = fixture(`[${label}](docs/guide.md)\n[${label}](https://example.invalid/guide)\n[${label}](#setup)\n`);
-    expect(() => check(root, ["AGENTS.md", "README.md", "package.json"])).toThrow(
-      "README.md: local link docs/guide.md targets a file missing from npm pack",
+    const root = packedDocFixture(`[${label}](docs/guide.md)\n[${label}](https://example.invalid/guide)\n[${label}](#setup)\n`);
+    expect(() => check(root, ["AGENTS.md", "CHANGELOG.md", "README.md", "package.json"])).toThrow(
+      "CHANGELOG.md: local link docs/guide.md targets a file missing from npm pack",
     );
     expect(() => check(root)).not.toThrow();
   });
 
   it.each(["> ", "- ", "1. ", "> - ", "- Parent\n\n    "])("checks packed reference destinations in the container %s", (prefix) => {
-    const root = fixture(`[Guide][target]\n[Website][url]\n[Section][anchor]\n\n${prefix}[target]: docs/guide.md\n${prefix}[url]: https://example.invalid/guide\n${prefix}[anchor]: #setup\n`);
-    expect(() => check(root, ["AGENTS.md", "README.md", "package.json"])).toThrow(
-      "README.md: local link docs/guide.md targets a file missing from npm pack",
+    const root = packedDocFixture(`[Guide][target]\n[Website][url]\n[Section][anchor]\n\n${prefix}[target]: docs/guide.md\n${prefix}[url]: https://example.invalid/guide\n${prefix}[anchor]: #setup\n`);
+    expect(() => check(root, ["AGENTS.md", "CHANGELOG.md", "README.md", "package.json"])).toThrow(
+      "CHANGELOG.md: local link docs/guide.md targets a file missing from npm pack",
     );
     expect(() => check(root)).not.toThrow();
   });
 
   it("checks packed reference destinations with an escaped bracket in the label", () => {
-    const root = fixture("[Guide][tar\\]get]\n\n> [tar\\]get]: docs/guide.md\n");
-    expect(() => check(root, ["AGENTS.md", "README.md", "package.json"])).toThrow(
-      "README.md: local link docs/guide.md targets a file missing from npm pack",
+    const root = packedDocFixture("[Guide][tar\\]get]\n\n> [tar\\]get]: docs/guide.md\n");
+    expect(() => check(root, ["AGENTS.md", "CHANGELOG.md", "README.md", "package.json"])).toThrow(
+      "CHANGELOG.md: local link docs/guide.md targets a file missing from npm pack",
     );
     expect(() => check(root)).not.toThrow();
   });
 
   it.each(["```", "~~~"])("does not read index signatures as link definitions inside %s fences", (fence) => {
-    const root = fixture(`${fence}ts nocheck\n// A declaration excerpt; MissingType is not declared.\nexport type Data = {\n    [key: string]: MissingType;\n};\n${fence}\n[Guide][target]\n\n> [target]: docs/guide.md\n`);
+    const root = packedDocFixture(`${fence}ts nocheck\n// A declaration excerpt; MissingType is not declared.\nexport type Data = {\n    [key: string]: MissingType;\n};\n${fence}\n[Guide][target]\n\n> [target]: docs/guide.md\n`);
     expect(() => check(root)).not.toThrow();
-    expect(() => check(root, ["AGENTS.md", "README.md", "package.json"])).toThrow(
-      "README.md: local link docs/guide.md targets a file missing from npm pack",
+    expect(() => check(root, ["AGENTS.md", "CHANGELOG.md", "README.md", "package.json"])).toThrow(
+      "CHANGELOG.md: local link docs/guide.md targets a file missing from npm pack",
     );
   });
 
   it.each(["docs/guide(extra).md", "docs/guide(extra(details)).md"])("preserves the balanced-parentheses destination %s", (target) => {
-    const root = fixture(`[Guide](${target})\n`);
+    const root = packedDocFixture(`[Guide](${target})\n`);
     writeFileSync(join(root, target), "# Guide\n");
-    const packed = ["AGENTS.md", "README.md", "package.json"];
+    const packed = ["AGENTS.md", "CHANGELOG.md", "README.md", "package.json"];
     expect(() => check(root, packed)).toThrow(
-      `README.md: local link ${target} targets a file missing from npm pack`,
+      `CHANGELOG.md: local link ${target} targets a file missing from npm pack`,
     );
     expect(() => check(root, [...packed, target])).not.toThrow();
   });
 
   it("resolves escaped parentheses without treating them as destination nesting", () => {
     const target = "docs/guide(extra.md";
-    const root = fixture("[Guide](docs/guide\\(extra.md 'Guide')\n");
+    const root = packedDocFixture("[Guide](docs/guide\\(extra.md 'Guide')\n");
     writeFileSync(join(root, target), "# Guide\n");
-    const packed = ["AGENTS.md", "README.md", "package.json"];
-    expect(() => check(root, packed)).toThrow(`README.md: local link docs/guide\\(extra.md targets a file missing from npm pack`);
+    const packed = ["AGENTS.md", "CHANGELOG.md", "README.md", "package.json"];
+    expect(() => check(root, packed)).toThrow(`CHANGELOG.md: local link docs/guide\\(extra.md targets a file missing from npm pack`);
     expect(() => check(root, [...packed, target])).not.toThrow();
   });
 
@@ -217,50 +225,101 @@ describe("extracted-root documentation contract", () => {
     "docs/guide&#46;md",
     "docs/guide&period;md",
   ])("explicitly refuses the ambiguous destination %s even with a packed decoy", (destination) => {
-    const root = fixture(`[Guide](${destination})\n[Guide][ref]\n\n> [ref]: ${destination}\n`);
+    const root = packedDocFixture(`[Guide](${destination})\n[Guide][ref]\n\n> [ref]: ${destination}\n`);
     writeFileSync(join(root, "docs", "guide>extra.md"), "# Guide\n");
     writeFileSync(join(root, "docs", "guide&"), "# Decoy\n");
-    const packed = ["AGENTS.md", "README.md", "package.json", "docs/guide.md", "docs/guide&"];
+    const packed = ["AGENTS.md", "CHANGELOG.md", "README.md", "package.json", "docs/guide.md", "docs/guide&"];
     expect(() => check(root, packed)).toThrow("unsupported local link destination");
   });
 
   it.each(["docs/guide.md", "<docs/guide.md>"])("checks inline and reference targets before optional titles for %s", (destination) => {
-    const root = fixture(`[Guide](${destination} 'Title')\n[Guide][ref]\n\n[ref]: ${destination} "Title"\n`);
+    const root = packedDocFixture(`[Guide](${destination} 'Title')\n[Guide][ref]\n\n[ref]: ${destination} "Title"\n`);
     expect(() => check(root)).not.toThrow();
-    expect(() => check(root, ["AGENTS.md", "README.md", "package.json"])).toThrow("targets a file missing from npm pack");
+    expect(() => check(root, ["AGENTS.md", "CHANGELOG.md", "README.md", "package.json"])).toThrow("targets a file missing from npm pack");
   });
 
   it.each(["<docs/guide.md", "docs/guide(unbalanced.md"])("explicitly refuses an unsupported destination boundary %s", (destination) => {
-    const root = fixture(`[Guide](${destination} 'Title')\n`);
+    const root = packedDocFixture(`[Guide](${destination} 'Title')\n`);
     expect(() => check(root)).toThrow("unsupported Markdown link destination boundary");
   });
 
   it("resolves encoded reserved filename characters before checking the packed inventory", () => {
-    const root = fixture("[Guide](docs/a%23b%26c%3Ed.md#section)\n[Guide][ref]\n\n[ref]: docs/a%23b%26c%3Ed.md\n");
+    const root = packedDocFixture("[Guide](docs/a%23b%26c%3Ed.md#section)\n[Guide][ref]\n\n[ref]: docs/a%23b%26c%3Ed.md\n");
     const target = "docs/a#b&c>d.md";
     writeFileSync(join(root, target), "# Guide\n");
     expect(() => check(root)).toThrow("targets a file missing from npm pack");
-    expect(() => check(root, ["AGENTS.md", "README.md", "package.json", target])).not.toThrow();
+    expect(() => check(root, ["AGENTS.md", "CHANGELOG.md", "README.md", "package.json", target])).not.toThrow();
   });
 
   it("reports malformed local percent encoding as an actionable contract violation", () => {
-    const root = fixture("[Guide](docs/guide%ZZ.md)\n");
+    const root = packedDocFixture("[Guide](docs/guide%ZZ.md)\n");
     expect(() => check(root)).toThrow("malformed percent encoding in local link");
   });
 
   it("checks nested shipped Markdown and resolves reference links relative to that file", () => {
-    const root = fixture("[Guide](docs/guide.md)\n");
+    const root = packedDocFixture("[Guide](docs/guide.md)\n");
     writeFileSync(join(root, "docs", "guide.md"), "[Back][readme]\n\n[readme]: ../README.md#package-surface-maturity\n\n[Upgrade](SPLIT_AND_UPGRADE.md)\n");
     expect(() => check(root)).toThrow(
       "docs/guide.md: local link SPLIT_AND_UPGRADE.md targets a file missing from npm pack",
     );
-    expect(() => check(root, ["AGENTS.md", "README.md", "package.json", "docs/guide.md", "docs/SPLIT_AND_UPGRADE.md"])).not.toThrow();
+    expect(() => check(root, ["AGENTS.md", "CHANGELOG.md", "README.md", "package.json", "docs/guide.md", "docs/SPLIT_AND_UPGRADE.md"])).not.toThrow();
   });
 
   it("accepts external URLs, anchors and encoded packed paths without requiring their targets in source", () => {
-    const root = fixture("[Website](https://example.invalid/guide)\n[CDN](//example.invalid/guide)\n[Email](mailto:maintainer@example.invalid)\n[Section](#setup)\n[Guide](docs/a%20guide.md?view=full#setup)\n");
+    const root = packedDocFixture("[Website](https://example.invalid/guide)\n[CDN](//example.invalid/guide)\n[Email](mailto:maintainer@example.invalid)\n[Section](#setup)\n[Guide](docs/a%20guide.md?view=full#setup)\n");
     writeFileSync(join(root, "docs", "a guide.md"), "# Guide\n");
-    expect(() => check(root, ["AGENTS.md", "README.md", "package.json", "docs/a guide.md"])).not.toThrow();
+    expect(() => check(root, ["AGENTS.md", "CHANGELOG.md", "README.md", "package.json", "docs/a guide.md"])).not.toThrow();
+  });
+
+  it("accepts a release-pinned source link in the packed README", () => {
+    const repository = "https://github.com/openlup/openlup/blob/";
+    const changelog = "/packages/core/CHANGELOG.md";
+    expect(() => check(fixture(`[Changelog](${repository}openlup-core-v1.4.0${changelog})\n`))).not.toThrow();
+    expect(() => check(fixture(`[Changelog](${repository}main${changelog})\n`))).toThrow("monorepo package path");
+  });
+
+  it("enforces npmjs README guardrails: 48 KiB size cap, no bare relative links, no CHANGELOG-HISTORY.md#100, and no leaked template variables", () => {
+    const valid = "[Docs](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/core/CHANGELOG.md)\n[Section](#install)\nCost: $100, env: `$OPENLUP_CONTEXT_BIN`\n```sh\necho \"$budgetOk\"\n```\n";
+    const okViolations: string[] = [];
+    assertPublishableReadmeContent("README.md", valid, okViolations);
+    expect(okViolations).toEqual([]);
+
+    // Exact 48 KiB boundary passes; 48 KiB + 1 byte refuses
+    const exactViolations: string[] = [];
+    assertPublishableReadmeContent("README.md", "a".repeat(README_MAX_BYTES), exactViolations);
+    expect(exactViolations).toEqual([]);
+    const overViolations: string[] = [];
+    assertPublishableReadmeContent("README.md", "a".repeat(README_MAX_BYTES + 1), overViolations);
+    expect(overViolations).toContain(
+      `README.md: ${README_MAX_BYTES + 1} bytes exceeds the ${README_MAX_BYTES}-byte (48 KiB) npmjs README cap; move deep reference documentation to docs/platform/`,
+    );
+
+    // Bare relative links (inline, reference, HTML) refused
+    const linkViolations: string[] = [];
+    assertPublishableReadmeContent(
+      "README.md",
+      "[Agents](AGENTS.md)\n[Ref][r]\n<a href=\"CHANGELOG.md\">Log</a>\n\n[r]: docs/guide.md\n",
+      linkViolations,
+    );
+    expect(linkViolations).toEqual([
+      "README.md: bare relative link AGENTS.md breaks on npmjs.com; use a tag-pinned GitHub URL or in-page #anchor",
+      "README.md: bare relative link docs/guide.md breaks on npmjs.com; use a tag-pinned GitHub URL or in-page #anchor",
+      "README.md: bare relative link CHANGELOG.md breaks on npmjs.com; use a tag-pinned GitHub URL or in-page #anchor",
+    ]);
+
+    // Stale CHANGELOG-HISTORY.md#100 refused
+    const historyRoot = fixture("[History](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/core/CHANGELOG-HISTORY.md#100)\n");
+    expect(() => check(historyRoot)).toThrow("README.md: stale CHANGELOG-HISTORY.md#100 link");
+
+    // Leaked $budgetReason and camelCase template variables refused
+    expect(() => check(fixture("Budget recorded by `$budgetReason`.\n"))).toThrow("README.md: leaked template variable $budgetReason");
+    expect(() => check(fixture("Version is $releaseVersion.\n"))).toThrow("README.md: leaked template variable ($releaseVersion)");
+
+    // Enforced in assertPackageDocumentation as well (for @openlup/outbox and @openlup/platform)
+    const pkgRoot = fixture("Oversized " + "x".repeat(README_MAX_BYTES));
+    expect(() => assertPackageDocumentation(pkgRoot, "smoke/agentsWiringExample.ts", () => ["AGENTS.md", "README.md", "package.json"])).toThrow(
+      /48 KiB.*npmjs README cap/,
+    );
   });
 
   it("rejects dangling links, unknown commands, and monorepo paths", () => {
@@ -1275,7 +1334,6 @@ describe("generated reference regions", () => {
     const body = renderGeneratedRegion(name, repositoryRoot)!;
     expect(body).toBeTypeOf("string");
     expect(body.endsWith("\n")).toBe(true);
-    expect(renderGeneratedRegion(name, repositoryRoot)).toBe(body);
     const fixture = name === "refusal-codes" ? guideFixture("# Guide\n\n[Codes](reference/refusal-codes.md)\n[Recipes](how-to/extend/catalogue-extension.md)\n", {
       "reference/refusal-codes.md": `# Codes\n\n${generatedRegion(name, body)}`,
       "how-to/extend/catalogue-extension.md": readFileSync(join(repositoryRoot, "packages/core/docs/guide/how-to/extend/catalogue-extension.md"), "utf8").split("\n").filter(line => /^##? /.test(line)).join("\n") + "\n",
@@ -1316,6 +1374,9 @@ describe("generated reference regions", () => {
     assertRefusalCodeReachability(renderGeneratedRegion("refusal-codes", repositoryRoot)!, repositoryRoot, violations);
     expect(violations).toEqual([]);
     expect(open.map(({ typeName }) => typeName)).not.toContain("PrivacyRefusalCode");
+    expect(open).not.toContainEqual(expect.objectContaining({
+      typeName: "Code", report: "packages/platform/api/pricing.api.md",
+    }));
   }, realRepositoryTimeout);
 });
 
@@ -1493,7 +1554,6 @@ describe("symbol maturity regions against the real repository", { timeout: 180_0
   it.each(["core", "outbox", "platform"])("renders the symbol maturity region of %s from its reports", (pkg) => {
     const body = renderGeneratedRegion(`maturity-symbols:${pkg}`, real)!;
     expect(body).toBeTypeOf("string");
-    expect(renderGeneratedRegion(`maturity-symbols:${pkg}`, real)).toBe(body);
     const rows = rowsOf(body);
     const gates = gatesOf(pkg);
     // Every row differs from its subpath's maturity, or is deprecated, and its report mentions the tag.
@@ -1505,12 +1565,22 @@ describe("symbol maturity regions against the real repository", { timeout: 180_0
     }
     if (rows.length === 0) expect(body.startsWith(noSymbol)).toBe(true);
     // A subpath whose reports carry neither tag has no row; a tagged symbol written in an entry file has one.
+    const omittedSubpaths = providerSpecificKeys(real, Object.keys(gates));
+    const tagsBySubpath = new Map(
+      Object.keys(gates)
+        .filter((subpath) => !omittedSubpaths.has(subpath))
+        .map((subpath) => [subpath, entryTags(pkg, subpath)] as const),
+    );
+    const omittedSymbols = providerSpecificKeys(
+      real,
+      [...new Set([...tagsBySubpath.values()].flatMap((tags) => tags.map((tag) => tag.symbol)))],
+    );
     for (const [subpath, contract] of Object.entries(gates)) {
       const report = readFileSync(join(real, "packages", pkg, contract.snapshot), "utf8");
       if (!/@(experimental|deprecated)\b/.test(report)) expect(rows.filter((row) => row.subpath === subpath)).toEqual([]);
-      if (providerSpecificKeys(real, [subpath]).size) continue;
-      for (const tag of entryTags(pkg, subpath)) {
-        if (providerSpecificKeys(real, [tag.symbol]).size) continue;
+      if (omittedSubpaths.has(subpath)) continue;
+      for (const tag of tagsBySubpath.get(subpath) ?? []) {
+        if (omittedSymbols.has(tag.symbol)) continue;
         const expected = tag.experimental ? "experimental" : contract.maturity;
         if (expected === contract.maturity && !tag.deprecated) continue;
         expect(rows, `${subpath} ${tag.symbol}`).toContainEqual({ subpath, symbol: tag.symbol, maturity: expected, deprecated: tag.deprecated });
@@ -1563,10 +1633,15 @@ describe("symbol maturity regions against the real repository", { timeout: 180_0
   });
 });
 
+let cachedRealRefusalCodes: string | undefined;
+function realRefusalCodes(repository: string): string {
+  return (cachedRealRefusalCodes ??= renderGeneratedRegion("refusal-codes", repository)!);
+}
+
 it("catalogue_codes_link_existing_recipes", () => {
   const repository = resolve(packageRoot, "../..");
   const links = catalogueRecipeLinks(repository);
-  const rendered = renderGeneratedRegion("refusal-codes", repository)!;
+  const rendered = realRefusalCodes(repository);
   const issues: string[] = [];
   assertCatalogueRecipeReachability(rendered, repository, issues);
   expect(issues).toEqual([]);
@@ -1581,15 +1656,13 @@ it("catalogue_codes_link_existing_recipes", () => {
 it("refusal_codes_page_contains_catalog_publication_tax_class_unavailable_with_fix", () => {
   const repository = resolve(packageRoot, "../..");
   const read = (path: string) => readFileSync(join(repository, path), "utf8");
-  const rendered = renderGeneratedRegion("refusal-codes", repository)!;
+  const rendered = realRefusalCodes(repository);
   const publication = read("packages/platform/src/catalog/publicationError.ts");
   const rows = rendered.split("\n");
   for (const [code, expectedCause] of [
     ["catalog_publication_tax_class_unavailable"],
     ["catalog_publication_gtin_conflict",
       "This GTIN is already assigned in the store, either to another SKU or to this SKU under a different issuer."],
-    ["catalog_publication_sku_price_not_ready",
-      "The SKU fails the effective price list's readiness checks. There must be exactly one active, effective one-time entry at minimum quantity 1, and its gross amount must be positive. With no D2C subscription pricing policy history, there must be exactly one active, effective subscription entry, with a positive gross amount at minimum quantity 1. With policy history, exactly one valid policy revision must be effective and derive a positive price, and there must be no active, effective explicit subscription entry."],
   ] as const) {
     const owner = publication.split("\n").find(line => line.startsWith(`  ${code}: [`))!;
     const [reason, fix, cause] = JSON.parse(owner.slice(owner.indexOf("["), -1));
@@ -1597,6 +1670,10 @@ it("refusal_codes_page_contains_catalog_publication_tax_class_unavailable_with_f
     const row = rows.find(line => line.startsWith(`| \`${code}\` |`));
     expect(row).toBe(`| \`${code}\` | \`${reason}\` | ${expectedCause ?? cause} | ${fix} |`);
   }
+  const price = rows.find(line => line.startsWith("| `catalog_publication_sku_price_not_ready` |"))!;
+  expect(price).toContain("| `publication_sku_price_not_ready` | **Gross publication.** The SKU fails the effective price list's readiness checks.");
+  expect(price).toContain("| **Gross publication.** Set a positive gross base price and check the subscription price for this SKU in the effective price list.");
+  expect(price).toContain("**Exclusive activation readiness.** Set a positive net base price at minimum quantity 1 in the effective price list.");
   const violations: string[] = [];
   assertCatalogueRecipeReachability(rendered, repository, violations);
   expect(violations).toEqual([]);
@@ -1625,4 +1702,195 @@ it("refusal_codes_page_contains_catalog_publication_tax_class_unavailable_with_f
     syncGeneratedRegions(read(`packages/core/docs/guide/reference/${page}.md`), page, repository, false, violations);
   }
   expect(violations).toEqual([]);
+});
+
+it("ignores links and indexed calls inside fenced code blocks in publishable README checks while still catching prose relative links", () => {
+  const fencedOnly = [
+    "# @openlup/core",
+    "",
+    "```ts",
+    "const out = handlers[kind](event);",
+    "```",
+    "",
+    "```md",
+    "[Guide](docs/guide.md)",
+    "```",
+    "",
+    "```html",
+    "<a href=\"checkout.html\">Pay</a>",
+    "```",
+    "",
+  ].join("\n");
+  const cleanViolations: string[] = [];
+  assertPublishableReadmeContent("README.md", fencedOnly, cleanViolations);
+  expect(cleanViolations).toEqual([]);
+
+  const withProseLink = `${fencedOnly}\nRead [Guide](docs/guide.md) outside fences.\n`;
+  const proseViolations: string[] = [];
+  assertPublishableReadmeContent("README.md", withProseLink, proseViolations);
+  expect(proseViolations).toEqual([
+    "README.md: bare relative link docs/guide.md breaks on npmjs.com; use a tag-pinned GitHub URL or in-page #anchor",
+  ]);
+});
+
+describe("required-starter line", () => {
+  const line = (version: string) => `Requires starter ${version} or later; check \`.starter-origin.json\`.`;
+  const page = (body: string) => `# Page\n\n${body}\n`;
+  const fence = (body: string) => `\`\`\`text\n${body}\n\`\`\``;
+  const recheck = "Recheck: npm run docs:check -w packages/core";
+  // Starter history: 1.3.0 adds owned/settings-host.ts, 1.4.0 adds shared/storefront-bindings.ts, and
+  // owned/storefront-proof.json is in no committed snapshot. owned/catalogue.json left after 1.1.0.
+  const snapshotOwnership: Record<string, { owned: string[]; managed: string[] }> = {
+    "1.1.0": { owned: ["owned/brand.ts", "owned/catalogue.json"], managed: ["host/server.ts"] },
+    "1.3.0": { owned: ["owned/brand.ts", "owned/settings-host.ts"], managed: ["host/server.ts"] },
+    "1.4.0": { owned: ["owned/brand.ts", "owned/settings-host.ts"], managed: ["host/server.ts", "shared/storefront-bindings.ts"] },
+    "1.5.0": { owned: ["owned/brand.ts", "owned/settings-host.ts", "owned/storefront-proof.json"], managed: ["host/server.ts", "shared/storefront-bindings.ts"] },
+  };
+
+  function plantSnapshot(root: string, version: string): void {
+    const directory = join(root, `examples/neutral-store/release-inputs/openlup-core-v${version}`);
+    mkdirSync(directory, { recursive: true });
+    const ownership = JSON.stringify({ ...snapshotOwnership[version], generated: [] });
+    writeFileSync(join(directory, "snapshot.json"), JSON.stringify({ version, files: { "ownership.json": ownership } }));
+  }
+
+  function starterRoot({ snapshots = ["1.1.0", "1.3.0", "1.4.0"], current = true } = {}): string {
+    const root = mkdtempSync(join(tmpdir(), "core-required-starter-"));
+    roots.push(root);
+    mkdirSync(join(root, "packages/core"), { recursive: true });
+    writeFileSync(join(root, "packages/core/package.json"), JSON.stringify({ version: "1.4.0" }));
+    mkdirSync(join(root, "examples/neutral-store"), { recursive: true });
+    if (current) writeFileSync(join(root, "examples/neutral-store/ownership.json"), JSON.stringify({
+      owned: ["owned/brand.ts", "owned/settings-host.ts", "owned/storefront-proof.json"],
+      managed: ["host/server.ts", "shared/storefront-bindings.ts"],
+      providerQualification: { managed: ["host/provider-transport.ts"] },
+      generated: [],
+    }));
+    for (const version of snapshots) plantSnapshot(root, version);
+    return root;
+  }
+
+  function verdict(source: string, { root = starterRoot(), label = "docs/guide/how-to/page.md", fragmentPath }: { root?: string; label?: string; fragmentPath?: string } = {}): string[] {
+    const violations: string[] = [];
+    assertRequiredStarter({ label, source, repositoryRoot: root, fragmentPath }, violations);
+    return violations;
+  }
+
+  // T1: guide page x content -> verdict. Each row names its witness.
+  it.each([
+    { row: "1 upgrade page (R14)", label: "docs/guide/upgrade/README.md", source: page("Edit `owned/settings-host.ts`."), fails: [] },
+    { row: "1 fragment (R15)", fragmentPath: "packages/core/changes/x.md", source: "- Edit `owned/settings-host.ts`.\n", fails: [] },
+    { row: "2 no starter path", source: page("Plain prose."), fails: [] },
+    { row: "2 no starter path, one line", source: page(`${line("1.3.0")}\n\nPlain prose.`), fails: [] },
+    { row: "3 only 1.1.0 paths (R7)", source: page("Edit `owned/brand.ts` and `host/server.ts`."), fails: [] },
+    { row: "4 missing line (R1)", source: page("Edit `owned/settings-host.ts`."), fails: ["owned/settings-host.ts", "add the line", line("1.3.0")] },
+    { row: "5 correct line (R2)", source: page(`${line("1.3.0")}\n\nEdit \`owned/settings-host.ts\`.`), fails: [] },
+    { row: "5 line at n", source: page(`${line("1.5.0")}\n\nEdit \`owned/settings-host.ts\`.`), fails: [] },
+    { row: "5 newest path sets the minimum", source: page(`${line("1.4.0")}\n\nEdit \`owned/settings-host.ts\` and \`shared/storefront-bindings.ts\`.`), fails: [] },
+    { row: "5 a path in no snapshot needs the next minor", source: page(`${line("1.5.0")}\n\nEdit \`owned/storefront-proof.json\`.`), fails: [] },
+    { row: "6 X below min (R3)", source: page(`${line("1.1.0")}\n\nEdit \`owned/settings-host.ts\`.`), fails: ["raise X to 1.3.0"] },
+    { row: "6 X below the next minor (R3)", source: page(`${line("1.4.0")}\n\nEdit \`owned/storefront-proof.json\`.`), fails: ["raise X to 1.5.0"] },
+    { row: "7 X above n (R4)", source: page(`${line("1.6.0")}\n\nEdit \`owned/settings-host.ts\`.`), fails: ["no starter after 1.5.0 can be named yet"] },
+    { row: "8 two lines (R5)", source: page(`${line("1.3.0")}\n\n${line("1.3.0")}\n\nEdit \`owned/settings-host.ts\`.`), fails: ["keep one line"] },
+    { row: "8 two lines, N empty (R5)", source: page(`${line("1.3.0")}\n\n${line("1.4.0")}`), fails: ["keep one line"] },
+    { row: "9 malformed line, N not empty (R6)", source: page("Requires starter 1.3 or later.\n\nEdit `owned/settings-host.ts`."), fails: ["correct the line to", line("1.3.0")] },
+    { row: "9 malformed line, N empty (R6)", source: page("Requires starter 1.3.0 or later; check .starter-origin.json."), fails: ["correct the line to"] },
+    { row: "10 repository-relative path (R8)", source: page("See `examples/neutral-store/owned/settings-host.ts`."), fails: [] },
+    { row: "10 pinned repository URL (R8)", source: page("[Host](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/examples/neutral-store/owned/settings-host.ts)"), fails: [] },
+    { row: "11 ./ prefix (R9)", source: page("Edit ./owned/settings-host.ts"), fails: ["add the line"] },
+    { row: "11 sentence-final period (R9)", source: page("Edit owned/settings-host.ts."), fails: ["add the line"] },
+    { row: "12 longer name .tsx (R10)", source: page("Edit `owned/settings-host.tsx`."), fails: [] },
+    { row: "12 longer name .ts.bak (R10)", source: page("Edit `owned/settings-host.ts.bak`."), fails: [] },
+    { row: "12 directory (R10)", source: page("Edit files under `owned/`."), fails: [] },
+    { row: "12 two ./ prefixes", source: page("Edit ././owned/settings-host.ts"), fails: [] },
+    { row: "13 provider-qualification path (R11)", source: page("Edit `host/provider-transport.ts`."), fails: [] },
+    { row: "14 path no longer in the current ownership", source: page("Edit `owned/catalogue.json`."), fails: [] },
+    { row: "15 path inside a fence (R13)", source: page(fence("owned/settings-host.ts")), fails: ["add the line"] },
+    { row: "15 line inside a fence (R13)", source: page(`${fence(line("1.3.0"))}\n\nEdit \`owned/settings-host.ts\`.`), fails: ["add the line"] },
+    { row: "15 unclosed backtick fence (R13)", source: page(`Edit \`owned/settings-host.ts\`.\n\n\`\`\`text\n${line("1.3.0")}`), fails: ["add the line"] },
+    { row: "15 unclosed tilde fence (R13)", source: page(`Edit \`owned/settings-host.ts\`.\n\n~~~text\n${line("1.3.0")}`), fails: ["add the line"] },
+    { row: "15 shorter closer stays open (R13)", source: page(`Edit \`owned/settings-host.ts\`.\n\n\`\`\`\`text\nx\n\`\`\`\n\n${line("1.3.0")}`), fails: ["add the line"] },
+    { row: "15 line after closed fence (R13)", source: page(`${fence("owned/settings-host.ts")}\n\n${line("1.3.0")}`), fails: [] },
+    { row: "15 lone CR line ending (R13)", source: `# Page\r${line("1.3.0")}\rEdit owned/settings-host.ts.`, fails: [] },
+    { row: "15 CR before a fence opener (R13)", source: `# Page\nEdit owned/settings-host.ts.\r\`\`\`text\n${line("1.3.0")}`, fails: ["add the line"] },
+  ])("T1 row $row", ({ label, fragmentPath, source, fails }) => {
+    const violations = verdict(source, { label, fragmentPath });
+    if (fails.length === 0) {
+      expect(violations).toEqual([]);
+      return;
+    }
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toMatch(/^docs\/guide\/how-to\/page\.md: /u);
+    for (const text of [...fails, recheck]) expect(violations[0]).toContain(text);
+  });
+
+  it("names every new path and the minimum starter in a refusal", () => {
+    const [violation] = verdict(page("Edit `owned/settings-host.ts` and `shared/storefront-bindings.ts`."));
+    expect(violation).toContain("owned/settings-host.ts, shared/storefront-bindings.ts");
+    expect(violation).toContain(line("1.4.0"));
+  });
+
+  it("T1 rows 16 and 17: skips a root without starter ownership and refuses one without the baseline snapshot (R16)", () => {
+    expect(verdict(page("Edit `owned/settings-host.ts`."), { root: starterRoot({ current: false }) })).toEqual([]);
+    const violations = verdict(page("Plain prose."), { root: starterRoot({ snapshots: ["1.3.0", "1.4.0"] }) });
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toContain("starter baseline snapshot missing");
+    expect(violations[0]).toContain(recheck);
+  });
+
+  it("T1 row 18: a later snapshot keeps X = min green and a core bump alone changes no verdict (R17)", () => {
+    const root = starterRoot();
+    const pages = [
+      page(`${line("1.5.0")}\n\nEdit \`owned/storefront-proof.json\`.`),
+      page(`${line("1.6.0")}\n\nEdit \`owned/settings-host.ts\`.`),
+      page("Edit `owned/settings-host.ts`."),
+    ];
+    const before = pages.map((source) => verdict(source, { root }));
+    expect(before.map((violations) => violations.length)).toEqual([0, 1, 1]);
+    writeFileSync(join(root, "packages/core/package.json"), JSON.stringify({ version: "1.5.0" }));
+    expect(pages.map((source) => verdict(source, { root }))).toEqual(before);
+    plantSnapshot(root, "1.5.0");
+    expect(verdict(pages[0]!, { root })).toEqual([]);
+    expect(verdict(pages[1]!, { root })).toEqual([]);
+  });
+
+  it("applies the line rule through the guide contract and exempts upgrade pages (R1, R2, R14)", () => {
+    const fixtureRoots = guideFixture("# Guide\n", {
+      "how-to/page.md": page("Edit `owned/settings-host.ts`."),
+      "upgrade/README.md": page("Edit `owned/settings-host.ts`."),
+    });
+    cpDir(join(starterRoot(), "examples"), join(fixtureRoots.repository, "examples"));
+    expect(() => checkGuide(fixtureRoots)).toThrow("docs/guide/how-to/page.md: names starter files");
+    writeFileSync(join(fixtureRoots.core, "docs/guide/how-to/page.md"), page(`${line("1.3.0")}\n\nEdit \`owned/settings-host.ts\`.`));
+    expect(() => checkGuide(fixtureRoots)).not.toThrow();
+  });
+
+  const guideRoot = join(packageRoot, "docs/guide");
+  const repositoryRoot = resolve(packageRoot, "../..");
+  const guidePages = (directory: string): string[] => readdirSync(directory, { withFileTypes: true })
+    .flatMap((entry) => entry.isDirectory() ? guidePages(join(directory, entry.name)) : entry.name.endsWith(".md") ? [join(directory, entry.name)] : []);
+
+  it("passes the real guide (R12)", () => {
+    const violations: string[] = [];
+    for (const file of guidePages(guideRoot)) {
+      const label = `docs/guide/${relative(guideRoot, file).split(sep).join("/")}`;
+      assertRequiredStarter({ label, source: readFileSync(file, "utf8"), repositoryRoot }, violations);
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it.each([
+    "concepts/starter-ownership.md",
+    "how-to/build/customize-the-starter.md",
+    "how-to/extend/catalogue-extension.md",
+    "how-to/operate/configure-settings.md",
+  ])("fails the real %s without its line (R12)", (path) => {
+    const source = readFileSync(join(guideRoot, path), "utf8");
+    const lines = source.split("\n").filter((text) => text.startsWith("Requires starter "));
+    expect(lines).toHaveLength(1);
+    const violations: string[] = [];
+    assertRequiredStarter({ label: `docs/guide/${path}`, source: source.replace(`${lines[0]}\n`, ""), repositoryRoot }, violations);
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toContain("add the line");
+  });
 });

@@ -2,19 +2,20 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { env as processEnvironment } from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import { git as ordinaryGit } from './agent-review-session.mjs';
-import { REGISTRY_PATHS, SHARD_WEIGHTS_PATH, registryUnion } from './agent-review-registry.mjs';
+import { PG_SUITE_CLOSURES_PATH, REGISTRY_PATHS, SHARD_WEIGHTS_PATH, registryUnion } from './agent-review-registry.mjs';
 import { INVENTORY_PATH, MIGRATION_REGISTRIES, inventoryEnvelope, migrationRegistryUnion } from './agent-review-derived.mjs';
 import * as carrierGenerators from './agent-review-generators.mjs';
 import { DEFAULT_INCREMENTAL_PACKAGES, TSBUILDINFO_FILENAME } from './build-packages-incremental.mjs';
-import { MIGRATION_RAILS, migrationIdentity, planMigrationSlots } from './migration-slots.mjs';
-export { nextFreeMigrationSlot } from './migration-slots.mjs';
+import { isUtcMigrationSlot, MIGRATION_RAILS, migrationIdentity, nextFreeMigrationSlot, planMigrationSlots } from './migration-slots.mjs';
+export { nextFreeMigrationSlot };
+import { resolveResourceGateInvocation } from './resource-gate.mjs';
 import { documentationGit } from './documentation-routing.ts';
 import { isGuidePage } from './oss-publication-policy.ts';
 
@@ -34,6 +35,7 @@ const PUBLICATION_CATALOGUE = REGISTRY_PATHS[0];
 const SETTINGS_GUIDE = 'packages/core/docs/guide/how-to/operate/settings-catalogue.md';
 const SETTINGS_OUTPUTS = ['packages/platform/settings-catalog.json', 'packages/platform/settings-refusals.json', SETTINGS_GUIDE];
 const BUILD_SCRIPT = 'scripts/build-packages-incremental.mjs';
+const TYPECHECK_SCRIPT = 'scripts/oss-published-tree-check.ts';
 export function landingGitDirectory(cwd) {
   const root = realpathSync(documentationGit(cwd, ['rev-parse', '--show-toplevel']).toString('utf8').trimEnd());
   if (root !== realpathSync(cwd)) throw new Error('landing: use the dedicated worktree root');
@@ -244,14 +246,32 @@ async function checkMergedLandingToolchain(cwd, head, run, carrierEnv, diagnosti
     ...DEFAULT_INCREMENTAL_PACKAGES.map(directory => `${directory}/package.json`)];
   if (await git(cwd, '--literal-pathspecs', 'diff', '--name-only', '-z', head, '--', ...toolchainInputs)) {
     const install = [process.execPath, carrierNpmCli(), 'ci'];
-    const [command, ...args] = Object.hasOwn(carrierEnv, 'AI_RESOURCE_GATE_ACTIVE') ? install
-      : ['ai-resource-gate', 'run', '--wait', 'openlup:landing-build', '--', ...install];
+    const gated = resolveResourceGateInvocation({
+      cwd,
+      profile: 'openlup:landing-build',
+      command: install[0],
+      args: install.slice(1),
+      env: carrierEnv,
+    });
+    const [command, ...args] = gated ? [gated.command, ...gated.args] : install;
     run(command, args, { env: carrierEnv });
     try { checkLandingToolchain(run, carrierEnv, true); }
     catch (error) {
       diagnostics.toolchain = `OPENLUP_E_LANDING_TOOLCHAIN: ${commandDiagnostic(error)}\nafter npm ci from the merged lock`;
       throw error;
     }
+  }
+}
+
+function verifyMergedLanding(cwd, run, carrierEnv, committedHead) {
+  try {
+    run(process.execPath, [resolve(cwd, BUILD_SCRIPT)], { env: carrierEnv });
+    run(process.execPath, ['--experimental-strip-types', resolve(cwd, TYPECHECK_SCRIPT), '--typecheck'], { env: carrierEnv });
+  } catch (error) {
+    throw new Error(
+      `OPENLUP_E_LANDING_VERIFY_FAILED: merge commit ${committedHead} was preserved (not rolled back), ${commandDiagnostic(error)}`,
+      { cause: error },
+    );
   }
 }
 
@@ -272,12 +292,50 @@ function checkLandingSqlReference(runGenerators) {
   }
 }
 
+export function parseLandingCliOptions(argv = []) {
+  let reSlot = false;
+  let verify = true;
+  let target;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === '--re-slot') {
+      reSlot = true;
+    } else if (arg === '--no-verify') {
+      verify = false;
+    } else if (arg === '--target' || arg.startsWith('--target=')) {
+      if (target !== undefined) {
+        throw new Error('landing: duplicate --target option');
+      }
+      const value = arg === '--target' ? argv[++index] : arg.slice('--target='.length);
+      if (!value || value.startsWith('-')) {
+        throw new Error('landing: --target requires a 14-digit UTC slot (YYYYMMDDHHMMSS)');
+      }
+      if (!isUtcMigrationSlot(value)) {
+        throw new Error(`landing: --target must be a valid 14-digit UTC slot (YYYYMMDDHHMMSS): ${value}`);
+      }
+      target = value;
+    } else {
+      throw new Error(`landing: unknown CLI option: ${arg}`);
+    }
+  }
+  if (target !== undefined && !reSlot) {
+    throw new Error('landing: --target requires --re-slot');
+  }
+  return target === undefined ? { reSlot, verify } : { reSlot, verify, target };
+}
+
 function runLandingCli() {
   const diagnostics = {};
-  runLanding(process.cwd(), undefined, diagnostics, process.argv.includes('--re-slot')).then(result => console.log(JSON.stringify(result))).catch(error => {
-    console.error(diagnostics.aborted ?? error.message);
+  try {
+    const { reSlot, verify, target } = parseLandingCliOptions(process.argv.slice(2));
+    runLanding(process.cwd(), undefined, diagnostics, reSlot, verify, target).then(result => console.log(JSON.stringify(result))).catch(error => {
+      console.error(diagnostics.aborted ?? error.message);
+      process.exitCode = 1;
+    });
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
-  });
+  }
 }
 
 export async function assertCarrierBuildOutputs(cwd, directories, incremental = false) {
@@ -403,11 +461,70 @@ export function isInventoryInputPath(path) {
     /^server\/adapters\/postgres\/connectedStoreDomains\//u.test(path);
 }
 
-export function landingSlotPlan(prAddedPaths, mainMigrationPaths) {
-  const { floor, moves, next } = planMigrationSlots(prAddedPaths, mainMigrationPaths);
-  const changes = moves.filter(move => move.sourcePath !== move.targetPath)
-    .map(move => ({ path: move.sourcePath, target: move.targetPath }));
-  return { maxMainSlot: floor, nextFreeSlot: changes.length ? migrationIdentity(changes[0].target).version : moves.length ? moves.at(-1).targetVersion : next(), changes };
+export function landingSlotPlan(prAddedPaths, mainMigrationPaths, { target, branchMigrationPaths = prAddedPaths } = {}) {
+  if (target === undefined) {
+    const { floor, moves, next } = planMigrationSlots(prAddedPaths, mainMigrationPaths);
+    const changes = moves.filter(move => move.sourcePath !== move.targetPath)
+      .map(move => ({ path: move.sourcePath, target: move.targetPath }));
+    return { maxMainSlot: floor, nextFreeSlot: changes.length ? migrationIdentity(changes[0].target).version : moves.length ? moves.at(-1).targetVersion : next(), changes };
+  }
+  if (typeof target !== 'string' || !isUtcMigrationSlot(target)) {
+    throw new Error(`landing: --target must be a valid 14-digit UTC slot (YYYYMMDDHHMMSS): ${String(target)}`);
+  }
+  const baseline = '00000000000000';
+  const mainSlots = mainMigrationPaths.flatMap(path => migrationIdentity(path)?.version ?? []);
+  const maxMainSlot = [baseline, ...mainSlots].sort().at(-1);
+  const branchAndOriginalSlots = [...branchMigrationPaths, ...prAddedPaths].flatMap(path => migrationIdentity(path)?.version ?? []);
+  const requiredFloor = [maxMainSlot, ...branchAndOriginalSlots].sort().at(-1);
+  const additions = prAddedPaths.flatMap(path => {
+    const identity = migrationIdentity(path);
+    return identity && !identity.qualifier && identity.version !== baseline ? [{ path, ...identity }] : [];
+  }).sort((a, b) => (a.version < b.version ? -1 : Number(a.version > b.version)));
+  if (additions.length === 0) {
+    throw new Error('landing: --target requires at least one unlanded plain migration');
+  }
+  const oldVersions = new Set();
+  for (const { path, version } of additions) {
+    if (oldVersions.has(version)) throw new Error(`migration slots: ambiguous draft version ${version} at ${path}`);
+    oldVersions.add(version);
+  }
+  if (target <= requiredFloor) {
+    throw new Error(`landing: --target ${target} must be strictly later than ${requiredFloor}`);
+  }
+  const occupied = new Set(
+    [...mainMigrationPaths, ...branchMigrationPaths, ...prAddedPaths].flatMap(path => {
+      const lower = path.toLowerCase();
+      return lower.startsWith(MIGRATION_RAILS[0])
+        ? [lower, `packages/platform/sql/${lower.slice(MIGRATION_RAILS[0].length)}`]
+        : [lower];
+    }),
+  );
+  const collides = (root, slot, name) => {
+    const candidate = `${root}${slot}_${name}`.toLowerCase();
+    if (occupied.has(candidate)) return true;
+    return root === MIGRATION_RAILS[0] && occupied.has(`packages/platform/sql/${slot}_${name}`.toLowerCase());
+  };
+  const first = additions[0];
+  if (collides(first.root, target, first.name)) {
+    throw new Error(`landing: --target ${target} collides with existing path or mirror for ${first.path}`);
+  }
+  const used = new Set([...mainSlots, ...branchAndOriginalSlots]);
+  let bound = target;
+  const changes = additions.map(({ path, root, name }, index) => {
+    let slot;
+    if (index === 0) {
+      slot = target;
+    } else {
+      slot = nextFreeMigrationSlot(bound);
+      while (used.has(slot) || collides(root, slot, name)) {
+        slot = nextFreeMigrationSlot(slot);
+      }
+    }
+    bound = slot;
+    used.add(slot);
+    return { path, target: `${root}${slot}_${name}` };
+  });
+  return { maxMainSlot, nextFreeSlot: target, changes };
 }
 
 export function assertAppendOnlyLandingSlots(prAddedPaths, mainMigrationPaths) {
@@ -506,8 +623,8 @@ export function applyMigrationReslot(cwd, changes, moveFiles = true, remapPaths 
   }
 }
 
-export async function landingMerge(cwd = process.cwd(), { runCommand, reSlot = false } = {}) {
-  return runLanding(cwd, runCommand, {}, reSlot);
+export async function landingMerge(cwd = process.cwd(), { runCommand, reSlot = false, verify = false, target } = {}) {
+  return runLanding(cwd, runCommand, {}, reSlot, verify, target);
 }
 
 export async function finalizeLanding(cwd, { head, main, base, ref, moves, checkpoint, guard, trackOwned, mergePaths, verifyIndex, sourceBytes, runCommand, bystanders, captureBystanders }) {
@@ -517,7 +634,7 @@ export async function finalizeLanding(cwd, { head, main, base, ref, moves, check
   return finalizationEnvironment.run(carrierEnv, async () => {
     const mergeState = await landingPreflight(cwd);
     const run = runCommand ?? ((command, args, options) => execFileSync(command, args, {
-      cwd, stdio: 'inherit', timeout: 900000, env: carrierEnv, ...options,
+      cwd, stdio: ['ignore', 'inherit', 'inherit'], timeout: 900000, env: carrierEnv, ...options,
     }));
     const slotChanges = moves.filter(({ sourcePath, targetPath }) => sourcePath !== targetPath)
       .map(({ sourcePath, targetPath }) => ({ path: sourcePath, target: targetPath }));
@@ -529,7 +646,13 @@ export async function finalizeLanding(cwd, { head, main, base, ref, moves, check
   });
 }
 
-async function runLanding(cwd, runCommand, diagnostics, reSlot) {
+async function runLanding(cwd, runCommand, diagnostics, reSlot, verify = false, target = undefined) {
+  if (target !== undefined) {
+    if (!reSlot) throw new Error('landing: --target requires --re-slot');
+    if (typeof target !== 'string' || !isUtcMigrationSlot(target)) {
+      throw new Error(`landing: --target must be a valid 14-digit UTC slot (YYYYMMDDHHMMSS): ${String(target)}`);
+    }
+  }
   const mergeState = await landingPreflight(cwd);
   for (const key of ['user.name', 'user.email']) {
     let configured;
@@ -544,22 +667,30 @@ async function runLanding(cwd, runCommand, diagnostics, reSlot) {
   const prAdded = pathsFrom(await git(cwd, 'diff', '--name-only', '--diff-filter=A', '--no-renames', '-z', base, head));
   let slotChanges = [];
   let mainMigrations = [];
+  let netAdded = [];
   if (prAdded.some(path => MIGRATION_RAILS.some(rail => path.startsWith(rail)))) {
     // Skip migrations already present byte-for-byte identically on origin/main (stacked PRs whose predecessor squash-merged).
-    const differingFromMain = new Set(pathsFrom(await git(cwd, 'diff', '--name-only', '--no-renames', '-z', main, head, '--', 'db/platform/migrations', 'supabase/migrations')));
-    const netAdded = prAdded.filter(path => differingFromMain.has(path));
-    if (netAdded.length > 0) {
-      mainMigrations = pathsFrom(await git(cwd, 'ls-tree', '-r', '--name-only', '-z', main, '--', 'db/platform/migrations', 'supabase/migrations'));
-      const plan = landingSlotPlan(netAdded, mainMigrations);
-      if (plan.changes.length && !reSlot) assertAppendOnlyLandingSlots(netAdded, mainMigrations);
-      slotChanges = plan.changes;
-      if (slotChanges.length) await assertNoAuthoredSlotReferences(cwd, base, head, slotChanges);
-    }
+    const differingFromMain = new Set(pathsFrom(await git(cwd, 'diff', '--name-only', '--no-renames', '-z', main, head, '--', ...MIGRATION_RAILS)));
+    netAdded = prAdded.filter(path => differingFromMain.has(path));
+  }
+  if (target !== undefined && netAdded.length === 0) {
+    throw new Error('landing: --target requires at least one unlanded plain migration');
+  }
+  if (netAdded.length > 0) {
+    mainMigrations = pathsFrom(await git(cwd, 'ls-tree', '-r', '--name-only', '-z', main, '--', ...MIGRATION_RAILS));
+    const branchMigrations = pathsFrom(await git(cwd, 'ls-tree', '-r', '--name-only', '-z', head, '--', ...MIGRATION_RAILS));
+    const plan = landingSlotPlan(netAdded, mainMigrations, { target, branchMigrationPaths: branchMigrations });
+    if (plan.changes.length && !reSlot) assertAppendOnlyLandingSlots(netAdded, mainMigrations);
+    slotChanges = plan.changes;
+    if (slotChanges.length) await assertNoAuthoredSlotReferences(cwd, base, head, slotChanges);
   }
   const carrierEnv = { ...processEnvironment, ...carrierLocale };
-  const run = runCommand ?? ((command, args, options) => execFileSync(command, args, { cwd, stdio: 'inherit', timeout: 900000, ...options }));
+  const run = runCommand ?? ((command, args, options) => execFileSync(command, args, { cwd, stdio: ['ignore', 'inherit', 'inherit'], timeout: 900000, ...options }));
   checkLandingToolchain(run, carrierEnv);
-  return mergeWithRollback(cwd, { head, main, base, run, carrierEnv, diagnostics, slotChanges, mainMigrations, ...mergeState });
+  const landed = await mergeWithRollback(cwd, { head, main, base, run, carrierEnv, diagnostics, slotChanges, mainMigrations, ...mergeState });
+  if (!verify) return landed;
+  verifyMergedLanding(cwd, run, carrierEnv, landed.head);
+  return { ...landed, verified: true };
 }
 
 async function reconcileReslotMirror(cwd, { mirror, targetMirror, head, main, collision, writes, stagedReslot }) {
@@ -635,11 +766,18 @@ async function landMergedCheckout(cwd, { head, main, base, run, carrierEnv, diag
     refuseAuthoredConflicts(registryConflicts);
   }
   const readUnion = async path => registryUnion(path, await read(base, path), reslottedHead.get(path) ?? await read(head, path), await read(main, path));
-  // A refused shard-weights union stays an authored conflict: a branch edit of a base weight changes its timeout.
-  const weightsUnion = registryConflicts.includes(SHARD_WEIGHTS_PATH) ? await readUnion(SHARD_WEIGHTS_PATH).catch(error => {
-    if (!error.message.startsWith('registry: ')) throw error;
-    refuseAuthoredConflicts([SHARD_WEIGHTS_PATH]);
-  }) : undefined;
+  // A refused shard-weights or PostgreSQL-closures union stays an authored conflict.
+  const preUnioned = new Map();
+  const refusedRegistries = [];
+  for (const path of [SHARD_WEIGHTS_PATH, PG_SUITE_CLOSURES_PATH]) {
+    if (!registryConflicts.includes(path)) continue;
+    try { preUnioned.set(path, await readUnion(path)); }
+    catch (error) {
+      if (!error.message.startsWith('registry: ')) throw error;
+      refusedRegistries.push(path);
+    }
+  }
+  refuseAuthoredConflicts(refusedRegistries);
   const index = await trackedIndex(cwd);
   const legacyConflict = path => [...REGISTRY_PATHS, ...MIGRATION_REGISTRIES, INVENTORY_PATH].includes(path) ||
     (generatedCarrier(path) && !path.endsWith('.sql') && !/^packages\/[^/]+\/api\/[^/]+\.api\.md$/u.test(path));
@@ -655,12 +793,12 @@ async function landMergedCheckout(cwd, { head, main, base, run, carrierEnv, diag
   const mergedModule = path => JSON.stringify(pathToFileURL(resolve(cwd, path)).href);
   const generators = mergedModule('scripts/agent-review-generators.mjs');
   // Load the merged owners in a fresh process, including the early authored-conflict check.
-  const runGenerators = (script, input = '') => {
+  const runGenerators = (script, args = []) => {
     try {
       execFileSync(process.execPath, ['--input-type=module', '-e', `import { readFileSync } from 'node:fs';
         const owners = await import(${generators});
-        try { ${script} } catch (error) { console.error(error.message); process.exitCode = 1; }`],
-      { cwd, input, encoding: 'utf8', stdio: ['pipe', 'inherit', 'pipe'], timeout: 900000, env: carrierEnv });
+        try { ${script} } catch (error) { console.error(error.message); process.exitCode = 1; }`, ...args],
+      { cwd, encoding: 'utf8', stdio: ['ignore', 'inherit', 'pipe'], timeout: 900000, env: carrierEnv });
     } catch (error) { throw new Error(error.stderr?.trim() || error.message, { cause: error }); }
   };
   const prPaths = pathsFrom(await git(cwd, 'diff', '--name-only', '--no-renames', '-z', base, head));
@@ -682,7 +820,7 @@ async function landMergedCheckout(cwd, { head, main, base, run, carrierEnv, diag
   if (conflicts.includes(MATURITY_REFERENCE)) await guarded({}, () => checkLandingMaturityReference(runGenerators));
   for (const path of new Set([...registryConflicts, ...(reslotsCatalogue ? [PUBLICATION_CATALOGUE] : [])])) {
     writes.paths.add(path);
-    const contents = path === PUBLICATION_CATALOGUE ? catalogueUnion : path === SHARD_WEIGHTS_PATH ? weightsUnion : await readUnion(path);
+    const contents = path === PUBLICATION_CATALOGUE ? catalogueUnion : preUnioned.has(path) ? preUnioned.get(path) : await readUnion(path);
     await guarded({ files: [path], index: [path] }, async () => {
       writeFileSync(resolve(cwd, path), contents);
       await git(cwd, 'add', '--', path);
@@ -793,8 +931,18 @@ async function landMergedCheckout(cwd, { head, main, base, run, carrierEnv, diag
   const generated = pathsFrom(await git(cwd, 'ls-files', '--others', '--exclude-standard', '-z'))
     .filter(path => generatedCarrier(path) || outputs.includes(path));
   const paths = [...new Set([...tracked, ...generated])];
-  await guarded({ files: [...packageOutputs, PUBLICATION_CATALOGUE, 'docs/platform/SOURCE_MAP.md', SQL_REFERENCE] }, () =>
-    runGenerators("owners.runLandingGenerators(process.cwd(), readFileSync(0, 'utf8').split('\\0').filter(Boolean));", paths.join('\0')));
+  await guarded({ files: [...packageOutputs, PUBLICATION_CATALOGUE, 'docs/platform/SOURCE_MAP.md', SQL_REFERENCE] }, async () => {
+    // A synchronous pipe can stall on this checkout-sized input. Pass the exact path list through a private file.
+    const gitDir = (await git(cwd, 'rev-parse', '--absolute-git-dir')).replace(/\n$/u, '');
+    const directory = mkdtempSync(resolve(gitDir, 'landing-paths-'));
+    try {
+      const pathList = resolve(directory, 'paths');
+      writeFileSync(pathList, paths.join('\0'), { mode: 0o600 });
+      runGenerators("owners.runLandingGenerators(process.cwd(), readFileSync(process.argv[1], 'utf8').split('\\0').filter(Boolean));", [pathList]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
   const staged = [...new Set([...MIGRATION_REGISTRIES, INVENTORY_PATH, ...paths.filter(generatedCarrier), ...outputs])];
   await guarded({ index: staged }, () => git(cwd, '--literal-pathspecs', 'add', '--', ...staged));
   if ((await git(cwd, 'diff', '--name-only', '--diff-filter=U')).trim()) throw new LandingConflict('landing: unresolved conflicts remain');

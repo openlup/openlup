@@ -40,9 +40,12 @@ it("exposes checkout compensation only through the server entry", () => {
 });
 
 it("exposes native quote composition only through the server entry", async () => {
-  expect(server.createDbBackedCommerceQuotePortV2).toBeTypeOf("function");
-  expect(commerce).not.toHaveProperty("createDbBackedCommerceQuotePortV2");
-  expect(await import("@openlup/platform/commerce/contracts")).not.toHaveProperty("createDbBackedCommerceQuotePortV2");
+  const contracts = await import("@openlup/platform/commerce/contracts");
+  for (const name of ["createDbBackedCommerceQuotePortV2", "readPublishedSkuTaxAssignments"] as const) {
+    expect(server[name]).toBeTypeOf("function");
+    expect(commerce).not.toHaveProperty(name);
+    expect(contracts).not.toHaveProperty(name);
+  }
 });
 
 it("exposes the checkout engine only through the server entry", () => {
@@ -69,6 +72,26 @@ it("exposes exactly the seven pricing browser symbols with their original identi
   expect(browser.resolvedAcquisitionTermsSchema).toBe(acquisition.resolvedAcquisitionTermsSchema);
   expect(browser.deriveSubscriptionUnitPrice).toBe(subscription.deriveSubscriptionUnitPrice);
   expect(browser.shippingTermsSchema).toBe(shipping.shippingTermsSchema);
+});
+
+it("keeps the structural money schemas on the pricing server entry", async () => {
+  const pricing = await import("../../src/pricing/index.js");
+  const owner = await import("../../src/pricing/quoteMoneyValidationV2.js");
+  const browser = await import("../../src/pricing/browser/index.js");
+  const contracts = await import("../../src/pricing/contracts/index.js");
+  const schemas = {
+    commerceMoneyV2CurrencySchema: owner.currency, commerceMoneyV2DeliveryBucketSchema: owner.bucket,
+    commerceMoneyV2DigestSchema: owner.digest, commerceMoneyV2FactsSchema: owner.factsShape,
+    commerceMoneyV2FeeLineSchema: owner.feeLine, commerceMoneyV2LineSchema: owner.line,
+    commerceMoneyV2MinorSchema: owner.minor, commerceMoneyV2PriceSchema: owner.price,
+    commerceMoneyV2PromotionEngineSchema: owner.engine, commerceMoneyV2ReferenceSchema: owner.ref,
+    commerceMoneyV2TaxEvidenceShape: owner.evidence, commerceMoneyV2UuidSchema: owner.uuid,
+  } as const;
+  for (const [name, schema] of Object.entries(schemas)) {
+    expect(pricing[name as keyof typeof schemas]).toBe(schema);
+    expect(browser).not.toHaveProperty(name);
+    expect(contracts).not.toHaveProperty(name);
+  }
 });
 
 it("admits exactly the built pricing browser closure without its server root", async () => {

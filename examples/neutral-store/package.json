@@ -14,6 +14,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test",
     "test:browser": "playwright test",
+    "proof:postgres": "./lifecycle proof postgres",
     "settings": "openlup settings --app ./owned/settings-host.ts",
     "catalogue:check:source": "openlup catalogue project --trusted-packs ./owned/catalogue.ts --json",
     "catalogue:apply": "./lifecycle catalogue apply",

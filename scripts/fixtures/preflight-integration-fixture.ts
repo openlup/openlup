@@ -1,7 +1,7 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expect } from "vitest";
 
 import { carrierLocale } from "../agent-review-landing.mjs";
@@ -17,11 +17,17 @@ export function createPreflightIntegrationFixture() {
   let root = "";
   let fork = "";
 
-  const options = () => ({ cwd: root, env, encoding: "utf8" as const, timeout: 180000, maxBuffer: 16 * 1024 * 1024 });
+  const options = (): ExecFileSyncOptionsWithStringEncoding => ({
+    cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+    timeout: 180000, maxBuffer: 16 * 1024 * 1024,
+  });
   const run = (bin: string, ...args: string[]) => execFileSync(bin, args, options()).trim();
   const git = (...args: string[]) => run("git", ...args);
   const path = (file: string) => join(root, file);
-  const put = (file: string, bytes: string) => writeFileSync(path(file), bytes);
+  const put = (file: string, bytes: string) => {
+    mkdirSync(dirname(path(file)), { recursive: true });
+    writeFileSync(path(file), bytes);
+  };
   const get = (file: string) => readFileSync(path(file), "utf8");
   const commit = (message: string) => {
     git("add", "-A");
@@ -32,9 +38,11 @@ export function createPreflightIntegrationFixture() {
   function setup() {
     directory = mkdtempSync(join(tmpdir(), "openlup-fast-preflight-"));
     root = join(directory, "fixture");
-    execFileSync("git", ["clone", "--shared", "--no-hardlinks", "-q", source, root], { env, timeout: 30000 });
+    execFileSync("git", ["clone", "--shared", "--no-hardlinks", "-q", source, root], { env, stdio: ["ignore", "pipe", "pipe"], timeout: 30000 });
+    git("checkout", "-q", "--detach");
     for (const file of [
       "scripts/preflight.ts",
+      "scripts/local-toolchain.mjs",
       "scripts/settings-candidate-guard.ts",
       "scripts/agent-review-landing.mjs",
       ...["core", "outbox", "platform"].map(pkg => `packages/${pkg}/scripts/api-contract.ts`),
@@ -138,4 +146,28 @@ export function verifyStaleApiReportRepair(fixture: PreflightIntegrationFixture,
   fixture.run(process.execPath, "packages/platform/scripts/api-contract.ts", "--update");
   fixture.commit("Regenerate the API report");
   fixture.fast(`API repaired (${cache})`, []);
+}
+
+export function verifyStaleSettingsRepair(fixture: PreflightIntegrationFixture, cache: "warm-seeded" | "cold", warm: boolean) {
+  fixture.reset(warm);
+  const dataPath = "packages/platform/src/inventory/settings-data.json";
+  const entries: { kind: string }[] = JSON.parse(fixture.get(dataPath));
+  fixture.put(
+    dataPath,
+    JSON.stringify([
+      ...entries,
+      { ...entries.find(entry => entry.kind === "invariant"), key: "inventory.fixtureFreshness", goal: "Describe the freshness fixture." },
+    ], null, 2) + "\n",
+  );
+  fixture.put("packages/platform/changes/fixture-freshness.md", "- Exercise the settings catalogue owner.\n");
+  fixture.commit("Add the fixture setting with its original catalogue");
+  fixture.fast(
+    `settings stale (${cache})`,
+    ["settings-catalogue"],
+    "settings-catalogue: FAIL packages/platform/settings-catalog.json is stale",
+    "node scripts/settings-catalogue.ts --write",
+  );
+  fixture.run(process.execPath, "scripts/settings-catalogue.ts", "--write");
+  fixture.commit("Regenerate the settings carriers");
+  fixture.fast(`settings repaired (${cache})`, []);
 }

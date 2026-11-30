@@ -1,0 +1,1 @@
+- The reader guide adds generated reference pages for storefront scenarios, the storefront verdict with each finding code's cause, fix and part at fault, and storefront capabilities.

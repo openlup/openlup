@@ -29,13 +29,23 @@
       "anchor": "#pull-requests"
     },
     {
+      "id": "contributor-skills",
+      "when": "Loadable contributor delivery and review procedures",
+      "paths": [
+        ".agents/skills/**",
+        ".claude/skills/**"
+      ],
+      "doc": "CONTRIBUTING.md",
+      "anchor": "#deliver-a-change"
+    },
+    {
       "id": "public-checks",
       "when": "Hosted execution ownership and the checks contributors must run",
       "paths": [
         ".github/workflows/**"
       ],
-      "doc": "CONTRIBUTING.md",
-      "anchor": "#contribution-checks"
+      "doc": "docs/platform/contributing/ci-checks.md",
+      "anchor": "#required-and-raw-checks"
     },
     {
       "id": "documentation",
@@ -194,8 +204,8 @@
         "packages/**/package-lock.json",
         "packages/*/changes/*.md"
       ],
-      "doc": "CONTRIBUTING.md",
-      "anchor": "#contribution-checks"
+      "doc": "docs/platform/contributing/package-checks.md",
+      "anchor": "#package-policy-and-release-checks"
     },
     {
       "id": "core",
@@ -210,6 +220,8 @@
         "packages/core/test/**",
         "packages/core/smoke/**",
         "packages/core/package-lock.json",
+        "packages/core/meta/release-index.json",
+        "packages/core/skills/**",
         "packages/core/release-gates.json",
         "packages/core/repository-policy.json",
         "packages/core/vitest.config.ts",
@@ -225,7 +237,8 @@
       "paths": [
         "packages/core/src/agent-context-cli.ts",
         "packages/core/src/agent-context-mcp.ts",
-        "packages/core/src/openlup-context.js"
+        "packages/core/src/openlup-context.js",
+        "packages/core/src/upgrade-impact.ts"
       ],
       "doc": "packages/core/README.md",
       "anchor": "#agent-context-lookup"
@@ -273,8 +286,8 @@
         "tests/**",
         "src/test/**"
       ],
-      "doc": "CONTRIBUTING.md",
-      "anchor": "#contribution-checks"
+      "doc": "docs/platform/contributing/testing.md",
+      "anchor": "#test-scope-and-diagnostics"
     },
     {
       "id": "assets",
@@ -638,7 +651,7 @@
         "packages/platform/test/company-identity/**",
         "packages/platform/api/company-identity*.api.md"
       ],
-      "doc": "packages/platform/README.md",
+      "doc": "docs/platform/PLATFORM_PACKAGE_REFERENCE.md",
       "anchor": "#company-identity"
     },
     {
@@ -649,7 +662,7 @@
         "packages/platform/test/tax/**",
         "packages/platform/api/tax*.api.md"
       ],
-      "doc": "packages/platform/README.md",
+      "doc": "docs/platform/PLATFORM_PACKAGE_REFERENCE.md",
       "anchor": "#tax-calculation"
     },
     {
@@ -660,7 +673,7 @@
         "packages/platform/test/market-packs/**",
         "packages/platform/api/market-packs.api.md"
       ],
-      "doc": "packages/platform/README.md",
+      "doc": "docs/platform/PLATFORM_PACKAGE_REFERENCE.md",
       "anchor": "#market-packs"
     },
     {
@@ -678,7 +691,7 @@
       "paths": [
         "packages/platform/src/payments/**"
       ],
-      "doc": "packages/platform/README.md",
+      "doc": "docs/platform/PLATFORM_PACKAGE_REFERENCE.md",
       "anchor": "#payments-prepared-attempts"
     },
     {
@@ -1026,7 +1039,7 @@
       "paths": [
         "packages/platform/src/catalog/**"
       ],
-      "doc": "packages/platform/README.md",
+      "doc": "docs/platform/PLATFORM_PACKAGE_REFERENCE.md",
       "anchor": "#catalog"
     },
     {
@@ -1045,7 +1058,7 @@
       "paths": [
         "packages/platform/src/commerce/**"
       ],
-      "doc": "packages/platform/README.md",
+      "doc": "docs/platform/PLATFORM_PACKAGE_REFERENCE.md",
       "anchor": "#commerce-contracts"
     },
     {
@@ -1054,7 +1067,7 @@
       "paths": [
         "packages/platform/src/communications/**"
       ],
-      "doc": "packages/platform/README.md",
+      "doc": "docs/platform/PLATFORM_PACKAGE_REFERENCE.md",
       "anchor": "#communications-import"
     },
     {
@@ -1116,28 +1129,30 @@
         "packages/platform/test/storefront/**",
         "packages/platform/api/storefront*.api.md"
       ],
-      "doc": "packages/platform/README.md",
+      "doc": "docs/platform/PLATFORM_PACKAGE_REFERENCE.md",
       "anchor": "#storefront-continuation-contracts"
     },
     {
       "id": "platform-storefront-verification",
-      "when": "Storefront verdict and proof-file contracts and the client-build digest",
+      "when": "Storefront verdict and proof-file contracts, the verdict field walker, the client-build digest and the storefront capability list",
       "paths": [
         "packages/platform/src/lifecycle/storefront*.ts",
-        "packages/platform/test/lifecycle/storefront*.test.ts"
+        "packages/platform/test/lifecycle/storefront*.test.ts",
+        "packages/platform/scripts/storefront-verdict-fields.ts"
       ],
-      "doc": "packages/platform/README.md",
+      "doc": "docs/platform/PLATFORM_PACKAGE_REFERENCE.md",
       "anchor": "#storefront-verdict-and-proof-file-contracts"
     },
     {
       "id": "platform-storefront-testing",
-      "when": "The storefront test-support entry: scenario, adapter, observer and page-handle contracts, the page handle and the verdict serializer",
+      "when": "The storefront test-support entry: scenario, adapter, observer and page-handle contracts, the page handle, the verdict serializer and the generated storefront reference pages",
       "paths": [
         "packages/platform/src/storefront/testing/**",
         "packages/platform/test/storefront/testing/**",
+        "packages/platform/scripts/storefront-reference.ts",
         "packages/platform/api/storefront-testing.api.md"
       ],
-      "doc": "packages/platform/README.md",
+      "doc": "docs/platform/PLATFORM_PACKAGE_REFERENCE.md",
       "anchor": "#storefront-test-support-entry"
     },
     {
@@ -1155,7 +1170,7 @@
       "paths": [
         "packages/platform/src/inventory/**"
       ],
-      "doc": "packages/platform/README.md",
+      "doc": "docs/platform/PLATFORM_PACKAGE_REFERENCE.md",
       "anchor": "#inventory"
     },
     {
@@ -1201,7 +1216,7 @@
       "paths": [
         "packages/platform/src/pricing/**"
       ],
-      "doc": "packages/platform/README.md",
+      "doc": "docs/platform/PLATFORM_PACKAGE_REFERENCE.md",
       "anchor": "#pricing"
     },
     {
@@ -1210,7 +1225,7 @@
       "paths": [
         "packages/platform/src/promotions/**"
       ],
-      "doc": "packages/platform/README.md",
+      "doc": "docs/platform/PLATFORM_PACKAGE_REFERENCE.md",
       "anchor": "#promotions"
     },
     {
@@ -1219,7 +1234,7 @@
       "paths": [
         "packages/platform/src/shipping/**"
       ],
-      "doc": "packages/platform/README.md",
+      "doc": "docs/platform/PLATFORM_PACKAGE_REFERENCE.md",
       "anchor": "#shipping"
     },
     {
@@ -1256,8 +1271,8 @@
       "paths": [
         "packages/core/src/testing.ts"
       ],
-      "doc": "packages/core/README.md",
-      "anchor": "#local-verification-from-source"
+      "doc": "docs/platform/DEVELOPMENT_AND_RELEASE.md",
+      "anchor": "#core-local-verification-from-source"
     },
     {
       "id": "ui-package",
@@ -1407,7 +1422,7 @@
         "packages/platform/api/channels-contracts.api.md",
         "packages/platform/api/channels-server.api.md"
       ],
-      "doc": "packages/platform/README.md",
+      "doc": "docs/platform/PLATFORM_PACKAGE_REFERENCE.md",
       "anchor": "#channels"
     },
     {
@@ -1434,9 +1449,12 @@
     },
     {
       "id": "distribution-starter-inputs",
-      "when": "Immutable per-tag released-starter manifest and registry lock inputs",
+      "when": "Append-only per-tag starter carriers: managed-file snapshot, released manifest and registry lock; their encoder, check and guard",
       "paths": [
-        "examples/neutral-store/release-inputs/**"
+        "examples/neutral-store/release-inputs/**",
+        "scripts/packages/starter-carrier.ts",
+        "scripts/packages/starter-carrier.test.ts",
+        "scripts/packages/starter-snapshot.ts"
       ],
       "doc": "docs/platform/DISTRIBUTION_EVIDENCE.md",
       "anchor": "#released-starter-inputs"

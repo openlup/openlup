@@ -48,11 +48,43 @@ retain the exact `manifest.json` and `package-lock.json` bytes from
 `prepareReleasedStarter` in the [existing qualification producer](../../scripts/packages/exact-set-qualification.mjs).
 They are public source files delivered by ordinary contributions, not release
 assets: the [package publisher](../../scripts/packages/package-release.ts)
-requires immutable, assetless releases. Preserve every historical pair unchanged;
+requires immutable, assetless releases. Preserve every committed carrier file unchanged;
 add a new directory for another tag. The [historical 0.43.0 starter recipe](../../packages/core/docs/guide/how-to/build/customize-the-starter.md#prepare-the-application)
 selects input commit `87dadb251b27b72a18718b08ac39951dd4f1fdd0` separately
 from the released source commit. Fetch both inputs from that exact commit,
 never from a moving branch or an independently resolved replacement lock.
+
+Each directory `examples/neutral-store/release-inputs/openlup-core-v<version>/`
+is a starter carrier. It holds `snapshot.json` and, when they were retained,
+the released `manifest.json` and `package-lock.json`:
+
+- **Snapshot.** `{"version", "files"}`: the exact UTF-8 bytes of every managed,
+  not generated starter path, produced by that tag's own `extract.mjs` in
+  released mode from a `git -c core.autocrlf=false archive` of the tag. It
+  holds no schema range and no producer data. The snapshots of 0.43.0, 1.1.0,
+  1.2.0, 1.3.0 and 1.4.0 were backfilled; only 0.43.0 also retains its pair.
+  Produce one with
+  `node --experimental-strip-types scripts/packages/starter-carrier.ts snapshot --tag openlup-core-v<version> --out <file>`,
+  or with `--tree <dir> --manifest <file> --lockfile <file>` from a clean
+  release-preparation tree. Without a retained pair, `--tag` resolves a
+  registry lock for that one extraction and discards it.
+- **Check.** `starter-carrier.ts check` admits a directory: its name and
+  version, its regular files, the canonical snapshot encoding, a `files` set
+  equal to the managed-minus-generated paths of the snapshot's own
+  `ownership.json`, and a `sourceOnly` row for every file. The publication
+  policy check runs it on every carrier directory.
+- **Append-only guard.** `oss-published-tree-check.ts --policy` compares
+  `release-inputs/` with the policy comparison base. An existing file never
+  changes and is never deleted. Only two additions are allowed: the manifest
+  and lock together, to a directory that holds neither, and `snapshot.json`, to
+  a directory that holds none. A new directory is additions under the same rule.
+- **Trust root.** The manifest binds the source revision and each package's
+  SHA-512 integrity, and `npm ci` verifies the lock. A pair added after
+  publication is admitted by extracting the fetched tag from it with the tag's
+  own extractor, running `npm ci` and comparing the managed files with the
+  committed snapshot. Hosted CI regenerates every committed snapshot from its
+  tag with `starter-carrier.ts verify-committed` when a carrier or the carrier
+  tooling changes.
 
 The [0.43.0 manifest](../../examples/neutral-store/release-inputs/openlup-core-v0.43.0/manifest.json)
 and [lock](../../examples/neutral-store/release-inputs/openlup-core-v0.43.0/package-lock.json)

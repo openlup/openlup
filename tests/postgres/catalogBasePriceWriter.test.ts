@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseError, Pool, type PoolClient } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { canonicalCatalogPriceSetupCommand, createPostgresCatalogPriceSetupStore } from "@openlup/platform/pricing";
+import { canonicalCatalogPriceSetupCommand, createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore } from "@openlup/platform/pricing";
 import { createPostgresSandboxPaymentSimulator } from "@openlup/platform/payments";
 import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
 import { createPostgresPurchaseRenewalWriter, createPostgresRenewalStore, createNativeRenewalCodec, createPostgresPackageEditReadPort } from "@openlup/platform/subscriptions";
@@ -1407,3 +1407,115 @@ it("replays the original v1 bytes after writer upgrade and refuses a fresh v1 ed
     await db.query("COMMIT");
   } finally { await db.query("ROLLBACK"); db.release(); }
 });
+
+it("refuses exclusive preview through SQL, store and handler before gate or trial writes", async () => {
+  const container = await runPostgresContainer({ name: `exclusive-preview-${process.pid}`, password: randomUUID() });
+  containers.push(container);
+  if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error("Exclusive preview requires PostgreSQL");
+  const pool = new Pool({ connectionString: container.connectionString });
+  pools.push(pool);
+  for (const { file } of [manifest.baseline, ...manifest.forward]) {
+    await pool.query(readFileSync(file, "utf8"));
+    if (file.endsWith("_catalog_price_readiness_v2.sql")) break;
+  }
+  const sku = randomUUID(), exclusive = randomUUID(), gross = randomUUID(), missing = randomUUID();
+  await pool.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,'preview@example.invalid')", [actor]);
+  await pool.query("INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at) VALUES ($1,'admin','active','legacy',statement_timestamp())", [actor]);
+  await pool.query("INSERT INTO public.catalog_products(id,slug,name) VALUES($1,'exclusive-preview','Article');", [sku]);
+  await pool.query("INSERT INTO public.catalog_skus(id,product_id,sku,title) VALUES($1,$1,'PREVIEW','Article')", [sku]);
+  await pool.query(`INSERT INTO public.price_lists(id,name,region_code,currency,valid_from,amount_basis)
+    VALUES($1,'Exclusive','ZZ','XXX',statement_timestamp()-interval '2 hours','tax_exclusive'),
+    ($2,'Gross','ZZ','XXX',statement_timestamp()-interval '1 hour','tax_inclusive')`, [exclusive, gross]);
+  await pool.query(`INSERT INTO public.price_entries(price_list_id,variant_id,mode,unit_price_minor,amount_kind,valid_from)
+    VALUES($1,$3,'one_time',1000,'net',statement_timestamp()+interval '1 hour'),
+      ($2,$3,'one_time',1000,'gross',statement_timestamp()-interval '1 hour')`, [exclusive, gross, sku]);
+  await pool.query(`INSERT INTO public.commerce_settings(key,value_text) VALUES('settlement_region','ZZ'),('settlement_currency','XXX')
+    ON CONFLICT(key) DO UPDATE SET value_text=excluded.value_text`);
+  await rpc(pool, "commerce_capture_offer_policy_v2_legacy_baseline");
+  await pool.query(`CREATE SEQUENCE public.preview_updates MINVALUE 0 START 0;
+    CREATE SEQUENCE public.preview_inserts MINVALUE 0 START 0;
+    SELECT nextval('public.preview_updates'),nextval('public.preview_inserts');
+    CREATE FUNCTION public.preview_statement_probe() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN PERFORM nextval(TG_ARGV[0]::regclass); RETURN NULL; END $$;
+    CREATE TRIGGER preview_updates BEFORE UPDATE ON public.price_entries FOR EACH STATEMENT
+      EXECUTE FUNCTION public.preview_statement_probe('public.preview_updates');
+    CREATE TRIGGER preview_inserts BEFORE INSERT ON public.price_entries FOR EACH STATEMENT
+      EXECUTE FUNCTION public.preview_statement_probe('public.preview_inserts')`);
+  const probe = async () => (await pool.query(`SELECT (SELECT last_value FROM public.preview_updates) AS updates,
+    (SELECT last_value FROM public.preview_inserts) AS inserts`)).rows[0];
+  const before = await priceSnapshot(pool);
+  const db = await pool.connect();
+  try {
+    await db.query("BEGIN");
+    const gate = "public.commerce_offer_policy_v2_readiness()";
+    const original = (await db.query("SELECT pg_get_functiondef($1::regprocedure) AS definition", [gate])).rows[0].definition;
+    await db.query(original.replace(/AS \$function\$[\s\S]+\$function\$/u, "AS $function$ BEGIN RAISE EXCEPTION 'unexpected preview gate'; END; $function$"));
+    await db.query("SET LOCAL ROLE authenticated");
+    const execute = (id: string, list: string, proposed: number | null = null) => rpc(db, "catalog_price_setup_preview", [id, list, proposed]);
+    const store = createPostgresCatalogPriceSetupStore(db);
+    const handler = createCatalogPriceSetupHandler({ store, authorizeOperator: async () => ({ actorId: actor }) });
+    const query = { variantId: sku, priceListId: exclusive };
+    const check = async (work: () => Promise<void>) => {
+      await db.query("SAVEPOINT preview_case");
+      try { await work(); } finally { await db.query("ROLLBACK TO SAVEPOINT preview_case; RELEASE SAVEPOINT preview_case"); }
+    };
+    const refused = (reason: string) => ({ outcome: "validation_issue", reason });
+    const basis = refused("catalog_price_setup_basis_mismatch");
+    await check(async () => {
+      await expect(execute(missing, missing, 0)).rejects.toMatchObject({ code: "42501", message: "catalog_price_setup_operator_required" });
+    });
+    await check(async () => {
+      expect(await store.preview(query)).toEqual({ outcome: "unauthorized", reason: "operator_required" });
+    });
+    await session(db);
+    expect(await execute(missing, missing, 0)).toEqual(refused("unit_price_invalid"));
+    expect(await execute(missing, missing, 1)).toEqual(refused("sku_not_found"));
+    for (const unitPriceMinor of [undefined, 1200]) {
+      const input = unitPriceMinor === undefined ? query : { ...query, unitPriceMinor };
+      expect(await execute(sku, exclusive, unitPriceMinor)).toEqual(basis);
+      expect(await store.preview(input)).toEqual(basis);
+      expect(await handler.preview(input, null)).toEqual(basis);
+    }
+    await expect(execute(sku, gross, 1200)).rejects.toMatchObject({ message: "unexpected preview gate" });
+    await db.query("ROLLBACK");
+    await db.query("BEGIN");
+    await session(db);
+    await check(async () => {
+      await db.query("UPDATE public.catalog_skus SET status='archived' WHERE id=$1", [sku]);
+      await db.query("UPDATE public.price_lists SET status='archived' WHERE id=$1", [exclusive]);
+      await db.query("SET LOCAL ROLE authenticated");
+      expect(await execute(sku, missing, 1)).toEqual(refused("price_list_not_found"));
+      expect(await execute(sku, exclusive, 1)).toEqual(refused("sku_archived"));
+      expect(await execute(sku, exclusive)).toEqual(basis);
+    });
+    await check(async () => {
+      await db.query("UPDATE public.price_lists SET status='archived' WHERE id=$1", [exclusive]);
+      await db.query("SET LOCAL ROLE authenticated");
+      expect(await execute(sku, exclusive, 1)).toEqual(refused("price_list_not_active"));
+    });
+    await db.query("SAVEPOINT settlement");
+    await db.query("UPDATE public.commerce_settings SET value_text=NULL WHERE key='settlement_currency'");
+    await db.query("SET LOCAL ROLE authenticated");
+    expect(await execute(sku, exclusive)).toEqual(basis);
+    const unavailable = { outcome: "dependency_unavailable", reason: "settlement_context_unverified" };
+    await check(async () => {
+      await expect(execute(sku, exclusive, 1)).rejects.toMatchObject({ code: "55000", message: "catalog_price_setup_settlement_context_unverified" });
+    });
+    await check(async () => { expect(await store.preview({ ...query, unitPriceMinor: 1 })).toEqual(unavailable); });
+    await check(async () => { expect(await handler.preview({ ...query, unitPriceMinor: 1 }, null)).toEqual(unavailable); });
+    await db.query("ROLLBACK TO SAVEPOINT settlement");
+    await db.query("COMMIT");
+    expect(await probe()).toEqual({ inserts: "0", updates: "0" });
+    expect(await priceSnapshot(pool)).toEqual(before);
+    await db.query("BEGIN");
+    await session(db);
+    await db.query("SET LOCAL ROLE authenticated");
+    // Select the eligible gross list and retry the same proposal through v1.
+    expect(await handler.preview({ ...query, priceListId: gross, unitPriceMinor: 1200 }, null)).toMatchObject({
+      outcome: "preview", priceListId: gross, proposed: { unitPriceMinor: 1200 },
+    });
+    await db.query("COMMIT");
+    expect(await probe()).toEqual({ inserts: "1", updates: "1" });
+    expect(await priceSnapshot(pool)).toEqual(before);
+  } finally { await db.query("ROLLBACK"); db.release(); }
+}, postgresSetupTimeoutMs);

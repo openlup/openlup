@@ -7,6 +7,7 @@ import type { TaxCalculationPortV1, TaxCalculationTransactionLane, TaxCoverageRe
 import type { DestinationContextV2, DestinationPortV2, DestinationServicePinV2, DestinationVerifiedReadV2 } from "./destinations/index.js";
 import type { LimitsReadResult, LimitsTuple } from "./commerceMoneyLimitsV2.js";
 import { destinationRefusal, expired, integrity, missingCoverage, pending, projectAdapterFailure, refused } from "./commerceQuoteV2Refusals.js";
+import { readPublishedSkuTaxAssignmentOutcome, type readPublishedSkuTaxAssignments } from "./publishedSkuTaxAssignments.js";
 
 type Begin = Exclude<Parameters<typeof beginTaxCalculation>[1], Uint8Array>;
 type Complete = Exclude<Parameters<typeof completeTaxCalculation>[1], Uint8Array>;
@@ -24,6 +25,7 @@ type TaxRequest = ReturnType<typeof makeTaxQuoteRequest>;
 type TaxInput = TaxRequest["input"];
 type AdapterResult = Awaited<ReturnType<TaxCalculationPortV1["quote"]>>;
 type AdapterSuccess = Extract<AdapterResult, { kind: "final" | "estimate" }>;
+type CheckoutDestinationRead = Extract<DestinationVerifiedReadV2, { evidenceExpiresAt: string }>;
 type Refusal = { kind: "refused"; code: string; field: string; remedy: string };
 type RetainedRequest = Omit<TaxRequest, "input"> & { input: Omit<TaxInput, "destination"> & {
   destination: Omit<TaxInput["destination"], "address">;
@@ -47,8 +49,14 @@ type ExclusiveBinding = {
   recovery: string | null;
   isDefinitive: (result: Extract<AdapterResult, { kind: "refused" }>) => boolean;
   readCoverage: (installationRef: string, accountRef: string) => Promise<TaxCoverageRevision | null>;
-  readTaxFacts: (owner: QuoteOwnerContext, plan: CommerceQuoteMoneyV2Plan, service: DestinationServicePinV2, document: DestinationVerifiedReadV2) =>
+  readTaxFacts: (owner: QuoteOwnerContext, plan: CommerceQuoteMoneyV2Plan, service: DestinationServicePinV2, document: CheckoutDestinationRead) =>
     Promise<Pick<TaxInput, "market" | "shipFromRef" | "policyRevision" | "required">>;
+  /** @experimental Resolve merchandise tax classes for fresh exclusive quotes after plan admission. */
+  publishedTaxClasses?: {
+    runtime: Parameters<typeof readPublishedSkuTaxAssignments>[0];
+    readSelection: (owner: QuoteOwnerContext, request: CommerceQuoteV2Request, skus: readonly string[]) =>
+      Promise<{ skuIdsByCode: ReadonlyMap<string, string>; expectedSelectionDigest: string | null }>;
+  };
 };
 
 /** @experimental Trusted host-authorized checkout owner. */
@@ -65,7 +73,7 @@ export interface DbBackedCommerceQuotePortV2Deps {
   privacyRegistry: { readonly contributors: readonly { readonly id: string }[]; readonly missingContributors: readonly string[] };
   destination: Pick<DestinationPortV2, "snapshot" | "read">;
   snapshotCommand: (owner: QuoteOwnerContext, request: CommerceQuoteV2Request) => Promise<Parameters<DestinationPortV2["snapshot"]>[1]>;
-  readPlan: (owner: QuoteOwnerContext, request: CommerceQuoteV2Request, document: DestinationVerifiedReadV2) => Promise<FreshFacts>;
+  readPlan: (owner: QuoteOwnerContext, request: CommerceQuoteV2Request, document: CheckoutDestinationRead) => Promise<FreshFacts>;
   readLimits: (rail: Rail) => Promise<LimitsReadResult>;
   clockToleranceMs: number;
   readFiscal?: (owner: QuoteOwnerContext) => Promise<Fiscal>;
@@ -176,11 +184,33 @@ async function freshPin(deps: DbBackedCommerceQuotePortV2Deps, owner: QuoteOwner
   }
   const tax = deps.exclusive;
   if (!tax) throw infrastructure("/taxEvidence", new Error("Missing scoped tax binding"));
+  let published: ExclusiveBinding["publishedTaxClasses"];
+  try { published = planInput.listBasis === "exclusive" ? tax.publishedTaxClasses : undefined; }
+  catch (cause) { throw infrastructure("/plan", cause); }
+  const result = published ? await dependency("/plan", async () => {
+    const codes = Object.freeze([...new Set(planned.lines.map(line => line.sku))]);
+    const { skuIdsByCode, expectedSelectionDigest } = await published.readSelection(owner, request, codes);
+    const ids = new Map(skuIdsByCode);
+    const skus = codes.map(sku => ({ sku, skuId: ids.get(sku)! }));
+    return readPublishedSkuTaxAssignmentOutcome({ query: (sql, values) => published.runtime.query(sql, values) },
+      { expectedSelectionDigest, skus });
+  }) : undefined;
+  if (result?.kind === "refused") return refused(result.code, result.field, result.remedy);
+  let taxPlan = planned;
+  if (result) {
+    const bySku = new Map(result.assignments.map(row => [row.sku, row]));
+    const lines = Object.freeze(planInput.lines.map(line => {
+      const { taxClassKey, assignmentRef } = bySku.get(line.sku)!;
+      return Object.freeze({ ...line, taxClassKey, assignmentRef });
+    }));
+    planInput = Object.freeze({ ...planInput, lines });
+    taxPlan = Object.freeze({ ...planned, lines });
+  }
   const installed = await dependency("/coverage", () => tax.readCoverage(owner.installationRef, tax.scope.accountRef));
   if (!installed?.coverage.declarations.length) return missingCoverage();
   if (installed.installationRef !== owner.installationRef || installed.accountRef !== tax.scope.accountRef ||
     installed.revision !== installed.coverage.revision || installed.coverageDigest !== evaluationDigest("coverage-revision", installed.coverage)) return integrity();
-  const { market, shipFromRef, policyRevision, required } = await dependency("/taxEvidence", () => tax.readTaxFacts(owner, planned, service, doc));
+  const { market, shipFromRef, policyRevision, required } = await dependency("/taxEvidence", () => tax.readTaxFacts(owner, taxPlan, service, doc));
   if (!required.length) return missingCoverage();
   const coverage = reconcileTaxCoverage({ scope: tax.scope, taxDate, coverage: installed.coverage, required, observations: [] });
   if (coverage.vector.some(row => row.decision === "undeclared")) return missingCoverage();
@@ -190,13 +220,14 @@ async function freshPin(deps: DbBackedCommerceQuotePortV2Deps, owner: QuoteOwner
     destination: { snapshotRef: destination.snapshotRef, digest: destination.destinationDigest,
       policyRevision: destination.policyRevision, address: projectAddress(doc) },
     money: { ...planned.moneyInput, amountBasis: "exclusive" }, coverage: installed.coverage,
-    lines: planned.lines.map(({ lineKey, sku, mode, taxClassKey, assignmentRef }) => ({ lineKey, sku, mode, taxClass: taxClassKey, assignmentRef })),
+    lines: taxPlan.lines.map(({ lineKey, sku, mode, taxClassKey, assignmentRef }) => ({ lineKey, sku, mode, taxClass: taxClassKey, assignmentRef })),
     delivery: planned.winner.delivery.map(({ bucketKey, carrierRef, serviceRef, cost, separatelyStated, taxClassKey, assignmentRef }) =>
       ({ bucketKey, carrierRef, serviceRef, cost, separatelyStated, taxClass: taxClassKey, assignmentRef })),
   };
   try {
     return { pin: { kind: "tax_calculation", destination, request: makeTaxQuoteRequest(request.key, input), validUntil, recovery: tax.recovery,
-      coverage: { accountRef: installed.accountRef, revision: installed.revision, digest: installed.coverageDigest }, composition } satisfies Pin };
+      coverage: { accountRef: installed.accountRef, revision: installed.revision, digest: installed.coverageDigest },
+      composition: result ? { ...composition, planInput } : composition } satisfies Pin };
   } catch (error) {
     if (error instanceof Error && "field" in error && "code" in error) return refused(String(error.code), String(error.field), error.message);
     return invalid("/pin/request");

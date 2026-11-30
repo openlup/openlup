@@ -29,8 +29,10 @@ const aggregateGuards = new Map([
 ]);
 const numericId = value => Number.isSafeInteger(value) && value > 0;
 const numericIdText = value => typeof value === 'string' && /^[1-9][0-9]{0,15}$/u.test(value) && numericId(Number(value));
+// A browser shard name means the groups of its commit: `install-browser (6)` was the remainder before the storefront
+// proof took group 6, so read shard records with their group commit, never across that change by name alone.
 const jobLabel = value => typeof value === 'string' && (workflowJobs.has(value) ||
-  /^test-full-shard \([1-8]\/8\)$/u.test(value) || /^install-browser \((?:0|6|1|2|1,2|3,5|4|1,6|2,4)\)$/u.test(value)) ? value : 'unknown';
+  /^test-full-shard \([1-8]\/8\)$/u.test(value) || /^install-browser \((?:0|6|7|1|2|1,2|3,5|4|1,6|2,4)\)$/u.test(value)) ? value : 'unknown';
 
 export function timestamp(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/u.test(value)) return null;

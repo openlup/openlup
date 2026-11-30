@@ -26,13 +26,13 @@ export async function observePrerequisites({ cwd = process.cwd(), env = processE
     status: observed.error ? 'blocked' : !expected ? 'unknown' : observed.value === expected ? 'ready' : 'blocked',
     expected: expected ?? 'unreadable pin', observed: observed.value ?? observed.error, next });
   const nodePin = (await file('.nvmrc'))?.trim();
-  version('node', nodePin, { value: process.versions.node }, 'Select the Node version in .nvmrc, then rerun this plan.', ['all phases']);
+  version('node', nodePin, { value: process.versions.node }, 'Reproducible package artifacts use the exact .nvmrc pin. Run nvm install && nvm use.', ['packages']);
   let manifest; let lock;
   try { manifest = JSON.parse(await file('package.json')); } catch { /* Report unknown, not a guessed pin. */ }
   try { lock = JSON.parse(await file('package-lock.json')); } catch { /* Installation owns the locked dependency set. */ }
   const npm = command('npm', ['--version']);
   version('npm', manifest?.packageManager, npm.value ? { value: `npm@${npm.value}` } : npm,
-    'Select the packageManager version in package.json, then rerun this plan.', ['install']);
+    `Reproducible package artifacts use the exact packageManager pin. Run npm install --global ${manifest?.packageManager ?? '<packageManager pin>'}.`, ['packages']);
   const compiler = 'node_modules/typescript/bin/tsc';
   const compilerSource = await file(compiler);
   const compiled = compilerSource === undefined ? { error: `${compiler} is absent` } : command(process.execPath, [join(cwd, compiler), '--version']);
@@ -154,9 +154,9 @@ export async function verifyLocal({ cwd = process.cwd(), env = processEnvironmen
     result.candidate = candidate; result.main = (await git(cwd, 'rev-parse', 'origin/main^{commit}')).trim();
     const pinned = (await readFile(join(cwd, '.nvmrc'), 'utf8')).trim();
     const manifest = JSON.parse(await readFile(join(cwd, 'package.json'), 'utf8'));
-    if (process.versions.node !== pinned) throw new Error(`verification requires Node ${pinned}; running ${process.versions.node}`);
+    if (process.versions.node !== pinned) throw new Error(`Full verification requires Node ${pinned} for reproducible package artifacts. Found ${process.versions.node}. Run nvm install && nvm use.`);
     const npmVersion = execFileSync('npm', ['--version'], { cwd, env, encoding: 'utf8' }).trim();
-    if (`npm@${npmVersion}` !== manifest.packageManager) throw new Error(`verification requires ${manifest.packageManager}; running npm@${npmVersion}`);
+    if (`npm@${npmVersion}` !== manifest.packageManager) throw new Error(`Full verification requires ${manifest.packageManager} for reproducible package artifacts. Found npm@${npmVersion}. Run npm install --global ${manifest.packageManager}.`);
     const leaks = execFileSync('gitleaks', ['version'], { cwd, env, encoding: 'utf8' }).trim();
     if (leaks !== '8.30.1') throw new Error(`verification requires gitleaks 8.30.1; running ${leaks}`);
     result.runtime = { node: process.versions.node, npm: npmVersion, gitleaks: leaks };

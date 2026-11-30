@@ -36,7 +36,8 @@
     "owned/invoice-provider.ts",
     "owned/invoice-provider.test.ts",
     "owned/renewal-policy.ts",
-    "owned/market.config.ts"
+    "owned/market.config.ts",
+    "owned/storefront-proof.json"
   ],
   "managed": [
     "host/account-renewal.ts",
@@ -93,6 +94,7 @@
     "host/catalogue-storefront.ts",
     "host/e-composition.ts",
     "host/healthcheck.ts",
+    "host/runtime-database.ts",
     "host/native-composition.ts",
     "host/operator-composition.ts",
     "host/origin-policy.ts",
@@ -139,6 +141,7 @@
     "tsconfig.json",
     "host/purchase-composition.ts",
     "client/purchase.ts",
+    "client/status-reread.ts",
     "playwright.database.config.ts",
     "test/interim-pricing.test.ts",
     "host/checkout-attempts.ts",
@@ -173,6 +176,15 @@
     "browser/page-handle.spec.ts",
     "browser/catalogue-products.spec.ts",
     "browser/checkout-expected-total.spec.ts",
+    "browser/storefront-anchors.spec.ts",
+    "browser/checkout-controller.spec.ts",
+    "browser/route-stub.ts",
+    "test/checkout-anchors.test.ts",
+    "browser/storefront-proof-kit.ts",
+    "browser/storefront-runner.spec.ts",
+    "shared/action-path.ts",
+    "test/storefront-proof-kit.test.ts",
+    "test/status-reread.test.ts",
     "client/quote-acceptance.ts",
     "host/quote-secret.ts",
     "test/acquisition-quote.test.ts",
@@ -232,6 +244,7 @@
     ".git/",
     ".starter-origin.json",
     ".context/",
+    ".context/compose-project",
     "artifacts/identity.json",
     "artifacts/openlup-core.tgz",
     "artifacts/openlup-outbox.tgz",
@@ -272,6 +285,11 @@
     "test/subscription-models.test.ts",
     "test/subscription-routes.test.ts",
     "release-inputs/openlup-core-v0.43.0/manifest.json",
-    "release-inputs/openlup-core-v0.43.0/package-lock.json"
+    "release-inputs/openlup-core-v0.43.0/package-lock.json",
+    "release-inputs/openlup-core-v0.43.0/snapshot.json",
+    "release-inputs/openlup-core-v1.1.0/snapshot.json",
+    "release-inputs/openlup-core-v1.2.0/snapshot.json",
+    "release-inputs/openlup-core-v1.3.0/snapshot.json",
+    "release-inputs/openlup-core-v1.4.0/snapshot.json"
   ]
 }

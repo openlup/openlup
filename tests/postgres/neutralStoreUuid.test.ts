@@ -1,15 +1,17 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { access, mkdtemp, mkdir, readdir, readFile, rm } from 'node:fs/promises';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createPostgresContactClientRegistrar, createPostgresOperatorIdentityStore } from '@openlup/platform/identity';
 import { env as processEnvironment } from 'node:process';
-import { Pool } from 'pg';
+import { escapeIdentifier, Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
 import { configurations } from '../../examples/neutral-store/owned/store.config.ts';
 import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
+import { asPostgresSqlExecutor } from '@openlup/platform/data';
+import { createPostgresStorefrontObserver } from '@openlup/platform/storefront/testing';
 import { applyDemoSeed, demonstrationMarker } from '../../examples/neutral-store/installation/install.ts';
 import type { ActionResult, Operation } from '../../examples/neutral-store/shared/api.ts';
 import { isRecord } from '../../examples/neutral-store/shared/offer.ts';
@@ -20,6 +22,7 @@ import {
 } from '../helpers/postgresContainer.js';
 
 const ledgerSignature = 'public.commerce_record_checkout_attempt(text,text,text,bigint,bigint,bigint,bigint,bigint)';
+const observerRolePrefix = 'storefront_observer_reader_';
 const spellings = {
   uppercase: (id: string) => id.toUpperCase(),
   mixed: (id: string) => {
@@ -40,14 +43,16 @@ const uuidTeardownTimeoutMs = postgresTeardownTimeoutMs + 10_000;
 function uuidFixture(profile: string) {
   const controller = new AbortController();
   const { signal } = controller;
+  const databaseName = `neutral_store_${profile}`;
   const pools: Pool[] = [];
   let container: PostgresContainer | undefined;
+  let dropDatabase: (() => Promise<unknown>) | undefined;
   let state: string | undefined;
   let child: { process: ChildProcess; closed: Promise<void>; closing?: Promise<void> } | undefined;
   let teardown: Promise<void> | undefined;
   let phase = 'initial';
   let setupFailed = false;
-  let setupWork: Promise<void> | undefined;
+  let setupWork: Promise<unknown> | undefined;
 
   async function stopHost() {
     if (!child) return;
@@ -97,6 +102,7 @@ function uuidFixture(profile: string) {
       }
     }
     await closePostgres(container, pools).catch(error => failures.push(error));
+    await dropDatabase?.().catch(error => failures.push(error));
     if (state) await rm(state, { recursive: true, force: true }).catch(error => failures.push(error));
     if (failures.length) {
       if (!setupFailed) throw new Error('uuid_fixture_cleanup_failed');
@@ -106,6 +112,7 @@ function uuidFixture(profile: string) {
 
   return {
     signal,
+    databaseName,
     async phase<T>(label: string, action: () => Promise<T>) {
       signal.throwIfAborted();
       phase = label;
@@ -125,13 +132,14 @@ function uuidFixture(profile: string) {
         throw error;
       }
     },
-    async setup(action: () => Promise<void>, timeoutMs: number) {
+    async setup<T>(action: () => Promise<T>, timeoutMs: number) {
       const started = performance.now();
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        setupWork = action();
-        await Promise.race([
-          setupWork,
+        const work = action();
+        setupWork = work;
+        return await Promise.race([
+          work,
           new Promise<never>((_, reject) => {
             timer = setTimeout(() => {
               report(phase, 'deadline', started);
@@ -170,6 +178,17 @@ function uuidFixture(profile: string) {
       }
       container = acquired;
       return acquired;
+    },
+    async cloneDatabase(admin: { query(statement: string): Promise<unknown> }) {
+      signal.throwIfAborted();
+      const name = escapeIdentifier(databaseName);
+      await admin.query(`CREATE DATABASE ${name} TEMPLATE neutral_store_template`);
+      const drop = () => admin.query(`DROP DATABASE ${name} WITH (FORCE)`);
+      if (signal.aborted) {
+        await drop().catch(() => report('database-clone', 'late_cleanup_failed', performance.now()));
+        signal.throwIfAborted();
+      }
+      dropDatabase = drop;
     },
     pool(options: ConstructorParameters<typeof Pool>[0]) {
       signal.throwIfAborted();
@@ -301,6 +320,31 @@ it.each([false, true])('removes a UUID container returned after cancellation (af
   }
 });
 
+it('drops a UUID database cloned after the fixture teardown deadline', async () => {
+  vi.useFakeTimers();
+  const fixture = uuidFixture('controlled-clone');
+  let finishClone!: () => void;
+  const cloning = new Promise<void>(resolve => { finishClone = resolve; });
+  const query = vi.fn().mockReturnValueOnce(cloning).mockResolvedValueOnce(undefined);
+  const setup = fixture.setup(() => fixture.cloneDatabase({ query }), postgresSetupTimeoutMs);
+  const aborted = expect(setup).rejects.toMatchObject({ name: 'AbortError' });
+  const cleanup = fixture.teardown();
+  try {
+    await vi.advanceTimersByTimeAsync(setupJoinTimeoutMs);
+    await cleanup;
+    finishClone();
+    await aborted;
+    expect(query.mock.calls).toEqual([
+      ['CREATE DATABASE "neutral_store_controlled-clone" TEMPLATE neutral_store_template'],
+      ['DROP DATABASE "neutral_store_controlled-clone" WITH (FORCE)'],
+    ]);
+  } finally {
+    finishClone();
+    await cleanup;
+    vi.useRealTimers();
+  }
+});
+
 it('closes acquired UUID pools while a query is stalled and preserves the setup deadline', async () => {
   vi.useFakeTimers();
   const fixture = uuidFixture('controlled-query');
@@ -386,7 +430,95 @@ it('force-closes a UUID host that ignores graceful shutdown', async () => {
   }
 });
 
-describe.each(Object.values(configurations))('$id host UUID identity', config => {
+const uuidTemplate = uuidFixture('database-template');
+let templateReady: Promise<{ container: PostgresContainer; admin: Pool }> | undefined;
+
+function uuidDatabaseTemplate() {
+  return templateReady ??= uuidTemplate.setup(async () => {
+    const container = await uuidTemplate.phase('container', async () => {
+      if (!await dockerAvailable()) throw new Error('UUID host proof requires Docker PostgreSQL');
+      return uuidTemplate.start({
+        name: `starter-uuid-${process.pid}`, database: 'neutral_store_template', password: 'synthetic-conformance',
+      });
+    });
+    await uuidTemplate.phase('tcp-ready', async () => {
+      if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error('UUID PostgreSQL unavailable');
+    });
+    const admin = uuidTemplate.pool({ connectionString: container.connectionStringFor('postgres') });
+    await uuidTemplate.phase('roles-migrate-status', async () => {
+      for (const role of ['starter_runtime', 'starter_restore']) {
+        uuidTemplate.signal.throwIfAborted();
+        await admin.query(`CREATE ROLE ${role} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
+          NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance'`);
+      }
+      const selection = { generation: 'qualified-v2', roleMode: 'installer-managed', bootstrapLogin: 'postgres',
+        migrationLogin: 'postgres', runtimeLogin: 'starter_runtime', restoreLogin: 'starter_restore' } as const;
+      const migration = uuidTemplate.pool({ connectionString: container.connectionString, options: qualifiedPostgresStartupOptions(selection) });
+      try {
+        const runner = createPlatformPostgresMigrationRunner({ connectionString: container.connectionString }, {
+          installation: selection, poolFactory: () => migration,
+        });
+        await runner.apply();
+        uuidTemplate.signal.throwIfAborted();
+        expect((await runner.status()).pending).toEqual([]);
+      } finally { await migration.end(); }
+      await admin.query('ALTER DATABASE neutral_store_template ALLOW_CONNECTIONS = false');
+    });
+    return { container, admin };
+  }, postgresSetupTimeoutMs);
+}
+
+afterAll(async () => { if (templateReady) await uuidTemplate.teardown(); }, uuidTeardownTimeoutMs);
+
+it('provisions the next UUID profile while the expired clone still owns its database', async () => {
+  const { admin } = await uuidDatabaseTemplate();
+  const supplements = uuidFixture('supplements');
+  const coffee = uuidFixture('coffee');
+  let reportCreated!: () => void;
+  const created = new Promise<void>(resolve => { reportCreated = resolve; });
+  let releaseCreate!: () => void;
+  const createResponse = new Promise<void>(resolve => { releaseCreate = resolve; });
+  const databases = async () => (await admin.query<{ datname: string }>(`
+    SELECT datname FROM pg_catalog.pg_database WHERE datname = ANY($1::name[]) ORDER BY datname`,
+  [[supplements.databaseName, coffee.databaseName]])).rows.map(row => row.datname);
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const heldAdmin = {
+    async query(statement) {
+      await admin.query(statement);
+      if (statement.startsWith('CREATE DATABASE ')) {
+        reportCreated();
+        await createResponse;
+      }
+    },
+  } satisfies Parameters<typeof supplements.cloneDatabase>[0];
+  let cloning!: Promise<void>;
+  const deadline = 'uuid_setup_deadline profile=supplements phase=initial';
+  const setup = supplements.setup(() => cloning = supplements.cloneDatabase(heldAdmin), postgresSetupTimeoutMs);
+  void setup.catch(() => undefined);
+  try {
+    await Promise.race([created, cloning]);
+    await vi.advanceTimersByTimeAsync(postgresSetupTimeoutMs);
+    await expect(setup).rejects.toThrow(deadline);
+    const cleanup = supplements.teardown();
+    await vi.advanceTimersByTimeAsync(setupJoinTimeoutMs);
+    await cleanup;
+    vi.useRealTimers();
+
+    await coffee.cloneDatabase(admin);
+    expect(await databases()).toEqual([coffee.databaseName, supplements.databaseName]);
+    releaseCreate();
+    await expect(cloning).rejects.toThrow(deadline);
+    expect(await databases()).toEqual([coffee.databaseName]);
+  } finally {
+    vi.useRealTimers();
+    releaseCreate();
+    await cloning.catch(() => undefined);
+    await Promise.all([supplements.teardown(), coffee.teardown()]);
+  }
+}, postgresSetupTimeoutMs);
+
+describe.sequential.each(Object.values(configurations))('$id host UUID identity', config => {
   const fixture = uuidFixture(config.id);
   let owner: Pool;
   let base: string;
@@ -526,8 +658,9 @@ describe.each(Object.values(configurations))('$id host UUID identity', config =>
         process.disconnect();
       }));
     `;
+    // The imported server parses the profile flag. Native composition inside the child uses the clone URL.
     const host = fixture.ownHost(() => spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', bootstrap,
-      'starter-host-proof', '--configuration', config.id, '--database-url', runtimeConnection],
+      'starter-host-proof', '--configuration', config.id],
     { cwd: resolve('.'), env: { ...processEnvironment, PGPASSWORD: 'synthetic-conformance' },
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'] }));
     let startupRefusal: string | undefined;
@@ -559,43 +692,26 @@ describe.each(Object.values(configurations))('$id host UUID identity', config =>
 
   beforeAll(() => fixture.setup(async () => {
     state = await fixture.phase('scratch', () => fixture.scratch());
-    const container = await fixture.phase('container', async () => {
-      if (!await dockerAvailable()) throw new Error('UUID host proof requires Docker PostgreSQL');
-      return fixture.start({
-        name: `starter-uuid-${config.id}-${process.pid}`, database: 'neutral_store', password: 'synthetic-conformance',
-      });
-    });
-    await fixture.phase('tcp-ready', async () => {
-      if (!await waitForPostgresTcpReady(container.connectionString)) throw new Error('UUID PostgreSQL unavailable');
-    });
-    await fixture.phase('roles-migrate-status', async () => {
-      owner = fixture.pool({ connectionString: container.connectionString });
-      for (const role of ['starter_runtime', 'starter_restore']) {
-        fixture.signal.throwIfAborted();
-        await owner.query(`CREATE ROLE ${role} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
-          NOREPLICATION NOBYPASSRLS PASSWORD 'synthetic-conformance'`);
-      }
-      const selection = { generation: 'qualified-v2', roleMode: 'installer-managed', bootstrapLogin: 'postgres',
-        migrationLogin: 'postgres', runtimeLogin: 'starter_runtime', restoreLogin: 'starter_restore' } as const;
-      const migration = fixture.pool({ connectionString: container.connectionString, options: qualifiedPostgresStartupOptions(selection) });
-      const runner = createPlatformPostgresMigrationRunner({ connectionString: container.connectionString }, {
-        installation: selection, poolFactory: () => {
-          fixture.signal.throwIfAborted();
-          return migration;
-        },
-      });
-      await runner.apply();
-      fixture.signal.throwIfAborted();
-      expect((await runner.status()).pending).toEqual([]);
+    const { container, admin } = await fixture.phase('database-template', uuidDatabaseTemplate);
+    const connectionString = container.connectionStringFor(fixture.databaseName);
+    await fixture.phase('database-clone', async () => {
+      expect((await admin.query('SELECT rolname FROM pg_catalog.pg_roles WHERE starts_with(rolname, $1)',
+        [observerRolePrefix])).rows).toEqual([]);
+      await fixture.cloneDatabase(admin);
+      owner = fixture.pool({ connectionString });
+      expect((await owner.query('SELECT count(*)::int AS count FROM public.commerce_orders')).rows).toEqual([{ count: 0 }]);
+      const key = await owner.query(`UPDATE acquisition_private.installation_key
+        SET key_bytes=$1, created_at=clock_timestamp() WHERE singleton`, [randomBytes(32)]);
+      expect(key.rowCount).toBe(1);
     });
     await fixture.phase('seed', async () => {
-      await owner.query(`COMMENT ON DATABASE neutral_store IS '${demonstrationMarker}'`);
+      await owner.query(`COMMENT ON DATABASE ${escapeIdentifier(fixture.databaseName)} IS '${demonstrationMarker}'`);
       fixture.signal.throwIfAborted();
       await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime',
         stock: createPostgresFulfillmentStockSyncPort(owner, { sourceKey: `starter-demo:${config.id}`, readLocalInventoryStock: async () => [] }),
         close: async () => {} });
     });
-    const runtimeUrl = new URL(container.connectionString);
+    const runtimeUrl = new URL(connectionString);
     runtimeUrl.username = 'starter_runtime';
     runtimeUrl.protocol = 'postgresql:';
     runtimeUrl.password = '';
@@ -1063,14 +1179,14 @@ describe.each(Object.values(configurations))('$id host UUID identity', config =>
     expect(await ledger()).toHaveLength(3);
   }, 30_000);
 
-  /** Polls until `minimum` backends wait on a lock held by `holder`, or the bound passes; returns how many did. */
-  async function blockedBy(holder: number, minimum: number, boundMs = 5_000) {
+  /** Returns how many backends wait on a lock held by `holder`, bounded by the observation deadline. */
+  async function blockedBy(holder: number, boundMs = 5_000) {
     const deadline = performance.now() + boundMs;
     for (;;) {
       const count = Number((await owner!.query(`SELECT count(*) AS n FROM pg_stat_activity
         WHERE wait_event_type='Lock' AND $1::integer = ANY(pg_blocking_pids(pid))`, [holder])).rows[0].n);
-      if (count >= minimum || performance.now() > deadline) return count;
-      await new Promise(resolve => setImmediate(resolve));
+      if (count > 0 || performance.now() > deadline) return count;
+      await new Promise(resolve => setTimeout(resolve, 10));
     }
   }
 
@@ -1086,7 +1202,7 @@ describe.each(Object.values(configurations))('$id host UUID identity', config =>
       const waiting = call('checkout.continuation', { action: 'resume', locale: 'en' }, false, order.key)
         .finally(() => { settled = true; });
       // The continuation's session waits on the advisory key lock held here.
-      expect(await blockedBy(pid, 1)).toBe(1);
+      expect(await blockedBy(pid)).toBe(1);
       expect(settled).toBe(false);
       await holder.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [derivedKey(order.key)]);
       const resumed = await waiting;
@@ -1150,10 +1266,10 @@ describe.each(Object.values(configurations))('$id host UUID identity', config =>
       await holder.query('SELECT id FROM public.commerce_orders WHERE id=$1 FOR UPDATE', [order.orderRef]);
       const racing = Promise.all([abandon(order.key),
         call('payment.simulate', { orderRef: order.orderRef, token: order.token, outcome: 'captured' })]);
-      // Contention is proved, not assumed: at least one racer waits on the held order row.
-      expect(await blockedBy(pid, 2)).toBeGreaterThanOrEqual(1);
-      await holder.query('ROLLBACK');
+      // One racer may wait on the other. Only one needs to wait directly on the held row.
+      const blocked = await blockedBy(pid).finally(() => holder.query('ROLLBACK'));
       outcomes = await racing;
+      expect(blocked).toBeGreaterThanOrEqual(1);
     } finally { holder.release(); }
     const [abandoned, captured] = outcomes;
     const status = await orderStatus(order.orderRef);
@@ -1295,6 +1411,91 @@ describe.each(Object.values(configurations))('$id host UUID identity', config =>
         expect(await abandon(orders[index]!.key)).toMatchObject(abandoned);
       } else expect(answer).toMatchObject(abandoned);
       expect(await orderStatus(orders[index]!.orderRef)).toBe('cancelled');
+    }
+  }, 45_000);
+
+  it('the package storefront observer reports each subject ledger read-only', async () => {
+    await control(false, undefined, undefined, repeatLimits);
+    await owner!.query('TRUNCATE public.commerce_checkout_attempt_ledger');
+    const subjectA = `observer-a-${config.id}@example.test`;
+    const subjectB = `observer-b-${config.id}@example.test`;
+    const ledgerOf = (orders: number, payableOrders: number, holds: number, attempts: number, captures: number) =>
+      ({ orders, payableOrders, holds, attempts, captures });
+    const reader = await owner!.connect();
+    try {
+      const observer = createPostgresStorefrontObserver(asPostgresSqlExecutor(reader), { exclusive: true });
+      // The observer opens and ends its own READ ONLY transaction on this session, with row security off;
+      // afterwards the session is outside any transaction and its settings are back to their defaults.
+      const sessionAfter = async () => (await reader.query(
+        "SELECT current_setting('transaction_read_only') AS read_only, current_setting('row_security') AS row_security")).rows[0];
+      const observe = async () => {
+        const seen = { a: await observer.ledger(subjectA), upperA: await observer.ledger(subjectA.toUpperCase()),
+          b: await observer.ledger(subjectB), database: await observer.payableOrdersInDatabase!() };
+        expect(seen.upperA).toEqual(seen.a);
+        expect(await sessionAfter()).toEqual({ read_only: 'off', row_security: 'on' });
+        return seen;
+      };
+      const start = await observe();
+      expect([start.a, start.b]).toEqual([ledgerOf(0, 0, 0, 0, 0), ledgerOf(0, 0, 0, 0, 0)]);
+      // The exclusive-database rule: payable orders added in the database are exactly the subjects'.
+      const expectObserved = async (a: ReturnType<typeof ledgerOf>, b: ReturnType<typeof ledgerOf>) => {
+        const seen = await observe();
+        expect({ a: seen.a, b: seen.b }).toEqual({ a, b });
+        expect(seen.database - start.database).toBe(a.payableOrders + b.payableOrders);
+        return seen;
+      };
+      // (1) A one-line order abandoned by key: cancelled, its reservation released.
+      const abandoned = await guestOrder('observer-a');
+      expect(await abandon(abandoned.key)).toEqual({ ok: true, value: { abandoned: true, orderRef: abandoned.orderRef } });
+      await expectObserved(ledgerOf(1, 0, 0, 0, 0), ledgerOf(0, 0, 0, 0, 0));
+      // (2) A two-line order: one order holding stock, whatever its reservation lines.
+      const twoLines = checkout(subjectA);
+      twoLines.cart = { ...twoLines.cart, lines: config.offer.products.slice(0, 2).map(product => ({ sku: product.sku, quantity: 1 })) };
+      const quote = await review(twoLines);
+      const created = await call('checkout.create', { ...twoLines, expectedTotal: quote.expectedTotal });
+      if (!created.ok || !isRecord(created.value) || typeof created.value.token !== 'string') throw new Error('observer_two_line_order_required');
+      const order = { orderRef: String(created.value.orderRef), token: created.value.token };
+      expect(Number((await owner!.query(`SELECT count(*) AS n FROM public.fulfillment_inventory_reservation_lines l
+        JOIN public.fulfillment_inventory_reservations r ON r.id=l.reservation_id WHERE r.purchase_order_id=$1 AND r.status='held'`,
+      [order.orderRef])).rows[0].n)).toBe(2);
+      await expectObserved(ledgerOf(2, 1, 1, 0, 0), ledgerOf(0, 0, 0, 0, 0));
+      // (3) A refused attempt.
+      expect((await call('payment.simulate', { ...order, outcome: 'refused' })).ok).toBe(true);
+      await expectObserved(ledgerOf(2, 1, 1, 1, 0), ledgerOf(0, 0, 0, 0, 0));
+      // (4) A captured attempt; held reservations after capture are read independently.
+      expect((await call('payment.simulate', { ...order, outcome: 'captured' })).ok).toBe(true);
+      const holdsA = (await held(abandoned.orderRef) > 0 ? 1 : 0) + (await held(order.orderRef) > 0 ? 1 : 0);
+      await expectObserved(ledgerOf(2, 0, holdsA, 2, 1), ledgerOf(0, 0, 0, 0, 0));
+      // (5) B's one-line order with a provider attempt planted as a fixture bypass of the provider rail.
+      const orderB = await guestOrder('observer-b');
+      const { rows: [intent] } = await owner!.query(
+        'SELECT id, amount_minor, currency_code FROM public.commerce_settlement_intents WHERE order_id=$1', [orderB.orderRef]);
+      const { rows: [providerState] } = await owner!.query(
+        "INSERT INTO public.payment_provider_states(id, target_kind) VALUES ($1, 'one_time_order') RETURNING payment_id", [intent.id]);
+      await owner!.query(`INSERT INTO public.payment_provider_attempts(settlement_intent_id, payment_id, provider, idempotency_key,
+        status, amount_minor, currency) VALUES ($1, $2, 'fixture', 'fixture-observer-attempt', 'succeeded', $3, $4)`,
+      [intent.id, providerState.payment_id, intent.amount_minor, intent.currency_code]);
+      // A provider attempt refused in preflight never reached the provider and is not an attempt.
+      await owner!.query(`INSERT INTO public.payment_provider_attempts(settlement_intent_id, payment_id, provider, idempotency_key,
+        status, amount_minor, currency) VALUES ($1, $2, 'fixture', 'fixture-observer-preflight', 'blocked_preflight', $3, $4)`,
+      [intent.id, providerState.payment_id, intent.amount_minor, intent.currency_code]);
+      await expectObserved(ledgerOf(2, 0, holdsA, 2, 1), ledgerOf(1, 1, 1, 1, 1));
+      // (6) A role with only USAGE and SELECT on the six tables is subject to row-level security on
+      // public.clients and public.payment_provider_attempts: the observer refuses instead of reading zeros.
+      const restricted = escapeIdentifier(`${observerRolePrefix}${config.id}`);
+      await reader.query(`CREATE ROLE ${restricted} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
+      try {
+        await reader.query(`GRANT USAGE ON SCHEMA public TO ${restricted}`);
+        await reader.query(`GRANT SELECT ON public.commerce_orders, public.clients, public.fulfillment_inventory_reservations,
+          public.commerce_settlement_intents, public.payment_simulator_attempts, public.payment_provider_attempts TO ${restricted}`);
+        await reader.query(`SET ROLE ${restricted}`);
+        await expect(observer.ledger(subjectB)).rejects.toThrow(/^storefront_observer_row_security: /);
+        expect(await sessionAfter()).toEqual({ read_only: 'off', row_security: 'on' });
+      } finally {
+        await reader.query(`RESET ROLE; DROP OWNED BY ${restricted}; DROP ROLE ${restricted}`);
+      }
+    } finally {
+      reader.release();
     }
   }, 45_000);
 

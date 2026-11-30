@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "advisories": [
+    {
+      "id": "job-run-finish-lease-fence",
+      "introducedIn": "1.4.0",
+      "sourceSql": "20261125070000_job_run_finish_lease_fence.sql",
+      "category": "concurrency-safety",
+      "targetObjects": [
+        "public.platform_finish_job_run_v2",
+        "public.platform_job_controls",
+        "public.platform_job_runs"
+      ],
+      "requiresManagedAdaptation": true,
+      "transactionCaveat": "Safe inside a transaction block (CREATE OR REPLACE FUNCTION); acquires a brief DDL lock on public.platform_finish_job_run_v2.",
+      "securityDefinerNote": "Portable SQL defines public.platform_finish_job_run_v2 as SECURITY INVOKER with SET search_path = public, pg_catalog. Managed deployments exposing SECURITY DEFINER RPCs or role-scoped grants must preserve SECURITY DEFINER, REVOKE/GRANT EXECUTE, and pinned search_path when adapting.",
+      "summary": "Fences public.platform_finish_job_run_v2 against stale lease completions by locking public.platform_job_controls FOR NO KEY UPDATE before updating run rows and marking lost-lease runs skipped with error 'job_lease_lost'."
+    },
+    {
+      "id": "outbox-active-partial-indexes",
+      "introducedIn": "1.4.0",
+      "sourceSql": "20261124100000_outbox_active_partial_indexes.sql",
+      "category": "performance-index",
+      "targetObjects": [
+        "public.outbox_events",
+        "public.idx_outbox_events_active_claim",
+        "public.idx_outbox_events_active_aggregate_order",
+        "public.idx_outbox_events_active_event_type"
+      ],
+      "requiresManagedAdaptation": true,
+      "transactionCaveat": "Portable SQL uses CREATE INDEX IF NOT EXISTS inside migration transactions. Busy managed databases should adapt these statements to CREATE INDEX CONCURRENTLY outside a transaction block to avoid blocking concurrent outbox writes.",
+      "securityDefinerNote": "Index-only DDL; no SECURITY DEFINER wrapper or function execute grants are affected.",
+      "summary": "Adds partial indexes scoped to active outbox rows (status IN ('pending', 'processing', 'failed')) so claim, per-aggregate ordering, and pending event-type checks remain O(active rows) when terminal rows are retained."
+    },
+    {
+      "id": "fulfillment-advance-shipment-lock-order",
+      "introducedIn": "1.4.0",
+      "sourceSql": "20261124090000_fulfillment_advance_shipment_lock_order.sql",
+      "category": "deadlock-prevention",
+      "targetObjects": [
+        "public.fulfillment_advance_shipment",
+        "public.subscriptions",
+        "public.fulfillment_shipments"
+      ],
+      "requiresManagedAdaptation": true,
+      "transactionCaveat": "Safe inside a transaction block (CREATE OR REPLACE FUNCTION); acquires a brief DDL lock on public.fulfillment_advance_shipment.",
+      "securityDefinerNote": "Portable SQL defines public.fulfillment_advance_shipment as SECURITY INVOKER with SET search_path = public, pg_catalog. Managed deployments exposing SECURITY DEFINER RPCs must preserve SECURITY DEFINER, execute grants, and pinned search_path when porting the lock order.",
+      "summary": "Acquires the parent public.subscriptions row lock FOR UPDATE before locking public.fulfillment_shipments in public.fulfillment_advance_shipment to follow the canonical delivery-alignment lock order and prevent 40P01 deadlocks against concurrent renewal admission."
+    },
+    {
+      "id": "payment-provider-attempt-closed-settlement",
+      "introducedIn": "1.5.0",
+      "sourceSql": "20261129160016_payment_provider_attempt_closed_settlement.sql",
+      "category": "concurrency-safety",
+      "targetObjects": [
+        "public.payment_provider_attempt_record",
+        "public.commerce_settlement_intents",
+        "public.payment_provider_states",
+        "public.subscriptions"
+      ],
+      "requiresManagedAdaptation": true,
+      "transactionCaveat": "Safe inside a transaction block (CREATE OR REPLACE FUNCTION); acquires a brief DDL lock on public.payment_provider_attempt_record.",
+      "securityDefinerNote": "Portable SQL defines public.payment_provider_attempt_record as SECURITY DEFINER with SET search_path = pg_catalog, pg_temp and relies on payment_provider_lock_aggregate to lock public.subscriptions FOR UPDATE before payment rows. Managed deployments with custom payment-attempt RPCs must preserve SECURITY DEFINER, execute grants, pinned search_path, and subscription-before-intent lock ordering when adding the cancelled-subscription fence.",
+      "summary": "Refuses fresh provider attempt recording with 22023 / payment_control_attempt_intent_not_retryable when the settlement intent is cancelled or an unsettled subscription_cycle intent belongs to a cancelled subscription, while preserving exact idempotency replays and settled-intent acknowledgements."
+    },
+    {
+      "id": "subscription-renewal-current-template-and-late-arrival",
+      "introducedIn": "1.5.0",
+      "sourceSql": "20261129160009_subscription_renewal_current_template.sql",
+      "category": "concurrency-safety",
+      "targetObjects": [
+        "public.subscription_claim_due_renewal",
+        "public.subscription_delivery_alignment_on_delivery",
+        "public.subscriptions",
+        "public.subscription_delivery_alignment_cases"
+      ],
+      "requiresManagedAdaptation": true,
+      "transactionCaveat": "Portable SQL creates public.subscription_renewal_upgrade_cohort, captures pre-forward cohort rows, and replaces two functions inside a transaction block; native installations require pausing renewal builds/claims and template edits during rollout. Managed deployments adapting only the template_version freshness check or the late-arrival delivery-alignment fallback should port the function updates in their managed migration rail with brief DDL locks.",
+      "securityDefinerNote": "Portable SQL defines public.subscription_claim_due_renewal and public.subscription_delivery_alignment_on_delivery as SECURITY INVOKER with SET search_path = pg_catalog, pg_temp (the trigger checks caller privileges via has_table_privilege/has_column_privilege before running the case-free fallback). Managed deployments exposing SECURITY DEFINER trigger or renewal-claim RPCs must preserve SECURITY DEFINER, execute grants, pinned search_path, and the subscription-before-case lock order.",
+      "summary": "Prevents billing pre-edit amounts on stale renewal snapshots by verifying templateSnapshot.version against public.subscriptions.template_version under the subscription row lock, and adds a case-free late-arrival alignment fallback in public.subscription_delivery_alignment_on_delivery when an overdue parcel arrives after next_cycle_at without a prior protected alignment case."
+    }
+  ]
+}

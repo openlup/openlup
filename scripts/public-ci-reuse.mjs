@@ -1,76 +1,550 @@
 // A main push may reuse completed checks of the very same merge-group commit.
+// A main merge_group may reuse completed checks of the PR's latest pull_request run
+// only when the exact tested Git tree and base parent match and no CI/reuse files changed.
 // Missing, ambiguous or unavailable evidence means running the normal commands.
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { env as processEnvironment } from 'node:process';
+import { inflateRawSync } from 'node:zlib';
 import { REQUIRED_CONTEXTS } from './packages/release-gate.ts';
 
 const REPOSITORY = 'openlup/openlup';
 const REPOSITORY_ID = 1376035358;
 const WORKFLOW = '.github/workflows/published-tree-ci.yml';
 const CHECKS = [...REQUIRED_CONTEXTS, 'pgtap'];
+const PR_CHECKS = [...REQUIRED_CONTEXTS, 'native-review', 'pgtap'];
+const SHA = /^[a-f0-9]{40}$/u;
+const MERGE_GROUP_PR_REF = /^(?:refs\/heads\/)?gh-readonly-queue\/main\/pr-(\d+)-[a-f0-9]+$/u;
+export const PR_TESTED_TREE_ARTIFACT = 'pr-tested-tree';
+export const PR_TESTED_TREE_FILENAME = 'pr-tested-tree.json';
+const MAX_ARTIFACT_BYTES = 16 * 1024;
+const JOBS_PER_PAGE = 50;
+
+export const SENSITIVE_CI_REUSE_PREFIXES = ['.github/'];
+export const SENSITIVE_CI_REUSE_FILES = new Set([
+  'scripts/public-ci-reuse.mjs',
+  'scripts/ci-test-scope.mjs',
+  'scripts/ci-vitest-shard.mjs',
+  'scripts/packages/release-gate.ts',
+  'scripts/starter-browser-ci.mjs',
+  'scripts/public-ci-pgtap.mjs',
+  'scripts/public-ci-dependencies.mjs',
+  'scripts/public-ci-neutrality.mjs',
+]);
+
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const repository = value => value?.id === REPOSITORY_ID && value.full_name === REPOSITORY && value.private === false;
 
-export async function completedMergeGroup({ eventName, ref, sha, checkout, event, token, fetcher = fetch }) {
-  if (eventName !== 'push' || ref !== 'refs/heads/main' || !/^[a-f0-9]{40}$/u.test(sha ?? '')
-    || sha !== checkout || !repository(event?.repository) || event.ref !== ref || event.after !== sha || !token) return false;
+class ReuseEvidenceError extends Error {
+  constructor(message, retryable) {
+    super(message);
+    this.retryable = retryable;
+  }
+}
+
+const shortStatus = value => (typeof value === 'string' && value.length > 0 ? value.slice(0, 32) : 'missing');
+
+const defaultRunGit = (args, cwd = process.cwd()) =>
+  execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
+
+export function hasSensitiveCiPath(changedPaths) {
+  if (!Array.isArray(changedPaths) || changedPaths.length === 0) return true;
+  for (const path of changedPaths) {
+    if (typeof path !== 'string' || !path || path.startsWith('/') || path.split('/').includes('..') || path.includes('\\')) {
+      return true;
+    }
+    if (SENSITIVE_CI_REUSE_FILES.has(path) || SENSITIVE_CI_REUSE_PREFIXES.some(prefix => path.startsWith(prefix))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function extractSingleZipEntry(zipBuffer, expectedName, maxUncompressedBytes = MAX_ARTIFACT_BYTES) {
+  if (!Buffer.isBuffer(zipBuffer) || zipBuffer.length < 22 || zipBuffer.length > maxUncompressedBytes * 2) {
+    throw new ReuseEvidenceError('invalid artifact zip buffer', false);
+  }
+  // Locate End of Central Directory (EOCD) signature 0x06054b50 from the end.
+  let eocdOffset = -1;
+  const minOffset = Math.max(0, zipBuffer.length - 65557);
+  for (let offset = zipBuffer.length - 22; offset >= minOffset; offset -= 1) {
+    if (zipBuffer.readUInt32LE(offset) === 0x06054b50) {
+      eocdOffset = offset;
+      break;
+    }
+  }
+  if (eocdOffset < 0) throw new ReuseEvidenceError('artifact zip EOCD not found', false);
+  const diskEntries = zipBuffer.readUInt16LE(eocdOffset + 8);
+  const totalEntries = zipBuffer.readUInt16LE(eocdOffset + 10);
+  const cdSize = zipBuffer.readUInt32LE(eocdOffset + 12);
+  const cdOffset = zipBuffer.readUInt32LE(eocdOffset + 16);
+  if (diskEntries !== 1 || totalEntries !== 1) throw new ReuseEvidenceError('artifact zip must contain exactly one entry', false);
+  if (cdOffset + cdSize > eocdOffset || cdSize < 46) throw new ReuseEvidenceError('artifact zip central directory out of bounds', false);
+  if (zipBuffer.readUInt32LE(cdOffset) !== 0x02014b50) throw new ReuseEvidenceError('artifact zip central directory signature invalid', false);
+  const compressionMethod = zipBuffer.readUInt16LE(cdOffset + 10);
+  const compressedSize = zipBuffer.readUInt32LE(cdOffset + 20);
+  const uncompressedSize = zipBuffer.readUInt32LE(cdOffset + 24);
+  const nameLen = zipBuffer.readUInt16LE(cdOffset + 28);
+  const localHeaderOffset = zipBuffer.readUInt32LE(cdOffset + 42);
+  if (cdOffset + 46 + nameLen > eocdOffset) throw new ReuseEvidenceError('artifact zip filename out of bounds', false);
+  const entryName = zipBuffer.subarray(cdOffset + 46, cdOffset + 46 + nameLen).toString('utf8');
+  if (entryName !== expectedName) throw new ReuseEvidenceError(`unexpected artifact entry ${shortStatus(entryName)}`, false);
+  if (compressedSize > maxUncompressedBytes || uncompressedSize > maxUncompressedBytes) {
+    throw new ReuseEvidenceError('artifact entry exceeds size limit', false);
+  }
+  if (localHeaderOffset + 30 > cdOffset || zipBuffer.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+    throw new ReuseEvidenceError('artifact zip local header invalid', false);
+  }
+  const lfhNameLen = zipBuffer.readUInt16LE(localHeaderOffset + 26);
+  const lfhExtraLen = zipBuffer.readUInt16LE(localHeaderOffset + 28);
+  const dataStart = localHeaderOffset + 30 + lfhNameLen + lfhExtraLen;
+  const dataEnd = dataStart + compressedSize;
+  if (dataEnd > cdOffset) throw new ReuseEvidenceError('artifact zip data out of bounds', false);
+  const compressed = zipBuffer.subarray(dataStart, dataEnd);
+  let output;
+  if (compressionMethod === 0) {
+    output = compressed;
+  } else if (compressionMethod === 8) {
+    try {
+      output = inflateRawSync(compressed, { maxOutputLength: maxUncompressedBytes });
+    } catch {
+      throw new ReuseEvidenceError('artifact zip inflate failed', false);
+    }
+  } else {
+    throw new ReuseEvidenceError(`unsupported artifact zip compression ${compressionMethod}`, false);
+  }
+  if (output.length !== uncompressedSize) throw new ReuseEvidenceError('artifact zip uncompressed size mismatch', false);
+  return output.toString('utf8');
+}
+
+export function writePrTestedTree({
+  outputPath,
+  eventName,
+  event,
+  cwd = process.cwd(),
+  runGit = args => defaultRunGit(args, cwd),
+  onReason = undefined,
+}) {
+  const skip = reason => {
+    onReason?.(reason);
+    return false;
+  };
+  if (eventName !== 'pull_request') return skip(`eventName ${shortStatus(eventName)} is not pull_request`);
+  if (!repository(event?.repository)) return skip('untrusted event repository');
+  const prNumber = event?.number ?? event?.pull_request?.number;
+  const prHeadSha = event?.pull_request?.head?.sha;
+  const prBaseSha = event?.pull_request?.base?.sha;
+  if (!positive(prNumber)) return skip('invalid pull request number');
+  if (!SHA.test(prHeadSha ?? '') || !SHA.test(prBaseSha ?? '')) return skip('invalid pull request head or base SHA');
+  if (typeof outputPath !== 'string' || outputPath.length === 0) return skip('missing output path');
+  let parentsLine;
+  let testedTreeSha;
   try {
-    const get = async path => {
-      const response = await fetcher(`https://api.github.com/repos/${REPOSITORY}${path}`, {
-        headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28' },
+    parentsLine = runGit(['rev-list', '--parents', '-n', '1', 'HEAD']).trim();
+    testedTreeSha = runGit(['rev-parse', 'HEAD^{tree}']).trim();
+  } catch {
+    return skip('unable to read git merge commit parents or tree');
+  }
+  const parents = parentsLine.split(/\s+/u);
+  if (parents.length !== 3 || !parents.every(value => SHA.test(value))) {
+    return skip('HEAD is not a two-parent pull_request merge commit');
+  }
+  const [mergeCommitSha, parent1Sha, parent2Sha] = parents;
+  if (parent2Sha !== prHeadSha) return skip('HEAD second parent does not match pull request head SHA');
+  if (!SHA.test(testedTreeSha)) return skip('invalid HEAD tree SHA');
+  const record = {
+    version: 1,
+    repository_id: REPOSITORY_ID,
+    repository: REPOSITORY,
+    event: 'pull_request',
+    pr: prNumber,
+    pr_head_sha: prHeadSha,
+    pr_base_sha: prBaseSha,
+    merge_commit_sha: mergeCommitSha,
+    parent1_sha: parent1Sha,
+    parent2_sha: parent2Sha,
+    tested_tree_sha: testedTreeSha,
+  };
+  writeFileSync(outputPath, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
+  return true;
+}
+
+function createApiGetter(token, fetcher) {
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    Authorization: `Bearer ${token}`,
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  const request = async path => {
+    let response;
+    try {
+      response = await fetcher(`https://api.github.com/repos/${REPOSITORY}${path}`, {
+        headers,
         signal: AbortSignal.timeout(5000),
       });
-      if (!response.ok) throw new Error('Evidence unavailable');
-      return response.json();
-    };
+    } catch (error) {
+      const detail = error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'network error';
+      throw new ReuseEvidenceError(`GitHub API ${detail}`, true);
+    }
+    if (!response.ok) throw new ReuseEvidenceError(`GitHub API HTTP ${response.status}`, true);
+    return response;
+  };
+  return {
+    getJson: async path => {
+      const response = await request(path);
+      try {
+        return await response.json();
+      } catch {
+        throw new ReuseEvidenceError('malformed GitHub API JSON', false);
+      }
+    },
+    getBuffer: async path => {
+      const response = await request(path);
+      try {
+        const buffer = Buffer.from(await response.arrayBuffer());
+        if (buffer.length > MAX_ARTIFACT_BYTES * 2) throw new ReuseEvidenceError('artifact download exceeds size limit', false);
+        return buffer;
+      } catch (error) {
+        if (error instanceof ReuseEvidenceError) throw error;
+        throw new ReuseEvidenceError('failed reading artifact bytes', true);
+      }
+    },
+  };
+}
+
+async function runWithRetries({ verifyOnce, attempts = 3, delaysMs = [2000, 5000], sleep, fail }) {
+  const maxAttempts = Number.isSafeInteger(attempts) && attempts > 0 ? attempts : 1;
+  let lastReason = 'evidence unavailable';
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await verifyOnce();
+    } catch (error) {
+      const retryable = error instanceof ReuseEvidenceError && error.retryable;
+      lastReason = error instanceof ReuseEvidenceError ? error.message : 'unexpected verification error';
+      if (!retryable || attempt >= maxAttempts) return fail(lastReason);
+      const delay = delaysMs[attempt - 1] ?? delaysMs.at(-1) ?? 0;
+      if (delay > 0) await sleep(delay);
+    }
+  }
+  return fail(lastReason);
+}
+
+export async function completedMergeGroup({
+  eventName,
+  ref,
+  sha,
+  checkout,
+  event,
+  token,
+  fetcher = fetch,
+  attempts = 3,
+  delaysMs = [2000, 5000],
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  onReason = undefined,
+}) {
+  const fail = reason => {
+    onReason?.(reason);
+    return false;
+  };
+  if (eventName !== 'push') return fail(`eventName ${shortStatus(eventName)} is not push`);
+  if (ref !== 'refs/heads/main') return fail(`ref ${shortStatus(ref)} is not refs/heads/main`);
+  if (!SHA.test(sha ?? '')) return fail('invalid commit SHA');
+  if (sha !== checkout) return fail('checkout SHA does not match push SHA');
+  if (!repository(event?.repository)) return fail('untrusted event repository');
+  if (event.ref !== ref || event.after !== sha) return fail('event ref or after SHA mismatch');
+  if (!token) return fail('missing GitHub token');
+
+  const { getJson: get } = createApiGetter(token, fetcher);
+  const identity = run => positive(run?.id) && positive(run.workflow_id) && positive(run.run_attempt)
+    && run.event === 'merge_group' && run.head_sha === sha && run.path === WORKFLOW
+    && repository(run.repository) && repository(run.head_repository)
+    && typeof run.head_branch === 'string' && run.head_branch.startsWith('gh-readonly-queue/main/');
+  const latestRun = async () => {
+    const listing = await get(`/actions/workflows/published-tree-ci.yml/runs?event=merge_group&head_sha=${sha}&per_page=100`);
+    const runs = listing.workflow_runs;
+    if (!Array.isArray(runs) || listing.total_count !== runs.length || runs.length > 100) {
+      throw new ReuseEvidenceError('invalid workflow_runs listing', false);
+    }
+    if (runs.length === 0) throw new ReuseEvidenceError('no merge_group workflow runs found yet', true);
+    if (new Set(runs.map(run => run?.id)).size !== runs.length || !runs.every(identity)) {
+      throw new ReuseEvidenceError('untrusted or duplicate workflow run metadata', false);
+    }
+    return runs.reduce((a, b) => a.id > b.id ? a : b);
+  };
+  const sameSuccess = (expected, observed) => identity(observed)
+    && observed.id === expected.id && observed.workflow_id === expected.workflow_id
+    && observed.run_attempt === expected.run_attempt && observed.head_branch === expected.head_branch
+    && observed.status === 'completed' && observed.conclusion === 'success';
+  const verifyOnce = async () => {
+    const latest = await latestRun();
+    if (latest.status !== 'completed') throw new ReuseEvidenceError(`merge_group run status is ${shortStatus(latest.status)}`, true);
+    if (!sameSuccess(latest, latest)) throw new ReuseEvidenceError(`merge_group run conclusion is ${shortStatus(latest.conclusion)}`, false);
+    const run = await get(`/actions/runs/${latest.id}`);
+    if (!identity(run) || run.id !== latest.id || run.workflow_id !== latest.workflow_id
+      || run.run_attempt !== latest.run_attempt || run.head_branch !== latest.head_branch) {
+      throw new ReuseEvidenceError('merge_group run identity changed', false);
+    }
+    if (run.status !== 'completed') throw new ReuseEvidenceError(`merge_group run status is ${shortStatus(run.status)}`, true);
+    if (!sameSuccess(latest, run)) throw new ReuseEvidenceError(`merge_group run conclusion is ${shortStatus(run.conclusion)}`, false);
+    const result = await get(`/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
+    const jobs = result.jobs;
+    if (!Array.isArray(jobs) || jobs.length > 100 || result.total_count !== jobs.length
+      || !jobs.every(job => positive(job?.id)) || new Set(jobs.map(job => job.id)).size !== jobs.length) {
+      throw new ReuseEvidenceError('invalid jobs listing', false);
+    }
+    for (const name of CHECKS) {
+      const matches = jobs.filter(job => job.name === name);
+      if (matches.length !== 1) throw new ReuseEvidenceError(`missing or duplicate check ${name}`, false);
+      const job = matches[0];
+      if (job.head_sha !== sha) throw new ReuseEvidenceError(`check ${name} head_sha mismatch`, false);
+      if (job.status !== 'completed') throw new ReuseEvidenceError(`check ${name} status is ${shortStatus(job.status)}`, true);
+      const allowed = name === 'pgtap' ? ['success', 'skipped'] : ['success'];
+      if (!allowed.includes(job.conclusion)) throw new ReuseEvidenceError(`check ${name} conclusion is ${shortStatus(job.conclusion)}`, false);
+    }
+    // A rerun can start while the explicitly addressed old jobs remain readable.
+    // Revalidate both latest-run selection and attempt after collecting the proof.
+    const revalidatedLatest = await latestRun();
+    if (!sameSuccess(run, revalidatedLatest)) {
+      throw new ReuseEvidenceError(
+        'merge_group run superseded during verification',
+        revalidatedLatest.status !== 'completed',
+      );
+    }
+    const revalidatedRun = await get(`/actions/runs/${run.id}`);
+    if (!sameSuccess(run, revalidatedRun)) {
+      throw new ReuseEvidenceError(
+        'merge_group run superseded during verification',
+        identity(revalidatedRun) && revalidatedRun.status !== 'completed',
+      );
+    }
+    return true;
+  };
+
+  return runWithRetries({ verifyOnce, attempts, delaysMs, sleep, fail });
+}
+
+export async function completedPullRequestForMergeGroup({
+  eventName,
+  ref,
+  sha,
+  checkout,
+  event,
+  token,
+  cwd = process.cwd(),
+  runGit = args => defaultRunGit(args, cwd),
+  fetcher = fetch,
+  attempts = 3,
+  delaysMs = [2000, 5000],
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  onReason = undefined,
+}) {
+  const fail = reason => {
+    onReason?.(reason);
+    return false;
+  };
+  if (eventName !== 'merge_group') return fail(`eventName ${shortStatus(eventName)} is not merge_group`);
+  if (event?.action !== 'checks_requested') return fail(`merge_group action ${shortStatus(event?.action)} is not checks_requested`);
+  if (!repository(event?.repository)) return fail('untrusted event repository');
+  const group = event?.merge_group;
+  if (group?.base_ref !== 'refs/heads/main') return fail(`merge_group base_ref ${shortStatus(group?.base_ref)} is not refs/heads/main`);
+  if (!SHA.test(group?.base_sha ?? '') || !SHA.test(group?.head_sha ?? '')) return fail('invalid merge_group base or head SHA');
+  if (group.base_sha === group.head_sha) return fail('merge_group base_sha equals head_sha');
+  if (!SHA.test(sha ?? '') || sha !== group.head_sha || sha !== checkout) return fail('checkout or event SHA does not match merge_group head_sha');
+  if (ref !== group.head_ref) return fail('event ref does not match merge_group head_ref');
+  const refMatch = MERGE_GROUP_PR_REF.exec(group.head_ref ?? '');
+  const prNumber = Number(refMatch?.[1]);
+  if (!positive(prNumber)) return fail('merge_group head_ref does not identify a single main PR');
+  if (!token) return fail('missing GitHub token');
+
+  // Local Git checks fail closed before making any GitHub API calls.
+  let diffRaw;
+  let parentsLine;
+  let checkoutTree;
+  try {
+    diffRaw = runGit(['diff', '--no-renames', '--name-only', '-z', group.base_sha, 'HEAD', '--']);
+    parentsLine = runGit(['rev-list', '--parents', '-n', '1', 'HEAD']).trim();
+    checkoutTree = runGit(['rev-parse', 'HEAD^{tree}']).trim();
+  } catch {
+    return fail('unable to inspect merge_group git diff, parents or tree');
+  }
+  if (!diffRaw || !diffRaw.endsWith('\0')) return fail('empty or malformed merge_group diff');
+  const changedPaths = diffRaw.slice(0, -1).split('\0');
+  if (hasSensitiveCiPath(changedPaths)) return fail('merge_group touches CI or reuse control files');
+  const parents = parentsLine.split(/\s+/u);
+  if (parents.length !== 3 || !parents.every(value => SHA.test(value))) {
+    return fail('merge_group HEAD is not a two-parent merge commit');
+  }
+  const [mergeCommitSha, parent1Sha, parent2Sha] = parents;
+  if (mergeCommitSha !== sha || parent1Sha !== group.base_sha) {
+    return fail('merge_group HEAD parents do not match base_sha');
+  }
+  if (!SHA.test(checkoutTree)) return fail('invalid merge_group tree SHA');
+
+  const { getJson: get, getBuffer } = createApiGetter(token, fetcher);
+  const verifyOnce = async () => {
+    const pr = await get(`/pulls/${prNumber}`);
+    if (pr?.number !== prNumber || pr.state !== 'open' || pr.draft !== false || pr.merged === true
+      || pr.base?.ref !== 'main' || !SHA.test(pr.head?.sha ?? '')
+      || !positive(pr.head?.repo?.id) || typeof pr.head?.ref !== 'string' || pr.head.ref.length === 0) {
+      throw new ReuseEvidenceError('live PR is not an open non-draft main candidate', false);
+    }
+    if (parent2Sha !== pr.head.sha) {
+      throw new ReuseEvidenceError('merge_group second parent does not match live PR head SHA', false);
+    }
+    const prHeadSha = pr.head.sha;
+    const prHeadRepoId = pr.head.repo.id;
+    const prHeadBranch = pr.head.ref;
+
     const identity = run => positive(run?.id) && positive(run.workflow_id) && positive(run.run_attempt)
-      && run.event === 'merge_group' && run.head_sha === sha && run.path === WORKFLOW
-      && repository(run.repository) && repository(run.head_repository)
-      && typeof run.head_branch === 'string' && run.head_branch.startsWith('gh-readonly-queue/main/');
+      && run.event === 'pull_request' && run.head_sha === prHeadSha && run.path === WORKFLOW
+      && repository(run.repository) && run.head_repository?.id === prHeadRepoId
+      && run.head_branch === prHeadBranch;
     const latestRun = async () => {
-      const listing = await get(`/actions/workflows/published-tree-ci.yml/runs?event=merge_group&head_sha=${sha}&per_page=100`);
+      const listing = await get(`/actions/workflows/published-tree-ci.yml/runs?event=pull_request&head_sha=${prHeadSha}&per_page=100`);
       const runs = listing.workflow_runs;
-      if (!Array.isArray(runs) || runs.length === 0 || runs.length > 100 || listing.total_count !== runs.length
-        || new Set(runs.map(run => run?.id)).size !== runs.length || !runs.every(identity)) return undefined;
-      return runs.reduce((a, b) => a.id > b.id ? a : b);
+      if (!Array.isArray(runs) || listing.total_count !== runs.length || runs.length > 100) {
+        throw new ReuseEvidenceError('invalid pull_request workflow_runs listing', false);
+      }
+      if (new Set(runs.map(run => run?.id)).size !== runs.length) {
+        throw new ReuseEvidenceError('duplicate pull_request workflow run IDs', false);
+      }
+      const matching = runs.filter(identity);
+      if (matching.length === 0) throw new ReuseEvidenceError('no matching pull_request workflow run found', false);
+      return matching.reduce((a, b) => a.id > b.id ? a : b);
     };
     const sameSuccess = (expected, observed) => identity(observed)
       && observed.id === expected.id && observed.workflow_id === expected.workflow_id
       && observed.run_attempt === expected.run_attempt && observed.head_branch === expected.head_branch
       && observed.status === 'completed' && observed.conclusion === 'success';
+
     const latest = await latestRun();
-    if (!latest || !sameSuccess(latest, latest)) return false;
+    if (latest.status !== 'completed') throw new ReuseEvidenceError(`pull_request run status is ${shortStatus(latest.status)}`, false);
+    if (!sameSuccess(latest, latest)) throw new ReuseEvidenceError(`pull_request run conclusion is ${shortStatus(latest.conclusion)}`, false);
     const run = await get(`/actions/runs/${latest.id}`);
-    if (!sameSuccess(latest, run)) return false;
-    const result = await get(`/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
-    const jobs = result.jobs;
-    if (!Array.isArray(jobs) || jobs.length > 100 || result.total_count !== jobs.length
-      || !jobs.every(job => positive(job?.id)) || new Set(jobs.map(job => job.id)).size !== jobs.length) return false;
-    if (!CHECKS.every(name => {
+    if (!sameSuccess(latest, run)) throw new ReuseEvidenceError('pull_request run identity or conclusion changed', false);
+
+    // Partial reruns (e.g. native-review-receipt-rerun) add jobs under a higher run_attempt.
+    // Read every attempt and require each required check's latest attempt to succeed.
+    const jobs = [];
+    let totalJobs;
+    for (let page = 1; totalJobs === undefined || jobs.length < totalJobs; page += 1) {
+      const result = await get(`/actions/runs/${run.id}/jobs?filter=all&per_page=${JOBS_PER_PAGE}&page=${page}`);
+      if (!Array.isArray(result?.jobs) || result.jobs.length > JOBS_PER_PAGE
+        || !Number.isSafeInteger(result.total_count) || result.total_count < 0
+        || (totalJobs !== undefined && totalJobs !== result.total_count)) {
+        throw new ReuseEvidenceError('invalid pull_request jobs listing', false);
+      }
+      totalJobs = result.total_count;
+      if (result.jobs.length !== Math.min(JOBS_PER_PAGE, totalJobs - jobs.length)) {
+        throw new ReuseEvidenceError('incomplete pull_request jobs pagination', false);
+      }
+      jobs.push(...result.jobs);
+    }
+    if (!jobs.every(job => positive(job?.id) && job.run_id === run.id && job.head_sha === prHeadSha
+      && positive(job.run_attempt) && job.run_attempt <= run.run_attempt)
+      || new Set(jobs.map(job => job.id)).size !== jobs.length) {
+      throw new ReuseEvidenceError('pull_request jobs metadata is invalid or duplicated', false);
+    }
+    for (const name of PR_CHECKS) {
       const matches = jobs.filter(job => job.name === name);
-      return matches.length === 1 && matches[0].head_sha === sha && matches[0].status === 'completed' && matches[0].conclusion === 'success';
-    })) return false;
-    // A rerun can start while the explicitly addressed old jobs remain readable.
-    // Revalidate both latest-run selection and attempt after collecting the proof.
-    if (!sameSuccess(run, await latestRun())) return false;
-    return sameSuccess(run, await get(`/actions/runs/${run.id}`));
-  } catch {
-    return false;
-  }
+      const maxAttempt = matches.reduce((attempt, job) => Math.max(attempt, job.run_attempt), 0);
+      const selected = matches.filter(job => job.run_attempt === maxAttempt);
+      if (selected.length !== 1) throw new ReuseEvidenceError(`missing or duplicate pull_request check ${name}`, false);
+      const job = selected[0];
+      if (job.status !== 'completed') throw new ReuseEvidenceError(`pull_request check ${name} status is ${shortStatus(job.status)}`, false);
+      const allowed = name === 'pgtap' ? ['success', 'skipped'] : ['success'];
+      if (!allowed.includes(job.conclusion)) {
+        throw new ReuseEvidenceError(`pull_request check ${name} conclusion is ${shortStatus(job.conclusion)}`, false);
+      }
+    }
+
+    // Verify exact tested tree via the immutable per-run pr-tested-tree artifact.
+    const artifactListing = await get(`/actions/runs/${run.id}/artifacts?name=${PR_TESTED_TREE_ARTIFACT}&per_page=100`);
+    const artifacts = artifactListing?.artifacts;
+    if (!Array.isArray(artifacts) || artifactListing.total_count !== 1 || artifacts.length !== 1) {
+      throw new ReuseEvidenceError('missing or duplicate pr-tested-tree artifact', false);
+    }
+    const artifact = artifacts[0];
+    if (!positive(artifact?.id) || artifact.name !== PR_TESTED_TREE_ARTIFACT || artifact.expired !== false
+      || !positive(artifact.size_in_bytes) || artifact.size_in_bytes > MAX_ARTIFACT_BYTES) {
+      throw new ReuseEvidenceError('pr-tested-tree artifact metadata is invalid or expired', false);
+    }
+    const zipBuffer = await getBuffer(`/actions/artifacts/${artifact.id}/zip`);
+    const payloadText = extractSingleZipEntry(zipBuffer, PR_TESTED_TREE_FILENAME, MAX_ARTIFACT_BYTES);
+    let payload;
+    try {
+      payload = JSON.parse(payloadText);
+    } catch {
+      throw new ReuseEvidenceError('pr-tested-tree JSON is malformed', false);
+    }
+    if (payload?.version !== 1
+      || payload.repository_id !== REPOSITORY_ID
+      || payload.repository !== REPOSITORY
+      || payload.event !== 'pull_request'
+      || payload.pr !== prNumber
+      || payload.pr_head_sha !== prHeadSha
+      || payload.parent1_sha !== group.base_sha
+      || payload.parent2_sha !== prHeadSha
+      || payload.tested_tree_sha !== checkoutTree) {
+      throw new ReuseEvidenceError('pr-tested-tree does not match merge_group base_sha, PR head or tree', false);
+    }
+
+    // Revalidate latest-run selection and attempt after collecting proof (TOCTOU guard).
+    const revalidatedLatest = await latestRun();
+    if (!sameSuccess(run, revalidatedLatest)) {
+      throw new ReuseEvidenceError('pull_request run superseded during verification', false);
+    }
+    const revalidatedRun = await get(`/actions/runs/${run.id}`);
+    if (!sameSuccess(run, revalidatedRun)) {
+      throw new ReuseEvidenceError('pull_request run superseded during verification', false);
+    }
+    return true;
+  };
+
+  return runWithRetries({ verifyOnce, attempts, delaysMs, sleep, fail });
+}
+
+export async function resolveReuseDecision(options) {
+  if (options?.eventName === 'push') return completedMergeGroup(options);
+  if (options?.eventName === 'merge_group') return completedPullRequestForMergeGroup(options);
+  options?.onReason?.(`eventName ${shortStatus(options?.eventName)} does not support reuse`);
+  return false;
 }
 
 async function main() {
+  const args = process.argv.slice(2);
+  if (args[0] === '--write-pr-tree') {
+    let wrote = false;
+    let reason = 'malformed local inputs';
+    try {
+      wrote = writePrTestedTree({
+        outputPath: args[1],
+        eventName: processEnvironment.GITHUB_EVENT_NAME,
+        event: JSON.parse(readFileSync(processEnvironment.GITHUB_EVENT_PATH, 'utf8')),
+        onReason: value => { reason = value; },
+      });
+    } catch { /* Missing artifact falls back safely to running merge_group checks. */ }
+    if (processEnvironment.GITHUB_OUTPUT) appendFileSync(processEnvironment.GITHUB_OUTPUT, `wrote=${wrote}\n`);
+    console.log(wrote ? `Recorded pull_request tested tree to ${args[1]}.` : `Skipped pr-tested-tree artifact (${reason}).`);
+    return;
+  }
   let reuse = false;
+  let reason = 'malformed local inputs';
   try {
-    reuse = await completedMergeGroup({
-      eventName: processEnvironment.GITHUB_EVENT_NAME, ref: processEnvironment.GITHUB_REF, sha: processEnvironment.GITHUB_SHA,
+    reuse = await resolveReuseDecision({
+      eventName: processEnvironment.GITHUB_EVENT_NAME,
+      ref: processEnvironment.GITHUB_REF,
+      sha: processEnvironment.GITHUB_SHA,
       checkout: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
-      event: JSON.parse(readFileSync(processEnvironment.GITHUB_EVENT_PATH, 'utf8')), token: processEnvironment.GH_TOKEN,
+      event: JSON.parse(readFileSync(processEnvironment.GITHUB_EVENT_PATH, 'utf8')),
+      token: processEnvironment.GH_TOKEN,
+      onReason: value => { reason = value; },
     });
   } catch { /* Ordinary execution is the fallback, including malformed local inputs. */ }
   appendFileSync(processEnvironment.GITHUB_OUTPUT, `reuse=${reuse}\n`);
-  console.log(reuse ? 'Reusing successful merge-group checks for this exact commit.' : 'Running checks: no complete merge-group proof for this commit.');
+  console.log(reuse
+    ? `Reusing verified checks for this exact ${processEnvironment.GITHUB_EVENT_NAME} candidate.`
+    : `Running checks: no complete reuse proof for this candidate (${reason}).`);
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

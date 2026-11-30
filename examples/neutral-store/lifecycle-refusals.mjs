@@ -12,6 +12,7 @@ const argumentsForUp = {
   fix: 'Use the documented options once each and supply a configuration ID when using the configuration option.',
   recheck: 'Run `./lifecycle up --json` with the corrected options.',
 };
+const origin = 'Run `./lifecycle origin`.';
 const candidate = { fix: 'Supply one matching Core, Outbox and Platform tarball from the same candidate set.', recheck: 'Repeat `./lifecycle candidate` with the three qualified tarballs.' };
 
 const reviewCommand = 'npm run catalogue:apply -- --reprice';
@@ -170,6 +171,8 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_configuration_unknown: { fix: 'Select an ID exported by owned/store.config.ts.', recheck: up },
   starter_customer_session_binding_required: { fix: 'Restore the native customer session binding for the starter runtime.', recheck: up },
   starter_database_browser_command_failed: browser('Correct the failed command in the browser recipe.'),
+  starter_database_browser_configuration_unknown: browser('Name a configuration that owned/store.config.ts defines in owned/storefront-proof.json.'),
+  starter_storefront_scenario_unknown: { fix: 'Name a scenario id of the installed storefront scenario catalogue, or leave --scenario out.', recheck: 'Run `npm run proof:postgres` again.' },
   starter_database_browser_host_unavailable: browser('Check that the disposable starter host starts and serves its health endpoint.'),
   starter_database_browser_installation_incomplete: browser('Verify the installed platform packages and complete the disposable database migrations.'),
   starter_database_browser_port_required: browser('Allow the browser recipe to bind a local port.'),
@@ -201,6 +204,10 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_market_invalid: checkConfig,
   starter_offer_invalid: checkConfig,
   starter_order_controls_configuration_invalid: checkConfig,
+  starter_origin_invalid: { cause: 'The extraction record is not the JSON object extraction writes.', fix: 'Restore `.starter-origin.json` from the commit that added it; do not edit it by hand.', recheck: origin },
+  starter_origin_missing: { cause: 'The store root has no extraction record.', fix: 'Run the command in a store extracted with `extract.mjs`. A released, reconstructed or candidate extraction commits `.starter-origin.json`: restore it with `git checkout $(git rev-list --max-parents=0 HEAD) -- .starter-origin.json`.', recheck: origin },
+  starter_origin_unreadable: { cause: 'The extraction record exists but is not a readable regular file.', fix: 'Make `.starter-origin.json` the readable regular file that extraction wrote.', recheck: origin },
+  starter_origin_unsupported: { cause: 'The extraction record has a schemaVersion this lifecycle command does not read.', fix: 'Restore `.starter-origin.json` from the commit that added it, or upgrade the managed starter files.', recheck: origin },
   starter_pause_presets_invalid: checkConfig,
   starter_policy_seed_conflict: verifySeed,
   starter_port_invalid: { fix: `Direct host: ${hostPortFix} Lifecycle commands: ${localPortFix}`, recheck: 'Rerun the command that refused the port.' },
@@ -215,6 +222,15 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_purchase_configuration_invalid: checkConfig,
   starter_recovery_configuration_invalid: { fix: 'Supply all required recovery states and message fields in the owned recovery configuration.', recheck: up },
   starter_quote_acceptance_key_invalid: { fix: 'Restore the private demo quote-key directory and its required permissions.', recheck: up },
+  starter_runtime_credential_source_invalid: { cause: 'The private project credential source could not be admitted.', fix: 'Restore access to the owner-only state and remove any extra hard links. Move an invalid entry aside in an exclusive maintenance window.', recheck: up },
+  starter_runtime_project_busy: { fix: 'Wait for the lifecycle command in this directory to finish, then retry.', recheck: up },
+  starter_runtime_project_mismatch: { cause: 'This application directory is assigned to another Compose project.', fix: 'Unset COMPOSE_PROJECT_NAME and run `./lifecycle down` to stop the project in .context/compose-project and clear the record. Then start the new project.', recheck: up },
+  starter_runtime_project_record_invalid: { fix: 'Restore the Compose project name in .context/compose-project, then retry.', recheck: up },
+  starter_runtime_preflight_handoff_missing: { cause: 'Compose did not receive the empty startup handoff.', fix: 'Use the updated lifecycle command for the same project.', recheck: up },
+  starter_runtime_credential_mount_failed: { cause: 'Compose could not mount the private credential file.', fix: 'Restore the source and Docker access to the private state directory.', recheck: up },
+  starter_runtime_credential_read_failed: { cause: 'The mounted runtime credential could not be read.', fix: 'Remove any extra hard links, restore the file bind from the correct project, and start that project again.', recheck: up },
+  starter_runtime_database_lock_held: { cause: 'The data volume contains postmaster.pid and PostgreSQL may still own it.', fix: 'Run `docker ps --filter volume=<volume>`. Stop every container using the volume and follow the starter guide to archive a stale lock before retrying.', recheck: up },
+  starter_runtime_database_auth_failed: { cause: 'The runtime login or database identity was refused.', fix: 'Rerun the installer through lifecycle up using the retained file and database volume.', recheck: up },
   starter_runtime_connection_required: { fix: 'Supply the starter runtime database connection.', recheck: up },
   starter_seed_demonstration_database_required: owner,
   starter_seed_install_role_required: owner,

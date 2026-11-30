@@ -12,8 +12,8 @@ vi.mock("node:child_process", async (original) => {
 });
 
 import {
-  CLIENT_SECRET_BOUNDARY_TRIGGER, SITE_ROUTES_TRIGGER,
-  addedLines, affectedTestCandidates, areaGuardTests, formatCheckLine, inventoryClosureDigest, isTestEntry, isTestFile, missingFragments, nearDates,
+  CLIENT_SECRET_BOUNDARY_TRIGGER, MIGRATION_MANIFEST_TRIGGER, SITE_ROUTES_TRIGGER,
+  addedLines, affectedTestCandidates, areaGuardTests, checkMigrationManifestAndInventory, formatCheckLine, inventoryClosureDigest, isTestEntry, isTestFile, missingFragments, nearDates,
   parseNameStatus, main, neutralityVerdict, releasedPackageSource, separateTestFiles, shortExpiries,
   sqlTreeChanges, testDiscoveryVerdict, vitestFiles, type AddedLine, type Change,
 } from "./preflight.ts";
@@ -22,6 +22,7 @@ import {
 } from "./agent-review-landing.mjs";
 import { MATURITY_REFERENCE, generatedCarrier, ownerOutputCarrier, runDerivedOutputGenerators, syncMaturityReference } from "./agent-review-generators.mjs";
 import { localFixtureEnvironment } from "./fixtures/landing-test-environment.ts";
+import * as toolchain from "./local-toolchain.mjs";
 
 type FakeSpawnResult = { status: number | null; stdout?: string; stderr?: string; error?: NodeJS.ErrnoException };
 function mockChildProcesses(handler: (bin: string, args: readonly string[] | undefined, options: SpawnSyncOptions | SpawnOptions | undefined) => FakeSpawnResult): void {
@@ -38,7 +39,10 @@ function mockChildProcesses(handler: (bin: string, args: readonly string[] | und
     (child as unknown as { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean }).stderr = stderr;
     (child as unknown as { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean }).kill = () => true;
     queueMicrotask(() => {
-      if (res.stdout) stdout.emit("data", res.stdout);
+      const version = res.status === 0 && res.stdout === "" && args?.at(-1) === "--version"
+        ? JSON.parse(readFileSync("package.json", "utf8")).packageManager.slice("npm@".length)
+        : res.stdout;
+      if (version) stdout.emit("data", version);
       if (res.stderr) stderr.emit("data", res.stderr);
       if (res.error) child.emit("error", res.error);
       else child.emit("close", res.status);
@@ -228,20 +232,35 @@ describe("fast preflight", () => {
     args?.[0] === npmCli && args[1] === "run" && ["build", "api:check"].includes(args[2]);
   const clean = { dirty: false, offline: false, warnings: false, failures: [], exit: 0 };
   beforeEach(() => { vi.stubEnv("npm_execpath", npmCli); });
+
+  it.each([undefined, "npm-cli.js"])("gives the npm invocation guidance when npm_execpath is %s", async (cli) => {
+    vi.stubEnv("npm_execpath", cli);
+    const head = "a".repeat(40);
+    const calls: string[] = [];
+    mockChildProcesses((bin, args) => {
+      const call = `${bin} ${args?.join(" ")}`;
+      calls.push(call);
+      return { status: 0, stdout: call === "git rev-parse --show-toplevel" ? process.cwd() : head };
+    });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    expect(await main(now, ["--fast"])).toBe(1);
+    expect(calls).toEqual(["git rev-parse --show-toplevel", "git rev-parse HEAD"]);
+    expect(log.mock.calls[0]?.[0]).toBe("FAIL toolchain: carrier build requires npm's CLI path; run through npm run preflight -- --fast");
+    expect(JSON.parse(log.mock.calls.at(-1)?.[0])).toEqual({ preflight: "fast", result: "fail", head, failed: ["toolchain"] });
+  });
+
   it.each([
     { ...clean, name: "clean" },
-    { ...clean, name: "clean with an npm version timeout", npmVersion: "unavailable (timed out after 5 s)",
-      versionProbe: { status: null, stdout: "", error: Object.assign(new Error("npm version timed out"), { code: "ETIMEDOUT" }) } },
-    { ...clean, name: "clean with a non-zero npm version exit", npmVersion: "unavailable (exit status 1)",
-      versionProbe: { status: 1, stdout: "11.19.1\n" } },
-    { ...clean, name: "clean with empty npm version output", npmVersion: "unavailable (empty output)",
-      versionProbe: { status: 0, stdout: " \n" } },
-    { ...clean, name: "clean when launching the npm version probe throws", npmVersion: "unavailable (probe failed)",
-      versionProbe: new Error("npm version probe could not launch") },
     { name: "clean with Git stderr warnings", dirty: false, offline: false, warnings: true, failures: [], exit: 0 },
     { name: "dirty with a failed fetch", dirty: true, offline: true, warnings: false, failures: ["clean"], exit: 1 },
     { name: "multiple failures", dirty: false, offline: false, warnings: false, failures: ["merge-clean", "neutrality", "publication", "dco"], exit: 1 },
-  ])("reports every check and ends with JSON for a $name fixture", async ({ dirty, offline, warnings, failures, exit, npmVersion = "11.19.1", versionProbe }) => {
+  ])("reports every check and ends with JSON for a $name fixture", async ({ dirty, offline, warnings, failures, exit }) => {
+    const pins = toolchain.readToolchainPins(process.cwd());
+    const [nodeMajor, nodeMinor, nodePatch] = process.versions.node.split(".").map(Number);
+    const [npmMajor, npmMinor, npmPatch] = pins.npm.slice("npm@".length).split(".").map(Number);
+    const npmVersion = `${npmMajor}.${npmMinor + 1}.${npmPatch + 1}`;
+    vi.spyOn(toolchain, "readToolchainPins").mockReturnValue({ ...pins, node: `${nodeMajor}.${nodeMinor + 1}.${nodePatch + 1}` });
     const head = "a".repeat(40), fork = "b".repeat(40), upstream = "c".repeat(40);
     const increase = '"scripts/example.ts": brand increased 0 -> 1';
     const conflict = "CONFLICT (content): Merge conflict in example.ts";
@@ -269,7 +288,7 @@ describe("fast preflight", () => {
     const outputs = new Map([
       [expected[0], process.cwd()], [expected[1], head], [expected[3], dirty ? "?? local.txt\n" : ""],
       [expected[4], conflict], [expected[5], fork], [expected[6], increase],
-      [expected[11], "11.19.1\n"], [expected[12], `${mismatch}\n${closing}`], [expected[15], upstream],
+      [expected[11], `${npmVersion}\n`], [expected[12], `${mismatch}\n${closing}`], [expected[15], upstream],
     ]);
     mockChildProcesses((bin, args, options) => {
       const call = `${bin} ${(args ?? []).join(" ")}`;
@@ -277,11 +296,6 @@ describe("fast preflight", () => {
       if (bin === "git") expect(processEnvironment.GIT_OPTIONAL_LOCKS).toBe("0");
       if (bin === "npx") {
         expect(options?.env).toMatchObject({ npm_config_offline: "true", npm_config_update_notifier: "false" });
-      }
-      if (call === expected[11] && versionProbe) {
-        expect(options?.timeout).toBe(5_000);
-        if (versionProbe instanceof Error) throw versionProbe;
-        return { ...versionProbe, stderr: "" };
       }
       if (bin === "gitleaks") {
         return { status: null, stdout: "", stderr: "", error: Object.assign(new Error("missing"), { code: "ENOENT" }) };
@@ -313,7 +327,6 @@ describe("fast preflight", () => {
       dco: `missing Signed-off-by on ${head.slice(0, 12)}`,
     };
     const skipLines: Record<string, string> = {
-      "carrier toolchain": `carrier toolchain: Node ${process.versions.node}, npm ${npmVersion}, ICU ${process.versions.icu}`,
       fragments: "fragments: skip no released package source changed",
       "settings-candidates": "settings-candidates: skip no packages/platform/src/**/*.ts files changed",
       "test dates": "test dates: skip no new or changed test files",
@@ -327,11 +340,19 @@ describe("fast preflight", () => {
       ...(dirty ? { "migration projection": "migration projection: skip clean committed checkout required" } : {}),
       "package-manifest": "package-manifest: skip no package manifests or config/openlup-packages.json changed",
     };
+    expect(lines.shift()).toContain(`PASS toolchain: carrier toolchain: Node ${process.versions.node}, npm ${npmVersion},`);
+    const phases = [
+      "toolchain", "clean", "merge-clean", "neutrality", "ui-neutrality", "ast-grep", "ast-grep-hygiene",
+      "eslint-changed", "client-secret-boundary", "site-routes", "publication", "carriers", "migration projection",
+      "fragments", "settings-candidates", "test-lines", "gitleaks", "guide-check", "package-manifest", "dco",
+    ];
+    const durations = phases.map((name) => `${name} \\d+\\.\\d{2} s`).join(", ");
+    expect(lines.pop()).toMatch(new RegExp(`^preflight: wall time \\d+\\.\\d{2} s total; ${durations}$`, "u"));
     expect(lines.filter((line) => !line.startsWith("    ")).map((line) => line.replace(/ \(\d+ s\)$/u, "")))
       .toEqual([
         "clean", "merge-clean", "neutrality", "ui-neutrality", "ast-grep", "ast-grep-hygiene",
         "eslint-changed", "client-secret-boundary", "site-routes",
-        "carrier toolchain", "publication", "carriers", "migration projection",
+        "publication", "carriers", "migration projection",
         "fragments", "settings-candidates", "test dates", "test expiries", "gitleaks", "guide-check", "package-manifest", "dco",
       ].map((name) => skipLines[name] ?? `${name}: ${failures.includes(name) ? `FAIL ${reasons[name]}` : "ok"}`));
     expect(lines.filter((line) => line.startsWith("    "))).toEqual(
@@ -623,6 +644,43 @@ describe("area preflight", () => {
 });
 
 describe("preflight report", () => {
+  it("fails before probing npm when the Node major differs from the pin", async () => {
+    const pins = toolchain.readToolchainPins(process.cwd());
+    const [major] = process.versions.node.split(".").map(Number);
+    const pinnedNode = `${major + 1}.0.0`;
+    vi.spyOn(toolchain, "readToolchainPins").mockReturnValue({ ...pins, node: pinnedNode });
+    const calls: string[] = [];
+    mockChildProcesses((bin, args) => {
+      calls.push(`${bin} ${args?.join(" ")}`);
+      return { status: 0, stdout: process.cwd() };
+    });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    expect(await main(now, ["--affected"])).toBe(1);
+    expect(calls).toEqual(["git rev-parse --show-toplevel"]);
+    expect(log.mock.calls[0]?.[0]).toBe(`FAIL toolchain: Node requires major ${major + 1} (${pinnedNode}); found ${process.versions.node}. Run nvm install && nvm use.`);
+  });
+
+  it.each([
+    { npm: "1.0.0", error: undefined, observed: "1.0.0", remedy: "Run npm install --global npm@" },
+    { npm: "", error: "ETIMEDOUT", observed: "timed out after 5 s", remedy: "Check that npm --version runs under the selected Node version." },
+  ])("fails before finding the fork point when npm is $observed", async ({ npm, error, observed, remedy }) => {
+    const calls: string[] = [];
+    mockChildProcesses((bin, args, options) => {
+      calls.push(`${bin} ${args?.join(" ")}`);
+      if (bin === "git") return { status: 0, stdout: process.cwd() };
+      expect(options?.timeout).toBe(5_000);
+      return { status: error ? null : 0, stdout: npm, error: error ? Object.assign(new Error(error), { code: error }) : undefined };
+    });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    expect(await main(now, ["--affected"])).toBe(1);
+    expect(calls).toEqual(["git rev-parse --show-toplevel", "npm --version"]);
+    expect(log.mock.calls[0]?.[0]).toContain(observed);
+    expect(log.mock.calls[0]?.[0]).toContain(remedy);
+    expect(log.mock.calls[1]?.[0]).toMatch(/^preflight: wall time [\d.]+ s total; toolchain [\d.]+ s$/u);
+  });
+
+
   it("confirms a real root test while leaving a wrong suffix undiscovered", async () => {
     const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
     vi.mocked(spawnSync).mockImplementation(actual.spawnSync);
@@ -651,7 +709,7 @@ describe("preflight report", () => {
     const build = calls.indexOf("npm run prelint");
     expect(build).toBeGreaterThan(calls.findIndex((call) => call.includes("ast-grep")));
     expect(build).toBeGreaterThan(calls.findIndex((call) => call.includes("public-ci-neutrality")));
-    expect(log.mock.calls.flat().join("\n")).toContain("FAIL typecheck: package build (npm run prelint) failed");
+    expect(log.mock.calls.flat().join("\n")).toContain("FAIL package build: broken package build");
     expect(calls.some((call) => call.includes("--typecheck"))).toBe(false);
   });
 
@@ -1191,10 +1249,14 @@ describe("shift-left preflight guards and --affected discovery", () => {
     expect(affectedTestCandidates([{ path: "scripts/deleted-only.test.ts", deleted: true }])).toEqual([]);
   });
 
-  it("runs --affected end-to-end through discoverTests and scripts/test-hosted.mjs (skip, pass, and fail exit propagation)", async () => {
+  describe("root preflight selection and publication policy", () => {
     const fork = "b".repeat(40);
-    const runAffected = async (diffStdout: string, hostedExit: number) => {
+    const sourceChange = "M\0scripts/ci-vitest-shard.mjs\0";
+    const policyArgs = ["run", "oss:published-tree", "--", "--policy"];
+
+    async function runPreflight(args: string[], diffStdout: string, { hostedExit = 0, policyExit = 0 } = {}) {
       const hostedCalls: string[][] = [];
+      const policyCalls: string[][] = [];
       mockChildProcesses((bin, args) => {
         const list = [...(args ?? [])];
         const call = `${bin} ${list.join(" ")}`;
@@ -1215,30 +1277,74 @@ describe("shift-left preflight guards and --affected discovery", () => {
           hostedCalls.push(list);
           return { status: hostedExit, stdout: hostedExit === 0 ? "1 passed\n" : "1 failed\n", stderr: "" };
         }
+        if (bin === "npm" && list.includes("--policy")) {
+          policyCalls.push(list);
+          return policyExit === 0
+            ? { status: 0, stdout: "policy satisfied\n" }
+            : { status: policyExit, stderr: "stale generated navigation\npublication refused\n" };
+        }
         return { status: 0, stdout: "", stderr: "" };
       });
       const lines: string[] = [];
       vi.spyOn(console, "log").mockImplementation((value) => { lines.push(String(value)); });
       vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-      const exit = await main(now, ["--affected"]);
-      return { exit, lines, hostedCalls };
-    };
+      const exit = await main(now, args);
+      return { exit, lines, hostedCalls, policyCalls };
+    }
 
-    const empty = await runAffected("M\0docs/platform/README.md\0", 0);
-    expect(empty.exit).toBe(0);
-    expect(empty.hostedCalls).toEqual([]);
-    expect(empty.lines.some((line) => line.startsWith("SKIP hosted tests:"))).toBe(true);
+    it("adds invariant and reverse-import tests only in affected mode, sorted and without duplicates", async () => {
+      const diff = `${sourceChange}M\0scripts/preflight.test.ts\0`;
+      const ordinary = await runPreflight([], diff);
+      expect(ordinary.exit).toBe(0);
+      expect(ordinary.hostedCalls).toEqual([["scripts/test-hosted.mjs", "--skip-pretest", "scripts/preflight.test.ts"]]);
 
-    const passed = await runAffected("M\0scripts/ci-vitest-shard.mjs\0", 0);
-    expect(passed.lines.filter((line) => line.startsWith("FAIL"))).toEqual([]);
-    expect(passed.exit).toBe(0);
-    expect(passed.hostedCalls).toEqual([["scripts/test-hosted.mjs", "scripts/ci-vitest-shard.test.ts"]]);
-    expect(passed.lines.some((line) => line.startsWith("PASS hosted tests: 1 file(s) passed"))).toBe(true);
+      const affected = await runPreflight(["--affected"], diff);
+      expect(affected.exit).toBe(0);
+      expect(affected.hostedCalls).toEqual([[
+        "scripts/test-hosted.mjs", "--skip-pretest",
+        "packages/platform/test/packageBoundary.test.ts",
+        "packages/platform/test/storefront/exports.test.ts",
+        "packages/platform/test/storefront/testing/exports.test.ts",
+        "scripts/catalog-document-boundary.test.ts",
+        "scripts/ci-test-scope.test.ts",
+        "scripts/ci-vitest-shard.test.ts",
+        "scripts/packages/package-size-policy.test.ts",
+        "scripts/preflight.test.ts",
+        "scripts/strip-types-entrypoint-specifiers.test.ts",
+        "scripts/test-hosted.test.ts",
+      ]]);
+      expect(affected.lines.some((line) => line.startsWith("PASS hosted tests: 10 file(s) passed"))).toBe(true);
+    });
 
-    const failed = await runAffected("M\0scripts/ci-vitest-shard.mjs\0", 1);
-    expect(failed.exit).toBe(1);
-    expect(failed.hostedCalls).toEqual([["scripts/test-hosted.mjs", "scripts/ci-vitest-shard.test.ts"]]);
-    expect(failed.lines.some((line) => line.startsWith("FAIL hosted tests:"))).toBe(true);
+    it("propagates a hosted test failure in affected mode", async () => {
+      const failed = await runPreflight(["--affected"], sourceChange, { hostedExit: 1 });
+      expect(failed.exit).toBe(1);
+      expect(failed.lines.some((line) => line.startsWith("FAIL hosted tests:"))).toBe(true);
+    });
+
+    it("runs publication policy only in affected mode and propagates a refusal with its output", async () => {
+      vi.stubEnv("OPENLUP_STACK_BASE", undefined);
+      const diff = "M\0docs/platform/README.md\0";
+      const ordinary = await runPreflight([], diff, { policyExit: 1 });
+      expect(ordinary.exit).toBe(0);
+      expect(ordinary.policyCalls).toEqual([]);
+      expect(ordinary.hostedCalls).toEqual([]);
+      expect(ordinary.lines.some((line) => line.startsWith("SKIP hosted tests:"))).toBe(true);
+
+      const failed = await runPreflight(["--affected"], diff, { policyExit: 1 });
+      expect(failed.exit).toBe(1);
+      expect(failed.policyCalls).toEqual([[...policyArgs, "--docs-base", fork]]);
+      expect(failed.lines).toContain("FAIL publication policy: publication refused");
+      expect(failed.lines).toContain("    stale generated navigation");
+    });
+
+    it("lets publication policy resolve a stack base from the environment", async () => {
+      vi.stubEnv("OPENLUP_STACK_BASE", "d".repeat(40));
+      const affected = await runPreflight(["--affected"], "M\0docs/platform/README.md\0");
+      expect(affected.exit).toBe(0);
+      expect(affected.policyCalls).toEqual([policyArgs]);
+      expect(affected.lines).toContain("PASS publication policy: policy satisfied");
+    });
   });
 
   it("refuses mutually exclusive --fast, --area, and --affected combinations", async () => {
@@ -1246,5 +1352,199 @@ describe("shift-left preflight guards and --affected discovery", () => {
     expect(await main(now, ["--fast", "--affected"])).toBe(2);
     expect(await main(now, ["--area", "--affected"])).toBe(2);
     expect(stderr).toHaveBeenCalledTimes(2);
+  });
+
+  describe("pure-Node migration manifest, projection, and 5-profile inventory parity", () => {
+    function createMigrationParityTree(): string {
+      const dir = mkdtempSync(join(tmpdir(), "preflight-migration-parity-"));
+      for (const rel of [
+        "config/platform-migration-manifest.json",
+        "scripts/platform-migration-manifest.ts",
+        "packages/platform/src/migrations/catalog.ts",
+        "tests/postgres/current-installation-inventory.json",
+      ]) {
+        mkdirSync(join(dir, rel, ".."), { recursive: true });
+        cpSync(join(process.cwd(), rel), join(dir, rel));
+      }
+      for (const dirRel of ["db/platform/migrations", "packages/platform/sql"]) {
+        cpSync(join(process.cwd(), dirRel), join(dir, dirRel), { recursive: true });
+      }
+      return dir;
+    }
+
+    it("matches MIGRATION_MANIFEST_TRIGGER on manifest, SQL, projection, and inventory inputs", () => {
+      for (const path of [
+        "db/platform/migrations/20990101000000_example.sql",
+        "packages/platform/sql/manifest.json",
+        "packages/platform/sql/00000000000000_platform_baseline.sql",
+        "packages/platform/src/migrations/catalog.ts",
+        "config/platform-migration-manifest.json",
+        "tests/postgres/current-installation-inventory.json",
+        "scripts/platform-migration-manifest.ts",
+        "scripts/packages/platform-migration-projection.ts",
+      ]) {
+        expect(MIGRATION_MANIFEST_TRIGGER.test(path), path).toBe(true);
+      }
+      for (const path of ["README.md", "src/pages/Home.tsx", "scripts/preflight.ts"]) {
+        expect(MIGRATION_MANIFEST_TRIGGER.test(path), path).toBe(false);
+      }
+      expect(checkMigrationManifestAndInventory(process.cwd())).toEqual([]);
+    });
+
+    it("detects all 4 failure modes: manifest error, projection drift, inventory digest mismatch, and inventory ledger/tail mismatch", () => {
+      // 1. Manifest check failure (unmanifested SQL file)
+      const unmanifestedDir = createMigrationParityTree();
+      try {
+        writeFileSync(join(unmanifestedDir, "db/platform/migrations/20990101000000_unmanifested.sql"), "SELECT 1;\n");
+        expect(checkMigrationManifestAndInventory(unmanifestedDir)).toContain(
+          "platform migration manifest: unmanifested catalog file db/platform/migrations/20990101000000_unmanifested.sql",
+        );
+      } finally {
+        rmSync(unmanifestedDir, { recursive: true, force: true });
+      }
+
+      // 2. Projection check failure (packaged manifest / catalog drift)
+      const projectionDir = createMigrationParityTree();
+      try {
+        writeFileSync(join(projectionDir, "packages/platform/sql/manifest.json"), "{}\n");
+        expect(checkMigrationManifestAndInventory(projectionDir)).toContain(
+          "packaged platform migration manifest drift: regenerate the package projection (packages/platform/README.md)",
+        );
+      } finally {
+        rmSync(projectionDir, { recursive: true, force: true });
+      }
+
+      // 3. 5-profile inventory objectInventorySha256 mismatch
+      const digestDir = createMigrationParityTree();
+      try {
+        const invPath = join(digestDir, "tests/postgres/current-installation-inventory.json");
+        const inv = JSON.parse(readFileSync(invPath, "utf8"));
+        inv.current.profiles["admin-operator"].objectInventorySha256 = "0".repeat(64);
+        writeFileSync(invPath, `${JSON.stringify(inv, null, 2)}\n`);
+        expect(checkMigrationManifestAndInventory(digestDir)).toContainEqual(
+          expect.stringContaining("current.profiles.admin-operator.objectInventorySha256 does not match"),
+        );
+      } finally {
+        rmSync(digestDir, { recursive: true, force: true });
+      }
+
+      // 4. 5-profile inventory count, exactTailCount, and tail mismatch
+      const ledgerDir = createMigrationParityTree();
+      try {
+        const invPath = join(ledgerDir, "tests/postgres/current-installation-inventory.json");
+        const inv = JSON.parse(readFileSync(invPath, "utf8"));
+        inv.current.profiles.legacy.count += 1;
+        inv.current.profiles.bootstrap.exactTailCount += 1;
+        inv.current.profiles.separate.tail[0].sha256 = "f".repeat(64);
+        writeFileSync(invPath, `${JSON.stringify(inv, null, 2)}\n`);
+        const errs = checkMigrationManifestAndInventory(ledgerDir);
+        expect(errs).toContainEqual(expect.stringContaining("current.profiles.legacy.count"));
+        expect(errs).toContainEqual(expect.stringContaining("current.profiles.bootstrap.exactTailCount"));
+        expect(errs).toContainEqual(expect.stringContaining("current.profiles.separate.tail does not match"));
+      } finally {
+        rmSync(ledgerDir, { recursive: true, force: true });
+      }
+    });
+
+    it("rejects extra unexpected current.profiles keys and malformed forward/baseline entries without masking earlier errors", () => {
+      const extraProfileDir = createMigrationParityTree();
+      try {
+        const invPath = join(extraProfileDir, "tests/postgres/current-installation-inventory.json");
+        const inv = JSON.parse(readFileSync(invPath, "utf8"));
+        inv.current.profiles["unexpected-profile"] = structuredClone(inv.current.profiles.legacy);
+        writeFileSync(invPath, `${JSON.stringify(inv, null, 2)}\n`);
+        expect(checkMigrationManifestAndInventory(extraProfileDir)).toContain(
+          "tests/postgres/current-installation-inventory.json: unexpected current.profiles key(s): unexpected-profile",
+        );
+      } finally {
+        rmSync(extraProfileDir, { recursive: true, force: true });
+      }
+
+      const malformedForwardDir = createMigrationParityTree();
+      try {
+        const manifestPath = join(malformedForwardDir, "config/platform-migration-manifest.json");
+        const originalManifest = readFileSync(manifestPath, "utf8");
+        const manifest = JSON.parse(originalManifest);
+        manifest.forward[0] = null;
+        manifest.qualified.baseline = { file: 123, sha256: "abc" };
+        writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+        const nullErrs = checkMigrationManifestAndInventory(malformedForwardDir);
+        expect(nullErrs).toContainEqual(expect.stringContaining("platform migration manifest.forward[0]"));
+        expect(nullErrs).toContain("config/platform-migration-manifest.json: invalid baseline/forward entry in legacy");
+        expect(nullErrs).toContain("config/platform-migration-manifest.json: invalid baseline/forward entry in bootstrap");
+
+        const nonStringShaManifest = JSON.parse(originalManifest);
+        const targetFile = nonStringShaManifest.forward[0].file;
+        for (const plan of [nonStringShaManifest, nonStringShaManifest.qualified, nonStringShaManifest.qualifiedAdmin]) {
+          plan.forward = plan.forward.map((entry: { file: string; sha256: string }) => (
+            entry.file === targetFile ? { file: entry.file, sha256: null } : entry
+          ));
+        }
+        writeFileSync(manifestPath, `${JSON.stringify(nonStringShaManifest, null, 2)}\n`);
+        writeFileSync(join(malformedForwardDir, "packages/platform/sql/manifest.json"), "{}\n");
+        const driftAndInvalidErrs = checkMigrationManifestAndInventory(malformedForwardDir);
+        expect(driftAndInvalidErrs).toContainEqual(expect.stringContaining("platform migration manifest.forward[0].sha256"));
+        expect(driftAndInvalidErrs).toContain(
+          "packaged platform migration manifest drift: regenerate the package projection (packages/platform/README.md)",
+        );
+        expect(driftAndInvalidErrs).toContain("config/platform-migration-manifest.json: invalid baseline/forward entry in legacy");
+      } finally {
+        rmSync(malformedForwardDir, { recursive: true, force: true });
+      }
+    });
+
+    it("fails fast in Wave 1 before typecheck on dirty manifest/inventory changes across default, --affected, and --area", async () => {
+      const dir = createMigrationParityTree();
+      const prevCwd = process.cwd();
+      const invPath = join(dir, "tests/postgres/current-installation-inventory.json");
+      const inv = JSON.parse(readFileSync(invPath, "utf8"));
+      inv.current.profiles.legacy.objectInventorySha256 = "0".repeat(64);
+      writeFileSync(invPath, `${JSON.stringify(inv, null, 2)}\n`);
+
+      try {
+        for (const modeArgs of [[], ["--affected"], ["--area"]] as const) {
+          process.chdir(prevCwd);
+          const events: string[] = [];
+          const lines: string[] = [];
+          cpSync(join(prevCwd, ".nvmrc"), join(dir, ".nvmrc"));
+          cpSync(join(prevCwd, "package.json"), join(dir, "package.json"));
+          let migrationFailedBeforePrelint = false;
+          mockChildProcesses((bin, args) => {
+            const call = `${bin} ${(args ?? []).join(" ")}`;
+            events.push(call);
+            if (call === "git rev-parse --show-toplevel") return { status: 0, stdout: dir, stderr: "" };
+            if (call === "git merge-base HEAD origin/main") return { status: 0, stdout: "a".repeat(40), stderr: "" };
+            if (call === "git ls-files --others --exclude-standard -z") return { status: 0, stdout: "", stderr: "" };
+            if (args?.includes("--name-status")) {
+              return { status: 0, stdout: "M\0tests/postgres/current-installation-inventory.json\0", stderr: "" };
+            }
+            if (args?.[0] === "status") {
+              return { status: 0, stdout: " M tests/postgres/current-installation-inventory.json\0", stderr: "" };
+            }
+            if (call === "npm run prelint") {
+              migrationFailedBeforePrelint = lines.some((l) => l.startsWith("FAIL migration manifest:"));
+              return { status: 0, stdout: "", stderr: "" };
+            }
+            if (bin === "gitleaks") {
+              return { status: null, stdout: "", stderr: "", error: Object.assign(new Error("missing"), { code: "ENOENT" }) };
+            }
+            return { status: 0, stdout: "", stderr: "" };
+          });
+          vi.spyOn(console, "log").mockImplementation((value) => { lines.push(String(value)); });
+          vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+          const exit = await main(now, [...modeArgs]);
+          expect(exit).toBe(1);
+          expect(lines).toContainEqual(expect.stringMatching(/^FAIL migration manifest: .*legacy\.objectInventorySha256/u));
+          if (!modeArgs.includes("--area")) {
+            expect(migrationFailedBeforePrelint).toBe(true);
+          }
+          vi.restoreAllMocks();
+        }
+      } finally {
+        process.chdir(prevCwd);
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 });

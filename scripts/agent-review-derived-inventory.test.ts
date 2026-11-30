@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, type ExecFileSyncOptions } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,7 +8,7 @@ import { INVENTORY_PATH, MIGRATION_REGISTRIES, inventoryOnlyCurrent } from './ag
 import { syncSqlReference } from './agent-review-generators.mjs';
 import { carrierLocale, landingMerge } from './agent-review-landing.mjs';
 import { captureCommittedReviewCandidate, proveReviewIntegration } from './agent-review-session.mjs';
-import { fixtureNpmCli, linkFixtureInstallation, localFixtureEnvironment } from './fixtures/landing-test-environment.ts';
+import { fixtureNpmCli, linkFixtureInstallation, localFixtureEnvironment, runFixtureCommand } from './fixtures/landing-test-environment.ts';
 import { checkPlatformMigrationProjection } from './packages/platform-migration-projection.ts';
 import { dockerAvailable } from '../tests/helpers/postgresContainer.js';
 
@@ -30,8 +30,12 @@ describe('landing:merge real Docker inventory refresh witness', () => {
       throw new Error('landing:merge inventory witness requires Docker PostgreSQL');
     }
     root = realpathSync(mkdtempSync(join(tmpdir(), 'openlup-derived-inventory-')));
-    execFileSync('/usr/bin/git', ['clone', '--shared', '--no-hardlinks', '-q', source, root], { env: fixtureEnvironment, timeout: 30000 });
-    const sourcePaths = (...args: string[]) => execFileSync('/usr/bin/git', args, { cwd: source, env: fixtureEnvironment, encoding: 'utf8' }).split('\0').filter(Boolean);
+    const gitOptions = { env: fixtureEnvironment, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000 } satisfies ExecFileSyncOptions;
+    execFileSync('/usr/bin/git', ['clone', '--shared', '--no-hardlinks', '-q', source, root], gitOptions);
+    execFileSync('/usr/bin/git', ['-C', root, 'checkout', '-q', '--detach'], gitOptions);
+    const sourcePaths = (...args: string[]) => execFileSync('/usr/bin/git', args, {
+      ...gitOptions, cwd: source, encoding: 'utf8',
+    }).split('\0').filter(Boolean);
     const overlays = new Set([
       ...sourcePaths('diff', '--name-only', '--no-renames', '-z', 'HEAD'),
       ...sourcePaths('ls-files', '-z', '--others', '--exclude-standard'),
@@ -45,7 +49,7 @@ describe('landing:merge real Docker inventory refresh witness', () => {
     const git = (...args: string[]) => execFileSync('/usr/bin/git', [
       '--no-replace-objects', '-C', root, '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false',
       '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args,
-    ], { env: fixtureEnvironment, encoding: 'utf8', timeout: 30000, maxBuffer: 128 * 1024 * 1024 }).trim();
+    ], { ...gitOptions, encoding: 'utf8', maxBuffer: 128 * 1024 * 1024 }).trim();
     const read = (path: string) => readFileSync(join(root, path), 'utf8');
     const write = (path: string, value: string) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), value); };
     const commit = () => { git('add', '-A'); git('commit', '--allow-empty', '-qm', 'Synthetic forward', '-s'); return git('rev-parse', 'HEAD'); };
@@ -82,7 +86,7 @@ describe('landing:merge real Docker inventory refresh witness', () => {
     const landed = await landingMerge(root, {
       runCommand: (command, args) => {
         invoked.push({ command, args });
-        execFileSync(command, args, { cwd: root, env: fixtureEnvironment, stdio: 'inherit', timeout: 900000 });
+        runFixtureCommand(command, args, { cwd: root, env: fixtureEnvironment, timeout: 900000 });
       },
     });
     expect(landed.inventoryRefreshed).toBe(true);

@@ -1,8 +1,9 @@
 /** Every directly runnable file admitted by the bounded public command/container contract. */
 export const PUBLIC_EXECUTION_ENTRYPOINTS = [
   "scripts/agent-review-landing.mjs", "scripts/build-packages-incremental.mjs", "scripts/installation-inventory-refresh.ts",
+  "scripts/harness/inbox.mjs", "scripts/harness/pr-open.mjs", "scripts/harness/safe-run.mjs", "scripts/harness/stall-watch.mjs",
   "scripts/migration-finalize.mjs", "scripts/migration-sync.ts", "scripts/merge-queue-churn.mjs", "scripts/merge-queue-check-arm.mjs",
-  "scripts/preflight.ts", "scripts/settings-catalogue.ts", "scripts/sql-admit.ts", "scripts/test-hosted.mjs",
+  "scripts/preflight.ts", "scripts/run-eslint.mjs", "scripts/settings-catalogue.ts", "scripts/sql-admit.ts", "scripts/test-hosted.mjs",
   "deploy/neutral-store/prove.mjs",
   "examples/neutral-store/browser/dev-loop.proof.ts",
   "examples/neutral-store/browser/native-operator.proof.ts",
@@ -18,7 +19,8 @@ export const PUBLIC_EXECUTION_ENTRYPOINTS = [
   "examples/neutral-store/test/lifecycle.test.ts",
   "packages/core/src/agent-context-cli.ts", "packages/core/src/openlup-context.js",
   "packages/outbox/scripts/api-contract.ts", "packages/outbox/scripts/consumer-proof.ts", "packages/outbox/vitest.config.ts",
-  "packages/platform/scripts/api-contract.ts", "packages/platform/scripts/consumer-proof.ts", "packages/platform/vitest.config.ts",
+  "packages/platform/scripts/api-contract.ts", "packages/platform/scripts/consumer-proof.ts", "packages/platform/scripts/storefront-reference.ts",
+  "packages/platform/vitest.config.ts",
   "packages/platform/test/lifecycle/appUpgrade.test.ts",
   "packages/platform/src/lifecycle/openlup.mjs",
   "tests/helpers/neutralStoreScenario.mjs",
@@ -37,6 +39,7 @@ export const PUBLIC_EXECUTION_ENTRYPOINTS = [
   "scripts/packages/application-upgrade-proof.ts",
   "scripts/packages/guide-tutorial.ts",
   "scripts/packages/exact-set-qualification.mjs",
+  "scripts/packages/starter-carrier.ts",
   "packages/core/scripts/api-contract.ts", "packages/core/scripts/build-if-missing.ts", "packages/core/scripts/core-package-consumer-smoke.ts",
   "packages/core/scripts/documentation-contract.ts", "packages/core/scripts/refuse-publish.ts",
   "packages/core/scripts/release-bundle.ts", "packages/core/scripts/release-check.ts", "packages/core/scripts/release-npm-checks.ts",

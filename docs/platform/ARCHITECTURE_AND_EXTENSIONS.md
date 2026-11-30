@@ -96,7 +96,7 @@ unchanged.
 
 Reference renewal execution, readback, recovery guidance, setup routes, channel
 list and activation use the experimental
-[reference-support exports](../../packages/platform/README.md#reference-support-surface).
+[reference-support exports](PLATFORM_PACKAGE_REFERENCE.md#reference-support-surface).
 SDK/HTTP construction, flags and the simulator stay host-owned. Prepared attempts
 re-export the package's `ProviderAttemptPreDispatchError` with one class identity.
 
@@ -159,6 +159,8 @@ Direct and managed mounts retain the observed admin-mutation wrapper, including
 supplied handlers, with preflight after policy and a handler-level authority
 check. Settings imports only contracts/client code and keeps readback in
 subject/session-keyed memory.
+The [mounted cutover witness](../../tests/postgres/privacyRequiredContributorsMountedCutover.test.ts)
+exercises route admission, receipt reconciliation, and rollback.
 
 The direct operator store redeems invitations and challenges in one transaction.
 Reference defaults and caller-composed routes use the admin-mutation wrapper and
@@ -496,7 +498,7 @@ owner TEST evidence. See [the payment adapter contract](CANONICAL_CONTRACTS.md#o
 and [A2 ledger](plans/oss-a2-payment-adapters.md).
 
 The vendor subpaths also expose the eleven bounded experimental
-[reference-support helpers](../../packages/platform/README.md#reference-support-surface).
+[reference-support helpers](PLATFORM_PACKAGE_REFERENCE.md#reference-support-surface).
 The root execution/readback bindings consume those contributed implementations
 instead of retaining duplicate algorithms. Reference flags, SDK construction,
 payer fallback, repair handoffs and localized return presentation stay with the
@@ -2295,9 +2297,13 @@ database restart and fresh processes. Purchase composition inputs remain fixture
 until the joined checkout/payment proof. Matching succeeded or refused terminal
 history now replays before due eligibility, including after cancellation; changed
 identity, fingerprint or frozen input still refuses. Cancellation never admits
-new or nonterminal work. The [public renewal witness](../../tests/postgres/subscriptionPublicRenewal.test.ts)
+new or nonterminal work. The [public renewal replay witness](../../tests/postgres/subscriptionPublicRenewal.test.ts)
 checks zero-write terminal replay, actual unhealthy-method repair, exhaustion,
 stock wait and whole-day payment lateness using genuinely past schedules.
+The [upgrade admission witness](../../tests/postgres/subscriptionPublicRenewalUpgradeAdmission.test.ts)
+checks concurrent claims, accepted edits and delivery during cohort capture.
+The [upgrade recovery witness](../../tests/postgres/subscriptionPublicRenewalUpgradeRecovery.test.ts)
+checks provider-attempt reconciliation, retry handoffs and frozen-generation readback.
 
 The hosted failure port now carries applied-transition attribution end to end:
 `applyFailedResult` returns optional nullable `paymentAttemptId` and
@@ -2318,7 +2324,7 @@ explicit future acceptance.
 Place server orchestration in the existing platform package's exact
 `subscriptions` entry and browser-shareable declarations in its type-only
 `subscriptions/contracts` entry. No new package, dependency, testing subpath or
-star export is needed. The [package entry](../../packages/platform/README.md#subscription-contracts-and-renewal-port)
+star export is needed. The [package entry](PLATFORM_PACKAGE_REFERENCE.md#subscription-contracts-and-renewal-port)
 links to this owner for concrete carriers, the unchanged hosted
 cycle/refusal/failure contribution and its characterization. Hosted RPC carriers stay distinct from native claims;
 the local prepared-attempt type projection preserves the existing M07 shape
@@ -3581,7 +3587,7 @@ remain [M14 obligations](plans/oss-m14-operations-portability.md), including the
 ## Normalized channel ingest
 
 The channels module lives at existing Platform subpaths; see the
-[package contract](../../packages/platform/README.md#channels). Browser-safe
+[package contract](PLATFORM_PACKAGE_REFERENCE.md#channels). Browser-safe
 contracts/helpers remain separate from Node orchestration. Hosts inject the
 existing order, payment, inventory, catalog-history and connection owners,
 provider decoding and enablement. This module creates no second stock, payment,

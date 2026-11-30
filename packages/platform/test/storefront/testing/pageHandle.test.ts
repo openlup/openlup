@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { createPageHandle } from "../../../src/storefront/testing/index.js";
 import { anchorVisibility } from "../../../src/storefront/testing/anchorVisibility.js";
+import { clientStorage } from "../../../src/storefront/testing/clientStorage.js";
 
 type Decision = "pass" | "withhold" | "block";
 type FakeRequest = { method(): string; url(): string; headers(): Record<string, string>; redirectedFrom(): FakeRequest | null };
-type Measured = { attributes: (string | null)[]; width: number; height: number; insideScrollArea: boolean; hidden: boolean; transparent: boolean; coveredAtCentre: boolean };
+type Measured = { attributes: (string | null)[]; width: number; height: number; insideScrollArea: boolean; hidden: boolean; transparent: boolean; coveredAtCentre: boolean; fillable?: boolean };
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 const timeoutError = () => Object.assign(new Error("Timeout exceeded."), { name: "TimeoutError" });
@@ -14,9 +15,16 @@ const shown: Measured = { attributes: [], width: 120, height: 40, insideScrollAr
  * A recording page with Playwright's shape: every call lands in `log`, element
  * queries answer from `elements` (selector to measured elements; an absent
  * selector never appears) and `disabled`, and `waitForTimeout` resolves only
- * when the test releases it.
+ * when the test releases it. `context` gives the page a browser context with
+ * both `setStorageState` and `clearCookies` (`full`), `clearCookies` only, or
+ * neither; the `:root` locator's `evaluateAll` answers `documentOrigin`
+ * (default the shop's origin). With `shortWaitsTimeOut`, as in Playwright, a
+ * `waitFor` bounded at 1 ms times out even when the element is attached.
  */
-function fakePage(state: { url?: string; viewport?: { width: number; height: number } | null; elements?: Record<string, Measured[]>; disabled?: Set<string> } = {}) {
+function fakePage(state: {
+  url?: string; viewport?: { width: number; height: number } | null; elements?: Record<string, Measured[]>; disabled?: Set<string>;
+  context?: "full" | "cookies" | "neither"; documentOrigin?: string; shortWaitsTimeOut?: boolean;
+} = {}) {
   const log: string[] = [];
   const listeners = new Map<string, Set<(request: FakeRequest) => void>>();
   const routes = new Map<string, (route: unknown) => Promise<void>>();
@@ -28,10 +36,14 @@ function fakePage(state: { url?: string; viewport?: { width: number; height: num
     first: () => locator(selector, true),
     async waitFor(options: { state: "attached"; timeout: number }) {
       log.push(`waitFor ${selector} ${options.state} ${options.timeout}`);
-      if (!elements[selector]?.length) throw timeoutError();
+      if (!elements[selector]?.length || (state.shortWaitsTimeOut === true && options.timeout <= 1)) throw timeoutError();
     },
     async evaluateAll(pageFunction: unknown, arg: unknown) {
       log.push(`evaluateAll ${selector} ${JSON.stringify(arg)}`);
+      if (selector === ":root") {
+        expect(pageFunction).toBe(clientStorage);
+        return state.documentOrigin ?? "https://shop.example.test";
+      }
       expect(pageFunction).toBe(anchorVisibility);
       const found = elements[selector] ?? [];
       return first ? found.slice(0, 1) : found;
@@ -39,6 +51,7 @@ function fakePage(state: { url?: string; viewport?: { width: number; height: num
     async isEnabled(options: { timeout: number }) { log.push(`isEnabled ${selector} ${options.timeout}`); return !state.disabled?.has(selector); },
     async click(options: { timeout: number }) { log.push(`click ${selector} ${options.timeout}`); },
     async fill(value: string, options: { timeout: number }) { log.push(`fill ${selector} ${value} ${options.timeout}`); },
+    async blur(options: { timeout: number }) { log.push(`blur ${selector} ${options.timeout}`); },
     async setChecked(checked: boolean, options: { timeout: number }) { log.push(`setChecked ${selector} ${checked} ${options.timeout}`); },
   });
   const page = {
@@ -56,6 +69,12 @@ function fakePage(state: { url?: string; viewport?: { width: number; height: num
     locator: (selector: string) => locator(selector, false),
     async route(url: string, handler: (route: unknown) => Promise<void>) { log.push(`route ${url}`); routes.set(url, handler); },
     async unroute(url: string, handler: (route: unknown) => Promise<void>) { log.push(`unroute ${url}`); expect(routes.get(url)).toBe(handler); routes.delete(url); },
+    ...(state.context === undefined ? {} : {
+      context: () => ({
+        ...(state.context === "full" ? { async setStorageState(storageState: unknown) { log.push(`setStorageState ${JSON.stringify(storageState)}`); } } : {}),
+        ...(state.context === "neither" ? {} : { async clearCookies() { log.push("clearCookies"); } }),
+      }),
+    }),
   };
   /** Sends one request through the installed route and records what the handler did with it. */
   const send = (method: string, url: string, headers: Record<string, string> = {}) => {
@@ -275,7 +294,28 @@ describe("createPageHandle over a recording page (H1)", () => {
       "waitFor [data-openlup-state=\"paid\"] attached 500", "evaluateAll [data-openlup-state=\"paid\"] []",
       "waitFor #pay attached 500", "evaluateAll #pay []",
       "waitFor [data-openlup-field=\"a\\\"b\\\\c\"] attached 500", "evaluateAll [data-openlup-field=\"a\\\"b\\\\c\"] []",
-      "waitFor [data-openlup-action=\"absent\"] attached 20",
+      "waitFor [data-openlup-action=\"absent\"] attached 20", "evaluateAll [data-openlup-action=\"absent\"] []",
+    ]);
+  });
+
+  it("finds, performs and fills an anchor attached when the bound ends, 0 included, though the page's own wait timed out", async () => {
+    const fake = fakePage({ shortWaitsTimeOut: true, elements: { "#field": [shown], "#terms": [shown], "#go": [shown], "#hidden": [{ ...shown, hidden: true }] } });
+    const handle = createPageHandle(fake.page);
+    expect(await handle.find({ locator: "#field" }, { timeoutMs: 0 })).toEqual({
+      width: 120, height: 40, insideScrollArea: true, hidden: false, transparent: false, coveredAtCentre: false,
+    });
+    expect(await handle.find({ locator: "#field" }, { timeoutMs: 1 })).not.toBeNull();
+    expect(await handle.find({ locator: "#absent" }, { timeoutMs: 0 })).toBeNull();
+    // An attached but hidden match is measured too, not reported absent: the runner reads `hidden` and ends anchor_hidden.
+    expect(await handle.find({ locator: "#hidden" }, { timeoutMs: 0 })).toMatchObject({ hidden: true });
+    expect(await handle.perform({ locator: "#go" }, { timeoutMs: 0 })).toBe(true);
+    expect(await handle.fill({ locator: "#field" }, "Test", { timeoutMs: 0 })).toBe(true);
+    expect(await handle.fill({ locator: "#terms" }, true, { timeoutMs: 1 })).toBe(true);
+    expect(await handle.perform({ locator: "#absent" }, { timeoutMs: 0 })).toBe(false);
+    expect(await handle.fill({ locator: "#absent" }, "x", { timeoutMs: 0 })).toBe(false);
+    expect(fake.log.slice(0, 2)).toEqual(["waitFor #field attached 1", "evaluateAll #field []"]);
+    expect(fake.log.filter((line) => /^(?:click|fill|blur|setChecked)/.test(line))).toEqual([
+      "click #go 1", "fill #field Test 1", "blur #field 1", "setChecked #terms true 1",
     ]);
   });
 
@@ -285,7 +325,7 @@ describe("createPageHandle over a recording page (H1)", () => {
     await expect(createPageHandle(page as unknown as typeof fake.page).find({ locator: "#x" }, { timeoutMs: 5 })).rejects.toThrow("has been closed");
   });
 
-  it("performs only an enabled anchor and fills text or a checkbox", async () => {
+  it("performs only an enabled anchor, fills and commits text (blurs it, as a buyer leaving the field), and sets a checkbox", async () => {
     const fake = fakePage({ elements: { "#go": [shown], "#off": [shown], "#email": [shown], "#terms": [shown] }, disabled: new Set(["#off"]) });
     const handle = createPageHandle(fake.page);
     expect(await handle.perform({ locator: "#off" }, { timeoutMs: 100 })).toBe(false);
@@ -294,8 +334,8 @@ describe("createPageHandle over a recording page (H1)", () => {
     expect(await handle.fill({ locator: "#email" }, "buyer@example.test", { timeoutMs: 100 })).toBe(true);
     expect(await handle.fill({ locator: "#terms" }, true, { timeoutMs: 100 })).toBe(true);
     expect(await handle.fill({ locator: "#missing" }, "x", { timeoutMs: 100 })).toBe(false);
-    expect(fake.log.filter((line) => /^(?:click|fill|setChecked)/.test(line))).toEqual([
-      "click #go 100", "fill #email buyer@example.test 100", "setChecked #terms true 100",
+    expect(fake.log.filter((line) => /^(?:click|fill|blur|setChecked)/.test(line))).toEqual([
+      "click #go 100", "fill #email buyer@example.test 100", "blur #email 100", "setChecked #terms true 100",
     ]);
     expect(fake.log).toContain("isEnabled #off 100");
   });
@@ -451,7 +491,8 @@ function fakeDocument(styles: { root?: Record<string, string>; body?: Record<str
 function visibilityCases() {
   const { view, element, body, scrolls } = fakeDocument();
   const box = (top: number, left = 10) => ({ left, top, width: 120, height: 40 });
-  const result = (over: Partial<Measured> = {}): Measured => ({ ...shown, ...over });
+  // Measured in the browser, `fillable` is always present: what a fill waits for, without judging opacity.
+  const result = (over: Partial<Measured> = {}): Measured => ({ ...shown, fillable: true, ...over });
   const visible = element(box(10), { parent: body });
   const displayNone = element({ left: 0, top: 0, width: 0, height: 0 }, { parent: body, style: { display: "none" } });
   const visibilityHidden = element(box(110), { parent: body, style: { visibility: "hidden" } });
@@ -491,10 +532,11 @@ function visibilityCases() {
     view, carousel, list, scrolls,
     cases: [
       ["visible", visible, result()],
-      ["display none", displayNone, result({ width: 0, height: 0, hidden: true, coveredAtCentre: true })],
-      ["visibility hidden", visibilityHidden, result({ hidden: true })],
+      ["display none", displayNone, result({ width: 0, height: 0, hidden: true, coveredAtCentre: true, fillable: false })],
+      ["visibility hidden", visibilityHidden, result({ hidden: true, fillable: false })],
+      // A styled zero-opacity input: the buyer cannot see it, but a fill can set it.
       ["opacity 0 on an ancestor", transparentChild, result({ transparent: true })],
-      ["hidden attribute", hiddenAttribute, result({ hidden: true })],
+      ["hidden attribute", hiddenAttribute, result({ hidden: true, fillable: false })],
       ["below the fold, visible after scrolling", belowFold, result()],
       ["outside the scroll area", outside, result({ insideScrollArea: false, coveredAtCentre: true })],
       ["covered by an overlay", covered, result({ coveredAtCentre: true })],
@@ -509,6 +551,106 @@ function visibilityCases() {
     ] as const,
   };
 }
+
+describe("clearClientState over a recording page (H10, H13)", () => {
+  const navigation = (log: string[]) => log.filter((entry) => /^(goto|reload|route|unroute|waitForTimeout)/.test(entry));
+
+  it("clears through setStorageState, then the store's session storage, reading the origin first and never navigating (H10)", async () => {
+    const fake = fakePage({ context: "full" });
+    await createPageHandle(fake.page, { origin: "https://shop.example.test/base/" }).clearClientState!();
+    expect(fake.log).toEqual(["evaluateAll :root []", "setStorageState {\"cookies\":[],\"origins\":[]}", "evaluateAll :root [\"sessionStorage\"]"]);
+    expect(navigation(fake.log)).toEqual([]);
+  });
+
+  it("falls back to clearCookies and clears local and session storage in the page without setStorageState (H10, T0.14)", async () => {
+    const fake = fakePage({ context: "cookies" });
+    await createPageHandle(fake.page).clearClientState!();
+    expect(fake.log).toEqual(["evaluateAll :root []", "clearCookies", "evaluateAll :root [\"localStorage\",\"sessionStorage\"]"]);
+    expect(navigation(fake.log)).toEqual([]);
+  });
+
+  it("counts any http(s) origin as the store's without options.origin, and leaves session storage alone on a document of no origin", async () => {
+    const other = fakePage({ context: "full", documentOrigin: "http://127.0.0.1:4173" });
+    await createPageHandle(other.page).clearClientState!();
+    expect(other.log.at(-1)).toBe("evaluateAll :root [\"sessionStorage\"]");
+    const blank = fakePage({ context: "full", documentOrigin: "null" });
+    await createPageHandle(blank.page, { origin: "https://shop.example.test" }).clearClientState!();
+    expect(blank.log).toEqual(["evaluateAll :root []", "setStorageState {\"cookies\":[],\"origins\":[]}"]);
+    const fallback = fakePage({ context: "cookies", documentOrigin: "null" });
+    await createPageHandle(fallback.page, { origin: "https://shop.example.test" }).clearClientState!();
+    expect(fallback.log).toEqual(["evaluateAll :root []", "clearCookies", "evaluateAll :root [\"localStorage\"]"]);
+  });
+
+  // The table on PageHandle, per path and document: the browser calls each row makes (the in-page clear on a
+  // document with no origin meets a SecurityError and clears nothing, which H12 pins).
+  const STATE = "setStorageState {\"cookies\":[],\"origins\":[]}";
+  it.each([
+    ["context path", "the store's origin", "full", "https://shop.example.test", ["evaluateAll :root []", STATE, "evaluateAll :root [\"sessionStorage\"]"]],
+    ["context path", "a document with no origin", "full", "null", ["evaluateAll :root []", STATE]],
+    ["context path", "another web origin", "full", "https://other.example.test", null],
+    ["fallback path", "the store's origin", "cookies", "https://shop.example.test", ["evaluateAll :root []", "clearCookies", "evaluateAll :root [\"localStorage\",\"sessionStorage\"]"]],
+    ["fallback path", "a document with no origin", "cookies", "null", ["evaluateAll :root []", "clearCookies", "evaluateAll :root [\"localStorage\"]"]],
+    ["fallback path", "another web origin", "cookies", "https://other.example.test", null],
+  ] as const)("pins the PageHandle table: the %s on %s (H10, H13)", async (_path, _document, context, documentOrigin, calls) => {
+    const fake = fakePage({ context, documentOrigin });
+    const cleared = createPageHandle(fake.page, { origin: "https://shop.example.test" }).clearClientState!();
+    if (calls === null) {
+      await expect(cleared).rejects.toThrow(/^storefront_page_client_state_foreign_origin: /);
+      expect(fake.log).toEqual(["evaluateAll :root []"]);
+    } else {
+      await cleared;
+      expect(fake.log).toEqual(calls);
+    }
+  });
+
+  it("refuses a page without a browser context, or whose context cannot clear cookies, touching nothing (H13, T0.12)", async () => {
+    const bare = fakePage();
+    await expect(createPageHandle(bare.page).clearClientState!()).rejects.toThrow(
+      /^storefront_page_input_invalid: the page has no browser context; pass a Playwright page or a page whose context\(\) offers setStorageState or clearCookies\.$/);
+    const neither = fakePage({ context: "neither" });
+    await expect(createPageHandle(neither.page).clearClientState!()).rejects.toThrow(/^storefront_page_input_invalid: the page has no browser context; /);
+    expect([...bare.log, ...neither.log]).toEqual([]);
+  });
+
+  it("refuses a document on another http(s) origin than the store's, naming both and clearing nothing (H13, T0.13)", async () => {
+    const fake = fakePage({ context: "full", documentOrigin: "http://127.0.0.1:4174" });
+    const refused = createPageHandle(fake.page, { origin: "http://127.0.0.1:4173" }).clearClientState!();
+    await expect(refused).rejects.toThrow(/^storefront_page_client_state_foreign_origin: the page is on http:\/\/127\.0\.0\.1:4174 while the store's origin is http:\/\/127\.0\.0\.1:4173 \(options\.origin\)\. Cause: .+ Fix: .+ Recheck: /);
+    expect(fake.log).toEqual(["evaluateAll :root []"]);
+  });
+});
+
+describe("the client storage function is self-contained (H12)", () => {
+  const rebuilt = new Function(`return ${clientStorage.toString()}`)() as typeof clientStorage;
+  const storage = () => {
+    const state = { cleared: 0 };
+    return { state, value: { clear() { state.cleared += 1; } } };
+  };
+  /** A root element whose window has the given origin and storage descriptors. */
+  const root = (origin: string, storages: Record<"localStorage" | "sessionStorage", PropertyDescriptor>) => {
+    const view = Object.defineProperties({ location: { origin } }, storages);
+    return [{ ownerDocument: { defaultView: view } }] as unknown as Element[];
+  };
+
+  it("returns the document's origin and clears exactly the storages named", () => {
+    const local = storage(), session = storage();
+    const elements = root("https://shop.example.test", { localStorage: { value: local.value }, sessionStorage: { value: session.value } });
+    expect(rebuilt(elements, [])).toBe("https://shop.example.test");
+    expect([local.state.cleared, session.state.cleared]).toEqual([0, 0]);
+    expect(rebuilt(elements, ["sessionStorage"])).toBe("https://shop.example.test");
+    expect([local.state.cleared, session.state.cleared]).toEqual([0, 1]);
+    expect(rebuilt(elements, ["localStorage", "sessionStorage", "indexedDB"])).toBe("https://shop.example.test");
+    expect([local.state.cleared, session.state.cleared]).toEqual([1, 2]);
+    expect(rebuilt([], ["sessionStorage"])).toBe("null");
+  });
+
+  it("swallows a SecurityError from a document of no origin and rethrows any other failure", () => {
+    const denied = { get() { throw new DOMException("Access is denied for this document.", "SecurityError"); } };
+    expect(rebuilt(root("null", { localStorage: denied, sessionStorage: denied }), ["localStorage", "sessionStorage"])).toBe("null");
+    const broken = root("https://shop.example.test", { localStorage: denied, sessionStorage: { value: { clear() { throw new TypeError("broken storage"); } } } });
+    expect(() => rebuilt(broken, ["sessionStorage"])).toThrow("broken storage");
+  });
+});
 
 describe("the visibility function is self-contained (H3)", () => {
   const rebuilt = new Function(`return ${anchorVisibility.toString()}`)() as typeof anchorVisibility;
@@ -537,7 +679,7 @@ describe("the visibility function is self-contained (H3)", () => {
   ] as const)("treats an anchor below the fold under %s as reachable only when the buyer can scroll the viewport", async (_name, styles, reachable) => {
     const { view, element, body } = fakeDocument(styles);
     const belowFold = element({ left: 10, top: 2500, width: 120, height: 40 }, { parent: body });
-    expect(await rebuilt([belowFold as unknown as Element], [])).toEqual([{ ...shown, insideScrollArea: reachable }]);
+    expect(await rebuilt([belowFold as unknown as Element], [])).toEqual([{ ...shown, fillable: true, insideScrollArea: reachable }]);
     expect([view.scrollX, view.scrollY], "the window scroll position is restored").toEqual([0, 0]);
   });
 
@@ -548,7 +690,7 @@ describe("the visibility function is self-contained (H3)", () => {
   ] as const)("keeps an anchor already in view reachable under %s, moving nothing", async (_name, styles, box) => {
     const { view, element, body, scrolls } = fakeDocument(styles);
     const anchor = element(box, { parent: body });
-    expect(await rebuilt([anchor as unknown as Element], [])).toEqual([{ ...shown, width: box.width, height: box.height }]);
+    expect(await rebuilt([anchor as unknown as Element], [])).toEqual([{ ...shown, fillable: true, width: box.width, height: box.height }]);
     expect([view.scrollX, view.scrollY]).toEqual([0, 0]);
     expect(scrolls.filter((call) => !call.endsWith(" instant"))).toEqual([]);
   });
@@ -574,21 +716,36 @@ describe("the visibility function is self-contained (H3)", () => {
   ] as const)("reaches an anchor an inner scroller the buyer can scroll brings into view, under %s", async (_name, build, styles) => {
     const doc = fakeDocument(styles);
     const anchor = build(doc);
-    expect(await rebuilt([anchor as unknown as Element], [])).toEqual([{ ...shown }]);
+    expect(await rebuilt([anchor as unknown as Element], [])).toEqual([{ ...shown, fillable: true }]);
     expect([doc.view.scrollX, doc.view.scrollY]).toEqual([0, 0]);
   });
 
-  it("asks the browser's own rendering check where there is one, and counts a failed check as hidden", async () => {
+  it("makes a boxed field under content-visibility: hidden unfillable when the browser's CSS visibility check fails", async () => {
     const { element, body } = fakeDocument();
     const asked: unknown[] = [];
-    const rendered = Object.assign(element({ left: 10, top: 10, width: 120, height: 40 }, { parent: body }), {
-      checkVisibility: (options: unknown) => { asked.push(options); return true; },
-    });
-    const notRendered = Object.assign(element({ left: 10, top: 60, width: 120, height: 40 }, { parent: body }), {
+    const section = element({ left: 10, top: 10, width: 120, height: 40 }, { parent: body, style: { contentVisibility: "hidden" } });
+    const field = Object.assign(element({ left: 10, top: 10, width: 120, height: 40 }, { parent: section, style: { visibility: "visible" } }), {
       checkVisibility: (options: unknown) => { asked.push(options); return false; },
     });
-    expect(await rebuilt([rendered, notRendered] as unknown as Element[], [])).toEqual([{ ...shown }, { ...shown, hidden: true }]);
-    expect(asked).toEqual(Array(2).fill({ checkOpacity: true, checkVisibilityCSS: true, contentVisibilityAuto: true }));
+    expect(await rebuilt([field] as unknown as Element[], [])).toEqual([{ ...shown, hidden: true, fillable: false }]);
+    expect(asked).toEqual([
+      { checkOpacity: true, checkVisibilityCSS: true, contentVisibilityAuto: true },
+      { checkVisibilityCSS: true },
+    ]);
+  });
+
+  it("keeps an opacity-zero field fillable when only the opacity rendering check fails", async () => {
+    const { element, body } = fakeDocument();
+    const parent = element({ left: 10, top: 10, width: 120, height: 40 }, { parent: body, style: { opacity: "0" } });
+    const asked: unknown[] = [];
+    const field = Object.assign(element({ left: 10, top: 10, width: 120, height: 40 }, { parent }), {
+      checkVisibility: (options: { checkOpacity?: boolean }) => { asked.push(options); return options.checkOpacity !== true; },
+    });
+    expect(await rebuilt([field] as unknown as Element[], [])).toEqual([{ ...shown, hidden: true, transparent: true, fillable: true }]);
+    expect(asked).toEqual([
+      { checkOpacity: true, checkVisibilityCSS: true, contentVisibilityAuto: true },
+      { checkVisibilityCSS: true },
+    ]);
   });
 
   it("measures a batch in order and reads the requested attributes", async () => {

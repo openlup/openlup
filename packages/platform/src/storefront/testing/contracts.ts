@@ -36,10 +36,23 @@ type StorefrontRequestDecision = "pass" | "withhold" | "block";
  *   for the scenario to be admitted; empty means none. It names no tier: the
  *   highest tier at which a store can prove the scenario is the highest tier
  *   whose driver declares these outcomes.
- * - `budget.creates` is the number of create requests one run may send.
+ * - `budget.creates` is the number of distinct create commands one run may
+ *   send: creates under a command key no earlier create of the run sent, or
+ *   without a key. A create under a key an earlier create sent is a replay.
+ *   Whether a buyer action sends a create is stated by its act step's
+ *   `submitsCreate`, never inferred from the page. The first create of a step
+ *   whose act submits a create is the action's own request: under a new key
+ *   it is a distinct create, under a kept key it is free, unless a distinct
+ *   create follows it in the same step, which makes it a replay. The slot of
+ *   the own request is the step's alone and closes when the step ends, sent
+ *   or not. Besides it, each action that submits a create may send one
+ *   replay, the controller's single exact replay, blocked or not, counted
+ *   with every replay up to the next such action (an act that sends no
+ *   create, a reload or a wait opens no new allowance), and the run is
+ *   stopped with `request_budget_exceeded` past it.
  * - `text` holds one sentence each on the stimulus, the safety rule, the
  *   progress and the control.
- * - Step, `noAttemptAfter`, `forbiddenStates.after` and `control.from` indices
+ * - Step, `noAttemptAfter` and `control.from` indices
  *   count from 0 within `steps`.
  *
  * @experimental
@@ -58,8 +71,13 @@ export type StorefrontScenario = {
     | { readonly kind: "rearrange"; readonly edit?: string }
     /** Withhold the response to the first create the next `act` sends. */
     | { readonly kind: "withhold" }
-    /** Perform a buyer action; `twice` performs it twice and holds the first create until the second was attempted. */
-    | { readonly kind: "act"; readonly action: string; readonly twice?: boolean }
+    /**
+     * Perform a buyer action. `submitsCreate` states whether the action sends the create command (placing the
+     * order) or not (continuing or retrying a payment): it is required, because only such an action holds the slot
+     * of its own request and opens a new replay allowance (see `budget.creates`). `twice` performs it twice and
+     * holds the first create until the second was attempted, so it needs `submitsCreate: true`.
+     */
+    | { readonly kind: "act"; readonly action: string; readonly submitsCreate: boolean; readonly twice?: boolean }
     | { readonly kind: "reload" }
     /** Wait for a state and the actions it must offer; `byPolicy` replaces both per changed-payload policy. */
     | (StorefrontExpectedProgress & { readonly kind: "expect"; readonly byPolicy?: Readonly<Record<string, StorefrontExpectedProgress>> })
@@ -71,12 +89,26 @@ export type StorefrontScenario = {
     readonly maxHolds?: number;
     readonly maxAttempts?: number;
     readonly maxCaptures?: number;
-    /** No payment attempt after the step at this index. */
+    /** No payment attempt after the step at this index: every later ledger read shows the attempts read when that step ended. */
     readonly noAttemptAfter?: number;
-    /** Attempts never exceed declines plus one. */
+    /** Attempts never exceed the declines the outcome driver produced so far plus one. */
     readonly attemptsPerDecline?: boolean;
-    /** States that must not be shown after the step at index `after`. */
-    readonly forbiddenStates?: { readonly after: number; readonly states: readonly string[] };
+    /**
+     * States that must not be shown, per run. `control`: forbidden in the control
+     * run from its first sample on: outcomes a page whose status reads are blocked
+     * cannot know (awaiting states stay allowed; the state the control negates is
+     * left to `vacuous_progress`). `clean.ruledOut`: forbidden in
+     * the clean run from its first sample on: outcomes the scenario rules out.
+     * `clean.afterShowing`: once the clean run has shown `state`, each of
+     * `regressions` (a pre-outcome state) is forbidden too.
+     */
+    readonly forbiddenStates?: {
+      readonly control: readonly string[];
+      readonly clean: {
+        readonly ruledOut: readonly string[];
+        readonly afterShowing?: { readonly state: string; readonly regressions: readonly string[] };
+      };
+    };
   };
   readonly control: {
     readonly kind: "none" | "block_read" | "omit_action" | "other_policy" | (string & {});
@@ -87,7 +119,7 @@ export type StorefrontScenario = {
     readonly from?: number;
     /** `omit_action`: the omitted action. */
     readonly action?: string;
-    /** Whether outcome steps after the control's start run (`kept`) or not (`skipped`). */
+    /** Whether outcome steps from the control's start run (`kept`, the default) or not (`skipped`); an `omit_action` control starts at the omitted action. */
     readonly outcomes?: "kept" | "skipped";
   };
 };
@@ -111,7 +143,11 @@ export type StorefrontScenario = {
  * @experimental
  */
 export type StorefrontAdapter = {
-  /** Store-owned steps up to the first buyer action. `edit` names a field to change on a rearrangement, else `null`. */
+  /**
+   * Store-owned steps up to the first buyer action. `edit` names a field to change on a rearrangement, else `null`.
+   * Like the default arrangement, tick consent only after `page.settled` returned from the last text change, then
+   * settle and tick it once more.
+   */
   readonly arrange?: (context: {
     readonly scenario: StorefrontScenario;
     readonly buyer: Readonly<Record<string, string | boolean>>;
@@ -153,8 +189,9 @@ export type StorefrontObserver = {
  *   `width()` the viewport width in CSS pixels, or `null`.
  * - `find` scrolls the first match into view when it is not already shown in
  *   full and measures it, or resolves
- *   `null` when none appeared within `timeoutMs`; every scroll position is
- *   restored afterwards, instantly whatever the page's `scroll-behavior`. An
+ *   `null` when none appeared within `timeoutMs` (one already attached has
+ *   appeared, so `timeoutMs: 0` checks for an attached match now); every
+ *   scroll position is restored afterwards, instantly whatever the page's `scroll-behavior`. An
  *   anchor is visible when its box is non-zero; the buyer can bring it into
  *   view (judged before anything moves, from the anchor outward: a scroller the
  *   buyer can scroll brings its content into its range, while a locked one,
@@ -171,12 +208,20 @@ export type StorefrontObserver = {
  *   than `inset()` lies on the way). Where the browser has `checkVisibility`,
  *   its answer also counts, so content of a closed `details` element or a
  *   `content-visibility: hidden` section is hidden. An anchor inside a shadow
- *   root is measured as covered (a stated limit).
+ *   root is measured as covered (a stated limit). `fillable` is what a
+ *   browser's own fill or tick waits for: a non-empty box, a computed
+ *   `visibility` of `visible`, and no `display: none` or `hidden` attribute up
+ *   the tree; opacity is not judged, so a styled zero-opacity checkbox is
+ *   fillable though not visible. The runner acts on a field it finds only when
+ *   it is fillable; a handle that omits it is judged by a non-empty box and
+ *   `hidden`.
  * - `anchors(locators)` lists the visible `state:<value>` and
  *   `action:<value>` anchors, sorted; `locators` maps such a name to a custom
  *   CSS locator that replaces its attribute anchor.
  * - `perform` clicks, and resolves `false` without clicking when the target is
- *   absent or disabled; `fill` types a string or sets a checkbox, `false` when
+ *   absent or disabled; `fill` types a string and commits it as a buyer
+ *   leaving the field does (the field is blurred, so a page that reacts on
+ *   `input`, `change` or `blur` sees the value), or sets a checkbox, `false` when
  *   absent.
  * - `intercept(decide)` routes every request through `decide`, with the request
  *   path and no query string or fragment; a `decide` that throws blocks the
@@ -188,6 +233,46 @@ export type StorefrontObserver = {
  *   with `storefront_page_settle_timeout` naming each unfinished request's
  *   method and path: an open stream (`EventSource`), a long poll or a request
  *   in flight when the page closed keeps it pending until that bound.
+ * - `clearClientState()` clears the client state the table below lists, and
+ *   nothing more; it sends no request and never navigates. The runner calls
+ *   it before each run, so the control run starts without the state the table
+ *   clears on the path in use; state the table does not clear can still carry
+ *   over. It is optional so that a hand-built handle written before it still
+ *   compiles, but a handle without it clears nothing between the two runs:
+ *   every admitted scenario with a control run then ends `not_run` with
+ *   `client_state_unisolated`. `createPageHandle` always provides it, and
+ *   this table is the one statement of what it clears. It takes the context
+ *   path when the page's browser context has `setStorageState` (a Playwright
+ *   context), else the fallback path (`clearCookies` and in-page clears).
+ *   "Visited origins" are the origins the browser context has loaded.
+ *
+ *   | State | Context path | Fallback path |
+ *   | --- | --- | --- |
+ *   | Cookies | every cookie of the browser context | every cookie of the browser context |
+ *   | Local storage | every visited origin | the document's origin only, when it has one |
+ *   | Session storage (per tab) | this tab, on the store's origin only; other tabs never | this tab, on the store's origin only; other tabs never |
+ *   | IndexedDB | every visited origin; deletion started, not awaited | not cleared |
+ *   | HTTP cache | cleared where the browser supports it | not cleared |
+ *   | Virtual WebAuthn credentials created through the context's credentials API | removed | not removed |
+ *   | An authenticator added through the browser's debugging protocol | not touched | not touched |
+ *   | Service-worker registrations | unregistered on every visited origin | not unregistered |
+ *   | Cache Storage | not cleared | not cleared |
+ *
+ *   By document: on the store's origin, as the table says. On a document
+ *   with no origin, such as `about:blank`, no session storage is cleared,
+ *   and the fallback path clears no local storage either (cookies only); the
+ *   call resolves. When `createPageHandle` was given `options.origin`, on
+ *   another `http:` or `https:` origin it rejects
+ *   `storefront_page_client_state_foreign_origin` before clearing anything;
+ *   without `options.origin`, every `http:` or `https:` origin counts as the
+ *   store's. The context path also fires storage events in open pages.
+ *   Guaranteed on both paths: every cookie of the context, and the store's
+ *   local storage and this tab's session storage when the page shows a
+ *   document of the store's origin. Everything else depends on the path, so
+ *   a harness sets any state it needs (a preview or test-environment sign-in
+ *   cookie, local storage, IndexedDB, WebAuthn credentials) in its
+ *   arrangement, not before the run, and starts each test in a fresh browser
+ *   context when it leaves the store's origin between runs.
  *
  * @experimental
  */
@@ -203,10 +288,12 @@ export type PageHandle = {
     hidden: boolean;
     transparent: boolean;
     coveredAtCentre: boolean;
+    fillable?: boolean;
   } | null>;
   anchors(locators?: Readonly<Record<string, string>>): Promise<string[]>;
   perform(target: StorefrontPageTarget, options: { readonly timeoutMs: number }): Promise<boolean>;
   fill(target: StorefrontPageTarget, value: string | boolean, options: { readonly timeoutMs: number }): Promise<boolean>;
   intercept(decide: (request: StorefrontMatchedRequest & { header(name: string): string | null }) => StorefrontRequestDecision | Promise<StorefrontRequestDecision>): Promise<() => Promise<void>>;
   settled(options: { readonly quietMs: number; readonly timeoutMs?: number }): Promise<void>;
+  clearClientState?(): Promise<void>;
 };

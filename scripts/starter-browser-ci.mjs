@@ -12,11 +12,20 @@ import { promisify } from 'node:util';
 import pg from 'pg';
 import { runPostgresContainer, waitForPostgresTcpReady } from '../tests/helpers/postgresContainer.ts';
 import { imageIo, imageReference, pullWithRetry, readCiImage } from './ci-image-pull.mjs';
-import { browserJourneyGroups } from '../examples/neutral-store/browser-groups.mjs';
+import { browserGroupConfigurations, browserJourneyGroups, storefrontProofGroupIndex } from '../examples/neutral-store/browser-groups.mjs';
 import { isHostedCi, reportFlakyRetries } from './ci-flaky-retry.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const execute = promisify(execFile);
+const visibilityCheck = `const fs = require('node:fs');
+for (const path of ['/run/secrets/starter_runtime_password', ...process.argv.slice(1)]) {
+  try { fs.closeSync(fs.openSync(path, 'r')); } catch (error) {
+    if (['ENOENT','EACCES'].includes(error.code)) continue; throw error;
+  }
+  throw new Error('starter_browser_credential_readable');
+}
+console.log('Starter browser credential visibility PASS');`;
+
 export const canaryPurchasePattern = 'completes sandbox purchase through the installed engine$';
 
 export function assertCanaryImage(manifest, expected, loaded, daemonManifest) {
@@ -29,12 +38,12 @@ export function assertCanaryImage(manifest, expected, loaded, daemonManifest) {
 
 /** The existing purchase spec and installed recovery witness, against the retained image. */
 export async function runStarterImageCanary(application, archive, imageDigest, evidence, {
-  command = (file, args, input) => execFileSync(file, args, { input, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] }),
-  pull = pullWithRetry, browserImage = resolveBrowserImage,
+  command = (file, args, input, environment) => execFileSync(file, args, { input, env: environment, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] }),
+  localImage, pull = pullWithRetry, browserImage = () => resolveBrowserImage(undefined, localImage),
 } = {}) {
   const started = performance.now(); let current = 'identity';
-  const run = (file, args, input) => {
-    try { return command(file, args, input); }
+  const run = (file, args, input, environment) => {
+    try { return command(file, args, input, environment); }
     catch (error) { throw new Error(`starter_canary_${current}_${file}_failed_status_${error.status ?? 'unknown'}`); }
   };
   const phase = async (name, work) => {
@@ -56,18 +65,23 @@ export async function runStarterImageCanary(application, archive, imageDigest, e
       const reference = await pull(postgres), browser = await browserImage();
       const scratch = await mkdtemp(join(dirname(application), 'canary-'));
       defer(() => rm(scratch, { recursive: true, force: true }));
-      const hosts = [], installations = [];
+      const hosts = [], installations = [], sources = [];
+      const hardened = (await readFile(join(application, 'compose.yaml'), 'utf8')).includes('OPENLUP_STARTER_PREFLIGHT_HANDOFF');
+      const runtime = hardened && await import(pathToFileURL(join(application, 'host/runtime-database.ts')).href);
       await phase('install', async () => {
-        for (const [index, id] of ['supplements', 'coffee'].entries()) {
-          const port = 4319 + index, baseURL = `http://127.0.0.1:${port}`;
+        for (const id of ['supplements', 'coffee']) {
+          const port = await freePort(), baseURL = `http://127.0.0.1:${port}`;
           const project = `canary-${randomBytes(6).toString('hex')}`, override = join(scratch, `${id}.yaml`);
+          const handoff = runtime && runtime.prepareRuntimeHandoff(project, [application, scratch]);
+          if (handoff) { sources.push(handoff.source); defer(handoff.cleanup); }
+          const environment = handoff ? { ...processEnvironment, ...handoff.environment } : processEnvironment;
           const { applicationHealthcheck } = await import(pathToFileURL(join(application, 'host/healthcheck.ts')).href);
           const hostCommand = ['node', '--experimental-strip-types', 'lifecycle.mjs', 'serve-demo', '--configuration', id,
             '--port', String(port), '--listen', '0.0.0.0', '--database-url', 'postgresql://starter_runtime@database:5432/neutral_store',
             '--catalogue-publication-password-file', '/application/.context/catalogue-builds/.publication-password'];
           await writeFile(override, `services:\n  database:\n    image: ${reference}\n    pull_policy: never\n  installation:\n    image: ${imageDigest}\n    pull_policy: never\n  application:\n    image: ${imageDigest}\n    pull_policy: never\n    ports: !override ["127.0.0.1:${port}:${port}"]\n    command: ${JSON.stringify(hostCommand)}\n    healthcheck: ${JSON.stringify(applicationHealthcheck(baseURL, port))}\n`);
           const compose = (args, input) => run('docker', ['compose', '--project-name', project, '--project-directory', application,
-            '-f', join(application, 'compose.yaml'), '-f', override, ...args], input);
+            '-f', join(application, 'compose.yaml'), '-f', override, ...args], input, environment);
           defer(() => compose(['down', '--volumes', '--remove-orphans']));
           compose(['up', '--wait', '--no-build', 'database']);
           compose(['run', '--rm', '--no-deps', 'installation', 'node', 'lifecycle.mjs', 'install', '--configuration', id]);
@@ -77,12 +91,25 @@ export async function runStarterImageCanary(application, archive, imageDigest, e
           hosts.push({ id, baseURL }); installations.push(compose);
         }
       });
+      if (runtime && (await readFile(sources[0])).equals(await readFile(sources[1]))) throw new Error('starter_canary_project_credentials_identical');
+      if (runtime) evidence.install.projectCredentialIsolation = 'PASS';
       await phase('journey', async () => {
         await writeBrowserFixtures(application, hosts);
         const name = `canary-browser-${randomBytes(6).toString('hex')}`;
         defer(() => { if (run('docker', ['ps', '-aq', '--filter', `name=^${name}$`]).trim()) run('docker', ['rm', '-f', name]); });
-        const output = run('docker', [...browserArguments(application, browser, name), ...browserJourneyGroups.at(-1),
-          'journey.spec.ts', '--grep', canaryPurchasePattern]);
+        const argv = browserArguments(application, browser, name, localImage), entry = argv.indexOf('node');
+        const selection = [...browserJourneyGroups.at(-1), 'journey.spec.ts', '--grep', canaryPurchasePattern];
+        let output;
+        if (runtime) {
+          run('docker', [argv[0], '--detach', ...argv.slice(1, entry), 'sleep', '180']);
+          const mounts = JSON.parse(run('docker', ['inspect', '--format', '{{json .Mounts}}', name]));
+          const roots = mounts.filter(mount => mount.Type === 'bind').map(mount => mount.Source);
+          for (const source of sources) runtime.assertRuntimeSourceOutside(source, roots);
+          output = run('docker', ['exec', name, 'sh', '-ec', 'timeout 5 node -e "$1" "$2" "$3" && shift 3 && exec "$@"',
+            'browser', visibilityCheck, ...sources, ...argv.slice(entry), ...selection]);
+        } else output = run('docker', [...argv, ...selection]);
+        if (runtime && !output.includes('Starter browser credential visibility PASS')) throw new Error('starter_canary_visibility_missing');
+        if (runtime) evidence.journey.credentialVisibility = 'PASS';
         if (!/\b2 passed\b/u.test(output)) throw new Error('starter_canary_purchase_results_missing');
       });
       await phase('recovery', async () => {
@@ -292,6 +319,7 @@ export async function writeBrowserFixtures(app, entries) {
   const directory = join(app, '.context/care-browser');
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await mkdir(join(app, '.context/catalogue-builds'), { recursive: true, mode: 0o700 });
+  await mkdir(join(app, storefrontVerdictDirectory), { recursive: true, mode: 0o700 });
   await writeFile(join(directory, 'fixtures.json'), JSON.stringify(entries), { mode: 0o600 });
   await writeFile(join(app, '.context/database-ui-hosts.json'),
     JSON.stringify(entries.map(({ id, baseURL }) => ({ id, baseURL }))), { mode: 0o600 });
@@ -306,13 +334,19 @@ export function browserContainerArguments(app, reference, name, localImage, moun
     '--workdir', '/app', reference];
 }
 
-export function browserArguments(app, reference, name, localImage) {
+/** Where the storefront proof writes its verdicts and run manifest, relative to the application root. */
+export const storefrontVerdictDirectory = '.context/storefront-verdicts';
+
+export function browserArguments(app, reference, name, localImage, proofRun) {
   const fixtures = `type=bind,src=${join(app, '.context/care-browser')},dst=/app/.context/care-browser`;
   // The catalogue proof stages the installed receipt for the host to verify.
   const builds = `type=bind,src=${join(app, '.context/catalogue-builds')},dst=/app/.context/catalogue-builds`;
+  // The application mount is read-only; the storefront proof writes its verdicts through this one.
+  const verdicts = `type=bind,src=${join(app, storefrontVerdictDirectory)},dst=/app/${storefrontVerdictDirectory}`;
   // The JSON report lands in the writable fixture mount so a failed group can name its failed tests.
-  const report = ['-e', `PLAYWRIGHT_JSON_OUTPUT_FILE=/app/.context/care-browser/${browserReportName}`];
-  return [...browserContainerArguments(app, reference, name, localImage, ['--mount', fixtures, '--mount', builds, ...report]),
+  const report = ['-e', `PLAYWRIGHT_JSON_OUTPUT_FILE=/app/.context/care-browser/${browserReportName}`,
+    ...(proofRun ? ['-e', `OPENLUP_STOREFRONT_PROOF_RUN=${proofRun}`] : [])];
+  return [...browserContainerArguments(app, reference, name, localImage, ['--mount', fixtures, '--mount', builds, '--mount', verdicts, ...report]),
     'node', 'node_modules/@playwright/test/cli.js', 'test', '--config', 'playwright.database.config.ts',
     '--workers=1', '--retries=0', '--reporter=dot,json', '--output=/tmp/test-results'];
 }
@@ -336,6 +370,30 @@ async function freePort() {
 }
 
 export const defaultRetryBudgetMs = 300_000;
+/** Every command's time limit, and the Playwright command of each group except the storefront proof. */
+export const browserCommandTimeoutMs = 300_000;
+/**
+ * The storefront proof group's Playwright command: four scenarios with control runs need about 210-260 s of quiet
+ * windows alone. It stays under the 12-minute job and leaves room for install and cleanup.
+ */
+export const storefrontProofCommandTimeoutMs = 540_000;
+
+/** The Playwright command's time limit for one browser group. */
+export function groupCommandTimeoutMs(groupIndex) {
+  return groupIndex === storefrontProofGroupIndex ? storefrontProofCommandTimeoutMs : browserCommandTimeoutMs;
+}
+
+/**
+ * The storefront proof of the extracted application, read only when the selected groups include the proof group,
+ * after the install and build and before any database starts. A refusal prints its four parts and fails the shard.
+ */
+export async function readSelectedStorefrontProof(app, groups, read, log = console.error) {
+  if (groups && !groups.includes(storefrontProofGroupIndex)) return null;
+  try { return await read(app); } catch (error) {
+    if (typeof error?.observed === 'string') log(`${error.code}: observed ${error.observed} cause ${error.causeText} fix ${error.fix} recheck ${error.recheck}`);
+    throw new Error('starter_browser_storefront_proof_refused');
+  }
+}
 // The catalogue upgrade runs after the groups (about 143 s hosted); cleanup alone needs far less.
 export const catalogueUpgradeReserveMs = 210_000;
 export const groupCleanupReserveMs = 30_000;
@@ -422,9 +480,9 @@ export async function runStarterBrowser(options) {
   const interrupt = () => cancellation.abort();
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', interrupt);
-  const command = async (file, args, cwd = root, env = processEnvironment) => {
+  const command = async (file, args, cwd = root, env = processEnvironment, timeout = browserCommandTimeoutMs) => {
     try {
-      const result = await execute(file, args, { cwd, env, timeout: 300_000, maxBuffer: 32 * 1024 * 1024, signal: cancellation.signal });
+      const result = await execute(file, args, { cwd, env, timeout, maxBuffer: 32 * 1024 * 1024, signal: cancellation.signal });
       outputs.push(result.stdout, result.stderr);
       return result.stdout;
     } catch (error) {
@@ -487,15 +545,24 @@ export async function runStarterBrowser(options) {
       const { applyDemoSeed, demonstrationMarker, provisionDemonstrationPublicationPassword } = await import(pathToFileURL(join(app, 'installation/install.ts')).href);
       const { readStarterCatalogueRules } = await import(pathToFileURL(join(app, 'host/editor-catalogue.ts')).href);
       const catalogueRules = readStarterCatalogueRules();
-      const { selectConfiguration } = await import(pathToFileURL(join(app, 'owned/store.config.ts')).href);
+      const { configurations, selectConfiguration } = await import(pathToFileURL(join(app, 'owned/store.config.ts')).href);
+      const proofKit = pathToFileURL(join(app, 'browser/storefront-proof-kit.ts')).href;
+      const proof = await readSelectedStorefrontProof(app, options.groups, async path => (await import(proofKit)).readStorefrontProof(path));
       await mkdir(join(app, '.context'), { mode: 0o700 });
       await runBrowserGroups((groupIndex, selection, attempt) =>
           withCleanup(async defer => {
             const suffix = randomBytes(6).toString('hex'), hosts = [];
+            const phaseTimes = {};
+            let phaseStarted = performance.now(), timedPhase = 'setup';
+            // Each phase's own duration in this group; the journeys entry is the Playwright command alone.
+            const timed = next => {
+              phaseTimes[timedPhase] = (phaseTimes[timedPhase] ?? 0) + Math.round(performance.now() - phaseStarted);
+              phase = timedPhase = next; phaseStarted = performance.now();
+            };
             // A retry starts from fresh host state so no earlier capture can satisfy it.
             const stateDirectory = attempt > 1 ? `${groupIndex}-retry` : String(groupIndex);
-            for (const configuration of ['supplements', 'coffee']) {
-              phase = `postgres_${configuration}`;
+            for (const configuration of browserGroupConfigurations(groupIndex, proof?.configuration, Object.keys(configurations))) {
+              timed(`postgres_${configuration}`);
               const postgres = await acquireStarterPostgres(defer);
               cancellation.signal.throwIfAborted();
               privateValues.push(postgres.password);
@@ -508,7 +575,7 @@ export async function runStarterBrowser(options) {
               for (const [role, privileges] of [[installRole, 'INHERIT SUPERUSER'], [runtimeRole, 'NOINHERIT NOSUPERUSER'], [restoreRole, 'NOINHERIT NOSUPERUSER']]) {
                 await bootstrap.query(`CREATE ROLE ${role} LOGIN ${privileges} NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
               }
-              phase = `install_${configuration}`;
+              timed(`install_${configuration}`);
               const database = 'neutral_store';
               await bootstrap.query(`CREATE DATABASE ${database} OWNER ${installRole}`);
               await bootstrap.query(`COMMENT ON DATABASE ${database} IS '${demonstrationMarker}'`);
@@ -532,13 +599,13 @@ export async function runStarterBrowser(options) {
               try {
                 privateValues.push(await provisionDemonstrationPublicationPassword(installer, publicationPasswordFile));
                 const seed = { connection: installer, installRole, runtimeRole, catalogueRules };
-                phase = `seed_${configuration}`;
+                timed(`seed_${configuration}`);
                 await applyDemoSeed(selectConfiguration(configuration), seed);
                 await applyDemoSeed(selectConfiguration(configuration), seed);
               } finally { await installer.end(); }
               if (groupIndex === browserJourneyGroups.length - 1)
                 await bootstrap.query(`CREATE DATABASE catalogue_browser_template TEMPLATE ${database} OWNER ${installRole}`);
-              phase = 'runtime';
+              timed('runtime');
               const runtimeUrl = `postgresql://${runtimeRole}@127.0.0.1:${postgres.port}/${database}`;
               const runtime = guard(new pg.Client({ host: '127.0.0.1', port: postgres.port, database, user: runtimeRole, password, connectionTimeoutMillis: 5000 }));
               await runtime.connect();
@@ -551,7 +618,7 @@ export async function runStarterBrowser(options) {
               const keyFile = join(scratch, `${groupIndex}-${configuration}-key.json`);
               await writeFile(keyFile, JSON.stringify({ current: key }), { mode: 0o600 });
               const port = await freePort(), baseURL = `http://127.0.0.1:${port}`;
-              phase = `host_${configuration}`;
+              timed(`host_${configuration}`);
               const child = spawn(process.execPath, ['--experimental-strip-types', join(app, 'host/server.ts'), '--configuration', configuration,
                 '--port', String(port), '--listen', '127.0.0.1', '--database-url', runtimeUrl, '--quote-acceptance-key-file', keyFile,
                 '--catalogue-publication-password-file', publicationPasswordFile],
@@ -579,7 +646,7 @@ export async function runStarterBrowser(options) {
                 state: `/app/.context/care-browser/${stateDirectory}/${configuration}` });
             }
             await writeBrowserFixtures(app, hosts);
-            phase = 'journeys';
+            const proofRun = groupIndex === storefrontProofGroupIndex ? randomBytes(12).toString('hex') : undefined;
             const name = `starter-browser-${suffix}`;
             // Registered before launch: a timed-out Docker client may leave its container running.
             defer(async () => {
@@ -589,8 +656,27 @@ export async function runStarterBrowser(options) {
             const report = join(app, '.context/care-browser', browserReportName);
             await rm(report, { force: true });
             let output;
-            try { output = await command('docker', [...browserArguments(app, image, name, options.localImage), ...selection]); }
-            catch (error) { await reportFailedTests(report, privateValues); throw error; }
+            timed('journeys');
+            const proofSummary = async playwrightExit => {
+              if (!proofRun) return 0;
+              try {
+                // The summary carries no subject: the kit replaces each run's e-mail, and the private-output scan still applies.
+                const kit = await import(proofKit);
+                const scenarios = (await import(pathToFileURL(installed.resolve('@openlup/platform/storefront/testing')).href)).storefrontScenarios;
+                const { exitCode, text } = await kit.storefrontProofReport(app, proofRun, { proof, identity: await kit.storefrontBuildIdentity(app, proof), scenarios, playwrightExit });
+                outputs.push(text);
+                console.log(text);
+                return exitCode;
+              } catch { console.error('Starter storefront proof summary unavailable'); return 1; }
+            };
+            const settle = () => {
+              phaseTimes[timedPhase] = (phaseTimes[timedPhase] ?? 0) + Math.round(performance.now() - phaseStarted);
+              console.log(`Starter browser group ${groupIndex + 1} phases: ${Object.entries(phaseTimes).map(([key, ms]) => `${key} ${ms} ms`).join(', ')}`);
+            };
+            try { output = await command('docker', [...browserArguments(app, image, name, options.localImage, proofRun), ...selection], root, processEnvironment, groupCommandTimeoutMs(groupIndex)); }
+            catch (error) { settle(); await reportFailedTests(report, privateValues); await proofSummary(1); throw error; }
+            settle();
+            if (await proofSummary(0) !== 0) throw new Error('starter_browser_storefront_proof_failed');
             const counts = output.match(/\b\d+ (?:passed|skipped|failed|did not run)\b/gu) ?? [];
             if (!counts.some(count => count.endsWith(' passed'))) throw new Error('starter_browser_results_missing');
             console.log(`Starter database journeys: ${counts.join(', ')}; group ${groupIndex + 1}`);

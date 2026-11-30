@@ -1736,6 +1736,19 @@ export type PaidOrderMoneyV2 = OrderMoneyV2 & Readonly<{
     capturedAt: string;
     paidMinor: number;
 }>;
+type EraseDestination<Money extends PaidOrderMoneyV2> = Money extends PaidOrderMoneyV2 ? Omit<Money, "destination" | "deliverySelectionRef" | "deliveryBuckets"> & Readonly<{
+    destination: {
+        snapshotRef: string;
+        schemaVersion: 2;
+        erased: true;
+    };
+    deliveryBuckets: readonly Omit<Money["deliveryBuckets"][number], "carrierRef" | "serviceRef">[];
+}> : never;
+/** @experimental Original quote-based paid money with the destination copies erased. */
+export type ErasedPaidOrderMoneyV2 = EraseDestination<Extract<PaidOrderMoneyV2, {
+    acceptedQuoteRef: unknown;
+}>>;
+export {};
 ```
 ## dist/commerce/contracts/ports.d.ts
 
@@ -2413,6 +2426,31 @@ export interface TransactionalEmailPort<Locale extends string = string> {
     sendShipmentDeliveredNotice(input: ShipmentDeliveredEmailInput<Locale>): Promise<TransactionalEmailSendOutcome>;
     sendShipmentExceptionNotice(input: ShipmentExceptionEmailInput<Locale>): Promise<TransactionalEmailSendOutcome>;
 }
+```
+## dist/commerce/returnReasonsPolicy.d.ts
+
+```ts
+/** @experimental Default allowed return reason codes when no `commerce_return_reasons` setting row is installed. */
+export declare const DEFAULT_COMMERCE_RETURN_REASONS: readonly string[];
+/** @experimental Installed policy configuring the allowed return reason codes for new return requests. */
+export interface CommerceReturnReasonsPolicy {
+    revision: string;
+    reasons: string[];
+}
+interface Executor {
+    query(text: string, values?: unknown[]): Promise<{
+        rows: Record<string, unknown>[];
+    }>;
+}
+/** @experimental Validate a `commerce_return_reasons` policy document using SQL-equivalent rules. */
+export declare function validateCommerceReturnReasons(value: unknown): CommerceReturnReasonsPolicy;
+/** @experimental Install the commerce return reasons policy on a host-owned write-capable connection. */
+export declare function installCommerceReturnReasonsPolicy(db: Executor, policy: CommerceReturnReasonsPolicy): Promise<void>;
+/** @experimental Read an explicit `commerce_return_reasons` override, returning `undefined` when absent. */
+export declare function readCommerceReturnReasonsOverride(db: Executor): Promise<CommerceReturnReasonsPolicy | undefined>;
+/** @experimental Read the installed `commerce_return_reasons` policy or the default absence fallback. */
+export declare function readCommerceReturnReasonsPolicy(db: Executor): Promise<CommerceReturnReasonsPolicy>;
+export {};
 ```
 ## dist/commerce/server/catalogAdmissionRefusal.d.ts
 
@@ -5131,6 +5169,7 @@ import { beginTaxCalculation, makeTaxQuoteRequest } from "../../tax/index.js";
 import type { TaxCalculationPortV1, TaxCalculationTransactionLane, TaxCoverageRevision } from "../../tax/index.js";
 import type { DestinationPortV2, DestinationServicePinV2, DestinationVerifiedReadV2 } from "./destinations/index.js";
 import type { LimitsReadResult, LimitsTuple } from "./commerceMoneyLimitsV2.js";
+import { type readPublishedSkuTaxAssignments } from "./publishedSkuTaxAssignments.js";
 type Begin = Exclude<Parameters<typeof beginTaxCalculation>[1], Uint8Array>;
 type QuoteFrames = {
     snapshot<T>(value: T, omit?: string): T;
@@ -5147,6 +5186,9 @@ type Fiscal = NonNullable<Extract<Pin, {
 type TaxRequest = ReturnType<typeof makeTaxQuoteRequest>;
 type TaxInput = TaxRequest["input"];
 type AdapterResult = Awaited<ReturnType<TaxCalculationPortV1["quote"]>>;
+type CheckoutDestinationRead = Extract<DestinationVerifiedReadV2, {
+    evidenceExpiresAt: string;
+}>;
 type Refusal = {
     kind: "refused";
     code: string;
@@ -5184,7 +5226,15 @@ type ExclusiveBinding = {
         kind: "refused";
     }>) => boolean;
     readCoverage: (installationRef: string, accountRef: string) => Promise<TaxCoverageRevision | null>;
-    readTaxFacts: (owner: QuoteOwnerContext, plan: CommerceQuoteMoneyV2Plan, service: DestinationServicePinV2, document: DestinationVerifiedReadV2) => Promise<Pick<TaxInput, "market" | "shipFromRef" | "policyRevision" | "required">>;
+    readTaxFacts: (owner: QuoteOwnerContext, plan: CommerceQuoteMoneyV2Plan, service: DestinationServicePinV2, document: CheckoutDestinationRead) => Promise<Pick<TaxInput, "market" | "shipFromRef" | "policyRevision" | "required">>;
+    /** @experimental Resolve merchandise tax classes for fresh exclusive quotes after plan admission. */
+    publishedTaxClasses?: {
+        runtime: Parameters<typeof readPublishedSkuTaxAssignments>[0];
+        readSelection: (owner: QuoteOwnerContext, request: CommerceQuoteV2Request, skus: readonly string[]) => Promise<{
+            skuIdsByCode: ReadonlyMap<string, string>;
+            expectedSelectionDigest: string | null;
+        }>;
+    };
 };
 /** @experimental Trusted host-authorized checkout owner. */
 export type QuoteOwnerContext = Omit<Begin["identity"], "evaluationKey">;
@@ -5216,7 +5266,7 @@ export interface DbBackedCommerceQuotePortV2Deps {
     };
     destination: Pick<DestinationPortV2, "snapshot" | "read">;
     snapshotCommand: (owner: QuoteOwnerContext, request: CommerceQuoteV2Request) => Promise<Parameters<DestinationPortV2["snapshot"]>[1]>;
-    readPlan: (owner: QuoteOwnerContext, request: CommerceQuoteV2Request, document: DestinationVerifiedReadV2) => Promise<FreshFacts>;
+    readPlan: (owner: QuoteOwnerContext, request: CommerceQuoteV2Request, document: CheckoutDestinationRead) => Promise<FreshFacts>;
     readLimits: (rail: Rail) => Promise<LimitsReadResult>;
     clockToleranceMs: number;
     readFiscal?: (owner: QuoteOwnerContext) => Promise<Fiscal>;
@@ -5653,8 +5703,11 @@ export { bindCommerceMoneyLimitsV2Reader, describeCommerceMoneyLimitsV2Setting, 
 export type { CommerceMoneyLimitsQueryExecutor, CommerceMoneyLimitsV2, InstallLimitsInput, InstallLimitsResult, LimitsInspectionResult, LimitsReadResult, LimitsTuple, } from "./commerceMoneyLimitsV2.js";
 import type { CommerceQuotePortV2, DbBackedCommerceQuotePortV2Deps } from "./dbBackedCommerceQuotePortV2.js";
 export type { CommerceQuotePortV2, CommerceQuoteV2Request, DbBackedCommerceQuotePortV2Deps, QuoteOwnerContext, QuoteOutcome } from "./dbBackedCommerceQuotePortV2.js";
+export { readPublishedSkuTaxAssignments } from "./publishedSkuTaxAssignments.js";
 /** @experimental Construct the native quote port with the same registry the host uses for privacy. */
 export declare function createDbBackedCommerceQuotePortV2(deps: DbBackedCommerceQuotePortV2Deps): CommerceQuotePortV2;
+export { DEFAULT_COMMERCE_RETURN_REASONS, validateCommerceReturnReasons, installCommerceReturnReasonsPolicy, readCommerceReturnReasonsOverride, readCommerceReturnReasonsPolicy, } from "../returnReasonsPolicy.js";
+export type { CommerceReturnReasonsPolicy } from "../returnReasonsPolicy.js";
 ```
 ## dist/commerce/server/nativeExpiredCheckoutRecovery.d.ts
 
@@ -6579,6 +6632,40 @@ export declare function createPostgresPaymentRecoveryGuidancePort(db: CheckoutRe
     provider: string;
     evidence: unknown[];
 }) => PaymentRecoveryEvidence | null): PaymentRecoverySnapshotPort;
+```
+## dist/commerce/server/publishedSkuTaxAssignments.d.ts
+
+```ts
+import type { CommerceMoneyLimitsQueryExecutor } from "./commerceMoneyLimitsV2.js";
+type SkuPair = Readonly<{
+    skuId: string;
+    sku: string;
+}>;
+type AssignmentRequest = Readonly<{
+    expectedSelectionDigest: string | null;
+    skus: readonly SkuPair[];
+}>;
+type AssignedSku = SkuPair & Readonly<{
+    classState: "assigned";
+    taxClassKey: string;
+    assignmentRef: string;
+}>;
+type PublishedAssignments = Readonly<{
+    kind: "published";
+    revision: string;
+    assignments: readonly AssignedSku[];
+}>;
+type Refusal = Readonly<{
+    kind: "refused";
+    code: string;
+    field: string;
+    remedy: string;
+}>;
+/** @internal Resolve the current read's outcome for the quote port. */
+export declare function readPublishedSkuTaxAssignmentOutcome(db: Pick<CommerceMoneyLimitsQueryExecutor, "query">, input: AssignmentRequest): Promise<PublishedAssignments | Refusal>;
+/** @experimental Resolve merchandise tax assignments for an exact SKU set and its verified publications. */
+export declare function readPublishedSkuTaxAssignments(db: Pick<CommerceMoneyLimitsQueryExecutor, "query">, input: AssignmentRequest): Promise<PublishedAssignments>;
+export {};
 ```
 ## dist/commerce/server/referenceCheckoutHandler.d.ts
 

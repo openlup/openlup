@@ -1,10 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   canonicalCatalogPriceSetupCommand,
   catalogPriceSetupApplyResultSchema,
   catalogPriceSetupCommandSchema,
   catalogPriceSetupPreviewResultSchema,
 } from "../../src/pricing/catalogPriceSetupSchemas.js";
+
+import { createCatalogPriceSetupHandler } from "../../src/pricing/catalogPriceSetupHandler.js";
 
 const variantId = "10000000-0000-4000-8000-000000000001";
 const priceListId = "20000000-0000-4000-8000-000000000001";
@@ -85,4 +87,14 @@ describe("catalog price setup contracts", () => {
       ...preview, subscription: { kind: "stored" },
     }).success).toBe(false);
   });
+});
+
+it("reads the v1 basis refusal and rejects an invalid proposal before calling the store", async () => {
+  const basis = { outcome: "validation_issue", reason: "catalog_price_setup_basis_mismatch" };
+  expect(catalogPriceSetupPreviewResultSchema.parse(basis)).toEqual(basis);
+  const store = { preview: vi.fn(async () => basis), apply: vi.fn() };
+  const handler = createCatalogPriceSetupHandler({ store, authorizeOperator: async () => ({ actorId }) });
+  expect(await handler.preview({ variantId, priceListId, unitPriceMinor: 0 }, undefined))
+    .toEqual({ outcome: "validation_issue", reason: "price_setup_input_invalid" });
+  expect(store.preview).not.toHaveBeenCalled();
 });

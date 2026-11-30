@@ -1,5 +1,7 @@
 # Catalogue extension recipes
 
+Requires starter 1.3.0 or later; check `.starter-origin.json`.
+
 Use matching installed `@openlup/*` versions and Node 24. Check an application-owned
 pack with `catalogue project --trusted-packs`. The module exports
 `catalogueConformance`, whose `packs` list pairs each authoring pack with its
@@ -408,7 +410,9 @@ directory. For the stationery pack at version 1:
   pack_id=stationery
   pack_version=1
   filename="${pack_id}@${pack_version}.json"
-  docker compose exec -T --user node --workdir /application/.context application \
+  PROJECT=$( (cd .context && cat compose-project) 2>/dev/null) && [ -n "$PROJECT" ] ||
+    { printf '%s\n' 'Run ./lifecycle up first.' >&2; exit 1; }
+  docker compose --project-name "$PROJECT" exec -T --user node --workdir /application/.context application \
     cat "catalogue-builds/packs/$filename" > "$build_dir/$filename" || exit 1
   printf '%s\n' "$build_dir/$filename"
 )
@@ -421,6 +425,10 @@ For a missing build, restore the declared version and tested rules, then rerun
 starter type uses `<type-version>.json` one directory above `packs/`, with a
 separate `{ type, asset, installed }` envelope. Copy only the requested pack
 file and keep it server-side.
+
+If another database installs the exact same build into this directory, the
+starter keeps the first file and its original receipt timestamp. Each database
+records its own installation timestamp.
 
 1. Load the server-owned pack build and the matching
    `CatalogDefinitionInstallReceipt` returned by `installCatalogDefinitions`.

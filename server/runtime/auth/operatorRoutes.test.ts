@@ -190,6 +190,10 @@ it.each(['export', 'erase'] as const)('admitted native %s refuses an absent inst
   expect(privacy.query).toHaveBeenCalledTimes(1);
 });
 async function mountedPrivacyQuery(sql: string) {
+  if (sql.includes("to_regprocedure('public.subscriptions__read_renewal_occurrences_for_privacy")) {
+    return { rows: [{ isolation: 'read committed', helper: false, carrier: false, registered: false,
+      occurrence_catalogue: false, incumbent_catalogue: true }] };
+  }
   if (sql.includes('identity_privacy_required_contributor_ids()')) return { rows: [{ ids: ['communication-events', 'customer-billing',
     'customer-preferences', 'customer-saved-addresses', 'destination-documents', 'destination-receipts',
     'fulfillment-parcel-contacts', 'identity', 'subscriptions', 'tax-calculations'] }] };
@@ -440,6 +444,10 @@ it('native export succeeds with the withheld-document notice instead of the chec
         disposition: 'erase', reasonCode: 'PRIVATE_DESTINATION_DOCUMENT_EVIDENCE', remote: false },
       { owner: 'destination-documents', resource: 'subscription.destination-selection-markers',
         disposition: 'retain', reasonCode: 'PSEUDONYMOUS_ERASURE_FENCE', remote: false },
+      { owner: 'destination-documents', resource: 'commerce.order-money-destination-pins',
+        disposition: 'erase', reasonCode: 'PRIVATE_DESTINATION_DOCUMENT_EVIDENCE', remote: false },
+      { owner: 'destination-documents', resource: 'commerce.order-money-retained-facts',
+        disposition: 'retain', reasonCode: 'ACCEPTED_ORDER_MONEY_RECORD', remote: false },
     ],
     coverage: { complete: false, included: ['private checkout destination documents', 'destination document expiry and erasure metadata',
       'verified order binding pins', 'order binding erasure markers',

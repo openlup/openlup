@@ -1,5 +1,18 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { deflateRawSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { completedMergeGroup } from "./public-ci-reuse.mjs";
+import {
+  completedMergeGroup,
+  completedPullRequestForMergeGroup,
+  extractSingleZipEntry,
+  hasSensitiveCiPath,
+  PR_TESTED_TREE_ARTIFACT,
+  PR_TESTED_TREE_FILENAME,
+  resolveReuseDecision,
+  writePrTestedTree,
+} from "./public-ci-reuse.mjs";
 
 const sha = "a".repeat(40);
 function fixture() {
@@ -8,7 +21,7 @@ function fixture() {
     path: ".github/workflows/published-tree-ci.yml", repository, head_repository: repository,
     head_branch: "gh-readonly-queue/main/pr-1", status: "completed", conclusion: "success" };
   const jobs = ["dco", "typecheck", "install-proof", "test", "self-check", "gitleaks", "pgtap", "install-packages",
-    "install-browser (0)", "install-browser (6)", "install-browser (1)", "install-browser (2)", "install-browser (3,5)", "install-browser (4)",
+    "install-browser (0)", "install-browser (7)", "install-browser (1)", "install-browser (2)", "install-browser (3,5)", "install-browser (4)", "install-browser (6)",
     "test-full-shard (1/8)", "test-full-shard (2/8)", "test-full-shard (3/8)", "test-full-shard (4/8)",
     "test-full-shard (5/8)", "test-full-shard (6/8)", "test-full-shard (7/8)", "test-full-shard (8/8)"].map((name, id) => ({
     id: id + 1, name, head_sha: sha, status: "completed", conclusion: "success",
@@ -18,6 +31,7 @@ function fixture() {
   const calls: string[] = [];
   const input = { eventName: "push", ref: "refs/heads/main", sha, checkout: sha,
     event: { repository, ref: "refs/heads/main", after: sha }, token: "fixture-token",
+    delaysMs: [0, 0],
     fetcher: async (url: string, options: RequestInit) => {
       calls.push(url);
       expect(url.startsWith("https://api.github.com/repos/openlup/openlup/")).toBe(true);
@@ -75,6 +89,16 @@ describe("exact-commit post-merge reuse", () => {
   ])("falls back on missing or contradictory execution evidence %#", async mutate => {
     const f = fixture(); mutate(f); expect(await completedMergeGroup(f.input)).toBe(false);
   });
+  it("reuses when scope-gate skipped pgtap on merge_group but refuses non-success/non-skipped pgtap", async () => {
+    const skipped = fixture();
+    skipped.jobs.find(job => job.name === "pgtap")!.conclusion = "skipped";
+    expect(await completedMergeGroup(skipped.input)).toBe(true);
+    for (const conclusion of ["failure", "cancelled", "timed_out", ""]) {
+      const f = fixture();
+      f.jobs.find(job => job.name === "pgtap")!.conclusion = conclusion;
+      expect(await completedMergeGroup(f.input), conclusion).toBe(false);
+    }
+  });
   it.each(["failure", "cancelled", "skipped", "timed_out", ""])(
     "refuses a %s full-root aggregate even when the run is green", async conclusion => {
       const f = fixture();
@@ -118,8 +142,371 @@ describe("exact-commit post-merge reuse", () => {
   it.each([new Response("unavailable", { status: 503 }), new Response("{malformed"), new Error("network unavailable")])(
     "falls back when GitHub evidence is unavailable %#", async response => {
       const f = fixture();
-      f.input.fetcher = async () => { if (response instanceof Error) throw response; return response; };
+      f.input.fetcher = async () => { if (response instanceof Error) throw response; return response.clone(); };
       expect(await completedMergeGroup(f.input)).toBe(false);
     },
   );
+  it("succeeds after a transient 502 or empty listing on attempt 1", async () => {
+    const f502 = fixture();
+    const transport502 = f502.input.fetcher;
+    let firstListing = true;
+    f502.input.fetcher = async (url, options) => {
+      if (firstListing && url.includes("/runs?")) {
+        firstListing = false;
+        return new Response("bad gateway", { status: 502 });
+      }
+      return transport502(url, options);
+    };
+    const reasons502: string[] = [];
+    expect(await completedMergeGroup({ ...f502.input, delaysMs: [0, 0], onReason: r => reasons502.push(r) })).toBe(true);
+    expect(reasons502).toEqual([]);
+    expect(f502.calls).toHaveLength(5);
+
+    const fEmpty = fixture();
+    const transportEmpty = fEmpty.input.fetcher;
+    let attemptCount = 0;
+    fEmpty.input.fetcher = async (url, options) => {
+      if (url.includes("/runs?")) {
+        attemptCount++;
+        if (attemptCount === 1) return new Response(JSON.stringify({ total_count: 0, workflow_runs: [] }));
+        if (attemptCount === 2) {
+          return new Response(JSON.stringify({ total_count: 1, workflow_runs: [{ ...fEmpty.run, status: "in_progress", conclusion: "" }] }));
+        }
+      }
+      return transportEmpty(url, options);
+    };
+    expect(await completedMergeGroup({ ...fEmpty.input, delaysMs: [0, 0] })).toBe(true);
+    expect(attemptCount).toBe(4);
+  });
+  it("fails closed after exhausting all attempts and reports a non-sensitive reason", async () => {
+    const f = fixture();
+    const slept: number[] = [];
+    const reasons: string[] = [];
+    let listingCalls = 0;
+    f.input.fetcher = async url => {
+      if (url.includes("/runs?")) listingCalls++;
+      return new Response("bad gateway", { status: 502 });
+    };
+    const inputWithDefaultDelays = { ...f.input, delaysMs: undefined };
+    expect(await completedMergeGroup({
+      ...inputWithDefaultDelays,
+      sleep: async ms => { slept.push(ms); },
+      onReason: reason => { reasons.push(reason); },
+    })).toBe(false);
+    expect(listingCalls).toBe(3);
+    expect(slept).toEqual([2000, 5000]);
+    expect(reasons).toEqual(["GitHub API HTTP 502"]);
+    expect(reasons[0]).not.toContain("fixture-token");
+
+    const fEmpty = fixture();
+    const emptyReasons: string[] = [];
+    fEmpty.listing.workflow_runs = [];
+    fEmpty.listing.total_count = 0;
+    expect(await completedMergeGroup({
+      ...fEmpty.input,
+      delaysMs: [0, 0],
+      onReason: reason => { emptyReasons.push(reason); },
+    })).toBe(false);
+    expect(emptyReasons).toEqual(["no merge_group workflow runs found yet"]);
+    expect(emptyReasons[0]).not.toContain("fixture-token");
+  });
+});
+
+function buildSingleFileZip(fileName: string, content: string, { deflate = true, dataDescriptor = false } = {}): Buffer {
+  const nameBuf = Buffer.from(fileName, "utf8");
+  const rawBuf = Buffer.from(content, "utf8");
+  const bodyBuf = deflate ? deflateRawSync(rawBuf) : rawBuf;
+  const method = deflate ? 8 : 0;
+  const flags = dataDescriptor ? 0x0008 : 0;
+
+  const lfh = Buffer.alloc(30);
+  lfh.writeUInt32LE(0x04034b50, 0);
+  lfh.writeUInt16LE(20, 4);
+  lfh.writeUInt16LE(flags, 6);
+  lfh.writeUInt16LE(method, 8);
+  lfh.writeUInt32LE(dataDescriptor ? 0 : bodyBuf.length, 18);
+  lfh.writeUInt32LE(dataDescriptor ? 0 : rawBuf.length, 22);
+  lfh.writeUInt16LE(nameBuf.length, 26);
+  lfh.writeUInt16LE(0, 28);
+
+  const dd = dataDescriptor ? Buffer.alloc(16) : Buffer.alloc(0);
+  if (dataDescriptor) {
+    dd.writeUInt32LE(0x08074b50, 0);
+    dd.writeUInt32LE(bodyBuf.length, 8);
+    dd.writeUInt32LE(rawBuf.length, 12);
+  }
+
+  const cdOffset = lfh.length + nameBuf.length + bodyBuf.length + dd.length;
+  const cd = Buffer.alloc(46);
+  cd.writeUInt32LE(0x02014b50, 0);
+  cd.writeUInt16LE(20, 4);
+  cd.writeUInt16LE(20, 6);
+  cd.writeUInt16LE(flags, 8);
+  cd.writeUInt16LE(method, 10);
+  cd.writeUInt32LE(bodyBuf.length, 20);
+  cd.writeUInt32LE(rawBuf.length, 24);
+  cd.writeUInt16LE(nameBuf.length, 28);
+  cd.writeUInt32LE(0, 42);
+
+  const cdSize = cd.length + nameBuf.length;
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(cdSize, 12);
+  eocd.writeUInt32LE(cdOffset, 16);
+
+  return Buffer.concat([lfh, nameBuf, bodyBuf, dd, cd, nameBuf, eocd]);
+}
+
+function mergeGroupFixture() {
+  const repository = { id: 1376035358, full_name: "openlup/openlup", private: false };
+  const baseSha = "1".repeat(40);
+  const prHeadSha = "2".repeat(40);
+  const groupHeadSha = "3".repeat(40);
+  const treeSha = "4".repeat(40);
+  const headRef = `refs/heads/gh-readonly-queue/main/pr-1359-${baseSha}`;
+  const pr = {
+    number: 1359,
+    state: "open",
+    draft: false,
+    merged: false,
+    base: { ref: "main" },
+    head: { sha: prHeadSha, ref: "feat/example", repo: { id: 1376035358 } },
+  };
+  const run = {
+    id: 200,
+    workflow_id: 30,
+    run_attempt: 2,
+    event: "pull_request",
+    head_sha: prHeadSha,
+    path: ".github/workflows/published-tree-ci.yml",
+    repository,
+    head_repository: { id: 1376035358 },
+    head_branch: "feat/example",
+    status: "completed",
+    conclusion: "success",
+  };
+  // Attempt 1 had mechanical checks green and native-review failed; attempt 2 reran native-review to green.
+  const jobs = [
+    ...["dco", "typecheck", "install-proof", "test", "self-check", "gitleaks", "pgtap"].map((name, idx) => ({
+      id: idx + 1, run_id: run.id, run_attempt: 1, name, head_sha: prHeadSha, status: "completed", conclusion: "success",
+    })),
+    { id: 50, run_id: run.id, run_attempt: 1, name: "native-review", head_sha: prHeadSha, status: "completed", conclusion: "failure" },
+    { id: 51, run_id: run.id, run_attempt: 2, name: "native-review", head_sha: prHeadSha, status: "completed", conclusion: "success" },
+  ];
+  const prTreePayload = {
+    version: 1,
+    repository_id: 1376035358,
+    repository: "openlup/openlup",
+    event: "pull_request",
+    pr: 1359,
+    pr_head_sha: prHeadSha,
+    pr_base_sha: baseSha,
+    merge_commit_sha: "5".repeat(40),
+    parent1_sha: baseSha,
+    parent2_sha: prHeadSha,
+    tested_tree_sha: treeSha,
+  };
+  const artifact = {
+    id: 9001,
+    name: PR_TESTED_TREE_ARTIFACT,
+    expired: false,
+    size_in_bytes: 512,
+  };
+  const state = {
+    diffPaths: ["src/domains/orders/example.ts", "tests/orders/example.test.ts"],
+    parentsLine: `${groupHeadSha} ${baseSha} ${prHeadSha}`,
+    checkoutTree: treeSha,
+    pr,
+    run,
+    listing: { total_count: 1, workflow_runs: [structuredClone(run)] },
+    jobs,
+    artifacts: { total_count: 1, artifacts: [artifact] },
+    prTreePayload,
+    zipOverride: undefined as Buffer | undefined,
+  };
+  const calls: string[] = [];
+  const input = {
+    eventName: "merge_group",
+    ref: headRef,
+    sha: groupHeadSha,
+    checkout: groupHeadSha,
+    event: {
+      action: "checks_requested",
+      repository,
+      merge_group: {
+        base_ref: "refs/heads/main",
+        base_sha: baseSha,
+        head_ref: headRef,
+        head_sha: groupHeadSha,
+      },
+    },
+    token: "fixture-token",
+    delaysMs: [0, 0],
+    runGit: (args: string[]) => {
+      if (args[0] === "diff") return `${state.diffPaths.join("\0")}\0`;
+      if (args[0] === "rev-list") return `${state.parentsLine}\n`;
+      if (args[0] === "rev-parse") return `${state.checkoutTree}\n`;
+      throw new Error(`unexpected git args: ${args.join(" ")}`);
+    },
+    fetcher: async (url: string, options: RequestInit) => {
+      calls.push(url);
+      expect(url.startsWith("https://api.github.com/repos/openlup/openlup/")).toBe(true);
+      expect(options.headers).toMatchObject({ Authorization: "Bearer fixture-token" });
+      if (url.endsWith(`/pulls/${pr.number}`)) return new Response(JSON.stringify(state.pr));
+      if (url.includes("/runs?")) return new Response(JSON.stringify(state.listing));
+      if (url.includes("/jobs?")) return new Response(JSON.stringify({ total_count: state.jobs.length, jobs: state.jobs }));
+      if (url.includes("/artifacts?")) return new Response(JSON.stringify(state.artifacts));
+      if (url.includes("/artifacts/") && url.endsWith("/zip")) {
+        const zip = state.zipOverride ?? buildSingleFileZip(
+          PR_TESTED_TREE_FILENAME,
+          JSON.stringify(state.prTreePayload),
+          { deflate: true, dataDescriptor: true },
+        );
+        return new Response(new Uint8Array(zip));
+      }
+      if (url.includes(`/actions/runs/${state.run.id}`)) return new Response(JSON.stringify(state.run));
+      return new Response("not found", { status: 404 });
+    },
+  };
+  return { input, state, calls, baseSha, prHeadSha, groupHeadSha, treeSha };
+}
+
+describe("exact-tree merge_group reuse", () => {
+  it("AC-1: reuses completed pull_request checks when base parent and tree match (including partial rerun)", async () => {
+    const f = mergeGroupFixture();
+    expect(await completedPullRequestForMergeGroup(f.input)).toBe(true);
+    expect(await resolveReuseDecision(f.input)).toBe(true);
+  });
+
+  it("AC-1b: supports stored and deflated zip artifacts and rejects wrong entry names", () => {
+    const stored = buildSingleFileZip(PR_TESTED_TREE_FILENAME, '{"ok":true}', { deflate: false });
+    expect(extractSingleZipEntry(stored, PR_TESTED_TREE_FILENAME)).toBe('{"ok":true}');
+    const deflated = buildSingleFileZip(PR_TESTED_TREE_FILENAME, '{"ok":true}', { deflate: true, dataDescriptor: true });
+    expect(extractSingleZipEntry(deflated, PR_TESTED_TREE_FILENAME)).toBe('{"ok":true}');
+    expect(() => extractSingleZipEntry(stored, "other.json")).toThrow(/unexpected artifact entry/u);
+  });
+
+  it("AC-2: refuses reuse when main moved (parent1_sha mismatch) or tree changed", async () => {
+    const movedMain = mergeGroupFixture();
+    movedMain.state.prTreePayload.parent1_sha = "9".repeat(40);
+    expect(await completedPullRequestForMergeGroup(movedMain.input)).toBe(false);
+
+    const changedTree = mergeGroupFixture();
+    changedTree.state.prTreePayload.tested_tree_sha = "8".repeat(40);
+    expect(await completedPullRequestForMergeGroup(changedTree.input)).toBe(false);
+  });
+
+  it.each([
+    ".github/workflows/published-tree-ci.yml",
+    ".github/AI_CONTRIBUTION_POLICY.md",
+    "scripts/public-ci-reuse.mjs",
+    "scripts/ci-test-scope.mjs",
+    "scripts/ci-vitest-shard.mjs",
+    "scripts/packages/release-gate.ts",
+    "scripts/starter-browser-ci.mjs",
+    "scripts/public-ci-pgtap.mjs",
+    "scripts/public-ci-dependencies.mjs",
+    "scripts/public-ci-neutrality.mjs",
+  ])("AC-3: fails closed before any GitHub API call when %s changed", async sensitivePath => {
+    expect(hasSensitiveCiPath([sensitivePath])).toBe(true);
+    const f = mergeGroupFixture();
+    f.state.diffPaths = ["src/app.ts", sensitivePath];
+    expect(await completedPullRequestForMergeGroup(f.input)).toBe(false);
+    expect(f.calls).toEqual([]);
+  });
+
+  it.each([
+    (f: ReturnType<typeof mergeGroupFixture>) => { f.state.artifacts = { total_count: 0, artifacts: [] }; },
+    (f: ReturnType<typeof mergeGroupFixture>) => { f.state.artifacts.artifacts[0]!.expired = true; },
+    (f: ReturnType<typeof mergeGroupFixture>) => { f.state.artifacts.artifacts[0]!.size_in_bytes = 999999; },
+    (f: ReturnType<typeof mergeGroupFixture>) => { f.state.prTreePayload.pr = 9999; },
+    (f: ReturnType<typeof mergeGroupFixture>) => { f.state.prTreePayload.pr_head_sha = "f".repeat(40); },
+    (f: ReturnType<typeof mergeGroupFixture>) => { f.state.prTreePayload.parent2_sha = "f".repeat(40); },
+    (f: ReturnType<typeof mergeGroupFixture>) => { f.state.zipOverride = Buffer.from("not-a-zip"); },
+  ])("AC-4: fails closed on missing, expired or mismatched pr-tested-tree artifact %#", async mutate => {
+    const f = mergeGroupFixture();
+    mutate(f);
+    expect(await completedPullRequestForMergeGroup(f.input)).toBe(false);
+  });
+
+  it("AC-5: fails closed when native-review or any required check did not succeed or run is superseded", async () => {
+    const missingReview = mergeGroupFixture();
+    missingReview.state.jobs = missingReview.state.jobs.filter(job => job.id !== 51);
+    expect(await completedPullRequestForMergeGroup(missingReview.input)).toBe(false);
+
+    const skippedTest = mergeGroupFixture();
+    skippedTest.state.jobs.find(job => job.name === "test")!.conclusion = "skipped";
+    expect(await completedPullRequestForMergeGroup(skippedTest.input)).toBe(false);
+
+    const skippedPgtap = mergeGroupFixture();
+    skippedPgtap.state.jobs.find(job => job.name === "pgtap")!.conclusion = "skipped";
+    expect(await completedPullRequestForMergeGroup(skippedPgtap.input)).toBe(true);
+
+    const superseded = mergeGroupFixture();
+    const origFetcher = superseded.input.fetcher;
+    let listingCalls = 0;
+    superseded.input.fetcher = async (url, options) => {
+      const response = await origFetcher(url, options);
+      if (url.includes("/runs?")) {
+        listingCalls += 1;
+        if (listingCalls === 1) {
+          superseded.state.listing.workflow_runs.push({ ...superseded.state.run, id: 201, status: "in_progress", conclusion: "" });
+          superseded.state.listing.total_count = 2;
+        }
+      }
+      return response;
+    };
+    expect(await completedPullRequestForMergeGroup(superseded.input)).toBe(false);
+  });
+
+  it("writes pr-tested-tree.json only for valid two-parent pull_request merge checkouts", () => {
+    const dir = mkdtempSync(join(tmpdir(), "openlup-pr-tree-"));
+    try {
+      const out = join(dir, PR_TESTED_TREE_FILENAME);
+      const base = "1".repeat(40);
+      const head = "2".repeat(40);
+      const merge = "3".repeat(40);
+      const tree = "4".repeat(40);
+      const ok = writePrTestedTree({
+        outputPath: out,
+        eventName: "pull_request",
+        event: {
+          number: 42,
+          repository: { id: 1376035358, full_name: "openlup/openlup", private: false },
+          pull_request: { number: 42, base: { sha: base }, head: { sha: head } },
+        },
+        runGit: (args: string[]) => (args[0] === "rev-list" ? `${merge} ${base} ${head}\n` : `${tree}\n`),
+      });
+      expect(ok).toBe(true);
+      expect(JSON.parse(readFileSync(out, "utf8"))).toEqual({
+        version: 1,
+        repository_id: 1376035358,
+        repository: "openlup/openlup",
+        event: "pull_request",
+        pr: 42,
+        pr_head_sha: head,
+        pr_base_sha: base,
+        merge_commit_sha: merge,
+        parent1_sha: base,
+        parent2_sha: head,
+        tested_tree_sha: tree,
+      });
+
+      const bad = writePrTestedTree({
+        outputPath: join(dir, "bad.json"),
+        eventName: "pull_request",
+        event: {
+          number: 42,
+          repository: { id: 1376035358, full_name: "openlup/openlup", private: false },
+          pull_request: { number: 42, base: { sha: base }, head: { sha: head } },
+        },
+        runGit: (args: string[]) => (args[0] === "rev-list" ? `${merge} ${base}\n` : `${tree}\n`),
+      });
+      expect(bad).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

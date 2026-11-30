@@ -228,6 +228,7 @@ export type {
 import type { CommerceQuotePortV2, CommerceQuoteV2Request, DbBackedCommerceQuotePortV2Deps, QuoteOwnerContext } from "./dbBackedCommerceQuotePortV2.js";
 export type { CommerceQuotePortV2, CommerceQuoteV2Request, DbBackedCommerceQuotePortV2Deps, QuoteOwnerContext,
   QuoteOutcome } from "./dbBackedCommerceQuotePortV2.js";
+export { readPublishedSkuTaxAssignments } from "./publishedSkuTaxAssignments.js";
 
 function infrastructure(field: string, cause: unknown) {
   return Object.assign(new Error("commerce_quote_v2_unavailable", { cause }), {
@@ -294,3 +295,11 @@ export function createDbBackedCommerceQuotePortV2(deps: DbBackedCommerceQuotePor
     return createQuote(deps, owner, admitted, { snapshot, invalid, dependency, infrastructure });
   } };
 }
+export {
+  DEFAULT_COMMERCE_RETURN_REASONS,
+  validateCommerceReturnReasons,
+  installCommerceReturnReasonsPolicy,
+  readCommerceReturnReasonsOverride,
+  readCommerceReturnReasonsPolicy,
+} from "../returnReasonsPolicy.js";
+export type { CommerceReturnReasonsPolicy } from "../returnReasonsPolicy.js";

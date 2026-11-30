@@ -1,11 +1,20 @@
-// Real-browser witness of the storefront page handle from the installed package: anchor visibility and request
-// interception, against static markup and a loopback server this spec starts. It needs no store host or database.
+// Real-browser witness of the storefront page handle from the installed package: anchor visibility, request
+// interception and clearing client state, against static markup and a loopback server this spec starts. Only the
+// last case, which clears the state the starter's checkout page keeps, uses the store host and its database.
 // CI: titles start "page handle:", so the file runs in the remainder browser group; every case is independent of the
-// store configuration, so it runs in the first project only (about 15 s, mostly the visibility table's pages).
+// store configuration, so it runs in the first project only (about 20 s, mostly the visibility table's pages).
+// Quota: the checkout case makes one metered create, after emptying the attempt ledger.
+import { readFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
 import { test, expect, type Page } from '@playwright/test';
 import { createPageHandle } from '@openlup/platform/storefront/testing';
+import { copy } from '../owned/copy.ts';
+import { market } from '../owned/market.config.ts';
+import { configurations } from '../owned/store.config.ts';
+import { routes } from '../shared/routes.ts';
 
 const markup = `<!doctype html><html><head><meta charset="utf-8"><style>
   body { margin: 0; font: 16px sans-serif; } .box { display: block; width: 120px; height: 40px; margin: 4px; }
@@ -63,6 +72,19 @@ const answerDelayMs = 600;
 let server: Server, origin: string;
 const served = { received: 0, answered: 0, landed: 0 };
 const streams = new Set<import('node:http').ServerResponse>();
+// The client state this case checks (rows of the PageHandle table, context path): an HttpOnly cookie from the
+// server, a script cookie, local and session storage, and an IndexedDB database whose connection is closed again.
+const storagePage = `<!doctype html><html><head><meta charset="utf-8"></head><body>
+  <output id="storage">waiting</output>
+  <script>
+    document.cookie = 'probe_script=1; path=/';
+    localStorage.setItem('probe', 'local');
+    sessionStorage.setItem('probe', 'session');
+    const opened = indexedDB.open('probe-db', 1);
+    opened.onupgradeneeded = () => opened.result.createObjectStore('records');
+    opened.onsuccess = () => { opened.result.close(); document.getElementById('storage').textContent = 'ready'; };
+  </script>
+</body></html>`;
 const streamPage = `<!doctype html><html><head><meta charset="utf-8"></head><body>
   <output id="stream">waiting</output>
   <script>new EventSource('/events?topic=order').onmessage = event => { document.getElementById('stream').textContent = event.data; };</script>
@@ -71,6 +93,10 @@ const streamPage = `<!doctype html><html><head><meta charset="utf-8"></head><bod
 test.beforeAll(async () => {
   server = createServer((request, response) => {
     if (request.url === '/purchase') { response.writeHead(200, { 'content-type': 'text/html' }).end(purchase); return; }
+    if (request.url === '/storage') {
+      response.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'probe_http_only=1; HttpOnly; Path=/; SameSite=Lax' }).end(storagePage);
+      return;
+    }
     if (request.url === '/stream') { response.writeHead(200, { 'content-type': 'text/html' }).end(streamPage); return; }
     // A server-sent event stream that never ends, as an order-status or chat widget keeps open.
     if (request.url?.startsWith('/events')) {
@@ -270,6 +296,53 @@ test('page handle: lists only visible anchors, with custom locators replacing at
 });
 
 
+// The runner looks the e-mail field up with timeoutMs and every other field with quietMs once the e-mail is there; a
+// lookup bounded at 0 (raised to 1 ms) is a presence check. Playwright's own wait times out within 1 ms even for an
+// element already attached, so the handle reads the page again when its wait ends.
+test('page handle: an anchor already attached is found with any bound, 0 included, and filled with the runner\'s bound', async ({ page }) => {
+  await page.setContent(`<!doctype html><html><head><meta charset="utf-8"></head><body><form>
+    <input data-openlup-field="email"><input data-openlup-field="first_name">
+    <label><input type="checkbox" data-openlup-field="terms_accepted"> Terms</label>
+    <input data-openlup-field="phone_hidden" style="display: none">
+  </form></body></html>`);
+  const handle = createPageHandle(page);
+  for (const field of ['email', 'first_name', 'terms_accepted']) {
+    for (const timeoutMs of [0, 1]) {
+      expect(await handle.find({ attribute: 'field', value: field }, { timeoutMs }), `field:${field} within ${timeoutMs} ms`).not.toBeNull();
+    }
+  }
+  expect(await handle.find({ attribute: 'field', value: 'phone' }, { timeoutMs: 0 })).toBeNull();
+  // An attached but hidden field is measured as hidden, not reported absent: the runner ends such a field anchor_hidden.
+  expect(await handle.find({ attribute: 'field', value: 'phone_hidden' }, { timeoutMs: 0 })).toMatchObject({ hidden: true, fillable: false });
+  expect(await handle.fill({ attribute: 'field', value: 'phone' }, '+15550100', { timeoutMs: 0 })).toBe(false);
+  // The runner's defaults: the e-mail within 10 000 ms, every other field within the 3 000 ms quiet window.
+  expect(await handle.fill({ attribute: 'field', value: 'email' }, 'buyer@example.test', { timeoutMs: 10_000 })).toBe(true);
+  expect(await handle.fill({ attribute: 'field', value: 'first_name' }, 'Test', { timeoutMs: 3_000 })).toBe(true);
+  expect(await handle.fill({ attribute: 'field', value: 'terms_accepted' }, true, { timeoutMs: 3_000 })).toBe(true);
+  expect(await page.evaluate(() => [...document.querySelectorAll<HTMLInputElement>('input:not([style])')].map(input => input.type === 'checkbox' ? input.checked : input.value)))
+    .toEqual(['buyer@example.test', 'Test', true]);
+});
+
+// The runner fills a field it finds only when it is fillable: a box, visible CSS, and no display: none or
+// content-visibility: hidden. Opacity is not checked, so a styled zero-opacity consent box remains fillable.
+test('page handle: opacity-zero checkbox is fillable, visibility and content-visibility hidden are not', async ({ page }) => {
+  await page.setContent(`<!doctype html><html><head><meta charset="utf-8"></head><body><form>
+    <label><input type="checkbox" data-openlup-field="terms_accepted" style="opacity: 0"> Terms</label>
+    <label><input type="checkbox" data-openlup-field="newsletter" style="opacity: 0; visibility: hidden"> News</label>
+    <section style="content-visibility: hidden"><label><input type="checkbox" data-openlup-field="content_hidden"> Hidden</label></section>
+  </form></body></html>`);
+  const handle = createPageHandle(page);
+  expect(await handle.find({ attribute: 'field', value: 'terms_accepted' }, { timeoutMs: 0 }))
+    .toMatchObject({ hidden: true, transparent: true, fillable: true });
+  expect(await handle.find({ attribute: 'field', value: 'newsletter' }, { timeoutMs: 0 }))
+    .toMatchObject({ hidden: true, transparent: true, fillable: false });
+  expect(await handle.find({ attribute: 'field', value: 'content_hidden' }, { timeoutMs: 0 }))
+    .toMatchObject({ hidden: true, fillable: false });
+  expect(await handle.fill({ attribute: 'field', value: 'terms_accepted' }, true, { timeoutMs: 3_000 })).toBe(true);
+  expect(await page.locator('[data-openlup-field="terms_accepted"]').isChecked()).toBe(true);
+  await expect(handle.fill({ attribute: 'field', value: 'newsletter' }, true, { timeoutMs: 200 })).rejects.toThrow(/Timeout/);
+});
+
 test('page handle: a withheld create reaches the server, the page sees a failure, and settling waits for it', async ({ page }) => {
   const handle = createPageHandle(page, { origin });
   await handle.navigate('/purchase');
@@ -333,4 +406,81 @@ test('page handle: settling follows a redirect and waits for the redirected requ
   expect(served.landed).toBe(1);
   await expect(page.locator('#outcome')).toHaveText('landed');
   await remove();
+});
+
+/** Cookies, both storages and IndexedDB database names the page's own origin holds. */
+const clientState = async (page: Page) => ({
+  cookies: (await page.context().cookies()).map(cookie => cookie.name).sort(),
+  ...await page.evaluate(async () => ({
+    local: localStorage.getItem('probe'), session: sessionStorage.getItem('probe'),
+    databases: (await indexedDB.databases()).map(database => database.name),
+  })),
+});
+
+test('page handle: clearing client state removes cookies, local and session storage and IndexedDB, sending nothing', async ({ page }) => {
+  await page.goto(`${origin}/storage`);
+  await expect(page.locator('#storage')).toHaveText('ready');
+  expect(await clientState(page)).toEqual({ cookies: ['probe_http_only', 'probe_script'], local: 'local', session: 'session', databases: ['probe-db'] });
+  const url = page.url();
+  const sent: string[] = [];
+  page.on('request', request => sent.push(request.url()));
+  await createPageHandle(page, { origin }).clearClientState!();
+  expect(page.url(), 'the page did not navigate').toBe(url);
+  expect(sent, 'clearing sent no request').toEqual([]);
+  await expect.poll(() => clientState(page)).toEqual({ cookies: [], local: null, session: null, databases: [] });
+});
+
+test('page handle: clearing client state refuses a document on another origin than the store\'s, clearing nothing', async ({ page }) => {
+  await page.goto(`${origin}/storage`);
+  await expect(page.locator('#storage')).toHaveText('ready');
+  const store = 'http://127.0.0.1:9';
+  await expect(createPageHandle(page, { origin: store }).clearClientState!()).rejects.toThrow(
+    `storefront_page_client_state_foreign_origin: the page is on ${origin} while the store's origin is ${store} (options.origin).`);
+  expect(await clientState(page)).toEqual({ cookies: ['probe_http_only', 'probe_script'], local: 'local', session: 'session', databases: ['probe-db'] });
+});
+
+test.describe('page handle: the starter checkout page', () => {
+  interface Material { id: string; baseURL: string; ownerUrl: string }
+  let material: Material;
+  const locale = market.defaultLocale, t = copy[locale];
+  const recordPrefix = 'neutral-store:checkout-continuation:v1:';
+  const records = (page: Page) => page.evaluate(prefix => Object.keys(sessionStorage).filter(key => key.startsWith(prefix)), recordPrefix);
+
+  test.beforeAll(async ({ baseURL }, info) => {
+    const entries: Material[] = JSON.parse(await readFile('.context/care-browser/fixtures.json', 'utf8'));
+    const found = entries.find(row => row.id === info.project.name);
+    if (!found || found.baseURL !== baseURL) throw new Error('starter_care_browser_fixture_required');
+    material = found;
+  });
+
+  test('page handle: after clearing client state the checkout page neither keeps nor resumes the earlier buyer\'s order', async ({ page, baseURL }) => {
+    const owner = new pg.Pool({ connectionString: material.ownerUrl });
+    try { await owner.query('TRUNCATE public.commerce_checkout_attempt_ledger'); } finally { await owner.end(); }
+    await page.goto(routes.builder[locale]);
+    await page.getByLabel(t.purchaseMode, { exact: true }).selectOption('one_time');
+    await page.getByRole('spinbutton').first().fill(String(configurations[material.id]!.offer.minUnits));
+    await page.getByRole('button', { name: t.addBox, exact: true }).click();
+    await page.getByRole('button', { name: t.checkout, exact: true }).click();
+    const email = `page-handle-${randomUUID()}@example.test`;
+    const quoted = page.waitForResponse(row => row.url().endsWith('/api/actions/offer.validate') && row.request().postDataJSON().email === email);
+    const field = page.getByLabel(t.email, { exact: true });
+    await field.fill(email);
+    await field.blur();
+    await (await quoted).finished();
+    await page.getByLabel(t.termsAccept).check();
+    const created = page.waitForResponse(row => row.url().endsWith('/api/actions/checkout.create'));
+    await page.getByRole('button', { name: t.placeOrder, exact: true }).click();
+    expect((await (await created).json()).ok, 'the order was placed').toBe(true);
+    await expect.poll(() => records(page), 'the page keeps a continuation record of the order').toEqual([`${recordPrefix}${material.id}`]);
+
+    await createPageHandle(page, { origin: baseURL! }).clearClientState!();
+    expect(await page.context().cookies()).toEqual([]);
+    expect(await records(page)).toEqual([]);
+    const resumed: string[] = [];
+    page.on('request', request => { if (/\/api\/actions\/checkout\.(?:continuation|read)$/.test(request.url())) resumed.push(request.url()); });
+    await page.goto(routes.checkout[locale]);
+    await page.waitForLoadState('networkidle');
+    expect(resumed, 'no read or resume of the earlier order').toEqual([]);
+    expect(await records(page)).toEqual([]);
+  });
 });
