@@ -1150,7 +1150,8 @@ const dispatchReplaced = [
 ];
 
 it("upgrades the measured parcel evidence catalogue with exact unmarked dispatch and preserved owners", async () => {
-  expect(catalogueAt(verifiedDispatch.file, false).qualified.forward.at(-1)?.file).toBe(parcelVerification.file);
+  // The measured predecessor contains the landed parcel evidence forward; later unrelated forwards may precede this one.
+  expect(catalogueAt(verifiedDispatch.file, false).qualified.forward.map(entry => entry.file)).toContain(parcelVerification.file);
   await measuredUpgrade(verifiedDispatch.file, "verified-dispatch-upgrade", async (base, replaySuffix) => {
     const { owner, runtime } = base, legacy = await dispatchParcel(base, "legacy");
     const { ship, key, order, portKey } = legacy;
