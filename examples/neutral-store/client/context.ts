@@ -20,4 +20,6 @@ export interface PageContext {
   getCart: () => Cart;
   setCart: (cart: Cart) => void;
   navigate: (path: string, options?: { replace?: boolean }) => void;
+  /** Registers a callback that client routing runs before it replaces this page; a page stops its timers there. */
+  onDispose: (callback: () => void) => void;
 }
