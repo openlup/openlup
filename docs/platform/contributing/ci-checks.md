@@ -357,12 +357,29 @@ way as a flaky Vitest file (`flaky-retry-passed: starter browser group <n>`). Se
 [starter proof recipe](../../../examples/neutral-store/docs/proof.md#database-backed-purchase-acceptance-recipe)
 for the selected journeys and the separate local proofs.
 
-`lookup-matrix` downloads the same verified pack after `install-pack`, installs
-it into an empty consumer and runs the
-[lookup smoke matrix](../../../scripts/agent-context/evaluate.mjs) against it.
-A failed gated row fails the job; an exploratory row only reports. It is not a
-required context and not part of `install-proof`, and it skips with the pack.
-Its deadline is 6 minutes.
+`lookup-matrix` is ADVISORY: it is not a required context, not part of
+`install-proof`, and a red result does not block the merge queue. It downloads
+the same verified pack after `install-pack`, installs it into an empty consumer
+and runs the [lookup smoke matrix](../../../scripts/agent-context/evaluate.mjs)
+against it; it skips with the pack. Its deadline is 6 minutes. The job is
+hermetic: read-only permissions, no secrets, and no network after `npm ci`. It
+packs the set's one runtime dependency, `zod`, from the lockfile install,
+installs offline against an unreachable registry, and refuses rather than
+downloads when the runner image has no `rg`.
+
+A red result means a gated lookup row regressed: a ranking no longer puts the
+row's target in the cited hits (or first, for a `first` row), its `direct` `rg`
+comparator lost the target in its first eight lines, or a declared maturity
+read differs. An exploratory row only reports. Reproduce it from a clean
+committed checkout after `npm ci`:
+
+```sh
+npm run packages:check -- --cold --out /tmp/lookup-packs
+mkdir -p /tmp/lookup-consumer/vendor
+npm pack ./node_modules/zod --offline --ignore-scripts --pack-destination /tmp/lookup-consumer/vendor
+(cd /tmp/lookup-consumer && npm init -y >/dev/null && npm install --offline --ignore-scripts --no-audit --fund=false /tmp/lookup-packs/*.tgz ./vendor/*.tgz)
+node scripts/agent-context/evaluate.mjs /tmp/lookup-consumer
+```
 
 Dependency security has two boundaries. PR/merge-group admission refuses newly
 selected vulnerable production dependencies against the exact comparison base;

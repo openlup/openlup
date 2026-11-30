@@ -738,6 +738,8 @@ describe("complete public CI", () => {
     expect(browser).not.toMatch(/packages:check|required-package-gates|upload-artifact/u);
     expect(matrix).not.toMatch(/packages:check|required-package-gates/u);
     expect(matrix).toContain('node scripts/agent-context/evaluate.mjs "$consumer"');
+    expect(matrix).toContain("npm install --offline --registry=http://127.0.0.1:9 ");
+    expect(matrix).not.toMatch(/apt-get|curl |wget |secrets\.|write/u);
     expect(browser).toContain('--manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --groups "$BROWSER_GROUPS"');
   });
   it("runs package proof, root shards and database diagnostics independently", () => {

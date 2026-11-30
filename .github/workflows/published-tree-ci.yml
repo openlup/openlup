@@ -375,12 +375,13 @@ jobs:
           OPENLUP_STARTER_BROWSER_RETRY_BUDGET_MS: '660000'
         run: node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --groups "$BROWSER_GROUPS"
 
-  # The lookup smoke matrix against an empty consumer of the shared cold pack. It reports; it is not a required context.
+  # Advisory: the lookup smoke matrix against an empty consumer of the shared cold pack. It is not a required context.
+  # Hermetic: no secrets, read-only permissions, and no network after npm ci from the lockfile.
   lookup-matrix:
     name: lookup-matrix
     if: ${{ !cancelled() && needs.install-pack.result == 'success' && needs.install-pack.outputs.run_pack != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
     needs: [install-pack]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 6
     permissions:
       contents: read
@@ -408,10 +409,12 @@ jobs:
           path: ${{ runner.temp }}/package-gates
       - name: Lookup matrix against an empty consumer
         run: |
-          command -v rg >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep)
+          command -v rg >/dev/null || { echo "::error::lookup-matrix needs ripgrep (rg) on the runner image; it is never downloaded"; exit 1; }
           consumer="$RUNNER_TEMP/lookup-consumer"
-          mkdir "$consumer"
-          (cd "$consumer" && npm init -y >/dev/null && npm install --ignore-scripts --no-audit --fund=false "$RUNNER_TEMP"/package-gates/*.tgz)
+          mkdir -p "$consumer/vendor"
+          # The packed set's one runtime dependency is packed from the lockfile install; the dead registry refuses any fetch.
+          npm pack ./node_modules/zod --offline --update-notifier=false --ignore-scripts --pack-destination "$consumer/vendor" --cache "$consumer/npm-cache" >/dev/null
+          (cd "$consumer" && npm init -y >/dev/null && npm install --offline --registry=http://127.0.0.1:9 --update-notifier=false --cache "$consumer/npm-cache" --ignore-scripts --no-audit --fund=false "$RUNNER_TEMP"/package-gates/*.tgz ./vendor/*.tgz)
           node scripts/agent-context/evaluate.mjs "$consumer"
 
   install-proof:
