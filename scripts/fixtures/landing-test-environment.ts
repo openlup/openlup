@@ -1,3 +1,4 @@
+import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
 import { cpSync, mkdirSync, readdirSync, realpathSync, symlinkSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { env as processEnvironment } from "node:process";
@@ -15,6 +16,10 @@ export function fixtureNpmCli(): string {
   if (cli && isAbsolute(cli)) return cli;
   // Hosted shards run Vitest directly with the Node distribution from setup-node.
   return realpathSync(resolve(dirname(process.execPath), process.platform === "win32" ? "node_modules/npm/bin/npm-cli.js" : "npm"));
+}
+
+export function runFixtureCommand(command: string, args: string[], options: Pick<ExecFileSyncOptions, "cwd" | "env" | "timeout">): void {
+  execFileSync(command, args, { ...options, stdio: ["ignore", "inherit", "inherit"] });
 }
 
 export function linkFixtureInstallation(source: string, fixture: string): void {

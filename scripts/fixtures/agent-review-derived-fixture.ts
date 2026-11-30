@@ -9,7 +9,7 @@ import { INVENTORY_PATH, MIGRATION_REGISTRIES, inventoryEnvelope } from '../agen
 import { syncSqlReference } from '../agent-review-generators.mjs';
 import { carrierLocale, landingMerge } from '../agent-review-landing.mjs';
 import { captureCommittedReviewCandidate, proveReviewIntegration } from '../agent-review-session.mjs';
-import { fixtureNpmCli, linkFixtureInstallation, localFixtureEnvironment } from './landing-test-environment.ts';
+import { fixtureNpmCli, linkFixtureInstallation, localFixtureEnvironment, runFixtureCommand } from './landing-test-environment.ts';
 import { checkPlatformMigrationProjection } from '../packages/platform-migration-projection.ts';
 import { selectPlatformMigrationManifest, type PlatformMigrationManifest } from '../platform-migration-manifest.ts';
 
@@ -85,7 +85,7 @@ export async function createDerivedFixture(options: { runInitialLanding?: boolea
     git: (...args: string[]) => execFileSync('/usr/bin/git', [
       '--no-replace-objects', '-C', state.root, '-c', 'core.hooksPath=/dev/null',
       '-c', 'commit.gpgSign=false', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args,
-    ], { env: fixtureEnvironment, encoding: 'utf8', timeout: 30000, maxBuffer: 128 * 1024 * 1024 }).trim(),
+    ], { env: fixtureEnvironment, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, maxBuffer: 128 * 1024 * 1024 }).trim(),
     read: (path: string) => readFileSync(join(state.root, path), 'utf8'),
     write: (path: string, value: string) => {
       mkdirSync(dirname(join(state.root, path)), { recursive: true });
@@ -189,10 +189,14 @@ export async function createDerivedFixture(options: { runInitialLanding?: boolea
   try {
     if (stubNpmEnv) vi.stubEnv('npm_execpath', npmCli);
     state.root = realpathSync(mkdtempSync(join(tmpdir(), 'openlup-derived-live-')));
-    execFileSync('/usr/bin/git', ['clone', '--shared', '--no-hardlinks', '-q', source, state.root], { env: fixtureEnvironment, timeout: 30000 });
+    execFileSync('/usr/bin/git', ['clone', '--shared', '--no-hardlinks', '-q', source, state.root], {
+      env: fixtureEnvironment, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000,
+    });
     state.git('checkout', '-q', '--detach');
     // The clone already has HEAD. Overlay only differences during local development.
-    const sourcePaths = (...args: string[]) => execFileSync('/usr/bin/git', args, { cwd: source, env: fixtureEnvironment, encoding: 'utf8' }).split('\0').filter(Boolean);
+    const sourcePaths = (...args: string[]) => execFileSync('/usr/bin/git', args, {
+      cwd: source, env: fixtureEnvironment, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    }).split('\0').filter(Boolean);
     const overlays = new Set([
       ...sourcePaths('diff', '--name-only', '--no-renames', '-z', 'HEAD'),
       ...sourcePaths('ls-files', '-z', '--others', '--exclude-standard'),
@@ -231,7 +235,9 @@ export async function createDerivedFixture(options: { runInitialLanding?: boolea
       execFileSync(process.execPath, ['--input-type=module', '-e', `import { readFileSync, writeFileSync } from 'node:fs';
       const { createPublicPublicationCatalog } = await import(${JSON.stringify(owner)});
       const catalog = JSON.parse(readFileSync(${JSON.stringify(CATALOGUE)}, 'utf8'));
-      writeFileSync(${JSON.stringify(CATALOGUE)}, createPublicPublicationCatalog(catalog.publicPaths, catalog.guardViability).contents);`], { cwd: state.root, env: fixtureEnvironment, timeout: 30000 });
+      writeFileSync(${JSON.stringify(CATALOGUE)}, createPublicPublicationCatalog(catalog.publicPaths, catalog.guardViability).contents);`], {
+        cwd: state.root, env: fixtureEnvironment, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000,
+      });
     };
 
     state.append('20990101020000');
@@ -283,7 +289,7 @@ export async function createDerivedFixture(options: { runInitialLanding?: boolea
           state.write(INVENTORY_PATH, env.before + JSON.stringify(nextCurrent, null, 2).replaceAll('\n', '\n  ') + env.after);
           return;
         }
-        execFileSync(command, args, { cwd: state.root, env: fixtureEnvironment, stdio: 'inherit', timeout: 900000 });
+        runFixtureCommand(command, args, { cwd: state.root, env: fixtureEnvironment, timeout: 900000 });
       },
     });
     state.initialLandingResult = landingResult;

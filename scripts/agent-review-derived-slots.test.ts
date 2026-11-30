@@ -3,9 +3,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { INVENTORY_PATH, MIGRATION_REGISTRIES, inventoryEnvelope, migrationRegistryUnion } from './agent-review-derived.mjs';
+import { runLandingGenerators } from './agent-review-generators.mjs';
 import { applyMigrationReslot, assertAppendOnlyLandingSlots, assertNoAuthoredSlotReferences, landingMerge, landingSlotPlan, nextFreeMigrationSlot } from './agent-review-landing.mjs';
 import { deltaFloor, integrationReviewContext, prepareCandidate, recordReport, verdict } from './agent-review-decide.mjs';
 import { captureCommittedReviewCandidate, captureReviewRules, captureCoverageEdge, validateEconomySession, proveReviewIntegration, git as sourceGit } from './agent-review-session.mjs';
@@ -43,7 +43,9 @@ describe('integration proof on a compact Git history', () => {
   beforeAll(() => {
     full = { root: f.root, base: f.base, reviewed: f.reviewed, main: f.main, merged: f.merged };
     f.root = realpathSync(mkdtempSync(join(tmpdir(), 'openlup-derived-objects-')));
-    execFileSync('/usr/bin/git', ['clone', '--shared', '--no-checkout', '-q', full.root, f.root], { env: fixtureEnvironment, timeout: 30000 });
+    execFileSync('/usr/bin/git', ['clone', '--shared', '--no-checkout', '-q', full.root, f.root], {
+      env: fixtureEnvironment, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000,
+    });
     const retained = [
       INVENTORY_PATH, ...MIGRATION_REGISTRIES, CATALOGUE, SQL_REFERENCE, PORTABILITY, PORTABILITY_REPORT,
       'README.md', 'db/platform/migrations', 'packages/platform/sql', 'packages/outbox/sql',
@@ -535,11 +537,7 @@ it.each(['clean', 'derived-carrier'])('skips Docker inventory refresh on non-SQL
     mainManifest.qualified.objectInventorySha256 = { bootstrapMigrator: { withRestore: digests.bootstrap }, separateMigrator: { withRestore: digests.separate } };
     mainManifest.qualifiedAdmin.objectInventorySha256 = { installerManaged: digests['admin-managed'], operatorProvisioned: digests['admin-operator'] };
     f.write(MIGRATION_REGISTRIES[0], json(mainManifest));
-    const mergedGenerators = pathToFileURL(join(f.root, 'scripts/agent-review-generators.mjs')).href;
-    execFileSync(process.execPath, ['--input-type=module', '-e', `import { readFileSync } from 'node:fs';
-      const owners = await import(${JSON.stringify(mergedGenerators)});
-      owners.runLandingGenerators(process.cwd(), readFileSync(0, 'utf8').split('\\0').filter(Boolean));`],
-    { cwd: f.root, env: fixtureEnvironment, input: f.git('ls-files', '-z'), timeout: 30000 });
+    runLandingGenerators(f.root, f.git('ls-files', '-z').split('\0').filter(Boolean));
     const mainWithInventory = f.commit();
     f.git('update-ref', 'refs/remotes/origin/main', mainWithInventory);
 
@@ -553,10 +551,7 @@ it.each(['clean', 'derived-carrier'])('skips Docker inventory refresh on non-SQL
       const corePkg = JSON.parse(f.read('packages/core/package.json'));
       corePkg.version = `${corePkg.version}-fixture`;
       f.write('packages/core/package.json', json(corePkg));
-      execFileSync(process.execPath, ['--input-type=module', '-e', `import { readFileSync } from 'node:fs';
-        const owners = await import(${JSON.stringify(mergedGenerators)});
-        owners.runLandingGenerators(process.cwd(), readFileSync(0, 'utf8').split('\\0').filter(Boolean));`],
-      { cwd: f.root, env: fixtureEnvironment, input: f.git('ls-files', '-z'), timeout: 30000 });
+      runLandingGenerators(f.root, f.git('ls-files', '-z').split('\0').filter(Boolean));
     }
     const nonSqlHead = f.commit();
 

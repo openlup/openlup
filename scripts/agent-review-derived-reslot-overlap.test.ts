@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { MIGRATION_REGISTRIES } from './agent-review-derived.mjs';
 import { syncSqlReference } from './agent-review-generators.mjs';
@@ -14,20 +16,23 @@ import {
   type DerivedFixture,
 } from './fixtures/agent-review-derived-fixture.ts';
 
-let f: DerivedFixture;
+const migrationPaths = new Set<string>();
 
-beforeAll(async () => {
+beforeAll(() => {
   vi.stubEnv('npm_execpath', npmCli);
-  f = await createDerivedFixture({ runInitialLanding: false, stubNpmEnv: false });
-}, 180000);
+});
 
 afterAll(() => {
   vi.unstubAllEnvs();
-  f?.cleanup();
 });
 
-function writeMigration(slot: string, slug: string, sql: string) {
+function writeMigration(f: DerivedFixture, slot: string, slug: string, sql: string) {
   const file = `db/platform/migrations/${slot}_${slug}.sql`;
+  // A timed-out case can still be settling. Its rename and cleanup must own a separate path.
+  const path = join(realpathSync(join(f.root, 'db/platform/migrations')), `${slot}_${slug}.sql`);
+  expect(path).toBe(join(f.root, file));
+  expect(migrationPaths.has(path), `migration path already used by another case: ${path}`).toBe(false);
+  migrationPaths.add(path);
   f.write(file, sql);
   const sha256 = createHash('sha256').update(sql).digest('hex');
   const manifest = JSON.parse(f.read(MIGRATION_REGISTRIES[0]));
@@ -110,13 +115,13 @@ it.each([
     expectedOverlap: true,
   },
 ])('guards byte-identical SQL re-slots against semantic clobber: $name', async ({ name, mainSql, prSql, expectedOverlap }) => {
+  const f = await createDerivedFixture({ runInitialLanding: false, stubNpmEnv: false });
   const ctx = `reslot overlap (${name}) in ${f.root}`;
   try {
-    f.checkout(f.base);
-    const prFile = writeMigration('20990101010000', 'pr_item', prSql);
+    const prFile = writeMigration(f, '20990101010000', 'pr_item', prSql);
     const pr = f.commit();
     f.checkout(f.base);
-    writeMigration('20990101020000', 'main_item', mainSql);
+    writeMigration(f, '20990101020000', 'main_item', mainSql);
     const upstream = f.commit();
     f.setMain(upstream);
     f.checkout(pr);
@@ -172,26 +177,23 @@ it.each([
       });
     }
   } finally {
-    f.git('reset', '--hard', f.base);
-    f.git('clean', '-fd', '--', 'db/platform/migrations', 'packages/platform/sql');
-    f.git('checkout', '-q', '--detach', f.base);
-    f.setMain(f.base);
+    f.cleanup();
   }
 }, 90_000);
 
 it('preserves pre-PR-4 derived re-slot replay when RESLOT_OVERLAP_GUARD is absent on main', async () => {
+  const f = await createDerivedFixture({ runInitialLanding: false, stubNpmEnv: false });
   const ctx = `reslot overlap (pre-PR-4 derived replay) in ${f.root}`;
   try {
-    f.checkout(f.base);
     const sessionSource = f.read('scripts/agent-review-session.mjs')
       .replace("const RESLOT_OVERLAP_GUARD = 'openlup-reslot-overlap-20261126';", '// pre-PR-4 session without reslot overlap guard');
     f.write('scripts/agent-review-session.mjs', sessionSource);
     const preGuardBase = f.commit();
 
-    writeMigration('20990101010000', 'pr_grant', "DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.reslot_tbl TO anon;'; END $$;\n");
+    writeMigration(f, '20990101010000', 'pr_grant', "DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.reslot_tbl TO anon;'; END $$;\n");
     const pr = f.commit();
     f.checkout(preGuardBase);
-    writeMigration('20990101020000', 'main_tbl', 'CREATE TABLE public.reslot_tbl (id int);\n');
+    writeMigration(f, '20990101020000', 'main_tbl', 'CREATE TABLE public.reslot_tbl (id int);\n');
     const upstream = f.commit();
     f.setMain(upstream);
     f.checkout(pr);
@@ -217,9 +219,6 @@ it('preserves pre-PR-4 derived re-slot replay when RESLOT_OVERLAP_GUARD is absen
     expect(coverageRequirement(session).floor, ctx).toBe(0);
     await expect(validateEconomySession(f.root, session), ctx).resolves.toBeUndefined();
   } finally {
-    f.git('reset', '--hard', f.base);
-    f.git('clean', '-fd', '--', 'db/platform/migrations', 'packages/platform/sql');
-    f.git('checkout', '-q', '--detach', f.base);
-    f.setMain(f.base);
+    f.cleanup();
   }
 }, 90_000);

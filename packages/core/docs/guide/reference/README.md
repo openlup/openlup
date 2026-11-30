@@ -10,3 +10,6 @@ Find package exports, configuration, SQL, commands and refusal codes, or read th
 - [Refusal codes](refusal-codes.md) — closed code lists and types without a closed list.
 - [Versioning and stability](stability.md) — the versioning policy and each package's release policy.
 - [Limits](limits.md) — the starter's portable limits and their refusals.
+- [Storefront scenarios](storefront-scenarios.md) — the storefront proof scenarios, with the outcomes each requires.
+- [Storefront verdict](storefront-verdict.md) — the verdict format, its fields, results and each finding code's cause, fix and part at fault.
+- [Storefront capabilities](storefront-capabilities.md) — what a store cannot build yet, and what is supported.
