@@ -33,9 +33,12 @@ function describeCodes() {
   const publication = (Object.keys(publicationRefusals) as PlatformCode[]).flatMap(code => {
     const remedy = publicationRefusals[code];
     if ("rule" in remedy) return []; // Spread from the conformance record above.
-    const cause = "fix" in remedy ? ("cause" in remedy ? remedy.cause : undefined) : remedy.at(2);
+    const cause = "fix" in remedy ? ("cause" in remedy ? remedy.cause : undefined) : remedy[2];
+    const fix = publicationRemedy(code);
+    const scope = "fix" in remedy ? undefined : remedy[3];
     return [{ code, family: publicationFamily(code), severity: "error" as const,
-      ...(cause === undefined ? {} : { cause }), fix: publicationRemedy(code) }];
+      ...(cause === undefined ? {} : { cause }), fix,
+      ...(scope && { fixVariants: [{ when: scope.when, fix }, scope.alternative] }) }];
   });
   const { code, cause, fix, fixVariants } = describeReleaseDraftRefusal();
   const builder = { code, family: "draft" as const, severity: "error" as const, cause, fix, fixVariants };
