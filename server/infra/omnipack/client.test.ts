@@ -341,6 +341,116 @@ describe("Omnipack client", () => {
     expect(JSON.stringify(sanitized)).not.toContain("Secret 1");
     expect(JSON.stringify(sanitized)).not.toContain("stage-pass");
   });
+
+  it("keeps timeout active through a stalled response body read", async () => {
+    let cancelled = false;
+    const stalledStream = new ReadableStream<Uint8Array>({
+      pull() {
+        return new Promise(() => {});
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const fetchImpl = vi.fn(async () => new Response(stalledStream, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }));
+    const client = createOmnipackClient({ ...config, timeoutMs: 25, safeReadRetries: 0 }, fetchImpl as typeof fetch);
+
+    await expect(client.getStock()).rejects.toMatchObject({
+      name: "OmnipackProviderError",
+      operation: "getStock",
+      status: null,
+      code: "network_error",
+      retryable: false,
+    });
+    expect(cancelled).toBe(true);
+  });
+
+  it("sets redirect: manual and rejects HTTP 302 without following or retrying", async () => {
+    let cancelled = false;
+    const fetchImpl = vi.fn(async () => ({
+      ok: false,
+      status: 302,
+      headers: new Headers({ location: "https://evil.example.test/steal" }),
+      body: { cancel: vi.fn(async () => { cancelled = true; }) },
+      text: async () => "",
+    }) as unknown as Response);
+    const client = createOmnipackClient(config, fetchImpl as typeof fetch);
+
+    await expect(client.getStock()).rejects.toMatchObject({
+      name: "OmnipackProviderError",
+      operation: "getStock",
+      status: 302,
+      code: "redirect_refused",
+      retryable: false,
+    });
+    expect(cancelled).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect((fetchImpl.mock.calls as unknown as Array<[URL, RequestInit]>)[0]?.[1]).toMatchObject({ redirect: "manual" });
+  });
+
+  it("rejects oversized streaming bodies before buffering the entire stream", async () => {
+    let chunksPulled = 0;
+    let cancelled = false;
+    const oversizedStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksPulled += 1;
+        controller.enqueue(new Uint8Array(1024 * 1024));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const fetchImpl = vi.fn(async () => new Response(oversizedStream, { status: 200 }));
+    const client = createOmnipackClient(config, fetchImpl as typeof fetch);
+
+    await expect(client.getStock()).rejects.toMatchObject({
+      name: "OmnipackProviderError",
+      operation: "getStock",
+      code: "response_too_large",
+      retryable: false,
+    });
+    expect(cancelled).toBe(true);
+    expect(chunksPulled).toBeLessThanOrEqual(7);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("respects bounded Retry-After on HTTP 429 for GET retries and never auto-retries POST", async () => {
+    vi.useFakeTimers();
+    try {
+      const getFetch = vi.fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify({ code: "RATE_LIMITED" }), {
+          status: 429,
+          headers: { "retry-after": "0.05" },
+        }))
+        .mockResolvedValueOnce(jsonResponse(OMNIPACK_SIMULATOR_FIXTURES.stockResponse));
+      const client = createOmnipackClient({ ...config, timeoutMs: 2_000, safeReadRetries: 1 }, getFetch as typeof fetch);
+
+      const pending = client.getStock();
+      await vi.advanceTimersByTimeAsync(40);
+      expect(getFetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(20);
+      await expect(pending).resolves.toHaveLength(1);
+      expect(getFetch).toHaveBeenCalledTimes(2);
+
+      const postFetch = vi.fn(async () => new Response(JSON.stringify({ code: "RATE_LIMITED" }), {
+        status: 429,
+        headers: { "retry-after": "0.05" },
+      }));
+      const postClient = createOmnipackClient({ ...config, timeoutMs: 2_000, safeReadRetries: 1 }, postFetch as typeof fetch);
+      await expect(postClient.createOrder(OMNIPACK_SIMULATOR_FIXTURES.outboundOrderRequest)).rejects.toMatchObject({
+        name: "OmnipackProviderError",
+        status: 429,
+        retryable: false,
+        mayHaveSucceeded: true,
+      });
+      expect(postFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 function jsonResponse(body: unknown, init: { ok?: boolean; status?: number } = {}): Response {
