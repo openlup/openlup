@@ -108,4 +108,46 @@ describe("postgres acquisition evidence adapter", () => {
       limit: 10,
     })).rejects.toThrow("OPENLUP_E_PEER_MISSING: pg is required");
   });
+
+  it("passes discard=false when ROLLBACK succeeds and discard=true when ROLLBACK rejects", async () => {
+    const makePool = (failRollback: boolean) => {
+      const release = vi.fn();
+      const pool = {
+        async connect() {
+          return {
+            async query(text: string) {
+              if (text.includes("acquisition_survey_operator_list_v1")) {
+                throw Object.assign(new Error("query boom"), { code: "XX000" });
+              }
+              if (failRollback && text === "ROLLBACK") throw new Error("rollback boom");
+              return { rows: [] };
+            },
+            release,
+          };
+        },
+        end: vi.fn(async () => {}),
+      } as unknown as Pool;
+      return { pool, release };
+    };
+
+    const ok = makePool(false);
+    const okPort = createPostgresAcquisitionEvidencePort({ connectionString: "" }, { pool: ok.pool });
+    await expect(okPort.listSurveys({
+      view: "acquisition_survey_v1",
+      actorReference: "9f576216-011a-4f67-8404-3f28f7f624d5",
+      limit: 10,
+    })).resolves.toEqual({ ok: false, error: { kind: "unavailable" } });
+    expect(ok.release).toHaveBeenCalledOnce();
+    expect(ok.release).toHaveBeenCalledWith(false);
+
+    const poisoned = makePool(true);
+    const poisonedPort = createPostgresAcquisitionEvidencePort({ connectionString: "" }, { pool: poisoned.pool });
+    await expect(poisonedPort.listSurveys({
+      view: "acquisition_survey_v1",
+      actorReference: "9f576216-011a-4f67-8404-3f28f7f624d5",
+      limit: 10,
+    })).resolves.toEqual({ ok: false, error: { kind: "unavailable" } });
+    expect(poisoned.release).toHaveBeenCalledOnce();
+    expect(poisoned.release).toHaveBeenCalledWith(true);
+  });
 });

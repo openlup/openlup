@@ -105,12 +105,23 @@ export function createPostgresAcquisitionEvidencePort(env: Env, options: Options
 
 async function withRole<T>(pool: Pool, work: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
+  let discard = false;
   try {
-    await client.query("BEGIN"); await client.query(ROLE);
-    const value = await work(client); await client.query("COMMIT"); return value;
+    await client.query("BEGIN");
+    await client.query(ROLE);
+    const value = await work(client);
+    await client.query("COMMIT");
+    return value;
   } catch (error) {
-    await client.query("ROLLBACK").catch(() => {}); throw error;
-  } finally { client.release(); }
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      discard = true;
+    }
+    throw error;
+  } finally {
+    client.release(discard);
+  }
 }
 
 function outcomeFailure(outcome: unknown): AcquisitionEvidenceFailure | null {
