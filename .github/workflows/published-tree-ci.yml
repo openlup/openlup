@@ -336,13 +336,14 @@ jobs:
       contents: read
       actions: read
       packages: read
-    # Seven shards isolate the heavy remainder journeys (group 7), group 1 (catalogue upgrade), group 2 and the
-    # storefront proof (group 6, one configuration, its own Playwright time limit) on separate runners.
+    # Eleven shards isolate the heavy remainder journeys (group 11), group 1 (catalogue upgrade), group 2, the
+    # storefront proof (group 6, one configuration, its own Playwright time limit) and each pending-attempt group
+    # (7-10, which wait on the status re-read's real gaps) on separate runners.
     strategy:
       fail-fast: false
-      max-parallel: 7
+      max-parallel: 11
       matrix:
-        groups: ['0', '7', '1', '2', '3,5', '4', '6']
+        groups: ['0', '11', '1', '2', '3,5', '4', '6', '7', '8', '9', '10']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
