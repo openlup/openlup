@@ -14014,6 +14014,10 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/packages/upgrade-budget-fixture.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/partner-acquisition-schema.test.ts",
       "class": "public-output"
     },

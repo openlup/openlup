@@ -240,6 +240,7 @@ const packGates = {
     code: { maxPackedBytes: 2048, maxFiles: 2 },
     docs: { maxPackedBytes: 1024, maxFiles: 2 },
     guide: { maxPackedBytes: 1024, maxFiles: 2 },
+    upgrade: { maxPackedBytes: 1024, maxFiles: 2, maxPageBytes: 4096 },
     maxPackedBytes: 4096,
     maxUnpackedBytes: 16_384,
     maxFiles: 5,
@@ -307,8 +308,50 @@ describe("release pack check", () => {
     runPack({ ...withinBudget(), "docs/guide/README.md": Buffer.from("# OpenLup guide\n") });
 
     expect(logged).toHaveBeenCalledWith(
-      expect.stringMatching(/; code \d+ packed bytes in 2 files; docs \d+ packed bytes in 2 files; guide \d+ packed bytes in 1 files\)$/),
+      expect.stringMatching(/; code \d+ packed bytes in 2 files; docs \d+ packed bytes in 2 files; guide \d+ packed bytes in 1 files; upgrade \d+ packed bytes in 0 files\)$/),
     );
+  });
+
+  it("classes versioned upgrade pages as upgrade and authored upgrade pages as guide", () => {
+    for (const path of ["docs/guide/upgrade/v1-5-0.md", "docs/guide/upgrade/v1-5-0-rc-1.md"])
+      expect(packFileClass(path), path).toBe("upgrade");
+    for (const path of ["docs/guide/upgrade/README.md", "docs/guide/upgrade/application-files.md", "docs/guide/upgrade/database-migrations.md", "docs/guide/upgrade/v1-5-0.txt", "docs/guide/upgrade/old/v1-0-0.md"])
+      expect(packFileClass(path), path).toBe("guide");
+  });
+
+  const page = "docs/guide/upgrade/v1-5-0.md";
+  const guidePage = { "docs/guide/README.md": Buffer.from("# OpenLup guide\n") };
+
+  it("refuses upgrade-page bytes and files above the upgrade cap even when the guide fits", () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const pack = { maxFiles: 8 };
+    expect(() => runPack({ ...withinBudget(), ...guidePage, [page]: Buffer.from("# Upgrading to 1.5.0\n") }, { pack })).not.toThrow();
+    expect(() => runPack({ ...withinBudget(), ...guidePage, [page]: randomBytes(1500) }, { pack })).toThrow(
+      /^upgrade packed bytes \d+ exceed 1024; raise pack\.upgrade in a reviewed PR$/,
+    );
+    const pages = Object.fromEntries(["v1-3-0", "v1-4-0", "v1-5-0"].map((name) => [`docs/guide/upgrade/${name}.md`, Buffer.from("x\n")]));
+    expect(() => runPack({ ...withinBudget(), ...guidePage, ...pages }, { pack })).toThrow(
+      "upgrade files 3 exceed 2; raise pack.upgrade in a reviewed PR",
+    );
+  });
+
+  it("leaves versioned upgrade pages out of the guide cap but not authored upgrade pages", () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const pack = { maxFiles: 8, guide: { maxPackedBytes: 1024, maxFiles: 1 } };
+    const upgradePage = { [page]: Buffer.from("# Upgrading to 1.5.0\n") };
+    expect(() => runPack({ ...withinBudget(), ...guidePage, ...upgradePage }, { pack })).not.toThrow();
+    const notes = { "docs/guide/upgrade/notes.md": Buffer.from("# Upgrading to 1.5.0\n") };
+    expect(() => runPack({ ...withinBudget(), ...guidePage, ...notes }, { pack })).toThrow("guide files 2 exceed 1");
+  });
+
+  it("refuses versioned upgrade pages without pack.upgrade and skips the class when none are packed", () => {
+    const logged = vi.spyOn(console, "log").mockImplementation(() => {});
+    const pack = { maxFiles: 8, upgrade: undefined };
+    expect(() => runPack({ ...withinBudget(), ...guidePage, [page]: Buffer.from("x\n") }, { pack })).toThrow(
+      "pack.upgrade is missing; the tarball packs 1 versioned upgrade pages. Fix: add pack.upgrade to release-gates.json",
+    );
+    expect(() => runPack({ ...withinBudget(), ...guidePage }, { pack })).not.toThrow();
+    expect(logged).toHaveBeenLastCalledWith(expect.stringMatching(/; guide \d+ packed bytes in 1 files\)$/));
   });
 
   it("refuses code whose packed bytes exceed the code cap", () => {
