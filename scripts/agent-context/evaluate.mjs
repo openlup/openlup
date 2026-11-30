@@ -4,6 +4,11 @@
 // symbol declared experimental inside a stable subpath of the installed core, so promoting a symbol never breaks the matrix.
 // The row is skipped (and passes) only when no `.d.ts` file under a stable subpath's directory mentions @experimental; if one does
 // and no symbol can be picked, the row fails, so a blind picker is never mistaken for a clean core.
+// A row with `first: true` also needs the first CLI hit to be in its guide page with a span matching its target, so a
+// page that must rank ahead of a neighbour fails when the neighbour ranks first. A row with `exportMaturity` names its
+// symbol in `query` and also needs a declared public export hit for it that reports that maturity. A guide row, and a
+// row with `first` or `exportMaturity` and a `direct`, also needs a target match in the first eight rg lines, sorted by
+// path so the gate is repeatable; the rg comparator of any other row is reported only.
 // Usage: node scripts/agent-context/evaluate.mjs /absolute/cold-consumer-root
 // Reads installed artifacts only. No writes, network or package installation. Only the maturity row needs a dependency:
 // the repository's own TypeScript compiler, which reads its tag.
@@ -26,6 +31,9 @@ const tasks = Object.freeze([
   { id: 'storefront-result-meaning', query: 'what does vacuous mean in a storefront verdict', direct: '^## Results$', target: '^## Results(?:\\n|$)', guide: 'reference/storefront-verdict.md' },
   { id: 'storefront-verdict-format', query: 'storefront verdict format', direct: '^# Storefront verdict$', target: '^# Storefront verdict(?:\\n|$)', guide: 'reference/storefront-verdict.md' },
   { id: 'storefront-capability-gaps', query: 'what can a store not build yet', direct: '^## What a store cannot build yet$', target: '^## What a store cannot build yet(?:\\n|$)', guide: 'reference/storefront-capabilities.md' },
+  { id: 'storefront-resume-browser', query: 'resume checkout after reload in the browser', direct: '^# Resume a checkout after a reload or lost response in the browser$', target: '^# Resume a checkout after a reload or lost response in the browser(?:\\n|$)', guide: 'how-to/build/resume-checkout-in-the-browser.md', first: true },
+  { id: 'storefront-lost-response', query: 'lost response duplicate order', direct: '^## Keep one order after a lost response or a duplicate submit$', target: '^## Keep one order after a lost response or a duplicate submit(?:\\n|$)', guide: 'how-to/build/resume-checkout-in-the-browser.md', first: true },
+  { id: 'storefront-controller-maturity', query: 'createPurchaseContinuation', direct: '"\\./storefront"', target: '"\\./storefront"', packageName: '@openlup/platform', exportMaturity: 'experimental' },
   { id: 'polish-with-symbol', query: 'Gdzie jest nextRetryAttemptAt i retry?', direct: 'nextRetryAttemptAt|retry', target: 'nextRetryAttemptAt' },
   { id: 'polish-freeform', query: 'Czy opóźniona dostawa przesuwa kolejny cykl wcześniej?', direct: 'opóźniona|dostawa|wcześniej', target: 'monotonic|late.payment|late.delivery', exploratory: true },
   { id: 'symbol-maturity', maturity: 'experimental' },
@@ -111,17 +119,21 @@ for (const row of tasks) {
   const guide = task.guide && join(scope, 'core/docs/guide', task.guide);
   let readable = true;
   let relevant = 0;
-  for (const hit of output.hits) {
+  let firstRelevant = false;
+  for (const [index, hit] of output.hits.entries()) {
     const lines = readFileSync(hit.file, 'utf8').split('\n');
     readable &&= Number.isInteger(hit.start) && Number.isInteger(hit.end) && hit.start >= 1 && hit.end >= hit.start && hit.end <= lines.length;
     if ((!task.packageName || task.packageName === hit.packageName)
       && (!guide || hit.packageName === '@openlup/core' && hit.file === guide)
-      && target?.test(lines.slice(hit.start - 1, hit.end).join('\n'))) relevant++;
+      && target?.test(lines.slice(hit.start - 1, hit.end).join('\n'))) {
+      relevant++;
+      firstRelevant ||= index === 0;
+    }
   }
   const directStart = performance.now();
   // A single manually selected rg expression per task over the same installed bytes.
   // This is an observable search comparator, not equal-budget autonomous agent work.
-  const direct = spawnSync('rg', ['--no-heading', '--line-number', '--glob', '*.md', '--glob', '*.d.ts', '--glob', 'package.json', '--', task.direct, scope], { encoding: 'utf8', maxBuffer: 8_000_000 });
+  const direct = spawnSync('rg', ['--sort=path', '--no-heading', '--line-number', '--glob', '*.md', '--glob', '*.d.ts', '--glob', 'package.json', '--', task.direct, scope], { encoding: 'utf8', maxBuffer: 8_000_000 });
   const directMs = performance.now() - directStart;
   if (direct.status !== 0 && direct.status !== 1) throw new Error(`${task.id}: rg failed: ${direct.stderr}`);
   const directLines = direct.stdout.trim() ? direct.stdout.trim().split('\n') : [];
@@ -133,11 +145,12 @@ for (const row of tasks) {
     const heading = /^\d+:(.*)$/u.exec(line.slice(prefix.length))?.[1];
     return heading !== undefined && target.test(heading);
   }).length : 0;
-  // Some declared public export hit for the symbol reports the declared maturity.
-  const maturityHit = task.maturity && output.hits.find((hit) => hit.reason === 'declared public export' && hit.title.endsWith(`(${task.query})`) && hit.maturity === task.maturity);
+  // Some declared public export hit for the symbol reports the expected maturity (picked or named).
+  const expectedMaturity = task.maturity ?? task.exportMaturity;
+  const exportHit = expectedMaturity && output.hits.find((hit) => hit.reason === 'declared public export' && hit.title.endsWith(`(${task.query})`) && hit.maturity === expectedMaturity);
   const pass = readable && (task.absent ? output.hits.length === 0 : relevant > 0)
-    && (!guide || directRelevant > 0) && (!task.maturity || Boolean(maturityHit));
-  results.push({ id: task.id, query: task.query, exploratory: task.exploratory ?? false, pass, ...(task.maturity ? { maturity: { subpath: task.subpath, expected: task.maturity, reported: output.hits.find((hit) => hit.reason === 'declared public export' && hit.title.endsWith(`(${task.query})`))?.maturity ?? null } } : {}), cli: { ms: +cliMs.toFixed(2), hits: output.hits.length, readable, targetHitFraction: `${relevant}/${output.hits.length}`, citations: output.hits.map(({file,start,end}) => `${file}:${start}-${end}`) }, direct: { ms: +directMs.toFixed(2), matchingLines: directLines.length, firstEightTargetFraction: `${directRelevant}/${topDirect.length}`, expression: task.direct } });
+    && (!(guide || row.direct && (row.first || row.exportMaturity)) || directRelevant > 0) && (!task.first || firstRelevant) && (!expectedMaturity || Boolean(exportHit));
+  results.push({ id: task.id, query: task.query, exploratory: task.exploratory ?? false, pass, ...(task.first ? { first: { hit: output.hits[0] ? `${output.hits[0].file}:${output.hits[0].start}-${output.hits[0].end}` : null, relevant: firstRelevant } } : {}), ...(expectedMaturity ? { maturity: { subpath: task.subpath ?? null, expected: expectedMaturity, reported: output.hits.find((hit) => hit.reason === 'declared public export' && hit.title.endsWith(`(${task.query})`))?.maturity ?? null } } : {}), cli: { ms: +cliMs.toFixed(2), hits: output.hits.length, readable, targetHitFraction: `${relevant}/${output.hits.length}`, citations: output.hits.map(({file,start,end}) => `${file}:${start}-${end}`) }, direct: { ms: +directMs.toFixed(2), matchingLines: directLines.length, firstEightTargetFraction: `${directRelevant}/${topDirect.length}`, expression: task.direct } });
 }
 console.log(JSON.stringify({ root, node: process.version, limits: ['Static source-target smoke checks; no agent completion/correctness claim.', 'One cold process per CLI query; OS caches are uncontrolled, one sample only.', 'rg uses frozen human-selected expressions and all packed Markdown/declarations; CLI selects its own narrower corpus.', 'Target-hit fractions measure textual relevance, not semantic precision or invariant comprehension.', 'Freeform Polish is exploratory; no translation capability is assumed.', 'An empty result proves no indexed match, never absence of a public seam.'], results }, null, 2));
 if (results.some((result) => !result.exploratory && !result.pass)) process.exitCode = 1;
