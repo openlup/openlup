@@ -103,7 +103,16 @@ describe("unchanged partner PostgreSQL adapter", () => {
   it.each(["BEGIN", "SET LOCAL ROLE", "SELECT public.", "COMMIT"])("rolls back and releases after %s fails, including rollback failure", async text => {
     const f = fixture([], { text, code: "XX000", rollback: true });
     expect(await f.port.submit(command)).toEqual({ ok: false, error: { kind: "unavailable" } });
-    expect(f.queries.at(-1)!.text).toBe("ROLLBACK"); expect(f.release).toHaveBeenCalledOnce();
+    expect(f.queries.at(-1)!.text).toBe("ROLLBACK");
+    expect(f.release).toHaveBeenCalledOnce();
+    expect(f.release).toHaveBeenCalledWith(true);
+  });
+  it("releases with discard=false when ROLLBACK succeeds", async () => {
+    const f = fixture([], { text: "SELECT public.", code: "XX000", rollback: false });
+    expect(await f.port.submit(command)).toEqual({ ok: false, error: { kind: "unavailable" } });
+    expect(f.queries.at(-1)!.text).toBe("ROLLBACK");
+    expect(f.release).toHaveBeenCalledOnce();
+    expect(f.release).toHaveBeenCalledWith(false);
   });
   it("maps SQLSTATE 22023 alone to invalid and retains missing URL refusal", async () => {
     const f = fixture([], { text: "SELECT public.", code: "22023" });

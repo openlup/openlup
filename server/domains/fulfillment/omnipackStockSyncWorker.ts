@@ -7,18 +7,23 @@ export type { OmnipackInventoryClass, OmnipackLocalInventoryBalance, OmnipackLow
 // catalog_sku_id NULL when the sku matches no catalog row). Default gap = 6h; evidence/warn only.
 export const OMNIPACK_STALE_SYNC_EVIDENCE_SKU = "__omnipack_stock_sync__";
 export const OMNIPACK_STALE_SYNC_DEFAULT_THRESHOLD_HOURS = 6;
+const DEFAULT_STOCK_SYNC_CONCURRENCY = 5;
 
 export async function runOmnipackStockSyncWorker(input: {
   port: OmnipackStockSyncPort;
   provider: OmnipackStockSyncProvider;
   movementBatchSize: number;
   staleSyncThresholdHours?: number;
+  concurrency?: number;
   now?: () => Date;
 }): Promise<OmnipackStockSyncResult> {
   const now = input.now?.() ?? new Date();
   const staleThresholdHours = input.staleSyncThresholdHours && input.staleSyncThresholdHours > 0
     ? input.staleSyncThresholdHours
     : OMNIPACK_STALE_SYNC_DEFAULT_THRESHOLD_HOURS;
+  const concurrency = input.concurrency !== undefined && Number.isFinite(input.concurrency) && input.concurrency >= 1
+    ? Math.floor(input.concurrency)
+    : DEFAULT_STOCK_SYNC_CONCURRENCY;
   const syncRunId = `omnipack-stock-sync:${now.toISOString()}`;
   const result: OmnipackStockSyncResult = {
     ok: true,
@@ -97,12 +102,15 @@ export async function runOmnipackStockSyncWorker(input: {
     ? readStringSet(previousCursor.cursor.coverageGapSkus)
     : new Set<string>();
 
-  for (const stock of stockItems) {
+  const nowIso = now.toISOString();
+  const staleAfter = new Date(now.getTime() + staleThresholdHours * 3_600_000).toISOString();
+  const stockConcurrency = skus.length === stockItems.length ? concurrency : 1;
+
+  const stockOutcomes = await mapWithConcurrency(stockItems, stockConcurrency, async (stock) => {
     try {
       const local = localBySku.get(stock.sku) ?? emptyLocal(stock.sku);
       const inventoryClass = inventoryClasses.get(stock.sku) ?? null;
       const activeReserved = activeReservations.get(stock.sku) ?? 0;
-      const staleAfter = new Date(now.getTime() + staleThresholdHours * 3_600_000).toISOString();
       const current = await input.port.recordProviderStockCurrent({
         idempotencyKey: `${syncRunId}:current:${stock.sku}`,
         sku: stock.sku,
@@ -110,7 +118,7 @@ export async function runOmnipackStockSyncWorker(input: {
         providerForSaleQuantity: stock.forSaleQuantity,
         providerReservedUnavailableQuantity: stock.reservedOrUnavailableQuantity,
         inventoryClass,
-        lastSyncedAt: now.toISOString(),
+        lastSyncedAt: nowIso,
         staleAfter,
         syncRunId,
         evidence: {
@@ -142,28 +150,39 @@ export async function runOmnipackStockSyncWorker(input: {
           salesLimitMode: "warn",
         },
       });
-
-      result.checked += 1;
-      result.updated += (snapshot.replayed ? 0 : 1) + (current.replayed ? 0 : 1);
-      if (snapshot.replayed) result.replayed += 1;
-      if (current.replayed) result.replayed += 1;
-      if (snapshot.readBack) result.readBacks += 1;
-      if (current.readBack) result.readBacks += 1;
-      if (inventoryClass === null) result.unclassified += 1;
-      if (inventoryClass === "packaging") packagingSkus.add(stock.sku);
-      if (inventoryClass === "sellable") {
-        coverageCandidates.push({ stock, local, activeReserved });
-        if (activeReserved > stock.forSaleQuantity) currentCoverageGapSkus.add(stock.sku);
-      }
+      return { ok: true as const, stock, local, inventoryClass, activeReserved, current, snapshot };
     } catch (error) {
+      return { ok: false as const, reason: safeReason(error) };
+    }
+  });
+
+  for (const outcome of stockOutcomes) {
+    if (!outcome.ok) {
       result.ok = false;
       result.failures += 1;
-      result.reason = result.reason ?? safeReason(error);
+      result.reason = result.reason ?? outcome.reason;
+      continue;
+    }
+    const { stock, local, inventoryClass, activeReserved, current, snapshot } = outcome;
+    result.checked += 1;
+    result.updated += (snapshot.replayed ? 0 : 1) + (current.replayed ? 0 : 1);
+    if (snapshot.replayed) result.replayed += 1;
+    if (current.replayed) result.replayed += 1;
+    if (snapshot.readBack) result.readBacks += 1;
+    if (current.readBack) result.readBacks += 1;
+    if (inventoryClass === null) result.unclassified += 1;
+    if (inventoryClass === "packaging") packagingSkus.add(stock.sku);
+    if (inventoryClass === "sellable") {
+      coverageCandidates.push({ stock, local, activeReserved });
+      if (activeReserved > stock.forSaleQuantity) currentCoverageGapSkus.add(stock.sku);
     }
   }
 
   if (result.ok) {
-    for (const { stock, local, activeReserved } of coverageCandidates) {
+    const candidateConcurrency = new Set(coverageCandidates.map((c) => c.stock.sku)).size === coverageCandidates.length
+      ? concurrency
+      : 1;
+    const candidateOutcomes = await mapWithConcurrency(coverageCandidates, candidateConcurrency, async ({ stock, local, activeReserved }) => {
       const localAvailable = availableQuantity(local);
       const confirmedCoverageGap = currentCoverageGapSkus.has(stock.sku) && previousCoverageGapSkus.has(stock.sku);
       const lowStockSignals = lowStockSignalsFor(stock, local, activeReserved, confirmedCoverageGap);
@@ -171,6 +190,9 @@ export async function runOmnipackStockSyncWorker(input: {
       if (currentCoverageGapSkus.has(stock.sku) && !activeThresholdKinds.includes("reservation_coverage")) {
         activeThresholdKinds.push("reservation_coverage");
       }
+      let replayed = 0;
+      let lowStock = 0;
+      let reservationCoverage = 0;
       for (const signal of lowStockSignals) {
         const evidence = await input.port.recordLowStockEvidence({
           idempotencyKey: `omnipack-low-stock:${stock.sku}:${signal.thresholdKind}`,
@@ -188,9 +210,9 @@ export async function runOmnipackStockSyncWorker(input: {
             localSafetyStock: local.safetyStock,
           },
         });
-        if (evidence.replayed) result.replayed += 1;
-        result.lowStock += evidence.replayed ? 0 : 1;
-        if (signal.thresholdKind === "reservation_coverage") result.reservationCoverage += 1;
+        if (evidence.replayed) replayed += 1;
+        lowStock += evidence.replayed ? 0 : 1;
+        if (signal.thresholdKind === "reservation_coverage") reservationCoverage += 1;
       }
       await input.port.resolveLowStockEvidence({
         sku: stock.sku,
@@ -203,15 +225,21 @@ export async function runOmnipackStockSyncWorker(input: {
           activeReservedQuantity: activeReserved,
         },
       });
+      return { replayed, lowStock, reservationCoverage };
+    });
+    for (const outcome of candidateOutcomes) {
+      result.replayed += outcome.replayed;
+      result.lowStock += outcome.lowStock;
+      result.reservationCoverage += outcome.reservationCoverage;
     }
-    for (const sku of packagingSkus) {
+    await mapWithConcurrency([...packagingSkus], concurrency, async (sku) => {
       await input.port.resolveLowStockEvidence({
         sku,
         activeThresholdKinds: [],
         syncRunId,
         evidence: { provider: "omnipack", source: "stock_sync", inventoryClass: "packaging" },
       });
-    }
+    });
   }
 
   await input.port.recordCursor({
@@ -272,4 +300,25 @@ function latestOccurredAt(movements: OmnipackStockMovementEvidence[]): string | 
     .map((movement) => movement.occurredAt)
     .filter((value): value is string => Boolean(value))
     .sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null;
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        results[index] = await worker(items[index]!, index);
+      }
+    }),
+  );
+  return results;
 }

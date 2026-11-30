@@ -4,6 +4,13 @@ import { nativeEmail, nativeFingerprint, nativeInteger, nativeStamp, nativeText,
 const kinds: NativeObservationKind[] = ["sent", "delayed", "delivered", "failed", "bounced", "complained"];
 // Terminal/suppression precedence is monotonic; event chronology remains in the fact log.
 const rank = (kind: NativeObservationKind | null) => kind === null ? -1 : kinds.indexOf(kind);
+const mapEvidence = (row: Record<string, unknown>, observations: Record<string, unknown>[]) => ({
+  id: nativeText(row.id), sourceKey: nativeText(row.source_key), messageId: nativeText(row.message_id), acceptedAt: nativeStamp(row.accepted_at),
+  observedState: row.observed_state as NativeObservationKind | null, observedAt: row.observed_at === null ? null : nativeStamp(row.observed_at),
+  lastPollAt: row.last_poll_at === null ? null : nativeStamp(row.last_poll_at), notFoundCount: nativeInteger(Number(row.not_found_count), 0, 2147483647),
+  abandonedAt: row.abandoned_at === null ? null : nativeStamp(row.abandoned_at),
+  observations: observations.map(fact => ({ key: nativeText(fact.observation_key), kind: fact.kind as NativeObservationKind, occurredAt: nativeStamp(fact.occurred_at), source: fact.source as "poll" | "callback" })),
+});
 export function createPostgresDeliveryReconciliationPort(env: PostgresDataGatewayEnv, options: NativeCommunicationsOptions): NativeDeliveryStore {
   const binding = nativeText(options.binding);
   const lane = nativeTransactions(env, options, ["public.communication_native_sends", "public.communication_native_observations", "public.communication_recipient_consents"]);
@@ -79,21 +86,31 @@ export function createPostgresDeliveryReconciliationPort(env: PostgresDataGatewa
       });
     },
     async listEvidence(input) {
-      const limit = nativeInteger(input.limit,1,100);
-      const ids = await lane.run(async db => (await db.query("SELECT id FROM public.communication_native_sends WHERE binding=$1 ORDER BY accepted_at DESC,id DESC LIMIT $2", [binding,limit])).rows.map(row=>nativeText(row.id)));
-      const evidence = [];
-      for (const id of ids) { const row = await store.readEvidence(id); if (row) evidence.push(row); }
-      return evidence;
+      const limit = nativeInteger(input.limit, 1, 100);
+      return lane.run(async db => {
+        const sends = (await db.query("SELECT * FROM public.communication_native_sends WHERE binding=$1 ORDER BY accepted_at DESC,id DESC LIMIT $2", [binding, limit])).rows;
+        if (!sends.length) return [];
+        const ids = sends.map(row => nativeText(row.id));
+        const observations = (await db.query(
+          "SELECT send_id,observation_key,kind,occurred_at,source FROM public.communication_native_observations WHERE send_id = ANY($1::uuid[]) AND binding=$2 ORDER BY send_id,occurred_at,observation_key",
+          [ids, binding],
+        )).rows;
+        const bySend = new Map<string, Record<string, unknown>[]>();
+        for (const fact of observations) {
+          const sendId = nativeText(fact.send_id);
+          const list = bySend.get(sendId);
+          if (list) list.push(fact);
+          else bySend.set(sendId, [fact]);
+        }
+        return sends.map(row => mapEvidence(row, bySend.get(nativeText(row.id)) ?? []));
+      });
     },
     readEvidence(id) {
       return lane.run(async db => {
-        const row = (await db.query("SELECT * FROM public.communication_native_sends WHERE id=$1 AND binding=$2", [id,binding])).rows[0];
+        const row = (await db.query("SELECT * FROM public.communication_native_sends WHERE id=$1 AND binding=$2", [id, binding])).rows[0];
         if (!row) return null;
-        const observations = (await db.query("SELECT observation_key,kind,occurred_at,source FROM public.communication_native_observations WHERE send_id=$1 AND binding=$2 ORDER BY occurred_at,observation_key", [id,binding])).rows;
-        return { id: nativeText(row.id), sourceKey: nativeText(row.source_key), messageId: nativeText(row.message_id), acceptedAt: nativeStamp(row.accepted_at),
-          observedState: row.observed_state as NativeObservationKind | null, observedAt: row.observed_at === null ? null : nativeStamp(row.observed_at),
-          lastPollAt: row.last_poll_at === null ? null : nativeStamp(row.last_poll_at), notFoundCount: nativeInteger(Number(row.not_found_count),0,2147483647), abandonedAt: row.abandoned_at === null ? null : nativeStamp(row.abandoned_at),
-          observations: observations.map(fact => ({ key: nativeText(fact.observation_key), kind: fact.kind as NativeObservationKind, occurredAt: nativeStamp(fact.occurred_at), source: fact.source as "poll" | "callback" })) };
+        const observations = (await db.query("SELECT observation_key,kind,occurred_at,source FROM public.communication_native_observations WHERE send_id=$1 AND binding=$2 ORDER BY occurred_at,observation_key", [id, binding])).rows;
+        return mapEvidence(row, observations);
       });
     },
   };

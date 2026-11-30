@@ -13,7 +13,7 @@ import {
   type DurableEventCapability,
   type DurableEventCardinalityExpectations,
   type DurableEventSnapshot,
-} from "../../server/domains/payment/eventConformanceRunner.js";
+} from "@openlup/platform/payments/contracts";
 import {
   LOCAL_REFERENCE_CONCRETE_PAYMENT_PROVIDER as PAYMENT_PROVIDER,
 } from "../../server/adapters/localReferenceCompositionIdentity.js";

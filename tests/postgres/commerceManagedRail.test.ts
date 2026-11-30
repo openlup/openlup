@@ -5,7 +5,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createConfiguratorIntentPersistenceRpcPort, createManagedCommerceRuntimeOrderPort, createSupabaseCommerceReturnsPort } from "@openlup/platform/commerce/server";
 import { CommerceRuntimeConflictError, type CommerceReturnsPort, type FinalizedCheckoutOrder } from "@openlup/platform/commerce";
-import { createPostgresCommerceReturnsPort } from "../../server/adapters/postgres/returnsControl.js";
+import { createPostgresCommerceReturnsPort } from "@openlup/platform/commerce/server/postgres";
 import { createSupabaseConfiguratorIntentPersistencePort } from "../../server/adapters/supabase/configuratorIntentPersistence.js";
 import type { CheckoutCommandV1 } from "../../src/domains/commerce/checkoutCommandContracts.js";
 import { assertManagedCommerceForward, readReviewedForwardRegistry, sqlStatements } from "../../scripts/reviewed-platform-forward.js";

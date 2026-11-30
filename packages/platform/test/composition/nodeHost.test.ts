@@ -322,7 +322,13 @@ describe("host scheduled execution", () => {
     const result = await host.serveNode({ env: { ...env, CRON_SECRET }, cron, listen: false, advisoryLock: lockFixture() });
     for (const callback of callbacks) await callback();
     expect(fetch.mock.calls).toEqual(jobs.map(({ path }) => [
-      `https://example.test${path}`, { method: "GET", headers: CRON_SECRET ? { Authorization: `Bearer ${CRON_SECRET}` } : {} },
+      `https://example.test${path}`,
+      {
+        method: "GET",
+        headers: CRON_SECRET ? { Authorization: `Bearer ${CRON_SECRET}` } : {},
+        redirect: "manual",
+        signal: expect.any(AbortSignal),
+      },
     ]));
     await result.stop();
   });
@@ -335,7 +341,12 @@ describe("host scheduled execution", () => {
     vi.stubGlobal("fetch", fetch);
     const result = await host.serveNode({ env: {}, cron, listen: false, lockMode: "process" });
     await callbacks[0]();
-    expect(fetch).toHaveBeenCalledWith("http://localhost:3000/api/cron/nightly-report", { method: "GET", headers: {} });
+    expect(fetch).toHaveBeenCalledWith("http://localhost:3000/api/cron/nightly-report", {
+      method: "GET",
+      headers: {},
+      redirect: "manual",
+      signal: expect.any(AbortSignal),
+    });
     await result.stop();
   });
 
@@ -351,6 +362,66 @@ describe("host scheduled execution", () => {
       new Error('node scheduler compatibility bridge for "nightly-report" returned HTTP 502'));
     expect(lock.release).toHaveBeenCalledWith("nightly-report");
     await result.stop();
+  });
+
+  it("refuses 3xx bridge redirects without following and cancels the response body", async () => {
+    const { host } = hostFixture();
+    const { cron, callbacks } = cronFixture();
+    const lock = lockFixture();
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    const fetch = vi.fn().mockResolvedValue({ ok: false, status: 302, body: { cancel } });
+    vi.stubGlobal("fetch", fetch);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = await host.serveNode({ env, cron, listen: false, advisoryLock: lock });
+    await callbacks[0]();
+    expect(fetch).toHaveBeenCalledWith(
+      "https://example.test/api/cron/nightly-report",
+      expect.objectContaining({ redirect: "manual", signal: expect.any(AbortSignal) }),
+    );
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      '[node-scheduler] job "nightly-report" failed',
+      new Error('node scheduler compatibility bridge for "nightly-report" returned HTTP 302'),
+    );
+    expect(lock.release).toHaveBeenCalledWith("nightly-report");
+    await result.stop();
+  });
+
+  it("cancels the bridge response body on 200 OK", async () => {
+    const { host } = hostFixture();
+    const { cron, callbacks } = cronFixture();
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, status: 200, body: { cancel } }));
+    const result = await host.serveNode({ env, cron, listen: false, advisoryLock: lockFixture() });
+    await callbacks[0]();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    await result.stop();
+  });
+
+  it("aborts a stalled bridge request after the default 60-second timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const { host } = hostFixture();
+      const { cron, callbacks } = cronFixture();
+      const lock = lockFixture();
+      const fetch = vi.fn((_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason ?? new Error("aborted")), { once: true });
+        }),
+      );
+      vi.stubGlobal("fetch", fetch);
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const result = await host.serveNode({ env, cron, listen: false, advisoryLock: lock });
+      const running = callbacks[0]();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await running;
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(error.mock.calls[0]?.[0]).toBe('[node-scheduler] job "nightly-report" failed');
+      expect(lock.release).toHaveBeenCalledWith("nightly-report");
+      await result.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("uses the environment lock by default and gives an explicit lock precedence", async () => {

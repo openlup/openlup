@@ -2,8 +2,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { checkServerIdentity } from "node:tls";
 
-export { rdsControlRoles } from "../../server/adapters/postgres/rdsControlRoles.ts";
-import { rdsControlRoles } from "../../server/adapters/postgres/rdsControlRoles.ts";
+export { rdsControlRoles } from "@openlup/platform/migrations";
+import { rdsControlRoles } from "@openlup/platform/migrations";
 export const applicationGroups = ["anon", "authenticated", "service_role", "platform_acquisition_owner",
   "platform_acquisition_runtime", "openlup_retained_import_owner"];
 export const incarnationSha256 = row => createHash("sha256").update(JSON.stringify([

@@ -18,6 +18,7 @@ import * as policy from "./package-manifest-policy.ts";
 import * as check from "./packages-check.ts";
 import * as bump from "./release-bump.ts";
 import * as release from "./package-release.ts";
+import { readCurrentPackManifest } from "./pack-manifest-input.ts";
 
 const publicationAudits = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", async (original) => {
@@ -187,6 +188,15 @@ const BEHAVIOUR: Record<string, (m: Modules) => Promise<void>> = {
     expect(manifest.packages.map(({ name, version }) => `${name}@${version}`)).toEqual(["@openlup/core@0.4.0", "@openlup/kit@0.4.0"]);
     for (const version of ["0.4.1", "0.5.0", "1.0.0", "0.4"]) expect(m.check.runPackagesCheck(root, ["--release-set", version]), version).toBe(1);
     expect(m.check.runPackagesCheck(root, ["--release-set", "0.4.0", "--release-tag", "openlup-core-v0.4.0"]), "one package and the set at once").toBe(2);
+  },
+  "line 1's packs manifest is line 2's candidate input": async (m) => {
+    // Release preparation line 1 writes the manifest that line 2 reads through readCurrentPackManifest; only the full cold build stays unproven here.
+    quiet();
+    const { root, a } = fixture();
+    const out = mkdtempSync(join(scratch, "packs-"));
+    expect(m.check.runPackagesCheck(root, ["--cold", "--out", out, "--release-set", "0.4.0"])).toBe(0);
+    const packs = readCurrentPackManifest(root, join(out, check.PACKAGES_MANIFEST_FILE), a);
+    expect([...packs.values()].map(({ name, version, path }) => `${name}@${version} ${path === join(out, `openlup-${name.slice(9)}-${version}.tgz`)}`)).toEqual(["@openlup/core@0.4.0 true", "@openlup/kit@0.4.0 true"]);
   },
   "release:bump --set moves every publishable package and every exact pin on one": async (m) => {
     const { root, read } = fixture();
@@ -422,6 +432,8 @@ const DEFECTS: Defect[] = [
   { control: "--release-set packs every publishable package, each at the set version", plant: "the set option ignored", in: "check", from: ": options.releaseSet !== undefined ? setSelection(options.releaseSet, config.packages, versions, findings) : config.packages;", to: ": config.packages;" },
   { control: "--release-set packs every publishable package, each at the set version", plant: "a private package in the set", in: "check", from: "  const publishable = packages.filter(({ publish }) => publish);\n  if (publishable.length === 0)", to: "  const publishable = [...packages];\n  if (publishable.length === 0)" },
   { control: "--release-set packs every publishable package, each at the set version", plant: "one package and the set at once", in: "check", from: "  if (options.releaseTag !== undefined && options.releaseSet !== undefined) return", to: "  if (false) return" },
+  { control: "line 1's packs manifest is line 2's candidate input", plant: "the writer renames a package field", in: "check", from: "({ name, version, filename, sha256, integrity }) => ({ name, version, filename, sha256, integrity })", to: "({ name, version, filename, sha256, integrity }) => ({ name, version, file: filename, sha256, integrity })" },
+  { control: "line 1's packs manifest is line 2's candidate input", plant: "the writer drops the commit", in: "check", from: "JSON.stringify({ schemaVersion: 2, commit, packages }, null, 2)", to: "JSON.stringify({ schemaVersion: 2, packages }, null, 2)" },
   { control: "release:bump --set moves every publishable package and every exact pin on one", plant: "manifest pins left behind", in: "bump", from: "const manifestEdits = [...ownVersion([\"version\"]), ...pins(JSON.parse(read(manifest)), [], bumped, from, version)];", to: "const manifestEdits = [...ownVersion([\"version\"])];" },
   { control: "release:bump --set moves every publishable package and every exact pin on one", plant: "lockfile pins left behind", in: "bump", from: ", ...pins(lockEntry, [\"packages\", entry.directory], bumped, from, version));", to: ");" },
   { control: "release:bump --set moves every publishable package and every exact pin on one", plant: "own-lockfile pins left behind", in: "bump", from: ", ...pins(at(JSON.parse(read(ownLock)), [\"packages\", \"\"]), [\"packages\", \"\"], bumped, from, version)];", to: "];" },

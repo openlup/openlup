@@ -225,6 +225,40 @@ describe("createPostgresAcquisitionCasePort", () => {
     await expect(missingPeerPort.activeCount("public_tester_application"))
       .rejects.toThrow("OPENLUP_E_PEER_MISSING: pg is required");
   });
+
+  it("passes discard=false when ROLLBACK succeeds and discard=true when ROLLBACK rejects", async () => {
+    const makePool = (failRollback: boolean) => {
+      const release = vi.fn();
+      const pool = {
+        async connect() {
+          return {
+            async query(text: string) {
+              if (text.includes("acquisition_case_active_count_v1")) {
+                throw Object.assign(new Error("query boom"), { code: "XX000" });
+              }
+              if (failRollback && text === "ROLLBACK") throw new Error("rollback boom");
+              return { rows: [] };
+            },
+            release,
+          };
+        },
+        end: vi.fn(async () => {}),
+      } as unknown as Pool;
+      return { pool, release };
+    };
+
+    const ok = makePool(false);
+    const okPort = createPostgresAcquisitionCasePort({ connectionString: "" }, { pool: ok.pool });
+    await expect(okPort.activeCount("public_tester_application")).resolves.toEqual({ ok: false, error: { kind: "unavailable" } });
+    expect(ok.release).toHaveBeenCalledOnce();
+    expect(ok.release).toHaveBeenCalledWith(false);
+
+    const poisoned = makePool(true);
+    const poisonedPort = createPostgresAcquisitionCasePort({ connectionString: "" }, { pool: poisoned.pool });
+    await expect(poisonedPort.activeCount("public_tester_application")).resolves.toEqual({ ok: false, error: { kind: "unavailable" } });
+    expect(poisoned.release).toHaveBeenCalledOnce();
+    expect(poisoned.release).toHaveBeenCalledWith(true);
+  });
 });
 
 const ACTIVE_COUNT_QUERY = "SELECT public.acquisition_case_active_count_v1() AS response";

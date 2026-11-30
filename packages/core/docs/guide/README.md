@@ -39,6 +39,7 @@ Pin exact versions and upgrade all `@openlup/*` packages together.
 - [Deliver events with the outbox](how-to/build/outbox.md)
 - [Add OpenLup to an existing application](how-to/build/own-stack.md)
 - [Read prices for a quote](how-to/build/quote-prices.md)
+- [Resume a checkout after a reload or lost response in the browser](how-to/build/resume-checkout-in-the-browser.md)
 - [Compose SEO and content slots](how-to/build/seo-and-content-slots.md)
 
 ### How-to: extend

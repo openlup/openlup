@@ -7,7 +7,7 @@ import type {
 import {
   createOrderPaidRiskAssessmentPort,
   type RiskPaidOrderEvidencePort,
-} from "./orderPaidRiskPort.js";
+} from "@openlup/platform/risk/server";
 
 function dependencies() {
   const evidencePort: RiskPaidOrderEvidencePort = {

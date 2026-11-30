@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { catalogInternalGtin } from "@openlup/platform/catalog";
 import { CatalogSkuAuthorityError } from "../../../src/domains/catalog/catalogFoundationContracts.js";
 import type { CatalogActiveSkuEnvelopeListQuery } from "../../../src/domains/catalog/ports.js";
 import {
@@ -8,7 +7,7 @@ import {
   catalogSkuEnvelopeFixture,
   createCatalogSkuEnvelopeScaleFixture,
 } from "../catalogSkuEnvelope.fixture.js";
-import { createPostgresCatalogSkuEnvelopeReadPort } from "./catalogSkuEnvelope.js";
+import { catalogInternalGtin, createPostgresCatalogSkuEnvelopeReadPort } from "@openlup/platform/catalog";
 import type { PgQueryExecutor } from "./queryBuilder.js";
 
 const PORTABLE_MIGRATION = "db/platform/migrations/20260827220000_catalog_document_revision_foundation.sql";

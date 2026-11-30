@@ -32,6 +32,8 @@ import type { ComposeBundle, PlatformBundlePorts } from "./composeBundle.js";
 
 type Env = Record<string, string | undefined>;
 
+const DEFAULT_CRON_BRIDGE_TIMEOUT_MS = 60_000;
+
 /** What the host hands its admission check before it serves or schedules anything. */
 export interface NodeHostAdmission {
   kind: "node";
@@ -234,14 +236,31 @@ export function createNodeHost(deps: NodeHostDependencies): NodeHost {
               await directHandler({ jobId: job.jobId, invocationSource: "node_cron" });
               return;
             }
-            const response = await fetch(new URL(job.path, baseUrl).toString(), {
-              method: "GET",
-              headers: cronSecret ? { Authorization: `Bearer ${cronSecret}` } : {},
-            });
-            if (!response.ok) {
-              throw new Error(
-                `node scheduler compatibility bridge for "${job.jobId}" returned HTTP ${response.status}`,
-              );
+            let response: Response | undefined;
+            const controller = new AbortController();
+            const timer = setTimeout(() => {
+              controller.abort(new DOMException("Node scheduler bridge request timed out", "TimeoutError"));
+            }, DEFAULT_CRON_BRIDGE_TIMEOUT_MS);
+            try {
+              response = await fetch(new URL(job.path, baseUrl).toString(), {
+                method: "GET",
+                headers: cronSecret ? { Authorization: `Bearer ${cronSecret}` } : {},
+                redirect: "manual",
+                signal: controller.signal,
+              });
+              if ((response.status >= 300 && response.status < 400) || !response.ok) {
+                throw new Error(
+                  `node scheduler compatibility bridge for "${job.jobId}" returned HTTP ${response.status}`,
+                );
+              }
+            } finally {
+              try {
+                await response?.body?.cancel().catch(() => {});
+              } catch {
+                // ignore body cancel errors during cleanup
+              } finally {
+                clearTimeout(timer);
+              }
             }
           },
         });
