@@ -1,0 +1,442 @@
+# Resume a checkout after a reload or lost response in the browser
+
+Keep one purchase in your own UI when the buyer reloads the page, a response
+is lost on the way back, or the buyer presses "Place order" twice. The browser
+resumes the same purchase instead of creating a duplicate order. This page
+binds the purchase-continuation controller of `@openlup/platform/storefront`
+in any browser UI. Recovering abandoned checkouts on the server, with
+reminders and payment links, is a separate page:
+[Recover abandoned checkouts and payments](checkout-recovery.md).
+
+## Keep one order after a lost response or a duplicate submit
+
+Three identities keep one order when a response is lost or a submit repeats:
+
+| Identity | Type | Names | Why it exists |
+| --- | --- | --- | --- |
+| Continuation identity | `ContinuationId` | One purchase | A reload finds the same purchase instead of starting a new one. |
+| Command key | `CommandKey` | One command's replay identity | A repeated command is the same command, so the server applies it once. |
+| Attempt number | `AttemptNumber` | One payment try within the purchase | A retry after a decline is a new try, not a replay of the declined one. |
+
+Each is a branded type: a plain `string` or `number`, or one identity in place
+of another, does not type-check. `toContinuationId`, `toCommandKey` and
+`toAttemptNumber` brand a value your code already accepted; they never
+validate or throw. The first stored attempt is `0`.
+
+## What the package owns and what you declare
+
+`createPurchaseContinuation` owns the order of every step for one purchase. It
+persists and reads back the continuation record before a create leaves the
+browser. It replays a submit whose answer was lost exactly once, under the same
+command key. When you bind a store for pending provider actions, it checks
+the pending action before it sends anything new. It holds no storage name,
+wire format, provider, clock or timer of its own, and creating it calls no
+binding.
+
+You declare everything the package cannot know:
+
+- **Storage**: where the continuation record lives and how it is serialized.
+  A read returns `null` for an absent or unreadable record.
+- **Transport**: how a submit, a replay, a status read and an abandon reach
+  your server. A submit or replay resolves every typed server answer, refusals
+  included. It rejects only on a transport failure, or on your server's refusal
+  because an attempt for this purchase is already in flight.
+- **Identifiers**: how a new continuation identity is minted, which stored
+  identity may be reused, and the command key for an identity and attempt. The
+  command key is deterministic across calls, reloads and instances.
+- **Classifiers**: what each server answer means (`classifyOutcome`), what a
+  failed submit means (`classifySubmitFailure`), whether a paid answer still
+  waits for activation, and which attempt an answer declines.
+- **Changed-payload policy** (`ChangedPayloadPolicy`): what your server does
+  with a changed payload under the same command key.
+  - `refuse_changed`: the server refuses it. While an order may exist, the
+    controller sends a changed payload only after a `refused` answer, when
+    nothing was created. Let the buyer continue the earlier purchase or start
+    over.
+  - `update_in_place`: the server updates the existing record, so the
+    controller sends the changed payload under the same key.
+
+  A value the package does not know reads as `refuse_changed`, so it never
+  assumes that the server applied a changed payload.
+
+The fingerprint you declare covers the purchase the buyer reviewed, without
+the payment method, and stays the same across reloads. The continuation
+identity is a credential on a server that accepts it as one: do not log or
+report it.
+
+## Bind the controller
+
+The bindings object has no exported type name. Name it from the function, as
+the `Bindings` type below does. This example keeps the record in tab
+storage with a checked JSON codec and posts JSON to the store's own routes.
+`classifyCheckoutAnswer` and `checkoutActivationPending` are the store's
+classifiers from [Classify answers](#classify-answers).
+
+```ts
+import { checkoutContinuationJourneyIdSchema } from "@openlup/platform/commerce";
+import {
+  createPurchaseContinuation,
+  toAttemptNumber,
+  toCommandKey,
+  toContinuationId,
+  type ContinuationRecord,
+  type StatusReading,
+  type SubmitFailureClass,
+  type SubmitOutcomeClass,
+} from "@openlup/platform/storefront";
+
+type Payload = { sku: string; quantity: number; email: string; paymentMethod: string };
+type CheckoutRequest = Payload & { commandKey: string; attempt: number };
+type CheckoutAnswer = { status: string; attempt?: number };
+type Bindings = Parameters<typeof createPurchaseContinuation<Payload, CheckoutRequest, CheckoutAnswer>>[0];
+
+declare function classifyCheckoutAnswer(answer: unknown): SubmitOutcomeClass;
+declare function checkoutActivationPending(answer: unknown): boolean;
+
+const recordName = "store:checkout-continuation";
+
+function decodeRecord(text: string | null): ContinuationRecord | null {
+  if (text === null) return null;
+  try {
+    const value: unknown = JSON.parse(text);
+    if (typeof value !== "object" || value === null) return null;
+    const { continuationId, fingerprint, attempt } = value as Record<string, unknown>;
+    if (typeof continuationId !== "string" || typeof fingerprint !== "string") return null;
+    if (attempt === undefined) return { continuationId: toContinuationId(continuationId), fingerprint };
+    if (typeof attempt !== "number" || !Number.isSafeInteger(attempt) || attempt < 0) return null;
+    return { continuationId: toContinuationId(continuationId), fingerprint, attempt: toAttemptNumber(attempt) };
+  } catch {
+    return null;
+  }
+}
+
+const storage: Bindings["storage"] = {
+  read: () => {
+    try {
+      return decodeRecord(sessionStorage.getItem(recordName));
+    } catch {
+      return null;
+    }
+  },
+  write: (record) => sessionStorage.setItem(recordName, JSON.stringify(record)),
+  clear: () => sessionStorage.removeItem(recordName),
+};
+
+class AttemptInFlight extends Error {}
+
+async function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  // Use the status your server gives its in-flight refusal.
+  if (response.status === 409) throw new AttemptInFlight("an attempt for this purchase is in flight");
+  return (await response.json()) as T;
+}
+
+function classifySubmitFailure(error: unknown): SubmitFailureClass {
+  if (error instanceof AttemptInFlight) return "attempt_in_flight";
+  if (error instanceof DOMException && (error.name === "TimeoutError" || error.name === "AbortError")) return "timeout";
+  if (error instanceof TypeError) return "transport_uncertain";
+  return "other";
+}
+
+export const checkout = createPurchaseContinuation<Payload, CheckoutRequest, CheckoutAnswer>({
+  storage,
+  identifier: {
+    next: () => `checkout:${crypto.randomUUID()}`,
+    accepts: (value) => checkoutContinuationJourneyIdSchema.safeParse(value).success,
+  },
+  changedPayload: "refuse_changed",
+  commandKeyFor: ({ continuationId, attempt }) => toCommandKey(`${continuationId}:${attempt}`),
+  request: {
+    fingerprint: ({ sku, quantity, email }) => JSON.stringify([sku, quantity, email]),
+    build: (payload, { commandKey, attempt }) => ({ ...payload, commandKey, attempt }),
+  },
+  transport: {
+    submit: (request) => post<CheckoutAnswer>("/api/checkout", request, AbortSignal.timeout(15_000)),
+    replay: (request, _options, deadlineMs) => post<CheckoutAnswer>("/api/checkout", request, AbortSignal.timeout(deadlineMs)),
+    read: ({ continuationId, attempt }) => post<CheckoutAnswer>("/api/checkout/status", { continuationId, attempt }),
+    abandon: async ({ continuationId, attempt }): Promise<StatusReading> => {
+      const answer = await post<{ closed: boolean }>("/api/checkout/abandon", { continuationId, attempt });
+      return answer.closed ? { kind: "terminal" } : { kind: "checking" };
+    },
+  },
+  classifySubmitFailure,
+  classifyOutcome: classifyCheckoutAnswer,
+  activationPending: checkoutActivationPending,
+  // This server echoes the attempt number each answer is for.
+  declinedAttempt: (answer) => answer.attempt ?? null,
+});
+```
+
+The abandon route answers `closed: true` only when the server cancelled or
+closed the purchase, or confirmed that none exists and none can still arrive.
+That confirmation waits out your own request timeout plus the server's bound on
+a late create since the last unanswered create: the controller has no timeout
+of its own. The identity follows the commerce entry's
+`checkoutContinuationJourneyIdSchema`, so a server that checks that format
+accepts it and one that checks none is unaffected. Resolve
+the purchase or clear the record before a sign-in or sign-out changes whose
+purchase the key belongs to.
+
+## Classify answers
+
+A classifier maps each server answer to one `SubmitOutcomeClass`. Read only the
+fields the class needs, and return `unknown` for anything you do not
+recognize. Only `declined` advances the attempt and only `closed` retires the
+key, so a classifier that never returns either fails safe. Return `closed` only
+when the server's answer itself says the purchase is over and no payment under
+it can still settle.
+
+For the checkout and payment-status answers of `@openlup/platform/commerce`:
+
+```ts
+import type { AsyncCheckoutStatus } from "@openlup/platform/commerce";
+import type { SubmitOutcomeClass } from "@openlup/platform/storefront";
+
+type Answer = Record<string, unknown>;
+
+const isRecord = (value: unknown): value is Answer =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+// A checkout answer carries `clientAction`; a payment-status answer carries `nextAction`.
+function actionOrWait(answer: Answer): SubmitOutcomeClass {
+  const action = answer.clientAction !== undefined ? answer.clientAction : answer.nextAction;
+  return isRecord(action) && typeof action.kind === "string" && action.kind !== "none"
+    ? "needs_client_action"
+    : "awaiting_authority";
+}
+
+// A status added to the commerce answers fails this object until it is classified.
+const byStatus: { readonly [status in AsyncCheckoutStatus]: (answer: Answer) => SubmitOutcomeClass } = {
+  paid: () => "settled",
+  requires_action: actionOrWait,
+  pending_provider_action: actionOrWait,
+  processing: () => "awaiting_authority",
+  // The attempt ended; the order stays payable under a new attempt.
+  failed: () => "declined",
+  // Only an attempt expired; an expired order stays `unknown`.
+  expired: (answer) => (answer.orderStatus === "pending_payment" ? "declined" : "unknown"),
+};
+
+export function classifyCheckoutAnswer(answer: unknown): SubmitOutcomeClass {
+  if (!isRecord(answer) || typeof answer.status !== "string") return "unknown";
+  if (answer.status === "price_changed") return "refused";
+  if (!Object.hasOwn(byStatus, answer.status)) return "unknown";
+  const classify = byStatus[answer.status as AsyncCheckoutStatus];
+  return classify(answer);
+}
+```
+
+These answers carry no status that says the key is finished, so this
+classifier never returns `closed`. A payment-status answer `expired` with
+`orderStatus: "pending_payment"` ended only the attempt, so the buyer retries.
+When the order itself expired, its reservation is released and the purchase
+cannot be paid, so show `start_over`: `startOver` asks your server to give the
+purchase up and clears it on a `terminal` answer.
+
+For an action result of the store's own, where `ok: false` carries the
+server's refusal code:
+
+```ts
+import type { SubmitOutcomeClassifier } from "@openlup/platform/storefront";
+
+type ActionResult =
+  | { ok: true; value: { status: string; attemptState?: string | null } }
+  | { ok: false; code: string };
+
+// Refusals the server answers before it creates anything; the buyer corrects the input.
+const inputRefusals: readonly string[] = ["input_invalid", "email_invalid"];
+
+export const classifyActionResult: SubmitOutcomeClassifier<ActionResult> = (result) => {
+  if (!result.ok) return inputRefusals.includes(result.code) ? "refused" : "unknown";
+  const { status, attemptState } = result.value;
+  if (status === "paid") return "settled";
+  // Only a cancelled order says that nothing under the key can still settle.
+  if (status === "cancelled") return "closed";
+  if (status !== "pending_payment") return "unknown";
+  if (attemptState === undefined || attemptState === null) return "needs_client_action";
+  if (attemptState === "refused") return "declined";
+  if (attemptState === "dispatched" || attemptState === "indeterminate") return "awaiting_authority";
+  return "unknown";
+};
+```
+
+An expired order, or a refusal saying the order is no longer payable, does not
+say whether a payment under the key can still settle, so it stays `unknown`.
+
+## Render from the snapshot
+
+The controller is one object your UI renders from in any framework.
+`getSnapshot` returns the same frozen object until a field changes, and
+`subscribe` calls its listener after each new snapshot. Every command returns
+`{ accepted, snapshot }`; `accepted` is `false` when the command was refused
+and changed nothing, for example while `busy`.
+
+The controller never reads on its own: your code decides when to call
+`resume`, for example when the page opens over a stored purchase, when the
+buyer asks to check again, or after `recordReturn` when the buyer comes back
+from a provider.
+
+```ts
+import type { PurchaseContinuation } from "@openlup/platform/storefront";
+
+export async function mountCheckout<TPayload, TResult>(
+  checkout: PurchaseContinuation<TPayload, TResult>,
+  status: HTMLElement,
+  placeOrder: HTMLButtonElement,
+): Promise<() => void> {
+  const paint = (): void => {
+    const snapshot = checkout.getSnapshot();
+    status.textContent = snapshot.status;
+    placeOrder.disabled = snapshot.busy;
+  };
+  const unsubscribe = checkout.subscribe(paint);
+  paint();
+  await checkout.begin();
+  if (checkout.getSnapshot().hasContinuation) await checkout.resume();
+  return unsubscribe;
+}
+```
+
+`@openlup/platform/storefront` ships no React binding. A React hook over
+`useSyncExternalStore` is a few lines of the store's own code:
+
+```tsx
+import { useSyncExternalStore } from "react";
+import {
+  storefrontAnchor,
+  type PurchaseContinuation,
+  type PurchaseContinuationSnapshot,
+} from "@openlup/platform/storefront";
+
+export function usePurchaseContinuation<TPayload, TResult, TOptions>(
+  checkout: PurchaseContinuation<TPayload, TResult, TOptions>,
+): PurchaseContinuationSnapshot<TResult> {
+  return useSyncExternalStore(checkout.subscribe, checkout.getSnapshot, checkout.getSnapshot);
+}
+
+export function PlaceOrder<TPayload>(props: { checkout: PurchaseContinuation<TPayload, unknown>; payload: TPayload }) {
+  const snapshot = usePurchaseContinuation(props.checkout);
+  return (
+    <button
+      type="button"
+      disabled={snapshot.busy}
+      data-openlup-action={storefrontAnchor.action.place_order}
+      onClick={() => void props.checkout.submit({ payload: props.payload })}
+    >
+      Place order
+    </button>
+  );
+}
+```
+
+A snapshot status the UI does not know renders as `unknown`. `hasContinuation`
+in `idle` means a purchase may already exist under the stored key: submitting
+the same purchase continues it.
+
+## Mark the page with anchors
+
+Anchors are attributes on the elements a buyer uses and sees, so a test can
+find them without knowing your markup. Import their names from
+`@openlup/platform/storefront`, never from `@openlup/platform/storefront/testing`.
+In each group every value equals its name, and a name is never renamed.
+
+| Attribute | Group | Names |
+| --- | --- | --- |
+| `data-openlup-action` | Buyer actions (`storefrontAnchor.action`) | `proceed_to_checkout`, `place_order`, `continue_payment`, `retry_payment`, `start_over` |
+| `data-openlup-state` | States a buyer sees (`storefrontAnchor.state`) | `awaiting_payment`, `details_changed`, `awaiting_authority`, `declined`, `paid`, `paid_pending_activation` |
+| `data-openlup-field` | Buyer-detail fields (`storefrontAnchor.field`) | `email`, `first_name`, `last_name`, `phone`, `address_line1`, `address_line2`, `city`, `postal_code`, `terms_accepted` |
+| `data-openlup-value` | No named members | A value of your own that a test addresses |
+
+Give each name its visible text in one place. A name added to a group later
+fails this example until you label it, so the table above cannot fall behind
+your pages unnoticed:
+
+```ts
+import { storefrontAnchor } from "@openlup/platform/storefront";
+
+type Labels<Group> = Record<keyof Group, string>;
+
+export const actionLabels = {
+  proceed_to_checkout: "Proceed to checkout",
+  place_order: "Place order",
+  continue_payment: "Continue payment",
+  retry_payment: "Try again",
+  start_over: "Start over",
+} satisfies Labels<typeof storefrontAnchor.action>;
+
+export const stateLabels = {
+  awaiting_payment: "Waiting for your payment",
+  details_changed: "Your details changed",
+  awaiting_authority: "Waiting for the payment provider",
+  declined: "Payment declined",
+  paid: "Paid",
+  paid_pending_activation: "Paid; your subscription is starting",
+} satisfies Labels<typeof storefrontAnchor.state>;
+
+export const fieldLabels = {
+  email: "Email",
+  first_name: "First name",
+  last_name: "Last name",
+  phone: "Phone",
+  address_line1: "Address",
+  address_line2: "Address, line 2",
+  city: "City",
+  postal_code: "Postal code",
+  terms_accepted: "I accept the terms",
+} satisfies Labels<typeof storefrontAnchor.field>;
+```
+
+Show a state anchor with visible text, on the element that shows the state.
+
+## Tab scope and storage denial
+
+Keep the continuation record in per-tab storage such as `sessionStorage`. A
+record shared across tabs can end a key while another tab's create is still on
+its way. When the stored record names another purchase, for example after a
+new purchase started elsewhere, an instance drops what it learned about the
+earlier one on its next command that reads the record.
+
+`StorageFailurePolicy` has two members: `refuse`, the default, sends nothing
+when a new identity does not read back; `continue_unpersisted` is deprecated
+and sends with an identity a reload cannot find, which can create a second
+order. `getOrCreateContinuationId` takes the policy per call.
+`createPurchaseContinuation` takes none: it always refuses. When storage is
+denied, or a write throws, or the record does not read back, it sends nothing
+and the snapshot status is `storage_unavailable`, with the write's error in
+`error`. Tell the buyer that the purchase cannot continue until storage is
+available.
+
+## One purchase mode per order
+
+Let the buyer choose explicitly between a one-time purchase and a subscription
+before the order is created. One order that holds both is not supported yet:
+see [`mixed_purchase_modes_per_order`](../../reference/storefront-capabilities.md#mixed_purchase_modes_per_order).
+
+## Maturity
+
+`@openlup/platform/storefront` and `@openlup/platform/lifecycle` are
+experimental subpaths. `@openlup/platform/storefront/testing` is a testing
+subpath whose symbols are experimental. Under the experimental policy their
+names and behaviour may still change in a minor release; read the
+[maturity reference](../../reference/maturity.md) of the installed version
+before you rely on one.
+
+The scenarios a storefront proof runs, the verdict it writes and the
+capabilities a store can build are generated references:
+[storefront scenarios](../../reference/storefront-scenarios.md),
+[storefront verdict](../../reference/storefront-verdict.md) and
+[storefront capabilities](../../reference/storefront-capabilities.md).
+For the managed starter's own checkout page, see
+[starter ownership](../../concepts/starter-ownership.md).
+
+## Supported platforms
+
+The controller runs in any browser that runs your bindings: storage, requests
+and identifiers come from them. The packages require Node 24 or later for your
+server and build. The storefront proof the platform runs drives Chromium
+through Playwright on Node 24; it proves no other browser.
