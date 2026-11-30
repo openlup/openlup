@@ -1,10 +1,14 @@
-# A receipt comment does not restart a native-review job whose receipt wait expired.
-# This reruns the failed jobs of the current head's latest Published Tree CI run once,
-# only when native-review is its only failed job (scripts/ci-receipt-rerun.mjs decides).
+# A receipt comment does not restart a native-review job whose receipt wait expired
+# or that failed fast before heavy CI finished. This reruns the failed jobs of the
+# current head's latest Published Tree CI run once, only when native-review is its
+# only failed job (scripts/ci-receipt-rerun.mjs decides):
+# - on issue_comment (created) when the run is already completed;
+# - on workflow_run (Published Tree CI completed, attempt 1) when a trusted receipt
+#   comment was posted after native-review started while heavy jobs were still running.
 #
-# issue_comment runs this file and the script from the default branch. Pull-request code is
+# Both events run this file and the script from the default branch. Pull-request code is
 # never checked out or executed. The comment body is untrusted data: the job condition and the
-# script only test its marker prefix, and it is never interpolated into a shell. Each comment id
+# script only test its marker prefix, and it is never interpolated into a shell. Each trigger
 # runs at most once, without retry.
 
 name: Native Review Receipt Rerun
@@ -12,21 +16,25 @@ name: Native Review Receipt Rerun
 on:
   issue_comment:
     types: [created]
+  workflow_run:
+    workflows: [Published Tree CI]
+    types: [completed]
 
 permissions: {}
 
 concurrency:
-  group: native-review-receipt-rerun-${{ github.event.comment.id }}
+  group: native-review-receipt-rerun-${{ github.event_name }}-${{ github.event.comment.id || github.event.workflow_run.id }}
   cancel-in-progress: false
 
 jobs:
   rerun:
-    if: ${{ github.repository == 'openlup/openlup' && vars.OPENLUP_NATIVE_QUEUE == 'enabled' && github.event.issue.pull_request && startsWith(github.event.comment.body, '<!-- openlup-native-review-receipt') && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) }}
+    if: ${{ github.repository == 'openlup/openlup' && vars.OPENLUP_NATIVE_QUEUE == 'enabled' && ((github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '<!-- openlup-native-review-receipt') && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) || (github.event_name == 'workflow_run' && github.ref == 'refs/heads/main' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: write
       contents: read
+      issues: read
       pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
