@@ -793,10 +793,11 @@ From this application directory, with the selected package set installed, run
 `./lifecycle browser`. It reads the selections from `browser-groups.mjs`. Each
 group gets a fresh pair of throwaway PostgreSQL 16 databases with the public
 qualified installation and owned demo catalogue, plus two restricted hosts.
-The eight groups are subscription care; portal; recovery extension; combined
+The twelve groups are subscription care; portal; recovery extension; combined
 operator operations, returns portal and shipment operations; combined payment
 guidance, account preferences, embedded browser and billing profiles; payment
-retry; the storefront proof; and the remainder. The storefront proof group
+retry; the storefront proof; four pending-attempt groups, whose journeys wait on
+the status re-read's real gaps; and the remainder. The storefront proof group
 installs one database and host, for the configuration that
 `owned/storefront-proof.json` names; see [the storefront proof](docs/proof.md#storefront-proof). They run every test selected by `playwright.database.config.ts` once,
 with one worker. The command

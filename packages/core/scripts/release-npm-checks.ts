@@ -33,6 +33,8 @@ type Gates = {
     code: ClassBudget;
     docs: ClassBudget;
     guide: ClassBudget;
+    // maxPageBytes caps one page's raw bytes; the release documentation pass enforces it.
+    upgrade?: ClassBudget & { maxPageBytes: number };
     maxPackedBytes: number;
     maxUnpackedBytes: number;
     maxFiles: number;
@@ -209,18 +211,26 @@ export function createNpmReleaseChecks(input: {
       const paths = (report.files ?? []).map((file) => file.path).sort();
       const files = new Set(paths);
       const classSummaries = [];
-      for (const budgetClass of ["code", "docs", "guide"] as const) {
+      for (const budgetClass of ["code", "docs", "guide", "upgrade"] as const) {
         const budget = gates.pack[budgetClass];
         const members = paths.filter((path) => packFileClass(path) === budgetClass);
+        if (!budget) {
+          assert(
+            members.length === 0,
+            `pack.upgrade is missing; the tarball packs ${members.length} versioned upgrade pages. Fix: add pack.upgrade to release-gates.json`,
+          );
+          continue;
+        }
+        const remedy = budgetClass === "upgrade" ? "; raise pack.upgrade in a reviewed PR" : "";
         // A class's packed share: its files gzipped together, in path order.
         const packed = gzipSync(Buffer.concat(members.map(readPackedFile))).length;
         assert(
           members.length <= budget.maxFiles,
-          `${budgetClass} files ${members.length} exceed ${budget.maxFiles}`,
+          `${budgetClass} files ${members.length} exceed ${budget.maxFiles}${remedy}`,
         );
         assert(
           packed <= budget.maxPackedBytes,
-          `${budgetClass} packed bytes ${packed} exceed ${budget.maxPackedBytes}`,
+          `${budgetClass} packed bytes ${packed} exceed ${budget.maxPackedBytes}${remedy}`,
         );
         classSummaries.push(`${budgetClass} ${packed} packed bytes in ${members.length} files`);
       }
@@ -258,12 +268,16 @@ export function createNpmReleaseChecks(input: {
 
 // The code budget counts dist JavaScript, declarations and shipped TypeScript
 // sources; the docs budget counts files at the package root (documentation and
-// metadata). The guide has its own budget; `meta/release-index.json`,
+// metadata). The guide has its own budget, and so do the versioned upgrade
+// pages that each release adds to it; `meta/release-index.json`,
 // `skills/<name>/SKILL.md`, and anything else outside the root count only
 // toward the tarball total.
-export function packFileClass(path: string): "code" | "docs" | "guide" | "other" {
+export const UPGRADE_VERSION_PAGE = /^docs\/guide\/upgrade\/v\d+-\d+-\d+(?:-[A-Za-z0-9-]+)?\.md$/u;
+
+export function packFileClass(path: string): "code" | "docs" | "guide" | "upgrade" | "other" {
   if (/^dist\/.+\.(?:js|d\.ts(?:\.map)?)$/.test(path) || /^src\/.+\.ts$/.test(path))
     return "code";
+  if (UPGRADE_VERSION_PAGE.test(path)) return "upgrade";
   if (/^docs\/guide\/.+$/.test(path)) return "guide";
   if (/^meta\/release-index\.json$/.test(path)) return "other";
   if (/^skills\/[a-z0-9-]+\/SKILL\.md$/.test(path)) return "other";

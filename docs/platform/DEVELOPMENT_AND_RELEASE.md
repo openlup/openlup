@@ -418,7 +418,9 @@ determines the publishable set. Source snapshots are separate. The sequence is:
 
 1. Before the bump, run `npm run release:docs-pass`, adding `-- --website <path>`
    when an openlup.com checkout is available, and attach its output to the
-   preparation PR. Prepare the next set version, above every version npm holds, with
+   preparation PR. Before the bump, the preflight refuses an upgrade page above
+   `pack.upgrade.maxPageBytes` in core's `release-gates.json`, or one that would take
+   the committed versioned pages over the `pack.upgrade` class caps. Prepare the next set version, above every version npm holds, with
    `npm run release:bump -- --set <version>` in a reviewed ordinary PR, either
    separate preparation or an explicitly approved bounded implementation-and-set-bump
    contribution. It sets

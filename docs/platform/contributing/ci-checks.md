@@ -314,22 +314,23 @@ for trust, evidence and support limits. The workflow adds no required PR check,
 does not hold publication open and does not delay the next dispatch.
 
 After package proof succeeds, `install-browser` runs the starter's installed
-PostgreSQL browser journeys in six parallel shards through
+PostgreSQL browser journeys in eleven parallel shards through
 [`starter-browser-ci.mjs`](../../../scripts/starter-browser-ci.mjs). Pinned official artifact
 actions transfer only the verified manifest and public tarballs from the package
 job, retained for one day; private browser output is never uploaded. Each shard
 verifies all manifest hashes, the package inventory and the exact checkout commit
 before installing, then checks installed-package confinement. The zero-based
-`--groups` selections are `0`, `6`, `1`, `2`, `3,5` and `4`, covering every group once.
+`--groups` selections are `0`, `11`, `1`, `2`, `3,5`, `4`, `6`, `7`, `8`, `9` and `10`, covering every group once.
 Each shard acquires an isolated disposable
 PostgreSQL 16 per configuration through the shared test helper and `test-postgres`
 inventory pin. The package job's PostgreSQL 17 service retains its package proofs. The runner
 installs and seeds both demonstration configurations, verifies migration replay
 and the restricted runtime identity, and starts two loopback hosts per group.
-The seven shared selections are subscription care; portal; recovery extension;
+The twelve shared selections are subscription care; portal; recovery extension;
 combined operator operations, returns portal and shipment operations; combined
 payment guidance, account preferences, embedded browser and billing profiles;
-payment retry; and the remainder. Setup failures stop before another group is
+payment retry; the storefront proof; four pending-attempt groups, whose journeys
+wait on the status re-read's real gaps; and the remainder. Setup failures stop before another group is
 acquired and report the group and phase; Playwright failures allow later groups
 in that shard to retain their diagnostics. An authenticated
 GHCR pull selects the pinned `starter-browser` image through the shared reader
