@@ -10330,6 +10330,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/communications/postgresEcommerceEvents.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/communications/resend/conformance.test.ts",
       "class": "public-output"
     },

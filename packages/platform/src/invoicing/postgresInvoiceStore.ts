@@ -125,13 +125,20 @@ export function createPostgresInvoiceStore(db: Executor, options?: Partial<Deliv
       if (typeof options?.projectDelivery !== "function") return unsupported;
       const rows = await call<{ delivery_id: string; document_id: string; channel: string; recipient_reference: string; claim_token: string; generation: number }[]>(
         "invoicing_claim_deliveries", [v.limit, v.visibilitySeconds, v.requireClearance, v.orderId ?? null]);
+      if (!rows.length) return [];
+      const documentIds = [...new Set(rows.map(row => row.document_id))];
+      const docs = (await db.query(
+        "SELECT id, order_id, provider_reference FROM public.accounting_documents WHERE id = ANY($1::uuid[])",
+        [documentIds],
+      )).rows;
+      const docsById = new Map(docs.map(doc => [String(doc.id), doc]));
       const claims: DeliveryClaim[] = [];
       for (const row of rows) {
         let retryable = true;
         try {
           const projected = await options!.projectDelivery!({ deliveryRef: row.delivery_id, documentId: row.document_id,
             channel: row.channel, recipientRef: row.recipient_reference, attemptCount: row.generation });
-          const doc = (await db.query("SELECT order_id, provider_reference FROM public.accounting_documents WHERE id=$1::uuid", [row.document_id])).rows[0];
+          const doc = docsById.get(row.document_id);
           const { identity, delivery } = projected;
           if (!doc || !nonempty(doc.provider_reference) || identity.documentRef !== row.document_id
             || identity.providerDocumentRef !== doc.provider_reference || delivery.documentRef !== row.document_id

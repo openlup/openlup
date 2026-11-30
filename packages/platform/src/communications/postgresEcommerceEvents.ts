@@ -24,20 +24,43 @@ async function work(db:SqlExecutor,id:string,claim:unknown):Promise<Record<strin
 async function settle(db:SqlExecutor,id:string,hash:string,before:string,after:string,reason:string|null,recovery:string|null=null):Promise<boolean>{
   return (await db.query('SELECT public.communication_event_settle($1::uuid,$2,$3,$4,$5,$6) AS value',[id,hash,before,after,reason,recovery])).rows[0]?.value===true;
 }
+const ECOMMERCE_PROJECTION_BATCH_SIZE = 200;
 /** One postcommit projection transaction; receipt anti-join cannot skip late commits. */
 export function createPostgresEcommerceEventProjection(options:PostgresEcommerceEventOptions){
-  const binding=structuredClone(options.binding),cutoff=options.liveSince.toISOString();
+  const binding=structuredClone(options.binding),bindingJson=JSON.stringify(binding),cutoff=options.liveSince.toISOString();
   return {
-    async initialize():Promise<void>{await options.withTransaction(async db=>{await db.query('SELECT public.communication_event_binding($1::jsonb,$2::timestamptz)',[JSON.stringify(binding),cutoff]);});},
+    async initialize():Promise<void>{await options.withTransaction(async db=>{await db.query('SELECT public.communication_event_binding($1::jsonb,$2::timestamptz)',[bindingJson,cutoff]);});},
     async project(limit=100):Promise<{projected:number;refused:number;deferred:number}>{
       if(!Number.isInteger(limit)||limit<1||limit>1000)throw new Error('ecommerce_projection_limit');
       return options.withTransaction(async db=>{
-        const sources=await db.query('SELECT * FROM public.communication_event_candidates($1::jsonb,$2::timestamptz,$3::integer)',[JSON.stringify(binding),cutoff,limit]);
+        const sources=await db.query('SELECT * FROM public.communication_event_candidates($1::jsonb,$2::timestamptz,$3::integer)',[bindingJson,cutoff,limit]);
         const result={projected:0,refused:0,deferred:0};
-        for(const source of sources.rows){
+        if(!sources.rows.length)return result;
+        const entries=sources.rows.map(source=>{
           const parsed=ecommerceEventSchema.safeParse(source.event),event=parsed.success?parsed.data:null;
-          let reason=source.reason?String(source.reason):source.historical?'historical_source':!event?'source_invalid':null;
-          if(!reason&&event&&!await sourceCurrent(db,event,options.now()))reason='source_ineligible';
+          const reason=source.reason?String(source.reason):source.historical?'historical_source':!event?'source_invalid':null;
+          return {source,event,reason};
+        });
+        const eligibleIndices:number[]=[];
+        for(let i=0;i<entries.length;i++){if(!entries[i]!.reason&&entries[i]!.event)eligibleIndices.push(i);}
+        if(eligibleIndices.length>0){
+          const nowIso=options.now().toISOString();
+          for(let offset=0;offset<eligibleIndices.length;offset+=ECOMMERCE_PROJECTION_BATCH_SIZE){
+            const chunkIndices=eligibleIndices.slice(offset,offset+ECOMMERCE_PROJECTION_BATCH_SIZE);
+            const chunkEvents=chunkIndices.map(index=>entries[index]!.event!);
+            const currentRows=(await db.query(
+              'SELECT public.communication_event_source_current(u.event,$2::timestamptz) AS value FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS u(event,ord) ORDER BY u.ord',
+              [JSON.stringify(chunkEvents),nowIso],
+            )).rows;
+            for(let j=0;j<chunkIndices.length;j++){
+              if(currentRows[j]?.value!==true)entries[chunkIndices[j]!]!.reason='source_ineligible';
+            }
+          }
+        }
+        const enqueues:{sourceKey:string;request:string|null;reason:string|null}[]=[];
+        for(const entry of entries){
+          let reason=entry.reason;
+          const event=entry.event;
           const target=!reason&&event?await options.resolveTarget(event):null;
           if(!reason&&!target)reason='target_unavailable';
           let request:EcommerceEventExportRequest|null=null;
@@ -46,9 +69,17 @@ export function createPostgresEcommerceEventProjection(options:PostgresEcommerce
             else request=ecommerceEventExportRequestSchema.parse({binding,event,...target,classification:'live',
               ...(event.sourceType==='order.paid'?{currencyExponent:options.currency.exponent,currencyExponentSource:options.currency.provenance}:{})});
           }
-          const applied=(await db.query('SELECT public.communication_event_enqueue($1::jsonb,$2::timestamptz,$3,$4,$5) AS value',
-            [JSON.stringify(binding),cutoff,source.source_key,request?JSON.stringify(request):null,reason])).rows[0]?.value;
-          if(applied==='pending')result.projected++;else if(applied==='refused')result.refused++;
+          enqueues.push({sourceKey:String(entry.source.source_key),request:request?JSON.stringify(request):null,reason});
+        }
+        for(let offset=0;offset<enqueues.length;offset+=ECOMMERCE_PROJECTION_BATCH_SIZE){
+          const chunk=enqueues.slice(offset,offset+ECOMMERCE_PROJECTION_BATCH_SIZE);
+          const appliedRows=(await db.query(
+            'SELECT public.communication_event_enqueue($1::jsonb,$2::timestamptz,u.source_key,u.request,u.reason) AS value FROM unnest($3::text[],$4::text[],$5::text[]) WITH ORDINALITY AS u(source_key,request,reason,ord) ORDER BY u.ord',
+            [bindingJson,cutoff,chunk.map(item=>item.sourceKey),chunk.map(item=>item.request),chunk.map(item=>item.reason)],
+          )).rows;
+          for(const row of appliedRows){
+            if(row.value==='pending')result.projected++;else if(row.value==='refused')result.refused++;
+          }
         }
         return result;
       });
