@@ -300,7 +300,7 @@ describe('installed starter browser CI', () => {
     const groups = install.match(/groups: \[(.*)\]/u)![1]!.replaceAll("'", '').split(', ').flatMap(shard => shard.split(',').map(Number));
     expect(groups.filter(index => index === catalogueUpgradeGroupIndex)).toHaveLength(1);
     expect(groups.sort((left, right) => left - right)).toEqual(browserJourneyGroups.map((_, index) => index));
-    expect(workflow).toContain('needs: [dco, typecheck, install-proof, test, self-check, gitleaks]');
+    expect(workflow).toContain('needs: [dco, typecheck, self-check, gitleaks]');
     // The storefront proof group has a shard of its own, and the remainder stays the last group.
     expect(install.match(/groups: \[(.*)\]/u)![1]!.replaceAll("'", '').split(', ')).toContain(String(storefrontProofGroupIndex));
     expect(browserJourneyGroups.length - 1).not.toBe(storefrontProofGroupIndex);

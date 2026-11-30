@@ -13982,6 +13982,14 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/packages/starter-source-tests.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/starter-source-tests.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/partner-acquisition-schema.test.ts",
       "class": "public-output"
     },

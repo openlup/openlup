@@ -20,6 +20,9 @@ export const hasWriteAccess = access => WRITE_PERMISSIONS.includes(access?.permi
 const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const PASSED = new Set(['success', 'skipped', 'neutral']);
 const SHA = /^[a-f0-9]{40}$/u;
+const OWNER_LOGIN = /^[\w.-]+$/u;
+const COMMENTS_PER_PAGE = 50;
+const COMMENTS_MAX_PAGES = 20;
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const validSource = source => typeof source?.branch === 'string' && source.branch.length > 0 && positive(source.repositoryId);
 const decision = (rerun, reason, run) => rerun ? { rerun, reason, runId: run.id, attempt: run.run_attempt } : { rerun, reason };
@@ -104,12 +107,97 @@ export async function receiptRerun({ event, repository, api, log = console.log }
   return selected;
 }
 
+export async function workflowRunReceiptRerun({ event, repository, api, log = console.log }) {
+  if (!/^[A-Za-z0-9-]+\/(?!\.\.?$)[\w.-]+$/u.test(repository ?? '')) throw new Error('repository is invalid');
+  const skip = reason => { log(`No rerun: ${reason}.`); return { rerun: false, reason }; };
+  if (event?.action !== 'completed') return skip('only a completed workflow_run event is considered');
+  const sourceRun = event?.workflow_run;
+  if (!positive(sourceRun?.id) || sourceRun.run_attempt !== 1) return skip('only attempt 1 of a completed run is eligible for completion-triggered rerun');
+  if (sourceRun.event !== 'pull_request' || sourceRun.path !== WORKFLOW_PATH) return skip('workflow run is not a Published Tree CI pull_request run');
+  if (sourceRun.status !== 'completed' || sourceRun.conclusion !== 'failure') return skip(`workflow run ${sourceRun.id} concluded ${sourceRun.conclusion ?? sourceRun.status}`);
+  const head = sourceRun.head_sha;
+  const owner = sourceRun.head_repository?.owner?.login;
+  const source = { branch: sourceRun.head_branch, repositoryId: sourceRun.head_repository?.id };
+  if (!SHA.test(head ?? '') || !validSource(source) || typeof owner !== 'string' || !OWNER_LOGIN.test(owner)) {
+    return skip('workflow run head identity is invalid');
+  }
+  const root = `repos/${repository}`;
+  const pulls = await api.get(`${root}/pulls?state=open&base=main&head=${encodeURIComponent(`${owner}:${source.branch}`)}&per_page=100`);
+  if (!Array.isArray(pulls) || pulls.length >= 100) return skip('pull request listing is incomplete or invalid');
+  const matchingPrs = pulls.filter(item => candidate(item, item?.number)
+    && item.head.sha === head && item.head.ref === source.branch && item.head.repo.id === source.repositoryId);
+  if (matchingPrs.length !== 1) return skip('workflow run does not match exactly one live open main pull request');
+  const pr = matchingPrs[0];
+  const listing = await api.get(`${root}/actions/workflows/published-tree-ci.yml/runs?event=pull_request&head_sha=${head}&per_page=100`);
+  const runs = listing?.workflow_runs;
+  if (!Array.isArray(runs) || runs.length > 100 || listing.total_count !== runs.length) return skip('run listing is incomplete or invalid');
+  const run = latestRun(runs, head, source);
+  if (!run || run.id !== sourceRun.id || run.run_attempt !== 1) return skip(`run ${sourceRun.id} is no longer the latest attempt-1 run`);
+  let jobs = [];
+  if (run.status === 'completed') {
+    const result = await api.get(`${root}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`);
+    if (Array.isArray(result?.jobs) && result.jobs.length <= 100 && result.total_count === result.jobs.length) jobs = result.jobs;
+  }
+  const selected = selectRerun(runs, jobs, head, source);
+  if (!selected.rerun) return skip(selected.reason);
+  const failedJob = jobs.find(job => job.name === RERUN_JOB);
+  const failedStartedAt = Date.parse(failedJob?.started_at ?? '');
+  if (!Number.isFinite(failedStartedAt)) return skip(`${RERUN_JOB} start timestamp is unavailable`);
+
+  const permissions = new Map();
+  let foundNewerTrustedReceipt = false;
+  for (let page = 1; page <= COMMENTS_MAX_PAGES && !foundNewerTrustedReceipt; page += 1) {
+    const batch = await api.get(`${root}/issues/${pr.number}/comments?per_page=${COMMENTS_PER_PAGE}&page=${page}`);
+    if (!Array.isArray(batch) || batch.length > COMMENTS_PER_PAGE) return skip('pull request comments response is invalid');
+    for (const comment of batch) {
+      if (typeof comment?.body !== 'string' || !comment.body.startsWith(RECEIPT_MARKER_PREFIX)) continue;
+      if (!TRUSTED_ASSOCIATIONS.has(comment.author_association)) continue;
+      const login = comment.user?.login;
+      if (comment.user?.type !== 'User' || typeof login !== 'string' || !login) continue;
+      const createdAt = Date.parse(comment.created_at ?? '');
+      if (!Number.isFinite(createdAt) || createdAt < failedStartedAt) continue;
+      const key = login.toLowerCase();
+      if (!permissions.has(key)) {
+        let access;
+        try { access = await api.get(`${root}/collaborators/${encodeURIComponent(login)}/permission`); } catch { /* A failed lookup never establishes trust. */ }
+        permissions.set(key, hasWriteAccess(access));
+      }
+      if (permissions.get(key)) {
+        foundNewerTrustedReceipt = true;
+        break;
+      }
+    }
+    if (batch.length < COMMENTS_PER_PAGE) break;
+  }
+  if (!foundNewerTrustedReceipt) return skip(`no trusted receipt comment posted after ${RERUN_JOB} started`);
+
+  const current = await api.get(`${root}/actions/runs/${selected.runId}`);
+  if (current?.id !== selected.runId || current.run_attempt !== 1 || current.status !== 'completed' || current.conclusion !== 'failure'
+    || current.head_sha !== head || current.head_branch !== source.branch || current.head_repository?.id !== source.repositoryId) {
+    return skip(`run ${selected.runId} changed before the rerun`);
+  }
+  const live = candidate(await api.get(`${root}/pulls/${pr.number}`), pr.number);
+  if (!live || live.head.sha !== head || live.head.ref !== source.branch || live.head.repo.id !== source.repositoryId) {
+    return skip('pull request head changed before the rerun');
+  }
+  await api.post(`${root}/actions/runs/${selected.runId}/rerun-failed-jobs`);
+  log(`Requested one rerun of the failed jobs after completion: ${selected.reason}.`);
+  return selected;
+}
+
 async function main() {
-  if (processEnvironment.GITHUB_EVENT_NAME !== 'issue_comment') throw new Error('use the issue_comment event');
+  const eventName = processEnvironment.GITHUB_EVENT_NAME;
+  if (eventName !== 'issue_comment' && eventName !== 'workflow_run') {
+    throw new Error('use the issue_comment or workflow_run event');
+  }
   const execute = promisify(execFile);
   const gh = async args => (await execute('gh', ['api', ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 4 * 1024 * 1024 })).stdout;
   const api = { get: async path => JSON.parse(await gh([path])), post: async path => { await gh(['--method', 'POST', path]); } };
   const event = JSON.parse(await readFile(processEnvironment.GITHUB_EVENT_PATH, 'utf8'));
-  await receiptRerun({ event, repository: processEnvironment.GITHUB_REPOSITORY, api });
+  if (eventName === 'workflow_run') {
+    await workflowRunReceiptRerun({ event, repository: processEnvironment.GITHUB_REPOSITORY, api });
+  } else {
+    await receiptRerun({ event, repository: processEnvironment.GITHUB_REPOSITORY, api });
+  }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch(error => { console.error(error.message); process.exitCode = 1; });

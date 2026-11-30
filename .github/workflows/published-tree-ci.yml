@@ -6,8 +6,10 @@
 # runs the ordinary commands. Event-bound cheap checks always run.
 # Six required mechanical checks preserve the protected-main contract. Root test shards
 # feed the required test aggregate; pgTAP creates a disposable local CLI stack
-# as a raw diagnostic. The optional native context admits current review only after
-# the six required checks actually succeeded. Nothing here deploys or publishes.
+# as a raw diagnostic. The optional native context runs after the fast mechanical
+# checks (dco, typecheck, self-check, gitleaks) while heavy suites run in parallel;
+# Queue Handoff and protected-main rules still require all six mechanical checks
+# plus native-review to succeed. Nothing here deploys or publishes.
 # The gitleaks release download is checksum-verified before use.
 #
 # The workflow stays product-name-neutral so a future rename does not churn CI. The current public
@@ -663,8 +665,8 @@ jobs:
 
   native-review:
     name: native-review
-    if: ${{ !cancelled() && needs.dco.result == 'success' && needs.typecheck.result == 'success' && needs.install-proof.result == 'success' && needs.test.result == 'success' && needs.self-check.result == 'success' && needs.gitleaks.result == 'success' && vars.OPENLUP_NATIVE_QUEUE == 'enabled' && github.event.repository.private == false && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
-    needs: [dco, typecheck, install-proof, test, self-check, gitleaks]
+    if: ${{ !cancelled() && needs.dco.result == 'success' && needs.typecheck.result == 'success' && needs.self-check.result == 'success' && needs.gitleaks.result == 'success' && vars.OPENLUP_NATIVE_QUEUE == 'enabled' && github.event.repository.private == false && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    needs: [dco, typecheck, self-check, gitleaks]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
