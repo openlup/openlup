@@ -454,12 +454,18 @@ see [`mixed_purchase_modes_per_order`](../../reference/storefront-capabilities.m
 
 ## Maturity
 
-`@openlup/platform/storefront` and `@openlup/platform/lifecycle` are
-experimental subpaths. `@openlup/platform/storefront/testing` is a testing
-subpath whose symbols are experimental. Under the experimental policy their
-names and behaviour may still change in a minor release; read the
-[maturity reference](../../reference/maturity.md) of the installed version
-before you rely on one.
+`@openlup/platform/storefront` is a stable subpath. Its identity types and
+their constructors, the continuation record and its four functions, the
+storage, transport, identifier and failure-classifier bindings,
+`recoverAmbiguousSubmit` and `StorageFailurePolicy` follow the stable policy.
+The controller and its snapshot, the pending-resume functions, the outcome
+classification, the changed-payload policy, the client-event reporter and the
+anchor constant are tagged `@experimental`: their shapes may still change in a
+minor release. `@openlup/platform/lifecycle` is an experimental subpath, and
+`@openlup/platform/storefront/testing` is a testing subpath whose symbols are
+experimental. Read the [maturity reference](../../reference/maturity.md) of the
+installed version before you rely on a symbol: it lists each symbol whose
+maturity differs from its subpath.
 
 The scenarios a storefront proof runs, the verdict it writes and the
 capabilities a store can build are generated references:

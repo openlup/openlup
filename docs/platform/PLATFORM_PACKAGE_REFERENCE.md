@@ -4476,7 +4476,7 @@ verifiers (`verifyHmacSha256`, `verifyHardenedStandardWebhook`,
 
 ## Storefront continuation contracts
 
-Status: current contract (experimental).
+Status: current contract (stable; symbols tagged `@experimental` are outside the promise).
 
 `@openlup/platform/storefront` is the browser-side home for the logic that keeps
 a buyer's purchase safe across a lost response, a reload and a decline. It holds
@@ -4555,10 +4555,13 @@ and provider facts only through the host bindings a store passes in.
 - **Markup anchors.** Production markup reads its `data-openlup-*` attribute
   names and the action, state and field names from the constant instead of
   string literals. Names are only added; a wrong one is superseded, not renamed.
-- **Maturity.** The whole entry is `experimental`. Names tagged `@experimental`
-  stay outside a later stable promise of this entry until promoted on their own
-  evidence. As with every export, a name is not removed once a release carries
-  it, while its shape may still change in a minor release.
+- **Maturity.** The entry is `stable`. The identity types and constructors, the
+  continuation record, its storage, transport, identifier and failure-classifier
+  bindings, the four continuation-record functions, `recoverAmbiguousSubmit`
+  with `AmbiguousSubmitRecovery`, and `StorageFailurePolicy` carry the stable
+  promise. Every other symbol is tagged `@experimental` and stays outside it
+  until promoted on its own evidence. As with every export, a name is not
+  removed once a release carries it.
 
 The entry is a leaf: it imports no other platform module and bundles for a
 browser without Node built-ins. The declarations are in the

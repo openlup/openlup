@@ -38,7 +38,7 @@ const STOREFRONT_EXPORTS = {
   SubmitOutcomeClassifier: { kind: "type", experimental: true },
   PaymentProviderFacts: { kind: "type", experimental: true },
   ClientEventReporter: { kind: "type", experimental: true },
-  StorageFailurePolicy: { kind: "type", experimental: true },
+  StorageFailurePolicy: { kind: "type", experimental: false },
   storefrontAnchor: { kind: "value", experimental: true },
   StorefrontAnchor: { kind: "type", experimental: true },
   createPurchaseContinuation: { kind: "value", experimental: true },

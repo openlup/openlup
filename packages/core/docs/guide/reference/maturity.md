@@ -211,7 +211,7 @@ No symbol of this package differs from its subpath's maturity or is deprecated.
 | `./shipping` | capability | stable |
 | `./shipping/contracts` | capability | stable |
 | `./shipping/testing` | capability | testing |
-| `./storefront` | capability | experimental |
+| `./storefront` | capability | stable |
 | `./storefront/testing` | capability | testing |
 | `./subscriptions` | capability | stable |
 | `./subscriptions/contracts` | capability | stable |
@@ -634,6 +634,24 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./shipping` | `validateDestinationAddressV2` | experimental | no |
 | `./shipping` | `validateShippingPaymentMethodPreferences` | experimental | no |
 | `./shipping/testing` | `runShippingRateAdapterConformance` | experimental | no |
+| `./storefront` | `ChangedPayloadPolicy` | experimental | no |
+| `./storefront` | `ClientEventReporter` | experimental | no |
+| `./storefront` | `PaymentProviderFacts` | experimental | no |
+| `./storefront` | `PendingAction` | experimental | no |
+| `./storefront` | `PendingActionStorageBinding` | experimental | no |
+| `./storefront` | `PendingResumeDecision` | experimental | no |
+| `./storefront` | `PurchaseContinuation` | experimental | no |
+| `./storefront` | `PurchaseContinuationSnapshot` | experimental | no |
+| `./storefront` | `StatusReading` | experimental | no |
+| `./storefront` | `StatusTransportBinding` | experimental | no |
+| `./storefront` | `StorefrontAnchor` | experimental | no |
+| `./storefront` | `SubmitOutcomeClass` | experimental | no |
+| `./storefront` | `SubmitOutcomeClassifier` | experimental | no |
+| `./storefront` | `applyPendingResume` | experimental | no |
+| `./storefront` | `checkPendingResume` | experimental | no |
+| `./storefront` | `createPurchaseContinuation` | experimental | no |
+| `./storefront` | `decidePendingResume` | experimental | no |
+| `./storefront` | `storefrontAnchor` | experimental | no |
 | `./storefront/testing` | `PageHandle` | experimental | no |
 | `./storefront/testing` | `StorefrontAdapter` | experimental | no |
 | `./storefront/testing` | `StorefrontObserver` | experimental | no |
