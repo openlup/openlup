@@ -39,4 +39,31 @@ Find the refusal code below, read its cause and repair, then consult the [refusa
 | `missing_payment_method` | Reactivation or expired-dunning resume has no required payment method. | Supply a stored method for reactivation or a chargeable method for expired-dunning resume. |
 | `dunning_not_exhausted` | An expired-dunning operation received a cycle that has not exhausted the retry ladder. | Use that operation only with a cycle that has exhausted the selected retry cadence. |
 
+## Storefront proof codes
+
+The starter's storefront proof and the proof-file parser print these codes. [Resume a checkout in the browser](how-to/build/resume-checkout-in-the-browser.md#refusals) explains the proof file and the command they refer to.
+
+| Code | Cause | Repair |
+| --- | --- | --- |
+| `starter_argument_unknown` | `proof postgres` received arguments other than an optional `--scenario <id>`. | Use `./lifecycle proof postgres [--scenario <id>]`. |
+| `starter_storefront_scenario_unknown` | `--scenario` names an id the installed scenario catalogue does not have. | Name one of the ids it lists, or leave `--scenario` out. |
+| `starter_storefront_proof_file_unreadable` | The proof file exists but cannot be read as a file. | Make it a readable regular file, or remove it to prove the shipped values. |
+| `storefront_proof_file_invalid` | The proof file is not a JSON object, or does not match format version 1 at the path it names. | Write it as format version 1 and correct that path. |
+| `storefront_proof_file_version_unsupported` | The installed parser does not know the file's `formatVersion`. | Install an `@openlup/platform` version that supports it, or write the file as format version 1. |
+| `starter_storefront_adapter_unsupported` | The proof file names `adapterModule`. | Remove `adapterModule`. |
+| `starter_storefront_proof_configuration_count` | The proof file lists more or fewer than one configuration. | List exactly one configuration id. |
+| `starter_storefront_proof_configuration_unknown` | The configuration it names is not one of the store's configurations. | Name one of the ids it lists. |
+| `starter_storefront_runner_unisolated` | The installed page handle cannot clear the browser's state between the clean and the control buyer. | Install an `@openlup/platform` release whose `createPageHandle` provides `clearClientState`. |
+| `starter_storefront_build_identity_unavailable` | A package is not installed, or the client build is missing. | Run `npm ci`, or `npm run build`, in the application. |
+| `starter_storefront_outcome_undeclared` | The runner asked for an outcome the sandbox driver does not declare. | Run the scenario with a driver that declares that outcome. |
+| `starter_storefront_outcome_control_missing` | No enabled sandbox simulate button for the outcome appeared, or it could not be clicked. | Show one enabled sandbox simulate button with the outcome's marker value while the payment is awaited. |
+| `starter_storefront_outcome_control_ambiguous` | Several elements carry the outcome's marker value. | Render one sandbox simulate group at a time. |
+| `starter_storefront_late_answer_subject` | The run's buyer does not own exactly one order with one sandbox payment attempt, or the page's purchase record does not name that order with a token. | Settle late only for a buyer with one order and one pending attempt, while the payment-status page holds that order's record. |
+| `starter_storefront_late_answer_refused` | The sandbox refused to settle the pending attempt. | Make the attempt the order's active, uncaptured attempt and the order payable, then settle it again. |
+| `starter_storefront_run_tag_invalid` | The run tag is not 8 to 64 letters, digits and hyphens. | Start the proof with `./lifecycle proof postgres`, which sets a fresh tag. |
+| `starter_storefront_run_manifest_invalid` | The run's manifest is not a list of runs. | Delete the manifest it names and run the proof again. |
+| `starter_storefront_verdict_missing` | A scenario and width of this run wrote no verdict. | Read the Playwright output above for the test `storefront proof <scenario> at <width>`. |
+| `storefront_verdict_invalid` | A verdict file of this run does not match format version 1. | Write the verdict as format version 1 and correct the path it names. |
+| `storefront_verdict_version_unsupported` | The installed parser does not know the verdict's `formatVersion`. | Read it with an `@openlup/platform` version that supports its format. |
+
 For all other codes, consult the [refusal-code reference](reference/refusal-codes.md).

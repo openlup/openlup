@@ -1,5 +1,10 @@
 # Resume a checkout after a reload or lost response in the browser
 
+Requires starter 1.5.0 or later; check `.starter-origin.json`.
+
+The binding sections need only the installed `@openlup/*` packages; the proof
+sections, from [The proof file](#the-proof-file) on, need that starter.
+
 Keep one purchase in your own UI when the buyer reloads the page, a response
 is lost on the way back, or the buyer presses "Place order" twice. The browser
 resumes the same purchase instead of creating a duplicate order. This page
@@ -7,6 +12,36 @@ binds the purchase-continuation controller of `@openlup/platform/storefront`
 in any browser UI. Recovering abandoned checkouts on the server, with
 reminders and payment links, is a separate page:
 [Recover abandoned checkouts and payments](checkout-recovery.md).
+
+## Start here: six concepts to a first verdict
+
+Six concepts take a store from its page to a first storefront verdict:
+
+1. **Identity roles**: the three identities that keep one order; see
+   [Keep one order](#keep-one-order-after-a-lost-response-or-a-duplicate-submit).
+2. **Anchor**: an attribute that names what an element shows or does; see
+   [Mark the page with anchors](#mark-the-page-with-anchors).
+3. **Scenario**: one buyer journey the proof drives, with its control; see
+   [storefront scenarios](../../reference/storefront-scenarios.md).
+4. **Tier**: the kind of store a run claims to have driven; see
+   [Tiers](#tiers-and-what-each-does-not-prove).
+5. **Verdict**: the record of what one run observed and concluded; see
+   [storefront verdict](../../reference/storefront-verdict.md).
+6. **The owned proof file**: what the proof runs against; see
+   [The proof file](#the-proof-file).
+
+Then:
+
+1. Bind the controller and mark the page: [Bind the controller](#bind-the-controller)
+   and [Mark the page with anchors](#mark-the-page-with-anchors).
+2. Check the store's starter with `./lifecycle origin`.
+3. Run the PostgreSQL proof with `./lifecycle proof postgres`. It needs Docker
+   and takes minutes, not seconds.
+4. Read the summary: [Run the proof](#run-the-proof).
+
+The fixture tier, `fixture_preview`, arrives with a later starter. Every
+other concept on this page, such as the adapter, the observer and the outcome
+driver, is needed only when your store departs from the defaults.
 
 ## Keep one order after a lost response or a duplicate submit
 
@@ -440,3 +475,258 @@ The controller runs in any browser that runs your bindings: storage, requests
 and identifiers come from them. The packages require Node 24 or later for your
 server and build. The storefront proof the platform runs drives Chromium
 through Playwright on Node 24; it proves no other browser.
+
+## The proof file
+
+`owned/storefront-proof.json` is the store's own file: it says what the
+storefront proof runs against. `parseStorefrontProofFile` from
+`@openlup/platform/lifecycle` checks its shape and never throws. When the file
+is absent, the proof uses the values the starter ships. An upgrade never
+creates the file, so a store upgraded to the starter this page requires has no
+`owned/storefront-proof.json` until it creates one, and its proof uses the
+shipped values. A file that exists but cannot be read refuses; remove it to
+prove the shipped values.
+
+| Field | What it does |
+| --- | --- |
+| `formatVersion` | `1`. |
+| `configurations` | The store configuration ids to prove. The starter proves exactly one, which the store's configurations must define. |
+| `widths` | Viewport widths in CSS pixels; every scenario runs at each. |
+| `routes` | `surfaces`: a path per surface (`product`, `cart`, `checkout`, `account`), without query or fragment. `selectionEntry`: per purchase mode, a route that opens the cart with the first sellable product at its minimum quantity. |
+| `changedPayloadPolicy` | `refuse_changed` or `update_in_place`: the policy your server applies; see [What the package owns and what you declare](#what-the-package-owns-and-what-you-declare). Absent or unknown reads as `refuse_changed`. |
+| `autoProgress` | Buyer actions your UI performs by itself. |
+| `buyer` | Buyer details the proof types instead of its defaults. `email` is refused: the e-mail names the run's buyer. |
+| `recheck` | The command that reruns one scenario; `{scenario}` is replaced by its id. The shipped value runs the `proof:postgres` script for that scenario. |
+| `adapterModule` | Refused on the starter; see [Anchors or an adapter](#anchors-or-an-adapter). |
+| `host` | Fields of your own; the package never reads them. |
+
+A file for one configuration at two widths:
+
+```json
+{
+  "formatVersion": 1,
+  "configurations": ["main"],
+  "widths": [390, 1280],
+  "routes": {
+    "surfaces": { "product": "/products", "cart": "/cart", "checkout": "/checkout", "account": "/account" },
+    "selectionEntry": {
+      "one_time": "/cart?mode=one_time&line=SKU-1%3A1",
+      "subscription": "/cart?mode=subscription&line=SKU-1%3A1"
+    }
+  },
+  "changedPayloadPolicy": "refuse_changed",
+  "autoProgress": []
+}
+```
+
+## Anchors or an adapter
+
+The starter proves its managed pages on their anchors only. A proof file that
+names `adapterModule` is refused before anything runs, because an adapter
+module would run store code before any container starts.
+
+A store that runs `runStorefrontScenario` from `@openlup/platform/storefront/testing`
+in its own harness may pass a `StorefrontAdapter`. Each adapter field
+overrides the proof file, which overrides the runner's defaults. Add a field
+only where your UI departs from the anchors, the default arrangement of the
+buyer's details or the default request matchers:
+
+```ts
+import {
+  createPostgresStorefrontObserver,
+  runStorefrontScenario,
+  type PageHandle,
+  type StorefrontAdapter,
+} from "@openlup/platform/storefront/testing";
+import { digestStorefrontFiles, parseStorefrontProofFile } from "@openlup/platform/lifecycle";
+
+type Session = { query(text: string, values?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }> };
+
+const adapter: StorefrontAdapter = {
+  // A selector replaces the anchor of this action.
+  actions: { place_order: "#checkout-submit" },
+  commands: {
+    create: { method: "POST", path: "/api/checkout" },
+    read: (request) => request.method === "POST" && request.path === "/api/checkout/status",
+    keyHeader: "x-command-key",
+  },
+  autoProgress: [],
+  recheck: "npx playwright test storefront --grep {scenario}",
+};
+
+export async function proveScenario(scenario: string, page: PageHandle, session: Session, proofText: string, client: Uint8Array) {
+  const parsed = parseStorefrontProofFile(proofText);
+  if (!parsed.ok) throw new Error(`${parsed.refusal.code}: ${parsed.refusal.fix}`);
+  const { proofFile } = parsed;
+  const proofDigest = await digestStorefrontFiles([{ path: "storefront-proof.json", bytes: new TextEncoder().encode(proofText) }]);
+  return runStorefrontScenario({
+    scenario,
+    page,
+    observer: createPostgresStorefrontObserver(session, { exclusive: true }),
+    tier: "postgres_sandbox",
+    profile: proofFile.configurations[0] ?? "main",
+    width: proofFile.widths[0] ?? 1280,
+    proofFile,
+    adapter,
+    build: {
+      packages: [{ name: "@openlup/platform", version: "1.0.0" }],
+      clients: [{ name: "web", digest: await digestStorefrontFiles([{ path: "index.js", bytes: client }]) }],
+      proofFile: proofDigest,
+    },
+    harness: { runnerVersion: "1.0.0" },
+    runId: crypto.randomUUID(),
+    clock: { now: () => Date.now() },
+  });
+}
+```
+
+`createPageHandle` builds the `PageHandle` from a Playwright page. Without an
+`outcomes` driver, a scenario that needs a payment outcome ends `not_run`. A
+matcher sees only the method and the path, so a store whose operations share
+one endpoint cannot tell a create from a read.
+
+## The observer
+
+The observer counts the run buyer's orders, payable orders, stock holds,
+payment attempts and captures. `createPostgresStorefrontObserver` reads them
+from the platform's own tables over one database session. Pass
+`exclusive: true` only for a database that belongs to this one run: the runner
+then also requires that no payable order appears outside the run's buyers. The
+reading role needs `SELECT` on those tables and must own them or have
+`BYPASSRLS`. The starter's proof binds this observer to its disposable
+database.
+
+Write your own `StorefrontObserver` only when your ledger is not that
+database. The `kind` an observer reports is recorded in the verdict but not
+verified.
+
+## Run the proof
+
+```sh
+./lifecycle proof postgres
+./lifecycle proof postgres --scenario <id>
+```
+
+The `proof:postgres` script runs the same command. It refuses its arguments
+and the proof file before any Docker call. It then installs, migrates and seeds
+one disposable PostgreSQL database for the proof file's configuration, and
+runs every scenario of the installed catalogue at every width, each with its
+control run. `--scenario` runs one scenario.
+
+It prints the time of each phase, one summary line and one line per finding,
+then exits 0 only when every verdict is as expected. The summary counts the
+verdicts that are as expected by result; a `not_run` counts there only when
+the sandbox cannot produce an outcome the scenario needs. Every other verdict
+counts as `other`, with an `UNEXPECTED` line that says why. It reads only the
+verdicts its own run wrote. The expected result of each scenario on the
+pristine starter is in the store's own proof notes, docs/proof.md.
+
+## Tiers and what each does not prove
+
+| Tier | What it drives | What it does not prove |
+| --- | --- | --- |
+| `postgres_sandbox` | The store over a disposable PostgreSQL database and the sandbox payment simulator | A live payment provider; provider-issued actions such as an [embedded card element](../../reference/storefront-capabilities.md#embedded_card_element) or [saving a payment method](../../reference/storefront-capabilities.md#storefront_payment_method_setup); any browser other than Chromium |
+| `fixture_preview` | Arrives with a later starter | |
+
+A tier is the caller's claim: the runner records it and does not verify it.
+Whether a scenario runs depends on the outcomes the driver declares, never on
+the tier.
+
+## A local verdict is a claim
+
+Each scenario with a control runs twice: a clean run, then a control run under
+a second buyer. The control blocks status reads, omits a buyer action, or
+forbids the progress of the changed-payload policy the proof file does not
+declare. The control run must not reach the state the control rules out. Without it, a page that shows "paid" from its own state would
+pass. `vacuous` means the control run reached that state anyway, so the
+clean run proves nothing: it is not a pass. `not_run` is missing evidence.
+
+The build a verdict names is supplied by the harness and not verified. A gate
+outside the store, such as a release check, never trusts a printed summary or
+an exit code. It loads the verdict file itself, parses it with
+`parseStorefrontVerdict` and compares it with its own build identity:
+
+```ts
+import { parseStorefrontVerdict, type StorefrontVerdict } from "@openlup/platform/lifecycle";
+
+type Build = Pick<StorefrontVerdict["build"], "packages" | "clients" | "proofFile">;
+
+const keys = (build: Build): string =>
+  JSON.stringify([
+    build.packages.map(({ name, version, integrity }) => JSON.stringify([name, version, integrity ?? null])).sort(),
+    build.clients.map(({ name, digest }) => JSON.stringify([name, digest])).sort(),
+    build.proofFile,
+  ]);
+
+export function acceptVerdict(text: string, scenario: string, ownBuild: Build): boolean {
+  const parsed = parseStorefrontVerdict(text);
+  if (!parsed.ok) return false;
+  const { verdict } = parsed;
+  return verdict.scenario === scenario && keys(verdict.build) === keys(ownBuild)
+    && (verdict.result === "passed" || verdict.result === "safety_only");
+}
+```
+
+## Refusals
+
+The starter's storefront proof and the proof-file parser refuse with these
+codes. Each prints what it observed, its cause, its fix and how to recheck.
+
+| Code | Cause | Fix |
+| --- | --- | --- |
+| `starter_argument_unknown` | `proof postgres` received arguments other than an optional `--scenario <id>`. | Use `./lifecycle proof postgres [--scenario <id>]`. |
+| `starter_storefront_scenario_unknown` | `--scenario` names an id the installed scenario catalogue does not have. | Name one of the ids it lists, or leave `--scenario` out. |
+| `starter_storefront_proof_file_unreadable` | The proof file exists but cannot be read as a file. | Make it a readable regular file, or remove it to prove the shipped values. |
+| `storefront_proof_file_invalid` | The proof file is not a JSON object, or does not match format version 1 at the path it names. | Write it as format version 1 and correct that path. |
+| `storefront_proof_file_version_unsupported` | The installed parser does not know the file's `formatVersion`. | Install an `@openlup/platform` version that supports it, or write the file as format version 1. |
+| `starter_storefront_adapter_unsupported` | The proof file names `adapterModule`. | Remove `adapterModule`. |
+| `starter_storefront_proof_configuration_count` | The proof file lists more or fewer than one configuration. | List exactly one configuration id. |
+| `starter_storefront_proof_configuration_unknown` | The configuration it names is not one of the store's configurations. | Name one of the ids it lists. |
+| `starter_storefront_runner_unisolated` | The installed page handle cannot clear the browser's state between the clean and the control buyer. | Install an `@openlup/platform` release whose `createPageHandle` provides `clearClientState`. |
+| `starter_storefront_build_identity_unavailable` | A package is not installed, or the client build is missing. | Run `npm ci`, or `npm run build`, in the application. |
+| `starter_storefront_outcome_undeclared` | The runner asked for an outcome the sandbox driver does not declare. | Run the scenario with a driver that declares that outcome. |
+| `starter_storefront_outcome_control_missing` | No enabled sandbox simulate button for the outcome appeared, or it could not be clicked. | Show one enabled sandbox simulate button with the outcome's marker value while the payment is awaited. |
+| `starter_storefront_outcome_control_ambiguous` | Several elements carry the outcome's marker value. | Render one sandbox simulate group at a time. |
+| `starter_storefront_late_answer_subject` | The run's buyer does not own exactly one order with one sandbox payment attempt, or the page's purchase record does not name that order with a token. | Settle late only for a buyer with one order and one pending attempt, while the payment-status page holds that order's record. |
+| `starter_storefront_late_answer_refused` | The sandbox refused to settle the pending attempt. | Make the attempt the order's active, uncaptured attempt and the order payable, then settle it again. |
+| `starter_storefront_run_tag_invalid` | The run tag is not 8 to 64 letters, digits and hyphens. | Start the proof with `./lifecycle proof postgres`, which sets a fresh tag. |
+| `starter_storefront_run_manifest_invalid` | The run's manifest is not a list of runs. | Delete the manifest it names and run the proof again. |
+| `starter_storefront_verdict_missing` | A scenario and width of this run wrote no verdict. | Read the Playwright output above for the test `storefront proof <scenario> at <width>`. |
+| `storefront_verdict_invalid` | A verdict file of this run does not match format version 1. | Write the verdict as format version 1 and correct the path it names. |
+| `storefront_verdict_version_unsupported` | The installed parser does not know the verdict's `formatVersion`. | Read it with an `@openlup/platform` version that supports its format. |
+
+The disposable database and host the proof starts refuse with
+`starter_database_browser_*` codes; `./lifecycle refusals` lists each with its
+fix.
+
+## Repair a red verdict
+
+1. Take the verdict's first finding in judgement order: its `code` and its case.
+2. Open that code's heading under
+   [Finding codes](../../reference/storefront-verdict.md#finding-codes) and
+   find the row of that case.
+3. Apply that row's **Fix**. The fix belongs to the code and the case, not to
+   the verdict's result.
+4. Use the row's **Part at fault** to find where the edit goes (table below).
+5. Recheck with the scenario's recheck command.
+
+| Part at fault | Where the edit goes |
+| --- | --- |
+| The UI | The page's bindings or markup: the command key, the replay, the anchors it shows, or the state it renders |
+| The adapter or proof file | `owned/storefront-proof.json`, or the adapter passed to `runStorefrontScenario` |
+| The harness | The command or spec that drives the run: build, browser context, isolation, the run tag |
+| The observer | The ledger reader, or the database it reads |
+| The outcome driver | The declared outcomes and the controls they press on the page |
+
+A result says what kind of evidence is missing or wrong; only the code's row
+says what to change:
+
+- `not_run` is missing evidence, never a pass. Any of the five parts can be at
+  fault, the UI included: a page that performs an action by itself without
+  declaring it in `autoProgress` ends
+  [`auto_progress_undeclared`](../../reference/storefront-verdict.md#auto_progress_undeclared).
+- `vacuous` means the page showed progress that the control run should have
+  ruled out, so the clean run's progress proves nothing. Each case of
+  [`vacuous_progress`](../../reference/storefront-verdict.md#vacuous_progress)
+  has its own fix: show the state only from a server answer; declare an action
+  the page performs by itself; or apply and declare one changed-payload policy.

@@ -10,7 +10,9 @@ import { createPostgresSandboxPaymentSimulator } from "@openlup/platform/payment
 import type { PgQueryExecutor } from "@openlup/platform/data";
 import { connectedNativeStoreTables, type ConnectedNativeStoreCapture } from "../../server/adapters/postgres/connectedStoreCapture.js";
 import { restoreConnectedNativeStore } from "../../server/adapters/postgres/connectedStoreRestore.js";
+import { tablesForTaxLedgerStorage } from "../../server/adapters/postgres/connectedStoreDomains/index.js";
 import { renewalUpgradeCohort, tablesForRenewalUpgradeCohort } from "../../server/adapters/postgres/connectedStoreDomains/subscriptions.js";
+import { taxLedgerStorage } from "../../server/adapters/postgres/connectedStoreDomains/taxAndMoney.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { withPlatformCatalog } from "../helpers/issuedPlatformCatalog.js";
 import { captureStoreJourney, journeySelection, storeJourneyResources, type JourneyTargetTemplate } from "../helpers/storeJourney.js";
@@ -807,8 +809,10 @@ it("exports class markers for restored cross-client destination links and preser
           .toMatchObject({ replayed: false, captureSha256: packet.sha256 });
       } finally { cwd.mockRestore(); }
       expect(await ledger(restored.owner)).toEqual(prefixLedger);
-      const predecessorTables = tablesForRenewalUpgradeCohort(connectedNativeStoreTables,
-        prefix.qualified.forward.some(unit => renewalUpgradeCohort.forward.test(unit.file)));
+      const predecessorTables = tablesForTaxLedgerStorage(
+        tablesForRenewalUpgradeCohort(connectedNativeStoreTables,
+          prefix.qualified.forward.some(unit => renewalUpgradeCohort.forward.test(unit.file))),
+        prefix.qualified.forward.some(unit => taxLedgerStorage.forward.test(unit.file)));
       const retained = await census(restored.owner, predecessorTables);
       for (const table of [documentTable, orderBindingTable, selections]) {
         const name = table.slice("public.".length);
