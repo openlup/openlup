@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { createPostgresRenewalSettlementPort } from "../commerce/renewalSettlement.js";
-import { createPostgresRenewalReservationPort } from "../inventory/renewalReservation.js";
+import { createPostgresRenewalReservationPort } from "@openlup/platform/inventory";
 import {
   automaticRenewalFingerprint,
   automaticRenewalIdentity,

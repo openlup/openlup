@@ -95,14 +95,16 @@ export async function restoreConnectedNativeStore(input: {
     for (const table of ["commerce_orders", "outbox_events"] as const) {
       const stamped = capture.get(table)!.rows.some(row => {
         const { metadata } = JSON.parse(row) as { metadata?: { boundary?: unknown } | null };
-        return metadata !== null && typeof metadata === "object"
-          && (Object.hasOwn(metadata, "catalogAdmissionOwnerOrigin")
-            || (table === "outbox_events" && metadata.boundary === "catalog_admission_write_governed_draft"));
+        return hasOwnerOriginKey(metadata)
+          || (table === "outbox_events" && metadata?.boundary === "catalog_admission_write_governed_draft");
       });
-      if (stamped) throw Object.assign(new PostgresTransferError("unsupported_table", table), {
-        remedy: "This version cannot restore stamped governed drafts. Keep the capture for a version that supports their restore.",
-      });
+      if (stamped) refuseStampedRestore(table);
     }
+    const receipts = "commerce_order_draft_receipts";
+    if (capture.get(receipts)!.rows.some(row => {
+      const { response_payload } = JSON.parse(row) as { response_payload?: { orderDraft?: unknown } | null };
+      return hasOwnerOriginKey(response_payload) || hasOwnerOriginKey(response_payload?.orderDraft);
+    })) refuseStampedRestore(receipts);
   }
   try {
     requireDecodedPublication(decodePublicationPacket({
@@ -239,6 +241,17 @@ export async function restoreConnectedNativeStore(input: {
   }
   if (unlockFailed || !result) throw new PostgresTransferError("database_unavailable");
   return result;
+}
+
+function hasOwnerOriginKey(value: unknown): boolean {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    && Object.hasOwn(value, "catalogAdmissionOwnerOrigin");
+}
+
+function refuseStampedRestore(table: TableName): never {
+  throw Object.assign(new PostgresTransferError("unsupported_table", table), {
+    remedy: "This version cannot restore stamped governed drafts. Keep the capture for a version that supports their restore.",
+  });
 }
 
 function fail(code: "invalid_input" | "schema_conflict" | "target_conflict" | "unsupported_table" | "limit_exceeded" | "insert_trigger_requires_owner", table?: string): never {

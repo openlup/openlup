@@ -47,8 +47,7 @@ describe("marketing reference initialization", () => {
     { entry: "case facade", load: () => import("../../src/domains/clients/acquisitionCaseContracts.js") },
     { entry: "evidence facade", load: () => import("../../src/domains/marketing/research/acquisitionEvidenceContracts.js") },
     { entry: "prelaunch facade", load: () => import("../../src/domains/marketing/prelaunch/contracts.js") },
-    { entry: "case adapter", load: () => import("../../server/adapters/postgres/clients/acquisitionCaseRoutines.js") },
-    { entry: "evidence adapter", load: () => import("../../server/adapters/postgres/marketing/acquisitionEvidenceRoutines.js") },
+    { entry: "postgres marketing adapter", load: () => import("@openlup/platform/marketing/server/postgres") },
   ])("configures jitless before schema construction through $entry", async ({ load }) => {
     await load();
 

@@ -1,4 +1,5 @@
 import { captureCompatiblePostgresRows, restoreCompatiblePostgresRows, type CompatiblePostgresTable } from "@openlup/platform/portability";
+import { createPostgresNativeCheckoutPersistence } from "@openlup/platform/commerce/server/native-checkout";
 import { createPostgresSubscriptionCommands } from "@openlup/platform/subscriptions";
 import type { SubscriptionCommand } from "@openlup/platform/subscriptions/contracts";
 import { createHash, randomUUID } from "node:crypto";
@@ -195,6 +196,97 @@ aroundEach(async (runTest, { signal, task }) => {
   if (!task.concurrent) await Promise.all(activeConcurrentFixtures);
   signal.throwIfAborted();
   await runTest();
+}, postgresSetupTimeoutMs);
+
+restoreTest("refuses each receipt provenance key on import and repeat before opening the target", async () => {
+  const [source, target] = await installRestrictedRestorePair("neon", "installer-managed", "receipt-source", "receipt-target");
+  try {
+    const { original, profile } = await seedGovernedDraft(source.owner);
+    const sku = profile.skuCodes[1];
+    const money = (amountMinor: number) => ({ amountMinor, currency: "XTS" });
+    const gross = money(1490), zero = money(0);
+    const created = await createPostgresNativeCheckoutPersistence(source.owner).createOrderDraft({
+      idempotencyKey: original.key,
+      quoteSnapshot: { contractVersion: "commerce.v0", quote: { currency: "XTS", taxIncluded: true,
+        context: { mode: "one_time", cadenceDays: null, promoCodes: [] },
+        lines: [{ sku, productSlug: sku.toLowerCase(), quantity: 1, unitPriceGross: gross, lineSubtotalGross: gross,
+          tax: { included: true, country: "ZZ", category: "standard", vatRateBps: 0, legalBasis: "Synthetic",
+            netAmount: gross, vatAmount: zero, grossAmount: gross } }],
+        discounts: [], subtotalGross: gross, discountTotalGross: zero, shippingGross: zero,
+        shippingDiscountGross: zero, totalGross: gross, netTotal: gross, taxTotal: zero } },
+    }, { clientId: original.clientId });
+    expect(created.orderDraft.replayed).toBe(false);
+
+    const table = "commerce_order_draft_receipts";
+    const key = "catalogAdmissionOwnerOrigin";
+    const paths = [[key], ["orderDraft", key]];
+    const clean = await captureRestrictedStore(source, "classic-receipt");
+    const pristine = await captureRestrictedStore(target, "pristine-receipts");
+    const rows = (capture: typeof clean) => capture.owned.find(entry => entry.table === table)!.rows;
+    expect(rows(clean)).toHaveLength(1);
+    expect(rows(pristine)).toEqual([]);
+    const withReceipt = (capture: typeof clean, row: string) => {
+      const copy = structuredClone(capture);
+      rows(copy).splice(0, 1, row);
+      const { sha256: _outer, compatible, ...rest } = copy;
+      const { sha256: _inner, ...retained } = compatible;
+      const body = { ...rest, compatible: { ...retained, sha256: packetDigest(retained) } };
+      return { ...body, sha256: packetDigest(body) };
+    };
+    const faultBytes = async (store: RestrictedRestoreInstalled, path: string[]) => (await store.owner.query<{ row: string }>(`
+      SELECT jsonb_set(to_jsonb(r), ARRAY['response_payload'] || $1::text[], 'null')::text AS row
+      FROM public.commerce_order_draft_receipts r WHERE idempotency_key=$2`, [path, original.key])).rows[0]!.row;
+    const retained = (capture: typeof clean) => [capture.compatible.tables, capture.owned];
+    const input = { owner: target.owner, installation: target.selection, freshTarget: pristine };
+    const refusal = { name: "PostgresTransferError", code: "unsupported_table", table,
+      remedy: "This version cannot restore stamped governed drafts. Keep the capture for a version that supports their restore." };
+    async function refusesBeforeConnecting(packet: typeof clean, freshTarget: typeof clean, before: typeof clean, connect: boolean) {
+      let attempts = 0;
+      const owner = { async connect() {
+        attempts++;
+        if (connect) return target.owner.connect();
+        throw new Error("Unexpected target connection");
+      } } as Pool;
+      await expect.soft(restoreConnectedNativeStore({ ...input, owner, packet, freshTarget })).rejects.toMatchObject(refusal);
+      expect.soft(attempts).toBe(0);
+      expect(retained(await captureRestrictedStore(target, "receipt-refusal-check"))).toStrictEqual(retained(before));
+    }
+    const faulted = await Promise.all(paths.map(async path => withReceipt(clean, await faultBytes(source, path))));
+    for (const packet of faulted) await refusesBeforeConnecting(packet, pristine, pristine, false);
+
+    await expect(restoreConnectedNativeStore({ ...input, packet: clean })).resolves.toMatchObject({ replayed: false });
+    const equalClean = await captureRestrictedStore(target, "clean-receipt-repeat");
+    expect(retained(equalClean)).toStrictEqual(retained(clean));
+    await expect(restoreConnectedNativeStore({ ...input, packet: clean })).resolves.toMatchObject({ replayed: true });
+    for (const path of paths) {
+      const freshTarget = withReceipt(pristine, await faultBytes(target, path));
+      await refusesBeforeConnecting(clean, freshTarget, equalClean, true);
+    }
+
+    for (const [index, path] of paths.entries()) {
+      const db = await target.owner.connect();
+      try {
+        await db.query("BEGIN");
+        // Simulate retained data from an older writer and reinstall the trigger mode before restore.
+        await db.query("ALTER TABLE public.commerce_order_draft_receipts DISABLE TRIGGER commerce_order_draft_receipts_catalog_owner_origin_guard");
+        await db.query(`UPDATE public.commerce_order_draft_receipts
+          SET response_payload=jsonb_set($1::jsonb,$2::text[],'null') WHERE idempotency_key=$3`,
+        [JSON.parse(rows(equalClean)[0]!).response_payload, path, original.key]);
+        await db.query("SET CONSTRAINTS ALL IMMEDIATE");
+        await db.query("ALTER TABLE public.commerce_order_draft_receipts ENABLE TRIGGER commerce_order_draft_receipts_catalog_owner_origin_guard");
+        await db.query("COMMIT");
+      } finally {
+        await db.query("ROLLBACK");
+        db.release();
+      }
+      const equalFaulted = await captureRestrictedStore(target, "faulted-receipt-repeat");
+      const packet = faulted[index]!;
+      expect(retained(equalFaulted)).toStrictEqual(retained(packet));
+      await refusesBeforeConnecting(packet, pristine, equalFaulted, true);
+    }
+  } finally {
+    await Promise.all([source, target].map(store => closePostgres(store.container, store.pools)));
+  }
 }, postgresSetupTimeoutMs);
 
 function trackFixture(active: Set<Promise<void>>, work: () => Promise<void>) {

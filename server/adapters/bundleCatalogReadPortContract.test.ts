@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { createManagedBundleCatalogStore } from "./supabase/bundleCatalogStore.js";
-import { createPostgresBundleCatalogStore } from "./postgres/bundleCatalogStore.js";
+import { createPostgresBundleCatalogStore } from "@openlup/platform/catalog";
 import type { BundleCatalogReadPort } from "../domains/bundle/bundleCatalogReadPort.js";
 
 /**

@@ -387,6 +387,81 @@ describe("OmniPack stock sync worker", () => {
       thresholdKind: "stale_sync",
     }));
   });
+
+  it("processes stock items with bounded concurrency", async () => {
+    const port = fakePort();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    vi.mocked(port.recordProviderStockCurrent).mockImplementation(async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      inFlight -= 1;
+      return { replayed: false, readBack: true };
+    });
+
+    const stock: Awaited<ReturnType<OmnipackStockSyncProvider["getStock"]>> = Array.from({ length: 12 }, (_, idx) => ({
+      provider: providerKind,
+      sku: `SKU-${String(idx).padStart(2, "0")}`,
+      totalQuantity: 10,
+      forSaleQuantity: 10,
+      reservedOrUnavailableQuantity: 0,
+    }));
+
+    const result = await runOmnipackStockSyncWorker({
+      port,
+      provider: fakeProvider({ stock, movements: [] }),
+      movementBatchSize: 100,
+      concurrency: 3,
+      now: () => new Date("2026-06-10T12:00:00.000Z"),
+    });
+
+    expect(result).toMatchObject({ ok: true, checked: 12, updated: 24, failures: 0 });
+    expect(maxInFlight).toBe(3);
+  });
+
+  it("isolates per-SKU failures under bounded concurrency with deterministic reason", async () => {
+    const port = fakePort();
+    vi.mocked(port.recordProviderStockCurrent).mockImplementation(async (args) => {
+      if (args.sku === "SKU-01") {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        throw new Error("current_write_failed");
+      }
+      return { replayed: false, readBack: true };
+    });
+    vi.mocked(port.recordStockSnapshot).mockImplementation(async (args) => {
+      if (args.sku === "SKU-03") {
+        throw new Error("snapshot_write_failed");
+      }
+      return { replayed: false, readBack: true };
+    });
+
+    const stock: Awaited<ReturnType<OmnipackStockSyncProvider["getStock"]>> = Array.from({ length: 6 }, (_, idx) => ({
+      provider: providerKind,
+      sku: `SKU-${String(idx).padStart(2, "0")}`,
+      totalQuantity: 10,
+      forSaleQuantity: 10,
+      reservedOrUnavailableQuantity: 0,
+    }));
+
+    const result = await runOmnipackStockSyncWorker({
+      port,
+      provider: fakeProvider({ stock, movements: [] }),
+      movementBatchSize: 100,
+      concurrency: 3,
+      now: () => new Date("2026-06-10T12:00:00.000Z"),
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      checked: 4,
+      updated: 8,
+      failures: 2,
+      reason: "current_write_failed",
+    });
+    expect(port.recordStockSnapshot).not.toHaveBeenCalledWith(expect.objectContaining({ sku: "SKU-01" }));
+    expect(port.recordLowStockEvidence).not.toHaveBeenCalled();
+  });
 });
 
 function fakeProvider(input: {

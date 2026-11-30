@@ -16,6 +16,7 @@ import {
 } from "#communications-egress-policy";
 import { createRuntimeNativeWebhookPort } from "../server/runtime/communications/nativeEvidenceBinding.js";
 import { verifyResendWebhookSignature } from "../server/infra/resend/resendWebhookVerifier.js";
+import { safeMessage } from "./_cron/safeMessage.js";
 
 // The raw stream is the security boundary: Svix signs the original request
 // bytes, not a framework-parsed JSON representation.
@@ -45,7 +46,12 @@ export function createResendWebhookRouteHandler(deps: ResendWebhookRouteDeps = {
     try {
       rawBody = await readBody(req);
     } catch (error) {
-      send(res, error instanceof WebhookBodyTooLargeError ? 413 : 500, { error: String(error) });
+      if (error instanceof WebhookBodyTooLargeError) {
+        send(res, 413, { error: "payload_too_large" });
+        return;
+      }
+      console.error("[webhook] body_read_failed", safeMessage(error));
+      send(res, 500, { error: "webhook_body_read_failed" });
       return;
     }
     const result = await handle({

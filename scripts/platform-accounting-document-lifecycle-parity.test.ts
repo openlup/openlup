@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { resolveCapturedDocumentDelivery } from "../server/adapters/captured/accountingDocumentDelivery.js";
+import { resolveCapturedDocumentDelivery } from "@openlup/platform/communications";
 
 const EXPECTATION = "config/platform-accounting-document-lifecycle-parity-expectation.json";
 const MIGRATION = "db/platform/migrations/20260812130000_accounting_document_lifecycle_rail.sql";

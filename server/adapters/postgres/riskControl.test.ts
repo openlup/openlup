@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createPostgresRiskControlPorts } from "./riskControl.js";
+import { createPostgresRiskControlPorts } from "@openlup/platform/risk/server";
 
 describe("createPostgresRiskControlPorts", () => {
   it("reuses one parameter for exact id/order search and returns neutral cases", async () => {

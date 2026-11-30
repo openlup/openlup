@@ -1155,7 +1155,7 @@ The comparison base for provenance is `31423ca5`. The audit uses
 then follows their callers and checks `git blame --line-porcelain` ancestry
 against that base. New package files have no base-path blame; the promoted
 payment-truth implementation is additionally compared with the incumbent
-`server/adapters/postgres/paymentTruth.ts` on that base.
+server/adapters/postgres/paymentTruth.ts (shim later removed) on that base.
 
 Forms: **1** parses/compares full microsecond instants in PostgreSQL;
 **2** preserves the exact database/request text without a JavaScript date

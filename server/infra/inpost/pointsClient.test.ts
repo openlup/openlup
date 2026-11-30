@@ -267,4 +267,82 @@ describe("InPost ShipX points client", () => {
       expect(fetchImpl).not.toHaveBeenCalled();
     });
   });
+
+  describe("transport hardening", () => {
+    it("refuses 302 redirects without following and cancels the response body in search and getById", async () => {
+      const cancelSearch = vi.fn().mockResolvedValue(undefined);
+      const searchFetch = vi.fn(async () => ({
+        ok: false,
+        status: 302,
+        headers: new Headers({ location: "https://redirect.example.test/points" }),
+        body: { cancel: cancelSearch },
+      } as unknown as Response)) as unknown as typeof fetch;
+      const searchClient = createInpostPointsClient({}, searchFetch);
+      await expect(searchClient.search({ city: "Warszawa" })).rejects.toThrow("inpost_points_http_302");
+      expect(cancelSearch).toHaveBeenCalledTimes(1);
+      expect(searchFetch).toHaveBeenCalledWith(expect.any(URL), expect.objectContaining({ redirect: "manual" }));
+
+      const cancelGet = vi.fn().mockResolvedValue(undefined);
+      const getFetch = vi.fn(async () => ({
+        ok: false,
+        status: 302,
+        headers: new Headers({ location: "https://redirect.example.test/points/PNET0900" }),
+        body: { cancel: cancelGet },
+      } as unknown as Response)) as unknown as typeof fetch;
+      const getClient = createInpostPointsClient({}, getFetch);
+      await expect(getClient.getById("PNET0900")).rejects.toThrow("inpost_points_http_302");
+      expect(cancelGet).toHaveBeenCalledTimes(1);
+      expect(getFetch).toHaveBeenCalledWith(expect.any(URL), expect.objectContaining({ redirect: "manual" }));
+    });
+
+    it("rejects oversized responses early via Content-Length and streaming cap", async () => {
+      const cancelHeader = vi.fn().mockResolvedValue(undefined);
+      const headerClient = createInpostPointsClient({}, vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-length": String(512 * 1024 + 1) }),
+        body: { cancel: cancelHeader },
+      } as unknown as Response)) as unknown as typeof fetch);
+      await expect(headerClient.search({ city: "Warszawa" })).rejects.toThrow("inpost_points_response_too_large");
+      expect(cancelHeader).toHaveBeenCalledTimes(1);
+
+      const cancelStream = vi.fn().mockResolvedValue(undefined);
+      let reads = 0;
+      const streamClient = createInpostPointsClient({}, vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        body: {
+          getReader: () => ({
+            read: async () => {
+              reads += 1;
+              return { done: false, value: new Uint8Array(256 * 1024 + 1) };
+            },
+            cancel: cancelStream,
+          }),
+        },
+      } as unknown as Response)) as unknown as typeof fetch);
+      await expect(streamClient.getById("PNET0900")).rejects.toThrow("inpost_points_response_too_large");
+      expect(reads).toBe(2);
+      expect(cancelStream).toHaveBeenCalledTimes(1);
+    });
+
+    it("times out when the response body stalls mid-stream and cancels the reader", async () => {
+      const cancelStream = vi.fn().mockResolvedValue(undefined);
+      const client = createInpostPointsClient({ timeoutMs: 30 }, vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        body: {
+          getReader: () => ({
+            read: () => new Promise<ReadableStreamReadResult<Uint8Array>>(() => {}),
+            cancel: cancelStream,
+          }),
+        },
+      } as unknown as Response)) as unknown as typeof fetch);
+
+      await expect(client.search({ city: "Warszawa" })).rejects.toThrow(/timed out/i);
+      expect(cancelStream).toHaveBeenCalledTimes(1);
+    });
+  });
 });

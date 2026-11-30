@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AcquisitionEvidencePort } from "../../domains/marketing/research/acquisitionEvidencePorts.js";
+import type { AcquisitionEvidencePort } from "@openlup/platform/marketing/contracts";
 import { closeAcquisitionEvidenceBindings, resolveAcquisitionEvidenceBinding } from "./acquisitionEvidenceBinding.js";
 
 const port = (): AcquisitionEvidencePort => ({

@@ -1,3 +1,4 @@
+import { cronSecretMatches } from "@openlup/platform/scheduler";
 import type { VercelRequest } from "../../server/_lib/types/vercel.js";
 import { evaluateDeploymentRoutePolicy } from "#deployment-route-policy";
 import {
@@ -24,7 +25,7 @@ export async function runAccountingCron(
     : req.method === "GET" || req.method === "POST";
   if (!methodAllowed) return { status: 405, body: { ok: false, error: "method_not_allowed" } };
   if (!env.CRON_SECRET) return { status: 500, body: { ok: false, error: "cron_secret_not_configured" } };
-  if (bearerToken(req) !== env.CRON_SECRET) return { status: 401, body: { ok: false, error: "unauthorized" } };
+  if (!cronSecretMatches(bearerToken(req), env.CRON_SECRET)) return { status: 401, body: { ok: false, error: "unauthorized" } };
 
   // The preview provider guard is a HTTP surface policy, not an accounting
   // domain dependency. Workers use their deployment's own environment gate.

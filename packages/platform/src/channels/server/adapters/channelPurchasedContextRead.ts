@@ -14,6 +14,8 @@ export interface PurchasedReadQuery extends PromiseLike<{ data: unknown; error: 
 }
 export interface PurchasedReadClient extends ChannelRailsRpc { from(table: string): PurchasedReadQuery }
 export interface ChannelHistoricalBundleReadPort { read(bundleId: string): Promise<ChannelBundleBinding | null> }
+const OFFER_REF_BATCH_SIZE = 200;
+const READ_ORDER_LINE_ITEMS_BY_REF = Symbol.for("@openlup/platform.channels.readOrderLineItemsByRef");
 const rows = (value: unknown) => z.array(z.record(z.string(), z.unknown())).parse(value);
 /** Historical context only: catalogue qualification, approval and exposure authoring are absent. */
 export function createManagedChannelPurchasedContextRead(input: {
@@ -25,7 +27,7 @@ export function createManagedChannelPurchasedContextRead(input: {
     if (result.error) throw new ChannelControlError("store_unavailable");
     return result.data;
   }
-  return {
+  const readApi = {
     async contexts(capture: ChannelPurchaseCapture): Promise<ChannelRetainedPurchaseContext[]> {
       const connection = z.object({ application_ref: z.string().min(1) }).parse(await read(input.client.from("sales_channel_connections")
         .select("application_ref").eq("id", capture.scope.connectionId).maybeSingle()));
@@ -33,21 +35,47 @@ export function createManagedChannelPurchasedContextRead(input: {
         .select("connection_id,channel_external_ref,slug").eq("id", capture.scope.channelId).maybeSingle()));
       if (channel.connection_id !== capture.scope.connectionId) throw new ChannelControlError("input_conflict");
       const namespace = { applicationRef: connection.application_ref, channelExternalRef: channel.channel_external_ref };
-      const result: ChannelRetainedPurchaseContext[] = [];
+      const uniqueOfferRefs: string[] = [];
+      const seenOfferRefs = new Set<string>();
       for (const fact of capture.products) {
-        if (result.some(context => context.listing.externalOfferRef === fact.externalOfferRef)) continue;
-        const found = rows(await read(input.client.from("sales_channel_listings").select("id").eq("channel_id", capture.scope.channelId)
-          .eq("external_offer_ref", fact.externalOfferRef).limit(2)));
-        if (found.length !== 1) throw new ChannelControlError("input_conflict");
+        if (seenOfferRefs.has(fact.externalOfferRef)) continue;
+        seenOfferRefs.add(fact.externalOfferRef);
+        uniqueOfferRefs.push(fact.externalOfferRef);
+      }
+      const listingIdsByOfferRef = new Map<string, string[]>();
+      for (let offset = 0; offset < uniqueOfferRefs.length; offset += OFFER_REF_BATCH_SIZE) {
+        const chunk = uniqueOfferRefs.slice(offset, offset + OFFER_REF_BATCH_SIZE);
+        const found = rows(await read(input.client.from("sales_channel_listings")
+          .select("id,external_offer_ref")
+          .eq("channel_id", capture.scope.channelId)
+          .in("external_offer_ref", chunk)));
+        for (const row of found) {
+          const offerRef = z.string().parse(row.external_offer_ref);
+          const listingId = id.parse(row.id);
+          const existing = listingIdsByOfferRef.get(offerRef);
+          if (existing) existing.push(listingId);
+          else listingIdsByOfferRef.set(offerRef, [listingId]);
+        }
+      }
+      const bundleCache = new Map<string, ChannelBundleBinding>();
+      const result: ChannelRetainedPurchaseContext[] = [];
+      for (const offerRef of uniqueOfferRefs) {
+        const matched = listingIdsByOfferRef.get(offerRef);
+        if (!matched || matched.length !== 1) throw new ChannelControlError("input_conflict");
         const detail = channelListingDetailSchema.parse(await read(input.client.rpc("channel_listing_read", {
-          p_listing_id: id.parse(found[0].id), p_actor_id: actorId,
+          p_listing_id: matched[0], p_actor_id: actorId,
         })));
         if (!detail.firstApproval || !detail.firstQualification) throw new ChannelControlError("input_conflict");
-        const value = await input.bundles.read(detail.listing.bundleId);
-        if (!value) throw new ChannelControlError("input_conflict");
+        let bundle = bundleCache.get(detail.listing.bundleId);
+        if (!bundle) {
+          const value = await input.bundles.read(detail.listing.bundleId);
+          if (!value) throw new ChannelControlError("input_conflict");
+          bundle = channelBundleBindingSchema.parse(value);
+          bundleCache.set(detail.listing.bundleId, bundle);
+        }
         result.push({ scope: channelScopeSchema.parse(detail.listing.scope), namespace, channelSlug: channel.slug,
           listing: detail.listing, firstApproval: detail.firstApproval, firstQualification: detail.firstQualification,
-          bundle: channelBundleBindingSchema.parse(value) });
+          bundle: structuredClone(bundle) });
       }
       return result;
     },
@@ -83,4 +111,22 @@ export function createManagedChannelPurchasedContextRead(input: {
         .order("created_at", { ascending: true }).limit(50))).map(row => channelPurchaseCaptureSchema.parse(JSON.parse(String(row.purchase_capture_text))));
     },
   };
+  Object.defineProperty(readApi, READ_ORDER_LINE_ITEMS_BY_REF, {
+    enumerable: false,
+    async value(orderId: string) {
+      const byRef = new Map<string, { orderItemId: string; skuId: string; quantity: number }[]>();
+      const items = rows(await read(input.client.from("commerce_order_items").select("id,sku_id,quantity,product_snapshot")
+        .eq("order_id", id.parse(orderId)).order("allocation_ordinal", { ascending: true })));
+      for (const row of items) {
+        const externalLineRef = z.record(z.string(), z.unknown()).parse(row.product_snapshot).externalLineRef;
+        if (typeof externalLineRef !== "string") continue;
+        const mapped = { orderItemId: id.parse(row.id), skuId: id.parse(row.sku_id), quantity: z.number().int().positive().parse(row.quantity) };
+        const list = byRef.get(externalLineRef);
+        if (list) list.push(mapped);
+        else byRef.set(externalLineRef, [mapped]);
+      }
+      return byRef;
+    },
+  });
+  return readApi;
 }

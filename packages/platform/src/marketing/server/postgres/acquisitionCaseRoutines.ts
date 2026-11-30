@@ -170,6 +170,7 @@ export function createPostgresAcquisitionCasePort(
 
 async function withRole<T>(pool: Pool, work: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
+  let discard = false;
   try {
     await client.query("BEGIN");
     await client.query(ROLE);
@@ -177,10 +178,14 @@ async function withRole<T>(pool: Pool, work: (client: PoolClient) => Promise<T>)
     await client.query("COMMIT");
     return value;
   } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      discard = true;
+    }
     throw error;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 

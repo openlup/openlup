@@ -4,7 +4,9 @@ import { allocateChannelMoney, channelComponentMoneyRows, normalizedChannelOrder
   channelPurchaseCaptureReadSchema, channelPullPageSchema, channelPullCursorReceiptSchema, channelPurchasedExpandedLineSchema,
   channelOrderIngestedPayloadSchema } from "../../src/channels/index.js";
 import { resolveChannelPurchasedBundles, prepareChannelPurchasedRows, bindChannelPurchasedRows, consumeChannelPurchasedCapture,
-  recoverChannelPurchasedOrders, acknowledgeChannelPurchasedOutcome, ChannelControlError } from "../../src/channels/server/index.js";
+  recoverChannelPurchasedOrders, acknowledgeChannelPurchasedOutcome, ChannelControlError,
+  canonicalChannelSource, createChannelExposureReservationRail, createManagedChannelPurchasedContextRead,
+  type PurchasedReadClient, type PurchasedReadQuery } from "../../src/channels/server/index.js";
 import { digest, id, orderFixture, purchaseFixture } from "./fixtures.js";
 
 function resolution(f = purchaseFixture()) {
@@ -218,5 +220,242 @@ describe("R1 source/page and privacy contracts", () => {
       external_order_ref: "sale:47", ingested_at: "2026-02-12T07:30:00Z" };
     expect(channelOrderIngestedPayloadSchema.parse(payload)).toEqual(payload);
     expect(channelOrderIngestedPayloadSchema.safeParse({ ...payload, normalized: { buyer: orderFixture().buyer } }).success).toBe(false);
+  });
+});
+
+function purchasedReadQuery(resolveData: () => { data: unknown; error: unknown }): PurchasedReadQuery {
+  const query: PurchasedReadQuery = {
+    select: () => query,
+    eq: () => query,
+    in: () => query,
+    not: () => query,
+    order: () => query,
+    limit: () => query,
+    maybeSingle: () => Promise.resolve(resolveData()),
+    then(onfulfilled, onrejected) {
+      return Promise.resolve(resolveData()).then(onfulfilled, onrejected);
+    },
+  };
+  return query;
+}
+
+describe("channel read batching and non-quadratic reservation verification", () => {
+  it("reads commerce_order_items and inventory_reservations once per order across N lines", async () => {
+    const f = purchaseFixture();
+    const orderId = id(700);
+    const ledgerId = id(701);
+    const jobRunId = id(702);
+    const lines = [1, 2, 3].map(n => ({
+      ...f.capture.normalized.lines[0],
+      externalLineRef: `line:${n}`,
+      sellable: { kind: "bundle" as const, externalOfferRef: `offer:${n}`, bundleCode: null },
+      quantity: 1,
+    }));
+    const retainedRows = lines.map((line, idx) => ({
+      externalLineRef: line.externalLineRef,
+      externalOfferRef: line.sellable.externalOfferRef,
+      skuCode: "PART-A",
+      quantity: 1,
+      unitGrossMinor: 3,
+      lineGrossMinor: 3,
+      lineDiscountMinor: 0,
+      vatRateBps: 1900,
+      bundleCode: "LOCKED-KIT",
+      bundleQty: 1,
+      retained: {
+        skuId: id(710 + idx),
+        groupIndex: 0,
+        listingId: id(720 + idx),
+        bundleDigest: digest,
+        firstApprovalId: id(105),
+        firstQualificationId: id(106),
+        weightMinor: 1,
+        normalizationFactor: 1,
+      },
+    }));
+    const capture = {
+      ...f.capture,
+      normalized: { ...f.capture.normalized, lines },
+      retainedRows,
+    };
+    const orderItems = lines.map((line, idx) => ({
+      orderItemId: id(730 + idx),
+      skuId: id(710 + idx),
+      quantity: 1,
+      externalLineRef: line.externalLineRef,
+    }));
+
+    const tableCounts = new Map<string, number>();
+    const client: PurchasedReadClient = {
+      from(table: string) {
+        tableCounts.set(table, (tableCounts.get(table) ?? 0) + 1);
+        if (table === "commerce_order_items") {
+          return purchasedReadQuery(() => ({
+            data: orderItems.map(item => ({
+              id: item.orderItemId,
+              sku_id: item.skuId,
+              quantity: item.quantity,
+              product_snapshot: { externalLineRef: item.externalLineRef },
+            })),
+            error: null,
+          }));
+        }
+        if (table === "inventory_reservations") {
+          return purchasedReadQuery(() => ({
+            data: orderItems.map((item, idx) => ({
+              id: id(740 + idx),
+              order_item_id: item.orderItemId,
+              sku_id: item.skuId,
+              quantity: item.quantity,
+              status: "reserved",
+              expires_at: null,
+              idempotency_key: `ch:${capture.scope.channelId}:ord:${capture.externalOrderRef}:inventory:${item.orderItemId}`,
+              metadata: {},
+            })),
+            error: null,
+          }));
+        }
+        return purchasedReadQuery(() => ({ data: [], error: null }));
+      },
+      rpc: vi.fn(async () => ({ data: null, error: null })),
+    };
+
+    const read = createManagedChannelPurchasedContextRead({
+      client,
+      actorId: id(111),
+      bundles: { read: vi.fn(async () => f.context.bundle) },
+    });
+    const sealed = new Map<string, string>();
+    lines.forEach((line, idx) => {
+      sealed.set(line.externalLineRef, canonicalChannelSource({
+        operation: "exposure_convert_sale",
+        resourceId: id(720 + idx),
+        payload: {
+          ingestId: ledgerId,
+          orderId,
+          externalLineRef: line.externalLineRef,
+          purchasedSets: line.quantity,
+        },
+      }));
+    });
+    const rail = createChannelExposureReservationRail({
+      jobRunId,
+      ledgerId,
+      capture,
+      source: {
+        originalConversion: vi.fn(async ({ externalLineRef }) => sealed.get(externalLineRef) ?? null),
+      },
+      read,
+      newId: () => id(799),
+    });
+
+    const outcome = await rail.reserveChannelOrderItems({
+      idempotencyKey: "inv-key",
+      orderId,
+      items: orderItems.map(({ orderItemId, skuId, quantity }) => ({ orderItemId, skuId, quantity })),
+      providerKind: null,
+    });
+
+    expect(outcome).toEqual({ reservedItemCount: 3 });
+    expect(tableCounts.get("commerce_order_items")).toBe(1);
+    expect(tableCounts.get("inventory_reservations")).toBe(1);
+  });
+
+  it("batches external_offer_ref listing lookups in chunks of 200 and deduplicates bundles.read", async () => {
+    const f = purchaseFixture();
+    const offerCount = 205;
+    const products = Array.from({ length: offerCount }, (_, idx) => ({
+      externalLineRef: `line:${idx}`,
+      externalOfferRef: `offer:${idx}`,
+      purchasedAt: "2026-02-12T07:12:00Z",
+      products: [{ externalProductRef: "product:59", quantityPerSet: 1 }],
+    }));
+    const capture = { ...f.capture, products };
+
+    const listingInChunks: unknown[][] = [];
+    const listingByOffer = new Map<string, string>();
+    const offerByListing = new Map<string, string>();
+    for (let idx = 0; idx < offerCount; idx += 1) {
+      const listingId = id(1000 + idx);
+      listingByOffer.set(`offer:${idx}`, listingId);
+      offerByListing.set(listingId, `offer:${idx}`);
+    }
+
+    const client: PurchasedReadClient = {
+      from(table: string) {
+        if (table === "sales_channel_connections") {
+          return purchasedReadQuery(() => ({ data: { application_ref: f.capture.namespace.applicationRef }, error: null }));
+        }
+        if (table === "sales_channels") {
+          return purchasedReadQuery(() => ({
+            data: {
+              connection_id: f.capture.scope.connectionId,
+              channel_external_ref: f.capture.namespace.channelExternalRef,
+              slug: f.context.channelSlug,
+            },
+            error: null,
+          }));
+        }
+        if (table === "sales_channel_listings") {
+          let chunkValues: unknown[] = [];
+          const query: PurchasedReadQuery = {
+            select: () => query,
+            eq: () => query,
+            in: (_key: string, values: readonly unknown[]) => {
+              chunkValues = [...values];
+              listingInChunks.push(chunkValues);
+              return query;
+            },
+            not: () => query,
+            order: () => query,
+            limit: () => query,
+            maybeSingle: () => Promise.resolve({ data: null, error: null }),
+            then(onfulfilled, onrejected) {
+              const data = chunkValues.map(ref => ({
+                id: listingByOffer.get(String(ref)),
+                external_offer_ref: String(ref),
+              }));
+              return Promise.resolve({ data, error: null }).then(onfulfilled, onrejected);
+            },
+          };
+          return query;
+        }
+        return purchasedReadQuery(() => ({ data: [], error: null }));
+      },
+      rpc: vi.fn(async (_name: string, args: Record<string, unknown>) => {
+        const listingId = String(args.p_listing_id);
+        const offerRef = offerByListing.get(listingId)!;
+        return {
+          data: {
+            listing: { ...f.context.listing, id: listingId, externalOfferRef: offerRef },
+            qualification: null,
+            currentApproval: null,
+            firstApproval: { ...f.context.firstApproval, listingId },
+            firstQualification: {
+              ...f.context.firstQualification,
+              listingId,
+              offer: { ...f.context.firstQualification.offer, externalOfferRef: offerRef },
+            },
+          },
+          error: null,
+        };
+      }),
+    };
+
+    const bundlesRead = vi.fn(async () => f.context.bundle);
+    const read = createManagedChannelPurchasedContextRead({
+      client,
+      actorId: id(111),
+      bundles: { read: bundlesRead },
+    });
+
+    const contexts = await read.contexts(capture);
+    expect(contexts).toHaveLength(offerCount);
+    expect(contexts[0].listing.externalOfferRef).toBe("offer:0");
+    expect(contexts[offerCount - 1].listing.externalOfferRef).toBe(`offer:${offerCount - 1}`);
+    expect(listingInChunks.map(chunk => chunk.length)).toEqual([200, 5]);
+    expect(bundlesRead).toHaveBeenCalledTimes(1);
+    expect(contexts[0].bundle).not.toBe(contexts[1].bundle);
+    expect(contexts[0].bundle.components).not.toBe(contexts[1].bundle.components);
   });
 });

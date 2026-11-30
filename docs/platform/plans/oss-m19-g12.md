@@ -40,7 +40,7 @@ UNKNOWN. Reduced control-plane v1 was accepted as the intended existing scope.
 That initial static inspection did not establish its native SQL viability.
 
 The real `qualified-v2` run now disproves the reduced-list readiness claim.
-`server/adapters/postgres/omsControlPlane.ts` at the base, and its unchanged moved
+server/adapters/postgres/omsControlPlane.ts (shim later removed) at the base, and its unchanged moved
 body, include `FROM public.commerce_payments pay` in the withdrawn-order guard.
 The only native-chain mention is a comment in the channel-ingest migration
 listing absent relations; no native SQL definition exists. The installed list

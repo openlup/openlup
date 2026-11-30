@@ -1,4 +1,6 @@
+import { cronSecretMatches } from "@openlup/platform/scheduler";
 import type { VercelRequest } from "../../server/_lib/types/vercel.js";
+import { safeMessage } from "./safeMessage.js";
 import {
   runOmnipackProductSyncWorker,
   type OmnipackProductSyncProvider,
@@ -39,7 +41,7 @@ export async function runOmnipackProductSyncCron(
     return { status: 405, body: { ok: false, error: "method_not_allowed" } };
   }
   if (!env.CRON_SECRET) return { status: 500, body: { ok: false, error: "cron_secret_not_configured" } };
-  if (bearerToken(req) !== env.CRON_SECRET) return { status: 401, body: { ok: false, error: "unauthorized" } };
+  if (!cronSecretMatches(bearerToken(req), env.CRON_SECRET)) return { status: 401, body: { ok: false, error: "unauthorized" } };
 
   if (env.COMMERCE_OMNIPACK_PRODUCT_SYNC_ENABLED !== "true") {
     return { status: 200, body: { ok: true, skipped: true, reason: "omnipack_product_sync_disabled", pushedPacks: 0, pulledSkus: 0, reconciliations: 0, failures: 0 } };
@@ -122,8 +124,4 @@ function bearerToken(req: VercelRequest): string | null {
   const auth = req.headers.authorization;
   const header = Array.isArray(auth) ? auth[0] : auth;
   return header?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim() ?? null;
-}
-
-function safeMessage(error: unknown): string {
-  return (error instanceof Error ? error.message : String(error)).slice(0, 180);
 }

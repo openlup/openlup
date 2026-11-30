@@ -713,7 +713,7 @@ its original acceptance on replay.
 | `catalog_acceptance_receipt_mismatch` | Use this order's persisted draft receipt and its original key. |
 | `catalog_acceptance_snapshot_mismatch` | Use the stored renewal operation, its original acceptance and its frozen snapshot. |
 | `catalog_acceptance_snapshot_immutable` | Replay the renewal operation with its original acceptance and frozen snapshot. |
-| `catalog_acceptance_immutable` | Replay the owner command with its original acceptance and evidence. |
+| `catalog_acceptance_immutable` | For a reserved-name collision, drop or rename the caller's temporary relation `pg_temp.catalog_admission_owner_origin_writes`, or use a fresh session, then retry. For inherited marker grants, inspect `pg_default_acl` and use `ALTER DEFAULT PRIVILEGES` to revoke the order owner's default table grants to other roles that apply to temporary tables, then retry. For acceptance or evidence mismatches, replay the owner command with its original acceptance and evidence. |
 | `catalog_acceptance_order_missing` | Persist the order and its draft receipt before attaching the acceptance. |
 
 The archive census reads active and paused templates and retained terms,
@@ -1299,9 +1299,10 @@ If a retained-store packet has an unknown or mismatched inventory, the remedy is
 `capture the source and restore it with the same OpenLup version on a pristine target of the same profile; upgrade the source within its installed profile first if it is older`.
 If no such target can be provisioned, connected-store restore is unavailable for that pair.
 
-This version refuses captures containing stamped governed drafts or their
-marked draft-created events before connecting to the target. Keep the capture
-for a version that supports their restore.
+This version refuses captures containing stamped governed drafts, their marked
+draft-created events, or a provenance key in a draft receipt or its immediate
+order draft. It checks both captures before connecting to the target, including
+on repeat requests. Keep the capture for a version that supports their restore.
 If capture refuses outside-profile source data, clean the source or use a supported source.
 If restore refuses outside-profile target data, provision a pristine target of the same profile.
 

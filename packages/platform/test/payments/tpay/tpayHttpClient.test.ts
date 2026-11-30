@@ -443,24 +443,26 @@ describe("Tpay HTTP client", () => {
   });
 
   it("marks an exhausted pre-dispatch deadline retryable without invoking transaction fetch", async () => {
-    vi.useFakeTimers();
-    const fetchImpl = vi.fn(() => new Promise((resolve) => {
-      setTimeout(() => resolve(httpResponse({ access_token: "access-1", expires_in: 7200 })), 6);
-    })) as unknown as TpayFetchLike;
-    const client = makeClient(fetchImpl, 5);
+    let clock = 10_000;
+    const fetchImpl = vi.fn(async () => {
+      clock += 6;
+      return httpResponse({ access_token: "access-1", expires_in: 7200 });
+    }) as unknown as TpayFetchLike;
+    const client = createTpayHttpClient({
+      baseUrl: "https://api.tpay.com",
+      clientId: "client",
+      clientSecret: "secret",
+      fetchImpl,
+      timeoutMs: 5,
+      now: () => clock,
+    });
 
-    try {
-      const rejected = expect(client.createTransaction(createInput())).rejects.toMatchObject({
-        phase: "transaction_dispatch",
-        code: "tpay_request_deadline_exhausted",
-        dispatchState: "not_dispatched",
-      });
-      await vi.advanceTimersByTimeAsync(6);
-      await rejected;
-      expect(fetchImpl).toHaveBeenCalledOnce();
-    } finally {
-      vi.useRealTimers();
-    }
+    await expect(client.createTransaction(createInput())).rejects.toMatchObject({
+      phase: "transaction_dispatch",
+      code: "tpay_request_deadline_exhausted",
+      dispatchState: "not_dispatched",
+    });
+    expect(fetchImpl).toHaveBeenCalledOnce();
   });
 });
 
@@ -765,6 +767,134 @@ describe("Tpay HTTP client hardening", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps timeout active through a stalled response body read", async () => {
+    vi.useFakeTimers();
+    let cancelled = false;
+    const stalledStream = new ReadableStream<Uint8Array>({
+      pull() {
+        return new Promise(() => {});
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith("/oauth/auth")) {
+        return httpResponse({ access_token: "token-1", expires_in: 7200 });
+      }
+      return new Response(stalledStream, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as TpayFetchLike;
+
+    const client = makeClient(fetchImpl, 20);
+    try {
+      const rejection = expect(client.listPaymentChannels()).rejects.toMatchObject({
+        name: "TpayHttpError",
+        code: "tpay_request_timeout",
+        status: 504,
+      });
+      await vi.advanceTimersByTimeAsync(25);
+      await rejection;
+      expect(cancelled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels a stalled non-2xx streaming error body when timeout fires", async () => {
+    vi.useFakeTimers();
+    let cancelled = false;
+    const stalledStream = new ReadableStream<Uint8Array>({
+      pull() {
+        return new Promise(() => {});
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith("/oauth/auth")) {
+        return httpResponse({ access_token: "token-1", expires_in: 7200 });
+      }
+      return new Response(stalledStream, {
+        status: 500,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as TpayFetchLike;
+
+    const client = makeClient(fetchImpl, 20);
+    try {
+      const rejection = expect(client.listPaymentChannels()).rejects.toMatchObject({
+        name: "TpayHttpError",
+        code: "tpay_request_timeout",
+        status: 504,
+      });
+      await vi.advanceTimersByTimeAsync(25);
+      await rejection;
+      expect(cancelled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sets redirect: manual and rejects HTTP 302 without following", async () => {
+    let cancelled = false;
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith("/oauth/auth")) {
+        return httpResponse({ access_token: "token-1", expires_in: 7200 });
+      }
+      return {
+        ok: false,
+        status: 302,
+        headers: new Headers({ location: "https://evil.example.test/steal" }),
+        body: { cancel: vi.fn(async () => { cancelled = true; }) },
+        async json() { return {}; },
+        async text() { return ""; },
+      };
+    }) as unknown as TpayFetchLike;
+
+    const client = makeClient(fetchImpl);
+    await expect(client.listPaymentChannels()).rejects.toMatchObject({
+      name: "TpayHttpError",
+      code: "tpay_request_failed",
+      status: 302,
+    });
+    expect(cancelled).toBe(true);
+    expect(vi.mocked(fetchImpl).mock.calls[0]?.[1]).toMatchObject({ redirect: "manual" });
+    expect(vi.mocked(fetchImpl).mock.calls[1]?.[1]).toMatchObject({ redirect: "manual" });
+  });
+
+  it("rejects oversized streaming response bodies before buffering the entire stream", async () => {
+    let chunksPulled = 0;
+    let cancelled = false;
+    const oversizedStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksPulled += 1;
+        controller.enqueue(new Uint8Array(256 * 1024));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith("/oauth/auth")) {
+        return httpResponse({ access_token: "token-1", expires_in: 7200 });
+      }
+      return new Response(oversizedStream, { status: 200 });
+    }) as unknown as TpayFetchLike;
+
+    const client = makeClient(fetchImpl);
+    await expect(client.listPaymentChannels()).rejects.toMatchObject({
+      name: "TpayHttpError",
+      code: "tpay_invalid_response",
+      status: 200,
+    });
+    expect(cancelled).toBe(true);
+    expect(chunksPulled).toBeLessThanOrEqual(6);
   });
 });
 

@@ -187,8 +187,8 @@ export function createResendWebhookHandler(deps: ResendWebhookHandlerDeps) {
         return { status: 200, body: { ignored: true, reason: "send_not_found" } };
       }
       return { status: 200, body: { success: true } };
-    } catch (error) {
-      return { status: 500, body: { error: String(error) } };
+    } catch {
+      return { status: 500, body: { error: "webhook_processing_failed" } };
     }
   };
 }

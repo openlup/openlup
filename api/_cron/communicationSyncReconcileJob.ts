@@ -7,6 +7,7 @@ import {
 import { runCommunicationSyncReconcile } from "@openlup/platform/communications";
 import { createNewsletterSyncProviderRegistry } from "../../server/runtime/communications/newsletterProviderRegistry.js";
 import type { DataGatewayPort } from "../../src/domains/platform-runtime/ports.js";
+import { authorizeCron } from "./authorizeCron.js";
 import { claimJobRun, finishJobRun } from "./platformJobRunner.js";
 
 type Env = Record<string, string | undefined> & {
@@ -25,11 +26,8 @@ export async function runCommunicationSyncReconcileCron(
   env: Env = process.env,
   gatewayFactory: GatewayFactory = createSupabaseDataGateway,
 ): Promise<{ status: number; body: Record<string, unknown> }> {
-  if (req.method !== "GET" && req.method !== "POST") {
-    return { status: 405, body: { ok: false, error: "method_not_allowed" } };
-  }
-  if (!env.CRON_SECRET) return { status: 503, body: { ok: false, error: "cron_secret_required" } };
-  if (bearerToken(req) !== env.CRON_SECRET) return { status: 401, body: { ok: false, error: "unauthorized" } };
+  const denied = authorizeCron(req, env);
+  if (denied) return denied;
 
   if (env.COMMUNICATION_SYNC_RECONCILE_ENABLED !== "true") {
     return {
@@ -59,10 +57,4 @@ export async function runCommunicationSyncReconcileCron(
 
     return { status: 200, body: result as unknown as Record<string, unknown> };
   });
-}
-
-function bearerToken(req: VercelRequest): string | null {
-  const auth = req.headers.authorization;
-  const header = Array.isArray(auth) ? auth[0] : auth;
-  return header?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim() ?? null;
 }

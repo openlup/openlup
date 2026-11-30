@@ -42,6 +42,7 @@ const OPENING_HOURS_MAX = 120;
 const LOCATION_DESCRIPTION_MAX = 240;
 const NAME_MAX = 160;
 const LINE1_MAX = 160;
+const MAX_POINTS_RESPONSE_BYTES = 512 * 1024;
 
 export interface InpostPointsSearchInput {
   latitude?: number;
@@ -80,16 +81,24 @@ export function createInpostPointsClient(config: InpostPointsClientConfig = {}, 
       const name = code.trim();
       if (!name) return null;
       const url = new URL(`${baseUrl}/points/${encodeURIComponent(name)}`);
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const scope = createTimeoutAbortScope(timeoutMs);
       let body: unknown;
       try {
-        const response = await fetchImpl(url, { method: "GET", headers: { Accept: "application/json" }, signal: controller.signal });
-        if (response.status === 404) return null;
-        if (!response.ok) throw new Error(`inpost_points_http_${response.status}`);
-        body = await response.json();
+        const response = await Promise.race([
+          fetchImpl(url, { method: "GET", redirect: "manual", headers: { Accept: "application/json" }, signal: scope.signal }),
+          scope.abortPromise,
+        ]);
+        if (response.status === 404) {
+          await cancelBody(response);
+          return null;
+        }
+        if ((response.status >= 300 && response.status < 400) || !response.ok) {
+          await cancelBody(response);
+          throw new Error(`inpost_points_http_${response.status}`);
+        }
+        body = await readBoundedJson(response, MAX_POINTS_RESPONSE_BYTES, scope.abortPromise);
       } finally {
-        clearTimeout(timer);
+        scope.cleanup();
       }
       const record = asRecord(body);
       const status = text(record.status);
@@ -128,27 +137,130 @@ async function requestPoints(
     url.searchParams.set("city", input.city.trim());
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs);
+  const scope = createTimeoutAbortScope(options.timeoutMs);
   let body: unknown;
   try {
-    const response = await options.fetchImpl(url, { method: "GET", headers: { Accept: "application/json" }, signal: controller.signal });
+    const response = await Promise.race([
+      options.fetchImpl(url, { method: "GET", redirect: "manual", headers: { Accept: "application/json" }, signal: scope.signal }),
+      scope.abortPromise,
+    ]);
+    if (response.status >= 300 && response.status < 400) {
+      await cancelBody(response);
+      throw new Error(`inpost_points_http_${response.status}`);
+    }
     if (!response.ok) {
       // A code InPost cannot geocode is a 400 `post_code_not_found`, not an
       // empty list. Treat it as "no points" so a typo shows the empty state
       // instead of a 500 (withObservedRoute escalates a throw to 5xx). With
       // geocoding and no distance filter a valid code effectively never
       // returns zero, so "unknown code" and "nothing nearby" share one state.
-      if (response.status === 400 && (await isPostCodeNotFound(response))) return [];
+      if (response.status === 400 && (await isPostCodeNotFound(response, scope.abortPromise))) return [];
+      await cancelBody(response);
       throw new Error(`inpost_points_http_${response.status}`);
     }
-    body = await response.json();
+    body = await readBoundedJson(response, MAX_POINTS_RESPONSE_BYTES, scope.abortPromise);
   } finally {
-    clearTimeout(timer);
+    scope.cleanup();
   }
 
   const items = Array.isArray((body as { items?: unknown })?.items) ? (body as { items: unknown[] }).items : [];
   return items.map(toResult).filter((point): point is InpostPickupPoint => point !== null).slice(0, limit);
+}
+
+interface TimeoutAbortScope {
+  readonly signal: AbortSignal;
+  readonly abortPromise: Promise<never>;
+  readonly cleanup: () => void;
+}
+
+function createTimeoutAbortScope(timeoutMs: number): TimeoutAbortScope {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
+    controller.abort(new DOMException("InPost points request timed out", "TimeoutError"));
+  }, timeoutMs);
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    const rejectAbort = () => {
+      const reason = controller.signal.reason;
+      reject(reason instanceof Error ? reason : new DOMException("Request aborted", "AbortError"));
+    };
+    if (controller.signal.aborted) {
+      rejectAbort();
+    } else {
+      onAbort = rejectAbort;
+      controller.signal.addEventListener("abort", rejectAbort, { once: true });
+    }
+  });
+  abortPromise.catch(() => {});
+  return {
+    signal: controller.signal,
+    abortPromise,
+    cleanup() {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (onAbort) {
+        controller.signal.removeEventListener("abort", onAbort);
+        onAbort = undefined;
+      }
+    },
+  };
+}
+
+async function cancelBody(response: Response | undefined): Promise<void> {
+  try {
+    await response?.body?.cancel().catch(() => {});
+  } catch {
+    // ignore cleanup cancel errors
+  }
+}
+
+async function readBoundedJson(
+  response: Response,
+  maxBytes: number,
+  abortPromise: Promise<never>,
+): Promise<unknown> {
+  const contentLengthHeader = response.headers?.get?.("content-length");
+  if (contentLengthHeader !== null && contentLengthHeader !== undefined) {
+    const declaredBytes = Number(contentLengthHeader.trim());
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      await cancelBody(response);
+      throw new Error("inpost_points_response_too_large");
+    }
+  }
+  const reader = response.body?.getReader?.();
+  if (!reader) {
+    if (typeof response.text === "function") {
+      const text = await Promise.race([response.text(), abortPromise]);
+      if (Buffer.byteLength(text, "utf8") > maxBytes) {
+        throw new Error("inpost_points_response_too_large");
+      }
+      return JSON.parse(text);
+    }
+    const parsed: unknown = await Promise.race([response.json(), abortPromise]);
+    if (Buffer.byteLength(JSON.stringify(parsed ?? null), "utf8") > maxBytes) {
+      throw new Error("inpost_points_response_too_large");
+    }
+    return parsed;
+  }
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    for (;;) {
+      const chunk = await Promise.race([reader.read(), abortPromise]);
+      if (chunk.done) break;
+      totalBytes += chunk.value.byteLength;
+      if (totalBytes > maxBytes) {
+        throw new Error("inpost_points_response_too_large");
+      }
+      chunks.push(chunk.value);
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  }
+  return JSON.parse(Buffer.concat(chunks, totalBytes).toString("utf8"));
 }
 
 function hasCoordinates(input: InpostPointsSearchInput): boolean {
@@ -160,9 +272,9 @@ function setDistanceSort(url: URL): void {
   url.searchParams.set("sort_order", "asc");
 }
 
-async function isPostCodeNotFound(response: Response): Promise<boolean> {
+async function isPostCodeNotFound(response: Response, abortPromise: Promise<never>): Promise<boolean> {
   try {
-    return asRecord(await response.json()).key === "post_code_not_found";
+    return asRecord(await readBoundedJson(response, MAX_POINTS_RESPONSE_BYTES, abortPromise)).key === "post_code_not_found";
   } catch {
     return false;
   }

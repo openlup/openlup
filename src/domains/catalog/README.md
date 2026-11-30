@@ -76,7 +76,7 @@ and authoritative refusal presentation.
 ## Isolated product drafts
 
 `catalogDraftContracts.ts`, `catalogProductTypeContracts.ts` and
-`server/domains/catalog/catalogDraftValidation.ts` are a composition-owned
+`@openlup/platform/catalog` (`validateCatalogDraft`) are a composition-owned
 draft seam. Product types are installed by composition,
 never supplied as draft data, and absent facts stay readiness issues.
 
