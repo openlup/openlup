@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { env as processEnv } from "node:process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertStarterCarriersAppendOnly, checkStarterCarrier, checkStarterCarriers, firstSnapshotDifference,
@@ -290,7 +291,7 @@ describe("H1 comparison", () => {
     commit(root, "head");
     writeFileSync(join(bin, "node"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${calls}"\n`, { mode: 0o755 });
     const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script],
-      { cwd: root, encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, CARRIER_BASE_COMMIT: base ?? before } });
+      { cwd: root, encoding: "utf8", env: { PATH: `${bin}:${processEnv.PATH}`, CARRIER_BASE_COMMIT: base ?? before } });
     expect(result.status).toBe(0);
     return existsSync(calls) ? readFileSync(calls, "utf8").trim() : "";
   }
@@ -489,7 +490,7 @@ describe("append-only guard (G)", () => {
     const eventPath = join(temporary("starter-carrier-event-"), "event.json");
     writeFileSync(eventPath, JSON.stringify({ repository: { full_name: "openlup/openlup", private: false }, before, after: head }));
     const base = resolveDocumentationBase(root, { env: { GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: "openlup/openlup", GITHUB_EVENT_NAME: "push",
-      GITHUB_EVENT_PATH: eventPath, GITHUB_SHA: head, PATH: process.env.PATH } });
+      GITHUB_EVENT_PATH: eventPath, GITHUB_SHA: head, PATH: processEnv.PATH } });
     expect(base).toMatchObject({ base: before, provenance: "push" });
     expect(() => assertComparisonBase(root, base, () => {})).toThrow("starter_carrier_file_changed");
     expect(() => assertComparisonBase(root, { ...base, base: "f".repeat(40) }, () => {})).toThrow("starter_carrier_base_unreadable");
