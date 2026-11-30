@@ -1,0 +1,533 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { env as processEnv } from "node:process";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { assertStarterCarriersAppendOnly, checkStarterCarrier, checkStarterCarriers, firstSnapshotDifference,
+  snapshotBytesDifference, STARTER_CARRIER_ROOT } from "./starter-carrier.ts";
+import { resolveDocumentationBase } from "../documentation-git.ts";
+import { assertComparisonBase } from "../oss-published-tree-check.ts";
+import { encodeStarterSnapshot, readStarterCarrierSnapshot, starterUpgradeSnapshot } from "./starter-snapshot.ts";
+
+const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const command = join(repository, "scripts/packages/starter-carrier.ts");
+const scratch: string[] = [];
+afterEach(() => { for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true }); });
+const temporary = (prefix: string) => { const path = mkdtempSync(join(tmpdir(), prefix)); scratch.push(path); return path; };
+const put = (root: string, path: string, value: unknown) => {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  writeFileSync(join(root, path), typeof value === "string" || Buffer.isBuffer(value) ? value : `${JSON.stringify(value, null, 2)}\n`);
+};
+const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost",
+  "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+const commit = (cwd: string, message = "fixture") => { git(cwd, "add", "-A"); git(cwd, "commit", "-q", "--allow-empty", "-m", message); return git(cwd, "rev-parse", "HEAD"); };
+const sha256 = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+const sha512 = (bytes: string | Buffer) => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+const run = (args: string[], cwd = repository) => spawnSync(process.execPath, ["--experimental-strip-types", command, ...args], { cwd, encoding: "utf8" });
+
+// ---------------------------------------------------------------------------------------------
+// A source tree with the current extractor and a minimal starter (the released-fixture pattern).
+const setVersion = "0.41.0";
+const realConfig = JSON.parse(readFileSync(join(repository, "config/openlup-packages.json"), "utf8"));
+const published: string[] = realConfig.packages.filter((row: { publish: boolean }) => row.publish).map((row: { name: string }) => row.name);
+
+function sourceTree({ qualification = false } = {}) {
+  const work = temporary("starter-carrier-tree-"), tree = join(work, "tree");
+  mkdirSync(tree);
+  git(tree, "init", "-q", "--initial-branch=main");
+  for (const path of ["examples/neutral-store/extract.mjs", "scripts/packages/pack-manifest-input.ts", "scripts/packages/package-manifest-policy.ts"])
+    put(tree, path, readFileSync(join(repository, path)));
+  put(tree, "config/openlup-packages.json", realConfig);
+  for (const row of realConfig.packages) put(tree, `${row.directory}/package.json`, { name: row.name, version: setVersion });
+  const application: Record<string, unknown> = { name: "fixture-store", version: "0.0.0", private: true,
+    scripts: { test: "node --test" },
+    dependencies: Object.fromEntries(published.map((name) => [name, `file:artifacts/${name.slice(9)}.tgz`])) };
+  const ownership: Record<string, unknown> = { owned: ["copy.txt"],
+    managed: ["package.json", ".gitignore", "README.md", "ownership.json", "starter-release.json", "lib/a.ts", "notes.txt"],
+    generated: ["package-lock.json", ".starter-origin.json", "notes.txt"],
+    sourceOnly: ["README.template.md", "extract.mjs"], sourceMappings: { "README.md": "README.template.md" } };
+  if (qualification) {
+    application.providerQualification = { dependencies: { "fixture-sdk": "1.0.0" } };
+    (application.scripts as Record<string, string>)["provider:qualify"] = "node host/qualify.ts";
+    ownership.providerQualification = { managed: ["host/qualify.ts"] };
+    put(tree, "examples/neutral-store/host/qualify.ts", "export const qualify = true;\n");
+    put(tree, "package-lock.json", { lockfileVersion: 3, packages: { "node_modules/fixture-sdk": sdkEntry } });
+  }
+  put(tree, "examples/neutral-store/package.json", application);
+  put(tree, "examples/neutral-store/ownership.json", ownership);
+  put(tree, "examples/neutral-store/starter-release.json", { kind: "local-candidate" });
+  put(tree, "examples/neutral-store/.gitignore", "node_modules/\npackage-lock.json\n");
+  put(tree, "examples/neutral-store/copy.txt", "fictional owned copy\n");
+  put(tree, "examples/neutral-store/README.template.md", "Fixture application\n");
+  put(tree, "examples/neutral-store/lib/a.ts", "export const a = 1;\n");
+  put(tree, "examples/neutral-store/notes.txt", "generated notes\n");
+  commit(tree);
+  return { work, tree, application, ownership };
+}
+const sdkEntry = { version: "1.0.0", resolved: "https://registry.npmjs.org/fixture-sdk/-/fixture-sdk-1.0.0.tgz", integrity: sha512("fixture-sdk") };
+
+type Tree = ReturnType<typeof sourceTree>;
+/** Released inputs, or candidate packs, bound to the tree's current HEAD; written outside the tree. */
+function inputs(fixture: Tree, { candidate = false, qualified = false } = {}) {
+  const revision = git(fixture.tree, "rev-parse", "HEAD");
+  const directory = join(fixture.work, `inputs-${candidate ? "candidate" : "released"}-${qualified ? "q" : "p"}-${revision.slice(0, 8)}`);
+  const packs = join(directory, "packs");
+  mkdirSync(packs, { recursive: true });
+  const rows = published.map((name) => {
+    const filename = `${name.slice(1).replace("/", "-")}-${setVersion}.tgz`, bytes = `${name} pack`;
+    if (candidate) writeFileSync(join(packs, filename), bytes);
+    return { name, version: setVersion, filename, sha256: sha256(bytes), integrity: sha512(bytes) };
+  });
+  const manifest = candidate ? join(packs, "packages-manifest.json") : join(directory, "manifest.json");
+  writeFileSync(manifest, JSON.stringify({ schemaVersion: 2, commit: revision,
+    packages: candidate ? rows : rows.map(({ name, version, integrity }) => ({ name, version, integrity })) }));
+  const application = structuredClone(fixture.application) as Record<string, Record<string, string>>;
+  delete application.providerQualification;
+  if (fixture.ownership.providerQualification && !qualified) delete application.scripts!["provider:qualify"];
+  application.dependencies = { ...application.dependencies!, ...Object.fromEntries(published.map((name) => [name, setVersion])),
+    ...(qualified ? { "fixture-sdk": "1.0.0" } : {}) };
+  const lock = { name: "fixture-store", version: "0.0.0", lockfileVersion: 3, packages: {
+    "": application,
+    ...Object.fromEntries(rows.map((row) => [`node_modules/${row.name}`, { version: setVersion, integrity: row.integrity,
+      resolved: candidate ? `file:${join(packs, row.filename)}` : `https://registry.npmjs.org/${row.name}/-/${row.name.slice(9)}-${setVersion}.tgz` }])),
+    ...(qualified ? { "node_modules/fixture-sdk": sdkEntry } : {}) } };
+  const lockfile = join(directory, "package-lock.json");
+  writeFileSync(lockfile, `${JSON.stringify(lock, null, 2)}\n`);
+  return { manifest, lockfile, revision };
+}
+function treeSnapshot(fixture: Tree, options: { candidate?: boolean } = {}, extra: string[] = []) {
+  const { manifest, lockfile } = inputs(fixture, options);
+  const out = join(fixture.work, `snapshot-${Math.random().toString(16).slice(2)}.json`);
+  const result = run(["snapshot", "--tree", fixture.tree, "--manifest", manifest, "--lockfile", lockfile,
+    ...(options.candidate ? ["--candidate", manifest] : []), "--out", out, ...extra]);
+  expect(result.stderr).toBe("");
+  expect(result.status).toBe(0);
+  return readFileSync(out, "utf8");
+}
+
+describe("snapshot --tree", () => {
+  it("S1: gives identical bytes for one tree, and --check names a changed managed path", () => {
+    const fixture = sourceTree();
+    const first = treeSnapshot(fixture), second = treeSnapshot(fixture);
+    expect(second).toBe(first);
+    const parsed = JSON.parse(first);
+    expect(Object.keys(parsed)).toEqual(["version", "files"]);
+    expect(parsed.version).toBe(setVersion);
+    expect(Object.keys(parsed.files)).toEqual([".gitignore", "README.md", "lib/a.ts", "ownership.json", "package.json", "starter-release.json"]);
+    expect(parsed.files[".gitignore"]).toBe("node_modules/\n");
+    expect(JSON.parse(parsed.files["package.json"]).dependencies["@openlup/core"]).toBe(setVersion);
+    const committed = join(fixture.work, "committed.json");
+    writeFileSync(committed, first);
+    put(fixture.tree, "examples/neutral-store/lib/a.ts", "export const a = 2;\n");
+    commit(fixture.tree);
+    const changed = treeSnapshot(fixture);
+    expect(changed).not.toBe(first);
+    const { manifest, lockfile } = inputs(fixture);
+    const check = run(["snapshot", "--tree", fixture.tree, "--manifest", manifest, "--lockfile", lockfile, "--check", committed]);
+    expect(check.status).toBe(1);
+    expect(check.stderr).toContain("starter_snapshot_differs: lib/a.ts");
+    const same = run(["snapshot", "--tree", fixture.tree, "--manifest", manifest, "--lockfile", lockfile, "--check", committed.replace("committed", "missing")]);
+    expect(same.status).toBe(1);
+  });
+
+  it("S2: an owned file or a generated managed path does not change the snapshot", () => {
+    const fixture = sourceTree(), before = treeSnapshot(fixture);
+    put(fixture.tree, "examples/neutral-store/copy.txt", "adopter copy\n");
+    put(fixture.tree, "examples/neutral-store/notes.txt", "other generated notes\n");
+    commit(fixture.tree);
+    expect(treeSnapshot(fixture)).toBe(before);
+  });
+
+  it("S3: candidate and released extraction give equal snapshots; provider qualification would differ", () => {
+    const fixture = sourceTree({ qualification: true });
+    const released = treeSnapshot(fixture), candidate = treeSnapshot(fixture, { candidate: true });
+    expect(candidate).toBe(released);
+    expect(Object.keys(JSON.parse(released).files)).not.toContain("host/qualify.ts");
+    // Negative control: the opt-in candidate-only qualification changes managed bytes, so the command never passes it.
+    const { manifest, lockfile, revision } = inputs(fixture, { candidate: true, qualified: true });
+    const target = join(fixture.work, "qualified");
+    execFileSync(process.execPath, [join(fixture.tree, "examples/neutral-store/extract.mjs"), target, "--source", join(fixture.tree, "examples/neutral-store"),
+      "--mode", "candidate", "--set-version", setVersion, "--source-revision", revision, "--manifest", manifest, "--lockfile", lockfile,
+      "--provider-qualification", "enabled"], { cwd: fixture.work, stdio: "pipe" });
+    const qualified = encodeStarterSnapshot(readStarterCarrierSnapshot(target, setVersion));
+    expect(qualified).not.toBe(released);
+    expect(Object.keys(JSON.parse(qualified).files)).toContain("host/qualify.ts");
+    expect(JSON.parse(JSON.parse(qualified).files["package.json"]).scripts["provider:qualify"]).toBeDefined();
+    expect(run(["snapshot", "--tree", fixture.tree, "--manifest", manifest, "--lockfile", lockfile, "--candidate", manifest,
+      "--provider-qualification", "enabled", "--out", join(fixture.work, "never.json")]).stderr).toContain("starter_snapshot_arguments_invalid");
+  });
+
+  it("S4: a managed file with invalid UTF-8 refuses with its path", () => {
+    const fixture = sourceTree();
+    put(fixture.tree, "examples/neutral-store/lib/a.ts", Buffer.from([0x2f, 0x2f, 0x20, 0xff, 0xfe, 0x0a]));
+    commit(fixture.tree);
+    const { manifest, lockfile } = inputs(fixture);
+    const result = run(["snapshot", "--tree", fixture.tree, "--manifest", manifest, "--lockfile", lockfile, "--out", join(fixture.work, "x.json")]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("starter_snapshot_not_utf8: lib/a.ts");
+    expect(existsSync(join(fixture.work, "x.json"))).toBe(false);
+  });
+
+  it("S5: --out refuses an existing file with different bytes and accepts identical bytes", () => {
+    const fixture = sourceTree(), bytes = treeSnapshot(fixture);
+    const { manifest, lockfile } = inputs(fixture);
+    const out = join(fixture.work, "existing.json");
+    writeFileSync(out, bytes);
+    expect(run(["snapshot", "--tree", fixture.tree, "--manifest", manifest, "--lockfile", lockfile, "--out", out]).status).toBe(0);
+    writeFileSync(out, `${bytes} `);
+    const refused = run(["snapshot", "--tree", fixture.tree, "--manifest", manifest, "--lockfile", lockfile, "--out", out]);
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("starter_snapshot_out_exists");
+    expect(readFileSync(out, "utf8")).toBe(`${bytes} `);
+  });
+
+  it("S5: --out and --check compare bytes, so an invalid byte in place of a literal U+FFFD refuses", () => {
+    const fixture = sourceTree();
+    put(fixture.tree, "examples/neutral-store/lib/a.ts", "export const a = \"\uFFFD\";\n");
+    commit(fixture.tree);
+    const bytes = Buffer.from(treeSnapshot(fixture), "utf8"), replacement = Buffer.from("\uFFFD", "utf8");
+    const at = bytes.indexOf(replacement);
+    expect(at).toBeGreaterThan(-1);
+    const planted = Buffer.concat([bytes.subarray(0, at), Buffer.from([0xff]), bytes.subarray(at + replacement.length)]);
+    expect(planted.toString("utf8")).toBe(bytes.toString("utf8"));
+    const { manifest, lockfile } = inputs(fixture);
+    const out = join(fixture.work, "planted.json");
+    writeFileSync(out, planted);
+    const refused = run(["snapshot", "--tree", fixture.tree, "--manifest", manifest, "--lockfile", lockfile, "--out", out]);
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("starter_snapshot_out_exists");
+    expect(readFileSync(out).equals(planted)).toBe(true);
+    const check = run(["snapshot", "--tree", fixture.tree, "--manifest", manifest, "--lockfile", lockfile, "--check", out]);
+    expect(check.status).toBe(1);
+    expect(check.stderr).toContain("starter_snapshot_differs: encoding");
+  });
+
+  it("a managed path named __proto__ round-trips as an ordinary file and is checked", () => {
+    const store = temporary("starter-carrier-proto-");
+    const ownership = { owned: [], managed: ["__proto__", "lib/a.ts", "ownership.json"], generated: [] };
+    put(store, "ownership.json", `${JSON.stringify(ownership)}\n`);
+    put(store, "__proto__", "prototype-named file\n");
+    put(store, "lib/a.ts", "a\n");
+    const snapshot = readStarterCarrierSnapshot(store, "1.2.0");
+    expect(Object.keys(snapshot.files)).toEqual(["__proto__", "lib/a.ts", "ownership.json"]);
+    expect(Object.getOwnPropertyDescriptor(snapshot.files, "__proto__")?.value).toBe("prototype-named file\n");
+    const encoded = encodeStarterSnapshot(snapshot);
+    expect(Object.keys(JSON.parse(encoded).files)).toEqual(["__proto__", "lib/a.ts", "ownership.json"]);
+    const root = carrierRoot(within("openlup-core-v1.2.0", { "snapshot.json": encoded }));
+    expect(() => checkStarterCarrier(root, "openlup-core-v1.2.0")).not.toThrow();
+    expect(firstSnapshotDifference(encoded, encoded.replace("prototype-named file", "changed file"))).toBe("__proto__");
+    const missing = carrierRoot(within("openlup-core-v1.2.0", { "snapshot.json": encodeStarterSnapshot({ version: "1.2.0",
+      files: Object.fromEntries(Object.entries(snapshot.files).filter(([path]) => path !== "__proto__")) }) }));
+    expect(() => checkStarterCarrier(missing, "openlup-core-v1.2.0")).toThrow("starter_carrier_snapshot_incomplete");
+  });
+
+  it("S7: refuses a dirty tree; core.autocrlf=true gives the bytes of false", () => {
+    const fixture = sourceTree(), lf = treeSnapshot(fixture);
+    git(fixture.tree, "config", "core.autocrlf", "true");
+    expect(treeSnapshot(fixture)).toBe(lf);
+    // Negative control: without the pinned setting the archive itself carries CRLF bytes.
+    expect(execFileSync("git", ["archive", "HEAD", "examples/neutral-store/lib/a.ts"], { cwd: fixture.tree }).includes(Buffer.from("\r\n"))).toBe(true);
+    put(fixture.tree, "examples/neutral-store/untracked.txt", "dirty\n");
+    const { manifest, lockfile } = inputs(fixture);
+    const dirty = run(["snapshot", "--tree", fixture.tree, "--manifest", manifest, "--lockfile", lockfile, "--out", join(fixture.work, "d.json")]);
+    expect(dirty.status).toBe(1);
+    expect(dirty.stderr).toContain("starter_snapshot_tree_dirty");
+  });
+
+  it("keeps the harness upgrade snapshot value, schema included, beside the carrier encoding", () => {
+    const fixture = sourceTree(), { manifest, lockfile, revision } = inputs(fixture), target = join(fixture.work, "app");
+    execFileSync(process.execPath, [join(fixture.tree, "examples/neutral-store/extract.mjs"), target, "--source", join(fixture.tree, "examples/neutral-store"),
+      "--mode", "released", "--set-version", setVersion, "--source-revision", revision, "--manifest", manifest, "--lockfile", lockfile], { cwd: fixture.work, stdio: "pipe" });
+    const harness = starterUpgradeSnapshot(target, setVersion), carrier = readStarterCarrierSnapshot(target, setVersion);
+    expect(harness.schema).toEqual({ min: 0, max: 0 });
+    expect(harness.files).toEqual(carrier.files);
+    expect(Object.keys(carrier)).toEqual(["version", "files"]);
+  });
+
+  it("refuses unknown arguments and a missing input before extraction", () => {
+    expect(run(["snapshot", "--tree", ".", "--out", "x"]).stderr).toContain("starter_snapshot_arguments_invalid");
+    expect(run(["snapshot", "--tag", "openlup-core-v1.4.0", "--tree", ".", "--out", "x"]).stderr).toContain("starter_snapshot_arguments_invalid");
+    expect(run(["snapshot", "--tag", "v1.4.0", "--out", "x"]).stderr).toContain("starter_snapshot_tag_invalid");
+    expect(run(["unknown"]).status).toBe(2);
+  });
+});
+
+describe("H1 comparison", () => {
+  it("names the first differing path, or version, and refuses a one-byte edit", () => {
+    const expected = encodeStarterSnapshot({ version: "1.0.0", files: { a: "x", b: "y" } });
+    expect(firstSnapshotDifference(expected, expected)).toBeUndefined();
+    expect(firstSnapshotDifference(expected, expected.replace("\"y\"", "\"z\""))).toBe("b");
+    expect(firstSnapshotDifference(expected, expected.replace("1.0.0", "1.0.1"))).toBe("version");
+    expect(firstSnapshotDifference(expected, `${expected} `)).toBe("encoding");
+    expect(snapshotBytesDifference(Buffer.from(expected), expected)).toBeUndefined();
+    expect(snapshotBytesDifference(Buffer.concat([Buffer.from(expected), Buffer.from([0xff])]), expected)).toBe("encoding");
+  });
+
+  // The hosted step is a shell script; run it with GitHub's bash flags and a recording node stub.
+  const workflowPath = ".github/workflows/published-tree-ci.yml";
+  function h1Step(workflow = readFileSync(join(repository, workflowPath), "utf8")) {
+    const start = workflow.indexOf("      - name: Regenerate committed starter snapshots from their tags\n");
+    expect(start).toBeGreaterThan(-1);
+    const block = workflow.slice(start), end = block.slice(1).search(/\n {6}- |\n {2}\S/u);
+    const lines = (end < 0 ? block : block.slice(0, end + 1)).split("\n");
+    const env = lines.find((line) => line.startsWith("          CARRIER_BASE_COMMIT: ")) ?? "";
+    const runAt = lines.findIndex((line) => line.startsWith("        run: "));
+    expect(runAt).toBeGreaterThan(-1);
+    const script = lines[runAt] === "        run: |"
+      ? lines.slice(runAt + 1).filter((line) => line === "" || line.startsWith("          ")).map((line) => line.slice(10)).join("\n")
+      : lines[runAt]!.slice("        run: ".length);
+    return { env, script };
+  }
+  function runStep(script: string, change: ((root: string) => void) | null, base?: string) {
+    const root = temporary("starter-carrier-h1-"), bin = temporary("starter-carrier-h1-bin-"), calls = join(bin, "calls");
+    git(root, "init", "-q", "--initial-branch=main");
+    for (const path of [`${STARTER_CARRIER_ROOT}/openlup-core-v1.2.0/snapshot.json`, "scripts/packages/starter-carrier.ts",
+      "scripts/packages/starter-snapshot.ts", workflowPath, "README.md"]) put(root, path, "before\n");
+    const before = commit(root, "base");
+    change?.(root);
+    commit(root, "head");
+    writeFileSync(join(bin, "node"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${calls}"\n`, { mode: 0o755 });
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+      { cwd: root, encoding: "utf8", env: { PATH: `${bin}:${processEnv.PATH}`, CARRIER_BASE_COMMIT: base ?? before } });
+    expect(result.status).toBe(0);
+    return existsSync(calls) ? readFileSync(calls, "utf8").trim() : "";
+  }
+  const verify = "--experimental-strip-types scripts/packages/starter-carrier.ts verify-committed";
+  it("H1: the hosted step regenerates on carrier, tooling or workflow changes and on an unknown base", () => {
+    const { env, script } = h1Step();
+    for (const expression of ["github.event.pull_request.base.sha", "github.event.merge_group.base_sha", "github.event.before"]) expect(env).toContain(expression);
+    for (const path of [`${STARTER_CARRIER_ROOT}/openlup-core-v1.2.0/snapshot.json`, `${STARTER_CARRIER_ROOT}/openlup-core-v1.3.0/snapshot.json`,
+      "scripts/packages/starter-carrier.ts", "scripts/packages/starter-snapshot.ts", workflowPath])
+      expect(runStep(script, (root) => put(root, path, "after\n")), path).toBe(verify);
+    expect(runStep(script, (root) => put(root, "README.md", "after\n"))).toBe("");
+    for (const base of ["f".repeat(40), ""]) expect(runStep(script, null, base), `base ${JSON.stringify(base)}`).toBe(verify);
+    // Negative control: a step that only reports never regenerates, so this harness refuses it.
+    const echoed = h1Step(readFileSync(join(repository, workflowPath), "utf8")
+      .replace("node --experimental-strip-types scripts/packages/starter-carrier.ts verify-committed", "echo verify-committed")).script;
+    expect(runStep(echoed, (root) => put(root, "scripts/packages/starter-carrier.ts", "after\n"))).toBe("");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// T3: carrier directory × content → check verdict, on a synthetic repository root.
+const carrierOwnership = { owned: ["copy.txt"], managed: ["ownership.json", "lib/a.ts"], generated: ["package-lock.json"] };
+const validSnapshot = (version = "1.2.0", files: Record<string, string> = { "lib/a.ts": "a\n", "ownership.json": `${JSON.stringify(carrierOwnership)}\n` }) =>
+  encodeStarterSnapshot({ version, files });
+function carrierRoot(entries: Record<string, string> = {}, listed?: string[]) {
+  const root = temporary("starter-carrier-root-");
+  put(root, "packages/core/package.json", { name: "@openlup/core", version: "1.4.0" });
+  const names = Object.keys(entries);
+  put(root, "examples/neutral-store/ownership.json", { sourceOnly: ["extract.mjs", ...(listed ?? names.map((path) => `release-inputs/${path}`))] });
+  for (const [path, contents] of Object.entries(entries)) put(root, `${STARTER_CARRIER_ROOT}/${path}`, contents);
+  mkdirSync(join(root, STARTER_CARRIER_ROOT), { recursive: true });
+  return root;
+}
+const pair = { "manifest.json": "{}\n", "package-lock.json": "{}\n" };
+const within = (name: string, files: Record<string, string>) => Object.fromEntries(Object.entries(files).map(([file, bytes]) => [`${name}/${file}`, bytes]));
+
+describe("check (T3)", () => {
+  it("admits a snapshot-only directory and a directory with snapshot and pair", () => {
+    const root = carrierRoot({ ...within("openlup-core-v1.2.0", { "snapshot.json": validSnapshot() }),
+      ...within("openlup-core-v1.3.0", { "snapshot.json": validSnapshot("1.3.0"), ...pair }) });
+    expect(checkStarterCarriers(root)).toEqual(["openlup-core-v1.2.0", "openlup-core-v1.3.0"]);
+    expect(run(["check", join(root, STARTER_CARRIER_ROOT, "openlup-core-v1.3.0")], root).status).toBe(0);
+  });
+  const refusals: Array<[string, string, () => string, string]> = [
+    ["C1", "starter_carrier_name_invalid", () => carrierRoot(within("openlup-core-1.2.0", { "snapshot.json": validSnapshot() })), "openlup-core-1.2.0"],
+    ["C2", "starter_carrier_version_unreleased", () => carrierRoot(within("openlup-core-v1.5.0", { "snapshot.json": validSnapshot("1.5.0") })), "openlup-core-v1.5.0"],
+    ["C3", "starter_carrier_snapshot_missing", () => carrierRoot(within("openlup-core-v1.2.0", pair)), "openlup-core-v1.2.0"],
+    ["C4", "starter_carrier_pair_incomplete", () => carrierRoot(within("openlup-core-v1.2.0", { "snapshot.json": validSnapshot(), "manifest.json": "{}\n" })), "openlup-core-v1.2.0"],
+    ["C5", "starter_carrier_file_extra", () => carrierRoot(within("openlup-core-v1.2.0", { "snapshot.json": validSnapshot(), "notes.md": "x\n" })), "openlup-core-v1.2.0"],
+    ["C6", "starter_carrier_entry_invalid", () => {
+      const root = carrierRoot(within("openlup-core-v1.2.0", { "snapshot.json": validSnapshot() }));
+      mkdirSync(join(root, STARTER_CARRIER_ROOT, "openlup-core-v1.2.0/nested"));
+      return root;
+    }, "openlup-core-v1.2.0"],
+    ["C7", "starter_carrier_snapshot_unparseable", () => carrierRoot(within("openlup-core-v1.2.0", { "snapshot.json": "{\"version\": \"1.2.0\",\n" })), "openlup-core-v1.2.0"],
+    ["C8", "starter_carrier_snapshot_encoding", () => carrierRoot(within("openlup-core-v1.2.0", { "snapshot.json": JSON.stringify(JSON.parse(validSnapshot())) })), "openlup-core-v1.2.0"],
+    ["C9", "starter_carrier_snapshot_keys", () => carrierRoot(within("openlup-core-v1.2.0", {
+      "snapshot.json": `${JSON.stringify({ version: "1.2.0", schema: { min: 0, max: 0 }, files: JSON.parse(validSnapshot()).files }, null, 2)}\n` })), "openlup-core-v1.2.0"],
+    ["C10", "starter_carrier_version_mismatch", () => carrierRoot(within("openlup-core-v1.2.0", { "snapshot.json": validSnapshot("1.1.0") })), "openlup-core-v1.2.0"],
+    ["C11", "starter_carrier_snapshot_invalid", () => carrierRoot(within("openlup-core-v1.2.0", {
+      "snapshot.json": `${JSON.stringify({ version: "1.2.0", files: { "ownership.json": "{}", "lib/a.ts": "a" } }, null, 2)}\n` })), "openlup-core-v1.2.0"],
+    ["C12", "starter_carrier_ownership_missing", () => carrierRoot(within("openlup-core-v1.2.0", { "snapshot.json": validSnapshot("1.2.0", { "lib/a.ts": "a\n" }) })), "openlup-core-v1.2.0"],
+    ["C13", "starter_carrier_snapshot_incomplete", () => carrierRoot(within("openlup-core-v1.2.0", {
+      "snapshot.json": validSnapshot("1.2.0", { "ownership.json": `${JSON.stringify(carrierOwnership)}\n` }) })), "openlup-core-v1.2.0"],
+    ["C14", "starter_carrier_unlisted", () => carrierRoot(within("openlup-core-v1.2.0", { "snapshot.json": validSnapshot(), ...pair }),
+      ["release-inputs/openlup-core-v1.2.0/snapshot.json", "release-inputs/openlup-core-v1.2.0/manifest.json"]), "openlup-core-v1.2.0"],
+    ["C15", "starter_carrier_entry_invalid", () => {
+      const root = carrierRoot(within("openlup-core-v1.2.0", { "snapshot.json": validSnapshot(), "manifest.json": "{}\n" }));
+      symlinkSync("manifest.json", join(root, STARTER_CARRIER_ROOT, "openlup-core-v1.2.0/package-lock.json"));
+      return root;
+    }, "openlup-core-v1.2.0"],
+  ];
+  for (const [id, code, plant, name] of refusals) {
+    it(`${id}: refuses with ${code}`, () => {
+      const root = plant();
+      expect(() => checkStarterCarrier(root, name)).toThrow(code);
+      expect(() => checkStarterCarriers(root)).toThrow(code);
+      const cli = run(["check", join(root, STARTER_CARRIER_ROOT, name)], root);
+      expect(cli.status).toBe(1);
+      for (const part of [code, "observed:", "cause:", "fix:", "recheck:"]) expect(cli.stderr).toContain(part);
+    });
+  }
+  it("C11: also refuses non-string content and a non-ASCII path", () => {
+    const content = carrierRoot(within("openlup-core-v1.2.0", {
+      "snapshot.json": `${JSON.stringify({ version: "1.2.0", files: { "lib/a.ts": 1, "ownership.json": `${JSON.stringify(carrierOwnership)}\n` } }, null, 2)}\n` }));
+    expect(() => checkStarterCarrier(content, "openlup-core-v1.2.0")).toThrow("starter_carrier_snapshot_invalid");
+    const path = carrierRoot(within("openlup-core-v1.2.0", { "snapshot.json": validSnapshot("1.2.0", { "lib/ä.ts": "a", "ownership.json": "{}" }) }));
+    expect(() => checkStarterCarrier(path, "openlup-core-v1.2.0")).toThrow("starter_carrier_snapshot_invalid");
+  });
+  it("C7: also refuses a snapshot that is not valid UTF-8", () => {
+    const root = carrierRoot(within("openlup-core-v1.2.0", { "snapshot.json": validSnapshot() }));
+    writeFileSync(join(root, STARTER_CARRIER_ROOT, "openlup-core-v1.2.0/snapshot.json"), Buffer.concat([Buffer.from(validSnapshot()), Buffer.from([0xff])]));
+    expect(() => checkStarterCarrier(root, "openlup-core-v1.2.0")).toThrow("starter_carrier_snapshot_unparseable");
+  });
+  it("C8: also refuses duplicate keys", () => {
+    const duplicate = validSnapshot().replace("\"version\": \"1.2.0\",", "\"version\": \"1.2.0\",\n  \"version\": \"1.2.0\",");
+    const root = carrierRoot(within("openlup-core-v1.2.0", { "snapshot.json": duplicate }));
+    expect(() => checkStarterCarrier(root, "openlup-core-v1.2.0")).toThrow("starter_carrier_snapshot_encoding");
+  });
+  it("C15: refuses an unreadable pair file", () => {
+    const root = carrierRoot(within("openlup-core-v1.2.0", { "snapshot.json": validSnapshot(), ...pair }));
+    const lock = join(root, STARTER_CARRIER_ROOT, "openlup-core-v1.2.0/package-lock.json");
+    chmodSync(lock, 0o000);
+    try {
+      if (process.getuid?.() === 0) return;
+      expect(() => checkStarterCarrier(root, "openlup-core-v1.2.0")).toThrow("starter_carrier_entry_invalid");
+    } finally { chmodSync(lock, 0o644); }
+  });
+  it("C16: refuses a non-directory entry in release-inputs", () => {
+    const root = carrierRoot(within("openlup-core-v1.2.0", { "snapshot.json": validSnapshot() }));
+    writeFileSync(join(root, STARTER_CARRIER_ROOT, "README.md"), "x\n");
+    expect(() => checkStarterCarriers(root)).toThrow("starter_carrier_entry_invalid");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// G: base × head under release-inputs/ → append-only guard verdict, on temporary Git repositories.
+function guard(base: Record<string, string> | null, change: (root: string) => void) {
+  const root = temporary("starter-carrier-guard-");
+  git(root, "init", "-q", "--initial-branch=main");
+  put(root, "README.md", "fixture\n");
+  for (const [path, bytes] of Object.entries(base ?? {})) put(root, `${STARTER_CARRIER_ROOT}/${path}`, bytes);
+  const before = commit(root, "base");
+  change(root);
+  const after = commit(root, "head");
+  return () => assertStarterCarriersAppendOnly(root, before, after);
+}
+const inRoot = (root: string, path: string) => join(root, STARTER_CARRIER_ROOT, path);
+const snapshotOnly = within("openlup-core-v1.2.0", { "snapshot.json": validSnapshot() });
+const pairOnly = within("openlup-core-v0.43.0", pair);
+
+describe("append-only guard (G)", () => {
+  it("G1: refuses changed bytes", () => {
+    expect(guard(snapshotOnly, (root) => writeFileSync(inRoot(root, "openlup-core-v1.2.0/snapshot.json"), validSnapshot("1.2.0", { "a.ts": "b" }))))
+      .toThrow("starter_carrier_file_changed");
+  });
+  it("G2: refuses a mode change", () => {
+    expect(guard(snapshotOnly, (root) => chmodSync(inRoot(root, "openlup-core-v1.2.0/snapshot.json"), 0o755))).toThrow("starter_carrier_file_changed");
+  });
+  it("G3: refuses a deleted file, a deleted directory and a renamed directory", () => {
+    expect(guard({ ...snapshotOnly, ...within("openlup-core-v1.2.0", pair) }, (root) => rmSync(inRoot(root, "openlup-core-v1.2.0/manifest.json"))))
+      .toThrow("starter_carrier_file_deleted");
+    expect(guard(snapshotOnly, (root) => rmSync(inRoot(root, "openlup-core-v1.2.0"), { recursive: true }))).toThrow("starter_carrier_file_deleted");
+    expect(guard(snapshotOnly, (root) => git(root, "mv", inRoot(root, "openlup-core-v1.2.0"), inRoot(root, "openlup-core-v1.2.1"))))
+      .toThrow("starter_carrier_file_deleted");
+  });
+  it("G4: allows adding the pair together to a directory that holds neither", () => {
+    expect(guard(snapshotOnly, (root) => { for (const [file, bytes] of Object.entries(pair)) writeFileSync(inRoot(root, `openlup-core-v1.2.0/${file}`), bytes); })())
+      .toEqual(expect.arrayContaining([expect.stringContaining("openlup-core-v1.2.0/manifest.json")]));
+  });
+  it("G5: refuses adding only one of the pair", () => {
+    expect(guard(snapshotOnly, (root) => writeFileSync(inRoot(root, "openlup-core-v1.2.0/manifest.json"), "{}\n"))).toThrow("starter_carrier_pair_incomplete");
+    expect(guard(snapshotOnly, (root) => writeFileSync(inRoot(root, "openlup-core-v1.2.0/package-lock.json"), "{}\n"))).toThrow("starter_carrier_pair_incomplete");
+  });
+  it("G6: allows adding snapshot.json to a directory that holds none", () => {
+    expect(() => guard(pairOnly, (root) => writeFileSync(inRoot(root, "openlup-core-v0.43.0/snapshot.json"), validSnapshot("0.43.0")))()).not.toThrow();
+  });
+  it("G7: refuses any other added file, and a replaced snapshot or pair as a change", () => {
+    expect(guard(snapshotOnly, (root) => writeFileSync(inRoot(root, "openlup-core-v1.2.0/notes.md"), "x\n"))).toThrow("starter_carrier_file_added");
+    expect(guard({ ...snapshotOnly, ...within("openlup-core-v1.2.0", pair) },
+      (root) => writeFileSync(inRoot(root, "openlup-core-v1.2.0/snapshot.json"), validSnapshot("1.2.0", { "x": "y" })))).toThrow("starter_carrier_file_changed");
+    expect(guard({ ...snapshotOnly, ...within("openlup-core-v1.2.0", pair) },
+      (root) => writeFileSync(inRoot(root, "openlup-core-v1.2.0/package-lock.json"), "[]\n"))).toThrow("starter_carrier_file_changed");
+    expect(guard({ ...within("openlup-core-v1.2.0", { "manifest.json": "{}\n" }) },
+      (root) => writeFileSync(inRoot(root, "openlup-core-v1.2.0/package-lock.json"), "{}\n"))).toThrow("starter_carrier_file_added");
+  });
+  it("G8: a new directory is additions under the same rule", () => {
+    expect(() => guard(snapshotOnly, (root) => put(root, `${STARTER_CARRIER_ROOT}/openlup-core-v1.3.0/snapshot.json`, validSnapshot("1.3.0")))()).not.toThrow();
+    expect(() => guard(snapshotOnly, (root) => { for (const [file, bytes] of Object.entries({ "snapshot.json": validSnapshot("1.3.0"), ...pair }))
+      put(root, `${STARTER_CARRIER_ROOT}/openlup-core-v1.3.0/${file}`, bytes); })()).not.toThrow();
+    expect(guard(snapshotOnly, (root) => put(root, `${STARTER_CARRIER_ROOT}/openlup-core-v1.3.0/manifest.json`, "{}\n"))).toThrow("starter_carrier_pair_incomplete");
+    expect(guard(snapshotOnly, (root) => put(root, `${STARTER_CARRIER_ROOT}/openlup-core-v1.3.0/extra.txt`, "x\n"))).toThrow("starter_carrier_file_added");
+    expect(guard(snapshotOnly, (root) => put(root, `${STARTER_CARRIER_ROOT}/openlup-core-v1.3.0/nested/snapshot.json`, "x\n"))).toThrow("starter_carrier_file_added");
+  });
+  it("G9: no release-inputs at the base admits the additions", () => {
+    expect(() => guard(null, (root) => put(root, `${STARTER_CARRIER_ROOT}/openlup-core-v1.3.0/snapshot.json`, validSnapshot("1.3.0")))()).not.toThrow();
+  });
+  it("G10: allows an unchanged carrier tree", () => {
+    expect(guard(snapshotOnly, (root) => put(root, "README.md", "changed elsewhere\n"))()).toEqual([]);
+  });
+  it("G11: refuses an unreadable base (fail closed)", () => {
+    const root = temporary("starter-carrier-guard-");
+    git(root, "init", "-q", "--initial-branch=main");
+    put(root, "README.md", "x\n");
+    const head = commit(root);
+    expect(() => assertStarterCarriersAppendOnly(root, "0".repeat(40), head)).toThrow("starter_carrier_base_unreadable");
+  });
+  it("G13: a push compares carriers with its pre-push commit and refuses a whitespace-only change", () => {
+    const root = temporary("starter-carrier-push-");
+    git(root, "init", "-q", "--initial-branch=main");
+    put(root, `${STARTER_CARRIER_ROOT}/openlup-core-v0.43.0/manifest.json`, "{}\n");
+    put(root, `${STARTER_CARRIER_ROOT}/openlup-core-v0.43.0/package-lock.json`, "{}\n");
+    const before = commit(root, "base");
+    put(root, `${STARTER_CARRIER_ROOT}/openlup-core-v0.43.0/manifest.json`, "{ }\n");
+    const head = commit(root, "head");
+    const eventPath = join(temporary("starter-carrier-event-"), "event.json");
+    writeFileSync(eventPath, JSON.stringify({ repository: { full_name: "openlup/openlup", private: false }, before, after: head }));
+    const base = resolveDocumentationBase(root, { env: { GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: "openlup/openlup", GITHUB_EVENT_NAME: "push",
+      GITHUB_EVENT_PATH: eventPath, GITHUB_SHA: head, PATH: processEnv.PATH } });
+    expect(base).toMatchObject({ base: before, provenance: "push" });
+    expect(() => assertComparisonBase(root, base, () => {})).toThrow("starter_carrier_file_changed");
+    expect(() => assertComparisonBase(root, { ...base, base: "f".repeat(40) }, () => {})).toThrow("starter_carrier_base_unreadable");
+  });
+  it("G14: a base equal to HEAD still runs the carrier guard before any early return", () => {
+    const root = temporary("starter-carrier-head-base-");
+    git(root, "init", "-q", "--initial-branch=main");
+    put(root, `${STARTER_CARRIER_ROOT}/openlup-core-v0.43.0/manifest.json`, "{}\n");
+    put(root, `${STARTER_CARRIER_ROOT}/openlup-core-v0.43.0/package-lock.json`, "{}\n");
+    const head = commit(root, "head");
+    const lines: string[] = [];
+    assertComparisonBase(root, { base: head, head, provenance: "explicit" }, (line) => lines.push(line));
+    expect(lines).toContain(`- append-only starter carriers: ${head}..${head}`);
+  });
+  it("G12: this change's carriers are allowed over the base that held only the 0.43.0 pair", () => {
+    const current = join(repository, STARTER_CARRIER_ROOT);
+    const files = Object.fromEntries(readdirSync(current).flatMap((name) => readdirSync(join(current, name))
+      .map((file) => [`${name}/${file}`, readFileSync(join(current, name, file), "utf8")])));
+    const base = Object.fromEntries(Object.entries(files).filter(([path]) => /^openlup-core-v0\.43\.0\/(?:manifest|package-lock)\.json$/u.test(path)));
+    expect(Object.keys(base)).toHaveLength(2);
+    expect(() => guard(base, (root) => { for (const [path, bytes] of Object.entries(files)) put(root, `${STARTER_CARRIER_ROOT}/${path}`, bytes); })()).not.toThrow();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+describe("committed carriers (B1)", () => {
+  it("every directory under release-inputs passes check, and a planted invalid file fails", () => {
+    const names = checkStarterCarriers(repository);
+    expect(names).toEqual(readdirSync(join(repository, STARTER_CARRIER_ROOT)).sort());
+    expect(names.length).toBeGreaterThanOrEqual(5);
+    for (const name of names) expect(existsSync(join(repository, STARTER_CARRIER_ROOT, name, "snapshot.json"))).toBe(true);
+    const copy = temporary("starter-carrier-b1-");
+    for (const path of ["packages/core/package.json", "examples/neutral-store/ownership.json"]) put(copy, path, readFileSync(join(repository, path)));
+    cpSync(join(repository, STARTER_CARRIER_ROOT), join(copy, STARTER_CARRIER_ROOT), { recursive: true });
+    expect(checkStarterCarriers(copy)).toEqual(names);
+    const planted = join(copy, STARTER_CARRIER_ROOT, names[0]!, "snapshot.json");
+    writeFileSync(planted, readFileSync(planted, "utf8").replace("\n}\n", "}\n"));
+    expect(() => checkStarterCarriers(copy)).toThrow("starter_carrier_snapshot_encoding");
+  });
+});

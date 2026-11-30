@@ -8,8 +8,11 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { AppUpgradePlan, AppVerificationFinding } from "@openlup/platform/lifecycle";
 import { isolatedConsumerEnv } from "./pack-manifest-input.ts";
+import { starterUpgradeSnapshot } from "./starter-snapshot.ts";
 import type { StoreConfig } from "../../examples/neutral-store/shared/config.ts";
 import { catalogueUpgradeFixture } from "../../examples/neutral-store/test/catalogue-upgrade-fixture.ts";
+
+export { starterUpgradeSnapshot } from "./starter-snapshot.ts";
 
 // Immutable published artifacts, independently read from the public registry.
 // Availability failure refuses proof; no current workspace substitutes for them.
@@ -72,15 +75,6 @@ export function previousPublishedSet(target: string, tags: string, versions: str
   const previous = candidates.filter(version => stable.test(version) && compare(version, target) < 0 && versions.every(list => list.includes(version))).sort(compare).at(-1);
   assert(previous, "upgrade_pair_previous_unavailable");
   return previous;
-}
-
-/** Source-mapped extraction has already materialized these managed paths. */
-export function starterUpgradeSnapshot(directory: string, version: string) {
-  const ownership = JSON.parse(readFileSync(join(directory, "ownership.json"), "utf8"));
-  const files = Object.fromEntries(ownership.managed.filter((path: string) => !ownership.generated.includes(path)).sort()
-    .map((path: string) => { assert(!ownership.owned.includes(path), "upgrade_snapshot_ownership_overlap"); return [path, readFileSync(join(directory, path), "utf8")]; }));
-  // A harness-only ordinal: neither snapshot admission nor this proof observes SQL.
-  return { version, schema: { min: 0, max: 0 }, files: files as Record<string, string> };
 }
 
 /** Optional rule templates are offered by extraction. An upgrade preserves the existing draft validator. */
