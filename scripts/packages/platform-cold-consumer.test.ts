@@ -1594,10 +1594,11 @@ try{await runtime.startRuntime(input);}catch(error){if(!(error instanceof Expire
 process.stdout.write(JSON.stringify({unmarked,payment,marked:events,refusal}));
 `));
  const source='11111111-1111-4111-8111-111111111111',replacement='22222222-2222-4222-8222-222222222222';
- const locked=[['order',source],['order',replacement],['marker',source,replacement]];
- expect(result).toEqual({unmarked:[...locked,'intent-lock','verify','read','register','items','reserve','intent','start'],
+ const locked=[['order',source],['order',replacement],'intent-lock','verify'];
+ const marker=['marker',source,replacement];
+ expect(result).toEqual({unmarked:[...locked,'read',marker,'register','items','reserve','intent','start'],
   payment:{idempotencyKey:'recovery-key:payment-execution',settlementIntentId:'intent-id',orderId:replacement,
-   clientId:'33333333-3333-4333-8333-333333333333'},marked:locked,refusal:'unavailable'});
+   clientId:'33333333-3333-4333-8333-333333333333'},marked:[...locked,marker],refusal:'unavailable'});
 });
 
 it('executes the installed atomic guidance port and validation-only composition without database peers', () => {

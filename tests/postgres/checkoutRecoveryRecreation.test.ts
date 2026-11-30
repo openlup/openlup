@@ -517,6 +517,25 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
   const f=await subject(),s=service(f,{fail:true});await expect(recreate(f,s)).rejects.toMatchObject({reason:'execution_failed'});
   const [child]=await children(f.id);expect(child.status).toBe('cancelled');
   expect((await env.owner.query('SELECT status FROM public.fulfillment_inventory_reservations WHERE purchase_order_id=$1',[child.id])).rows).toEqual([]);
+  const trace: [string, unknown[] | undefined][]=[];
+  const runtime=createPostgresExpiredCheckoutRuntime({run:work=>transaction(env.runtime,async db=>{
+   await db.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+   const traced:CheckoutRecoveryWriteExecutor={query:async(sql,values)=>{trace.push([sql,values]);return db.query(sql,values);}};
+   return work(traced);
+  })},{stockSourceKey:f.stockSource,reservationLifetimeMs:1800000,channelKey:'sandbox',
+   verifyPriorPayment:async(input,db)=>{
+    const safety=await createPostgresSandboxExpiredCheckoutSafety(db).verifyPriorPayment(input);
+    expect(safety).toBe('safe');return safety;
+   },reserveOrderItems:vi.fn(),startPayment:vi.fn()});
+  await expect(runtime.startRuntime({idempotencyKey:`checkout-recovery-recreate:${f.id}`,orderDraft:{orderId:child.id},
+   source:{...f.order,quoteSnapshot:f.frozen},quoteSnapshot:f.frozen,clientId:f.client})).rejects.toMatchObject({name:'ExpiredCheckoutRecoveryError',reason:'unavailable'});
+  expect(trace).toEqual([
+   ['SELECT client_id,subscription_cycle_id,total_amount_minor,currency_code FROM public.commerce_orders WHERE id=$1::uuid FOR UPDATE',[f.id]],
+   ['SELECT client_id,status,subscription_cycle_id,created_at,total_amount_minor,currency_code,recreated_from_order_id FROM public.commerce_orders WHERE id=$1::uuid FOR UPDATE',[child.id]],
+   ['SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1::uuid ORDER BY id FOR UPDATE',[f.id]],
+   ['SELECT id,channel_key,status,amount_minor,currency_code FROM public.commerce_settlement_intents WHERE order_id=$1::uuid',[f.id]],
+   ['SELECT public.payment_simulator_read_attempt($1::uuid,NULL::uuid) AS result',[f.intentId]],
+  ]);
   await expect(recreate(f)).rejects.toMatchObject({reason:'unavailable'});expect(await children(f.id)).toHaveLength(1);
  });
  it('refuses money observed after the safety read, under the writer locks',async()=>{

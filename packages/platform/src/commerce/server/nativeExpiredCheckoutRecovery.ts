@@ -42,18 +42,19 @@ export function createPostgresExpiredCheckoutRuntime<Result>(lane:ExpiredRecover
   const current=(await db.query('SELECT client_id,status,subscription_cycle_id,created_at,total_amount_minor,currency_code,recreated_from_order_id FROM public.commerce_orders WHERE id=$1::uuid FOR UPDATE',[orderId])).rows[0];
   if(!source||!current||String(source.client_id)!==input.clientId||String(current.client_id)!==input.clientId
    ||source.subscription_cycle_id!==null||current.recreated_from_order_id!==input.source.orderId.toLowerCase())throw new ExpiredCheckoutRecoveryError('unavailable');
-  // The binding's foreign key serializes with the order locks. Read after both waits.
-  const eligible=(await db.query('SELECT public.commerce_expired_recovery_runtime_eligible($1::uuid,$2::uuid) AS eligible',[input.source.orderId,orderId])).rows[0]?.eligible;
-  if(eligible!==true)throw new ExpiredCheckoutRecoveryError('unavailable');
   // An open replacement intent is not evidence of a prior payment admission.
   // Check even when it exists; native owners retain their guarded replay below.
   await db.query('SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1::uuid ORDER BY id FOR UPDATE',[input.source.orderId]);
   const safety=await ports.verifyPriorPayment({orderId:input.source.orderId,totalMinor:Number(source.total_amount_minor),currency:String(source.currency_code)},db);
   if(safety!=='safe')throw new ExpiredCheckoutRecoveryError(safety);
-  if(current.status!=='paid'){
-   if(current.status!=='pending_payment'||current.subscription_cycle_id!==null)throw new ExpiredCheckoutRecoveryError('unavailable');
-   const document=await rpc(db,'commerce_read_destination',['text','uuid'],['order',input.source.orderId]);
-   if(!document||document.destinationId!==input.source.shippingAddressId||document.clientId!==input.clientId)throw new ExpiredCheckoutRecoveryError('unavailable');
+  const paid=current.status==='paid';
+  if(!paid&&(current.status!=='pending_payment'||current.subscription_cycle_id!==null))throw new ExpiredCheckoutRecoveryError('unavailable');
+  const document=paid?undefined:await rpc(db,'commerce_read_destination',['text','uuid'],['order',input.source.orderId]);
+  if(!paid&&(!document||document.destinationId!==input.source.shippingAddressId||document.clientId!==input.clientId))throw new ExpiredCheckoutRecoveryError('unavailable');
+  // The order locks serialize with binding insertion. Check only before guarded effects.
+  const eligible=(await db.query('SELECT public.commerce_expired_recovery_runtime_eligible($1::uuid,$2::uuid) AS eligible',[input.source.orderId,orderId])).rows[0]?.eligible;
+  if(eligible!==true)throw new ExpiredCheckoutRecoveryError('unavailable');
+  if(document){
    await rpc(db,'commerce_register_order_destination',['text','uuid','jsonb','timestamptz'],[`${key}:destination`,orderId,JSON.stringify(document.address),now]);
    const items=(await db.query('SELECT id,sku_id,quantity FROM public.commerce_order_items WHERE order_id=$1::uuid ORDER BY line_ordinal',[orderId])).rows;
    try{await ports.reserveOrderItems({idempotencyKey:`${key}:inventory`,orderId,stockSourceKey:ports.stockSourceKey,
