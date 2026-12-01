@@ -286,17 +286,16 @@ describe("governed origin cutover", () => {
   });
 
   it.each([
-    ["privileged body", "public.commerce_open_settlement_intent(text,uuid,text,bigint,text,jsonb,timestamptz)",
-      "catalog_origin_cutover_callable_roster_unverified"],
-    ["guard body", "public.catalog_admission_owner_origin_guard()", "catalog_origin_cutover_trigger_roster_unverified"],
-  ] as const)("refuses independent drift in the %s before changing bindings", async (_label, signature, refusal) => {
+    ["issuer body", governedCore],
+    ["guard body", "public.catalog_admission_owner_origin_guard()"],
+  ] as const)("refuses independent drift in the %s before changing bindings", async (_label, signature) => {
     const owner = successor.owner;
     const installed = await definition(signature);
     expect(installed).toContain("BEGIN");
     try {
       await owner.query(installed.replace("BEGIN", "BEGIN\n  -- Fixture retains a distinguishable routine body."));
       const drifted = await retainedCutoverState();
-      await expect(successor.runnerBefore(afterCutover).apply()).rejects.toThrow(refusal);
+      await expect(successor.runnerBefore(afterCutover).apply()).rejects.toThrow("catalog_origin_cutover_callable_roster_unverified");
       expect(await retainedCutoverState()).toEqual(drifted);
     } finally { await owner.query(installed); }
   });
@@ -306,9 +305,20 @@ describe("governed origin cutover", () => {
     try {
       await owner.query(`GRANT EXECUTE ON FUNCTION ${governedCore} TO authenticated`);
       const drifted = await retainedCutoverState();
-      await expect(successor.runnerBefore(afterCutover).apply()).rejects.toThrow("catalog_origin_cutover_catalogue_unverified");
+      await expect(successor.runnerBefore(afterCutover).apply()).rejects.toThrow("catalog_origin_cutover_callable_roster_unverified");
       expect(await retainedCutoverState()).toEqual(drifted);
     } finally { await owner.query(`REVOKE EXECUTE ON FUNCTION ${governedCore} FROM authenticated`); }
+  });
+
+  it("refuses drift in the installed outbox trigger mode", async () => {
+    const owner = successor.owner;
+    const trigger = "TRIGGER channel_purchase_outbox_truncate";
+    try {
+      await owner.query(`ALTER TABLE public.outbox_events DISABLE ${trigger}`);
+      const drifted = await retainedCutoverState();
+      await expect(successor.runnerBefore(afterCutover).apply()).rejects.toThrow("catalog_origin_cutover_trigger_roster_unverified");
+      expect(await retainedCutoverState()).toEqual(drifted);
+    } finally { await owner.query(`ALTER TABLE public.outbox_events ENABLE ${trigger}`); }
   });
 
   it("counts retained order, receipt and outbox evidence and permits row-scoped owner repair", async () => {

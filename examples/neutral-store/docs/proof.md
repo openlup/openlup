@@ -74,7 +74,7 @@ line per finding, then exits 0 only when every verdict is as expected. A
 | `lost_response_edited_payload` | `passed` |
 | `decline_retry` | `passed` |
 | `duplicate_submit` | `safety_only` |
-| `reload_pending_attempt` | `not_run`: the sandbox driver declares no `pending` or `settled_after_pending` |
+| `reload_pending_attempt` | `passed`: the sandbox driver settles the pending attempt through `checkout.paymentSimulate` after the reload |
 | `paid_pending_activation` | `not_run`: the driver declares no `activation_pending` |
 
 To prove one scenario again, run

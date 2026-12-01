@@ -740,6 +740,8 @@ export async function assertGovernedOriginCutoverAuthority(
 ): Promise<void> {
   const trusted = installation.generation === "legacy" ? [] : [installation.bootstrapLogin,
     ...(installation.generation === "qualified-admin" ? installation.trustedControlPlane?.roleNames ?? [] : [])];
+  // The installed relation grants belong to service_role and its selected runtime login.
+  const runtimeWriters = installation.generation === "legacy" ? ["service_role"] : ["service_role", installation.runtimeLogin];
   await client.query("SET LOCAL search_path = pg_catalog, pg_temp");
   const { rows } = await client.query<{ unsafe: boolean }>(`
     WITH database_scope AS (
@@ -754,12 +756,19 @@ export async function assertGovernedOriginCutoverAuthority(
       SELECT unnest(ARRAY['public.commerce_orders'::regclass, 'public.commerce_order_items'::regclass,
         'public.commerce_order_adjustments'::regclass, 'public.commerce_promotion_claims'::regclass,
         'public.outbox_events'::regclass, 'public.commerce_order_draft_receipts'::regclass]) AS relation
+    ), writers AS (
+      SELECT r.oid FROM pg_roles r WHERE EXISTS (SELECT 1 FROM guarded g WHERE
+        has_table_privilege(r.oid, g.relation, 'INSERT,UPDATE,DELETE')
+        OR has_any_column_privilege(r.oid, g.relation, 'INSERT,UPDATE'))
     )
     SELECT EXISTS (SELECT 1 FROM untrusted r CROSS JOIN database_scope d WHERE
         r.rolsuper OR r.rolreplication
         OR ($2 AND (r.rolcreaterole OR r.oid = d.datdba))
         OR pg_has_role(r.oid, current_user, 'MEMBER')
         OR ($2 AND pg_has_role(r.oid, 10::oid, 'MEMBER'))
+        OR EXISTS (SELECT 1 FROM pg_roles control WHERE control.rolname = ANY($1::name[])
+          AND (pg_has_role(r.oid, control.oid, 'SET,USAGE')
+            OR pg_has_role(r.oid, control.oid, 'MEMBER WITH ADMIN OPTION')))
         OR (r.oid >= 16384 AND EXISTS (SELECT 1 FROM pg_roles elevated
           WHERE elevated.rolname IN ('pg_read_server_files', 'pg_write_server_files',
             'pg_execute_server_program', 'pg_create_subscription')
@@ -778,6 +787,12 @@ export async function assertGovernedOriginCutoverAuthority(
         OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
           WHERE p.oid >= 16384 AND n.nspname NOT IN ('public','auth','acquisition_private') AND p.prosecdef
             AND has_schema_privilege(r.oid,n.oid,'USAGE') AND has_function_privilege(r.oid,p.oid,'EXECUTE')))
+      OR EXISTS (SELECT 1 FROM untrusted r JOIN writers w ON r.oid = w.oid OR pg_has_role(r.oid, w.oid, 'SET')
+        -- The predefined role's DML is intrinsic. Check principals that can use it.
+        WHERE r.rolname <> 'pg_write_all_data' AND r.rolname <> ALL($3::name[]))
+      OR EXISTS (SELECT 1 FROM pg_subscription s JOIN pg_subscription_rel sr ON sr.srsubid = s.oid
+        JOIN guarded g ON g.relation = sr.srrelid JOIN database_scope d ON d.oid = s.subdbid
+        WHERE s.subenabled)
       OR EXISTS (SELECT 1 FROM pg_db_role_setting s CROSS JOIN database_scope d
         CROSS JOIN LATERAL unnest(s.setconfig) v
         WHERE s.setdatabase IN (0, d.oid) AND v LIKE 'session_replication_role=%'
@@ -786,7 +801,7 @@ export async function assertGovernedOriginCutoverAuthority(
       OR ($2 AND EXISTS (SELECT 1 FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a
         WHERE d.defaclrole = current_user::regrole AND d.defaclobjtype IN ('r','f') AND a.grantee <> d.defaclrole
           AND (d.defaclobjtype = 'r' OR d.defaclnamespace <> 0 OR a.grantee <> 0))) AS unsafe
-  `, [trusted, installation.generation === "legacy"]);
+  `, [trusted, installation.generation === "legacy", runtimeWriters]);
   if (rows[0]?.unsafe !== false) {
     throw new Error("catalog_origin_cutover_authority_unverified. Restore the approved role bindings, grants and replication defaults before retrying.");
   }

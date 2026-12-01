@@ -1782,6 +1782,10 @@ it("lists the claimed, reserved, and unknown legacy cohort until reconciled", as
     expect(await frozenOperation(db, claim.operationId)).toEqual(bytes);
     expect((await owner.query("SELECT renewal_operation_id FROM public.subscription_renewal_upgrade_cohort WHERE renewal_operation_id=$1",
       [claim.operationId])).rows).toEqual([{ renewal_operation_id: claim.operationId }]);
+    // Connected restore requires a source at the target's current inventory.
+    const report = await renewalUpgradeReport(owner);
+    await target.applyCurrent();
+    expect(await renewalUpgradeReport(owner)).toEqual(report);
     const packet = await captureStore(owner, "renewal-upgrade-source");
     await withRestoredStore(packet, async restored => {
       expect(await renewalUpgradeReport(restored.owner)).toEqual(await renewalUpgradeReport(owner));

@@ -8,7 +8,7 @@ import { paymentsDomain } from "./payments.js";
 import { platformControlDomain } from "./platformControl.js";
 import { pricingAndPromotionsDomain } from "./pricingAndPromotions.js";
 import { subscriptionsDomain } from "./subscriptions.js";
-import { taxAndMoneyDomain } from "./taxAndMoney.js";
+import { taxAndMoneyDomain, taxLedgerStorage } from "./taxAndMoney.js";
 
 const outsideProfileRelations = {
   "acquisition_private.installation_key": { disposition: "new-target-installation-key", preserveTarget: true },
@@ -16,6 +16,7 @@ const outsideProfileRelations = {
   "public.platform_schema_migrations": { disposition: "target-migration-history", preserveTarget: true },
   "public.customer_identity_challenges": { disposition: "intentionally-not-carried", preserveTarget: false },
   "public.catalog_attribute_projection": { disposition: "rebuildable", preserveTarget: false },
+  [`public.${taxLedgerStorage.activation}`]: { disposition: "intentionally-not-carried", preserveTarget: false },
   ...paymentsDomain.outsideProfile,
 } as const;
 
@@ -23,6 +24,11 @@ type OutsideProfileRelation = typeof outsideProfileRelations[keyof typeof outsid
 export type ConnectedStoreOutsideProfileDisposition = OutsideProfileRelation["disposition"];
 export const connectedStoreOutsideProfileRelations: ReadonlyMap<string, OutsideProfileRelation> =
   new Map(Object.entries(outsideProfileRelations));
+
+export function tablesForTaxLedgerStorage<T extends string>(tables: readonly T[], installed: boolean): readonly T[] {
+  const ledgerTables: readonly string[] = taxLedgerStorage.owned;
+  return installed ? tables : tables.filter(table => !ledgerTables.includes(table));
+}
 
 /**
  * Finite native-profile owned table roster, composed from per-domain modules in
@@ -78,6 +84,7 @@ export const connectedStoreOwnedTables = [
   ...paymentsDomain.owned.renewalAttemptsAndGrants,
   ...taxAndMoneyDomain.owned.renewalRebinds,
   ...fulfillmentDomain.owned.renewalDelivery,
+  ...taxLedgerStorage.owned,
 ] as const;
 
 export const connectedStoreSettingsTables = [
@@ -152,6 +159,7 @@ export const connectedStoreRestoreOrder = [
   ...subscriptionsDomain.restore.stockWaitAndProfiles,
   ...commerceDomain.restore.reviews,
   ...invoicingDomain.restore.all,
+  ...taxLedgerStorage.owned,
 ] as const;
 
 export function mergeAllowedInsertTriggers(

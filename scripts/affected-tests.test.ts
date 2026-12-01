@@ -407,6 +407,14 @@ describe("affected-tests", () => {
     ]);
   });
 
+  it("pins a lookup-matrix change to the static lookup-row test", () => {
+    const pinned = "packages/platform/test/storefront/testing/storefrontReference.test.ts";
+    const dir = createTempRepo({ "scripts/agent-context/evaluate.mjs": "// matrix\n", [pinned]: "// exists\n" });
+    expect(
+      findAffectedTests({ changedFiles: ["scripts/agent-context/evaluate.mjs"], rootDir: dir }).affectedTests,
+    ).toEqual([{ path: pinned, reasons: ["contract-pin"] }]);
+  });
+
   it("pins canonical SQL and migration documentation to their contract tests", () => {
     const dir = createTempRepo(Object.fromEntries([
       "scripts/platform-migration-manifest.test.ts",

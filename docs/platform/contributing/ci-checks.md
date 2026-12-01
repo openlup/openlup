@@ -314,22 +314,23 @@ for trust, evidence and support limits. The workflow adds no required PR check,
 does not hold publication open and does not delay the next dispatch.
 
 After package proof succeeds, `install-browser` runs the starter's installed
-PostgreSQL browser journeys in six parallel shards through
+PostgreSQL browser journeys in eleven parallel shards through
 [`starter-browser-ci.mjs`](../../../scripts/starter-browser-ci.mjs). Pinned official artifact
 actions transfer only the verified manifest and public tarballs from the package
 job, retained for one day; private browser output is never uploaded. Each shard
 verifies all manifest hashes, the package inventory and the exact checkout commit
 before installing, then checks installed-package confinement. The zero-based
-`--groups` selections are `0`, `6`, `1`, `2`, `3,5` and `4`, covering every group once.
+`--groups` selections are `0`, `11`, `1`, `2`, `3,5`, `4`, `6`, `7`, `8`, `9` and `10`, covering every group once.
 Each shard acquires an isolated disposable
 PostgreSQL 16 per configuration through the shared test helper and `test-postgres`
 inventory pin. The package job's PostgreSQL 17 service retains its package proofs. The runner
 installs and seeds both demonstration configurations, verifies migration replay
 and the restricted runtime identity, and starts two loopback hosts per group.
-The seven shared selections are subscription care; portal; recovery extension;
+The twelve shared selections are subscription care; portal; recovery extension;
 combined operator operations, returns portal and shipment operations; combined
 payment guidance, account preferences, embedded browser and billing profiles;
-payment retry; and the remainder. Setup failures stop before another group is
+payment retry; the storefront proof; four pending-attempt groups, whose journeys
+wait on the status re-read's real gaps; and the remainder. Setup failures stop before another group is
 acquired and report the group and phase; Playwright failures allow later groups
 in that shard to retain their diagnostics. An authenticated
 GHCR pull selects the pinned `starter-browser` image through the shared reader
@@ -355,6 +356,37 @@ catalogue upgrade or cleanup must fit, otherwise it prints `retry skipped: budge
 way as a flaky Vitest file (`flaky-retry-passed: starter browser group <n>`). See the
 [starter proof recipe](../../../examples/neutral-store/docs/proof.md#database-backed-purchase-acceptance-recipe)
 for the selected journeys and the separate local proofs.
+
+`lookup-matrix` is ADVISORY: it is not a required context, not part of
+`install-proof`, and a red result does not block the merge queue. It downloads
+the same verified pack after `install-pack`, installs it into an empty consumer
+and runs the [lookup smoke matrix](../../../scripts/agent-context/evaluate.mjs)
+against it; it skips with the pack. Its deadline is 6 minutes. The job is
+hermetic: read-only permissions, no secrets, and no network after `npm ci`
+except one pinned release asset. The runner image has no `rg`, so the job
+downloads the ripgrep 16.0.0 x86_64 musl archive, refuses it unless its SHA-256
+matches the checksum pinned in the workflow and the extracted `rg` reports
+ripgrep 16.0.0, optionally followed by the release build's git revision, and
+puts that `rg` on `PATH`. It
+uses the same pin-and-verify model as the `gitleaks` job, but fetches the public
+asset anonymously, with no token. It packs the set's one runtime dependency,
+`zod`, from the lockfile install and installs offline against an unreachable
+registry. The job becomes a required check after 7 consecutive green days or 20
+runs on `main`, whichever comes later; any red run on `main` restarts the count.
+
+A red result means a gated lookup row regressed: a ranking no longer puts the
+row's target in the cited hits (or first, for a `first` row), its `direct` `rg`
+comparator lost the target in its first eight lines, or a declared maturity
+read differs. An exploratory row only reports. Reproduce it from a clean
+committed checkout after `npm ci`, with any local `rg` on `PATH`:
+
+```sh
+npm run packages:check -- --cold --out /tmp/lookup-packs
+mkdir -p /tmp/lookup-consumer/vendor
+npm pack ./node_modules/zod --offline --ignore-scripts --pack-destination /tmp/lookup-consumer/vendor
+(cd /tmp/lookup-consumer && npm init -y >/dev/null && npm install --offline --ignore-scripts --no-audit --fund=false /tmp/lookup-packs/*.tgz ./vendor/*.tgz)
+node scripts/agent-context/evaluate.mjs /tmp/lookup-consumer
+```
 
 Dependency security has two boundaries. PR/merge-group admission refuses newly
 selected vulnerable production dependencies against the exact comparison base;

@@ -17,6 +17,8 @@ import { captureStoreJourney, journeySelection, storeJourneyResources, type Jour
 import { installAccountMutations, type AccountMutationsStore } from "./customerAccountMutations.fixture.js";
 import { insertDestinationOrder, readSnapshot, reachDestinationCutoff, snapshot } from "./destinationDocumentFixture.js";
 import { backendPid } from "./destinationReceiptFixture.js";
+import { issue, write } from "./orderMoneyV2Guards.fixture.js";
+import { seedSku } from "./orderMoneyV2Storage.fixture.js";
 import {
   activate, bind, bookCycle, checkoutSignature, edit, insertLocalAttempt, ownerTransaction, prepareGraph,
   legacyParcelContact, paidParcelStore, parcelObligation, parcelPort, parcelPrivacyActor, payForParcel, registerName, registerSignature, seedShipment,
@@ -204,6 +206,113 @@ const exportDocuments = (db: Db, f: Subject) => createDestinationDocumentPrivacy
   contactId: f.ctx.clientId, principalId: f.ctx.owner.principalRef, identity: {},
 });
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value), "utf8");
+
+it("upgrades the measured money catalogue and seals only verified checkout lineage", async () => {
+  const forward = manifest.qualified.forward.find(entry => entry.file.endsWith("_checkout_money_seal_and_expired_recovery.sql"))!;
+  const prefix = catalogueAt(forward.file, false).qualified.forward;
+  expect(prefix.map(entry => entry.file)).toEqual(expect.arrayContaining([verifiedDispatch.file,
+    expect.stringMatching(/20261129160019_catalog_price_readiness_v2\.sql$/u)]));
+  await measuredUpgrade(forward.file, "checkout-money-seal", async (prior, replaySuffix) => {
+    const sku = await seedSku(prior.owner), buyer = await subject(prior, false);
+    const checkout = await issue(prior, sku, true);
+    const { id } = await ownerTransaction(prior.owner, db => write(db, checkout, sku));
+    const moneyBytes = () => data(prior.owner, "SELECT public.commerce_order_money_v2_live_body($1)::text AS bytes", [id]);
+    const before = await moneyBytes();
+    const cases = [await issue(prior, sku, true, undefined, { context: buyer.checkout }),
+      await issue(prior, sku, true, undefined, { context: buyer.ctx })];
+    const memo = await issue(prior, sku, true, undefined, { context: buyer.checkout });
+    const ids = cases.map(() => randomUUID()), memoId = randomUUID();
+    const attach = (db: PoolClient, order: string, cycle: string) =>
+      db.query("UPDATE public.commerce_orders SET subscription_cycle_id=$2 WHERE id=$1", [order, cycle]);
+    const renewal = (index: number, flush: boolean) => ownerTransaction(prior.owner, async db => {
+      const evidence = cases[index]!, order = ids[index]!, cycle = await bookCycle(db, buyer);
+      if (index === 1) await db.query("UPDATE public.commerce_destination_v2_documents SET purpose=NULL WHERE snapshot_ref=$1",
+        [evidence.quote.destination.snapshotRef]);
+      await write(db, evidence, sku, { orderId: order, beforeSnapshot: () => attach(db, order, cycle) });
+      const target = await prepareGraph(db, buyer, { binding: evidence.quote.destination,
+        selectionRevision: evidence.selection.selectionRevision, service: evidence.service }, cycle, undefined, order);
+      await insertLocalAttempt(db, buyer, target);
+      expect(await data(db, `SELECT s.cycle_binding_ref AS cycle,
+        public.commerce_destination_v2_valid_pins(b.selection,b.service,d.scope_ref) AS pins,
+        public.commerce_destination_v2_verified_document(d)->>'verified' AS verified,
+        public.classify_order_destination(b.order_id,d,'prepare') AS lineage
+        FROM public.commerce_order_tax_snapshots s JOIN public.commerce_destination_v2_order_bindings b USING(order_id)
+        JOIN public.commerce_destination_v2_documents d USING(snapshot_ref) WHERE s.order_id=$1`, [order]))
+        .toEqual([{ cycle: null, pins: true, verified: "true",
+          lineage: { document_issuer: index === 0 ? "checkout" : "subscription", binding_origin: "renewal" } }]);
+      if (flush) await db.query("SET CONSTRAINTS trg_commerce_orders_line_sum IMMEDIATE; SET CONSTRAINTS ALL IMMEDIATE");
+    }, !flush);
+    const drift = (lineage: "cycle" | "activation" | "preparation") => ownerTransaction(prior.owner, async db => {
+      const cycle = await bookCycle(db, buyer);
+      await db.query("DELETE FROM public.subscription_activations WHERE order_id=$1", [buyer.origin]);
+      await write(db, memo, sku, { orderId: memoId, beforeSnapshot: () => attach(db, memoId, cycle) });
+      await db.query("SET CONSTRAINTS trg_commerce_orders_line_sum IMMEDIATE");
+      // Only external lineage changes. The already-queued item assertion sees it later.
+      if (lineage === "cycle") await db.query("UPDATE public.subscription_cycles SET renewal_operation_id=$2 WHERE id=$1",
+        [cycle, buyer.root.operation]);
+      if (lineage === "activation") await activate(db, buyer.ctx, buyer.origin);
+      if (lineage === "preparation") {
+        const target = await prepareGraph(db, buyer, { binding: memo.quote.destination,
+          selectionRevision: memo.selection.selectionRevision, service: memo.service }, cycle, undefined, memoId);
+        await insertLocalAttempt(db, buyer, target);
+      }
+      await db.query("SET CONSTRAINTS trg_commerce_order_items_line_sum IMMEDIATE");
+    }, false);
+    for (const index of cases.keys()) {
+      // Use the predecessor's installed assertion with the same graph as the candidate.
+      await renewal(index, true);
+    }
+    const dependencies = ["cycle", "activation", "preparation"] as const;
+    for (const lineage of dependencies) await drift(lineage);
+    expect(await prior.runner.apply()).toEqual({ applied: [forward.file] });
+    await replaySuffix();
+    const refusal = { code: "23514", message: "commerce_order_money_v2_mismatch", column: "/taxEvidence",
+      hint: "Recover the original accepted evidence through its owner and retry with its original binding." };
+    for (const index of cases.keys()) for (const flush of [true, false]) {
+      await expect(renewal(index, flush)).rejects.toMatchObject(refusal);
+    }
+    for (const lineage of dependencies) await expect(drift(lineage)).rejects.toMatchObject(refusal);
+    expect(await data(prior.owner, "SELECT id FROM public.commerce_orders WHERE id=ANY($1::uuid[])", [[...ids, memoId]])).toEqual([]);
+    expect(await moneyBytes()).toEqual(before);
+  });
+}, postgresSetupTimeoutMs);
+
+it("preserves the recovery and renewal grant boundaries on the qualified store", async () => {
+  const { owner, runtime } = store;
+  const guard = "public.commerce_expired_recovery_runtime_eligible(uuid,uuid)";
+  const acl = async (db: Db, signature: string) => (await data(db, `SELECT p.proowner=t.relowner AS owner,
+    ARRAY(SELECT r.rolname::text FROM aclexplode(p.proacl) a LEFT JOIN pg_roles r ON r.oid=a.grantee
+      WHERE a.grantee<>p.proowner ORDER BY r.rolname) AS roles,
+    EXISTS(SELECT FROM aclexplode(p.proacl) WHERE grantee<>p.proowner AND is_grantable) AS delegated
+    FROM pg_proc p, pg_class t WHERE p.oid=$1::regprocedure AND t.oid='public.commerce_orders'::regclass`, [signature]))[0];
+  const privateRoutines = [registerSignature, "public.subscriptions__allocate_renewal_occurrence(uuid,uuid,text,jsonb)",
+    "public.subscriptions__create_renewal_v3_root(uuid,uuid,uuid,uuid,integer,text,text,text,integer)"];
+  for (const signature of privateRoutines) {
+    expect(await acl(owner, signature)).toEqual({ owner: true, roles: [], delegated: false });
+    expect(await data(runtime, "SELECT has_function_privilege($1,'EXECUTE') AS allowed", [signature])).toEqual([{ allowed: false }]);
+    expect(await data(owner, `SELECT p.proname FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
+      AND p.oid<>$1::regprocedure AND strpos(p.prosrc,$2)>0`, [signature, signature.match(/^public\.(\w+)\(/u)![1]])).toEqual([]);
+  }
+  for (const [signature, roleNames] of [
+    [guard, ["service_role"]],
+    ["public.commerce_prepare_expired_checkout_recovery(text,uuid,uuid,bigint,timestamptz)", ["service_role"]],
+    ["public.commerce_order_money_v2_assert(uuid,boolean,boolean,jsonb,jsonb)", ["authenticated", "service_role"]],
+  ] as const) {
+    expect(await acl(owner, signature)).toEqual({ owner: true, roles: roleNames, delegated: false });
+    expect(await data(owner, "SELECT has_function_privilege('transfer_restore',$1,'EXECUTE') AS allowed", [signature]))
+      .toEqual([{ allowed: false }]);
+  }
+  expect(await call(runtime, "commerce_expired_recovery_runtime_eligible", [randomUUID(), randomUUID()])).toBeNull();
+  await expect(runtime.query("SELECT * FROM public.commerce_destination_v2_order_bindings")).rejects.toMatchObject({ code: "42501" });
+  const migration = manifest.forward.find(unit => unit.file.endsWith("_checkout_money_seal_and_expired_recovery.sql"))!;
+  const definition = readFileSync(migration.file, "utf8").split("-- The runtime calls")[1]!.split("CREATE FUNCTION")[1]!;
+  await ownerTransaction(owner, async db => {
+    await db.query(`DROP FUNCTION ${guard}; ALTER DEFAULT PRIVILEGES IN SCHEMA public
+      GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role WITH GRANT OPTION`);
+    await db.query(`CREATE FUNCTION${definition}`);
+    expect(await acl(db, guard)).toEqual({ owner: true, roles: ["service_role"], delegated: false });
+  }, false);
+});
 
 async function checkoutControls(store: AccountMutationsStore) {
   const acquired = await subject(store), historical = await subject(store);
@@ -456,7 +565,8 @@ it("keeps the renewal writer dormant and the destination helpers owner-only unde
     WHERE pronamespace='public'::regnamespace AND strpos(lower(prosrc),$1)>0 ORDER BY signature`, [classifier]))
     .toEqual([
       "commerce_destination_v2_check_retained(jsonb,commerce_destination_v2_order_bindings,text)", "commerce_destination_v2_export(uuid)",
-      "commerce_destination_v2_read_retained(jsonb,text,uuid,jsonb)", "commerce_register_renewal_order_destination_v2(jsonb,uuid,uuid,uuid,jsonb,jsonb)",
+      "commerce_destination_v2_read_retained(jsonb,text,uuid,jsonb)", "commerce_order_money_v2_assert(uuid,boolean,boolean,jsonb,jsonb)",
+      "commerce_register_renewal_order_destination_v2(jsonb,uuid,uuid,uuid,jsonb,jsonb)",
       "subscription_destination_v2_current(jsonb,uuid,subscription_activations[])", "subscription_destination_v2_read(jsonb,uuid,jsonb,uuid,jsonb,boolean)",
     ].map(signature => ({ signature })));
   expect(definitions.get("subscription_change_shipping_destination_v2")).toContain(editLookup);

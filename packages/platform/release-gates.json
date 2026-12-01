@@ -1167,8 +1167,8 @@
     },
     "./storefront": {
       "role": "capability",
-      "maturity": "experimental",
-      "compatibilityPolicy": "experimental",
+      "maturity": "stable",
+      "compatibilityPolicy": "stable",
       "packageSmokeEvidence": [
         "test/packageBoundary.test.ts",
         "test/storefront/ambiguousSubmit.test.ts",

@@ -10,7 +10,7 @@
 # checks (dco, typecheck, self-check, gitleaks) while heavy suites run in parallel;
 # Queue Handoff and protected-main rules still require all six mechanical checks
 # plus native-review to succeed. Nothing here deploys or publishes.
-# The gitleaks release download is checksum-verified before use.
+# The gitleaks and ripgrep release downloads are pinned and checksum-verified before use.
 #
 # The workflow stays product-name-neutral so a future rename does not churn CI. The current public
 # name is settled as OpenLup; neutrality here is an automation-maintenance choice, not indecision.
@@ -336,13 +336,14 @@ jobs:
       contents: read
       actions: read
       packages: read
-    # Seven shards isolate the heavy remainder journeys (group 7), group 1 (catalogue upgrade), group 2 and the
-    # storefront proof (group 6, one configuration, its own Playwright time limit) on separate runners.
+    # Eleven shards isolate the heavy remainder journeys (group 11), group 1 (catalogue upgrade), group 2, the
+    # storefront proof (group 6, one configuration, its own Playwright time limit) and each pending-attempt group
+    # (7-10, which wait on the status re-read's real gaps) on separate runners.
     strategy:
       fail-fast: false
-      max-parallel: 7
+      max-parallel: 11
       matrix:
-        groups: ['0', '7', '1', '2', '3,5', '4', '6']
+        groups: ['0', '11', '1', '2', '3,5', '4', '6', '7', '8', '9', '10']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -373,6 +374,65 @@ jobs:
           BROWSER_GROUPS: ${{ matrix.groups }}
           OPENLUP_STARTER_BROWSER_RETRY_BUDGET_MS: '660000'
         run: node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --groups "$BROWSER_GROUPS"
+
+  # Advisory: the lookup smoke matrix against an empty consumer of the shared cold pack. It is not a required context.
+  # Hermetic: no secrets, read-only permissions, and no network after npm ci from the lockfile except one
+  # pinned, checksum-verified ripgrep release asset.
+  lookup-matrix:
+    name: lookup-matrix
+    if: ${{ !cancelled() && needs.install-pack.result == 'success' && needs.install-pack.outputs.run_pack != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    needs: [install-pack]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.21.0
+          cache: npm
+      - name: Assert Node and npm contract
+        run: |
+          test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
+          test "$(npm --version)" = "11.19.0"
+          test "$(node -p 'require("./package.json").engines.node')" = "24.x"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+      # The maturity row reads declaration tags with the repository's TypeScript compiler.
+      - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
+      - name: Download verified candidate packages
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: install-packages
+          path: ${{ runner.temp }}/package-gates
+      # The one fetch outside npm: this exact release asset, refused unless its SHA-256 matches. No token is used.
+      - name: Install checksum-verified ripgrep 16.0.0
+        run: |
+          test "$(uname -m)" = "x86_64" || { echo "::error::the pinned ripgrep asset is x86_64 only; runner is $(uname -m)"; exit 1; }
+          archive="$RUNNER_TEMP/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz"
+          install_dir="$RUNNER_TEMP/ripgrep"
+          mkdir -p "$install_dir"
+          curl --proto '=https' --tlsv1.2 --fail --retry 3 --retry-all-errors --silent --show-error --location --output "$archive" \
+            https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz
+          echo "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0  $archive" | sha256sum --check --strict \
+            || { echo "::error::ripgrep 16.0.0 archive SHA-256 does not match the pinned checksum; refusing to use it"; exit 1; }
+          tar -xzf "$archive" -C "$install_dir" --strip-components=1 ripgrep-16.0.0-x86_64-unknown-linux-musl/rg
+          rg_version="$("$install_dir/rg" --version | head -n 1)"
+          rg_version_pattern='^ripgrep 16\.0\.0( \(rev [0-9a-f]+\))?$'
+          [[ "$rg_version" =~ $rg_version_pattern ]] || { echo "::error::extracted rg reports '$rg_version', not ripgrep 16.0.0 with an optional (rev <hex>) suffix; refusing to use it"; exit 1; }
+          echo "$install_dir" >> "$GITHUB_PATH"
+      - name: Lookup matrix against an empty consumer
+        run: |
+          test "$(command -v rg)" = "$RUNNER_TEMP/ripgrep/rg" || { echo "::error::lookup-matrix must use the pinned ripgrep at $RUNNER_TEMP/ripgrep/rg"; exit 1; }
+          consumer="$RUNNER_TEMP/lookup-consumer"
+          mkdir -p "$consumer/vendor"
+          # The packed set's one runtime dependency is packed from the lockfile install; the dead registry refuses any fetch.
+          npm pack ./node_modules/zod --offline --update-notifier=false --ignore-scripts --pack-destination "$consumer/vendor" --cache "$consumer/npm-cache" >/dev/null
+          (cd "$consumer" && npm init -y >/dev/null && npm install --offline --registry=http://127.0.0.1:9 --update-notifier=false --cache "$consumer/npm-cache" --ignore-scripts --no-audit --fund=false "$RUNNER_TEMP"/package-gates/*.tgz ./vendor/*.tgz)
+          node scripts/agent-context/evaluate.mjs "$consumer"
 
   install-proof:
     name: install-proof

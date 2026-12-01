@@ -442,6 +442,18 @@ describe("installed agent context", () => {
     expect(explicitReport.hits.filter((hit) => hit.title.endsWith(".api.md`"))).toHaveLength(5);
   });
 
+  it("counts a declaration occurrence only in code, never in a comment, and cites its line", () => {
+    const root = fixture();
+    const core = join(root, "node_modules/@openlup/core");
+    writeFileSync(join(core, "dist/prose.d.ts"), "/** One PostgreSQL read. */\nexport declare function read(): void; // PostgreSQL\n");
+    writeFileSync(join(core, "dist/dialect.d.ts"), "/**\n * PostgreSQL\n * only.\n */\nexport type Dialect = \"PostgreSQL\";\n");
+    writeFileSync(join(core, "README.md"), "# Core\n## Enqueue in the PostgreSQL transaction\nEnqueue with the producer transaction.\n");
+    const hits = searchContext(root, "PostgreSQL enqueue transaction").hits;
+    expect(hits.filter((hit) => hit.reason === "declaration occurrence; public import unverified"))
+      .toEqual([expect.objectContaining({ file: join(core, "dist/dialect.d.ts"), start: 5, end: 5 })]);
+    expect(hits).toContainEqual(expect.objectContaining({ title: "Enqueue in the PostgreSQL transaction" }));
+  });
+
   it("does not count excluded application and package source files", () => {
     const root = fixture();
     const src = join(root, "node_modules/@openlup/core/src");

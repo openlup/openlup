@@ -40,10 +40,7 @@ DECLARE
   relations oid[];
   owner_oid oid;
   roster text;
-  core oid;
-  guard oid;
   routine_pin text;
-  restore_oid oid;
   orders bigint; receipts bigint; events bigint;
 BEGIN
   PERFORM pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true);
@@ -59,69 +56,44 @@ BEGIN
     RAISE EXCEPTION 'catalog_origin_cutover_authority_unverified' USING ERRCODE = '55000',
       HINT = 'Connect as the unswitched migration owner with effective database TEMP before retrying.';
   END IF;
-  core := to_regprocedure('public.catalog_admission_write_governed_draft(text,uuid,jsonb)');
-  guard := to_regprocedure('${catalogOriginGuard}');
-  IF core IS NULL OR guard IS NULL
-    OR (SELECT count(*) FROM pg_class WHERE oid = ANY(relations) AND relowner = owner_oid AND relkind = 'r' AND relpersistence = 'p') <> 6
+  IF (SELECT count(*) FROM pg_class WHERE oid = ANY(relations) AND relowner = owner_oid AND relkind = 'r' AND relpersistence = 'p') <> 6
     OR EXISTS (SELECT 1 FROM pg_rewrite WHERE ev_class = ANY(relations))
-    OR EXISTS (SELECT 1 FROM pg_proc p
-        WHERE p.oid IN (guard, core)
-        AND (p.proowner <> owner_oid
-          OR EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE a.grantee <> owner_oid)))
   THEN
     RAISE EXCEPTION 'catalog_origin_cutover_catalogue_unverified' USING ERRCODE = '55000',
-      HINT = 'Restore the reviewed relation owners, routine definitions and ACLs, and rewrite rules before retrying.';
+      HINT = 'Restore the reviewed relation owners and rewrite rules before retrying.';
+  END IF;
+  -- The definition includes SECURITY and search_path. Normalize the installation owner in ACLs.
+  WITH reviewed_routines AS (
+    SELECT p.oid::regprocedure::text AS identity, pg_get_functiondef(p.oid) AS definition,
+      (SELECT jsonb_agg(acl ORDER BY acl::text COLLATE "C")
+        FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a,
+        LATERAL (VALUES (jsonb_build_array(
+          CASE a.grantee WHEN 0 THEN 'PUBLIC' WHEN owner_oid THEN '@owner' ELSE a.grantee::regrole::text END,
+          CASE a.grantor WHEN owner_oid THEN '@owner' ELSE a.grantor::regrole::text END,
+          a.privilege_type, a.is_grantable))) normalized(acl)) AS grants
+    FROM pg_proc p WHERE p.proowner = owner_oid AND p.prokind = 'f' AND p.oid IN (
+      to_regprocedure('public.catalog_admission_write_governed_draft(text,uuid,jsonb)'),
+      to_regprocedure('${catalogOriginGuard}'),
+      to_regprocedure('public.catalog_order_acceptance_final(uuid)'),
+      to_regprocedure('public.catalog_admission_guard_purchase_item(public.commerce_order_items)'),
+      to_regprocedure('public.catalog_admission_is_governed(jsonb,jsonb)'))
+  )
+  SELECT encode(sha256(convert_to(jsonb_agg(
+    jsonb_build_array(identity, definition, grants) ORDER BY identity COLLATE "C")::text, 'UTF8')), 'hex')
+    INTO routine_pin FROM reviewed_routines;
+  IF routine_pin IS DISTINCT FROM (CASE WHEN to_regrole('service_role') IS NOT NULL
+      THEN '7869dd9bae85c21b88d1e43b3f0a1bbbeef9af6881031e55e9bd49016d877b8b'
+      ELSE '135c0754d8e37e73a3327b765097f462be20d4686fc3239b860b7a04aa4a16ed' END) THEN
+    RAISE EXCEPTION 'catalog_origin_cutover_callable_roster_unverified' USING ERRCODE = '55000',
+      HINT = 'Restore the five reviewed cutover routines and their grants before retrying.';
   END IF;
   SELECT encode(sha256(convert_to(coalesce(string_agg(
-      jsonb_build_array(pg_get_triggerdef(t.oid), t.tgenabled, pg_get_functiondef(t.tgfoid))::text,
+      jsonb_build_array(pg_get_triggerdef(t.oid), t.tgenabled)::text,
       E'\\n' ORDER BY t.tgrelid::regclass::text COLLATE "C", t.tgname COLLATE "C"), ''), 'UTF8')), 'hex') INTO roster
   FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgrelid = ANY(relations);
-  IF roster <> '3b9721bd9880825ff8dad65de8146253de318ce861e165894737983baf2da68c' THEN
+  IF roster <> '1ff5eab19f4e922909efc317d21a66255157a7bf39b819b6553a51449a388c85' THEN
     RAISE EXCEPTION 'catalog_origin_cutover_trigger_roster_unverified' USING ERRCODE = '55000',
       HINT = 'Restore the reviewed trigger definitions and modes on the six locked relations before retrying.';
-  END IF;
-  SELECT oid INTO restore_oid FROM pg_roles
-    WHERE rolname = current_setting('openlup.qualified.restore_login', true);
-  -- The installed callable closure includes invoker dependencies of privileged
-  -- routines and routines entered by triggers. Compare definitions and grants.
-  WITH platform_routines AS (
-    SELECT p.oid::regprocedure::text AS identity,
-      jsonb_build_array(p.oid::regprocedure::text,
-        CASE WHEN p.proowner = owner_oid THEN '@owner' ELSE p.proowner::regrole::text END,
-        pg_get_functiondef(p.oid),
-        ARRAY(SELECT jsonb_build_array(
-          CASE WHEN a.grantee=0 THEN 'PUBLIC' WHEN a.grantee=p.proowner THEN '@owner'
-            WHEN a.grantee=restore_oid AND n.nspname='public'
-              AND p.proname IN ('client_import_retained_row','subscription_cycle_import_retained_row') THEN '@restore'
-            ELSE a.grantee::regrole::text END,
-          CASE WHEN a.grantor=p.proowner THEN '@owner' ELSE a.grantor::regrole::text END, a.privilege_type, a.is_grantable)::text
-          FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
-          ORDER BY (a.grantee=0), (a.grantee=p.proowner),
-            CASE WHEN a.grantee NOT IN (0,p.proowner) THEN a.grantee::regrole::text END COLLATE "C", a.is_grantable)
-      )::text AS body
-    FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-    WHERE p.prokind IN ('f','p') AND n.nspname IN ('public','auth','acquisition_private')
-      AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid='pg_proc'::regclass
-        AND d.objid=p.oid AND d.refclassid='pg_extension'::regclass AND d.deptype='e')
-  )
-  SELECT encode(sha256(convert_to(string_agg(body,E'\\n' ORDER BY identity COLLATE "C"),'UTF8')),'hex')
-    INTO routine_pin FROM platform_routines;
-  IF (routine_pin IS DISTINCT FROM CASE
-      WHEN EXISTS (SELECT 1 FROM public.platform_schema_migrations
-        WHERE catalog_path='db/platform/migrations/q2_00000000000000_platform_baseline.sql')
-        THEN '004cf7f306c8b288a6d96c3e1dacbc894ad6d3c441075c6f64efb9973b4bc6dc'
-      WHEN EXISTS (SELECT 1 FROM public.platform_schema_migrations
-        WHERE catalog_path='db/platform/migrations/qa_00000000000000_platform_baseline.sql')
-        THEN 'd7eaf671a21d300c943a289eea0fe817aacf4f3466c5a7b39e297b4916555bcd'
-      WHEN to_regrole('service_role') IS NOT NULL
-        THEN 'a25122bf571bee2120a5818768d944e1ee1f6159a3f79874e34e7111863db8aa'
-      ELSE '2e3ba9d0b8e50c7e3544240084cf86c6d8b975a6c54238f153d17819a4520b98' END)
-    OR (SELECT encode(sha256(convert_to(pg_get_functiondef(core),'UTF8')),'hex'))
-      <> '64b160355d34678f0b32e6d8116eedcae4108884ea4e057f10ee1cd637f965c6'
-    OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid <> core AND p.prosrc ILIKE '%catalog_admission_owner_origin_writes%')
-  THEN
-    RAISE EXCEPTION 'catalog_origin_cutover_callable_roster_unverified' USING ERRCODE = '55000',
-      HINT = 'Restore the reviewed privileged routines and the private marker issuer before retrying.';
   END IF;
 
   PERFORM set_config('row_security', 'off', true);

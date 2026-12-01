@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import * as commerce from "../../../src/commerce/index.js";
+import * as storefront from "../../../src/storefront/index.js";
 import { renderStorefrontReference, storefrontReferencePages, storefrontReferencePath } from "../../../scripts/storefront-reference.js";
 import { storefrontVerdictFields } from "../../../scripts/storefront-verdict-fields.js";
 import { storefrontCapabilities } from "../../../src/lifecycle/storefrontCapabilities.js";
@@ -146,5 +149,36 @@ export type StorefrontVerdict = {
       const heading = new RegExp(target.replaceAll("\\\\", "\\"), "u");
       expect(committed[guide as keyof typeof committed].split("\n").filter((line) => /^#{1,6} /u.test(line) && heading.test(line)), `${guide} ${target}`).toHaveLength(1);
     }
+  });
+});
+
+describe("browser resume guide fences", () => {
+  const guide = readFileSync(new URL("../../../../core/docs/guide/how-to/build/resume-checkout-in-the-browser.md", import.meta.url), "utf8");
+  /** Runs the one `ts` fence that contains `marker` as CommonJS with the given globals and returns its exports. */
+  function runFence(marker: string, globals: Record<string, unknown>): Record<string, unknown> {
+    const fences = [...guide.matchAll(/^```ts\n([\s\S]*?)^```$/gmu)].map(([, body]) => body!).filter((body) => body.includes(marker));
+    expect(fences, marker).toHaveLength(1);
+    const { outputText } = ts.transpileModule(fences[0]!, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
+    const exports: Record<string, unknown> = {};
+    new Function("exports", ...Object.keys(globals), outputText)(exports, ...Object.values(globals));
+    return exports;
+  }
+
+  it("G1 retries an expired attempt only while its order stays payable", () => {
+    const { classifyCheckoutAnswer } = runFence("export function classifyCheckoutAnswer", {}) as { classifyCheckoutAnswer: (answer: unknown) => string };
+    expect(classifyCheckoutAnswer({ status: "expired", orderStatus: "pending_payment" })).toBe("declined");
+    expect(classifyCheckoutAnswer({ status: "expired", orderStatus: "expired" })).toBe("unknown");
+  });
+
+  it("G2 mints a continuation identity that the identity format it applies in accepts admits", () => {
+    let bindings: { identifier: { next(): string; accepts(value: string): boolean } } | undefined;
+    const modules: Record<string, unknown> = {
+      "@openlup/platform/commerce": commerce,
+      "@openlup/platform/storefront": { ...storefront, createPurchaseContinuation: (input: NonNullable<typeof bindings>) => { bindings = input; } },
+    };
+    runFence("export const checkout = createPurchaseContinuation", { require: (name: string) => modules[name], classifyCheckoutAnswer: () => "unknown", checkoutActivationPending: () => false });
+    const minted = bindings!.identifier.next();
+    expect(commerce.checkoutContinuationJourneyIdSchema.safeParse(minted).success, minted).toBe(true);
+    expect(bindings!.identifier.accepts(minted)).toBe(true);
   });
 });

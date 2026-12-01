@@ -495,12 +495,23 @@ function linesOutsideFences(source: string): string[] {
   return outside;
 }
 
+const releaseRecheck = "Recheck: node --experimental-strip-types scripts/packages/package-release.ts preflight on the target";
+
+/** A release version below the newest committed starter snapshot cannot bound any line; undefined when it can. */
+function releaseBelowSnapshot(history: StarterHistory, release: string): string | undefined {
+  const newest = history.snapshots.at(-1)?.version;
+  if (!newest || compareStarterVersions(release, newest) >= 0) return undefined;
+  return `starter release check: release version is below committed starter snapshot ${newest} (release ${release}). Fix: dispatch a version at or above ${newest}. ${releaseRecheck}`;
+}
+
 /**
  * A guide page that names a starter file the baseline starter lacked carries one line naming the earliest
  * committed starter with all of them. Upgrade pages and change fragments name newer files by design.
+ * With `release` (P), the release form applies: only snapshots up to P count, P holds every current
+ * starter file unless its snapshot is committed, and P replaces the next minor as the upper bound.
  */
 export function assertRequiredStarter(
-  { label, source: rawSource, repositoryRoot, fragmentPath }: { label: string; source: string; repositoryRoot: string; fragmentPath?: string },
+  { label, source: rawSource, repositoryRoot, fragmentPath, release }: { label: string; source: string; repositoryRoot: string; fragmentPath?: string; release?: string },
   violations: string[],
 ): void {
   if (fragmentPath || label.startsWith("docs/guide/upgrade/")) return;
@@ -508,29 +519,67 @@ export function assertRequiredStarter(
   const source = withLfLineEndings(rawSource);
   const history = readStarterHistory(repositoryRoot);
   if (!history) return;
-  const recheck = "Recheck: npm run docs:check -w packages/core";
+  const recheck = release ? releaseRecheck : "Recheck: npm run docs:check -w packages/core";
   if (!history.baseline || !history.next) {
     violations.push(`${label}: starter baseline snapshot missing (${starterDirectory}/release-inputs/openlup-core-v${starterBaselineVersion}/snapshot.json). Fix: restore it from the default branch. ${recheck}`);
     return;
   }
-  const { baseline, snapshots, next } = history;
+  const below = release && releaseBelowSnapshot(history, release);
+  if (below) {
+    violations.push(`${label}: ${below}`);
+    return;
+  }
+  const { baseline } = history;
+  const released = release && history.snapshots.find(({ version }) => version === release);
+  const snapshots = release
+    ? [...history.snapshots.filter(({ version }) => compareStarterVersions(version, release) <= 0), ...released ? [] : [{ version: release, paths: history.paths }]]
+    : history.snapshots;
+  const next = release ?? history.next;
   const added = namedStarterPaths(source, history.paths).filter((path) => !baseline.has(path));
-  const minimum = snapshots.find(({ paths }) => added.every((path) => paths.has(path)))?.version ?? next;
+  const held = snapshots.find(({ paths }) => added.every((path) => paths.has(path)))?.version;
+  const minimum = held ?? next;
   const lines = linesOutsideFences(source).filter((line) => line.startsWith("Requires starter"));
   const version = lines.length === 1 ? requiredStarterLine.exec(lines[0]!)?.[1] : undefined;
   const expected = `"${requiredStarterText(added.length ? minimum : "<version>")}"`;
+  const claims = `claims starter ${version}${release ? `, above release ${release}` : ""}`;
   let problem: string;
   if (lines.length > 1) problem = `has ${lines.length} required-starter lines. Fix: keep one line${added.length ? `, ${expected}` : ""}`;
   else if (lines.length === 1 && !version) problem = `has the malformed line "${lines[0]}". Fix: correct the line to ${expected}`;
+  else if (released && !held && added.length) {
+    const lacking = added.filter((path) => !released.paths.has(path)).join(", ");
+    problem = `${version ? `claims starter ${version}` : "has no required-starter line"}, but starter snapshot ${release} lacks ${lacking}. Fix: revert the starter or path change on main, or prepare the next set version whose snapshot holds the file`;
+  } else if (release && version && compareStarterVersions(version, release) > 0) problem = `${claims}. Fix: correct the line to ${expected}${added.length ? "" : ` with a version at most ${release}`}`;
   else if (!added.length) return;
   else if (!version) problem = `has no required-starter line. Fix: add the line ${expected} as its own paragraph outside code blocks`;
   else if (compareStarterVersions(version, minimum) < 0) problem = `claims starter ${version}. Fix: raise X to ${minimum}, ${expected}`;
   else if (compareStarterVersions(version, next) > 0) problem = `claims starter ${version}, but no starter after ${next} can be named yet. Fix: correct the line to ${expected}`;
   else return;
   const named = added.length
-    ? `names starter files the ${starterBaselineVersion} starter did not have (${added.join(", ")}); the earliest starter with all of them is ${minimum}`
+    ? `names starter files the ${starterBaselineVersion} starter did not have (${added.join(", ")}); ${held || !release ? `the earliest starter with all of them is ${minimum}` : `no starter up to ${release} holds all of them`}`
     : `names no starter file newer than the ${starterBaselineVersion} starter`;
-  violations.push(`${label}: ${named}; the page ${problem}. ${recheck}`);
+  violations.push(`${label}: ${named}; ${release ? `against release ${release}, ` : ""}the page ${problem}. ${recheck}`);
+}
+
+/**
+ * The release form of the required-starter rule over every committed guide page, for release version P at
+ * the dispatched commit. A P below the newest committed starter snapshot refuses once, before any page.
+ */
+export function requiredStarterReleaseViolations(repositoryRoot: string, release: string): string[] {
+  const history = readStarterHistory(repositoryRoot);
+  if (!history) return [];
+  const below = history.baseline && releaseBelowSnapshot(history, release);
+  if (below) return [below];
+  const guideRoot = join(repositoryRoot, "packages/core/docs/guide");
+  const pages = (directory: string): string[] => existsSync(directory)
+    ? readdirSync(directory, { withFileTypes: true }).sort((left, right) => left.name < right.name ? -1 : 1)
+      .flatMap((entry) => entry.isDirectory() ? pages(join(directory, entry.name)) : entry.name.endsWith(".md") ? [join(directory, entry.name)] : [])
+    : [];
+  const violations: string[] = [];
+  for (const file of pages(guideRoot)) {
+    const label = `docs/guide/${relative(guideRoot, file).split(sep).join("/")}`;
+    assertRequiredStarter({ label, source: readFileSync(file, "utf8"), repositoryRoot, release }, violations);
+  }
+  return violations;
 }
 
 type GuidePage = PackageMarkdown & {

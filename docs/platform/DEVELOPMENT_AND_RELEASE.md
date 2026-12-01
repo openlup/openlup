@@ -418,7 +418,9 @@ determines the publishable set. Source snapshots are separate. The sequence is:
 
 1. Before the bump, run `npm run release:docs-pass`, adding `-- --website <path>`
    when an openlup.com checkout is available, and attach its output to the
-   preparation PR. Prepare the next set version, above every version npm holds, with
+   preparation PR. Before the bump, the preflight refuses an upgrade page above
+   `pack.upgrade.maxPageBytes` in core's `release-gates.json`, or one that would take
+   the committed versioned pages over the `pack.upgrade` class caps. Prepare the next set version, above every version npm holds, with
    `npm run release:bump -- --set <version>` in a reviewed ordinary PR, either
    separate preparation or an explicitly approved bounded implementation-and-set-bump
    contribution. It sets
@@ -485,7 +487,9 @@ determines the publishable set. Source snapshots are separate. The sequence is:
    preflight refuses while any package release or publication is in flight, checks
    ancestry, contexts, a byte-identical fresh source snapshot at the exact Git
    target, the set version of every publishable package and, for a
-   patch set, each unchanged API snapshot. It cold-packs every package through
+   patch set, each unchanged API snapshot. It also refuses a guide
+   `Requires starter` line above the set version or below the earliest starter
+   up to it that holds the page's files, as a core-only dispatch does. It cold-packs every package through
    the shared inventory-based prerequisite route. Before release planning, a set
    dispatch runs the adjacent starter upgrade against the retained, manifest-verified
    local tarballs and refuses a target whose committed starter snapshot is

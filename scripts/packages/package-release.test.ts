@@ -8,10 +8,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import ts from "typescript";
 import type { GithubFetch } from "../source-preview-release.ts";
 import { PUBLIC_REPOSITORY_URL } from "./package-manifest-policy.ts";
-import { RELEASE_APP, assertStableSetExportsUnchanged, assertRegistryReady, assertReleaseCandidate, assertTagAbsent, assertVersionUnpublished, checkPackageDraft, setReleaseInputs, packageReleaseInputs, preflightPackageRelease, preparePackageRelease, readPackument, verifyPackageRelease } from "./package-release.ts";
+import { RELEASE_APP, assertStableSetExportsUnchanged, assertRegistryReady, assertReleaseCandidate, assertTagAbsent, assertVersionUnpublished, checkPackageDraft, setReleaseInputs, packageReleaseInputs, preflightPackageRelease, preflightSetRelease, preparePackageRelease, readPackument, verifyPackageRelease } from "./package-release.ts";
 
 
-/** Minimal committed source snapshot for release falsifiers; classification stays explicit. */
+/** Minimal committed source snapshot for release falsifiers; classification stays explicit, and guide pages are admitted by pattern. */
 function snapshotFixture(root: string, write: (path: string, bytes: string) => void): void {
   for (const path of ["package.json", "package-lock.json", "packages/core/package-lock.json", "config/platform-migration-manifest.json", "src/integrations/supabase/types.ts", "config/openlup-policy-registry.json"]) {
     if (!existsSync(join(root, path))) write(path, "{}\n");
@@ -20,8 +20,9 @@ function snapshotFixture(root: string, write: (path: string, bytes: string) => v
   write("config/openlup-source-release-contract.json", createSourceReleaseContract({ inventoryDigest: zero, classDigest: zero, packageDigest: zero, rootLockDigest: zero, coreLockDigest: zero, migrationManifestDigest: zero, databaseTypesDigest: zero, policyRegistryDigest: zero, publicationCatalogDigest: zero }).contents);
   write("config/openlup-publication-catalog.json", "{}\n");
   const paths = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], { cwd: root, encoding: "utf8" }).split("\0").filter(Boolean);
-  write("config/openlup-publication-catalog.json", JSON.stringify({ schemaVersion: 1, publicPaths: [...new Set(paths)].sort().map((path) => ({ path, class: "public-output" })), guardViability: [] }));
-  write("config/openlup-source-release-contract.json", deriveSourceReleaseContract((path) => existsSync(join(root, path)) ? readFileSync(join(root, path)) : undefined).contents);
+  write("config/openlup-publication-catalog.json", JSON.stringify({ schemaVersion: 1, publicPaths: [...new Set(paths)].filter((path) => !path.startsWith("packages/core/docs/guide/")).sort().map((path) => ({ path, class: "public-output" })), guardViability: [] }));
+  const inventory = [...new Set(paths)].sort().map((path) => ({ path, mode: "100644" }));
+  write("config/openlup-source-release-contract.json", deriveSourceReleaseContract((path) => existsSync(join(root, path)) ? readFileSync(join(root, path)) : undefined, inventory).contents);
 }
 
 const target = "a".repeat(40), tagObject = "c".repeat(40), api = "https://api.github.com/repos/openlup/openlup", registry = "https://registry.npmjs.org/@openlup%2fcore";
@@ -257,6 +258,29 @@ describe("the release candidate at the target commit", () => {
     const check = vi.fn((root: string, tag: string) => { expect(existsSync(join(ready.out, "notes.md"))).toBe(false); expect([root, tag]).toEqual([ready.repo, "openlup-core-v0.11.0"]); });
     await expect(preparePackageRelease(ready.repo, ready.input, ready.out, undefined, routes({ [registry]: packument(["0.10.0"]) }), check)).resolves.toBeUndefined();
     expect(check).toHaveBeenCalledOnce();
+  });
+
+  it("recomputes required-starter lines against the dispatched set and core version (W1)", async () => {
+    const ready = repository("1.4.1");
+    const ownership = (owned: string[]) => JSON.stringify({ owned, managed: [], generated: [] });
+    ready.write("packages/core/release-gates.json", JSON.stringify({ packageSurface: {} }));
+    ready.git("add", "--all"); ready.git("commit", "--quiet", "-m", "gates");
+    ready.git("-c", "user.name=openlup-release[bot]", "-c", "user.email=334697227+openlup-release[bot]@users.noreply.github.com", "tag", "-a", "-m", "OpenLup package @openlup/core 1.4.0.", "openlup-core-v1.4.0", "HEAD");
+    ready.write("examples/neutral-store/ownership.json", ownership(["owned/brand.ts", "owned/storefront-proof.json"]));
+    for (const [version, owned] of [["1.1.0", ["owned/brand.ts"]], ["1.4.0", ["owned/brand.ts"]], ["1.4.1", ["owned/brand.ts", "owned/storefront-proof.json"]]] as const) {
+      ready.write(`examples/neutral-store/release-inputs/openlup-core-v${version}/snapshot.json`, JSON.stringify({ version, files: { "ownership.json": ownership([...owned]) } }));
+    }
+    const target = (version: string) => {
+      ready.write("packages/core/docs/guide/how-to/page.md", `# Page\n\nRequires starter ${version} or later; check \`.starter-origin.json\`.\n\nEdit \`owned/storefront-proof.json\`.\n`);
+      snapshotFixture(ready.repo, ready.write); ready.git("add", "--all"); ready.git("commit", "--quiet", "-m", `line ${version}`);
+      return ready.git("rev-parse", "HEAD");
+    };
+    const above = target("1.5.0"), refusal = "claims starter 1.5.0, above release 1.4.1";
+    await expect(preflightSetRelease(ready.repo, setReleaseInputs("1.4.1", above, "note\n"), () => undefined)).rejects.toThrow(refusal);
+    await expect(preflightPackageRelease(ready.repo, packageReleaseInputs("core", "1.4.1", above, "note\n"), undefined, routes({}), () => undefined)).rejects.toThrow(refusal);
+    const corrected = target("1.4.1");
+    await expect(preflightSetRelease(ready.repo, setReleaseInputs("1.4.1", corrected, "note\n"), () => undefined)).resolves.toEqual(["@openlup/core"]);
+    await expect(preflightPackageRelease(ready.repo, packageReleaseInputs("core", "1.4.1", corrected, "note\n"), undefined, routes({}), () => undefined)).resolves.toBeUndefined();
   });
 });
 

@@ -239,7 +239,8 @@ function querySymbol(query: string): string | undefined {
 }
 
 // onBlock receives each /* ... */ comment, delimiters included, and the offset in the result where its blank stands.
-export function stripDeclarationComments(source: string, onBlock?: (block: string, offset: number) => void): string {
+// keepLines blanks a multi-line block with all its line breaks instead of one, so result lines keep their source numbers.
+export function stripDeclarationComments(source: string, onBlock?: (block: string, offset: number) => void, keepLines = false): string {
   let out = "";
   let index = 0;
   const length = source.length;
@@ -272,17 +273,17 @@ export function stripDeclarationComments(source: string, onBlock?: (block: strin
     if (ch === "/" && next === "*") {
       const blockStart = index;
       index += 2;
-      let sawNewline = false;
+      let newlines = 0;
       while (index < length) {
         if (source[index] === "*" && source[index + 1] === "/") {
           index += 2;
           break;
         }
-        if (source[index] === "\n") sawNewline = true;
+        if (source[index] === "\n") newlines++;
         index++;
       }
       onBlock?.(source.slice(blockStart, index), out.length);
-      out += sawNewline ? "\n" : " ";
+      out += newlines ? "\n".repeat(keepLines ? newlines : 1) : " ";
       continue;
     }
     out += ch;
@@ -603,8 +604,8 @@ function declarationHits(item: InstalledPackage, query: string, fileLimit: numbe
       if (entry.isDirectory()) subdirs.push(path);
       else if (entry.isFile() && path.endsWith(".d.ts")) {
         seen++;
-        const content = readFileSync(path, "utf8");
-        const lines = content.split("\n");
+        // A mention in a comment is prose, not a declaration occurrence.
+        const lines = stripDeclarationComments(readFileSync(path, "utf8"), undefined, true).split("\n");
         for (let index = 0; index < lines.length; index++) {
           if (!symbolPattern.test(lines[index]!)) continue;
           hits.push({ title: symbol, file: path, start: index + 1, end: index + 1, packageName: item.name, score: 20, reason: "declaration occurrence; public import unverified" });

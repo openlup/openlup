@@ -2,6 +2,8 @@
 
 Discover the [checkout recovery reminder schedule](../operate/settings-catalogue.md#checkout_recovery_reminders) in the settings catalogue.
 
+To keep one purchase in your own browser UI across a reload or a lost response, see [Resume a checkout after a reload or lost response in the browser](resume-checkout-in-the-browser.md).
+
 Let customers resume unpaid checkouts, request payment links, or replace
 technically expired orders. Compose recovery on your server with your
 authentication, routes, screens, localized messages, transport and schedules.
@@ -418,6 +420,12 @@ replacement, including replay after compensation, and never reparents it.
 Preparation locks source and replacement, checking payment evidence and the
 recovery deadline after waiting for locks. Exact linked replay precedes fresh
 admission checks.
+
+Use READ COMMITTED for fresh admission. Recreation returns
+`ExpiredCheckoutRecoveryError` with reason `unavailable` if either order has a
+versioned destination binding, even if a legacy address hint is still present.
+Route authorized requests for marked orders through the owner's v2 order
+workflow. Payment and status recovery retain their separate authorization.
 
 Bind `createPostgresExpiredCheckoutRuntime` to a dedicated READ COMMITTED lane.
 Bind `verifyPriorPayment`, reservation and payment callbacks to its executor,

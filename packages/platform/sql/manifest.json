@@ -1020,15 +1020,23 @@
         "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
       },
       {
+        "file": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
+        "sha256": "0a31772d75608338319c479e08a20eae82db5acc457235973d48cc10e7ad8a52"
+      },
+      {
+        "file": "db/platform/migrations/20261129160023_checkout_money_seal_and_expired_recovery.sql",
+        "sha256": "8119534063cfc4b39e17d967a5b80faccecca95c1049362824723b8b43c68fc2"
+      },
+      {
         "file": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
-        "sha256": "80d468e816ab81e24cc7cbf33655549f1444953f1e37710f3d0e8eb052e6a095"
+        "sha256": "29d1d183a6c5c6b537f05a3f061d853f93a93591dfee02e12482cd0eb8feea5e"
       },
       {
         "file": "db/platform/migrations/20261129170001_catalog_governed_order_readiness.sql",
         "sha256": "e36668ac7880993d701052f779b22264a628bb358350bcaabf86ec07a7967140"
       }
     ],
-    "objectInventorySha256": "7fdf7b6614ffad9ac990fd257b000219334d9bc62ae4327aa727bc055fa731ad",
+    "objectInventorySha256": "e2c9a38dd09b11ab9fd9b9510b18970de713252ea53e6349458ee9499a0ef124",
     "qualified": {
       "baseline": {
         "file": "db/platform/migrations/q2_00000000000000_platform_baseline.sql",
@@ -2072,8 +2080,16 @@
           "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
         },
         {
+          "file": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
+          "sha256": "0a31772d75608338319c479e08a20eae82db5acc457235973d48cc10e7ad8a52"
+        },
+        {
+          "file": "db/platform/migrations/20261129160023_checkout_money_seal_and_expired_recovery.sql",
+          "sha256": "8119534063cfc4b39e17d967a5b80faccecca95c1049362824723b8b43c68fc2"
+        },
+        {
           "file": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
-          "sha256": "80d468e816ab81e24cc7cbf33655549f1444953f1e37710f3d0e8eb052e6a095"
+          "sha256": "29d1d183a6c5c6b537f05a3f061d853f93a93591dfee02e12482cd0eb8feea5e"
         },
         {
           "file": "db/platform/migrations/20261129170001_catalog_governed_order_readiness.sql",
@@ -2082,10 +2098,10 @@
       ],
       "objectInventorySha256": {
         "bootstrapMigrator": {
-          "withRestore": "d7e984dd38f3f2219df368f4545a8d903adced2e2ed4e5534a225e781c2bab8b"
+          "withRestore": "9cbc11c0b452d8a4eb2c79ce0228ee3a10b0072a09d910d4e3334f4c9ab9f156"
         },
         "separateMigrator": {
-          "withRestore": "479064d9c20a6f3f6f771412a262d25bedd4d97aecab39772bb9807bca48f827"
+          "withRestore": "a22ff173aba5c95a3f4de5480bf8e1f4c2f577107a1dbafd9049f42d8559a20e"
         }
       }
     },
@@ -3124,8 +3140,16 @@
           "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
         },
         {
+          "file": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
+          "sha256": "0a31772d75608338319c479e08a20eae82db5acc457235973d48cc10e7ad8a52"
+        },
+        {
+          "file": "db/platform/migrations/20261129160023_checkout_money_seal_and_expired_recovery.sql",
+          "sha256": "8119534063cfc4b39e17d967a5b80faccecca95c1049362824723b8b43c68fc2"
+        },
+        {
           "file": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
-          "sha256": "80d468e816ab81e24cc7cbf33655549f1444953f1e37710f3d0e8eb052e6a095"
+          "sha256": "29d1d183a6c5c6b537f05a3f061d853f93a93591dfee02e12482cd0eb8feea5e"
         },
         {
           "file": "db/platform/migrations/20261129170001_catalog_governed_order_readiness.sql",
@@ -3133,8 +3157,8 @@
         }
       ],
       "objectInventorySha256": {
-        "installerManaged": "d3fd1cc446d28fcdb495e7819f401066a5cea2f2d4b8afbdb3139c0b6ec023e6",
-        "operatorProvisioned": "2361d2df91a11bead903b7b1c2d6e700f5f1a492c58589b6a8b28fd7203f2a97"
+        "installerManaged": "f1abc9eed3f3a637c43388daf4617e0ac2f6d891cde18331d975ead39c22c716",
+        "operatorProvisioned": "dfaa6f98bfdb9c6b82fe015f6b48ca0770e4a4d507aad2e8730abba01afad068"
       }
     }
   },
@@ -4410,9 +4434,19 @@
       "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
     },
     {
+      "file": "20261129160022_tax_ledger_storage.sql",
+      "source": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
+      "sha256": "0a31772d75608338319c479e08a20eae82db5acc457235973d48cc10e7ad8a52"
+    },
+    {
+      "file": "20261129160023_checkout_money_seal_and_expired_recovery.sql",
+      "source": "db/platform/migrations/20261129160023_checkout_money_seal_and_expired_recovery.sql",
+      "sha256": "8119534063cfc4b39e17d967a5b80faccecca95c1049362824723b8b43c68fc2"
+    },
+    {
       "file": "20261129170000_catalog_governed_draft_origin_cutover.sql",
       "source": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
-      "sha256": "80d468e816ab81e24cc7cbf33655549f1444953f1e37710f3d0e8eb052e6a095"
+      "sha256": "29d1d183a6c5c6b537f05a3f061d853f93a93591dfee02e12482cd0eb8feea5e"
     },
     {
       "file": "20261129170001_catalog_governed_order_readiness.sql",

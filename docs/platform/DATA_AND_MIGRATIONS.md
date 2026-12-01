@@ -1974,31 +1974,29 @@ operator a forward creates for another operand type cannot hide what it adds:
   privileges on server parameters); and, for the relations that
   existed before the forward, PostgreSQL's own included, `pg_trigger`, `pg_policy`
   and `pg_rewrite` (a view's own rule included).
-  The comparison omits row OIDs except for the three trigger OIDs listed below.
-  It also omits parser positions inside stored node trees, temporary schemas and
-  the two transaction-horizon columns of `pg_database`. Existing trigger facts,
-  including internal triggers and deferred trigger modes, are preserved subject
-  to the three mode transitions below. Additions are limited to the declared
-  row triggers and the enforcement trigger PostgreSQL creates internally for a
-  constraint the forward itself adds.
-- In `20261129170000_catalog_governed_draft_origin_cutover.sql`, the verifier
-  requires exactly these existing bindings to move from `O` (origin) to `A`
-  (always).
-
-  - `commerce_orders_catalog_owner_origin_guard` on `public.commerce_orders`
-  - `commerce_order_items_catalog_owner_origin_guard` on `public.commerce_order_items`
-  - `commerce_order_draft_receipts_catalog_owner_origin_guard` on `public.commerce_order_draft_receipts`
-
-  The verifier checks that each keeps its trigger OID, relation OID and every
-  other trigger fact.
-
-  The cutover census verifies callable definitions and grants, including the
-  private marker issuer. The slot also replaces the governed finalizer in place
-  to check the complete receipt set while preserving its attributes and grants.
-  After the SQL returns, the platform runner rechecks installation authority
-  while the relation locks are held and before recording the forward. Exclude
-  concurrent role, default and replication administration and out-of-band DDL
-  or ACL changes throughout the operation. Legacy stamps remain owner-asserted.
+  Left out of the comparison: each row's own OID, parser positions inside stored
+  node trees, temporary schemas and the two transaction-horizon columns of
+  `pg_database`. Existing trigger facts, including internal triggers and deferred
+  modes, are preserved subject to the cutover exception below. Additions are
+  limited to declared row triggers and enforcement triggers for added constraints.
+- In `20261129170000_catalog_governed_draft_origin_cutover.sql`, the existing
+  `catalog_owner_origin_guard` bindings on orders, items and draft receipts move
+  from origin to always and retain their OIDs, relations and other attributes.
+  Three new bindings on adjustments, promotion claims and outbox events also
+  run in `ENABLE ALWAYS` mode, so all writers pass the seal on all six relations.
+  The census pins the definition, owner, security mode, search path and ACL of
+  five exact signatures covering the issuer, origin guard, finalizer, deferred
+  item helper and governed predicate. The finalizer replacement checks the
+  complete receipt set and preserves its attributes and grants.
+  The runner validates the exact applied-ledger prefix of reviewed, hashed units.
+  That validation, the six always-enabled guards and the checkout grant's host
+  maintenance boundary protect the cutover from changes to other callables.
+  Throughout the operation, exclude concurrent role, default and replication
+  administration and out-of-band DDL and ACL changes.
+  After the SQL returns and before recording the forward, the runner rechecks
+  authority with all six locks held. It refuses enabled logical subscriptions
+  targeting guarded relations, unapproved effective DML privileges and unapproved
+  SET, USAGE or ADMIN paths into the control plane. Legacy stamps remain owner-asserted.
 
 The privileges it reads are those on functions, relations and their columns, schemas,
 databases, default privileges and server parameters, with role membership through the
