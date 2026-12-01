@@ -246,7 +246,7 @@ restoreTest("re-qualifies a governed cutover under the six locks before writing 
     const refusal = expect.stringContaining("catalog_origin_cutover_authority_unverified");
     const faults = [
       ["enabled subscription", "ALTER SUBSCRIPTION cutover_subscription ENABLE", "ALTER SUBSCRIPTION cutover_subscription DISABLE",
-        `${failurePrefix}catalog_origin_cutover_subscription_enabled. Logical subscription "cutover_subscription" is enabled for public.commerce_orders. Have the host administrator disable this subscription or stop logical apply to the guarded relations before retrying.`,
+        `${failurePrefix}catalog_origin_cutover_subscription_enabled. Logical subscription "cutover_subscription" is enabled for public.commerce_orders. Have the host administrator disable this subscription, or remove the guarded relations from its publications and refresh the subscription, before retrying.`,
         `SELECT s.subenabled AS observed FROM pg_subscription s JOIN pg_subscription_rel sr ON sr.srsubid=s.oid
           WHERE s.subname='cutover_subscription' AND sr.srrelid='public.commerce_orders'::regclass`],
       ["ordinary restore UPDATE", "GRANT UPDATE ON public.commerce_order_draft_receipts TO restore_s",

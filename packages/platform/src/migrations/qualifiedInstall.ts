@@ -811,6 +811,6 @@ export async function assertGovernedOriginCutoverAuthority(
   }
   if (authority.subscription) {
     const { name, relation } = authority.subscription;
-    throw new Error(`catalog_origin_cutover_subscription_enabled. Logical subscription ${JSON.stringify(name)} is enabled for ${relation}. Have the host administrator disable this subscription or stop logical apply to the guarded relations before retrying.`);
+    throw new Error(`catalog_origin_cutover_subscription_enabled. Logical subscription ${JSON.stringify(name)} is enabled for ${relation}. Have the host administrator disable this subscription, or remove the guarded relations from its publications and refresh the subscription, before retrying.`);
   }
 }
