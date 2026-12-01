@@ -3,7 +3,7 @@ import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { assertDescendantSourceRelease, assertNoOverdueRemovals } from "./oss-source-release-contract.ts";
-import { SYSTEM_GIT } from "./system-git.ts";
+import { SYSTEM_GIT } from "./packages/system-git.ts";
 
 export type GithubFetch = (input: string, init?: RequestInit) => Promise<Response>;
 const api = "https://api.github.com/repos/openlup/openlup";

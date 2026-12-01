@@ -329,7 +329,16 @@ describe("the release gate as one file outside the checkout", () => {
   function gate(args: string[]) {
     const file = join(fixture.scratch, "release-gate.mts");
     writeFileSync(file, SOURCE);
-    return spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", file, ...args], { cwd: fixture.clone, encoding: "utf8", timeout: 20_000, env: { ...inherited, GITHUB_TOKEN: "" } });
+    return spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", file, ...args], {
+      cwd: fixture.clone,
+      encoding: "utf8",
+      timeout: 20_000,
+      env: {
+        ...inherited,
+        GITHUB_TOKEN: "",
+        ...(process.platform !== "win32" ? { PATH: fixture.scratch } : {}),
+      },
+    });
   }
 
   it("refuses a commit off main, and a tag on it, before any GitHub read", () => {

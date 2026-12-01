@@ -13934,6 +13934,14 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/packages/system-git.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/system-git.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/packages/upgrade-budget-fixture.ts",
       "class": "public-output"
     },
@@ -14215,14 +14223,6 @@
     },
     {
       "path": "scripts/subscriber-retention-authorization-fixture.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "scripts/system-git.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "scripts/system-git.ts",
       "class": "public-output"
     },
     {

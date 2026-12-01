@@ -29,7 +29,7 @@ import { appendFileSync, readFileSync, realpathSync, writeFileSync } from "node:
 import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { SYSTEM_GIT } from "../system-git.ts";
+import { SYSTEM_GIT } from "./system-git.ts";
 import { assertSourceReleaseSnapshot } from "../oss-source-release-contract.ts";
 import { annotatedTag, type GithubFetch } from "../source-preview-release.ts";
 // eslint-disable-next-line no-restricted-imports -- the release preflight reuses Core's required-starter rule in-process before any install
