@@ -30,8 +30,9 @@ export async function installRestrictedRestore(
   label: string,
   apply = true,
   expectCase = expect,
+  command?: string[],
 ): Promise<RestrictedRestoreInstalled> {
-  const container = await runPostgresContainer({ name: `m14-restricted-connected-${shape}-${mode}-${label}-${process.pid}`, password });
+  const container = await runPostgresContainer({ name: `m14-restricted-connected-${shape}-${mode}-${label}-${process.pid}`, password, command });
   const pools: Pool[] = [];
   try {
     expectCase(await waitForPostgresTcpReady(container.connectionString)).toBe(true);
