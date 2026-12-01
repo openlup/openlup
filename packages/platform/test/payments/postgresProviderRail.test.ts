@@ -133,6 +133,9 @@ describe("createPostgresProviderPaymentRail afterProcessed webhook hook", () => 
   const EVENT_ID = "33333333-3333-4333-8333-333333333333";
   const ORDER_ID = "44444444-4444-4444-8444-444444444444";
   const PAYMENT_ID = "55555555-5555-4555-8555-555555555555";
+  const CLIENT_ID = "66666666-6666-4666-8666-666666666666";
+  const SUBSCRIPTION_ID = "77777777-7777-4777-8777-777777777777";
+  const METHOD_ID = "88888888-8888-4888-8888-888888888888";
   const FINGERPRINT = "a".repeat(64);
 
   function buildWebhookAdapter(providerOccurredAt: string | null): PaymentAdapter {
@@ -152,6 +155,15 @@ describe("createPostgresProviderPaymentRail afterProcessed webhook hook", () => 
           providerOccurredAt,
           fingerprint: FINGERPRINT,
           capturedAmountBasis: "provider_capture_v1" as const,
+          reusableMethod: {
+            providerMethodRef: "pm_after_1",
+            methodKind: "card" as const,
+            status: "active" as const,
+            providerCustomerRef: "cus_after_1",
+            providerMandateRef: null,
+            expiresAt: null,
+            consentSnapshot: { source: "checkout" },
+          },
           providerAuditPayload: { provider: "custom_psp", eventId: "evt_after_1", eventType: "payment.succeeded" },
         }),
       },
@@ -199,9 +211,19 @@ describe("createPostgresProviderPaymentRail afterProcessed webhook hook", () => 
             }],
           };
         }
-        if (text.includes("payment_methods")) {
-          trace.push("sql:method_delivery_read");
-          return { rows: [] };
+        if (text.includes("payment_method_ref_upsert")) {
+          trace.push("sql:payment_method_ref_upsert");
+          return {
+            rows: [{
+              response: {
+                paymentMethodRef: { id: METHOD_ID, replayed: options.replayed ?? false },
+              },
+            }],
+          };
+        }
+        if (text.includes("payment_method_ref_read")) {
+          trace.push("sql:payment_method_ref_read");
+          return { rows: [{ response: null }] };
         }
         throw new Error(`unexpected webhook query: ${text}`);
       },
@@ -223,8 +245,8 @@ describe("createPostgresProviderPaymentRail afterProcessed webhook hook", () => 
       adapter: buildWebhookAdapter(null),
       mode: "test",
       truth,
-      resolveMethodOwner: async () => null,
-      resolveSavedMethodOwner: async () => null,
+      resolveMethodOwner: async () => ({ clientId: CLIENT_ID, subscriptionId: SUBSCRIPTION_ID }),
+      resolveSavedMethodOwner: async () => ({ clientId: CLIENT_ID, subscriptionId: SUBSCRIPTION_ID }),
       afterProcessed: async (ctx) => {
         trace.push("hook:afterProcessed");
         hookCalls.push(ctx);
@@ -242,7 +264,7 @@ describe("createPostgresProviderPaymentRail afterProcessed webhook hook", () => 
     expect(trace).not.toContain("hook:afterProcessed");
   });
 
-  it("runs afterProcessed strictly after method delivery consumption with expected context on fresh and duplicate deliveries", async () => {
+  it("runs afterProcessed strictly after method-ref upsert and method delivery consumption with expected context on fresh and duplicate deliveries", async () => {
     for (const replayed of [false, true]) {
       const trace: string[] = [];
       const observed: Array<{ paymentIntentId: string | null; resultStatus: string | undefined; replayed: boolean; eventId: string }> = [];
@@ -251,8 +273,8 @@ describe("createPostgresProviderPaymentRail afterProcessed webhook hook", () => 
         adapter: buildWebhookAdapter("2099-01-01T12:00:00.000Z"),
         mode: "test",
         truth,
-        resolveMethodOwner: async () => null,
-        resolveSavedMethodOwner: async () => null,
+        resolveMethodOwner: async () => ({ clientId: CLIENT_ID, subscriptionId: SUBSCRIPTION_ID }),
+        resolveSavedMethodOwner: async () => ({ clientId: CLIENT_ID, subscriptionId: SUBSCRIPTION_ID }),
         composeWebhook: (_event, control) => ({
           ...control,
           applyPaymentResult: async () => {
@@ -280,9 +302,13 @@ describe("createPostgresProviderPaymentRail afterProcessed webhook hook", () => 
         eventId: "evt_after_1",
       }]);
       const applyIdx = trace.indexOf("port:applyPaymentResult");
+      const upsertIdx = trace.indexOf("sql:payment_method_ref_upsert");
+      const deliveryReadIdx = trace.indexOf("sql:payment_method_ref_read");
       const hookIdx = trace.indexOf("hook:afterProcessed");
       expect(applyIdx).toBeGreaterThan(-1);
-      expect(hookIdx).toBeGreaterThan(applyIdx);
+      expect(upsertIdx).toBeGreaterThan(applyIdx);
+      expect(deliveryReadIdx).toBeGreaterThan(upsertIdx);
+      expect(hookIdx).toBeGreaterThan(deliveryReadIdx);
     }
   });
 
