@@ -815,7 +815,8 @@ export function completionPage(context: PageContext): HTMLElement {
       const attemptRef = value.attemptRef;
       const answer = value.paymentBlocked === false && typeof attemptRef === 'string' ? pendingAttempt(inspected.orderRef, attemptRef, value.state) : null;
       if (!answer) return null;
-      const key = JSON.stringify([inspected.orderRef, attemptRef, value.state]);
+      // The authority is part of the key: a continuation view of the same attempt and state, with its controls, is replaced.
+      const key = JSON.stringify(['customer', inspected.orderRef, attemptRef, value.state]);
       if (keep && shownAttempt?.key === key && shownAttempt.node.parentNode === state) return answer;
       const first = el('p', {}, context.t('sandboxOnly'));
       showState(paymentAttemptAnchor(value.state), first, renderValue({ orderRef: inspected.orderRef, attemptRef, state: value.state }));

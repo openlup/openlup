@@ -505,3 +505,63 @@ test('the payment-status view reads the signed-in owner answer first and offers 
   assert.match(branch, /if \(!answer\) return null;/);
   assert.doesNotMatch(branch, /actionForm|freshPay|buyerLinkControl/);
 });
+
+test('a continuation view with sandbox controls followed by the owner answer for the same attempt re-renders without a control', async t => {
+  // A minimal document: nodes track their parent, so the page's keep check sees the shown view.
+  class FakeNode {
+    readonly attributes = new Map<string, string>();
+    readonly children: FakeNode[] = [];
+    parentNode: FakeNode | null = null;
+    className = ''; disabled = false; textContent = ''; isConnected = true;
+    readonly tag: string;
+    constructor(tag: string) { this.tag = tag; }
+    setAttribute(name: string, value: string) { this.attributes.set(name, value); }
+    getAttribute(name: string) { return this.attributes.get(name) ?? null; }
+    removeAttribute(name: string) { this.attributes.delete(name); }
+    hasAttribute(name: string) { return this.attributes.has(name); }
+    appendChild(child: FakeNode) { child.parentNode = this; this.children.push(child); return child; }
+    replaceChildren(...nodes: FakeNode[]) { for (const child of this.children.splice(0)) child.parentNode = null; for (const node of nodes) this.appendChild(node); }
+    addEventListener() {}
+    removeEventListener() {}
+    all(): FakeNode[] { return [this, ...this.children.flatMap(child => child.all())]; }
+  }
+  const orderRef = '00000000-0000-4000-8000-0000000000a1', attemptRef = '00000000-0000-4000-8000-0000000000a2';
+  const bound = { orderRef, attemptRef, state: 'indeterminate', methodKey: 'primary', paymentBlocked: false };
+  const owner = { orderRef, attemptRef, state: 'indeterminate', paymentBlocked: false, readerAuthority: 'customer' };
+  const answers: unknown[] = [bound, owner];
+  const loop: Array<() => void> = [];
+  const globals: Array<[string, unknown]> = [
+    ['document', { createElement: (tag: string) => new FakeNode(tag), createTextNode: (text: string) => Object.assign(new FakeNode('#text'), { textContent: text }),
+      visibilityState: 'visible', addEventListener() {}, removeEventListener() {} }],
+    ['window', { setTimeout: (callback: () => void) => loop.push(callback), clearTimeout() {}, addEventListener() {}, removeEventListener() {} }],
+    ['Node', FakeNode],
+    ['sessionStorage', { getItem: () => null, setItem() {}, removeItem() {} }],
+    ['fetch', async (url: string) => Response.json({ ok: true, value: String(url).endsWith('/checkout.read')
+      ? { orderRef, status: 'pending_payment' } : answers.shift() })],
+  ];
+  // After hooks run in order: the page is disposed while the fake globals are still in place.
+  const disposers: Array<() => void> = [];
+  t.after(() => { for (const dispose of disposers) dispose(); });
+  for (const [name, value] of globals) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => { if (previous) Object.defineProperty(globalThis, name, previous); else Reflect.deleteProperty(globalThis, name); });
+  }
+  const { completionPage } = await import('../client/pages/checkout.ts');
+  const page = completionPage({ t: (key: string) => key, locale: 'en', config: { id: 'unit-owner-view' },
+    onDispose: (callback: () => void) => { disposers.push(callback); } } as never) as unknown as FakeNode;
+  const controls = () => page.all().filter(node => node.hasAttribute('data-starter-sandbox-outcome')).length;
+  const settled = async () => { for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve)); };
+  // The first load reads the attempt through the continuation: its four sandbox controls are shown and the loop is armed.
+  await settled();
+  assert.equal(controls(), 4);
+  assert.equal(loop.length, 1);
+  // The continuation lapsed: the next loop reading names the same order, attempt and state with the owner's authority.
+  loop.shift()!();
+  await settled();
+  assert.equal(answers.length, 0, 'the loop reading made its payment read');
+  assert.equal(controls(), 0, 'no sandbox control survives the owner answer');
+  assert.equal(page.all().filter(node => node.tag === 'form').length, 0);
+  // The owner view still waits for the attempt, so the loop keeps reading.
+  assert.equal(loop.length, 1);
+});

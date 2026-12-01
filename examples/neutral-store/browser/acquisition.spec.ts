@@ -2168,15 +2168,27 @@ for (const locale of market.locales) {
   }
   const lapse = (page: Page) => page.context().clearCookies({ name: sandboxRecoveryPolicy.cookieName });
 
-  test(`${locale}: pending attempt loop reading without a token after the continuation lapsed shows a later capture as paid without a reload`, async ({ page }) => {
+  test(`${locale}: pending attempt loop reading without a token after the continuation lapsed mid-loop drops the sandbox controls and shows a later capture as paid without a reload`, async ({ page }) => {
     const f = await tokenlessBuyer(page, true);
-    await lapse(page);
     const reads = statusReads(page), clock = await pageClock(page);
-    // The owner's own read names the pending attempt, so the first load shows it waiting and the loop runs.
-    const owned = await call(page, 'checkout.payment', { action: 'inspect', orderRef: f.orderRef });
-    expect(owned.value).toMatchObject({ state: 'indeterminate', paymentBlocked: false, readerAuthority: 'customer' });
+    // The continuation cookie still binds the attempt: the first load shows it pending with its sandbox controls.
     await page.goto(routes.completion[locale]);
     await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
+    await expect(page.locator('main [data-starter-sandbox-outcome]')).toHaveCount(4);
+    // It lapses mid-loop; the owner's own read names the same attempt and state.
+    await lapse(page);
+    const owned = await call(page, 'checkout.payment', { action: 'inspect', orderRef: f.orderRef });
+    expect(owned.value).toMatchObject({ state: 'indeterminate', paymentBlocked: false, readerAuthority: 'customer' });
+    const lapsedAt = Date.now();
+    await clock.advance(4_000);
+    await expect.poll(() => reads.filter(read => read.at > lapsedAt && read.path === 'payment').length).toBe(1);
+    await clock.idle();
+    // The loop reading replaces the view: the attempt still waits, with no control the owner cannot use and no refusal.
+    await expect(page.locator('main [data-starter-sandbox-outcome]')).toHaveCount(0);
+    await expect(page.locator('main form')).toHaveCount(0);
+    await expect(page.locator('main code')).toHaveCount(0);
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
+    expect(await attemptRows(f.orderRef)).toBe(1);
     // Settled outside the page, with the token; the page holds neither the token nor the continuation.
     expect((await call(page, 'checkout.paymentSimulate', { orderRef: f.orderRef, token: f.token, attemptRef: owned.value.attemptRef, outcome: 'captured' })).ok).toBe(true);
     const settledAt = Date.now();
@@ -2203,6 +2215,35 @@ for (const locale of market.locales) {
     }
     await page.unrouteAll();
     expect(await attemptRows(f.orderRef)).toBe(0);
+    // An attempt started elsewhere while the form shows: a new payment from the form is refused while its outcome is unknown.
+    const clock = await pageClock(page);
+    await page.goto(routes.completion[locale]);
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_payment);
+    expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'indeterminate' })).ok).toBe(true);
+    await lapse(page);
+    // The order read of the status read that follows the refusal is held until the wait has been checked.
+    const reads = statusReads(page);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/actions/checkout.read', async route => { await held; await route.continue(); });
+    const clickedAt = Date.now();
+    const answer = page.waitForResponse(response => response.url().endsWith('/api/actions/payment.simulate'));
+    await page.getByRole('button', { name: copy[locale].simulatePaid, exact: true }).click();
+    expect((await (await answer).json()).code).toBe('payment_simulator_attempt_unresolved');
+    // The host's answer is shown as the payment still waiting for its outcome, with its code and no control left to start another.
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
+    await expect(page.locator('main code', { hasText: 'payment_simulator_attempt_unresolved' })).toHaveCount(1);
+    await expect(page.locator('main [data-starter-sandbox-outcome]')).toHaveCount(0);
+    // The refusal re-enters the re-read machine: exactly one status read starts after it.
+    await expect.poll(() => reads.filter(read => read.at > clickedAt && read.path === 'read').length, { timeout: 4_000 }).toBe(1);
+    release();
+    await clock.idle();
+    expect(reads.filter(read => read.at > clickedAt && read.path === 'read').length).toBe(1);
+    // That read shows the owner the attempt waiting, with no control; no second attempt started.
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
+    await expect(page.locator('main [data-starter-sandbox-outcome]')).toHaveCount(0);
+    await page.unrouteAll();
+    expect(await attemptRows(f.orderRef)).toBe(1);
   });
 
   test(`${locale}: pending attempt opened without a token after the continuation lapsed shows it waiting with no control`, async ({ page }) => {
