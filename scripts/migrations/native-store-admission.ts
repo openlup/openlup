@@ -165,6 +165,7 @@ const qualifiedExecuteGrants = {
   ],
   "catalog-publication-subscription-profile-identity-execute": ["public.catalog_publication_subscription_profile_identity(text,integer,text)"],
 } as const;
+const priceSetupWriter = qualifiedExecuteGrants["price-setup-execute"][0];
 const qualifiedExecuteEntry = (row: string) => Object.hasOwn(qualifiedExecuteGrants, row)
   ? row as keyof typeof qualifiedExecuteGrants : "price-setup-execute";
 
@@ -1570,7 +1571,8 @@ function assertRevokePublicSql(sql: string, signatures: string[]): void {
 }
 
 export function assertExecutePredecessors(registry: ReviewedForwardRegistry, earlierSlots: NativeStoreSlot[],
-  preceding: { path: string; bytes: Buffer }[], signatures: readonly string[], checkout = false, legacyPrefix = preceding): ForwardBinding[] {
+  preceding: { path: string; bytes: Buffer }[], signatures: readonly string[], checkout = false, legacyPrefix = preceding,
+  replacementPath?: string): ForwardBinding[] {
   const allowed = new Set<string>(signatures);
   const targets = signatures.map(signature => {
     const slot = earlierSlots.find(entry => entry.createdFunctions.some(fn => fn.signature === signature));
@@ -1583,7 +1585,10 @@ export function assertExecutePredecessors(registry: ReviewedForwardRegistry, ear
   const bareNames = [...names].map(name => name.slice("public.".length));
   const files = [...new Set(targets.map(target => target.file))];
   const firstPath = files.map(file => file.path).sort()[0]!;
-  const seen = new Set<string>();
+  const replacement = replacementPath === undefined ? undefined : registry.nativeStoreForwards!.find(pin => pin.path === replacementPath);
+  // Count only this grant's EXECUTE targets. The full file still needs ordinary native-store proof.
+  const [replacementTarget, ...otherTargets] = replacement?.functions.filter(fn => allowed.has(fn.signature)) ?? [];
+  const seen = new Map<string, string>();
   const introduction = preceding.findIndex(source => source.path === firstPath);
   if (checkout && introduction === -1) throw checkoutPredecessorRefusal(firstPath);
   for (const [position, source] of preceding.entries()) {
@@ -1627,11 +1632,27 @@ export function assertExecutePredecessors(registry: ReviewedForwardRegistry, ear
       if (!["FUNCTION", "ROUTINE", "PROCEDURE", "AGGREGATE"].some(value => word(kind, value))) continue;
       if (escapedIdentifier) throw drift("An escaped identifier prevents checking routine DDL.");
       if (!tokens.some(token => bareNames.some(name => nativeIdentifier(token) === name))) continue;
+      const definitionDrift = () => drift("Only the pinned CREATE of each target is allowed before the grant.");
+      if (create && kind === 3 && word(kind, "FUNCTION") && replacement?.path === source.path
+        && replacementTarget?.signature === priceSetupWriter && otherTargets.length === 0
+        && seen.has(priceSetupWriter) && !files.includes(replacement)) {
+        let definition: [string, string] | null;
+        try {
+          definition = nativeStoreFunctionDefinitionFromTokens(statement, tokens, complete, allowed, names, true, source.path);
+        } catch {
+          throw definitionDrift();
+        }
+        if (definition?.[0] === priceSetupWriter && replacementTarget.beforeSha256 === seen.get(priceSetupWriter)
+          && replacementTarget.afterSha256 === definition[1]) {
+          files.push(replacement);
+          continue;
+        }
+      }
       const definition = create && kind === 1
         && scan(() => nativeStoreFunctionDefinitionFromTokens(statement, tokens, complete, allowed, names, true, source.path));
       const target = definition && targets.find(target => target.signature === definition[0]);
       if (!definition || !target || seen.has(target.signature) || target.file.path !== source.path || target.definition.afterSha256 !== definition[1]) {
-        throw drift("Only the pinned CREATE of each target is allowed before the grant.");
+        throw definitionDrift();
       }
       if (checkout) {
         const header = headerAttributes(statement);
@@ -1644,7 +1665,7 @@ export function assertExecutePredecessors(registry: ReviewedForwardRegistry, ear
           throw drift("The issued checkout routine must be a definer with the fixed search path.");
         }
       }
-      seen.add(target.signature);
+      seen.set(target.signature, definition[1]);
     }
   }
   if (seen.size !== targets.length) throw new Error("reviewed native store qualified price setup EXECUTE is missing a pinned predecessor CREATE");
@@ -1773,7 +1794,12 @@ export function assertNativeStoreForward(registry: ReviewedForwardRegistry, path
     return { slot, ordinaryProof, priceListBasisPredecessor: assertPriceListBasisPredecessor(registry, earlierSlots, preceding) };
   }
   if (slot.qualifiedPriceSetupExecute) {
-    return { slot, ordinaryProof, priceSetupPredecessors: assertExecutePredecessors(registry, earlierSlots, preceding, executeTargets) };
+    const replacement = slot.row === "price-setup-execute" ? earlierSlots.find(earlier =>
+      earlier.row === "catalog-price-setup-replay-binding"
+      && /^db\/platform\/migrations\/\d{14}_catalog_price_setup_replay_binding\.sql$/u.test(earlier.path)) : undefined;
+    const priceSetupPredecessors = assertExecutePredecessors(registry, earlierSlots, preceding, executeTargets, false, preceding, replacement?.path);
+    const priceSetupReplacement = priceSetupPredecessors.some(pin => pin.path === replacement?.path) ? replacement : undefined;
+    return { slot, ordinaryProof, priceSetupPredecessors, priceSetupReplacement };
   }
   if (slot.previewNoopAcceptance) {
     assertPreviewNoopAcceptance(bytes, preceding);

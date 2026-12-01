@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
 import { qualifiedPostgresStartupOptions } from "../../server/adapters/postgres/qualifiedInstall.js";
 import { catalogAcceptanceV2Schema, nativeCatalogPublication } from "@openlup/platform/catalog";
-import { createPostgresDestinationPort } from "@openlup/platform/commerce/server/destinations";
+import { createPostgresDestinationPort, createPostgresDestinationPortV2 } from "@openlup/platform/commerce/server/destinations";
 import { createPostgresSandboxPaymentSimulator } from "@openlup/platform/payments";
 import { activateNativePurchaseWithRenewal, createNativeRenewalCodec, createPostgresPurchaseRenewalWriter,
   createPostgresRenewalStore, type NativeRenewalPurchaseFacts, type SubscriptionQueryExecutor } from "@openlup/platform/subscriptions";
@@ -494,37 +494,43 @@ async function acceptedPurchase(options: { scheduledAt?: string; graduation?: bo
     lines, originalTerms, at, scheduleAt };
 }
 
+async function destinationContentionPurchase(shipment: boolean) {
+  const checkout = await destinationContext(pool), { command } = snapshotCommand(checkout);
+  const issued = await snapshot(runtime, checkout, {
+    ...command, validated: { ...command.validated, contact: { ...command.validated.contact, contactPhone: "+10000000000" } },
+  });
+  const order = await bindDestinationOrder(pool, checkout, issued);
+  const ctx = { ...checkout, scopeRef: randomUUID(), owner: { ...checkout.owner, principalKind: "customer" as const } };
+  const port = "destination-contention", sku = first.facts.code;
+  await transaction(pool, async db => {
+    await db.query(`INSERT INTO public.subscriptions(id,client_id,status,cadence_days,next_cycle_at)
+      VALUES($1,$2,'active',28,clock_timestamp()+interval '28 days')`, [ctx.scopeRef, ctx.clientId]);
+    await db.query(`INSERT INTO public.subscription_activations(order_id,client_id,subscription_id,state,cadence_days,activated_at,
+      payment_fingerprint,activation_idempotency_key,declare_idempotency_key)
+      VALUES($1,$2,$3,'active',28,clock_timestamp(),repeat('a',64),$4,$5)`,
+    [order, ctx.clientId, ctx.scopeRef, `activate:${order}`, `declare:${order}`]);
+    await db.query("UPDATE public.commerce_orders SET status='paid',total_amount_minor=100,paid_at=clock_timestamp() WHERE id=$1", [order]);
+    await db.query(`INSERT INTO public.commerce_order_items(order_id,sku_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor)
+      VALUES($1,$2,1,1,100,100)`, [order, first.skuId]);
+    if (shipment) {
+      await db.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES($1,'3pl',true)", [port]);
+    } else {
+      await receipt(db, order, sku);
+      await bindOrder(db, order);
+      await db.query("INSERT INTO public.subscription_renewal_attachments(order_id,subscription_id,purchase_facts) VALUES($1,$2,$3)",
+        [order, ctx.scopeRef, { currency: "XXX", stockSourceKey: "fixture", settlementChannelKey: "sandbox",
+          unattendedChargeAuthorizedAt: new Date().toISOString(), authorizationRef: "fixture", methodRef: "fixture", methodEvidenceRef: "fixture",
+          lines: [{ sku, quantity: 1, lineOrdinal: 1, unitAmountMinor: 100 }] }]);
+    }
+  });
+  return { ctx, issued, order, port, sku };
+}
+
 it.each(["first-shipment creation", "pending attachment completion"] as const)(
   "refuses a concurrent inherited edit during %s and retries the same request", async competingOperation => {
     const shipment = competingOperation === "first-shipment creation";
-    const checkout = await destinationContext(pool), { command } = snapshotCommand(checkout);
-    const issued = await snapshot(runtime, checkout, {
-      ...command, validated: { ...command.validated, contact: { ...command.validated.contact, contactPhone: "+10000000000" } },
-    });
-    const order = await bindDestinationOrder(pool, checkout, issued);
-    const ctx = { ...checkout, scopeRef: randomUUID() };
-    const port = "destination-contention", key = randomUUID(), sku = first.facts.code;
-    await transaction(pool, async db => {
-      await db.query(`INSERT INTO public.subscriptions(id,client_id,status,cadence_days,next_cycle_at)
-        VALUES($1,$2,'active',28,clock_timestamp()+interval '28 days')`, [ctx.scopeRef, ctx.clientId]);
-      await db.query(`INSERT INTO public.subscription_activations(order_id,client_id,subscription_id,state,cadence_days,activated_at,
-        payment_fingerprint,activation_idempotency_key,declare_idempotency_key)
-        VALUES($1,$2,$3,'active',28,clock_timestamp(),repeat('a',64),$4,$5)`,
-      [order, ctx.clientId, ctx.scopeRef, `activate:${order}`, `declare:${order}`]);
-      await db.query("UPDATE public.commerce_orders SET status='paid',total_amount_minor=100,paid_at=clock_timestamp() WHERE id=$1", [order]);
-      await db.query(`INSERT INTO public.commerce_order_items(order_id,sku_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor)
-        VALUES($1,$2,1,1,100,100)`, [order, first.skuId]);
-      if (shipment) {
-        await db.query("INSERT INTO public.fulfillment_ports(port_key,provider_type,routable) VALUES($1,'3pl',true)", [port]);
-      } else {
-        await receipt(db, order, sku);
-        await bindOrder(db, order);
-        await db.query("INSERT INTO public.subscription_renewal_attachments(order_id,subscription_id,purchase_facts) VALUES($1,$2,$3)",
-          [order, ctx.scopeRef, { currency: "XXX", stockSourceKey: "fixture", settlementChannelKey: "sandbox",
-            unattendedChargeAuthorizedAt: new Date().toISOString(), authorizationRef: "fixture", methodRef: "fixture", methodEvidenceRef: "fixture",
-            lines: [{ sku, quantity: 1, lineOrdinal: 1, unitAmountMinor: 100 }] }]);
-      }
-    });
+    const { ctx, issued, order, port, sku } = await destinationContentionPurchase(shipment);
+    const key = randomUUID();
 
     const dispatch = shipment ? undefined : await transaction(pool, async db => {
       const item = (await db.query("SELECT id FROM public.commerce_order_items WHERE order_id=$1", [order])).rows[0].id;
@@ -592,6 +598,67 @@ it.each(["first-shipment creation", "pending attachment completion"] as const)(
     }
   },
 );
+
+it.each([
+  ["current", "read first"], ["current", "attachment first"],
+  ["superseded", "read first"], ["superseded", "attachment first"],
+] as const)("%s destination read and pending attachment complete with %s", async (kind, orderOfLocks) => {
+  const { ctx, issued, order } = await destinationContentionPurchase(false);
+  if (kind === "superseded") {
+    expect(await editSubscriptionDestination(pool, ctx, issued.selection.selectionRevision))
+      .toMatchObject({ outcome: "applied_from_next_parcel" });
+  }
+  const decision = (db: Pool | PoolClient) => {
+    const port = createPostgresDestinationPortV2(db);
+    return kind === "current" ? port.read(ctx, "subscription", ctx.scopeRef, null)
+      : port.read(ctx, "subscription", ctx.scopeRef, issued.binding);
+  };
+  const expected = await decision(runtime);
+  expect(expected).toMatchObject(kind === "current" ? { binding: issued.binding } :
+    { outcome: "refused", code: "destination_version_changed", field: "destination.snapshotRef" });
+
+  const reader = await pool.connect(), attachment = await runtime.connect();
+  try {
+    await Promise.all([reader, attachment].map(db => db.query("BEGIN; SET LOCAL statement_timeout='8s'")));
+    const [readerPid, attachmentPid] = await Promise.all([backendPid(reader), backendPid(attachment)]);
+    const readFirst = orderOfLocks === "read first";
+    if (!readFirst) {
+      // Pause the reader after its subscription guard so completion can take the opposite edge.
+      await reader.query("SELECT id FROM public.subscriptions WHERE id=$1 FOR SHARE", [ctx.scopeRef]);
+    }
+    await reader.query("SET LOCAL ROLE catalog_runtime");
+    const writes = async () => (await reader.query(`SELECT relid,n_tup_ins,n_tup_upd,n_tup_del
+      FROM pg_stat_xact_user_tables WHERE n_tup_ins<>0 OR n_tup_upd<>0 OR n_tup_del<>0 ORDER BY relid`)).rows;
+    const before = await writes();
+    if (readFirst) expect(await decision(reader)).toStrictEqual(expected);
+
+    const completion = attachment.query("SELECT public.subscription_complete_renewal_attachment($1) AS result", [order]);
+    void completion.catch(() => undefined);
+    const relation = readFirst ? "commerce_orders" : "subscriptions";
+    await expect.poll(async () => (await pool.query(`SELECT $1::int=ANY(pg_blocking_pids($2)) AND EXISTS (
+      SELECT 1 FROM pg_locks WHERE pid=$2 AND locktype='tuple' AND relation=('public.' || $3)::regclass
+    ) AS blocked`, [readerPid, attachmentPid, relation])).rows[0].blocked, { timeout: 4_000 }).toBe(true);
+    if (!readFirst) {
+      await reader.query("SAVEPOINT destination_read");
+      await expect(decision(reader)).rejects.toMatchObject({ cause: {
+        code: "55P03", message: "destination_busy", detail: "subscriptionId", hint: "Retry the same scoped operation.",
+      } });
+      await reader.query("ROLLBACK TO SAVEPOINT destination_read");
+      expect((await pool.query("SELECT pg_blocking_pids($1) AS blockers", [attachmentPid])).rows)
+        .toStrictEqual([{ blockers: [readerPid] }]);
+    }
+    expect(await writes()).toStrictEqual(before);
+    expect((await reader.query("COMMIT")).command).toBe("COMMIT");
+    expect((await completion).rows).toStrictEqual([{ result: { subscriptionId: ctx.scopeRef, replayed: false } }]);
+    expect((await attachment.query("COMMIT")).command).toBe("COMMIT");
+    expect(await decision(runtime)).toStrictEqual(expected);
+  } finally {
+    try {
+      await reader.query("ROLLBACK");
+      await attachment.query("ROLLBACK");
+    } finally { reader.release(); attachment.release(); }
+  }
+});
 
 it("replays the stored acceptance after reopening without changing frozen v1 bytes", async () => {
   const owner = await acceptedPurchase();

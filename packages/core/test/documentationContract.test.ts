@@ -1953,6 +1953,43 @@ describe("required-starter line", () => {
     expect(requiredStarterReleaseViolations(control, "1.4.1")).toEqual([]);
   });
 
+  // C: published starter versions x guide lines x release P -> carrier verdict. The fixture commits carriers for
+  // 1.1.0, 1.3.0 and 1.4.0 only. A published Q counts when baseline <= Q < P and Q is at or below the highest
+  // version a non-upgrade page's line names outside fences: a missing Q below that line shifts the earliest
+  // starter holding a file to a later one, so the line's minimum is computed wrong.
+  const published = ["1.1.0", "1.3.0", "1.4.0"];
+  type CarrierRow = { row: string; release: string; pages: Record<string, string>; published: string[]; planted?: Record<string, string>; fails: string[] };
+  it.each<CarrierRow>([
+    { row: "C1 named Q without carrier", release: "1.6.0", pages: { "how-to/a.md": host("1.5.0"), "how-to/b.md": host("1.5.0") }, published: [...published, "1.5.0"],
+      fails: ["published starter 1.5.0 has no committed carrier", "starter-carrier artifact of the registry-tutorial exact-set qualification run for the published 1.5.0 set", "examples/neutral-store/release-inputs/openlup-core-v1.5.0/", "or, once that artifact has expired, commit the output of node --experimental-strip-types scripts/packages/starter-carrier.ts snapshot --tag openlup-core-v1.5.0 --out examples/neutral-store/release-inputs/openlup-core-v1.5.0/snapshot.json"] },
+    { row: "C2 named Q with carrier", release: "1.6.0", pages: { "how-to/a.md": host("1.5.0") }, published: [...published, "1.5.0"], planted: { "1.5.0": "1.5.0" }, fails: [] },
+    { row: "C3 Q = P still substitutes", release: "1.5.0", pages: { "how-to/a.md": host("1.5.0") }, published: [...published, "1.5.0"], fails: [] },
+    { row: "C4 Q below the baseline", release: "1.5.0", pages: { "how-to/a.md": host("1.3.0") }, published: ["1.0.0", ...published], fails: [] },
+    { row: "C5 Q below a named line", release: "1.5.0", pages: { "how-to/a.md": host("1.4.0") }, published: [...published, "1.2.0"],
+      fails: ["published starter 1.2.0 has no committed carrier, so required-starter lines up to 1.4.0", "examples/neutral-store/release-inputs/openlup-core-v1.2.0/"] },
+    { row: "C6 Q above every named line", release: "1.6.0", pages: { "how-to/a.md": host("1.3.0") }, published: [...published, "1.5.0"], fails: [] },
+    { row: "C7 line on an upgrade page", release: "1.6.0", pages: { "how-to/a.md": host("1.3.0"), "upgrade/v1-5-0.md": host("1.5.0") }, published: [...published, "1.5.0"], fails: [] },
+    { row: "C8 line inside a fence", release: "1.6.0", pages: { "how-to/a.md": page(fence(line("1.5.0"))) }, published: [...published, "1.5.0"], fails: [] },
+    { row: "C9 every missing Q in one message", release: "1.6.0", pages: { "how-to/a.md": host("1.5.0") }, published: [...published, "1.2.0", "1.5.0"],
+      fails: ["published starters 1.2.0, 1.5.0 have no committed carrier", "openlup-core-v1.2.0/", "openlup-core-v1.5.0/"] },
+  ])("C row $row", ({ release, pages, published: versions, planted, fails }) => {
+    const violations = requiredStarterReleaseViolations(releaseGuide(pages, planted), release, versions);
+    if (fails.length === 0) {
+      expect(violations).toEqual([]);
+      return;
+    }
+    expect(violations).toHaveLength(1);
+    for (const text of fails) expect(violations[0]).toContain(text);
+    expect(violations[0]).toMatch(/Recheck: node --experimental-strip-types scripts\/packages\/package-release\.ts preflight on the target$/u);
+  });
+
+  it("C row C10: outside the release form a missing published carrier never refuses", () => {
+    const root = releaseGuide({ "how-to/a.md": host("1.5.0") });
+    expect(verdict(host("1.5.0"), { root })).toEqual([]);
+    expect(requiredStarterReleaseViolations(root, "1.6.0")).toEqual([]);
+    expect(requiredStarterReleaseViolations(root, "1.6.0", [...published, "1.5.0"])).toHaveLength(1);
+  });
+
   const guideRoot = join(packageRoot, "docs/guide");
   const repositoryRoot = resolve(packageRoot, "../..");
 

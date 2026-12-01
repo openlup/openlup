@@ -281,6 +281,11 @@ describe("the release candidate at the target commit", () => {
     const corrected = target("1.4.1");
     await expect(preflightSetRelease(ready.repo, setReleaseInputs("1.4.1", corrected, "note\n"), () => undefined)).resolves.toEqual(["@openlup/core"]);
     await expect(preflightPackageRelease(ready.repo, packageReleaseInputs("core", "1.4.1", corrected, "note\n"), undefined, routes({}), () => undefined)).resolves.toBeUndefined();
+    // The release App's openlup-core-v1.4.0 tag marks 1.4.0 published, so its carrier must stay committed.
+    ready.git("rm", "-r", "--quiet", "examples/neutral-store/release-inputs/openlup-core-v1.4.0");
+    const uncarried = target("1.4.1"), missing = "published starter 1.4.0 has no committed carrier";
+    await expect(preflightSetRelease(ready.repo, setReleaseInputs("1.4.1", uncarried, "note\n"), () => undefined)).rejects.toThrow(missing);
+    await expect(preflightPackageRelease(ready.repo, packageReleaseInputs("core", "1.4.1", uncarried, "note\n"), undefined, routes({}), () => undefined)).rejects.toThrow(missing);
   });
 });
 

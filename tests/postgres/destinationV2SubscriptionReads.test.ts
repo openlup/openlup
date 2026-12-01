@@ -93,6 +93,9 @@ const waitFor = async (owner: Db, waiting: number, blocking: number) => {
 };
 const unavailableRead = (actual: unknown) => refusal(actual, "destination_evidence_unavailable", "subscriptionId", unavailable);
 const absentRead = (actual: unknown) => refusal(actual, "destination_v2_selection_required", "subscriptionId", absent);
+const busy = {
+  code: "55P03", message: "destination_busy", detail: "subscriptionId", hint: "Retry the same scoped operation.",
+};
 
 it("projects inherited evidence at its issued scope after cutoff and prefers the direct pointer without writes", async () => {
   const { owner, runtime } = store, ctx = await subject(), { checkout, order, pins } = await inherited(ctx);
@@ -261,22 +264,24 @@ it("holds the borrowed parent guard and resolves fresh pointers after both acqui
   }
 });
 
-it("waits for incumbent renewal registration's order before its activation and rechecks the changed parent", async () => {
+it("retries at the incumbent registration order and rechecks the changed origin", async () => {
   const { owner, runtime } = store, ctx = await subject(), { order, origin, pins } = await inherited(ctx);
   const reader = await runtime.connect(), writer = await owner.connect();
   try {
-    const [r, w] = await Promise.all([backendPid(reader), backendPid(writer)]);
     await writer.query("BEGIN; SET LOCAL statement_timeout='8s'");
     await writer.query("SELECT id FROM public.commerce_orders WHERE id=$1 FOR UPDATE", [order]);
-    const reading = recheck(reader, ctx, pins);
-    void reading.catch(() => undefined);
-    await waitFor(owner, r, w);
+    await reader.query("BEGIN; SET LOCAL statement_timeout='5s'");
+    const before = await journeyCensus(owner);
+    await expect(recheck(reader, ctx, pins)).rejects.toMatchObject(busy);
+    await reader.query("ROLLBACK");
+    expect(await journeyCensus(owner)).toStrictEqual(before);
+
     await writer.query("SELECT 1 FROM public.subscription_renewal_registration__lock($1)", [order]);
     await writer.query(`UPDATE public.subscription_activations SET subscription_id=NULL,state='compensated',
       activated_at=NULL,payment_fingerprint=NULL,activation_idempotency_key=NULL,compensated_at=clock_timestamp() WHERE id=$1`, [origin]);
     await writer.query("COMMIT");
-    unavailableRead(await reading);
-    absentRead(await read(reader, ctx));
+    absentRead(await read(runtime, ctx));
+    absentRead(await recheck(runtime, ctx, pins));
   } finally {
     await Promise.all([reader, writer].map(async db => {
       try { await db.query("ROLLBACK"); }
@@ -320,7 +325,7 @@ it.each(["binding", "document", "deleted binding", "prior document"] as const)(
   },
 );
 
-it.each(["activation", "binding"] as const)("withholds prior inherited advice when the %s changes during a wait", async change => {
+it.each(["activation", "binding"] as const)("withholds prior inherited advice across a contended %s change", async change => {
   const { owner, runtime } = store, ctx = await subject(), { order, origin, pins } = await inherited(ctx);
   const direct = await issueDirect(owner, ctx, pins.selectionRevision);
   const reader = await runtime.connect(), writer = await owner.connect();
@@ -334,10 +339,19 @@ it.each(["activation", "binding"] as const)("withholds prior inherited advice wh
     }
     // Also block a reader that reaches the document without guarding its lineage.
     await writer.query(`SELECT snapshot_ref FROM ${documentTable} WHERE snapshot_ref=$1 FOR UPDATE`, [pins.binding.snapshotRef]);
-    const reading = change === "activation" ? read(reader, ctx, pins.binding) :
-      recheck(reader, ctx, { ...pins, binding: { ...pins.binding, destinationDigest: "f".repeat(64) } });
-    void reading.catch(() => undefined);
-    await waitFor(owner, r, w);
+    await reader.query("BEGIN; SET LOCAL statement_timeout='5s'");
+    if (change === "activation") {
+      const before = await journeyCensus(owner);
+      await expect(read(reader, ctx, pins.binding)).rejects.toMatchObject(busy);
+      await reader.query("ROLLBACK");
+      expect(await journeyCensus(owner)).toStrictEqual(before);
+    }
+    const recheckPrior = () => recheck(reader, ctx, { ...pins, binding: { ...pins.binding, destinationDigest: "f".repeat(64) } });
+    const waiting = change === "binding" ? recheckPrior() : undefined;
+    if (waiting) {
+      void waiting.catch(() => undefined);
+      await waitFor(owner, r, w);
+    }
     if (change === "activation") {
       await writer.query(`UPDATE public.subscription_activations SET subscription_id=NULL,state='compensated',
         activated_at=NULL,payment_fingerprint=NULL,activation_idempotency_key=NULL,compensated_at=clock_timestamp() WHERE id=$1`, [origin]);
@@ -345,7 +359,7 @@ it.each(["activation", "binding"] as const)("withholds prior inherited advice wh
       await writer.query(`UPDATE ${orderBindingTable} SET selection=NULL, service=NULL WHERE order_id=$1`, [order]);
     }
     await writer.query("COMMIT");
-    unavailableRead(await reading);
+    unavailableRead(await (waiting ?? read(reader, ctx, pins.binding)));
     expect(await read(reader, ctx)).toStrictEqual(direct);
   } finally {
     await Promise.all([reader, writer].map(async db => {
