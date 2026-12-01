@@ -283,7 +283,7 @@ export function assertReviewedPlatformForward(root: string, base: string, head: 
   if (registry.supportAuthorityForwards?.includes(forward as SupportAuthorityForwardBinding) || registry.channelIngestForwards?.includes(forward as BatchedForwardBinding) || registry.nativeStoreForwards?.includes(forward as ForwardBinding)) {
     const prefix = readPrecedingBlobs(root, head, portable ? "db/platform/migrations/" : "supabase/migrations/", path, true);
     if (registry.nativeStoreForwards?.includes(forward as ForwardBinding)) {
-      const { slot, priceListBasisPredecessor, priceSetupPredecessors, checkoutPredecessor } = assertNativeStoreForward(registry, path, bytes, prefix);
+      const { slot, priceListBasisPredecessor, priceSetupPredecessors, priceSetupReplacement, checkoutPredecessor } = assertNativeStoreForward(registry, path, bytes, prefix);
       if (checkoutPredecessor) {
         const controlChanges = git(root, ["diff", "--name-only", approval, introduction, "--", ...checkoutOwnerControls]);
         if (controlChanges.length) throw checkoutForwardRefusal(path);
@@ -332,11 +332,13 @@ export function assertReviewedPlatformForward(root: string, base: string, head: 
       }
       if (priceSetupPredecessors) {
         const approved = blob(root, approval, REVIEWED_FORWARD_PATH);
-        const pins = approved && readForwardRegistry(approved, true).nativeStoreForwards;
+        const registryAtApproval = approved && readForwardRegistry(approved, true);
         for (const predecessor of priceSetupPredecessors) {
           const issued = blob(root, approval, predecessor.path);
-          const pin = pins?.find(entry => entry.path === predecessor.path);
-          if (!issued?.equals(prefix.find(source => source.path === predecessor.path)!.bytes) || canonical(pin) !== canonical(predecessor)) {
+          const pin = registryAtApproval?.nativeStoreForwards?.find(entry => entry.path === predecessor.path);
+          const replacementSlotDrift = predecessor.path === priceSetupReplacement?.path
+            && canonical(registryAtApproval?.nativeStoreForwardClass?.slots.find(entry => entry.path === predecessor.path)) !== canonical(priceSetupReplacement);
+          if (!issued?.equals(prefix.find(source => source.path === predecessor.path)!.bytes) || canonical(pin) !== canonical(predecessor) || replacementSlotDrift) {
             throw new Error(`reviewed native store qualified price setup EXECUTE predecessor must already be issued: ${predecessor.path}`);
           }
         }
