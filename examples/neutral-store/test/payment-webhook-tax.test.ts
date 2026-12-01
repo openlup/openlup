@@ -500,7 +500,7 @@ test('checkout.read TOCTOU recheck refuses concurrently revoked or expired token
   const clientId = randomUUID();
   const rawToken = `rcv_${'a'.repeat(43)}`;
   const makeContext = () => ({
-    actor: { customerRef: null, operatorRef: null, principalRef: null },
+    actor: { customerRef: null, operatorRef: null },
     commandKey: `key-${randomUUID()}`,
     receivedAt: 0,
     config,
@@ -510,7 +510,7 @@ test('checkout.read TOCTOU recheck refuses concurrently revoked or expired token
   const fakePool = {
     async query(sql: string) {
       if (sql.includes('commerce_orders') && sql.includes('subscription_cycle_id')) {
-        return { rows: [{ initial: true }] };
+        return { rows: [{ initial_checkout: true }] };
       }
       return { rows: [] };
     },
@@ -542,7 +542,9 @@ test('checkout.read TOCTOU recheck refuses concurrently revoked or expired token
       } as unknown as Parameters<typeof composePurchaseCapabilities>[3]['tokens'],
       deliver: async () => {},
     });
-    return actions['checkout.read']!({ orderRef: orderId, token: rawToken }, makeContext());
+    const result = await actions['checkout.read']!({ orderRef: orderId, token: rawToken }, makeContext());
+    assert.equal(calls, 2, 'expected checkout.read TOCTOU recheck to invoke inspect() twice');
+    return result;
   };
 
   assert.deepEqual(await runCase({ tokenState: 'revoked', status: 'cancelled' }), { ok: false, code: 'starter_recovery_unavailable' });
