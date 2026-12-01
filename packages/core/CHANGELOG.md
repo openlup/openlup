@@ -10,6 +10,86 @@ in the source repository.
 
 ## [Unreleased]
 
+## [1.5.0]
+
+- Publishable on the npm `latest` dist-tag as `1.5.0`, from tag
+  `openlup-core-v1.5.0`.
+
+- `openlup-context search` no longer reports a word that a declaration file mentions only in a comment as a declaration occurrence. A query such as `PostgreSQL enqueue transaction` now ranks the matching guide and package documentation above comment prose in unrelated declarations.
+
+- The reader guide adds generated reference pages for storefront scenarios, the storefront verdict with each finding code's cause, fix and part at fault, and storefront capabilities.
+
+- The reader guide adds a page on resuming one purchase across reloads and lost responses in your own browser UI: the identity roles, the controller's bindings, the answer classifiers, the snapshot in TypeScript and React, the anchor names, and how to prove the page and repair a red storefront verdict. The troubleshooting page lists the storefront proof codes.
+
+- Filter `sqlAndSettingsDelta.portableAdvisories` in `openlup-context impact` to advisories whose `introducedIn` falls within the traversed upgrade window, and report `hiddenDormantSubpathsCount` when dormant new-domain subpaths are hidden.
+
+- Add offline upgrade impact analysis (`openlup-context impact`), capability-aware upgrade verification (`openlup-context doctor`), idempotent `AGENTS.md` managed-block sync (`openlup-context agents-sync`), the `impact_openlup_upgrade` MCP tool, and the bundled upgrade skill at `skills/openlup-upgrade/SKILL.md`.
+
+- `release-gates.json` gains `pack.upgrade`: versioned upgrade pages (`docs/guide/upgrade/v<version>.md`) form their own pack class with packed-byte, file and per-page caps, and no longer count toward `pack.guide`. The change is additive; the tarball totals still count every file.
+
+### Starter application (examples/neutral-store)
+
+- Each release set now commits its starter snapshot, and after publication its manifest and lock, under `examples/neutral-store/release-inputs/openlup-core-v<version>/` on the default branch. The adoption and starter guide pages name that directory.
+
+- `./lifecycle origin` prints as JSON the starter version a store was extracted from, read from `.starter-origin.json`; a store without a readable record gets a refusal with its fix.
+
+Migration: Upgrade replaces pristine `lifecycle.mjs`, `lifecycle-refusals.mjs` and `test/lifecycle.test.ts`. No installed-policy step.
+
+- The starter's payment-status page shows a signed-in buyer's pending payment attempt as awaiting the payment authority when the page holds no recovery token and no continuation that admits the attempt, and keeps reading it within the existing re-read limits, so a later capture is shown without a reload. The page offers no control on that attempt, also when a continuation that showed the sandbox controls lapses while the page reads. `checkout.payment` `inspect` answers the order's own client in that case, for an initial checkout order only, with exactly the order reference, the attempt reference, its state, whether payment is blocked and `readerAuthority: 'customer'`. Every refusal on that path is the answer the caller got before. Settling still requires the token or the continuation, and a continuation refused for its order keeps its refusal.
+
+Migration: pristine managed files are replaced. If apply reports local edits to `host/checkout-recovery.ts` or `client/pages/checkout.ts`, reconcile the signed-in client's attempt read and its view. No installed-policy step.
+
+- The starter's payment-status page shows any pending payment attempt as awaiting the payment authority, with only the sandbox controls that settle that attempt and never a control that begins another one. Every status read of the page, the first load included, starts in the status re-read state machine: while an attempt is pending, the page reads again 4 seconds after each read finishes, at most 60 times, and stops when the order reaches a final status, when the host refuses a read, when the buyer hides or leaves the page, or when client navigation replaces it. When a re-read of a pending attempt already shown finds the payment read refused, the page shows the refusal and stops instead of offering the payment form. A new sandbox payment that the host refuses because an earlier attempt has no known outcome yet is shown as waiting for the payment outcome. After 60 readings or a refusal, a sandbox action on the same attempt is answered by one read and starts no new loop. The storefront proof's sandbox driver declares `pending` and `settled_after_pending`, settling the pending attempt through the existing `checkout.paymentSimulate`, so `reload_pending_attempt` is expected to pass. The pending-attempt browser journeys run in two groups of their own in `browser-groups.mjs`, so each group fits its command time limit and the checkout attempt quota.
+
+Migration: pristine managed files are replaced. If apply reports local edits to `client/pages/checkout.ts` or `client/purchase.ts`, reconcile the view and re-read change; for `browser-groups.mjs`, keep your selections and add the two pending-attempt patterns before the remainder. No installed-policy step.
+
+### Starter browser specs keep their first-request stubs installed
+
+The starter's browser specs stub the first matching request through
+`browser/route-stub.ts`, a route that stays installed and lets later requests
+through, instead of an expiring `{ times }` route. Playwright can lose the
+events of a request sent while an expiring route turns interception off, which
+made a payment-status case time out intermittently. No product behaviour
+changes.
+
+Migration: Upgrade adds `examples/neutral-store/browser/route-stub.ts` and
+replaces pristine copies of
+`examples/neutral-store/browser/checkout-controller.spec.ts`,
+`examples/neutral-store/browser/storefront-anchors.spec.ts`,
+`examples/neutral-store/browser/native-operator.proof.ts` and
+`examples/neutral-store/ownership.json`. A customised copy of any of these
+files conflicts and is reconciled; a customised spec that still passes
+`{ times }` keeps running unchanged. No installed-policy step.
+
+- The starter gains the managed module `client/status-reread.ts`, one state machine that owns every status read of a page that polls a pending status: one read at a time, each bounded to 3 seconds, the next one 4 seconds after the previous read finished, at most 60 readings, and a stop on a final answer, a host refusal or disposal. It makes no request while the document is hidden: a `pageshow` that arrives while the document is still hidden starts nothing, and an owed read starts when the document becomes visible. `PageContext` gains `onDispose(callback)`, and the client router runs the outgoing page's disposers before it builds the next page. No page uses the module yet.
+
+Migration: pristine managed files are replaced, and `client/status-reread.ts` and `test/status-reread.test.ts` are added. An owned page built on `PageContext` needs no change; a test or owned code that constructs a `PageContext` itself adds `onDispose`. If apply reports local edits to `client/main.ts` or `client/context.ts`, reconcile the disposer change. No installed-policy step.
+
+- The starter gains the `proof:postgres` script (`./lifecycle proof postgres`), which proves the managed storefront pages against one disposable PostgreSQL database, and a managed runner spec `browser/storefront-runner.spec.ts`. The database browser recipe has eight groups: the storefront proof is group 6, installs only the proof file's configuration, and the remainder moves to group 7.
+
+Migration: pristine managed files are replaced and the runner spec is added. Specs under `owned/browser/` now run in the database configuration. If apply reports local edits to `playwright.database.config.ts` or `browser-groups.mjs`, keep them aside, restore the installed files, rerun apply and reconcile. No installed-policy step.
+
+- The starter gains the optional owned file `owned/storefront-proof.json`
+  (configuration, width and routes of its storefront proof) and the managed
+  proof kit `browser/storefront-proof-kit.ts`. Sandbox simulate buttons carry
+  `data-starter-sandbox-outcome` and post the new operations
+  `checkout.paymentSimulate` and `checkout.recoverySimulate`; the
+  `action: "simulate"` form of `checkout.payment` and `checkout.recovery`
+  still works in this release and retires later.
+
+Migration: Pristine managed starter files are replaced, and the kit,
+`shared/action-path.ts` and `test/storefront-proof-kit.test.ts` are added; upgrade never creates
+`owned/storefront-proof.json`, and a store without it is proven with the
+shipped values. If apply reports local edits to a managed file, keep them
+aside, restore the file from the installed starter version, rerun apply and
+reconcile. A customized payment page keeps the decline proof only if its
+sandbox buttons carry the marker. The kit refuses, with four parts, a proof
+file it cannot read (`starter_storefront_proof_file_unreadable`, including a
+dangling link), with more than one or an unknown configuration, with an
+adapter module, or with a shape the package parser refuses; host start is
+unaffected. No
+installed-policy step.
+
 ## [1.4.0]
 
 - Publishable on the npm `latest` dist-tag as `1.4.0`, from tag
@@ -885,273 +965,3 @@ entries. This step is optional. Existing bindings and app behavior continue to
 work without it. The upgrade requires no installed-policy step. If the settings
 check refuses after reconciliation, correct the named declaration or startup
 validation error and rerun it.
-
-## [1.2.0]
-
-- Publishable on the npm `latest` dist-tag as `1.2.0`, from tag
-  `openlup-core-v1.2.0`.
-
-### Changed
-
-- Document the source starter's owned language registry, configured default and named startup copy refusals. The current platform language set remains `en` and `pl`.
-
-Migration: Existing source-starter adopters add `market.defaultLocale` and compose the owned `market` registry from `owned/market.config.ts`. Keep `locales: ['en', 'pl']` and `defaultLocale: 'en'` for the previous demonstration behavior. This documentation change adds no npm API or SQL migration.
-
-### Starter applications from 1.1.0
-
-Migration: Before applying this set's managed starter files, reconcile the
-owned files below against a separate target extraction. Keep immutable managed
-snapshots from both extractions. Add `owned/market.config.ts` **only to the
-target snapshot**, using that extraction's exact bytes; it is a new owned file,
-not a newly managed customization. The upgrade CLI then creates it with the
-usual conflict refusal, interruption recovery and replay behavior. Leave every
-other owned path out of both snapshots. After creation, keep the market file
-application-owned and outside future managed snapshots.
-
-For each uncustomized file in this table, take the target extraction's bytes
-before applying managed files. For customized files, preserve local values and
-apply the reconciliation described below. Do not overwrite a customized file
-with the demonstration defaults.
-
-| Owned path | Reconciliation |
-| --- | --- |
-| `AGENTS.md` | Merge the target's task routes, representation bounds and explicit inventory-policy installation guidance into local contributor instructions. |
-| `owned/renewal.config.ts` | Add account actions and pause choices; use the configured default locale for notices. |
-| `owned/store.config.ts` | Add subscription creation, the installed inventory policy and the checkout recovery reminder schedule to every configuration. Compose the locale registry. |
-| `owned/acquisition-policy.ts` | Optionally adopt the local address callbacks; the existing callback-free policy remains valid. |
-| `owned/copy.ts` | Keep all required application copy keys for each configured locale. |
-| `owned/editor-copy.ts` | Keep all editor keys for each configured locale. |
-| `owned/quote-copy.ts` | Keep quote and refusal keys for each configured locale and the explicit refusal allowlist. |
-| `owned/renewal-copy.ts` | Keep all renewal notice keys, including nested paid-order text, for each configured locale. |
-| `owned/demo-seed.ts` | Read product name and description with `config.market.defaultLocale` instead of `.en`. |
-
-`AGENTS.md` is extracted from the source template. Its guidance changes have no
-startup refusal of their own; preserve local authority and contribution rules
-when reconciling it with the target.
-
-#### Account actions and pause choices
-
-In `demoSubscriptionCare()` in `owned/renewal.config.ts`, add
-`subscriptionCare.actions` with all five keys. The target defaults are:
-
-```text
-actions: {
-  active: ['skip', 'slide', 'order_now', 'pause', 'cancel'],
-  paused: ['resume', 'cancel'],
-  cancelled: ['reactivate'],
-  whilePaymentBlocked: ['pause', 'cancel'],
-  whilePaymentExpired: ['cancel', 'resume'],
-}
-```
-
-Each value is an array without duplicates, containing only `skip`, `slide`,
-`order_now`, `pause`, `cancel`, `resume` or `reactivate`; empty arrays disable
-actions. Missing keys, unknown keys or invalid arrays refuse startup with
-`starter_subscription_actions_invalid`. State admission applies to all actions.
-The payment-state allowlists apply to actions other than `reactivate`.
-To disable reactivation, remove `reactivate` from `actions.cancelled`.
-Native command guards still apply.
-
-Add `subscriptionCare.pausePresets` with
-`{ allowed: ['2_weeks', '1_month', 'indefinite'], default: '2_weeks' }`.
-The equivalent target helper is `choice('2_weeks', '2_weeks', '1_month', 'indefinite')`
-from `shared/policy.ts`. The allowed array must be nonempty, unique and limited
-to those three values, and must contain the default. Missing or invalid choices
-refuse with `starter_pause_presets_invalid`.
-
-The target also adds `subscriptionCare.retention.pausePreset: '1_month'`.
-This member is optional: omission uses `pausePresets.default`. If present, it
-must be one of the allowed presets or startup refuses with
-`starter_retention_configuration_invalid`. Preserve the existing retention
-reason mapping, local timing and three-rung retry ladder.
-
-#### Subscription creation and representation bounds
-
-In every configuration in `owned/store.config.ts`, add
-`subscriptionCreation: { editWindowHours: 72 }`, or retain a deliberate local
-whole-hour value from 1 through 720. Missing, fractional or out-of-range values
-refuse startup with `starter_subscription_creation_invalid`. This is the
-initial subscription snapshot's edit window; it does not rewrite existing
-subscriptions or replace the separate editing policy.
-
-No owned edit is needed for the target's existing representation defaults.
-Check customized offers: `offer.maxUnits` is at most 100, each per-SKU
-subscription quantity domain has maximum 99, and
-`maximumBaseLines + maximumAddonLines` is at most 50. Violations refuse startup
-with `starter_units_above_representation` or
-`starter_lines_above_representation`, respectively. The target keeps
-`maximumBaseLines: 6`, `maximumAddonLines: 12` and per-SKU quantities 1 through
-99; the total `maximumUnits: 1782` is a separate commercial bound.
-
-#### Install the renewal stock policy explicitly
-
-In every configuration in `owned/store.config.ts`, add
-`inventory: { renewalProtection: { revision: 'starter-1', renewalProtectionDays: 14 } }`.
-A customized policy has exactly `revision` and `renewalProtectionDays`: a
-nonblank revision and an integer day count from 1 through 3660. Missing or
-invalid policy refuses startup with
-`inventory_renewal_protection_policy_invalid`.
-
-Apply the selected platform package's complete native catalogue, including
-`20261123130000_inventory_renewal_protection_policy.sql`, using the database
-migration procedure in this guide. Then, with a dedicated
-write-capable installation connection, explicitly call
-`installRenewalStockProtectionPolicy(connection, config.inventory.renewalProtection)`
-from `@openlup/platform/inventory` for the configuration being installed.
-Read it back with `readRenewalStockProtectionPolicy(connection)` and confirm
-both revision and day count before restarting. In the disposable demonstration,
-the explicit `./lifecycle up` installation step calls this installer before
-the HTTP host starts; application startup itself only reads the installed
-policy. Never use the demonstration seed to migrate a customer database.
-
-An absent key reads as `{ revision: 'default', renewalProtectionDays: 14 }`;
-even though the days match, it differs from `starter-1`. Startup refuses
-`starter_installed_policy_drift` whenever either installed field differs from
-the owned policy. Editing a file or applying file snapshots installs no policy.
-For later changes, deliberately install the selected revision and days again
-with installation authority, verify the readback, then restart.
-
-#### Install the checkout recovery reminder schedule explicitly
-
-In every configuration in a customized `owned/store.config.ts`, preserve local
-values and add `checkoutRecoveryReminders` with exactly `revision`,
-`abandonedCart` and `checkoutRecovery`. The target uses the historical waves.
-
-```text
-checkoutRecoveryReminders: {
-  revision: 'starter-1',
-  abandonedCart: [
-    { stage: 'first', afterHours: 1 },
-    { stage: 'gentle', afterHours: 24 },
-    { stage: 'last', afterHours: 72 },
-  ],
-  checkoutRecovery: [
-    { stage: 'first', afterHours: 1 },
-    { stage: 'last', afterHours: 20 },
-  ],
-}
-```
-
-Use a nonblank revision and a nonempty array for each reminder kind. Each wave
-has exactly `stage` and `afterHours`. Use strictly increasing integer hours
-from 1 through 2147483647, with unique stages and `last` as the final stage in
-each array. `abandonedCart` allows `first`, `gentle` and `last`.
-`checkoutRecovery` allows `first` and `last`. Startup and installation refuse
-a missing or invalid schedule with `checkout_recovery_reminder_schedule_invalid`.
-
-Apply the target platform package's complete native catalogue, including
-`20261123140000_checkout_recovery_reminder_schedule.sql`. Then run the
-explicit installation step for the selected configuration. On a dedicated
-write-capable installation connection, call
-`installCheckoutRecoveryReminderSchedule(connection, config.checkoutRecoveryReminders)`
-from `@openlup/platform/commerce/server`. Use
-`readCheckoutRecoveryReminderSchedule(connection)` to confirm the revision and
-both wave arrays before restarting. In the disposable demonstration,
-`./lifecycle up` runs the installer before starting the HTTP host.
-
-Database-backed startup reads the installed schedule and refuses with
-`starter_installed_policy_drift` if the revision, stages or hours differ from
-the owned configuration. An absent setting uses revision `default`, which
-differs from `starter-1` even when the waves match. The managed
-`host/paid-mail.ts` selects the recovery subject by stage and retains the
-hour-based rule for legacy payloads that have no stage.
-
-#### Locale registry and copy
-
-The new `owned/market.config.ts` exports `market` with
-`locales: ['en', 'pl']` and `defaultLocale: 'en'`. After its target-only creation,
-a customized application may choose a nonempty unique subset of `en` and `pl`;
-the default must be in that subset. Empty or duplicate locales refuse startup
-with `starter_locales_invalid`, unsupported languages with
-`starter_locale_unsupported`, and a missing or unconfigured default with
-`starter_default_locale_invalid`.
-Omitting the new file prevents module loading with `ERR_MODULE_NOT_FOUND`.
-
-Import the owned `market` registry into `owned/store.config.ts` and
-spread it into every `market` object, preserving local country, currency and
-timezone. The target `owned/renewal.config.ts` sets `notices.locale` to
-`market.defaultLocale`. A pristine file takes that change; a customized notice
-locale may stay when it is in `market.locales`, otherwise notices fall back to
-`market.defaultLocale`. Startup refuses unsupported notice locales or country keys
-other than two uppercase letters with `starter_renewal_configuration_invalid`.
-A country mapping to a platform-supported locale outside `market.locales`
-passes startup validation. Notice delivery falls back to `market.defaultLocale`.
-For example, mapping a country to `pl` in an English-only registry delivers notices
-in English. Keep mappings within `market.locales` by removing or remapping
-entries for dropped locales.
-
-Change the two product text reads in
-`owned/demo-seed.ts` to `name[config.market.defaultLocale]` and
-`description[config.market.defaultLocale]`.
-
-Preserve customized translations in the four copy files above. The target uses
-`LocaleCopy` from `shared/locales.ts`; copy, editor and quote key types come
-from `shared/copy-keys.ts`, and `RenewalNoticeText` comes from
-`shared/renewal-config.ts`. Adopt those typed forms when adapting registries;
-keep `CopyKey` exported from `owned/copy.ts` and use `quoteRefusalKeys` for
-`isQuoteRefusalCode`, as in the target, so the refusal allowlist is independent
-of a translation. Every configured locale must have nonblank strings for the
-complete key inventory, including `renewalNoticeCopy`'s `paid` members. Extra
-inactive translations may remain. The managed locale test checks coverage and
-startup validation and accepts customized wording.
-
-The same requirement applies to localized brand, store, media, product,
-recovery message, return/hold choice and acquisition-address labels in owned
-data, including `owned/catalogue.ts`, `owned/subscription-editing.ts` and
-`owned/acquisition-addresses.ts`, even though those files need no default edit.
-Missing or blank text refuses with `starter_locale_copy_missing`, naming its
-path and locale. Malformed recovery state/message inventories still refuse
-with `starter_recovery_configuration_invalid`.
-
-#### Optional local address callbacks
-
-The target's `savedAddressValidation()` in `owned/acquisition-policy.ts` adds
-`local.normalizePostalCode`, `local.isValidPostalCode` and `local.normalizePhone`.
-Its fictional defaults remove postal whitespace, accept two uppercase letters
-and four digits, and normalize eight local phone digits to `+999` (also
-accepting that prefixed form after removing whitespace, parentheses, plus and
-hyphens). A customized policy may omit `local` to keep the existing fallback;
-there is no new required owned member. If provided, all three callbacks must
-be functions or construction refuses with `saved_address_policy_invalid`.
-Use the application's own country formats. These callbacks run only when the
-selected country resolves to the policy's configured country, including aliases.
-Normalization can run more than once per parse. Keep the callbacks deterministic
-and effect-free, without I/O, authorization checks or reads of mutable state.
-The platform trims and collapses input whitespace and uppercases postal input
-before normalization. Postal input and output are bounded to 24 characters and
-phone input and local output to 64. Postal normalization must return a
-nonempty string and `isValidPostalCode` must return literal `true` to accept;
-any other result refuses the field. Return `null` to refuse a supplied phone.
-A callback throw refuses the affected field with its configured policy message.
-
-#### Managed tests that pin demonstration values
-
-`test/e4-oms.test.ts` expects the demonstration postal and phone formats.
-`test/renewal.test.ts` expects the demonstration account action lists, allowed
-pause presets and both pause defaults. `test/address-outcomes.test.ts` matches
-the demonstration wording for a change that applies from the next parcel.
-`test/acquisition-quote.test.ts` requires the translations of three price
-refusal codes to exceed 20 characters, although startup accepts any nonblank
-translation. `browser/acquisition.spec.ts` ages a checkout by 21 hours and
-expects two recovery reminder emails; a customized reminder schedule needs its
-timing fixture and expected reminder count adapted.
-`browser/acquisition.spec.ts` also uses the demonstration saved-address formats,
-account actions and pause defaults. The browser specs (`browser/*.spec.ts`,
-including `editor-components.spec.ts`, `e4.spec.ts`, `journey.spec.ts` and
-`subscription-journeys.spec.ts`) locate controls by their demonstration labels,
-such as "Back to account"; rewording owned copy requires updating those
-locators. After extraction, these are application tests. If you keep the callback-free policy, narrow action lists, omit
-`retention.pausePreset` or rewrite copy, adapt or replace the affected fixtures
-and assertions in your application. Startup validation defines the configuration
-contract.
-
-`test/installation.test.ts` checks that installation writes the schedule from
-the owned configuration and accepts valid customized waves.
-`test/checkout-recovery-stage.test.ts` checks subject selection for explicit
-stages and the historical hour rule for legacy payloads.
-
-After reconciliation, apply the managed snapshots, install the target's exact
-dependencies and run typechecking, build, application tests and startup checks.
-Keep customized owned bytes outside the managed snapshots. Npm-only
-applications have no starter-owned file migration.
-

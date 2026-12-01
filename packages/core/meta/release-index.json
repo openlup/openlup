@@ -1,7 +1,485 @@
 {
   "schemaVersion": 1,
-  "currentVersion": "1.4.0",
+  "currentVersion": "1.5.0",
   "releases": [
+    {
+      "version": "1.5.0",
+      "previousVersion": "1.4.0",
+      "actionRequired": true,
+      "subpathsAdded": [],
+      "symbolsAdded": [
+        "CatalogPriceSetupAmountBasis",
+        "CatalogPriceSetupAmountKind",
+        "CatalogPriceSetupApplyResultV2",
+        "CatalogPriceSetupCommandV2",
+        "CatalogPriceSetupEntryV2",
+        "CatalogPriceSetupReceiptV2",
+        "CatalogPriceSetupV2HandlerDeps",
+        "CatalogPriceSetupV2StorePort",
+        "DeprecationNoticeEvent",
+        "DeprecationNoticeInput",
+        "GOVERNED_US_CADENCE_DAYS",
+        "GovernedPricingMode",
+        "GovernedSubscriptionOfferInput",
+        "GovernedSubscriptionPolicyError",
+        "GovernedSubscriptionPolicyErrorCode",
+        "MAX_SUBSCRIPTION_DISCLOSURE_BYTES",
+        "PaymentReadbackIdInput",
+        "RENEWAL_TAX_DEFERRAL_CAP_MS",
+        "RenewalDynamicTaxPort",
+        "RenewalDynamicTaxQuote",
+        "RenewalDynamicTaxResult",
+        "RenewalOccurrencePrivacyEvidence",
+        "StorefrontCapability",
+        "StripeWebhookVerifyPortConfig",
+        "TpayWebhookVerifyPortConfig",
+        "ValidatedSubscriptionDisclosure",
+        "__resetDeprecationNoticeRegistryForTests",
+        "assertActiveSubscriptionRepriceAllowed",
+        "assertGovernedSubscriptionOffer",
+        "assertSubscriptionDisclosure",
+        "canonicalCatalogPriceSetupCommandV2",
+        "catalogPriceSetupAmountBasisSchema",
+        "catalogPriceSetupAmountKindSchema",
+        "catalogPriceSetupApplyResultV2Schema",
+        "catalogPriceSetupCommandV2Schema",
+        "catalogPriceSetupEntryV2Schema",
+        "catalogPriceSetupExpectedV2Schema",
+        "catalogPriceSetupReceiptV2Schema",
+        "createCatalogPriceSetupHandlerV2",
+        "createPostgresCatalogPriceSetupV2Store",
+        "createStripeWebhookVerifyPort",
+        "createTpayWebhookVerifyPort",
+        "emitDeprecationNoticeOnce",
+        "isRenewalTaxDeferralCapExceeded",
+        "isRenewalTaxQuoteExpired",
+        "readPublishedSkuTaxAssignmentOutcome",
+        "readPublishedSkuTaxAssignments",
+        "renewalOccurrencePrivacyEvidenceSchema",
+        "storefrontCapabilities",
+        "stripePaymentElementCsp"
+      ],
+      "symbolsDeprecated": [],
+      "sqlAdded": [
+        "db/platform/migrations/20261129160000_tax_calculation_adapter_money_v1.sql",
+        "db/platform/migrations/20261129160001_tax_calculation_adapter_money_activation.sql",
+        "db/platform/migrations/20261129160006_catalog_price_core_sku_modes_v2.sql",
+        "db/platform/migrations/20261129160007_commerce_destination_v2_export_ownership.sql",
+        "db/platform/migrations/20261129160009_subscription_renewal_current_template.sql",
+        "db/platform/migrations/20261129160011_subscription_destination_renewal_acquisition_v2.sql",
+        "db/platform/migrations/20261129160012_commerce_destination_v2_renewal_replay_guidance.sql",
+        "db/platform/migrations/20261129160013_subscription_edit_derived_prices.sql",
+        "db/platform/migrations/20261129160015_catalog_publication_tax_assignments.sql",
+        "db/platform/migrations/20261129160016_payment_provider_attempt_closed_settlement.sql",
+        "db/platform/migrations/20261129160017_fulfillment_verify_parcel_destination.sql",
+        "db/platform/migrations/20261129160019_catalog_price_readiness_v2.sql",
+        "db/platform/migrations/20261129160020_fulfillment_verified_dispatch.sql",
+        "db/platform/migrations/20261129160023_checkout_money_seal_and_expired_recovery.sql",
+        "db/platform/migrations/20261129160024_subscription_destination_read_contention.sql",
+        "db/platform/migrations/20261129160025_catalog_price_setup_v2_execute_grant.sql",
+        "db/platform/migrations/20261129160026_commerce_orders_tax_columns.sql",
+        "db/platform/migrations/20261129160027_us_commerce_e2e_m1_m2_m3_foundation.sql"
+      ],
+      "settingsDelta": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      },
+      "starterEntriesCount": 8,
+      "changes": [
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "summary": "Fixed a billing defect in the node-postgres renewal rail. In Platform 1.3.x, a v1 renewal snapshot built before an accepted bundle edit and first claimed after it could charge the pre-edit amount....",
+          "migration": "Before applying the forward, follow **Reconcile stale native renewals** in the database upgrade guide shipped with `@openlup/core`. Pause and drain renewal snapshot building (including builds that graduate a subscription's terms),..."
+        },
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "summary": "Native fulfillment dispatch can send marked parcels using their verified frozen contact and provider selection. On scoped contention, roll back and retry, and expect later contended list entries...",
+          "migration": "Apply the complete platform migration chain through `20261129160020_fulfillment_verified_dispatch.sql` before restarting native fulfillment consumers. To branch on a retryable dispatch refusal, check `'refusal' in result &&..."
+        },
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "summary": "New versioned checkout money requires verified destination evidence with checkout issuance and checkout order lineage. Connected restore retains the original live and erased money evidence. -...",
+          "migration": "Apply the full platform migration chain before restarting native checkout recovery. Use READ COMMITTED for fresh admission and the native recreation transaction. Handle `unavailable` and route authorized requests for orders with..."
+        },
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "summary": "Sealed adapter money for native tax calculations"
+        },
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "subpath": "@openlup/platform/catalog",
+          "summary": "Removed unused experimental catalogue admission and order money v2 exports from `@openlup/platform`: `createPostgresCatalogAdmission` (`@openlup/platform/catalog`), `CatalogAdmissionInput` and...",
+          "migration": "Remove imports of these retired experimental symbols; use the current experimental quote money contracts (`CommerceQuoteMoneyV2` from `@openlup/platform/pricing` or `@openlup/platform/pricing/contracts`, and `CommerceMoneyBodyV2` from..."
+        },
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "subpath": "@openlup/platform/catalog/contracts",
+          "summary": "Removed unused experimental catalogue admission and order money v2 exports from `@openlup/platform`: `createPostgresCatalogAdmission` (`@openlup/platform/catalog`), `CatalogAdmissionInput` and...",
+          "migration": "Remove imports of these retired experimental symbols; use the current experimental quote money contracts (`CommerceQuoteMoneyV2` from `@openlup/platform/pricing` or `@openlup/platform/pricing/contracts`, and `CommerceMoneyBodyV2` from..."
+        },
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "subpath": "@openlup/platform/catalog/testing",
+          "summary": "Removed unused experimental catalogue admission and order money v2 exports from `@openlup/platform`: `createPostgresCatalogAdmission` (`@openlup/platform/catalog`), `CatalogAdmissionInput` and...",
+          "migration": "Remove imports of these retired experimental symbols; use the current experimental quote money contracts (`CommerceQuoteMoneyV2` from `@openlup/platform/pricing` or `@openlup/platform/pricing/contracts`, and `CommerceMoneyBodyV2` from..."
+        },
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "subpath": "@openlup/platform/commerce",
+          "summary": "Removed unused experimental catalogue admission and order money v2 exports from `@openlup/platform`: `createPostgresCatalogAdmission` (`@openlup/platform/catalog`), `CatalogAdmissionInput` and...",
+          "migration": "Remove imports of these retired experimental symbols; use the current experimental quote money contracts (`CommerceQuoteMoneyV2` from `@openlup/platform/pricing` or `@openlup/platform/pricing/contracts`, and `CommerceMoneyBodyV2` from..."
+        },
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "subpath": "@openlup/platform/commerce/contracts",
+          "summary": "Removed unused experimental catalogue admission and order money v2 exports from `@openlup/platform`: `createPostgresCatalogAdmission` (`@openlup/platform/catalog`), `CatalogAdmissionInput` and...",
+          "migration": "Remove imports of these retired experimental symbols; use the current experimental quote money contracts (`CommerceQuoteMoneyV2` from `@openlup/platform/pricing` or `@openlup/platform/pricing/contracts`, and `CommerceMoneyBodyV2` from..."
+        },
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "subpath": "@openlup/platform/identity",
+          "summary": "Removed the unpublished experimental `createOrderDraftReceiptsPrivacyContributor` export from `@openlup/platform/identity` and the unpublished post-`1.4.0` governed origin cutover migration-runner...",
+          "migration": "Remove any references to `createOrderDraftReceiptsPrivacyContributor`, the `\"order-draft-receipts\"` contributor ID, `assertGovernedOriginCutoverAuthority`, `CutoverAuthorityVerifier`, and the fourth `verifyCutoverAuthority` argument to..."
+        },
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "subpath": "@openlup/platform/migrations",
+          "summary": "Removed the unpublished experimental `createOrderDraftReceiptsPrivacyContributor` export from `@openlup/platform/identity` and the unpublished post-`1.4.0` governed origin cutover migration-runner...",
+          "migration": "Remove any references to `createOrderDraftReceiptsPrivacyContributor`, the `\"order-draft-receipts\"` contributor ID, `assertGovernedOriginCutoverAuthority`, `CutoverAuthorityVerifier`, and the fourth `verifyCutoverAuthority` argument to..."
+        },
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "subpath": "@openlup/platform/storefront/testing",
+          "summary": "`@openlup/platform/storefront/testing`: a scenario's `budget.creates` counts distinct create commands: creates under a command key no earlier create of the run sent (a status read's key never...",
+          "migration": "a caller that passes its own scenario object adds `submitsCreate` to each act step: `true` when the action sends the create command, `false` when it does not."
+        },
+        {
+          "kind": "action_required",
+          "audience": "npm",
+          "subpath": "@openlup/platform/storefront/testing",
+          "summary": "`@openlup/platform/storefront/testing`: before each run, `clearClientState` (from `createPageHandle`) clears the client state `PageHandle`'s table lists for each path.",
+          "migration": "state a harness sets before `runStorefrontScenario` (cookies, local or session storage, IndexedDB, WebAuthn credentials) can be cleared; set it in the arrangement. A handle without `clearClientState` ends control scenarios `not_run`..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Add `openlup upgrade impact`, `openlup doctor`, and `openlup agents sync` CLI subcommands delegating directly to the installed `@openlup/core` `openlup-context` tool."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Add offline upgrade impact analysis (`openlup-context impact`), capability-aware upgrade verification (`openlup-context doctor`), idempotent `AGENTS.md` managed-block sync (`openlup-context..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Added native-only PostgreSQL migrations enabling `openlup_catalog_publication` execution grants on the v2 catalogue price writer (`catalog_price_setup_apply_v2`,...",
+          "migration": "Apply the ordered native PostgreSQL migrations (`20261129160025_catalog_price_setup_v2_execute_grant.sql`, `20261129160026_commerce_orders_tax_columns.sql`, and `20261129160027_us_commerce_e2e_m1_m2_m3_foundation.sql`). Existing..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Added the experimental `readPublishedSkuTaxAssignments` server helper and optional `exclusive.publishedTaxClasses` quote port binding. Fresh exclusive quotes can resolve merchandise tax...",
+          "migration": "Apply the native migration before configuring the binding. Return the trusted SKU IDs and an expected selection digest from `readSelection`. Use `null` to select the current publication. Handle catalogue refusals at `/plan/skus` and..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Experimental v1 catalogue price preview now refuses exclusive lists. Select an eligible gross list and retry the preview. Experimental catalogue activation readiness reports per-SKU pricing and...",
+          "migration": "Apply the ordered native migrations through the catalogue price readiness forward and deploy the matching reader before using exclusive readiness. Bind `CatalogInstalledReadiness.hasTaxClassMapping` to the checkout class map. Gross use..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "Private adapter money validator"
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "The dormant native catalogue price writer now requires a compatible subscription price for every active core SKU, including SKUs offered only as standalone purchases. An effective subscription..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "The reader guide adds a page on resuming one purchase across reloads and lost responses in your own browser UI: the identity roles, the controller's bindings, the answer classifiers, the snapshot..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "The reader guide adds generated reference pages for storefront scenarios, the storefront verdict with each finding code's cause, fix and part at fault, and storefront capabilities."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "`openlup-context search` no longer reports a word that a declaration file mentions only in a comment as a declaration occurrence. A query such as `PostgreSQL enqueue transaction` now ranks the..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "summary": "`release-gates.json` gains `pack.upgrade`: versioned upgrade pages (`docs/guide/upgrade/v<version>.md`) form their own pack class with packed-byte, file and per-page caps, and no longer count..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/commerce",
+          "summary": "`@openlup/platform/pricing` and `@openlup/platform/pricing/contracts` add experimental version 2 basis-aware catalog base price setup contracts, schemas, handler..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/commerce/server",
+          "summary": "`@openlup/platform/pricing` and `@openlup/platform/pricing/contracts` add experimental version 2 basis-aware catalog base price setup contracts, schemas, handler..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/commerce/server/native-checkout",
+          "summary": "`@openlup/platform/pricing` and `@openlup/platform/pricing/contracts` add experimental version 2 basis-aware catalog base price setup contracts, schemas, handler..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/invoicing",
+          "summary": "`@openlup/platform/pricing` and `@openlup/platform/pricing/contracts` add experimental version 2 basis-aware catalog base price setup contracts, schemas, handler..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/lifecycle",
+          "summary": "`@openlup/platform/lifecycle` adds `storefrontCapabilities` and `StorefrontCapability`: each capability a selling store may need, whether this version supports it, who closes it and which stores..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/observability",
+          "summary": "Add sidecar `sql/portable-advisories.json` documenting portable PostgreSQL improvements that require managed adaptation, without altering `sql/manifest.json`. - Add optional `resolveReadbackId` to..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/payments",
+          "summary": "`@openlup/platform/subscriptions`: added governed subscription offer policy guards (`assertGovernedSubscriptionOffer`, `assertSubscriptionDisclosure`, `assertActiveSubscriptionRepriceAllowed`,..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/payments/contracts",
+          "summary": "Add sidecar `sql/portable-advisories.json` documenting portable PostgreSQL improvements that require managed adaptation, without altering `sql/manifest.json`. - Add optional `resolveReadbackId` to..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/payments/stripe",
+          "summary": "Added standalone webhook verify-port factories and config types on `@openlup/platform/payments/stripe` and `@openlup/platform/payments/tpay` (with lazy root certificate resolution, default..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/payments/stripe",
+          "summary": "`@openlup/platform/payments/stripe` adds the experimental frozen `stripePaymentElementCsp` directive set for mounting embedded card elements without loosening framing or form targets."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/payments/tpay",
+          "summary": "Add sidecar `sql/portable-advisories.json` documenting portable PostgreSQL improvements that require managed adaptation, without altering `sql/manifest.json`. - Add optional `resolveReadbackId` to..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/payments/tpay",
+          "summary": "Added standalone webhook verify-port factories and config types on `@openlup/platform/payments/stripe` and `@openlup/platform/payments/tpay` (with lazy root certificate resolution, default..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/pricing",
+          "summary": "`@openlup/platform/pricing` and `@openlup/platform/pricing/contracts` add experimental version 2 basis-aware catalog base price setup contracts, schemas, handler..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/pricing/contracts",
+          "summary": "`@openlup/platform/pricing` and `@openlup/platform/pricing/contracts` add experimental version 2 basis-aware catalog base price setup contracts, schemas, handler..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/storefront",
+          "summary": "`@openlup/platform/storefront` is stable: its identity types and constructors, `ContinuationRecord` and its storage, transport, identifier and failure-classifier bindings, the four..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/storefront/testing",
+          "summary": "`@openlup/platform/storefront/testing`: `createPageHandle`'s `find`, `perform` and `fill` count a target attached when their bound ends as appeared, so `timeoutMs: 0` checks for an attached match..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/subscriptions",
+          "summary": "`@openlup/platform/subscriptions`: added additive dynamic tax snapshot fields and `withTax` support on `createNativeRenewalCodec` for `net_fixed` renewals, `RENEWAL_TAX_DEFERRAL_CAP_MS`,..."
+        },
+        {
+          "kind": "feature",
+          "audience": "npm",
+          "subpath": "@openlup/platform/subscriptions",
+          "summary": "`@openlup/platform/subscriptions`: added governed subscription offer policy guards (`assertGovernedSubscriptionOffer`, `assertSubscriptionDisclosure`, `assertActiveSubscriptionRepriceAllowed`,..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Batch PostgreSQL queries in communications delivery reconciliation (`listEvidence`), communications sync (`claimBatch`), invoicing delivery claiming (`claimDeliveries`), subscription at-risk..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Batch catalogue publication projection queries across SKUs and price operations (GTIN conflict checks, ordered price-context locking, SKU inserts and updates, identifier upserts and compensation..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Destination v2 now verifies checkout acquisition before returning an inherited subscription selection or accepting a fresh edit. If the operation returns `destination_evidence_unavailable` on..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Filter `sqlAndSettingsDelta.portableAdvisories` in `openlup-context impact` to advisories whose `introducedIn` falls within the traversed upgrade window, and report `hiddenDormantSubpathsCount`..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Hardened outbound payment HTTP transport to keep the request timeout active through response body consumption, set `redirect: \"manual\"` and reject `3xx` redirects without following them, and..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Native bundle edits can now add derived-only subscription SKUs and apply the accepted price to future renewal terms. In Platform 1.3.x and 1.4.0, these edits were refused with...",
+          "migration": "Apply the subscription-edit derived prices forward through the selected native migration catalogue."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Native destination v2 subscription reads and rechecks return a retryable database error when they cannot immediately acquire the shared acquisition-order lock. The error carries SQLSTATE `55P03`,...",
+          "migration": "Apply the current native migration catalogue before serving destination v2 reads. On this diagnostic, roll back any open transaction and retry the same scoped read or recheck with the original authenticated inputs."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Native payment recording refuses fresh attempts on cancelled intents and on unsettled cycle intents linked to a cancelled subscription, preserving settled behavior and exact replays.",
+          "migration": "Apply the complete native platform migration chain through the closed-settlement provider-attempt forward."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Native privacy reconciliation refuses invalid contributor dispositions with `PRIVACY_RECONCILIATION_APPROVAL_UNVERIFIED`. Erasure replay continues to report incomplete coverage until the owner...",
+          "migration": "`unverifiedPrivacyReconciliationApproval()` gains an optional `reason` parameter, so existing calls compile and behave as before. Before: `unverifiedPrivacyReconciliationApproval(): PrivacyRefusal`. After:..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "summary": "Resolve `@openlup/core` from `--root` or the installed sibling package before `process.cwd()` when delegating `openlup upgrade impact`, `openlup doctor`, and `openlup agents sync`, and add `1.5.0`..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/catalog",
+          "summary": "`@openlup/platform/catalog` batches `createPostgresCatalogPublicationReads().reads.history` and `createPostgresCatalogDraftStoreV4().list` into constant-count PostgreSQL queries per page instead..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/catalog",
+          "summary": "`@openlup/platform/catalog` releases the secondary snapshot probe connection in the catalog admission fence immediately after its visibility probe settles instead of holding it through the..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/channels/server",
+          "summary": "`@openlup/platform/channels/server` batches listing offer-ref lookups and deduplicates historical bundle reads in `createManagedChannelPurchasedContextRead().contexts`, and reads order..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/commerce/server/native-checkout",
+          "summary": "`@openlup/platform/data`, `@openlup/platform/marketing/server/postgres`, and `@openlup/platform/commerce/server/native-checkout` pass the `discard` flag to `PoolClient.release(discard)` when a..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/communications",
+          "summary": "`@openlup/platform/communications` enforces a 256 KiB streaming raw-body limit in the auth send-email hook and rejects oversized payloads with HTTP `413` before signature verification. -..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/communications/klaviyo",
+          "summary": "`@openlup/platform/communications/klaviyo` handles storage failures during HTTP `429` cooldown persistence in `events.exportEvent` by quarantining the account and returning `{ kind: \"retryable\",..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/communications/resend",
+          "summary": "`@openlup/platform/communications/resend` enforces a default 15-second request timeout across fetch and response body reading (while honoring caller `AbortSignal`), sets `redirect: \"manual\"` on..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/composition",
+          "summary": "`@openlup/platform/composition` hardens the Node host scheduler HTTP compatibility bridge by setting `redirect: \"manual\"` to refuse 3xx redirects without following, enforcing a default 60-second..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/data",
+          "summary": "`@openlup/platform/data`, `@openlup/platform/marketing/server/postgres`, and `@openlup/platform/commerce/server/native-checkout` pass the `discard` flag to `PoolClient.release(discard)` when a..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/fulfillment/omnipack",
+          "summary": "Fulfillment HTTP transport hardening",
+          "migration": "Public signatures and wire contracts are unchanged. A host that observes response bodies by replacing `text()` on the `Response` its `fetchImpl` returns no longer sees those reads. Move the observation to the stream: tee..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/http",
+          "summary": "`@openlup/platform/communications` enforces a 256 KiB streaming raw-body limit in the auth send-email hook and rejects oversized payloads with HTTP `413` before signature verification. -..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/marketing/server/postgres",
+          "summary": "`@openlup/platform/data`, `@openlup/platform/marketing/server/postgres`, and `@openlup/platform/commerce/server/native-checkout` pass the `discard` flag to `PoolClient.release(discard)` when a..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/storefront/testing",
+          "summary": "`@openlup/platform/storefront/testing`: `createPageHandle`'s `fill` commits typed text by blurring the field. Every details fill of the runner (arrangement, its repeat after a reload, an edited..."
+        },
+        {
+          "kind": "fix",
+          "audience": "npm",
+          "subpath": "@openlup/platform/subscriptions",
+          "summary": "`@openlup/platform/subscriptions` eliminates redundant database reads in save-offer acceptance (`admitCommand` reuses prefetched `transaction_isolation` and `payment_blocker`) and provider renewal..."
+        }
+      ]
+    },
     {
       "version": "1.4.0",
       "previousVersion": "1.3.0",
