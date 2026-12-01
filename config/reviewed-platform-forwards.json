@@ -10621,6 +10621,35 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "tax-ledger-storage",
+        "path": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
+        "replacedFunctions": [],
+        "createdFunctions": [
+          {
+            "signature": "public.tax_ledger_storage_guard_v1()",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.tax_ledger_activation_v1()",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": [],
+        "createdTriggers": [
+          {
+            "name": "tax_transactions_storage_guard",
+            "table": "public.tax_transactions",
+            "sha256": "873200219c033e064f3f69f68088706966aa0b684266833f9b99c94557c0ec5d"
+          },
+          {
+            "name": "tax_reporting_cases_storage_guard",
+            "table": "public.tax_reporting_cases",
+            "sha256": "159935d648e9fbc9b85356c9f506e5831b328c9375be6b474fc1d2f8778900bb"
+          }
+        ]
       }
     ]
   },
@@ -15666,6 +15695,22 @@
           "signature": "public.catalog_admission_write_governed_draft(text,uuid,jsonb)",
           "beforeSha256": "055cbcaa53d7374a42ed7a19c2b09f40806ea318ae5a855af63519a9410c4491",
           "afterSha256": "daa61043c6ea433893ea8d9ffeb6bc4f21fdcd66c5ae208f51f5e92143fa4441"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
+      "sha256": "0a31772d75608338319c479e08a20eae82db5acc457235973d48cc10e7ad8a52",
+      "functions": [
+        {
+          "signature": "public.tax_ledger_storage_guard_v1()",
+          "beforeSha256": null,
+          "afterSha256": "5e52e0cd595ea085d20024051efbacfb35564c10da55611d70b707213500302f"
+        },
+        {
+          "signature": "public.tax_ledger_activation_v1()",
+          "beforeSha256": null,
+          "afterSha256": "c2f739e27a4e2c11e3072d7356d48f10c236ce2da4e2aa000f5e85384ab7ff27"
         }
       ]
     }

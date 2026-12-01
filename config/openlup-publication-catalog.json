@@ -12802,6 +12802,14 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/agent-context/matrix-exit.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-context/matrix-exit.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/agent-review-decide.mjs",
       "class": "public-output"
     },
@@ -32451,6 +32459,18 @@
     },
     {
       "path": "tests/postgres/taxCoverageRevisions.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/taxLedgerStorage.fixture.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/taxLedgerStorage.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "tests/postgres/taxLedgerStoragePgtap.test.ts",
       "class": "public-output"
     },
     {

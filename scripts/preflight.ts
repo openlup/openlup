@@ -252,6 +252,38 @@ async function typecheck(): Promise<CheckResult> {
   return result.code === 0 ? { check: "typecheck", status: "PASS", detail } : { check: "typecheck", status: "FAIL", detail, notes: tail(result.output) };
 }
 
+export const CORE_SMOKE_TSCONFIG = "packages/core/tsconfig.smoke.json";
+
+/** Repository-relative trigger for core's smoke typecheck, derived from the tsconfig's `include` globs. */
+export function coreSmokeTypecheckTrigger(include: readonly string[], base = "packages/core/"): RegExp {
+  const glob = (pattern: string) => pattern.split(/(\*\*\/|\*)/u).map((part) => {
+    if (part === "**/") return "(?:[^/]+/)*";
+    if (part === "*") return "[^/]*";
+    return part.replace(/[.+?^${}()|[\]\\]/gu, "\\$&");
+  }).join("");
+  return new RegExp(`^${glob(base)}(?:${include.map(glob).join("|")})$`, "u");
+}
+
+const coreSmokeTrigger = (): RegExp =>
+  coreSmokeTypecheckTrigger((JSON.parse(readFileSync(CORE_SMOKE_TSCONFIG, "utf8")) as { include: string[] }).include);
+
+/** The verdict of `npm run typecheck:smoke -w packages/core` over `paths` that triggered it. */
+export function coreSmokeTypecheckVerdict(code: number | null, output: string, seconds: number, paths: readonly string[]): CheckResult {
+  const check = "core smoke typecheck";
+  return code === 0
+    ? { check, status: "PASS", detail: `${CORE_SMOKE_TSCONFIG} typechecks after ${paths.length} matching change(s) (${seconds} s)` }
+    : { check, status: "FAIL", detail: `npm run typecheck:smoke -w packages/core exited ${code ?? "on a signal"}; fix the type errors below, which hosted install-packages refuses (${seconds} s)`, notes: tail(output) };
+}
+
+async function coreSmokeTypecheck(changes: readonly Change[], built: boolean): Promise<CheckResult> {
+  const trigger = coreSmokeTrigger();
+  const paths = changes.map(({ path }) => path).filter((path) => trigger.test(path));
+  if (paths.length === 0) return { check: "core smoke typecheck", status: "SKIP", detail: `no path included by ${CORE_SMOKE_TSCONFIG} changed` };
+  if (!built) return { check: "core smoke typecheck", status: "SKIP", detail: "package build (npm run prelint) failed" };
+  const result = await executeAsync("npm", ["run", "typecheck:smoke", "-w", "packages/core"]);
+  return coreSmokeTypecheckVerdict(result.code, result.output, result.seconds, paths);
+}
+
 async function astGrep(options?: SpawnOptions): Promise<CheckResult> {
   const result = await executeAsync("npx", ["--no", "--", "ast-grep", "scan", "--error=no-suppress-all", "--error=unused-suppression"], options);
   return result.code === 0
@@ -1183,6 +1215,7 @@ export async function main(now: Date, args: readonly string[] = []): Promise<num
             typecheckPassed = result.status === "PASS";
             return result;
           }],
+          ["core smoke typecheck", () => coreSmokeTypecheck(changes, built)],
           ["release-gates headroom", () => releaseGatesHeadroom(changes, typecheckPassed)],
           ["inventory", () => inventory(changes)],
           ["hosted tests", () => hostedTests(selection, built)],

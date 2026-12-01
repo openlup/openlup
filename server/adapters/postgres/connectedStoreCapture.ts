@@ -6,9 +6,10 @@ import {
   captureCompatiblePostgresRows, PostgresTransferError,
   type CompatiblePostgresPacket, type CompatiblePostgresSnapshot, type CompatiblePostgresTable,
 } from "@openlup/platform/portability";
-import { connectedStoreOutsideProfileRelations, connectedStoreOwnedTables as owned,
+import { connectedStoreOutsideProfileRelations, connectedStoreOwnedTables as owned, tablesForTaxLedgerStorage,
   type ConnectedStoreOutsideProfileDisposition } from "./connectedStoreDomains/index.js";
 import { renewalUpgradeCohort, tablesForRenewalUpgradeCohort } from "./connectedStoreDomains/subscriptions.js";
+import { taxLedgerStorage } from "./connectedStoreDomains/taxAndMoney.js";
 
 const { catalogPublicationAdmissionRefusal, assertPublishedSkuIdentity, decodePublicationPacket, requireDecodedPublication } = nativeCatalogPublication;
 
@@ -114,16 +115,17 @@ export async function captureConnectedNativeStore(input: {
     return await source.withSnapshot(async db => {
       const facts = (await db.query<{
         readonly: string; isolation: string; cluster: string; database: string; login: string; snapshot: string;
-        renewal_cohort_installed: boolean;
+        renewal_cohort_installed: boolean; tax_ledger_installed: boolean;
       }>(`SELECT pg_catalog.current_setting('transaction_read_only') AS readonly,
         pg_catalog.current_setting('transaction_isolation') AS isolation,
         ${connectedStoreClusterIdentitySql} AS cluster,
         pg_catalog.current_database() AS database, session_user::pg_catalog.text AS login,
         pg_catalog.txid_current_snapshot()::pg_catalog.text AS snapshot,
-        EXISTS (SELECT 1 FROM public.platform_schema_migrations WHERE catalog_path ~ $1) AS renewal_cohort_installed`,
-      [renewalUpgradeCohort.forward.source])).rows[0];
+        EXISTS (SELECT 1 FROM public.platform_schema_migrations WHERE catalog_path ~ $1) AS renewal_cohort_installed,
+        EXISTS (SELECT 1 FROM public.platform_schema_migrations WHERE catalog_path ~ $2) AS tax_ledger_installed`,
+      [renewalUpgradeCohort.forward.source, taxLedgerStorage.forward.source])).rows[0];
       if (facts?.readonly !== "on" || facts.isolation !== "repeatable read") throw new PostgresTransferError("invalid_input");
-      const ownedTables = tablesForRenewalUpgradeCohort(owned, facts.renewal_cohort_installed);
+      const ownedTables = tablesForTaxLedgerStorage(tablesForRenewalUpgradeCohort(owned, facts.renewal_cohort_installed), facts.tax_ledger_installed);
       // A login that row security would filter must fail here, not read an empty source.
       await db.query("SET LOCAL row_security = off");
       await db.query("SET LOCAL TimeZone = 'UTC'");
@@ -155,6 +157,18 @@ export async function captureConnectedNativeStore(input: {
         AND c.relkind IN ('r','p') ORDER BY n.nspname,c.relname`)).rows;
       const cohortPresent = relations.some(relation => relation.schema === "public" && relation.table === renewalUpgradeCohort.table);
       if (cohortPresent !== facts.renewal_cohort_installed) throw new PostgresTransferError("schema_conflict", renewalUpgradeCohort.table);
+      for (const table of [...taxLedgerStorage.owned, taxLedgerStorage.activation]) {
+        const present = relations.some(relation => relation.schema === "public" && relation.table === table);
+        if (present !== facts.tax_ledger_installed) throw new PostgresTransferError("schema_conflict", table);
+      }
+      if (facts.tax_ledger_installed) {
+        const { rows: [probe] } = await db.query<{ present: boolean }>(`SELECT EXISTS (
+          SELECT 1 FROM pg_catalog.pg_proc
+          WHERE oid = pg_catalog.to_regprocedure('public.tax_ledger_activation_v1()')
+            AND prokind = 'f' AND NOT proretset AND proallargtypes IS NULL
+            AND prorettype = 'pg_catalog.bool'::pg_catalog.regtype) AS present`);
+        if (!probe?.present) throw new PostgresTransferError("schema_conflict", "tax_ledger_activation_v1");
+      }
       const allowed = new Set<string>([...compatible, ...ownedTables]);
       const emptyOutsideProfile: string[] = [];
       const outsideProfileCensus: ConnectedNativeStoreCapture["outsideProfileCensus"] = [];
