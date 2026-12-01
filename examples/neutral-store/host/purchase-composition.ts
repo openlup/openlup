@@ -322,25 +322,19 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         // The derived key: the header value can address an unpaid order and is never stored.
         journey: { idempotencyKey: key, locale: payload.locale, mode: offer.cart.mode } }));
     if (!contact.ok) return refused('starter_purchase_unavailable');
-    const baseQuoteSnapshot = observed.snapshot;
-    const pricingMode = context.config.purchase.taxBasis === 'tax_exclusive' ? 'net_fixed' as const : 'gross_fixed' as const;
-    const quoteSnapshot: CreateQuoteResponse = validatedDisclosure && !priorOrder
-      ? {
-        ...baseQuoteSnapshot,
-        quote: {
-          ...baseQuoteSnapshot.quote,
-          context: {
-            ...(baseQuoteSnapshot.quote.context ?? {}),
-            termsDisclosure: {
-              disclosureVersion: validatedDisclosure.disclosureVersion,
-              renderedDisclosure: validatedDisclosure.renderedDisclosure,
-              pricingMode,
-              acceptedAt: new Date().toISOString(),
-            },
-          } as NonNullable<CreateQuoteResponse['quote']['context']>,
+    const quoteSnapshot = observed.snapshot;
+    if (validatedDisclosure && !priorOrder) {
+      const pricingMode = context.config.purchase.taxBasis === 'tax_exclusive' ? 'net_fixed' as const : 'gross_fixed' as const;
+      quoteSnapshot.quote.context = {
+        ...(quoteSnapshot.quote.context ?? {}),
+        termsDisclosure: {
+          disclosureVersion: validatedDisclosure.disclosureVersion,
+          renderedDisclosure: validatedDisclosure.renderedDisclosure,
+          pricingMode,
+          acceptedAt: new Date().toISOString(),
         },
-      }
-      : baseQuoteSnapshot;
+      } as NonNullable<CreateQuoteResponse['quote']['context']>;
+    }
     const quote = observed.projection;
     const shipping = address(payload, context.config.market.country);
     const submit = originalSubmit(payload, context, contact.clientId, key, email);
