@@ -1911,7 +1911,7 @@ describe("descendant source release check", () => {
     const entrypoint = fileURLToPath(new URL("./source-preview-release.ts", import.meta.url));
     const check = (commit: string) => spawnSync(process.execPath, [entrypoint, "unsupported-phase"], {
       cwd: sample.repo, encoding: "utf8", timeout: 10_000,
-      env: { ...process.env, PATH: out, TARGET_COMMIT: commit, PREVIEW_NUMBER: "2", RELEASE_NOTES: "note", RELEASE_OUTPUT_DIR: out },
+      env: { PATH: out, TARGET_COMMIT: commit, PREVIEW_NUMBER: "2", RELEASE_NOTES: "note", RELEASE_OUTPUT_DIR: out },
     });
     try {
       const wrong = check("a".repeat(40));
