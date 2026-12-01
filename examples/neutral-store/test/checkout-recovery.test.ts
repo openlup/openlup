@@ -408,3 +408,100 @@ test('S1: checkout.recoverySimulate answers what checkout.recovery with action s
       { ok: false, code: 'starter_recovery_unavailable' });
   }
 });
+
+// The signed-in client's read of its own initial checkout order's attempt, row by row, with the SQL each row issues.
+test('checkout.payment inspect answers the signed-in owner only where no token or continuation admits it, and never settles', async () => {
+  const id = 'abcdefab-cdef-4abc-8def-abcdefabcdef', other = 'bcdefabc-defa-4bcd-8efa-bcdefabcdefa', attemptId = 'cdefabcd-efab-4cde-8fab-cdefabcdefab';
+  const at = '2001-01-01T00:00:00.000Z';
+  const stored = () => ({ orderId: id, orderRef: `order_${id}`, orderNumber: 'EXAMPLE-1', clientId: id, status: 'pending_payment',
+    mode: 'subscription_cycle', totalMinor: 100, currency: 'XXX', createdAt: at, cadenceDays: 30, customerEmail: null, customerName: null,
+    paymentIntentId: id as string | null, paymentIntentStatus: null, subscriptionId: null, subscriptionCycleId: null as string | null,
+    shippingAddressId: id, initialDeclarationId: null, initialActivationState: null, quoteSnapshot: { quote: {} }, runtimeMetadata: {},
+    invoiceBuyerSnapshot: {}, recoveryRootOrderId: id, recreatedFromOrderId: null, technicallyExpired: false });
+  const pending = () => ({ id: attemptId, settlementIntentId: id, orderId: id, settlementChannelKey: 'sandbox', orderStatus: 'pending_payment',
+    settlementStatus: 'open', requestKey: 'request', requestFingerprint: 'fingerprint', active: true, state: 'indeterminate', dispatchedAt: at,
+    methodFacts: { authorizationRef: 'opaque', unattendedChargeAuthorizedAt: at, payerAccountRef: null, methodRef: 'opaque', methodEvidenceRef: 'opaque' },
+    latestObservation: null });
+  let order: ReturnType<typeof stored> | null = stored(), attempt: ReturnType<typeof pending> | null = pending(), initial = true, failing = false;
+  const queries: string[] = [];
+  const pool = { async query(sql: string) {
+    queries.push(/public\.(\w+)\(/.exec(sql)?.[1] ?? (sql.includes('initial_checkout') ? 'initial_checkout' : sql.replace(/\s+/g, ' ').trim()));
+    if (failing) throw new Error('storage_unavailable');
+    if (sql.includes('checkout_recovery_order_snapshot')) return { rows: [{ result: order }] };
+    if (sql.includes('payment_simulator_read_attempt')) return { rows: [{ response: attempt }] };
+    if (sql.includes('initial_checkout')) return { rows: [{ initial_checkout: initial }] };
+    return { rows: [] };
+  } } as unknown as Pool;
+  const tokens = { async inspect() { return null; } } as unknown as import('../host/checkout-recovery.ts').PurchaseRecovery['tokens'];
+  const secret = 'a'.repeat(64), codec = createCheckoutPaymentContinuationCodec(secret, { cookieName: sandboxRecoveryPolicy.cookieName, executionRails: sandboxRecoveryPolicy.rails })!;
+  const cookieFor = (paymentAttemptId: string) => codec.issue({ journeyId: `checkout:${id}`, orderId: id, clientId: id, paymentIntentId: id,
+    paymentAttemptId, executionRail: 'sandbox' }).setCookie.split(';')[0]!;
+  const actions = composeSandboxRecoveryPayments(pool, {} as PostgresRoleFreeTransactionLane, tokens, { current: secret });
+  const base = { config: Object.values(configurations)[0]!, commandKey: 'test-command-identity' };
+  const anonymous = { ...base, actor: { customerRef: null as string | null, operatorRef: null } }, signedIn = { ...base, actor: { customerRef: id, operatorRef: null } };
+  const run = async (input: Record<string, unknown>, context: typeof anonymous & { requestCookie?: string },
+    operation: 'checkout.payment' | 'checkout.paymentSimulate' = 'checkout.payment') => {
+    queries.length = 0;
+    return { result: await actions[operation]!(input, context), queries: [...queries] };
+  };
+  const inspect = { action: 'inspect', orderRef: id };
+  const continuationRequired = { ok: false, code: 'starter_continuation_required' };
+  const owned = { ok: true, value: { orderRef: id, attemptRef: attemptId, state: 'indeterminate', paymentBlocked: false, readerAuthority: 'customer' } };
+  // A token takes the token path, which refuses an unknown token before any storage read.
+  assert.deepEqual(await run({ ...inspect, token: 'rcv_opaque' }, signedIn), { result: continuationRequired, queries: [] });
+  // A continuation bound to the current attempt answers what it answers without the session, with no marker.
+  const cookie = cookieFor(attemptId);
+  const bound = await run(inspect, { ...signedIn, requestCookie: cookie });
+  assert.deepEqual(bound, await run(inspect, { ...anonymous, requestCookie: cookie }));
+  const boundValue = (bound.result.ok ? bound.result.value : {}) as Record<string, unknown>;
+  assert.ok(!('readerAuthority' in boundValue) && 'canTokenPay' in boundValue, JSON.stringify(bound.result));
+  // No session, no continuation: refused before any storage read.
+  assert.deepEqual(await run(inspect, anonymous), { result: continuationRequired, queries: [] });
+  // Exactly the narrow answer, after the order, initial-order and attempt reads; no attempt yet answers nulls.
+  assert.deepEqual(await run(inspect, signedIn), { result: owned,
+    queries: ['commerce_checkout_recovery_order_snapshot', 'initial_checkout', 'payment_simulator_read_attempt'] });
+  attempt = null;
+  assert.deepEqual((await run(inspect, signedIn)).result, { ok: true, value: { ...owned.value, attemptRef: null, state: null } });
+  attempt = pending();
+  // Another client, an unknown order, a non-initial order, a subscription cycle, no payment intent or a storage failure
+  // answer what that caller gets without a session, so a non-owner cannot tell an existing order from an unknown one.
+  const refusals: Array<() => void> = [() => { order = { ...stored(), clientId: other }; }, () => { order = null; },
+    () => { order = stored(); initial = false; }, () => { initial = true; order = { ...stored(), subscriptionCycleId: other }; },
+    () => { order = { ...stored(), paymentIntentId: null }; }, () => { order = stored(); failing = true; }];
+  for (const arrange of refusals) {
+    arrange();
+    assert.deepEqual((await run(inspect, signedIn)).result, continuationRequired);
+    assert.deepEqual((await run(inspect, signedIn)).result, (await run(inspect, anonymous)).result);
+  }
+  failing = false;
+  // A settle on the session alone issues no SQL at all.
+  for (const [operation, input] of [['checkout.payment', { action: 'simulate', orderRef: id, attemptRef: attemptId, outcome: 'captured' }],
+    ['checkout.paymentSimulate', { orderRef: id, attemptRef: attemptId, outcome: 'captured' }]] as const)
+    assert.deepEqual(await run(input, signedIn, operation), { result: continuationRequired, queries: [] });
+  // With a continuation naming an earlier attempt, the same reads as without the session, and no observation or ingress.
+  const stale = cookieFor(other);
+  for (const context of [signedIn, anonymous]) {
+    const settled = await run({ orderRef: id, attemptRef: attemptId, outcome: 'captured' }, { ...context, requestCookie: stale }, 'checkout.paymentSimulate');
+    assert.deepEqual(settled, { result: continuationRequired, queries: ['commerce_checkout_recovery_order_snapshot', 'payment_simulator_read_attempt'] });
+    assert.ok(!settled.queries.some(sql => /observation|payment_truth|settlement_intents/.test(sql)), settled.queries.join());
+  }
+  // The same stale continuation on a read falls back to the owner's read.
+  assert.deepEqual((await run(inspect, { ...signedIn, requestCookie: stale })).result, owned);
+  assert.deepEqual((await run(inspect, { ...anonymous, requestCookie: stale })).result, continuationRequired);
+  // A continuation refused for its order keeps its own refusal on a read with the session.
+  order = { ...stored(), subscriptionCycleId: other };
+  assert.deepEqual((await run(inspect, { ...signedIn, requestCookie: cookie })).result, { ok: false, code: 'starter_recovery_unavailable' });
+});
+
+test('the payment-status view reads the signed-in owner answer first and offers it no control', async () => {
+  const source = await readFile(new URL('../client/pages/checkout.ts', import.meta.url), 'utf8');
+  const view = source.slice(source.indexOf('const renderExecution ='), source.indexOf('const refusal ='));
+  const start = view.indexOf("if (value?.readerAuthority === 'customer') {"), blocked = view.indexOf('if (value?.paymentBlocked === true)');
+  // First statement: a blocked owner answer is no payment answer (the form), never the blocked view of a continuation.
+  assert.match(view, /keep: boolean\): RereadAnswer \| null => \{\s*(?:\/\/[^\n]*\n\s*)*if \(value\?\.readerAuthority === 'customer'\) \{/);
+  assert.ok(start > 0 && start < blocked);
+  const branch = view.slice(start, blocked);
+  assert.match(branch, /value\.paymentBlocked === false && typeof attemptRef === 'string' \? pendingAttempt\(/);
+  assert.match(branch, /if \(!answer\) return null;/);
+  assert.doesNotMatch(branch, /actionForm|freshPay|buyerLinkControl/);
+});

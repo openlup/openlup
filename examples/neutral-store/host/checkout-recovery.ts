@@ -308,6 +308,22 @@ export function composeSandboxRecoveryPayments(pool: Pool, lane: Pick<PostgresRo
   const fields = (payload: Record<string,unknown>, allowed: string[]) => Object.keys(payload).every(key => key === 'locale' || allowed.includes(key));
   const method = (value: unknown): value is DemoMethod => sandboxRecoveryPolicy.methodKeys.some(key => key === value);
   const hold = { readHolds: async () => [], classify: (_input: unknown) => null, offeredMethods: (_kind: string) => new Set<string>() };
+  const blocked = (order: NativeCheckoutRecoveryOrder, attempt: SandboxPaymentAttempt | null) => order.status !== 'pending_payment'
+    || order.technicallyExpired || attempt?.state === 'captured' || attempt?.latestObservation?.outcome === 'captured';
+  /** The signed-in client's read of its own initial checkout order's attempt, when no token or continuation admits the reader.
+   * It never settles, and every refusal is the answer the caller got without it. */
+  const ownerRead = async (orderRef: string, context: ActionContext,
+    known?: { order: NativeCheckoutRecoveryOrder; attempt: SandboxPaymentAttempt | null }): Promise<ActionResult> => {
+    try {
+      const order = known?.order ?? await reader.getRecoveryOrder({ orderId: orderRef });
+      if (!order || order.subscriptionCycleId !== null || !order.paymentIntentId || !sameUuid(order.clientId, context.actor.customerRef)
+        || !await isInitialCheckoutOrder(pool, order.orderId)) return refused('starter_continuation_required');
+      const attempt = known ? known.attempt : await createPostgresSandboxPaymentSimulator(pool,context.config.purchase.sandbox)
+        .readAttempt({ settlementIntentId: order.paymentIntentId });
+      return { ok: true, value: { orderRef: order.orderId, attemptRef: attempt?.id ?? null, state: attempt?.state ?? null,
+        paymentBlocked: blocked(order, attempt), readerAuthority: 'customer' } };
+    } catch { return refused('starter_continuation_required'); }
+  };
   /** The one owner of the payment-attempt read and its sandbox simulate. */
   const payment = async (payload: ActionInput, context: ActionContext, action: 'inspect' | 'simulate'): Promise<ActionResult> => {
     if (!fields(payload,['orderRef','token','attemptRef','outcome']) || !isUuid(payload.orderRef)) return refused('starter_input_invalid');
@@ -315,7 +331,9 @@ export function composeSandboxRecoveryPayments(pool: Pool, lane: Pick<PostgresRo
     const bound = claims?.orderId === payload.orderRef ? claims : null;
     const inspected = typeof payload.token === 'string' ? await tokens.inspect(payload.token) : null;
     const bearer = inspected && classifyCheckoutRecoveryTokenState(inspected.tokenState) === 'continuation' ? inspected : null;
-    if (!bound && !bearer) return refused('starter_continuation_required');
+    // Only a read without a token may fall back to the signed-in client's authority.
+    const owner = action === 'inspect' && payload.token === undefined && !!context.actor.customerRef;
+    if (!bound && !bearer) return owner ? ownerRead(payload.orderRef, context) : refused('starter_continuation_required');
     try {
       const order = await reader.getRecoveryOrder({ orderId: payload.orderRef });
       if (!order || order.subscriptionCycleId !== null || !order.paymentIntentId
@@ -327,14 +345,14 @@ export function composeSandboxRecoveryPayments(pool: Pool, lane: Pick<PostgresRo
       if (!bound && !tokenBound) return refused();
       const simulator = createPostgresSandboxPaymentSimulator(pool,context.config.purchase.sandbox);
       const attempt = await simulator.readAttempt({ settlementIntentId: order.paymentIntentId });
-      if (!tokenBound && (!bound || bound.paymentIntentId !== attempt?.settlementIntentId || bound.paymentAttemptId !== attempt?.id)) return refused('starter_continuation_required');
+      if (!tokenBound && (!bound || bound.paymentIntentId !== attempt?.settlementIntentId || bound.paymentAttemptId !== attempt?.id))
+        return owner ? ownerRead(order.orderId, context, { order, attempt }) : refused('starter_continuation_required');
       if (action === 'inspect') {
         const recovery = await readAuthorizedPaymentRecovery({ request: { orderId: order.orderId, clientId: order.clientId,
           paymentIntentId: order.paymentIntentId, ...(bound ? { journeyId: bound.journeyId } : {}) }, claims: bound,
           authorization: bearer ? `Bearer ${String(payload.token)}` : undefined,
           deps: { tokenPort: tokens, port: createPostgresPaymentRecoveryGuidancePort(pool,normalizeSandboxPaymentRecoveryEvidence) } });
-        const paymentBlocked = order.status !== 'pending_payment' || order.technicallyExpired || attempt?.state === 'captured'
-          || attempt?.latestObservation?.outcome === 'captured' || recovery?.snapshot.observedSuccess === true;
+        const paymentBlocked = blocked(order, attempt) || recovery?.snapshot.observedSuccess === true;
         const current = !paymentBlocked && !!attempt && bound?.paymentAttemptId === attempt.id && bound.paymentIntentId === attempt.settlementIntentId;
         const key = attempt ? sandboxRecoveryMethod(attempt.methodFacts) : null;
         return { ok: true, value: { orderRef: order.orderId, attemptRef: attempt?.id ?? null, state: attempt?.state ?? null,
