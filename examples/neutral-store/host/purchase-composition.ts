@@ -323,10 +323,11 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       await releaseDraftSession();
       const current = await readOrder(orderId);
       if (!current || !await isInitialCheckoutOrder(db, current.id) || !['pending_payment', 'paid'].includes(current.status)) return refused('starter_checkout_not_payable');
-      const taxCalcId = isRecord(quoteSnapshot.quote.context)
-        && typeof quoteSnapshot.quote.context.taxCalculationId === 'string'
-        && uuid(quoteSnapshot.quote.context.taxCalculationId)
-        ? quoteSnapshot.quote.context.taxCalculationId
+      const quoteContext = isRecord(quoteSnapshot.quote.context)
+        ? (quoteSnapshot.quote.context as Record<string, unknown>)
+        : undefined;
+      const taxCalcId = typeof quoteContext?.taxCalculationId === 'string' && uuid(quoteContext.taxCalculationId)
+        ? quoteContext.taxCalculationId
         : null;
       if (taxCalcId) {
         await recordPendingTaxTransaction(db, orderId, taxCalcId);
@@ -520,7 +521,17 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     if (inspected.status === 'expired' && inspected.tokenState !== 'revoked') return success({ status: 'expired', orderRef: inspected.orderId });
     if (inspected.tokenState !== 'active' || inspected.status !== 'pending_payment') return refused('starter_recovery_unavailable');
     const order = await authorizedOrder(payload, context);
-    if (!order) return refused('starter_recovery_unavailable');
+    if (!order) {
+      // Handle a concurrent webhook transition (pending_payment -> paid/cancelled/expired) between inspect() and authorizedOrder().
+      const rechecked = await recovery.tokens.inspect(payload.token);
+      if (rechecked && (payload.orderRef === undefined || (uuid(payload.orderRef) && sameUuid(payload.orderRef, rechecked.orderId)))
+        && (!context.actor.customerRef || sameUuid(rechecked.clientId, context.actor.customerRef))) {
+        if (rechecked.status === 'cancelled') return success({ status: 'cancelled', orderRef: rechecked.orderId });
+        if (rechecked.tokenState === 'order_not_recoverable' && rechecked.status === 'paid') return success({ status: 'paid', orderRef: rechecked.orderId });
+        if (rechecked.status === 'expired' && rechecked.tokenState !== 'revoked') return success({ status: 'expired', orderRef: rechecked.orderId });
+      }
+      return refused('starter_recovery_unavailable');
+    }
     const recoveryGuidance = await readCheckoutGuidance(db, recovery.tokens, payload.token, order, channelKey);
     return success({ ...present(order), mode: inspected.mode, cadenceDays: inspected.cadenceDays,
       ...(recoveryGuidance ? { recoveryGuidance } : {}) });

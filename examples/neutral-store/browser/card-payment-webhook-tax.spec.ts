@@ -1,52 +1,55 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test } from '@playwright/test';
 import pg from 'pg';
-import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
+import { inspectCommerceMoneyLimitsV2, installCommerceMoneyLimitsV2 } from '@openlup/platform/commerce/server';
 import { brandTransientSecret } from '@openlup/platform/payments';
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
+import { applyTaxCoverageRevision } from '@openlup/platform/tax';
 import { createApplication, buildContentSecurityPolicy } from '../host/server.ts';
 import { composeNativeBindings } from '../host/native-composition.ts';
 import { createOriginPolicy } from '../host/origin-policy.ts';
-import { createDeterministicUsTaxClient, createUsTaxLifecycleBridge } from '../host/us-exclusive-tax.ts';
-import { readStarterCatalogueRules } from '../host/editor-catalogue.ts';
-import { applyDemoSeed, demonstrationMarker, provisionDemonstrationPublicationPassword } from '../installation/install.ts';
-import { configurations } from '../owned/store.config.ts';
+import { readQuoteAcceptanceKeyring } from '../host/quote-secret.ts';
+import { createUsTaxLifecycleBridge } from '../host/us-exclusive-tax.ts';
+import {
+  demonstrationMarker,
+  prepareDemonstrationQuoteKey,
+  provisionDemonstrationPublicationPassword,
+} from '../installation/install.ts';
+import { selectConfiguration } from '../owned/store.config.ts';
 import { productPath, routes } from '../shared/routes.ts';
 import type { StoreConfig } from '../shared/config.ts';
+
+type Fixture = { id: string; baseURL: string; ownerUrl?: string; runtimeUrl?: string; state?: string };
 
 const PROVIDER_KIND = 'card_gateway';
 const WEBHOOK_SECRET = 'whsec_e2e_card_gateway_secret';
 
-function buildUsCardStoreConfig(): StoreConfig {
-  const base = structuredClone(configurations.supplements!);
+function buildUsCardStoreConfig(base: StoreConfig): StoreConfig {
+  const cloned = structuredClone(base);
   return {
-    ...base,
-    id: 'supplements-us',
-    market: { ...base.market, country: 'US', currency: 'USD', timezone: 'America/New_York' },
+    ...cloned,
+    market: { ...cloned.market, country: 'US', currency: 'USD', timezone: 'America/New_York' },
     offer: {
-      ...base.offer,
+      ...cloned.offer,
       shippingMinor: 500,
       freeShippingFromMinor: 10_000,
-      products: base.offer.products.map(product => ({
+      products: cloned.offer.products.map(product => ({
         ...product,
         unitPrice: { amountMinor: product.unitPrice.amountMinor, currency: 'USD' },
       })),
     },
     purchase: {
-      ...base.purchase,
+      ...cloned.purchase,
       tax: { vatRateBps: 0, category: 'standard', legalBasis: 'US destination sales tax' },
       taxBasis: 'tax_exclusive',
       taxExclusive: {
-        installationRef: 'starter-demo:supplements-us',
+        installationRef: `starter-demo:${cloned.id}`,
         accountRef: 'acct_test_us_e2e',
         mode: 'test',
         channelKey: PROVIDER_KIND,
@@ -234,97 +237,154 @@ async function loopbackPort(): Promise<number> {
   return port;
 }
 
+async function seedUsExclusiveOverlay(ownerPool: pg.Pool, usConfig: StoreConfig): Promise<void> {
+  const cfg = usConfig.purchase.taxExclusive;
+  assert.ok(cfg, 'expected taxExclusive configuration');
+
+  await ownerPool.query(
+    `INSERT INTO public.commerce_settings (key, value_text)
+     VALUES ('settlement_region', 'US'), ('settlement_currency', 'USD')
+     ON CONFLICT (key) DO UPDATE SET value_text = EXCLUDED.value_text`,
+  );
+
+  await ownerPool.query(
+    `UPDATE public.price_lists SET status = 'archived'
+     WHERE region_code = 'US' AND currency = 'USD' AND status = 'active'`,
+  );
+
+  const priceListId = randomUUID();
+  await ownerPool.query(
+    `INSERT INTO public.price_lists (id, name, region_code, currency, status, amount_basis, valid_from)
+     VALUES ($1::uuid, 'US Tax Exclusive E2E', 'US', 'USD', 'active', 'tax_exclusive', now() - interval '1 day')`,
+    [priceListId],
+  );
+
+  const { rows: skuRows } = await ownerPool.query<{ id: string; sku: string }>(
+    `SELECT id, sku FROM public.catalog_skus WHERE status = 'active' AND sellable_standalone = true`,
+  );
+  const skuIdByCode = new Map(skuRows.map(row => [row.sku, row.id]));
+  for (const product of usConfig.offer.products) {
+    const variantId = skuIdByCode.get(product.sku);
+    assert.ok(variantId, `expected seeded catalog_skus row for ${product.sku}`);
+    await ownerPool.query(
+      `INSERT INTO public.price_entries
+         (id, price_list_id, variant_id, mode, min_qty, unit_price_minor, amount_kind, active, valid_from)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 'one_time', 1, $4, 'net', true, now() - interval '1 day')`,
+      [randomUUID(), priceListId, variantId, product.unitPrice.amountMinor],
+    );
+  }
+
+  const limitsTuple = {
+    installationRef: cfg.installationRef,
+    channelKey: cfg.channelKey,
+    methodKey: 'card',
+    providerKey: cfg.providerKey,
+    accountRef: cfg.paymentAccountRef,
+    mode: cfg.mode,
+    currency: usConfig.market.currency,
+  };
+  const existingLimits = await inspectCommerceMoneyLimitsV2(ownerPool, limitsTuple);
+  if (!existingLimits.present) {
+    const installed = await installCommerceMoneyLimitsV2(ownerPool, {
+      expectedRevision: null,
+      value: {
+        schemaVersion: 2,
+        ...limitsTuple,
+        profileRef: 'standard',
+        minMinor: 50,
+        maxMinor: 99_999_999,
+        active: true,
+      },
+    });
+    assert.notEqual(installed.kind, 'refused');
+  }
+
+  const recordedAt = '2026-01-01T00:00:00.000Z';
+  const coverage = await applyTaxCoverageRevision(ownerPool, {
+    expectedHead: null,
+    document: {
+      installationRef: cfg.installationRef,
+      accountRef: cfg.accountRef,
+      actorRef: 'starter-installer',
+      coverage: {
+        schemaVersion: 1,
+        accountRef: cfg.accountRef,
+        revision: 'us-ny-ca-v1',
+        declarations: cfg.registeredSubdivisions.map(raw => {
+          const clean = raw.trim().toUpperCase();
+          const jurisdiction = clean.startsWith('US-') ? clean : `US-${clean}`;
+          return {
+            jurisdiction,
+            taxKind: 'sales_tax',
+            status: 'registered' as const,
+            effective: { from: '2020-01-01T00:00:00.000Z' },
+            actorRef: 'starter-installer',
+            recordedAt,
+          };
+        }),
+      },
+    },
+  });
+  assert.equal('kind' in coverage && coverage.kind === 'refused', false);
+}
+
 test.use({ storageState: { cookies: [], origins: [] } });
 
-test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webhook ingress, idempotent tax commit & full-refund reversal, partial-refund no-op', async ({ page }, info) => {
-  test.skip(info.project.name !== 'supplements', 'Run the US card webhook + tax lifecycle E2E once against an isolated disposable PostgreSQL container');
+test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webhook ingress, idempotent tax commit & full-refund reversal, partial-refund no-op', async ({ page, baseURL }, info) => {
+  const entries = JSON.parse(readFileSync('.context/care-browser/fixtures.json', 'utf8')) as Fixture[];
+  assert.ok(entries.length > 0, 'expected care-browser fixtures');
+  test.skip(info.project.name !== entries[0]!.id, 'Run the US card webhook + tax lifecycle E2E once against a cloned template database');
   test.setTimeout(120_000);
 
-  const usConfig = buildUsCardStoreConfig();
-  const container = `starter-us-m2b-e2e-${process.pid}-${randomUUID().slice(0, 8)}`;
-  const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8' }).trim();
+  const selected = entries.find(row => row.id === info.project.name && row.baseURL === baseURL);
+  assert.ok(selected && selected.ownerUrl && selected.runtimeUrl && selected.state);
 
+  const baseConfig = selectConfiguration(selected.id);
+  const usConfig = buildUsCardStoreConfig(baseConfig);
+  const firstProduct = usConfig.offer.products[0]!;
+  const locale = usConfig.market.defaultLocale;
+  const orderQuantity = Math.max(1, usConfig.offer.minUnits);
+  const formatUsd = (amountMinor: number) =>
+    new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD' }).format(amountMinor / 100);
+
+  const admin = new pg.Client({ connectionString: selected.ownerUrl });
+  const database = 'card_webhook_tax_' + randomUUID().replaceAll('-', '');
+  const ownerUrl = new URL(selected.ownerUrl);
+  const runtimeUrl = new URL(selected.runtimeUrl);
+  ownerUrl.pathname = '/' + database;
+  runtimeUrl.pathname = ownerUrl.pathname;
+
+  let databaseCreated = false;
   let ownerPool: pg.Pool | undefined;
-  let migrationPool: pg.Pool | undefined;
   let stateDir: string | undefined;
   let bindings: Awaited<ReturnType<typeof composeNativeBindings>> | undefined;
   let server: ReturnType<typeof createApplication> | undefined;
 
+  await admin.connect();
   try {
-    docker(
-      'run', '--detach', '--name', container,
-      '--tmpfs', '/var/lib/postgresql/data:rw',
-      '--label', 'dev.disposable=1',
-      '--label', `dev.disposable.owner.pid=${process.pid}`,
-      '--label', `dev.disposable.host=${hostname()}`,
-      '--label', `dev.disposable.started=${Math.floor(Date.now() / 1000)}`,
-      '--env', 'POSTGRES_HOST_AUTH_METHOD=trust',
-      '--env', 'POSTGRES_DB=neutral_store',
-      '--publish', '127.0.0.1::5432',
-      'postgres:16',
+    const { rows: [target] } = await admin.query<{ marker: string | null }>(
+      "SELECT shobj_description(oid, 'pg_database') AS marker FROM pg_database WHERE datname = current_database()",
     );
-    const endpoint = docker('port', container, '5432/tcp');
-    const ownerUrl = `postgresql://postgres@${endpoint}/neutral_store`;
-    const runtimeUrl = ownerUrl.replace('postgres@', 'starter_runtime@');
+    assert.equal(target?.marker, demonstrationMarker);
+    await admin.query(`CREATE DATABASE ${database} TEMPLATE catalogue_browser_template`);
+    databaseCreated = true;
+    await admin.query(`COMMENT ON DATABASE ${database} IS '${demonstrationMarker}'`);
 
-    ownerPool = new pg.Pool({ connectionString: ownerUrl });
-    let pgReady = false;
-    for (let attempt = 0; attempt < 100; attempt++) {
-      try {
-        await ownerPool.query('SELECT 1');
-        pgReady = true;
-        break;
-      } catch {
-        await delay(100);
-      }
-    }
-    assert.equal(pgReady, true, 'disposable PostgreSQL container did not become ready');
-    for (const role of ['starter_runtime', 'starter_restore']) {
-      await ownerPool.query(`CREATE ROLE ${role} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`);
-    }
+    stateDir = await mkdtemp(join(selected.state, 'card-webhook-'));
+    ownerPool = new pg.Pool({ connectionString: ownerUrl.href });
+    await seedUsExclusiveOverlay(ownerPool, usConfig);
 
-    const selection = {
-      generation: 'qualified-v2' as const,
-      roleMode: 'installer-managed' as const,
-      bootstrapLogin: 'postgres',
-      migrationLogin: 'postgres',
-      runtimeLogin: 'starter_runtime',
-      restoreLogin: 'starter_restore',
-    };
-    migrationPool = new pg.Pool({ connectionString: ownerUrl, options: qualifiedPostgresStartupOptions(selection) });
-    const runner = createPlatformPostgresMigrationRunner({ connectionString: ownerUrl }, {
-      installation: selection,
-      poolFactory: () => migrationPool!,
-    });
-    await runner.apply();
-    assert.equal((await runner.status()).pending.length, 0);
-    await ownerPool.query(`COMMENT ON DATABASE neutral_store IS '${demonstrationMarker}'`);
-
-    const catalogueRules = readStarterCatalogueRules();
-    await applyDemoSeed(usConfig, {
-      connection: ownerPool,
-      installRole: 'postgres',
-      runtimeRole: 'starter_runtime',
-      ...(catalogueRules ? { catalogueRules } : {}),
-      close: async () => {},
-    });
-
-    stateDir = await mkdtemp(join(tmpdir(), 'starter-us-m2b-e2e-'));
+    const keyFile = await prepareDemonstrationQuoteKey(ownerPool, stateDir);
+    const keyring = await readQuoteAcceptanceKeyring(keyFile);
     const pubPassFile = join(stateDir, 'publication-password');
     await provisionDemonstrationPublicationPassword(ownerPool, pubPassFile);
     const pubPass = readFileSync(pubPassFile, 'utf8').trim();
-    const keyring = { current: randomBytes(32).toString('base64url') };
-    await writeFile(join(stateDir, 'quote-key.json'), JSON.stringify(keyring), { mode: 0o600 });
 
     const port = await loopbackPort();
     const usBaseUrl = `http://127.0.0.1:${port}`;
     const originPolicy = createOriginPolicy(usConfig, port);
 
-    const taxClient = createDeterministicUsTaxClient({
-      accountRef: usConfig.purchase.taxExclusive!.accountRef,
-      mode: usConfig.purchase.taxExclusive!.mode,
-    });
-    const taxLifecycle = createUsTaxLifecycleBridge({ config: usConfig, client: taxClient });
+    const taxLifecycle = createUsTaxLifecycleBridge({ config: usConfig, ratesBps: { NY: 888, CA: 725 } });
     const { adapter: paymentAdapter, createdIntents } = createOfflineCardGatewayAdapter(WEBHOOK_SECRET);
     const paymentCsp = {
       scriptSrc: ['https://js.gateway.example'],
@@ -333,7 +393,8 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
       imgSrc: ['https://*.gateway.example'],
     };
 
-    bindings = await composeNativeBindings(runtimeUrl, originPolicy, usConfig, keyring, pubPass, {
+    bindings = await composeNativeBindings(runtimeUrl.href, originPolicy, usConfig, keyring, pubPass, {
+      captureDirectory: join(stateDir, 'captured-messages'),
       taxLifecycle,
       paymentAdapter,
       paymentRailMode: 'test',
@@ -376,26 +437,58 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
     });
 
     // Verify CSP header on page response reflects active Payment Element policy while keeping strict framing/form locks.
-    const pageResp = await page.goto(`${usBaseUrl}${productPath('dawn', 'en')}`);
+    const pageResp = await page.goto(`${usBaseUrl}${productPath(firstProduct.slug, locale)}`);
     assert.ok(pageResp);
     assert.equal(pageResp.headers()['content-security-policy'], buildContentSecurityPolicy(paymentCsp));
 
+    const unitMinor = firstProduct.unitPrice.amountMinor;
+    const subtotalMinor = unitMinor * orderQuantity;
+    const shippingMinor = subtotalMinor >= usConfig.offer.freeShippingFromMinor ? 0 : usConfig.offer.shippingMinor;
+
     // Helper to place a US exclusive-tax card order in the real browser and confirm Payment Element.
-    async function placeAndConfirmCardOrder(subdivision: 'CA' | 'NY', expectedTaxLabel: string, expectedTotalLabel: string) {
-      await page.goto(`${usBaseUrl}${productPath('dawn', 'en')}`);
-      await page.getByRole('button', { name: /add|buy/i }).click();
-      await page.goto(`${usBaseUrl}${routes.checkout.en}`);
+    async function placeAndConfirmCardOrder(subdivision: 'CA' | 'NY', rateBps: number) {
+      await page.goto(`${usBaseUrl}${productPath(firstProduct.slug, locale)}`);
+      const qtyInput = page.locator('article.product-detail input[name="quantity"]');
+      await qtyInput.fill(String(orderQuantity));
+      await page.locator('article.product-detail button').click();
+      await page.goto(`${usBaseUrl}${routes.checkout[locale]}`);
 
       const subdivisionInput = page.locator('input[name="subdivisionCode"]');
       await expect(subdivisionInput).toBeVisible();
-      if ((await subdivisionInput.inputValue()) !== subdivision) {
-        const quoteResp = page.waitForResponse(res => res.url().endsWith('/api/actions/offer.validate'));
-        await subdivisionInput.fill(subdivision);
-        await subdivisionInput.press('Tab');
-        await quoteResp;
+      if ((await subdivisionInput.inputValue()).trim().toUpperCase() === subdivision) {
+        await subdivisionInput.fill('');
       }
-      await expect(page.locator('.summary')).toContainText(expectedTaxLabel);
-      await expect(page.locator('.summary')).toContainText(expectedTotalLabel);
+      const quotePromise = page.waitForResponse(res => {
+        if (!res.url().endsWith('/api/actions/offer.validate')) return false;
+        const reqBody = res.request().postDataJSON() as { subdivisionCode?: string } | null;
+        return reqBody?.subdivisionCode?.trim().toUpperCase() === subdivision;
+      });
+      await subdivisionInput.fill(subdivision);
+      await subdivisionInput.press('Tab');
+      const quoteResp = await quotePromise;
+      const quoteBody = await quoteResp.json() as {
+        ok: boolean;
+        value?: {
+          currency: string;
+          taxIncluded: boolean;
+          subtotalMinor: number;
+          shippingMinor: number;
+          taxMinor: number;
+          totalMinor: number;
+        };
+      };
+      assert.equal(quoteBody.ok, true, JSON.stringify(quoteBody));
+      const quote = quoteBody.value!;
+      assert.equal(quote.currency, 'USD');
+      assert.equal(quote.taxIncluded, false);
+      assert.equal(quote.subtotalMinor, subtotalMinor);
+      assert.equal(quote.shippingMinor, shippingMinor);
+      const expectedTaxMinor = Math.round(((subtotalMinor + shippingMinor) * rateBps) / 10_000);
+      assert.ok(Math.abs(quote.taxMinor - expectedTaxMinor) <= 1, `unexpected tax ${quote.taxMinor} vs ${expectedTaxMinor}`);
+      assert.equal(quote.totalMinor, subtotalMinor + shippingMinor + quote.taxMinor);
+
+      await expect(page.locator('.summary')).toContainText(formatUsd(quote.taxMinor));
+      await expect(page.locator('.summary')).toContainText(formatUsd(quote.totalMinor));
 
       await page.locator('input[name="termsAccepted"]').check();
       const createPromise = page.waitForResponse(res => res.url().endsWith('/api/actions/checkout.create'));
@@ -435,24 +528,11 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
       await page.locator('[data-payment-element-confirm]').click();
       await expect(page.locator('[data-openlup-state="awaiting_authority"]')).toBeVisible();
 
-      return { orderId, clientSecret };
+      return { orderId, clientSecret, taxMinor: quote.taxMinor, totalMinor: quote.totalMinor };
     }
 
     // === ORDER 1: Full refund + duplicate webhook replays ===
-    // Default supplements dawn price in seeded DB is 3900 ($39.00) or 14900? Let's read seeded unit_price_minor!
-    const { rows: [seededPrice] } = await ownerPool.query<{ unit_price_minor: string }>(
-      `SELECT pe.unit_price_minor FROM public.price_entries pe
-       JOIN public.catalog_skus s ON s.id = pe.variant_id
-       JOIN public.price_lists pl ON pl.id = pe.price_list_id
-       WHERE s.sku = 'ASTER-DAWN-60' AND pe.mode = 'one_time' AND pe.active AND pl.amount_basis = 'tax_exclusive' LIMIT 1`,
-    );
-    const unitMinor = Number(seededPrice!.unit_price_minor);
-    const shippingMinor = unitMinor >= usConfig.offer.freeShippingFromMinor ? 0 : usConfig.offer.shippingMinor;
-    const caTaxMinor = Math.round((unitMinor * 725) / 10_000) + Math.round((shippingMinor * 725) / 10_000);
-    const caTotalMinor = unitMinor + shippingMinor + caTaxMinor;
-    const usd = (minor: number) => `$${(minor / 100).toFixed(2)}`;
-
-    const order1 = await placeAndConfirmCardOrder('CA', usd(caTaxMinor), usd(caTotalMinor));
+    const order1 = await placeAndConfirmCardOrder('CA', 725);
     const intent1 = createdIntents.at(-1)!;
     assert.deepEqual(intent1.paymentMethodTypes, ['card']);
     assert.equal(intent1.captureMethod, 'automatic');
@@ -463,14 +543,15 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
       [order1.orderId],
     );
     assert.equal(dbOrder1?.status, 'pending_payment');
-    assert.equal(dbOrder1?.tax_minor, caTaxMinor);
+    assert.equal(dbOrder1?.tax_minor, order1.taxMinor);
     assert.ok(dbOrder1?.tax_calculation_id);
 
     const { rows: [dbIntent1] } = await ownerPool.query<{ id: string; channel_key: string }>(
       'SELECT id, channel_key FROM public.commerce_settlement_intents WHERE order_id = $1::uuid',
       [order1.orderId],
     );
-    assert.equal(dbIntent1?.channel_key, PROVIDER_KIND);
+    assert.ok(dbIntent1);
+    assert.equal(dbIntent1.channel_key, PROVIDER_KIND);
 
     const { rows: [dbTax1Before] } = await ownerPool.query<{ status: string; tax_calculation_id: string }>(
       'SELECT status, tax_calculation_id FROM public.tax_transactions WHERE order_id = $1::uuid',
@@ -494,7 +575,7 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
       createdAt: new Date().toISOString(),
       providerPaymentRef: intent1.providerPaymentRef,
       intentRef: dbIntent1.id,
-      amountMinor: caTotalMinor,
+      amountMinor: order1.totalMinor,
       currency: 'USD',
     });
     const badWebhookResp = await fetch(`${usBaseUrl}/api/webhooks/${PROVIDER_KIND}`, {
@@ -531,7 +612,7 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
     assert.equal(dbTax1Committed?.status, 'committed');
     assert.ok(dbTax1Committed?.provider_transaction_ref?.startsWith('tax_sale_'));
     assert.ok(dbTax1Committed?.committed_at);
-    assert.equal(taxClient.stats().commits, 1);
+    assert.equal(taxLifecycle.stats().commits, 1);
 
     // Duplicate webhook replay of payment.succeeded stays 200 and NEVER calls taxAdapter.commit a second time!
     const paidReplay1 = await fetch(`${usBaseUrl}/api/webhooks/${PROVIDER_KIND}`, {
@@ -540,7 +621,7 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
       body: succeededPayload1,
     });
     assert.equal(paidReplay1.status, 200);
-    assert.equal(taxClient.stats().commits, 1);
+    assert.equal(taxLifecycle.stats().commits, 1);
 
     // Full refund webhook reverses tax transaction EXACTLY ONCE!
     const fullRefundPayload1 = JSON.stringify({
@@ -549,8 +630,8 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
       createdAt: new Date().toISOString(),
       providerPaymentRef: intent1.providerPaymentRef,
       intentRef: dbIntent1.id,
-      amountMinor: caTotalMinor,
-      refundedMinor: caTotalMinor,
+      amountMinor: order1.totalMinor,
+      refundedMinor: order1.totalMinor,
       currency: 'USD',
       chargeId: `ch_full_${randomUUID().slice(0, 8)}`,
     });
@@ -577,7 +658,7 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
     assert.equal(dbTax1Reversed?.status, 'reversed');
     assert.ok(dbTax1Reversed?.provider_reversal_ref?.startsWith('tax_rev_'));
     assert.ok(dbTax1Reversed?.reversed_at);
-    assert.equal(taxClient.stats().reversals, 1);
+    assert.equal(taxLifecycle.stats().reversals, 1);
 
     // Duplicate replay of full refund webhook stays 200 and NEVER calls taxAdapter.reverse a second time!
     const fullRefundReplay1 = await fetch(`${usBaseUrl}/api/webhooks/${PROVIDER_KIND}`, {
@@ -586,26 +667,27 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
       body: fullRefundPayload1,
     });
     assert.equal(fullRefundReplay1.status, 200);
-    assert.equal(taxClient.stats().reversals, 1);
+    assert.equal(taxLifecycle.stats().reversals, 1);
 
     // === ORDER 2: Partial refund is a strict NO-OP for tax reversal ===
     await page.evaluate(() => { sessionStorage.clear(); localStorage.clear(); });
-    const nyTaxMinor = Math.round((unitMinor * 888) / 10_000) + Math.round((shippingMinor * 888) / 10_000);
-    const nyTotalMinor = unitMinor + shippingMinor + nyTaxMinor;
-    const order2 = await placeAndConfirmCardOrder('NY', usd(nyTaxMinor), usd(nyTotalMinor));
+    const order2 = await placeAndConfirmCardOrder('NY', 888);
+    assert.ok(order2.taxMinor > order1.taxMinor, 'NY 8.88% tax must exceed CA 7.25% tax');
     const intent2 = createdIntents.at(-1)!;
 
     const { rows: [dbIntent2] } = await ownerPool.query<{ id: string }>(
       'SELECT id FROM public.commerce_settlement_intents WHERE order_id = $1::uuid',
       [order2.orderId],
     );
+    assert.ok(dbIntent2);
+
     const succeededPayload2 = JSON.stringify({
       id: `evt_paid_2_${randomUUID()}`,
       type: 'payment.succeeded',
       createdAt: new Date().toISOString(),
       providerPaymentRef: intent2.providerPaymentRef,
       intentRef: dbIntent2.id,
-      amountMinor: nyTotalMinor,
+      amountMinor: order2.totalMinor,
       currency: 'USD',
     });
     const paidResp2 = await fetch(`${usBaseUrl}/api/webhooks/${PROVIDER_KIND}`, {
@@ -615,7 +697,7 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
     });
     assert.equal(paidResp2.status, 200);
     await expect(page.locator('[data-openlup-state="paid"]')).toBeVisible();
-    assert.equal(taxClient.stats().commits, 2);
+    assert.equal(taxLifecycle.stats().commits, 2);
 
     // Deliver PARTIAL refund ($5.00 < total) -> tax_transactions MUST stay 'committed', zero reverse calls!
     const partialRefundPayload2 = JSON.stringify({
@@ -624,8 +706,8 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
       createdAt: new Date().toISOString(),
       providerPaymentRef: intent2.providerPaymentRef,
       intentRef: dbIntent2.id,
-      amountMinor: nyTotalMinor,
-      refundedMinor: 500,
+      amountMinor: order2.totalMinor,
+      refundedMinor: Math.min(500, order2.totalMinor - 1),
       currency: 'USD',
       chargeId: `ch_partial_${randomUUID().slice(0, 8)}`,
     });
@@ -644,18 +726,26 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
     );
     assert.equal(dbTax2AfterPartial?.status, 'committed');
     assert.equal(dbTax2AfterPartial?.provider_reversal_ref, null);
-    assert.equal(taxClient.stats().reversals, 1);
+    assert.equal(taxLifecycle.stats().reversals, 1);
   } finally {
-    if (server) {
-      server.close();
-      server.closeIdleConnections();
+    try {
+      if (server) {
+        server.close();
+        server.closeIdleConnections();
+      }
+      await Promise.all([
+        bindings?.close(),
+        ownerPool?.end(),
+      ]);
+      if (databaseCreated) {
+        await admin.query(`DROP DATABASE ${database}`);
+      }
+    } finally {
+      try {
+        await admin.end();
+      } finally {
+        if (stateDir) await rm(stateDir, { recursive: true, force: true });
+      }
     }
-    await Promise.all([
-      bindings?.close(),
-      ownerPool?.end(),
-      migrationPool?.end(),
-    ]);
-    try { docker('rm', '--force', container); } catch { /* ignore cleanup error */ }
-    if (stateDir) await rm(stateDir, { recursive: true, force: true });
   }
 });

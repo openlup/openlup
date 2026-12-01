@@ -89,7 +89,7 @@ function buildCommittedOriginal(input: {
     const component = result.money.components.find(
       item => item.ref.kind === 'merchandise' && item.ref.lineKey === line.lineKey,
     );
-    const originalPositionRef = providerLineByKey.get(line.lineKey);
+    const originalPositionRef = providerLineByKey.get(line.lineKey) ?? line.lineKey;
     const postedPositionRef = originalPositionRef ? postedByOriginal.get(originalPositionRef) : undefined;
     const taxCode = marketPack.taxCodes[line.taxClass];
     if (!component || !originalPositionRef || !postedPositionRef || !taxCode) {

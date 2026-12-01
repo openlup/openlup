@@ -105,7 +105,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     }
     let rawText: string;
     try {
-      rawText = await readRawBody(request);
+      rawText = await readRawBody(request as unknown as Parameters<typeof readRawBody>[0]);
     } catch (error) {
       if (error instanceof WebhookBodyTooLargeError) {
         sendJson(response, 413, { ok: false, code: 'webhook_body_too_large' });

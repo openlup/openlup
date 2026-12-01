@@ -8,8 +8,7 @@ import { makeTaxQuoteRequest } from '@openlup/platform/tax';
 import { buildContentSecurityPolicy, createApplication } from '../host/server.ts';
 import { pendingBindings, type ApplicationBindings } from '../host/bindings.ts';
 import { admitHost, createOriginPolicy } from '../host/origin-policy.ts';
-import { createCardPaymentIntentClient, type VerifiedTestProvider } from '../host/provider-transport.ts';
-import { createDeterministicUsTaxClient, createUsTaxLifecycleBridge } from '../host/us-exclusive-tax.ts';
+import { createUsTaxLifecycleBridge } from '../host/us-exclusive-tax.ts';
 import {
   createTaxTransactionWebhookProcessor,
   recordPendingTaxTransaction,
@@ -66,11 +65,17 @@ function rawHttp(
   });
 }
 
+function baseConfig(): StoreConfig {
+  const first = Object.values(configurations)[0];
+  assert.ok(first, 'expected at least one store configuration');
+  return structuredClone(first);
+}
+
 function makeUsConfig(): StoreConfig {
-  const base = structuredClone(configurations.supplements!);
+  const base = baseConfig();
   return {
     ...base,
-    id: 'supplements-us',
+    id: `${base.id}-us`,
     market: { ...base.market, country: 'US', currency: 'USD', timezone: 'America/New_York' },
     offer: {
       ...base.offer,
@@ -86,7 +91,7 @@ function makeUsConfig(): StoreConfig {
       tax: { vatRateBps: 0, category: 'standard', legalBasis: 'US destination sales tax' },
       taxBasis: 'tax_exclusive',
       taxExclusive: {
-        installationRef: 'starter-demo:supplements-us',
+        installationRef: `starter-demo:${base.id}-us`,
         accountRef: 'acct_test_us_demo',
         mode: 'test',
         channelKey: 'card_gateway',
@@ -114,7 +119,7 @@ function makeUsConfig(): StoreConfig {
 }
 
 test('admitHost enforces single Host header before webhook routing', () => {
-  const config = structuredClone(configurations.supplements!);
+  const config = baseConfig();
   const policy = createOriginPolicy(config, 4319);
   assert.deepEqual(admitHost(policy, ['Host', '127.0.0.1:4319']), { ok: true, origin: 'http://127.0.0.1:4319' });
   assert.deepEqual(admitHost(policy, ['Host', 'evil.example']), { ok: false, code: 'starter_local_host_required' });
@@ -160,7 +165,7 @@ test('pre-admitRequest payment webhook routing enforces host, method, raw body c
     },
   };
 
-  const server = createApplication(bindings, structuredClone(configurations.supplements!), port);
+  const server = createApplication(bindings, baseConfig(), port);
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');
   try {
@@ -239,7 +244,7 @@ test('CSP header keeps strict sandbox defaults when payment rail is inactive and
   assert.match(active, /frame-ancestors 'none'; base-uri 'none'; form-action 'self'$/);
 
   const port = await loopbackPort();
-  const server = createApplication({ ...pendingBindings(), paymentCsp: activeDirectives }, structuredClone(configurations.supplements!), port);
+  const server = createApplication({ ...pendingBindings(), paymentCsp: activeDirectives }, baseConfig(), port);
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');
   try {
@@ -250,44 +255,6 @@ test('CSP header keeps strict sandbox defaults when payment rail is inactive and
     server.close();
     server.closeIdleConnections();
   }
-});
-
-test('createCardPaymentIntentClient pins card-only payment_method_types and automatic capture_method', async () => {
-  const calls: Array<{ params: Record<string, unknown>; options: { idempotencyKey: string } }> = [];
-  const fakeProvider = {
-    scope: { accountRef: 'acct_test_card', mode: 'test' as const },
-    card: {
-      async create(params: Record<string, unknown>, options: { idempotencyKey: string }) {
-        calls.push({ params, options });
-        return {
-          id: 'pi_test_1',
-          status: 'requires_payment_method',
-          amount: params.amount,
-          amount_received: 0,
-          currency: params.currency,
-          client_secret: 'pi_test_1_secret_transient',
-          customer: null,
-          payment_method: null,
-          latest_charge: null,
-          next_action: null,
-        };
-      },
-      async retrieve() { throw new Error('unused'); },
-      async cancel() { throw new Error('unused'); },
-      async customer() { throw new Error('unused'); },
-    },
-  } as unknown as VerifiedTestProvider;
-
-  const client = createCardPaymentIntentClient(fakeProvider);
-  const created = await client.createPaymentIntent(
-    { amount: 4719, currency: 'usd', metadata: { orderRef: 'ord-1' } },
-    { idempotencyKey: 'idem-card-1' },
-  );
-  assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0]!.params.payment_method_types, ['card']);
-  assert.equal(calls[0]!.params.capture_method, 'automatic');
-  assert.equal('automatic_payment_methods' in calls[0]!.params, false);
-  assert.equal(created.client_secret, 'pi_test_1_secret_transient');
 });
 
 test('cardOnlyPaymentElementOptions restricts to card-only and visiblePurchase strips transient paymentHandoff', () => {
@@ -309,12 +276,8 @@ test('cardOnlyPaymentElementOptions restricts to card-only and visiblePurchase s
 test('tax transaction lifecycle: pending -> idempotent commit -> partial refund no-op -> idempotent full refund reversal; subscriptions untouched', async () => {
   const fixedNow = new Date('2026-12-01T15:00:00.000Z');
   const config = makeUsConfig();
-  const taxClient = createDeterministicUsTaxClient(
-    { accountRef: config.purchase.taxExclusive!.accountRef, mode: 'test' },
-    { NY: 888, CA: 725 },
-    () => fixedNow,
-  );
-  const bridge = createUsTaxLifecycleBridge({ config, client: taxClient, now: () => fixedNow });
+  const firstProduct = config.offer.products[0]!;
+  const bridge = createUsTaxLifecycleBridge({ config, ratesBps: { NY: 888, CA: 725 }, now: () => fixedNow });
   const quoteReq = makeTaxQuoteRequest(`quote-${randomUUID()}`, {
     scope: bridge.marketPack.scope,
     market: 'US',
@@ -337,7 +300,7 @@ test('tax transaction lifecycle: pending -> idempotent commit -> partial refund 
       adjustments: [],
       fees: [],
     },
-    lines: [{ lineKey: 'line-1', sku: 'ASTER-DAWN-60', mode: 'one_time', taxClass: 'standard', assignmentRef: 'assign:sku:ASTER-DAWN-60' }],
+    lines: [{ lineKey: 'line-1', sku: firstProduct.sku, mode: 'one_time', taxClass: 'standard', assignmentRef: `assign:sku:${firstProduct.sku}` }],
     delivery: [{
       bucketKey: 'shipping-1',
       carrierRef: 'carrier-us',
@@ -455,14 +418,14 @@ test('tax transaction lifecycle: pending -> idempotent commit -> partial refund 
   assert.equal(committed.action, 'committed');
   assert.equal(txRows.get(orderId)?.status, 'committed');
   assert.ok(txRows.get(orderId)?.providerTransactionRef);
-  assert.equal(taxClient.stats().commits, 1);
+  assert.equal(bridge.stats().commits, 1);
 
   // 3. Replayed payment.succeeded NEVER calls taxAdapter.commit again
   const replayedCommit = await processor.onPaymentSucceeded({
     orderId, captureEvidenceRef: 'capture:evt_1', occurredAt: fixedNow.toISOString(),
   });
   assert.equal(replayedCommit.action, 'already_committed');
-  assert.equal(taxClient.stats().commits, 1);
+  assert.equal(bridge.stats().commits, 1);
 
   // 4. Partial refund is a strict NO-OP
   const partial = await processor.onPaymentRefunded({
@@ -470,7 +433,7 @@ test('tax transaction lifecycle: pending -> idempotent commit -> partial refund 
   });
   assert.equal(partial.action, 'skipped_partial_refund');
   assert.equal(txRows.get(orderId)?.status, 'committed');
-  assert.equal(taxClient.stats().reversals, 0);
+  assert.equal(bridge.stats().reversals, 0);
 
   // 5. Full refund calls taxAdapter.reverse EXACTLY ONCE
   const reversed = await processor.onPaymentRefunded({
@@ -479,18 +442,18 @@ test('tax transaction lifecycle: pending -> idempotent commit -> partial refund 
   assert.equal(reversed.action, 'reversed');
   assert.equal(txRows.get(orderId)?.status, 'reversed');
   assert.ok(txRows.get(orderId)?.providerReversalRef);
-  assert.equal(taxClient.stats().reversals, 1);
+  assert.equal(bridge.stats().reversals, 1);
 
   // 6. Replayed full refund NEVER calls taxAdapter.reverse again
   const replayedReverse = await processor.onPaymentRefunded({
     orderId, refundKind: 'full', operationId: 'ch_1_full', refundEvidenceRef: 'refund:ch_1_full', occurredAt: fixedNow.toISOString(),
   });
   assert.equal(replayedReverse.action, 'already_reversed');
-  assert.equal(taxClient.stats().reversals, 1);
+  assert.equal(bridge.stats().reversals, 1);
 
   // 7. Subscription order is untouched on both capture and full refund
   assert.equal((await processor.onPaymentSucceeded({ orderId: subOrderId, captureEvidenceRef: 'capture:sub', occurredAt: fixedNow.toISOString() })).action, 'skipped_ineligible_order');
   assert.equal((await processor.onPaymentRefunded({ orderId: subOrderId, refundKind: 'full', operationId: 'ch_sub', refundEvidenceRef: 'refund:ch_sub', occurredAt: fixedNow.toISOString() })).action, 'skipped_ineligible_order');
-  assert.equal(taxClient.stats().commits, 1);
-  assert.equal(taxClient.stats().reversals, 1);
+  assert.equal(bridge.stats().commits, 1);
+  assert.equal(bridge.stats().reversals, 1);
 });

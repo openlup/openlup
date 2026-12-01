@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
 import { launch, preflight, qualifyCard, runChild } from '../host/provider-qualification.ts';
-import { CardRejection, credentialRefusal, integrityRefusal, openTestProvider, ProviderUnavailable, sdkVersion, TaxProviderRejection, transportStringBytes, type VerifiedTestProvider } from '../host/provider-transport.ts';
+import { CardRejection, createCardPaymentIntentClient, credentialRefusal, integrityRefusal, openTestProvider, ProviderUnavailable, sdkVersion, TaxProviderRejection, transportStringBytes, type VerifiedTestProvider } from '../host/provider-transport.ts';
 
 const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const pin = Object.entries(manifest.providerQualification?.dependencies ?? manifest.dependencies)
@@ -541,3 +541,41 @@ PROVIDER_TEST_KEY='${sentinel}' exec "$runner" --import "${pathToFileURL(child).
       await rm(fixture, { recursive: true, force: true });
     }
   });
+
+test('createCardPaymentIntentClient pins card-only payment_method_types and automatic capture_method', async () => {
+  const calls: Array<{ params: Record<string, unknown>; options: { idempotencyKey: string } }> = [];
+  const fakeProvider = {
+    scope: { accountRef: 'acct_test_card', mode: 'test' as const },
+    card: {
+      async create(params: Record<string, unknown>, options: { idempotencyKey: string }) {
+        calls.push({ params, options });
+        return {
+          id: 'pi_test_1',
+          status: 'requires_payment_method',
+          amount: params.amount,
+          amount_received: 0,
+          currency: params.currency,
+          client_secret: 'pi_test_1_secret_transient',
+          customer: null,
+          payment_method: null,
+          latest_charge: null,
+          next_action: null,
+        };
+      },
+      async retrieve() { throw new Error('unused'); },
+      async cancel() { throw new Error('unused'); },
+      async customer() { throw new Error('unused'); },
+    },
+  } as unknown as VerifiedTestProvider;
+
+  const client = createCardPaymentIntentClient(fakeProvider);
+  const created = await client.createPaymentIntent(
+    { amount: 4719, currency: 'usd', metadata: { orderRef: 'ord-1' } },
+    { idempotencyKey: 'idem-card-1' },
+  );
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.params.payment_method_types, ['card']);
+  assert.equal(calls[0]!.params.capture_method, 'automatic');
+  assert.equal('automatic_payment_methods' in calls[0]!.params, false);
+  assert.equal(created.client_secret, 'pi_test_1_secret_transient');
+});
