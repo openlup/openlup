@@ -692,8 +692,8 @@ describe("complete public CI", () => {
     expect(browser).toContain("needs: [install-pack]");
     expect(browser).not.toContain("needs.install-pack.outputs.reuse");
     expect(browser).not.toContain("scripts/public-ci-reuse.mjs");
-    expect(browser).toContain("fail-fast: false\n      max-parallel: 11");
-    expect(browser).toContain("groups: ['0', '11', '1', '2', '3,5', '4', '6', '7', '8', '9', '10']");
+    expect(browser).toContain("fail-fast: false\n      max-parallel: 9");
+    expect(browser).toContain("groups: ['0', '9', '1', '2', '3,5', '4', '6', '7', '8']");
     expect(aggregate).toContain("name: install-proof\n");
     expect(aggregate).toContain("needs: [reuse-gate, install-pack, install-packages, install-browser]");
     expect(aggregate).toContain("\n    timeout-minutes: 2\n");
