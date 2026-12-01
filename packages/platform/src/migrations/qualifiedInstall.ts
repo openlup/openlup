@@ -743,7 +743,10 @@ export async function assertGovernedOriginCutoverAuthority(
   // The installed relation grants belong to service_role and its selected runtime login.
   const runtimeWriters = installation.generation === "legacy" ? ["service_role"] : ["service_role", installation.runtimeLogin];
   await client.query("SET LOCAL search_path = pg_catalog, pg_temp");
-  const { rows } = await client.query<{ unsafe: boolean }>(`
+  const { rows: [authority] } = await client.query<{
+    unsafe: boolean;
+    subscription: { name: string; relation: string } | null;
+  }>(`
     WITH database_scope AS (
       SELECT oid, datdba FROM pg_database WHERE datname = current_database()
     ), untrusted AS (
@@ -790,9 +793,6 @@ export async function assertGovernedOriginCutoverAuthority(
       OR EXISTS (SELECT 1 FROM untrusted r JOIN writers w ON r.oid = w.oid OR pg_has_role(r.oid, w.oid, 'SET')
         -- The predefined role's DML is intrinsic. Check principals that can use it.
         WHERE r.rolname <> 'pg_write_all_data' AND r.rolname <> ALL($3::name[]))
-      OR EXISTS (SELECT 1 FROM pg_subscription s JOIN pg_subscription_rel sr ON sr.srsubid = s.oid
-        JOIN guarded g ON g.relation = sr.srrelid JOIN database_scope d ON d.oid = s.subdbid
-        WHERE s.subenabled)
       OR EXISTS (SELECT 1 FROM pg_db_role_setting s CROSS JOIN database_scope d
         CROSS JOIN LATERAL unnest(s.setconfig) v
         WHERE s.setdatabase IN (0, d.oid) AND v LIKE 'session_replication_role=%'
@@ -800,9 +800,17 @@ export async function assertGovernedOriginCutoverAuthority(
       OR EXISTS (SELECT 1 FROM pg_settings WHERE name = 'session_replication_role' AND reset_val <> 'origin')
       OR ($2 AND EXISTS (SELECT 1 FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a
         WHERE d.defaclrole = current_user::regrole AND d.defaclobjtype IN ('r','f') AND a.grantee <> d.defaclrole
-          AND (d.defaclobjtype = 'r' OR d.defaclnamespace <> 0 OR a.grantee <> 0))) AS unsafe
+          AND (d.defaclobjtype = 'r' OR d.defaclnamespace <> 0 OR a.grantee <> 0))) AS unsafe,
+      (SELECT json_build_object('name', s.subname, 'relation', g.relation::text)
+        FROM pg_subscription s JOIN pg_subscription_rel sr ON sr.srsubid = s.oid
+        JOIN guarded g ON g.relation = sr.srrelid JOIN database_scope d ON d.oid = s.subdbid
+        WHERE s.subenabled ORDER BY s.oid, sr.srrelid LIMIT 1) AS subscription
   `, [trusted, installation.generation === "legacy", runtimeWriters]);
-  if (rows[0]?.unsafe !== false) {
+  if (authority?.unsafe !== false) {
     throw new Error("catalog_origin_cutover_authority_unverified. Restore the approved role bindings, grants and replication defaults before retrying.");
+  }
+  if (authority.subscription) {
+    const { name, relation } = authority.subscription;
+    throw new Error(`catalog_origin_cutover_subscription_enabled. Logical subscription ${JSON.stringify(name)} is enabled for ${relation}. Have the host administrator disable this subscription, or remove the guarded relations from its publications and refresh the subscription, before retrying.`);
   }
 }

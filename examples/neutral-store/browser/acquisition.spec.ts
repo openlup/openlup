@@ -997,6 +997,19 @@ function statusReads(page: Page) {
   });
   return reads;
 }
+/**
+ * The page clock drives the status re-read's gap timer: installed before the page loads. `advance` moves it only once
+ * no checkout request of the page is open, so the gap after the read that just finished is armed; `idle` waits for that.
+ */
+async function pageClock(page: Page) {
+  await page.clock.install();
+  let open = 0;
+  page.on('request', request => { if (request.url().includes('/api/actions/checkout.')) open += 1; });
+  const closed = (request: { url(): string }) => { if (request.url().includes('/api/actions/checkout.')) open -= 1; };
+  page.on('requestfinished', closed); page.on('requestfailed', closed);
+  const idle = async () => { await expect.poll(() => open).toBe(0); await page.waitForTimeout(150); await expect.poll(() => open).toBe(0); };
+  return { idle, advance: async (ms: number) => { await idle(); await page.clock.runFor(ms); } };
+}
 async function portalOperator(page: Page, locale: Locale, role: 'admin' | 'distributor' = 'admin') {
   let root = (await owner.query(`SELECT p.principal_id,p.email FROM public.platform_human_principals p
     JOIN public.platform_human_memberships m USING(principal_id) WHERE m.role='admin' AND m.membership_state='active' LIMIT 1`)).rows[0];
@@ -1919,36 +1932,55 @@ for (const locale of market.locales) {
     await expect(page.locator('main')).not.toContainText('payment_simulator_truth_unresolved');
   });
 
-  test(`${locale}: pending attempt re-read shows the late settlement within 10 s and stops on hide and leave`, async ({ page }) => {
+  test(`${locale}: pending attempt re-read shows the late settlement within 10 s and keeps a 3 s quiet window`, async ({ page }) => {
+    const f = await pendingCheckout(page, locale), input = { orderRef: f.orderRef, token: f.token };
+    expect((await call(page, 'payment.simulate', { ...input, outcome: 'indeterminate' })).ok).toBe(true);
+    await page.goto(routes.completion[locale] + '?token=' + encodeURIComponent(f.token));
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
+    await page.reload();
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
+    // On the real clock: the page settles between readings, so a proof harness's 3 s quiet window is met while it is pending.
+    await createPageHandle(page).settled({ quietMs: 3_000, timeoutMs: 13_000 });
+    // Status routes are slowed by 1 s per request; the late settle shows paid within 10 s.
+    await page.route(/\/api\/actions\/checkout\.(?:recovery|payment|read)$/, async route => { await new Promise(resolve => setTimeout(resolve, 1_000)); await route.continue(); });
+    const attemptRef = (await call(page, 'checkout.payment', { action: 'inspect', ...input })).value.attemptRef as string;
+    expect((await call(page, 'checkout.paymentSimulate', { ...input, attemptRef, outcome: 'captured' })).ok).toBe(true);
+    await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.paid, { timeout: 10_000 });
+    await page.unrouteAll();
+  });
+
+  test(`${locale}: pending attempt re-read shows the late settlement on the page clock and stops on hide and leave`, async ({ page }) => {
     const f = await pendingCheckout(page, locale), input = { orderRef: f.orderRef, token: f.token };
     expect((await call(page, 'payment.simulate', { ...input, outcome: 'indeterminate' })).ok).toBe(true);
     const reads: Array<{ at: number; path: string }> = [];
     page.on('request', request => { const path = new URL(request.url()).pathname;
       if (/\/api\/actions\/checkout\.(?:recovery|payment|read|continuation)$/.test(path)) reads.push({ at: Date.now(), path }); });
+    const clock = await pageClock(page);
     await page.goto(routes.completion[locale] + '?token=' + encodeURIComponent(f.token));
     await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
     // A reload and three gaps begin no attempt.
     await page.reload();
     await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
-    await page.waitForTimeout(3 * 4_000 + 1_000);
+    for (let gap = 0; gap < 3; gap += 1) await clock.advance(4_000);
+    await clock.idle();
     expect(await attemptRows(f.orderRef)).toBe(1);
-    // The page settles between readings: a proof harness's 3 s quiet window is met while it is pending.
-    await createPageHandle(page).settled({ quietMs: 3_000, timeoutMs: 13_000 });
     // Mid-reading hide: a hidden page starts no further request of the reading in flight and renders nothing late.
     await page.route('**/api/actions/checkout.recovery', async route => { await new Promise(resolve => setTimeout(resolve, 1_500)); await route.continue(); });
-    await page.waitForRequest(request => request.url().endsWith('/api/actions/checkout.recovery'), { timeout: 6_000 });
+    const reading = page.waitForRequest(request => request.url().endsWith('/api/actions/checkout.recovery'), { timeout: 6_000 });
+    await clock.advance(4_000);
+    await reading;
     await hidePage(page);
     const hiddenAt = Date.now();
-    await page.waitForTimeout(3 * 4_000);
+    await clock.advance(3 * 4_000);
+    await clock.idle();
     expect(reads.filter(read => read.at > hiddenAt)).toEqual([]);
     await page.unroute('**/api/actions/checkout.recovery');
-    // Shown again: one reading and a new loop. Status routes are slowed by 1 s per request; the late settle shows paid within 10 s.
-    await page.route(/\/api\/actions\/checkout\.(?:recovery|payment|read)$/, async route => { await new Promise(resolve => setTimeout(resolve, 1_000)); await route.continue(); });
+    // Shown again: one reading and a new loop, whose next reading shows the late settle.
     await showPage(page);
     const attemptRef = (await call(page, 'checkout.payment', { action: 'inspect', ...input })).value.attemptRef as string;
     expect((await call(page, 'checkout.paymentSimulate', { ...input, attemptRef, outcome: 'captured' })).ok).toBe(true);
+    await clock.advance(4_000);
     await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.paid, { timeout: 10_000 });
-    await page.unrouteAll();
     // Leaving through client navigation disposes the loop: no status request over three gaps.
     const other = await pendingCheckout(page, locale);
     expect((await call(page, 'payment.simulate', { orderRef: other.orderRef, token: other.token, outcome: 'indeterminate' })).ok).toBe(true);
@@ -1956,13 +1988,15 @@ for (const locale of market.locales) {
     await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
     await page.locator('main a').filter({ hasText: copy[locale].account }).first().click();
     const leftAt = Date.now();
-    await page.waitForTimeout(3 * 4_000);
+    await clock.advance(3 * 4_000);
+    await clock.idle();
     expect(reads.filter(read => read.at > leftAt)).toEqual([]);
   });
 
   test(`${locale}: pending attempt hidden while a sandbox action awaits its response starts no status request`, async ({ page }) => {
     const f = await pendingCheckout(page, locale);
     expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'indeterminate' })).ok).toBe(true);
+    const clock = await pageClock(page);
     await page.goto(routes.completion[locale] + '?token=' + encodeURIComponent(f.token));
     await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
     let answered = 0;
@@ -1974,10 +2008,13 @@ for (const locale of market.locales) {
     await hidePage(page);
     const hiddenAt = Date.now();
     await expect.poll(() => answered, { timeout: 5_000 }).toBeGreaterThan(0);
-    await page.waitForTimeout(2 * 4_000);
+    await clock.advance(2 * 4_000);
+    await clock.idle();
     expect(reads.filter(at => at > hiddenAt)).toEqual([]);
   });
 
+  // After the reload, advancing the page clock could run before the status re-read armed its first gap,
+  // so this test keeps real waits.
   test(`${locale}: pending recreated attempt starts the re-read on the payment answer and after a reload`, async ({ page }) => {
     const f = await expiredCheckout(page, locale);
     await owner.query("UPDATE public.commerce_orders SET created_at=now()-interval '2 days' WHERE id=$1", [f.orderRef]);
@@ -2001,32 +2038,24 @@ for (const locale of market.locales) {
   test(`${locale}: pending attempt after 60 readings reads once for a sandbox action and starts no loop`, async ({ page }) => {
     const f = await pendingCheckout(page, locale);
     expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'indeterminate' })).ok).toBe(true);
-    await page.clock.install();
+    const clock = await pageClock(page);
     const reads = statusReads(page);
-    let open = 0;
-    page.on('request', request => { if (request.url().includes('/api/actions/checkout.')) open += 1; });
-    const closed = (request: { url(): string }) => { if (request.url().includes('/api/actions/checkout.')) open -= 1; };
-    page.on('requestfinished', closed); page.on('requestfailed', closed);
     const readings = () => reads.filter(read => read.path === 'recovery').length;
-    const idle = async () => { await expect.poll(() => open).toBe(0); await page.waitForTimeout(150); await expect.poll(() => open).toBe(0); };
     await page.goto(routes.completion[locale] + '?token=' + encodeURIComponent(f.token));
     await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
     const first = readings();
     for (let reading = 1; reading <= 60; reading += 1) {
-      await idle();
-      await page.clock.runFor(4_000);
+      await clock.advance(4_000);
       await expect.poll(readings).toBe(first + reading);
     }
-    await idle();
-    await page.clock.runFor(4_000 * 3);
-    await idle();
+    await clock.advance(4_000 * 3);
+    await clock.idle();
     expect(readings()).toBe(first + 60);
     // The buyer's action on the same attempt is answered by one read; the limit stop holds.
     await page.getByRole('button', { name: copy[locale].simulateIndeterminate, exact: true }).click();
     await expect.poll(readings).toBe(first + 61);
-    await idle();
-    await page.clock.runFor(4_000 * 5);
-    await idle();
+    await clock.advance(4_000 * 5);
+    await clock.idle();
     expect(readings()).toBe(first + 61);
   });
 
@@ -2050,6 +2079,7 @@ for (const locale of market.locales) {
   test(`${locale}: pending attempt shown twice before the return read answers reads once more`, async ({ page }) => {
     const f = await pendingCheckout(page, locale);
     expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'indeterminate' })).ok).toBe(true);
+    const clock = await pageClock(page);
     await page.goto(routes.completion[locale] + '?token=' + encodeURIComponent(f.token));
     await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
     const reads = statusReads(page);
@@ -2065,6 +2095,7 @@ for (const locale of market.locales) {
     // The owed read; the next reading starts one gap after it finished, so the count stays at one until then.
     await expect.poll(() => reads.filter(read => read.at > shownAgain && read.path === 'recovery').length, { timeout: 4_000 }).toBe(1);
     // The owed read finds the attempt pending, so the loop resumes.
+    await clock.advance(4_000);
     await expect.poll(() => reads.filter(read => read.at > shownAgain && read.path === 'recovery').length, { timeout: 12_000 }).toBe(2);
     await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
     await page.unrouteAll({ behavior: 'ignoreErrors' });
@@ -2073,15 +2104,17 @@ for (const locale of market.locales) {
   test(`${locale}: pending attempt loop reading ends at a definite refusal with no further status request`, async ({ page }) => {
     const f = await pendingCheckout(page, locale);
     expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'indeterminate' })).ok).toBe(true);
-    const reads = statusReads(page);
+    const reads = statusReads(page), clock = await pageClock(page);
     for (const refusing of ['recovery', 'payment'] as const) {
       await page.goto(routes.completion[locale] + '?token=' + encodeURIComponent(f.token));
       await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
       const from = reads.length;
       await page.route(`**/api/actions/checkout.${refusing}`, route => route.request().postDataJSON()?.action === 'inspect'
         ? route.fulfill({ json: { ok: false, code: 'starter_recovery_unavailable' } }) : route.fallback());
+      await clock.advance(4_000);
       await expect.poll(() => reads.slice(from).some(read => read.path === refusing), { timeout: 6_000 }).toBe(true);
-      await page.waitForTimeout(2 * 4_000 + 1_000);
+      await clock.advance(2 * 4_000 + 1_000);
+      await clock.idle();
       const loop = reads.slice(from);
       expect(loop.map(read => read.path), refusing).toEqual(refusing === 'recovery' ? ['recovery'] : ['recovery', 'payment']);
       await expect(page.locator('main p', { hasText: copy[locale].recoveryUnavailable })).toHaveCount(1);
@@ -2107,6 +2140,7 @@ for (const locale of market.locales) {
   test(`${locale}: pending attempt restored by a pageshow while still hidden reads only once the page is visible`, async ({ page }) => {
     const f = await pendingCheckout(page, locale);
     expect((await call(page, 'payment.simulate', { orderRef: f.orderRef, token: f.token, outcome: 'indeterminate' })).ok).toBe(true);
+    const clock = await pageClock(page);
     await page.goto(routes.completion[locale] + '?token=' + encodeURIComponent(f.token));
     await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
     const reads = statusReads(page);
@@ -2115,7 +2149,8 @@ for (const locale of market.locales) {
     await page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); });
     const restoredAt = Date.now();
     await page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
-    await page.waitForTimeout(4_000 + 1_000);
+    await clock.advance(4_000 + 1_000);
+    await clock.idle();
     expect(reads.filter(read => read.at > restoredAt)).toEqual([]);
     const shownAt = Date.now();
     await showPage(page);
@@ -2135,13 +2170,14 @@ for (const locale of market.locales) {
 
   test(`${locale}: pending attempt loop reading without a token ends at the payment read's refusal once the continuation lapsed`, async ({ page }) => {
     const f = await tokenlessBuyer(page, true);
-    const reads = statusReads(page);
+    const reads = statusReads(page), clock = await pageClock(page);
     // The continuation cookie still binds the attempt: the first load shows it pending, and the loop runs.
     await page.goto(routes.completion[locale]);
     await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_authority);
     // It lapses; the next loop reading's order read succeeds through the customer's authority, the payment read refuses.
     await lapse(page);
     expect((await call(page, 'checkout.payment', { action: 'inspect', orderRef: f.orderRef })).code).toBe('starter_continuation_required');
+    await clock.advance(4_000);
     await expect(page.locator('main code', { hasText: 'starter_continuation_required' })).toHaveCount(1, { timeout: 10_000 });
     await expect(page.locator('main p', { hasText: copy[locale].recoveryUnavailable })).toHaveCount(1);
     // No control that begins another attempt: no payment form and no sandbox payment.
@@ -2149,7 +2185,8 @@ for (const locale of market.locales) {
     await expect(page.locator('main form')).toHaveCount(0);
     // The refusal stops the loop: no status request over two gaps, and no attempt is added.
     const shownAt = Date.now();
-    await page.waitForTimeout(2 * 4_000 + 1_000);
+    await clock.advance(2 * 4_000 + 1_000);
+    await clock.idle();
     expect(reads.filter(read => read.at > shownAt)).toEqual([]);
     expect(await attemptRows(f.orderRef)).toBe(1);
   });
@@ -2169,6 +2206,7 @@ for (const locale of market.locales) {
   test(`${locale}: pending attempt opened without a token after the continuation lapsed answers a new payment as still waiting for its outcome`, async ({ page }) => {
     const f = await tokenlessBuyer(page, true);
     await lapse(page);
+    const clock = await pageClock(page);
     // The first load cannot tell the pending attempt from no attempt, so it keeps the payment form.
     await page.goto(routes.completion[locale]);
     await expect(stateLine(page)).toHaveAttribute(storefrontAnchor.attribute.state, storefrontAnchor.state.awaiting_payment);
@@ -2189,7 +2227,8 @@ for (const locale of market.locales) {
     // The refusal re-enters the re-read machine: exactly one status read starts after it, and none follows over a gap.
     await expect.poll(() => reads.filter(read => read.at > clickedAt && read.path === 'read').length, { timeout: 4_000 }).toBe(1);
     release();
-    await page.waitForTimeout(4_000 + 1_000);
+    await clock.advance(4_000 + 1_000);
+    await clock.idle();
     expect(reads.filter(read => read.at > clickedAt && read.path === 'read').length).toBe(1);
     expect(await attemptRows(f.orderRef)).toBe(1);
   });

@@ -19,12 +19,12 @@ const patterns = [
   'payment retry ',
   // The storefront runner's titles; the group installs only the proof file's configuration.
   'storefront proof ',
-  // The pending-attempt journeys wait on the status re-read's real gaps, so they run in four groups that each fit the
-  // per-group command time limit and the checkout attempt quota. The first takes every one the later three leave.
+  // The pending-attempt journeys advance the status re-read's gaps on the page clock where they can, so two groups
+  // hold them: hosted runs measured about 141-143 s and 144-145 s of journeys for these selections, inside the
+  // per-group command time limit. Per project database, which admits 36 checkout creates in 180 s, the first group
+  // creates 18 and the second 12 across both locales. The first takes every pending-attempt journey the second leaves.
   'pending attempt |pending recreated attempt |payment status before a first attempt ',
-  'pending attempt re-read shows the late settlement ',
-  'pending attempt loop reading ends at a definite refusal |pending attempt hidden while a sandbox action ',
-  'pending attempt after 60 readings |pending attempt loop reading without a token |pending attempt shown twice ',
+  'pending attempt re-read shows the late settlement |pending attempt after 60 readings |pending attempt loop reading without a token |pending attempt shown twice ',
 ];
 
 // Add a specific group here; earlier groups and the remainder exclude it automatically.

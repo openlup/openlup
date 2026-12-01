@@ -257,7 +257,9 @@ in `scripts/ci-test-scope.mjs`: unlisted tests always run. The contract refuses:
   name) outside code blocks, where X is at least the earliest committed snapshot
   holding all those files and at most the next minor after the newest snapshot.
   The release preflight recomputes every such line against the dispatched version P,
-  counting only snapshots up to P, with P in place of the next minor; between
+  counting only snapshots up to P, with P in place of the next minor. It refuses
+  once when a version from the baseline up to the highest named line and below P
+  has a release App core tag but no committed carrier; between
   preparation and the tag, `--policy` only reports the lines that would refuse;
 - an `AGENTS.md` at a package root or the repository root above 200 lines or
   10240 bytes.

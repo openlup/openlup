@@ -1424,6 +1424,123 @@ END; $$;
     grant.qualifiedPriceSetupExecute = true;
     expect(admit().priceSetupPredecessors).toEqual(pins);
   });
+
+  describe("issued replay-binding replacement", () => {
+    const replacementRow = "catalog-price-setup-replay-binding";
+    const replacementPath = interveningPath.replace("_guarded_execute_intervening.sql", "_catalog_price_setup_replay_binding.sql");
+    const replace = (signature: string) => create(signature).replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION")
+      .replace("'pinned'", "'replay bound'");
+
+    function setupReplacement(options: { signature?: string; row?: string; path?: string; grantRow?: string; duplicate?: boolean } = {}) {
+      const fixture = setup();
+      const { slots, grant, value, preceding } = fixture;
+      const signature = options.signature ?? first;
+      const path = options.path ?? replacementPath;
+      const replacement: NativeStoreSlot = {
+        row: options.row ?? replacementRow, path, createdFunctions: [], dataStatements: [], grantOnlyFunctions: [],
+        replacedFunctions: [{ signature, beforeSha256: sqlSha256(create(signature === last ? last : first)), searchPath: "pg_catalog, pg_temp" }],
+      };
+      grant.row = options.grantRow ?? (first === last ? row : "price-setup-execute");
+      const sql = `${replace(signature)}\n`.repeat(options.duplicate ? 2 : 1);
+      const index = slots.length - 1;
+      slots.splice(index, 0, replacement);
+      const pin = bind(value, index, sql);
+      const forwards = value.nativeStoreForwards!;
+      forwards.pop();
+      forwards.splice(index, 0, pin);
+      preceding.push({ path, bytes: Buffer.from(sql) });
+      return { ...fixture, replacement, pin };
+    }
+
+    if (first === last) {
+      it("refuses a replacement of the identity target in the named slot", () => {
+        expect(setupReplacement().admit).toThrow(`${drift}: ${replacementPath}`);
+      });
+      return;
+    }
+
+    it("returns both original pins and the single writer replacement pin", () => {
+      const { admit, pins, replacement, pin } = setupReplacement();
+      const proof = admit();
+      expect(proof.priceSetupPredecessors).toEqual([...pins, pin]);
+      expect(proof.priceSetupReplacement).toEqual(replacement);
+    });
+
+    it.each([
+      ["a different replacement row", { row: "fixture-replay-binding" }, replacementPath],
+      ["a different filename", { path: interveningPath }, interveningPath],
+      ["the legacy default grant row", { grantRow: row }, replacementPath],
+      ["an overloaded writer signature", { signature: `public.${name}(text,text)` }, replacementPath],
+      ["a locked-reader replacement", { signature: last }, replacementPath],
+      ["a second replacement in the same file", { duplicate: true }, replacementPath],
+    ] as const)("refuses %s", (_label, options, path) => {
+      expect(setupReplacement(options).admit).toThrow(`${drift}: ${path}`);
+    });
+
+    it.each([
+      ["another writer replacement", replace(first)],
+      ["an ALTER of the writer", `ALTER FUNCTION ${first} SECURITY INVOKER;`],
+      ["an ALTER of the reader", `ALTER FUNCTION ${last} SECURITY INVOKER;`],
+    ])("refuses %s after the permitted replacement", (_label, sql) => {
+      const { preceding, admit } = setupReplacement();
+      const path = replacementPath.replace("100000_", "200000_");
+      preceding.push({ path, bytes: Buffer.from(sql) });
+      expect(admit).toThrow(`${drift}: ${path}`);
+    });
+
+    it.each(signatures)("still requires the PUBLIC revoke for %s", signature => {
+      const { preceding, value, admit } = setupReplacement();
+      const index = signatures.indexOf(signature);
+      const sql = `${create(signature)}\n`;
+      preceding[index + 1]!.bytes = Buffer.from(sql);
+      bind(value, index, sql);
+      expect(admit).toThrow("created function missing PUBLIC revoke");
+    });
+
+    it("refuses a replacement preimage that differs from the original CREATE hash", () => {
+      const { replacement, pin, admit } = setupReplacement();
+      replacement.replacedFunctions[0]!.beforeSha256 = pin.functions[0]!.beforeSha256 = "0".repeat(64);
+      expect(admit).toThrow("chained replacement before-hash differs from preceding after-hash");
+    });
+
+    it("refuses an effective writer CREATE different from the pinned preimage", () => {
+      const { preceding, pins, admit } = setupReplacement();
+      const source = preceding[1]!;
+      source.bytes = Buffer.from(source.bytes.toString().replace("'pinned'", "'drifted'"));
+      pins[0]!.sha256 = sqlSha256(source.bytes);
+      expect(admit).toThrow(`${drift}: ${source.path}`);
+    });
+
+    it("refuses an effective replacement hash different from the forward pin", () => {
+      const { pin, admit } = setupReplacement();
+      pin.functions[0]!.afterSha256 = "0".repeat(64);
+      expect(admit).toThrow(`${drift}: ${replacementPath}`);
+    });
+
+    it("refuses a quoted replacement header with the original drift diagnostic", () => {
+      const { preceding, pin, admit } = setupReplacement();
+      const sql = replace(first).replace(name, `"${name}"`);
+      preceding.at(-1)!.bytes = Buffer.from(`${sql}\n`);
+      pin.sha256 = sqlSha256(preceding.at(-1)!.bytes);
+      pin.functions[0]!.afterSha256 = sqlSha256(sql);
+      expect(admit).toThrow(`${drift}: ${replacementPath}`);
+    });
+
+    it("still requires an ordered prefix when the replacement is declared", () => {
+      const { preceding, admit } = setupReplacement();
+      preceding.splice(1, 0, preceding.pop()!);
+      expect(admit).toThrow("requires an ordered same-rail prefix and baseline");
+    });
+
+    it("checks the replacement with the ordinary native-store header rule", () => {
+      const { preceding, pin, admit } = setupReplacement();
+      const sql = replace(first).replace("SECURITY DEFINER", "SECURITY INVOKER");
+      preceding.at(-1)!.bytes = Buffer.from(`${sql}\n`);
+      pin.sha256 = sqlSha256(preceding.at(-1)!.bytes);
+      pin.functions[0]!.afterSha256 = sqlSha256(sql);
+      expect(admit).toThrow("replacement header drifted");
+    });
+  });
 });
 
 describe("the sole conditional role rule", () => {

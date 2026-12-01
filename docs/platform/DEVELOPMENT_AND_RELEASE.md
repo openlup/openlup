@@ -489,7 +489,9 @@ determines the publishable set. Source snapshots are separate. The sequence is:
    target, the set version of every publishable package and, for a
    patch set, each unchanged API snapshot. It also refuses a guide
    `Requires starter` line above the set version or below the earliest starter
-   up to it that holds the page's files, as a core-only dispatch does. It cold-packs every package through
+   up to it that holds the page's files, as a core-only dispatch does, and a
+   published starter that such a line reaches but whose carrier was never
+   committed. It cold-packs every package through
    the shared inventory-based prerequisite route. Before release planning, a set
    dispatch runs the adjacent starter upgrade against the retained, manifest-verified
    local tarballs and refuses a target whose committed starter snapshot is

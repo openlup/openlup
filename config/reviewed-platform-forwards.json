@@ -10676,6 +10676,20 @@
         "dataStatements": []
       },
       {
+        "row": "subscription-destination-read-contention",
+        "path": "db/platform/migrations/20261129160024_subscription_destination_read_contention.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.subscription_destination_v2_read(jsonb,uuid,jsonb,uuid,jsonb,boolean)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "d379bfca104a12e4612b842df79ddd66f094934c5ebcdee7773bc123d371ee1e"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
         "row": "catalog-governed-draft-origin-cutover-fb371464181901d638de8c9afabb5683f7b4892d5a1d5225e4027e18a023d56a-04c9c65ce3ccb863d002e4922c5705137eed49c70a5a6195cb0d8607487a7555",
         "path": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
         "replacedFunctions": [
@@ -15816,6 +15830,17 @@
           "signature": "public.commerce_expired_recovery_runtime_eligible(uuid,uuid)",
           "beforeSha256": null,
           "afterSha256": "e18097bc2c032596d1364762c672f6baa35e3c9e46fa4db4bbc90aeddb005186"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261129160024_subscription_destination_read_contention.sql",
+      "sha256": "3be518ecfa87a8fe33298758ded129ea1391c88777f8accc7ba348ee17492ca3",
+      "functions": [
+        {
+          "signature": "public.subscription_destination_v2_read(jsonb,uuid,jsonb,uuid,jsonb,boolean)",
+          "beforeSha256": "d379bfca104a12e4612b842df79ddd66f094934c5ebcdee7773bc123d371ee1e",
+          "afterSha256": "6ab274d1c02d8c7e2da9646f04779446cee0c946108ced015da989dd90d1dd90"
         }
       ]
     },
