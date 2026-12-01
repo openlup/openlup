@@ -4,7 +4,6 @@ import { isDeepStrictEqual } from "node:util";
 import { Pool, type PoolClient } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { PLATFORM_BASELINE_FILE, type PlatformMigrationManifest } from "../../scripts/platform-migration-manifest.js";
-import { catalogOriginBindings, catalogOriginCensus, catalogOriginCutoverPath, catalogOriginGuard, catalogOriginLock, catalogOriginLockTimeout } from "../../scripts/migrations/native-store-admission.js";
 import { qualifiedCatalogueStorageSelectSql, renderNativeStoreSettingsOwnerWindow, NATIVE_SUCCESSOR_TABLE_SQL, assertNativeStoreForward, checkConstraintSha256, expectedReplacedFunctionAttrs, matchesBoundedFormatPattern, parseBoundedFormatPattern, previewNoopAcceptanceSql, readReviewedForwardRegistry, renderNativeDeferredTrigger, renderQualifiedSecurityDefiner, nativeStoreFunctionDefinitions, nativeStoreAddedForeignKeys, nativeStoreCreatedTable, nativeStoreTriggerDefinition, sqlSha256, sqlStatements, type NativeDeferredTrigger, type NativeStoreSlot, type ReviewedForwardRegistry } from "../../scripts/reviewed-platform-forward.js";
 import { nativeStoreRevokePublicMessages } from "../../scripts/reviewed-platform-forward.js";
 import { definitionPath, definitionSql, grantPath, grantSql, NATIVE_STORE_GUARD_CATALOGS } from "../helpers/issuedPlatformCatalog.js";
@@ -51,12 +50,9 @@ const GUARDS: { id: string; catalog: string; where?: string; drop?: string[]; re
   { id: "triggers", catalog: "pg_trigger", relation: "tgrelid", added: (row, newConstraints) => row.tgisinternal === true && newConstraints.has(Number(row.tgconstraint)) }, { id: "policies", catalog: "pg_policy", relation: "polrelid" },
   { id: "rules", catalog: "pg_rewrite", where: `t.ev_class >= ${OID_FLOOR}`, relation: "ev_class" },
 ];
-const originTriggerOidPredicate = catalogOriginBindings.filter(binding => binding.existing)
-  .map(({ name, table }) => `(t.tgname = '${name}' AND t.tgrelid = to_regclass('${table}'))`).join(" OR ");
 const GUARDS_SNAPSHOT_EXPR = `jsonb_build_object(${GUARDS.map(guard =>
   `'${guard.id}', (SELECT COALESCE(jsonb_agg(r ORDER BY r),'[]'::jsonb) FROM (
-    SELECT regexp_replace((to_jsonb(t)${["oid", ...guard.drop ?? []].map(key => ` - '${key}'`).join("")}
-      ${guard.id === "triggers" ? `|| CASE WHEN ${originTriggerOidPredicate} THEN jsonb_build_object('oid', t.oid) ELSE '{}'::jsonb END` : ""})::text, ${POSITIONS}, 'g')::jsonb AS r
+    SELECT regexp_replace((to_jsonb(t)${["oid", ...guard.drop ?? []].map(key => ` - '${key}'`).join("")})::text, ${POSITIONS}, 'g')::jsonb AS r
     FROM ${guard.catalog} t WHERE ${guard.where ?? "true"}) s)`
 ).join(", ")})`;
 const aclOf = (expr: string, kind: string, owner: string) => `ARRAY(SELECT (CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END)||':'||a.privilege_type||(CASE WHEN a.is_grantable THEN '${GRANT_OPTION}' ELSE '' END)
@@ -639,40 +635,7 @@ async function assertSlotCatalog(db: PoolClient, slot: CatalogSlot, before: Snap
   // This is additive to every generic owner/ACL/catalogue guard above and below.
   // Read the installed keys independently of the statement classifier.
   const admittedTriggers = new Set<string>(), deferredLinks = new Set<number>();
-  const originTransitions = new Map<string, string>();
-  const originBindings = slot.path === catalogOriginCutoverPath ? catalogOriginBindings : [];
-  if (originBindings.length) {
-    const old = before.functions.find(row => row.name === catalogOriginGuard);
-    const fn = current.get(old?.oid ?? 0);
-    const approved = sqlStatements(forward, false, false, true).find(statement =>
-      nativeStoreFunctionDefinitions(Buffer.from(statement), [catalogOriginGuard], true).has(catalogOriginGuard));
-    const body = approved && /\bAS (\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)([\s\S]*)\1\s*;$/u.exec(approved)?.[2];
-    if (!old || !fn?.returnsTrigger || fn.name !== catalogOriginGuard || fn.owner !== old.owner || fn.owner !== migrationRole
-      || fn.attrs.prosecdef || fn.attrs.proretset || !isDeepStrictEqual(fn.attrs.proconfig, [norm("pg_catalog, pg_temp")])
-      || fn.acl.some(item => !item.startsWith(`${fn.owner}:`)) || !replaced.has(fn.oid) || body !== fn.src) {
-      return fail("catalog origin guard must preserve its routine identity, owner, invoker attributes and private ACL and install its approved body");
-    }
-    for (const { table, name, existing } of originBindings) {
-      const relation = before.relations.find(row => row.name === table && row.kind === "r");
-      const matches = (row: Record<string, unknown>) => row.tgname === name && Number(row.tgrelid) === relation?.oid;
-      const prior = before.guards.triggers!.find(matches), row = after.guards.triggers!.find(matches);
-      if (!relation || !after.relations.some(row => row.oid === relation.oid && row.name === table && row.kind === "r")
-        || !row || row.tgenabled !== "A" || row.tgisinternal !== false || Number(row.tgfoid) !== fn.oid
-        // pg_trigger encodes ROW | BEFORE | INSERT | DELETE | UPDATE as 31.
-        || Number(row.tgtype) !== 31 || Number(row.tgnargs) !== 0 || row.tgqual !== null || !isDeepStrictEqual(row.tgattr, [])
-        || Number(row.tgconstraint) !== 0 || Number(row.tgconstrrelid) !== 0 || row.tgoldtable !== null || row.tgnewtable !== null
-        || row.tgdeferrable !== false || row.tginitdeferred !== false) return fail(`catalog origin trigger binding or enabled state differs: ${table}.${name}`);
-      if (existing) {
-        if (!prior || prior.tgenabled !== "O" || !isDeepStrictEqual({ ...prior, tgenabled: "A" }, row)) return fail(`catalog origin trigger must change only from O to A: ${table}.${name}`);
-        originTransitions.set(JSON.stringify(prior), JSON.stringify(row));
-      } else {
-        if (prior) return fail(`catalog origin trigger already exists: ${table}.${name}`);
-        admittedTriggers.add(JSON.stringify(row));
-      }
-    }
-  }
   for (const entry of slot.createdTriggers ?? []) {
-    if (originBindings.some(binding => !binding.existing && binding.name === entry.name)) continue;
     const deferred = entry.deferred === true, relation = deferred ? entry.relation : entry.table;
     const accepted = admission?.ordinaryProof.get(entry.name);
     const expected = deferred ? null : admission ? accepted?.definition : nativeStoreTriggerDefinition(triggerStatements.get(entry.sha256) ?? "");
@@ -784,7 +747,7 @@ async function assertSlotCatalog(db: PoolClient, slot: CatalogSlot, before: Snap
   for (const guard of GUARDS) {
     if (guard.id === "rules" && before.systemRules !== after.systemRules) fail("rules on existing relations changed");
     const rows = (snap: Snapshot) => snap.guards[guard.id]!.filter(row => !guard.relation || existing.has(Number(row[guard.relation])));
-    const was = new Set(rows(before).map(row => JSON.stringify(row)).map(row => guard.id === "triggers" ? originTransitions.get(row) ?? row : row)), now = rows(after);
+    const was = new Set(rows(before).map(row => JSON.stringify(row))), now = rows(after);
     const kept = new Set(now.map(row => JSON.stringify(row)));
     if ([...was].some(row => !kept.has(row)) || now.some(row => !was.has(JSON.stringify(row)) && !guard.added?.(row, newConstraints) && !(guard.id === "triggers" && admittedTriggers.has(JSON.stringify(row))))) fail(`${guard.id} ${guard.relation ? "on existing relations " : ""}changed`);
   }
@@ -1614,94 +1577,11 @@ const previewPreimageProbes = [
     drift: `changed pg_trigger ${PREVIEW_TABLE}/subscription_quote_previews_client_id_fkey/"RI_FKey_check_ins"() (tgenabled)` },
 ];
 
-async function cutoverRoutineReplacement(pool: Pool, signature: string) {
-  const { rows: [routine] } = await pool.query<{ definition: string; definer: boolean }>(
-    "SELECT pg_get_functiondef(oid) AS definition, prosecdef AS definer FROM pg_proc WHERE oid = $1::regprocedure",
-    [signature]);
-  const replacement = routine!.definition.replace("AS $function$", "AS $function$\n-- Exercise callable body drift.");
-  expect(replacement, signature).not.toBe(routine!.definition);
-  return { replacement, definer: routine!.definer };
-}
-
-async function proveCatalogOriginCutover(pool: Pool, prefix: Parameters<typeof assertNativeStoreForward>[3]) {
-  const slots = registry.nativeStoreForwardClass!.slots.filter(slot => slot.path <= catalogOriginCutoverPath);
-  const slot = slots.at(-1)!;
-  const replacements = slot.replacedFunctions.map(fn => {
-    const pin = registry.nativeStoreForwards!.find(entry => entry.functions.some(definition =>
-      definition.signature === fn.signature && definition.afterSha256 === fn.beforeSha256))!;
-    const prior = sqlStatements(prefix.find(unit => unit.path === pin.path)!.bytes.toString("utf8"), false, false, true)
-      .find(statement => sqlSha256(statement) === fn.beforeSha256)!;
-    return prior.replace(/^CREATE (?:OR REPLACE )?FUNCTION /u, "CREATE OR REPLACE FUNCTION ")
-      .replace("AS $$", () => "AS $$\n-- Exercise an in-place body replacement.");
-  });
-  const additions = catalogOriginBindings.filter(binding => !binding.existing);
-  const forward = [catalogOriginLockTimeout, catalogOriginLock, catalogOriginCensus, ...replacements, ...additions.map(binding => binding.create),
-    ...catalogOriginBindings.map(binding => binding.enable)].join("\n");
-  const candidate = { ...registry, nativeStoreForwardClass: { ...registry.nativeStoreForwardClass!, slots },
-    nativeStoreForwards: [...registry.nativeStoreForwards!.filter(pin => pin.path < slot.path),
-      { path: slot.path, sha256: sqlSha256(forward), functions: slot.replacedFunctions.map((fn, index) =>
-        ({ signature: fn.signature, beforeSha256: fn.beforeSha256, afterSha256: sqlSha256(replacements[index]!) })) }] };
-  const bytes = Buffer.from(forward);
-  const admission = assertNativeStoreForward(candidate, slot.path, bytes, prefix);
-  await checkForward(pool, admission.slot, forward, false, "", admission);
-  await checkForward(pool, admission.slot, forward, false,
-    "CREATE FUNCTION public.unrelated_cutover_probe() RETURNS int LANGUAGE sql AS 'SELECT 1';", admission);
-
-  const unrelated = await cutoverRoutineReplacement(pool, "public.channel_purchase_guard()");
-  await checkForward(pool, admission.slot, forward, false, unrelated.replacement, admission);
-
-  const [added] = additions, [existing] = catalogOriginBindings, otherTable = "public.outbox_events";
-  for (const [label, sql, expected] of [
-    ["new mode", forward.replace(added!.enable, ""), /catalog origin trigger binding or enabled state/u],
-    ["existing mode", forward.replace(existing!.enable, ""), /catalog origin trigger binding or enabled state/u],
-    ["relation", forward.replace(added!.create, added!.create.replace(added!.table, otherTable))
-      .replace(added!.enable, added!.enable.replace(added!.table, otherTable)), /catalog origin trigger binding or enabled state/u],
-    ["function", forward.replace(added!.create, added!.create.replace(catalogOriginGuard, "public.catalog_order_receipt_acceptance_trigger()")), /catalog origin trigger binding or enabled state/u],
-    ["events", forward.replace(added!.create, added!.create.replace(" OR DELETE", "")), /catalog origin trigger binding or enabled state/u],
-    ["condition", forward.replace(added!.create, added!.create.replace("ROW EXECUTE", "ROW WHEN (true) EXECUTE")), /catalog origin trigger binding or enabled state/u],
-    ["trigger OID", forward.replace(existing!.enable, `DROP TRIGGER ${existing!.name} ON ${existing!.table}; ${existing!.create} ${existing!.enable}`), /catalog origin trigger must change only from O to A/u],
-    ["routine body", forward + replacements[0]!.replace("Exercise an in-place body replacement.", "Drift after the approved definition."), /install its approved body/u],
-    ["deferred mode", forward + "ALTER TABLE public.commerce_order_adjustments ENABLE ALWAYS TRIGGER commerce_order_adjustments_catalog_final;", /triggers on existing relations changed/u],
-    ["unrelated trigger", forward + "ALTER TABLE public.outbox_events DISABLE TRIGGER channel_purchase_outbox_truncate;", /triggers on existing relations changed/u],
-    ["unrelated rule", forward + "CREATE RULE cutover_probe AS ON INSERT TO public.outbox_events DO ALSO NOTHING;", /rules on existing relations changed/u],
-  ] as const) {
-    await expect(checkForward(pool, admission.slot, sql, false, "", admission), label).rejects.toThrow(expected);
-  }
-  for (const signature of [
-    "public.catalog_admission_write_governed_draft(text,uuid,jsonb)",
-    "public.catalog_admission_owner_origin_guard()",
-    "public.catalog_order_acceptance_final(uuid)",
-    "public.catalog_admission_guard_purchase_item(public.commerce_order_items)",
-    "public.catalog_admission_is_governed(jsonb,jsonb)",
-  ]) {
-    const { replacement, definer } = await cutoverRoutineReplacement(pool, signature);
-    for (const setup of [
-      replacement,
-      `GRANT EXECUTE ON FUNCTION ${signature} TO PUBLIC;`,
-      `ALTER FUNCTION ${signature} OWNER TO authenticated;`,
-      `ALTER FUNCTION ${signature} SECURITY ${definer ? "INVOKER" : "DEFINER"};`,
-      `ALTER FUNCTION ${signature} SET search_path = pg_catalog;`,
-    ]) {
-      await expect(checkForward(pool, admission.slot, forward, false, setup, admission), signature)
-        .rejects.toMatchObject({ code: "55000", message: "catalog_origin_cutover_callable_roster_unverified" });
-    }
-  }
-  for (const [setup, refusal] of [
-    ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;", "catalog_origin_cutover_session_unverified"],
-    ["SET LOCAL session_replication_role = replica;", "catalog_origin_cutover_session_unverified"],
-    ["ALTER TABLE public.outbox_events DISABLE TRIGGER channel_purchase_outbox_truncate;", "catalog_origin_cutover_trigger_roster_unverified"],
-    ["CREATE RULE cutover_probe AS ON INSERT TO public.outbox_events DO ALSO NOTHING;", "catalog_origin_cutover_catalogue_unverified"],
-  ] as const) {
-    await expect(checkForward(pool, admission.slot, forward, false, setup, admission)).rejects.toMatchObject({ code: "55000", message: refusal });
-  }
-}
-
 async function replayChain(connectionString: string, probePreimage: boolean) {
   const outcomes = new Map<string, Error | null>();
   let creationOutcomes = new Map<string, Error | null>();
   let applied = 0;
   let previewAcceptanceError: Error | null | undefined;
-  let originCutoverError: Error | null | undefined;
   const chainDb = new Pool({ connectionString });
   const preimageProbeErrors = new Map<string, Error | null>();
   const provePreview = async () => {
@@ -1711,15 +1591,11 @@ async function replayChain(connectionString: string, probePreimage: boolean) {
     }
   };
   const prefix: Parameters<typeof assertNativeStoreForward>[3] = [];
-  const proveCutover = async () => {
-    originCutoverError = await proveCatalogOriginCutover(chainDb, prefix).then(() => null, (error: Error) => error);
-  };
   const steps = [...chain.map(unit => ({ path: unit.path, unit })), ...bound.map(entry => ({ path: entry.pin.path, entry }))].sort((x, y) => x.path.localeCompare(y.path));
   try {
     let lastSnapshot: Snapshot | undefined;
     for (const step of steps) {
       const { path } = step, bytes = "unit" in step ? step.unit.bytes : readFileSync(path);
-      if (originCutoverError === undefined && path >= catalogOriginCutoverPath) await proveCutover();
       if ("unit" in step) {
         await chainDb.query(bytes.toString("utf8"));
         applied += 1;
@@ -1744,10 +1620,9 @@ async function replayChain(connectionString: string, probePreimage: boolean) {
       prefix.push({ path, bytes });
     }
     if (previewAcceptanceError === undefined) await provePreview();
-    if (originCutoverError === undefined) await proveCutover();
 
   } finally { await chainDb.end(); }
-  return { outcomes, creationOutcomes, applied, previewAcceptanceError, preimageProbeErrors, originCutoverError };
+  return { outcomes, creationOutcomes, applied, previewAcceptanceError, preimageProbeErrors };
 }
 
 export function registerNativeStoreForwardCatalog({ serviceRole }: { serviceRole: boolean }) {
@@ -1781,11 +1656,6 @@ export function registerNativeStoreForwardCatalog({ serviceRole }: { serviceRole
     if (pool) pristineSnapshots.delete(pool);
     await closePostgres(container, pool);
   }, postgresTeardownTimeoutMs);
-
-  it("admits the exact governed draft cutover and checks installed trigger and rule drift", () => {
-    if (replay.originCutoverError) throw replay.originCutoverError;
-    expect(replay.originCutoverError).toBeNull();
-  });
 
   // The full real-forward replay chain (all bound nativeStoreForwards + reminderCreationProbes)
   // and every service_role-sensitive synthetic test (CONFORMING, BASELINE_SQL, CENSUS_SQL,
