@@ -21,7 +21,7 @@ const stepTexts = (jobText: string) => jobText.split(/^ {6}- /mu).slice(1).map((
 const permissionBlocks = (source: string) => [...source.matchAll(/^( *)permissions:(.*)\n((?:\1 {2}\S.*\n)*)/gmu)].map((match) => `${match[1]}permissions:${match[2]}\n${match[3]}`);
 const conditions = (source: string) => [...source.matchAll(/^ *if:.*$/gmu)].map((match) => match[0]);
 const CHECKOUT = "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n          fetch-depth: 1\n";
-const SETUP_NODE = "uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6\n        with:\n          node-version: 24.21.0\n          package-manager-cache: false\n";
+const SETUP_NODE = "uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: 24.21.0\n          package-manager-cache: false\n";
 // Only this repository's successful release runs, with this repository as the head repository.
 // A release has no pull-request context; checkout keeps the trusted default branch.
 const REGISTRY_GATE = "if: ${{ github.repository == 'openlup/openlup' && ((github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'workflow_run' && github.event.workflow_run.repository.full_name == 'openlup/openlup' && github.event.workflow_run.head_repository.full_name == 'openlup/openlup' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'release' && startsWith(github.event.workflow_run.head_branch, 'openlup-core-v'))) }}";
@@ -336,7 +336,7 @@ describe("exact published-set qualification", () => {
     const carrier = step(qualification, "Retain the qualified starter carrier");
     const receipt = step(qualification, "Retain the qualification receipt");
     expect(carrier).toBe([
-      "        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1\n        with:\n          name: starter-carrier\n",
+      "        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n        with:\n          name: starter-carrier\n",
       "          path: ${{ runner.temp }}/exact-set-qualification.json.starter-carrier/\n",
       "          if-no-files-found: error\n          retention-days: 90\n",
     ].join(""));
