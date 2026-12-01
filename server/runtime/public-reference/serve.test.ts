@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -57,11 +57,16 @@ function rawStatus(origin: string, path: string): Promise<number> {
 describe("public reference static root", () => {
   it("serves only declared generated documents and assets, including after a clean rebind", async () => {
     const root = temp();
+    mkdirSync(join(root, "dist", "assets", "nested"));
+    writeFileSync(join(root, "dist", "assets", "nested", "entry.txt"), "console.log('nested')");
+    symlinkSync(join(root, "dist", "assets", "nested", "entry.txt"), join(root, "dist", "assets", "alias.js"));
     const first = await live({ root, distDir: "dist" });
     try {
       expect(await (await fetch(`${first.origin}/`)).text()).toContain("Reference collection");
       expect(await (await fetch(`${first.origin}/items/field-notes`)).text()).toContain("Field notes");
       expect((await fetch(`${first.origin}/assets/entry.js`)).status).toBe(200);
+      expect(await (await fetch(`${first.origin}/assets/nested/entry.txt`)).text()).toBe("console.log('nested')");
+      expect((await fetch(`${first.origin}/assets/alias.js`)).headers.get("content-type")).toBe("text/javascript; charset=utf-8");
     } finally {
       await first.close();
     }
@@ -89,6 +94,27 @@ describe("public reference static root", () => {
       expect(await rawStatus(running.origin, "/items\\..\\")).toBe(404);
       expect(await rawStatus(running.origin, "/items\\field-notes")).toBe(404);
       expect(await rawStatus(running.origin, "/#fragment")).toBe(404);
+    } finally {
+      await running.close();
+    }
+  });
+
+  it("refuses generated pages and assets whose symlinks leave the build root", async () => {
+    const root = temp();
+    mkdirSync(join(root, "outside"));
+    writeFileSync(join(root, "outside", "private.js"), "outside build root");
+    symlinkSync(join(root, "outside", "private.js"), join(root, "dist", "assets", "external.js"));
+    symlinkSync(join(root, "outside"), join(root, "dist", "assets", "linked"));
+    rmSync(join(root, "dist", "items", "field-notes", "index.html"));
+    symlinkSync(join(root, "outside", "private.js"), join(root, "dist", "items", "field-notes", "index.html"));
+    const running = await live({ root, distDir: "dist" });
+    try {
+      for (const path of ["/assets/external.js", "/assets/linked/private.js", "/items/field-notes"]) {
+        const result = await fetch(`${running.origin}${path}`);
+        expect(result.status).toBe(404);
+        expect(await result.text()).not.toContain("outside build root");
+      }
+      expect((await fetch(`${running.origin}/assets/entry.js`)).status).toBe(200);
     } finally {
       await running.close();
     }

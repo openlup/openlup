@@ -617,6 +617,8 @@ readback through its typed handler.
 It refuses combination with another reference profile or identity admission.
 The watchdog remains a trusted scheduler callable and gets no public cron route.
 Omitting the selection preserves the static reference's existing route surface.
+The reference reads the list of built assets at startup. Restart it after replacing
+the build output.
 See the [captured operations recipe](../../packages/core/docs/guide/how-to/operate/self-host.md#compose-the-host) for ports and proof limits.
 
 The unmounted [SEO head adapter](../../src/public-reference/seoHead.tsx) renders
