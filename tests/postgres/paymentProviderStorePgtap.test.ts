@@ -15,6 +15,8 @@ beforeAll(async () => {
   // The native actor forward creates its own groups. Remove the extension
   // helper's managed groups so this suite executes the native SQL unchanged.
   await db.query("DROP SCHEMA auth CASCADE; DROP OWNED BY anon,authenticated,service_role CASCADE; DROP ROLE anon,authenticated,service_role");
+  // The helper's default function grant to postgres is not part of any measured installation profile; the governed cutover census refuses inherited grants.
+  await db.query("ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM postgres");
   const manifest = JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8"));
   for (const unit of [manifest.baseline, ...manifest.forward]) await db.query(readFileSync(unit.file, "utf8"));
   await db.query("CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions; SET search_path=public,extensions");
