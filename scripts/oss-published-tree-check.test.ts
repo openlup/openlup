@@ -532,15 +532,15 @@ describe("complete public CI", () => {
     expect(workflowJob("scope-gate")).not.toContain("npm ci");
     expect(workflowJob("scope-gate")).toContain("          fetch-depth: 0\n");
     expect(workflowJob("scope-gate")).toContain("          package-manager-cache: false\n");
-    expect(workflowCommands(typecheck)).toEqual(["npm ci --prefer-offline --no-audit --fund=false", "npm run lint", "npm run oss:published-tree -- --typecheck"]);
+    expect(workflowCommands(typecheck)).toEqual(["npm ci --ignore-scripts --prefer-offline --no-audit --fund=false", "npm run lint", "npm run oss:published-tree -- --typecheck"]);
     expect(workflowCommands(workflowJob("test-prep"))).toEqual([
-      "npm ci --prefer-offline --no-audit --fund=false",
+      "npm ci --ignore-scripts --prefer-offline --no-audit --fund=false",
       "mkdir -p .context/scratch && node scripts/ci-test-scope.mjs",
       "node scripts/build-packages-incremental.mjs",
       "node scripts/ci-vitest-shard.mjs --total 8 --plan-out .context/scratch/ci-vitest-shard-plan.json",
     ]);
     expect(workflowCommands(workflowJob("test-full-shard"))).toEqual([
-      "npm ci --prefer-offline --no-audit --fund=false",
+      "npm ci --ignore-scripts --prefer-offline --no-audit --fund=false",
       'echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin',
       "node scripts/ci-vitest-shard.mjs --shard ${{ matrix.shard }} --total 8 --plan .context/scratch/ci-vitest-shard-plan.json --skip-pretest",
     ]);
@@ -594,7 +594,7 @@ describe("complete public CI", () => {
     ]);
     expect(workflowCommands(workflowJob("install-packages"))).toEqual([
       "node scripts/public-ci-dependencies.mjs",
-      "npm ci --prefer-offline --no-audit --fund=false",
+      "npm ci --ignore-scripts --prefer-offline --no-audit --fund=false",
       "npm run build",
       "npm run build:public-reference",
       'echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin',

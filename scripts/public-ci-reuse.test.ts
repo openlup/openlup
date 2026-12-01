@@ -11,8 +11,18 @@ import {
   PR_TESTED_TREE_ARTIFACT,
   PR_TESTED_TREE_FILENAME,
   resolveReuseDecision,
+  reuseDecisionLog,
   writePrTestedTree,
 } from "./public-ci-reuse.mjs";
+
+describe("CI reuse log boundary", () => {
+  it("keeps hostile status text on one physical log line", () => {
+    const line = reuseDecisionLog(false, "push", "bad\n::warning::forged\r\u001b[31m\u2028next");
+    expect(line.split(/\r?\n/u)).toHaveLength(1);
+    expect(line).not.toContain("\u001b");
+    expect(line).toContain("\\n::warning::forged\\r\\u001b[31m\\u2028next");
+  });
+});
 
 const sha = "a".repeat(40);
 function fixture() {

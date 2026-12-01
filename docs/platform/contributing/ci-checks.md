@@ -551,7 +551,7 @@ npm ci
 # typecheck
 npm run lint
 npm run oss:published-tree -- --typecheck
-# install-packages, under install-proof (CI installs with: npm ci --prefer-offline --no-audit --fund=false)
+# install-packages under install-proof uses npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
 npm run build
 OPENLUP_REFERENCE_PROFILE=subscription OPENLUP_BUILD_OUT_DIR=dist-subscription \
   OPENLUP_SSR_OUT_DIR=dist-subscription-ssr npm run build:public-reference
