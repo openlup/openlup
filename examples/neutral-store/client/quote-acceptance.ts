@@ -3,6 +3,7 @@ import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contract
 import { acquisitionTermsSchema } from '@openlup/platform/pricing/browser';
 import type { ActionInput } from '../shared/api.ts';
 import type { LocaleCopy } from '../shared/locales.ts';
+import { resolveProp65Warning } from '../shared/config.ts';
 import { isRecord, type OfferQuote } from '../shared/offer.ts';
 import { quoteCopy } from '../owned/quote-copy.ts';
 import type { PageContext } from './context.ts';
@@ -28,7 +29,7 @@ function observe(quote: OfferQuote & Record<string, unknown>, binding: string) {
   const terms = JSON.stringify([
     quote.mode, quote.cadenceDays, quote.currency,
     quote.lines.map(line => [line.sku, line.quantity, line.unitMinor, line.lineMinor, line.baseUnitMinor]),
-    quote.subtotalMinor, quote.discountMinor, quote.modeDiscountMinor, quote.shippingMinor, quote.totalMinor,
+    quote.subtotalMinor, quote.discountMinor, quote.modeDiscountMinor, quote.shippingMinor, quote.taxMinor ?? 0, quote.taxIncluded ?? true, quote.totalMinor,
     total.amountMinor, total.currency, policy?.data, quote.secondTotalMinor,
   ]);
   return { binding, terms, acceptance, total, validUntil };
@@ -107,7 +108,9 @@ export function createQuoteAcceptance(context: PageContext, summary: HTMLElement
         if (form.isConnected) summary.replaceChildren(el('p', {},copy.refresh));
       }, Math.max(0,next.validUntil - Date.now()));
     }
-    summary.replaceChildren(context.fragments.checkoutSummary(context,quote));
+    const summaryNode = context.fragments.checkoutSummary(context, quote);
+    decorateCheckoutSummary(context, summaryNode, quote);
+    summary.replaceChildren(summaryNode);
     if (typeof quote.secondTotalMinor === 'number' && Number.isSafeInteger(quote.secondTotalMinor)) {
       summary.append(el('p', {},`${copy.second}: ${context.money(quote.secondTotalMinor)}`));
     }
@@ -156,4 +159,24 @@ export function createQuoteAcceptance(context: PageContext, summary: HTMLElement
       return null;
     },
   };
+}
+
+function decorateCheckoutSummary(context: PageContext, summaryNode: HTMLElement, quote: OfferQuote): void {
+  if (!summaryNode || typeof summaryNode.querySelector !== 'function') return;
+  const showTax = quote.taxIncluded === false || (quote.taxMinor ?? 0) > 0;
+  if (showTax) {
+    const taxLabel = context.locale === 'pl' ? 'Podatek' : 'Sales tax';
+    const taxRow = el('div', {}, el('dt', {}, taxLabel), el('dd', {}, context.money(quote.taxMinor ?? 0)));
+    const list = summaryNode.querySelector('dl');
+    if (list && list.lastElementChild) list.insertBefore(taxRow, list.lastElementChild);
+    else if (list) list.append(taxRow);
+    else summaryNode.append(taxRow);
+  }
+  const products = [...(context.catalogueProducts ?? []), ...(context.config?.offer?.products ?? [])];
+  const warnings = [...new Set(quote.lines
+    .map(line => resolveProp65Warning(products.find(item => item.sku === line.sku), context.locale))
+    .filter((value): value is string => value !== null))];
+  for (const warning of warnings) {
+    summaryNode.append(el('aside', { class: 'prop65-warning', role: 'note', 'data-prop65': 'true' }, warning));
+  }
 }

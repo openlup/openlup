@@ -621,6 +621,197 @@ export type CatalogPriceSetupApplyResult = z.infer<typeof catalogPriceSetupApply
  */
 export declare function canonicalCatalogPriceSetupCommand(input: unknown): string;
 ```
+## dist/pricing/catalogPriceSetupV2Handler.d.ts
+
+```ts
+import { type CatalogPriceSetupApplyResultV2 } from "./catalogPriceSetupV2Schemas.js";
+/** Persistence for the basis-aware V2 price setup use case. Answers are validated here, never trusted.
+ * @experimental
+ */
+export interface CatalogPriceSetupV2StorePort {
+    apply(input: {
+        canonicalCommand: string;
+        fingerprint: string;
+        approvalId?: string | null;
+    }): Promise<unknown>;
+}
+/** @experimental */
+export interface CatalogPriceSetupV2HandlerDeps<Context> {
+    /** Bound to the same administrator's session that `authorizeOperator` verified. */
+    store: CatalogPriceSetupV2StorePort;
+    /** The verified administrator's user id, or null when the request carries none. */
+    authorizeOperator(context: Context): Promise<{
+        actorId: string;
+    } | null>;
+}
+/** Basis-aware V2 catalog base price setup handler supporting both gross/tax_inclusive and net/tax_exclusive.
+ * @experimental
+ */
+export declare function createCatalogPriceSetupHandlerV2<Context>(deps: CatalogPriceSetupV2HandlerDeps<Context>): {
+    apply(input: unknown, context: Context, options?: {
+        approvalId?: string | null;
+    }): Promise<CatalogPriceSetupApplyResultV2>;
+};
+```
+## dist/pricing/catalogPriceSetupV2Schemas.d.ts
+
+```ts
+import { z } from "zod";
+/** @experimental */
+export declare const catalogPriceSetupAmountKindSchema: z.ZodEnum<{
+    gross: "gross";
+    net: "net";
+}>;
+/** @experimental */
+export declare const catalogPriceSetupAmountBasisSchema: z.ZodEnum<{
+    tax_inclusive: "tax_inclusive";
+    tax_exclusive: "tax_exclusive";
+}>;
+/** @experimental */
+export declare const catalogPriceSetupEntryV2Schema: z.ZodObject<{
+    entryId: z.ZodGUID;
+    unitPriceMinor: z.ZodNumber;
+    validFrom: z.ZodString;
+    amountKind: z.ZodEnum<{
+        gross: "gross";
+        net: "net";
+    }>;
+}, z.core.$strict>;
+/** The base the caller saw: none yet, or one effective row, its amount, and its amount kind.
+ * @experimental
+ */
+export declare const catalogPriceSetupExpectedV2Schema: z.ZodUnion<readonly [z.ZodObject<{
+    entryId: z.ZodNull;
+    unitPriceMinor: z.ZodNull;
+    amountKind: z.ZodNull;
+}, z.core.$strict>, z.ZodObject<{
+    entryId: z.ZodGUID;
+    unitPriceMinor: z.ZodNumber;
+    amountKind: z.ZodEnum<{
+        gross: "gross";
+        net: "net";
+    }>;
+}, z.core.$strict>]>;
+/** One exact-SKU basis-aware base price: gross/tax_inclusive or net/tax_exclusive, one-time, minQty 1.
+ * @experimental
+ */
+export declare const catalogPriceSetupCommandV2Schema: z.ZodObject<{
+    schemaVersion: z.ZodLiteral<2>;
+    commandKey: z.ZodString;
+    variantId: z.ZodGUID;
+    priceListId: z.ZodGUID;
+    mode: z.ZodLiteral<"one_time">;
+    minQty: z.ZodLiteral<1>;
+    amountKind: z.ZodEnum<{
+        gross: "gross";
+        net: "net";
+    }>;
+    expectedListAmountBasis: z.ZodEnum<{
+        tax_inclusive: "tax_inclusive";
+        tax_exclusive: "tax_exclusive";
+    }>;
+    unitPriceMinor: z.ZodNumber;
+    expected: z.ZodUnion<readonly [z.ZodObject<{
+        entryId: z.ZodNull;
+        unitPriceMinor: z.ZodNull;
+        amountKind: z.ZodNull;
+    }, z.core.$strict>, z.ZodObject<{
+        entryId: z.ZodGUID;
+        unitPriceMinor: z.ZodNumber;
+        amountKind: z.ZodEnum<{
+            gross: "gross";
+            net: "net";
+        }>;
+    }, z.core.$strict>]>;
+}, z.core.$strict>;
+/** @experimental */
+export declare const catalogPriceSetupReceiptV2Schema: z.ZodObject<{
+    commandKey: z.ZodString;
+    variantId: z.ZodGUID;
+    priceListId: z.ZodGUID;
+    actorId: z.ZodGUID;
+    amountBasis: z.ZodEnum<{
+        tax_inclusive: "tax_inclusive";
+        tax_exclusive: "tax_exclusive";
+    }>;
+    previous: z.ZodNullable<z.ZodObject<{
+        entryId: z.ZodGUID;
+        unitPriceMinor: z.ZodNumber;
+        validFrom: z.ZodString;
+        amountKind: z.ZodEnum<{
+            gross: "gross";
+            net: "net";
+        }>;
+    }, z.core.$strict>>;
+    current: z.ZodObject<{
+        entryId: z.ZodGUID;
+        unitPriceMinor: z.ZodNumber;
+        validFrom: z.ZodString;
+        amountKind: z.ZodEnum<{
+            gross: "gross";
+            net: "net";
+        }>;
+    }, z.core.$strict>;
+}, z.core.$strict>;
+/** @experimental */
+export declare const catalogPriceSetupApplyResultV2Schema: z.ZodUnion<readonly [z.ZodObject<{
+    outcome: z.ZodEnum<{
+        replayed: "replayed";
+        committed: "committed";
+    }>;
+    receipt: z.ZodObject<{
+        commandKey: z.ZodString;
+        variantId: z.ZodGUID;
+        priceListId: z.ZodGUID;
+        actorId: z.ZodGUID;
+        amountBasis: z.ZodEnum<{
+            tax_inclusive: "tax_inclusive";
+            tax_exclusive: "tax_exclusive";
+        }>;
+        previous: z.ZodNullable<z.ZodObject<{
+            entryId: z.ZodGUID;
+            unitPriceMinor: z.ZodNumber;
+            validFrom: z.ZodString;
+            amountKind: z.ZodEnum<{
+                gross: "gross";
+                net: "net";
+            }>;
+        }, z.core.$strict>>;
+        current: z.ZodObject<{
+            entryId: z.ZodGUID;
+            unitPriceMinor: z.ZodNumber;
+            validFrom: z.ZodString;
+            amountKind: z.ZodEnum<{
+                gross: "gross";
+                net: "net";
+            }>;
+        }, z.core.$strict>;
+    }, z.core.$strict>;
+}, z.core.$strict>, z.ZodObject<{
+    outcome: z.ZodEnum<{
+        conflict: "conflict";
+        validation_issue: "validation_issue";
+        unauthorized: "unauthorized";
+        dependency_unavailable: "dependency_unavailable";
+    }>;
+    reason: z.ZodString;
+    reasons: z.ZodOptional<z.ZodArray<z.ZodString>>;
+}, z.core.$strict>]>;
+/** @experimental */
+export type CatalogPriceSetupCommandV2 = z.infer<typeof catalogPriceSetupCommandV2Schema>;
+/** @experimental */
+export type CatalogPriceSetupEntryV2 = z.infer<typeof catalogPriceSetupEntryV2Schema>;
+/** @experimental */
+export type CatalogPriceSetupReceiptV2 = z.infer<typeof catalogPriceSetupReceiptV2Schema>;
+/** @experimental */
+export type CatalogPriceSetupApplyResultV2 = z.infer<typeof catalogPriceSetupApplyResultV2Schema>;
+/**
+ * The exact bytes the V2 command routine fingerprints: a valid V2 command as JSON with sorted
+ * keys. Throws on anything the V2 schema refuses.
+ * @experimental
+ */
+export declare function canonicalCatalogPriceSetupCommandV2(input: unknown): string;
+```
 ## dist/pricing/commerceOfferPricing.d.ts
 
 ```ts
@@ -1172,6 +1363,64 @@ export type CatalogPriceSetupApplyResult = {
     receipt: CatalogPriceSetupReceipt;
 } | CatalogPriceSetupRefusal;
 ```
+## dist/pricing/contracts/catalogPriceSetupV2.d.ts
+
+```ts
+import type { CatalogPriceSetupRefusal } from "./catalogPriceSetup.js";
+/** Price entry amount basis kind supported by V2 price setup.
+ * @experimental
+ */
+export type CatalogPriceSetupAmountKind = "gross" | "net";
+/** Price list tax basis expected by a V2 base price setup command.
+ * @experimental
+ */
+export type CatalogPriceSetupAmountBasis = "tax_inclusive" | "tax_exclusive";
+/** Immediate, positive, basis-aware base price replacement for one-time SKUs.
+ * @experimental
+ */
+export interface CatalogPriceSetupCommandV2 {
+    schemaVersion: 2;
+    commandKey: string;
+    variantId: string;
+    priceListId: string;
+    mode: "one_time";
+    minQty: 1;
+    amountKind: CatalogPriceSetupAmountKind;
+    expectedListAmountBasis: CatalogPriceSetupAmountBasis;
+    unitPriceMinor: number;
+    expected: {
+        entryId: null;
+        unitPriceMinor: null;
+        amountKind: null;
+    } | {
+        entryId: string;
+        unitPriceMinor: number;
+        amountKind: CatalogPriceSetupAmountKind;
+    };
+}
+/** @experimental */
+export interface CatalogPriceSetupEntryV2 {
+    entryId: string;
+    unitPriceMinor: number;
+    validFrom: string;
+    amountKind: CatalogPriceSetupAmountKind;
+}
+/** @experimental */
+export interface CatalogPriceSetupReceiptV2 {
+    commandKey: string;
+    variantId: string;
+    priceListId: string;
+    actorId: string;
+    amountBasis: CatalogPriceSetupAmountBasis;
+    previous: CatalogPriceSetupEntryV2 | null;
+    current: CatalogPriceSetupEntryV2;
+}
+/** @experimental */
+export type CatalogPriceSetupApplyResultV2 = {
+    outcome: "committed" | "replayed";
+    receipt: CatalogPriceSetupReceiptV2;
+} | CatalogPriceSetupRefusal;
+```
 ## dist/pricing/contracts/evidence.d.ts
 
 ```ts
@@ -1230,6 +1479,7 @@ export type { AcquisitionQuoteRequest, AcquisitionQuoteContext, AcquisitionQuote
 export { COMMERCE_OFFER_PRICING_V3_CONTRACT_VERSION } from "./offer.js";
 export type { AcquisitionOfferPricingResponse } from "./offer.js";
 export type { CatalogPriceSetupCommand, CatalogPriceSetupEntry, CatalogPriceSetupReadiness, CatalogPriceSetupPreviewQuery, CatalogPriceSetupSubscription, CatalogPriceSetupPreview, CatalogPriceSetupReceipt, CatalogPriceSetupRefusal, CatalogPriceSetupApplyResult } from "./catalogPriceSetup.js";
+export type { CatalogPriceSetupAmountKind, CatalogPriceSetupAmountBasis, CatalogPriceSetupCommandV2, CatalogPriceSetupEntryV2, CatalogPriceSetupReceiptV2, CatalogPriceSetupApplyResultV2 } from "./catalogPriceSetupV2.js";
 export type { CommerceQuoteMoneyV2, CommerceQuoteV2, MoneyLineV2, DiscountAllocationV2, TaxPositionV2, DeliveryBucketV2, FeeLineV2 } from "./quoteV2.js";
 ```
 ## dist/pricing/contracts/money.d.ts
@@ -1758,6 +2008,10 @@ export { createCatalogPriceSetupHandler } from "./catalogPriceSetupHandler.js";
 export type { CatalogPriceSetupStorePort, CatalogPriceSetupHandlerDeps, CatalogPriceSetupReadback } from "./catalogPriceSetupHandler.js";
 export { createPostgresCatalogPriceSetupStore, catalogPriceSetupRefusal, CATALOG_PRICE_SETUP_HARD_REFUSALS } from "./postgresCatalogPriceSetupStore.js";
 export type { CatalogPriceSetupQueryExecutor } from "./postgresCatalogPriceSetupStore.js";
+export { catalogPriceSetupAmountKindSchema, catalogPriceSetupAmountBasisSchema, catalogPriceSetupEntryV2Schema, catalogPriceSetupExpectedV2Schema, catalogPriceSetupCommandV2Schema, catalogPriceSetupReceiptV2Schema, catalogPriceSetupApplyResultV2Schema, canonicalCatalogPriceSetupCommandV2 } from "./catalogPriceSetupV2Schemas.js";
+export { createCatalogPriceSetupHandlerV2 } from "./catalogPriceSetupV2Handler.js";
+export type { CatalogPriceSetupV2StorePort, CatalogPriceSetupV2HandlerDeps } from "./catalogPriceSetupV2Handler.js";
+export { createPostgresCatalogPriceSetupV2Store } from "./postgresCatalogPriceSetupV2Store.js";
 export { commerceQuoteV2Schema } from "./quoteSchemasV2.js";
 export { bucket as commerceMoneyV2DeliveryBucketSchema, currency as commerceMoneyV2CurrencySchema, digest as commerceMoneyV2DigestSchema, engine as commerceMoneyV2PromotionEngineSchema, evidence as commerceMoneyV2TaxEvidenceShape, factsShape as commerceMoneyV2FactsSchema, feeLine as commerceMoneyV2FeeLineSchema, line as commerceMoneyV2LineSchema, minor as commerceMoneyV2MinorSchema, price as commerceMoneyV2PriceSchema, ref as commerceMoneyV2ReferenceSchema, uuid as commerceMoneyV2UuidSchema, } from "./quoteMoneyValidationV2.js";
 export { planCommerceQuoteMoneyV2, composeCommerceQuoteMoneyV2 } from "./commerceQuoteMoneyV2.js";
@@ -2203,6 +2457,19 @@ export declare const CATALOG_PRICE_SETUP_HARD_REFUSALS: readonly ["native_promot
  * @experimental
  */
 export declare function catalogPriceSetupRefusal(error: unknown): CatalogPriceSetupRefusal;
+```
+## dist/pricing/postgresCatalogPriceSetupV2Store.d.ts
+
+```ts
+import type { CatalogPriceSetupV2StorePort } from "./catalogPriceSetupV2Handler.js";
+import { type CatalogPriceSetupQueryExecutor } from "./postgresCatalogPriceSetupStore.js";
+/** Session-bound SQL authority for V2 basis-aware catalog base price setup.
+ * Uses `public.catalog_price_setup_apply` (which dispatches `schemaVersion: 2` to
+ * `catalog_price_setup_apply_v2`) for authenticated operator sessions, and calls
+ * `public.catalog_price_setup_apply_v2` directly when a publication `approvalId` is supplied.
+ * @experimental
+ */
+export declare function createPostgresCatalogPriceSetupV2Store(client: CatalogPriceSetupQueryExecutor): CatalogPriceSetupV2StorePort;
 ```
 ## dist/pricing/pricingPolicyToken.d.ts
 

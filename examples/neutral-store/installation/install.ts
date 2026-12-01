@@ -426,8 +426,16 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
       ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, region_code=EXCLUDED.region_code,
         currency=EXCLUDED.currency, status=EXCLUDED.status, valid_from=EXCLUDED.valid_from`,
     [row.id, row.name, row.region_code, row.currency, row.status, row.valid_from]);
+    if (config.purchase.taxBasis === 'tax_exclusive') {
+      for (const row of seed.priceLists) {
+        await connection.query("UPDATE public.price_lists SET amount_basis='tax_exclusive' WHERE id=$1", [row.id]);
+      }
+    }
     const obsolete = await obsoleteDemoPrices(connection, seed);
-    const bases = seed.prices.filter(row => row.mode === 'one_time');
+    const baseAmountKind = config.purchase.taxBasis === 'tax_exclusive' ? 'net' : 'gross';
+    const bases = seed.prices
+      .filter(row => row.mode === 'one_time')
+      .map(row => row.amount_kind === baseAmountKind ? row : { ...row, amount_kind: baseAmountKind });
     const priced = new Set(bases.map(row => row.variant_id));
     for (const [index, sku] of seed.skus.entries()) {
       if (priced.has(sku.id)) continue;
@@ -435,7 +443,7 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
       if (!Number.isInteger(amount) || amount < 1 || amount > 2_147_483_647) throw starterDiagnostic('starter_price_seed_conflict');
       bases.push({ id: demoIdentifier(config, 'price', `${sku.sku}:one_time`), price_list_id: settlement.id,
         variant_id: sku.id, mode: 'one_time', min_qty: 1, unit_price_minor: amount,
-        amount_kind: 'gross', active: true, valid_from: settlement.valid_from });
+        amount_kind: baseAmountKind, active: true, valid_from: settlement.valid_from });
     }
     for (const row of bases) {
       await connection.query(`INSERT INTO public.price_entries
@@ -450,6 +458,65 @@ export async function applyDemoSeed(config: StoreConfig, installation: Demonstra
         : existing[key] !== value)) throw starterDiagnostic('starter_price_seed_conflict');
     }
     await seedQuoteAuthority(config, seed, connection);
+    if (config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive) {
+      const cfg = config.purchase.taxExclusive;
+      const [{ inspectCommerceMoneyLimitsV2, installCommerceMoneyLimitsV2 }, { applyTaxCoverageRevision }] =
+        await Promise.all([import('@openlup/platform/commerce/server'), import('@openlup/platform/tax')]);
+      const limitsTuple = {
+        installationRef: cfg.installationRef,
+        channelKey: cfg.channelKey,
+        methodKey: 'card',
+        providerKey: cfg.providerKey,
+        accountRef: cfg.paymentAccountRef,
+        mode: cfg.mode,
+        currency: config.market.currency,
+      };
+      const existingLimits = await inspectCommerceMoneyLimitsV2(installation.connection, limitsTuple);
+      if (!existingLimits.present) {
+        const installedLimits = await installCommerceMoneyLimitsV2(installation.connection, {
+          expectedRevision: null,
+          value: {
+            schemaVersion: 2,
+            ...limitsTuple,
+            profileRef: 'standard',
+            minMinor: 50,
+            maxMinor: 99_999_999,
+            active: true,
+          },
+        });
+        if (installedLimits.kind === 'refused') throw starterDiagnostic('starter_price_seed_conflict');
+      }
+      const recordedAt = '2026-01-01T00:00:00.000Z';
+      const declarations = cfg.registeredSubdivisions.map(raw => {
+        const clean = raw.trim().toUpperCase();
+        const jurisdiction = clean.startsWith('US-') ? clean : `US-${clean}`;
+        return {
+          jurisdiction,
+          taxKind: 'sales_tax',
+          status: 'registered' as const,
+          effective: { from: '2020-01-01T00:00:00.000Z' },
+          actorRef: 'starter-installer',
+          recordedAt,
+        };
+      });
+      const coverageResult = await applyTaxCoverageRevision(installation.connection, {
+        expectedHead: null,
+        document: {
+          installationRef: cfg.installationRef,
+          accountRef: cfg.accountRef,
+          actorRef: 'starter-installer',
+          coverage: {
+            schemaVersion: 1,
+            accountRef: cfg.accountRef,
+            revision: 'us-ny-ca-v1',
+            declarations,
+          },
+        },
+      });
+      if ('kind' in coverageResult && coverageResult.kind === 'refused') {
+        throw starterDiagnostic('starter_price_seed_conflict');
+      }
+    }
     if (obsolete.length) {
       const { rows } = await connection.query(`UPDATE public.price_entries
         SET active=false,valid_to=statement_timestamp(),updated_at=statement_timestamp()

@@ -1,0 +1,799 @@
+import { createHash } from 'node:crypto';
+import type { Pool } from 'pg';
+import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
+import {
+  bindCommerceMoneyLimitsV2Reader,
+  createDbBackedCommerceQuotePortV2,
+  type CommerceQuoteV2Request,
+  type DbBackedCommerceQuotePortV2Deps,
+  type QuoteOwnerContext,
+} from '@openlup/platform/commerce/server';
+import {
+  createPostgresDestinationPortV2,
+  destinationV2Capabilities,
+  type DestinationContextV2,
+} from '@openlup/platform/commerce/server/destinations';
+import type { NativeCheckoutQuery } from '@openlup/platform/commerce/server/native-checkout';
+import type { PgQueryExecutor } from '@openlup/platform/data';
+import type { PersonalDataContributorRegistry } from '@openlup/platform/identity';
+import { COMMERCE_CONTRACT_VERSION, type CommerceQuoteV2, type CreateQuoteResponse, type PlanCommerceQuoteMoneyV2Input } from '@openlup/platform/pricing';
+
+export type ExclusiveQuoteSnapshot = Omit<CreateQuoteResponse, 'quote'> & {
+  quote: Omit<CreateQuoteResponse['quote'], 'taxIncluded' | 'lines' | 'context'> & {
+    taxIncluded: false;
+    context: Record<string, unknown> & { mode: 'one_time' | 'subscription'; cadenceDays: number | null; promoCodes: string[] };
+    lines: Array<Omit<CreateQuoteResponse['quote']['lines'][number], 'tax'> & {
+      tax: Omit<CreateQuoteResponse['quote']['lines'][number]['tax'], 'included'> & { included: false };
+    }>;
+  };
+};
+import type { TaxCalculationPortV1, TaxCalculationTransactionLane, TaxCoverageRevision } from '@openlup/platform/tax';
+import type { StarterExclusiveTaxConfig, StoreConfig } from '../shared/config.ts';
+import type { Cart } from '../shared/offer.ts';
+import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
+
+export const SUBDIVISION_CODE_PATTERN = /^[A-Z0-9-]{1,16}$/;
+
+const sha256 = (value: unknown) => createHash('sha256').update(canonicalCatalogDraftJson(value), 'utf8').digest('hex');
+
+/** Deterministic UUIDv5-shaped identifier derived from namespace and key. */
+export function deterministicUuid(namespace: string, key: string): string {
+  const bytes = createHash('sha256').update(`${namespace}:${key}`, 'utf8').digest().subarray(0, 16);
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+/** Validate subdivisionCode: required for US destinations, optional otherwise. */
+export function validateSubdivisionCode(country: string, value: unknown): { ok: true; value?: string } | { ok: false } {
+  if (value === undefined || value === null || value === '') {
+    return country === 'US' ? { ok: false } : { ok: true };
+  }
+  if (typeof value !== 'string') return { ok: false };
+  const normalized = value.trim().toUpperCase();
+  if (!SUBDIVISION_CODE_PATTERN.test(normalized)) return { ok: false };
+  return { ok: true, value: normalized };
+}
+
+/** Normalize a US subdivision code (`NY` or `US-NY`) into `{ state, jurisdiction }`. */
+export function normalizeUsSubdivision(subdivisionCode: string): { state: string; jurisdiction: string } {
+  const clean = subdivisionCode.trim().toUpperCase();
+  const state = clean.startsWith('US-') ? clean.slice(3) : clean;
+  return { state, jurisdiction: `US-${state}` };
+}
+
+/**
+ * Provision or read a linked guest-quote owner row in `public.clients` (`principal_id IS NOT NULL`)
+ * so `commerce_snapshot_destination_v2` and `tax_calculation_begin_v1` can persist quote evidence
+ * for unauthenticated shoppers without mutating or pre-linking the shopper's real contact row.
+ */
+export async function ensureGuestQuoteOwner(
+  db: NativeCheckoutQuery,
+  installationRef: string,
+): Promise<{ clientId: string; principalRef: string }> {
+  const principalRef = deterministicUuid('starter-guest-quote-principal', installationRef);
+  const tag = createHash('sha256').update(installationRef, 'utf8').digest('hex').slice(0, 24);
+  const email = `guest-quote+${tag}@guest.invalid`;
+  const existing = (await db.query(
+    'SELECT id, principal_id FROM public.clients WHERE principal_id = $1::uuid ORDER BY id LIMIT 1',
+    [principalRef],
+  )).rows[0];
+  if (existing && typeof existing.id === 'string') {
+    return { clientId: existing.id, principalRef };
+  }
+  const inserted = (await db.query(
+    `INSERT INTO public.clients (email, principal_id, acquisition_source, lifecycle_stage)
+     VALUES ($1, $2::uuid, 'guest-quote', 'lead')
+     RETURNING id`,
+    [email, principalRef],
+  )).rows[0];
+  if (!inserted || typeof inserted.id !== 'string') {
+    throw new Error('starter_quote_unavailable');
+  }
+  return { clientId: inserted.id, principalRef };
+}
+
+/** Read the latest installed tax coverage revision through the runtime-granted SQL reader. */
+export async function readInstalledTaxCoverage(
+  db: NativeCheckoutQuery,
+  installationRef: string,
+  accountRef: string,
+): Promise<TaxCoverageRevision | null> {
+  const { rows } = await db.query(
+    `SELECT installation_ref AS "installationRef", account_ref AS "accountRef",
+       revision, sequence_no AS "sequenceNo", previous_revision AS "previousRevision", coverage,
+       coverage_digest AS "coverageDigest", actor_ref AS "actorRef",
+       to_char(recorded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "recordedAt"
+     FROM public.tax_coverage_read_v1($1::text,$2::text)
+     ORDER BY sequence_no DESC LIMIT 1`,
+    [installationRef, accountRef],
+  );
+  return (rows[0] as unknown as TaxCoverageRevision | undefined) ?? null;
+}
+
+const US_STATE_LABELS: Readonly<Record<string, string>> = {
+  NY: 'New York',
+  CA: 'California',
+};
+
+/** Build a qualified market pack for US tax-exclusive quoting (NY + CA sales tax, no retail delivery fees). */
+export function buildUsTaxMarketPack(config: StoreConfig) {
+  const cfg = config.purchase.taxExclusive;
+  if (!cfg) throw new Error('starter_exclusive_tax_config_required');
+  const states = cfg.registeredSubdivisions.map(code => normalizeUsSubdivision(code));
+  const subdivisions: Record<string, string> = {};
+  for (const { state, jurisdiction } of states) {
+    subdivisions[state] = state;
+    subdivisions[jurisdiction] = state;
+  }
+  const originSubdivision = normalizeUsSubdivision(cfg.origin.subdivisionCode);
+  subdivisions[originSubdivision.state] = originSubdivision.state;
+  subdivisions[originSubdivision.jurisdiction] = originSubdivision.state;
+  return {
+    scope: {
+      adapter: 'stripeTax' as const,
+      adapterVersion: '1' as const,
+      accountRef: cfg.accountRef,
+      mode: cfg.mode,
+    },
+    market: cfg.market,
+    currency: config.market.currency,
+    policyRevision: cfg.policyRevision,
+    classMapRevision: cfg.classMapRevision,
+    taxCodes: {
+      [cfg.defaultTaxClassKey]: 'txcd_99999999',
+      [cfg.shippingTaxClassKey]: 'txcd_92010001',
+    },
+    origins: {
+      [cfg.shipFromRef]: {
+        line1: cfg.origin.line1,
+        ...(cfg.origin.line2 ? { line2: cfg.origin.line2 } : {}),
+        city: cfg.origin.city,
+        postalCode: cfg.origin.postalCode,
+        countryCode: cfg.origin.countryCode,
+        subdivisionCode: cfg.origin.subdivisionCode,
+      },
+    },
+    subdivisions: { US: subdivisions },
+    delivery: [{
+      carrierRef: cfg.carrierRef,
+      serviceRef: cfg.serviceRef,
+      separatelyStated: true,
+      taxClass: cfg.shippingTaxClassKey,
+      costIndependent: true,
+      zeroAmount: true,
+    }],
+    jurisdictions: states.map(({ state, jurisdiction }) => ({
+      jurisdiction,
+      taxKind: 'sales_tax',
+      level: 'state' as const,
+      sourcing: 'destination' as const,
+      provider: {
+        country: 'US',
+        state,
+        level: 'state',
+        display_name: US_STATE_LABELS[state] ?? state,
+      },
+      taxType: 'sales_tax',
+    })),
+    registrations: states.map(({ state, jurisdiction }) => ({
+      jurisdiction,
+      taxKind: 'sales_tax',
+      country: 'US',
+      state,
+      type: 'state_sales_tax' as const,
+      complete: true,
+    })),
+    fees: [],
+  };
+}
+
+/** Deterministic offline/CI tax calculation transport for US NY (8.875%) and CA (7.25%) sales tax. */
+export function createDeterministicUsTaxClient(
+  scope: { accountRef: string; mode: 'test' | 'live' },
+  ratesBps: Readonly<Record<string, number>> = { NY: 888, CA: 725 },
+) {
+  let sequence = 0;
+  const calculations = new Map<string, Record<string, unknown>>();
+  const registeredFrom = Math.floor(Date.parse('2020-01-01T00:00:00.000Z') / 1000);
+  const livemode = scope.mode === 'live';
+
+  function rateFor(state: string | undefined): { bps: number; percent: string; displayName: string } {
+    const code = (state ?? '').toUpperCase();
+    const bps = Object.hasOwn(ratesBps, code) ? ratesBps[code]! : 0;
+    return {
+      bps,
+      percent: (bps / 100).toFixed(4),
+      displayName: US_STATE_LABELS[code] ?? code,
+    };
+  }
+
+  function makeDetail(amount: number, basis: number, state: string, percent: string, displayName: string) {
+    return {
+      amount,
+      taxable_amount: basis,
+      jurisdiction: { country: 'US', state, level: 'state', display_name: displayName },
+      sourcing: 'destination',
+      tax_rate_details: { tax_type: 'sales_tax', percentage_decimal: percent },
+      taxability_reason: 'standard_rated',
+    };
+  }
+
+  function makeHeader(row: ReturnType<typeof makeDetail>) {
+    return {
+      amount: row.amount,
+      taxable_amount: row.taxable_amount,
+      taxability_reason: row.taxability_reason,
+      inclusive: false,
+      tax_rate_details: {
+        country: row.jurisdiction.country,
+        state: row.jurisdiction.state,
+        percentage_decimal: row.tax_rate_details.percentage_decimal,
+        flat_amount: null,
+        rate_type: 'percentage',
+        tax_type: row.tax_rate_details.tax_type,
+      },
+    };
+  }
+
+  return {
+    scope: Object.freeze({ accountRef: scope.accountRef, mode: scope.mode }),
+    calculations: {
+      async create(params: {
+        currency: string;
+        tax_date: number;
+        customer_details: { address: { state?: string; country: string; line1: string; line2?: string; city: string; postal_code: string }; address_source: 'shipping' };
+        ship_from_details: { address: { state?: string; country: string; line1: string; line2?: string; city: string; postal_code: string } };
+        shipping_cost?: { amount: number; tax_code: string; tax_behavior: 'exclusive' };
+        line_items: Array<{ reference: string; amount: number; quantity: number; tax_code: string; tax_behavior: 'exclusive'; metadata: Record<string, string> }>;
+      }) {
+        const idx = sequence++;
+        const id = `taxcalc_det_${idx}`;
+        const state = params.customer_details.address.state ?? 'NY';
+        const { bps, percent, displayName } = rateFor(state);
+        const calcTax = (basis: number) => Math.round((basis * bps) / 10_000);
+        const lines = params.line_items.map((line, pos) => {
+          const taxAmount = calcTax(line.amount);
+          const breakdown = [makeDetail(taxAmount, line.amount, state, percent, displayName)];
+          return {
+            ...line,
+            id: `taxli_det_${idx}_${pos}`,
+            object: 'tax.calculation_line_item',
+            calculation: id,
+            livemode,
+            amount_tax: taxAmount,
+            tax_breakdown: breakdown,
+          };
+        });
+        const shipping = params.shipping_cost
+          ? (() => {
+            const taxAmount = calcTax(params.shipping_cost.amount);
+            const breakdown = [makeDetail(taxAmount, params.shipping_cost.amount, state, percent, displayName)];
+            return { ...params.shipping_cost, amount_tax: taxAmount, tax_breakdown: breakdown };
+          })()
+          : null;
+        const headers = [
+          ...lines.flatMap(line => line.tax_breakdown),
+          ...(shipping ? shipping.tax_breakdown : []),
+        ].map(makeHeader);
+        const totalTax = headers.reduce((sum, row) => sum + row.amount, 0);
+        const subtotal = params.line_items.reduce((sum, line) => sum + line.amount, 0);
+        const shippingMinor = shipping?.amount ?? 0;
+        const result = {
+          id,
+          object: 'tax.calculation',
+          livemode,
+          currency: params.currency,
+          tax_date: params.tax_date,
+          customer_details: structuredClone(params.customer_details),
+          ship_from_details: structuredClone(params.ship_from_details),
+          expires_at: params.tax_date + 3600,
+          shipping_cost: shipping,
+          tax_amount_inclusive: 0,
+          tax_amount_exclusive: totalTax,
+          amount_total: subtotal + shippingMinor + totalTax,
+          tax_breakdown: headers,
+          line_items: {
+            object: 'list',
+            url: `/v1/tax/calculations/${id}/line_items`,
+            data: lines,
+            has_more: false,
+          },
+        };
+        calculations.set(id, result);
+        return result;
+      },
+      async retrieve(id: string) {
+        return calculations.get(id);
+      },
+      async listLineItems() {
+        throw new Error('Unexpected line items pagination in deterministic client');
+      },
+    },
+    registrations: {
+      async list() {
+        return {
+          object: 'list',
+          url: '/v1/tax/registrations',
+          has_more: false,
+          data: Object.keys(ratesBps).map((state) => ({
+            object: 'tax.registration',
+            id: `taxreg_det_${state.toLowerCase()}`,
+            country: 'US',
+            country_options: { us: { state, type: 'state_sales_tax' } },
+            active_from: registeredFrom,
+            expires_at: null,
+            livemode,
+          })),
+        };
+      },
+    },
+    transactions: {
+      async createFromCalculation() { throw new Error('commit_not_enabled_in_m2a1'); },
+      async createReversal() { throw new Error('reverse_not_enabled_in_m2a1'); },
+      async retrieve() { return undefined; },
+      async listLineItems() { throw new Error('transaction_lines_not_enabled_in_m2a1'); },
+    },
+  };
+}
+
+/** Project a verified `CommerceQuoteV2` into the `commerce.v0` exclusive quote envelope consumed by SQL draft creation. */
+export function projectCommerceQuoteV2ToV0(input: {
+  v2: CommerceQuoteV2;
+  config: StoreConfig;
+  products: readonly StarterCatalogueItem[];
+  mode: Cart['mode'];
+  cadenceDays: number | null;
+  starterRequest: string;
+  country: string;
+  subdivisionCode: string;
+  offerContext?: Record<string, unknown> | undefined;
+}): ExclusiveQuoteSnapshot {
+  const { v2, config, products, mode, cadenceDays, starterRequest, country, subdivisionCode, offerContext } = input;
+  const currency = v2.currency;
+  const money = (amountMinor: number) => ({ amountMinor, currency });
+  const shippingParts = v2.deliveryBuckets.flatMap(bucket => bucket.parts);
+  const shippingMinor = shippingParts.reduce((sum, part) => sum + part.preDiscountMinor, 0);
+  const shippingNetMinor = shippingParts.reduce((sum, part) => sum + part.netMinor, 0);
+  const shippingDiscountMinor = Math.max(0, shippingMinor - shippingNetMinor);
+  const lines = v2.lines.map((line) => {
+    const product = products.find(item => item.sku === line.sku)
+      ?? config.offer.products.find(item => item.sku === line.sku);
+    const productSlug = product?.slug ?? line.sku.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+    const unitNetMinor = Math.trunc(line.preDiscountMinor / line.quantity);
+    const lineTaxMinor = line.taxMinor;
+    const rateBps = line.netMinor > 0 ? Math.min(10_000, Math.round((lineTaxMinor * 10_000) / line.netMinor)) : 0;
+    return {
+      sku: line.sku,
+      productSlug,
+      quantity: line.quantity,
+      unitPriceGross: money(unitNetMinor),
+      lineSubtotalGross: money(line.preDiscountMinor),
+      tax: {
+        included: false as const,
+        country,
+        category: config.purchase.tax.category,
+        vatRateBps: rateBps,
+        legalBasis: config.purchase.tax.legalBasis,
+        netAmount: money(line.netMinor),
+        vatAmount: money(lineTaxMinor),
+        grossAmount: money(line.netMinor + lineTaxMinor),
+      },
+    };
+  });
+  const subtotalMinor = lines.reduce((sum, line) => sum + line.lineSubtotalGross.amountMinor, 0);
+  const netTotalMinor = subtotalMinor + shippingMinor - shippingDiscountMinor;
+  const taxTotalMinor = v2.taxTotal;
+  const totalMinor = v2.payableMinor;
+  if (netTotalMinor + taxTotalMinor !== totalMinor) {
+    throw new Error('starter_quote_unavailable');
+  }
+  return {
+    contractVersion: COMMERCE_CONTRACT_VERSION,
+    quote: {
+      currency,
+      taxIncluded: false,
+      lines,
+      discounts: [],
+      context: {
+        ...(offerContext ?? {}),
+        mode,
+        cadenceDays,
+        promoCodes: [],
+        starterRequest,
+        subdivisionCode,
+        amountBasis: v2.amountBasis,
+        taxCalculationId: v2.taxEvidence.calculationId,
+        taxEvidenceDigest: v2.taxEvidence.evidenceDigest,
+        quoteDigest: v2.quoteDigest,
+        moneyDigest: v2.moneyDigest,
+        destination: v2.destination,
+      },
+      subtotalGross: money(subtotalMinor),
+      discountTotalGross: money(0),
+      ...(shippingMinor > 0 ? { shippingGross: money(shippingMinor) } : {}),
+      ...(shippingDiscountMinor > 0 ? { shippingDiscountGross: money(shippingDiscountMinor) } : {}),
+      netTotal: money(netTotalMinor),
+      taxTotal: money(taxTotalMinor),
+      totalGross: money(totalMinor),
+    },
+  };
+}
+
+export interface UsExclusiveQuoteBindings {
+  pool: Pool;
+  lane: TaxCalculationTransactionLane;
+  privacyRegistry: PersonalDataContributorRegistry<PgQueryExecutor>;
+  taxAdapter: TaxCalculationPortV1;
+}
+
+/** Execute a real Quote V2 + Destination V2 + Tax Adapter quote for a US tax-exclusive store configuration. */
+export async function executeUsExclusiveQuote(input: {
+  bindings: UsExclusiveQuoteBindings;
+  db: NativeCheckoutQuery;
+  config: StoreConfig;
+  cart: Cart;
+  products: readonly StarterCatalogueItem[];
+  payload: Record<string, unknown>;
+  actor: { customerRef: string | null; principalRef?: string };
+  requestIdentity: string;
+  atTime: string;
+  offerContext?: Record<string, unknown> | undefined;
+  requireDestination?: boolean;
+}): Promise<ExclusiveQuoteSnapshot> {
+  const { bindings, db, config, cart, products, payload, actor, requestIdentity, atTime, offerContext, requireDestination = false } = input;
+  const cfg: StarterExclusiveTaxConfig | undefined = config.purchase.taxExclusive;
+  if (!cfg) throw new Error('starter_quote_unavailable');
+  if (cart.mode !== 'one_time') throw new Error('purchase_mode_unavailable');
+
+  const country = typeof payload.country === 'string' && /^[A-Z]{2}$/.test(payload.country)
+    ? payload.country : config.market.country;
+  const hasSubdivision = typeof payload.subdivisionCode === 'string' && payload.subdivisionCode.trim() !== '';
+  if (requireDestination || hasSubdivision) {
+    const subCheck = validateSubdivisionCode(country, payload.subdivisionCode);
+    if (!subCheck.ok || !subCheck.value) throw new Error('starter_input_invalid');
+  }
+
+  // Read authoritative net prices from active tax_exclusive price list in PostgreSQL.
+  const skus = cart.lines.map(line => line.sku);
+  const { rows: priceRows } = await db.query(
+    `SELECT sku.sku, price.id AS price_entry_id, price.unit_price_minor, list.id AS price_list_id
+     FROM public.catalog_skus sku
+     JOIN public.catalog_products product ON product.id = sku.product_id AND product.status = 'active'
+     JOIN public.price_entries price
+       ON price.variant_id = sku.id AND price.active AND price.mode IN ('one_time', 'any')
+      AND price.min_qty <= 1 AND price.amount_kind = 'net'
+      AND price.valid_from <= now() AND (price.valid_to IS NULL OR price.valid_to > now())
+     JOIN public.price_lists list
+       ON list.id = price.price_list_id AND list.status = 'active'
+      AND list.currency = $1 AND list.region_code = $2 AND list.amount_basis = 'tax_exclusive'
+      AND list.valid_from <= now() AND (list.valid_to IS NULL OR list.valid_to > now())
+     WHERE sku.sku = ANY($3::text[]) AND sku.status = 'active'
+       AND sku.sellable_standalone = true
+     ORDER BY (price.mode = 'one_time') DESC, price.min_qty DESC, price.id`,
+    [config.market.currency, config.market.country, skus],
+  );
+  const priceBySku = new Map<string, { priceEntryId: string; unitPriceMinor: number; priceListId: string }>();
+  for (const row of priceRows) {
+    const code = String(row.sku);
+    if (!priceBySku.has(code)) {
+      priceBySku.set(code, {
+        priceEntryId: String(row.price_entry_id),
+        unitPriceMinor: Number(row.unit_price_minor),
+        priceListId: String(row.price_list_id),
+      });
+    }
+  }
+  if (skus.some(sku => !priceBySku.has(sku))) {
+    throw new Error('base_price_not_found');
+  }
+  const priceListId = priceBySku.get(skus[0]!)!.priceListId;
+
+  const subtotalMinor = cart.lines.reduce(
+    (sum, line) => sum + priceBySku.get(line.sku)!.unitPriceMinor * line.quantity,
+    0,
+  );
+  const shippingMinor = subtotalMinor >= config.offer.freeShippingFromMinor ? 0 : config.offer.shippingMinor;
+
+  // Storefront / PDP net preview before checkout supplies a US state destination.
+  if (!requireDestination && !hasSubdivision) {
+    const currency = config.market.currency;
+    const money = (amountMinor: number) => ({ amountMinor, currency });
+    const lines = cart.lines.map((line) => {
+      const unitMinor = priceBySku.get(line.sku)!.unitPriceMinor;
+      const lineMinor = unitMinor * line.quantity;
+      const product = products.find(item => item.sku === line.sku)
+        ?? config.offer.products.find(item => item.sku === line.sku);
+      return {
+        sku: line.sku,
+        productSlug: product?.slug ?? line.sku.toLowerCase().replace(/[^a-z0-9-]+/g, '-'),
+        quantity: line.quantity,
+        unitPriceGross: money(unitMinor),
+        lineSubtotalGross: money(lineMinor),
+        tax: {
+          included: false as const,
+          country,
+          category: config.purchase.tax.category,
+          vatRateBps: 0,
+          legalBasis: config.purchase.tax.legalBasis,
+          netAmount: money(lineMinor),
+          vatAmount: money(0),
+          grossAmount: money(lineMinor),
+        },
+      };
+    });
+    const netTotalMinor = subtotalMinor + shippingMinor;
+    return {
+      contractVersion: COMMERCE_CONTRACT_VERSION,
+      quote: {
+        currency,
+        taxIncluded: false,
+        lines,
+        discounts: [],
+        context: {
+          ...(offerContext ?? {}),
+          mode: cart.mode,
+          cadenceDays: cart.cadenceDays,
+          promoCodes: [],
+          starterRequest: requestIdentity,
+          amountBasis: 'exclusive',
+        },
+        subtotalGross: money(subtotalMinor),
+        discountTotalGross: money(0),
+        ...(shippingMinor > 0 ? { shippingGross: money(shippingMinor) } : {}),
+        netTotal: money(netTotalMinor),
+        taxTotal: money(0),
+        totalGross: money(netTotalMinor),
+      },
+    };
+  }
+
+  const subCheck = validateSubdivisionCode(country, payload.subdivisionCode);
+  if (!subCheck.ok || !subCheck.value) throw new Error('starter_input_invalid');
+  const { state, jurisdiction } = normalizeUsSubdivision(subCheck.value);
+
+  const capabilities = destinationV2Capabilities({
+    rail: 'native',
+    installed: true,
+    issuanceEnabled: true,
+    privacyRegistry: bindings.privacyRegistry,
+  });
+  if (!capabilities.destinationAddressV2.available) {
+    throw new Error('starter_quote_unavailable');
+  }
+
+  // Resolve owner: authenticated customer uses their own client/principal; guest uses installation guest-quote owner.
+  const ownerIds = actor.customerRef && actor.principalRef
+    ? { clientId: actor.customerRef, principalRef: actor.principalRef }
+    : await ensureGuestQuoteOwner(bindings.pool, cfg.installationRef);
+
+  const scopeRef = deterministicUuid('starter-quote-v2-scope', `${cfg.installationRef}:${requestIdentity}`);
+  const owner: QuoteOwnerContext = {
+    installationRef: cfg.installationRef,
+    clientId: ownerIds.clientId,
+    principalRef: ownerIds.principalRef,
+    scopeRef,
+  };
+  const destinationCtx: DestinationContextV2 = {
+    clientId: owner.clientId,
+    scopeRef: owner.scopeRef,
+    owner: {
+      installationRef: owner.installationRef,
+      principalKind: 'customer',
+      principalRef: owner.principalRef,
+      customerOrSessionRef: owner.clientId,
+    },
+  };
+
+  // Whole-second UTC taxDate required by tax adapter; quoteCutoff strictly later.
+  const nowMs = Math.floor(Date.parse(atTime) / 1000) * 1000;
+  const taxDate = new Date(nowMs).toISOString();
+  const quoteCutoff = new Date(nowMs + 20 * 60_000).toISOString();
+
+  const recipientName = `${String(payload.firstName ?? 'Guest').trim() || 'Guest'} ${String(payload.lastName ?? 'Customer').trim() || 'Customer'}`.trim();
+  const contactPhone = String(payload.phone ?? '+12125550100').trim() || '+12125550100';
+  const line1 = String(payload.line1 ?? '123 Main St').trim() || '123 Main St';
+  const line2 = typeof payload.line2 === 'string' && payload.line2.trim() ? payload.line2.trim() : undefined;
+  const city = String(payload.city ?? 'New York').trim() || 'New York';
+  const postalCode = String(payload.postalCode ?? (state === 'CA' ? '90210' : '10001')).trim() || '10001';
+  const contactEmail = typeof payload.email === 'string' && payload.email.trim() ? payload.email.trim().toLowerCase() : undefined;
+
+  const deliverySelectionRef = `starter-delivery:${cfg.carrierRef}:${cfg.serviceRef}`;
+  const priceContextDigest = sha256({
+    priceListId,
+    lines: cart.lines.map(line => ({ sku: line.sku, entryId: priceBySku.get(line.sku)!.priceEntryId, unitMinor: priceBySku.get(line.sku)!.unitPriceMinor })),
+  });
+  const evaluationKey = sha256({
+    requestIdentity,
+    priceContextDigest,
+    shippingMinor,
+    state,
+    taxDate,
+  }).slice(0, 48);
+
+  const rail = {
+    installationRef: cfg.installationRef,
+    channelKey: cfg.channelKey,
+    methodKey: 'card',
+    providerKey: cfg.providerKey,
+    accountRef: cfg.paymentAccountRef,
+    mode: cfg.mode,
+    currency: config.market.currency,
+  };
+  const range = { minMinor: 50, maxMinor: 99_999_999 };
+  const scope = {
+    adapter: 'stripeTax' as const,
+    adapterVersion: '1' as const,
+    accountRef: cfg.accountRef,
+    mode: cfg.mode,
+  };
+
+  const destinationPort = createPostgresDestinationPortV2(bindings.pool);
+  const deps: DbBackedCommerceQuotePortV2Deps = {
+    lane: bindings.lane,
+    privacyRegistry: bindings.privacyRegistry,
+    destination: destinationPort,
+    clockToleranceMs: 5000,
+    readLimits: bindCommerceMoneyLimitsV2Reader(bindings.pool, rail),
+    async snapshotCommand(_owner, req) {
+      const requestKey = `dst-${req.key}`.slice(0, 120);
+      const addr = {
+        line1,
+        ...(line2 ? { line2 } : {}),
+        city,
+        postalCode,
+        countryCode: country,
+        subdivisionCode: state,
+      };
+      const contact = {
+        recipientName,
+        contactPhone,
+        ...(contactEmail ? { contactEmail } : {}),
+      };
+      const original = { address: addr, contact };
+      const validated = {
+        policyRef: 'starter-us-address-policy',
+        policyRevision: cfg.policyRevision,
+        address: addr,
+        contact,
+        classificationKeys: ['residential'],
+      };
+      const requestDigest = sha256([
+        'commerce.destination.request.v2',
+        {
+          dialect: 'commerce.destination.snapshot.v2',
+          owner: destinationCtx.owner,
+          requestKey,
+          purpose: 'checkout',
+          scopeRef: owner.scopeRef,
+          original,
+        },
+      ]);
+      return {
+        dialect: 'commerce.destination.snapshot.v2',
+        requestKey,
+        requestDigest,
+        purpose: 'checkout',
+        scopeRef: owner.scopeRef,
+        original,
+        validated,
+      };
+    },
+    async readPlan() {
+      const planLines: PlanCommerceQuoteMoneyV2Input['lines'] = cart.lines.map((line, index) => ({
+        lineKey: `line-${index + 1}`,
+        sourceOrdinal: index + 1,
+        sku: line.sku,
+        mode: 'one_time',
+        quantity: line.quantity,
+        unitBasisMinor: priceBySku.get(line.sku)!.unitPriceMinor,
+        amountKind: 'net',
+        taxClassKey: cfg.defaultTaxClassKey,
+        assignmentRef: `assign:sku:${line.sku}`,
+      }));
+      const delivery: PlanCommerceQuoteMoneyV2Input['baseline']['delivery'] = [{
+        bucketKey: 'shipping-1',
+        kind: 'shipping',
+        taxClassKey: cfg.shippingTaxClassKey,
+        assignmentRef: `assign:shipping:${cfg.serviceRef}`,
+        carrierRef: cfg.carrierRef,
+        serviceRef: cfg.serviceRef,
+        cost: { ref: `cost:${cfg.serviceRef}`, currency: config.market.currency, amountMinor: shippingMinor },
+        separatelyStated: true,
+        amountMinor: shippingMinor,
+      }];
+      const planInput: PlanCommerceQuoteMoneyV2Input = {
+        currency: config.market.currency,
+        listBasis: 'exclusive',
+        engine: 'promotion-engine.v2',
+        price: {
+          priceListRef: priceListId,
+          priceEvidenceRef: `price-list:${priceListId}`,
+          priceContextDigest,
+          classMapRevision: cfg.classMapRevision,
+        },
+        lines: planLines,
+        baseline: {
+          amountBasis: 'exclusive',
+          deliverySelectionRef,
+          feeLines: [],
+          delivery,
+        },
+      };
+      return {
+        planInput,
+        catalogueEvidenceRef: `starter-catalogue:${config.id}`,
+        service: {
+          deliverySelectionRef,
+          providerRef: cfg.providerKey,
+          carrierRef: cfg.carrierRef,
+          serviceRef: cfg.serviceRef,
+          servicePolicyRevision: cfg.policyRevision,
+          adapterRevision: '1',
+        },
+        rail,
+        bounds: { rail: range, wire: range, order: range, intent: range, attempt: range, capture: range },
+        taxDate,
+        quoteCutoff,
+      };
+    },
+    exclusive: {
+      adapter: bindings.taxAdapter,
+      scope,
+      recovery: null,
+      isDefinitive: () => true,
+      readCoverage: (installationRef, accountRef) =>
+        readInstalledTaxCoverage(bindings.pool, installationRef, accountRef),
+      async readTaxFacts(_owner, plan) {
+        const required = [
+          ...plan.lines.map(line => ({
+            target: { kind: 'line' as const, key: line.lineKey },
+            jurisdiction,
+            taxKind: 'sales_tax',
+            level: 'state' as const,
+            sourcing: 'destination' as const,
+          })),
+          ...plan.winner.delivery.map(bucket => ({
+            target: { kind: 'delivery' as const, key: bucket.bucketKey },
+            jurisdiction,
+            taxKind: 'sales_tax',
+            level: 'state' as const,
+            sourcing: 'destination' as const,
+          })),
+        ];
+        return {
+          market: cfg.market,
+          shipFromRef: cfg.shipFromRef,
+          policyRevision: cfg.policyRevision,
+          required,
+        };
+      },
+    },
+  };
+
+  const port = createDbBackedCommerceQuotePortV2(deps);
+  const v2Request: CommerceQuoteV2Request = {
+    key: evaluationKey,
+    purpose: 'final',
+    mode: 'one_time',
+    lines: cart.lines.map(line => ({ sku: line.sku, quantity: line.quantity })),
+    deliverySelector: deliverySelectionRef,
+    paymentSelector: `${cfg.channelKey}:card`,
+  };
+  const outcome = await port.createQuote(owner, v2Request);
+  if (outcome.kind !== 'quoted') {
+    throw new Error(outcome.code || 'starter_quote_unavailable');
+  }
+  return projectCommerceQuoteV2ToV0({
+    v2: outcome.quote,
+    config,
+    products,
+    mode: cart.mode,
+    cadenceDays: cart.cadenceDays,
+    starterRequest: requestIdentity,
+    country,
+    subdivisionCode: state,
+    offerContext,
+  });
+}

@@ -9,7 +9,7 @@ import { sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
 
 export interface FieldSpec {
   name: string;
-  label: CopyKey;
+  label: CopyKey | { label: string };
   type?: 'text' | 'password' | 'email' | 'tel' | 'number' | 'date' | 'textarea' | 'checkbox' | 'select';
   value?: string;
   required?: boolean;
@@ -88,7 +88,7 @@ export function field(context: PageContext, spec: FieldSpec): {
   }
   if (spec.anchor) control.setAttribute(storefrontAnchor.attribute.field, spec.anchor);
   const wrapper = el('div', { class: spec.type === 'checkbox' ? 'field checkbox-field' : 'field' });
-  const label = el('label', { for: id }, context.t(spec.label));
+  const label = el('label', { for: id }, typeof spec.label === 'string' ? context.t(spec.label) : spec.label.label);
   if (spec.type === 'checkbox') append(wrapper, control, label);
   else append(wrapper, label, control);
   return { wrapper, control };

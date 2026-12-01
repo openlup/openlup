@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile } from 'node:fs/promises';
 import { resolve, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertConfig, parseHostArguments } from '../shared/config.ts';
+import { assertConfig, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { hostPortFix, starterDiagnosticCode } from '../shared/refusals.ts';
 import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
 import { runtimeConnectionString } from './runtime-database.ts';
@@ -13,9 +13,11 @@ import { dispatchAction, pendingBindings, type ApplicationBindings } from './bin
 import { createOriginPolicy, admitRequest } from './origin-policy.ts';
 
 const staticRoot = resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
+const isCliHostInvocation = Boolean(process.argv[1]
+  && (process.argv[1] === '-' || resolve(process.argv[1]) === fileURLToPath(import.meta.url)));
 let options: ReturnType<typeof parseHostArguments>;
 try {
-  options = parseHostArguments(process.argv.slice(2));
+  options = parseHostArguments(isCliHostInvocation ? process.argv.slice(2) : []);
 } catch (error) {
   if (starterDiagnosticCode(error) !== 'starter_port_invalid') throw error;
   process.stderr.write(`starter_port_invalid\nFix: ${hostPortFix}\n`);
@@ -34,9 +36,13 @@ const contentTypes: Record<string, string> = {
   '.png': 'image/png', '.ico': 'image/x-icon',
 };
 
-export function createApplication(bindings: ApplicationBindings = pendingBindings()) {
+export function createApplication(bindings: ApplicationBindings = pendingBindings(), overrideConfig?: StoreConfig, overridePort?: number) {
+  const activeConfig = overrideConfig ?? config;
+  if (overrideConfig) assertConfig(activeConfig);
+  const activePort = overridePort ?? configuredPort;
+  const activeOriginPolicy = overrideConfig || overridePort !== undefined ? createOriginPolicy(activeConfig, activePort) : originPolicy;
   return createServer((request, response) => {
-    void handle(request, response, bindings).catch((error: unknown) => {
+    void handle(request, response, bindings, activeConfig, activeOriginPolicy).catch((error: unknown) => {
       // Actionable host refusals reach the operator's log; the buyer only sees the dependency code.
       if (error instanceof Error && error.message.startsWith('OPENLUP_E_')) process.stderr.write(`${error.message}\n`);
       if (!response.headersSent) sendJson(response, 503, { ok: false, code: 'starter_dependency_unavailable' });
@@ -45,7 +51,7 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   });
 }
 
-async function handle(request: IncomingMessage, response: ServerResponse, bindings: ApplicationBindings): Promise<void> {
+async function handle(request: IncomingMessage, response: ServerResponse, bindings: ApplicationBindings, activeConfig: StoreConfig = config, activeOriginPolicy = originPolicy): Promise<void> {
   // Measured before the body is read or the caller is authenticated; both can wait on the host.
   const receivedAt = performance.now();
   response.setHeader('Cache-Control', 'no-store');
@@ -53,7 +59,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   response.setHeader('Referrer-Policy', 'no-referrer');
   response.setHeader('X-Frame-Options', 'DENY');
   response.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
-  const admission = admitRequest(originPolicy, request.method ?? '', request.rawHeaders);
+  const admission = admitRequest(activeOriginPolicy, request.method ?? '', request.rawHeaders);
   if (!admission.ok) {
     sendJson(response, 403, { ok: false, code: admission.code });
     return;
@@ -62,7 +68,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   const url = new URL(request.url ?? '/', origin);
   if (url.origin !== origin) { sendJson(response, 400, { ok: false, code: 'starter_request_invalid' }); return; }
   if (url.pathname === '/api/config' && request.method === 'GET') {
-    sendJson(response, 200, { config, artifact: { kind: 'local-candidate', setVersion: null, verified: false } });
+    sendJson(response, 200, { config: activeConfig, artifact: { kind: 'local-candidate', setVersion: null, verified: false } });
     return;
   }
   if (url.pathname.startsWith('/api/actions/')) {
@@ -84,7 +90,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
       return;
     }
     const actor = await bindings.authenticate(request);
-    const result = await dispatchAction(bindings, operation, input, { actor, commandKey, receivedAt, config, ...(request.headers.cookie ? { requestCookie: request.headers.cookie } : {}),
+    const result = await dispatchAction(bindings, operation, input, { actor, commandKey, receivedAt, config: activeConfig, ...(request.headers.cookie ? { requestCookie: request.headers.cookie } : {}),
       setCookie: cookie => response.setHeader('Set-Cookie', cookie),
       accept: async () => { sendJson(response, 200, { ok: true, value: { accepted: true } }); } });
     if (!response.writableEnded) sendJson(response, result.ok ? 200 : result.status ?? 409, result);

@@ -48,12 +48,16 @@ function totalsFrom<Locale extends string>(data: {
   currency: string;
   subtotalMinor: number;
   discountMinor: number;
+  taxMinor?: number;
   totalMinor: number;
 }, runtime: Pick<CommerceEmailRuntime<Locale>, "formatMoney" | "genericItemLabel" | "mapSendOutcome" | "parseOutboxPayload" | "presentPaidOrder" | "resolveLocale">): OrderEmailTotals {
   return {
     subtotalLabel: runtime.formatMoney(data.subtotalMinor, data.currency),
     discountLabel:
       data.discountMinor > 0 ? `−${runtime.formatMoney(data.discountMinor, data.currency)}` : null,
+    ...(typeof data.taxMinor === "number" && data.taxMinor > 0
+      ? { taxLabel: runtime.formatMoney(data.taxMinor, data.currency) }
+      : {}),
     totalLabel: runtime.formatMoney(data.totalMinor, data.currency),
   };
 }

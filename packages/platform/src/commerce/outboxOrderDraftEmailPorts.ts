@@ -37,6 +37,7 @@ export interface OrderEmailLineItem {
 export interface OrderEmailTotals {
   subtotalLabel: string | null;
   discountLabel: string | null;
+  taxLabel?: string | null;
   totalLabel: string;
   firstSubscription?: {
     discountPercent?: number;
@@ -100,6 +101,7 @@ export interface OrderPaidRawData {
   currency: string;
   subtotalMinor: number;
   discountMinor: number;
+  taxMinor?: number;
   totalMinor: number;
   presentation?: unknown;
   lines: OrderPaidRawLine[];
