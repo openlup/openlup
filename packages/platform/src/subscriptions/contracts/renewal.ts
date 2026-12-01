@@ -253,6 +253,7 @@ export interface RenewalStarterMarker {
 export interface RenewalRetainedTerms {
   version: "native.renewal-terms.v1"; shippingTerms?: RenewalShippingTerms; starterPack?: RenewalStarterMarker;
   minimumPayableMinor?: number; normalCadenceDays?: readonly number[]; linePricing?: readonly RenewalLinePricing[];
+  pricingMode?: "gross_fixed" | "net_fixed";
 }
 export interface RenewalPricingSnapshot {
   currency: string; totalAmountMinor: number; shippingAmountMinor: number;

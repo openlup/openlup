@@ -1,4 +1,5 @@
 import { createQuoteAcceptance } from '../quote-acceptance.ts';
+import { MAX_DISCLOSURE_BYTES } from '../../shared/rosca-disclosure.ts';
 import { authenticatedRepairPage } from '../recovery-page.ts';
 import type { PageContext } from '../context.ts';
 import { validateCart, isRecord } from '../../shared/offer.ts';
@@ -396,16 +397,35 @@ export function checkoutPage(context: PageContext): HTMLElement {
     return page;
   }
   const configuration = context.config.id;
+  const isSubscription = result.cart.mode === 'subscription';
   const name = checkoutRecordKey(configuration);
   const text = (key: CheckoutContinuationText) => continuationMessage(key, context.locale, context.config.purchase.attemptLimits.windowMs);
-  // The payment link of the purchase, below the form.
-  const links = el('div', { 'aria-live': 'polite' });
+  // The payment link or card Payment Element host of the purchase, strictly after disclosure and consent.
+  const links = el('div', { 'aria-live': 'polite', 'data-payment-element-host': '', hidden: isSubscription });
   const summary = el('div', { 'aria-live': 'polite' });
-  const quote = createQuoteAcceptance(context, summary);
+  const disclosureBox = el('section', { class: 'panel rosca-disclosure', 'data-rosca-disclosure': '', hidden: true });
+  let subscriptionConsentReady = !isSubscription;
   const state = stateLine(context);
   const notice = el('div', {});
   let submitButton: HTMLButtonElement | null = null;
   let output: HTMLElement | null = null;
+  const quote = createQuoteAcceptance(context, summary, {
+    disclosure: disclosureBox,
+    onStateChange({ quoteRendered, consentChecked, disclosure }) {
+      if (!isSubscription) return;
+      subscriptionConsentReady = quoteRendered && consentChecked
+        && disclosure !== null && disclosure.byteLength >= 1 && disclosure.byteLength <= MAX_DISCLOSURE_BYTES;
+      if (!subscriptionConsentReady) {
+        clearPaymentElement();
+        links.replaceChildren();
+        links.hidden = true;
+      }
+      if (submitButton) {
+        const busy = instance ? current().controller.getSnapshot().busy : false;
+        submitButton.disabled = busy || !subscriptionConsentReady;
+      }
+    },
+  });
   const newAction = button(context.t('newAction'), () => { void startNew(); }, 'secondary');
   const panel = continuationPanel(text, {
     resume: () => { void choose('resume'); },
@@ -477,7 +497,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
   function reflect(): void {
     const snapshot = current().controller.getSnapshot();
     state.set(checkoutStateAnchors[knownStatus(snapshot.status)]);
-    if (submitButton) submitButton.disabled = snapshot.busy;
+    if (submitButton) submitButton.disabled = snapshot.busy || !subscriptionConsentReady;
     newAction.disabled = snapshot.busy;
     panel.busy(snapshot.busy);
     placeContinue();
@@ -529,7 +549,9 @@ export function checkoutPage(context: PageContext): HTMLElement {
     orderValue: Record<string, unknown>,
     handoff: { clientSecret: string; attemptRef?: string },
   ): void {
+    if (isSubscription && !subscriptionConsentReady) return;
     clearPaymentElement();
+    links.hidden = false;
     let transientSecret: string | null = handoff.clientSecret;
     const orderRef = typeof orderValue.orderRef === 'string' ? orderValue.orderRef : '';
     const token = typeof orderValue.token === 'string' ? orderValue.token : undefined;
@@ -672,7 +694,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
         mountCardPaymentElement(value, handoff);
         return;
       }
-      if (show) links.replaceChildren(paymentLink());
+      if (show) { links.hidden = false; links.replaceChildren(paymentLink()); }
       else links.replaceChildren();
       return;
     }
@@ -915,7 +937,14 @@ export function checkoutPage(context: PageContext): HTMLElement {
         reflect();
         return shown;
       },
-    }); quote.attach(form); submitButton = form.querySelector('button[type="submit"]'); output = form.querySelector('.action-result'); return form; })(), summary),
+    });
+    const termsWrapper = form.querySelector('input[name="termsAccepted"]')?.closest('.field');
+    if (termsWrapper) form.insertBefore(disclosureBox, termsWrapper);
+    quote.attach(form);
+    submitButton = form.querySelector('button[type="submit"]');
+    if (submitButton && !subscriptionConsentReady) submitButton.disabled = true;
+    output = form.querySelector('.action-result');
+    return form; })(), summary),
     state.line, links, panel.node,
     el('section', { class: 'panel' }, link(context.t('terms'), routes.terms[context.locale])),
     nativeActions(context, ['N1', 'N6']));

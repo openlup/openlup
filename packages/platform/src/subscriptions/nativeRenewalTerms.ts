@@ -15,6 +15,7 @@ const pricedLine = z.object({ sku: z.string().min(1), quantity: integer, unitAmo
 export const nativeRenewalTermsSchema = z.object({ version: z.literal("native.renewal-terms.v1"),
   shippingTerms: renewalShippingTermsSchema.optional(), minimumPayableMinor: amount.positive().optional(),
   normalCadenceDays: z.array(cadence).min(1).optional(), linePricing: z.array(pricedLine).max(100).optional(),
+  pricingMode: z.enum(["gross_fixed", "net_fixed"]).optional(),
   starterPack: z.object({ schemaVersion: z.literal("1"), starterIntervalDays: cadence, basisTemplateVersion: integer,
     delivery2: z.object({ discountBps: amount.max(10_000), discountMinor: amount, basisSubtotalMinor: amount }).strict(),
     graduation: z.object({ cadenceDays: cadence, sizeConstraint: quote.optional(), lines: z.array(z.object({

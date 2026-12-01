@@ -159,7 +159,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     if (typeof commandKey !== 'string' || !/^[a-zA-Z0-9-]{16,100}$/.test(commandKey)) {
       sendJson(response, 400, { ok: false, code: 'starter_command_identity_required' }); return;
     }
-    const input = await body(request);
+    const input = await body(request, operation === 'checkout.create' ? 96 * 1024 : maxBodyBytes);
     if (!isRecord(input)) { sendJson(response, 400, { ok: false, code: 'starter_input_invalid' }); return; }
     if (operation === 'application.status') {
       sendJson(response, 200, { ok: true, value: {
@@ -199,13 +199,13 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   }
 }
 
-async function body(request: IncomingMessage): Promise<unknown> {
+async function body(request: IncomingMessage, limit = maxBodyBytes): Promise<unknown> {
   const chunks: Buffer[] = [];
   let bytes = 0;
   for await (const chunk of request) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     bytes += buffer.byteLength;
-    if (bytes > maxBodyBytes) throw new Error('starter_request_too_large');
+    if (bytes > limit) throw new Error('starter_request_too_large');
     chunks.push(buffer);
   }
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }

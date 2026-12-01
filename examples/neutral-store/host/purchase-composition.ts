@@ -13,7 +13,12 @@ import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import { createPostgresDestinationPort } from '@openlup/platform/commerce/server/destinations';
 import { createPostgresNativeCheckoutHostPort } from '@openlup/platform/commerce/server/native-checkout';
-import { createPostgresNativeCheckoutSubscriptionPort } from '@openlup/platform/subscriptions';
+import {
+  assertGovernedSubscriptionOffer,
+  assertSubscriptionDisclosure,
+  createPostgresNativeCheckoutSubscriptionPort,
+  type ValidatedSubscriptionDisclosure,
+} from '@openlup/platform/subscriptions';
 import { createPostgresPurchaseReservationPort, createPostgresAbandonedCheckoutCompensationPort } from '@openlup/platform/inventory';
 import { createPostgresFulfillmentStockSyncPort, FulfillmentStockReplayConflictError } from '@openlup/platform/fulfillment';
 import { createPostgresSandboxPaymentSimulator, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
@@ -175,7 +180,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       } catch { session.release(true); }
     }
     try {
-    if (!only(payload, ['email', 'cart', 'configuration', 'country', 'subdivisionCode', 'termsRevision', 'termsAccepted', 'firstName', 'lastName', 'phone', 'line1', 'line2', 'city', 'postalCode', 'acquisitionCapability', 'quoteAcceptance', 'expectedTotal', 'promoCodes'])
+    if (!only(payload, ['email', 'cart', 'configuration', 'country', 'subdivisionCode', 'termsRevision', 'termsAccepted', 'disclosureVersion', 'renderedDisclosure', 'firstName', 'lastName', 'phone', 'line1', 'line2', 'city', 'postalCode', 'acquisitionCapability', 'quoteAcceptance', 'expectedTotal', 'promoCodes'])
       || !['firstName', 'lastName', 'phone', 'line1', 'city', 'postalCode'].every(key => text(payload[key], key === 'postalCode' ? context.config.purchase.inputLimits.postalCode
         : key === 'phone' ? context.config.purchase.inputLimits.phone
           : ['firstName', 'lastName'].includes(key) ? context.config.purchase.inputLimits.name : context.config.purchase.inputLimits.text))
@@ -210,6 +215,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     const offerContext = checkoutOfferContext(offer.cart.mode);
     let observed;
     let expectedTotal: { amountMinor: number; currency: string } | undefined;
+    let validatedDisclosure: ValidatedSubscriptionDisclosure | undefined;
     try {
       if (priorOrder) {
         // Historical drafts carry the original starter request binding and the
@@ -241,6 +247,25 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       } else {
         if (offer.cart.mode === 'subscription' && payload.acquisitionCapability !== ACQUISITION_TERMS_CAPABILITY) return refused('acquisition_terms_capability_required');
         if (payload.termsAccepted !== true) return refused('starter_terms_required');
+        if (offer.cart.mode === 'subscription') {
+          if (context.config.purchase.taxBasis === 'tax_exclusive') {
+            assertGovernedSubscriptionOffer({
+              pricingMode: 'net_fixed',
+              cadenceDays: offer.cart.cadenceDays ?? 0,
+              hasAcquisitionTerms: Boolean(context.config.quote.acquisition.enabled),
+              delivery2DiscountBps: context.config.quote.acquisition.enabled ? context.config.quote.acquisition.delivery2DiscountBps : 0,
+            });
+            validatedDisclosure = assertSubscriptionDisclosure({
+              disclosureVersion: payload.disclosureVersion,
+              renderedDisclosure: payload.renderedDisclosure,
+            });
+          } else if (payload.disclosureVersion !== undefined || payload.renderedDisclosure !== undefined) {
+            validatedDisclosure = assertSubscriptionDisclosure({
+              disclosureVersion: payload.disclosureVersion,
+              renderedDisclosure: payload.renderedDisclosure,
+            });
+          }
+        }
         if (!isExpectedTotal(payload.expectedTotal)) return refused('starter_expected_total_required');
         expectedTotal = payload.expectedTotal;
       }
@@ -298,6 +323,18 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         journey: { idempotencyKey: key, locale: payload.locale, mode: offer.cart.mode } }));
     if (!contact.ok) return refused('starter_purchase_unavailable');
     const quoteSnapshot = observed.snapshot;
+    if (validatedDisclosure && !priorOrder) {
+      const pricingMode = context.config.purchase.taxBasis === 'tax_exclusive' ? 'net_fixed' as const : 'gross_fixed' as const;
+      quoteSnapshot.quote.context = {
+        ...(quoteSnapshot.quote.context ?? {}),
+        termsDisclosure: {
+          disclosureVersion: validatedDisclosure.disclosureVersion,
+          renderedDisclosure: validatedDisclosure.renderedDisclosure,
+          pricingMode,
+          acceptedAt: new Date().toISOString(),
+        },
+      } as NonNullable<CreateQuoteResponse['quote']['context']>;
+    }
     const quote = observed.projection;
     const shipping = address(payload, context.config.market.country);
     const submit = originalSubmit(payload, context, contact.clientId, key, email);
@@ -377,6 +414,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
             orderMode: quote.mode === 'subscription' ? 'subscription_cycle' : 'one_time',
             orderRef: orderId,
             clientId: contact.clientId,
+            ...(quote.mode === 'subscription' ? { saveForFutureUse: true } : {}),
             methodSelection: { family: 'card' },
           });
           if (execution.handoff?.kind === 'client-confirmed') {

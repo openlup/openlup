@@ -640,9 +640,15 @@ try {
 export function proveSubscriptionsConsumer(consumer: string): void {
   consumerNode(consumer, `
 import assert from "node:assert/strict";
-import { renewalIdentity, NATIVE_SUBSCRIPTION_CAPABILITIES, executeRenewalCycle, prepareRenewalAttempt, checkRenewalDeliveryAdmission, propagateRenewalFailure } from "@openlup/platform/subscriptions";
+import { renewalIdentity, NATIVE_SUBSCRIPTION_CAPABILITIES, executeRenewalCycle, prepareRenewalAttempt, checkRenewalDeliveryAdmission, propagateRenewalFailure, GOVERNED_US_CADENCE_DAYS, MAX_SUBSCRIPTION_DISCLOSURE_BYTES, GovernedSubscriptionPolicyError, assertGovernedSubscriptionOffer, assertSubscriptionDisclosure, assertActiveSubscriptionRepriceAllowed } from "@openlup/platform/subscriptions";
 import * as contracts from "@openlup/platform/subscriptions/contracts";
 assert.deepEqual(Object.keys(contracts), []);
+assert.deepEqual([...GOVERNED_US_CADENCE_DAYS], [28, 30, 56, 60]);
+assert.equal(MAX_SUBSCRIPTION_DISCLOSURE_BYTES, 65536);
+assertGovernedSubscriptionOffer({ pricingMode: "net_fixed", cadenceDays: 30 });
+assert.throws(() => assertGovernedSubscriptionOffer({ pricingMode: "net_fixed", cadenceDays: 14 }), GovernedSubscriptionPolicyError);
+assert.equal(assertSubscriptionDisclosure({ disclosureVersion: "v1", renderedDisclosure: "Renews every 30 days." }).disclosureVersion, "v1");
+assert.throws(() => assertActiveSubscriptionRepriceAllowed({ pricingMode: "net_fixed", actorKind: "operator" }), GovernedSubscriptionPolicyError);
 assert.equal(NATIVE_SUBSCRIPTION_CAPABILITIES.defaultEnabled, false);
 assert.equal(NATIVE_SUBSCRIPTION_CAPABILITIES.executorCount, 1);
 for (const [capability, refusalCode] of [

@@ -17,6 +17,7 @@ import type { NativeCheckoutQuery } from '@openlup/platform/commerce/server/nati
 import type { PgQueryExecutor } from '@openlup/platform/data';
 import type { PersonalDataContributorRegistry } from '@openlup/platform/identity';
 import { COMMERCE_CONTRACT_VERSION, type CommerceQuoteV2, type CreateQuoteResponse, type PlanCommerceQuoteMoneyV2Input } from '@openlup/platform/pricing';
+import { assertGovernedSubscriptionOffer } from '@openlup/platform/subscriptions';
 
 export type ExclusiveQuoteSnapshot = Omit<CreateQuoteResponse, 'quote'> & {
   quote: Omit<CreateQuoteResponse['quote'], 'taxIncluded' | 'lines' | 'context'> & {
@@ -739,6 +740,18 @@ export function createUsTaxLifecycleBridge(input: {
   };
 }
 
+export interface DerivedSubscriptionCatalogFacts {
+  readonly skuId: string;
+  readonly documentRevisionId: string;
+  readonly documentDigest: string;
+  readonly basePriceEntryId: string;
+  readonly baseUnitAmountMinor: number;
+  readonly policyRevisionId: string;
+  readonly policyDigest: string;
+  readonly unitPriceMinor: number;
+  readonly priceListId: string;
+}
+
 /** Project a verified `CommerceQuoteV2` into the `commerce.v0` exclusive quote envelope consumed by SQL draft creation. */
 export function projectCommerceQuoteV2ToV0(input: {
   v2: CommerceQuoteV2;
@@ -749,9 +762,11 @@ export function projectCommerceQuoteV2ToV0(input: {
   starterRequest: string;
   country: string;
   subdivisionCode: string;
+  atTime?: string;
+  derivedFactsBySku?: ReadonlyMap<string, DerivedSubscriptionCatalogFacts>;
   offerContext?: Record<string, unknown> | undefined;
 }): ExclusiveQuoteSnapshot {
-  const { v2, config, products, mode, cadenceDays, starterRequest, country, subdivisionCode, offerContext } = input;
+  const { v2, config, products, mode, cadenceDays, starterRequest, country, subdivisionCode, atTime, derivedFactsBySku, offerContext } = input;
   const currency = v2.currency;
   const money = (amountMinor: number) => ({ amountMinor, currency });
   const shippingParts = v2.deliveryBuckets.flatMap(bucket => bucket.parts);
@@ -765,6 +780,7 @@ export function projectCommerceQuoteV2ToV0(input: {
     const unitNetMinor = Math.trunc(line.preDiscountMinor / line.quantity);
     const lineTaxMinor = line.taxMinor;
     const rateBps = line.netMinor > 0 ? Math.min(10_000, Math.round((lineTaxMinor * 10_000) / line.netMinor)) : 0;
+    const derived = mode === 'subscription' ? derivedFactsBySku?.get(line.sku) : undefined;
     return {
       sku: line.sku,
       productSlug,
@@ -781,6 +797,25 @@ export function projectCommerceQuoteV2ToV0(input: {
         vatAmount: money(lineTaxMinor),
         grossAmount: money(line.netMinor + lineTaxMinor),
       },
+      ...(derived
+        ? {
+          catalogFacts: {
+            version: 'catalog_facts_v2' as const,
+            policyRevisionId: derived.policyRevisionId,
+            policyDigest: derived.policyDigest,
+            mode: 'subscription' as const,
+            skuId: derived.skuId,
+            documentRevisionId: derived.documentRevisionId,
+            documentDigest: derived.documentDigest,
+            basePriceEntryId: derived.basePriceEntryId,
+            atTime: atTime ?? new Date().toISOString(),
+            currency,
+            resolvedUnitAmountMinor: unitNetMinor,
+            resolvedLineAmountMinor: line.preDiscountMinor,
+            baseUnitAmountMinor: derived.baseUnitAmountMinor,
+          },
+        }
+        : {}),
     };
   });
   const subtotalMinor = lines.reduce((sum, line) => sum + line.lineSubtotalGross.amountMinor, 0);
@@ -790,6 +825,14 @@ export function projectCommerceQuoteV2ToV0(input: {
   if (netTotalMinor + taxTotalMinor !== totalMinor) {
     throw new Error('starter_quote_unavailable');
   }
+  const shippingTerms = mode === 'subscription'
+    ? {
+      version: 'shipping-threshold.v1' as const,
+      currency,
+      flatMinor: config.offer.shippingMinor,
+      freeThresholdMinor: config.offer.freeShippingFromMinor,
+    }
+    : undefined;
   return {
     contractVersion: COMMERCE_CONTRACT_VERSION,
     quote: {
@@ -805,6 +848,7 @@ export function projectCommerceQuoteV2ToV0(input: {
         starterRequest,
         subdivisionCode,
         amountBasis: v2.amountBasis,
+        ...(mode === 'subscription' ? { pricingMode: 'net_fixed' as const, shippingTerms } : {}),
         taxCalculationId: v2.taxEvidence.calculationId,
         taxEvidenceDigest: v2.taxEvidence.evidenceDigest,
         quoteDigest: v2.quoteDigest,
@@ -847,7 +891,17 @@ export async function executeUsExclusiveQuote(input: {
   const { bindings, db, config, cart, products, payload, actor, requestIdentity, atTime, offerContext, requireDestination = false } = input;
   const cfg: StarterExclusiveTaxConfig | undefined = config.purchase.taxExclusive;
   if (!cfg) throw new Error('starter_quote_unavailable');
-  if (cart.mode !== 'one_time') throw new Error('purchase_mode_unavailable');
+  if (cart.mode !== 'one_time' && cart.mode !== 'subscription') throw new Error('purchase_mode_unavailable');
+  if (cart.mode === 'subscription') {
+    assertGovernedSubscriptionOffer({
+      pricingMode: 'net_fixed',
+      cadenceDays: cart.cadenceDays ?? 0,
+      hasTrial: Boolean(payload.hasTrial || payload.trialDays),
+      hasIntroOffer: Boolean(payload.hasIntroOffer || payload.introOffer),
+      hasAcquisitionTerms: Boolean(config.quote.acquisition.enabled),
+      delivery2DiscountBps: config.quote.acquisition.enabled ? config.quote.acquisition.delivery2DiscountBps : 0,
+    });
+  }
 
   const country = typeof payload.country === 'string' && /^[A-Z]{2}$/.test(payload.country)
     ? payload.country : config.market.country;
@@ -863,32 +917,79 @@ export async function executeUsExclusiveQuote(input: {
 
   // Read authoritative net prices from active tax_exclusive price list in PostgreSQL.
   const skus = cart.lines.map(line => line.sku);
-  const { rows: priceRows } = await db.query(
-    `SELECT sku.sku, price.id AS price_entry_id, price.unit_price_minor, list.id AS price_list_id
-     FROM public.catalog_skus sku
-     JOIN public.catalog_products product ON product.id = sku.product_id AND product.status = 'active'
-     JOIN public.price_entries price
-       ON price.variant_id = sku.id AND price.active AND price.mode IN ('one_time', 'any')
-      AND price.min_qty <= 1 AND price.amount_kind = 'net'
-      AND price.valid_from <= now() AND (price.valid_to IS NULL OR price.valid_to > now())
-     JOIN public.price_lists list
-       ON list.id = price.price_list_id AND list.status = 'active'
-      AND list.currency = $1 AND list.region_code = $2 AND list.amount_basis = 'tax_exclusive'
-      AND list.valid_from <= now() AND (list.valid_to IS NULL OR list.valid_to > now())
-     WHERE sku.sku = ANY($3::text[]) AND sku.status = 'active'
-       AND sku.sellable_standalone = true
-     ORDER BY (price.mode = 'one_time') DESC, price.min_qty DESC, price.id`,
-    [config.market.currency, config.market.country, skus],
-  );
   const priceBySku = new Map<string, { priceEntryId: string; unitPriceMinor: number; priceListId: string }>();
-  for (const row of priceRows) {
-    const code = String(row.sku);
-    if (!priceBySku.has(code)) {
-      priceBySku.set(code, {
-        priceEntryId: String(row.price_entry_id),
-        unitPriceMinor: Number(row.unit_price_minor),
-        priceListId: String(row.price_list_id),
-      });
+  const derivedFactsBySku = new Map<string, DerivedSubscriptionCatalogFacts>();
+  if (cart.mode === 'subscription') {
+    const quantities = skus.map(code => cart.lines.find(line => line.sku === code)?.quantity ?? 1);
+    const { rows: derivedRows } = await db.query(
+      `SELECT sku.sku, sku.id AS sku_id,
+              doc.id AS document_revision_id, doc.digest AS document_digest,
+              list.id AS price_list_id,
+              derived.base_price_entry_id, derived.base_unit_minor,
+              derived.policy_revision_id, derived.policy_digest,
+              derived.unit_price_minor
+       FROM unnest($3::text[], $5::integer[]) AS req(sku_code, qty)
+       JOIN public.catalog_skus sku ON sku.sku = req.sku_code AND sku.status = 'active' AND sku.sellable_in_subscription = true
+       JOIN public.catalog_products product ON product.id = sku.product_id AND product.status = 'active'
+       JOIN public.catalog_product_document_revisions doc ON doc.id = product.current_document_revision_id
+       JOIN public.price_lists list
+         ON list.status = 'active' AND list.currency = $1 AND list.region_code = $2
+        AND list.amount_basis = 'tax_exclusive'
+        AND list.valid_from <= $4::timestamptz AND (list.valid_to IS NULL OR list.valid_to > $4::timestamptz)
+       CROSS JOIN LATERAL public.catalog_admission_derived_subscription_prices(
+         list.id, $1, sku.id, GREATEST(1, req.qty), $4::timestamptz
+       ) derived`,
+      [config.market.currency, config.market.country, skus, atTime, quantities],
+    );
+    for (const row of derivedRows) {
+      const code = String(row.sku);
+      if (!priceBySku.has(code)) {
+        const fact: DerivedSubscriptionCatalogFacts = {
+          skuId: String(row.sku_id),
+          documentRevisionId: String(row.document_revision_id),
+          documentDigest: String(row.document_digest),
+          basePriceEntryId: String(row.base_price_entry_id),
+          baseUnitAmountMinor: Number(row.base_unit_minor),
+          policyRevisionId: String(row.policy_revision_id),
+          policyDigest: String(row.policy_digest),
+          unitPriceMinor: Number(row.unit_price_minor),
+          priceListId: String(row.price_list_id),
+        };
+        derivedFactsBySku.set(code, fact);
+        priceBySku.set(code, {
+          priceEntryId: fact.basePriceEntryId,
+          unitPriceMinor: fact.unitPriceMinor,
+          priceListId: fact.priceListId,
+        });
+      }
+    }
+  } else {
+    const { rows: priceRows } = await db.query(
+      `SELECT sku.sku, price.id AS price_entry_id, price.unit_price_minor, list.id AS price_list_id
+       FROM public.catalog_skus sku
+       JOIN public.catalog_products product ON product.id = sku.product_id AND product.status = 'active'
+       JOIN public.price_entries price
+         ON price.variant_id = sku.id AND price.active AND price.mode IN ('one_time', 'any')
+        AND price.min_qty <= 1 AND price.amount_kind = 'net'
+        AND price.valid_from <= now() AND (price.valid_to IS NULL OR price.valid_to > now())
+       JOIN public.price_lists list
+         ON list.id = price.price_list_id AND list.status = 'active'
+        AND list.currency = $1 AND list.region_code = $2 AND list.amount_basis = 'tax_exclusive'
+        AND list.valid_from <= now() AND (list.valid_to IS NULL OR list.valid_to > now())
+       WHERE sku.sku = ANY($3::text[]) AND sku.status = 'active'
+         AND sku.sellable_standalone = true
+       ORDER BY (price.mode = 'one_time') DESC, price.min_qty DESC, price.id`,
+      [config.market.currency, config.market.country, skus],
+    );
+    for (const row of priceRows) {
+      const code = String(row.sku);
+      if (!priceBySku.has(code)) {
+        priceBySku.set(code, {
+          priceEntryId: String(row.price_entry_id),
+          unitPriceMinor: Number(row.unit_price_minor),
+          priceListId: String(row.price_list_id),
+        });
+      }
     }
   }
   if (skus.some(sku => !priceBySku.has(sku))) {
@@ -1091,7 +1192,7 @@ export async function executeUsExclusiveQuote(input: {
         lineKey: `line-${index + 1}`,
         sourceOrdinal: index + 1,
         sku: line.sku,
-        mode: 'one_time',
+        mode: cart.mode,
         quantity: line.quantity,
         unitBasisMinor: priceBySku.get(line.sku)!.unitPriceMinor,
         amountKind: 'net',
@@ -1182,7 +1283,8 @@ export async function executeUsExclusiveQuote(input: {
   const v2Request: CommerceQuoteV2Request = {
     key: evaluationKey,
     purpose: 'final',
-    mode: 'one_time',
+    mode: cart.mode,
+    ...(cart.mode === 'subscription' ? { cadence: { schemaVersion: 1, kind: 'fixed_days' as const, days: cart.cadenceDays! } } : {}),
     lines: cart.lines.map(line => ({ sku: line.sku, quantity: line.quantity })),
     deliverySelector: deliverySelectionRef,
     paymentSelector: `${cfg.channelKey}:card`,
@@ -1201,6 +1303,8 @@ export async function executeUsExclusiveQuote(input: {
     starterRequest: requestIdentity,
     country,
     subdivisionCode: state,
+    atTime,
+    ...(derivedFactsBySku.size > 0 ? { derivedFactsBySku } : {}),
     offerContext,
   });
 }

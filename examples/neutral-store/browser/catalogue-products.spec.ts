@@ -358,7 +358,8 @@ for (const width of [320, 1280]) {
   });
 }
 
-test('published one_time purchase, admin reprice with buyer reconfirmation, and immutable historical order totals', async ({ browser }) => {
+test('published one_time purchase, admin reprice with buyer reconfirmation, and immutable historical order totals', async ({ browser }, testInfo) => {
+  test.skip(testInfo.project.name !== Object.keys(configurations)[0], 'M1 reprice proof is configuration-independent');
   const config = configurations[fixture.id]!;
   const base = fixture.baseURL;
   const locale = config.market.defaultLocale;

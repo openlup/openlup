@@ -66,7 +66,11 @@ export async function seedQuoteAuthority(config: StoreConfig, seed: ReturnType<t
     valid_from: seed.priceLists[0]!.valid_from, valid_to: null, promotion_engine_version: 'promotion-engine.v1',
     benefit_lane: 'product', benefit_kind: 'percentage', benefit_value_bps: 500, benefit_value_minor: null,
     v2_mirror_of: null, redemption_limit_global: null, redemption_limit_per_customer: null };
-  for (const [expected, active] of [[definition, offer.enabled], [bundle, true]] as const) {
+  const promotionsToSeed: Array<readonly [Record<string, unknown>, boolean]> = [
+    ...(config.purchase.taxBasis === 'tax_exclusive' && !offer.enabled ? [] : [[definition, offer.enabled] as const]),
+    [bundle, true] as const,
+  ];
+  for (const [expected, active] of promotionsToSeed) {
     await connection.query(`INSERT INTO public.commerce_promotion_definitions(promotion_id,definition,active)
       VALUES($1,$2,$3) ON CONFLICT (promotion_id) DO NOTHING`, [expected.id,expected,active]);
     const { rows } = await connection.query('SELECT definition,active FROM public.commerce_promotion_definitions WHERE promotion_id=$1 FOR SHARE', [expected.id]);
