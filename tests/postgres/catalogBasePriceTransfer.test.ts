@@ -31,6 +31,7 @@ beforeAll(async () => {
   const predecessor = JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8")) as Parameters<typeof withPlatformCatalog>[0];
   const boundary = /_catalog_price_readiness_v2\.sql$/u;
   const forward = predecessor.qualified.forward.find(unit => boundary.test(unit.file))!.file;
+  const replayBinding = predecessor.qualified.forward.find(unit => /_catalog_price_setup_replay_binding\.sql$/u.test(unit.file))!.file;
   for (const plan of [predecessor, predecessor.qualified, predecessor.qualifiedAdmin]) {
     const index = plan.forward.findIndex(unit => boundary.test(unit.file));
     expect(index).toBeGreaterThanOrEqual(0);
@@ -68,6 +69,7 @@ beforeAll(async () => {
       });
       const upgrade = await runner.apply();
       expect(upgrade.applied[0]).toBe(forward);
+      expect(upgrade.applied).toContain(replayBinding);
       expect(await runner.apply()).toEqual({ applied: [] });
       expect(await readPrice(source)).toEqual(replay);
       expect(await publicationReceipt(source)).toEqual(receipt);

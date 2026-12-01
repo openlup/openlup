@@ -104,6 +104,66 @@ it("validates both closed key sets and canonical bytes as the runtime login", as
   expect(await apply({ ...command, commandKey: "🙂".repeat(120) })).toMatchObject({ outcome: "committed" });
 });
 
+it("shares claim's exact v2 validation with the standalone replay entry", async () => {
+  const command = await seedSku();
+  const canonical = json(command), approval = randomUUID();
+  const fingerprintInvalid = { outcome: "validation_issue", reason: "command_fingerprint_invalid" };
+  const range = (path: string) => ({ outcome: "validation_issue", reason: "money_amount_out_of_range", path });
+  const compare = (text: string, fingerprint = hash(text)) => transaction(owner, async db => {
+    await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: actorId, role: "authenticated" })]);
+    await db.query("SAVEPOINT claim_probe");
+    const claim = await db.query("SELECT public.catalog_price_setup_claim($1,$2) AS result", [text, fingerprint]);
+    await db.query("ROLLBACK TO SAVEPOINT claim_probe");
+    const replay = await db.query("SELECT public.catalog_price_setup_apply_v2($1,$2,$3) AS result", [text, fingerprint, approval]);
+    return [claim.rows[0].result, replay.rows[0].result];
+  });
+  const malformed = [
+    { ...command, forbidden: 1 }, { ...command, expected: { ...command.expected, forbidden: 1 } },
+    { ...command, commandKey: "" }, { ...command, commandKey: "🙂".repeat(121) },
+    { ...command, commandKey: "\uFEFFkey" }, { ...command, variantId: "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA" },
+    { ...command, priceListId: 1 }, { ...command, mode: "subscription" }, { ...command, minQty: 2 },
+    { ...command, unitPriceMinor: 1.5 }, { ...command, expected: { ...command.expected, amountKind: null } },
+    { ...command, expected: { ...absent, unitPriceMinor: -1 } },
+  ];
+  for (const [text, expected] of [
+    ...malformed.map(value => [json(value), invalid] as const),
+    [" " + canonical, invalid], ["not-json", invalid],
+    [canonical.replace('"minQty":1', '"minQty":1.0'), invalid],
+    [canonical.replace('"minQty":1', '"minQty":1,"minQty":1'), invalid],
+    [canonical.replace('"unitPriceMinor":180', '"unitPriceMinor":1e309'), invalid],
+    [json({ ...command, unitPriceMinor: 0 }), range("unitPriceMinor")],
+    [json({ ...command, unitPriceMinor: 2147483648 }), range("unitPriceMinor")],
+    [json({ ...command, expected: { ...command.expected, unitPriceMinor: -1 } }), range("expected.unitPriceMinor")],
+    [json({ ...command, expected: { ...command.expected, unitPriceMinor: 2147483648 } }), range("expected.unitPriceMinor")],
+    [" " + json({ ...command, unitPriceMinor: 0 }), invalid],
+    ["1", fingerprintInvalid], [" ".repeat(4097), fingerprintInvalid],
+  ] as const) {
+    expect(await compare(text), text.slice(0, 100)).toEqual([expected, expected]);
+  }
+  for (const fingerprint of [hash(canonical).toUpperCase(), hash("other bytes")]) {
+    expect(await compare(canonical, fingerprint)).toEqual([fingerprintInvalid, fingerprintInvalid]);
+  }
+  for (const valid of [
+    { ...command, commandKey: "🧪".repeat(120), unitPriceMinor: 1, expected: absent },
+    { ...command, unitPriceMinor: 2147483647, expected: { ...command.expected, unitPriceMinor: 0 } },
+    { ...command, expected: { ...command.expected, unitPriceMinor: 2147483647 } },
+  ]) {
+    const text = json(valid);
+    expect(await compare(text)).toEqual([
+      { outcome: "claimed", canonicalCommand: text, fingerprint: hash(text) },
+      { outcome: "validation_issue", reason: "catalog_publication_price_issue_required" },
+    ]);
+  }
+  const overflow = canonical.replace('"unitPriceMinor":180', '"unitPriceMinor":1e131072');
+  await expect(compare(overflow)).rejects.toMatchObject({ code: "22003" });
+  await transaction(owner, async db => {
+    await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: actorId, role: "authenticated" })]);
+    expect((await db.query("SELECT public.catalog_price_setup_apply_v2($1,$2,$3) AS result", [overflow, hash(overflow), approval])).rows[0].result)
+      .toEqual(invalid);
+  });
+  expect(await receipts(command.commandKey)).toEqual([]);
+});
+
 it("refuses NOWAIT without a receipt, then commits and replays the same command", async () => {
   const command = await seedSku();
   await transaction(owner, async peer => {

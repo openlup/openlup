@@ -475,6 +475,17 @@ denied; the bounded routines derive the active human administrator from the
 verified session. Readiness only selects and hard-refuses unavailable native
 proof, including cohort membership and historical order protection.
 
+The standalone v2 replay branch checks the original UTF-8 bytes and the saved
+receipt before checking approval. At READ COMMITTED it takes the candidate
+advisory lock, then verifies the latest approval, its receipt and the matching
+operation in the immutable draft. Replay uses the original result before
+consulting live catalogue or price state.
+
+The private price-assessment packet uses the publication recorder in a
+REPEATABLE READ READ ONLY transaction. The recorder delegates to the owner
+assessor only when both price capabilities are effective. The replay-binding
+forward ships with both EXECUTE grants closed.
+
 The writer preserves the existing ordinary-reason aggregation defect. A reason
 already present before a write does not block another occurrence of that reason;
 hard evidence failures are exceptions and cannot be bypassed this way. See the

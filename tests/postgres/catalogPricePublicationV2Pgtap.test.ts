@@ -16,8 +16,11 @@ const listForward = /_catalog_price_list_basis_select\.sql$/u;
 const recorderForward = /_catalog_price_publication_recorder_v2\.sql$/u;
 const coreModesForward = /_catalog_price_core_sku_modes_v2\.sql$/u;
 const readinessForward = /_catalog_price_readiness_v2\.sql$/u;
+const replayBindingForward = /_catalog_price_setup_replay_binding\.sql$/u;
 const basisGate = "public.catalog_price_basis_gate(text)";
 const validator = "public.catalog_price_setup_v2_command_valid(jsonb)";
+const replayValidator = "public.catalog_price_setup_validate_v2(jsonb,text)";
+const claim = "public.catalog_price_setup_claim(text,text)";
 const apply = "public.catalog_price_setup_apply(text,text)";
 const applyV2 = "public.catalog_price_setup_apply_v2(text,text,uuid)";
 const lockedV2 = "public.catalog_publication_lock_effective_base_price_v2(uuid,uuid,uuid)";
@@ -419,7 +422,8 @@ async function seedStandaloneCorePrice(owner: Pool, { data, priceListId, entryId
 const recordPricePublication = "SELECT public.catalog_publication_record_command($1) AS bytes";
 
 async function prepareInheritedPricePublication(owner: Pool, publication: Awaited<ReturnType<typeof seedStandaloneCorePrice>>,
-  operation: ReturnType<typeof standaloneCorePrice>["edit"]) {
+  operation: ReturnType<typeof standaloneCorePrice>["edit"],
+  { operations = [operation], enclosing = {} }: { operations?: typeof operation[]; enclosing?: { id?: string; productId?: string } } = {}) {
   return transaction(owner, async db => {
     const { product, skus } = publication.publish;
     const { draftId, revision } = product.source;
@@ -428,8 +432,9 @@ async function prepareInheritedPricePublication(owner: Pool, publication: Awaite
     payload.publication = { kind: "release", operations: [], evidence: { priceContext: {
       priceListId: operation.priceListId, regionCode: "ZZ", currency: "XXX", amountBasis: "tax_inclusive", tax: null,
     } } };
-    payload.skus[0].priceOperations = [operation];
-    const source = { draftId, revision: revision + 1, commandKey: randomUUID(), fingerprint: hash(json(payload)) };
+    Object.assign(payload.skus[0], enclosing, { priceOperations: operations });
+    const { rows: [{ next }] } = await db.query("SELECT revision+1 AS next FROM public.catalog_draft_heads WHERE draft_id=$1", [draftId]);
+    const source = { draftId, revision: next, commandKey: randomUUID(), fingerprint: hash(json(payload)) };
     await db.query("UPDATE public.catalog_draft_heads SET revision=$2 WHERE draft_id=$1", [draftId, source.revision]);
     await db.query(`INSERT INTO public.catalog_draft_revisions(draft_id,revision,product_id,status,payload,command_key,fingerprint,actor_id)
       VALUES($1,$2,$3,'open',$4,$5,$6,$7)`, [draftId, source.revision, product.id, payload, source.commandKey, source.fingerprint, actorId]);
@@ -471,6 +476,225 @@ async function pricePublicationEffects(db: Pool | PoolClient, { data }: ReturnTy
     (SELECT to_jsonb(h) FROM public.catalog_publication_heads h WHERE product_id=$2),
     (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM public.outbox_events o WHERE aggregate_id=$2))::text AS bytes`, [data.skuId, data.productId])).rows[0].bytes as string;
 }
+
+const isolationRefusal = {
+  code: "22023", message: "catalog_publication_isolation_unsupported", detail: "isolation",
+  hint: "Restart Prepare in REPEATABLE READ READ ONLY or the locked operation in READ COMMITTED READ WRITE.",
+};
+const unknownAction = { code: "22023", message: "catalog_publication_candidate_invalid" };
+const humanRequired = { code: "42501", message: "catalog_price_setup_operator_required" };
+const issueRequired = '{"reason": "catalog_publication_price_issue_required", "outcome": "validation_issue"}';
+const standaloneReplaySql = "SELECT public.catalog_price_setup_apply_v2($1,$2,$3)::text AS bytes";
+const assessmentSql = "SELECT public.catalog_publication_assess_prices_v2($1) AS bytes";
+async function publicationSession(db: PoolClient, human = true) {
+  await db.query("SET LOCAL SESSION AUTHORIZATION openlup_catalog_publication");
+  if (human) await db.query("SELECT set_config('request.jwt.claims',$1,true)", [actorClaims()]);
+}
+
+it("binds completed standalone replay to the latest approval and one exact saved operation", async () => {
+  await withPriceUpgrade("bootstrap", replayBindingForward, "bound-price-replay", async ({ owner }, _fresh, upgrade) => {
+    const subject = standaloneCorePrice(), operation = { ...subject.edit, unitPriceMinor: 120 };
+    const publication = await seedStandaloneCorePrice(owner, subject);
+    const draft = await prepareInheritedPricePublication(owner, publication, operation);
+    const approvalId = draft.publish.approvalId as string;
+    const replay = async (db: PoolClient, id: string | null, command: typeof operation | string = operation) => {
+      const text = typeof command === "string" ? command : json(command);
+      return (await db.query<{ bytes: string }>(standaloneReplaySql, [text, hash(text), id])).rows[0]!.bytes;
+    };
+    const asPublisher = (id: string | null, command: typeof operation | string = operation) => transaction(owner, async db => {
+      await publicationSession(db);
+      return replay(db, id, command);
+    });
+    const bytes = json(operation);
+    const outOfRange = { ...operation, unitPriceMinor: 2147483648 };
+    const released = await transaction(owner, async db => {
+      await db.query(pairedGrants());
+      await db.query("SELECT set_config('request.jwt.claims',$1,true)", [actorClaims()]);
+      const { rows: [{ result }] } = await db.query("SELECT public.catalog_price_setup_apply($1,$2) AS result", [bytes, hash(bytes)]);
+      expect(result).toMatchObject({ outcome: "committed", receipt: { current: { unitPriceMinor: 120 } } });
+      await db.query("SET LOCAL SESSION AUTHORIZATION openlup_catalog_publication");
+      const old = await replay(db, null);
+      expect(JSON.parse(old)).toEqual({ ...result, outcome: "replayed" });
+      expect(await replay(db, publication.publish.approvalId)).toBe(old);
+      expect(JSON.parse(await replay(db, approvalId, " " + bytes))).toEqual({ outcome: "conflict", reason: "command_key_reused" });
+      expect(await replay(db, approvalId, outOfRange)).toBe(refusal);
+      await db.query("RESET SESSION AUTHORIZATION");
+      await db.query(`REVOKE EXECUTE ON FUNCTION ${applyV2}, ${lockedV2} FROM openlup_catalog_publication`);
+      return old;
+    });
+
+    await upgrade();
+    await owner.query(pairedGrants());
+    const intact = () => pricePublicationEffects(owner, subject);
+    const original = await intact();
+    expect(await asPublisher(approvalId)).toBe(released);
+    expect(await asPublisher(approvalId, " " + bytes)).toBe(refusal);
+    expect(JSON.parse(await asPublisher(approvalId, outOfRange))).toEqual({
+      outcome: "validation_issue", reason: "money_amount_out_of_range", path: "unitPriceMinor",
+    });
+    for (const id of [null, randomUUID(), publication.publish.approvalId]) expect(await asPublisher(id)).toBe(issueRequired);
+    expect(await asPublisher(approvalId, { ...operation, commandKey: randomUUID() })).toBe(issueRequired);
+    const collision = { ...operation, unitPriceMinor: 121 };
+    expect(JSON.parse(await asPublisher(null, collision))).toEqual({ outcome: "conflict", reason: "command_key_reused" });
+    await expect(transaction(owner, async db => {
+      await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      await publicationSession(db);
+      return replay(db, approvalId);
+    })).rejects.toMatchObject(isolationRefusal);
+    await expect(transaction(owner, async db => {
+      await publicationSession(db, false);
+      return db.query(standaloneReplaySql, ["1", "invalid", null]);
+    })).rejects.toMatchObject(humanRequired);
+    await transaction(owner, async db => {
+      const observe = async () => {
+        await db.query("SAVEPOINT replay_role");
+        await publicationSession(db);
+        const refusal = JSON.parse(await replay(db, null));
+        expect(JSON.parse(await replay(db, null, collision))).toEqual({ outcome: "conflict", reason: "command_key_reused" });
+        await db.query("ROLLBACK TO SAVEPOINT replay_role; RELEASE SAVEPOINT replay_role");
+        return refusal;
+      };
+      await db.query("SAVEPOINT receipt_before");
+      await db.query(`UPDATE public.catalog_price_setup_receipts SET metadata=jsonb_set(metadata,'{actorId}',to_jsonb($2::text))
+        WHERE idempotency_key=$1`, [operation.commandKey, randomUUID()]);
+      expect(await observe()).toEqual({ outcome: "unauthorized", reason: "operator_mismatch" });
+      await db.query(`UPDATE public.catalog_price_setup_receipts SET status='in_progress',response_payload=NULL
+        WHERE idempotency_key=$1`, [operation.commandKey]);
+      expect(await observe()).toEqual({ outcome: "conflict", reason: "command_in_progress" });
+      await db.query("ROLLBACK TO SAVEPOINT receipt_before");
+    });
+    expect(await intact()).toBe(original);
+
+    // Both the live price and the live head can move independently of the sealed source.
+    await transaction(owner, async db => {
+      await db.query("SAVEPOINT live_drift");
+      await db.query("UPDATE public.price_entries SET unit_price_minor=777 WHERE variant_id=$1 AND active", [operation.variantId]);
+      await db.query("DELETE FROM public.catalog_publication_heads WHERE product_id=$1", [draft.publish.productId]);
+      await publicationSession(db);
+      expect(await replay(db, approvalId)).toBe(released);
+      await db.query("ROLLBACK TO SAVEPOINT live_drift");
+    });
+    await transaction(owner, async peer => {
+      await peer.query("LOCK TABLE public.price_entries, public.price_lists, public.catalog_publication_heads IN ACCESS EXCLUSIVE MODE");
+      await transaction(owner, async db => {
+        await db.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ ONLY");
+        await db.query("SET LOCAL lock_timeout='500ms'");
+        await publicationSession(db);
+        expect(await replay(db, approvalId)).toBe(released);
+      });
+    });
+
+    for (const options of [{ operations: [collision] }, { operations: [operation, operation] },
+      { enclosing: { id: randomUUID() } }, { enclosing: { productId: randomUUID() } }]) {
+      const other = await prepareInheritedPricePublication(owner, publication, operation, options);
+      expect(await asPublisher(other.publish.approvalId)).toBe(issueRequired);
+    }
+    expect(await asPublisher(approvalId)).toBe(released);
+    const decide = async (db: PoolClient, action: "approve" | "revoke") => {
+      const commandKey = randomUUID();
+      const { productId, candidateRef, candidateDigest, postState } = draft.assessment;
+      await db.query("SELECT set_config('request.jwt.claims',$1,true)", [actorClaims()]);
+      await db.query(recordPricePublication, [{ action, productId, candidateRef, candidateDigest, commandKey, reason: null,
+        ...(action === "approve" ? { postStateText: postState.canonicalText, postStateDigest: postState.digest } : {}) }]);
+      return (await db.query<{ id: string }>("SELECT id FROM public.catalog_publication_decisions WHERE command_key=$1", [commandKey])).rows[0]!.id;
+    };
+    await transaction(owner, db => decide(db, "revoke"));
+    const latest = await transaction(owner, db => decide(db, "approve"));
+    expect(await asPublisher(approvalId)).toBe(issueRequired);
+    expect(await asPublisher(latest)).toBe(released);
+    const effectsBeforeIntegrityFault = await intact();
+    for (const [sql, value, reason] of [
+      ["UPDATE public.catalog_operator_receipts SET result='{}' WHERE command_key=(SELECT command_key FROM public.catalog_publication_decisions WHERE id=$1)",
+        latest, "catalog_publication_receipt_invalid"],
+      ["UPDATE public.catalog_draft_revisions SET payload=jsonb_set(payload,'{skus}','[]') WHERE (draft_id,revision)=($1::uuid,2)",
+        subject.data.draftId, "catalog_publication_candidate_invalid"],
+    ] as const) {
+      await expect(transaction(owner, async db => {
+        await db.query("SET LOCAL session_replication_role=replica");
+        await db.query(sql, [value]);
+        await db.query("SET LOCAL session_replication_role=origin");
+        await publicationSession(db);
+        return replay(db, latest);
+      })).rejects.toMatchObject({ code: "23514", message: reason, constraint: reason });
+    }
+    expect(await intact()).toBe(effectsBeforeIntegrityFault);
+
+    // This approval has a completed price receipt and no issued publication.
+    expect((await owner.query("SELECT id FROM public.catalog_publications WHERE approval_id=$1", [latest])).rows).toEqual([]);
+    await transaction(owner, async db => {
+      const { rows: [{ pid }] } = await db.query("SELECT pg_backend_pid() AS pid");
+      await db.query("SET LOCAL statement_timeout='10s'");
+      await publicationSession(db);
+      let pending: Promise<string> | undefined;
+      const revoked = await transaction(owner, async peer => {
+        const id = await decide(peer, "revoke");
+        pending = replay(db, latest);
+        void pending.catch(() => undefined);
+        for (let attempt = 0; attempt < 300; attempt++) {
+          if ((await peer.query("SELECT pg_backend_pid()=ANY(pg_blocking_pids($1)) AS waiting", [pid])).rows[0].waiting) return id;
+          await peer.query("SELECT pg_sleep(0.01)");
+        }
+        throw new Error("The replay did not wait on the candidate fence");
+      });
+      expect(await pending).toBe(issueRequired);
+      expect(await replay(db, revoked)).toBe(issueRequired);
+    });
+    expect(await asPublisher(latest)).toBe(issueRequired);
+    const afterRevoke = JSON.parse(await intact());
+    const beforeRevoke = JSON.parse(effectsBeforeIntegrityFault);
+    expect(afterRevoke[2]).toHaveLength(beforeRevoke[2].length + 1);
+    expect(afterRevoke[2]).toEqual(expect.arrayContaining(beforeRevoke[2]));
+    expect(afterRevoke.filter((_row: unknown, index: number) => index !== 2))
+      .toEqual(beforeRevoke.filter((_row: unknown, index: number) => index !== 2));
+  });
+}, postgresSetupTimeoutMs);
+
+it("dispatches the installed assessor through the recorder only with both grants and the read-only snapshot", async () => {
+  await withPriceUpgrade("bootstrap", replayBindingForward, "price-assessment-dispatch", async (main, candidate) => {
+    const subject = standaloneCorePrice();
+    for (const { owner } of [main, candidate]) {
+      const publication = await seedStandaloneCorePrice(owner, subject, { withPolicy: false });
+      const { assessment: packet } = await prepareInheritedPricePublication(owner, publication, { ...subject.edit, unitPriceMinor: 120 });
+      const call = (mode = "REPEATABLE READ READ ONLY", human = true, input: unknown = packet, direct = false) => transaction(owner, async db => {
+        await db.query(`SET TRANSACTION ISOLATION LEVEL ${mode}`);
+        if (direct) await db.query("SELECT set_config('request.jwt.claims',$1,true)", [actorClaims()]);
+        else await publicationSession(db, human);
+        const { rows: [{ bytes }] } = await db.query(direct ? assessmentSql : recordPricePublication, [input]);
+        expect((await db.query(`SELECT mode FROM pg_locks WHERE pid=pg_backend_pid()
+          AND (locktype IN ('advisory','tuple') OR (locktype='relation' AND mode<>'AccessShareLock'))`)).rows).toEqual([]);
+        return bytes as string;
+      });
+      const original = await pricePublicationEffects(owner, subject);
+      await expect(call()).rejects.toMatchObject(unknownAction);
+      for (const signature of [applyV2, lockedV2]) {
+        await owner.query(`GRANT EXECUTE ON FUNCTION ${signature} TO openlup_catalog_publication`);
+        await expect(call()).rejects.toMatchObject(unknownAction);
+        await owner.query(`REVOKE EXECUTE ON FUNCTION ${signature} FROM openlup_catalog_publication`);
+      }
+      await owner.query(pairedGrants());
+      if (owner === main.owner) {
+        await expect(call()).rejects.toMatchObject(unknownAction);
+      } else {
+        for (const mode of ["READ COMMITTED READ ONLY", "READ COMMITTED READ WRITE", "REPEATABLE READ READ WRITE", "SERIALIZABLE READ ONLY"]) {
+          await expect(call(mode)).rejects.toMatchObject(isolationRefusal);
+        }
+        await expect(call(undefined, false)).rejects.toMatchObject(humanRequired);
+        await expect(call(undefined, true, { ...packet, productId: "invalid" })).rejects.toMatchObject({ code: "22P02" });
+        await expect(call(undefined, true, { ...packet, extra: true })).rejects.toMatchObject(unknownAction);
+        const blocked = await call();
+        expect(blocked).toBe(await call(undefined, true, packet, true));
+        expect(JSON.parse(blocked)).toMatchObject({ outcome: "blocked-input", reason: "catalog_publication_sku_price_not_ready" });
+        expect(JSON.parse(blocked)).not.toHaveProperty("postStateDigest");
+        await insertSubscriptionPolicy(owner, subject.priceListId, 10);
+        const passed = await call();
+        expect(passed).toBe(await call(undefined, true, packet, true));
+        expect(JSON.parse(passed)).toEqual({ outcome: "pass", postStateDigest: packet.postState.digest,
+          targets: [{ skuId: subject.data.skuId, previous: subject.edit.expected, reason: null }] });
+      }
+      expect(await pricePublicationEffects(owner, subject)).toBe(original);
+    }
+  });
+}, postgresSetupTimeoutMs);
 
 it("keeps a standalone core SKU ready at a later instant after an advisory wait", async () => {
   await withPriceUpgrade("bootstrap", coreModesForward, "later-price-readiness", async (prior, candidate) => {
@@ -530,8 +754,13 @@ it("keeps a standalone core SKU ready at a later instant after an advisory wait"
   });
 }, postgresSetupTimeoutMs);
 
-it("keeps released price and readiness responses byte-identical with the paired grants closed", async () => {
-  await withPriceUpgrade("bootstrap", coreModesForward, "shipped-core-price", async (store, _fresh, upgrade) => {
+it.each([
+  { name: "core SKU modes", boundary: coreModesForward, priorReason: null, nextReason: "catalog_publication_sku_price_not_ready" },
+  { name: "replay binding", boundary: replayBindingForward, priorReason: "catalog_publication_sku_price_not_ready",
+    nextReason: "catalog_publication_sku_price_not_ready" },
+])("keeps released price and readiness responses byte-identical across $name with the paired grants closed",
+  async ({ boundary, priorReason, nextReason }) => {
+  await withPriceUpgrade("bootstrap", boundary, "shipped-core-price", async (store, fresh, upgrade) => {
     const { owner, runtime, installation } = store;
     if (installation.generation !== "qualified-v2") throw new Error("Expected the qualified runtime login");
     const subject = standaloneCorePrice();
@@ -639,11 +868,13 @@ it("keeps released price and readiness responses byte-identical with the paired 
         expect(await pricePublicationEffects(owner, subject)).toBe(before);
         return result;
       };
-      expect(await decisionReason()).toBeNull();
+      expect(await decisionReason()).toBe(priorReason);
       const original = await probe();
       const originalFreshRefusal = await freshV2Refusal();
+      const signatures = [claim, applyV2, recorder, lockedV2, assessment];
+      const attributes = await routineAttributes(owner, signatures);
       // One simple-query message gives both aggregate calls the same statement timestamp.
-      const forward = current().forward.find(unit => coreModesForward.test(unit.file))!;
+      const forward = current().forward.find(unit => boundary.test(unit.file))!;
       await transaction(owner, async db => {
         await db.query("SAVEPOINT aggregate_upgrade");
         const aggregate = `SET LOCAL SESSION AUTHORIZATION openlup_catalog_publication;
@@ -660,8 +891,22 @@ ${aggregate}`);
       });
 
       await upgrade();
-      expect(await decisionReason()).toBe("catalog_publication_sku_price_not_ready");
-      expect(await probe()).toEqual(original);
+      if (boundary === replayBindingForward) {
+        expect(prefix(boundary).qualified.forward.some(unit => readinessForward.test(unit.file))).toBe(true);
+        await installPublicationActors(fresh.owner);
+        await assertDormant(fresh);
+        for (const installed of [store, fresh]) {
+          expect(await routineAttributes(installed.owner, signatures)).toEqual(attributes);
+          expect(await routineAttributes(installed.owner, [replayValidator])).toEqual([{
+            name: replayValidator, owner: attributes[0].owner, definer: false, settings: ["search_path=pg_catalog, pg_temp"],
+            volatility: "s", acl: attributes[0].acl,
+          }]);
+          const ledger = await installed.owner.query("SELECT sha256 FROM ONLY public.platform_schema_migrations WHERE catalog_path=$1", [forward.file]);
+          expect(ledger.rows).toEqual([{ sha256: forward.sha256 }]);
+        }
+      }
+      expect(await decisionReason()).toBe(nextReason);
+      expect(Object.entries(await probe())).toEqual(Object.entries(original));
       expect(await freshV2Refusal()).toBe(originalFreshRefusal);
       expect(await applyFreshV1(json({ ...JSON.parse(v1), commandKey: "fresh-released-core-price", unitPriceMinor: 170,
         expected: { entryId: operation.expected.entryId, unitPriceMinor: 160 } })))
@@ -1213,15 +1458,15 @@ it.each(["legacy", "admin-managed", "bootstrap"] as const)("keeps the core SKU d
 
 it("revokes browser default EXECUTE on the installed private price routines", async () => {
   const store = await installAccountMutations("bootstrap", false, "price-recorder-acl", undefined, undefined, { isolatedCluster: true });
-  const signatures = privateRoutines;
+  const signatures = [...privateRoutines, replayValidator];
   try {
-    const forward = current().forward.find(unit => recorderForward.test(unit.file))!;
+    const forwards = current().forward.filter(unit => [recorderForward, replayBindingForward].some(boundary => boundary.test(unit.file)));
     const db = await store.owner.connect();
     try {
       await db.query("BEGIN");
       await db.query(`DROP FUNCTION ${signatures.join(", ")};
         ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role;`);
-      await db.query(readFileSync(forward.file, "utf8"));
+      for (const forward of forwards) await db.query(readFileSync(forward.file, "utf8"));
       expect((await db.query(`SELECT role, signature FROM unnest($1::text[]) r(role)
         CROSS JOIN unnest($2::text[]) f(signature)
         WHERE has_function_privilege(role,signature::regprocedure,'EXECUTE')`,
@@ -1242,7 +1487,7 @@ it("finds no native v2 writer or gate on the managed rail", async () => {
         await db.query(readFileSync(`supabase/migrations/${file}`, "utf8").replace(/^\\(?:un)?restrict .*$/gmu,""));
       }
       expect(await routineAttributes(owner,
-        [apply, applyV2, ...privateRoutines, targetVerdict, recorder, basisGate, validator, preview, activation, snapshot, prices])).toEqual([]);
+        [apply, applyV2, ...privateRoutines, targetVerdict, recorder, basisGate, validator, replayValidator, preview, activation, snapshot, prices])).toEqual([]);
       expect((await db.query("SELECT to_regclass('public.catalog_price_setup_receipts') AS receipts")).rows).toEqual([{ receipts: null }]);
     } finally { db.release(); }
   } finally { await closePostgres(managed, owner); }

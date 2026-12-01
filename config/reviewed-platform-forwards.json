@@ -10688,6 +10688,36 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "catalog-price-setup-replay-binding",
+        "path": "db/platform/migrations/20261129160025_catalog_price_setup_replay_binding.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_price_setup_claim(text,text)",
+            "beforeSha256": "df8526c1caee30c8d0397c77e11a5230b286f2574595c53b4634409f2acd60eb",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.catalog_price_setup_apply_v2(text,text,uuid)",
+            "beforeSha256": "caa4865380a434ed529480a40e04e76f77573a7c7b055700f14d531360cf5124",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.catalog_publication_record_command(jsonb)",
+            "beforeSha256": "e5cdb27f21eb4568338a39a4d02a31ce33d4b0d8b7b631e727f5e94ffba697f1",
+            "searchPath": "pg_catalog, public, pg_temp",
+            "qualifiedSecurityDefiner": true
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.catalog_price_setup_validate_v2(jsonb,text)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -15781,6 +15811,32 @@
           "signature": "public.subscription_destination_v2_read(jsonb,uuid,jsonb,uuid,jsonb,boolean)",
           "beforeSha256": "d379bfca104a12e4612b842df79ddd66f094934c5ebcdee7773bc123d371ee1e",
           "afterSha256": "6ab274d1c02d8c7e2da9646f04779446cee0c946108ced015da989dd90d1dd90"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261129160025_catalog_price_setup_replay_binding.sql",
+      "sha256": "cfc1955b83943368d90a90a03e37851964219c6df8114f79191dd653bdfefcd6",
+      "functions": [
+        {
+          "signature": "public.catalog_price_setup_claim(text,text)",
+          "beforeSha256": "df8526c1caee30c8d0397c77e11a5230b286f2574595c53b4634409f2acd60eb",
+          "afterSha256": "9c5d28c64dc9facf2284d8adf3d3fb595b6a341fb510126a7de3c746eba1a548"
+        },
+        {
+          "signature": "public.catalog_price_setup_apply_v2(text,text,uuid)",
+          "beforeSha256": "caa4865380a434ed529480a40e04e76f77573a7c7b055700f14d531360cf5124",
+          "afterSha256": "10bed01d81dba777739e5e505388e78460f7b4db9fb2c333b13086a080d47cad"
+        },
+        {
+          "signature": "public.catalog_publication_record_command(jsonb)",
+          "beforeSha256": "e5cdb27f21eb4568338a39a4d02a31ce33d4b0d8b7b631e727f5e94ffba697f1",
+          "afterSha256": "e7ea9831b7d0cfd3e209f366caf72ba159aee3591e6492cbb8bf492e5b1d97b5"
+        },
+        {
+          "signature": "public.catalog_price_setup_validate_v2(jsonb,text)",
+          "beforeSha256": null,
+          "afterSha256": "7cf177ae0b866f1709b06837eb1b47ddd9481b3bd517ae74fde393ad929a2e7a"
         }
       ]
     }
