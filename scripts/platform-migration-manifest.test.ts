@@ -25,6 +25,7 @@ import {
   type PlatformMigrationManifest,
   type PlatformMigrationPlan,
 } from "./platform-migration-manifest.js";
+import { UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST } from "./migrations/types.ts";
 
 const raw = JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8")) as PlatformMigrationManifest;
 const current = raw;
@@ -510,5 +511,46 @@ describe("canonical manifest metadata without SQL files", () => {
     expect(evaluatePlatformMigrationManifest({ manifest, migrations: issuedMigrations })).toEqual([
       `platform migration manifest: SHA-256 mismatch for ${QUALIFIED_RUNTIME_COMPLETION_FILE}`,
     ]);
+  });
+});
+
+describe("self-expiring post-1.4.0 migration removal allowlist", () => {
+  it("permits removing only the closed 9 unpublished post-1.4.0 paths, stays inert afterwards, and refuses any other removal or edit", () => {
+    if (current.schemaVersion !== 3) throw new Error("expected schema 3 manifest");
+    expect(UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.size).toBe(9);
+    const pruned = structuredClone(current);
+    const filter = (entries: typeof pruned.forward) => entries.filter(({ file }) => !UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.has(file));
+    pruned.forward = filter(pruned.forward);
+    pruned.qualified.forward = filter(pruned.qualified.forward);
+    pruned.qualifiedAdmin.forward = filter(pruned.qualifiedAdmin.forward);
+    pruned.objectInventorySha256 = "1".repeat(64);
+    pruned.qualified.objectInventorySha256 = "2".repeat(64);
+    pruned.qualifiedAdmin.objectInventorySha256 = "3".repeat(64);
+
+    // Removing the closed 9 unpublished post-1.4.0 paths passes cleanly.
+    expect(evaluatePlatformMigrationManifestHistory(current, pruned, [])).toEqual([]);
+
+    // Once removed, the allowlist is inert: changing an inventory without an added forward fails.
+    const postPruneInventoryEdit = structuredClone(pruned);
+    postPruneInventoryEdit.objectInventorySha256 = "4".repeat(64);
+    expect(evaluatePlatformMigrationManifestHistory(pruned, postPruneInventoryEdit, []))
+      .toEqual(expect.arrayContaining([expect.stringContaining("legacy object inventory cannot change")]));
+
+    // Editing an allowlisted entry without removing it is refused.
+    const editedAllowlisted = structuredClone(current);
+    const firstAllowlisted = [...UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST][0]!;
+    editedAllowlisted.forward.find(({ file }) => file === firstAllowlisted)!.sha256 = "0".repeat(64);
+    expect(evaluatePlatformMigrationManifestHistory(current, editedAllowlisted, []))
+      .toEqual(expect.arrayContaining([expect.stringContaining("preserve the previous prefix")]));
+
+    // Removing any non-allowlisted migration (even alongside the 9 allowlisted ones) is refused.
+    const removedOther = structuredClone(pruned);
+    const nonAllowlisted = "db/platform/migrations/20261129160006_catalog_price_core_sku_modes_v2.sql";
+    expect(UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.has(nonAllowlisted)).toBe(false);
+    removedOther.forward = removedOther.forward.filter(({ file }) => file !== nonAllowlisted);
+    removedOther.qualified.forward = removedOther.qualified.forward.filter(({ file }) => file !== nonAllowlisted);
+    removedOther.qualifiedAdmin.forward = removedOther.qualifiedAdmin.forward.filter(({ file }) => file !== nonAllowlisted);
+    expect(evaluatePlatformMigrationManifestHistory(current, removedOther, []))
+      .toEqual(expect.arrayContaining([expect.stringContaining("preserve the previous prefix")]));
   });
 });

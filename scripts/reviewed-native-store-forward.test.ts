@@ -3,13 +3,15 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync,
 import { dirname, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { PLATFORM_BASELINE_FILE, readPlatformMigrationManifest, type PlatformMigrationManifest } from "./platform-migration-manifest.ts";
+import { UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST, UNPUBLISHED_POST_1_4_SLOT_REMOVAL_ALLOWLIST } from "./migrations/types.ts";
 import { assertAdmittedPlatformForward, evaluateMigrationLockSafety } from "./oss-source-release-contract.ts";
 import { waitNativeAdmission } from "./agent-review-queue.mjs";
 import { captureCommittedReviewCandidate, git as reviewGit } from "./agent-review-session.mjs";
 import { prepareCandidate, receiptSummary, recordReport, RECEIPT_MARKER } from "./agent-review-decide.mjs";
 import { definitionPath, definitionPin, definitionSlot, definitionSql, grantPath, grantSlot, grantSql, NATIVE_STORE_GUARD_CATALOGS } from "../tests/helpers/issuedPlatformCatalog.ts";
 import { nativeStoreRevokePublicMessages } from "./reviewed-platform-forward.ts";
-import { catalogOriginBindings, catalogOriginCensus, catalogOriginCutoverPath, catalogOriginGuard, catalogOriginLock, catalogOriginLockTimeout } from "./migrations/native-store-admission.ts";
+import { assertNativeStoreClassTransition, catalogOriginBindings, catalogOriginCensus, catalogOriginCutoverPath, catalogOriginGuard, catalogOriginLock, catalogOriginLockTimeout } from "./migrations/native-store-admission.ts";
+import { keepsApprovalOrder } from "./migrations/registry.ts";
 import { assertAppendOnlyPostgresSuiteClosures, PG_SUITE_CLOSURES_PATH, renderCheckoutOwnerGrant, renderNativeStoreSettingsOwnerWindow, NATIVE_SUCCESSOR_TABLE_SQL, NATIVE_CATALOG_CONTROLS, isNativeStoreMigrationPath, assertCoLocatedForwardApproval, assertNativeStoreForward, assertReviewedPlatformForward, assertSecurityDefinerSearchPath, assertUnchangedForwardApproval, checkConstraintSha256, expectedReplacedFunctionAttrs, nativeStoreFunctionDefinitions, nativeStoreAddedForeignKeys, reviewedFunctionDefinitions, renderQualifiedSecurityDefiner, qualifiedCatalogueStorageSelectSql, sqlStatements, isExpandOnlyPlatformForward, changedForwardApprovals, readReviewedForwardRegistry, sqlSha256, type NativeStoreForwardClass, type NativeStoreSlot, type ReviewedForwardRegistry } from "./reviewed-platform-forward.ts";
 
 it("keeps dormant publication pricing out of package and host code", () => {
@@ -4138,5 +4140,81 @@ describe("PostgreSQL suite closures SQL guard", () => {
       expect(() => assertAppendOnlyPostgresSuiteClosures(folder, base, head)).toThrow("reviewed replacement requires a regular file");
       expect(() => assertCoLocatedForwardApproval(folder, base, head)).toThrow("reviewed replacement requires a regular file");
     });
+  });
+});
+
+describe("self-expiring post-1.4.0 native-store removal allowlist and keepsApprovalOrder filter", () => {
+  it("allows removing only the 9 unpublished post-1.4.0 forwards and slot #1378, and refuses any other removal or edit", () => {
+    const raw = readFileSync("config/reviewed-platform-forwards.json");
+    const before = readReviewedForwardRegistry(raw);
+    expect(UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.size).toBe(9);
+    expect(UNPUBLISHED_POST_1_4_SLOT_REMOVAL_ALLOWLIST.size).toBe(10);
+    expect(UNPUBLISHED_POST_1_4_SLOT_REMOVAL_ALLOWLIST.has(catalogOriginCutoverPath)).toBe(true);
+
+    const pruned = structuredClone(before);
+    pruned.nativeStoreForwardClass!.slots = pruned.nativeStoreForwardClass!.slots.filter(
+      slot => !UNPUBLISHED_POST_1_4_SLOT_REMOVAL_ALLOWLIST.has(slot.path),
+    );
+    pruned.nativeStoreForwards = pruned.nativeStoreForwards!.filter(
+      pin => !UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.has(pin.path),
+    );
+    const encode = (registry: ReviewedForwardRegistry) => Buffer.from(JSON.stringify(registry));
+
+    expect(() => assertNativeStoreClassTransition(before, pruned)).not.toThrow();
+    expect(changedForwardApprovals(raw, encode(pruned))).toEqual([]);
+
+    // Removing any other slot/forward is still refused.
+    const nonAllowlisted = "db/platform/migrations/20261129160006_catalog_price_core_sku_modes_v2.sql";
+    const badRemoval = structuredClone(pruned);
+    badRemoval.nativeStoreForwardClass!.slots = badRemoval.nativeStoreForwardClass!.slots.filter(slot => slot.path !== nonAllowlisted);
+    badRemoval.nativeStoreForwards = badRemoval.nativeStoreForwards!.filter(pin => pin.path !== nonAllowlisted);
+    expect(() => assertNativeStoreClassTransition(before, badRemoval)).toThrow("reviewed native store sealed slot prefix is immutable and cannot be unsealed");
+    expect(() => changedForwardApprovals(raw, encode(badRemoval))).toThrow("reviewed native store sealed slot prefix is immutable and cannot be unsealed");
+
+    // Once pruned, removing another entry from the pruned registry is still refused (self-expiring).
+    expect(() => assertNativeStoreClassTransition(pruned, badRemoval)).toThrow("reviewed native store sealed slot prefix is immutable and cannot be unsealed");
+
+    // Editing an allowlisted forward without removing it is still refused.
+    const sampleAllowlisted = [...UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST][0]!;
+    const editedAllowlisted = structuredClone(before);
+    editedAllowlisted.nativeStoreForwards!.find(pin => pin.path === sampleAllowlisted)!.sha256 = "0".repeat(64);
+    expect(() => assertNativeStoreClassTransition(before, editedAllowlisted)).toThrow("reviewed native store issued bindings and slots are immutable");
+  });
+
+  it("keepsApprovalOrder ignores disappearance of the 9 allowlisted post-1.4.0 paths while refusing any other removal or reorder", () => {
+    const raw = readFileSync("config/reviewed-platform-forwards.json");
+    const before = readReviewedForwardRegistry(raw);
+    const beforeForwards = before.nativeStoreForwards!;
+    const afterForwards = beforeForwards.filter(pin => !UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.has(pin.path));
+    const issued = new Set(beforeForwards.map(pin => pin.path));
+
+    for (const keptPath of [
+      "db/platform/migrations/20261129160006_catalog_price_core_sku_modes_v2.sql",
+      "db/platform/migrations/20261129160015_catalog_publication_tax_assignments.sql",
+      "db/platform/migrations/20261129160024_subscription_destination_read_contention.sql",
+    ]) {
+      expect(keepsApprovalOrder(beforeForwards, afterForwards, issued, keptPath)).toBe(true);
+    }
+
+    // Removing a non-allowlisted predecessor causes keepsApprovalOrder to return false.
+    const missingKept = afterForwards.filter(
+      pin => pin.path !== "db/platform/migrations/20261129160006_catalog_price_core_sku_modes_v2.sql",
+    );
+    expect(keepsApprovalOrder(
+      beforeForwards,
+      missingKept,
+      issued,
+      "db/platform/migrations/20261129160024_subscription_destination_read_contention.sql",
+    )).toBe(false);
+
+    // Modifying a kept issued predecessor causes keepsApprovalOrder to return false.
+    const mutatedKept = structuredClone(afterForwards);
+    mutatedKept.find(pin => pin.path === "db/platform/migrations/20261129160006_catalog_price_core_sku_modes_v2.sql")!.sha256 = "0".repeat(64);
+    expect(keepsApprovalOrder(
+      beforeForwards,
+      mutatedKept,
+      issued,
+      "db/platform/migrations/20261129160024_subscription_destination_read_contention.sql",
+    )).toBe(false);
   });
 });

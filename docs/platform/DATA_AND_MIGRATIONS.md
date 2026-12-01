@@ -561,9 +561,8 @@ For a fresh subscription draft with `catalog_facts_v2` on a line in either
 snapshot, the invoker writer calls the service-only resolver after the first
 line's money validation, before any per-line price decision.
 The resolver reads the claimed rows in one statement without taking catalogue
-write locks. Policy arithmetic runs with the function owner's privileges.
-The [PostgreSQL parity witness](../../tests/postgres/catalogAdmission.test.ts)
-compares rounded quote and preview amounts and checks the readiness gates at
+write locks. Policy arithmetic runs with the function owner's privileges,
+comparing rounded quote and preview amounts and checking the readiness gates at
 zero and positive results.
 
 ### Derived pricing for native bundle edits
@@ -608,9 +607,8 @@ guards before catalogue locks. Catalogue-only writers take no client locks.
    It takes product `SHARE`, then projection and issue-integrity relations in
    publication order, followed by the same price guards and policy-history `SHARE NOWAIT`.
 4. After the visibility probe, the writer's `read` callback authenticates native
-   replay, then checks fresh owner facts, including the issued policy revision and sealed service-pin shape.
-   `catalogAdmissionFence.ts:335–382`,
-   `20261125010000_catalog_purchase_admission.sql:2–24,58–94`.
+   replay, then checks fresh owner facts, including the issued policy revision and sealed service-pin shape
+   (`20261125010000_catalog_purchase_admission.sql:2–24,58–94`).
 
 The [legacy draft forward](../../db/platform/migrations/20261125120000_catalog_legacy_draft_fixed_locks.sql)
 also locks the client first, then SKUs by ascending ID. Its repeatable-read

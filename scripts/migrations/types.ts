@@ -70,4 +70,19 @@ export const keysAre = (value: object, keys: string) => Object.keys(value).sort(
 export const FORWARD_LISTS = ["replacementForwards", "creationForwards", "runtimeForwards", "portableReplacementForwards", "portableCreationForwards", "managedInvoicingForwards", "batchedForwards", "managedCommerceForwards", "supportAuthorityForwards", "qualifiedInstallations", "channelIngestForwards", "nativeStoreForwards", "managedExactForwards"] as const;
 export const CLOSED_HISTORICAL_FORWARD_LISTS = ["replacementForwards", "creationForwards", "runtimeForwards", "portableReplacementForwards", "portableCreationForwards", "managedInvoicingForwards", "batchedForwards", "managedCommerceForwards", "supportAuthorityForwards", "qualifiedInstallations", "channelIngestForwards"] as const;
 export const closedHistoricalForwardPaths = (registry: ReviewedForwardRegistry): Set<string> => new Set(CLOSED_HISTORICAL_FORWARD_LISTS.flatMap(list => (registry[list] ?? []).map(entry => entry.path)));
+export const UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST: ReadonlySet<string> = new Set([
+  "db/platform/migrations/20261129160002_order_money_v2_child_guards.sql",
+  "db/platform/migrations/20261129160003_order_draft_receipts_v2.sql",
+  "db/platform/migrations/20261129160004_order_draft_receipt_privacy_v2.sql",
+  "db/platform/migrations/20261129160005_order_draft_payment_entry_fence.sql",
+  "db/platform/migrations/20261129160008_native_renewal_occurrence_producer.sql",
+  "db/platform/migrations/20261129160010_native_renewal_occurrence_writer.sql",
+  "db/platform/migrations/20261129160014_native_renewal_occurrence_privacy.sql",
+  "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
+  "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
+]);
+export const UNPUBLISHED_POST_1_4_SLOT_REMOVAL_ALLOWLIST: ReadonlySet<string> = new Set([
+  ...UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST,
+  "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
+]);
 export const canonical = (value: unknown): string => JSON.stringify(value, (_key, item: unknown) => item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([left], [right]) => left.localeCompare(right))) : item);

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { PLATFORM_BASELINE_FILE, checkoutOwnerDefinitionPath, checkoutOwnerGrantPath, checkoutOwnerLogin, checkoutOwnerRoutines, renderCheckoutOwnerGrant } from "../platform-migration-manifest.ts";
 import { assertSecurityDefinerSearchPath, isGrandfatheredSecurityDefinerForward, tokenizeSecurityDefinerStatements, type SecurityDefinerToken } from "./security-definer.ts";
 import { cachedDumpSqlStatements, expandOnlyPlatformForward, git, headerAttributes, isExpandOnlyPlatformForward, MAX_SQL_STATEMENT_CACHE_ENTRIES, nativeCatalogSuccessorsCreation, nativeStoreArguments, nativeStoreAscii, nativeStoreIdentity, nativeStoreTrim, NATIVE_SUCCESSOR_TABLE_SQL, nativeSuccessorStorageCreation, platformSqlTokens, readPrecedingBlobs, sqlStatements } from "./sql-tokenizer.ts";
-import { canonical, cataloguePublicationAuthorityPath, deferredEvents, deferredKeyword, hash, keysAre, sqlSha256, type ForwardBinding, type NativeCreatedTrigger, type NativeDeferredTrigger, type NativeStoreCheck, type NativeStoreCheckToFunctionGuard, type NativeStoreFunction, type NativeStoreFunctionSetting, type NativeStoreGrantOnly, type NativeStoreSlot, type NativeStoreUnique, type PlatformSqlToken, type ReviewedForwardRegistry } from "./types.ts";
+import { canonical, cataloguePublicationAuthorityPath, deferredEvents, deferredKeyword, hash, keysAre, sqlSha256, UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST, UNPUBLISHED_POST_1_4_SLOT_REMOVAL_ALLOWLIST, type ForwardBinding, type NativeCreatedTrigger, type NativeDeferredTrigger, type NativeStoreCheck, type NativeStoreCheckToFunctionGuard, type NativeStoreFunction, type NativeStoreFunctionSetting, type NativeStoreGrantOnly, type NativeStoreSlot, type NativeStoreUnique, type PlatformSqlToken, type ReviewedForwardRegistry } from "./types.ts";
 
 const deferredTriggerMessages = {
   unregistered: (name: PlatformSqlToken | undefined, supported: boolean) => `deferred trigger ${name?.value ?? "<missing name>"} is not registered; ${!supported ? "remove it" : name?.kind !== "word" || deferredNameRule(name.value)
@@ -900,11 +900,17 @@ export function validateNativeStoreClass(registry: ReviewedForwardRegistry, path
 export function assertNativeStoreClassTransition(before: ReviewedForwardRegistry, after: ReviewedForwardRegistry): void {
   const prior = before.nativeStoreForwardClass, current = after.nativeStoreForwardClass;
   if (prior && !current) throw new Error("reviewed native store class cannot be removed");
-  if (prior?.sealed && (!current?.sealed || canonical(prior.slots) !== canonical(current?.slots.slice(0, prior.slots.length)))) throw new Error("reviewed native store sealed slot prefix is immutable and cannot be unsealed");
-  for (const [index, pin] of (before.nativeStoreForwards ?? []).entries()) {
-    const slotIndex = prior!.slots.findIndex(slot => slot.path === pin.path);
+  const currentSlotPaths = new Set((current?.slots ?? []).map(slot => slot.path));
+  const keptPriorSlots = (prior?.slots ?? []).filter(slot => currentSlotPaths.has(slot.path) || !UNPUBLISHED_POST_1_4_SLOT_REMOVAL_ALLOWLIST.has(slot.path));
+  if (prior?.sealed && (!current?.sealed || canonical(keptPriorSlots) !== canonical(current?.slots.slice(0, keptPriorSlots.length)))) throw new Error("reviewed native store sealed slot prefix is immutable and cannot be unsealed");
+  const currentForwardPaths = new Set((after.nativeStoreForwards ?? []).map(pin => pin.path));
+  const keptPriorForwards = (before.nativeStoreForwards ?? []).filter(pin => currentForwardPaths.has(pin.path) || !UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.has(pin.path));
+  for (const [index, pin] of keptPriorForwards.entries()) {
+    const priorSlotIndex = keptPriorSlots.findIndex(slot => slot.path === pin.path);
+    const currentSlotIndex = current?.slots.findIndex(slot => slot.path === pin.path) ?? -1;
     if (canonical(after.nativeStoreForwards?.[index]) !== canonical(pin)
-      || canonical(prior!.slots[slotIndex]) !== canonical(current?.slots[slotIndex])) throw new Error("reviewed native store issued bindings and slots are immutable");
+      || priorSlotIndex < 0 || currentSlotIndex !== priorSlotIndex
+      || canonical(keptPriorSlots[priorSlotIndex]) !== canonical(current?.slots[currentSlotIndex])) throw new Error("reviewed native store issued bindings and slots are immutable");
   }
 }
 

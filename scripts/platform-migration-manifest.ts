@@ -3,6 +3,22 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 
 export const PLATFORM_MIGRATION_DIRECTORY = "db/platform/migrations";
 export const PLATFORM_MIGRATION_MANIFEST = "config/platform-migration-manifest.json";
+/**
+ * Self-expiring closed allowlist for removing unpublished post-1.4.0 migrations before 1.5.0.
+ * Only permits deletion when a listed path exists in `before` and is absent in `after`;
+ * once removed, the set is inert.
+ */
+const UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST: ReadonlySet<string> = new Set([
+  `${PLATFORM_MIGRATION_DIRECTORY}/20261129160002_order_money_v2_child_guards.sql`,
+  `${PLATFORM_MIGRATION_DIRECTORY}/20261129160003_order_draft_receipts_v2.sql`,
+  `${PLATFORM_MIGRATION_DIRECTORY}/20261129160004_order_draft_receipt_privacy_v2.sql`,
+  `${PLATFORM_MIGRATION_DIRECTORY}/20261129160005_order_draft_payment_entry_fence.sql`,
+  `${PLATFORM_MIGRATION_DIRECTORY}/20261129160008_native_renewal_occurrence_producer.sql`,
+  `${PLATFORM_MIGRATION_DIRECTORY}/20261129160010_native_renewal_occurrence_writer.sql`,
+  `${PLATFORM_MIGRATION_DIRECTORY}/20261129160014_native_renewal_occurrence_privacy.sql`,
+  `${PLATFORM_MIGRATION_DIRECTORY}/20261129160021_catalog_governed_draft_origin_marker.sql`,
+  `${PLATFORM_MIGRATION_DIRECTORY}/20261129160022_tax_ledger_storage.sql`,
+]);
 export const PLATFORM_BASELINE_FILE = `${PLATFORM_MIGRATION_DIRECTORY}/00000000000000_platform_baseline.sql`;
 export const QUALIFIED_BASELINE_FILE = `${PLATFORM_MIGRATION_DIRECTORY}/q2_00000000000000_platform_baseline.sql`;
 export const QUALIFIED_ACTOR_FILE = `${PLATFORM_MIGRATION_DIRECTORY}/q2_20260810180001_self_host_actor_auth.sql`;
@@ -237,20 +253,28 @@ export function evaluateSelectedPlatformMigrationManifest(input: PlatformManifes
 
 /** Shared PR/release prefix comparison; selection grants no permission to edit issued SQL. */
 export function evaluatePlatformMigrationManifestHistory(previous: PlatformMigrationManifest, current: PlatformMigrationManifest, addedFiles: readonly string[]): string[] {
+  const retainAllowedRemovals = (prior: readonly PlatformMigrationManifestEntry[], next: readonly PlatformMigrationManifestEntry[]) => {
+    const nextFiles = new Set(next.map(({ file }) => file));
+    return prior.filter(({ file }) => nextFiles.has(file) || !UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.has(file));
+  };
   const errors: string[] = [];
   if (current.schemaVersion < previous.schemaVersion || current.schemaVersion > 3
     || JSON.stringify(previous.baseline) !== JSON.stringify(current.baseline)
-    || !Array.isArray(previous.forward) || !Array.isArray(current.forward)
-    || JSON.stringify(current.forward.slice(0, previous.forward.length)) !== JSON.stringify(previous.forward)) return ["platform migration manifest must preserve the previous prefix"];
+    || !Array.isArray(previous.forward) || !Array.isArray(current.forward)) return ["platform migration manifest must preserve the previous prefix"];
+  const keptLegacy = retainAllowedRemovals(previous.forward, current.forward);
+  if (JSON.stringify(current.forward.slice(0, keptLegacy.length)) !== JSON.stringify(keptLegacy)) return ["platform migration manifest must preserve the previous prefix"];
+  const legacyRemoved = keptLegacy.length < previous.forward.length;
   if (previous.schemaVersion !== 1) {
-    if (current.schemaVersion === 1 || JSON.stringify(previous.qualified.baseline) !== JSON.stringify(current.qualified.baseline)
-      || JSON.stringify(current.qualified.forward.slice(0, previous.qualified.forward.length)) !== JSON.stringify(previous.qualified.forward)) errors.push("qualified migration manifest must preserve the previous prefix");
-    else if (current.qualified.forward.length === previous.qualified.forward.length && JSON.stringify(current.qualified.objectInventorySha256) !== JSON.stringify(previous.qualified.objectInventorySha256)) errors.push("qualified inventory cannot change without an appended qualified forward");
+    const keptQualified = current.schemaVersion === 1 || !Array.isArray(current.qualified.forward) ? null : retainAllowedRemovals(previous.qualified.forward, current.qualified.forward);
+    if (current.schemaVersion === 1 || keptQualified === null || JSON.stringify(previous.qualified.baseline) !== JSON.stringify(current.qualified.baseline)
+      || JSON.stringify(current.qualified.forward.slice(0, keptQualified.length)) !== JSON.stringify(keptQualified)) errors.push("qualified migration manifest must preserve the previous prefix");
+    else if (current.qualified.forward.length === previous.qualified.forward.length && keptQualified.length === previous.qualified.forward.length && JSON.stringify(current.qualified.objectInventorySha256) !== JSON.stringify(previous.qualified.objectInventorySha256)) errors.push("qualified inventory cannot change without an appended qualified forward");
   }
   if (previous.schemaVersion === 3) {
-    if (current.schemaVersion !== 3 || JSON.stringify(previous.qualifiedAdmin.baseline) !== JSON.stringify(current.qualifiedAdmin.baseline)
-      || JSON.stringify(current.qualifiedAdmin.forward.slice(0, previous.qualifiedAdmin.forward.length)) !== JSON.stringify(previous.qualifiedAdmin.forward)) errors.push("qualified-admin manifest must preserve the previous prefix");
-    else if (current.qualifiedAdmin.forward.length === previous.qualifiedAdmin.forward.length && JSON.stringify(current.qualifiedAdmin.objectInventorySha256) !== JSON.stringify(previous.qualifiedAdmin.objectInventorySha256)) errors.push("qualified-admin inventory cannot change without an appended forward");
+    const keptAdmin = current.schemaVersion !== 3 || !Array.isArray(current.qualifiedAdmin.forward) ? null : retainAllowedRemovals(previous.qualifiedAdmin.forward, current.qualifiedAdmin.forward);
+    if (current.schemaVersion !== 3 || keptAdmin === null || JSON.stringify(previous.qualifiedAdmin.baseline) !== JSON.stringify(current.qualifiedAdmin.baseline)
+      || JSON.stringify(current.qualifiedAdmin.forward.slice(0, keptAdmin.length)) !== JSON.stringify(keptAdmin)) errors.push("qualified-admin manifest must preserve the previous prefix");
+    else if (current.qualifiedAdmin.forward.length === previous.qualifiedAdmin.forward.length && keptAdmin.length === previous.qualifiedAdmin.forward.length && JSON.stringify(current.qualifiedAdmin.objectInventorySha256) !== JSON.stringify(previous.qualifiedAdmin.objectInventorySha256)) errors.push("qualified-admin inventory cannot change without an appended forward");
   }
   const files = (manifest: PlatformMigrationManifest): Set<string> => new Set([
     manifest.baseline.file, ...manifest.forward.map(({ file }) => file),
@@ -259,9 +283,10 @@ export function evaluatePlatformMigrationManifestHistory(previous: PlatformMigra
   ]);
   const beforeFiles = files(previous), afterFiles = files(current);
   const appended = [...afterFiles].filter(file => !beforeFiles.has(file)).sort();
+  const removedAllowed = [...beforeFiles].filter(file => !afterFiles.has(file) && UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.has(file));
   if (JSON.stringify(appended) !== JSON.stringify([...addedFiles].sort())) errors.push("platform migration manifest must bind exactly the appended portable forwards and qualified units");
-  if (current.forward.length === previous.forward.length && current.objectInventorySha256 !== previous.objectInventorySha256) errors.push("legacy object inventory cannot change without an appended legacy forward");
-  if (appended.length === 0 && JSON.stringify(previous) !== JSON.stringify(current)) errors.push("platform migration manifest cannot change without an added migration");
+  if (current.forward.length === previous.forward.length && !legacyRemoved && current.objectInventorySha256 !== previous.objectInventorySha256) errors.push("legacy object inventory cannot change without an appended legacy forward");
+  if (appended.length === 0 && removedAllowed.length === 0 && JSON.stringify(previous) !== JSON.stringify(current)) errors.push("platform migration manifest cannot change without an added migration");
   return errors;
 }
 

@@ -238,8 +238,6 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./catalog` | `CatalogActivationReadinessInput` | experimental | no |
 | `./catalog` | `CatalogActivationReadinessItem` | experimental | no |
 | `./catalog` | `CatalogActivationReadinessResult` | experimental | no |
-| `./catalog` | `CatalogAdmissionInput` | experimental | no |
-| `./catalog` | `CatalogAdmissionPort` | experimental | no |
 | `./catalog` | `CatalogAttributeInput` | experimental | no |
 | `./catalog` | `CatalogAttributeProjectionPreparation` | experimental | no |
 | `./catalog` | `CatalogAttributeProjectionRow` | experimental | no |
@@ -380,7 +378,6 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./catalog` | `createCatalogDraftHandlerV2` | experimental | no |
 | `./catalog` | `createCatalogDraftHandlerV3` | experimental | no |
 | `./catalog` | `createCatalogDraftHandlerV4` | experimental | no |
-| `./catalog` | `createPostgresCatalogAdmission` | experimental | no |
 | `./catalog` | `createPostgresCatalogDraftStoreV2` | experimental | no |
 | `./catalog` | `createPostgresCatalogDraftStoreV3` | experimental | no |
 | `./catalog` | `createPostgresCatalogDraftStoreV4` | experimental | no |
@@ -404,8 +401,6 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./catalog` | `validateCatalogDraftV2` | experimental | no |
 | `./catalog` | `withCatalogPublicationRules` | experimental | no |
 | `./catalog/contracts` | `AttributeDefinition` | experimental | no |
-| `./catalog/contracts` | `CatalogAdmissionInput` | experimental | no |
-| `./catalog/contracts` | `CatalogAdmissionPort` | experimental | no |
 | `./catalog/contracts` | `CatalogAttributeScalarType` | experimental | no |
 | `./catalog/contracts` | `CatalogAttributeScalarValue` | experimental | no |
 | `./catalog/contracts` | `CatalogAttributeValue` | experimental | no |
@@ -456,17 +451,12 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./catalog/testing` | `CatalogConformanceReport` | experimental | no |
 | `./catalog/testing` | `CatalogConformanceSubject` | experimental | no |
 | `./catalog/testing` | `CatalogRefusalFixture` | experimental | no |
-| `./catalog/testing` | `buildCatalogOwnerQuote` | experimental | no |
 | `./catalog/testing` | `runCatalogExtensionConformance` | experimental | no |
 | `./channels/testing` | `ScriptedChannelOutcome` | experimental | no |
 | `./commerce` | `CheckoutCommandV2` | experimental | no |
 | `./commerce` | `DestinationAddressV2` | experimental | no |
-| `./commerce` | `OrderMoneyV2` | experimental | no |
-| `./commerce` | `PaidOrderMoneyV2` | experimental | no |
 | `./commerce/contracts` | `CheckoutCommandV2` | experimental | no |
 | `./commerce/contracts` | `DestinationAddressV2` | experimental | no |
-| `./commerce/contracts` | `OrderMoneyV2` | experimental | no |
-| `./commerce/contracts` | `PaidOrderMoneyV2` | experimental | no |
 | `./commerce/server` | `CommerceMoneyLimitsQueryExecutor` | experimental | no |
 | `./commerce/server` | `CommerceMoneyLimitsV2` | experimental | no |
 | `./commerce/server` | `CommerceQuotePortV2` | experimental | no |

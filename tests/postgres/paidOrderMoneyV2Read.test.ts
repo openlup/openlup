@@ -1,7 +1,5 @@
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import type { CommerceQuoteMoneyV2 } from "@openlup/platform/pricing/contracts";
@@ -208,11 +206,7 @@ async function prepareSupplementaryReference() {
 it("round trips a supplementary-plane acceptance reference through storage and the reader", async () => {
   const id = fixtures.supplementary;
   const result = await read(store.runtime, id);
-  const decoder = fileURLToPath(new URL("../../packages/platform/test/commerce/paidOrderMoneyV2Read.fixture.ts", import.meta.url));
-  const output = execFileSync(process.execPath, ["--import", "tsx", decoder], {
-    input: JSON.stringify({ id, result }), encoding: "utf8",
-  });
-  expect(JSON.parse(output)).toMatchObject({ acceptedQuoteRef: { acceptanceRef: supplementaryAcceptanceRef } });
+  expect(result).toMatchObject({ kind: "paid", money: { acceptedQuoteRef: { acceptanceRef: supplementaryAcceptanceRef } } });
 });
 
 it("paid_money_survives_refund", async () => {
