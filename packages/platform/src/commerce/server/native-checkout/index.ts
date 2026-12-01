@@ -97,13 +97,6 @@ function nativeCheckoutPersistence(executor: NativeCheckoutQuery,
         // The writer authenticates original receipts against the exact snapshots and owner.
         const prior = await executor.query("SELECT 1 FROM public.commerce_order_draft_receipts WHERE idempotency_key=$1", [input.idempotencyKey]);
         if (!prior.rows.length) {
-          const admission = await executor.query(`SELECT public.catalog_admission_requires_quote_authority($1::text[],
-            coalesce($2::jsonb#>>'{offerVersion,version}',$2::jsonb->>'offerVersion')) AS governed`,
-            [quote.lines.map(line => line.sku), JSON.stringify(quote.context ?? null)]);
-          if (admission.rows[0]?.governed === true) {
-            const reason = "catalog_admission_quote_authority_required";
-            throw new CommerceOrderDraftPersistenceError(catalogAdmissionRefusalMessage(reason), { reason });
-          }
           const cadenceDays = quote.context?.cadenceDays;
           if (typeof cadenceDays === "number" && cadenceDays > MAX_CADENCE_DAYS) {
             throw new CommerceOrderDraftPersistenceError(

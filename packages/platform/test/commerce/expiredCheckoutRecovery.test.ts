@@ -143,9 +143,8 @@ it('refuses a fresh 3661-day native draft after checking receipts without callin
  const query=vi.fn(async()=>({rows:[]}));
  await expect(createPostgresNativeCheckoutPersistence({query}).createOrderDraft({idempotencyKey:'fresh-cadence-boundary',quoteSnapshot:snapshot}))
   .rejects.toMatchObject({name:'CommerceOrderDraftPersistenceError',details:{reason:'cadence_limit_exceeded',maximumCadenceDays:3660}});
- expect(query).toHaveBeenCalledTimes(2);
+ expect(query).toHaveBeenCalledTimes(1);
  expect(query.mock.calls[0]).toEqual(['SELECT 1 FROM public.commerce_order_draft_receipts WHERE idempotency_key=$1',['fresh-cadence-boundary']]);
- expect(query.mock.calls[1]?.[0]).toContain('catalog_admission_requires_quote_authority');
 });
 it.each([0,3661])('refuses fresh acquisition draft cadence %i before policy or writing RPC calls',async cadenceDays=>{
  const snapshot=quote();snapshot.quote.context.cadenceDays=cadenceDays;

@@ -150,7 +150,6 @@ function createStubPool(options: {
             throw new Error(`boom on ${options.failOn}`);
           }
           if (text.includes("commerce_order_draft_receipts")) return { rows: [] };
-          if (text.includes("catalog_admission_requires_quote_authority")) return { rows: [{ governed: false }] };
           if (text.includes("FROM public.commerce_promotion_definitions")) return { rows: options.promotions ?? [] };
           if (text.includes("commerce_promotion_lock_definition")) return { rows: [] };
           if (text.includes("commerce_promotion_paid_order_counts")) return { rows: [{ result: false }] };

@@ -46,9 +46,6 @@ export function createPostgresCommerceOrderJourneyPorts(
           md5($2::jsonb::text || '|' || $3::jsonb::text || '|')) AS replay`,
         [args.p_idempotency_key, JSON.stringify(args.p_quote_snapshot), JSON.stringify(args.p_order_draft_snapshot)]);
         if (rows[0]?.replay != null) return createOrderDraftResponseSchema.parse(rows[0].replay);
-        const codes = request.quoteSnapshot.quote.lines.map(line => line.sku);
-        const result = await executor.query("SELECT public.catalog_admission_requires_quote_authority($1::text[],NULL) AS governed", [codes]);
-        if (result.rows[0]?.governed === true) throw new Error("catalog_admission_quote_authority_required");
         return null;
       } catch (error) {
         throw mapOrderDraftError(error as RpcError);
