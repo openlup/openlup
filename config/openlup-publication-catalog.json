@@ -2286,10 +2286,6 @@
       "class": "public-output"
     },
     {
-      "path": "examples/neutral-store/release-inputs/openlup-core-v1.5.0/snapshot.json",
-      "class": "public-output"
-    },
-    {
       "path": "examples/neutral-store/shared/action-path.ts",
       "class": "public-output"
     },
