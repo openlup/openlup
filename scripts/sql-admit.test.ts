@@ -369,6 +369,9 @@ END; $$;
 
 describe("issued price-setup writer replacement in sql:admit and hosted checks", () => {
   const signatures = ["public.catalog_price_setup_apply_v2(text,text,uuid)", "public.catalog_publication_lock_effective_base_price_v2(uuid,uuid,uuid)"] as const;
+  const [writer, reader] = signatures;
+  const helper = "public.fixture_replay_helper()";
+  const helperPath = "db/platform/migrations/20990102100000_fixture_replay_helper.sql";
   const replacement = "db/platform/migrations/20990103000000_catalog_price_setup_replay_binding.sql";
   const grant = "db/platform/migrations/20990104000000_price_setup_execute.sql";
   const guarded = `DO $$ BEGIN
@@ -380,9 +383,17 @@ END; $$;
 `;
   const unissued = `reviewed native store qualified price setup EXECUTE predecessor must already be issued: ${replacement}`;
   const exactGrant = "reviewed native store qualified price setup EXECUTE forward must contain only the exact guarded grant with final LF";
+  const targetDrift = `reviewed native store qualified price setup EXECUTE predecessor definition drifted: ${replacement}. Only the pinned CREATE of each target is allowed before the grant.`;
+  const headerDrift = "reviewed native store replacement header drifted";
+  const searchPath = "pg_catalog, pg_temp";
+  const define = (signature: string) => `CREATE FUNCTION ${signature} RETURNS text LANGUAGE sql SECURITY DEFINER SET search_path = ${searchPath} AS $$ SELECT 'original'; $$;`;
 
   it.each([
     ["issued exact replacement", null],
+    ["issued helper-only replacement", null, [helper]],
+    ["issued writer and helper replacement", null, [writer, helper]],
+    ["issued writer and locked-reader replacement", targetDrift, [writer, reader]],
+    ["issued writer replacement with a drifted helper header", headerDrift, [writer, helper], true],
     ["replacement co-introduced with grant", unissued],
     ["replacement SQL missing at approval", unissued],
     ["different SQL bytes at approval", unissued],
@@ -390,16 +401,17 @@ END; $$;
     ["different slot only at approval", unissued],
     ["grant missing final LF", exactGrant],
     ["replacement combined with grant", exactGrant],
-  ] as const)("checks %s through trusted admission", (scenario, refusal) => {
+  ] as const)("checks %s through trusted admission", (scenario, refusal, replaced: readonly string[] = [writer], driftHelper = false) => {
     const f = fixture(), value = registry();
     const slots = value.nativeStoreForwardClass!.slots, pins = value.nativeStoreForwards!;
     const creates = new Map<string, string>();
-    for (const [index, signature] of signatures.entries()) {
-      const path = `db/platform/migrations/2099010${index + 1}000000_price_setup_definition.sql`;
-      const definition = `CREATE FUNCTION ${signature} RETURNS text LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$ SELECT 'original'; $$;`;
+    const definitions = replaced.includes(helper) ? [...signatures, helper] : signatures;
+    for (const [index, signature] of definitions.entries()) {
+      const path = signature === helper ? helperPath : `db/platform/migrations/2099010${index + 1}000000_price_setup_definition.sql`;
+      const definition = define(signature);
       const sql = `${definition}\nREVOKE ALL ON FUNCTION ${signature} FROM PUBLIC;\n`;
       creates.set(path, sql);
-      slots.push({ ...slot(path, `definition-${index}`), createdFunctions: [{ signature, searchPath: "pg_catalog, pg_temp" }] });
+      slots.push({ ...slot(path, `definition-${index}`), createdFunctions: [{ signature, searchPath }] });
       pins.push({ path, sha256: sha256(sql), functions: [{ signature, beforeSha256: null, afterSha256: sha256(definition) }] });
     }
     const commit = (registry: ReviewedForwardRegistry, sql: ReadonlyMap<string, string>) => {
@@ -408,16 +420,19 @@ END; $$;
       for (const [path, text] of sql) f.put(path, text);
       return f.commit();
     };
-    let base = commit(value, creates);
-    const [writer] = signatures;
-    const writerDefinition = [...creates.values()][0]!.split("\n")[0]!;
-    const nextDefinition = writerDefinition.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION").replace("'original'", "'replay bound'");
-    const replacementSql = `${nextDefinition}\n`;
-    const beforeSha256 = pins[0]!.functions[0]!.afterSha256;
+    const definitionBase = commit(value, creates);
+    let base = definitionBase;
+    const changes = replaced.map(signature => {
+      const original = define(signature);
+      const next = original.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION").replace("'original'", "'replay bound'");
+      const definition = driftHelper && signature === helper ? next.replace("SECURITY DEFINER", "SECURITY INVOKER") : next;
+      return { signature, beforeSha256: sha256(original), definition };
+    });
+    const replacementSql = changes.map(change => `${change.definition}\n`).join("");
     const issuedSlot = { ...slot(replacement, "catalog-price-setup-replay-binding"),
-      replacedFunctions: [{ signature: writer, beforeSha256, searchPath: "pg_catalog, pg_temp" }] };
+      replacedFunctions: changes.map(({ signature, beforeSha256 }) => ({ signature, beforeSha256, searchPath })) };
     const issuedPin = { path: replacement, sha256: sha256(replacementSql),
-      functions: [{ signature: writer, beforeSha256, afterSha256: sha256(nextDefinition) }] };
+      functions: changes.map(({ signature, beforeSha256, definition }) => ({ signature, beforeSha256, afterSha256: sha256(definition) })) };
     slots.push(issuedSlot);
     pins.push(issuedPin);
 
@@ -441,6 +456,11 @@ END; $$;
       if (scenario === "different forward pin at approval") approvedPins[2]!.functions[0]!.afterSha256 = "f".repeat(64);
       if (scenario === "different slot only at approval") approvedSlots[2]!.row = "fixture-other-replay-binding";
       base = commit(approved, approvedFiles);
+    }
+    if (replaced.includes(helper) || replaced.includes(reader)) {
+      const ordinary = () => assertAdmittedPlatformForward(f.root, definitionBase, base, replacement, Buffer.from(replacementSql), true);
+      if (driftHelper) expect(ordinary).toThrow(headerDrift);
+      else expect(ordinary).not.toThrow();
     }
     slots.push(grantSlot);
     pins.push(grantPin);

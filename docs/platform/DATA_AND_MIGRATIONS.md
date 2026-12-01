@@ -1737,14 +1737,16 @@ SHA-256 and the exact `CREATE FUNCTION` statement's after-hash. The grant's
 approval base must already contain the same definition bytes and bindings.
 The predecessor files and intervening native files must tokenize completely.
 Each original definition still requires its issued `PUBLIC` revoke.
-The literal `price-setup-execute` grant row permits one replacement
-of `public.catalog_price_setup_apply_v2(text,text,uuid)` in an earlier
-`*_catalog_price_setup_replay_binding.sql` native slot with row
-`catalog-price-setup-replay-binding`. Admission checks the replacement's
-effective preimage and after-hash. Its exact SQL bytes, native slot record
-and forward pin must already be present on the grant's approval base. Further
-static changes to either target before the grant are refused, including any
-change to the locked reader. Other grant rows require the original targets.
+Before the literal `price-setup-execute` grant, the issued, bound replay-binding
+replacement may change exactly one grant `EXECUTE` target, the price-setup writer
+`public.catalog_price_setup_apply_v2(text,text,uuid)`. Every non-target function
+in that file is governed by the ordinary native-store forward proof. The earlier
+native slot must use `*_catalog_price_setup_replay_binding.sql` and row
+`catalog-price-setup-replay-binding`. Admission checks the writer replacement's
+effective preimage and after-hash. The exact SQL bytes, native slot record and
+forward pin must already be present on the grant's approval base. Further static
+changes to either target before the grant are refused, including any change to
+the locked reader. Other grant rows require the original targets.
 For price setup, the PostgreSQL witness covers
 changes reached through dynamic SQL in earlier admitted routines
 and verifies the effective owner, function attributes and privileges under the

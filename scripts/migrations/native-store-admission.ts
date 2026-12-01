@@ -1468,6 +1468,8 @@ export function assertExecutePredecessors(registry: ReviewedForwardRegistry, ear
   const files = [...new Set(targets.map(target => target.file))];
   const firstPath = files.map(file => file.path).sort()[0]!;
   const replacement = replacementPath === undefined ? undefined : registry.nativeStoreForwards!.find(pin => pin.path === replacementPath);
+  // Count only this grant's EXECUTE targets. The full file still needs ordinary native-store proof.
+  const [replacementTarget, ...otherTargets] = replacement?.functions.filter(fn => allowed.has(fn.signature)) ?? [];
   const seen = new Map<string, string>();
   const introduction = preceding.findIndex(source => source.path === firstPath);
   if (checkout && introduction === -1) throw checkoutPredecessorRefusal(firstPath);
@@ -1514,6 +1516,7 @@ export function assertExecutePredecessors(registry: ReviewedForwardRegistry, ear
       if (!tokens.some(token => bareNames.some(name => nativeIdentifier(token) === name))) continue;
       const definitionDrift = () => drift("Only the pinned CREATE of each target is allowed before the grant.");
       if (create && kind === 3 && word(kind, "FUNCTION") && replacement?.path === source.path
+        && replacementTarget?.signature === priceSetupWriter && otherTargets.length === 0
         && seen.has(priceSetupWriter) && !files.includes(replacement)) {
         let definition: [string, string] | null;
         try {
@@ -1521,9 +1524,8 @@ export function assertExecutePredecessors(registry: ReviewedForwardRegistry, ear
         } catch {
           throw definitionDrift();
         }
-        if (definition?.[0] === priceSetupWriter && replacement.functions.some(fn =>
-          fn.signature === priceSetupWriter && fn.beforeSha256 === seen.get(priceSetupWriter) && fn.afterSha256 === definition[1])) {
-          // The ordinary native-store proof below checks this slot against its effective prefix.
+        if (definition?.[0] === priceSetupWriter && replacementTarget.beforeSha256 === seen.get(priceSetupWriter)
+          && replacementTarget.afterSha256 === definition[1]) {
           files.push(replacement);
           continue;
         }
