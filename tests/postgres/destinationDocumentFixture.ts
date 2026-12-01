@@ -1,12 +1,82 @@
 import { canonicalCatalogDraftJson } from "@openlup/platform/catalog";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { expect } from "vitest";
-// eslint-disable-next-line no-restricted-imports -- exercise the native fence at its private component boundary
-import { withCatalogAdmissionFence } from "../../packages/platform/src/catalog/catalogAdmissionFence.js";
 // eslint-disable-next-line no-restricted-imports -- verify the private guard sequence without adding an installed export
 import { destinationV2Prelock } from "../../packages/platform/src/commerce/server/destinations/destinationV2Prelock.js";
 import { receiptClient, receiptDialect } from "./destinationReceiptFixture.js";
+
+type FenceLockWriter = { query<Row extends Record<string, unknown>>(sql: string, values?: unknown[]): Promise<{ rows: Row[] }> };
+const fenceSnapshotSql = `WITH snap AS MATERIALIZED (SELECT pg_current_snapshot() AS value)
+  SELECT pg_snapshot_xmax(value)::text AS xmax,
+    ARRAY(SELECT xid::text FROM pg_snapshot_xip(value) xid WHERE xid <> $1::xid8 ORDER BY xid) AS xip,
+    NOT pg_is_in_recovery() AND EXISTS (
+      SELECT 1 FROM pg_locks WHERE locktype='advisory' AND mode='ExclusiveLock' AND granted AND pid=$2
+        AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+        AND classid=$3::oid AND objid=$4::oid AND objsubid=2
+    ) AS primary FROM snap`;
+
+export async function withCatalogAdmissionFence<T>(
+  pool: Pick<Pool, "connect">,
+  input: { key: string; clientId: string; skuIds: string[]; revisionIds: string[]; priceListId: string; timeoutMs: number },
+  read: (db: PoolClient, effectInstant: string) => Promise<T>,
+  options?: { prelock?: (writer: FenceLockWriter) => Promise<void> },
+): Promise<T> {
+  const [writer, probe] = await Promise.all([pool.connect(), pool.connect()]);
+  let probeReleased = false;
+  const releaseProbe = (discard = false) => {
+    if (probeReleased) return;
+    probeReleased = true;
+    probe.release(discard);
+  };
+  let writerFailed = false;
+  try {
+    const { rows: [settings] } = await writer.query<{ statement: string; lock_ms: number }>(
+      "SELECT current_setting('statement_timeout') AS statement, setting::int AS lock_ms FROM pg_settings WHERE name='lock_timeout'",
+    );
+    const lockMs = settings!.lock_ms > 0 ? Math.min(input.timeoutMs, settings!.lock_ms) : input.timeoutMs;
+    await writer.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+    await writer.query(`SET LOCAL lock_timeout = ${lockMs}; SET LOCAL statement_timeout = ${input.timeoutMs + 50}`);
+    const nonce = [randomInt(1, 2 ** 31), randomInt(1, 2 ** 31)];
+    const { rows: [identity] } = await writer.query<{ xid: string; pid: number }>(
+      "SELECT pg_current_xact_id()::text AS xid, pg_backend_pid() AS pid FROM pg_advisory_xact_lock($1::integer,$2::integer)",
+      nonce,
+    );
+    const scope = [identity!.xid, identity!.pid, ...nonce];
+    await writer.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text,0))", [input.key]);
+    if (options?.prelock) await options.prelock(writer);
+    await writer.query("SELECT order_id FROM public.commerce_order_draft_receipts WHERE idempotency_key=$1 FOR UPDATE", [input.key]);
+    await writer.query("SELECT id FROM public.clients WHERE id=$1 FOR KEY SHARE", [input.clientId]);
+    await writer.query("SELECT id FROM public.catalog_skus WHERE id=ANY($1::uuid[]) ORDER BY id FOR KEY SHARE", [input.skuIds]);
+    await writer.query("SELECT id FROM public.catalog_sku_revisions WHERE id=ANY($1::uuid[]) ORDER BY id FOR KEY SHARE", [input.revisionIds]);
+    await writer.query("SELECT public.catalog_admission_lock_shared()");
+    await writer.query("SELECT public.catalog_admission_lock_checkout_price($1,$2)", [input.priceListId, input.skuIds]);
+    type Visibility = { xmax: string; xip: string[]; primary: boolean };
+    const { rows: [frozen] } = await writer.query<Visibility>(fenceSnapshotSql, scope);
+    let current: Visibility | undefined;
+    try {
+      current = (await probe.query<Visibility>(fenceSnapshotSql, scope)).rows[0];
+    } finally {
+      releaseProbe();
+    }
+    if (!frozen?.primary || !current?.primary) throw new Error("catalog_admission_fence_unavailable");
+    if (frozen.xmax !== current.xmax || frozen.xip.join(",") !== current.xip.join(",")) {
+      throw Object.assign(new Error("catalog_admission_visibility_changed"), { code: "40001" });
+    }
+    const { rows: [clock] } = await writer.query<{ instant: string }>("SELECT clock_timestamp()::text AS instant");
+    await writer.query("SELECT set_config('lock_timeout',$1,true), set_config('statement_timeout',$2,true)",
+      [`${settings!.lock_ms}ms`, settings!.statement]);
+    const result = await read(writer, clock!.instant);
+    await writer.query("COMMIT");
+    return result;
+  } catch (error) {
+    try { await writer.query("ROLLBACK"); } catch { writerFailed = true; }
+    throw error;
+  } finally {
+    releaseProbe();
+    writer.release(writerFailed);
+  }
+}
 
 export const documentTable = "public.commerce_destination_v2_documents";
 export const selectionTable = "public.commerce_destination_v2_checkout_selections";

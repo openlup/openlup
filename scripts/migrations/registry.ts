@@ -1,7 +1,7 @@
 import { parseStrictJson } from "../oss-strict-json.mts";
 import { accountWithdrawalSignature, creations, identityPrivilegeKeys, managedInvoicing, paymentTerminalSignature, portableCreationPaths, portableReplacements, qualifiedInstallationPaths, qualifiedOwnerPathSignatures, replacements, runtimePrivilegeKeys, runtimeReplacements, runtimeRetiredPolicies, validateBatchedForwards, validateChannelIngestForwards, validateManagedCommerceForwards, validateSupportAuthorityForwards } from "./historical-classes.ts";
 import { assertNativeStoreClassTransition, assertRevokePublicPlacement, validateNativeStoreClass } from "./native-store-admission.ts";
-import { canonical, FORWARD_LISTS, hash, MANAGED_BASELINE, REVIEWED_FORWARD_PATH, sqlSha256, type ForwardBinding, type ReviewedForwardRegistry } from "./types.ts";
+import { canonical, FORWARD_LISTS, hash, MANAGED_BASELINE, REVIEWED_FORWARD_PATH, sqlSha256, UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST, type ForwardBinding, type ReviewedForwardRegistry } from "./types.ts";
 
 export function readReviewedForwardRegistry(bytes: Buffer): ReviewedForwardRegistry {
   return readForwardRegistry(bytes, false);
@@ -147,10 +147,14 @@ export function changedForwardApprovals(before: Buffer, after: Buffer): string[]
   const changed: string[] = [];
   for (const list of FORWARD_LISTS) {
     const previous = prior[list] ?? [], next = current[list] ?? [];
-    if (next.length < previous.length) throw new Error("reviewed replacement approval removal must be approved separately");
+    const nextPaths = new Set(next.map(entry => entry.path));
+    const effectivePrevious = list === "nativeStoreForwards"
+      ? previous.filter(entry => nextPaths.has(entry.path) || !UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.has(entry.path))
+      : previous;
+    if (next.length < effectivePrevious.length) throw new Error("reviewed replacement approval removal must be approved separately");
     for (const [index, entry] of next.entries()) {
-      if (previous[index] && previous[index]!.path !== entry.path) throw new Error("reviewed replacement approval positions must be approved separately");
-      if (canonical(previous[index]) !== canonical(entry)) changed.push(entry.path);
+      if (effectivePrevious[index] && effectivePrevious[index]!.path !== entry.path) throw new Error("reviewed replacement approval positions must be approved separately");
+      if (canonical(effectivePrevious[index]) !== canonical(entry)) changed.push(entry.path);
     }
   }
   return changed;
@@ -158,9 +162,11 @@ export function changedForwardApprovals(before: Buffer, after: Buffer): string[]
 
 /** `path`'s entry keeps its content. Entries before it keep their order; issued ones also keep content and index. */
 export function keepsApprovalOrder(before: readonly { path: string }[], after: readonly { path: string }[], issued: ReadonlySet<string>, path: string): boolean {
-  const end = before.findIndex(entry => entry.path === path), last = after.findIndex(entry => entry.path === path);
-  const known = new Set(before.map(entry => entry.path)), earlier = before.slice(0, end);
-  return end >= 0 && last >= 0 && canonical(after[last]) === canonical(before[end])
+  const afterPaths = new Set(after.map(entry => entry.path));
+  const retainedBefore = before.filter(entry => afterPaths.has(entry.path) || !UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.has(entry.path));
+  const end = retainedBefore.findIndex(entry => entry.path === path), last = after.findIndex(entry => entry.path === path);
+  const known = new Set(retainedBefore.map(entry => entry.path)), earlier = retainedBefore.slice(0, end);
+  return end >= 0 && last >= 0 && canonical(after[last]) === canonical(retainedBefore[end])
     && canonical(after.slice(0, last).flatMap(entry => known.has(entry.path) ? [entry.path] : [])) === canonical(earlier.map(entry => entry.path))
     && earlier.every((entry, index) => !issued.has(entry.path) || canonical(after[index]) === canonical(entry));
 }

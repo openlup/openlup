@@ -1,8 +1,6 @@
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createPostgresOutboxStore } from "@openlup/outbox/postgres";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { fileURLToPath } from "node:url";
 import { installAccountMutations, type AccountMutationsStore } from "./customerAccountMutations.fixture.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { insert } from "./orderMoneyV2Storage.fixture.js";
@@ -24,10 +22,8 @@ it("draft_created_v2_reads_claimed_row", async () => {
     eventTypes: [eventType], knownEventTypes: [eventType], batchSize: 1, visibilitySeconds: 60, maxAttempts: 3,
   });
   expect(claimed).toHaveLength(1);
-  expect(claimed[0]).toMatchObject({ id: eventId, status: "processing", metadata: { claimToken: expect.any(String) } });
-  const decoder = fileURLToPath(new URL("../../packages/platform/test/commerce/orderDraftCreatedV2Claim.fixture.ts", import.meta.url));
-  const decoded = execFileSync(process.execPath, ["--import", "tsx", decoder], {
-    input: JSON.stringify(claimed[0]), encoding: "utf8",
+  expect(claimed[0]).toMatchObject({
+    id: eventId, aggregate_type: "commerce_order", aggregate_id: orderId, event_type: eventType,
+    status: "processing", payload, metadata: { claimToken: expect.any(String) },
   });
-  expect(JSON.parse(decoded)).toStrictEqual({ eventId, ...payload });
 });

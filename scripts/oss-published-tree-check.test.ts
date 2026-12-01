@@ -27,6 +27,7 @@ import {
 } from "./oss-publication-contract.ts";
 import {
   assertAgentGuidancePlacement,
+  assertAppendOnlyMigrationHistory,
   assertChangelogFragmentsPackagedContent,
   assertMaterializedOutputInventory,
   assertNoAbsoluteFilesystemPaths,
@@ -2002,5 +2003,59 @@ describe("shift-left release-note fragment audit and bare-Node dependency bounda
     expect(missingRelative).toEqual([]);
     expect(forbiddenRequire).toEqual([]);
     expect(external).toEqual([]);
+  });
+
+  it("permits deleting only the closed 9 unpublished post-1.4.0 migrations in assertAppendOnlyMigrationHistory and refuses edits or other deletions", async () => {
+    const { UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST } = await import("./migrations/types.ts");
+    const root = mkdtempSync(join(tmpdir(), "openlup-r0-allowlist-"));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+    const commit = (message: string) => {
+      git("add", "-A");
+      git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", message);
+      return git("rev-parse", "HEAD");
+    };
+    try {
+      git("init", "-q");
+      mkdirSync(join(root, "db/platform/migrations"), { recursive: true });
+      mkdirSync(join(root, "config"), { recursive: true });
+      for (const name of readdirSync(join(ROOT, "db/platform/migrations"))) {
+        writeFileSync(join(root, "db/platform/migrations", name), readFileSync(join(ROOT, "db/platform/migrations", name)));
+      }
+      const manifestRaw = readFileSync(join(ROOT, "config/platform-migration-manifest.json"), "utf8");
+      writeFileSync(join(root, "config/platform-migration-manifest.json"), manifestRaw);
+      const base = commit("base");
+
+      // 1. Editing an allowlisted migration (instead of deleting it) is refused.
+      const sampleAllowlisted = [...UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST][0]!;
+      writeFileSync(join(root, sampleAllowlisted), readFileSync(join(root, sampleAllowlisted), "utf8") + "\n-- tampered\n");
+      const editedHead = commit("edit allowlisted");
+      expect(() => assertAppendOnlyMigrationHistory(root, base, editedHead))
+        .toThrow(`migration history refuses an edit, deletion, mode change or unsupported addition: ${sampleAllowlisted}`);
+
+      // Reset to base and delete all 9 allowlisted migrations + update manifest.
+      git("reset", "--hard", "-q", base);
+      for (const path of UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST) unlinkSync(join(root, path));
+      const pruned = JSON.parse(manifestRaw) as {
+        forward: Array<{ file: string; sha256: string }>;
+        qualified: { forward: Array<{ file: string; sha256: string }> };
+        qualifiedAdmin: { forward: Array<{ file: string; sha256: string }> };
+      };
+      const keep = (list: Array<{ file: string; sha256: string }>) => list.filter(({ file }) => !UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.has(file));
+      pruned.forward = keep(pruned.forward);
+      pruned.qualified.forward = keep(pruned.qualified.forward);
+      pruned.qualifiedAdmin.forward = keep(pruned.qualifiedAdmin.forward);
+      writeFileSync(join(root, "config/platform-migration-manifest.json"), JSON.stringify(pruned, null, 2) + "\n");
+      const prunedHead = commit("prune 9 unpublished post-1.4.0 migrations");
+      expect(assertAppendOnlyMigrationHistory(root, base, prunedHead)).toEqual([]);
+
+      // 2. Deleting any non-allowlisted migration is still refused.
+      const keptPath = "db/platform/migrations/20261129160006_catalog_price_core_sku_modes_v2.sql";
+      unlinkSync(join(root, keptPath));
+      const badHead = commit("delete non-allowlisted");
+      expect(() => assertAppendOnlyMigrationHistory(root, prunedHead, badHead))
+        .toThrow(`migration history refuses an edit, deletion, mode change or unsupported addition: ${keptPath}`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

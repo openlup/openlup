@@ -320,9 +320,6 @@ describe('conservative tooling scope', () => {
   });
   it('scopes all tests/postgres suites per-file and per-axis without broad tests/postgres/ prefixes', () => {
     const purePgSuites = [
-      'tests/postgres/catalogAdmissionIssueReader.test.ts',
-      'tests/postgres/catalogAdmissionIssueReaderAdminRails.test.ts',
-      'tests/postgres/catalogAdmissionIssueReaderRails.test.ts',
       'tests/postgres/catalogPublication.test.ts',
       'tests/postgres/connectedStoreCatalogRevisions.test.ts',
       'tests/postgres/connectedStorePromotionClaims.test.ts',

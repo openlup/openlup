@@ -13,6 +13,7 @@ import { comparePublicTypecheck, readPublicTypecheckCompatibility, runPublicType
 import { assertDocumentationNavigation, readDocumentationState } from "./documentation-routing.ts";
 import { documentationGit, resolveDocumentationBase, type DocumentationBase } from "./documentation-git.ts";
 import { evaluatePlatformMigrationManifest, evaluatePlatformMigrationManifestHistory, isQualifiedPlatformMigrationPath, type PlatformMigrationManifest } from "./platform-migration-manifest.ts";
+import { UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST } from "./migrations/types.ts";
 import { assertAdmittedPlatformForward, deriveSourceReleaseContract } from "./oss-source-release-contract.ts";
 import { AGENT_GUIDE_PATH, renderAgentGuide, renderDocumentationSourceMap, SOURCE_MAP_PATH } from "./documentation-navigation.ts";
 import { assertMaterializedOutputInventory } from "./oss-published-tree-output.ts";
@@ -61,6 +62,7 @@ export function assertAppendOnlyMigrationHistory(root: string, base: string, hea
     if (path === MIGRATION_MANIFEST) continue;
     const old = before.get(path), next = after.get(path);
     if (old?.oid === next?.oid && old?.mode === next?.mode) continue;
+    if (old && !next && UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.has(path)) continue;
     if (old || !next || next.mode !== "100644" || BASELINES.has(path) || (!FORWARD.test(path) && !isQualifiedPlatformMigrationPath(path)))
       throw new Error(`migration history refuses an edit, deletion, mode change or unsupported addition: ${path}`);
     const bytes = documentationGit(root, ["cat-file", "blob", next.oid]);

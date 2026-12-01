@@ -4430,22 +4430,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/src/catalog/catalogAdmission.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/catalog/catalogAdmissionFence.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/catalog/catalogAdmissionIssueRead.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/catalog/catalogAdmissionSchema.ts",
-      "class": "public-output"
-    },
-    {
       "path": "packages/platform/src/catalog/catalogConformance.ts",
       "class": "public-output"
     },
@@ -4459,18 +4443,6 @@
     },
     {
       "path": "packages/platform/src/catalog/catalogDraftStore.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/catalog/catalogOwnerQuote.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/catalog/catalogOwnerQuoteEvidence.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/catalog/catalogOwnerQuoteSubscription.ts",
       "class": "public-output"
     },
     {
@@ -4498,18 +4470,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/src/catalog/catalogSelectedAdmissionOwner.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/catalog/catalogSelectedAdmissionRuntime.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/catalog/catalogSelectedAdmissionWrite.ts",
-      "class": "public-output"
-    },
-    {
       "path": "packages/platform/src/catalog/catalogSkuEnvelope.ts",
       "class": "public-output"
     },
@@ -4527,10 +4487,6 @@
     },
     {
       "path": "packages/platform/src/catalog/commerceQuoteCatalogRead.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/catalog/contracts/admission.ts",
       "class": "public-output"
     },
     {
@@ -5098,10 +5054,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/src/commerce/contracts/orderMoneyV2.ts",
-      "class": "public-output"
-    },
-    {
       "path": "packages/platform/src/commerce/contracts/ports.ts",
       "class": "public-output"
     },
@@ -5614,10 +5566,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/src/commerce/server/orderDraftCreatedV2Event.ts",
-      "class": "public-output"
-    },
-    {
       "path": "packages/platform/src/commerce/server/orderDraftRpcPayload.ts",
       "class": "public-output"
     },
@@ -5703,10 +5651,6 @@
     },
     {
       "path": "packages/platform/src/commerce/server/outboxShipmentExceptionEmailHandler.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/commerce/server/paidOrderMoneyV2.ts",
       "class": "public-output"
     },
     {
@@ -9526,10 +9470,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/test/catalog/catalogAdmissionFence.test.ts",
-      "class": "public-output"
-    },
-    {
       "path": "packages/platform/test/catalog/catalogAttributeValidation.test.ts",
       "class": "public-output"
     },
@@ -10126,14 +10066,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/test/commerce/orderDraftCreatedV2Claim.fixture.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/test/commerce/orderDraftCreatedV2Event.test.ts",
-      "class": "public-output"
-    },
-    {
       "path": "packages/platform/test/commerce/orderDraftRpcPayload.test.ts",
       "class": "public-output"
     },
@@ -10183,14 +10115,6 @@
     },
     {
       "path": "packages/platform/test/commerce/outboxEventContracts.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/test/commerce/paidOrderMoneyV2Read.fixture.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/test/commerce/paidOrderMoneyV2Reader.test.ts",
       "class": "public-output"
     },
     {
@@ -11611,14 +11535,6 @@
     },
     {
       "path": "packages/platform/test/pricing/dbBackedCommerceQuoteSnapshotVerifier.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/test/pricing/fixtures/catalog-owner-quote/one-time.json",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/test/pricing/fixtures/catalog-owner-quote/subscription.json",
       "class": "public-output"
     },
     {
@@ -30786,35 +30702,11 @@
       "class": "public-output"
     },
     {
-      "path": "tests/postgres/catalogAdmission.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/catalogAdmissionIssueReader.fixture.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/catalogAdmissionIssueReader.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/catalogAdmissionIssueReaderAdminRails.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/catalogAdmissionIssueReaderRails.test.ts",
-      "class": "public-output"
-    },
-    {
       "path": "tests/postgres/catalogAdmissionOwnerWrite.fixture.ts",
       "class": "public-output"
     },
     {
       "path": "tests/postgres/catalogAdmissionOwnerWrite.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/catalogAdmissionPrelock.test.ts",
       "class": "public-output"
     },
     {
@@ -30903,10 +30795,6 @@
     },
     {
       "path": "tests/postgres/catalogRuntimeCheckout.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/catalogSelectedAdmissionRuntime.test.ts",
       "class": "public-output"
     },
     {
@@ -31966,23 +31854,7 @@
       "class": "public-output"
     },
     {
-      "path": "tests/postgres/orderMoneyV2Guards.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/orderMoneyV2GuardsPgtap.test.ts",
-      "class": "public-output"
-    },
-    {
       "path": "tests/postgres/orderMoneyV2Storage.fixture.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/orderMoneyV2Storage.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/orderMoneyV2StoragePgtap.test.ts",
       "class": "public-output"
     },
     {
