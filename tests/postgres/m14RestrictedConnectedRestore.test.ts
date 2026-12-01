@@ -296,7 +296,8 @@ restoreTest("re-qualifies a governed cutover under the six locks before writing 
         if (change) {
           expect(result, label).toBeInstanceOf(Error);
           expect(result, label).toHaveProperty("message", expect.stringContaining(`platform migration ${unit.file} failed: `));
-          expect(result, label).toHaveProperty("message", expect.stringContaining(reason));
+          const message = (result as Error).message;
+          expect(message.includes(reason), `${label}: ${message}`).toBe(true);
           expect(observed, label).toEqual({ locks: 6, ledgerWrites: 0 });
           expect(await snapshot(), label).toEqual(before);
         } else {

@@ -1614,6 +1614,15 @@ const previewPreimageProbes = [
     drift: `changed pg_trigger ${PREVIEW_TABLE}/subscription_quote_previews_client_id_fkey/"RI_FKey_check_ins"() (tgenabled)` },
 ];
 
+async function cutoverRoutineReplacement(pool: Pool, signature: string) {
+  const { rows: [routine] } = await pool.query<{ definition: string; definer: boolean }>(
+    "SELECT pg_get_functiondef(oid) AS definition, prosecdef AS definer FROM pg_proc WHERE oid = $1::regprocedure",
+    [signature]);
+  const replacement = routine!.definition.replace("AS $function$", "AS $function$\n-- Exercise callable body drift.");
+  expect(replacement, signature).not.toBe(routine!.definition);
+  return { replacement, definer: routine!.definer };
+}
+
 async function proveCatalogOriginCutover(pool: Pool, prefix: Parameters<typeof assertNativeStoreForward>[3]) {
   const slots = registry.nativeStoreForwardClass!.slots.filter(slot => slot.path <= catalogOriginCutoverPath);
   const slot = slots.at(-1)!;
@@ -1638,6 +1647,9 @@ async function proveCatalogOriginCutover(pool: Pool, prefix: Parameters<typeof a
   await checkForward(pool, admission.slot, forward, false,
     "CREATE FUNCTION public.unrelated_cutover_probe() RETURNS int LANGUAGE sql AS 'SELECT 1';", admission);
 
+  const unrelated = await cutoverRoutineReplacement(pool, "public.channel_purchase_guard()");
+  await checkForward(pool, admission.slot, forward, false, unrelated.replacement, admission);
+
   const [added] = additions, [existing] = catalogOriginBindings, otherTable = "public.outbox_events";
   for (const [label, sql, expected] of [
     ["new mode", forward.replace(added!.enable, ""), /catalog origin trigger binding or enabled state/u],
@@ -1655,15 +1667,26 @@ async function proveCatalogOriginCutover(pool: Pool, prefix: Parameters<typeof a
   ] as const) {
     await expect(checkForward(pool, admission.slot, sql, false, "", admission), label).rejects.toThrow(expected);
   }
-  const finalizer = "public.catalog_order_acceptance_final(uuid)";
-  const callableRefusal = "catalog_origin_cutover_callable_roster_unverified";
-  const finalizerBody = replacements[slot.replacedFunctions.findIndex(fn => fn.signature === finalizer)]!;
+  for (const signature of [
+    "public.catalog_admission_write_governed_draft(text,uuid,jsonb)",
+    "public.catalog_admission_owner_origin_guard()",
+    "public.catalog_order_acceptance_final(uuid)",
+    "public.catalog_admission_guard_purchase_item(public.commerce_order_items)",
+    "public.catalog_admission_is_governed(jsonb,jsonb)",
+  ]) {
+    const { replacement, definer } = await cutoverRoutineReplacement(pool, signature);
+    for (const setup of [
+      replacement,
+      `GRANT EXECUTE ON FUNCTION ${signature} TO PUBLIC;`,
+      `ALTER FUNCTION ${signature} OWNER TO authenticated;`,
+      `ALTER FUNCTION ${signature} SECURITY ${definer ? "INVOKER" : "DEFINER"};`,
+      `ALTER FUNCTION ${signature} SET search_path = pg_catalog;`,
+    ]) {
+      await expect(checkForward(pool, admission.slot, forward, false, setup, admission), signature)
+        .rejects.toMatchObject({ code: "55000", message: "catalog_origin_cutover_callable_roster_unverified" });
+    }
+  }
   for (const [setup, refusal] of [
-    [finalizerBody, callableRefusal],
-    [`GRANT EXECUTE ON FUNCTION ${finalizer} TO PUBLIC;`, callableRefusal],
-    [`ALTER FUNCTION ${finalizer} OWNER TO authenticated;`, callableRefusal],
-    [`ALTER FUNCTION ${finalizer} SECURITY DEFINER;`, callableRefusal],
-    [`ALTER FUNCTION ${finalizer} SET search_path = pg_catalog, pg_temp;`, callableRefusal],
     ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;", "catalog_origin_cutover_session_unverified"],
     ["SET LOCAL session_replication_role = replica;", "catalog_origin_cutover_session_unverified"],
     ["ALTER TABLE public.outbox_events DISABLE TRIGGER channel_purchase_outbox_truncate;", "catalog_origin_cutover_trigger_roster_unverified"],

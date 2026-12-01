@@ -10652,7 +10652,7 @@
         ]
       },
       {
-        "row": "catalog-governed-draft-origin-cutover-fb371464181901d638de8c9afabb5683f7b4892d5a1d5225e4027e18a023d56a-03144c17738fb154c09704fc8e2375c5fcc99aef3e169daef978ffaa72e36656",
+        "row": "catalog-governed-draft-origin-cutover-fb371464181901d638de8c9afabb5683f7b4892d5a1d5225e4027e18a023d56a-04c9c65ce3ccb863d002e4922c5705137eed49c70a5a6195cb0d8607487a7555",
         "path": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
         "replacedFunctions": [
           {
