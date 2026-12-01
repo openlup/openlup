@@ -7,7 +7,7 @@ import { env as processEnv } from "node:process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertStarterCarriersAppendOnly, checkStarterCarrier, checkStarterCarriers, firstSnapshotDifference,
-  snapshotBytesDifference, STARTER_CARRIER_ROOT } from "./starter-carrier.ts";
+  snapshotBytesDifference, STARTER_CARRIER_ROOT, verifyCommittedSnapshots } from "./starter-carrier.ts";
 import { resolveDocumentationBase } from "../documentation-git.ts";
 import { assertComparisonBase } from "../oss-published-tree-check.ts";
 import { encodeStarterSnapshot, readStarterCarrierSnapshot, starterUpgradeSnapshot } from "./starter-snapshot.ts";
@@ -529,5 +529,51 @@ describe("committed carriers (B1)", () => {
     const planted = join(copy, STARTER_CARRIER_ROOT, names[0]!, "snapshot.json");
     writeFileSync(planted, readFileSync(planted, "utf8").replace("\n}\n", "}\n"));
     expect(() => checkStarterCarriers(copy)).toThrow("starter_carrier_snapshot_encoding");
+  });
+
+  it("verifies an untagged prepared carrier matching packages/core version against HEAD and fails closed on stale or historical untagged carriers", () => {
+    const fixture = sourceTree();
+    const tag = `openlup-core-v${setVersion}`;
+    const rel = `release-inputs/${tag}/snapshot.json`;
+    const ownership = JSON.parse(readFileSync(join(fixture.tree, "examples/neutral-store/ownership.json"), "utf8")) as { sourceOnly: string[] };
+    ownership.sourceOnly.push(rel);
+    put(fixture.tree, "examples/neutral-store/ownership.json", ownership);
+    commit(fixture.tree, "list prepared carrier");
+    const generated = treeSnapshot(fixture, { candidate: true });
+    put(fixture.tree, `${STARTER_CARRIER_ROOT}/${tag}/snapshot.json`, generated);
+    commit(fixture.tree, "commit prepared candidate snapshot");
+
+    const lines: string[] = [];
+    verifyCommittedSnapshots(fixture.tree, (line) => lines.push(line));
+    expect(lines).toEqual([expect.stringMatching(new RegExp(`^${tag}: matches prepared HEAD; one-byte control refused at `))]);
+
+    // Modifying a managed file without refreshing the prepared snapshot must be refused.
+    put(fixture.tree, "examples/neutral-store/lib/a.ts", "export const a = 2;\n");
+    commit(fixture.tree, "stale managed edit");
+    expect(() => verifyCommittedSnapshots(fixture.tree, () => {})).toThrow("starter_snapshot_differs");
+
+    // Restoring the managed file passes again, while a retained pair without a tag still fails closed.
+    put(fixture.tree, "examples/neutral-store/lib/a.ts", "export const a = 1;\n");
+    commit(fixture.tree, "restore managed file");
+    const ownership2 = JSON.parse(readFileSync(join(fixture.tree, "examples/neutral-store/ownership.json"), "utf8")) as { sourceOnly: string[] };
+    ownership2.sourceOnly.push(`release-inputs/${tag}/manifest.json`, `release-inputs/${tag}/package-lock.json`);
+    put(fixture.tree, "examples/neutral-store/ownership.json", ownership2);
+    commit(fixture.tree, "list pair in ownership");
+    const regenerated = treeSnapshot(fixture, { candidate: true });
+    put(fixture.tree, `${STARTER_CARRIER_ROOT}/${tag}/snapshot.json`, regenerated);
+    put(fixture.tree, `${STARTER_CARRIER_ROOT}/${tag}/manifest.json`, "{}\n");
+    put(fixture.tree, `${STARTER_CARRIER_ROOT}/${tag}/package-lock.json`, "{}\n");
+    commit(fixture.tree, "untagged retained pair");
+    expect(() => verifyCommittedSnapshots(fixture.tree, () => {})).toThrow("starter_snapshot_tag_missing");
+
+    // An older historical carrier whose tag is absent must still fail closed with starter_snapshot_tag_missing.
+    const olderTag = "openlup-core-v0.40.0";
+    const olderFixture = sourceTree();
+    const olderOwnership = JSON.parse(readFileSync(join(olderFixture.tree, "examples/neutral-store/ownership.json"), "utf8")) as { sourceOnly: string[] };
+    olderOwnership.sourceOnly.push(`release-inputs/${olderTag}/snapshot.json`);
+    put(olderFixture.tree, "examples/neutral-store/ownership.json", olderOwnership);
+    put(olderFixture.tree, `${STARTER_CARRIER_ROOT}/${olderTag}/snapshot.json`, validSnapshot("0.40.0"));
+    commit(olderFixture.tree, "untagged historical carrier");
+    expect(() => verifyCommittedSnapshots(olderFixture.tree, () => {})).toThrow("starter_snapshot_tag_missing");
   });
 });

@@ -1539,7 +1539,10 @@ it("starts the checklist before a pending forward, including from released Platf
     expect(plan.forward.filter(({ file }: { file: string }) => renewalTemplateForward.test(file))).toHaveLength(1);
   }
   const releasedPage = "packages/core/docs/guide/upgrade/v1-4-0.md";
-  expect(createHash("sha256").update(readFileSync(releasedPage)).digest("hex"))
+  const releasedPageText = readFileSync(releasedPage, "utf8");
+  expect(createHash("sha256").update(releasedPageText).digest("hex"))
+    .toBe("ebed6e2505f5a956cdb4d47267c10470e77d5425f7f0405990b778b01ea264dd");
+  expect(createHash("sha256").update(releasedPageText.replaceAll("/blob/openlup-core-v1.5.0/", "/blob/openlup-core-v1.4.0/")).digest("hex"))
     .toBe("91cb369c12542904ece4f6399e798eae1f759876bdee96930ddff724ada6630e");
 });
 

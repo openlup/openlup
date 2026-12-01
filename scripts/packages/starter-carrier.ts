@@ -315,20 +315,96 @@ function writeOrCheck(snapshot: string, options: Map<string, string>): void {
   process.stdout.write(`${check}: matches\n`);
 }
 
-/** H1: regenerates every committed snapshot from its tag and compares the bytes; a one-byte edit must be refused. */
+const hasGitTag = (repository: string, tag: string): boolean => {
+  try { git(repository, ["rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`]); return true; } catch { return false; }
+};
+
+/**
+ * Reconstructs the untagged prepared candidate's snapshot from HEAD using HEAD's own extract.mjs
+ * in candidate mode. Only valid for the exact core version currently prepared in HEAD when its
+ * release tag does not exist yet and no released manifest/lock pair is committed.
+ */
+function snapshotFromPreparedCandidate(repository: string, tag: string): string {
+  const match = CARRIER_NAME.exec(tag);
+  if (!match) refuse("starter_snapshot_tag_invalid", tag, "a starter tag is openlup-core-v<MAJOR.MINOR.PATCH>", "name an existing core release tag", `${COMMAND} verify-committed`);
+  const version = match[1]!;
+  const revision = git(repository, ["rev-parse", "HEAD"]);
+  const work = mkdtempSync(join(tmpdir(), "openlup-starter-carrier-"));
+  try {
+    const archive = join(work, "archive");
+    archiveRevision(repository, revision, archive);
+    const archivedVersion = archivedCoreVersion(archive);
+    if (archivedVersion !== version)
+      refuse("starter_carrier_version_mismatch", `${tag} (HEAD core version ${archivedVersion})`,
+        "an untagged prepared carrier must match HEAD's core package version", "commit the release version bump or fetch the release tag", `${COMMAND} verify-committed`);
+    const packsRaw = join(work, "candidate-packs");
+    mkdirSync(packsRaw, { recursive: true });
+    const packs = realpathSync(packsRaw);
+    const inventory = JSON.parse(readFileSync(join(archive, "config/openlup-packages.json"), "utf8")) as { packages: Array<{ name: string; publish: boolean }> };
+    const rows = inventory.packages.filter((row) => row.publish).map(({ name }) => {
+      const filename = `${name.slice(1).replace("/", "-")}-${version}.tgz`;
+      const bytes = Buffer.from(`prepared-candidate:${name}@${version}\n`);
+      writeFileSync(join(packs, filename), bytes);
+      return {
+        name,
+        version,
+        filename,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}`,
+      };
+    });
+    const manifest = join(packs, "packages-manifest.json");
+    writeFileSync(manifest, JSON.stringify({ schemaVersion: 2, commit: revision, packages: rows }));
+    const application = JSON.parse(readFileSync(join(archive, "examples/neutral-store/package.json"), "utf8")) as Record<string, unknown>;
+    const profile = application.providerQualification;
+    delete application.providerQualification;
+    if (profile && plainObject(application.scripts)) delete application.scripts["provider:qualify"];
+    for (const section of SECTIONS) {
+      const group = application[section];
+      if (!plainObject(group)) continue;
+      for (const name of Object.keys(group)) if (name.startsWith("@openlup/")) group[name] = version;
+    }
+    const lockDir = join(work, "candidate-lock");
+    mkdirSync(lockDir, { recursive: true });
+    const lockfile = join(lockDir, LOCK);
+    writeFileSync(lockfile, `${JSON.stringify({
+      name: application.name,
+      version: application.version,
+      lockfileVersion: 3,
+      packages: {
+        "": application,
+        ...Object.fromEntries(rows.map((row) => [`node_modules/${row.name}`, {
+          version,
+          integrity: row.integrity,
+          resolved: `file:${join(packs, row.filename)}`,
+        }])),
+      },
+    }, null, 2)}\n`);
+    return extract(work, archive, "candidate", version, revision, manifest, lockfile);
+  } finally { rmSync(work, { recursive: true, force: true }); }
+}
+
+/** H1: regenerates every committed snapshot from its tag (or prepared HEAD before tag publication) and compares the bytes; a one-byte edit must be refused. */
 export function verifyCommittedSnapshots(repository: string, log: (line: string) => void): void {
   const names = checkStarterCarriers(repository);
   if (names.length === 0) refuse("starter_carrier_snapshot_missing", STARTER_CARRIER_ROOT, "there is no committed carrier to verify", "restore the carriers", `${COMMAND} verify-committed`);
+  const core = (JSON.parse(readFileSync(join(repository, "packages/core/package.json"), "utf8")) as { version?: unknown }).version;
+  const preparedTag = typeof core === "string" && STARTER_SET_VERSION.test(core) ? `openlup-core-v${core}` : undefined;
   const failures: string[] = [];
   for (const name of names) {
-    const committed = readFileSync(join(repository, STARTER_CARRIER_ROOT, name, SNAPSHOT));
-    const difference = snapshotBytesDifference(committed, snapshotFromTag(repository, name));
+    const carrierDir = join(repository, STARTER_CARRIER_ROOT, name);
+    const committed = readFileSync(join(carrierDir, SNAPSHOT));
+    const hasTag = hasGitTag(repository, name);
+    const isPreparedCandidate = !hasTag && name === preparedTag && PAIR.every((file) => !existsSync(join(carrierDir, file)));
+    const regenerated = isPreparedCandidate ? snapshotFromPreparedCandidate(repository, name) : snapshotFromTag(repository, name);
+    const difference = snapshotBytesDifference(committed, regenerated);
     const edited = Buffer.from(committed), middle = Math.floor(edited.length / 2);
     edited[middle] = edited[middle] === 0x61 ? 0x62 : 0x61;
     const control = snapshotBytesDifference(edited, decodeStrictUtf8(committed, SNAPSHOT));
     if (difference !== undefined) failures.push(`${name}: differs at ${difference}`);
     if (control === undefined) failures.push(`${name}: the one-byte control was not refused`);
-    log(`${name}: ${difference === undefined ? "matches its tag" : `differs at ${difference}`}; one-byte control refused at ${control ?? "nothing"}`);
+    const sourceLabel = isPreparedCandidate ? "prepared HEAD" : "its tag";
+    log(`${name}: ${difference === undefined ? `matches ${sourceLabel}` : `differs at ${difference}`}; one-byte control refused at ${control ?? "nothing"}`);
   }
   if (failures.length) refuse("starter_snapshot_differs", failures.join("; "), "a committed snapshot is not its tag's extraction",
     "investigate the tag and the extractor; committed carriers never change", `${COMMAND} verify-committed`);
