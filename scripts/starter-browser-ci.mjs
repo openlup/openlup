@@ -302,6 +302,54 @@ export async function reportFailedTests(reportPath, privateValues = [], log = co
   for (const line of formatFailedTests(failures, privateValues)) log(line);
 }
 
+/** Every test in the report with its final attempt's duration and status; the dot reporter prints no durations. */
+export function testDurationSummaries(report) {
+  const tests = [];
+  const visit = (suite, titles) => {
+    for (const spec of Array.isArray(suite?.specs) ? suite.specs : []) {
+      for (const test of spec.tests ?? []) {
+        const results = Array.isArray(test.results) ? test.results : [];
+        const result = results.at(-1);
+        tests.push({
+          title: [...titles, spec.title].filter(Boolean).join(' › '),
+          project: test.projectName ?? '',
+          durationMs: Math.round(Number(result?.duration ?? 0)) || 0,
+          status: String(result?.status ?? test.status ?? 'unknown'),
+          retries: Math.max(results.length - 1, 0),
+        });
+      }
+    }
+    for (const child of Array.isArray(suite?.suites) ? suite.suites : []) visit(child, [...titles, child.title]);
+  };
+  for (const suite of Array.isArray(report?.suites) ? report.suites : []) visit(suite, []);
+  return tests;
+}
+
+export const testDurationLineLimit = 60;
+
+export function formatTestDurations(tests, { group, privateValues = [], limit = testDurationLineLimit } = {}) {
+  const sorted = [...tests].sort((left, right) => right.durationMs - left.durationMs
+    || left.project.localeCompare(right.project) || left.title.localeCompare(right.title));
+  const totalMs = sorted.reduce((sum, { durationMs }) => sum + durationMs, 0);
+  const total = `Starter browser test durations: ${group === undefined ? '' : `group ${group}, `}${sorted.length} tests, total ${totalMs} ms`;
+  if (!sorted.length) return [`${total}; none recorded in the report`];
+  const lines = sorted.slice(0, limit).map(({ title, project, durationMs, status, retries }) =>
+    `Starter browser test duration: ${project ? `[${project}] ` : ''}${title}: ${durationMs} ms, ${status}${retries ? `, retries ${retries}` : ''}`);
+  const rest = sorted.slice(limit);
+  if (rest.length) lines.push(`Starter browser test durations: ${rest.length} more tests, ${rest.reduce((sum, { durationMs }) => sum + durationMs, 0)} ms`);
+  try { scanPrivateOutput(lines.join('\n'), privateValues); }
+  catch { return [`${total}; details withheld because they matched private output`]; }
+  return [...lines, total];
+}
+
+/** Prints the group's per-test durations; a missing or unreadable report prints one warning and never fails the group. */
+export async function reportTestDurations(reportPath, options = {}, log = console.log) {
+  let lines;
+  try { lines = formatTestDurations(testDurationSummaries(JSON.parse(await readFile(reportPath, 'utf8'))), options); }
+  catch { lines = ['Starter browser test durations: report unavailable']; }
+  for (const line of lines) log(line);
+}
+
 export function capturePrivateValues(message) {
   const record = message.record ?? message;
   const values = ['token', 'rawToken', 'email', 'recipient', 'recoveryUrl', 'completionUrl', 'orderRef']
@@ -673,9 +721,12 @@ export async function runStarterBrowser(options) {
               phaseTimes[timedPhase] = (phaseTimes[timedPhase] ?? 0) + Math.round(performance.now() - phaseStarted);
               console.log(`Starter browser group ${groupIndex + 1} phases: ${Object.entries(phaseTimes).map(([key, ms]) => `${key} ${ms} ms`).join(', ')}`);
             };
+            // Durations are read here, before the next attempt or the scratch cleanup removes the report.
+            const durations = () => reportTestDurations(report, { group: groupIndex + 1, privateValues });
             try { output = await command('docker', [...browserArguments(app, image, name, options.localImage, proofRun), ...selection], root, processEnvironment, groupCommandTimeoutMs(groupIndex)); }
-            catch (error) { settle(); await reportFailedTests(report, privateValues); await proofSummary(1); throw error; }
+            catch (error) { settle(); await durations(); await reportFailedTests(report, privateValues); await proofSummary(1); throw error; }
             settle();
+            await durations();
             if (await proofSummary(0) !== 0) throw new Error('starter_browser_storefront_proof_failed');
             const counts = output.match(/\b\d+ (?:passed|skipped|failed|did not run)\b/gu) ?? [];
             if (!counts.some(count => count.endsWith(' passed'))) throw new Error('starter_browser_results_missing');
