@@ -24,10 +24,15 @@ for (const [subpath, target] of Object.entries(codeExports)) {
   assert(target.types === `./${contract.entrypoint}` && target.import === target.default && target.import === target.types.replace(/\.d\.ts$/, ".js"), "declarations and runtime exports differ");
 }
 
-const maturityRank = { testing: 0, experimental: 1, stable: 2 };
+// Same mapping as packages/core/scripts/public-api-config.ts; scripts/packages/release-gates-policy.test.ts pins both copies.
+const compatibilityByMaturity = { stable: "stable", experimental: "experimental", testing: "testing" };
 for (const [subpath, contract] of Object.entries(gates.packageSurface)) {
-  assert(Object.hasOwn(maturityRank, contract.maturity), `unknown maturity ${contract.maturity} for ${subpath}`);
+  assert(Object.hasOwn(compatibilityByMaturity, contract.maturity), `packages/outbox/release-gates.json: ${subpath} declares unknown maturity ${JSON.stringify(contract.maturity)}; use one of ${Object.keys(compatibilityByMaturity).join(", ")}`);
+  const policy = compatibilityByMaturity[contract.maturity];
+  assert(contract.compatibilityPolicy === policy, `packages/outbox/release-gates.json: ${subpath} declares maturity ${contract.maturity} with compatibilityPolicy ${JSON.stringify(contract.compatibilityPolicy)}; set compatibilityPolicy to "${policy}" or change maturity to match`);
 }
+
+const maturityRank = { testing: 0, experimental: 1, stable: 2 };
 const entrypoints = new Map(Object.entries(gates.packageSurface).map(([subpath, contract]) => {
   const entrypoint = resolveInsidePackage(contract.entrypoint);
   assert(existsSync(entrypoint), `missing declaration entrypoint ${contract.entrypoint}; run npm run build`);
