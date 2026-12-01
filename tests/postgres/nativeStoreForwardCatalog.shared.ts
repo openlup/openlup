@@ -1635,6 +1635,8 @@ async function proveCatalogOriginCutover(pool: Pool, prefix: Parameters<typeof a
   const bytes = Buffer.from(forward);
   const admission = assertNativeStoreForward(candidate, slot.path, bytes, prefix);
   await checkForward(pool, admission.slot, forward, false, "", admission);
+  await checkForward(pool, admission.slot, forward, false,
+    "CREATE FUNCTION public.unrelated_cutover_probe() RETURNS int LANGUAGE sql AS 'SELECT 1';", admission);
 
   const [added] = additions, [existing] = catalogOriginBindings, otherTable = "public.outbox_events";
   for (const [label, sql, expected] of [
@@ -1653,7 +1655,15 @@ async function proveCatalogOriginCutover(pool: Pool, prefix: Parameters<typeof a
   ] as const) {
     await expect(checkForward(pool, admission.slot, sql, false, "", admission), label).rejects.toThrow(expected);
   }
+  const finalizer = "public.catalog_order_acceptance_final(uuid)";
+  const callableRefusal = "catalog_origin_cutover_callable_roster_unverified";
+  const finalizerBody = replacements[slot.replacedFunctions.findIndex(fn => fn.signature === finalizer)]!;
   for (const [setup, refusal] of [
+    [finalizerBody, callableRefusal],
+    [`GRANT EXECUTE ON FUNCTION ${finalizer} TO PUBLIC;`, callableRefusal],
+    [`ALTER FUNCTION ${finalizer} OWNER TO authenticated;`, callableRefusal],
+    [`ALTER FUNCTION ${finalizer} SECURITY DEFINER;`, callableRefusal],
+    [`ALTER FUNCTION ${finalizer} SET search_path = pg_catalog, pg_temp;`, callableRefusal],
     ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;", "catalog_origin_cutover_session_unverified"],
     ["SET LOCAL session_replication_role = replica;", "catalog_origin_cutover_session_unverified"],
     ["ALTER TABLE public.outbox_events DISABLE TRIGGER channel_purchase_outbox_truncate;", "catalog_origin_cutover_trigger_roster_unverified"],

@@ -1949,13 +1949,19 @@ operator a forward creates for another operand type cannot hide what it adds:
   The verifier checks that each keeps its trigger OID, relation OID and every
   other trigger fact.
 
-  The cutover census verifies callable definitions and grants, including the
-  private marker issuer. The slot also replaces the governed finalizer in place
+  The cutover census pins exact signatures for the reviewed call paths to the
+  guarded relations, including the private marker issuer and privileged helpers.
+  It verifies their definitions, security modes, search paths, owners and grants.
+  Other public routines can coexist with the pinned call paths.
+  The slot also replaces the governed finalizer in place
   to check the complete receipt set while preserving its attributes and grants.
   After the SQL returns, the platform runner rechecks installation authority
-  while the relation locks are held and before recording the forward. Exclude
-  concurrent role, default and replication administration and out-of-band DDL
-  or ACL changes throughout the operation. Legacy stamps remain owner-asserted.
+  while the relation locks are held and before recording the forward. It refuses
+  enabled logical subscriptions attached to guarded relations, effective DML
+  privileges held by unapproved principals and unapproved SET, USAGE or ADMIN
+  paths into the declared control plane. Exclude concurrent role, default and
+  replication administration and out-of-band DDL or ACL changes throughout the
+  operation. Legacy stamps remain owner-asserted.
 
 The privileges it reads are those on functions, relations and their columns, schemas,
 databases, default privileges and server parameters, with role membership through the
