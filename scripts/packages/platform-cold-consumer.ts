@@ -1580,7 +1580,7 @@ globalThis.fetch = forbidden; http.request = forbidden; https.request = forbidde
 for (const operation of ["writeFile", "writeFileSync"]) fs[operation] = forbidden;
 syncBuiltinESMExports();
 const adapter = await import("@openlup/platform/payments/stripe");
-assert.deepEqual(Object.keys(adapter).sort(), ["createStripePaymentAdapter", "stripePaymentCapabilities", "createStripeSandboxPaymentExecutionAdapter", "createStripePaymentReconciliationProvider", "createStripeWebhookVerifyPort", "mapStripeIntent", "mapSetupIntent", "normalizeStripeFailureEvidence"].sort());
+assert.deepEqual(Object.keys(adapter).sort(), ["createStripePaymentAdapter", "stripePaymentCapabilities", "stripePaymentElementCsp", "createStripeSandboxPaymentExecutionAdapter", "createStripePaymentReconciliationProvider", "createStripeWebhookVerifyPort", "mapStripeIntent", "mapSetupIntent", "normalizeStripeFailureEvidence"].sort());
 let calls = 0;
 const configured = adapter.createStripePaymentAdapter({ mode: "test", supportedCurrencies: ["EUR"], webhookSigningSecrets: ["fixture"], client: {
  createPaymentIntent: async (input, options) => { calls++; assert.equal(options.idempotencyKey,"host-key");

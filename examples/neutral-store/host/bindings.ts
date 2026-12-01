@@ -38,9 +38,30 @@ export interface ActionContext {
 
 export type ActionBinding = (input: ActionInput, context: ActionContext) => Promise<ActionResult>;
 
+export interface PaymentElementCspDirectives {
+  readonly scriptSrc?: readonly string[];
+  readonly frameSrc?: readonly string[];
+  readonly connectSrc?: readonly string[];
+  readonly imgSrc?: readonly string[];
+}
+
+export interface PaymentWebhookBinding {
+  /** Exact webhook path derived from the mounted payment rail (e.g. `/api/webhooks/<provider>`). */
+  readonly path: string;
+  receive(input: {
+    rawBody: Buffer;
+    headers: Record<string, string | string[] | undefined>;
+    receivedAt: string;
+  }): Promise<{ status: number; data: Record<string, unknown> }>;
+}
+
 export interface ApplicationBindings {
   /** Programmatic owner composition only; never serialized as an HTTP action. */
   personalData?: PersonalDataContributorRegistry<PgQueryExecutor>;
+  /** Optional provider webhook ingress routed before same-origin browser admission. */
+  paymentWebhook?: PaymentWebhookBinding;
+  /** Optional Payment Element CSP directive additions when an interactive card rail is mounted. */
+  paymentCsp?: PaymentElementCspDirectives;
   actions: Partial<Record<Operation, ActionBinding>>;
   resolveCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveCatalogue'];
   authenticate(request: IncomingMessage): Promise<VerifiedActor>;

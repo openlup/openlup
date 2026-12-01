@@ -27,7 +27,16 @@ export type ExclusiveQuoteSnapshot = Omit<CreateQuoteResponse, 'quote'> & {
     }>;
   };
 };
-import type { TaxCalculationPortV1, TaxCalculationTransactionLane, TaxCoverageRevision } from '@openlup/platform/tax';
+import { localRateTable, type TaxCalculationPortV1, type TaxCalculationTransactionLane, type TaxCoverageRevision } from '@openlup/platform/tax';
+import {
+  taxCommitRequestV1Schema,
+  taxReverseRequestV1Schema,
+  type TaxCommitRequestV1,
+  type TaxQuoteRequestV1,
+  type TaxQuoteResultV1,
+  type TaxReverseRequestV1,
+  type TaxScopeV1,
+} from '@openlup/platform/tax/contracts';
 import type { StarterExclusiveTaxConfig, StoreConfig } from '../shared/config.ts';
 import type { Cart } from '../shared/offer.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
@@ -197,13 +206,46 @@ export function buildUsTaxMarketPack(config: StoreConfig) {
   };
 }
 
-/** Deterministic offline/CI tax calculation transport for US NY (8.875%) and CA (7.25%) sales tax. */
+/** Deterministic offline/CI tax calculation and transaction transport for US NY (8.88%) and CA (7.25%) sales tax. */
 export function createDeterministicUsTaxClient(
   scope: { accountRef: string; mode: 'test' | 'live' },
   ratesBps: Readonly<Record<string, number>> = { NY: 888, CA: 725 },
+  now: () => Date = () => new Date(),
 ) {
   let sequence = 0;
-  const calculations = new Map<string, Record<string, unknown>>();
+  let commitCount = 0;
+  let reversalCount = 0;
+  type CalcLine = {
+    id: string; object: string; calculation: string; livemode: boolean;
+    reference: string; amount: number; quantity: number; tax_code: string;
+    tax_behavior: 'exclusive'; metadata: Record<string, string>;
+    amount_tax: number; tax_breakdown: ReturnType<typeof makeDetail>[];
+  };
+  type CalcShipping = { amount: number; tax_code: string; tax_behavior: 'exclusive'; amount_tax: number; tax_breakdown: ReturnType<typeof makeDetail>[] } | null;
+  type CalcRecord = {
+    id: string; object: string; livemode: boolean; currency: string; tax_date: number;
+    customer_details: unknown; ship_from_details: unknown; expires_at: number;
+    shipping_cost: CalcShipping; tax_amount_inclusive: number; tax_amount_exclusive: number;
+    amount_total: number; tax_breakdown: unknown[];
+    line_items: { object: string; url: string; data: CalcLine[]; has_more: boolean };
+  };
+  type TxLine = {
+    id: string; object: string; type: 'transaction' | 'reversal'; livemode: boolean;
+    reference: string; amount: number; amount_tax: number; quantity: number;
+    tax_code: string; tax_behavior: 'exclusive';
+    reversal: null | { original_line_item: string };
+  };
+  type TxRecord = {
+    id: string; object: string; type: 'transaction' | 'reversal'; livemode: boolean;
+    reference: string; metadata: Record<string, string>; currency: string;
+    created: number; posted_at: number; tax_date: number;
+    reversal: null | { original_transaction: string };
+    shipping_cost: { amount: number; amount_tax: number; tax_code: string; tax_behavior: 'exclusive' } | null;
+    line_items: { object: string; url: string; data: TxLine[]; has_more: boolean };
+  };
+  const calculations = new Map<string, CalcRecord>();
+  const receipts = new Map<string, TxRecord>();
+  const references = new Map<string, string>();
   const registeredFrom = Math.floor(Date.parse('2020-01-01T00:00:00.000Z') / 1000);
   const livemode = scope.mode === 'live';
 
@@ -247,6 +289,8 @@ export function createDeterministicUsTaxClient(
 
   return {
     scope: Object.freeze({ accountRef: scope.accountRef, mode: scope.mode }),
+    stats: () => ({ commits: commitCount, reversals: reversalCount }),
+    findTransactionIdByReference: (reference: string) => references.get(reference),
     calculations: {
       async create(params: {
         currency: string;
@@ -261,7 +305,7 @@ export function createDeterministicUsTaxClient(
         const state = params.customer_details.address.state ?? 'NY';
         const { bps, percent, displayName } = rateFor(state);
         const calcTax = (basis: number) => Math.round((basis * bps) / 10_000);
-        const lines = params.line_items.map((line, pos) => {
+        const lines: CalcLine[] = params.line_items.map((line, pos) => {
           const taxAmount = calcTax(line.amount);
           const breakdown = [makeDetail(taxAmount, line.amount, state, percent, displayName)];
           return {
@@ -274,7 +318,7 @@ export function createDeterministicUsTaxClient(
             tax_breakdown: breakdown,
           };
         });
-        const shipping = params.shipping_cost
+        const shipping: CalcShipping = params.shipping_cost
           ? (() => {
             const taxAmount = calcTax(params.shipping_cost.amount);
             const breakdown = [makeDetail(taxAmount, params.shipping_cost.amount, state, percent, displayName)];
@@ -288,7 +332,7 @@ export function createDeterministicUsTaxClient(
         const totalTax = headers.reduce((sum, row) => sum + row.amount, 0);
         const subtotal = params.line_items.reduce((sum, line) => sum + line.amount, 0);
         const shippingMinor = shipping?.amount ?? 0;
-        const result = {
+        const result: CalcRecord = {
           id,
           object: 'tax.calculation',
           livemode,
@@ -338,10 +382,359 @@ export function createDeterministicUsTaxClient(
       },
     },
     transactions: {
-      async createFromCalculation() { throw new Error('commit_not_enabled_in_m2a1'); },
-      async createReversal() { throw new Error('reverse_not_enabled_in_m2a1'); },
-      async retrieve() { return undefined; },
-      async listLineItems() { throw new Error('transaction_lines_not_enabled_in_m2a1'); },
+      async createFromCalculation(wire: { calculation: string; reference: string; posted_at: number; metadata: Record<string, string> }) {
+        commitCount += 1;
+        const calculated = calculations.get(wire.calculation);
+        if (!calculated) throw new Error(`calculation_not_found:${wire.calculation}`);
+        const id = `tax_sale_${commitCount}_${calculated.id}`;
+        const lines: TxLine[] = calculated.line_items.data.map((row, index) => ({
+          id: `tax_line_${commitCount}_${index}`,
+          object: 'tax.transaction_line_item',
+          type: 'transaction',
+          livemode,
+          reference: row.reference,
+          amount: row.amount,
+          amount_tax: row.amount_tax,
+          quantity: row.quantity,
+          tax_code: row.tax_code,
+          tax_behavior: 'exclusive',
+          reversal: null,
+        }));
+        const tx: TxRecord = {
+          id,
+          object: 'tax.transaction',
+          type: 'transaction',
+          livemode,
+          reference: wire.reference,
+          metadata: wire.metadata,
+          currency: calculated.currency,
+          created: wire.posted_at,
+          posted_at: wire.posted_at,
+          tax_date: calculated.tax_date,
+          reversal: null,
+          shipping_cost: calculated.shipping_cost
+            ? {
+              amount: calculated.shipping_cost.amount,
+              amount_tax: calculated.shipping_cost.amount_tax,
+              tax_code: calculated.shipping_cost.tax_code,
+              tax_behavior: 'exclusive',
+            }
+            : null,
+          line_items: {
+            object: 'list',
+            url: `/v1/tax/transactions/${id}/line_items`,
+            data: lines,
+            has_more: false,
+          },
+        };
+        receipts.set(id, tx);
+        references.set(wire.reference, id);
+        return tx;
+      },
+      async createReversal(wire: {
+        original_transaction: string;
+        reference: string;
+        mode: 'full' | 'partial';
+        metadata: Record<string, string>;
+        line_items?: Array<{ amount: number; amount_tax: number; original_line_item: string; reference: string }>;
+        shipping_cost?: { amount: number; amount_tax: number };
+      }) {
+        reversalCount += 1;
+        const sale = receipts.get(wire.original_transaction);
+        if (!sale) throw new Error(`transaction_not_found:${wire.original_transaction}`);
+        const id = `tax_rev_${reversalCount}_${sale.id}`;
+        const postedAt = Math.max(sale.posted_at, Math.floor(now().getTime() / 1000));
+        const sourceLines = wire.mode === 'full'
+          ? sale.line_items.data.map(row => ({
+            reference: row.reference,
+            original_line_item: row.id,
+            amount: -row.amount,
+            amount_tax: -row.amount_tax || 0,
+          }))
+          : (wire.line_items ?? []);
+        const revLines: TxLine[] = sourceLines.map((row, index) => {
+          const orig = sale.line_items.data.find(item => item.id === row.original_line_item)!;
+          return {
+            id: `${id}_li_${index}`,
+            object: 'tax.transaction_line_item',
+            type: 'reversal',
+            livemode,
+            reference: row.reference,
+            amount: row.amount,
+            amount_tax: row.amount_tax,
+            quantity: orig.quantity,
+            tax_code: orig.tax_code,
+            tax_behavior: 'exclusive',
+            reversal: { original_line_item: row.original_line_item },
+          };
+        });
+        const shipping = wire.mode === 'full' && sale.shipping_cost
+          ? {
+            amount: -sale.shipping_cost.amount || 0,
+            amount_tax: -sale.shipping_cost.amount_tax || 0,
+            tax_code: sale.shipping_cost.tax_code,
+            tax_behavior: 'exclusive' as const,
+          }
+          : wire.shipping_cost && sale.shipping_cost
+            ? {
+              amount: wire.shipping_cost.amount,
+              amount_tax: wire.shipping_cost.amount_tax,
+              tax_code: sale.shipping_cost.tax_code,
+              tax_behavior: 'exclusive' as const,
+            }
+            : null;
+        const tx: TxRecord = {
+          id,
+          object: 'tax.transaction',
+          type: 'reversal',
+          livemode,
+          reference: wire.reference,
+          metadata: wire.metadata,
+          currency: sale.currency,
+          created: postedAt,
+          posted_at: postedAt,
+          tax_date: sale.tax_date,
+          reversal: { original_transaction: sale.id },
+          shipping_cost: shipping,
+          line_items: {
+            object: 'list',
+            url: `/v1/tax/transactions/${id}/line_items`,
+            data: revLines,
+            has_more: false,
+          },
+        };
+        receipts.set(id, tx);
+        references.set(wire.reference, id);
+        return tx;
+      },
+      async retrieve(id: string) {
+        return receipts.get(id);
+      },
+      async listLineItems() {
+        throw new Error('Unexpected transaction line pagination in deterministic client');
+      },
+    },
+  };
+}
+
+export type AcceptedUsTaxQuote = {
+  request: TaxQuoteRequestV1;
+  result: Extract<TaxQuoteResultV1, { kind: 'final' }>;
+  closed: boolean;
+};
+
+export interface CommittedUsTaxUnit {
+  kind: 'line' | 'shipping';
+  originalPositionRef: string;
+  postedPositionRef: string;
+  taxCode: string;
+  remainingNetMinor: number;
+  remainingTaxMinor: number;
+}
+
+export interface CommittedUsTaxOriginal {
+  id: string;
+  scope: TaxScopeV1;
+  currency: string;
+  taxDate: string;
+  payableMinor: number;
+  refundedMinor: number;
+  units: readonly CommittedUsTaxUnit[];
+}
+
+export interface UsTaxLifecycleBridge {
+  readonly taxAdapter: TaxCalculationPortV1;
+  readonly marketPack: ReturnType<typeof buildUsTaxMarketPack>;
+  stats(): { commits: number; reversals: number };
+  linkCalculationId(calculationId: string, evidenceDigest: string): void;
+  getAcceptedByCalculationId(calculationId: string): AcceptedUsTaxQuote | undefined;
+  getAcceptedByEvidenceDigest(evidenceDigest: string): AcceptedUsTaxQuote | undefined;
+  reserveCommit(request: TaxCommitRequestV1, capture: { ref: string; currency: string; payableMinor: number; capturedAt: string }, sendBefore: string): void;
+  recordCommitted(orderId: string, original: CommittedUsTaxOriginal): void;
+  getCommitted(orderId: string): CommittedUsTaxOriginal | undefined;
+  reserveReverse(request: TaxReverseRequestV1, original: CommittedUsTaxOriginal, sendBefore: string): void;
+}
+
+/** Compose a US tax adapter with in-memory reporting reservations for commit and full-refund reversal. */
+export function createUsTaxLifecycleBridge(input: {
+  config: StoreConfig;
+  ratesBps?: Readonly<Record<string, number>>;
+  adapter?: TaxCalculationPortV1;
+  now?: () => Date;
+}): UsTaxLifecycleBridge {
+  const { config, ratesBps = { NY: 888, CA: 725 }, adapter, now = () => new Date() } = input;
+  const cfg = config.purchase.taxExclusive;
+  if (!cfg) throw new Error('starter_exclusive_tax_config_required');
+  const marketPack = buildUsTaxMarketPack(config);
+
+  let commitCount = 0;
+  let reversalCount = 0;
+  const acceptedByProviderRef = new Map<string, AcceptedUsTaxQuote>();
+  const acceptedByEvidenceDigest = new Map<string, AcceptedUsTaxQuote>();
+  const acceptedByEvaluationKey = new Map<string, AcceptedUsTaxQuote>();
+  const acceptedByCalculationId = new Map<string, AcceptedUsTaxQuote>();
+  const saleReservations = new Map<string, {
+    requestDigest: string;
+    send: { kind: 'ready'; before: string };
+    capture: { ref: string; currency: string; payableMinor: number; capturedAt: string };
+  }>();
+  const refundReservations = new Map<string, {
+    requestDigest: string;
+    send: { kind: 'ready'; before: string };
+    refundEvidenceRef: string;
+    original: CommittedUsTaxOriginal;
+  }>();
+  const committedByOrder = new Map<string, CommittedUsTaxOriginal>();
+  const committedTransactionIds = new Set<string>();
+
+  const registeredStates = cfg.registeredSubdivisions.map(code => normalizeUsSubdivision(code));
+  const effective = { from: '2020-01-01T00:00:00.000Z' } as const;
+  const localTable = adapter ?? localRateTable({
+    scope: marketPack.scope,
+    market: marketPack.market,
+    currency: marketPack.currency,
+    rounding: 'half_up_largest_remainder',
+    now: () => now().toISOString(),
+    calculationLifetimeMs: 3_600_000,
+    validityWindowMs: 3_600_000,
+    registrations: registeredStates.map(({ state, jurisdiction }) => ({
+      jurisdiction,
+      taxKind: 'sales_tax',
+      state: 'active' as const,
+      effective,
+      evidenceRef: `taxreg_det_${state.toLowerCase()}`,
+    })),
+    rules: registeredStates.flatMap(({ state, jurisdiction }) => {
+      const bps = Object.hasOwn(ratesBps, state) ? ratesBps[state]! : 0;
+      const ratePercent = (bps / 100).toFixed(2);
+      return [cfg.defaultTaxClassKey, cfg.shippingTaxClassKey].map(taxClass => ({
+        jurisdiction,
+        taxKind: 'sales_tax',
+        taxClass,
+        effective,
+        ruleRef: `us-${state.toLowerCase()}-sales-tax-${taxClass}`,
+        legalBasisRef: `us-${state.toLowerCase()}-sales-tax-v1`,
+        kind: 'rate' as const,
+        ratePercent,
+      }));
+    }),
+  });
+
+  const taxAdapter: TaxCalculationPortV1 = {
+    contractVersion: localTable.contractVersion,
+    capabilities: () => ({
+      ...localTable.capabilities(),
+      posting: 'provider',
+      reversals: ['full'],
+      recovery: ['commit', 'reverse'],
+    }),
+    async quote(request) {
+      const result = await localTable.quote(request);
+      if (result.kind === 'final') {
+        const entry: AcceptedUsTaxQuote = { request, result, closed: false };
+        acceptedByProviderRef.set(result.evidence.calculationRef, entry);
+        acceptedByEvidenceDigest.set(result.evidenceDigest, entry);
+        acceptedByEvaluationKey.set(request.key, entry);
+      }
+      return result;
+    },
+    readFiscalValidity: request => localTable.readFiscalValidity(request),
+    closeCalculation: (ref, reason, key) => localTable.closeCalculation(ref, reason, key),
+    async commit(request) {
+      if (adapter) {
+        const res = await adapter.commit(request);
+        if (res.kind === 'committed') commitCount += 1;
+        return res;
+      }
+      const parsed = taxCommitRequestV1Schema.safeParse(request);
+      if (!parsed.success) {
+        return { kind: 'refused', code: parsed.error.code, field: parsed.error.field, remedy: parsed.error.message };
+      }
+      const data = parsed.data;
+      const reservation = saleReservations.get(data.transactionRef);
+      const accepted = acceptedByProviderRef.get(data.calculationRef.ref);
+      if (!reservation || !accepted || accepted.result.evidenceDigest !== data.calculationRef.evidenceDigest) {
+        return { kind: 'refused', code: 'tax_reference_conflict', field: '/calculationRef', remedy: 'Reserve and supply an accepted calculation reference.' };
+      }
+      if (data.postedAt < data.capturedAt || data.capturedAt < accepted.result.evidence.calculatedAt || data.postedAt >= accepted.result.evidence.expiresAt) {
+        return { kind: 'refused', code: 'tax_invalid_input', field: '/postedAt', remedy: 'Supply a posting instant between capture and calculation expiry.' };
+      }
+      commitCount += 1;
+      const providerTransactionRef = `tax_sale_${commitCount}_${sha256(data.transactionRef).slice(0, 12)}`;
+      const positions: Array<{ originalPositionRef: string; postedPositionRef: string }> = [
+        ...accepted.request.input.lines.map((line, index) => ({
+          originalPositionRef: line.lineKey,
+          postedPositionRef: `tax_line_${commitCount}_${index}`,
+        })),
+        ...(accepted.request.input.delivery.length > 0
+          ? [{
+            originalPositionRef: `shipping:${accepted.result.evidence.calculationRef}`,
+            postedPositionRef: `tax_ship_${commitCount}`,
+          }]
+          : []),
+      ];
+      committedTransactionIds.add(providerTransactionRef);
+      return { kind: 'committed', providerTransactionRef, positions };
+    },
+    async reverse(request) {
+      if (adapter) {
+        const res = await adapter.reverse(request);
+        if (res.kind === 'reversed') reversalCount += 1;
+        return res;
+      }
+      const parsed = taxReverseRequestV1Schema.safeParse(request);
+      if (!parsed.success) {
+        return { kind: 'refused', code: parsed.error.code, field: parsed.error.field, remedy: parsed.error.message };
+      }
+      const data = parsed.data;
+      const reservation = refundReservations.get(data.reversalRef);
+      if (!reservation || !committedTransactionIds.has(data.originalRef)) {
+        return { kind: 'refused', code: 'tax_reference_conflict', field: '/originalRef', remedy: 'Reserve and supply a committed original transaction reference.' };
+      }
+      reversalCount += 1;
+      const providerReversalRef = `tax_rev_${reversalCount}_${data.originalRef}`;
+      return { kind: 'reversed', providerReversalRef, positions: data.positions };
+    },
+  };
+
+  return {
+    taxAdapter,
+    marketPack,
+    stats: () => ({ commits: commitCount, reversals: reversalCount }),
+    linkCalculationId(calculationId, evaluationKeyOrDigest) {
+      const accepted = acceptedByEvaluationKey.get(evaluationKeyOrDigest)
+        ?? acceptedByEvidenceDigest.get(evaluationKeyOrDigest);
+      if (accepted) acceptedByCalculationId.set(calculationId, accepted);
+    },
+    getAcceptedByCalculationId: calculationId => acceptedByCalculationId.get(calculationId),
+    getAcceptedByEvidenceDigest: digest => acceptedByEvidenceDigest.get(digest),
+    reserveCommit(request, capture, sendBefore) {
+      const requestDigest = sha256({ operation: 'commit', request, capture });
+      saleReservations.set(request.transactionRef, {
+        requestDigest,
+        send: { kind: 'ready', before: sendBefore },
+        capture,
+      });
+    },
+    recordCommitted(orderId, original) {
+      committedByOrder.set(orderId, original);
+    },
+    getCommitted(orderId) {
+      return committedByOrder.get(orderId);
+    },
+    reserveReverse(request, original, sendBefore) {
+      const requestDigest = sha256({
+        operation: 'reverse',
+        request,
+        refundEvidenceRef: request.refundEvidenceRef,
+        original,
+      });
+      refundReservations.set(request.reversalRef, {
+        requestDigest,
+        send: { kind: 'ready', before: sendBefore },
+        refundEvidenceRef: request.refundEvidenceRef,
+        original,
+      });
     },
   };
 }
@@ -434,6 +827,7 @@ export interface UsExclusiveQuoteBindings {
   lane: TaxCalculationTransactionLane;
   privacyRegistry: PersonalDataContributorRegistry<PgQueryExecutor>;
   taxAdapter: TaxCalculationPortV1;
+  linkCalculationId?: (calculationId: string, evidenceDigest: string) => void;
 }
 
 /** Execute a real Quote V2 + Destination V2 + Tax Adapter quote for a US tax-exclusive store configuration. */
@@ -797,6 +1191,7 @@ export async function executeUsExclusiveQuote(input: {
   if (outcome.kind !== 'quoted') {
     throw new Error(outcome.code || 'starter_quote_unavailable');
   }
+  bindings.linkCalculationId?.(outcome.quote.taxEvidence.calculationId, evaluationKey);
   return projectCommerceQuoteV2ToV0({
     v2: outcome.quote,
     config,

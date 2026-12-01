@@ -189,6 +189,17 @@ export interface StripePaymentAdapterConfig {
 }
 /** Observed protocol capabilities; account activation remains host-owned. */
 export declare const stripePaymentCapabilities: Readonly<PaymentAdapterCapabilities>;
+/**
+ * Content-Security-Policy directive additions required to mount Stripe Payment Element
+ * in a browser checkout without loosening framing or form targets.
+ * @experimental
+ */
+export declare const stripePaymentElementCsp: Readonly<{
+    scriptSrc: readonly string[];
+    frameSrc: readonly string[];
+    connectSrc: readonly string[];
+    imgSrc: readonly string[];
+}>;
 /** Standalone webhook verify/normalize boundary; requires no execution credentials and performs no I/O. */
 export declare function createStripeWebhookVerifyPort(config: StripeWebhookVerifyPortConfig): PaymentVerifyNormalizePort;
 /** Explicit construction is the only activation point; importing performs no I/O. */

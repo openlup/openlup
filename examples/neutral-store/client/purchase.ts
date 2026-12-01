@@ -62,7 +62,7 @@ export function currentPurchase(configuration: string): Purchase | null {
 
 export function visiblePurchase(value: unknown): unknown {
   if (!isRecord(value)) return value;
-  const { token: _credential, ...visible } = value;
+  const { token: _credential, paymentHandoff: _handoff, ...visible } = value;
   return visible;
 }
 

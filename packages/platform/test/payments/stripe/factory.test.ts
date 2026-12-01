@@ -1,7 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { createStripePaymentAdapter, createStripePaymentReconciliationProvider, createStripeWebhookVerifyPort,
-  stripePaymentCapabilities, type StripePaymentAdapterConfig } from "../../../src/payments/stripe/index.js";
+  stripePaymentCapabilities, stripePaymentElementCsp, type StripePaymentAdapterConfig } from "../../../src/payments/stripe/index.js";
 import { mapStripeIntent, mapSetupIntent } from "../../../src/payments/stripe/intentMapper.js";
 import { projectVerifiedEvidence } from "../../../src/payments/verifiedEvidenceProjection.js";
 import { createVerifiedPaymentIngress, readMethodLifecycleEvent } from "../../../src/payments/index.js";
@@ -595,4 +595,22 @@ describe("standalone createStripeWebhookVerifyPort and VerifiedMethodEvidence.pr
     });
     expect(JSON.stringify((observedInMethodPort[0] as { rawPayload: Record<string, unknown> }).rawPayload)).not.toContain("cus_sync_1");
   });
+});
+
+it("exports frozen Stripe Payment Element CSP directives covering scripts, frames, API telemetry and images", () => {
+  expect(stripePaymentElementCsp).toEqual({
+    scriptSrc: ["https://js.stripe.com"],
+    frameSrc: ["https://js.stripe.com", "https://hooks.stripe.com"],
+    connectSrc: ["https://api.stripe.com", "https://r.stripe.com", "https://m.stripe.network"],
+    imgSrc: ["https://*.stripe.com"],
+  });
+  for (const value of [
+    stripePaymentElementCsp,
+    stripePaymentElementCsp.scriptSrc,
+    stripePaymentElementCsp.frameSrc,
+    stripePaymentElementCsp.connectSrc,
+    stripePaymentElementCsp.imgSrc,
+  ]) {
+    expect(Object.isFrozen(value)).toBe(true);
+  }
 });
