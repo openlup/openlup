@@ -763,7 +763,7 @@ describe("complete public CI", () => {
     ];
     for (const branch of failBranches) expect(branch).toMatch(/\|\| \{ echo "::error::[^"]+"; exit 1; \}$/u);
     const versionSnippet = ripgrepLines.filter((line) => line.startsWith("          rg_version_pattern=") || line.startsWith('          [[ "$rg_version" =~ ')).join("\n");
-    const acceptsVersion = (line: string) => spawnSync("bash", ["-e", "-c", `rg_version="$SAMPLE"\n${versionSnippet}\necho accepted`], { env: { ...process.env, SAMPLE: line }, encoding: "utf8", timeout: 10_000 });
+    const acceptsVersion = (line: string) => spawnSync("bash", ["-e", "-c", `rg_version="$1"\n${versionSnippet}\necho accepted`, "bash", line], { encoding: "utf8", timeout: 10_000 });
     for (const line of ["ripgrep 16.0.0", "ripgrep 16.0.0 (rev 4649aa9700)"]) expect(acceptsVersion(line)).toMatchObject({ status: 0, stdout: "accepted\n" });
     for (const line of ["ripgrep 16.0.01", "ripgrep 16.0.0-beta", "ripgrep 16.0.0 (rev )", "ripgrep 16.0.0 (rev xyz)", "ripgrep 16.0.0 (rev 4649aa9700) ", "ripgrep 15.1.0", ""]) {
       const result = acceptsVersion(line);
