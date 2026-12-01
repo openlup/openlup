@@ -638,12 +638,28 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         return refused(result.refusalCode);
       }
       const subdivisionKey = `subdivision:${key}`;
-      if (subCheck.value) {
-        const inserted = await client.query<{ id: string }>(
+      if (result.replayed) {
+        const existing = (await client.query<{ subdivision_code: string | null; future_destination_id: string | null }>(
+          `SELECT payload->>'subdivisionCode' AS subdivision_code,
+                  payload->>'futureDestinationId' AS future_destination_id
+             FROM public.subscription_events
+            WHERE subscription_id = $1::uuid AND idempotency_key = $2
+            LIMIT 1`,
+          [payload.subscriptionRef, subdivisionKey],
+        )).rows[0];
+        const matches = subCheck.value
+          ? Boolean(existing
+            && existing.subdivision_code === subCheck.value
+            && existing.future_destination_id === result.futureDestinationId)
+          : !existing;
+        if (!matches) {
+          await client.query('ROLLBACK');
+          return refused('starter_command_conflict');
+        }
+      } else if (subCheck.value) {
+        await client.query(
           `INSERT INTO public.subscription_events (subscription_id, event_type, idempotency_key, payload, occurred_at)
-           VALUES ($1::uuid, 'subscription.destination_subdivision_updated', $2, $3::jsonb, $4::timestamptz)
-           ON CONFLICT (subscription_id, idempotency_key) DO NOTHING
-           RETURNING id`,
+           VALUES ($1::uuid, 'subscription.destination_subdivision_updated', $2, $3::jsonb, $4::timestamptz)`,
           [
             payload.subscriptionRef,
             subdivisionKey,
@@ -655,33 +671,6 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
             now,
           ],
         );
-        if (inserted.rows.length === 0) {
-          const existing = (await client.query<{ subdivision_code: string | null; future_destination_id: string | null }>(
-            `SELECT payload->>'subdivisionCode' AS subdivision_code,
-                    payload->>'futureDestinationId' AS future_destination_id
-               FROM public.subscription_events
-              WHERE subscription_id = $1::uuid AND idempotency_key = $2
-              LIMIT 1`,
-            [payload.subscriptionRef, subdivisionKey],
-          )).rows[0];
-          if (!existing
-            || existing.subdivision_code !== subCheck.value
-            || existing.future_destination_id !== result.futureDestinationId) {
-            await client.query('ROLLBACK');
-            return refused('starter_command_conflict');
-          }
-        }
-      } else {
-        const existing = (await client.query<{ id: string }>(
-          `SELECT id FROM public.subscription_events
-            WHERE subscription_id = $1::uuid AND idempotency_key = $2
-            LIMIT 1`,
-          [payload.subscriptionRef, subdivisionKey],
-        )).rows[0];
-        if (existing) {
-          await client.query('ROLLBACK');
-          return refused('starter_command_conflict');
-        }
       }
       await client.query('COMMIT');
       return success({ ...result, ...(subCheck.value ? { subdivisionCode: subCheck.value } : {}) });

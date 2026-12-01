@@ -19,7 +19,9 @@ import type {
   RenewalReadback,
   RenewalStorePort,
 } from '@openlup/platform/subscriptions/contracts';
+import type { Pool } from 'pg';
 import { formatRenewalReceiptEmail } from '../host/paid-mail.ts';
+import { composePurchaseCapabilities } from '../host/purchase-composition.ts';
 import { validateSubdivisionCode } from '../host/us-exclusive-tax.ts';
 import { configurations } from '../owned/store.config.ts';
 import { routes } from '../shared/routes.ts';
@@ -638,4 +640,125 @@ test('createNativeRetryDriver filters out and skips net_fixed retry rows without
   assert.equal(txCalls, 0);
   assert.equal(executeCalls, 0);
   assert.equal(readOutcomeCalls, 0);
+});
+
+test('subscription.address refuses non-US replay adding or dropping subdivisionCode without inserting new events', async () => {
+  const subscriptionId = randomUUID();
+  const clientId = randomUUID();
+  const principalId = randomUUID();
+  const destinationId = randomUUID();
+  const events = new Map<string, { subdivision_code: string; future_destination_id: string }>();
+  const txLog: string[] = [];
+  let changeCalls = 0;
+  let insertCalls = 0;
+
+  const query = async (sql: string, values?: unknown[]) => {
+    if (sql.startsWith('BEGIN') || sql === 'COMMIT' || sql === 'ROLLBACK') {
+      txLog.push(sql);
+      return { rows: [] };
+    }
+    if (sql.includes('subscription_change_shipping_destination')) {
+      changeCalls += 1;
+      const replayed = changeCalls > 1;
+      return {
+        rows: [{
+          result: {
+            outcome: 'applied',
+            appliesFrom: 'next_parcel',
+            replayed,
+            futureDestinationId: destinationId,
+            currentParcel: { outcome: 'skipped', reason: null, orderId: null, shipmentId: null, destinationId: null },
+          },
+        }],
+      };
+    }
+    if (sql.includes('INSERT INTO public.subscription_events')) {
+      insertCalls += 1;
+      const idempotencyKey = String(values?.[1] ?? '');
+      const payload = JSON.parse(String(values?.[2] ?? '{}')) as { subdivisionCode: string; futureDestinationId: string };
+      events.set(idempotencyKey, {
+        subdivision_code: payload.subdivisionCode,
+        future_destination_id: payload.futureDestinationId,
+      });
+      return { rows: [] };
+    }
+    if (sql.includes('FROM public.subscription_events')) {
+      const idempotencyKey = String(values?.[1] ?? '');
+      const existing = events.get(idempotencyKey);
+      return { rows: existing ? [existing] : [] };
+    }
+    if (sql.includes('FROM public.subscriptions')) {
+      return { rows: [{ template_version: 1 }] };
+    }
+    return { rows: [] };
+  };
+
+  const fakeDb = {
+    query,
+    async connect() {
+      return { query, release() {} };
+    },
+  } as unknown as Pool;
+
+  const actions = composePurchaseCapabilities(
+    fakeDb,
+    {} as never,
+    undefined,
+    {} as never,
+  );
+  const nonUsConfig = {
+    ...primaryConfig,
+    market: { ...primaryConfig.market, country: 'PL' },
+  };
+  const context = {
+    config: nonUsConfig,
+    commandKey: 'idem-nonus-replay-1',
+    origin: 'http://127.0.0.1:4100',
+    actor: {
+      customerRef: clientId,
+      principalRef: principalId,
+      requesterKey: 'req-1',
+    },
+  } as never;
+  const basePayload = {
+    subscriptionRef: subscriptionId,
+    recipientName: 'Jan Kowalski',
+    line1: 'Marszalkowska 10',
+    postalCode: '00-001',
+    city: 'Warsaw',
+    phone: '+48500100200',
+    countryCode: 'PL',
+  };
+
+  // 1. Fresh non-US address update without subdivisionCode commits with 0 subdivision events.
+  const first = await actions['subscription.address']!(basePayload, context);
+  assert.equal(first.ok, true);
+  assert.equal(insertCalls, 0);
+  assert.equal(events.size, 0);
+  assert.equal(txLog.at(-1), 'COMMIT');
+
+  // 2. Replay with identical key and extra subdivisionCode='MA' MUST conflict, ROLLBACK, and insert 0 events.
+  const extraSubReplay = await actions['subscription.address']!({ ...basePayload, subdivisionCode: 'MA' }, context);
+  assert.deepEqual(extraSubReplay, { ok: false, code: 'starter_command_conflict' });
+  assert.equal(insertCalls, 0);
+  assert.equal(events.size, 0);
+  assert.equal(txLog.at(-1), 'ROLLBACK');
+
+  // 3. Exact replay without subdivisionCode succeeds cleanly.
+  const exactReplay = await actions['subscription.address']!(basePayload, context);
+  assert.equal(exactReplay.ok, true);
+  assert.equal(insertCalls, 0);
+  assert.equal(txLog.at(-1), 'COMMIT');
+
+  // 4. Fresh non-US address update WITH subdivisionCode='MA' followed by replay omitting it MUST conflict.
+  changeCalls = 0;
+  const ctxWithSub = { ...context, commandKey: 'idem-nonus-replay-2' } as never;
+  const withSubFirst = await actions['subscription.address']!({ ...basePayload, subdivisionCode: 'MA' }, ctxWithSub);
+  assert.equal(withSubFirst.ok, true);
+  assert.equal(insertCalls, 1);
+  assert.equal(events.size, 1);
+
+  const missingSubReplay = await actions['subscription.address']!(basePayload, ctxWithSub);
+  assert.deepEqual(missingSubReplay, { ok: false, code: 'starter_command_conflict' });
+  assert.equal(txLog.at(-1), 'ROLLBACK');
 });
