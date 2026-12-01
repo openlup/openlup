@@ -126,9 +126,10 @@ function builds(root: string): Observation[] {
   return existsSync(path) ? readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
 }
 
-function invoke(input: ReturnType<typeof fixture>, commit = input.commit) {
+function invoke(input: ReturnType<typeof fixture>, commit = input.commit, preload?: string) {
   const started = performance.now();
-  const result = spawnSync(process.execPath, ["--experimental-strip-types", join(source, "required-package-gates.ts"), "--out", input.output, "--expected-commit", commit], {
+  const nodeArgs = preload ? ["--import", pathToFileURL(preload).href] : [];
+  const result = spawnSync(process.execPath, [...nodeArgs, "--experimental-strip-types", join(source, "required-package-gates.ts"), "--out", input.output, "--expected-commit", commit], {
     cwd: input.root, env: { ...isolatedConsumerEnv(), npm_config_cache: join(input.root, "scratch/npm-cache") }, encoding: "utf8", timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
   });
   console.log(`Neutral required package fixture ${Math.round(performance.now() - started)} ms`);
@@ -139,13 +140,33 @@ function invoke(input: ReturnType<typeof fixture>, commit = input.commit) {
 describe("inventory-driven required package gates", () => {
   it("cold-packs three future peers and executes all APIs before exactly one installed proof each", () => {
     const input = fixture({ names: ["alpha", "beta", "gamma"] });
+    const observer = join(input.root, "scratch/observe-cold-launch.mjs");
+    const launchLog = join(input.root, "scratch/cold-launch.jsonl");
+    mkdirSync(dirname(observer), { recursive: true });
+    writeFileSync(observer, `
+import childProcess from 'node:child_process';
+import { appendFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const { execFileSync } = childProcess;
+childProcess.execFileSync = function (...parameters) {
+  const [executable, args] = parameters;
+  if (Array.isArray(args) && args.includes('packages:check') && args.includes('--cold')) {
+    appendFileSync(${JSON.stringify(launchLog)}, JSON.stringify({ executable, firstArgument: args[0] }) + '\\n');
+  }
+  return Reflect.apply(execFileSync, this, parameters);
+};
+syncBuiltinESMExports();
+`);
     // A warm pack would retain this untracked output with no producing source.
     for (const name of ["alpha", "beta", "gamma"]) {
       mkdirSync(join(input.root, "packages", name, "dist"));
       writeFileSync(join(input.root, "packages", name, "dist/stale.js"), "export const stale = true;\n");
     }
-    const result = invoke(input);
+    const result = invoke(input, input.commit, observer);
     expect(result.status, result.stdout + result.stderr).toBe(0);
+    const npmCli = realpathSync(join(dirname(process.execPath), process.platform === "win32" ? "node_modules/npm/bin/npm-cli.js" : "npm"));
+    const coldLaunches = readFileSync(launchLog, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(coldLaunches).toEqual([{ executable: process.execPath, firstArgument: npmCli }]);
     const calls = observations(input.root);
     const phases = calls.map(({ phase, name }) => `${phase}:${name}`);
     expect(phases.slice(0, 3)).toEqual(["api:alpha", "api:beta", "api:gamma"]);
