@@ -1,4 +1,4 @@
-import { createPostgresProviderPaymentRail, createPostgresPaymentMethodSetup } from '@openlup/platform/payments';
+import { createPostgresProviderPaymentRail, createPostgresPaymentMethodSetup, type NormalizedProviderPaymentWebhook, type PaymentWebhookControlPort } from '@openlup/platform/payments';
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import { createNativeRenewalCodec, createPostgresProviderRenewalBinding, createPostgresRenewalSettlementPort } from '@openlup/platform/subscriptions';
 import type { createNativeSubscriptionBinding } from '@openlup/platform/subscriptions';
@@ -22,12 +22,19 @@ export function composeStripePortableRail(input: {
   retry: Pick<Native['retry'], 'readFrozenMandate' | 'retryInput'>;
   failureTemplate: string; recoveredTemplate: string; recoveryPath: string;
   now(): string;
+  composeWebhook?: (event: NormalizedProviderPaymentWebhook, control: PaymentWebhookControlPort) => PaymentWebhookControlPort;
+  afterProcessed?: Payment['afterProcessed'];
 }) {
   const codec = createNativeRenewalCodec(), adapter = input.adapter;
   const truth = { dunningTemplateSlug: input.failureTemplate, recoveryTemplateSlug: input.recoveredTemplate, recoveryUrlPath: input.recoveryPath };
   const paymentRail: ReturnType<typeof createPostgresProviderPaymentRail> = createPostgresProviderPaymentRail({ executor: input.executor, adapter, mode: input.mode, truth,
     resolveMethodOwner: input.resolveMethodOwner, resolveSavedMethodOwner: input.resolveSavedMethodOwner,
-    composeWebhook: (event, control) => renewal.composeWebhook(event, control) });
+    composeWebhook: (event, control) => {
+      const renewalControl = renewal.composeWebhook(event, control);
+      return input.composeWebhook ? input.composeWebhook(event, renewalControl) : renewalControl;
+    },
+    ...(input.afterProcessed ? { afterProcessed: input.afterProcessed } : {}),
+  });
   const settlement = (db: Native['executor']) => createPostgresRenewalSettlementPort(db, codec, input.withTransaction);
   const renewal = createPostgresProviderRenewalBinding({ enabled: input.enabled, channelKey: adapter.capabilities.providerKind, executor: input.executor,
     withTransaction: input.withTransaction, codec, settlement, truth, now: input.now,

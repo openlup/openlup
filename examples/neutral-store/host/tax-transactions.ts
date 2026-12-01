@@ -68,9 +68,21 @@ function readTaxEvidenceDigest(order: OrderTaxRow): string | null {
   const quoteSnapshot = isRecord(order.metadata) && isRecord(order.metadata.quoteSnapshot) ? order.metadata.quoteSnapshot : null;
   const quote = quoteSnapshot && isRecord(quoteSnapshot.quote) ? quoteSnapshot.quote : null;
   const context = quote && isRecord(quote.context) ? quote.context : null;
-  return typeof context?.taxEvidenceDigest === 'string' && context.taxEvidenceDigest.length > 0
-    ? context.taxEvidenceDigest
+  if (typeof context?.taxEvidenceDigest === 'string' && context.taxEvidenceDigest.length > 0) {
+    return context.taxEvidenceDigest;
+  }
+  const cycleSnapshot = isRecord(order.metadata) && isRecord(order.metadata.cycleSnapshot) ? order.metadata.cycleSnapshot : null;
+  const pricingSnapshot = cycleSnapshot && isRecord(cycleSnapshot.pricingSnapshot) ? cycleSnapshot.pricingSnapshot : null;
+  return typeof pricingSnapshot?.taxEvidenceDigest === 'string' && pricingSnapshot.taxEvidenceDigest.length > 0
+    ? pricingSnapshot.taxEvidenceDigest
     : null;
+}
+
+function readTransactionRef(order: OrderTaxRow): string {
+  if (isRecord(order.metadata) && typeof order.metadata.renewalIdentityKey === 'string' && order.metadata.renewalIdentityKey.trim().length > 0) {
+    return order.metadata.renewalIdentityKey.trim();
+  }
+  return `sale:${order.id}`;
 }
 
 function buildCommittedOriginal(input: {
@@ -160,9 +172,10 @@ export interface TaxTransactionWebhookProcessor {
 export function createTaxTransactionWebhookProcessor(deps: {
   db: PgQueryExecutor;
   taxLifecycle: UsTaxLifecycleBridge;
+  includeSubscriptions?: boolean;
   now?: () => Date;
 }): TaxTransactionWebhookProcessor {
-  const { db, taxLifecycle, now = () => new Date() } = deps;
+  const { db, taxLifecycle, includeSubscriptions = false, now = () => new Date() } = deps;
 
   async function readOrder(orderId: string): Promise<OrderTaxRow | null> {
     if (!UUID_PATTERN.test(orderId)) return null;
@@ -178,7 +191,7 @@ export function createTaxTransactionWebhookProcessor(deps: {
   return {
     async onPaymentSucceeded(input) {
       const order = await readOrder(input.orderId);
-      if (!order || isSubscriptionOrder(order) || !order.tax_calculation_id) {
+      if (!order || (!includeSubscriptions && isSubscriptionOrder(order)) || !order.tax_calculation_id) {
         return { action: 'skipped_ineligible_order' };
       }
       // Strict idempotency guard: once committed or reversed, never invoke taxAdapter.commit again.
@@ -230,7 +243,7 @@ export function createTaxTransactionWebhookProcessor(deps: {
           ref: accepted.result.evidence.calculationRef,
           evidenceDigest: accepted.result.evidenceDigest,
         },
-        transactionRef: `sale:${order.id}`,
+        transactionRef: readTransactionRef(order),
         postedAt,
         capturedAt,
         captureEvidenceRef: input.captureEvidenceRef,
@@ -276,7 +289,7 @@ export function createTaxTransactionWebhookProcessor(deps: {
         return { action: 'skipped_partial_refund' };
       }
       const order = await readOrder(input.orderId);
-      if (!order || isSubscriptionOrder(order) || !order.tax_calculation_id) {
+      if (!order || (!includeSubscriptions && isSubscriptionOrder(order)) || !order.tax_calculation_id) {
         return { action: 'skipped_ineligible_order' };
       }
       const existing = await readTaxTransaction(db, order.id);

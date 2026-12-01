@@ -14,7 +14,14 @@ import type { TaxCalculationPortV1 } from '@openlup/platform/tax';
 import type { PgQueryExecutor } from '@openlup/platform/data';
 import { customerAccountPolicy } from '../owned/acquisition-policy.ts';
 import type { SubscriptionCommand } from '@openlup/platform/subscriptions/contracts';
-import { createPostgresSubscriptionCommands, createPostgresSubscriptionSaveOfferAcceptor } from '@openlup/platform/subscriptions';
+import {
+  createNativeRenewalCodec,
+  createPostgresProviderRenewalBinding,
+  createPostgresRenewalSettlementPort,
+  createPostgresSubscriptionCommands,
+  createPostgresSubscriptionSaveOfferAcceptor,
+  type PostgresProviderRenewalBinding,
+} from '@openlup/platform/subscriptions';
 import type { ActionInput, ActionResult } from '../shared/api.ts';
 import { isUuid } from './recurring-fence.ts';
 import { admitCareCommand, assertSubscriptionCare, type SubscriptionCareConfig } from '../shared/renewal-config.ts';
@@ -36,7 +43,7 @@ import { createPostgresDataGateway, createPostgresRoleFreeTransactionLane, type 
 import { createPostgresCustomerOrderHistoryReadStore, createPostgresCustomerSubscriptionSnapshotPort,
   createPostgresCustomerNewsletterPreferencesPort } from '@openlup/platform/account-support';
 import { createPostgresCommerceOmsControlPlane } from '@openlup/platform/commerce/server/postgres';
-import { createPostgresProviderPaymentRail, createPostgresPaymentMethodStore, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
+import { createPostgresProviderPaymentRail, createPostgresPaymentMethodStore, type NormalizedProviderPaymentWebhook, type PaymentWebhookControlPort, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 import { createInitialPurchaseActivation } from './acquisition-predecessors.ts';
@@ -271,101 +278,161 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     }
     : undefined;
   const taxProcessor = options?.taxLifecycle
-    ? createTaxTransactionWebhookProcessor({ db: pool, taxLifecycle: options.taxLifecycle })
+    ? createTaxTransactionWebhookProcessor({
+      db: pool,
+      taxLifecycle: options.taxLifecycle,
+      includeSubscriptions: config.purchase.taxBasis === 'tax_exclusive',
+    })
     : undefined;
   const webhookActivation = createInitialPurchaseActivation(pool);
   const paymentMethodStore = createPostgresPaymentMethodStore(pool);
   const activePaymentRail = options?.paymentRail
     ?? (options?.paymentAdapter
-      ? createPostgresProviderPaymentRail({
-        executor: pool,
-        adapter: options.paymentAdapter,
-        mode: options.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test',
-        truth: config.purchase.sandbox,
-        resolveMethodOwner: async (evidence) => {
-          const intentRef = evidence.intentRef;
-          if (typeof intentRef === 'string' && uuid(intentRef)) {
-            const { rows } = await pool.query<{ client_id: string }>(
-              `SELECT o.client_id
+      ? (() => {
+        const adapter = options.paymentAdapter;
+        const mode = options.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
+        const codec = createNativeRenewalCodec();
+        const withRenewalTx = careTransaction(pool);
+        const settlement = (db: PgQueryExecutor) => createPostgresRenewalSettlementPort(db, codec, withRenewalTx);
+        const renewalRef: { current?: PostgresProviderRenewalBinding } = {};
+        const composeRenewalThenTax = (
+          event: NormalizedProviderPaymentWebhook,
+          control: PaymentWebhookControlPort,
+        ): PaymentWebhookControlPort => {
+          const renewalInner = (ev: NormalizedProviderPaymentWebhook, ctrl: PaymentWebhookControlPort): PaymentWebhookControlPort =>
+            renewalRef.current ? renewalRef.current.composeWebhook(ev, ctrl) : ctrl;
+          return taxProcessor
+            ? composeWebhookWithTaxLifecycle(pool, taxProcessor, renewalInner)(event, control)
+            : renewalInner(event, control);
+        };
+        const rail = createPostgresProviderPaymentRail({
+          executor: pool,
+          adapter,
+          mode,
+          truth: config.purchase.sandbox,
+          resolveMethodOwner: async (evidence) => {
+            const intentRef = evidence.intentRef;
+            if (typeof intentRef === 'string' && uuid(intentRef)) {
+              const { rows } = await pool.query<{ client_id: string }>(
+                `SELECT o.client_id
+                 FROM public.commerce_settlement_intents i
+                 JOIN public.commerce_orders o ON o.id = i.order_id
+                 WHERE i.id = $1::uuid LIMIT 1`,
+                [intentRef],
+              );
+              if (rows[0]?.client_id) return { clientId: String(rows[0].client_id), subscriptionId: null };
+            }
+            const stored = await paymentMethodStore.read(evidence.provider, evidence.methodRef);
+            return stored ? { clientId: stored.client_id, subscriptionId: stored.subscription_id } : null;
+          },
+          resolveSavedMethodOwner: async (evidence) => {
+            const intentRef = evidence.intentRef;
+            if (typeof intentRef === 'string' && uuid(intentRef)) {
+              const { rows } = await pool.query<{ client_id: string }>(
+                `SELECT o.client_id
+                 FROM public.commerce_settlement_intents i
+                 JOIN public.commerce_orders o ON o.id = i.order_id
+                 WHERE i.id = $1::uuid LIMIT 1`,
+                [intentRef],
+              );
+              if (rows[0]?.client_id) return { clientId: String(rows[0].client_id), subscriptionId: null };
+            }
+            const providerPaymentRef = evidence.providerPaymentRef;
+            if (typeof providerPaymentRef === 'string' && providerPaymentRef.length > 0) {
+              const { rows } = await pool.query<{ client_id: string }>(
+                `SELECT o.client_id
+                 FROM public.payment_attempts a
+                 JOIN public.commerce_settlement_intents i ON i.id = a.payment_intent_id
+                 JOIN public.commerce_orders o ON o.id = i.order_id
+                 WHERE a.provider_attempt_id = $1 LIMIT 1`,
+                [providerPaymentRef],
+              );
+              if (rows[0]?.client_id) return { clientId: String(rows[0].client_id), subscriptionId: null };
+            }
+            return null;
+          },
+          composeWebhook: composeRenewalThenTax,
+          afterProcessed: async ({ event, paymentIntentId, resultStatus }) => {
+            if (resultStatus !== 'succeeded' || !paymentIntentId || !uuid(paymentIntentId)) return;
+            const { rows } = await pool.query<{
+              id: string;
+              client_id: string;
+              currency_code: string;
+              external_ref: string | null;
+              metadata: Record<string, unknown> | null;
+            }>(
+              `SELECT o.id, o.client_id, o.currency_code, i.external_ref, o.metadata
                FROM public.commerce_settlement_intents i
                JOIN public.commerce_orders o ON o.id = i.order_id
                WHERE i.id = $1::uuid LIMIT 1`,
-              [intentRef],
+              [paymentIntentId],
             );
-            if (rows[0]?.client_id) return { clientId: String(rows[0].client_id), subscriptionId: null };
-          }
-          const stored = await paymentMethodStore.read(evidence.provider, evidence.methodRef);
-          return stored ? { clientId: stored.client_id, subscriptionId: stored.subscription_id } : null;
-        },
-        resolveSavedMethodOwner: async (evidence) => {
-          const intentRef = evidence.intentRef;
-          if (typeof intentRef === 'string' && uuid(intentRef)) {
-            const { rows } = await pool.query<{ client_id: string }>(
-              `SELECT o.client_id
-               FROM public.commerce_settlement_intents i
-               JOIN public.commerce_orders o ON o.id = i.order_id
-               WHERE i.id = $1::uuid LIMIT 1`,
-              [intentRef],
-            );
-            if (rows[0]?.client_id) return { clientId: String(rows[0].client_id), subscriptionId: null };
-          }
-          const providerPaymentRef = evidence.providerPaymentRef;
-          if (typeof providerPaymentRef === 'string' && providerPaymentRef.length > 0) {
-            const { rows } = await pool.query<{ client_id: string }>(
-              `SELECT o.client_id
-               FROM public.payment_attempts a
-               JOIN public.commerce_settlement_intents i ON i.id = a.payment_intent_id
-               JOIN public.commerce_orders o ON o.id = i.order_id
-               WHERE a.provider_attempt_id = $1 LIMIT 1`,
-              [providerPaymentRef],
-            );
-            if (rows[0]?.client_id) return { clientId: String(rows[0].client_id), subscriptionId: null };
-          }
-          return null;
-        },
-        ...(taxProcessor ? { composeWebhook: composeWebhookWithTaxLifecycle(pool, taxProcessor) } : {}),
-        afterProcessed: async ({ event, paymentIntentId, resultStatus }) => {
-          if (resultStatus !== 'succeeded' || !paymentIntentId || !uuid(paymentIntentId)) return;
-          const { rows } = await pool.query<{
-            id: string;
-            client_id: string;
-            currency_code: string;
-            external_ref: string | null;
-            metadata: Record<string, unknown> | null;
-          }>(
-            `SELECT o.id, o.client_id, o.currency_code, i.external_ref, o.metadata
-             FROM public.commerce_settlement_intents i
-             JOIN public.commerce_orders o ON o.id = i.order_id
-             WHERE i.id = $1::uuid LIMIT 1`,
-            [paymentIntentId],
-          );
-          const order = rows[0];
-          if (!order || !isRecord(order.metadata) || !isRecord(order.metadata.quoteSnapshot)) return;
-          const storedQuote = order.metadata.quoteSnapshot as unknown as CreateQuoteResponse;
-          if ((storedQuote.quote?.context as { mode?: string } | undefined)?.mode !== 'subscription') return;
-          const methodRef = event.reusableMethod?.providerMethodRef?.trim();
-          const storedMethod = methodRef ? await paymentMethodStore.read(event.provider, methodRef) : null;
-          if (!storedMethod || !storedMethod.active || storedMethod.status !== 'active') return;
-          await webhookActivation.activateWithResult({
-            editWindowHours: config.subscriptionCreation.editWindowHours,
-            orderId: order.id,
-            clientId: order.client_id,
-            acceptedQuote: storedQuote,
-            currency: order.currency_code,
-            capturedReference: order.external_ref ?? paymentIntentId,
-            settlementChannelKey: event.provider,
-            methodFacts: {
-              authorizationRef: `provider-event:${event.providerEventId}`,
-              unattendedChargeAuthorizedAt: event.occurredAt,
-              payerAccountRef: storedMethod.provider_customer_ref,
-              methodRef: storedMethod.provider_method_ref,
-              methodEvidenceRef: storedMethod.id,
+            const order = rows[0];
+            if (!order || !isRecord(order.metadata) || !isRecord(order.metadata.quoteSnapshot)) return;
+            const storedQuote = order.metadata.quoteSnapshot as unknown as CreateQuoteResponse;
+            if ((storedQuote.quote?.context as { mode?: string } | undefined)?.mode !== 'subscription') return;
+            const methodRef = event.reusableMethod?.providerMethodRef?.trim();
+            const storedMethod = methodRef ? await paymentMethodStore.read(event.provider, methodRef) : null;
+            if (!storedMethod || !storedMethod.active || storedMethod.status !== 'active') return;
+            await webhookActivation.activateWithResult({
+              editWindowHours: config.subscriptionCreation.editWindowHours,
+              orderId: order.id,
+              clientId: order.client_id,
+              acceptedQuote: storedQuote,
+              currency: order.currency_code,
+              capturedReference: order.external_ref ?? paymentIntentId,
+              settlementChannelKey: event.provider,
+              methodFacts: {
+                authorizationRef: `provider-event:${event.providerEventId}`,
+                unattendedChargeAuthorizedAt: event.occurredAt,
+                payerAccountRef: storedMethod.provider_customer_ref,
+                methodRef: storedMethod.provider_method_ref,
+                methodEvidenceRef: storedMethod.id,
+              },
+              stockSourceKey: `starter-demo:${config.id}`,
+              templateId: `starter:${config.id}`,
+            });
+          },
+        });
+        renewalRef.current = createPostgresProviderRenewalBinding({
+          enabled: true,
+          channelKey: adapter.capabilities.providerKind,
+          executor: pool,
+          withTransaction: withRenewalTx,
+          codec,
+          settlement,
+          truth: config.purchase.sandbox,
+          now: () => new Date().toISOString(),
+          paymentRail: {
+            ...rail,
+            adapter: {
+              readbackPort: {
+                async readPayment(request) {
+                  const observed = await rail.adapter.readbackPort.readPayment(request);
+                  if (!('observedMoney' in observed)) return observed;
+                  const readback: Omit<typeof observed, 'capturedAmountBasis'> & {
+                    capturedAmountBasis?: NonNullable<typeof observed.capturedAmountBasis>;
+                  } = {
+                    kind: observed.kind,
+                    identity: observed.identity,
+                    expectedMoney: observed.expectedMoney,
+                    purpose: observed.purpose,
+                    observedMoney: observed.observedMoney,
+                    providerOccurredAt: observed.providerOccurredAt,
+                  };
+                  if ('refusal' in observed) readback.refusal = observed.refusal;
+                  if ('handoff' in observed) readback.handoff = observed.handoff;
+                  const capturedAmountBasis = observed.capturedAmountBasis;
+                  if (capturedAmountBasis !== undefined) readback.capturedAmountBasis = capturedAmountBasis;
+                  return readback;
+                },
+              },
             },
-            stockSourceKey: `starter-demo:${config.id}`,
-            templateId: `starter:${config.id}`,
-          });
-        },
-      })
+          },
+          search: async () => [],
+        });
+        return rail;
+      })()
       : undefined);
   const channelKey = options?.channelKey ?? activePaymentRail?.provider ?? 'sandbox';
   const actions: ApplicationBindings['actions'] = { ...capabilities.actions, 'storefront.catalogue': storefront.action,

@@ -164,7 +164,9 @@ export function createPostgresProviderRenewalBinding(input: {
         await payments.control.applyPaymentResult({ idempotencyKey: `${request.executionIdempotencyKey}:result`,
           paymentIntentId: request.paymentIntentId, paymentEventId: null, resultStatus: "failed", occurredAt: input.now(),
           failureReason: failure.reason, failureClass: failure.failureClass, failureClassDecidedBy: "execution" });
-        await handoff(request.paymentIntentId, attempt.paymentAttemptId);
+        if (frozen.pricingSnapshot.pricingMode !== "net_fixed") {
+          await handoff(request.paymentIntentId, attempt.paymentAttemptId);
+        }
       }
       return { status: failure ? "failed" : "pending", externalAttemptRef: remote, ...(failure ? { failure } : {}) };
     },
@@ -327,6 +329,9 @@ export function createPostgresProviderRenewalBinding(input: {
           // Reuse the payment owner's settlement key; only the native cycle,
           // stock and counter bookkeeping remains. No second money transition.
           return base.recordTerminalOutcome({ ...request, eventKey: String(truth.ingest_idempotency_key), occurredAt: String(truth.occurred_at) });
+        }
+        if (correlated.frozen.pricingSnapshot.pricingMode === "net_fixed") {
+          return base.recordTerminalOutcome(request);
         }
         return input.codec.readback(subscriptionRecord((await db.query("SELECT public.subscription_read_renewal($1) AS response",
           [correlated.row.identity_key])).rows[0]?.response));

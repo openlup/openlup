@@ -16,7 +16,7 @@ const editorProofs = hosts.every(host => typeof host.composeProject === 'string'
   ? ['browser/subscription-journeys.spec.ts', 'browser/subscription-api.spec.ts'] : [];
 export default defineConfig<SubscriptionProofOptions>({
   // The application root, so the store's own proofs under owned/browser/ run beside the managed specs.
-  testDir: '.', testMatch: ['browser/journey.spec.ts', 'browser/acquisition.spec.ts', 'browser/catalogue-products.spec.ts', 'browser/us-exclusive-tax.spec.ts', 'browser/card-payment-webhook-tax.spec.ts', 'browser/us-subscription-rosca-cx1.spec.ts', 'browser/checkout-expected-total.spec.ts', 'browser/lost-response.spec.ts', 'browser/page-handle.spec.ts', 'browser/storefront-anchors.spec.ts', 'browser/checkout-controller.spec.ts', 'browser/native-operator.proof.ts', 'browser/storefront-runner.spec.ts', 'owned/browser/**/*.spec.ts', ...editorProofs],
+  testDir: '.', testMatch: ['browser/journey.spec.ts', 'browser/acquisition.spec.ts', 'browser/catalogue-products.spec.ts', 'browser/us-exclusive-tax.spec.ts', 'browser/card-payment-webhook-tax.spec.ts', 'browser/us-subscription-rosca-cx1.spec.ts', 'browser/us-renewal-full-loop.spec.ts', 'browser/checkout-expected-total.spec.ts', 'browser/lost-response.spec.ts', 'browser/page-handle.spec.ts', 'browser/storefront-anchors.spec.ts', 'browser/checkout-controller.spec.ts', 'browser/native-operator.proof.ts', 'browser/storefront-runner.spec.ts', 'owned/browser/**/*.spec.ts', ...editorProofs],
   testIgnore: ['**/node_modules/**', '.context/**', 'dist/**', 'artifacts/**'], workers: 1, fullyParallel: false,
   // Explicit budgets for shared hosted runners instead of the 30 s / 5 s defaults.
   timeout: 60_000, expect: { timeout: 10_000 },

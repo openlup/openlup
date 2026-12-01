@@ -1,4 +1,4 @@
-import type { RenewalDue, RenewalFrozenSnapshot, RenewalReadback, RenewalSchedule, RenewalStorePort } from "./contracts/renewal.js";
+import type { RenewalDue, RenewalDynamicTaxQuote, RenewalFrozenSnapshot, RenewalReadback, RenewalSchedule, RenewalStorePort } from "./contracts/renewal.js";
 import { graduateNativeRenewal, nativeRetainedTerms } from "./nativeRenewalTerms.js";
 import { NativeRenewalCadenceError } from "./nativeRenewalCadence.js";
 import { MAX_CADENCE_DAYS } from "@openlup/core/subscription";
@@ -18,6 +18,8 @@ export interface NativeRenewalCodec {
   fingerprint(snapshot: RenewalFrozenSnapshot): string;
   /** Native destination authority binds the final frozen document under the claim lock. */
   withDestination?(snapshot: RenewalFrozenSnapshot, destinationId: string): RenewalFrozenSnapshot;
+  /** Native dynamic tax authority binds tax amounts onto a net_fixed cycle snapshot before claim. */
+  withTax?(snapshot: RenewalFrozenSnapshot, tax: RenewalDynamicTaxQuote): RenewalFrozenSnapshot;
 }
 export const subscriptionCorrelationSql = `o.subscription_cycle_id AS activation_cycle_id,
  ac.status='paid' AS activation_cycle_paid,
@@ -135,11 +137,20 @@ export function createPostgresRenewalStore(executor: SubscriptionQueryExecutor, 
         : { allowed: false, state: "static", reason: String(row.delivery_block_reason ?? "delivery_alignment_blocked"), deferred: false };
     },
     async claimDue(input) {
+      if (input.snapshot.pricingSnapshot.pricingMode === "net_fixed"
+        && input.snapshot.pricingSnapshot.taxAmountMinor === undefined) {
+        throw new Error("subscription_renewal_tax_required");
+      }
       if (withTransaction && codec.withDestination) return withTransaction(async db => {
         await db.query("SELECT id FROM public.subscriptions WHERE id=$1::uuid FOR UPDATE", [input.snapshot.subscriptionId]);
         const store = createPostgresRenewalStore(db, codec);
         const prior = await store.readRenewal(codec.identity(input.snapshot));
         if (prior) {
+          if (prior.cycleSnapshot.pricingSnapshot.pricingMode === "net_fixed"
+            && prior.state !== "succeeded" && prior.state !== "refused"
+            && input.snapshot.orderSnapshot.shippingAddressRef == null) {
+            return store.claimDue({ ...input, snapshot: prior.cycleSnapshot });
+          }
           const ref = prior.cycleSnapshot.orderSnapshot.shippingAddressRef;
           const snapshot = input.snapshot.orderSnapshot.shippingAddressRef == null && ref
             ? codec.withDestination!(input.snapshot, ref) : input.snapshot;
@@ -151,6 +162,16 @@ export function createPostgresRenewalStore(executor: SubscriptionQueryExecutor, 
         const claim = await store.claimDue({ ...input, snapshot });
         if (current) {
           let fresh = codec.freeze(current, input.snapshot);
+          const pricing = input.snapshot.pricingSnapshot;
+          if (pricing.pricingMode === "net_fixed" && pricing.taxAmountMinor !== undefined && codec.withTax) {
+            fresh = codec.withTax(fresh, {
+              taxAmountMinor: pricing.taxAmountMinor,
+              ...(pricing.taxCalculationId !== undefined ? { taxCalculationId: pricing.taxCalculationId } : {}),
+              taxCalculationRef: pricing.taxCalculationRef!,
+              taxCalculationExpiresAt: pricing.taxCalculationExpiresAt!,
+              taxEvidenceDigest: pricing.taxEvidenceDigest!,
+            });
+          }
           const destination = input.snapshot.orderSnapshot.shippingAddressRef;
           if (destination) fresh = codec.withDestination!(fresh, destination);
           if (codec.fingerprint(fresh) !== codec.fingerprint(input.snapshot)) {

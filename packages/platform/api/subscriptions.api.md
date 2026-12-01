@@ -36,8 +36,11 @@ export declare function mergeSubscriptionAgreedQuote(input: {
 ## dist/subscriptions/automaticRenewal.d.ts
 
 ```ts
-import type { RenewalDue, RenewalExecutionRequest, RenewalFrozenSnapshot, RenewalPaymentRail, RenewalPreparedSettlement, RenewalReadback, RenewalReservationResult, RenewalSettlementPort, RenewalStorePort } from "./contracts/renewal.js";
+import type { RenewalDue, RenewalDynamicTaxPort, RenewalDynamicTaxQuote, RenewalExecutionRequest, RenewalFrozenSnapshot, RenewalPaymentRail, RenewalPreparedSettlement, RenewalReadback, RenewalReservationResult, RenewalSettlementPort, RenewalStorePort } from "./contracts/renewal.js";
 import type { RenewalFailureHandoffPort } from "./contracts/dunning.js";
+export declare const RENEWAL_TAX_DEFERRAL_CAP_MS: number;
+export declare function isRenewalTaxQuoteExpired(expiresAt: string, occurredAt: string): boolean;
+export declare function isRenewalTaxDeferralCapExceeded(scheduledInstant: number, occurredAt: string, capMs?: number): boolean;
 export type AutomaticRenewalRunStatus = "succeeded" | "refused" | "deferred" | "awaiting_provider" | "error" | "lease_active" | "terminal_replay";
 export interface AutomaticRenewalRunResult {
     subscriptionId: string;
@@ -74,6 +77,8 @@ export interface AutomaticRenewalRunDeps {
     };
     failureHandoff: RenewalFailureHandoffPort;
     policy: AutomaticRenewalPolicy;
+    dynamicTax?: RenewalDynamicTaxPort;
+    withTax?: (snapshot: RenewalFrozenSnapshot, tax: RenewalDynamicTaxQuote) => RenewalFrozenSnapshot;
     workerId: string;
     now?: () => string;
 }
@@ -713,7 +718,7 @@ export { recordRenewalPreflightBlock, replayRenewalAttempt, declinedRenewalOutco
 export type { RenewalPreflightPolicy, RenewalReplayPolicy, RenewalOutcomePolicy } from "./renewalCycleRefusalMechanism.js";
 export { propagateRenewalFailure, createDefaultRenewalFailurePolicy } from "./renewalCycleFailureMechanism.js";
 export type { RenewalFailurePolicy } from "./renewalCycleFailureMechanism.js";
-export { runAutomaticSubscriptionRenewals, runOneAutomaticSubscriptionRenewal, correlatedLogicalCycle } from "./automaticRenewal.js";
+export { RENEWAL_TAX_DEFERRAL_CAP_MS, isRenewalTaxQuoteExpired, isRenewalTaxDeferralCapExceeded, runAutomaticSubscriptionRenewals, runOneAutomaticSubscriptionRenewal, correlatedLogicalCycle, } from "./automaticRenewal.js";
 export type { AutomaticRenewalRunStatus, AutomaticRenewalRunResult, AutomaticRenewalRunDeps, AutomaticRenewalPolicy } from "./automaticRenewal.js";
 export { createPostgresRenewalStore } from "./postgresRenewalStore.js";
 export type { NativeRenewalCodec, SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
@@ -942,7 +947,7 @@ export declare function createNativeRetryDriver(options: NativeRetryDriverOption
 ```ts
 import type { NativeRenewalCodec, SubscriptionQueryExecutor } from "./postgresRenewalStore.js";
 import type { AutomaticRenewalRunDeps, AutomaticRenewalRunResult } from "./automaticRenewal.js";
-import type { RenewalSettlementPort } from "./contracts/renewal.js";
+import type { RenewalDynamicTaxPort, RenewalSettlementPort } from "./contracts/renewal.js";
 import type { SubscriptionCapabilities } from "./contracts/commands.js";
 import type { ReadinessReport, RequiredSchema } from "@openlup/core/readiness";
 import { type NativeRetryDriverOptions } from "./nativeRetryDriver.js";
@@ -967,6 +972,8 @@ export declare function createNativeSubscriptionBinding(input: {
         settlement: RenewalSettlementPort;
     };
     policy: AutomaticRenewalRunDeps["policy"];
+    /** Optional dynamic tax resolver for net_fixed renewals. */
+    dynamicTax?: RenewalDynamicTaxPort;
     retry: Pick<NativeRetryDriverOptions, "readFrozenMandate" | "retryInput" | "payments" | "recoveredTemplate" | "retryCadence">;
     failureTemplate: string;
     recoveryPath: string | null;
@@ -1640,7 +1647,7 @@ export declare function createPostgresRenewalSettlementPort(executor: Subscripti
 ## dist/subscriptions/postgresRenewalStore.d.ts
 
 ```ts
-import type { RenewalDue, RenewalFrozenSnapshot, RenewalReadback, RenewalSchedule, RenewalStorePort } from "./contracts/renewal.js";
+import type { RenewalDue, RenewalDynamicTaxQuote, RenewalFrozenSnapshot, RenewalReadback, RenewalSchedule, RenewalStorePort } from "./contracts/renewal.js";
 /** Transaction-bound executors may be supplied; no driver, environment or account is selected here. */
 export interface SubscriptionQueryExecutor {
     query(text: string, values?: unknown[]): Promise<{
@@ -1658,6 +1665,8 @@ export interface NativeRenewalCodec {
     fingerprint(snapshot: RenewalFrozenSnapshot): string;
     /** Native destination authority binds the final frozen document under the claim lock. */
     withDestination?(snapshot: RenewalFrozenSnapshot, destinationId: string): RenewalFrozenSnapshot;
+    /** Native dynamic tax authority binds tax amounts onto a net_fixed cycle snapshot before claim. */
+    withTax?(snapshot: RenewalFrozenSnapshot, tax: RenewalDynamicTaxQuote): RenewalFrozenSnapshot;
 }
 export declare const subscriptionCorrelationSql = "o.subscription_cycle_id AS activation_cycle_id,\n ac.status='paid' AS activation_cycle_paid,\n (SELECT count(*)::integer FROM public.subscription_cycles pc\n  WHERE pc.subscription_id=s.id AND pc.status='paid' AND pc.scheduled_at<s.next_cycle_at) AS paid_cycle_count";
 export declare const subscriptionCorrelationJoin = "LEFT JOIN public.subscription_activations a ON a.subscription_id=s.id\n LEFT JOIN public.commerce_orders o ON o.id=a.order_id\n LEFT JOIN public.subscription_cycles ac ON ac.id=o.subscription_cycle_id";

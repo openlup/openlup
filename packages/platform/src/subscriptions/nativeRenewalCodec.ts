@@ -2,7 +2,7 @@ import { assertNativeRenewalCadence } from "./nativeRenewalCadence.js";
 import { nativeInstant } from "./nativeInstant.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { RenewalCycleCorrelation, RenewalFrozenSnapshot, RenewalLine, RenewalReadback, RenewalSchedule } from "./contracts/renewal.js";
+import type { RenewalCycleCorrelation, RenewalDynamicTaxQuote, RenewalFrozenSnapshot, RenewalLine, RenewalReadback, RenewalSchedule } from "./contracts/renewal.js";
 import { subscriptionRecord, type NativeRenewalCodec } from "./postgresRenewalStore.js";
 import { nativeRenewalPrice, nativeRetainedTerms, renewalShippingTermsSchema } from "./nativeRenewalTerms.js";
 
@@ -23,6 +23,12 @@ const snapshotSchema = z.object({
     linePricing: z.array(z.object({ sku: ref, quantity: whole.positive(), unitAmountMinor: whole, isAddon: z.boolean(),
       quoteLine: z.record(z.string(), z.unknown()) }).strict()).optional(),
     acquisition: z.object({ reasonCode: z.literal("starter_pack_delivery_2"), discountMinor: whole, basisTemplateVersion: whole.positive() }).strict().optional(),
+    pricingMode: z.enum(["gross_fixed", "net_fixed"]).optional(),
+    taxAmountMinor: whole.optional(),
+    taxCalculationId: z.uuid().optional(),
+    taxCalculationRef: ref.optional(),
+    taxCalculationExpiresAt: z.iso.datetime().optional(),
+    taxEvidenceDigest: z.string().regex(/^[0-9a-f]{64}$/).optional(),
     agreementPolicy: z.literal("lock_until_edit"), proration: z.literal("none") }).strict(),
   orderSnapshot: z.object({ shippingAddressRef: ref.nullable(), shippingQuoteRef: z.union([ref, z.object({ kind: z.literal("zero_shipping"), shippingAmountMinor: z.literal(0) }).strict(),
     z.object({ kind: z.literal("retained_shipping"), shippingAmountMinor: whole, terms: renewalShippingTermsSchema.nullable() }).strict()]).nullable(), acquisitionRef: ref.nullable(), lines: basket }).strict(),
@@ -50,10 +56,16 @@ function validate(snapshot: RenewalFrozenSnapshot) {
   const pricing = snapshot.pricingSnapshot;
   const subtotal = snapshot.orderSnapshot.lines.reduce((sum, item) => sum + item.quantity * item.unitAmountMinor, 0);
   const discount = pricing.discountAmountMinor ?? 0;
+  const taxAmount = pricing.taxAmountMinor;
+  const hasDynamicTax = taxAmount !== undefined;
+  const expectedTotal = subtotal - discount + pricing.shippingAmountMinor + (taxAmount ?? 0);
+  const dynamicTaxInvalid = hasDynamicTax
+    ? (pricing.pricingMode !== "net_fixed" || !pricing.taxCalculationRef || !pricing.taxCalculationExpiresAt || !pricing.taxEvidenceDigest)
+    : (pricing.taxCalculationId !== undefined || pricing.taxCalculationRef !== undefined || pricing.taxCalculationExpiresAt !== undefined || pricing.taxEvidenceDigest !== undefined);
   const terms = pricing.shippingTerms;
   const marker = snapshot.orderSnapshot.shippingQuoteRef;
   if (!linesEqual(snapshot.orderSnapshot.lines, snapshot.templateSnapshot.lines)
-    || subtotal - discount + pricing.shippingAmountMinor !== pricing.totalAmountMinor || discount > subtotal
+    || expectedTotal !== pricing.totalAmountMinor || dynamicTaxInvalid || discount > subtotal
     || (pricing.productSubtotalAmountMinor !== undefined && pricing.productSubtotalAmountMinor !== subtotal)
     || (snapshot.frozenRevision === REVISION && (pricing.shippingAmountMinor !== 0 || pricing.discountAmountMinor !== undefined))
     || (terms && (terms.currency !== pricing.currency || pricing.shippingAmountMinor !== (subtotal - discount < terms.freeThresholdMinor ? terms.flatMinor : 0)))
@@ -114,28 +126,27 @@ function correlation(row: Record<string, unknown>): RenewalCycleCorrelation {
     activationCycleId: activation, evidenceRef: `native-activation:${activation}:paid:${paid}` };
 }
 function body(s: RenewalFrozenSnapshot): Record<string, unknown> {
+  const hasTax = s.pricingSnapshot.pricingMode === "net_fixed" && s.pricingSnapshot.taxAmountMinor !== undefined;
   return { contractVersion: CONTRACT, frozenRevision: s.frozenRevision,
     subscriptionId: s.subscriptionId, clientId: s.clientId, scheduledAt: instant(s.scheduledAt),
     cycleNumber: s.cycle.nativeRenewalCounter, cycle: s.cycle, retryAttempt: s.retryAttempt,
     externalAttemptSequence: s.externalAttemptSequence, templateSnapshot: s.templateSnapshot,
     pricingSnapshot: s.pricingSnapshot, orderSnapshot: s.orderSnapshot,
     lines: s.orderSnapshot.lines, currency: s.pricingSnapshot.currency, totalAmountMinor: s.pricingSnapshot.totalAmountMinor,
+    ...(hasTax ? {
+      pricingMode: "net_fixed",
+      taxMinor: s.pricingSnapshot.taxAmountMinor,
+      ...(s.pricingSnapshot.taxCalculationId !== undefined ? { taxCalculationId: s.pricingSnapshot.taxCalculationId } : {}),
+    } : {}),
     stockSourceKey: s.stockSourceKey, settlementChannelKey: s.settlementChannelKey,
     authorizationRef: s.authorizationRef, payerAccountRef: s.payerAccountRef,
     unattendedChargeAuthorizedAt: instant(s.unattendedChargeAuthorizedAt) };
 }
-const BODY_KEYS_BEFORE_FP = [
-  "authorizationRef", "clientId", "contractVersion", "currency", "cycle", "cycleNumber", "externalAttemptSequence",
-] as const;
-const BODY_KEYS_AFTER_FP = [
-  "frozenRevision", "lines", "orderSnapshot", "payerAccountRef", "pricingSnapshot", "retryAttempt",
-  "scheduledAt", "settlementChannelKey", "stockSourceKey", "subscriptionId", "templateSnapshot",
-  "totalAmountMinor", "unattendedChargeAuthorizedAt",
-] as const;
 function canonicalBodyParts(s: RenewalFrozenSnapshot): { withoutFingerprint: string; withFingerprint: string } {
   const doc = body(s);
-  const before = BODY_KEYS_BEFORE_FP.map(k => `${JSON.stringify(k)}:${nativeRenewalCanonicalJson(doc[k])}`).join(",");
-  const after = BODY_KEYS_AFTER_FP.map(k => `${JSON.stringify(k)}:${nativeRenewalCanonicalJson(doc[k])}`).join(",");
+  const keys = Object.keys(doc).sort();
+  const before = keys.filter(k => k < "frozenFingerprint").map(k => `${JSON.stringify(k)}:${nativeRenewalCanonicalJson(doc[k])}`).join(",");
+  const after = keys.filter(k => k > "frozenFingerprint").map(k => `${JSON.stringify(k)}:${nativeRenewalCanonicalJson(doc[k])}`).join(",");
   return {
     withoutFingerprint: `{${before},${after}}`,
     withFingerprint: `{${before},"frozenFingerprint":${JSON.stringify(s.frozenFingerprint)},${after}}`,
@@ -227,6 +238,32 @@ export function createNativeRenewalCodec(): NativeRenewalCodec {
       const next = { ...snapshot, orderSnapshot: { ...snapshot.orderSnapshot, shippingAddressRef: z.uuid().parse(destinationId),
         shippingQuoteRef: snapshot.orderSnapshot.shippingQuoteRef ?? { kind: "zero_shipping" as const, shippingAmountMinor: 0 as const } } };
       next.frozenFingerprint = fingerprint(next);
+      return next;
+    },
+    withTax(snapshot: RenewalFrozenSnapshot, tax: RenewalDynamicTaxQuote) {
+      serializeVerifiedSnapshot(snapshot);
+      if (snapshot.pricingSnapshot.pricingMode !== "net_fixed") {
+        throw new Error("subscription_renewal_tax_requires_net_fixed");
+      }
+      const taxAmountMinor = whole.parse(tax.taxAmountMinor);
+      const subtotal = snapshot.orderSnapshot.lines.reduce((sum, item) => sum + item.quantity * item.unitAmountMinor, 0);
+      const discount = snapshot.pricingSnapshot.discountAmountMinor ?? 0;
+      const totalAmountMinor = subtotal - discount + snapshot.pricingSnapshot.shippingAmountMinor + taxAmountMinor;
+      const next: RenewalFrozenSnapshot = {
+        ...snapshot,
+        pricingSnapshot: {
+          ...snapshot.pricingSnapshot,
+          pricingMode: "net_fixed",
+          taxAmountMinor,
+          ...(tax.taxCalculationId !== undefined ? { taxCalculationId: z.uuid().parse(tax.taxCalculationId) } : {}),
+          taxCalculationRef: ref.parse(tax.taxCalculationRef),
+          taxCalculationExpiresAt: instant(tax.taxCalculationExpiresAt),
+          taxEvidenceDigest: z.string().regex(/^[0-9a-f]{64}$/).parse(tax.taxEvidenceDigest),
+          totalAmountMinor,
+        },
+      };
+      next.frozenFingerprint = fingerprint(next);
+      validate(next);
       return next;
     },
   };

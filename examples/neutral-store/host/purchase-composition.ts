@@ -612,22 +612,43 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
   };
   actions['subscription.address'] = async (payload, context) => {
     if (!context.actor.customerRef || !context.actor.principalRef) return refused('customer_session_required');
-    if (!only(payload, ['subscriptionRef', 'recipientName', 'line1', 'line2', 'postalCode', 'city', 'phone', 'countryCode'])
+    const subCheck = validateSubdivisionCode(context.config.market.country, payload.subdivisionCode);
+    if (!only(payload, ['subscriptionRef', 'recipientName', 'line1', 'line2', 'postalCode', 'city', 'phone', 'countryCode', 'subdivisionCode'])
       || !uuid(payload.subscriptionRef) || !['recipientName', 'line1', 'postalCode', 'city', 'phone'].every(key => text(payload[key], key === 'postalCode' ? context.config.purchase.inputLimits.postalCode
         : key === 'phone' ? context.config.purchase.inputLimits.phone : context.config.purchase.inputLimits.text))
       || (payload.line2 !== undefined && (typeof payload.line2 !== 'string' || payload.line2.length > context.config.purchase.inputLimits.text))
-      || payload.countryCode !== context.config.market.country) return refused('starter_input_invalid');
+      || payload.countryCode !== context.config.market.country
+      || !subCheck.ok) return refused('starter_input_invalid');
     const templateVersion = await subscriptionHost.readTemplateVersion({ subscriptionId: payload.subscriptionRef, clientId: context.actor.customerRef });
     if (templateVersion === null) return refused('starter_subscription_not_found');
     const key = command(context, 'address');
     const priorVersion = await subscriptionHost.readCommandReceiptExpectedVersion({ actorId: context.actor.principalRef, idempotencyKey: key });
+    const now = new Date().toISOString();
     try {
       const result = await destinations.changeShippingAddress({ actorId: context.actor.principalRef, clientId: context.actor.customerRef,
         subscriptionId: payload.subscriptionRef, idempotencyKey: key, expectedVersion: priorVersion ?? templateVersion,
         newAddress: { recipientName: String(payload.recipientName), line1: String(payload.line1), city: String(payload.city),
           postalCode: String(payload.postalCode), country: context.config.market.country, contactPhone: String(payload.phone),
-          ...(payload.line2 ? { line2: String(payload.line2) } : {}) }, now: new Date().toISOString() });
-      return 'refusalCode' in result ? refused(result.refusalCode) : success(result);
+          ...(payload.line2 ? { line2: String(payload.line2) } : {}) }, now });
+      if ('refusalCode' in result) return refused(result.refusalCode);
+      if (subCheck.value) {
+        await db.query(
+          `INSERT INTO public.subscription_events (subscription_id, event_type, idempotency_key, payload, occurred_at)
+           VALUES ($1::uuid, 'subscription.destination_subdivision_updated', $2, $3::jsonb, $4::timestamptz)
+           ON CONFLICT (subscription_id, idempotency_key) DO NOTHING`,
+          [
+            payload.subscriptionRef,
+            `subdivision:${key}`,
+            JSON.stringify({
+              futureDestinationId: result.futureDestinationId,
+              countryCode: context.config.market.country,
+              subdivisionCode: subCheck.value,
+            }),
+            now,
+          ],
+        );
+      }
+      return success({ ...result, ...(subCheck.value ? { subdivisionCode: subCheck.value } : {}) });
     } catch (error) { return failure(error); }
   };
   return actions;
