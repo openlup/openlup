@@ -517,8 +517,9 @@ function publishedWithoutCarrier(history: StarterHistory, release: string, publi
     && compareStarterVersions(version, starterBaselineVersion) >= 0 && compareStarterVersions(version, release) < 0
     && compareStarterVersions(version, highest) <= 0).sort(compareStarterVersions);
   if (!missing.length) return undefined;
-  const fixes = missing.map((version) => `download the starter-carrier artifact of the registry-tutorial exact-set qualification run for the published ${version} set and commit its files under ${starterDirectory}/release-inputs/openlup-core-v${version}/`);
-  return `starter release check: published starter ${missing.join(", ")} has no committed carrier, so required-starter lines up to ${highest} cannot be checked against release ${release}. Fix: ${fixes.join("; ")}. ${releaseRecheck}`;
+  const fixes = missing.map((version) => `download the starter-carrier artifact of the registry-tutorial exact-set qualification run for the published ${version} set and commit its files under ${starterDirectory}/release-inputs/openlup-core-v${version}/, or, once that artifact has expired, commit the output of node --experimental-strip-types scripts/packages/starter-carrier.ts snapshot --tag openlup-core-v${version} --out ${starterDirectory}/release-inputs/openlup-core-v${version}/snapshot.json`);
+  const subject = missing.length === 1 ? `published starter ${missing[0]} has` : `published starters ${missing.join(", ")} have`;
+  return `starter release check: ${subject} no committed carrier, so required-starter lines up to ${highest} cannot be checked against release ${release}. Fix: ${fixes.join("; ")}. ${releaseRecheck}`;
 }
 
 /**

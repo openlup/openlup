@@ -1961,9 +1961,9 @@ describe("required-starter line", () => {
   type CarrierRow = { row: string; release: string; pages: Record<string, string>; published: string[]; planted?: Record<string, string>; fails: string[] };
   it.each<CarrierRow>([
     { row: "C1 named Q without carrier", release: "1.6.0", pages: { "how-to/a.md": host("1.5.0"), "how-to/b.md": host("1.5.0") }, published: [...published, "1.5.0"],
-      fails: ["published starter 1.5.0 has no committed carrier", "starter-carrier artifact of the registry-tutorial exact-set qualification run for the published 1.5.0 set", "examples/neutral-store/release-inputs/openlup-core-v1.5.0/"] },
+      fails: ["published starter 1.5.0 has no committed carrier", "starter-carrier artifact of the registry-tutorial exact-set qualification run for the published 1.5.0 set", "examples/neutral-store/release-inputs/openlup-core-v1.5.0/", "or, once that artifact has expired, commit the output of node --experimental-strip-types scripts/packages/starter-carrier.ts snapshot --tag openlup-core-v1.5.0 --out examples/neutral-store/release-inputs/openlup-core-v1.5.0/snapshot.json"] },
     { row: "C2 named Q with carrier", release: "1.6.0", pages: { "how-to/a.md": host("1.5.0") }, published: [...published, "1.5.0"], planted: { "1.5.0": "1.5.0" }, fails: [] },
-    { row: "C3 Q = P still substitutes", release: "1.5.0", pages: { "how-to/a.md": host("1.5.0") }, published, fails: [] },
+    { row: "C3 Q = P still substitutes", release: "1.5.0", pages: { "how-to/a.md": host("1.5.0") }, published: [...published, "1.5.0"], fails: [] },
     { row: "C4 Q below the baseline", release: "1.5.0", pages: { "how-to/a.md": host("1.3.0") }, published: ["1.0.0", ...published], fails: [] },
     { row: "C5 Q below a named line", release: "1.5.0", pages: { "how-to/a.md": host("1.4.0") }, published: [...published, "1.2.0"],
       fails: ["published starter 1.2.0 has no committed carrier, so required-starter lines up to 1.4.0", "examples/neutral-store/release-inputs/openlup-core-v1.2.0/"] },
@@ -1971,7 +1971,7 @@ describe("required-starter line", () => {
     { row: "C7 line on an upgrade page", release: "1.6.0", pages: { "how-to/a.md": host("1.3.0"), "upgrade/v1-5-0.md": host("1.5.0") }, published: [...published, "1.5.0"], fails: [] },
     { row: "C8 line inside a fence", release: "1.6.0", pages: { "how-to/a.md": page(fence(line("1.5.0"))) }, published: [...published, "1.5.0"], fails: [] },
     { row: "C9 every missing Q in one message", release: "1.6.0", pages: { "how-to/a.md": host("1.5.0") }, published: [...published, "1.2.0", "1.5.0"],
-      fails: ["published starter 1.2.0, 1.5.0 has no committed carrier", "openlup-core-v1.2.0/", "openlup-core-v1.5.0/"] },
+      fails: ["published starters 1.2.0, 1.5.0 have no committed carrier", "openlup-core-v1.2.0/", "openlup-core-v1.5.0/"] },
   ])("C row $row", ({ release, pages, published: versions, planted, fails }) => {
     const violations = requiredStarterReleaseViolations(releaseGuide(pages, planted), release, versions);
     if (fails.length === 0) {
