@@ -14218,6 +14218,14 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/system-git.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/system-git.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/test-hosted.mjs",
       "class": "public-output"
     },

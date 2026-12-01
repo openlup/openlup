@@ -3,6 +3,7 @@ import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { assertDescendantSourceRelease, assertNoOverdueRemovals } from "./oss-source-release-contract.ts";
+import { SYSTEM_GIT } from "./system-git.ts";
 
 export type GithubFetch = (input: string, init?: RequestInit) => Promise<Response>;
 const api = "https://api.github.com/repos/openlup/openlup";
@@ -87,7 +88,7 @@ export async function preparePreview(input: ReturnType<typeof previewInputs>, ro
   assertNoOverdueRemovals(input.number, input.target, root);
   const previous = await previousPreview(input.number, token, fetcher);
   if (previous.commit === input.target) throw new Error("target must advance the previous preview");
-  execFileSync("git", ["merge-base", "--is-ancestor", previous.commit, input.target], { cwd: root });
+  execFileSync(SYSTEM_GIT, ["merge-base", "--is-ancestor", previous.commit, input.target], { cwd: root });
   assertDescendantSourceRelease(root, previous.commit, input.target);
   writeFileSync(resolve(out, "notes.md"), input.note, { flag: "wx" });
 }
@@ -135,7 +136,7 @@ async function main() {
   const phase = process.argv[2];
   const out = realpathSync(process.env.RELEASE_OUTPUT_DIR ?? "");
   if (out === root || out.startsWith(`${root}${sep}`)) throw new Error("release outputs must stay outside the checkout");
-  if (execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim() !== input.target) throw new Error("checkout differs from target_commit");
+  if (execFileSync(SYSTEM_GIT, ["rev-parse", "HEAD"], { encoding: "utf8" }).trim() !== input.target) throw new Error("checkout differs from target_commit");
   const { GITHUB_TOKEN: token, RELEASE_ID: idText } = process.env;
   const notes = () => readFileSync(resolve(out, "notes.md"), "utf8");
   if (phase === "prepare") {
