@@ -198,7 +198,9 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const operators = createPostgresOperatorIdentityStore({ connectionString });
   const oms = createPostgresCommerceOmsControlPlane(pool);
   // Private captured mailbox; never an HTTP route, response payload or log.
-  const captureDirectory = resolve(options?.captureDirectory ?? '.context/captured-messages');
+  const configuredCaptureDirectory = options?.captureDirectory?.trim();
+  const captureDirectory = resolve(configuredCaptureDirectory || '.context/captured-messages');
+  const privateCapture = configuredCaptureDirectory ? createPrivateCapture(captureDirectory) : undefined;
   const captured = createCapturedCustomerChallengeDelivery(async message => {
     await mkdir(captureDirectory, { recursive: true, mode: 0o700 });
     await appendFile(resolve(captureDirectory, 'identity.jsonl'), JSON.stringify(message) + '\n', { mode: 0o600 });
@@ -227,12 +229,11 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     deliver: async (input: Parameters<ReturnType<typeof createCheckoutRecoveryDelivery>>[0]) => {
       const admittedOrigin = input.context.actor.requestOrigin;
       if (!admittedOrigin) throw new Error('starter_recovery_origin_required');
-      const deliver = options?.captureDirectory
+      const deliver = privateCapture
         ? createCheckoutRecoveryDelivery(admittedOrigin, async message => {
-            const capture = createPrivateCapture(captureDirectory);
             const key = `checkout-recovery:${message.orderRef.toLowerCase()}`;
-            await capture.writeOnce(key, { ...message });
-            const committed = await capture.read(key);
+            await privateCapture.writeOnce(key, { ...message });
+            const committed = await privateCapture.read(key);
             if (!committed) throw new Error('starter_private_capture_unavailable');
           })
         : createCheckoutRecoveryDelivery(admittedOrigin);
@@ -266,12 +267,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         return createPostgresContactClientRegistrar({ connectionString }, { pool: borrowed });
       },
     }),
-    ...composeAuthenticatedRecovery(pool), ...composeOperatorRecovery(pool), ...composeSubscriptionEditors(pool) };
+    ...composeAuthenticatedRecovery(pool), ...composeOperatorRecovery(pool, privateCapture), ...composeSubscriptionEditors(pool) };
   Object.assign(actions, composePortalCapabilities(pool, async context => {
     const auth = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
     return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
   }, quoteAcceptanceKeyring));
-  Object.assign(actions, composeExpiredRecovery(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring));
+  Object.assign(actions, composeExpiredRecovery(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring, privateCapture));
   Object.assign(actions, composeSandboxRecoveryPayments(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring));
   actions['checkout.recoveryStart'] = async (payload, context) => {
     if (!context.actor.principalRef) return refused('customer_session_required');

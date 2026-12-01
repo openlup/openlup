@@ -1,5 +1,5 @@
 import type { Locale } from '../shared/locales.ts';
-import { createPrivateCapture } from './private-capture.ts';
+import { createPrivateCapture, type PrivateCapture } from './private-capture.ts';
 import type { PostgresCheckoutRecoveryTokenPort } from '@openlup/platform/commerce/server';
 import type { ActionContext } from './bindings.ts';
 import type { ActionInput, ActionResult } from '../shared/api.ts';
@@ -120,7 +120,7 @@ export function recreatedExecutionForInspection(order: NativeCheckoutRecoveryOrd
   return { latestOrderRef: order.orderId, attemptRef: attempt.id, state: attempt.state };
 }
 
-export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTransactionLane, 'run'>, tokens: PurchaseRecovery['tokens'], keyring?: PromotionAcceptanceKeyring): ApplicationBindings['actions'] {
+export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTransactionLane, 'run'>, tokens: PurchaseRecovery['tokens'], keyring?: PromotionAcceptanceKeyring, capture?: PrivateCapture): ApplicationBindings['actions'] {
   const reader = createPostgresCheckoutRecoveryOrderPort(pool);
   const activation = createInitialPurchaseActivation(pool);
   const refuse = (reason: string) => ({ ok: false as const, code: `starter_recovery_${reason}` });
@@ -134,7 +134,7 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
       quoteRequest: order => order,
       quotePort: { async createQuote(order) {
         const frozen = order.quoteSnapshot!;
-        const email = await readFrozenCheckoutEmail(order.recoveryRootOrderId ?? order.orderId);
+        const email = await readFrozenCheckoutEmail(order.recoveryRootOrderId ?? order.orderId, capture);
         if (!email) throw new ExpiredCheckoutRecoveryError('unavailable');
         const mode = order.mode === 'subscription_cycle' ? 'subscription' : 'one_time';
         const result = await createNativeQuoteService(pool, predecessors, keyring).quote({ email,
