@@ -32254,6 +32254,10 @@
       "class": "public-output"
     },
     {
+      "path": "tests/postgres/usCommerceE2eFoundation.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "tests/preview/account/a11y.spec.ts",
       "class": "public-output"
     },

@@ -260,7 +260,9 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
  });
  it('allows an active governed replacement while refusing a source with retained catalog acceptance',async()=>{
   const f=await subject('one_time');
+  const activeSource=await subject('one_time',10,{sku:f.sku,skuId:f.skuId,client:f.client,stockSource:f.stockSource});
   const key=`preexisting:${f.id}`,id=await replacement(f,key);
+  const activeKey=`active:${activeSource.id}`,activeReplacement=await replacement(activeSource,activeKey);
   await installPublicationActors(env.owner);
   const value=await transaction(env.owner,async db=>{
    await db.query("UPDATE public.catalog_products SET slug=$2,name='Article',type_key='example:article',type_version=1 WHERE id=$1",[f.skuId,`article-${f.skuId}`]);
@@ -268,6 +270,9 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
    const published=await graph(db,{productId:f.skuId,skuId:f.skuId,skuCode:f.sku,draftId:randomUUID(),documentId:randomUUID()},null,false,{lifecycle:'active'});
    await insertGraph(db,published);
    return published;
+  });
+  await expect(admission(env.runtime,activeSource,activeReplacement,activeKey)).resolves.toMatchObject({
+   replayed:false,replacementOrderId:activeReplacement,
   });
   const facts=value.facts as typeof value.facts & {optionDigest:string};
   const product=value.product as typeof value.product & {definitionDigest:string};

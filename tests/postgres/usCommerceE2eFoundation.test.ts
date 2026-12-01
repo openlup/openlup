@@ -221,40 +221,40 @@ describe("US commerce E2E M1+M2+M3 additive SQL foundation", () => {
 
     // tax_inclusive preserves tax_minor = 0 even when totals.taxTotal > 0 (VAT included in gross lines).
     const inclusive = await seedSkuWithPrice({
-      currency: "PLN",
-      regionCode: "PL",
+      currency: "XXX",
+      regionCode: "ZZ",
       basis: "tax_inclusive",
       amountKind: "gross",
       unitPriceMinor: 1000,
       governed: true,
     });
     const inclusiveQuote = {
-      currency: "PLN",
+      currency: "XXX",
       taxIncluded: true,
       context: { mode: "one_time" },
       lines: [
         {
           sku: inclusive.skuCode,
           quantity: 1,
-          unitPriceGross: money(1000, "PLN"),
-          lineSubtotalGross: money(1000, "PLN"),
+          unitPriceGross: money(1000, "XXX"),
+          lineSubtotalGross: money(1000, "XXX"),
         },
       ],
       discounts: [],
-      subtotalGross: money(1000, "PLN"),
-      discountTotalGross: money(0, "PLN"),
-      shippingGross: money(0, "PLN"),
-      shippingDiscountGross: money(0, "PLN"),
-      netTotal: money(813, "PLN"),
-      taxTotal: money(187, "PLN"),
-      totalGross: money(1000, "PLN"),
+      subtotalGross: money(1000, "XXX"),
+      discountTotalGross: money(0, "XXX"),
+      shippingGross: money(0, "XXX"),
+      shippingDiscountGross: money(0, "XXX"),
+      netTotal: money(813, "XXX"),
+      taxTotal: money(187, "XXX"),
+      totalGross: money(1000, "XXX"),
     };
     const inclusiveDraft = {
       contractVersion: "commerce.v0",
       source: "commerce.order_draft.bff.v0",
       status: "draft",
       paymentStatus: "not_started",
-      currency: "PLN",
+      currency: "XXX",
       taxIncluded: true,
       context: inclusiveQuote.context,
       lines: inclusiveQuote.lines,
@@ -272,7 +272,7 @@ describe("US commerce E2E M1+M2+M3 additive SQL foundation", () => {
     const incCreated = await rpc<{ orderDraft: { orderId: string } }>(
       env.runtime,
       "commerce_create_promoted_order_draft_with_outbox",
-      [`pl-inclusive-${randomUUID()}`, { quote: inclusiveQuote }, inclusiveDraft, clientId],
+      [`inclusive-${randomUUID()}`, { quote: inclusiveQuote }, inclusiveDraft, clientId],
     );
     const incId = incCreated.orderDraft.orderId.slice("order_".length);
     const { rows: [incRow] } = await env.owner.query<{ total_amount_minor: string; tax_minor: number }>(
