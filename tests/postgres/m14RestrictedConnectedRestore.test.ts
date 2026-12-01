@@ -242,9 +242,11 @@ restoreTest("re-qualifies a governed cutover under the six locks before writing 
       retained: (await root.query("SELECT * FROM public.outbox_events WHERE idempotency_key = 'cutover-snapshot'")).rows,
     });
     const before = await snapshot();
-    const refusal = "catalog_origin_cutover_authority_unverified";
+    const failurePrefix = `platform migration ${unit.file} failed: `;
+    const refusal = expect.stringContaining("catalog_origin_cutover_authority_unverified");
     const faults = [
-      ["enabled subscription", "ALTER SUBSCRIPTION cutover_subscription ENABLE", "ALTER SUBSCRIPTION cutover_subscription DISABLE", refusal,
+      ["enabled subscription", "ALTER SUBSCRIPTION cutover_subscription ENABLE", "ALTER SUBSCRIPTION cutover_subscription DISABLE",
+        `${failurePrefix}catalog_origin_cutover_subscription_enabled. Logical subscription "cutover_subscription" is enabled for public.commerce_orders. Have the host administrator disable this subscription or stop logical apply to the guarded relations before retrying.`,
         `SELECT s.subenabled AS observed FROM pg_subscription s JOIN pg_subscription_rel sr ON sr.srsubid=s.oid
           WHERE s.subname='cutover_subscription' AND sr.srrelid='public.commerce_orders'::regclass`],
       ["ordinary restore UPDATE", "GRANT UPDATE ON public.commerce_order_draft_receipts TO restore_s",
@@ -258,9 +260,9 @@ restoreTest("re-qualifies a governed cutover under the six locks before writing 
         `SELECT pg_has_role('cutover_outsider','neon_superuser','${privilege === "ADMIN" ? "MEMBER WITH ADMIN OPTION" : privilege}') AS observed`,
       ] as const),
       ["qualified role flags", "ALTER ROLE restore_r INHERIT", "ALTER ROLE restore_r NOINHERIT",
-        "role_flags_differ_from_qualified_profile", "SELECT rolinherit AS observed FROM pg_roles WHERE rolname='restore_r'"],
+        expect.stringContaining("role_flags_differ_from_qualified_profile"), "SELECT rolinherit AS observed FROM pg_roles WHERE rolname='restore_r'"],
     ] as const;
-    for (const [label, change, undo, reason, observation] of [...faults, ["clean", "", "", "", ""]] as const) {
+    for (const [label, change, undo, expectedMessage, observation] of [...faults, ["clean", "", "", "", ""]] as const) {
       const observed = { locks: 0, ledgerWrites: 0 };
       const pool = {
         async connect() {
@@ -295,9 +297,8 @@ restoreTest("re-qualifies a governed cutover under the six locks before writing 
         const result = await runner.apply().catch((error: unknown) => error);
         if (change) {
           expect(result, label).toBeInstanceOf(Error);
-          expect(result, label).toHaveProperty("message", expect.stringContaining(`platform migration ${unit.file} failed: `));
-          const message = (result as Error).message;
-          expect(message.includes(reason), `${label}: ${message}`).toBe(true);
+          expect(result, label).toHaveProperty("message", expect.stringContaining(failurePrefix));
+          expect(result, label).toHaveProperty("message", expectedMessage);
           expect(observed, label).toEqual({ locks: 6, ledgerWrites: 0 });
           expect(await snapshot(), label).toEqual(before);
         } else {
