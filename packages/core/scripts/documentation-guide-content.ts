@@ -505,6 +505,24 @@ function releaseBelowSnapshot(history: StarterHistory, release: string): string 
 }
 
 /**
+ * Published starters Q with baseline <= Q < P, at or below the highest version a required-starter line
+ * names, whose carrier was never committed: the release form would read their files as first shipped by
+ * a later starter, so no line up to that version can be checked. Undefined when every such Q has one.
+ */
+function publishedWithoutCarrier(history: StarterHistory, release: string, published: readonly string[], named: readonly string[]): string | undefined {
+  const highest = [...named].sort(compareStarterVersions).at(-1);
+  if (!highest) return undefined;
+  const committed = new Set(history.snapshots.map(({ version }) => version));
+  const missing = [...new Set(published)].filter((version) => /^\d+\.\d+\.\d+$/u.test(version) && !committed.has(version)
+    && compareStarterVersions(version, starterBaselineVersion) >= 0 && compareStarterVersions(version, release) < 0
+    && compareStarterVersions(version, highest) <= 0).sort(compareStarterVersions);
+  if (!missing.length) return undefined;
+  const fixes = missing.map((version) => `download the starter-carrier artifact of the registry-tutorial exact-set qualification run for the published ${version} set and commit its files under ${starterDirectory}/release-inputs/openlup-core-v${version}/, or, once that artifact has expired, commit the output of node --experimental-strip-types scripts/packages/starter-carrier.ts snapshot --tag openlup-core-v${version} --out ${starterDirectory}/release-inputs/openlup-core-v${version}/snapshot.json`);
+  const subject = missing.length === 1 ? `published starter ${missing[0]} has` : `published starters ${missing.join(", ")} have`;
+  return `starter release check: ${subject} no committed carrier, so required-starter lines up to ${highest} cannot be checked against release ${release}. Fix: ${fixes.join("; ")}. ${releaseRecheck}`;
+}
+
+/**
  * A guide page that names a starter file the baseline starter lacked carries one line naming the earliest
  * committed starter with all of them. Upgrade pages and change fragments name newer files by design.
  * With `release` (P), the release form applies: only snapshots up to P count, P holds every current
@@ -562,9 +580,10 @@ export function assertRequiredStarter(
 
 /**
  * The release form of the required-starter rule over every committed guide page, for release version P at
- * the dispatched commit. A P below the newest committed starter snapshot refuses once, before any page.
+ * the dispatched commit. A P below the newest committed starter snapshot refuses once, before any page, and
+ * so does a `published` starter without a committed carrier that a non-upgrade page's line reaches.
  */
-export function requiredStarterReleaseViolations(repositoryRoot: string, release: string): string[] {
+export function requiredStarterReleaseViolations(repositoryRoot: string, release: string, published: readonly string[] = []): string[] {
   const history = readStarterHistory(repositoryRoot);
   if (!history) return [];
   const below = history.baseline && releaseBelowSnapshot(history, release);
@@ -574,11 +593,13 @@ export function requiredStarterReleaseViolations(repositoryRoot: string, release
     ? readdirSync(directory, { withFileTypes: true }).sort((left, right) => left.name < right.name ? -1 : 1)
       .flatMap((entry) => entry.isDirectory() ? pages(join(directory, entry.name)) : entry.name.endsWith(".md") ? [join(directory, entry.name)] : [])
     : [];
+  const guide = pages(guideRoot).map((file) => ({ label: `docs/guide/${relative(guideRoot, file).split(sep).join("/")}`, source: readFileSync(file, "utf8") }));
+  const named = guide.filter(({ label }) => !label.startsWith("docs/guide/upgrade/"))
+    .flatMap(({ source }) => linesOutsideFences(withLfLineEndings(source)).flatMap((line) => requiredStarterLine.exec(line)?.[1] ?? []));
+  const missing = history.baseline && publishedWithoutCarrier(history, release, published, named);
+  if (missing) return [missing];
   const violations: string[] = [];
-  for (const file of pages(guideRoot)) {
-    const label = `docs/guide/${relative(guideRoot, file).split(sep).join("/")}`;
-    assertRequiredStarter({ label, source: readFileSync(file, "utf8"), repositoryRoot, release }, violations);
-  }
+  for (const { label, source } of guide) assertRequiredStarter({ label, source, repositoryRoot, release }, violations);
   return violations;
 }
 
