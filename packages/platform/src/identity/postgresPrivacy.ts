@@ -2,8 +2,6 @@ import { createPostgresRoleFreeTransactionLane, type PgQueryExecutor, type Postg
 import { PrivacyRefusal, type NativePrivacyStore, type ResolvedPrivacySubject, type AuthorizedHumanAdministrator,
   type ContributorDisposition, type PersonalDataContributorRegistry, type PrivacyUnitOfWork } from "./privacyPorts.js";
 import { erasureReceiptSchema, personalDataObligationSchema, type PrivacySubjectRef, type PrivacyJson } from "./contracts/privacy.js";
-import { hasOrderDraftReceiptDisposition, orderDraftReceiptContributorId, orderDraftReceiptContributorVersion,
-  orderDraftReceiptReconciliationId } from "./orderDraftReceiptCoverage.js";
 import { nativePrivacyUnavailable, privacyContributorId, recognizeReceiptContributorIds, unverifiedPrivacyReconciliationApproval,
   validateOrderedPrivacyContributorIds, validateRequiredPrivacyContributorIds } from "./requiredPrivacyContributors.js";
 
@@ -68,8 +66,7 @@ export function createPostgresPrivacyStore(): NativePrivacyStore<PgQueryExecutor
       const { rows } = await db.query("SELECT public.identity_privacy_reconciled_contributor_ids($1::uuid) AS ids", [receipt.erasureId]);
       if (rows.length !== 1) throw new Error("privacy_reconciliation_reader_invalid");
       const approvals = validateOrderedPrivacyContributorIds(rows[0]?.ids, 10_000);
-      const recorded = recognizeReceiptContributorIds(row.contributor_versions).filter(id => id !== orderDraftReceiptContributorId
-        || ((row.contributor_versions as Row)[id] === orderDraftReceiptContributorVersion && hasOrderDraftReceiptDisposition(row.dispositions)));
+      const recorded = recognizeReceiptContributorIds(row.contributor_versions);
       const coveredContributorIds = [...new Set([...recorded, ...approvals])].sort();
       return { receipt, coveredContributorIds };
     },
@@ -243,9 +240,7 @@ export async function reconcilePostgresPrivacyErasure(
       await store.authorizeErasure(db, actor);
       const assessment = await contributor.assessErasure(db, subject);
       if (assessment.obligations.some(obligation => obligation.disposition === "unresolved")) throw new PrivacyRefusal("PRIVACY_OWNERSHIP_UNDECLARED");
-      const scopedSubject = contributorId === orderDraftReceiptContributorId
-        ? { ...subject, [orderDraftReceiptReconciliationId]: erasureId } : subject;
-      const disposition = await contributor.eraseOrRetain(db, scopedSubject, assessment, actor);
+      const disposition = await contributor.eraseOrRetain(db, subject, assessment, actor);
       try {
         if (!disposition || typeof disposition !== "object" || Array.isArray(disposition)) {
           throw new Error("privacy_disposition_invalid");

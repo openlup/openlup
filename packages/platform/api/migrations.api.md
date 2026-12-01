@@ -250,9 +250,8 @@ export declare function createPostgresMigrationRunner(env: PostgresMigrationRunn
 type CheckoutOwnerVerifier = (client: PoolClient, applied: readonly (PlatformMigrationManifestEntry & {
     position: number;
 })[], requirement: "present" | "granted") => Promise<void>;
-type CutoverAuthorityVerifier = NonNullable<PlatformMigrationSource["assertSession"]>;
 /** @internal @experimental Bind the platform operations that require installation authority. */
-export declare function createBoundPostgresMigrationRunner(env: PostgresMigrationRunnerEnv, options: PostgresMigrationRunnerOptions, verifyCheckoutOwner?: CheckoutOwnerVerifier, verifyCutoverAuthority?: CutoverAuthorityVerifier): {
+export declare function createBoundPostgresMigrationRunner(env: PostgresMigrationRunnerEnv, options: PostgresMigrationRunnerOptions, verifyCheckoutOwner?: CheckoutOwnerVerifier): {
     status(): Promise<{
         pending: string[];
         applied: string[];
@@ -350,10 +349,6 @@ export declare function assertQualifiedAdminPostgresSession(client: PoolClient, 
 export declare function qualifiedAdminPostgresCatalogPayload(client: PoolClient, selection: QualifiedAdminPostgresInstallation, lockName: string): Promise<string>;
 /** @internal @experimental Verify the fixed role on the selected migration session. */
 export declare function assertQualifiedCheckoutOwnerState(client: PoolClient, applied: readonly Applied[], selection: QualifiedPostgresInstallation | QualifiedAdminPostgresInstallation, lockName: string, requirement: "present" | "granted"): Promise<void>;
-/** Recheck authority whose catalogues are outside the cutover's relation locks. */
-export declare function assertGovernedOriginCutoverAuthority(client: PoolClient, installation: {
-    generation: "legacy";
-} | QualifiedPostgresInstallation | QualifiedAdminPostgresInstallation): Promise<void>;
 export {};
 ```
 ## dist/migrations/rdsControlRoles.d.ts

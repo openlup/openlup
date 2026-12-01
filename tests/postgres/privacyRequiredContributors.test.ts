@@ -23,7 +23,7 @@ const table = "public.identity_privacy_required_contributors";
 const reader = "public.identity_privacy_required_contributor_ids()";
 const owners = ["communication-events", "customer-billing", "customer-preferences", "customer-saved-addresses",
   "destination-documents", "destination-receipts", "fulfillment-parcel-contacts", "identity", "subscriptions", "tax-calculations"];
-const currentOwners = [...owners, "order-draft-receipts"].sort();
+const currentOwners = owners;
 const before = {
   legacy: "688c1dc9d230b0ebf778ccad4cc5b3b607dd6e894d874ba1c5f6b7a2f65c1423",
   bootstrap: "f810f58ff4b75fa1333aad6d7b597aadc75886529e59f76196deba9f81624004",

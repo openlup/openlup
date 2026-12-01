@@ -518,6 +518,23 @@ describe("self-expiring post-1.4.0 migration removal allowlist", () => {
   it("permits removing only the closed 9 unpublished post-1.4.0 paths, stays inert afterwards, and refuses any other removal or edit", () => {
     if (current.schemaVersion !== 3) throw new Error("expected schema 3 manifest");
     expect(UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.size).toBe(9);
+    const before = structuredClone(current);
+    const insertAllowlisted = (entries: typeof before.forward) => {
+      const present = new Set(entries.map(({ file }) => file));
+      const prefixEnd = entries.findIndex(({ file }) => file.startsWith("db/platform/migrations/2026112916"));
+      const prefix = prefixEnd < 0 ? entries : entries.slice(0, prefixEnd);
+      const suffix = [
+        ...(prefixEnd < 0 ? [] : entries.slice(prefixEnd)),
+        ...[...UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST]
+          .filter(file => !present.has(file))
+          .map(file => ({ file, sha256: sha256(`-- synthetic ${file}\n`) })),
+      ].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+      return [...prefix, ...suffix];
+    };
+    before.forward = insertAllowlisted(before.forward);
+    before.qualified.forward = insertAllowlisted(before.qualified.forward);
+    before.qualifiedAdmin.forward = insertAllowlisted(before.qualifiedAdmin.forward);
+
     const pruned = structuredClone(current);
     const filter = (entries: typeof pruned.forward) => entries.filter(({ file }) => !UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.has(file));
     pruned.forward = filter(pruned.forward);
@@ -528,7 +545,7 @@ describe("self-expiring post-1.4.0 migration removal allowlist", () => {
     pruned.qualifiedAdmin.objectInventorySha256 = "3".repeat(64);
 
     // Removing the closed 9 unpublished post-1.4.0 paths passes cleanly.
-    expect(evaluatePlatformMigrationManifestHistory(current, pruned, [])).toEqual([]);
+    expect(evaluatePlatformMigrationManifestHistory(before, pruned, [])).toEqual([]);
 
     // Once removed, the allowlist is inert: changing an inventory without an added forward fails.
     const postPruneInventoryEdit = structuredClone(pruned);
@@ -537,10 +554,10 @@ describe("self-expiring post-1.4.0 migration removal allowlist", () => {
       .toEqual(expect.arrayContaining([expect.stringContaining("legacy object inventory cannot change")]));
 
     // Editing an allowlisted entry without removing it is refused.
-    const editedAllowlisted = structuredClone(current);
+    const editedAllowlisted = structuredClone(before);
     const firstAllowlisted = [...UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST][0]!;
     editedAllowlisted.forward.find(({ file }) => file === firstAllowlisted)!.sha256 = "0".repeat(64);
-    expect(evaluatePlatformMigrationManifestHistory(current, editedAllowlisted, []))
+    expect(evaluatePlatformMigrationManifestHistory(before, editedAllowlisted, []))
       .toEqual(expect.arrayContaining([expect.stringContaining("preserve the previous prefix")]));
 
     // Removing any non-allowlisted migration (even alongside the 9 allowlisted ones) is refused.
@@ -550,7 +567,7 @@ describe("self-expiring post-1.4.0 migration removal allowlist", () => {
     removedOther.forward = removedOther.forward.filter(({ file }) => file !== nonAllowlisted);
     removedOther.qualified.forward = removedOther.qualified.forward.filter(({ file }) => file !== nonAllowlisted);
     removedOther.qualifiedAdmin.forward = removedOther.qualifiedAdmin.forward.filter(({ file }) => file !== nonAllowlisted);
-    expect(evaluatePlatformMigrationManifestHistory(current, removedOther, []))
+    expect(evaluatePlatformMigrationManifestHistory(before, removedOther, []))
       .toEqual(expect.arrayContaining([expect.stringContaining("preserve the previous prefix")]));
   });
 });
