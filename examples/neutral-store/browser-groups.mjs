@@ -13,9 +13,9 @@ export function journeySelections(patterns) {
 const patterns = [
   'database subscription care',
   'portal ',
-  'recovery extension ',
+  'recovery extension |(?:en|pl): follows ',
   'operator operations |returns portal |shipment operations ',
-  'payment guidance |account preferences |embedded browser |billing profiles ',
+  'payment guidance |account preferences |embedded browser |billing profiles |checkout-expected-total\\.spec\\.ts|selection entry ',
   'payment retry ',
   // The storefront runner's titles; the group installs only the proof file's configuration.
   'storefront proof ',

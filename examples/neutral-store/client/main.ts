@@ -145,7 +145,9 @@ async function start(): Promise<void> {
     // A request that rejects or an answer that cannot be applied is unavailable, never the configured products.
     if (failure) catalogueError = failure;
     catalogueSettled = true;
-    if (['home', 'catalog', 'product', 'cart'].includes(resolveRoute(location.pathname, config.market).key)) render(false);
+    const routeKey = resolveRoute(location.pathname, config.market).key;
+    if (['home', 'catalog', 'product', 'cart'].includes(routeKey)
+      || (routeKey === 'checkout' && root?.querySelector('form') === null)) render(false);
   });
 }
 

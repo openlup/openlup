@@ -6,11 +6,12 @@ import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
-import { expect, test, type APIRequestContext } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page, type Response } from '@playwright/test';
 import pg from 'pg';
 import { buildCatalogReleaseDraftV3, canonicalCatalogDraftJson, catalogInternalGtin, createCatalogProductTypeRegistry,
   createPostgresCatalogDraftStoreV4, createPostgresCatalogPublicationCommands, installCatalogDefinitions,
   type CatalogDraftPayloadV4, type CatalogHeadRef } from '@openlup/platform/catalog';
+import { createPostgresFulfillmentStockSyncPort } from '@openlup/platform/fulfillment';
 import { createCatalogPriceSetupHandler, createPostgresCatalogPriceSetupStore } from '@openlup/platform/pricing';
 import { demoIdentifier, readStarterCatalogueRules, stageStarterCatalogueBuild, starterCataloguePack } from '../host/editor-catalogue.ts';
 import { demonstrationMarker, prepareDemonstrationQuoteKey } from '../installation/install.ts';
@@ -29,7 +30,7 @@ const imageName = 'Article with image';
 const imageRef = '/media/collection.svg';
 const currency = configurations.coffee!.market.currency;
 type Fixture = { id: keyof typeof configurations; baseURL: string; runtimeUrl: string; ownerUrl: string; state: string };
-type Selection = { sku: string; title: string; price: number };
+type Selection = { sku: string; title: string; price: number; variantId: string; priceEntryId: string };
 
 function action(request: APIRequestContext, origin: string, operation: string, data: Record<string, unknown>) {
   return request.post(`${origin}/api/actions/${operation}`, { data,
@@ -149,6 +150,7 @@ async function author(fixture: Fixture) {
       const byId = new Map<string, Selection>();
       for (const [index, sku] of release.payload.skus.entries()) {
         const price = 2400 + index;
+        let priceEntryId = '';
         await withOwner(owner, async db => {
           await db.query('SET LOCAL ROLE authenticated');
           await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: actor, role: 'authenticated' })]);
@@ -157,8 +159,10 @@ async function author(fixture: Fixture) {
             variantId: sku.id, priceListId: demoIdentifier(config, 'price-list', config.market.currency),
             mode: 'one_time', minQty: 1, amountKind: 'gross', unitPriceMinor: price, expected: { entryId: null, unitPriceMinor: null } }, undefined);
           expect(result.outcome).toBe('committed');
+          if (result.outcome !== 'committed') throw new Error(JSON.stringify(result));
+          priceEntryId = result.receipt.current.entryId;
         });
-        byId.set(sku.id, { sku: sku.code!, title: productFinishes[index]!, price });
+        byId.set(sku.id, { sku: sku.code!, title: productFinishes[index]!, price, variantId: sku.id, priceEntryId });
       }
       const activationHead = await publish(draftId, active, 2, head);
       expect(activationHead.revision).toBe(2);
@@ -166,7 +170,28 @@ async function author(fixture: Fixture) {
     }
     const ordered = await releaseProduct(slug, finishes, 2000, { title, routePath: { en: '/products/published-article' } });
     await releaseProduct(imageSlug, [finishes[0]!], 2100, { title, shortName: { en: imageName }, mediaRef: imageRef });
-    return { first: ordered[0]!, wanted: ordered[24]! };
+    const stock = createPostgresFulfillmentStockSyncPort(owner, {
+      sourceKey: `starter-demo:${config.id}`, readLocalInventoryStock: async () => [],
+    });
+    await stock.recordProviderStockCurrent({
+      requestKey: `catalogue-proof-stock:${ordered[24]!.sku}`,
+      snapshot: {
+        providerRef: config.purchase.stock.providerRef,
+        collectedAt: config.purchase.stock.collectedAt,
+        sourceRevision: null,
+        revisionSource: 'collection',
+        quantityKind: 'snapshot',
+        skuRef: ordered[24]!.sku,
+        totalQuantity: 50,
+        forSaleQuantity: 50,
+        reservedOrUnavailableQuantity: 0,
+        syncRunId: config.purchase.stock.syncRunId,
+      },
+      inventoryClass: 'sellable',
+      lastSyncedAt: config.purchase.stock.collectedAt,
+      staleAfter: config.purchase.stock.staleAfter,
+    });
+    return { first: ordered[0]!, wanted: ordered[24]!, actor };
   } finally { await owner.end(); }
 }
 
@@ -185,7 +210,7 @@ async function stopHost(child: ChildProcess | undefined) {
   await exited;
 }
 
-let fixture: Fixture, wanted: Selection, first: Selection;
+let fixture: Fixture, wanted: Selection, first: Selection, adminActorId: string;
 let closeFixture: (() => Promise<void>) | undefined;
 // Give each test an empty cart even if the project supplies saved browser state.
 test.use({ storageState: { cookies: [], origins: [] } });
@@ -252,8 +277,8 @@ test.beforeAll(async ({ request, baseURL }, info) => {
   await expect.poll(async () => (await request.get(fixture.baseURL + '/api/config').catch(() => null))?.status()).toBe(200);
   const empty = await (await action(request, fixture.baseURL, 'storefront.catalogue', {})).json();
   expect(empty.ok).toBe(true);
-  assert.throws(() => assertSelection(empty, { sku: 'MISSING', title: '', price: 0 }));
-  ({ wanted, first } = await author(fixture));
+  assert.throws(() => assertSelection(empty, { sku: 'MISSING', title: '', price: 0, variantId: '', priceEntryId: '' }));
+  ({ wanted, first, actor: adminActorId } = await author(fixture));
   assert.throws(() => assertSelection(empty, wanted));
 });
 test.afterAll(async () => { await closeFixture?.(); });
@@ -332,6 +357,181 @@ for (const width of [320, 1280]) {
     } finally { await db.end(); }
   });
 }
+
+test('published one_time purchase, admin reprice with buyer reconfirmation, and immutable historical order totals', async ({ browser }) => {
+  const config = configurations[fixture.id]!;
+  const base = fixture.baseURL;
+  const locale = config.market.defaultLocale;
+  const labels = copy[locale];
+  const isCheckoutReview = (response: Response) =>
+    response.url().endsWith('/api/actions/offer.validate') && Boolean(response.request().postDataJSON()?.firstName);
+  const formatMoney = (amountMinor: number) =>
+    new Intl.NumberFormat(locale, { style: 'currency', currency }).format(amountMinor / 100);
+  const expectSummaryTotal = (page: Page, amountMinor: number) =>
+    expect(page.locator('.summary dl > div').filter({ has: page.getByText(labels.total, { exact: true }) }))
+      .toHaveText(labels.total + formatMoney(amountMinor));
+
+  async function openPublishedCheckout(page: Page, email: string) {
+    await page.goto(base + productPath(slug, locale) + '?sku=' + encodeURIComponent(wanted.sku));
+    await expect(page.getByText(wanted.title + ' · ' + wanted.sku, { exact: true })).toBeVisible();
+    await page.locator('.product-detail button').click();
+    await page.goto(base + routes.cart[locale]);
+    await expect(page.getByRole('heading', { name: wanted.title + ' · ' + wanted.sku })).toBeVisible();
+    const reviewed = page.waitForResponse(isCheckoutReview);
+    await page.getByRole('button', { name: labels.checkout, exact: true }).click();
+    const initial = await (await reviewed).json();
+    expect(initial.ok).toBe(true);
+    const emailInput = page.getByLabel(labels.email, { exact: true });
+    const updated = page.waitForResponse(res => isCheckoutReview(res) && res.request().postDataJSON()?.email === email);
+    await emailInput.fill(email);
+    await emailInput.blur();
+    const quote = await (await updated).json();
+    expect(quote.ok).toBe(true);
+    return quote.value as { totalMinor: number; expectedTotal: { amountMinor: number; currency: string } };
+  }
+
+  const owner = new pg.Pool({ connectionString: fixture.ownerUrl });
+  const readPersistedOrder = async (orderId: string) => {
+    const order = (await owner.query<{
+      id: string; status: string; currency_code: string; total_amount_minor: string; quote_snapshot: unknown;
+    }>(`SELECT id, status, currency_code, total_amount_minor, metadata->'quoteSnapshot' AS quote_snapshot
+      FROM public.commerce_orders WHERE id=$1`, [orderId])).rows[0]!;
+    const items = (await owner.query<{
+      sku: string; quantity: number; unit_amount_minor: string; line_amount_minor: string;
+    }>(`SELECT s.sku, i.quantity, i.unit_amount_minor, i.line_amount_minor
+      FROM public.commerce_order_items i JOIN public.catalog_skus s ON s.id=i.sku_id
+      WHERE i.order_id=$1 ORDER BY i.line_ordinal`, [orderId])).rows;
+    return {
+      id: order.id,
+      status: order.status,
+      currency: order.currency_code,
+      totalMinor: Number(order.total_amount_minor),
+      quoteSnapshot: order.quote_snapshot,
+      items: items.map(row => ({
+        sku: row.sku,
+        quantity: row.quantity,
+        unitMinor: Number(row.unit_amount_minor),
+        lineMinor: Number(row.line_amount_minor),
+      })),
+    };
+  };
+
+  const buyerAContext = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  const buyerBContext = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  try {
+    const buyerA = await buyerAContext.newPage();
+    const buyerB = await buyerBContext.newPage();
+
+    // 1. Buyer A completes a one_time purchase of the published product at P1.
+    const p1 = wanted.price;
+    const quoteA = await openPublishedCheckout(buyerA, 'buyer-a-m1@example.test');
+    const t1 = quoteA.expectedTotal.amountMinor;
+    await expectSummaryTotal(buyerA, t1);
+    await buyerA.getByLabel(labels.termsAccept).check();
+    const createAResponse = buyerA.waitForResponse(res => res.url().endsWith('/api/actions/checkout.create'));
+    await buyerA.getByRole('button', { name: labels.placeOrder, exact: true }).click();
+    const createdA = await (await createAResponse).json();
+    expect(createdA.ok).toBe(true);
+    const orderAId = createdA.value.orderRef as string;
+    expect(createdA.value.total).toEqual({ amountMinor: t1, currency });
+    await buyerA.locator('main').getByRole('link', { name: labels.completion, exact: true }).click();
+    await buyerA.getByRole('button', { name: labels.simulatePaid, exact: true }).click();
+    await expect(buyerA.locator('main')).toContainText('paid');
+
+    const orderABeforeReprice = await readPersistedOrder(orderAId);
+    expect(orderABeforeReprice.status).toBe('paid');
+    expect(orderABeforeReprice.totalMinor).toBe(t1);
+    expect(orderABeforeReprice.items).toEqual([{ sku: wanted.sku, quantity: 1, unitMinor: p1, lineMinor: p1 }]);
+
+    // 2. Buyer B opens checkout at P1 (and verifies cold reload of /checkout with a published SKU) before admin reprices.
+    const quoteBInitial = await openPublishedCheckout(buyerB, 'buyer-b-m1@example.test');
+    expect(quoteBInitial.expectedTotal.amountMinor).toBe(t1);
+    const reloadedReview = buyerB.waitForResponse(isCheckoutReview);
+    await buyerB.reload();
+    expect((await (await reloadedReview).json()).ok).toBe(true);
+    const emailB = buyerB.getByLabel(labels.email, { exact: true });
+    const retypedB = buyerB.waitForResponse(res => isCheckoutReview(res) && res.request().postDataJSON()?.email === 'buyer-b-m1@example.test');
+    await emailB.fill('buyer-b-m1@example.test');
+    await emailB.blur();
+    expect((await (await retypedB).json()).value.expectedTotal.amountMinor).toBe(t1);
+    await expectSummaryTotal(buyerB, t1);
+    const consentB = buyerB.getByLabel(labels.termsAccept);
+    const submitB = buyerB.getByRole('button', { name: labels.placeOrder, exact: true });
+    await consentB.check();
+
+    // 3. Admin reprices the published product from P1 to P2 via the catalog price setup handler.
+    const p2 = p1 + 500;
+    await withOwner(owner, async db => {
+      await db.query('SET LOCAL ROLE authenticated');
+      await db.query("SELECT set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: adminActorId, role: 'authenticated' })]);
+      const repriced = await createCatalogPriceSetupHandler({
+        store: createPostgresCatalogPriceSetupStore(db),
+        authorizeOperator: async () => ({ actorId: adminActorId }),
+      }).apply({
+        schemaVersion: 1,
+        commandKey: randomUUID(),
+        variantId: wanted.variantId,
+        priceListId: demoIdentifier(config, 'price-list', config.market.currency),
+        mode: 'one_time',
+        minQty: 1,
+        amountKind: 'gross',
+        unitPriceMinor: p2,
+        expected: { entryId: wanted.priceEntryId, unitPriceMinor: p1 },
+      }, undefined);
+      expect(repriced.outcome).toBe('committed');
+      if (repriced.outcome !== 'committed') throw new Error(JSON.stringify(repriced));
+      expect(repriced.receipt.current.unitPriceMinor).toBe(p2);
+    });
+
+    // 4. Buyer B submits stale P1 quote -> refused with starter_quote_price_changed -> UI refreshes to P2 & clears consent.
+    const ordersBeforeStale = (await owner.query<{ n: number }>('SELECT count(*)::int AS n FROM public.commerce_orders')).rows[0]!.n;
+    const staleCreate = buyerB.waitForResponse(res => res.url().endsWith('/api/actions/checkout.create'));
+    const refreshedQuote = buyerB.waitForResponse(res => isCheckoutReview(res) && res.request().postDataJSON()?.email === 'buyer-b-m1@example.test');
+    await submitB.click();
+    const staleRes = await staleCreate;
+    expect(staleRes.status()).toBe(409);
+    expect(await staleRes.json()).toEqual({ ok: false, code: 'starter_quote_price_changed' });
+    expect((await owner.query<{ n: number }>('SELECT count(*)::int AS n FROM public.commerce_orders')).rows[0]!.n).toBe(ordersBeforeStale);
+
+    const refreshed = await (await refreshedQuote).json();
+    expect(refreshed.ok).toBe(true);
+    const t2 = refreshed.value.expectedTotal.amountMinor as number;
+    expect(t2).not.toBe(t1);
+    expect(refreshed.value.lines[0].unitMinor).toBe(p2);
+    await expectSummaryTotal(buyerB, t2);
+    await expect(consentB).not.toBeChecked();
+
+    // Clicking placeOrder before re-accepting terms prompts refresh and sends no checkout.create.
+    await submitB.click();
+    await expect(buyerB.getByText(quoteCopy[locale].refresh)).toBeVisible();
+
+    // 5. Buyer B reconfirms at P2 and completes payment.
+    await consentB.check();
+    const createBResponse = buyerB.waitForResponse(res => res.url().endsWith('/api/actions/checkout.create'));
+    await submitB.click();
+    const createdB = await (await createBResponse).json();
+    expect(createdB.ok).toBe(true);
+    const orderBId = createdB.value.orderRef as string;
+    expect(orderBId).not.toBe(orderAId);
+    expect(createdB.value.total).toEqual({ amountMinor: t2, currency });
+    await buyerB.locator('main').getByRole('link', { name: labels.completion, exact: true }).click();
+    await buyerB.getByRole('button', { name: labels.simulatePaid, exact: true }).click();
+    await expect(buyerB.locator('main')).toContainText('paid');
+
+    // 6. Verify Order B is persisted at P2 and Order A's persisted totals/history are 100% preserved at P1.
+    const orderB = await readPersistedOrder(orderBId);
+    expect(orderB.status).toBe('paid');
+    expect(orderB.totalMinor).toBe(t2);
+    expect(orderB.items).toEqual([{ sku: wanted.sku, quantity: 1, unitMinor: p2, lineMinor: p2 }]);
+
+    const orderAAfterReprice = await readPersistedOrder(orderAId);
+    expect(orderAAfterReprice).toEqual(orderABeforeReprice);
+  } finally {
+    await buyerAContext.close();
+    await buyerBContext.close();
+    await owner.end();
+  }
+});
 
 test('a disconnected mounted reader fails the same published selection', async ({ page, request }) => {
   const port = await loopbackPort();

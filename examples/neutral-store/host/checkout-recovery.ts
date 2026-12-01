@@ -76,10 +76,6 @@ async function authenticateRecoveryDraft(pool: Pool, order: NativeCheckoutRecove
   const key = order.recreatedFromOrderId ? `checkout-recovery-recreate:${order.recreatedFromOrderId}` : null;
   const row = (await pool.query<{ governed: boolean; quote_matches: boolean }>(`SELECT (
     o.catalog_acceptance IS NOT NULL
-    OR public.catalog_admission_requires_quote_authority(ARRAY(SELECT s.sku FROM public.commerce_order_items i
-      JOIN public.catalog_skus s ON s.id=i.sku_id WHERE i.order_id=o.id),
-      coalesce(r.response_payload#>>'{orderDraft,quoteSnapshot,quote,context,offerVersion,version}',
-        r.response_payload#>>'{orderDraft,quoteSnapshot,quote,context,offerVersion}'))
   ) AS governed, r.response_payload#>'{orderDraft,quoteSnapshot}'=o.metadata->'quoteSnapshot' AS quote_matches
   FROM public.commerce_orders o JOIN public.commerce_order_draft_receipts r ON r.order_id=o.id
   WHERE o.id=$1 AND o.client_id=$2 AND coalesce(o.recovery_root_order_id,o.id)=$3

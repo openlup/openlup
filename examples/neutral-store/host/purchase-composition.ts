@@ -234,10 +234,6 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         await draftSession.query('SELECT public.catalog_admission_replay_order_draft($1,$2,$3,$4)',
           [key, priorOrder.client_id, checkoutLane, priorOrder.submit === null ? priorOrder.fingerprint : submitDigest]);
       } else {
-        const { rows } = await draftSession.query(`SELECT public.catalog_admission_requires_quote_authority($1::text[],
-          coalesce($2::jsonb#>>'{offerVersion,version}',$2::jsonb->>'offerVersion')) AS governed`,
-          [offer.cart.lines.map(line => line.sku), JSON.stringify(offerContext)]);
-        if (rows[0]?.governed) return governedCheckoutRefusal;
         if (offer.cart.mode === 'subscription' && payload.acquisitionCapability !== ACQUISITION_TERMS_CAPABILITY) return refused('acquisition_terms_capability_required');
         if (payload.termsAccepted !== true) return refused('starter_terms_required');
         if (!isExpectedTotal(payload.expectedTotal)) return refused('starter_expected_total_required');
@@ -326,11 +322,15 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       await destinations.registerOrder({ idempotencyKey: `${key}:destination`, orderId, address: shipping, now: new Date().toISOString() });
       const stock = createPostgresFulfillmentStockSyncPort(db, { sourceKey: source(context), readLocalInventoryStock: async () => [] });
       writingStock = true;
-      for (const line of quote.lines) await stock.recordProviderStockCurrent({ requestKey: `starter-stock:${line.sku}`, snapshot: {
-        providerRef: context.config.purchase.stock.providerRef, collectedAt: context.config.purchase.stock.collectedAt, sourceRevision: null,
-        revisionSource: 'collection', quantityKind: 'snapshot', skuRef: line.sku,
-        totalQuantity: context.config.purchase.stock.quantities[line.sku]!, forSaleQuantity: context.config.purchase.stock.quantities[line.sku]!, reservedOrUnavailableQuantity: 0, syncRunId: context.config.purchase.stock.syncRunId,
-      }, inventoryClass: 'sellable', lastSyncedAt: context.config.purchase.stock.collectedAt, staleAfter: context.config.purchase.stock.staleAfter });
+      for (const line of quote.lines) {
+        const configuredQuantity = context.config.purchase.stock.quantities[line.sku];
+        if (configuredQuantity === undefined) continue;
+        await stock.recordProviderStockCurrent({ requestKey: `starter-stock:${line.sku}`, snapshot: {
+          providerRef: context.config.purchase.stock.providerRef, collectedAt: context.config.purchase.stock.collectedAt, sourceRevision: null,
+          revisionSource: 'collection', quantityKind: 'snapshot', skuRef: line.sku,
+          totalQuantity: configuredQuantity, forSaleQuantity: configuredQuantity, reservedOrUnavailableQuantity: 0, syncRunId: context.config.purchase.stock.syncRunId,
+        }, inventoryClass: 'sellable', lastSyncedAt: context.config.purchase.stock.collectedAt, staleAfter: context.config.purchase.stock.staleAfter });
+      }
       writingStock = false;
       const items = await checkoutHost.readOrderItems(orderId);
       await reservations.reserveOrderItems({ idempotencyKey: `${key}:hold`, orderId, stockSourceKey: source(context),

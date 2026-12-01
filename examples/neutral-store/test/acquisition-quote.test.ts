@@ -65,7 +65,7 @@ for (const capability of [undefined, 'wrong-protocol']) {
   test(`unsupported acquisition caller refuses quote and checkout before effects: ${capability}`, async () => {
     let effects = 0;
     const query = async (sql: string) => {
-      if (/pg_advisory|commerce_order_draft_receipts|catalog_admission_requires_quote_authority/.test(sql)) return { rows: [] };
+      if (/pg_advisory|commerce_order_draft_receipts/.test(sql)) return { rows: [] };
       effects++;
       throw new Error('no effect expected');
     };
@@ -185,28 +185,53 @@ test('forged fresh cadence/SKU/quantity refuse quote and checkout with zero writ
   assert.equal(writes,0);
 });
 
-test('fresh offer-only membership refuses before capability, terms, cadence, quote or writes', async () => {
-  const calls: string[] = [];
-  const query = async (sql: string, values?: unknown[]) => {
-    calls.push(sql);
-    if (sql.includes('catalog_admission_requires_quote_authority')) {
-      assert.deepEqual(values, [cart.lines.map(line => line.sku), '{"offerVersion":"classic"}']);
-      return { rows: [{ governed: true }] };
-    }
-    if (sql.includes('pg_advisory') || sql.includes('commerce_order_draft_receipts')) return { rows: [] };
-    throw new Error('A fresh quote cannot be read on this path');
+test('fresh published one-time checkout admits resolved catalogue SKUs and still enforces expected total without querying the removed authority block', async () => {
+  const publishedSku = 'PUBLISHED-ONE-TIME-SKU';
+  const { db, actor, reprice } = freshQuoteFixture(undefined, publishedSku);
+  const seenQueries: string[] = [];
+  const wrappedQuery = async (sql: string, values?: unknown[]) => {
+    seenQueries.push(sql);
+    return db.query(sql, values);
   };
-  const db = { query, async connect() { return { query, release() {} }; } } as unknown as Pool;
-  const contacts = { async ensureContactClient() { throw new Error('Contact must not be provisioned'); } };
-  const actions = composePurchaseCapabilities(db,contacts as never,undefined,{} as never,{ predecessors: unavailable });
-  for (const acquisitionCapability of [undefined, 'wrong', ACQUISITION_TERMS_CAPABILITY]) {
-    const result = await dispatchAction({ ...pendingBindings(),actions }, 'checkout.create', {
-      ...payload, cart: { ...cart, cadenceDays: 35 }, termsRevision: 'stale', acquisitionCapability,
-    }, context);
-    assert.deepEqual(result, { ok: false, code: 'catalog_admission_quote_authority_required',
-      message: 'Governed checkout is unavailable for this selection. Use a supported offer or replay the original request.' });
-  }
-  assert.equal(calls.length,12);
+  const wrappedDb = { query: wrappedQuery, async connect() { return { query: wrappedQuery, release() {} }; } } as unknown as Pool;
+  const sku = cart.lines[0]!.sku;
+  const seedProduct = config.offer.products.find(item => item.sku === sku)!;
+  const publishedProduct = { ...seedProduct, sku: publishedSku, permittedPurchaseModes: ['one_time' as const], minQuantity: 1 };
+  const actions = composePurchaseCapabilities(wrappedDb, {} as never, async () => ({ allowed: false }),
+    {} as never, { predecessors: unavailable });
+  const bindings = {
+    ...pendingBindings(),
+    actions,
+    resolveCatalogue: async () => ({ ok: true as const, value: { products: [...config.offer.products, publishedProduct] } }),
+  };
+  const actorContext = { ...context, actor };
+  const oneTimeCart = { ...cart, mode: 'one_time' as const, cadenceDays: null, lines: [{ sku: publishedSku, quantity: 1 }] };
+  const baseInput = { ...payload, cart: oneTimeCart };
+
+  // Missing expectedTotal is refused before reading catalogue prices.
+  assert.deepEqual(await dispatchAction(bindings, 'checkout.create', baseInput, actorContext),
+    { ok: false, code: 'starter_expected_total_required' });
+  assert.equal(seenQueries.some(sql => sql.includes('catalog_admission_requires_quote_authority')), false);
+
+  // Stale/mismatched expectedTotal refuses with starter_quote_price_changed, never catalog_admission_quote_authority_required.
+  const stale = await dispatchAction(bindings, 'checkout.create',
+    { ...baseInput, expectedTotal: { amountMinor: 999, currency: config.market.currency } }, actorContext);
+  assert.deepEqual(stale, { ok: false, code: 'starter_quote_price_changed' });
+
+  // After repricing, the previous total is refused; matching the new total passes price verification to rate limiting.
+  const quoted = await dispatchAction(bindings, 'offer.validate', { cart: oneTimeCart }, actorContext);
+  assert.equal(quoted.ok, true);
+  const firstTotal = (quoted.value as { expectedTotal: { amountMinor: number; currency: string } }).expectedTotal;
+  reprice(1250);
+  assert.deepEqual(await dispatchAction(bindings, 'checkout.create',
+    { ...baseInput, expectedTotal: firstTotal }, actorContext), { ok: false, code: 'starter_quote_price_changed' });
+  const repriced = await dispatchAction(bindings, 'offer.validate', { cart: oneTimeCart }, actorContext);
+  assert.equal(repriced.ok, true);
+  const newTotal = (repriced.value as { expectedTotal: { amountMinor: number; currency: string } }).expectedTotal;
+  assert.notEqual(newTotal.amountMinor, firstTotal.amountMinor);
+  assert.deepEqual(await dispatchAction(bindings, 'checkout.create',
+    { ...baseInput, expectedTotal: newTotal }, actorContext), { ok: false, code: 'starter_attempt_limited' });
+  assert.equal(seenQueries.some(sql => sql.includes('catalog_admission_requires_quote_authority')), false);
 });
 
 for (const narrowing of ['withdrawn offers', 'lowered quantity and line limits']) {
@@ -448,10 +473,17 @@ test('expired stamped checkout replays the saved pending and completed purchase'
   assert.deepEqual(unexpected,[]);
 });
 
-function freshQuoteFixture(onQuery: (sql: string, values: unknown[]) => unknown = () => assert.fail('unexpected checkout query')) {
-  const sku = cart.lines[0]!.sku;
-  const item = editorDocuments(config).find(entry => entry.document.variants.some(variant => variant.sku === sku))!;
-  const variant = item.document.variants.find(entry => entry.sku === sku)!;
+function freshQuoteFixture(
+  onQuery: (sql: string, values: unknown[]) => unknown = () => assert.fail('unexpected checkout query'),
+  skuOverride?: string,
+) {
+  const baseSku = cart.lines[0]!.sku;
+  const baseItem = editorDocuments(config).find(entry => entry.document.variants.some(variant => variant.sku === baseSku))!;
+  const doc = structuredClone(baseItem.document);
+  const variant = doc.variants.find(entry => entry.sku === baseSku)!;
+  const sku = skuOverride ?? baseSku;
+  variant.sku = sku;
+  const item = { ...baseItem, document: doc, digest: skuOverride ? documentDigest(doc) : baseItem.digest };
   const clientId = '00000000-0000-4000-8000-000000000002', orderId = '00000000-0000-4000-8000-000000000003';
   const listId = '00000000-0000-4000-8000-000000000004', priceId = '00000000-0000-4000-8000-000000000005';
   const actor = { ...context.actor, customerRef: clientId, principalRef: '00000000-0000-4000-8000-000000000001', requesterKey: 'b'.repeat(64) };
@@ -459,7 +491,7 @@ function freshQuoteFixture(onQuery: (sql: string, values: unknown[]) => unknown 
   let price = 1000, signed = false, catalogueReads = 0;
   const query = async (sql: string, values: unknown[] = []) => {
     if (sql.includes('SELECT email')) return { rows: [{ email: payload.email }] };
-    if (/pg_advisory|commerce_order_draft_receipts|catalog_admission_requires_quote_authority/u.test(sql)) return { rows: [] };
+    if (/pg_advisory|commerce_order_draft_receipts/u.test(sql)) return { rows: [] };
     if (sql.includes('FROM public.catalog_skus AS sku')) {
       catalogueReads++;
       return { rows: [{

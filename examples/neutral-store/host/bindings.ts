@@ -109,14 +109,14 @@ export async function dispatchAction(
   const limit = operationLimits[operation];
   if (limit) return { ok: false, code: limit.code };
   if (operation === 'offer.validate' || operation === 'checkout.create') {
-    if (operation === 'offer.validate' && bindings.actions[operation] && bindings.resolveCatalogue) {
+    if (bindings.actions[operation] && bindings.resolveCatalogue) {
       const parsed = parseCart(context.config.id, input.cart);
       if (parsed.ok && parsed.cart.lines.some(({ sku }) => !context.config.offer.products.some(item => item.sku === sku)
         && !context.config.subscriptionEditing.catalogue.some(item => item.sku === sku))) {
         const result = await bindings.resolveCatalogue(context.config);
         if (!result.ok) return result;
         context = { ...context, quoteProducts: result.value.products };
-        input = { ...input, cart: parsed.cart };
+        if (operation === 'offer.validate') input = { ...input, cart: parsed.cart };
       }
     }
     const selected = operation === 'checkout.create' && bindings.actions[operation]

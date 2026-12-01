@@ -377,11 +377,15 @@ interface Instance {
 }
 
 export function checkoutPage(context: PageContext): HTMLElement {
-  const result = validateCart(context.config, context.getCart());
+  const result = validateCart(context.config, context.getCart(), 'checkout', context.catalogueProducts);
   const page = el('div', {}, el('h1', {}, context.t('checkout')),
     el('p', { class: 'notice' }, context.t('sandboxOnly')),
     el('p', {}, context.t('demoContact')));
   if (!result.ok) {
+    if (context.catalogueSettled === false && result.issues.some(issue => issue.code === 'unknown_sku')) {
+      append(page, el('p', { role: 'status' }, context.t('loading')));
+      return page;
+    }
     append(page, offerIssues(context, result), link(context.t('builder'), routes.builder[context.locale]));
     return page;
   }
