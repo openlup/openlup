@@ -44,14 +44,30 @@ const contentTypes: Record<string, string> = {
 };
 
 const defaultCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const allowedCspSource = /^https:\/\/(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::([1-9]\d{0,4}))?$/;
+
+function validateCspSources(items: readonly string[] | undefined): string[] {
+  if (!items) return [];
+  const out: string[] = [];
+  for (const entry of items) {
+    if (typeof entry !== 'string') throw new Error('starter_csp_source_invalid');
+    const match = allowedCspSource.exec(entry);
+    if (!match) throw new Error('starter_csp_source_invalid');
+    if (match[1] !== undefined) {
+      const port = Number(match[1]);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('starter_csp_source_invalid');
+    }
+    if (!out.includes(entry)) out.push(entry);
+  }
+  return out;
+}
 
 export function buildContentSecurityPolicy(paymentCsp?: PaymentElementCspDirectives): string {
   if (!paymentCsp) return defaultCsp;
-  const dedupe = (items: readonly string[] | undefined) => [...new Set((items ?? []).filter(Boolean))];
-  const script = dedupe(paymentCsp.scriptSrc);
-  const frame = dedupe(paymentCsp.frameSrc);
-  const connect = dedupe(paymentCsp.connectSrc);
-  const img = dedupe(paymentCsp.imgSrc);
+  const script = validateCspSources(paymentCsp.scriptSrc);
+  const frame = validateCspSources(paymentCsp.frameSrc);
+  const connect = validateCspSources(paymentCsp.connectSrc);
+  const img = validateCspSources(paymentCsp.imgSrc);
   if (!script.length && !frame.length && !connect.length && !img.length) return defaultCsp;
   const directives = [
     "default-src 'self'",
@@ -70,10 +86,11 @@ export function buildContentSecurityPolicy(paymentCsp?: PaymentElementCspDirecti
 export function createApplication(bindings: ApplicationBindings = pendingBindings(), overrideConfig?: StoreConfig, overridePort?: number) {
   const activeConfig = overrideConfig ?? config;
   if (overrideConfig) assertConfig(activeConfig);
+  const activeCsp = buildContentSecurityPolicy(bindings.paymentCsp);
   const activePort = overridePort ?? configuredPort;
   const activeOriginPolicy = overrideConfig || overridePort !== undefined ? createOriginPolicy(activeConfig, activePort) : originPolicy;
   return createServer((request, response) => {
-    void handle(request, response, bindings, activeConfig, activeOriginPolicy).catch((error: unknown) => {
+    void handle(request, response, bindings, activeConfig, activeOriginPolicy, activeCsp).catch((error: unknown) => {
       // Actionable host refusals reach the operator's log; the buyer only sees the dependency code.
       if (error instanceof Error && error.message.startsWith('OPENLUP_E_')) process.stderr.write(`${error.message}\n`);
       if (!response.headersSent) sendJson(response, 503, { ok: false, code: 'starter_dependency_unavailable' });
@@ -82,14 +99,14 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   });
 }
 
-async function handle(request: IncomingMessage, response: ServerResponse, bindings: ApplicationBindings, activeConfig: StoreConfig = config, activeOriginPolicy = originPolicy): Promise<void> {
+async function handle(request: IncomingMessage, response: ServerResponse, bindings: ApplicationBindings, activeConfig: StoreConfig = config, activeOriginPolicy = originPolicy, activeCsp = buildContentSecurityPolicy(bindings.paymentCsp)): Promise<void> {
   // Measured before the body is read or the caller is authenticated; both can wait on the host.
   const receivedAt = performance.now();
   response.setHeader('Cache-Control', 'no-store');
   response.setHeader('X-Content-Type-Options', 'nosniff');
   response.setHeader('Referrer-Policy', 'no-referrer');
   response.setHeader('X-Frame-Options', 'DENY');
-  response.setHeader('Content-Security-Policy', buildContentSecurityPolicy(bindings.paymentCsp));
+  response.setHeader('Content-Security-Policy', activeCsp);
   const hostAdmission = admitHost(activeOriginPolicy, request.rawHeaders);
   if (!hostAdmission.ok) {
     sendJson(response, 403, { ok: false, code: hostAdmission.code });

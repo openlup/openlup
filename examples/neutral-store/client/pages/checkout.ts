@@ -627,6 +627,8 @@ export function checkoutPage(context: PageContext): HTMLElement {
             }
             if (readValue.status === 'cancelled' || readValue.status === 'expired' || readValue.status === 'refunded') {
               current().checkout.completed(readValue);
+              mountedElement?.unmount?.();
+              mountedElement = null;
               state.set(null);
               links.replaceChildren(lines({ copy: 'recoveryCancelled', value: readValue }, false));
               return finalAnswer;
@@ -860,6 +862,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
       catch { toMemory(); current().checkout.clearLocally(); }
       mount(current().storage);
     }
+    clearPaymentElement();
     links.replaceChildren();
     panel.offer('none', false);
     panel.say(el('p', {}, text('differentStarted')));
@@ -873,6 +876,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
     if (own.controller.getSnapshot().busy) return;
     own.checkout.clearLocally();
     mount(own.storage);
+    clearPaymentElement();
     links.replaceChildren();
     panel.hide();
     output?.replaceChildren();

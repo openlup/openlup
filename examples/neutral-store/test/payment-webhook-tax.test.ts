@@ -8,6 +8,7 @@ import { makeTaxQuoteRequest } from '@openlup/platform/tax';
 import { buildContentSecurityPolicy, createApplication } from '../host/server.ts';
 import { pendingBindings, type ApplicationBindings } from '../host/bindings.ts';
 import { admitHost, createOriginPolicy } from '../host/origin-policy.ts';
+import { composePurchaseCapabilities } from '../host/purchase-composition.ts';
 import { createUsTaxLifecycleBridge } from '../host/us-exclusive-tax.ts';
 import {
   createTaxTransactionWebhookProcessor,
@@ -456,4 +457,99 @@ test('tax transaction lifecycle: pending -> idempotent commit -> partial refund 
   assert.equal((await processor.onPaymentRefunded({ orderId: subOrderId, refundKind: 'full', operationId: 'ch_sub', refundEvidenceRef: 'refund:ch_sub', occurredAt: fixedNow.toISOString() })).action, 'skipped_ineligible_order');
   assert.equal(bridge.stats().commits, 1);
   assert.equal(bridge.stats().reversals, 1);
+});
+
+test('buildContentSecurityPolicy and createApplication reject unsafe CSP tokens, directive injection, and CRLF', () => {
+  const invalidSources = [
+    'https://js.example.test; frame-ancestors *',
+    "'unsafe-inline'",
+    "'unsafe-eval'",
+    '*',
+    'http://evil.example.test',
+    'data:',
+    'https://js.example.test\r\nX-Evil: 1',
+    'https://js.example.test\nX-Evil: 1',
+    'https://js.example.test:70000',
+    '',
+    'https://*.com',
+  ];
+  for (const bad of invalidSources) {
+    assert.throws(
+      () => buildContentSecurityPolicy({ scriptSrc: [bad], frameSrc: [], connectSrc: [], imgSrc: [] }),
+      /starter_csp_source_invalid/,
+      `expected rejection for ${JSON.stringify(bad)}`,
+    );
+  }
+  assert.throws(
+    () => createApplication({ ...pendingBindings(), paymentCsp: { scriptSrc: ["'unsafe-eval'"], frameSrc: [], connectSrc: [], imgSrc: [] } }),
+    /starter_csp_source_invalid/,
+  );
+  // Valid wildcard + single-char subdomain HTTPS sources remain accepted.
+  const ok = buildContentSecurityPolicy({
+    scriptSrc: ['https://js.gateway.example'],
+    frameSrc: ['https://hooks.gateway.example'],
+    connectSrc: ['https://r.gateway.example', 'https://api.gateway.example:8443'],
+    imgSrc: ['https://*.gateway.example'],
+  });
+  assert.ok(ok.includes("frame-ancestors 'none'; base-uri 'none'; form-action 'self'"));
+});
+
+test('checkout.read TOCTOU recheck refuses concurrently revoked or expired tokens while admitting concurrent paid settlement', async () => {
+  const config = Object.values(configurations)[0]!;
+  const orderId = randomUUID();
+  const clientId = randomUUID();
+  const rawToken = `rcv_${'a'.repeat(43)}`;
+  const makeContext = () => ({
+    actor: { customerRef: null, operatorRef: null, principalRef: null },
+    commandKey: `key-${randomUUID()}`,
+    receivedAt: 0,
+    config,
+    setCookie: () => {},
+    accept: async () => {},
+  });
+  const fakePool = {
+    async query(sql: string) {
+      if (sql.includes('commerce_orders') && sql.includes('subscription_cycle_id')) {
+        return { rows: [{ initial: true }] };
+      }
+      return { rows: [] };
+    },
+  } as unknown as Parameters<typeof composePurchaseCapabilities>[0];
+  const noopContacts = {} as Parameters<typeof composePurchaseCapabilities>[1];
+
+  const runCase = async (secondInspect: {
+    tokenState: 'active' | 'revoked' | 'expired' | 'order_not_recoverable';
+    status: 'pending_payment' | 'paid' | 'cancelled' | 'expired';
+  }) => {
+    let calls = 0;
+    const actions = composePurchaseCapabilities(fakePool, noopContacts, undefined, {
+      tokens: {
+        issue: async () => randomUUID(),
+        validate: async () => null,
+        revoke: async () => {},
+        inspect: async () => {
+          calls += 1;
+          return {
+            orderId,
+            clientId,
+            mode: 'one_time',
+            cadenceDays: null,
+            ...(calls === 1
+              ? { tokenState: 'active' as const, status: 'pending_payment' as const }
+              : secondInspect),
+          };
+        },
+      } as unknown as Parameters<typeof composePurchaseCapabilities>[3]['tokens'],
+      deliver: async () => {},
+    });
+    return actions['checkout.read']!({ orderRef: orderId, token: rawToken }, makeContext());
+  };
+
+  assert.deepEqual(await runCase({ tokenState: 'revoked', status: 'cancelled' }), { ok: false, code: 'starter_recovery_unavailable' });
+  assert.deepEqual(await runCase({ tokenState: 'expired', status: 'cancelled' }), { ok: false, code: 'starter_recovery_expired' });
+  assert.deepEqual(await runCase({ tokenState: 'expired', status: 'expired' }), { ok: false, code: 'starter_recovery_expired' });
+  assert.deepEqual(await runCase({ tokenState: 'order_not_recoverable', status: 'paid' }), {
+    ok: true,
+    value: { status: 'paid', orderRef: orderId },
+  });
 });

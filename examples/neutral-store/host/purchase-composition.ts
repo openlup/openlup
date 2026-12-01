@@ -329,7 +329,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       const taxCalcId = typeof quoteContext?.taxCalculationId === 'string' && uuid(quoteContext.taxCalculationId)
         ? quoteContext.taxCalculationId
         : null;
-      if (taxCalcId) {
+      if (taxCalcId && quote.mode !== 'subscription') {
         await recordPendingTaxTransaction(db, orderId, taxCalcId);
       }
       // Replayed registration compares the original immutable address before returning it.
@@ -411,8 +411,8 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         ...(paymentHandoff ? { paymentHandoff } : {}),
       }), replayed: !created.fresh };
     } catch (error) {
-      // Creation has no payment dispatch. Never cancel the canonical order on a
-      // changed-input replay, or any error carrying uncertain/in-flight dispatch.
+      // Never cancel the canonical order on a changed-input replay, or any error carrying
+      // uncertain/in-flight provider dispatch; SQL abandonment compensation also refuses in-flight attempts.
       const reason = !writingStock && isRecord(error) ? error.reason ?? (isRecord(error.details) ? error.details.reason : undefined) : undefined;
       if (created?.fresh && reason !== 'provider_attempt_in_flight' && reason !== 'provider_dispatch_uncertain') {
         await compensation.cancelAbandonedOrder({ idempotencyKey: `${key}:compensate`, orderId: created.id,
@@ -524,11 +524,14 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     if (!order) {
       // Handle a concurrent webhook transition (pending_payment -> paid/cancelled/expired) between inspect() and authorizedOrder().
       const rechecked = await recovery.tokens.inspect(payload.token);
-      if (rechecked && (payload.orderRef === undefined || (uuid(payload.orderRef) && sameUuid(payload.orderRef, rechecked.orderId)))
+      if (rechecked && sameUuid(rechecked.orderId, inspected.orderId)
+        && (payload.orderRef === undefined || (uuid(payload.orderRef) && sameUuid(payload.orderRef, rechecked.orderId)))
         && (!context.actor.customerRef || sameUuid(rechecked.clientId, context.actor.customerRef))) {
+        if (rechecked.tokenState === 'revoked') return refused('starter_recovery_unavailable');
+        if (rechecked.tokenState === 'expired') return refused('starter_recovery_expired');
         if (rechecked.status === 'cancelled') return success({ status: 'cancelled', orderRef: rechecked.orderId });
         if (rechecked.tokenState === 'order_not_recoverable' && rechecked.status === 'paid') return success({ status: 'paid', orderRef: rechecked.orderId });
-        if (rechecked.status === 'expired' && rechecked.tokenState !== 'revoked') return success({ status: 'expired', orderRef: rechecked.orderId });
+        if (rechecked.status === 'expired') return success({ status: 'expired', orderRef: rechecked.orderId });
       }
       return refused('starter_recovery_unavailable');
     }
