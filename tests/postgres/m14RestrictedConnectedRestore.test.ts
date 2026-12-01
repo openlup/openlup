@@ -526,8 +526,11 @@ restoreTest("restores unstamped rows with exactly the installed INSERT triggers"
     expect(restored.compatible).toStrictEqual(packet.compatible);
     const order = restored.compatible.tables.find(table => table.table === "commerce_orders")!;
     expect(order.rows).toHaveLength(1);
-    // The same unstamped order restored on the predecessor schema yields these bytes.
-    expect(packetDigest(order)).toBe("f2abc69bd9cea521965e6446e4974e44894a8aba2ee5e4b9f55767458cd45c33");
+    const restoredRow = JSON.parse(order.rows[0]!) as Record<string, unknown>;
+    expect(restoredRow.tax_minor).toBe(0);
+    expect(restoredRow.tax_calculation_id).toBeNull();
+    // The same unstamped order restored with the 20261129160026 expand-only tax defaults yields these bytes.
+    expect(packetDigest(order)).toBe("0d83425e8f7ba1d5c9a8e5040bc1ba630e3586e19a24991770618f2edeea68ad");
   } finally {
     await Promise.all([source, target].map(store => closePostgres(store.container, store.pools)));
   }
