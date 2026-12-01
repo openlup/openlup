@@ -88,6 +88,10 @@ export function composeSubscriptionEditors(pool: Pool): ApplicationBindings['act
     try {
       return await withConnection(async db => {
         await owned(db,context,request.subscriptionId as string);
+        if (request.action === 'update_plan_length' || request.action === 'update_portion'
+          || request.action === 'resize_bundle' && isRecord(request.resizeLever) && request.resizeLever.kind === 'portionMode') {
+          return refused('starter_subscription_resize_unconfigured');
+        }
         if (phase === 'apply') {
           const termRow = (await db.query(
             `SELECT public.subscription_renewal_purchase_terms($1::uuid)#>>'{renewalTerms,pricingMode}' AS pricing_mode`,
@@ -98,12 +102,8 @@ export function composeSubscriptionEditors(pool: Pool): ApplicationBindings['act
           assertActiveSubscriptionRepriceAllowed({
             ...(pricingMode ? { pricingMode } : {}),
             actorKind: context.actor.operatorRef ? 'operator' : 'customer',
-            hasFreshCustomerAcceptance: typeof request.expectedQuoteHash === 'string' && request.expectedQuoteHash.length > 0,
+            hasFreshCustomerAcceptance: typeof request.acceptedQuoteHash === 'string' && request.acceptedQuoteHash.length > 0,
           });
-        }
-        if (request.action === 'update_plan_length' || request.action === 'update_portion'
-          || request.action === 'resize_bundle' && isRecord(request.resizeLever) && request.resizeLever.kind === 'portionMode') {
-          return refused('starter_subscription_resize_unconfigured');
         }
         const editor = compose(db,context,request.subscriptionId as string);
         return success(phase === 'preview' ? await editor.preview(actor(context),request as { subscriptionId: string })

@@ -149,7 +149,7 @@ test('lifecycle-notices renders enrollment confirmation and cancellation confirm
               return {
                 rows: [{
                   cadence_days: 30,
-                  next_cycle_at: '2026-12-31T12:00:00.000000Z',
+                  next_cycle_at: '2099-12-31T12:00:00.000000Z',
                   currency_code: 'USD',
                   shipping_amount_minor: 500,
                   pricing_mode: 'net_fixed',

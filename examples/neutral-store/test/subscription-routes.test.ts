@@ -276,3 +276,62 @@ for (const capturedAmountBasis of ['provider_capture_v1', undefined] as const) {
     assert.equal(result.status, capturedAmountBasis ? 'succeeded' : 'unknown');
   });
 }
+
+test('net_fixed active subscription reprice guard uses acceptedQuoteHash and refuses unaccepted or operator applies with 403', async () => {
+  const makePool = () => {
+    let sawEditorQuery = false;
+    const db = {
+      release() {},
+      async query(sql: string) {
+        if (sql.includes('SELECT s.configured_offer_version')) {
+          return { rows: [{ configured_offer_version: 'classic' }] };
+        }
+        if (sql.includes('subscription_renewal_purchase_terms')) {
+          return { rows: [{ pricing_mode: 'net_fixed' }] };
+        }
+        sawEditorQuery = true;
+        throw new Error('reached_editor_after_guard');
+      },
+    };
+    return {
+      pool: { async connect() { return db; } } as unknown as Pool,
+      sawEditor: () => sawEditorQuery,
+    };
+  };
+
+  // 1. Missing acceptedQuoteHash on net_fixed is refused with 403 before editor execution.
+  {
+    const { pool, sawEditor } = makePool();
+    const actions = composeSubscriptionEditors(pool);
+    const res = await actions['subscription.command']!(
+      { request: { subscriptionId: id(1), planDays: 30, base: [{ variantId: id(4), qty: 1 }] } },
+      { actor, config: configurations.supplements!, commandKey: 'reprice-case-one-0000' },
+    );
+    assert.deepEqual(res, { ok: false, code: 'subscription_active_reprice_forbidden', status: 403 });
+    assert.equal(sawEditor(), false);
+  }
+
+  // 2. Operator actor is refused with 403 even when acceptedQuoteHash is present.
+  {
+    const { pool, sawEditor } = makePool();
+    const actions = composeSubscriptionEditors(pool);
+    const res = await actions['subscription.command']!(
+      { request: { subscriptionId: id(1), planDays: 30, base: [{ variantId: id(4), qty: 1 }], acceptedQuoteHash: 'a'.repeat(64) } },
+      { actor: { ...actor, operatorRef: id(9) }, config: configurations.supplements!, commandKey: 'reprice-case-two-0000' },
+    );
+    assert.deepEqual(res, { ok: false, code: 'subscription_active_reprice_forbidden', status: 403 });
+    assert.equal(sawEditor(), false);
+  }
+
+  // 3. Customer-initiated apply carrying acceptedQuoteHash passes the reprice guard and reaches the editor.
+  {
+    const { pool, sawEditor } = makePool();
+    const actions = composeSubscriptionEditors(pool);
+    const res = await actions['subscription.command']!(
+      { request: { subscriptionId: id(1), planDays: 30, base: [{ variantId: id(4), qty: 1 }], acceptedQuoteHash: 'a'.repeat(64) } },
+      { actor, config: configurations.supplements!, commandKey: 'reprice-case-three-00' },
+    );
+    assert.equal(sawEditor(), true, 'expected customer apply with acceptedQuoteHash to pass guard into editor');
+    assert.notEqual(res.ok === false ? res.code : null, 'subscription_active_reprice_forbidden');
+  }
+});

@@ -1,3 +1,4 @@
+// settings-candidate: excluded (statutory US ROSCA/CA ARL fixed governance allowlist; not an operator-tunable runtime setting)
 export const GOVERNED_US_CADENCE_DAYS = Object.freeze([28, 30, 56, 60] as const);
 
 export const MAX_SUBSCRIPTION_DISCLOSURE_BYTES = 65_536;

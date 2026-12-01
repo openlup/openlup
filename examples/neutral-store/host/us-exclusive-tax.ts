@@ -920,6 +920,7 @@ export async function executeUsExclusiveQuote(input: {
   const priceBySku = new Map<string, { priceEntryId: string; unitPriceMinor: number; priceListId: string }>();
   const derivedFactsBySku = new Map<string, DerivedSubscriptionCatalogFacts>();
   if (cart.mode === 'subscription') {
+    const quantities = skus.map(code => cart.lines.find(line => line.sku === code)?.quantity ?? 1);
     const { rows: derivedRows } = await db.query(
       `SELECT sku.sku, sku.id AS sku_id,
               doc.id AS document_revision_id, doc.digest AS document_digest,
@@ -927,7 +928,8 @@ export async function executeUsExclusiveQuote(input: {
               derived.base_price_entry_id, derived.base_unit_minor,
               derived.policy_revision_id, derived.policy_digest,
               derived.unit_price_minor
-       FROM public.catalog_skus sku
+       FROM unnest($3::text[], $5::integer[]) AS req(sku_code, qty)
+       JOIN public.catalog_skus sku ON sku.sku = req.sku_code AND sku.status = 'active' AND sku.sellable_in_subscription = true
        JOIN public.catalog_products product ON product.id = sku.product_id AND product.status = 'active'
        JOIN public.catalog_product_document_revisions doc ON doc.id = product.current_document_revision_id
        JOIN public.price_lists list
@@ -935,10 +937,9 @@ export async function executeUsExclusiveQuote(input: {
         AND list.amount_basis = 'tax_exclusive'
         AND list.valid_from <= $4::timestamptz AND (list.valid_to IS NULL OR list.valid_to > $4::timestamptz)
        CROSS JOIN LATERAL public.catalog_admission_derived_subscription_prices(
-         list.id, $1, sku.id, 1, $4::timestamptz
-       ) derived
-       WHERE sku.sku = ANY($3::text[]) AND sku.status = 'active' AND sku.sellable_in_subscription = true`,
-      [config.market.currency, config.market.country, skus, atTime],
+         list.id, $1, sku.id, GREATEST(1, req.qty), $4::timestamptz
+       ) derived`,
+      [config.market.currency, config.market.country, skus, atTime, quantities],
     );
     for (const row of derivedRows) {
       const code = String(row.sku);
