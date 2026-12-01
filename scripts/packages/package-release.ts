@@ -29,6 +29,7 @@ import { appendFileSync, readFileSync, realpathSync, writeFileSync } from "node:
 import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
+import { SYSTEM_GIT } from "./system-git.ts";
 import { assertSourceReleaseSnapshot } from "../oss-source-release-contract.ts";
 import { annotatedTag, type GithubFetch } from "../source-preview-release.ts";
 // eslint-disable-next-line no-restricted-imports -- the release preflight reuses Core's required-starter rule in-process before any install
@@ -130,8 +131,8 @@ function assertNoneAbove(name: string, version: string, held: readonly string[])
 
 /** The checkout is `target` (or, without one, its own HEAD) with no tracked changes; returns that commit. */
 function assertCleanTarget(root: string, target?: string): string {
-  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
-  const dirty = execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { cwd: root, encoding: "utf8" });
+  const head = execFileSync(SYSTEM_GIT, ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+  const dirty = execFileSync(SYSTEM_GIT, ["status", "--porcelain", "--untracked-files=no"], { cwd: root, encoding: "utf8" });
   if ((target !== undefined && head !== target) || dirty !== "") throw new Error("the checkout must be the target commit without tracked changes");
   return head;
 }
@@ -163,7 +164,7 @@ export const RELEASE_TAGGER = `${RELEASE_APP.login} <${RELEASE_APP.id}+${RELEASE
  */
 function appReleaseTags(root: string, directory: string, pattern: string): Array<{ tag: string; version: string }> {
   const fields = ["%(refname:strip=2)", "%(taggername) %(taggeremail)", "%(contents)"].join("%00");
-  const refs = execFileSync("git", ["for-each-ref", `--format=${fields}%01`, `refs/tags/${pattern}`], { cwd: root, encoding: "utf8" }).split("\u0001\n").filter(Boolean);
+  const refs = execFileSync(SYSTEM_GIT, ["for-each-ref", `--format=${fields}%01`, `refs/tags/${pattern}`], { cwd: root, encoding: "utf8" }).split("\u0001\n").filter(Boolean);
   return refs.flatMap((line) => {
     const [tag = "", tagger, message] = line.split("\0");
     const release = parsePackageReleaseTag(tag);
@@ -174,7 +175,7 @@ function appReleaseTags(root: string, directory: string, pattern: string): Array
 
 async function reportExportNames(root: string, directory: string, ref: string): Promise<Set<string>> {
   const ts = await import("typescript");
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+  const git = (...args: string[]) => execFileSync(SYSTEM_GIT, args, { cwd: root, encoding: "utf8" });
   const reports = new Set(git("ls-tree", "-r", "--name-only", ref, "--", `${directory}/api`).trim().split("\n"));
   const surface = JSON.parse(git("show", `${ref}:${directory}/release-gates.json`)).packageSurface ?? {};
   const names = new Set<string>();
@@ -213,7 +214,7 @@ export function assertPatchSetApiUnchanged(root: string, directory: string, vers
     const previous = earlier.sort((left, right) => right.patch - left.patch)[0]?.tag;
     if (previous === undefined) throw new Error(`${version} is a patch set, but ${name} has no earlier ${minor}<p> set tag; a package joins the set at a minor set`);
     try {
-      execFileSync("git", ["diff", "--quiet", previous, target, "--", `${directory}/api`], { cwd: root, stdio: "ignore" });
+      execFileSync(SYSTEM_GIT, ["diff", "--quiet", previous, target, "--", `${directory}/api`], { cwd: root, stdio: "ignore" });
     } catch (error) {
       if ((error as { status?: unknown }).status === 1) throw new Error(`${directory}/api differs from ${previous}; a patch set only fixes, so an API change is a minor set`);
       throw error;
@@ -459,7 +460,7 @@ async function main(): Promise<void> {
     console.log(`${input.target} can release ${input.name}@${input.version} as ${input.tag}`);
     return;
   }
-  if (execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim() !== input.target) throw new Error("checkout differs from target_commit");
+  if (execFileSync(SYSTEM_GIT, ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim() !== input.target) throw new Error("checkout differs from target_commit");
   const out = realpathSync(env.RELEASE_OUTPUT_DIR ?? "");
   if (out === root || out.startsWith(`${root}${sep}`)) throw new Error("release outputs must stay outside the checkout");
   if (phase === "prepare") return preparePackageRelease(root, input, out, token);

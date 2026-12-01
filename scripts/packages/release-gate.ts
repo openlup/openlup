@@ -35,6 +35,10 @@ export const RELEASE_WORKFLOWS = ["publish-package.yml", "publish-packages.yml"]
 export const ACTIVE_RUN_STATUSES = ["requested", "queued", "pending", "waiting", "in_progress"] as const;
 /** Where the fetched `main` lands: a ref of the gate's own, overwritten by every fetch. */
 const FRESH_MAIN = "refs/openlup-release/main";
+// This gate is copied as one file; keep its system Git path self-contained.
+const SYSTEM_GIT = process.platform === "win32"
+  ? "C:\\Program Files\\Git\\cmd\\git.exe"
+  : "/usr/bin/git";
 const COMMIT = /^[a-f0-9]{40}$/u;
 type Json = Record<string, unknown>;
 
@@ -60,7 +64,7 @@ async function github(path: string, token: string | undefined, fetcher: GateFetc
  */
 export function assertOnFreshMain(root: string, commit: string): string {
   if (!COMMIT.test(commit)) throw new Error("release gate: the commit must be a full lowercase SHA");
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const git = (...args: string[]) => execFileSync(SYSTEM_GIT, args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   git("fetch", "--no-tags", "--quiet", "origin", `+refs/heads/main:${FRESH_MAIN}`);
   const mainTip = git("rev-parse", "--verify", `${FRESH_MAIN}^{commit}`);
   if (!git("rev-list", "--first-parent", mainTip).split("\n").includes(commit)) throw new Error(`release gate: ${commit} is not on main, whose tip is ${mainTip}`);
