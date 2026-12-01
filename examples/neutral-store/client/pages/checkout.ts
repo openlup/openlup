@@ -809,6 +809,20 @@ export function completionPage(context: PageContext): HTMLElement {
       input: () => ({ token: inspected.token, executionRail: 'sandbox' }), onSuccess: () => { showState(null, el('p', {}, context.t('loading'))); reread.action(); } });
   const renderExecution = (inspected: {orderRef?: unknown;token?: string | undefined}, value: Record<string,unknown> | null,
     keep: boolean): RereadAnswer | null => {
+    // The signed-in client's own read, first: a pending attempt is shown waiting with no control, because settling it needs
+    // the token or the continuation; any other such answer is read as no payment answer, so the page keeps its form.
+    if (value?.readerAuthority === 'customer') {
+      const attemptRef = value.attemptRef;
+      const answer = value.paymentBlocked === false && typeof attemptRef === 'string' ? pendingAttempt(inspected.orderRef, attemptRef, value.state) : null;
+      if (!answer) return null;
+      // The authority is part of the key: a continuation view of the same attempt and state, with its controls, is replaced.
+      const key = JSON.stringify(['customer', inspected.orderRef, attemptRef, value.state]);
+      if (keep && shownAttempt?.key === key && shownAttempt.node.parentNode === state) return answer;
+      const first = el('p', {}, context.t('sandboxOnly'));
+      showState(paymentAttemptAnchor(value.state), first, renderValue({ orderRef: inspected.orderRef, attemptRef, state: value.state }));
+      shownAttempt = { key, node: first };
+      return answer;
+    }
     if (value?.paymentBlocked === true) { showState(null, el('p', {}, context.t('recoveryUnavailable')),renderValue({orderRef:inspected.orderRef})); return finalAnswer; }
     if (value && paymentStatusView(value, inspected.token) === 'attempt' && typeof value.attemptRef === 'string') {
       const attemptRef = value.attemptRef;
@@ -922,8 +936,7 @@ export function completionPage(context: PageContext): HTMLElement {
     const execution = await ask({ operation: 'checkout.payment', input: { action: 'inspect', ...inspected } });
     if (execution === null) return noAnswer;
     // A loop reading of a pending attempt already shown ends at a definite refusal of the payment read, and never shows
-    // the form below. Elsewhere the refusal keeps the form: before a first attempt, a signed-in buyer may hold neither a
-    // token nor a continuation, and the host refuses a second attempt while one is pending.
+    // the form below. Elsewhere the refusal keeps the form, and the host refuses a second attempt while one is pending.
     if (!execution.ok && loop && shownAttempt !== null) return refusal(execution.code);
     const value = execution.ok && isRecord(execution.value) ? execution.value : null;
     const shown = renderExecution(inspected, value, keep);
