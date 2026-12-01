@@ -15,6 +15,29 @@ const fenceSnapshotSql = `WITH snap AS MATERIALIZED (SELECT pg_current_snapshot(
         AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
         AND classid=$3::oid AND objid=$4::oid AND objsubid=2
     ) AS primary FROM snap`;
+const fenceOwnerRefusals = new Set([
+  "catalog_admission_quote_authority_required", "catalog_admission_evidence_binding_mismatch", "catalog_admission_quote_projection_moved",
+  "catalog_publication_head_moved", "catalog_admission_membership_authority_unavailable", "catalog_admission_line_ineligible",
+  "catalog_admission_price_context_required", "catalog_admission_roster_archived",
+  "catalog_acceptance_receipt_mismatch", "catalog_acceptance_line_mismatch", "catalog_acceptance_immutable",
+]);
+const fenceRetryHint = "Retry the same request with the same idempotency key.";
+const fenceChecklistHint = "Check the native binding, connection/TLS, privileges and migrations.";
+
+function fenceRefusal(error: unknown, locks: boolean) {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (locks && (code === "55P03" || code === "40P01")) {
+    return Object.assign(new Error("catalog_admission_fence_unavailable"), { hint: fenceRetryHint });
+  }
+  if (locks && code === "40001") {
+    return Object.assign(new Error("catalog_admission_visibility_changed"), { code: "40001", hint: fenceRetryHint });
+  }
+  if (locks && code !== "57014" && error instanceof Error && fenceOwnerRefusals.has(error.message)) {
+    return Object.getPrototypeOf(error) === Error.prototype &&
+      Reflect.ownKeys(error).every(key => key === "stack" || key === "message") ? error : new Error(error.message);
+  }
+  return Object.assign(new Error("catalog_admission_fence_unavailable"), { hint: fenceChecklistHint });
+}
 
 export async function withCatalogAdmissionFence<T>(
   pool: Pick<Pool, "connect">,
@@ -24,12 +47,14 @@ export async function withCatalogAdmissionFence<T>(
 ): Promise<T> {
   const [writer, probe] = await Promise.all([pool.connect(), pool.connect()]);
   let probeReleased = false;
+  let probeFailed = false;
   const releaseProbe = (discard = false) => {
     if (probeReleased) return;
     probeReleased = true;
-    probe.release(discard);
+    probe.release(discard || probeFailed);
   };
   let writerFailed = false;
+  let reading = false;
   try {
     const { rows: [settings] } = await writer.query<{ statement: string; lock_ms: number }>(
       "SELECT current_setting('statement_timeout') AS statement, setting::int AS lock_ms FROM pg_settings WHERE name='lock_timeout'",
@@ -56,6 +81,9 @@ export async function withCatalogAdmissionFence<T>(
     let current: Visibility | undefined;
     try {
       current = (await probe.query<Visibility>(fenceSnapshotSql, scope)).rows[0];
+    } catch (error) {
+      probeFailed = true;
+      throw error;
     } finally {
       releaseProbe();
     }
@@ -66,11 +94,13 @@ export async function withCatalogAdmissionFence<T>(
     const { rows: [clock] } = await writer.query<{ instant: string }>("SELECT clock_timestamp()::text AS instant");
     await writer.query("SELECT set_config('lock_timeout',$1,true), set_config('statement_timeout',$2,true)",
       [`${settings!.lock_ms}ms`, settings!.statement]);
+    reading = true;
     const result = await read(writer, clock!.instant);
     await writer.query("COMMIT");
     return result;
   } catch (error) {
     try { await writer.query("ROLLBACK"); } catch { writerFailed = true; }
+    if (!reading) throw fenceRefusal(error, !probeFailed);
     throw error;
   } finally {
     releaseProbe();
