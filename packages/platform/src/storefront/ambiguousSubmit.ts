@@ -12,6 +12,9 @@ const REPLAY_DEADLINE_MS = 10_000;
  * - `in_flight`: the server refused because an attempt for this purchase is
  *   already in flight, on the first submit or on the replay.
  * - `unknown`: the replay failed for any other reason; nothing more was sent.
+ *
+ * The union is open: members may be added in a minor release. A reader treats
+ * a `kind` it does not know as `unknown`.
  */
 export type AmbiguousSubmitRecovery<TResponse> =
   | { kind: "recovered"; response: TResponse }
@@ -50,6 +53,9 @@ export async function recoverAmbiguousSubmit<TRequest, TOptions, TResponse>(
     classifySubmitFailure: SubmitFailureClassifier;
     /**
      * Receives the in-flight refusal of the first submit, if bound.
+     *
+     * This member is outside the stable promise of `recoverAmbiguousSubmit`:
+     * it and `ClientEventReporter` may still change in a minor release.
      *
      * @experimental
      */
