@@ -5,7 +5,7 @@ import { ArrowRight, MapPin } from "lucide-react";
 import type { CustomerAccountV2Response } from "@/domains/customers/accountV2Contracts";
 import type { CustomerSubscriptionActionRequest } from "@/domains/customers/selfServiceContracts";
 import { cn } from "@/lib/utils";
-import { idempotencyKey } from "../../../DashboardPanelUtils";
+import { subscriptionActionKey } from "../../../DashboardPanelUtils";
 import type { Subscription } from "../../lib/subscriptionEditModel";
 import { CoralButton } from "../../ui/atoms";
 import { ManageDialog } from "./ManageDialog";
@@ -40,10 +40,12 @@ export function ChangeShippingAddressModal({
 
   function confirm() {
     if (!selected) return;
+    const idempotencyKey = subscriptionActionKey("change-address", t);
+    if (!idempotencyKey) return;
     onOpenChange(false);
     void onAction({
       action: "change_shipping_address",
-      idempotencyKey: idempotencyKey("change-address"),
+      idempotencyKey,
       subscriptionId: subscription.subscriptionId,
       shippingAddressId: selected,
     });

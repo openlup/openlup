@@ -3,6 +3,7 @@ import type { CheckoutRequest } from "@/domains/commerce/checkoutContracts";
 
 import type { ConfiguratorFormData } from "@/checkout/composer/configuratorFormStore";
 import { buildCheckoutIntent } from "@/checkout/machine/buildCheckoutIntent";
+import { getOrCreateVisitorId } from "@/checkout/machine/visitorId";
 import { buildCheckoutInvoicePreference } from "@/checkout/machine/checkoutInvoicePreference";
 import {
   getOrCreateCheckoutAttemptKey,
@@ -76,6 +77,10 @@ export async function startStripeWalletCheckout(
   // an intent, idempotency key, or order.
   if (data.subscription && !ctx.subscriptionCheckoutEnabled) {
     return { kind: "subscription_unavailable" };
+  }
+
+  if (typeof window !== "undefined" && !getOrCreateVisitorId()) {
+    return { kind: "quote_unavailable" };
   }
 
   const candidateIntent = buildCheckoutIntent(data, {

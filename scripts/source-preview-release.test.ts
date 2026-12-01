@@ -1,6 +1,6 @@
 import { isChangelogFragment } from "./packages/changelog-fragments.ts";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1882,13 +1882,45 @@ describe("descendant source release check", () => {
       sample.run(["checkout", "--quiet", "--detach", sample.rootCommit]); sample.apply({ "docs/guide.md": "sibling guide\n" });
       const sibling = sample.commit("Sibling of the descendant");
       const foreign = prepare(head, sibling);
-      await expect(foreign.run).rejects.toThrow();
+      await expect(foreign.run).rejects.toThrow(/must descend from the previous preview/u);
+      const previousTree = prepare(head, sample.run(["rev-parse", `${sample.rootCommit}^{tree}`]));
+      await expect(previousTree.run).rejects.toThrow(/rev-list/u);
+      writeFileSync(join(sample.repo, ".git/shallow"), `${head}\n`);
+      const shallow = prepare(head);
+      try { await expect(shallow.run).rejects.toThrow(/must descend from the previous preview/u); }
+      finally { rmSync(join(sample.repo, ".git/shallow")); }
       sample.apply({ "package-lock.json": json({ name: "synthetic-root", lockfileVersion: 3, packages: {} }) });
       const stale = sample.commit("Stale contract", { regenerate: false });
       const refused = prepare(stale);
       await expect(refused.run).rejects.toThrow(/does not describe its tree/u);
-      for (const out of [same.out, foreign.out, refused.out]) expect(existsSync(join(out, "notes.md"))).toBe(false);
+      for (const out of [same.out, foreign.out, previousTree.out, shallow.out, refused.out]) expect(existsSync(join(out, "notes.md"))).toBe(false);
     } finally { sample.cleanup(); for (const out of outputs) rmSync(out, { recursive: true, force: true }); }
+  });
+
+  it("refuses an invalid target before consulting release data", async () => {
+    let read = false;
+    const fetcher: GithubFetch = async () => { read = true; return new Response(null, { status: 404 }); };
+    const input = { ...previewInputs("a".repeat(40), "2", "note"), target: "HEAD" };
+    await expect(preparePreview(input, ".", ".", undefined, fetcher)).rejects.toThrow(/must be a full lowercase commit SHA/u);
+    expect(read).toBe(false);
+  });
+
+  it("checks the actual preview checkout without Git on PATH", () => {
+    const sample = syntheticRelease();
+    const out = mkdtempSync(join(tmpdir(), "openlup-prepare-out-"));
+    const entrypoint = fileURLToPath(new URL("./source-preview-release.ts", import.meta.url));
+    const check = (commit: string) => spawnSync(process.execPath, [entrypoint, "unsupported-phase"], {
+      cwd: sample.repo, encoding: "utf8", timeout: 10_000,
+      env: { ...process.env, PATH: out, TARGET_COMMIT: commit, PREVIEW_NUMBER: "2", RELEASE_NOTES: "note", RELEASE_OUTPUT_DIR: out },
+    });
+    try {
+      const wrong = check("a".repeat(40));
+      expect(wrong.status).toBe(1);
+      expect(wrong.stderr.trim()).toBe("checkout differs from target_commit");
+      const correct = check(sample.rootCommit);
+      expect(correct.status).toBe(1);
+      expect(correct.stderr.trim()).toBe("expected prepare, check-draft or verify");
+    } finally { sample.cleanup(); rmSync(out, { recursive: true, force: true }); }
   });
 });
 

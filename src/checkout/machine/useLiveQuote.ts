@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createCommerceQuote } from "@/domains/commerce/commerceClient";
 import type { CreateQuoteResponse } from "@/domains/commerce/contracts";
 import { createRequestCache } from "./commerceRequestCache";
+import { isCheckoutableRecommendation } from "./recommendationGate";
 import { missingRequiredPromotionAcceptance, semanticQuoteRequestKey } from "./promotionAcceptanceClient";
 import { buildQuoteRequest, type LiveQuoteInput } from "./useLiveQuoteRequest";
 export { buildQuoteRequest, normalizeQuoteEligibilityEmail } from "./useLiveQuoteRequest";
@@ -145,6 +146,10 @@ export function useLiveQuote(input: LiveQuoteInput): LiveQuoteState {
       controller.abort();
     };
   }, [request, retryEpoch]);
+
+  if (!request && enabled && isCheckoutableRecommendation(snapshot) && snapshot.dailyKcal) {
+    return { loading: false, error: "checkout:step5.liveQuoteError", quote: null, retry };
+  }
 
   // Effects run after render. Never expose the previous request's quote during
   // that gap: checkout expectation and wallet amount must be keyed to the exact

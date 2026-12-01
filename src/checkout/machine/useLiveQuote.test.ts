@@ -2,6 +2,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { resetSessionVisitorIdForTests } from "@/lib/commerceVisitorId";
 import { createCommerceQuote } from "@/domains/commerce/commerceClient";
 import type { CommerceRecommendationSnapshot } from "@/domains/commerce/recommendationContracts";
 
@@ -72,6 +73,21 @@ const baseInput: LiveQuoteInput = {
 };
 
 describe("buildQuoteRequest", () => {
+  it("shows a quote refusal without sending a request when a browser cannot mint a visitor ID", () => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    resetSessionVisitorIdForTests();
+    vi.stubGlobal("crypto", undefined);
+    try {
+      expect(buildQuoteRequest(baseInput)).toBeNull();
+      const { result } = renderHook(() => useLiveQuote(baseInput));
+      expect(result.current).toMatchObject({ loading: false, quote: null, error: "checkout:step5.liveQuoteError" });
+      expect(mockedCreateQuote).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("maps the recommendation snapshot into a quote request", () => {
     const request = buildQuoteRequest({ ...baseInput, promoCodes: ["WELCOME10"] });
 

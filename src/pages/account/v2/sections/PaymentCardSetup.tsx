@@ -1,3 +1,4 @@
+import { createClientOpaqueId } from "@/lib/clientOpaqueId";
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CreditCard, Loader2 } from "lucide-react";
@@ -29,9 +30,7 @@ function useStripePromise(): Promise<Stripe | null> | null {
 type Phase = "idle" | "minting" | "awaiting_card" | "saved" | "failed";
 
 function createIdempotencyKey(): string {
-  return typeof crypto !== "undefined" && "randomUUID" in crypto
-    ? `account-card:${crypto.randomUUID()}`
-    : `account-card:${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return `account-card:${createClientOpaqueId()}`;
 }
 
 /**

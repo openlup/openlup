@@ -189,6 +189,7 @@
     "src/lib/customerAuthContext.ts",
     "src/lib/customerLoginHint.ts",
     "src/lib/customerRecoverySession.ts",
+    "src/lib/clientOpaqueId.ts",
     "src/lib/diagnostics/customerJourneyActionKey.ts",
     "src/lib/diagnostics/customerJourneyAuthContext.ts",
     "src/lib/diagnostics/customerJourneyReporter.ts",

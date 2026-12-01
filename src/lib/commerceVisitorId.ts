@@ -1,6 +1,8 @@
+import { tryCreateClientOpaqueId } from "@/lib/clientOpaqueId";
+
 /** Persistent app device id shared by public pricing, live quote and checkout.
  *
- * ⛔ It must always exist in a browser. The server can only mint a signed offer
+ * The server can only mint a signed offer
  * policy assignment that is *bound* to this id, so a request without one is
  * refused outright while `COMMERCE_OFFER_POLICY_V1_FALLBACK_DISABLED` is on —
  * i.e. the buyer sees no price at all. Returning `undefined` because storage is
@@ -10,6 +12,7 @@
  * device first-order promotion guard treats an absent id as "no guard"
  * (`server/domains/commerce/promoDataPort.ts`), so a session-scoped id is
  * strictly more guard than the alternative it replaces, never less.
+ * With no existing ID and no usable Web Crypto, callers refuse quote and checkout.
  */
 export const VISITOR_ID_KEY = "openlup_vid";
 
@@ -22,7 +25,8 @@ export function getOrCreateVisitorId(): string | undefined {
   if (typeof window === "undefined") return undefined;
   const persisted = readVisitorId("localStorage") ?? readVisitorId("sessionStorage");
   if (persisted) return persisted;
-  sessionVisitorId ??= mintVisitorId();
+  sessionVisitorId ??= tryCreateClientOpaqueId();
+  if (!sessionVisitorId) return undefined;
   if (!writeVisitorId("localStorage", sessionVisitorId)) {
     writeVisitorId("sessionStorage", sessionVisitorId);
   }
@@ -55,10 +59,4 @@ function writeVisitorId(kind: WebStorageKind, value: string): boolean {
     store.setItem(VISITOR_ID_KEY, value);
     return true;
   }) ?? false;
-}
-
-function mintVisitorId(): string {
-  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : `vid-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }

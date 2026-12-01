@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   getOrCreateVisitorId,
@@ -14,6 +14,7 @@ afterEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
   resetSessionVisitorIdForTests();
+  vi.unstubAllGlobals();
 });
 
 function denyStorage(kind: "localStorage" | "sessionStorage"): void {
@@ -60,7 +61,15 @@ describe("commerce visitor id", () => {
     expect(getOrCreateVisitorId()).toBe(id);
   });
 
-  it("adopts an id already persisted by an earlier visit", () => {
+  it("does not mint or persist a visitor ID without a source of entropy", () => {
+    vi.stubGlobal("crypto", undefined);
+    expect(getOrCreateVisitorId()).toBeUndefined();
+    expect(window.localStorage.getItem(VISITOR_ID_KEY)).toBeNull();
+    expect(window.sessionStorage.getItem(VISITOR_ID_KEY)).toBeNull();
+  });
+
+  it("adopts an id already persisted by an earlier visit without Web Crypto", () => {
+    vi.stubGlobal("crypto", undefined);
     window.localStorage.setItem(VISITOR_ID_KEY, "existing-visitor-id");
     expect(getOrCreateVisitorId()).toBe("existing-visitor-id");
   });

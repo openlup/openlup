@@ -2,14 +2,14 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { generateExactSetReleaseBom, generateReleaseBom } from "./generate-release-bom.ts";
 import { readCiImage } from "../ci-image-pull.mjs";
 import { readToolchainPins } from "../local-toolchain.mjs";
 import { qualifyReleasedSet } from "./exact-set-qualification.mjs";
 
 const roots: string[] = [];
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 function fixture(version = "0.36.0") {
   const scratch = resolve(".context/scratch/release-bom"); mkdirSync(scratch, { recursive: true });
   const root = mkdtempSync(join(scratch, "case-")); roots.push(root);
@@ -78,6 +78,17 @@ describe("release-set BOM", () => {
     expect(JSON.stringify(bom)).not.toContain(f.root);
     f.put("packages/core/package.json", { name: "@openlup/core", version: "0.99.0" });
     expect(generateReleaseBom(f.root, f.manifestPath, f.commit)).toEqual(bom);
+  });
+
+  it("preserves both BOMs byte-for-byte without Git on PATH", () => {
+    const artifact = fixture(), exact = exactFixture();
+    const path = join(artifact.root, "empty-path");
+    mkdirSync(path);
+    const packageBom = () => JSON.stringify(generateReleaseBom(artifact.root, artifact.manifestPath, artifact.commit));
+    const exactBom = () => JSON.stringify(exact.bom());
+    const expected = [packageBom(), exactBom()];
+    vi.stubEnv("PATH", path);
+    expect([packageBom(), exactBom()]).toEqual(expected);
   });
 
   it("binds the exact set deterministically, preserving catalogue order without circular receipt inputs", () => {

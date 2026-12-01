@@ -7,12 +7,13 @@ import { SET_VERSION, parsePackagesConfig } from "./package-manifest-policy.ts";
 import { readCiImage } from "../ci-image-pull.mjs";
 import { readToolchainPins } from "../local-toolchain.mjs";
 import { assertInstalledPackages, readPackManifest } from "./pack-manifest-input.ts";
+import { SYSTEM_GIT } from "./system-git.ts";
 
 const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 
 export function generateReleaseBom(root: string, manifestPath: string, commit: string) {
   if (!/^[a-f0-9]{40}$/u.test(commit)) throw new Error("release-bom: expected full source commit");
-  const read = (path: string) => execFileSync("git", ["show", `${commit}:${path}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const read = (path: string) => execFileSync(SYSTEM_GIT, ["show", `${commit}:${path}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   const configBytes = read("config/openlup-packages.json");
   const inventory = parsePackagesConfig(configBytes);
   const packages = inventory.packages.filter(item => item.publish).map(pkg => {
@@ -58,7 +59,7 @@ export function generateExactSetReleaseBom(root: string, application: string, ev
     || sbom.image.tool.name !== "syft" || "v" + sbom.image.tool.version !== scanner.tag || sbom.image.tool.imageDigest !== scanner.digest) refuse("sbom_identity_mismatch");
   if (!SET_VERSION.test(setVersion) || tag !== `openlup-core-v${setVersion}` || !/^[a-f0-9]{40}$/u.test(tagCommit)) refuse("set_identity_mismatch");
   const read = (path: string) => {
-    try { return execFileSync("git", ["show", `${tagCommit}:${path}`], { cwd: root, stdio: ["ignore", "pipe", "pipe"] }); }
+    try { return execFileSync(SYSTEM_GIT, ["show", `${tagCommit}:${path}`], { cwd: root, stdio: ["ignore", "pipe", "pipe"] }); }
     catch { return refuse(`missing_input: ${path}`); }
   };
   const installed = (path: string) => {
@@ -87,7 +88,7 @@ export function generateExactSetReleaseBom(root: string, application: string, ev
   const compositionFiles = [".dockerignore", ".npmrc", "Dockerfile", "compose.yaml", "installation/install.ts", "lifecycle.mjs", "package.json"];
   const files = compositionFiles.map(path => ({ path, sha256: hash(installed(path)) }));
   if (!/image: postgres:16@sha256:[a-f0-9]{64}/u.test(installed("compose.yaml").toString()) || !installed("installation/install.ts").includes("generation: 'qualified-v2'")) refuse("composition_profile_mismatch");
-  const manifests = execFileSync("git", ["ls-tree", "-r", "--name-only", tagCommit, "--", ...inventory.map(p => `${p.directory}/sql/manifest.json`)], { cwd: root, encoding: "utf8" }).trim().split("\n").filter(Boolean);
+  const manifests = execFileSync(SYSTEM_GIT, ["ls-tree", "-r", "--name-only", tagCommit, "--", ...inventory.map(p => `${p.directory}/sql/manifest.json`)], { cwd: root, encoding: "utf8" }).trim().split("\n").filter(Boolean);
   const entries = inventory.flatMap(pkg => {
     const path = `${pkg.directory}/sql/manifest.json`, target = `node_modules/${pkg.name}/sql/manifest.json`;
     if (!manifests.includes(path)) {
