@@ -6966,14 +6966,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/src/identity/orderDraftReceiptCoverage.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/identity/orderDraftReceiptsPrivacy.ts",
-      "class": "public-output"
-    },
-    {
       "path": "packages/platform/src/identity/parcelContactPrivacy.ts",
       "class": "public-output"
     },
@@ -30710,10 +30702,6 @@
       "class": "public-output"
     },
     {
-      "path": "tests/postgres/catalogAdmissionRuntimeCommit.test.ts",
-      "class": "public-output"
-    },
-    {
       "path": "tests/postgres/catalogAttributeProjection.test.ts",
       "class": "public-output"
     },
@@ -31202,14 +31190,6 @@
       "class": "public-output"
     },
     {
-      "path": "tests/postgres/fixtures/orderDraftReceiptsV2/replayed.sql",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/fixtures/orderMoneyV2ChildGuards/replayed.sql",
-      "class": "public-output"
-    },
-    {
       "path": "tests/postgres/fixtures/orderMoneyV2Guards/replayed.sql",
       "class": "public-output"
     },
@@ -31654,31 +31634,7 @@
       "class": "public-output"
     },
     {
-      "path": "tests/postgres/nativeRenewalOccurrence.fixture.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/nativeRenewalOccurrence.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/nativeRenewalOccurrenceDormancy.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/nativeRenewalOccurrenceProducer.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/nativeRenewalOccurrenceWriter.fixture.ts",
-      "class": "public-output"
-    },
-    {
       "path": "tests/postgres/nativeRenewalV3Legacy.fixture.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/nativeRenewalV3Root.test.ts",
       "class": "public-output"
     },
     {
@@ -31822,34 +31778,6 @@
       "class": "public-output"
     },
     {
-      "path": "tests/postgres/orderDraftPaymentEntryFence.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/orderDraftReceiptPrivacy.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/orderDraftReceiptsV2.fixture.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/orderDraftReceiptsV2.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/orderDraftReceiptsV2Pgtap.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/orderMoneyV2ChildGuards.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/orderMoneyV2ChildGuardsPgtap.test.ts",
-      "class": "public-output"
-    },
-    {
       "path": "tests/postgres/orderMoneyV2Guards.fixture.ts",
       "class": "public-output"
     },
@@ -31958,10 +31886,6 @@
       "class": "public-output"
     },
     {
-      "path": "tests/postgres/privacyPrefix.fixture.ts",
-      "class": "public-output"
-    },
-    {
       "path": "tests/postgres/privacyReplayFence.test.ts",
       "class": "public-output"
     },
@@ -31975,14 +31899,6 @@
     },
     {
       "path": "tests/postgres/privacyRequiredContributorsMountedCutover.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/privacyRequiredContributorsMountedOccurrenceRuntime.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/privacyRequiredContributorsMountedOccurrenceUpgrade.test.ts",
       "class": "public-output"
     },
     {
@@ -32335,18 +32251,6 @@
     },
     {
       "path": "tests/postgres/taxCoverageRevisions.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/taxLedgerStorage.fixture.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/taxLedgerStorage.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "tests/postgres/taxLedgerStoragePgtap.test.ts",
       "class": "public-output"
     },
     {

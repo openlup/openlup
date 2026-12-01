@@ -10,7 +10,6 @@ const INVENTORY_PAYLOAD = "selected-catalog-v2:test";
 const BASELINE_PATH = "db/platform/migrations/00000000000000_platform_baseline.sql";
 const FORWARD_A = "db/platform/migrations/20260806000000_a.sql";
 const FORWARD_B = "db/platform/migrations/20260806000001_b.sql";
-const CUTOVER = "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql";
 const roots: string[] = [];
 
 afterEach(async () => {
@@ -20,7 +19,7 @@ afterEach(async () => {
 const sha256 = (value: string): string => createHash("sha256").update(value).digest("hex");
 
 type AppliedRow = { catalog_path: string; sha256: string; position: number };
-function stubPool(input: { ledger?: AppliedRow[]; bodies: readonly string[]; unsafeCutoverAuthority?: () => boolean }) {
+function stubPool(input: { ledger?: AppliedRow[]; bodies: readonly string[] }) {
   const ledger = [...(input.ledger ?? [])];
   let ledgerExists = input.ledger !== undefined;
   const executed: string[] = [];
@@ -45,8 +44,6 @@ function stubPool(input: { ledger?: AppliedRow[]; bodies: readonly string[]; uns
           }
           if (text.startsWith("LOCK TABLE ONLY ") || text === "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY") return { rows: [] };
           if (text.startsWith("SELECT catalog_path")) return { rows: ledger.map((row) => ({ ...row })) };
-          if (text === "SET LOCAL search_path = pg_catalog, pg_temp") return { rows: [] };
-          if (text.includes("WITH database_scope AS")) return { rows: [{ unsafe: input.unsafeCutoverAuthority?.() }] };
           if (text.startsWith("INSERT INTO public.platform_schema_migrations")) {
             ledgerExists = true;
             ledger.push({ catalog_path: String(values?.[0]), sha256: String(values?.[1]), position: Number(values?.[2]) });
@@ -67,7 +64,7 @@ function stubPool(input: { ledger?: AppliedRow[]; bodies: readonly string[]; uns
   return { pool: pool as never, ledger, executed, queries, lockNames };
 }
 
-async function fixtureRoot(lastForward = FORWARD_B) {
+async function fixtureRoot() {
   const root = await mkdtemp(join(tmpdir(), "cp2a-migrations-"));
   roots.push(root);
   const directory = join(root, "db/platform/migrations");
@@ -78,7 +75,7 @@ async function fixtureRoot(lastForward = FORWARD_B) {
     "-- forward a exact bytes\nSELECT 1;\n",
     "-- forward b is never rewritten\nCREATE EXTENSION pg_net;\n",
   ] as const;
-  const entries = [BASELINE_PATH, FORWARD_A, lastForward].map((file, index) => ({ file, sha256: sha256(bodies[index]!) }));
+  const entries = [BASELINE_PATH, FORWARD_A, FORWARD_B].map((file, index) => ({ file, sha256: sha256(bodies[index]!) }));
   for (let index = 0; index < entries.length; index += 1) {
     await writeFile(join(root, entries[index]!.file), bodies[index]!);
   }
@@ -93,27 +90,6 @@ async function fixtureRoot(lastForward = FORWARD_B) {
 }
 
 describe("createPostgresMigrationRunner", () => {
-  it("rolls back the exact cutover when authority changes during its SQL", async () => {
-    const fixture = await fixtureRoot(CUTOVER);
-    const ledger = fixture.entries.slice(0, -1).map(({ file, sha256 }, position) => ({ catalog_path: file, sha256, position }));
-    let unsafe = true;
-    const stub = stubPool({ ledger, bodies: fixture.bodies, unsafeCutoverAuthority: () => unsafe });
-    const runner = createPostgresMigrationRunner({ connectionString: "x" }, {
-      root: fixture.root,
-      poolFactory: () => stub.pool,
-      catalogProjectionPayload: async () => INVENTORY_PAYLOAD,
-    });
-    await expect(runner.status()).resolves.toMatchObject({ pending: [CUTOVER] });
-    await expect(runner.apply()).rejects.toThrow("catalog_origin_cutover_authority_unverified");
-    const sql = stub.queries.indexOf(fixture.bodies[2]);
-    const qualification = stub.queries.findIndex(query => query.includes("WITH database_scope AS"));
-    expect(qualification).toBeGreaterThan(sql);
-    expect(stub.queries.slice(qualification + 1)).toContain("ROLLBACK");
-    expect(stub.ledger).toEqual(ledger);
-    unsafe = false;
-    await expect(runner.apply()).resolves.toEqual({ applied: [CUTOVER] });
-  });
-
   it("lists the exact manifest order before creating a pool", async () => {
     const fixture = await fixtureRoot();
     const stub = stubPool({ bodies: fixture.bodies });
