@@ -296,7 +296,7 @@ describe("receipt rerun workflow controls", () => {
     expect(value.match(/github\.event\.comment\.body/gu)).toHaveLength(1);
     expect(value).not.toMatch(/secrets\.|pull_request\.head|issue\.title|github\.head_ref|upload-artifact|download-artifact|npm |write-all/u);
     const actions = [...value.matchAll(/uses: ([^@\n]+)@([^\s#]+)/gu)].map((match) => [match[1], match[2]]);
-    expect(actions).toEqual([["actions/checkout", "3d3c42e5aac5ba805825da76410c181273ba90b1"], ["actions/setup-node", "249970729cb0ef3589644e2896645e5dc5ba9c38"]]);
+    expect(actions).toEqual([["actions/checkout", "3d3c42e5aac5ba805825da76410c181273ba90b1"], ["actions/setup-node", "949feb2413d6458794dcd2491c4babbbce0c15c1"]]);
     expect(value).toContain("          ref: ${{ github.sha }}\n          persist-credentials: false\n          sparse-checkout: scripts/ci-receipt-rerun.mjs\n");
     const runs = [...value.matchAll(/^ *(?:- )?run: (.*)$/gmu)].map((match) => match[1]);
     expect(runs).toEqual(["node scripts/ci-receipt-rerun.mjs"]);
@@ -322,7 +322,7 @@ describe("receipt rerun workflow controls", () => {
     ["persist-credentials: false", "persist-credentials: true"],
     ["run: node scripts/ci-receipt-rerun.mjs", "run: echo '${{ github.event.comment.body }}' && node scripts/ci-receipt-rerun.mjs"],
     ["run: node scripts/ci-receipt-rerun.mjs", "run: gh run rerun --failed"],
-    ["actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38", "actions/setup-node@v6"],
+    ["actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1", "actions/setup-node@v7"],
   ])("refuses an unsafe substitution %s", (before, after) => {
     expect(source).toContain(before);
     expect(() => assertControls(source.replace(before, after))).toThrow();

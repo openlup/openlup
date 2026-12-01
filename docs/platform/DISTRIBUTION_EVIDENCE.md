@@ -643,10 +643,10 @@ released starter, lock, packages and release revision are bound separately by
 the BOM and its qualification receipt. No independent attestation of those
 materials is claimed.
 
-The added third-party inputs are inventoried here and in the existing controls:
-`actions/attest-build-provenance` v3.2.0 at
-`96278af6caaf10aea03fd8d33a09a777ca52d62f` (the publisher's action allowlist),
-and Syft v1.38.0 at
+The 2026-11-14 provenance change pinned `actions/attest-build-provenance` v3.2.0
+at `96278af6caaf10aea03fd8d33a09a777ca52d62f`. See the
+[registry tutorial workflow](../../.github/workflows/registry-tutorial.yml)
+for the current publisher action allowlist. The scanner uses Syft v1.38.0 at
 `sha256:825cad3a952c87676a6d07e9a3bb05ac9c401d598360070e970aa46d54c1727e`
 (the CI image inventory and mirror list). Qualification uses the authenticated
 GHCR mirror through the existing bounded pull helper, without an upstream

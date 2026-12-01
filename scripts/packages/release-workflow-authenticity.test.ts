@@ -63,7 +63,7 @@ const MAIN_CHECKOUT = "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273
 /** After its gate, the target, in its own directory. */
 const TARGET_CHECKOUT = "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          ref: ${{ inputs.target_commit }}\n          path: target\n          fetch-depth: 0\n          persist-credentials: false\n";
 /** Pinned Node, with no package-manager cache, so setup-node reads and probes main's tree only. */
-const SETUP_NODE = "uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6\n        with:\n          node-version: 24.21.0\n          package-manager-cache: false\n";
+const SETUP_NODE = "uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: 24.21.0\n          package-manager-cache: false\n";
 const MAIN_ASSERT_STEP = "Assert the Node and npm contract of the dispatched main commit";
 const MAIN_ASSERT = [`        run: |\n          test "$(node -p 'process.versions.node.split(".")[0]')" = "24"\n          test "$(npm --version)" = "11.19.0"\n`, `          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).engines.node')" = "24.x"\n`, `          test "$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).packageManager')" = "npm@11.19.0"\n`].join("");
 const TARGET_ASSERT_STEP = "Assert the target's Node and npm contract";
@@ -110,7 +110,7 @@ const PLAN_RUN = '        id: plan\n        working-directory: target\n        e
 const PLAN_OUTPUT = "    outputs:\n      packages: ${{ steps.plan.outputs.packages }}\n";
 const MATRIX = "    strategy:\n      fail-fast: false\n      matrix:\n        package: ${{ fromJSON(needs.preflight.outputs.packages) }}\n";
 const APP_IDENTITY = [
-  "        id: release-identity\n        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0\n        with:\n",
+  "        id: release-identity\n        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0\n        with:\n",
   "          client-id: ${{ vars.OPENLUP_RELEASE_APP_CLIENT_ID }}\n          private-key: ${{ secrets.OPENLUP_RELEASE_APP_PRIVATE_KEY }}\n          owner: ${{ github.repository_owner }}\n",
   "          repositories: openlup\n          permission-contents: write\n          permission-administration: read\n",
 ].join("");
@@ -301,8 +301,8 @@ const DEFECTS: Defect[] = [
   { control: "id-token: write only on publish", plant: "OIDC in the release job", in: "dispatch", from: "      attestations: read\n", to: "      attestations: read\n      id-token: write\n" },
   { control: "id-token: write only on publish", plant: "publish outside npm-stage", in: "producer", from: "    environment: npm-stage\n", to: "" },
   { control: "id-token: write only on publish", plant: "default workflow permissions", in: "dispatch", from: "\npermissions: {}\n", to: "\n" },
-  { control: "SHA-pinned actions", plant: "a tag-pinned action", in: "producer", from: "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", to: "actions/upload-artifact@v7" },
-  { control: "SHA-pinned actions", plant: "a branch-pinned action", in: "dispatch", from: "actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1", to: "actions/create-github-app-token@main" },
+  { control: "SHA-pinned actions", plant: "a tag-pinned action", in: "producer", from: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", to: "actions/upload-artifact@v7" },
+  { control: "SHA-pinned actions", plant: "a branch-pinned action", in: "dispatch", from: "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc", to: "actions/create-github-app-token@main" },
   { control: "anchored tag pattern", plant: "unanchored start", in: "producer", from: '[[ "$RELEASE_TAG" =~ ^openlup-', to: '[[ "$RELEASE_TAG" =~ openlup-' },
   { control: "anchored tag pattern", plant: "unanchored end", in: "producer", from: "(0|[1-9][0-9]*)$ ]] || exit 1", to: "(0|[1-9][0-9]*) ]] || exit 1" },
   { control: "anchored tag pattern", plant: "unchecked tag at publish", in: "producer", from: `(?:0|[1-9]\\d*))$/.exec(${ENV}.RELEASE_TAG)`, to: `(?:0|[1-9]\\d*))/.exec(${ENV}.RELEASE_TAG)` },

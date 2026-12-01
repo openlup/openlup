@@ -196,7 +196,7 @@ describe("CI image mirror workflow controls", () => {
   };
   const firstPartyActions = [
     ["actions/checkout", "3d3c42e5aac5ba805825da76410c181273ba90b1"],
-    ["actions/setup-node", "249970729cb0ef3589644e2896645e5dc5ba9c38"],
+    ["actions/setup-node", "949feb2413d6458794dcd2491c4babbbce0c15c1"],
   ];
   const assertControls = (source: string) => {
     expect(source.match(/^on:\n(?: +[^\n]*\n|\n)*/mu)?.[0].trimEnd()).toBe(`on:
@@ -358,10 +358,10 @@ describe("CI image mirror workflow controls", () => {
     // No checkout at all: downloaded data is verified, never executed. Only these
     // full-SHA first-party actions may run alongside the reviewed shell program.
     expect([...writer.matchAll(/uses: ([^@\n]+)@([^\s#]+)/gu)].map((match) => [match[1], match[2]])).toEqual([
-      ["actions/download-artifact", "3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c"],
-      ["actions/attest-build-provenance", "96278af6caaf10aea03fd8d33a09a777ca52d62f"],
-      ["actions/attest-build-provenance", "96278af6caaf10aea03fd8d33a09a777ca52d62f"],
-      ["actions/upload-artifact", "043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"],
+      ["actions/download-artifact", "9000827ccba6bdab643e8b6fd33ac0654aef8333"],
+      ["actions/attest-build-provenance", "4d101475d8b20a2381f78447822ac1eab6504dd8"],
+      ["actions/attest-build-provenance", "4d101475d8b20a2381f78447822ac1eab6504dd8"],
+      ["actions/upload-artifact", "cf430e030ddbb5b0abf93d22962f4752f3646cd9"],
     ]);
     expect(writer).not.toMatch(/\b(?:npm|npx|node)\b|actions\/checkout|secrets\.|^\s*(?:shell|container|services):/mu);
     const runs = writer.match(/^ {6}(?:- | {2})run:.*\n(?: {10}[^\n]*\n|\n)*/gmu) ?? [];
@@ -371,7 +371,7 @@ describe("CI image mirror workflow controls", () => {
     // run forms; shell allowlists cannot prove that candidate code stays inert.
     // Canonical workflow keys precede jobs, so this also seals inherited env,
     // permissions, triggers and concurrency. Defaults are refused above.
-    expect(createHash("sha256").update(source.split("\njobs:\n")[0]! + writer).digest("hex")).toBe("1f4fb541901e45cf07c0b2822bb3690905b89a4aba3a6d267ee924efa3cb554e");
+    expect(createHash("sha256").update(source.split("\njobs:\n")[0]! + writer).digest("hex")).toBe("49380e4bebe09601f523530907c3840057df0f6160d57c7cc570887f2082dafd");
   };
   it("publishes only successful qualification data without executing candidate code", () => assertPublisherControls(qualification));
   it.each([
@@ -387,7 +387,7 @@ describe("CI image mirror workflow controls", () => {
   });
   it.each([
     ["permissions: {packages: write, attestations: write, id-token: write}", "permissions: {packages: write}"],
-    ["actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f", "actions/attest-build-provenance@v3.2.0"],
+    ["actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8", "actions/attest-build-provenance@v4.2.2"],
     [qualification.match(/ {6}- name: Verify the issued image and evidence attestations\n[\s\S]*?(?= {6}- name: Retain the final image publication receipt)/u)![0], ""],
     ["gh attestation verify ", "echo unverified "],
     ["needs: exact-set-qualification", "needs: registry-tutorial"],
@@ -396,7 +396,7 @@ describe("CI image mirror workflow controls", () => {
     ["permissions: {packages: write, attestations: write, id-token: write}", "permissions: write-all"],
     ["permissions: {packages: write, attestations: write, id-token: write}", "permissions:\n      packages: write"],
     ["permissions: {packages: write, attestations: write, id-token: write}", "permissions: {packages: write, contents: read}"],
-    ["actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c", "actions/download-artifact@v8"],
+    ["actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333", "actions/download-artifact@v8"],
     ["actions/download-artifact@", "attacker/download-artifact@"],
     ["    steps:\n", '    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with: {ref: "${{ github.event.pull_request.head.sha }}"}\n'],
     ["run: |", "run: npm ci"], ["run: |", "run: npx candidate"], ["run: |", "run: node candidate.mjs"],
@@ -616,7 +616,7 @@ describe("complete public CI", () => {
     expect(prep).toContain("          fetch-depth: 0\n");
     expect(prep).toContain("          cache: npm\n");
     expect(prep).toContain("        env:\n          OPENLUP_VITEST_EXCLUDE_FILE: ${{ github.workspace }}/.context/scratch/ci-test-exclude.txt");
-    expect(prep).toContain("uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a");
+    expect(prep).toContain("uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9");
     expect(prep).toContain("name: test-prep\n");
     const planStep = prep.split(/(?=^ {6}- )/mu).find(step => /run: node scripts\/ci-vitest-shard\.mjs/u.test(step));
     expect(planStep).toContain("        env:\n          OPENLUP_VITEST_EXCLUDE_FILE: ${{ github.workspace }}/.context/scratch/ci-test-exclude.txt");
@@ -631,7 +631,7 @@ describe("complete public CI", () => {
     expect(shard).toContain("    runs-on: ubuntu-latest\n    timeout-minutes: 35\n");
     expect(shard).toContain("          fetch-depth: 0\n");
     expect(shard).toContain("          cache: npm\n");
-    expect(shard).toContain("uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c");
+    expect(shard).toContain("uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333");
     expect(shard).toContain("name: test-prep\n");
     const scopedStep = shard.split(/(?=^ {6}- )/mu).find(step => /run: node scripts\/ci-vitest-shard\.mjs/u.test(step));
     expect(scopedStep).toContain("        env:\n          OPENLUP_VITEST_EXCLUDE_FILE: ${{ github.workspace }}/.context/scratch/ci-test-exclude.txt");
@@ -728,12 +728,12 @@ describe("complete public CI", () => {
     expect(browser).toContain("run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false");
     const upload = pack.split("      - name: Share verified candidate packages\n")[1]!;
     expect(upload).toContain("if: needs.scope-gate.outputs.run_install_pack != 'false'");
-    expect(upload).toContain("uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a");
+    expect(upload).toContain("uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9");
     expect(upload).toContain("name: install-packages\n");
     expect(upload).toContain("path: |\n            ${{ runner.temp }}/package-gates/packages-manifest.json\n            ${{ runner.temp }}/package-gates/*.tgz\n");
     expect(upload).toContain("if-no-files-found: error\n          retention-days: 1");
     for (const consumer of [packages, browser, matrix]) {
-      expect(consumer).toContain("uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c");
+      expect(consumer).toContain("uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333");
       expect(consumer).toContain("name: install-packages\n          path: ${{ runner.temp }}/package-gates");
       expect(consumer).not.toContain("upload-artifact");
     }
@@ -793,7 +793,7 @@ describe("complete public CI", () => {
       const job = workflowJob(name);
       expect(job).toContain(`    runs-on: ubuntu-latest\n    timeout-minutes: ${timeoutMinutes}\n`);
       expect(job).toContain("      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n");
-      expect(job).toContain("      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6\n        with:\n          node-version: 24.21.0\n          cache: npm\n");
+      expect(job).toContain("      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: 24.21.0\n          cache: npm\n");
       const unconditionalPrGroup = job.replace(/^ {8}if: (?:needs\.scope-gate\.outputs\.run_install_pack != 'false'|needs\.install-pack\.outputs\.run_reference_build != 'false' \|\| needs\.install-pack\.outputs\.run_package_gates != 'false'|needs\.install-pack\.outputs\.run_(?:reference_build|package_gates) != 'false'|always\(\) && steps\.postgres\.outcome != 'skipped')\n/gmu, "");
       expect(unconditionalPrGroup).not.toMatch(/^ {6}(?:- | {2})if:|^ {10}ref:|continue-on-error/mu);
       expect(job.indexOf("      - name: Assert Node and npm contract\n")).toBeGreaterThan(0);
