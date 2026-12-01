@@ -162,11 +162,14 @@ test('an extracted application outside any node_modules runs ./lifecycle ownersh
     { owned: string[]; managed: string[]; sourceMappings?: Record<string, string> };
   const target = await mkdtemp(join(tmpdir(), 'starter-pre-install-'));
   try {
+    const owned = new Set(ownership.owned);
     for (const file of [...ownership.owned, ...ownership.managed]) {
-      await mkdir(dirname(join(target, file)), { recursive: true });
       // A source checkout keeps some files under their template name; an extracted application has the file itself.
       const mapped = ownership.sourceMappings?.[file];
       const source = mapped !== undefined && readSource(resolve(root, file)) === undefined ? mapped : file;
+      // Optional owned files added in a later starter release (for example owned/storefront-proof.json) may be absent on upgraded apps.
+      if (owned.has(file) && readSource(resolve(root, source)) === undefined) continue;
+      await mkdir(dirname(join(target, file)), { recursive: true });
       await copyFile(resolve(root, source), join(target, file));
     }
     for (const command of ['ownership', 'refusals']) {
