@@ -1,0 +1,496 @@
+import assert from 'node:assert/strict';
+import { createHmac, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { connect, createServer } from 'node:net';
+import { test } from 'node:test';
+import { MAX_WEBHOOK_BODY_BYTES } from '@openlup/platform/http';
+import { makeTaxQuoteRequest } from '@openlup/platform/tax';
+import { buildContentSecurityPolicy, createApplication } from '../host/server.ts';
+import { pendingBindings, type ApplicationBindings } from '../host/bindings.ts';
+import { admitHost, createOriginPolicy } from '../host/origin-policy.ts';
+import { createCardPaymentIntentClient, type VerifiedTestProvider } from '../host/provider-transport.ts';
+import { createDeterministicUsTaxClient, createUsTaxLifecycleBridge } from '../host/us-exclusive-tax.ts';
+import {
+  createTaxTransactionWebhookProcessor,
+  recordPendingTaxTransaction,
+  type TaxTransactionRecord,
+} from '../host/tax-transactions.ts';
+import { cardOnlyPaymentElementOptions } from '../client/pages/checkout.ts';
+import { visiblePurchase } from '../client/purchase.ts';
+import { configurations } from '../owned/store.config.ts';
+import type { StoreConfig } from '../shared/config.ts';
+
+async function loopbackPort(): Promise<number> {
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const port = (probe.address() as { port: number }).port;
+  await new Promise<void>(done => probe.close(() => done()));
+  return port;
+}
+
+function rawHttp(
+  port: number,
+  method: string,
+  path: string,
+  headers: readonly string[],
+  bodyText = '{}',
+): Promise<{ status: number; headers: Record<string, string>; body: unknown }> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(port, '127.0.0.1');
+    const bodyBuf = Buffer.from(bodyText, 'utf8');
+    let raw = '';
+    socket.setTimeout(10_000, () => socket.destroy(new Error('HTTP timeout')));
+    socket.on('error', reject);
+    socket.on('data', chunk => { raw += String(chunk); });
+    socket.on('end', () => {
+      try {
+        const split = raw.indexOf('\r\n\r\n');
+        const head = raw.slice(0, split).split('\r\n');
+        const status = Number(head[0]?.split(' ')[1]);
+        const responseHeaders: Record<string, string> = {};
+        for (const line of head.slice(1)) {
+          const idx = line.indexOf(':');
+          if (idx > 0) responseHeaders[line.slice(0, idx).trim().toLowerCase()] = line.slice(idx + 1).trim();
+        }
+        const payloadText = raw.slice(split + 4);
+        resolve({ status, headers: responseHeaders, body: payloadText ? JSON.parse(payloadText) : null });
+      } catch (error) {
+        reject(error);
+      }
+    });
+    socket.on('connect', () => {
+      const requestHead = `${method} ${path} HTTP/1.1\r\n${headers.join('\r\n')}\r\nConnection: close\r\nContent-Length: ${bodyBuf.byteLength}\r\n\r\n`;
+      socket.write(requestHead);
+      socket.end(bodyBuf);
+    });
+  });
+}
+
+function makeUsConfig(): StoreConfig {
+  const base = structuredClone(configurations.supplements!);
+  return {
+    ...base,
+    id: 'supplements-us',
+    market: { ...base.market, country: 'US', currency: 'USD', timezone: 'America/New_York' },
+    offer: {
+      ...base.offer,
+      shippingMinor: 500,
+      freeShippingFromMinor: 10_000,
+      products: base.offer.products.map(product => ({
+        ...product,
+        unitPrice: { amountMinor: product.unitPrice.amountMinor, currency: 'USD' },
+      })),
+    },
+    purchase: {
+      ...base.purchase,
+      tax: { vatRateBps: 0, category: 'standard', legalBasis: 'US destination sales tax' },
+      taxBasis: 'tax_exclusive',
+      taxExclusive: {
+        installationRef: 'starter-demo:supplements-us',
+        accountRef: 'acct_test_us_demo',
+        mode: 'test',
+        channelKey: 'card_gateway',
+        providerKey: 'card_gateway',
+        paymentAccountRef: 'acct_test_us_demo',
+        market: 'US',
+        shipFromRef: 'origin-us-ny',
+        policyRevision: 'us-policy-v1',
+        classMapRevision: 'us-class-map-v1',
+        defaultTaxClassKey: 'standard',
+        shippingTaxClassKey: 'shipping',
+        carrierRef: 'carrier-us',
+        serviceRef: 'ground',
+        registeredSubdivisions: ['NY', 'CA'],
+        origin: {
+          line1: '100 Warehouse Way',
+          city: 'Albany',
+          postalCode: '12207',
+          countryCode: 'US',
+          subdivisionCode: 'NY',
+        },
+      },
+    },
+  };
+}
+
+test('admitHost enforces single Host header before webhook routing', () => {
+  const config = structuredClone(configurations.supplements!);
+  const policy = createOriginPolicy(config, 4319);
+  assert.deepEqual(admitHost(policy, ['Host', '127.0.0.1:4319']), { ok: true, origin: 'http://127.0.0.1:4319' });
+  assert.deepEqual(admitHost(policy, ['Host', 'evil.example']), { ok: false, code: 'starter_local_host_required' });
+  assert.deepEqual(admitHost(policy, ['Host', '127.0.0.1:4319', 'Host', '127.0.0.1:4319']), { ok: false, code: 'starter_local_host_required' });
+  assert.deepEqual(admitHost(policy, []), { ok: false, code: 'starter_local_host_required' });
+});
+
+test('pre-admitRequest payment webhook routing enforces host, method, raw body cap, signature, and keeps other routes closed', async () => {
+  const port = await loopbackPort();
+  const host = `127.0.0.1:${port}`;
+  const secret = 'whsec_test_signing_key';
+  const receivedBodies: string[] = [];
+
+  const sign = (rawBody: string, stampSec = Math.floor(Date.now() / 1000)) => {
+    const digest = createHmac('sha256', secret).update(`${stampSec}.${rawBody}`).digest('hex');
+    return `t=${stampSec},v1=${digest}`;
+  };
+
+  const webhookPath = '/api/webhooks/card_gateway';
+  const bindings: ApplicationBindings = {
+    ...pendingBindings(),
+    paymentWebhook: {
+      path: webhookPath,
+      async receive({ rawBody, headers }) {
+        const header = headers['x-webhook-signature'];
+        if (typeof header !== 'string') {
+          return { status: 400, data: { error: 'Invalid provider webhook signature' } };
+        }
+        const match = /^t=(\d+),v1=([a-f0-9]{64})$/.exec(header);
+        if (!match) return { status: 400, data: { error: 'Invalid provider webhook signature' } };
+        const stamp = Number(match[1]);
+        if (Math.abs(Math.floor(Date.now() / 1000) - stamp) > 300) {
+          return { status: 400, data: { error: 'Stale provider webhook signature' } };
+        }
+        const text = rawBody.toString('utf8');
+        const expected = createHmac('sha256', secret).update(`${stamp}.${text}`).digest('hex');
+        if (expected !== match[2]) {
+          return { status: 400, data: { error: 'Invalid provider webhook signature' } };
+        }
+        receivedBodies.push(text);
+        return { status: 200, data: { acknowledged: true, bytes: rawBody.byteLength } };
+      },
+    },
+  };
+
+  const server = createApplication(bindings, structuredClone(configurations.supplements!), port);
+  server.listen(port, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    // 1. Bad Host header fails closed with 403 starter_local_host_required.
+    assert.deepEqual(
+      (await rawHttp(port, 'POST', webhookPath, ['Host: evil.example', 'Content-Type: application/json'])).status,
+      403,
+    );
+    assert.deepEqual(
+      (await rawHttp(port, 'POST', webhookPath, [`Host: ${host}`, `Host: ${host}`])).body,
+      { ok: false, code: 'starter_local_host_required' },
+    );
+
+    // 2. GET to webhook path fails with 405 method_not_allowed.
+    const getResp = await rawHttp(port, 'GET', webhookPath, [`Host: ${host}`], '');
+    assert.equal(getResp.status, 405);
+    assert.deepEqual(getResp.body, { ok: false, code: 'method_not_allowed' });
+
+    // 3. Missing / invalid / stale signatures fail closed with 400.
+    const payload = JSON.stringify({ id: 'evt_1', type: 'payment.succeeded', space: 'exact   raw' });
+    assert.equal((await rawHttp(port, 'POST', webhookPath, [`Host: ${host}`, 'Content-Type: application/json'], payload)).status, 400);
+    assert.equal((await rawHttp(port, 'POST', webhookPath, [`Host: ${host}`, `X-Webhook-Signature: t=${Math.floor(Date.now() / 1000)},v1=${'0'.repeat(64)}`], payload)).status, 400);
+    const staleSig = sign(payload, Math.floor(Date.now() / 1000) - 600);
+    assert.equal((await rawHttp(port, 'POST', webhookPath, [`Host: ${host}`, `X-Webhook-Signature: ${staleSig}`], payload)).status, 400);
+
+    // 4. Valid signed POST succeeds with 200 WITHOUT Origin or X-Starter-Request headers, preserving exact raw bytes.
+    const validSig = sign(payload);
+    const okResp = await rawHttp(port, 'POST', webhookPath, [`Host: ${host}`, 'Content-Type: application/json', `X-Webhook-Signature: ${validSig}`], payload);
+    assert.equal(okResp.status, 200);
+    assert.deepEqual(okResp.body, { acknowledged: true, bytes: Buffer.byteLength(payload, 'utf8') });
+    assert.deepEqual(receivedBodies, [payload]);
+
+    // 5. Large valid webhook (> 64 KiB action limit, < 1 MiB webhook cap) succeeds cleanly!
+    const largePayload = JSON.stringify({ id: 'evt_large', padding: 'x'.repeat(80_000) });
+    const largeResp = await rawHttp(port, 'POST', webhookPath, [`Host: ${host}`, `X-Webhook-Signature: ${sign(largePayload)}`], largePayload);
+    assert.equal(largeResp.status, 200);
+
+    // 6. Oversized body (> MAX_WEBHOOK_BODY_BYTES = 1 MiB) fails with 413 webhook_body_too_large.
+    const oversized = 'a'.repeat(MAX_WEBHOOK_BODY_BYTES + 128);
+    const overResp = await rawHttp(port, 'POST', webhookPath, [`Host: ${host}`, 'Content-Type: application/json'], oversized);
+    assert.equal(overResp.status, 413);
+    assert.deepEqual(overResp.body, { ok: false, code: 'webhook_body_too_large' });
+
+    // 7. Zero admitRequest bypass on any other POST path (actions or unregistered webhook path).
+    const otherAction = await rawHttp(port, 'POST', '/api/actions/application.status', [`Host: ${host}`, 'Content-Type: application/json']);
+    assert.equal(otherAction.status, 403);
+    assert.deepEqual(otherAction.body, { ok: false, code: 'starter_same_origin_required' });
+    const otherWebhook = await rawHttp(port, 'POST', '/api/webhooks/other', [`Host: ${host}`, 'Content-Type: application/json']);
+    assert.equal(otherWebhook.status, 403);
+    assert.deepEqual(otherWebhook.body, { ok: false, code: 'starter_same_origin_required' });
+  } finally {
+    server.close();
+    server.closeIdleConnections();
+  }
+});
+
+test('CSP header keeps strict sandbox defaults when payment rail is inactive and adds Payment Element directives when active', async () => {
+  const strict = buildContentSecurityPolicy();
+  assert.equal(
+    strict,
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  );
+  assert.equal(strict.includes('frame-src'), false);
+
+  const activeDirectives = {
+    scriptSrc: ['https://js.gateway.example'],
+    frameSrc: ['https://js.gateway.example', 'https://hooks.gateway.example'],
+    connectSrc: ['https://api.gateway.example', 'https://telemetry.gateway.example'],
+    imgSrc: ['https://*.gateway.example'],
+  };
+  const active = buildContentSecurityPolicy(activeDirectives);
+  assert.match(active, /script-src 'self' https:\/\/js\.gateway\.example/);
+  assert.match(active, /frame-src https:\/\/js\.gateway\.example https:\/\/hooks\.gateway\.example/);
+  assert.match(active, /connect-src 'self' https:\/\/api\.gateway\.example https:\/\/telemetry\.gateway\.example/);
+  assert.match(active, /img-src 'self' https:\/\/\*\.gateway\.example/);
+  assert.match(active, /frame-ancestors 'none'; base-uri 'none'; form-action 'self'$/);
+
+  const port = await loopbackPort();
+  const server = createApplication({ ...pendingBindings(), paymentCsp: activeDirectives }, structuredClone(configurations.supplements!), port);
+  server.listen(port, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const resp = await rawHttp(port, 'GET', '/api/config', [`Host: 127.0.0.1:${port}`], '');
+    assert.equal(resp.status, 200);
+    assert.equal(resp.headers['content-security-policy'], active);
+  } finally {
+    server.close();
+    server.closeIdleConnections();
+  }
+});
+
+test('createCardPaymentIntentClient pins card-only payment_method_types and automatic capture_method', async () => {
+  const calls: Array<{ params: Record<string, unknown>; options: { idempotencyKey: string } }> = [];
+  const fakeProvider = {
+    scope: { accountRef: 'acct_test_card', mode: 'test' as const },
+    card: {
+      async create(params: Record<string, unknown>, options: { idempotencyKey: string }) {
+        calls.push({ params, options });
+        return {
+          id: 'pi_test_1',
+          status: 'requires_payment_method',
+          amount: params.amount,
+          amount_received: 0,
+          currency: params.currency,
+          client_secret: 'pi_test_1_secret_transient',
+          customer: null,
+          payment_method: null,
+          latest_charge: null,
+          next_action: null,
+        };
+      },
+      async retrieve() { throw new Error('unused'); },
+      async cancel() { throw new Error('unused'); },
+      async customer() { throw new Error('unused'); },
+    },
+  } as unknown as VerifiedTestProvider;
+
+  const client = createCardPaymentIntentClient(fakeProvider);
+  const created = await client.createPaymentIntent(
+    { amount: 4719, currency: 'usd', metadata: { orderRef: 'ord-1' } },
+    { idempotencyKey: 'idem-card-1' },
+  );
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.params.payment_method_types, ['card']);
+  assert.equal(calls[0]!.params.capture_method, 'automatic');
+  assert.equal('automatic_payment_methods' in calls[0]!.params, false);
+  assert.equal(created.client_secret, 'pi_test_1_secret_transient');
+});
+
+test('cardOnlyPaymentElementOptions restricts to card-only and visiblePurchase strips transient paymentHandoff', () => {
+  assert.deepEqual(cardOnlyPaymentElementOptions, {
+    paymentMethodOrder: ['card'],
+    wallets: { applePay: 'never', googlePay: 'never' },
+  });
+  const sanitized = visiblePurchase({
+    orderRef: 'ord-1',
+    status: 'pending_payment',
+    token: 'rcv_secret',
+    paymentHandoff: { kind: 'client-confirmed', clientSecret: 'pi_secret_never_render' },
+  }) as Record<string, unknown>;
+  assert.equal(sanitized.orderRef, 'ord-1');
+  assert.equal('token' in sanitized, false);
+  assert.equal('paymentHandoff' in sanitized, false);
+});
+
+test('tax transaction lifecycle: pending -> idempotent commit -> partial refund no-op -> idempotent full refund reversal; subscriptions untouched', async () => {
+  const fixedNow = new Date('2026-12-01T15:00:00.000Z');
+  const config = makeUsConfig();
+  const taxClient = createDeterministicUsTaxClient(
+    { accountRef: config.purchase.taxExclusive!.accountRef, mode: 'test' },
+    { NY: 888, CA: 725 },
+    () => fixedNow,
+  );
+  const bridge = createUsTaxLifecycleBridge({ config, client: taxClient, now: () => fixedNow });
+  const quoteReq = makeTaxQuoteRequest(`quote-${randomUUID()}`, {
+    scope: bridge.marketPack.scope,
+    market: 'US',
+    currency: 'USD',
+    purpose: 'final',
+    taxDate: '2026-12-01T14:55:00.000Z',
+    shipFromRef: config.purchase.taxExclusive!.shipFromRef,
+    policyRevision: config.purchase.taxExclusive!.policyRevision,
+    classMapRevision: config.purchase.taxExclusive!.classMapRevision,
+    destination: {
+      snapshotRef: randomUUID(),
+      digest: 'a'.repeat(64),
+      policyRevision: config.purchase.taxExclusive!.policyRevision,
+      address: { line1: '1 Market St', city: 'San Francisco', postalCode: '94105', countryCode: 'US', subdivisionCode: 'CA' },
+    },
+    money: {
+      amountBasis: 'exclusive',
+      sources: [{ lineKey: 'line-1', sourceOrdinal: 1, quantity: 1, unitBasisMinor: 3900 }],
+      delivery: [{ bucketKey: 'shipping-1', deliveryKind: 'shipping', amountMinor: 500 }],
+      adjustments: [],
+      fees: [],
+    },
+    lines: [{ lineKey: 'line-1', sku: 'ASTER-DAWN-60', mode: 'one_time', taxClass: 'standard', assignmentRef: 'assign:sku:ASTER-DAWN-60' }],
+    delivery: [{
+      bucketKey: 'shipping-1',
+      carrierRef: 'carrier-us',
+      serviceRef: 'ground',
+      cost: { ref: 'cost:ground', currency: 'USD', amountMinor: 500 },
+      separatelyStated: true,
+      taxClass: 'shipping',
+      assignmentRef: 'assign:shipping:ground',
+    }],
+    required: [
+      { target: { kind: 'line', key: 'line-1' }, jurisdiction: 'US-CA', taxKind: 'sales_tax', level: 'state', sourcing: 'destination' },
+      { target: { kind: 'delivery', key: 'shipping-1' }, jurisdiction: 'US-CA', taxKind: 'sales_tax', level: 'state', sourcing: 'destination' },
+    ],
+    coverage: {
+      schemaVersion: 1,
+      accountRef: config.purchase.taxExclusive!.accountRef,
+      revision: 'us-ny-ca-v1',
+      declarations: [{
+        jurisdiction: 'US-CA',
+        taxKind: 'sales_tax',
+        status: 'registered',
+        effective: { from: '2020-01-01T00:00:00.000Z' },
+        actorRef: 'starter-installer',
+        recordedAt: '2026-12-01T14:00:00.000Z',
+      }],
+    },
+  });
+  const quoted = await bridge.taxAdapter.quote(quoteReq);
+  assert.equal(quoted.kind, 'final');
+
+  const orderId = randomUUID();
+  const subOrderId = randomUUID();
+  const taxCalcUuid = randomUUID();
+  const txRows = new Map<string, TaxTransactionRecord>();
+
+  const mockDb = {
+    async query(sql: string, params?: unknown[]) {
+      if (sql.includes('tax_transaction_record_pending')) {
+        const oid = String(params?.[0]);
+        const calcId = params?.[1] ? String(params[1]) : null;
+        const existing = txRows.get(oid);
+        if (existing) return { rows: [{ row: { ...existing, replayed: true } }] };
+        const created: TaxTransactionRecord = {
+          id: randomUUID(), orderId: oid, taxCalculationId: calcId, status: 'pending',
+          providerTransactionRef: null, providerReversalRef: null, committedAt: null, reversedAt: null, replayed: false,
+        };
+        txRows.set(oid, created);
+        return { rows: [{ row: created }] };
+      }
+      if (sql.includes('tax_transaction_read')) {
+        const oid = String(params?.[0]);
+        return { rows: [{ row: txRows.get(oid) ?? null }] };
+      }
+      if (sql.includes('tax_transaction_commit')) {
+        const oid = String(params?.[0]);
+        const ref = String(params?.[1]);
+        const at = String(params?.[2]);
+        const calcId = params?.[3] ? String(params[3]) : null;
+        const existing = txRows.get(oid);
+        const updated: TaxTransactionRecord = {
+          id: existing?.id ?? randomUUID(), orderId: oid, taxCalculationId: existing?.taxCalculationId ?? calcId,
+          status: 'committed', providerTransactionRef: ref, providerReversalRef: null, committedAt: at, reversedAt: null, replayed: false,
+        };
+        txRows.set(oid, updated);
+        return { rows: [{ row: updated }] };
+      }
+      if (sql.includes('tax_transaction_reverse')) {
+        const oid = String(params?.[0]);
+        const ref = String(params?.[1]);
+        const at = String(params?.[2]);
+        const existing = txRows.get(oid)!;
+        const updated: TaxTransactionRecord = {
+          ...existing, status: 'reversed', providerReversalRef: ref, reversedAt: at, replayed: false,
+        };
+        txRows.set(oid, updated);
+        return { rows: [{ row: updated }] };
+      }
+      if (sql.includes('FROM public.commerce_orders')) {
+        const oid = String(params?.[0]);
+        if (oid === orderId) {
+          return {
+            rows: [{
+              id: orderId, status: 'paid', currency_code: 'USD', total_amount_minor: quoted.money.payableMinor,
+              tax_calculation_id: taxCalcUuid, subscription_cycle_id: null,
+              metadata: { quoteSnapshot: { quote: { context: { mode: 'one_time', taxEvidenceDigest: quoted.evidenceDigest } } } },
+            }],
+          };
+        }
+        if (oid === subOrderId) {
+          return {
+            rows: [{
+              id: subOrderId, status: 'paid', currency_code: 'USD', total_amount_minor: quoted.money.payableMinor,
+              tax_calculation_id: taxCalcUuid, subscription_cycle_id: randomUUID(),
+              metadata: { quoteSnapshot: { quote: { context: { mode: 'subscription', taxEvidenceDigest: quoted.evidenceDigest } } } },
+            }],
+          };
+        }
+        return { rows: [] };
+      }
+      throw new Error(`Unexpected SQL: ${sql}`);
+    },
+  };
+
+  // 1. Record pending on checkout.create
+  const pending = await recordPendingTaxTransaction(mockDb, orderId, taxCalcUuid);
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.taxCalculationId, taxCalcUuid);
+
+  const processor = createTaxTransactionWebhookProcessor({ db: mockDb, taxLifecycle: bridge, now: () => fixedNow });
+
+  // 2. First payment.succeeded commits ONCE
+  const committed = await processor.onPaymentSucceeded({
+    orderId, captureEvidenceRef: 'capture:evt_1', occurredAt: fixedNow.toISOString(),
+  });
+  assert.equal(committed.action, 'committed');
+  assert.equal(txRows.get(orderId)?.status, 'committed');
+  assert.ok(txRows.get(orderId)?.providerTransactionRef);
+  assert.equal(taxClient.stats().commits, 1);
+
+  // 3. Replayed payment.succeeded NEVER calls taxAdapter.commit again
+  const replayedCommit = await processor.onPaymentSucceeded({
+    orderId, captureEvidenceRef: 'capture:evt_1', occurredAt: fixedNow.toISOString(),
+  });
+  assert.equal(replayedCommit.action, 'already_committed');
+  assert.equal(taxClient.stats().commits, 1);
+
+  // 4. Partial refund is a strict NO-OP
+  const partial = await processor.onPaymentRefunded({
+    orderId, refundKind: 'partial', operationId: 'ch_1_partial', refundEvidenceRef: 'refund:ch_1_partial', occurredAt: fixedNow.toISOString(),
+  });
+  assert.equal(partial.action, 'skipped_partial_refund');
+  assert.equal(txRows.get(orderId)?.status, 'committed');
+  assert.equal(taxClient.stats().reversals, 0);
+
+  // 5. Full refund calls taxAdapter.reverse EXACTLY ONCE
+  const reversed = await processor.onPaymentRefunded({
+    orderId, refundKind: 'full', operationId: 'ch_1_full', refundEvidenceRef: 'refund:ch_1_full', occurredAt: fixedNow.toISOString(),
+  });
+  assert.equal(reversed.action, 'reversed');
+  assert.equal(txRows.get(orderId)?.status, 'reversed');
+  assert.ok(txRows.get(orderId)?.providerReversalRef);
+  assert.equal(taxClient.stats().reversals, 1);
+
+  // 6. Replayed full refund NEVER calls taxAdapter.reverse again
+  const replayedReverse = await processor.onPaymentRefunded({
+    orderId, refundKind: 'full', operationId: 'ch_1_full', refundEvidenceRef: 'refund:ch_1_full', occurredAt: fixedNow.toISOString(),
+  });
+  assert.equal(replayedReverse.action, 'already_reversed');
+  assert.equal(taxClient.stats().reversals, 1);
+
+  // 7. Subscription order is untouched on both capture and full refund
+  assert.equal((await processor.onPaymentSucceeded({ orderId: subOrderId, captureEvidenceRef: 'capture:sub', occurredAt: fixedNow.toISOString() })).action, 'skipped_ineligible_order');
+  assert.equal((await processor.onPaymentRefunded({ orderId: subOrderId, refundKind: 'full', operationId: 'ch_sub', refundEvidenceRef: 'refund:ch_sub', occurredAt: fixedNow.toISOString() })).action, 'skipped_ineligible_order');
+  assert.equal(taxClient.stats().commits, 1);
+  assert.equal(taxClient.stats().reversals, 1);
+});

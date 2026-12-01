@@ -36,7 +36,11 @@ import { createPostgresDataGateway, createPostgresRoleFreeTransactionLane, type 
 import { createPostgresCustomerOrderHistoryReadStore, createPostgresCustomerSubscriptionSnapshotPort,
   createPostgresCustomerNewsletterPreferencesPort } from '@openlup/platform/account-support';
 import { createPostgresCommerceOmsControlPlane } from '@openlup/platform/commerce/server/postgres';
-import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
+import { createPostgresProviderPaymentRail, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
+import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
+import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type PaymentElementCspDirectives, type VerifiedActor } from './bindings.ts';
+import type { UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
+import { composeWebhookWithTaxLifecycle, createTaxTransactionWebhookProcessor } from './tax-transactions.ts';
 import type { IncomingMessage } from 'node:http';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import type { OriginPolicy } from './origin-policy.ts';
@@ -128,7 +132,18 @@ export function createStarterPersonalDataRegistry(additional: readonly PersonalD
 
 /** Local demonstration only. Publication uses a private credential on the same database. */
 export async function composeNativeBindings(connectionString: string, origin: OriginPolicy, config: StoreConfig, quoteAcceptanceKeyring?: PromotionAcceptanceKeyring,
-  publicationPassword?: string, options?: { readinessJobs?: boolean; requesterKey?: (request: IncomingMessage) => string | undefined; taxAdapter?: TaxCalculationPortV1; captureDirectory?: string }): Promise<ApplicationBindings> {
+  publicationPassword?: string, options?: {
+    readinessJobs?: boolean;
+    requesterKey?: (request: IncomingMessage) => string | undefined;
+    taxAdapter?: TaxCalculationPortV1;
+    captureDirectory?: string;
+    taxLifecycle?: UsTaxLifecycleBridge;
+    channelKey?: string;
+    paymentRail?: PostgresProviderPaymentRail;
+    paymentAdapter?: PaymentAdapter;
+    paymentRailMode?: 'test' | 'live';
+    paymentCsp?: PaymentElementCspDirectives;
+  }): Promise<ApplicationBindings> {
   const requesterKey = options?.requesterKey === undefined ? requesterKeyFor : checkedRequesterKey(options.requesterKey);
   const readinessPrincipal = options?.readinessJobs === true && isRecord(config) ? catalogueWatchdogPrincipalId(config) : undefined;
   if (!isRecord(config) || !isRecord(config.inventory) || !isRecord(config.inventory.renewalProtection) || !isRecord(config.checkoutRecoveryReminders)) {
@@ -243,9 +258,32 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const personalData = createStarterPersonalDataRegistry();
   const destinationV2 = destinationV2Capabilities({ rail: 'native', installed: true, issuanceEnabled: true, privacyRegistry: personalData });
   const taxLane = createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString }, { pool });
-  const exclusiveTax = options?.taxAdapter && destinationV2.destinationAddressV2.available
-    ? { pool, lane: taxLane, privacyRegistry: personalData, taxAdapter: options.taxAdapter }
+  const effectiveTaxAdapter = options?.taxAdapter ?? options?.taxLifecycle?.taxAdapter;
+  const exclusiveTax = effectiveTaxAdapter && destinationV2.destinationAddressV2.available
+    ? {
+      pool,
+      lane: taxLane,
+      privacyRegistry: personalData,
+      taxAdapter: effectiveTaxAdapter,
+      ...(options?.taxLifecycle ? { linkCalculationId: options.taxLifecycle.linkCalculationId } : {}),
+    }
     : undefined;
+  const taxProcessor = options?.taxLifecycle
+    ? createTaxTransactionWebhookProcessor({ db: pool, taxLifecycle: options.taxLifecycle })
+    : undefined;
+  const activePaymentRail = options?.paymentRail
+    ?? (options?.paymentAdapter
+      ? createPostgresProviderPaymentRail({
+        executor: pool,
+        adapter: options.paymentAdapter,
+        mode: options.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test',
+        truth: config.purchase.sandbox,
+        resolveMethodOwner: async () => null,
+        resolveSavedMethodOwner: async () => null,
+        ...(taxProcessor ? { composeWebhook: composeWebhookWithTaxLifecycle(pool, taxProcessor) } : {}),
+      })
+      : undefined);
+  const channelKey = options?.channelKey ?? activePaymentRail?.provider ?? 'sandbox';
   const actions: ApplicationBindings['actions'] = { ...capabilities.actions, 'storefront.catalogue': storefront.action,
     ...composeE4Capabilities(pool, async context => {
       const authorization = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
@@ -253,6 +291,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     }), ...composePurchaseCapabilities(pool, contacts, undefined, recovery, {
       ...(quoteAcceptanceKeyring ? { keyring: quoteAcceptanceKeyring } : {}),
       ...(exclusiveTax ? { exclusiveTax } : {}),
+      channelKey,
+      ...(activePaymentRail ? { paymentRail: activePaymentRail } : {}),
       bindContact(session) {
         // The contact registrar owns a nested unit of the native draft transaction.
         const borrowed = { async connect() {
@@ -267,12 +307,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         return createPostgresContactClientRegistrar({ connectionString }, { pool: borrowed });
       },
     }),
-    ...composeAuthenticatedRecovery(pool), ...composeOperatorRecovery(pool, privateCapture), ...composeSubscriptionEditors(pool) };
+    ...composeAuthenticatedRecovery(pool, { channelKey }), ...composeOperatorRecovery(pool, privateCapture), ...composeSubscriptionEditors(pool) };
   Object.assign(actions, composePortalCapabilities(pool, async context => {
     const auth = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
     return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
   }, quoteAcceptanceKeyring));
-  Object.assign(actions, composeExpiredRecovery(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring, privateCapture));
+  Object.assign(actions, composeExpiredRecovery(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring, { channelKey, ...(privateCapture ? { capture: privateCapture } : {}) }));
   Object.assign(actions, composeSandboxRecoveryPayments(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring));
   actions['checkout.recoveryStart'] = async (payload, context) => {
     if (!context.actor.principalRef) return refused('customer_session_required');
@@ -402,6 +442,13 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const closeReadiness = readinessPrincipal && startCatalogueReadinessJobs(connectionString, readinessPrincipal);
   return {
     personalData,
+    ...(activePaymentRail ? {
+      paymentWebhook: {
+        path: `/api/webhooks/${activePaymentRail.provider}`,
+        receive: input => activePaymentRail.ingress.receive(input),
+      },
+    } : {}),
+    ...(options?.paymentCsp ? { paymentCsp: options.paymentCsp } : {}),
     resolveCatalogue: storefront.resolveCatalogue,
     actions,
     async authenticate(request) {

@@ -23,12 +23,21 @@ function singleHeader(rawHeaders: readonly string[], name: string): string | nul
   return values.length === 1 && values[0] && !values[0].includes(',') ? values[0] : null;
 }
 
-/** Reject duplicates before Node's normalized headers can discard a value. */
-export function admitRequest(policy: OriginPolicy, method: string, rawHeaders: readonly string[]):
+/** Validate a single admitted Host header before route dispatch (used by webhook ingress and same-origin admission). */
+export function admitHost(policy: OriginPolicy, rawHeaders: readonly string[]):
   { ok: true; origin: string } | { ok: false; code: string } {
   const host = singleHeader(rawHeaders, 'host');
   const origin = host === null ? null : policy.originFor(host);
   if (origin === null) return { ok: false, code: 'starter_local_host_required' };
+  return { ok: true, origin };
+}
+
+/** Reject duplicates before Node's normalized headers can discard a value. */
+export function admitRequest(policy: OriginPolicy, method: string, rawHeaders: readonly string[]):
+  { ok: true; origin: string } | { ok: false; code: string } {
+  const hostAdmission = admitHost(policy, rawHeaders);
+  if (!hostAdmission.ok) return hostAdmission;
+  const origin = hostAdmission.origin;
   // Duplicate/multi-valued Origin is ambiguous even on a read.
   const originCount = rawHeaders.filter((value, index) => index % 2 === 0 && value.toLowerCase() === 'origin').length;
   const suppliedOrigin = singleHeader(rawHeaders, 'origin');

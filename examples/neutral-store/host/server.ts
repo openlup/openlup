@@ -9,8 +9,9 @@ import { runtimeConnectionString } from './runtime-database.ts';
 import { isOperation, operations } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
-import { dispatchAction, pendingBindings, type ApplicationBindings } from './bindings.ts';
-import { createOriginPolicy, admitRequest } from './origin-policy.ts';
+import { dispatchAction, pendingBindings, type ApplicationBindings, type PaymentElementCspDirectives } from './bindings.ts';
+import { createOriginPolicy, admitHost, admitRequest } from './origin-policy.ts';
+import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
 
 const staticRoot = resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
 const hostOptionFlags = new Set([
@@ -42,6 +43,30 @@ const contentTypes: Record<string, string> = {
   '.png': 'image/png', '.ico': 'image/x-icon',
 };
 
+const defaultCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+export function buildContentSecurityPolicy(paymentCsp?: PaymentElementCspDirectives): string {
+  if (!paymentCsp) return defaultCsp;
+  const dedupe = (items: readonly string[] | undefined) => [...new Set((items ?? []).filter(Boolean))];
+  const script = dedupe(paymentCsp.scriptSrc);
+  const frame = dedupe(paymentCsp.frameSrc);
+  const connect = dedupe(paymentCsp.connectSrc);
+  const img = dedupe(paymentCsp.imgSrc);
+  if (!script.length && !frame.length && !connect.length && !img.length) return defaultCsp;
+  const directives = [
+    "default-src 'self'",
+    `script-src ${["'self'", ...script].join(' ')}`,
+    "style-src 'self' 'unsafe-inline'",
+    `img-src ${["'self'", ...img].join(' ')}`,
+    `connect-src ${["'self'", ...connect].join(' ')}`,
+    ...(frame.length ? [`frame-src ${frame.join(' ')}`] : []),
+    "frame-ancestors 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+  ];
+  return directives.join('; ');
+}
+
 export function createApplication(bindings: ApplicationBindings = pendingBindings(), overrideConfig?: StoreConfig, overridePort?: number) {
   const activeConfig = overrideConfig ?? config;
   if (overrideConfig) assertConfig(activeConfig);
@@ -64,7 +89,39 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   response.setHeader('X-Content-Type-Options', 'nosniff');
   response.setHeader('Referrer-Policy', 'no-referrer');
   response.setHeader('X-Frame-Options', 'DENY');
-  response.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  response.setHeader('Content-Security-Policy', buildContentSecurityPolicy(bindings.paymentCsp));
+  const hostAdmission = admitHost(activeOriginPolicy, request.rawHeaders);
+  if (!hostAdmission.ok) {
+    sendJson(response, 403, { ok: false, code: hostAdmission.code });
+    return;
+  }
+  const hostOrigin = hostAdmission.origin;
+  const parsedUrl = new URL(request.url ?? '/', hostOrigin);
+  if (parsedUrl.origin !== hostOrigin) { sendJson(response, 400, { ok: false, code: 'starter_request_invalid' }); return; }
+  if (bindings.paymentWebhook && parsedUrl.pathname === bindings.paymentWebhook.path) {
+    if (request.method !== 'POST') {
+      sendJson(response, 405, { ok: false, code: 'method_not_allowed' });
+      return;
+    }
+    let rawText: string;
+    try {
+      rawText = await readRawBody(request);
+    } catch (error) {
+      if (error instanceof WebhookBodyTooLargeError) {
+        sendJson(response, 413, { ok: false, code: 'webhook_body_too_large' });
+        return;
+      }
+      sendJson(response, 400, { ok: false, code: 'starter_request_invalid' });
+      return;
+    }
+    const result = await bindings.paymentWebhook.receive({
+      rawBody: Buffer.from(rawText, 'utf8'),
+      headers: request.headers,
+      receivedAt: new Date().toISOString(),
+    });
+    sendJson(response, result.status, result.data);
+    return;
+  }
   const admission = admitRequest(activeOriginPolicy, request.method ?? '', request.rawHeaders);
   if (!admission.ok) {
     sendJson(response, 403, { ok: false, code: admission.code });

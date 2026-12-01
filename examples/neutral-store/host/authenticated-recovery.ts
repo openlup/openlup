@@ -47,7 +47,8 @@ async function readOwned(db: PoolClient, tokenHash: string, context: ActionConte
 }
 
 /** This route authorizes/schedules only. The native retry driver owns execution. */
-export function composeAuthenticatedRecovery(pool: Pool): ApplicationBindings['actions'] {
+export function composeAuthenticatedRecovery(pool: Pool, options?: { channelKey?: string }): ApplicationBindings['actions'] {
+  const channelKey = options?.channelKey ?? 'sandbox';
   return {
     'payment.recover': async (payload, context) => {
       if (!context.actor.customerRef || !context.actor.principalRef) return refused('customer_session_required');
@@ -81,7 +82,7 @@ export function composeAuthenticatedRecovery(pool: Pool): ApplicationBindings['a
         if (row.active_token !== true || row.subscription_status !== 'active' || row.case_status !== 'open'
           || row.state !== 'waiting' || row.order_status !== 'pending_payment' || row.intent_status !== 'failed') return refused();
         if (row.health_state !== 'healthy' || !row.method_ref || !row.evidence_ref
-          || row.settlement_channel_key !== 'sandbox' || !row.authorization_ref || !row.unattended_charge_authorized_at) {
+          || row.settlement_channel_key !== channelKey || !row.authorization_ref || !row.unattended_charge_authorized_at) {
           return success('method_unavailable');
         }
         if (payload.action === 'read') return success(row.next_retry_at === null ? 'exhausted' : 'awaiting_confirmation');

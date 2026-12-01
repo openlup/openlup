@@ -1650,6 +1650,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/card-payment-webhook-tax.spec.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/catalogue-products.spec.ts",
       "class": "public-output"
     },
@@ -2043,6 +2047,10 @@
     },
     {
       "path": "examples/neutral-store/host/subscription-editors.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/tax-transactions.ts",
       "class": "public-output"
     },
     {
@@ -2483,6 +2491,10 @@
     },
     {
       "path": "examples/neutral-store/test/origin-policy.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/payment-webhook-tax.test.ts",
       "class": "public-output"
     },
     {

@@ -16,7 +16,8 @@ import { createPostgresNativeCheckoutHostPort } from '@openlup/platform/commerce
 import { createPostgresNativeCheckoutSubscriptionPort } from '@openlup/platform/subscriptions';
 import { createPostgresPurchaseReservationPort, createPostgresAbandonedCheckoutCompensationPort } from '@openlup/platform/inventory';
 import { createPostgresFulfillmentStockSyncPort, FulfillmentStockReplayConflictError } from '@openlup/platform/fulfillment';
-import { createPostgresSandboxPaymentSimulator } from '@openlup/platform/payments';
+import { createPostgresSandboxPaymentSimulator, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
+import { recordPendingTaxTransaction } from './tax-transactions.ts';
 import { ACQUISITION_TERMS_CAPABILITY, type CreateQuoteResponse } from '@openlup/platform/pricing';
 import type { ApplicationBindings, ActionContext } from './bindings.ts';
 import { checkoutOfferContext, parseCart, isRecord } from '../shared/offer.ts';
@@ -64,16 +65,16 @@ function originalSubmit(payload: Record<string, unknown>, context: ActionContext
   return { ...scope, submitDigest: checkoutDigest(['catalog.checkout-submit.v1', scope, { ...selection, email }]) };
 }
 
-async function readOwnedDraft(db: PoolClient, key: string, clientId: string | null, email: string) {
+async function readOwnedDraft(db: PoolClient, key: string, clientId: string | null, email: string, channelKey = 'sandbox') {
   return (await db.query<{
     id: string; client_id: string; status: string; total_amount_minor: number; currency_code: string;
     owned: boolean; snapshot: CreateQuoteResponse; completed: boolean; submit: unknown; fingerprint: string;
   }>(`SELECT o.id,o.client_id,o.status,o.total_amount_minor,o.currency_code,
     ($2::uuid IS NOT NULL AND c.id=$2 OR $2::uuid IS NULL AND lower(btrim(c.email))=$3) AS owned,
     o.metadata->'quoteSnapshot' AS snapshot,o.metadata->'catalogAdmissionSubmit' AS submit,r.request_fingerprint AS fingerprint,
-    EXISTS (SELECT 1 FROM public.commerce_settlement_intents i WHERE i.order_id=o.id AND i.channel_key='sandbox') AS completed
+    EXISTS (SELECT 1 FROM public.commerce_settlement_intents i WHERE i.order_id=o.id AND i.channel_key=$4) AS completed
     FROM public.commerce_order_draft_receipts r JOIN public.commerce_orders o ON o.id=r.order_id
-    LEFT JOIN public.clients c ON c.id=o.client_id WHERE r.idempotency_key=$1`, [key, clientId, email])).rows[0];
+    LEFT JOIN public.clients c ON c.id=o.client_id WHERE r.idempotency_key=$1`, [key, clientId, email, channelKey])).rows[0];
 }
 
 function legacyReviewEvidence(snapshot: CreateQuoteResponse) {
@@ -89,8 +90,10 @@ function legacyReviewEvidence(snapshot: CreateQuoteResponse) {
 }
 
 /** Existing request admission precedes each action; ownership is derived here. */
-export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactClientRegistrar, checkRateLimit: CheckoutRateLimit | undefined, recovery: PurchaseRecovery, quoteOptions: { predecessors?: AcquisitionPredecessors; keyring?: PromotionAcceptanceKeyring; renewal?: AcquisitionRenewalBinding; exclusiveTax?: UsExclusiveQuoteBindings; bindContact?(session: PoolClient): PostgresContactClientRegistrar } = {}): ApplicationBindings['actions'] {
+export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactClientRegistrar, checkRateLimit: CheckoutRateLimit | undefined, recovery: PurchaseRecovery, quoteOptions: { predecessors?: AcquisitionPredecessors; keyring?: PromotionAcceptanceKeyring; renewal?: AcquisitionRenewalBinding; exclusiveTax?: UsExclusiveQuoteBindings; channelKey?: string; paymentRail?: PostgresProviderPaymentRail; bindContact?(session: PoolClient): PostgresContactClientRegistrar } = {}): ApplicationBindings['actions'] {
   let attemptBindings: ReturnType<typeof createCheckoutAttemptBindings> | undefined;
+  const channelKey = quoteOptions.channelKey ?? quoteOptions.paymentRail?.provider ?? 'sandbox';
+  const paymentRail = quoteOptions.paymentRail;
   const predecessors = quoteOptions.predecessors ?? installedAcquisitionPredecessors();
   const renewal = quoteOptions.renewal ?? createAcquisitionRenewalBinding(db);
   const activation = createInitialPurchaseActivation(db, renewal);
@@ -190,7 +193,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     draftSession = await db.connect();
     await draftSession.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [key]);
     const boundQuotes = createNativeQuoteService(draftSession, predecessors, quoteOptions.keyring, quoteOptions.exclusiveTax);
-    const priorOrder = await readOwnedDraft(draftSession, key, context.actor.customerRef, email);
+    const priorOrder = await readOwnedDraft(draftSession, key, context.actor.customerRef, email, channelKey);
     // A late fresh create could otherwise follow a caller that has already moved on.
     if (!priorOrder && performance.now() - received > checkoutLateCreateMs) return refused('starter_checkout_request_stale');
     const heldSession = draftSession, heldKey = key;
@@ -320,6 +323,14 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       await releaseDraftSession();
       const current = await readOrder(orderId);
       if (!current || !await isInitialCheckoutOrder(db, current.id) || !['pending_payment', 'paid'].includes(current.status)) return refused('starter_checkout_not_payable');
+      const taxCalcId = isRecord(quoteSnapshot.quote.context)
+        && typeof quoteSnapshot.quote.context.taxCalculationId === 'string'
+        && uuid(quoteSnapshot.quote.context.taxCalculationId)
+        ? quoteSnapshot.quote.context.taxCalculationId
+        : null;
+      if (taxCalcId) {
+        await recordPendingTaxTransaction(db, orderId, taxCalcId);
+      }
       // Replayed registration compares the original immutable address before returning it.
       await destinations.registerOrder({ idempotencyKey: `${key}:destination`, orderId, address: shipping, now: new Date().toISOString() });
       const stock = createPostgresFulfillmentStockSyncPort(db, { sourceKey: source(context), readLocalInventoryStock: async () => [] });
@@ -340,8 +351,45 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         paymentStatus: 'created', expiresAt: new Date(new Date(current.created_at).getTime() + context.config.purchase.reservationMinutes * 60 * 1000).toISOString(), now: new Date().toISOString() });
       if (quote.mode === 'subscription') await subscriptionHost.declareProvisionalActivation({
         idempotencyKey: `${key}:declare`, orderId, cadenceDays: quote.cadenceDays!, now: new Date().toISOString() });
-      await checkoutHost.openSettlementIntent({
-        idempotencyKey: `${key}:intent`, orderId, channelKey: 'sandbox', amountMinor: quote.totalMinor, currency: quote.currency, now: new Date().toISOString() });
+      let paymentHandoff: { kind: 'client-confirmed'; clientSecret: string; attemptRef: string } | undefined;
+      if (paymentRail && current.status === 'pending_payment') {
+        const openedIntent = await paymentRail.control.createIntent({
+          idempotencyKey: `${key}:intent`,
+          targetKind: 'one_time_order',
+          orderId,
+          amountMinor: quote.totalMinor,
+          currency: quote.currency,
+          channelKey,
+          metadata: {},
+          at: new Date().toISOString(),
+        });
+        const priorAttempt = await paymentRail.readAttempt(openedIntent.id);
+        if (!priorAttempt) {
+          const { execution, attempt } = await paymentRail.execute({
+            attemptRef: `${key}:attempt`,
+            intentRef: openedIntent.id,
+            fingerprint: hash([orderId, openedIntent.id, quote.totalMinor, quote.currency]),
+            providerIdempotencyKey: `${key}:attempt`,
+            money: { amountMinor: quote.totalMinor, currency: quote.currency },
+            mode: paymentRail.mode,
+            purpose: 'initial',
+            orderMode: quote.mode === 'subscription' ? 'subscription_cycle' : 'one_time',
+            orderRef: orderId,
+            clientId: contact.clientId,
+            methodSelection: { family: 'card' },
+          });
+          if (execution.handoff?.kind === 'client-confirmed') {
+            paymentHandoff = {
+              kind: 'client-confirmed',
+              clientSecret: execution.handoff.payload as string,
+              attemptRef: attempt.paymentAttemptId,
+            };
+          }
+        }
+      } else {
+        await checkoutHost.openSettlementIntent({
+          idempotencyKey: `${key}:intent`, orderId, channelKey, amountMinor: quote.totalMinor, currency: quote.currency, now: new Date().toISOString() });
+      }
       let recoveryToken: string | undefined;
       if (created.fresh && current.status === 'pending_payment') {
         recoveryToken = generateCheckoutRecoveryToken();
@@ -356,8 +404,11 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         if (issued.refusal) return issued.refusal;
         recoveryToken = issued.token;
       }
-      return { ...success({ ...present(current), ...(recoveryToken ? { token: recoveryToken } : {}) }),
-        replayed: !created.fresh };
+      return { ...success({
+        ...present(current),
+        ...(recoveryToken ? { token: recoveryToken } : {}),
+        ...(paymentHandoff ? { paymentHandoff } : {}),
+      }), replayed: !created.fresh };
     } catch (error) {
       // Creation has no payment dispatch. Never cancel the canonical order on a
       // changed-input replay, or any error carrying uncertain/in-flight dispatch.
@@ -400,7 +451,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     }
   };
   async function continueCheckout(session: PoolClient, action: 'resume' | 'abandon', key: string, context: ActionContext) {
-    const order = await readOwnedDraft(session, key, context.actor.customerRef, '');
+    const order = await readOwnedDraft(session, key, context.actor.customerRef, '', channelKey);
     // An unknown key is answered before metering: guessing a key needs no meter, fresh creates need the budget.
     if (!order || (context.actor.customerRef && !order.owned)) return action === 'resume' ? refused('starter_checkout_not_found') : success({ abandoned: false });
     const admitted = await admitRepeat(session, context, key);
@@ -470,7 +521,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     if (inspected.tokenState !== 'active' || inspected.status !== 'pending_payment') return refused('starter_recovery_unavailable');
     const order = await authorizedOrder(payload, context);
     if (!order) return refused('starter_recovery_unavailable');
-    const recoveryGuidance = await readCheckoutGuidance(db, recovery.tokens, payload.token, order);
+    const recoveryGuidance = await readCheckoutGuidance(db, recovery.tokens, payload.token, order, channelKey);
     return success({ ...present(order), mode: inspected.mode, cadenceDays: inspected.cadenceDays,
       ...(recoveryGuidance ? { recoveryGuidance } : {}) });
   };

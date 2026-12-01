@@ -319,3 +319,89 @@ export type VerifiedTestProvider = Awaited<ReturnType<typeof openTestProvider>>;
 export function composeProviderTax(provider: VerifiedTestProvider, options: Omit<Options, 'client'>) {
   return createStripeTaxAdapter({ ...options, client: provider.tax });
 }
+
+export function composeProviderTaxClient(options: Options) {
+  return createStripeTaxAdapter(options);
+}
+
+/**
+ * Card-only PaymentIntent client over a verified provider transport.
+ * Pins `payment_method_types: ['card']` and `capture_method: 'automatic'`
+ * without enabling automatic payment methods or unconfigured wallets.
+ */
+export function createCardPaymentIntentClient(provider: VerifiedTestProvider) {
+  return {
+    ownAccountRef: provider.scope.accountRef,
+    async createPaymentIntent(
+      input: {
+        amount: number;
+        currency: string;
+        customer?: string;
+        paymentMethod?: string;
+        offSession?: boolean;
+        setupFutureUsage?: 'off_session';
+        metadata: Record<string, string>;
+      },
+      options: { idempotencyKey: string },
+    ) {
+      const intent = await provider.card.create(
+        {
+          amount: input.amount,
+          currency: input.currency,
+          payment_method_types: ['card'],
+          capture_method: 'automatic',
+          ...(input.customer ? { customer: input.customer } : {}),
+          ...(input.setupFutureUsage ? { setup_future_usage: input.setupFutureUsage } : {}),
+          metadata: input.metadata,
+        },
+        options,
+      );
+      return {
+        id: intent.id,
+        status: intent.status,
+        amount: intent.amount,
+        amount_received: intent.amount_received,
+        currency: intent.currency,
+        client_secret: intent.client_secret ?? null,
+        customer: typeof intent.customer === 'string' ? intent.customer : intent.customer?.id ?? null,
+        payment_method: typeof intent.payment_method === 'string' ? intent.payment_method : intent.payment_method?.id ?? null,
+        latest_charge: typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge?.id ?? null,
+        next_action: intent.next_action ? { type: intent.next_action.type ?? null } : null,
+      };
+    },
+    async retrievePaymentIntent(paymentIntentId: string) {
+      const intent = await provider.card.retrieve(paymentIntentId);
+      return {
+        id: intent.id,
+        status: intent.status,
+        amount: intent.amount,
+        amount_received: intent.amount_received,
+        currency: intent.currency,
+        client_secret: intent.client_secret ?? null,
+        customer: typeof intent.customer === 'string' ? intent.customer : intent.customer?.id ?? null,
+        payment_method: typeof intent.payment_method === 'string' ? intent.payment_method : intent.payment_method?.id ?? null,
+        latest_charge: typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge?.id ?? null,
+        next_action: intent.next_action ? { type: intent.next_action.type ?? null } : null,
+      };
+    },
+    async cancelPaymentIntent(paymentIntentId: string) {
+      const intent = await provider.card.cancel(paymentIntentId, { idempotencyKey: `cancel:${paymentIntentId}` });
+      return {
+        id: intent.id,
+        status: intent.status,
+        amount: intent.amount,
+        amount_received: intent.amount_received,
+        currency: intent.currency,
+        client_secret: intent.client_secret ?? null,
+        customer: typeof intent.customer === 'string' ? intent.customer : intent.customer?.id ?? null,
+        payment_method: typeof intent.payment_method === 'string' ? intent.payment_method : intent.payment_method?.id ?? null,
+        latest_charge: typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge?.id ?? null,
+        next_action: intent.next_action ? { type: intent.next_action.type ?? null } : null,
+      };
+    },
+    async ensureCustomer(input: { clientId: string; metadata: Record<string, string> }, options: { idempotencyKey: string }) {
+      const customer = await provider.card.customer({ metadata: { ...input.metadata, clientId: input.clientId } }, options);
+      return customer.id;
+    },
+  };
+}

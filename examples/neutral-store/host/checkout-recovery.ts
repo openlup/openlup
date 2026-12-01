@@ -92,10 +92,10 @@ async function authenticateRecoveryDraft(pool: Pool, order: NativeCheckoutRecove
   return row ?? null;
 }
 
-async function authenticateRecoveryIntent(pool: Pool, order: NativeCheckoutRecoveryOrder) {
+async function authenticateRecoveryIntent(pool: Pool, order: NativeCheckoutRecoveryOrder, channelKey = 'sandbox') {
   const { rows } = await pool.query(`SELECT 1 FROM public.commerce_settlement_intents
-    WHERE id=$1 AND order_id=$2 AND channel_key='sandbox' AND open_idempotency_key=$3`,
-  [order.paymentIntentId, order.orderId, `checkout-recovery-recreate:${order.recreatedFromOrderId}:payment-intent`]);
+    WHERE id=$1 AND order_id=$2 AND channel_key=$4 AND open_idempotency_key=$3`,
+  [order.paymentIntentId, order.orderId, `checkout-recovery-recreate:${order.recreatedFromOrderId}:payment-intent`, channelKey]);
   return rows.length === 1;
 }
 
@@ -120,7 +120,9 @@ export function recreatedExecutionForInspection(order: NativeCheckoutRecoveryOrd
   return { latestOrderRef: order.orderId, attemptRef: attempt.id, state: attempt.state };
 }
 
-export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTransactionLane, 'run'>, tokens: PurchaseRecovery['tokens'], keyring?: PromotionAcceptanceKeyring, capture?: PrivateCapture): ApplicationBindings['actions'] {
+export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTransactionLane, 'run'>, tokens: PurchaseRecovery['tokens'], keyring?: PromotionAcceptanceKeyring, options?: { channelKey?: string; capture?: PrivateCapture }): ApplicationBindings['actions'] {
+  const channelKey = options?.channelKey ?? 'sandbox';
+  const capture = options?.capture;
   const reader = createPostgresCheckoutRecoveryOrderPort(pool);
   const activation = createInitialPurchaseActivation(pool);
   const refuse = (reason: string) => ({ ok: false as const, code: `starter_recovery_${reason}` });
@@ -151,7 +153,7 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
       paymentSafetyPort: createPostgresSandboxExpiredCheckoutSafety(pool),
       runtimePort: createPostgresExpiredCheckoutRuntime(lane, {
         stockSourceKey: `starter-demo:${context.config.id}`, reservationLifetimeMs: context.config.purchase.reservationMinutes * 60000,
-        channelKey: 'sandbox', verifyPriorPayment: (input, db) => createPostgresSandboxExpiredCheckoutSafety(db).verifyPriorPayment(input),
+        channelKey, verifyPriorPayment: (input, db) => createPostgresSandboxExpiredCheckoutSafety(db).verifyPriorPayment(input),
         reserveOrderItems: (input, db) => createPostgresPurchaseReservationPort(db).reserveOrderItems(input),
         startPayment: (input, db) => createPostgresSandboxPaymentSimulator(db, context.config.purchase.sandbox).beginAttempt({
           idempotencyKey: input.idempotencyKey, settlementIntentId: input.settlementIntentId,
@@ -185,7 +187,7 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
     const simulator = createPostgresSandboxPaymentSimulator(pool, context.config.purchase.sandbox);
     const activeAttempt = latest.recreatedFromOrderId && latest.paymentIntentId
       ? await simulator.readAttempt({ settlementIntentId: latest.paymentIntentId }) : null;
-    if (latest.recreatedFromOrderId && latest.paymentIntentId && !await authenticateRecoveryIntent(pool, latest)) return refuse('unavailable');
+    if (latest.recreatedFromOrderId && latest.paymentIntentId && !await authenticateRecoveryIntent(pool, latest, channelKey)) return refuse('unavailable');
     // Only the original execution can be replayed here. Later attempts belong to the ordinary retry owner.
     const executionAttempt = matchesRecreatedPaymentReceipt(latest, activeAttempt) ? activeAttempt : null;
     if (executionAttempt && executionAttempt.requestFingerprint !== checkoutRecoveryExecutionFingerprint({ idempotencyKey: executionAttempt.requestKey,
@@ -256,9 +258,9 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
 
 /** Optional exact-order guidance. Absence or failure preserves the ordinary reader. */
 export async function readCheckoutGuidance(pool: Pool, tokens: PurchaseRecovery['tokens'], rawToken: string,
-  order: { id: string; client_id: string }) {
+  order: { id: string; client_id: string }, channelKey = 'sandbox') {
   try {
-    const intent = await createPostgresNativeCheckoutHostPort(pool).readSettlementIntent({ orderId: order.id, channelKey: 'sandbox' });
+    const intent = await createPostgresNativeCheckoutHostPort(pool).readSettlementIntent({ orderId: order.id, channelKey });
     if (!intent) return undefined;
     const result = await readAuthorizedPaymentRecovery({ request: { orderId: order.id, clientId: order.client_id, paymentIntentId: intent.id },
       claims: null, authorization: `Bearer ${rawToken}`, deps: { tokenPort: tokens,

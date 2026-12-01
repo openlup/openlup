@@ -50,6 +50,23 @@ export const stripePaymentCapabilities: Readonly<PaymentAdapterCapabilities> = O
   refundObservation: "supported", refundCreate: "unsupported", authorizationCaptureSplit: "unsupported",
 });
 
+/**
+ * Content-Security-Policy directive additions required to mount Stripe Payment Element
+ * in a browser checkout without loosening framing or form targets.
+ * @experimental
+ */
+export const stripePaymentElementCsp: Readonly<{
+  scriptSrc: readonly string[];
+  frameSrc: readonly string[];
+  connectSrc: readonly string[];
+  imgSrc: readonly string[];
+}> = Object.freeze({
+  scriptSrc: Object.freeze(["https://js.stripe.com"]),
+  frameSrc: Object.freeze(["https://js.stripe.com", "https://hooks.stripe.com"]),
+  connectSrc: Object.freeze(["https://api.stripe.com", "https://r.stripe.com", "https://m.stripe.network"]),
+  imgSrc: Object.freeze(["https://*.stripe.com"]),
+});
+
 type VerificationResult = Awaited<ReturnType<PaymentVerifyNormalizePort["verifyAndNormalize"]>>;
 const refusal = (reason: Extract<VerificationResult, { kind: "refusal" }>["reason"]): VerificationResult => ({ kind: "refusal", reason });
 
