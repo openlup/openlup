@@ -2,6 +2,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { resetSessionVisitorIdForTests } from "@/lib/commerceVisitorId";
 import { createCommerceQuote } from "@/domains/commerce/commerceClient";
 import type { CommerceRecommendationSnapshot } from "@/domains/commerce/recommendationContracts";
 
@@ -72,6 +73,35 @@ const baseInput: LiveQuoteInput = {
 };
 
 describe("buildQuoteRequest", () => {
+  it("refuses a quote without entropy and retries after a visitor ID can be minted", async () => {
+    const crypto = globalThis.crypto;
+    const resultQuote = quote();
+    mockedCreateQuote.mockResolvedValueOnce({ quote: resultQuote } as Awaited<ReturnType<typeof createCommerceQuote>>);
+    vi.useFakeTimers();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    resetSessionVisitorIdForTests();
+    vi.stubGlobal("crypto", undefined);
+    try {
+      expect(buildQuoteRequest(baseInput)).toBeNull();
+      const { result } = renderHook(() => useLiveQuote(baseInput));
+      expect(result.current).toMatchObject({ loading: false, quote: null, error: "checkout:step5.liveQuoteError" });
+      await act(() => vi.advanceTimersByTimeAsync(500));
+      expect(mockedCreateQuote).not.toHaveBeenCalled();
+
+      vi.stubGlobal("crypto", crypto);
+      act(() => result.current.retry());
+      await act(() => vi.advanceTimersByTimeAsync(500));
+      expect(mockedCreateQuote).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ visitorId: expect.any(String) }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
+      expect(result.current).toMatchObject({ loading: false, quote: resultQuote, error: null });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("maps the recommendation snapshot into a quote request", () => {
     const request = buildQuoteRequest({ ...baseInput, promoCodes: ["WELCOME10"] });
 

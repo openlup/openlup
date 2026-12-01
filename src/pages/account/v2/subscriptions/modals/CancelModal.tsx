@@ -5,7 +5,7 @@ import { CalendarClock, Pause, SkipForward } from "lucide-react";
 import type { CustomerSubscriptionActionRequest } from "@/domains/customers/selfServiceContracts";
 import { CANCEL_SURVEY_REASON_CODES, type CancelSurveyReasonCode } from "#cancel-survey-reasons";
 import { cn } from "@/lib/utils";
-import { idempotencyKey } from "../../../DashboardPanelUtils";
+import { subscriptionActionKey } from "../../../DashboardPanelUtils";
 import {
   rescheduleLowerBound,
   rescheduleUpperBound,
@@ -127,42 +127,44 @@ export function CancelModal({
   const offerKind = offerKindForReason(reason);
   const guidanceKey = guidanceKeyForReason(reason);
 
-  function dispatch(body: CustomerSubscriptionActionRequest) {
+  function dispatch(scope: string, build: (key: string) => CustomerSubscriptionActionRequest) {
+    const idempotencyKey = subscriptionActionKey(scope, t);
+    if (!idempotencyKey) return;
     onOpenChange(false);
-    void onAction(body);
+    void onAction(build(idempotencyKey));
   }
 
   function acceptOffer() {
     const reasonCode: CancelSurveyReasonCode = reason;
     if (offerKind === "skip") {
-      dispatch({
+      dispatch("skip", (idempotencyKey) => ({
         action: "skip_next_cycle",
-        idempotencyKey: idempotencyKey("skip"),
+        idempotencyKey,
         subscriptionId: subscription.subscriptionId,
         reason: `save_offer=skip;cancel_reason=${reasonCode}`,
-      });
+      }));
       return;
     }
     if (offerKind === "reschedule") {
-      dispatch({
+      dispatch("slide", (idempotencyKey) => ({
         action: "slide_next_cycle",
-        idempotencyKey: idempotencyKey("slide"),
+        idempotencyKey,
         subscriptionId: subscription.subscriptionId,
         newNextCycleAt: rescheduleTarget,
         reason: `save_offer=reschedule;cancel_reason=${reasonCode}`,
-      });
+      }));
       return;
     }
     const saveOfferId = `pause-${pauseDuration}`;
-    dispatch({
+    dispatch("pause", (idempotencyKey) => ({
       action: "pause",
-      idempotencyKey: idempotencyKey("pause"),
+      idempotencyKey,
       subscriptionId: subscription.subscriptionId,
       pausePreset: pauseDuration,
       survey: { reasonCode, comment: note.trim() || null, acceptedSaveOfferId: saveOfferId },
       saveOffer: { offerId: saveOfferId, kind: "pause", accepted: true },
       reason: `save_offer=pause;pause_duration=${pauseDuration};cancel_reason=${reasonCode}`,
-    });
+    }));
   }
 
   function cancelAnyway() {
@@ -170,9 +172,9 @@ export function CancelModal({
     const reasonCode: CancelSurveyReasonCode = reason;
     const offerId = offerKind === "pause" ? `pause-${pauseDuration}` : offerKind;
     const declinedLabel = offerKind === "pause" ? `pause:${pauseDuration}` : offerKind;
-    dispatch({
+    dispatch("cancel", (idempotencyKey) => ({
       action: "cancel",
-      idempotencyKey: idempotencyKey("cancel"),
+      idempotencyKey,
       subscriptionId: subscription.subscriptionId,
       survey: { reasonCode, comment: trimmed || null, acceptedSaveOfferId: null },
       saveOffer: { offerId, kind: offerKind, accepted: false },
@@ -181,7 +183,7 @@ export function CancelModal({
         `save_offer_declined=${declinedLabel}`,
         ...(trimmed ? [`note=${trimmed}`] : []),
       ].join(";"),
-    });
+    }));
   }
 
   const offerIcon =

@@ -112,6 +112,18 @@ describe("checkout attempt store", () => {
     localStorage.clear();
   });
 
+  it("uses Web Crypto bytes and reuses the saved key when randomUUID is unavailable", () => {
+    const getRandomValues = crypto.getRandomValues.bind(crypto);
+    vi.stubGlobal("crypto", { getRandomValues });
+    try {
+      const first = getOrCreateCheckoutAttemptKey(intent());
+      expect(first).toMatch(/^checkout:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      expect(getOrCreateCheckoutAttemptKey(intent())).toBe(first);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("reuses the key for an identical full checkout intent", () => {
     const key1 = getOrCreateCheckoutAttemptKey(intent());
     const key2 = getOrCreateCheckoutAttemptKey(intent());

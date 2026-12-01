@@ -1,3 +1,4 @@
+import { createClientOpaqueId } from "@/lib/clientOpaqueId";
 import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
 import {
   partnersB2BInquirySubmitResponseSchema,
@@ -27,9 +28,5 @@ export function submitPublicB2BInquiry(
  * whole public route. The server treats the key as an opaque bounded string.
  */
 export function createPartnerInquiryIdempotencyKey(): string {
-  const value =
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  return `partner-${value}`;
+  return `partner-${createClientOpaqueId()}`;
 }

@@ -1,7 +1,7 @@
-import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { documentationGit } from "./documentation-routing.ts";
 import { assertDescendantSourceRelease, assertNoOverdueRemovals } from "./oss-source-release-contract.ts";
 
 export type GithubFetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -19,7 +19,7 @@ function releaseId(value: string): number {
 }
 
 export function previewInputs(target: string, ordinal: string, note: string) {
-  if (!/^[a-f0-9]{40}$/u.test(target)) throw new Error("target_commit must be a full lowercase commit SHA");
+  if (!commitSha(target)) throw new Error("target_commit must be a full lowercase commit SHA");
   if (!/^[1-9][0-9]*$/u.test(ordinal) || !Number.isSafeInteger(Number(ordinal)) || Number(ordinal) < 2) throw new Error("preview_number must be the next descendant preview number (at least 2)");
   if (note.trim() === "" || note.includes("\0")) throw new Error("release_notes must contain the reviewed UTF-8 release body");
   return { target, number: Number(ordinal), tag: tagFor(Number(ordinal)), message: `OpenLup source preview ${ordinal}.`, note };
@@ -83,12 +83,17 @@ export async function assertNextPreview(number: number, token?: string, fetcher:
  * `scripts/packages/package-release.ts` releases packages one at a time.
  */
 export async function preparePreview(input: ReturnType<typeof previewInputs>, root: string, out: string, token?: string, fetcher: GithubFetch = fetch) {
+  const { target } = input;
+  if (!commitSha(target)) throw new Error("target_commit must be a full lowercase commit SHA");
   await assertNextPreview(input.number, token, fetcher);
-  assertNoOverdueRemovals(input.number, input.target, root);
-  const previous = await previousPreview(input.number, token, fetcher);
-  if (previous.commit === input.target) throw new Error("target must advance the previous preview");
-  execFileSync("git", ["merge-base", "--is-ancestor", previous.commit, input.target], { cwd: root });
-  assertDescendantSourceRelease(root, previous.commit, input.target);
+  assertNoOverdueRemovals(input.number, target, root);
+  const { commit: previous } = await previousPreview(input.number, token, fetcher);
+  if (previous === target) throw new Error("target must advance the previous preview");
+  // The annotated tag supplies a validated SHA. Ask for one commit reachable
+  // from that preview but outside the target history; a descendant yields none.
+  const outsideTarget = documentationGit(root, ["rev-list", "--max-count=1", "--stdin"], `${previous}^{commit}\n^${target}^{commit}\n`);
+  if (outsideTarget.length > 0) throw new Error("target must descend from the previous preview");
+  assertDescendantSourceRelease(root, previous, target);
   writeFileSync(resolve(out, "notes.md"), input.note, { flag: "wx" });
 }
 
@@ -135,7 +140,7 @@ async function main() {
   const phase = process.argv[2];
   const out = realpathSync(process.env.RELEASE_OUTPUT_DIR ?? "");
   if (out === root || out.startsWith(`${root}${sep}`)) throw new Error("release outputs must stay outside the checkout");
-  if (execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim() !== input.target) throw new Error("checkout differs from target_commit");
+  if (documentationGit(root, ["rev-parse", "HEAD"]).toString("utf8").trim() !== input.target) throw new Error("checkout differs from target_commit");
   const { GITHUB_TOKEN: token, RELEASE_ID: idText } = process.env;
   const notes = () => readFileSync(resolve(out, "notes.md"), "utf8");
   if (phase === "prepare") {

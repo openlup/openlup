@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   listReferenceStoreItems: vi.fn(),
@@ -20,6 +20,41 @@ vi.mock("@/domains/commerce/paymentStatusClient", () => ({ getCommercePaymentSta
 import ReferenceStorePage from "./ReferenceStorePage";
 
 describe("ReferenceStorePage", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("refuses a new checkout without Web Crypto and preserves the key once issued", async () => {
+    const originalCrypto = globalThis.crypto;
+    mocks.listReferenceStoreItems.mockResolvedValue({
+      contractVersion: "catalog.sellable.v1",
+      profile: { id: "p", brand: "Northstar Supply", country: "DE", currency: "EUR", locale: "en", timezone: "UTC" },
+      items: [{ sku: "S", title: "T", unitPrice: { amountMinor: 1, currency: "EUR" }, permittedPurchaseModes: ["one_time"] }],
+    });
+    mocks.listCatalogProducts.mockRejectedValue(new Error("refused"));
+    mocks.submitReferenceCheckout.mockRejectedValue(new Error("unavailable"));
+    vi.stubGlobal("crypto", undefined);
+    try {
+      render(<ReferenceStorePage />);
+      const submit = await screen.findByRole("button", { name: "Create local checkout" });
+      fireEvent.click(submit);
+      expect(await screen.findByText("Reference checkout is unavailable.")).toBeInTheDocument();
+      expect(mocks.submitReferenceCheckout).not.toHaveBeenCalled();
+
+      vi.stubGlobal("crypto", originalCrypto);
+      fireEvent.click(submit);
+      await waitFor(() => expect(mocks.submitReferenceCheckout).toHaveBeenCalledTimes(1));
+      await screen.findByText("Reference checkout is unavailable.");
+
+      vi.stubGlobal("crypto", undefined);
+      fireEvent.click(submit);
+      await waitFor(() => expect(mocks.submitReferenceCheckout).toHaveBeenCalledTimes(2));
+      const [first, second] = mocks.submitReferenceCheckout.mock.calls.map(([request]) => request.command.idempotencyKey);
+      expect(first).toMatch(/^reference-store-[0-9a-f-]{36}$/);
+      expect(second).toBe(first);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("uses only typed BFF clients for a neutral local checkout", async () => {
     mocks.listReferenceStoreItems.mockResolvedValue({
       contractVersion: "catalog.sellable.v1",

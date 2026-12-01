@@ -60,14 +60,13 @@ describe("useCommerceOfferPricing", () => {
     expect(getPricing).toHaveBeenCalledWith(expect.objectContaining({ headers: undefined }));
   });
 
-  it("fails amount-free without advertising v2 when visitor storage is unavailable", async () => {
+  it("fails amount-free without switching to legacy pricing when a visitor ID cannot be created", async () => {
     getVisitorId.mockReturnValue(null);
-    getPricing.mockRejectedValue(new Error("v2 assignment unavailable"));
 
     const { result } = renderHook(() => useCommerceOfferPricing());
     await act(async () => undefined);
 
-    expect(getPricing).toHaveBeenCalledWith(expect.objectContaining({ headers: undefined }));
+    expect(getPricing).not.toHaveBeenCalled();
     expect(result.current).toEqual({ loading: false, available: false, data: null });
   });
 });

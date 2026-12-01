@@ -50,6 +50,21 @@ describe("RiskReviewPage", () => {
     });
   });
 
+  it("shows a decision failure without calling the endpoint when Web Crypto is unavailable", async () => {
+    vi.stubGlobal("crypto", undefined);
+    try {
+      renderWithProviders(<RiskReviewPage />);
+      fireEvent.click(await screen.findByText("exact_blocklist_match"));
+      await screen.findByText("Review case");
+      fireEvent.change(screen.getByPlaceholderText(/Add decision rationale/i), { target: { value: "Review complete" } });
+      fireEvent.click(screen.getByRole("button", { name: /Note/i }));
+      expect(await screen.findByText(/Decision failed/)).toBeInTheDocument();
+      expect(decideAdminRiskCaseMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("renders the risk queue, loads details, and submits a reviewer note", async () => {
     renderWithProviders(<RiskReviewPage />);
 

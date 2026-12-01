@@ -25,8 +25,13 @@ export function useCommerceOfferPricing(): CommerceOfferPricingState {
 
   useEffect(() => {
     const controller = new AbortController();
+    const useOfferPolicy = offerPolicyV2CapabilityEnabled();
     const visitorId = getOrCreateVisitorId();
-    const headers = offerPolicyV2CapabilityEnabled() && visitorId
+    if (useOfferPolicy && !visitorId) {
+      setState({ loading: false, available: false, data: null });
+      return;
+    }
+    const headers = useOfferPolicy && visitorId
       ? {
           "x-commerce-offer-policy-capability": OFFER_POLICY_V2_CAPABILITY,
           "x-commerce-visitor-id": visitorId,

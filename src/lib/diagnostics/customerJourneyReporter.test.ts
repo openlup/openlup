@@ -84,15 +84,17 @@ describe("customer journey diagnostic reporter", () => {
     await vi.waitFor(() => expect(readCustomerJourneyDiagnosticReporterStatus().deliveryRejected).toBe(1));
   });
 
-  it("creates a valid anonymous key when Web Crypto rejects access", () => {
+  it("drops diagnostics without affecting a producer when Web Crypto rejects access", () => {
     vi.stubGlobal("crypto", {
       randomUUID: () => { throw new DOMException("denied", "SecurityError"); },
       getRandomValues: () => { throw new DOMException("denied", "SecurityError"); },
     });
 
-    expect(createCustomerJourneyDiagnosticActionKey()).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
-    );
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    expect(createCustomerJourneyDiagnosticActionKey()).toBeUndefined();
+    expect(() => reportCustomerJourneyDiagnostic({ action: "entry_boot", phase: "entered", code: "observed" })).not.toThrow();
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it("keeps server uncertainty distinct from a known rejected delivery", async () => {

@@ -2,12 +2,20 @@
 import { execFileSync } from "node:child_process";
 import { env as processEnvironment } from "node:process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const MIRROR_REGISTRY = "ghcr.io/openlup";
+
+// The hosted mirror runner uses Ubuntu's Docker installation. Local resolve
+// and mirror commands also support the conventional macOS and Windows installs.
+const dockerBinary = process.platform === "win32"
+  ? "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe"
+  : process.platform === "darwin"
+    ? (existsSync("/usr/local/bin/docker") ? "/usr/local/bin/docker" : "/opt/homebrew/bin/docker")
+    : "/usr/bin/docker";
 
 const tagPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const repositoryPattern = /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*$/u;
@@ -43,13 +51,13 @@ export function ownedImages(config) {
   return config.images;
 }
 
-function command(file, args) {
-  return execFileSync(file, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+function command(args) {
+  return execFileSync(dockerBinary, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 }
 
 export function inspect(ref) {
   try {
-    const raw = command("docker", ["buildx", "imagetools", "inspect", "--raw", ref]);
+    const raw = command(["buildx", "imagetools", "inspect", "--raw", ref]);
     const manifest = JSON.parse(raw);
     if (!["application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json",
       "application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"].includes(manifest.mediaType)) {
@@ -78,7 +86,7 @@ export function resolveImage(image, registryInspect = inspect) {
 }
 
 export function mirrorImage(image, registryInspect = inspect, copy = (source, target) => {
-  command("docker", ["buildx", "imagetools", "create", "--prefer-index=false", "--tag", target, source]);
+  command(["buildx", "imagetools", "create", "--prefer-index=false", "--tag", target, source]);
 }) {
   const existing = registryInspect(image.target);
   if (existing === image.digest) return "skipped";
@@ -103,7 +111,7 @@ export function mirrorImages(images) {
   const previous = processEnvironment.DOCKER_CONFIG;
   processEnvironment.DOCKER_CONFIG = directory;
   try {
-    execFileSync("docker", ["login", "ghcr.io", "--username", processEnvironment.GHCR_ACTOR, "--password-stdin"], {
+    execFileSync(dockerBinary, ["login", "ghcr.io", "--username", processEnvironment.GHCR_ACTOR, "--password-stdin"], {
       input: processEnvironment.GHCR_TOKEN, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"],
     });
     for (const image of images) console.log(`${image.target} @ ${image.digest}: ${mirrorImage(image)}`);

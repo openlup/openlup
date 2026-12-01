@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
+import { SYSTEM_GIT } from "./packages/system-git.ts";
 
 export const DOCUMENTATION_ROUTING_PATH = "config/doc-routing.json";
 export type DocumentationSurface = { id: string; when: string; paths: string[]; doc: string; anchor: string };
@@ -17,7 +18,7 @@ const object = (value: unknown): value is Record<string, unknown> => value !== n
 export function documentationGit(root: string, args: string[], input?: string, maxBuffer = 64 * 1024 * 1024): Buffer {
   const checkout = resolve(root);
   const nullFile = process.platform === "win32" ? "NUL" : "/dev/null";
-  return execFileSync("git", ["--no-replace-objects", "--no-optional-locks", "-C", checkout,
+  return execFileSync(SYSTEM_GIT, ["--no-replace-objects", "--no-optional-locks", "-C", checkout,
     "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", ...args], {
     cwd: checkout, input, maxBuffer, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     env: { PATH: process.env.PATH, LANG: "C", LC_ALL: "C", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: nullFile,

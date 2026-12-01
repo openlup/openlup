@@ -4,7 +4,7 @@ import { ArrowRight } from "lucide-react";
 
 import type { CustomerSubscriptionActionRequest } from "@/domains/customers/selfServiceContracts";
 import { cn } from "@/lib/utils";
-import { idempotencyKey } from "../../../DashboardPanelUtils";
+import { subscriptionActionKey } from "../../../DashboardPanelUtils";
 import {
   RESCHEDULE_MAX_DAYS,
   RESCHEDULE_MIN_DAYS,
@@ -137,13 +137,15 @@ export function RescheduleModal({
     // modal closes (CJ64-1 — a double-click otherwise sent two modification
     // requests and two confirmation emails for one reschedule).
     if (submittingRef.current) return;
+    const idempotencyKey = subscriptionActionKey("slide", t);
+    if (!idempotencyKey) return;
     submittingRef.current = true;
     setSubmitting(true);
     onOpenChange(false);
     void Promise.resolve(
       onAction({
         action: "slide_next_cycle",
-        idempotencyKey: idempotencyKey("slide"),
+        idempotencyKey,
         subscriptionId: subscription.subscriptionId,
         newNextCycleAt: selected,
       }),

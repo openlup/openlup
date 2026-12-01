@@ -53,12 +53,15 @@ describe("R1 partner public-source parity and actual producer fit", () => {
       expect(packaged.partnersB2BInquirySubmitRequestSchema.safeParse(produced).success).toBe(true);
     }
   });
-  it("keeps an explicit sentinel seam and the existing browser key fallback", () => {
+  it("keeps an explicit sentinel seam and admits keys from the Web Crypto fallback", () => {
     const sentinel = { ...privateLabelSchema.parse(form), openlupInternalCheck: "silent" };
     expect(packaged.partnersB2BInquirySubmitRequestSchema.parse(sentinel)).toEqual(reference.partnersB2BInquirySubmitRequestSchema.parse(sentinel));
     // A host with another sentinel spelling must map it explicitly; strict admission never silently drops it.
     expect(packaged.partnersB2BInquirySubmitRequestSchema.safeParse({ ...sentinel, hostInternalCheck: "silent" }).success).toBe(false);
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    const key = createPartnerInquiryIdempotencyKey();
+    expect(packaged.partnerAcquisitionIdempotencyKeySchema.parse(key)).toBe(reference.partnerAcquisitionIdempotencyKeySchema.parse(key));
     vi.stubGlobal("crypto", undefined);
-    expect(packaged.partnerAcquisitionIdempotencyKeySchema.safeParse(createPartnerInquiryIdempotencyKey()).success).toBe(true);
+    expect(createPartnerInquiryIdempotencyKey).toThrow("Secure browser identifier unavailable");
   });
 });

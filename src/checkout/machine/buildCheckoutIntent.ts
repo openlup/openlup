@@ -133,6 +133,8 @@ export function buildCheckoutIntent(
     // back to the legacy method-based mapping when no tile is selected yet.
     : deliveryFromSelectedOption(data.selectedDeliveryOption, selectedPickupPoint)
       ?? legacyMethodDelivery(deliveryMethod, selectedPickupPoint);
+  const visitorId = getOrCreateVisitorId();
+  if (typeof window !== "undefined" && !visitorId) return null;
   const candidate = {
     version: CONFIGURATOR_INTENT_VERSION,
     cadencePolicyVersion: CONFIGURATOR_FIXED_CADENCE_POLICY_VERSION,
@@ -142,7 +144,7 @@ export function buildCheckoutIntent(
     // Customer quantity overrides never rewrite the explicit cadence.
     cadenceDays: mode === "subscription" ? data.lengthDays : null,
     promoCodes: data.promoCodes,
-    visitorId: getOrCreateVisitorId(),
+    visitorId,
     sizeConstraint: {
       kind: "unit_count" as const,
       value: selectedVariants.reduce((sum, line) => sum + line.qty, 0),

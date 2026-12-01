@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { fireEvent, render, screen } from "@testing-library/react";
 import i18next from "i18next";
 import { I18nextProvider } from "react-i18next";
@@ -134,6 +135,35 @@ describe("RescheduleModal", () => {
     expect(confirm).not.toBeDisabled();
     fireEvent.click(confirm);
     expect(onAction).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the modal open when Web Crypto cannot generate a key and allows a later retry", () => {
+    const originalCrypto = globalThis.crypto;
+    const onOpenChange = vi.fn();
+    const onAction = vi.fn();
+    const toastError = vi.spyOn(toast, "error").mockReturnValue(0);
+    vi.stubGlobal("crypto", undefined);
+    try {
+      renderModal(<RescheduleModal subscription={makeSubscription()} lang={TEST_LOCALE} open onOpenChange={onOpenChange} onAction={onAction} />);
+      fireEvent.click(screen.getByText("15 lipca").closest("button")!);
+      const confirm = screen.getByRole("button", { name: "Zapisz nowy termin" });
+
+      fireEvent.click(confirm);
+      expect(toastError).toHaveBeenCalled();
+      expect(onOpenChange).not.toHaveBeenCalled();
+      expect(onAction).not.toHaveBeenCalled();
+
+      vi.stubGlobal("crypto", originalCrypto);
+      fireEvent.click(confirm);
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(onAction).toHaveBeenCalledWith(expect.objectContaining({
+        action: "slide_next_cycle",
+        idempotencyKey: expect.stringMatching(/^slide_[0-9a-f-]{36}$/),
+      }));
+    } finally {
+      vi.unstubAllGlobals();
+      toastError.mockRestore();
+    }
   });
 
   it("explains that delivery protection may move a selected renewal later", () => {
