@@ -20,7 +20,7 @@ function releaseId(value: string): number {
 }
 
 export function previewInputs(target: string, ordinal: string, note: string) {
-  if (!/^[a-f0-9]{40}$/u.test(target)) throw new Error("target_commit must be a full lowercase commit SHA");
+  if (!commitSha(target)) throw new Error("target_commit must be a full lowercase commit SHA");
   if (!/^[1-9][0-9]*$/u.test(ordinal) || !Number.isSafeInteger(Number(ordinal)) || Number(ordinal) < 2) throw new Error("preview_number must be the next descendant preview number (at least 2)");
   if (note.trim() === "" || note.includes("\0")) throw new Error("release_notes must contain the reviewed UTF-8 release body");
   return { target, number: Number(ordinal), tag: tagFor(Number(ordinal)), message: `OpenLup source preview ${ordinal}.`, note };
@@ -84,12 +84,15 @@ export async function assertNextPreview(number: number, token?: string, fetcher:
  * `scripts/packages/package-release.ts` releases packages one at a time.
  */
 export async function preparePreview(input: ReturnType<typeof previewInputs>, root: string, out: string, token?: string, fetcher: GithubFetch = fetch) {
+  const { target } = input;
+  if (!commitSha(target)) throw new Error("target_commit must be a full lowercase commit SHA");
   await assertNextPreview(input.number, token, fetcher);
-  assertNoOverdueRemovals(input.number, input.target, root);
-  const previous = await previousPreview(input.number, token, fetcher);
-  if (previous.commit === input.target) throw new Error("target must advance the previous preview");
-  execFileSync(SYSTEM_GIT, ["merge-base", "--is-ancestor", previous.commit, input.target], { cwd: root });
-  assertDescendantSourceRelease(root, previous.commit, input.target);
+  assertNoOverdueRemovals(input.number, target, root);
+  const { commit: previousCommit } = await previousPreview(input.number, token, fetcher);
+  if (!commitSha(previousCommit)) throw new Error("previous preview must name a full lowercase commit SHA");
+  if (previousCommit === target) throw new Error("target must advance the previous preview");
+  execFileSync(SYSTEM_GIT, ["merge-base", "--is-ancestor", "--", previousCommit, target], { cwd: root });
+  assertDescendantSourceRelease(root, previousCommit, target);
   writeFileSync(resolve(out, "notes.md"), input.note, { flag: "wx" });
 }
 

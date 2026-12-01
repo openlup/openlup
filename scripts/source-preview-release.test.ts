@@ -45,6 +45,13 @@ describe("source preview workflow preparation", () => {
     expect(() => previewInputs(target, "7", " \n")).toThrow(/release_notes/);
   });
 
+  it("refuses a branch name passed directly to prepare", async () => {
+    const fetcher = vi.fn<GithubFetch>();
+    const input = { ...previewInputs(target, "2", "note"), target: "main" };
+    await expect(preparePreview(input, "", "", undefined, fetcher)).rejects.toThrow(/full lowercase commit SHA/u);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it("reads the previous preview's immutable release and the commit its annotated tag names", async () => {
     await expect(previousPreview(2, undefined, github())).resolves.toEqual({ tag: oldTag, commit: previousCommit });
     await expect(annotatedTag(oldTag, undefined, github())).resolves.toEqual({ commit: previousCommit, message: "OpenLup source preview 1.\n" });
