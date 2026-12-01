@@ -26,15 +26,14 @@ describe("client opaque ID", () => {
 
   it("keeps an opaque key available when Web Crypto is absent or throws", () => {
     vi.stubGlobal("crypto", { randomUUID: () => { throw new Error("denied"); }, getRandomValues: () => { throw new Error("denied"); } });
-    expect(createClientOpaqueId()).toMatch(/^[0-9a-f-]{36}$/u);
+    expect(createClientOpaqueId()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
     vi.stubGlobal("crypto", undefined);
-    expect(createClientOpaqueId()).toMatch(/^[0-9a-f-]{36}$/u);
+    expect(createClientOpaqueId()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
   });
 
-  it("keeps command keys distinct when both Web Crypto and Math.random are unavailable", () => {
+  it("keeps command keys distinct when Web Crypto is unavailable and the clock does not advance", () => {
     vi.stubGlobal("crypto", undefined);
-    vi.spyOn(Math, "random").mockReturnValue(0);
-    vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    vi.stubGlobal("performance", { timeOrigin: 1_700_000_000_000, now: () => 1 });
     expect(createClientOpaqueId()).not.toBe(createClientOpaqueId());
   });
 });

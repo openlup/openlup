@@ -15,21 +15,21 @@ export function createClientOpaqueId(): string {
     // Keep an opaque key available in older or restricted browsers.
   }
 
-  try {
-    const bytes = new Uint8Array(16);
-    for (let index = 0; index < bytes.length; index += 1) bytes[index] = Math.floor(Math.random() * 256);
-    let timestamp = Date.now();
-    for (let index = 5; index >= 0; index -= 1) {
-      bytes[index] = timestamp % 256;
-      timestamp = Math.floor(timestamp / 256);
-    }
-    fallbackSequence = (fallbackSequence + 1) % 0x1_0000_0000;
-    for (let index = 15; index >= 12; index -= 1) bytes[index] = (fallbackSequence >>> ((15 - index) * 8)) & 0xff;
-    return formatUuid(bytes);
-  } catch {
-    fallbackSequence = (fallbackSequence + 1) % 0x1_0000_0000;
-    return `00000000-0000-4000-8000-${fallbackSequence.toString(16).padStart(12, "0")}`;
-  }
+  // These keys are scoped to a request or client. Preserve their UUID shape
+  // with page timing and a sequence when a browser has no usable Web Crypto.
+  const timing = globalThis.performance;
+  const origin = Math.floor((timing?.timeOrigin ?? Date.now()) * 1_000);
+  const elapsed = Math.floor((timing?.now?.() ?? 0) * 1_000);
+  const bytes = new Uint8Array(16);
+  const view = new DataView(bytes.buffer);
+  const originPrefix = Math.floor(origin / 0x1000);
+  // Leave the UUID version and variant bits free for formatUuid.
+  view.setUint32(0, Math.floor(originPrefix / 0x10000));
+  view.setUint16(4, originPrefix % 0x10000);
+  view.setUint16(6, origin % 0x1000);
+  view.setUint32(8, elapsed % 0x40000000);
+  view.setUint32(12, ++fallbackSequence);
+  return formatUuid(bytes);
 }
 
 function formatUuid(bytes: Uint8Array): string {
