@@ -74,10 +74,11 @@ const CONTRACT_PIN_RULES = [
     ],
   },
   {
-    // The static lookup-row test reads the matrix as text, so no import edge selects it.
+    // The static lookup-row test and the exit-code witness read the matrix as text, so no import edge selects them.
     match: (filePath) => filePath === "scripts/agent-context/evaluate.mjs",
     tests: [
       "packages/platform/test/storefront/testing/storefrontReference.test.ts",
+      "scripts/agent-context/matrix-exit.test.ts",
     ],
   },
   {

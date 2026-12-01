@@ -96,8 +96,6 @@ export interface SubmitTransportBinding<TRequest = unknown, TOptions = unknown, 
  * fingerprint it wrote. `createPurchaseContinuation` takes no policy: it calls
  * that function with `refuse`, and refuses to send when a write throws or the
  * record read back names no identity or another one.
- *
- * @experimental
  */
 export type StorageFailurePolicy = "refuse" | "continue_unpersisted";
 

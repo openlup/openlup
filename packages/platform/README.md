@@ -141,7 +141,7 @@ Provision your PostgreSQL 16+ host profile first (`qualified-admin` or `qualifie
 | `./shipping` | capability | stable |
 | `./shipping/contracts` | capability | stable |
 | `./shipping/testing` | capability | testing |
-| `./storefront` | capability | experimental |
+| `./storefront` | capability | stable |
 | `./storefront/testing` | capability | testing |
 | `./subscriptions` | capability | stable |
 | `./subscriptions/contracts` | capability | stable |

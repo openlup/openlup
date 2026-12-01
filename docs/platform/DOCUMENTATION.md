@@ -197,6 +197,8 @@ repository's TypeScript compiler; that row is skipped only when no `.d.ts` file 
 stable subpath's directory mentions `@experimental`, and fails when one does but no symbol
 can be picked. The
 matrix checks static query targets in installed core, outbox and platform artifacts.
+It exits non-zero when a gated row fails; a row marked `exploratory` reports its
+result and never sets the exit code.
 Both pack checkers enforce a separate `guide` sub-budget from core's
 `release-gates.json` (`pack.guide`), measured like the code and docs classes;
 the total tarball limits also apply.
@@ -253,7 +255,10 @@ in `scripts/ci-test-scope.mjs`: unlisted tests always run. The contract refuses:
   `examples/neutral-store/release-inputs/` but lacks exactly one line
   `Requires starter X or later; check .starter-origin.json.` (code-formatted file
   name) outside code blocks, where X is at least the earliest committed snapshot
-  holding all those files and at most the next minor after the newest snapshot;
+  holding all those files and at most the next minor after the newest snapshot.
+  The release preflight recomputes every such line against the dispatched version P,
+  counting only snapshots up to P, with P in place of the next minor; between
+  preparation and the tag, `--policy` only reports the lines that would refuse;
 - an `AGENTS.md` at a package root or the repository root above 200 lines or
   10240 bytes.
 

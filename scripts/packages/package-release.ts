@@ -31,6 +31,8 @@ import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { assertSourceReleaseSnapshot } from "../oss-source-release-contract.ts";
 import { annotatedTag, type GithubFetch } from "../source-preview-release.ts";
+// eslint-disable-next-line no-restricted-imports -- the release preflight reuses Core's required-starter rule in-process before any install
+import { requiredStarterReleaseViolations } from "../../packages/core/scripts/documentation-guide-content.ts";
 import { PACKAGES_CONFIG_PATH, RELEASE_VERSION, SET_DISPATCH, SET_VERSION, parsePackageReleaseTag, parsePackagesConfig, releaseVersionAbove } from "./package-manifest-policy.ts";
 import { PACKAGES_MANIFEST_FILE, runPackagesCheck } from "./packages-check.ts";
 
@@ -240,9 +242,16 @@ async function checkPackageRelease(root: string, input: PackageRelease, token?: 
   assertVersionUnpublished(input.name, input.version, await readPackument(input.name, fetcher));
 }
 
-/** The unprivileged preflight additionally checks stable export names before approval. */
+/** Every guide "Requires starter" line holds for the starter released at `version` from the target. */
+export function assertRequiredStarterLines(root: string, version: string): void {
+  const violations = requiredStarterReleaseViolations(root, version);
+  if (violations.length) throw new Error(`required-starter lines refuse release ${version}:\n${violations.join("\n")}`);
+}
+
+/** The unprivileged preflight additionally checks stable export names and, for core, required-starter lines before approval. */
 export async function preflightPackageRelease(root: string, input: PackageRelease, token?: string, fetcher: GithubFetch = fetch, manifestCheck: typeof checkReleaseManifests = checkReleaseManifests): Promise<void> {
   await checkPackageRelease(root, input, token, fetcher, manifestCheck);
+  if (input.directory === "packages/core") assertRequiredStarterLines(root, input.version);
   await assertStableSetExportsUnchanged(root, input.directory, input.version, input.target);
 }
 
@@ -256,11 +265,12 @@ function publishablePackages(root: string): Array<{ directory: string; name: str
   return parsePackagesConfig(readFileSync(join(root, PACKAGES_CONFIG_PATH), "utf8")).packages.filter(({ publish }) => publish);
 }
 
-/** The set's refusals that need no network: the clean target, every publishable package at the set version, and the patch-set check. */
+/** The set's refusals that need no network: the clean target, every publishable package at the set version, required-starter lines and the patch-set check. */
 export async function preflightSetRelease(root: string, set: SetRelease, manifestCheck: typeof checkSetManifests = checkSetManifests): Promise<string[]> {
   assertCleanTarget(root, set.target);
   assertSourceReleaseSnapshot(root, set.target);
   manifestCheck(root, set.version);
+  assertRequiredStarterLines(root, set.version);
   const packages = publishablePackages(root);
   for (const { directory } of packages) assertPatchSetApiUnchanged(root, directory, set.version, set.target);
   for (const { directory } of packages) await assertStableSetExportsUnchanged(root, directory, set.version, set.target);

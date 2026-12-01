@@ -46,6 +46,7 @@ export const NON_BAILOUT_SCRIPTS = [
   'scripts/workflow-jobs.ts',
   'scripts/agent-ci-queued-diagnose.ts',
   'scripts/agent-context/evaluate.mjs',
+  'scripts/agent-context/matrix-exit.mjs',
 ];
 export const PACKAGE_DOC_MD = /^packages\/core\/docs\/.+\.md$/u;
 export const PACKAGES_NON_DOC = 'packages/@non-doc';
@@ -271,6 +272,9 @@ const WORKFLOW_PACKAGE_GATES_INPUTS = [
   'db/platform/migrations/',
   'server/',
   'docs/platform/communications-conformance.mjs',
+  // The lookup matrix runs against the shared pack, so a matrix change packs the candidate.
+  'scripts/agent-context/evaluate.mjs',
+  'scripts/agent-context/matrix-exit.mjs',
   'config/openlup-packages.json',
   'config/ci-images.json',
   'config/platform-migration-manifest.json',

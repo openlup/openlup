@@ -421,6 +421,12 @@ Preparation locks source and replacement, checking payment evidence and the
 recovery deadline after waiting for locks. Exact linked replay precedes fresh
 admission checks.
 
+Use READ COMMITTED for fresh admission. Recreation returns
+`ExpiredCheckoutRecoveryError` with reason `unavailable` if either order has a
+versioned destination binding, even if a legacy address hint is still present.
+Route authorized requests for marked orders through the owner's v2 order
+workflow. Payment and status recovery retain their separate authorization.
+
 Bind `createPostgresExpiredCheckoutRuntime` to a dedicated READ COMMITTED lane.
 Bind `verifyPriorPayment`, reservation and payment callbacks to its executor,
 using `createPostgresPurchaseReservationPort` from `@openlup/platform/inventory`

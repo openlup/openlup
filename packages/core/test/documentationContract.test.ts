@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { agentsFileCap, assertCatalogueRecipeReachability, catalogueRecipeLinks, assertCompiledFences, assertDocumentationContract, assertGuideContract, assertPackageDocumentation, assertPublishableReadmeContent, assertRefusalCodeReachability, declaredSymbolMaturities, listOpenRefusalTypes, planPackageDocumentationUpdates, providerSpecificKeys, README_MAX_BYTES, refusalTypeSuffixes, renderGeneratedRegion, syncGeneratedRegions } from "../scripts/documentation-contract.ts";
-import { assertRequiredStarter } from "../scripts/documentation-guide-content.ts";
+import { assertRequiredStarter, requiredStarterReleaseViolations } from "../scripts/documentation-guide-content.ts";
 
 const roots: string[] = [];
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -1747,10 +1747,10 @@ describe("required-starter line", () => {
     "1.5.0": { owned: ["owned/brand.ts", "owned/settings-host.ts", "owned/storefront-proof.json"], managed: ["host/server.ts", "shared/storefront-bindings.ts"] },
   };
 
-  function plantSnapshot(root: string, version: string): void {
+  function plantSnapshot(root: string, version: string, like = version): void {
     const directory = join(root, `examples/neutral-store/release-inputs/openlup-core-v${version}`);
     mkdirSync(directory, { recursive: true });
-    const ownership = JSON.stringify({ ...snapshotOwnership[version], generated: [] });
+    const ownership = JSON.stringify({ ...snapshotOwnership[like], generated: [] });
     writeFileSync(join(directory, "snapshot.json"), JSON.stringify({ version, files: { "ownership.json": ownership } }));
   }
 
@@ -1865,8 +1865,100 @@ describe("required-starter line", () => {
     expect(() => checkGuide(fixtureRoots)).not.toThrow();
   });
 
+  // T: page line x release version P -> release-preflight verdict. A snapshot "holds" owned/storefront-proof.json
+  // when planted like 1.5.0, and "lacks" it when planted like 1.4.0.
+  const releaseRecheck = "Recheck: node --experimental-strip-types scripts/packages/package-release.ts preflight";
+  const recovery = "Fix: revert the starter or path change on main, or prepare the next set version whose snapshot holds the file";
+  const proof = (version: string) => page(`${line(version)}\n\nEdit \`owned/storefront-proof.json\`.`);
+  const host = (version: string) => page(`${line(version)}\n\nEdit \`owned/settings-host.ts\`.`);
+  const releaseRoot = (planted: Record<string, string> = {}, snapshots?: string[]) => {
+    const root = starterRoot(snapshots ? { snapshots } : {});
+    for (const [version, like] of Object.entries(planted)) plantSnapshot(root, version, like);
+    return root;
+  };
+  function releaseVerdict(source: string, release: string, { root = releaseRoot(), label = "docs/guide/how-to/page.md", fragmentPath }: { root?: string; label?: string; fragmentPath?: string } = {}): string[] {
+    const violations: string[] = [];
+    assertRequiredStarter({ label, source, repositoryRoot: root, fragmentPath, release }, violations);
+    return violations;
+  }
+
+  type ReleaseRow = { row: string; source: string; release: string; planted?: Record<string, string>; label?: string; fragmentPath?: string; fails: string[] };
+  it.each<ReleaseRow>([
+    { row: "P1", source: proof("1.5.0"), release: "1.5.0", fails: [] },
+    { row: "P2", source: proof("1.5.0"), release: "1.5.0", planted: { "1.5.0": "1.5.0" }, fails: [] },
+    { row: "P3", source: proof("1.6.0"), release: "1.5.0", planted: { "1.5.0": "1.5.0" }, fails: ["claims starter 1.6.0, above release 1.5.0", "earliest starter with all of them is 1.5.0", `correct the line to "${line("1.5.0")}"`] },
+    { row: "P4", source: proof("1.5.0"), release: "1.4.1", planted: { "1.4.1": "1.5.0" }, fails: ["claims starter 1.5.0, above release 1.4.1", `correct the line to "${line("1.4.1")}"`] },
+    { row: "P5", source: proof("1.5.0"), release: "1.4.1", fails: ["claims starter 1.5.0, above release 1.4.1", `correct the line to "${line("1.4.1")}"`] },
+    { row: "P6", source: host("1.3.0"), release: "1.4.1", fails: [] },
+    { row: "P7", source: host("1.4.0"), release: "1.4.1", fails: [] },
+    { row: "P8 unreleased P", source: host("1.1.0"), release: "1.4.1", fails: ["claims starter 1.1.0", "raise X to 1.3.0", "release 1.4.1"] },
+    { row: "P8 committed P", source: host("1.1.0"), release: "1.5.0", planted: { "1.5.0": "1.5.0" }, fails: ["claims starter 1.1.0", "raise X to 1.3.0", "release 1.5.0"] },
+    { row: "P9", source: page(`${line("1.5.0")}\n\nPlain prose.`), release: "1.4.1", fails: ["names no starter file newer than the 1.1.0 starter", "claims starter 1.5.0, above release 1.4.1", "correct the line to"] },
+    { row: "P10 no line", source: page("Plain prose."), release: "1.3.1", fails: ["release version is below committed starter snapshot 1.4.0", "1.3.1"] },
+    { row: "P10 correct line", source: host("1.3.0"), release: "1.3.1", fails: ["release version is below committed starter snapshot 1.4.0"] },
+    { row: "P11", source: proof("1.4.1"), release: "1.4.1", planted: { "1.4.1": "1.4.0" }, fails: ["claims starter 1.4.1", `starter snapshot 1.4.1 lacks owned/storefront-proof.json. ${recovery}`] },
+    { row: "P12 upgrade page", label: "docs/guide/upgrade/v1-5-0.md", source: page("Edit `owned/storefront-proof.json`."), release: "1.4.1", fails: [] },
+    { row: "P12 fragment", fragmentPath: "packages/core/changes/x.md", source: "- Edit `owned/storefront-proof.json`.\n", release: "1.4.1", fails: [] },
+    { row: "P14", source: proof("1.6.0"), release: "1.5.0", planted: { "1.5.0": "1.4.0" }, fails: ["claims starter 1.6.0", `starter snapshot 1.5.0 lacks owned/storefront-proof.json. ${recovery}`] },
+  ])("T row $row", ({ source, release, planted, label, fragmentPath, fails }) => {
+    const violations = releaseVerdict(source, release, { root: releaseRoot(planted), label, fragmentPath });
+    if (fails.length === 0) {
+      expect(violations).toEqual([]);
+      return;
+    }
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toMatch(/^docs\/guide\/how-to\/page\.md: /u);
+    for (const text of [...fails, releaseRecheck]) expect(violations[0]).toContain(text);
+  });
+
+  it("T rows P3 and P14 controls: the ordinary rule passes what the release form refuses", () => {
+    expect(verdict(proof("1.6.0"), { root: releaseRoot({ "1.5.0": "1.5.0" }) })).toEqual([]);
+    expect(verdict(proof("1.6.0"), { root: releaseRoot({ "1.5.0": "1.4.0" }) })).toEqual([]);
+  });
+
+  it("T row P13: a missing baseline gives the existing refusal, whatever the release version", () => {
+    for (const release of ["1.3.1", "1.4.1", "1.5.0"]) {
+      const violations = releaseVerdict(page("Plain prose."), release, { root: releaseRoot({}, ["1.3.0", "1.4.0"]) });
+      expect(violations).toHaveLength(1);
+      expect(violations[0]).toContain("starter baseline snapshot missing");
+    }
+  });
+
+  function releaseGuide(pages: Record<string, string>, planted: Record<string, string> = {}): string {
+    const root = releaseRoot(planted);
+    for (const [path, source] of Object.entries(pages)) {
+      mkdirSync(dirname(join(root, "packages/core/docs/guide", path)), { recursive: true });
+      writeFileSync(join(root, "packages/core/docs/guide", path), source);
+    }
+    return root;
+  }
+
+  it("P9b: a well-formed line above the release version refuses on a page that names no starter file", () => {
+    const source = page(`${line("1.5.0")}\n\nPlain prose.`);
+    const root = releaseGuide({ "how-to/page.md": source, "upgrade/v1-5-0.md": proof("1.6.0") });
+    const violations = requiredStarterReleaseViolations(root, "1.4.1");
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toMatch(/^docs\/guide\/how-to\/page\.md: .*claims starter 1\.5\.0, above release 1\.4\.1/u);
+    expect(verdict(source, { root })).toEqual([]);
+    expect(requiredStarterReleaseViolations(root, "1.5.0")).toEqual([]);
+  });
+
+  it("P10b: a release version below the newest committed snapshot refuses once, before any page verdict", () => {
+    const root = releaseGuide({ "how-to/a.md": page("Plain prose."), "how-to/b.md": page("More prose."), "concepts/c.md": host("1.1.0") });
+    const violations = requiredStarterReleaseViolations(root, "1.3.1");
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toContain("release version is below committed starter snapshot 1.4.0");
+    expect(violations[0]).toContain(releaseRecheck);
+    const control = releaseGuide({ "how-to/a.md": page("Plain prose."), "how-to/b.md": page("More prose.") });
+    expect(requiredStarterReleaseViolations(control, "1.4.1")).toEqual([]);
+  });
+
   const guideRoot = join(packageRoot, "docs/guide");
   const repositoryRoot = resolve(packageRoot, "../..");
+
+  it("passes the real guide against the next minor release", () => {
+    expect(requiredStarterReleaseViolations(repositoryRoot, "1.5.0")).toEqual([]);
+  });
   const guidePages = (directory: string): string[] => readdirSync(directory, { withFileTypes: true })
     .flatMap((entry) => entry.isDirectory() ? guidePages(join(directory, entry.name)) : entry.name.endsWith(".md") ? [join(directory, entry.name)] : []);
 

@@ -10652,6 +10652,30 @@
         ]
       },
       {
+        "row": "checkout-money-seal-and-expired-recovery",
+        "path": "db/platform/migrations/20261129160023_checkout_money_seal_and_expired_recovery.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.commerce_order_money_v2_assert(uuid,boolean,boolean,jsonb,jsonb)",
+            "beforeSha256": "7bf7e6485608ec567b1837a7286e3bb7a508e4141cf4dd295678cdefbd21c5b0",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.commerce_prepare_expired_checkout_recovery(text,uuid,uuid,bigint,timestamptz)",
+            "beforeSha256": "7f2b76004361c9adaad98a7f7da9dd784d8f7ee9b60d03d4c93eb1e69db6ca3d",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "createdFunctions": [
+          {
+            "signature": "public.commerce_expired_recovery_runtime_eligible(uuid,uuid)",
+            "searchPath": "pg_catalog, pg_temp"
+          }
+        ],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
+      },
+      {
         "row": "catalog-governed-draft-origin-cutover-fb371464181901d638de8c9afabb5683f7b4892d5a1d5225e4027e18a023d56a-04c9c65ce3ccb863d002e4922c5705137eed49c70a5a6195cb0d8607487a7555",
         "path": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
         "replacedFunctions": [
@@ -15752,6 +15776,27 @@
           "signature": "public.tax_ledger_activation_v1()",
           "beforeSha256": null,
           "afterSha256": "c2f739e27a4e2c11e3072d7356d48f10c236ce2da4e2aa000f5e85384ab7ff27"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261129160023_checkout_money_seal_and_expired_recovery.sql",
+      "sha256": "8119534063cfc4b39e17d967a5b80faccecca95c1049362824723b8b43c68fc2",
+      "functions": [
+        {
+          "signature": "public.commerce_order_money_v2_assert(uuid,boolean,boolean,jsonb,jsonb)",
+          "beforeSha256": "7bf7e6485608ec567b1837a7286e3bb7a508e4141cf4dd295678cdefbd21c5b0",
+          "afterSha256": "a21a865cb996060faa1dee4bc4f33975e4d585e9d5959b318bea3b74f41d8b8b"
+        },
+        {
+          "signature": "public.commerce_prepare_expired_checkout_recovery(text,uuid,uuid,bigint,timestamptz)",
+          "beforeSha256": "7f2b76004361c9adaad98a7f7da9dd784d8f7ee9b60d03d4c93eb1e69db6ca3d",
+          "afterSha256": "85121f42462801d2debd6a2bb66afb0e45acea8cda9571b53e57fa3a23a12c48"
+        },
+        {
+          "signature": "public.commerce_expired_recovery_runtime_eligible(uuid,uuid)",
+          "beforeSha256": null,
+          "afterSha256": "e18097bc2c032596d1364762c672f6baa35e3c9e46fa4db4bbc90aeddb005186"
         }
       ]
     }
