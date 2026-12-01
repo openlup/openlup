@@ -104,6 +104,7 @@ export function nativeRenewalPrice(
   return { currency: String(row.currency_code), totalAmountMinor: product + shipping, shippingAmountMinor: shipping,
     agreementPolicy: "lock_until_edit", proration: "none", ...(terms ? {
       productSubtotalAmountMinor: subtotal, discountAmountMinor: discount, linePricing: prices,
+      ...(terms.pricingMode === "net_fixed" ? { pricingMode: "net_fixed" as const } : {}),
       ...(shippingTerms ? { shippingTerms } : {}),
       ...(marker && logicalCycle === 2 ? { acquisition: { reasonCode: "starter_pack_delivery_2" as const,
         discountMinor: discount, basisTemplateVersion: marker.basisTemplateVersion } } : {}),

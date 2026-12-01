@@ -7,7 +7,7 @@ import { correlatedLogicalCycle, runOneAutomaticSubscriptionRenewal } from "./au
 import type { AutomaticRenewalRunDeps, AutomaticRenewalRunResult } from "./automaticRenewal.js";
 import { runRenewalBatchRows } from "./index.js";
 import { normalizeRenewalConcurrency } from "./automaticRenewalExecution.js";
-import type { RenewalDue, RenewalFrozenSnapshot, RenewalSettlementPort } from "./contracts/renewal.js";
+import type { RenewalDue, RenewalDynamicTaxPort, RenewalFrozenSnapshot, RenewalSettlementPort } from "./contracts/renewal.js";
 import type { SubscriptionCapabilities } from "./contracts/commands.js";
 import type { ReadinessReport, RequiredSchema } from "@openlup/core/readiness";
 import { withNativeDeliveryAlignmentRenewalAdmission } from "./postgresDeliveryAlignmentStore.js";
@@ -32,6 +32,8 @@ export function createNativeSubscriptionBinding(input: {
   /** Explicit provider lifecycle selection; the default sandbox binding stays separate. */
   providerLifecycle?: { failureHandoff: AutomaticRenewalRunDeps["failureHandoff"]; settlement: RenewalSettlementPort };
   policy: AutomaticRenewalRunDeps["policy"];
+  /** Optional dynamic tax resolver for net_fixed renewals. */
+  dynamicTax?: RenewalDynamicTaxPort;
   retry: Pick<NativeRetryDriverOptions, "readFrozenMandate" | "retryInput" | "payments" | "recoveredTemplate" | "retryCadence">;
   failureTemplate: string; recoveryPath: string | null;
   workerId: string;
@@ -64,6 +66,8 @@ export function createNativeSubscriptionBinding(input: {
     ...(input.providerLifecycle ? { preparedAttemptStore: { supported: true as const } } : {}) });
   const deps: AutomaticRenewalRunDeps = { store, settlement: lifecycle.settlement,
     failureHandoff: lifecycle.failureHandoff, paymentRails: input.paymentRails, policy: input.policy,
+    ...(input.dynamicTax ? { dynamicTax: input.dynamicTax } : {}),
+    ...(input.codec.withTax ? { withTax: input.codec.withTax } : {}),
     workerId: input.workerId, now: input.now,
     inventory: { expireReservations: input.inventory.expireReservations,
       async reserve(request) {

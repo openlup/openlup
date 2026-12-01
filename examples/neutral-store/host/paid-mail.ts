@@ -22,6 +22,70 @@ import { assertRenewalConfig } from '../shared/renewal-config.ts';
 import { composeSizedPaidEmailNote } from './editor-mail.ts';
 import { createPaidMailArtifacts, paidMailKey } from './paid-mail-artifact.ts';
 import { createPrivateCapture, type PrivateCapture } from './private-capture.ts';
+import { resolveOrderDestinationSubdivision } from './us-exclusive-tax.ts';
+
+export interface RenewalReceiptFormatInput {
+  locale: Locale;
+  orderId: string;
+  subscriptionId: string;
+  cadenceDays: number;
+  items: readonly { name: string; quantity: number; lineTotalLabel: string }[];
+  subtotalLabel: string | null;
+  discountLabel: string | null;
+  shippingLabel: string | null;
+  taxLabel: string | null;
+  subdivisionCode: string | null;
+  totalLabel: string;
+  nextCycleAt: string | null;
+  publicOrigin: string;
+  copy: {
+    order: string;
+    quantity: string;
+    subtotal: string;
+    discount: string;
+    total: string;
+    tax?: string;
+  };
+  parcelNote?: string | null;
+  warnings?: readonly string[];
+}
+
+/** Pure formatter for MA/MC per-charge subscription renewal receipts. */
+export function formatRenewalReceiptEmail(input: RenewalReceiptFormatInput): { subject: string; body: string } {
+  const { locale, copy } = input;
+  const subject = locale === 'pl' ? 'Potwierdzenie odnowienia subskrypcji' : 'Subscription renewal receipt';
+  const taxCopy = copy.tax ?? (locale === 'pl' ? 'Podatek' : 'Sales tax');
+  const taxHeading = input.subdivisionCode ? `${taxCopy} (${input.subdivisionCode})` : taxCopy;
+  const cancelUrl = new URL(routes.account[locale], input.publicOrigin);
+  cancelUrl.searchParams.set('sub', input.subscriptionId);
+  cancelUrl.hash = 'subscriptions';
+  const lines = [
+    subject,
+    locale === 'pl'
+      ? `Opłata za cykliczne odnowienie subskrypcji (${input.subscriptionId}) — co ${input.cadenceDays} dni`
+      : `Recurring subscription renewal charge (${input.subscriptionId}) — every ${input.cadenceDays} days`,
+    `${copy.order}: ${input.orderId}`,
+    ...input.items.map(item => `${item.name} — ${copy.quantity}: ${item.quantity} — ${item.lineTotalLabel}`),
+  ];
+  if (input.subtotalLabel != null) lines.push(`${copy.subtotal}: ${input.subtotalLabel}`);
+  if (input.discountLabel != null) lines.push(`${copy.discount}: ${input.discountLabel}`);
+  if (input.shippingLabel != null) {
+    lines.push(`${locale === 'pl' ? 'Dostawa' : 'Shipping'}: ${input.shippingLabel}`);
+  }
+  if (input.taxLabel != null) lines.push(`${taxHeading}: ${input.taxLabel}`);
+  lines.push(`${copy.total}: ${input.totalLabel}`);
+  if (input.nextCycleAt) {
+    lines.push(`${locale === 'pl' ? 'Następne zaplanowane odnowienie' : 'Next scheduled renewal'}: ${input.nextCycleAt}`);
+  }
+  lines.push(
+    locale === 'pl'
+      ? `Zarządzaj lub anuluj online jednym kliknięciem przed kolejnym obciążeniem: ${cancelUrl.href}`
+      : `Manage or cancel online in 1 click before your next charge: ${cancelUrl.href}`,
+  );
+  if (input.parcelNote) lines.push(input.parcelNote);
+  for (const warning of input.warnings ?? []) lines.push(warning);
+  return { subject, body: lines.join('\n') };
+}
 
 const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value)
   ? value as Record<string, unknown> : {};
@@ -34,11 +98,12 @@ const amount = (value: unknown): number => {
 const refuse = async (): Promise<never> => { throw new Error('starter_paid_mail_method_not_selected'); };
 
 /** Only the paid-email handler is registered; all other email methods refuse. */
-export function createPaidMailHost(input: { executor: SqlExecutor; config: StoreConfig; capture?: PrivateCapture }) {
+export function createPaidMailHost(input: { executor: SqlExecutor; config: StoreConfig; capture?: PrivateCapture; publicOrigin?: string }) {
   const { executor, config } = input;
   assertRenewalConfig(config.renewal, config.market.locales);
   const artifacts = createPaidMailArtifacts(input.capture ?? createPrivateCapture());
   const notices = config.renewal.notices;
+  const publicOrigin = input.publicOrigin ?? config.publicOrigin ?? 'http://127.0.0.1:4319';
   const resolveLocale = (country: string | null | undefined): Locale =>
     configuredLocale((country ? notices.countryLocales?.[country.toUpperCase()] : undefined) ?? notices.locale, config.market);
   const recipientPort: OrderRecipientPort = {
@@ -57,11 +122,20 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
       const rows = (await executor.query(`SELECT quantity,line_ordinal,source_line_ordinal,line_amount_minor,catalog_line_amount_minor,
         promotion_discount_allocated_minor FROM public.commerce_order_items
         WHERE order_id=$1::uuid ORDER BY line_ordinal`, [orderUuid])).rows;
-      const draft = record(record(order.metadata).orderDraftSnapshot);
+      const metadata = record(order.metadata);
+      const draft = record(metadata.orderDraftSnapshot);
+      const cycleSnapshot = record(metadata.cycleSnapshot);
+      const renewalLines = Array.isArray(record(cycleSnapshot.orderSnapshot).lines)
+        ? (record(cycleSnapshot.orderSnapshot).lines as unknown[]) : [];
       const snapshots = Array.isArray(draft.lines) ? draft.lines : [];
       const lines = rows.map(row => {
-        const snapshot = record(snapshots[Number(row.source_line_ordinal ?? row.line_ordinal) - 1]);
-        return { label: text(snapshot.title) ?? text(snapshot.name), quantity: Number(row.quantity),
+        const index = Number(row.source_line_ordinal ?? row.line_ordinal) - 1;
+        const snapshot = record(snapshots[index]);
+        const renewalLine = record(renewalLines[index]);
+        const sku = text(snapshot.sku) ?? text(renewalLine.sku);
+        const product = sku ? config.offer.products.find(item => item.sku === sku) : undefined;
+        return { label: text(snapshot.title) ?? text(snapshot.name) ?? product?.name[resolveLocale(null)] ?? sku,
+          quantity: Number(row.quantity),
           lineTotalMinor: amount(row.catalog_line_amount_minor ?? row.line_amount_minor) };
       });
       const persistedTax = amount(order.tax_minor ?? 0);
@@ -84,20 +158,17 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
       send.signal.throwIfAborted();
       const key = paidMailKey(send.outboxEventId);
       if (!await artifacts.read(key)) {
-        const order = (await executor.query('SELECT client_id,metadata FROM public.commerce_orders WHERE id=$1::uuid',
-          [uuidFromOrderRef(send.orderId)])).rows[0];
+        const orderUuid = uuidFromOrderRef(send.orderId);
+        const order = (await executor.query('SELECT client_id,metadata FROM public.commerce_orders WHERE id=$1::uuid', [orderUuid])).rows[0];
         if (!order?.client_id) throw new Error('starter_paid_mail_identity_unavailable');
         const locale = configuredLocale(send.locale ?? notices.locale, config.market), copy = notices.copy[locale].paid;
-        const taxCopy = (copy as { tax?: string }).tax ?? (locale === 'pl' ? 'Podatek' : 'Sales tax');
-        const body = [copy.subject, `${copy.order}: ${send.orderId}`,
-          ...send.items.map(item => `${item.name} — ${copy.quantity}: ${item.quantity} — ${item.lineTotalLabel}`)];
-        if (send.totals?.subtotalLabel != null) body.push(`${copy.subtotal}: ${send.totals.subtotalLabel}`);
-        if (send.totals?.discountLabel != null) body.push(`${copy.discount}: ${send.totals.discountLabel}`);
-        if (send.totals?.taxLabel != null) body.push(`${taxCopy}: ${send.totals.taxLabel}`);
-        if (send.totals) body.push(`${copy.total}: ${send.totals.totalLabel}`);
-        if (send.parcelNote) body.push(send.parcelNote);
-        const draft = record(record(order.metadata).orderDraftSnapshot);
-        const draftLines = Array.isArray(draft.lines) ? draft.lines : [];
+        const metadata = record(order.metadata);
+        const draft = record(metadata.orderDraftSnapshot);
+        const cycleSnapshot = record(metadata.cycleSnapshot);
+        const draftLines = Array.isArray(draft.lines)
+          ? draft.lines
+          : Array.isArray(record(cycleSnapshot.orderSnapshot).lines)
+            ? (record(cycleSnapshot.orderSnapshot).lines as unknown[]) : [];
         const warnings = [...new Set(draftLines.map(entry => {
           const line = record(entry);
           const direct = text(line.prop65Warning);
@@ -106,12 +177,63 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
           const product = sku ? config.offer.products.find(item => item.sku === sku) : undefined;
           return resolveProp65Warning(product, locale);
         }).filter((value): value is string => value !== null))];
-        for (const warning of warnings) body.push(warning);
+        const isRenewal = metadata.source === 'subscription.renewal' || metadata.cycleSnapshot != null;
+        const renewalOrder = isRenewal
+          ? (await executor.query(`SELECT o.currency_code,o.renewal_operation_id,
+            c.subscription_id,s.cadence_days,
+            to_char(s.next_cycle_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS next_cycle_at,
+            COALESCE((SELECT sum(a.amount_minor) FROM public.commerce_order_adjustments a
+              WHERE a.order_id=o.id AND a.kind='shipping_charge'),0) AS shipping_minor
+            FROM public.commerce_orders o
+            LEFT JOIN public.subscription_cycles c ON c.id=o.subscription_cycle_id
+            LEFT JOIN public.subscriptions s ON s.id=c.subscription_id
+            WHERE o.id=$1::uuid`, [orderUuid])).rows[0]
+          : undefined;
+        let subject = copy.subject;
+        let bodyText: string;
+        if (isRenewal && text(renewalOrder?.subscription_id)) {
+          const subscriptionId = String(renewalOrder!.subscription_id);
+          const shippingMinor = amount(renewalOrder!.shipping_minor ?? 0);
+          const currencyCode = text(renewalOrder!.currency_code) ?? config.market.currency;
+          const shippingLabel = shippingMinor > 0 ? formatCurrencyMinor(shippingMinor, { currency: currencyCode, locale }) : null;
+          const subdivisionCode = await resolveOrderDestinationSubdivision(executor, orderUuid, subscriptionId).catch(() => null);
+          const formatted = formatRenewalReceiptEmail({
+            locale,
+            orderId: send.orderId,
+            subscriptionId,
+            cadenceDays: Number(renewalOrder!.cadence_days ?? record(cycleSnapshot.templateSnapshot).cadenceDays ?? 0),
+            items: send.items,
+            subtotalLabel: send.totals?.subtotalLabel ?? null,
+            discountLabel: send.totals?.discountLabel ?? null,
+            shippingLabel,
+            taxLabel: send.totals?.taxLabel ?? null,
+            subdivisionCode,
+            totalLabel: send.totals?.totalLabel ?? formatCurrencyMinor(0, { currency: currencyCode, locale }),
+            nextCycleAt: text(renewalOrder!.next_cycle_at),
+            publicOrigin,
+            copy,
+            parcelNote: send.parcelNote ?? null,
+            warnings,
+          });
+          subject = formatted.subject;
+          bodyText = formatted.body;
+        } else {
+          const taxCopy = (copy as { tax?: string }).tax ?? (locale === 'pl' ? 'Podatek' : 'Sales tax');
+          const body = [copy.subject, `${copy.order}: ${send.orderId}`,
+            ...send.items.map(item => `${item.name} — ${copy.quantity}: ${item.quantity} — ${item.lineTotalLabel}`)];
+          if (send.totals?.subtotalLabel != null) body.push(`${copy.subtotal}: ${send.totals.subtotalLabel}`);
+          if (send.totals?.discountLabel != null) body.push(`${copy.discount}: ${send.totals.discountLabel}`);
+          if (send.totals?.taxLabel != null) body.push(`${taxCopy}: ${send.totals.taxLabel}`);
+          if (send.totals) body.push(`${copy.total}: ${send.totals.totalLabel}`);
+          if (send.parcelNote) body.push(send.parcelNote);
+          for (const warning of warnings) body.push(warning);
+          bodyText = body.join('\n');
+        }
         send.signal.throwIfAborted();
         await artifacts.writeOnce(key, { schemaVersion: 1, kind: 'order_paid', messageKey: key,
           outboxEventId: send.outboxEventId, orderId: send.orderId, recipient: send.to,
           recipientReference: `client:${order.client_id}`, templateReference: `template:${OUTBOX_ORDER_PAID_TEMPLATE_SLUG}:${locale}`,
-          locale, subject: copy.subject, body: body.join('\n') });
+          locale, subject, body: bodyText });
       }
       return { ok: true, messageId: key, httpStatus: 200, providerError: null, aborted: false };
     },

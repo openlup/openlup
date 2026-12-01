@@ -1746,6 +1746,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/us-renewal-full-loop.spec.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/us-subscription-rosca-cx1.spec.ts",
       "class": "public-output"
     },
@@ -2587,6 +2591,10 @@
     },
     {
       "path": "examples/neutral-store/test/us-exclusive-tax.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/us-renewal-net-fixed.test.ts",
       "class": "public-output"
     },
     {

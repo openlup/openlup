@@ -405,7 +405,7 @@ export {};
 ## dist/subscriptions/contracts/index.d.ts
 
 ```ts
-export type { RenewalSchedule, RenewalIdentity, RenewalAdmission, RenewalLine, RenewalCycleCorrelation, RenewalTemplateSnapshot, RenewalPricingSnapshot, RenewalShippingTerms, RenewalLinePricing, RenewalStarterMarker, RenewalRetainedTerms, RenewalRetainedShippingMarker, RenewalOrderSnapshot, RenewalFrozenSnapshot, RenewalDue, RenewalOperationState, RenewalReadback, RenewalPaymentEvidence, RenewalTransactionUnits, RenewalReservationResult, RenewalPreparedSettlement, RenewalStorePort, RenewalSettlementPort, RenewalExecutionRequest, RenewalPaymentRail, RenewalResult } from "./renewal.js";
+export type { RenewalSchedule, RenewalIdentity, RenewalAdmission, RenewalLine, RenewalCycleCorrelation, RenewalTemplateSnapshot, RenewalDynamicTaxQuote, RenewalDynamicTaxResult, RenewalDynamicTaxPort, RenewalPricingSnapshot, RenewalShippingTerms, RenewalLinePricing, RenewalStarterMarker, RenewalRetainedTerms, RenewalRetainedShippingMarker, RenewalOrderSnapshot, RenewalFrozenSnapshot, RenewalDue, RenewalOperationState, RenewalReadback, RenewalPaymentEvidence, RenewalTransactionUnits, RenewalReservationResult, RenewalPreparedSettlement, RenewalStorePort, RenewalSettlementPort, RenewalExecutionRequest, RenewalPaymentRail, RenewalResult } from "./renewal.js";
 export type { DunningCaseOpenInput, DunningCaseOpened, DunningCaseAdvanced, DunningRefusalCode, DunningCaseLifecyclePort, RenewalRetryState, RenewalRetryObligation, RenewalRecoveryAuthorization, RenewalFailureHandoffPort } from "./dunning.js";
 export type { StockWaitReadState, StockWaitReadNotice, StockWaitReadProjection, StockWaitOperatorSummary, StockWaitAdminPage } from "./stockWaitReads.js";
 export type { StockWaitRecoveryBinding, StockWaitDeficit, StockWaitCase, StockWaitFrozenCase, StockWaitStorePort } from "./stockWait.js";
@@ -926,6 +926,27 @@ export interface RenewalRetainedTerms {
     linePricing?: readonly RenewalLinePricing[];
     pricingMode?: "gross_fixed" | "net_fixed";
 }
+export interface RenewalDynamicTaxQuote {
+    taxAmountMinor: number;
+    taxCalculationId?: string;
+    taxCalculationRef: string;
+    taxCalculationExpiresAt: string;
+    taxEvidenceDigest: string;
+}
+export type RenewalDynamicTaxResult = {
+    kind: "quoted";
+    tax: RenewalDynamicTaxQuote;
+} | {
+    kind: "unavailable";
+    reason: string;
+};
+export interface RenewalDynamicTaxPort {
+    quote(input: {
+        snapshot: RenewalFrozenSnapshot;
+        evaluationKey: string;
+        occurredAt: string;
+    }): Promise<RenewalDynamicTaxResult>;
+}
 export interface RenewalPricingSnapshot {
     currency: string;
     totalAmountMinor: number;
@@ -941,6 +962,12 @@ export interface RenewalPricingSnapshot {
         discountMinor: number;
         basisTemplateVersion: number;
     };
+    pricingMode?: "gross_fixed" | "net_fixed";
+    taxAmountMinor?: number;
+    taxCalculationId?: string;
+    taxCalculationRef?: string;
+    taxCalculationExpiresAt?: string;
+    taxEvidenceDigest?: string;
 }
 /** Kept for already-frozen operations and legacy purchases without delivery terms. */
 export interface RenewalRetainedShippingMarker {

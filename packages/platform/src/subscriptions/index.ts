@@ -7,7 +7,14 @@ export { recordRenewalPreflightBlock, replayRenewalAttempt, declinedRenewalOutco
 export type { RenewalPreflightPolicy, RenewalReplayPolicy, RenewalOutcomePolicy } from "./renewalCycleRefusalMechanism.js";
 export { propagateRenewalFailure, createDefaultRenewalFailurePolicy } from "./renewalCycleFailureMechanism.js";
 export type { RenewalFailurePolicy } from "./renewalCycleFailureMechanism.js";
-export { runAutomaticSubscriptionRenewals, runOneAutomaticSubscriptionRenewal, correlatedLogicalCycle } from "./automaticRenewal.js";
+export {
+  RENEWAL_TAX_DEFERRAL_CAP_MS,
+  isRenewalTaxQuoteExpired,
+  isRenewalTaxDeferralCapExceeded,
+  runAutomaticSubscriptionRenewals,
+  runOneAutomaticSubscriptionRenewal,
+  correlatedLogicalCycle,
+} from "./automaticRenewal.js";
 export type { AutomaticRenewalRunStatus, AutomaticRenewalRunResult, AutomaticRenewalRunDeps, AutomaticRenewalPolicy } from "./automaticRenewal.js";
 export { createPostgresRenewalStore } from "./postgresRenewalStore.js";
 export type { NativeRenewalCodec, SubscriptionQueryExecutor } from "./postgresRenewalStore.js";

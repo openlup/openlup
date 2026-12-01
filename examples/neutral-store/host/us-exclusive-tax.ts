@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
 import {
@@ -18,6 +18,7 @@ import type { PgQueryExecutor } from '@openlup/platform/data';
 import type { PersonalDataContributorRegistry } from '@openlup/platform/identity';
 import { COMMERCE_CONTRACT_VERSION, type CommerceQuoteV2, type CreateQuoteResponse, type PlanCommerceQuoteMoneyV2Input } from '@openlup/platform/pricing';
 import { assertGovernedSubscriptionOffer } from '@openlup/platform/subscriptions';
+import type { RenewalDynamicTaxPort, RenewalDynamicTaxResult } from '@openlup/platform/subscriptions/contracts';
 
 export type ExclusiveQuoteSnapshot = Omit<CreateQuoteResponse, 'quote'> & {
   quote: Omit<CreateQuoteResponse['quote'], 'taxIncluded' | 'lines' | 'context'> & {
@@ -1307,4 +1308,416 @@ export async function executeUsExclusiveQuote(input: {
     ...(derivedFactsBySku.size > 0 ? { derivedFactsBySku } : {}),
     offerContext,
   });
+}
+
+export interface SubscriptionTaxDestination {
+  readonly destinationId: string;
+  readonly recipientName: string;
+  readonly line1: string;
+  readonly line2?: string;
+  readonly city: string;
+  readonly postalCode: string;
+  readonly countryCode: string;
+  readonly subdivisionCode: string;
+  readonly contactPhone: string;
+}
+
+/** Resolve a subscription's current shipping destination and US subdivisionCode for dynamic renewal tax. */
+export async function resolveSubscriptionDestinationForTax(
+  db: NativeCheckoutQuery,
+  subscriptionId: string,
+): Promise<SubscriptionTaxDestination | null> {
+  const destRow = (await db.query(
+    "SELECT public.commerce_read_destination('subscription', $1::uuid) AS destination",
+    [subscriptionId],
+  )).rows[0];
+  const dest = destRow?.destination;
+  if (!dest || typeof dest !== 'object' || Array.isArray(dest)) return null;
+  const doc = dest as { destinationId?: unknown; address?: Record<string, unknown> };
+  const destinationId = typeof doc.destinationId === 'string' ? doc.destinationId : null;
+  const addr = doc.address;
+  if (!destinationId || !addr || typeof addr !== 'object') return null;
+
+  const matchedEvent = (await db.query(
+    `SELECT payload->>'subdivisionCode' AS subdivision_code
+       FROM public.subscription_events
+      WHERE subscription_id = $1::uuid
+        AND event_type = 'subscription.destination_subdivision_updated'
+        AND payload->>'futureDestinationId' = $2
+      ORDER BY occurred_at DESC, id DESC
+      LIMIT 1`,
+    [subscriptionId, destinationId],
+  )).rows[0];
+  let subdivisionCode: string | null = null;
+  if (matchedEvent && typeof matchedEvent.subdivision_code === 'string' && matchedEvent.subdivision_code.trim()) {
+    subdivisionCode = matchedEvent.subdivision_code.trim().toUpperCase();
+  }
+  if (!subdivisionCode) {
+    const initialRow = (await db.query(
+      `SELECT o.metadata#>>'{quoteSnapshot,quote,context,subdivisionCode}' AS subdivision_code
+         FROM public.subscription_activations a
+         JOIN public.commerce_orders o ON o.id = a.order_id
+        WHERE a.subscription_id = $1::uuid
+          AND a.state = 'active'
+          AND public.commerce_read_destination('order', a.order_id)->>'destinationId' = $2
+        ORDER BY a.activated_at DESC NULLS LAST, a.declared_at DESC
+        LIMIT 1`,
+      [subscriptionId, destinationId],
+    )).rows[0];
+    if (typeof initialRow?.subdivision_code === 'string' && initialRow.subdivision_code.trim()) {
+      subdivisionCode = initialRow.subdivision_code.trim().toUpperCase();
+    }
+  }
+  if (!subdivisionCode) return null;
+
+  const countryCode = typeof addr.country === 'string' ? addr.country.trim().toUpperCase() : 'US';
+  const subCheck = validateSubdivisionCode(countryCode, subdivisionCode);
+  if (!subCheck.ok || !subCheck.value) return null;
+
+  return {
+    destinationId,
+    recipientName: typeof addr.recipientName === 'string' && addr.recipientName.trim() ? addr.recipientName.trim() : 'Subscriber',
+    line1: typeof addr.line1 === 'string' ? addr.line1.trim() : '',
+    ...(typeof addr.line2 === 'string' && addr.line2.trim() ? { line2: addr.line2.trim() } : {}),
+    city: typeof addr.city === 'string' ? addr.city.trim() : '',
+    postalCode: typeof addr.postalCode === 'string' ? addr.postalCode.trim() : '',
+    countryCode,
+    subdivisionCode: normalizeUsSubdivision(subCheck.value).state,
+    contactPhone: typeof addr.contactPhone === 'string' && addr.contactPhone.trim() ? addr.contactPhone.trim() : '+12125550100',
+  };
+}
+
+/** Resolve the frozen subdivisionCode for a renewal order's destination without locking the mutable subscription row. */
+export async function resolveOrderDestinationSubdivision(
+  db: NativeCheckoutQuery,
+  orderId: string,
+  subscriptionId: string,
+): Promise<string | null> {
+  const destRow = (await db.query(
+    "SELECT public.commerce_read_destination('order', $1::uuid) AS destination",
+    [orderId],
+  )).rows[0];
+  const dest = destRow?.destination;
+  if (!dest || typeof dest !== 'object' || Array.isArray(dest)) return null;
+  const doc = dest as { destinationId?: unknown; address?: Record<string, unknown> };
+  const destinationId = typeof doc.destinationId === 'string' ? doc.destinationId : null;
+  const addr = doc.address;
+  if (!destinationId || !addr || typeof addr !== 'object') return null;
+
+  const matchedEvent = (await db.query(
+    `SELECT payload->>'subdivisionCode' AS subdivision_code
+       FROM public.subscription_events
+      WHERE subscription_id = $1::uuid
+        AND event_type = 'subscription.destination_subdivision_updated'
+        AND payload->>'futureDestinationId' = $2
+      ORDER BY occurred_at DESC, id DESC
+      LIMIT 1`,
+    [subscriptionId, destinationId],
+  )).rows[0];
+  let subdivisionCode: string | null = null;
+  if (matchedEvent && typeof matchedEvent.subdivision_code === 'string' && matchedEvent.subdivision_code.trim()) {
+    subdivisionCode = matchedEvent.subdivision_code.trim().toUpperCase();
+  }
+  if (!subdivisionCode) {
+    const initialRow = (await db.query(
+      `SELECT o.metadata#>>'{quoteSnapshot,quote,context,subdivisionCode}' AS subdivision_code
+         FROM public.subscription_activations a
+         JOIN public.commerce_orders o ON o.id = a.order_id
+        WHERE a.subscription_id = $1::uuid
+          AND a.state = 'active'
+          AND public.commerce_read_destination('order', a.order_id)->>'destinationId' = $2
+        ORDER BY a.activated_at DESC NULLS LAST, a.declared_at DESC
+        LIMIT 1`,
+      [subscriptionId, destinationId],
+    )).rows[0];
+    if (typeof initialRow?.subdivision_code === 'string' && initialRow.subdivision_code.trim()) {
+      subdivisionCode = initialRow.subdivision_code.trim().toUpperCase();
+    }
+  }
+  if (!subdivisionCode) return null;
+  const countryCode = typeof addr.country === 'string' ? addr.country.trim().toUpperCase() : 'US';
+  const subCheck = validateSubdivisionCode(countryCode, subdivisionCode);
+  if (!subCheck.ok || !subCheck.value) return null;
+  return normalizeUsSubdivision(subCheck.value).state;
+}
+
+/** Compose a dynamic tax port for US net_fixed subscription renewals using agreed locked unit prices and current destination. */
+export function createUsRenewalDynamicTaxPort(input: {
+  pool: Pool;
+  lane: TaxCalculationTransactionLane;
+  privacyRegistry: PersonalDataContributorRegistry<PgQueryExecutor>;
+  config: StoreConfig;
+  taxLifecycle: UsTaxLifecycleBridge;
+  now?: () => Date;
+}): RenewalDynamicTaxPort {
+  const { pool, lane, privacyRegistry, config, taxLifecycle } = input;
+  const cfg = config.purchase.taxExclusive;
+  if (!cfg) throw new Error('starter_exclusive_tax_config_required');
+
+  return {
+    async quote({ snapshot, evaluationKey, occurredAt }): Promise<RenewalDynamicTaxResult> {
+      try {
+        const destination = await resolveSubscriptionDestinationForTax(pool, snapshot.subscriptionId);
+        if (!destination) {
+          return { kind: 'unavailable', reason: 'tax_destination_unavailable' };
+        }
+        const { state, jurisdiction } = normalizeUsSubdivision(destination.subdivisionCode);
+
+        const clientRow = (await pool.query<{ id: string; principal_id: string | null; email: string | null }>(
+          'SELECT id, principal_id, email FROM public.clients WHERE id = $1::uuid LIMIT 1',
+          [snapshot.clientId],
+        )).rows[0];
+        const ownerIds = clientRow?.principal_id
+          ? { clientId: snapshot.clientId, principalRef: clientRow.principal_id }
+          : await ensureGuestQuoteOwner(pool, cfg.installationRef);
+
+        const occurredMs = typeof occurredAt === 'string' ? Date.parse(occurredAt) : Number.NaN;
+        const baseNowMs = Number.isFinite(occurredMs) ? occurredMs : (input.now ? input.now().getTime() : Date.now());
+        const nowMs = Math.floor(baseNowMs / 1000) * 1000;
+        const taxDate = new Date(nowMs).toISOString();
+        const quoteCutoff = new Date(nowMs + 20 * 60_000).toISOString();
+        // Per-attempt quote key prevents a transient tax unavailability seal from permanently poisoning retries within the 72h deferral window.
+        const attemptKey = sha256({
+          evaluationKey,
+          destinationId: destination.destinationId,
+          state,
+          taxDate,
+          attemptNonce: randomUUID(),
+        }).slice(0, 48);
+
+        const scopeRef = deterministicUuid('starter-renewal-tax-scope', `${cfg.installationRef}:${attemptKey}`);
+        const owner: QuoteOwnerContext = {
+          installationRef: cfg.installationRef,
+          clientId: ownerIds.clientId,
+          principalRef: ownerIds.principalRef,
+          scopeRef,
+        };
+        const destinationCtx: DestinationContextV2 = {
+          clientId: owner.clientId,
+          scopeRef: owner.scopeRef,
+          owner: {
+            installationRef: owner.installationRef,
+            principalKind: 'customer',
+            principalRef: owner.principalRef,
+            customerOrSessionRef: owner.clientId,
+          },
+        };
+
+        const priceListRow = (await pool.query<{ price_list_id: string }>(
+          `SELECT COALESCE(
+              (SELECT price_list_id FROM public.subscriptions WHERE id = $1::uuid),
+              (SELECT id FROM public.price_lists WHERE status = 'active' AND currency = $2 AND region_code = $3 AND amount_basis = 'tax_exclusive' ORDER BY valid_from DESC LIMIT 1)
+            ) AS price_list_id`,
+          [snapshot.subscriptionId, snapshot.pricingSnapshot.currency, destination.countryCode],
+        )).rows[0];
+        const priceListId = priceListRow?.price_list_id ?? deterministicUuid('starter-renewal-price-list', snapshot.subscriptionId);
+
+        const shippingMinor = snapshot.pricingSnapshot.shippingAmountMinor;
+        const deliverySelectionRef = `starter-delivery:${cfg.carrierRef}:${cfg.serviceRef}`;
+        const priceContextDigest = sha256({
+          renewalIdentityKey: evaluationKey,
+          priceListId,
+          lines: snapshot.orderSnapshot.lines.map(line => ({
+            sku: line.sku,
+            quantity: line.quantity,
+            unitMinor: line.unitAmountMinor,
+          })),
+        });
+
+        const rail = {
+          installationRef: cfg.installationRef,
+          channelKey: cfg.channelKey,
+          methodKey: 'card',
+          providerKey: cfg.providerKey,
+          accountRef: cfg.paymentAccountRef,
+          mode: cfg.mode,
+          currency: snapshot.pricingSnapshot.currency,
+        };
+        const range = { minMinor: 50, maxMinor: 99_999_999 };
+        const scope = {
+          adapter: 'stripeTax' as const,
+          adapterVersion: '1' as const,
+          accountRef: cfg.accountRef,
+          mode: cfg.mode,
+        };
+        const destinationPort = createPostgresDestinationPortV2(pool);
+        const deps: DbBackedCommerceQuotePortV2Deps = {
+          lane,
+          privacyRegistry,
+          destination: destinationPort,
+          clockToleranceMs: 5000,
+          readLimits: bindCommerceMoneyLimitsV2Reader(pool, rail),
+          async snapshotCommand(_owner, req) {
+            const requestKey = `rdst-${sha256(req.key).slice(0, 48)}`;
+            const addr = {
+              line1: destination.line1,
+              ...(destination.line2 ? { line2: destination.line2 } : {}),
+              city: destination.city,
+              postalCode: destination.postalCode,
+              countryCode: destination.countryCode,
+              subdivisionCode: state,
+            };
+            const contact = {
+              recipientName: destination.recipientName,
+              contactPhone: destination.contactPhone,
+              ...(clientRow?.email ? { contactEmail: clientRow.email.trim().toLowerCase() } : {}),
+            };
+            const original = { address: addr, contact };
+            const validated = {
+              policyRef: 'starter-us-address-policy',
+              policyRevision: cfg.policyRevision,
+              address: addr,
+              contact,
+              classificationKeys: ['residential'],
+            };
+            const requestDigest = sha256([
+              'commerce.destination.request.v2',
+              {
+                dialect: 'commerce.destination.snapshot.v2',
+                owner: destinationCtx.owner,
+                requestKey,
+                purpose: 'checkout',
+                scopeRef: owner.scopeRef,
+                original,
+              },
+            ]);
+            return {
+              dialect: 'commerce.destination.snapshot.v2',
+              requestKey,
+              requestDigest,
+              purpose: 'checkout',
+              scopeRef: owner.scopeRef,
+              original,
+              validated,
+            };
+          },
+          async readPlan() {
+            // Preserve the subscription's agreed net_fixed unit prices even if catalogue SKUs were repriced!
+            const planLines: PlanCommerceQuoteMoneyV2Input['lines'] = snapshot.orderSnapshot.lines.map((line, index) => ({
+              lineKey: `line-${index + 1}`,
+              sourceOrdinal: line.lineOrdinal,
+              sku: line.sku,
+              mode: 'subscription',
+              quantity: line.quantity,
+              unitBasisMinor: line.unitAmountMinor,
+              amountKind: 'net',
+              taxClassKey: cfg.defaultTaxClassKey,
+              assignmentRef: `assign:sku:${line.sku}`,
+            }));
+            const delivery: PlanCommerceQuoteMoneyV2Input['baseline']['delivery'] = [{
+              bucketKey: 'shipping-1',
+              kind: 'shipping',
+              taxClassKey: cfg.shippingTaxClassKey,
+              assignmentRef: `assign:shipping:${cfg.serviceRef}`,
+              carrierRef: cfg.carrierRef,
+              serviceRef: cfg.serviceRef,
+              cost: { ref: `cost:${cfg.serviceRef}`, currency: snapshot.pricingSnapshot.currency, amountMinor: shippingMinor },
+              separatelyStated: true,
+              amountMinor: shippingMinor,
+            }];
+            const planInput: PlanCommerceQuoteMoneyV2Input = {
+              currency: snapshot.pricingSnapshot.currency,
+              listBasis: 'exclusive',
+              engine: 'promotion-engine.v2',
+              price: {
+                priceListRef: priceListId,
+                priceEvidenceRef: `subscription-locked:${snapshot.subscriptionId}:v${snapshot.templateSnapshot.version}`,
+                priceContextDigest,
+                classMapRevision: cfg.classMapRevision,
+              },
+              lines: planLines,
+              baseline: {
+                amountBasis: 'exclusive',
+                deliverySelectionRef,
+                feeLines: [],
+                delivery,
+              },
+            };
+            return {
+              planInput,
+              catalogueEvidenceRef: `starter-catalogue:${config.id}`,
+              service: {
+                deliverySelectionRef,
+                providerRef: cfg.providerKey,
+                carrierRef: cfg.carrierRef,
+                serviceRef: cfg.serviceRef,
+                servicePolicyRevision: cfg.policyRevision,
+                adapterRevision: '1',
+              },
+              rail,
+              bounds: { rail: range, wire: range, order: range, intent: range, attempt: range, capture: range },
+              taxDate,
+              quoteCutoff,
+            };
+          },
+          exclusive: {
+            adapter: taxLifecycle.taxAdapter,
+            scope,
+            recovery: null,
+            isDefinitive: () => true,
+            readCoverage: (installationRef, accountRef) =>
+              readInstalledTaxCoverage(pool, installationRef, accountRef),
+            async readTaxFacts(_owner, plan) {
+              const required = [
+                ...plan.lines.map(line => ({
+                  target: { kind: 'line' as const, key: line.lineKey },
+                  jurisdiction,
+                  taxKind: 'sales_tax',
+                  level: 'state' as const,
+                  sourcing: 'destination' as const,
+                })),
+                ...plan.winner.delivery.map(bucket => ({
+                  target: { kind: 'delivery' as const, key: bucket.bucketKey },
+                  jurisdiction,
+                  taxKind: 'sales_tax',
+                  level: 'state' as const,
+                  sourcing: 'destination' as const,
+                })),
+              ];
+              return {
+                market: cfg.market,
+                shipFromRef: cfg.shipFromRef,
+                policyRevision: cfg.policyRevision,
+                required,
+              };
+            },
+          },
+        };
+
+        const port = createDbBackedCommerceQuotePortV2(deps);
+        const v2Request: CommerceQuoteV2Request = {
+          key: attemptKey,
+          purpose: 'final',
+          mode: 'subscription',
+          cadence: { schemaVersion: 1, kind: 'fixed_days', days: snapshot.templateSnapshot.cadenceDays },
+          lines: snapshot.orderSnapshot.lines.map(line => ({ sku: line.sku, quantity: line.quantity })),
+          deliverySelector: deliverySelectionRef,
+          paymentSelector: `${cfg.channelKey}:card`,
+        };
+        const outcome = await port.createQuote(owner, v2Request);
+        if (outcome.kind !== 'quoted') {
+          return { kind: 'unavailable', reason: outcome.code || 'tax_calculation_unavailable' };
+        }
+        const calculationId = outcome.quote.taxEvidence.calculationId;
+        taxLifecycle.linkCalculationId(calculationId, attemptKey);
+        const accepted = taxLifecycle.getAcceptedByCalculationId(calculationId)
+          ?? taxLifecycle.getAcceptedByEvidenceDigest(outcome.quote.taxEvidence.evidenceDigest);
+        if (!accepted) {
+          return { kind: 'unavailable', reason: 'tax_calculation_evidence_missing' };
+        }
+        return {
+          kind: 'quoted',
+          tax: {
+            taxAmountMinor: outcome.quote.taxTotal,
+            taxCalculationId: calculationId,
+            taxCalculationRef: accepted.result.evidence.calculationRef,
+            taxCalculationExpiresAt: accepted.result.evidence.expiresAt,
+            taxEvidenceDigest: accepted.result.evidenceDigest,
+          },
+        };
+      } catch {
+        return { kind: 'unavailable', reason: 'tax_calculation_unavailable' };
+      }
+    },
+  };
 }

@@ -640,11 +640,14 @@ try {
 export function proveSubscriptionsConsumer(consumer: string): void {
   consumerNode(consumer, `
 import assert from "node:assert/strict";
-import { renewalIdentity, NATIVE_SUBSCRIPTION_CAPABILITIES, executeRenewalCycle, prepareRenewalAttempt, checkRenewalDeliveryAdmission, propagateRenewalFailure, GOVERNED_US_CADENCE_DAYS, MAX_SUBSCRIPTION_DISCLOSURE_BYTES, GovernedSubscriptionPolicyError, assertGovernedSubscriptionOffer, assertSubscriptionDisclosure, assertActiveSubscriptionRepriceAllowed } from "@openlup/platform/subscriptions";
+import { renewalIdentity, NATIVE_SUBSCRIPTION_CAPABILITIES, executeRenewalCycle, prepareRenewalAttempt, checkRenewalDeliveryAdmission, propagateRenewalFailure, GOVERNED_US_CADENCE_DAYS, MAX_SUBSCRIPTION_DISCLOSURE_BYTES, GovernedSubscriptionPolicyError, assertGovernedSubscriptionOffer, assertSubscriptionDisclosure, assertActiveSubscriptionRepriceAllowed, RENEWAL_TAX_DEFERRAL_CAP_MS, isRenewalTaxQuoteExpired, isRenewalTaxDeferralCapExceeded } from "@openlup/platform/subscriptions";
 import * as contracts from "@openlup/platform/subscriptions/contracts";
 assert.deepEqual(Object.keys(contracts), []);
 assert.deepEqual([...GOVERNED_US_CADENCE_DAYS], [28, 30, 56, 60]);
 assert.equal(MAX_SUBSCRIPTION_DISCLOSURE_BYTES, 65536);
+assert.equal(RENEWAL_TAX_DEFERRAL_CAP_MS, 72 * 60 * 60 * 1000);
+assert.equal(isRenewalTaxQuoteExpired("2026-12-01T12:00:00.000Z", "2026-12-01T12:00:00.000Z"), true);
+assert.equal(isRenewalTaxDeferralCapExceeded(Date.parse("2026-12-01T12:00:00.000Z"), "2026-12-04T12:00:01.000Z"), true);
 assertGovernedSubscriptionOffer({ pricingMode: "net_fixed", cadenceDays: 30 });
 assert.throws(() => assertGovernedSubscriptionOffer({ pricingMode: "net_fixed", cadenceDays: 14 }), GovernedSubscriptionPolicyError);
 assert.equal(assertSubscriptionDisclosure({ disclosureVersion: "v1", renderedDisclosure: "Renews every 30 days." }).disclosureVersion, "v1");

@@ -85,6 +85,13 @@ export function createPostgresProviderRenewalBinding(input: {
   const { executor: db, paymentRail: payments } = input;
   if (!input.channelKey.trim() || input.channelKey === "sandbox") throw new Error("subscription_provider_channel_required");
   const base = input.settlement(db);
+  function isNetFixedRow(row: Record<string, unknown> | undefined | null): boolean {
+    const snapshot = row?.cycle_snapshot;
+    if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) return false;
+    const pricing = (snapshot as Record<string, unknown>).pricingSnapshot;
+    return Boolean(pricing && typeof pricing === "object" && !Array.isArray(pricing)
+      && (pricing as Record<string, unknown>).pricingMode === "net_fixed");
+  }
   async function operation(intent: string) {
     const row = (await db.query(`SELECT op.*,i.order_id,i.amount_minor,i.currency_code,i.status AS settlement_status,
       o.subscription_cycle_id,s.client_id FROM public.commerce_settlement_intents i
@@ -164,7 +171,9 @@ export function createPostgresProviderRenewalBinding(input: {
         await payments.control.applyPaymentResult({ idempotencyKey: `${request.executionIdempotencyKey}:result`,
           paymentIntentId: request.paymentIntentId, paymentEventId: null, resultStatus: "failed", occurredAt: input.now(),
           failureReason: failure.reason, failureClass: failure.failureClass, failureClassDecidedBy: "execution" });
-        await handoff(request.paymentIntentId, attempt.paymentAttemptId);
+        if (frozen.pricingSnapshot.pricingMode !== "net_fixed") {
+          await handoff(request.paymentIntentId, attempt.paymentAttemptId);
+        }
       }
       return { status: failure ? "failed" : "pending", externalAttemptRef: remote, ...(failure ? { failure } : {}) };
     },
@@ -194,6 +203,7 @@ export function createPostgresProviderRenewalBinding(input: {
     operationId: string,
     attemptId: string,
     executionKey: string,
+    netFixed: boolean,
   ) {
     const history = subscriptionRecord((await db.query(
       "SELECT public.commerce_checkout_payment_guidance_snapshot($1::uuid,$2::uuid,NULL::uuid) AS response",
@@ -212,8 +222,10 @@ export function createPostgresProviderRenewalBinding(input: {
       failureClass: "sca_required",
       failureClassDecidedBy: "execution",
     });
-    const obligation = await createPostgresRetryStore(db).read(operationId);
-    if ((obligation?.retryAttempt ?? 1) >= 1) await handoff(intentId, attemptId);
+    if (!netFixed) {
+      const obligation = await createPostgresRetryStore(db).read(operationId);
+      if ((obligation?.retryAttempt ?? 1) >= 1) await handoff(intentId, attemptId);
+    }
   }
   async function observe(
     intent: string,
@@ -225,6 +237,7 @@ export function createPostgresProviderRenewalBinding(input: {
     },
   ): ReturnType<NativeRetryDriverOptions["payments"]["readOutcome"]> {
     const row = prefetched?.operationRow ?? (await operation(intent)).row;
+    const netFixed = isNetFixedRow(row);
     const attempt = prefetched && "attempt" in prefetched ? prefetched.attempt : await payments.readAttempt(intent);
     if (!attempt || attempt.paymentAttempt.provider !== payments.provider) throw new Error("payment_control_result_active_attempt_not_found");
     const a = attempt.paymentAttempt, checkedAt = nativeInstant(input.now());
@@ -239,7 +252,7 @@ export function createPostgresProviderRenewalBinding(input: {
       if (!executionKey || typeof providerKey !== "string" || typeof fingerprint !== "string") throw new Error("payment_provider_attempt_readback_invalid");
       const method = attempt.requestPayload.storedMethod;
       if (method && typeof method === "object") subscriptionRecord(method);
-      await applyRequiresActionAttempt(String(row.order_id), intent, String(row.id), a.id, executionKey);
+      await applyRequiresActionAttempt(String(row.order_id), intent, String(row.id), a.id, executionKey, netFixed);
       return observe(intent, remote, retry, { operationRow: row });
     }
     if (a.status === "failed") {
@@ -248,7 +261,7 @@ export function createPostgresProviderRenewalBinding(input: {
         AND r.kind='failure' AND r.input->>'paymentAttemptId'=$2 ORDER BY r.id LIMIT 1`, [row.id, a.id])).rows[0];
       if (!receipt) return empty;
       const facts = subscriptionRecord(receipt.input);
-      await handoff(intent, a.id, facts);
+      if (!netFixed) await handoff(intent, a.id, facts);
       return { ...empty, status: "failed", disposition: "observed", eventKey: String(receipt.receipt_key),
         verifiedEvidenceRef: String(facts.evidenceKey), externalAttemptRef: facts.externalRef == null ? null : String(facts.externalRef),
         occurredAt: String(facts.occurredAt), firstRecordedAt: String(facts.firstRecordedAt), reason: String(facts.reason),
@@ -277,12 +290,26 @@ export function createPostgresProviderRenewalBinding(input: {
       eventKey: key, amountMinor: observed.observedMoney.amountMinor, currency: observed.observedMoney.currency };
     if (observed.kind === "succeeded" && observed.capturedAmountBasis !== "provider_capture_v1") return empty;
     if (observed.kind !== "pending") {
-      await payments.reconciliation.applyTerminalResult({
-        idempotencyKey: `${key}:apply`, expectedOrderId: String(row.order_id), expectedPaymentIntentId: intent,
-        expectedPaymentAttemptId: a.id, expectedPaymentId: a.paymentId, provider: payments.provider, providerPaymentId: remote,
-        localStatus: a.status, providerStatus: observed.kind, resultStatus: observed.kind, occurredAt,
-        failureReason: observed.kind === "failed" ? "provider_failed" : null, checkedAt, payload,
-      });
+      if (netFixed && observed.kind === "failed") {
+        // net_fixed renewals must never open dunning cases; apply terminal refusal directly via control without webhook dunning handoff.
+        await payments.control.applyPaymentResult({
+          idempotencyKey: `${key}:apply`,
+          paymentIntentId: intent,
+          paymentEventId: null,
+          resultStatus: "failed",
+          occurredAt,
+          failureReason: "provider_failed",
+          failureClass: "indeterminate",
+          failureClassDecidedBy: "reconciliation",
+        });
+      } else {
+        await payments.reconciliation.applyTerminalResult({
+          idempotencyKey: `${key}:apply`, expectedOrderId: String(row.order_id), expectedPaymentIntentId: intent,
+          expectedPaymentAttemptId: a.id, expectedPaymentId: a.paymentId, provider: payments.provider, providerPaymentId: remote,
+          localStatus: a.status, providerStatus: observed.kind, resultStatus: observed.kind, occurredAt,
+          failureReason: observed.kind === "failed" ? "provider_failed" : null, checkedAt, payload,
+        });
+      }
       if (observed.kind === "succeeded") {
         const current = await payments.readAttempt(intent);
         if (current?.captureReviewRequired) return { ...empty, reason: "provider_capture_manual_review" };
@@ -298,6 +325,10 @@ export function createPostgresProviderRenewalBinding(input: {
     failureHandoff: { async handoffFailure(request) {
       const a = await payments.readAttempt(request.paymentIntentId);
       if (!a) throw new Error("payment_control_result_active_attempt_not_found");
+      const correlated = await operation(request.paymentIntentId);
+      if (correlated.frozen.pricingSnapshot.pricingMode === "net_fixed") {
+        return { caseId: null, replayed: false };
+      }
       return handoff(request.paymentIntentId, a.paymentAttempt.id);
     } },
     settlement: { prepareRenewal: base.prepareRenewal,
@@ -328,6 +359,9 @@ export function createPostgresProviderRenewalBinding(input: {
           // stock and counter bookkeeping remains. No second money transition.
           return base.recordTerminalOutcome({ ...request, eventKey: String(truth.ingest_idempotency_key), occurredAt: String(truth.occurred_at) });
         }
+        if (correlated.row.state !== "refused") {
+          return base.recordTerminalOutcome(request);
+        }
         return input.codec.readback(subscriptionRecord((await db.query("SELECT public.subscription_read_renewal($1) AS response",
           [correlated.row.identity_key])).rows[0]?.response));
       } },
@@ -347,6 +381,10 @@ export function createPostgresProviderRenewalBinding(input: {
     } } : {}), async applyPaymentResult(request) {
       const op = (await db.query(`SELECT op.*,i.order_id FROM public.commerce_settlement_intents i
         JOIN public.subscription_renewal_operations op ON op.id=i.renewal_operation_id WHERE i.id=$1::uuid`, [request.paymentIntentId])).rows[0];
+      if (op && isNetFixedRow(op) && request.resultStatus === "failed") {
+        // Suffixing the apply key preserves webhook idempotency and failure truth while preventing SQL webhook dunning handoff for net_fixed renewals.
+        return control.applyPaymentResult!({ ...request, idempotencyKey: `${request.idempotencyKey}:no-dunning` });
+      }
       if (request.resultStatus !== "succeeded" || !op) return control.applyPaymentResult!(request);
       if (!ingested || ingested.paymentEventId !== request.paymentEventId || ingested.paymentIntentId !== request.paymentIntentId) {
         throw new Error("payment_event_receipt_unavailable");

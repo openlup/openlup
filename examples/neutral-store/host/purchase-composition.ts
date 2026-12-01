@@ -612,23 +612,74 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
   };
   actions['subscription.address'] = async (payload, context) => {
     if (!context.actor.customerRef || !context.actor.principalRef) return refused('customer_session_required');
-    if (!only(payload, ['subscriptionRef', 'recipientName', 'line1', 'line2', 'postalCode', 'city', 'phone', 'countryCode'])
+    const subCheck = validateSubdivisionCode(context.config.market.country, payload.subdivisionCode);
+    if (!only(payload, ['subscriptionRef', 'recipientName', 'line1', 'line2', 'postalCode', 'city', 'phone', 'countryCode', 'subdivisionCode'])
       || !uuid(payload.subscriptionRef) || !['recipientName', 'line1', 'postalCode', 'city', 'phone'].every(key => text(payload[key], key === 'postalCode' ? context.config.purchase.inputLimits.postalCode
         : key === 'phone' ? context.config.purchase.inputLimits.phone : context.config.purchase.inputLimits.text))
       || (payload.line2 !== undefined && (typeof payload.line2 !== 'string' || payload.line2.length > context.config.purchase.inputLimits.text))
-      || payload.countryCode !== context.config.market.country) return refused('starter_input_invalid');
+      || payload.countryCode !== context.config.market.country
+      || !subCheck.ok) return refused('starter_input_invalid');
     const templateVersion = await subscriptionHost.readTemplateVersion({ subscriptionId: payload.subscriptionRef, clientId: context.actor.customerRef });
     if (templateVersion === null) return refused('starter_subscription_not_found');
     const key = command(context, 'address');
     const priorVersion = await subscriptionHost.readCommandReceiptExpectedVersion({ actorId: context.actor.principalRef, idempotencyKey: key });
+    const now = new Date().toISOString();
+    const client = await db.connect();
     try {
-      const result = await destinations.changeShippingAddress({ actorId: context.actor.principalRef, clientId: context.actor.customerRef,
+      await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      const txDestinations = createPostgresDestinationPort(client);
+      const result = await txDestinations.changeShippingAddress({ actorId: context.actor.principalRef, clientId: context.actor.customerRef,
         subscriptionId: payload.subscriptionRef, idempotencyKey: key, expectedVersion: priorVersion ?? templateVersion,
         newAddress: { recipientName: String(payload.recipientName), line1: String(payload.line1), city: String(payload.city),
           postalCode: String(payload.postalCode), country: context.config.market.country, contactPhone: String(payload.phone),
-          ...(payload.line2 ? { line2: String(payload.line2) } : {}) }, now: new Date().toISOString() });
-      return 'refusalCode' in result ? refused(result.refusalCode) : success(result);
-    } catch (error) { return failure(error); }
+          ...(payload.line2 ? { line2: String(payload.line2) } : {}) }, now });
+      if ('refusalCode' in result) {
+        await client.query('ROLLBACK');
+        return refused(result.refusalCode);
+      }
+      const subdivisionKey = `subdivision:${key}`;
+      if (result.replayed) {
+        const existing = (await client.query<{ subdivision_code: string | null; future_destination_id: string | null }>(
+          `SELECT payload->>'subdivisionCode' AS subdivision_code,
+                  payload->>'futureDestinationId' AS future_destination_id
+             FROM public.subscription_events
+            WHERE subscription_id = $1::uuid AND idempotency_key = $2
+            LIMIT 1`,
+          [payload.subscriptionRef, subdivisionKey],
+        )).rows[0];
+        const matches = subCheck.value
+          ? Boolean(existing
+            && existing.subdivision_code === subCheck.value
+            && existing.future_destination_id === result.futureDestinationId)
+          : !existing;
+        if (!matches) {
+          await client.query('ROLLBACK');
+          return refused('starter_command_conflict');
+        }
+      } else if (subCheck.value) {
+        await client.query(
+          `INSERT INTO public.subscription_events (subscription_id, event_type, idempotency_key, payload, occurred_at)
+           VALUES ($1::uuid, 'subscription.destination_subdivision_updated', $2, $3::jsonb, $4::timestamptz)`,
+          [
+            payload.subscriptionRef,
+            subdivisionKey,
+            JSON.stringify({
+              futureDestinationId: result.futureDestinationId,
+              countryCode: context.config.market.country,
+              subdivisionCode: subCheck.value,
+            }),
+            now,
+          ],
+        );
+      }
+      await client.query('COMMIT');
+      return success({ ...result, ...(subCheck.value ? { subdivisionCode: subCheck.value } : {}) });
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      return failure(error);
+    } finally {
+      client.release();
+    }
   };
   return actions;
 }

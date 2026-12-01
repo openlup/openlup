@@ -113,6 +113,7 @@ function communicationChoices(context: PageContext): HTMLElement {
 }
 
 export function addressForm(context: PageContext, operation: Operation): HTMLElement {
+  const needsSubdivision = context.config.market.country === 'US' || context.config.purchase.taxBasis === 'tax_exclusive';
   return actionForm(context, {
     operation, title: 'changeAddress', submit: 'save',
     resultMessage: addressOutcomeMessage,
@@ -123,6 +124,9 @@ export function addressForm(context: PageContext, operation: Operation): HTMLEle
       { name: 'line2', maxLength: context.config.purchase.inputLimits.text, label: 'address2', required: false },
       { name: 'postalCode', maxLength: context.config.purchase.inputLimits.postalCode, label: 'postalCode' },
       { name: 'city', maxLength: context.config.purchase.inputLimits.text, label: 'city' },
+      ...(needsSubdivision
+        ? [{ name: 'subdivisionCode', label: { label: context.locale === 'pl' ? 'Stan / region' : 'State' }, maxLength: 16, required: true }]
+        : []),
       { name: 'phone', maxLength: context.config.purchase.inputLimits.phone, label: 'phone', type: 'tel' },
     ], input: () => ({ countryCode: context.config.market.country }),
   });

@@ -53,6 +53,9 @@ export function createPostgresRenewalSettlementPort(
       }
       if (pricing.shippingAmountMinor) await db.query(`INSERT INTO public.commerce_order_adjustments(order_id,kind,scope,amount_minor)
         VALUES($1::uuid,'shipping_charge','shipping',$2)`, [row.orderId, pricing.shippingAmountMinor]);
+      if (pricing.pricingMode === "net_fixed" && pricing.taxCalculationId) {
+        await db.query("SELECT public.tax_transaction_record_pending($1::uuid,$2::uuid)", [row.orderId, pricing.taxCalculationId]);
+      }
     }
     return {
       contractVersion: "platform.subscription.renewal.v1" as const,

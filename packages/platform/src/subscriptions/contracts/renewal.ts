@@ -255,12 +255,35 @@ export interface RenewalRetainedTerms {
   minimumPayableMinor?: number; normalCadenceDays?: readonly number[]; linePricing?: readonly RenewalLinePricing[];
   pricingMode?: "gross_fixed" | "net_fixed";
 }
+export interface RenewalDynamicTaxQuote {
+  taxAmountMinor: number;
+  taxCalculationId?: string;
+  taxCalculationRef: string;
+  taxCalculationExpiresAt: string;
+  taxEvidenceDigest: string;
+}
+export type RenewalDynamicTaxResult =
+  | { kind: "quoted"; tax: RenewalDynamicTaxQuote }
+  | { kind: "unavailable"; reason: string };
+export interface RenewalDynamicTaxPort {
+  quote(input: {
+    snapshot: RenewalFrozenSnapshot;
+    evaluationKey: string;
+    occurredAt: string;
+  }): Promise<RenewalDynamicTaxResult>;
+}
 export interface RenewalPricingSnapshot {
   currency: string; totalAmountMinor: number; shippingAmountMinor: number;
   agreementPolicy: "lock_until_edit"; proration: "none";
   productSubtotalAmountMinor?: number; discountAmountMinor?: number; shippingTerms?: RenewalShippingTerms;
   linePricing?: readonly RenewalLinePricing[];
   acquisition?: { reasonCode: "starter_pack_delivery_2"; discountMinor: number; basisTemplateVersion: number };
+  pricingMode?: "gross_fixed" | "net_fixed";
+  taxAmountMinor?: number;
+  taxCalculationId?: string;
+  taxCalculationRef?: string;
+  taxCalculationExpiresAt?: string;
+  taxEvidenceDigest?: string;
 }
 /** Kept for already-frozen operations and legacy purchases without delivery terms. */
 export interface RenewalRetainedShippingMarker { kind: "retained_shipping"; shippingAmountMinor: number; terms: RenewalShippingTerms | null }

@@ -2,22 +2,70 @@ import { findPackageJSON } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { createPostgresTransactionalDeliveryStore } from '@openlup/platform/communications';
 import { createPostgresPlatformJobRunLedger } from '@openlup/platform/job-ledger';
+import { createPostgresProviderPaymentRail } from '@openlup/platform/payments';
+import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import { createPrivateCapture, type PrivateCapture } from './private-capture.ts';
 import { createLifecycleNoticeHost, createCareCapture } from './lifecycle-notices.ts';
 import pg from 'pg';
 import { createHash } from 'node:crypto';
 import { buildSchemaObjectProbe } from '@openlup/core/readiness';
-import { createNativeRenewalCodec, createPostgresRenewalSettlementPort, createPostgresSubscriptionAutoResume, createPostgresLifecycleMessages, createPostgresSubscriptionWinback } from '@openlup/platform/subscriptions';
+import {
+  createNativeRenewalCodec,
+  createPostgresProviderRenewalBinding,
+  createPostgresRenewalSettlementPort,
+  createPostgresSubscriptionAutoResume,
+  createPostgresLifecycleMessages,
+  createPostgresSubscriptionWinback,
+  type NativeRetryDriverOptions,
+} from '@openlup/platform/subscriptions';
+import type { RenewalDynamicTaxPort, RenewalPaymentRail, RenewalSettlementPort } from '@openlup/platform/subscriptions/contracts';
+import type { RenewalFailureHandoffPort } from '@openlup/platform/subscriptions/contracts';
 import { createPostgresRenewalReservationPort } from '@openlup/platform/inventory';
 import type { StoreConfig } from '../shared/config.ts';
 import { assertRenewalConfig, assertSubscriptionCare } from '../shared/renewal-config.ts';
 import { createRenewalJob, renewalLedgerReady } from './renewal-job.ts';
 import { composeRenewalSandbox } from './renewal-sandbox.ts';
 import { createPaidMailHost } from './paid-mail.ts';
+import { createStarterPersonalDataRegistry } from './native-composition.ts';
+import { createUsRenewalDynamicTaxPort, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { renewalPolicy } from '../owned/renewal-policy.ts';
 
+/** Structural contract satisfied by composeStripePortableRail and direct provider bindings. */
+export interface ScheduledRenewalProviderRail {
+  readonly subscriptionPorts: {
+    readonly paymentRails: { resolve(channelKey: string): RenewalPaymentRail | null };
+    readonly providerLifecycle: {
+      failureHandoff: RenewalFailureHandoffPort;
+      settlement: RenewalSettlementPort;
+    };
+    readonly retry: Pick<NativeRetryDriverOptions, 'readFrozenMandate' | 'retryInput' | 'payments' | 'recoveredTemplate' | 'retryCadence'>;
+  };
+}
+
+export interface ScheduledRenewalOptions {
+  stripeRail?: ScheduledRenewalProviderRail;
+  composeProviderRail?: (context: {
+    executor: pg.Pool;
+    withTransaction: <T>(work: (db: pg.PoolClient) => Promise<T>) => Promise<T>;
+    codec: ReturnType<typeof createNativeRenewalCodec>;
+    now: () => string;
+  }) => ScheduledRenewalProviderRail;
+  paymentAdapter?: PaymentAdapter;
+  paymentRailMode?: 'live' | 'test';
+  searchPaymentIntentsByMetadata?: (input: { key: string; value: string; limit: number }) => Promise<{ ids: string[] }>;
+  dynamicTax?: RenewalDynamicTaxPort;
+  taxLifecycle?: UsTaxLifecycleBridge;
+  now?: () => string;
+  capture?: PrivateCapture;
+  publicOrigin?: string;
+}
+
 /** One invocation from the existing lifecycle command; construction starts no scheduler. */
-export async function runScheduledRenewal(connectionString: string, config: StoreConfig) {
+export async function runScheduledRenewal(
+  connectionString: string,
+  config: StoreConfig,
+  options: ScheduledRenewalOptions = {},
+) {
   assertRenewalConfig(config.renewal, config.market.locales);
   const pool = new pg.Pool({ connectionString, max: 4 });
   try {
@@ -25,7 +73,14 @@ export async function runScheduledRenewal(connectionString: string, config: Stor
       FROM pg_roles WHERE rolname=current_user`)).rows[0];
     if (role?.login !== 'starter_runtime' || role.role !== 'starter_runtime'
       || role.rolsuper !== false || role.rolbypassrls !== false) throw new Error('starter_runtime_connection_required');
-    const paidMail = await createPaidMailHost({ executor: pool, config }).run();
+    const now = options.now ?? (() => new Date().toISOString());
+    const publicOrigin = options.publicOrigin ?? config.publicOrigin;
+    const paidMail = await createPaidMailHost({
+      executor: pool,
+      config,
+      ...(options.capture ? { capture: options.capture } : {}),
+      ...(publicOrigin ? { publicOrigin } : {}),
+    }).run();
     if (!config.renewal.enabled) return { kind: 'refused' as const, code: 'disabled', paidMail };
     const withSession = async <T>(work: (db: pg.PoolClient) => Promise<T>): Promise<T> => {
       const db = await pool.connect(); try { return await work(db); } finally { db.release(); }
@@ -42,14 +97,187 @@ export async function runScheduledRenewal(connectionString: string, config: Stor
     }
     const catalogue = await installedHistory(), codec = createNativeRenewalCodec();
     const sandbox = composeRenewalSandbox({ executor: pool, withTransaction, codec, config: config.renewal,
-      now: () => new Date().toISOString(), failureTemplate: config.purchase.sandbox.dunningTemplateSlug,
+      now, failureTemplate: config.purchase.sandbox.dunningTemplateSlug,
       recoveredTemplate: config.purchase.sandbox.recoveryTemplateSlug, recoveryPath: config.purchase.sandbox.recoveryUrlPath });
-    const binding = createRenewalJob({ config: config.renewal, withSession, beforeRun: sandbox.refresh, afterRun: renewalPolicy,
-      native: { executor: pool, withTransaction, codec, settlement: db => createPostgresRenewalSettlementPort(db, codec, withTransaction),
-        inventory: createPostgresRenewalReservationPort(pool), paymentRails: sandbox.paymentRails,
-        policy: sandbox.policy, retry: sandbox.retry, failureTemplate: config.purchase.sandbox.dunningTemplateSlug,
-        recoveryPath: config.purchase.sandbox.recoveryUrlPath, workerId: `starter:${config.id}`,
-        now: () => new Date().toISOString(), catalogue,
+    const providerMethods = new Map<string, { methodRef: string; customerRef: string | null; authorizationRef: string }>();
+    async function refreshProviderMethods() {
+      providerMethods.clear();
+      const rows = (await pool.query(`SELECT s.id, t.authorization_ref, t.payer_account_ref,
+        CASE WHEN public.subscription_method_has_recorded_ref(s.id)
+          THEN public.subscription_method_health_read(s.id)->>'provider_method_ref'
+          ELSE m.method_ref END AS method_ref,
+        CASE WHEN public.subscription_method_has_recorded_ref(s.id)
+          THEN public.subscription_method_health_read(s.id)->>'provider_customer_ref'
+          ELSE t.payer_account_ref END AS customer_ref
+        FROM public.subscriptions s
+        JOIN public.subscription_renewal_terms t ON t.subscription_id = s.id
+        LEFT JOIN public.subscription_method_states m ON m.subscription_id = s.id
+        WHERE t.settlement_channel_key <> 'sandbox' AND s.status = 'active'`)).rows;
+      for (const row of rows) {
+        if (typeof row.method_ref === 'string' && row.method_ref.length > 0) {
+          providerMethods.set(String(row.id), {
+            methodRef: row.method_ref,
+            customerRef: row.customer_ref == null ? null : String(row.customer_ref),
+            authorizationRef: String(row.authorization_ref),
+          });
+        }
+      }
+    }
+    let providerRail: ScheduledRenewalProviderRail | undefined = options.stripeRail
+      ?? options.composeProviderRail?.({ executor: pool, withTransaction, codec, now });
+    if (!providerRail && options.paymentAdapter) {
+      const adapter = options.paymentAdapter;
+      const mode = options.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
+      const truth = {
+        dunningTemplateSlug: config.purchase.sandbox.dunningTemplateSlug,
+        recoveryTemplateSlug: config.purchase.sandbox.recoveryTemplateSlug,
+        recoveryUrlPath: config.purchase.sandbox.recoveryUrlPath,
+      };
+      const settlement = (db: pg.Pool | pg.PoolClient) => createPostgresRenewalSettlementPort(db, codec, withTransaction);
+      const paymentRail = createPostgresProviderPaymentRail({
+        executor: pool,
+        adapter,
+        mode,
+        truth,
+        resolveMethodOwner: async () => null,
+        resolveSavedMethodOwner: async () => null,
+      });
+      const renewalBinding = createPostgresProviderRenewalBinding({
+        enabled: true,
+        channelKey: adapter.capabilities.providerKind,
+        executor: pool,
+        withTransaction,
+        codec,
+        settlement,
+        truth,
+        now,
+        paymentRail: {
+          ...paymentRail,
+          adapter: {
+            readbackPort: {
+              async readPayment(request) {
+                const observed = await paymentRail.adapter.readbackPort.readPayment(request);
+                if (!('observedMoney' in observed)) return observed;
+                const readback: Omit<typeof observed, 'capturedAmountBasis'> & {
+                  capturedAmountBasis?: NonNullable<typeof observed.capturedAmountBasis>;
+                } = {
+                  kind: observed.kind,
+                  identity: observed.identity,
+                  expectedMoney: observed.expectedMoney,
+                  purpose: observed.purpose,
+                  observedMoney: observed.observedMoney,
+                  providerOccurredAt: observed.providerOccurredAt,
+                };
+                if ('refusal' in observed) readback.refusal = observed.refusal;
+                if ('handoff' in observed) readback.handoff = observed.handoff;
+                const capturedAmountBasis = observed.capturedAmountBasis;
+                if (capturedAmountBasis !== undefined) readback.capturedAmountBasis = capturedAmountBasis;
+                return readback;
+              },
+            },
+          },
+        },
+        search: async ({ localIntentId, limit }) => options.searchPaymentIntentsByMetadata
+          ? (await options.searchPaymentIntentsByMetadata({ key: 'paymentIntentId', value: localIntentId, limit })).ids
+          : [],
+      });
+      providerRail = {
+        subscriptionPorts: {
+          paymentRails: renewalBinding.paymentRails,
+          providerLifecycle: renewalBinding.lifecycle,
+          retry: {
+            readFrozenMandate: sandbox.retry.readFrozenMandate,
+            retryInput: sandbox.retry.retryInput,
+            payments: renewalBinding.retryPayments,
+            recoveredTemplate: config.purchase.sandbox.recoveryTemplateSlug,
+            retryCadence: { backoffHours: config.renewal.retryBackoffHours },
+          },
+        },
+      };
+    }
+    const policy = {
+      ...sandbox.policy,
+      validateInput(input: Parameters<typeof sandbox.policy.validateInput>[0]) {
+        if (input.recurringModel === 'sandbox') {
+          sandbox.policy.validateInput(input);
+          return;
+        }
+        if (!input.paymentMethodRef || input.mode !== 'subscription' || input.flow !== 'off_session' || input.amountMinor <= 0) {
+          throw new Error('starter_renewal_provider_input_invalid');
+        }
+      },
+      executionInput(
+        due: Parameters<typeof sandbox.policy.executionInput>[0],
+        operation: Parameters<typeof sandbox.policy.executionInput>[1],
+        prepared: Parameters<typeof sandbox.policy.executionInput>[2],
+      ) {
+        const snapshot = operation.cycleSnapshot;
+        if (snapshot.settlementChannelKey === 'sandbox') {
+          return sandbox.policy.executionInput(due, operation, prepared);
+        }
+        if (snapshot.cycle.status !== 'correlated') throw new Error('subscription_renewal_cycle_correlation_required');
+        const saved = providerMethods.get(snapshot.subscriptionId);
+        if (!saved) throw new Error('starter_renewal_method_unavailable');
+        return {
+          cycleIdempotencyKey: operation.identityKey,
+          executionIdempotencyKey: `${operation.identityKey}:initial`,
+          externalIdempotencyKey: `${operation.identityKey}:${snapshot.settlementChannelKey}`,
+          requestFingerprint: operation.operationFingerprint,
+          paymentIntentId: prepared.settlementIntentId,
+          orderRef: prepared.orderId,
+          orderId: prepared.orderId,
+          amountMinor: snapshot.pricingSnapshot.totalAmountMinor,
+          currency: snapshot.pricingSnapshot.currency,
+          mode: 'subscription',
+          flow: 'off_session',
+          clientId: snapshot.clientId,
+          customerRef: saved.customerRef ?? snapshot.payerAccountRef,
+          paymentMethodRef: saved.methodRef,
+          recurringModel: 'unscheduled',
+          payer: null,
+        };
+      },
+    };
+    const paymentRails = {
+      resolve(channelKey: string): RenewalPaymentRail | null {
+        const providerResolved = providerRail?.subscriptionPorts.paymentRails.resolve(channelKey) ?? null;
+        return providerResolved ?? sandbox.paymentRails.resolve(channelKey);
+      },
+    };
+    let dynamicTax: RenewalDynamicTaxPort | undefined = options.dynamicTax;
+    if (!dynamicTax && options.taxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive) {
+      dynamicTax = createUsRenewalDynamicTaxPort({
+        pool,
+        lane: { run: withTransaction },
+        privacyRegistry: createStarterPersonalDataRegistry(),
+        config,
+        taxLifecycle: options.taxLifecycle,
+      });
+    }
+    const binding = createRenewalJob({
+      config: config.renewal,
+      withSession,
+      beforeRun: async () => {
+        await sandbox.refresh();
+        await refreshProviderMethods();
+      },
+      afterRun: renewalPolicy,
+      native: {
+        executor: pool,
+        withTransaction,
+        codec,
+        settlement: db => createPostgresRenewalSettlementPort(db, codec, withTransaction),
+        inventory: createPostgresRenewalReservationPort(pool),
+        paymentRails,
+        ...(providerRail ? { providerLifecycle: providerRail.subscriptionPorts.providerLifecycle } : {}),
+        policy,
+        ...(dynamicTax ? { dynamicTax } : {}),
+        retry: providerRail ? providerRail.subscriptionPorts.retry : sandbox.retry,
+        failureTemplate: config.purchase.sandbox.dunningTemplateSlug,
+        recoveryPath: config.purchase.sandbox.recoveryUrlPath,
+        workerId: `starter:${config.id}`,
+        now,
+        catalogue,
         async readiness(schema) {
           const history = await installedHistory();
           const present = await Promise.all(schema.objects.map(async object => {
@@ -66,7 +294,9 @@ export async function runScheduledRenewal(connectionString: string, config: Stor
       },
     });
     return { ...await binding.services.run(), paidMail };
-  } finally { await pool.end(); }
+  } finally {
+    await pool.end();
+  }
 }
 
 /** One bounded local scheduled invocation. No timer, HTTP mutation or settings seed. */
