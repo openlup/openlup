@@ -191,17 +191,6 @@ checks request references against the original issued request. The server trusts
 assessment IDs from its qualified adapter binding and admits only bounded ASCII
 tokens without whitespace, control characters, or `@`.
 
-For native order draft receipts, add
-`createOrderDraftReceiptsPrivacyContributor()` from `@openlup/platform/identity`
-to the privacy registry when the catalogue declares `order-draft-receipts`.
-An export reports incomplete coverage when it can verify the contact's order
-but cannot verify the receipt's principal reference. Erasure clears the receipt's
-direct owner references and retains the order owner's order reference and the
-replay key derived from the original scope and request. Export includes the
-retained order reference when ownership can be verified and withholds the
-derived key and command digest. Reconcile earlier erasures against their
-original receipt and recorded aliases.
-
 The reference host exposes `POST /api/bff/admin/identity/privacy/export` and
 `POST /api/bff/admin/identity/privacy/erase`. Both require the application's
 deployment route policy under `mutation` risk; the public default returns HTTP

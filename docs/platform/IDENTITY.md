@@ -521,16 +521,6 @@ copies on order money snapshots and delivery bucket headers before it records
 the privacy receipt. The receipt records that order money and the original
 acceptance digest are retained.
 
-The native declaration enables the `order-draft-receipts` contributor. Custom
-native privacy hosts register `createOrderDraftReceiptsPrivacyContributor` from
-`@openlup/platform/identity`. Export returns verified order references and owner
-coordinates and reports when a persisted principal reference cannot be verified.
-Erasure clears both receipt owner coordinates. Owner history retains the original
-draft outcome, the order owner's linkable order reference and the replay key
-derived from the original owner scope and request key. Export reports that
-retention and withholds the key and command digest. The installation owner can
-reconcile an earlier erasure against the original receipt and its recorded aliases.
-
 The direct forward `20261018190000_identity_privacy_erasures` adds the retained
 receipt table. Relation locks precede contact/member locks with bounded lock
 and statement timeouts. The package customer challenge adapter holds an
@@ -562,16 +552,6 @@ processes at most 500 operator and 500 customer challenges per invocation, only
 when expiry is strictly older than 24 hours.
 
 ### Retained responsibilities
-
-The native administrator export includes scoped renewal occurrence evidence under
-`renewalOccurrences`. Fresh erasure records one local retention obligation when
-that evidence exists. Apply the native catalogue before rolling out its runtime.
-Keep stores with populated occurrence evidence off older runtimes.
-
-An owner renewal entry refuses a contact with a committed erasure receipt.
-The installation owner can verify the receipt aliases and use the existing
-owner reconciliation procedure to record verified coverage when applicable.
-Preserve the original receipt and retained renewal history.
 
 See [data compatibility](../../packages/core/docs/guide/upgrade/database-migrations.md#check-application-compatibility) for
 installation ownership and [the package reference](../../packages/core/docs/guide/concepts/personal-data.md#personal-data-coverage)

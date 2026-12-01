@@ -2,9 +2,9 @@
   "current": {
     "profiles": {
       "legacy": {
-        "count": 257,
-        "exactTailCount": 147,
-        "objectInventorySha256": "090493eb9f6404cba5a88791d0f1c06494043d464b8dbf13dbadb3b0ac499c37",
+        "count": 248,
+        "exactTailCount": 138,
+        "objectInventorySha256": "00382811096301b8b202581eca27106c64574abaf09366891e891bd393093cab",
         "tail": [
           {
             "file": "db/platform/migrations/20261129160024_subscription_destination_read_contention.sql",
@@ -13,14 +13,6 @@
           {
             "file": "db/platform/migrations/20261129160023_checkout_money_seal_and_expired_recovery.sql",
             "sha256": "8119534063cfc4b39e17d967a5b80faccecca95c1049362824723b8b43c68fc2"
-          },
-          {
-            "file": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
-            "sha256": "0a31772d75608338319c479e08a20eae82db5acc457235973d48cc10e7ad8a52"
-          },
-          {
-            "file": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
-            "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
           },
           {
             "file": "db/platform/migrations/20261129160020_fulfillment_verified_dispatch.sql",
@@ -43,10 +35,6 @@
             "sha256": "47c891961fd89817daea0152c191f20955c3c125d485fff40599949c8a2f83f0"
           },
           {
-            "file": "db/platform/migrations/20261129160014_native_renewal_occurrence_privacy.sql",
-            "sha256": "1d9dd16d9fd87cd24019f212aff1ac8b18ed41cff2d335694475ddbde5ba03cf"
-          },
-          {
             "file": "db/platform/migrations/20261129160013_subscription_edit_derived_prices.sql",
             "sha256": "a645d30d7718b2e30aa4f21713c7ea05609e559697e9e31f8cc042a01b4da2b0"
           },
@@ -59,16 +47,8 @@
             "sha256": "1e18cd76321acec4ffdd46294f79247c83614d9ff985b262d84f495fca14b8ac"
           },
           {
-            "file": "db/platform/migrations/20261129160010_native_renewal_occurrence_writer.sql",
-            "sha256": "6eea804c693944bbf0af377ebfa122d1ad213a4da62c939e68dfa7bf9cf6d6fc"
-          },
-          {
             "file": "db/platform/migrations/20261129160009_subscription_renewal_current_template.sql",
             "sha256": "2ea799158ecb569eed5d9c2ec42f2d14c10ff80273d9502c8b16632d672129cf"
-          },
-          {
-            "file": "db/platform/migrations/20261129160008_native_renewal_occurrence_producer.sql",
-            "sha256": "31a544c3848c94585c4d0959c09edd875cbf781a4fe5d475a0559496cc1a07eb"
           },
           {
             "file": "db/platform/migrations/20261129160007_commerce_destination_v2_export_ownership.sql",
@@ -77,22 +57,6 @@
           {
             "file": "db/platform/migrations/20261129160006_catalog_price_core_sku_modes_v2.sql",
             "sha256": "81a068c40825376536f6673dc192d6d16edd8fa4264020c3e55e99df66211ddb"
-          },
-          {
-            "file": "db/platform/migrations/20261129160005_order_draft_payment_entry_fence.sql",
-            "sha256": "9beb09c9508a79b29d856f71abc736014e3cf1e99a9fe26896018e45813e45ec"
-          },
-          {
-            "file": "db/platform/migrations/20261129160004_order_draft_receipt_privacy_v2.sql",
-            "sha256": "f78b935ecd7c3114c96736eca4c7fce7c59dbd15b75577d6cf210595d4707a76"
-          },
-          {
-            "file": "db/platform/migrations/20261129160003_order_draft_receipts_v2.sql",
-            "sha256": "8cec09d45c9ea1652834280be7d1968d55aa50cd0a933f6b8ce2acf9b25fefc1"
-          },
-          {
-            "file": "db/platform/migrations/20261129160002_order_money_v2_child_guards.sql",
-            "sha256": "4c5f36867655a968bb1c0e29865f5b5d65a2c01569edc6a9e74024bbfd897b2d"
           },
           {
             "file": "db/platform/migrations/20261129160001_tax_calculation_adapter_money_activation.sql",
@@ -1037,9 +1001,9 @@
         ]
       },
       "bootstrap": {
-        "count": 263,
-        "exactTailCount": 148,
-        "objectInventorySha256": "4ad0c2397bf32cfd32fb857c0509628fab0148357ba5533e462385cb9e100859",
+        "count": 254,
+        "exactTailCount": 139,
+        "objectInventorySha256": "5aec64aaa3c1cfd506c62ea2ba1ba63d39c0c926f98ab3ab3f5429e759824cf7",
         "tail": [
           {
             "file": "db/platform/migrations/20261129160024_subscription_destination_read_contention.sql",
@@ -1048,14 +1012,6 @@
           {
             "file": "db/platform/migrations/20261129160023_checkout_money_seal_and_expired_recovery.sql",
             "sha256": "8119534063cfc4b39e17d967a5b80faccecca95c1049362824723b8b43c68fc2"
-          },
-          {
-            "file": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
-            "sha256": "0a31772d75608338319c479e08a20eae82db5acc457235973d48cc10e7ad8a52"
-          },
-          {
-            "file": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
-            "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
           },
           {
             "file": "db/platform/migrations/20261129160020_fulfillment_verified_dispatch.sql",
@@ -1078,10 +1034,6 @@
             "sha256": "47c891961fd89817daea0152c191f20955c3c125d485fff40599949c8a2f83f0"
           },
           {
-            "file": "db/platform/migrations/20261129160014_native_renewal_occurrence_privacy.sql",
-            "sha256": "1d9dd16d9fd87cd24019f212aff1ac8b18ed41cff2d335694475ddbde5ba03cf"
-          },
-          {
             "file": "db/platform/migrations/20261129160013_subscription_edit_derived_prices.sql",
             "sha256": "a645d30d7718b2e30aa4f21713c7ea05609e559697e9e31f8cc042a01b4da2b0"
           },
@@ -1094,16 +1046,8 @@
             "sha256": "1e18cd76321acec4ffdd46294f79247c83614d9ff985b262d84f495fca14b8ac"
           },
           {
-            "file": "db/platform/migrations/20261129160010_native_renewal_occurrence_writer.sql",
-            "sha256": "6eea804c693944bbf0af377ebfa122d1ad213a4da62c939e68dfa7bf9cf6d6fc"
-          },
-          {
             "file": "db/platform/migrations/20261129160009_subscription_renewal_current_template.sql",
             "sha256": "2ea799158ecb569eed5d9c2ec42f2d14c10ff80273d9502c8b16632d672129cf"
-          },
-          {
-            "file": "db/platform/migrations/20261129160008_native_renewal_occurrence_producer.sql",
-            "sha256": "31a544c3848c94585c4d0959c09edd875cbf781a4fe5d475a0559496cc1a07eb"
           },
           {
             "file": "db/platform/migrations/20261129160007_commerce_destination_v2_export_ownership.sql",
@@ -1112,22 +1056,6 @@
           {
             "file": "db/platform/migrations/20261129160006_catalog_price_core_sku_modes_v2.sql",
             "sha256": "81a068c40825376536f6673dc192d6d16edd8fa4264020c3e55e99df66211ddb"
-          },
-          {
-            "file": "db/platform/migrations/20261129160005_order_draft_payment_entry_fence.sql",
-            "sha256": "9beb09c9508a79b29d856f71abc736014e3cf1e99a9fe26896018e45813e45ec"
-          },
-          {
-            "file": "db/platform/migrations/20261129160004_order_draft_receipt_privacy_v2.sql",
-            "sha256": "f78b935ecd7c3114c96736eca4c7fce7c59dbd15b75577d6cf210595d4707a76"
-          },
-          {
-            "file": "db/platform/migrations/20261129160003_order_draft_receipts_v2.sql",
-            "sha256": "8cec09d45c9ea1652834280be7d1968d55aa50cd0a933f6b8ce2acf9b25fefc1"
-          },
-          {
-            "file": "db/platform/migrations/20261129160002_order_money_v2_child_guards.sql",
-            "sha256": "4c5f36867655a968bb1c0e29865f5b5d65a2c01569edc6a9e74024bbfd897b2d"
           },
           {
             "file": "db/platform/migrations/20261129160001_tax_calculation_adapter_money_activation.sql",
@@ -2096,9 +2024,9 @@
         ]
       },
       "separate": {
-        "count": 263,
-        "exactTailCount": 148,
-        "objectInventorySha256": "4239e3127cbde83adc64941e939ff0e961225c6f5983c584e8b3b7e02e7ae1dd",
+        "count": 254,
+        "exactTailCount": 139,
+        "objectInventorySha256": "909a62a9c2053dc7c0c60afdbe586a597e8122a8f000d0eb1bbffd6f130eb211",
         "tail": [
           {
             "file": "db/platform/migrations/20261129160024_subscription_destination_read_contention.sql",
@@ -2107,14 +2035,6 @@
           {
             "file": "db/platform/migrations/20261129160023_checkout_money_seal_and_expired_recovery.sql",
             "sha256": "8119534063cfc4b39e17d967a5b80faccecca95c1049362824723b8b43c68fc2"
-          },
-          {
-            "file": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
-            "sha256": "0a31772d75608338319c479e08a20eae82db5acc457235973d48cc10e7ad8a52"
-          },
-          {
-            "file": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
-            "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
           },
           {
             "file": "db/platform/migrations/20261129160020_fulfillment_verified_dispatch.sql",
@@ -2137,10 +2057,6 @@
             "sha256": "47c891961fd89817daea0152c191f20955c3c125d485fff40599949c8a2f83f0"
           },
           {
-            "file": "db/platform/migrations/20261129160014_native_renewal_occurrence_privacy.sql",
-            "sha256": "1d9dd16d9fd87cd24019f212aff1ac8b18ed41cff2d335694475ddbde5ba03cf"
-          },
-          {
             "file": "db/platform/migrations/20261129160013_subscription_edit_derived_prices.sql",
             "sha256": "a645d30d7718b2e30aa4f21713c7ea05609e559697e9e31f8cc042a01b4da2b0"
           },
@@ -2153,16 +2069,8 @@
             "sha256": "1e18cd76321acec4ffdd46294f79247c83614d9ff985b262d84f495fca14b8ac"
           },
           {
-            "file": "db/platform/migrations/20261129160010_native_renewal_occurrence_writer.sql",
-            "sha256": "6eea804c693944bbf0af377ebfa122d1ad213a4da62c939e68dfa7bf9cf6d6fc"
-          },
-          {
             "file": "db/platform/migrations/20261129160009_subscription_renewal_current_template.sql",
             "sha256": "2ea799158ecb569eed5d9c2ec42f2d14c10ff80273d9502c8b16632d672129cf"
-          },
-          {
-            "file": "db/platform/migrations/20261129160008_native_renewal_occurrence_producer.sql",
-            "sha256": "31a544c3848c94585c4d0959c09edd875cbf781a4fe5d475a0559496cc1a07eb"
           },
           {
             "file": "db/platform/migrations/20261129160007_commerce_destination_v2_export_ownership.sql",
@@ -2171,22 +2079,6 @@
           {
             "file": "db/platform/migrations/20261129160006_catalog_price_core_sku_modes_v2.sql",
             "sha256": "81a068c40825376536f6673dc192d6d16edd8fa4264020c3e55e99df66211ddb"
-          },
-          {
-            "file": "db/platform/migrations/20261129160005_order_draft_payment_entry_fence.sql",
-            "sha256": "9beb09c9508a79b29d856f71abc736014e3cf1e99a9fe26896018e45813e45ec"
-          },
-          {
-            "file": "db/platform/migrations/20261129160004_order_draft_receipt_privacy_v2.sql",
-            "sha256": "f78b935ecd7c3114c96736eca4c7fce7c59dbd15b75577d6cf210595d4707a76"
-          },
-          {
-            "file": "db/platform/migrations/20261129160003_order_draft_receipts_v2.sql",
-            "sha256": "8cec09d45c9ea1652834280be7d1968d55aa50cd0a933f6b8ce2acf9b25fefc1"
-          },
-          {
-            "file": "db/platform/migrations/20261129160002_order_money_v2_child_guards.sql",
-            "sha256": "4c5f36867655a968bb1c0e29865f5b5d65a2c01569edc6a9e74024bbfd897b2d"
           },
           {
             "file": "db/platform/migrations/20261129160001_tax_calculation_adapter_money_activation.sql",
@@ -3155,9 +3047,9 @@
         ]
       },
       "admin-managed": {
-        "count": 261,
-        "exactTailCount": 147,
-        "objectInventorySha256": "168e8d85cf1447386692e77979987003c78b209da1ac4866ed1bbf62efcfdfb4",
+        "count": 252,
+        "exactTailCount": 138,
+        "objectInventorySha256": "70009508af6a8ef3cef10368481cbbc93faaf61dac0641411a303e40e23f730d",
         "tail": [
           {
             "file": "db/platform/migrations/20261129160024_subscription_destination_read_contention.sql",
@@ -3166,14 +3058,6 @@
           {
             "file": "db/platform/migrations/20261129160023_checkout_money_seal_and_expired_recovery.sql",
             "sha256": "8119534063cfc4b39e17d967a5b80faccecca95c1049362824723b8b43c68fc2"
-          },
-          {
-            "file": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
-            "sha256": "0a31772d75608338319c479e08a20eae82db5acc457235973d48cc10e7ad8a52"
-          },
-          {
-            "file": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
-            "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
           },
           {
             "file": "db/platform/migrations/20261129160020_fulfillment_verified_dispatch.sql",
@@ -3196,10 +3080,6 @@
             "sha256": "47c891961fd89817daea0152c191f20955c3c125d485fff40599949c8a2f83f0"
           },
           {
-            "file": "db/platform/migrations/20261129160014_native_renewal_occurrence_privacy.sql",
-            "sha256": "1d9dd16d9fd87cd24019f212aff1ac8b18ed41cff2d335694475ddbde5ba03cf"
-          },
-          {
             "file": "db/platform/migrations/20261129160013_subscription_edit_derived_prices.sql",
             "sha256": "a645d30d7718b2e30aa4f21713c7ea05609e559697e9e31f8cc042a01b4da2b0"
           },
@@ -3212,16 +3092,8 @@
             "sha256": "1e18cd76321acec4ffdd46294f79247c83614d9ff985b262d84f495fca14b8ac"
           },
           {
-            "file": "db/platform/migrations/20261129160010_native_renewal_occurrence_writer.sql",
-            "sha256": "6eea804c693944bbf0af377ebfa122d1ad213a4da62c939e68dfa7bf9cf6d6fc"
-          },
-          {
             "file": "db/platform/migrations/20261129160009_subscription_renewal_current_template.sql",
             "sha256": "2ea799158ecb569eed5d9c2ec42f2d14c10ff80273d9502c8b16632d672129cf"
-          },
-          {
-            "file": "db/platform/migrations/20261129160008_native_renewal_occurrence_producer.sql",
-            "sha256": "31a544c3848c94585c4d0959c09edd875cbf781a4fe5d475a0559496cc1a07eb"
           },
           {
             "file": "db/platform/migrations/20261129160007_commerce_destination_v2_export_ownership.sql",
@@ -3230,22 +3102,6 @@
           {
             "file": "db/platform/migrations/20261129160006_catalog_price_core_sku_modes_v2.sql",
             "sha256": "81a068c40825376536f6673dc192d6d16edd8fa4264020c3e55e99df66211ddb"
-          },
-          {
-            "file": "db/platform/migrations/20261129160005_order_draft_payment_entry_fence.sql",
-            "sha256": "9beb09c9508a79b29d856f71abc736014e3cf1e99a9fe26896018e45813e45ec"
-          },
-          {
-            "file": "db/platform/migrations/20261129160004_order_draft_receipt_privacy_v2.sql",
-            "sha256": "f78b935ecd7c3114c96736eca4c7fce7c59dbd15b75577d6cf210595d4707a76"
-          },
-          {
-            "file": "db/platform/migrations/20261129160003_order_draft_receipts_v2.sql",
-            "sha256": "8cec09d45c9ea1652834280be7d1968d55aa50cd0a933f6b8ce2acf9b25fefc1"
-          },
-          {
-            "file": "db/platform/migrations/20261129160002_order_money_v2_child_guards.sql",
-            "sha256": "4c5f36867655a968bb1c0e29865f5b5d65a2c01569edc6a9e74024bbfd897b2d"
           },
           {
             "file": "db/platform/migrations/20261129160001_tax_calculation_adapter_money_activation.sql",
@@ -4206,9 +4062,9 @@
         ]
       },
       "admin-operator": {
-        "count": 261,
-        "exactTailCount": 147,
-        "objectInventorySha256": "c05f17ee41f7bca888b4dda1196c14c779cd392670861e64243e9f71a81ad025",
+        "count": 252,
+        "exactTailCount": 138,
+        "objectInventorySha256": "9e62e461ac81d78244ee0927cc606bc075a946f648aa8b3ce6393078b709da52",
         "tail": [
           {
             "file": "db/platform/migrations/20261129160024_subscription_destination_read_contention.sql",
@@ -4217,14 +4073,6 @@
           {
             "file": "db/platform/migrations/20261129160023_checkout_money_seal_and_expired_recovery.sql",
             "sha256": "8119534063cfc4b39e17d967a5b80faccecca95c1049362824723b8b43c68fc2"
-          },
-          {
-            "file": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
-            "sha256": "0a31772d75608338319c479e08a20eae82db5acc457235973d48cc10e7ad8a52"
-          },
-          {
-            "file": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
-            "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9"
           },
           {
             "file": "db/platform/migrations/20261129160020_fulfillment_verified_dispatch.sql",
@@ -4247,10 +4095,6 @@
             "sha256": "47c891961fd89817daea0152c191f20955c3c125d485fff40599949c8a2f83f0"
           },
           {
-            "file": "db/platform/migrations/20261129160014_native_renewal_occurrence_privacy.sql",
-            "sha256": "1d9dd16d9fd87cd24019f212aff1ac8b18ed41cff2d335694475ddbde5ba03cf"
-          },
-          {
             "file": "db/platform/migrations/20261129160013_subscription_edit_derived_prices.sql",
             "sha256": "a645d30d7718b2e30aa4f21713c7ea05609e559697e9e31f8cc042a01b4da2b0"
           },
@@ -4263,16 +4107,8 @@
             "sha256": "1e18cd76321acec4ffdd46294f79247c83614d9ff985b262d84f495fca14b8ac"
           },
           {
-            "file": "db/platform/migrations/20261129160010_native_renewal_occurrence_writer.sql",
-            "sha256": "6eea804c693944bbf0af377ebfa122d1ad213a4da62c939e68dfa7bf9cf6d6fc"
-          },
-          {
             "file": "db/platform/migrations/20261129160009_subscription_renewal_current_template.sql",
             "sha256": "2ea799158ecb569eed5d9c2ec42f2d14c10ff80273d9502c8b16632d672129cf"
-          },
-          {
-            "file": "db/platform/migrations/20261129160008_native_renewal_occurrence_producer.sql",
-            "sha256": "31a544c3848c94585c4d0959c09edd875cbf781a4fe5d475a0559496cc1a07eb"
           },
           {
             "file": "db/platform/migrations/20261129160007_commerce_destination_v2_export_ownership.sql",
@@ -4281,22 +4117,6 @@
           {
             "file": "db/platform/migrations/20261129160006_catalog_price_core_sku_modes_v2.sql",
             "sha256": "81a068c40825376536f6673dc192d6d16edd8fa4264020c3e55e99df66211ddb"
-          },
-          {
-            "file": "db/platform/migrations/20261129160005_order_draft_payment_entry_fence.sql",
-            "sha256": "9beb09c9508a79b29d856f71abc736014e3cf1e99a9fe26896018e45813e45ec"
-          },
-          {
-            "file": "db/platform/migrations/20261129160004_order_draft_receipt_privacy_v2.sql",
-            "sha256": "f78b935ecd7c3114c96736eca4c7fce7c59dbd15b75577d6cf210595d4707a76"
-          },
-          {
-            "file": "db/platform/migrations/20261129160003_order_draft_receipts_v2.sql",
-            "sha256": "8cec09d45c9ea1652834280be7d1968d55aa50cd0a933f6b8ce2acf9b25fefc1"
-          },
-          {
-            "file": "db/platform/migrations/20261129160002_order_money_v2_child_guards.sql",
-            "sha256": "4c5f36867655a968bb1c0e29865f5b5d65a2c01569edc6a9e74024bbfd897b2d"
           },
           {
             "file": "db/platform/migrations/20261129160001_tax_calculation_adapter_money_activation.sql",
@@ -5257,7 +5077,7 @@
         ]
       }
     },
-    "connectedTableCount": 200
+    "connectedTableCount": 197
   },
   "historical": {}
 }

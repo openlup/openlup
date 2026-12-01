@@ -4,13 +4,13 @@ import { dirname, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { PLATFORM_BASELINE_FILE, readPlatformMigrationManifest, type PlatformMigrationManifest } from "./platform-migration-manifest.ts";
 import { UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST, UNPUBLISHED_POST_1_4_SLOT_REMOVAL_ALLOWLIST } from "./migrations/types.ts";
-import { assertAdmittedPlatformForward, evaluateMigrationLockSafety } from "./oss-source-release-contract.ts";
+import { assertAdmittedPlatformForward } from "./oss-source-release-contract.ts";
 import { waitNativeAdmission } from "./agent-review-queue.mjs";
 import { captureCommittedReviewCandidate, git as reviewGit } from "./agent-review-session.mjs";
 import { prepareCandidate, receiptSummary, recordReport, RECEIPT_MARKER } from "./agent-review-decide.mjs";
 import { definitionPath, definitionPin, definitionSlot, definitionSql, grantPath, grantSlot, grantSql, NATIVE_STORE_GUARD_CATALOGS } from "../tests/helpers/issuedPlatformCatalog.ts";
 import { nativeStoreRevokePublicMessages } from "./reviewed-platform-forward.ts";
-import { assertNativeStoreClassTransition, catalogOriginBindings, catalogOriginCensus, catalogOriginCutoverPath, catalogOriginGuard, catalogOriginLock, catalogOriginLockTimeout } from "./migrations/native-store-admission.ts";
+import { assertNativeStoreClassTransition } from "./migrations/native-store-admission.ts";
 import { keepsApprovalOrder } from "./migrations/registry.ts";
 import { assertAppendOnlyPostgresSuiteClosures, PG_SUITE_CLOSURES_PATH, renderCheckoutOwnerGrant, renderNativeStoreSettingsOwnerWindow, NATIVE_SUCCESSOR_TABLE_SQL, NATIVE_CATALOG_CONTROLS, isNativeStoreMigrationPath, assertCoLocatedForwardApproval, assertNativeStoreForward, assertReviewedPlatformForward, assertSecurityDefinerSearchPath, assertUnchangedForwardApproval, checkConstraintSha256, expectedReplacedFunctionAttrs, nativeStoreFunctionDefinitions, nativeStoreAddedForeignKeys, reviewedFunctionDefinitions, renderQualifiedSecurityDefiner, qualifiedCatalogueStorageSelectSql, sqlStatements, isExpandOnlyPlatformForward, changedForwardApprovals, readReviewedForwardRegistry, sqlSha256, type NativeStoreForwardClass, type NativeStoreSlot, type ReviewedForwardRegistry } from "./reviewed-platform-forward.ts";
 
@@ -34,112 +34,6 @@ function issuedRegistry() {
   value.nativeStoreForwardClass!.slots = value.nativeStoreForwardClass!.slots.filter(slot => issued.has(slot.path));
   return value;
 }
-
-describe("governed draft origin cutover admission", () => {
-  const slot = production.nativeStoreForwardClass!.slots.find(slot => slot.path === catalogOriginCutoverPath)!;
-  const originals = slot.replacedFunctions.map(fn => {
-    const pin = production.nativeStoreForwards!.find(pin => pin.functions.some(definition =>
-      definition.signature === fn.signature && definition.afterSha256 === fn.beforeSha256))!;
-    return sqlStatements(readFileSync(pin.path, "utf8"), false, false, true).find(statement => sqlSha256(statement) === fn.beforeSha256)!;
-  });
-  const replacements = originals.map(statement => statement.replace(/^CREATE (?:OR REPLACE )?FUNCTION /u, "CREATE OR REPLACE FUNCTION ")
-    .replace("AS $$", () => "AS $$\n-- Verify a reviewed replacement."));
-  const additions = catalogOriginBindings.filter(binding => !binding.existing);
-  const modes = catalogOriginBindings.map(binding => binding.enable);
-  const preamble = [catalogOriginLockTimeout, catalogOriginLock, catalogOriginCensus];
-  const forward = [...preamble, ...replacements, ...additions.map(binding => binding.create), ...modes].join("\n");
-  const prefix = Buffer.from(originals.join("\n"));
-  const slotRegistry = () => {
-    const value = registry();
-    value.nativeStoreForwardClass!.slots = [structuredClone(slot)];
-    return value;
-  };
-  const admit = (sql = forward, edit?: (slot: NativeStoreSlot) => void, preimage = prefix) => {
-    const value = slotRegistry(), candidate = value.nativeStoreForwardClass!.slots[0]!;
-    edit?.(candidate);
-    bind(value, 0, sql);
-    return assertNativeStoreForward(value, candidate.path, Buffer.from(sql), [{ path: PLATFORM_BASELINE_FILE, bytes: preimage }]);
-  };
-
-  it("admits the exact reserved slot through native admission and lock safety", () => {
-    expect(evaluateMigrationLockSafety(forward, slot.path)).toEqual([]);
-    expect(admit().ordinaryProof.size).toBe(3);
-  });
-  it("admits only the pinned in-place finalizer replacement", () => {
-    const signature = "public.catalog_order_acceptance_final(uuid)";
-    expect(admit().slot.replacedFunctions.map(fn => fn.signature)).toContain(signature);
-    const finalizer = replacements.find(statement => statement.includes(signature.split("(")[0] + "("))!;
-    expect(() => admit(forward.replace(finalizer, ""))).toThrow("feature signature or before-hash drifted");
-    expect(() => admit(forward.replace(finalizer, () => finalizer.replace("SECURITY INVOKER", "SECURITY DEFINER"))))
-      .toThrow("replacement header drifted");
-    expect(() => admit(forward, slot => { slot.replacedFunctions.pop(); })).toThrow("requires its exact slot");
-  });
-  it("requires a bounded lock timeout on both hot tables", () => {
-    const violations = evaluateMigrationLockSafety(forward.replace(catalogOriginLockTimeout, ""), slot.path);
-    expect(violations.map(({ rule, table }) => [rule, table])).toEqual([
-      ["hot_table_missing_lock_timeout", "commerce_orders"],
-      ["hot_table_missing_lock_timeout", "outbox_events"],
-    ]);
-  });
-  const preambleRefusal = /exact lock timeout, lock and census first/u;
-  it.each([
-    ["timeout bytes", forward.replace(catalogOriginLockTimeout, "SET LOCAL lock_timeout = '2s';"), preambleRefusal],
-    ["timeout after lock", forward.replace(preamble.join("\n"), () => [catalogOriginLock, catalogOriginLockTimeout, catalogOriginCensus].join("\n")), preambleRefusal],
-    ["lock bytes", forward.replace("SHARE ROW EXCLUSIVE", "ACCESS EXCLUSIVE"), preambleRefusal],
-    ["census bytes", forward.replace("'read committed'", "'repeatable read'"), preambleRefusal],
-    ["reversed lock and census", forward.replace(catalogOriginLock + "\n" + catalogOriginCensus, catalogOriginCensus + "\n" + catalogOriginLock), preambleRefusal],
-    ["replacement before census", forward.replace(catalogOriginCensus + "\n" + replacements[0], () => replacements[0] + "\n" + catalogOriginCensus), preambleRefusal],
-    ...preamble.flatMap((statement, index) => [
-      [`missing statement ${index}`, forward.replace(statement, ""), preambleRefusal],
-      [`duplicate statement ${index}`, forward + "\n" + statement, /closed statement count/u],
-    ] as const),
-    ["binding before replacement", [...preamble, additions[0]!.create, ...replacements,
-      ...additions.slice(1).map(binding => binding.create), ...modes].join("\n"), /in-place guard replacement first/u],
-    ...additions.flatMap(({ table, name, create, enable }) => [
-      [`${name} identity`, forward.replace(create, create.replace(name, "unlisted_guard")), /unlisted, duplicate or drifted trigger/u],
-      [`${name} relation`, forward.replace(create, create.replace(table, "public.commerce_orders")), /unlisted, duplicate or drifted trigger/u],
-      [`${table} function target`, forward.replace(create, create.replace(catalogOriginGuard, "public.catalog_order_receipt_acceptance_trigger()")), /unlisted, duplicate or drifted trigger/u],
-      [`${table} events`, forward.replace(create, create.replace(" OR DELETE", "")), /unlisted, duplicate or drifted trigger/u],
-      [`${table} mode before binding`, forward.replace(enable, "").replace(create, enable + "\n" + create), /ENABLE ALWAYS after its binding/u],
-    ] as const),
-    ...modes.flatMap((mode, i) => [
-      [`origin mode ${i + 1}`, forward.replace(mode, mode.replace(" ALWAYS", "")), /trigger mutation refused/u],
-      [`missing mode ${i + 1}`, forward.replace(mode, ""), /closed statement count/u],
-      [`duplicate instead of mode ${i + 1}`, forward.replace(mode, modes[(i + 1) % modes.length]!), /ENABLE ALWAYS after its binding/u],
-    ] as const),
-    ["additional DO", forward + "\nDO $$ BEGIN NULL; END; $$;", /closed statement count/u],
-    ["additional ACL", forward + "\nGRANT EXECUTE ON FUNCTION public.catalog_admission_owner_origin_guard() TO authenticated;", /closed statement count/u],
-  ] as const)("refuses %s even with a fresh forward hash", (_label, sql, reason) => {
-    expect(() => admit(sql)).toThrow(reason);
-  });
-  it.each([
-    ["path", (candidate: NativeStoreSlot) => { candidate.path = candidate.path.replace("170000_", "170001_"); }],
-    ["row", (candidate: NativeStoreSlot) => { candidate.row = "unlisted-cutover"; }],
-    ["lock pin", (candidate: NativeStoreSlot) => { candidate.row = candidate.row.replace(/[a-f0-9]{64}(?=-)/u, "0".repeat(64)); }],
-    ["census pin", (candidate: NativeStoreSlot) => { candidate.row = candidate.row.replace(/[a-f0-9]{64}$/u, "0".repeat(64)); }],
-    ["qualification", (candidate: NativeStoreSlot) => { candidate.row = "catalog-governed-draft-origin-cutover"; }],
-  ] as const)("refuses changes to the reserved %s", (_label, edit) => {
-    expect(() => admit(forward, edit)).toThrow("catalog origin cutover requires its exact slot");
-  });
-  it("preserves the reviewed function preimage and attributes", () => {
-    expect(() => admit(forward, undefined, Buffer.from(prefix.toString().replace("DECLARE owned", "DECLARE\nowned")))).toThrow("actual base function before-hash drifted");
-    expect(() => admit(forward.replace("SECURITY INVOKER", "SECURITY DEFINER"))).toThrow("replacement header drifted");
-  });
-  it.each(["scripts/migrations/native-store-admission.ts", "scripts/ci-test-scope.mjs", "tests/postgres/nativeStoreForwardCatalog.shared.ts"])(
-    "refuses co-location with %s while allowing the SQL against approved tooling", controlPath => {
-      nativeGitFixture(({ folder, put, commit }) => {
-        const value = slotRegistry();
-        put(PLATFORM_BASELINE_FILE, prefix); put("config/reviewed-platform-forwards.json", encode(value)); const base = commit();
-        bind(value, 0, forward);
-        put("config/reviewed-platform-forwards.json", encode(value)); put(slot.path, forward); const head = commit();
-        expect(() => assertAdmittedPlatformForward(folder, base, head, slot.path, Buffer.from(forward))).not.toThrow();
-        expect(() => assertCoLocatedForwardApproval(folder, base, head)).not.toThrow();
-        put(controlPath, "// Changed control"); const colocated = commit();
-        expect(() => assertCoLocatedForwardApproval(folder, base, colocated)).toThrow("admission machinery must be approved separately before co-located SQL/pins");
-      });
-    },
-  );
-});
 
 const purposeDrop = "ALTER TABLE public.communication_native_sync_state DROP CONSTRAINT communication_native_sync_state_purpose_check;";
 const purposeAdd = "ALTER TABLE public.communication_native_sync_state ADD CONSTRAINT communication_native_sync_state_purpose_check CHECK (purpose IN ('marketing_launch_offer','marketing_newsletter','account_gifts'));";
@@ -4144,24 +4038,50 @@ describe("PostgreSQL suite closures SQL guard", () => {
 });
 
 describe("self-expiring post-1.4.0 native-store removal allowlist and keepsApprovalOrder filter", () => {
+  const cutoverSlotPath = "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql";
+
+  function synthesizePrePruneRegistry(pruned: ReviewedForwardRegistry): ReviewedForwardRegistry {
+    const withAllowlisted = structuredClone(pruned);
+    const existingSlots = new Set(withAllowlisted.nativeStoreForwardClass!.slots.map(slot => slot.path));
+    const existingForwards = new Set(withAllowlisted.nativeStoreForwards!.map(pin => pin.path));
+    for (const path of UNPUBLISHED_POST_1_4_SLOT_REMOVAL_ALLOWLIST) {
+      if (!existingSlots.has(path)) {
+        withAllowlisted.nativeStoreForwardClass!.slots.push({
+          path,
+          row: `synthetic-${path.slice(-20, -4).replace(/[^a-z0-9]/giu, "-")}`,
+          createdFunctions: [],
+          replacedFunctions: [],
+          grantOnlyFunctions: [],
+          dataStatements: [],
+        });
+      }
+    }
+    withAllowlisted.nativeStoreForwardClass!.slots.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    for (const path of UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST) {
+      if (!existingForwards.has(path)) {
+        withAllowlisted.nativeStoreForwards!.push({
+          path,
+          sha256: sqlSha256(`-- synthetic ${path}\n`),
+          functions: [],
+        });
+      }
+    }
+    withAllowlisted.nativeStoreForwards!.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    return withAllowlisted;
+  }
+
   it("allows removing only the 9 unpublished post-1.4.0 forwards and slot #1378, and refuses any other removal or edit", () => {
-    const raw = readFileSync("config/reviewed-platform-forwards.json");
-    const before = readReviewedForwardRegistry(raw);
+    const pruned = readReviewedForwardRegistry(readFileSync("config/reviewed-platform-forwards.json"));
+    const before = synthesizePrePruneRegistry(pruned);
     expect(UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.size).toBe(9);
     expect(UNPUBLISHED_POST_1_4_SLOT_REMOVAL_ALLOWLIST.size).toBe(10);
-    expect(UNPUBLISHED_POST_1_4_SLOT_REMOVAL_ALLOWLIST.has(catalogOriginCutoverPath)).toBe(true);
+    expect(UNPUBLISHED_POST_1_4_SLOT_REMOVAL_ALLOWLIST.has(cutoverSlotPath)).toBe(true);
 
-    const pruned = structuredClone(before);
-    pruned.nativeStoreForwardClass!.slots = pruned.nativeStoreForwardClass!.slots.filter(
-      slot => !UNPUBLISHED_POST_1_4_SLOT_REMOVAL_ALLOWLIST.has(slot.path),
-    );
-    pruned.nativeStoreForwards = pruned.nativeStoreForwards!.filter(
-      pin => !UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.has(pin.path),
-    );
     const encode = (registry: ReviewedForwardRegistry) => Buffer.from(JSON.stringify(registry));
+    const beforeRaw = encode(before);
 
     expect(() => assertNativeStoreClassTransition(before, pruned)).not.toThrow();
-    expect(changedForwardApprovals(raw, encode(pruned))).toEqual([]);
+    expect(changedForwardApprovals(beforeRaw, encode(pruned))).toEqual([]);
 
     // Removing any other slot/forward is still refused.
     const nonAllowlisted = "db/platform/migrations/20261129160006_catalog_price_core_sku_modes_v2.sql";
@@ -4169,7 +4089,7 @@ describe("self-expiring post-1.4.0 native-store removal allowlist and keepsAppro
     badRemoval.nativeStoreForwardClass!.slots = badRemoval.nativeStoreForwardClass!.slots.filter(slot => slot.path !== nonAllowlisted);
     badRemoval.nativeStoreForwards = badRemoval.nativeStoreForwards!.filter(pin => pin.path !== nonAllowlisted);
     expect(() => assertNativeStoreClassTransition(before, badRemoval)).toThrow("reviewed native store sealed slot prefix is immutable and cannot be unsealed");
-    expect(() => changedForwardApprovals(raw, encode(badRemoval))).toThrow("reviewed native store sealed slot prefix is immutable and cannot be unsealed");
+    expect(() => changedForwardApprovals(beforeRaw, encode(badRemoval))).toThrow("reviewed native store sealed slot prefix is immutable and cannot be unsealed");
 
     // Once pruned, removing another entry from the pruned registry is still refused (self-expiring).
     expect(() => assertNativeStoreClassTransition(pruned, badRemoval)).toThrow("reviewed native store sealed slot prefix is immutable and cannot be unsealed");
@@ -4182,10 +4102,10 @@ describe("self-expiring post-1.4.0 native-store removal allowlist and keepsAppro
   });
 
   it("keepsApprovalOrder ignores disappearance of the 9 allowlisted post-1.4.0 paths while refusing any other removal or reorder", () => {
-    const raw = readFileSync("config/reviewed-platform-forwards.json");
-    const before = readReviewedForwardRegistry(raw);
+    const pruned = readReviewedForwardRegistry(readFileSync("config/reviewed-platform-forwards.json"));
+    const before = synthesizePrePruneRegistry(pruned);
     const beforeForwards = before.nativeStoreForwards!;
-    const afterForwards = beforeForwards.filter(pin => !UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.has(pin.path));
+    const afterForwards = pruned.nativeStoreForwards!;
     const issued = new Set(beforeForwards.map(pin => pin.path));
 
     for (const keptPath of [

@@ -10042,220 +10042,6 @@
         ]
       },
       {
-        "row": "order-money-v2-child-guards",
-        "path": "db/platform/migrations/20261129160002_order_money_v2_child_guards.sql",
-        "replacedFunctions": [
-          {
-            "signature": "public.commerce_destination_v2_erase(uuid)",
-            "beforeSha256": "32e8d755b56a9cf05e50f888c36eddcd48eca85505ca48ab986bd43a9ada7e7f",
-            "searchPath": "pg_catalog, pg_temp"
-          }
-        ],
-        "createdFunctions": [
-          {
-            "signature": "public.commerce_order_money_v2_mark_restore_orders(uuid[])",
-            "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.commerce_order_money_v2_consume_redaction_mark(uuid,text)",
-            "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.commerce_order_money_v2_erased_insert_refused(uuid)",
-            "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.commerce_order_money_v2_child_guard()",
-            "searchPath": "pg_catalog, pg_temp"
-          }
-        ],
-        "grantOnlyFunctions": [],
-        "dataStatements": [],
-        "createdTriggers": [
-          {
-            "name": "trg_commerce_order_tax_snapshots_money_v2",
-            "relation": "public.commerce_order_tax_snapshots",
-            "events": [
-              "INSERT",
-              "UPDATE",
-              "DELETE"
-            ],
-            "function": "public.commerce_order_money_v2_child_guard()",
-            "deferred": true,
-            "sha256": "ae1ce730be966a7cddcf799f7fbad8e611e762db5e5947926bca071b5454e50f"
-          },
-          {
-            "name": "trg_commerce_order_line_sources_money_v2",
-            "relation": "public.commerce_order_line_sources",
-            "events": [
-              "INSERT",
-              "UPDATE",
-              "DELETE"
-            ],
-            "function": "public.commerce_order_money_v2_child_guard()",
-            "deferred": true,
-            "sha256": "dc57009c384ed9c0c3d719c0000eff0210e27ebaf31c7c21b195709acbaad2ff"
-          },
-          {
-            "name": "trg_commerce_order_delivery_buckets_money_v2",
-            "relation": "public.commerce_order_delivery_buckets",
-            "events": [
-              "INSERT",
-              "UPDATE",
-              "DELETE"
-            ],
-            "function": "public.commerce_order_money_v2_child_guard()",
-            "deferred": true,
-            "sha256": "32eb6600f927b2ebf0dea7549758a733b68603d3ab4a05a4eadaec9918ef7c64"
-          },
-          {
-            "name": "trg_commerce_order_line_allocations_money_v2",
-            "relation": "public.commerce_order_line_allocations",
-            "events": [
-              "INSERT",
-              "UPDATE",
-              "DELETE"
-            ],
-            "function": "public.commerce_order_money_v2_child_guard()",
-            "deferred": true,
-            "sha256": "a024bd0cd4b8c8502a3eabd695618311e93c43ce394038ff75560942d5e948a2"
-          },
-          {
-            "name": "trg_commerce_order_tax_positions_money_v2",
-            "relation": "public.commerce_order_tax_positions",
-            "events": [
-              "INSERT",
-              "UPDATE",
-              "DELETE"
-            ],
-            "function": "public.commerce_order_money_v2_child_guard()",
-            "deferred": true,
-            "sha256": "3abc3590735746fd5a218c81dffa2174afc5eb88e96fa7f50d083913b6a24e1e"
-          },
-          {
-            "name": "trg_commerce_order_fee_lines_money_v2",
-            "relation": "public.commerce_order_fee_lines",
-            "events": [
-              "INSERT",
-              "UPDATE",
-              "DELETE"
-            ],
-            "function": "public.commerce_order_money_v2_child_guard()",
-            "deferred": true,
-            "sha256": "632e894b079b4f8d837519f79f6119ff0482384cb095c5961c2be62bef116e3e"
-          },
-          {
-            "name": "trg_commerce_order_adjustments_money_v2",
-            "relation": "public.commerce_order_adjustments",
-            "events": [
-              "INSERT"
-            ],
-            "function": "public.commerce_order_money_v2_child_guard()",
-            "deferred": true,
-            "sha256": "3079932b610469035b83bdd6a210cb9743c1ef131e44bdd1f18085a76adffc71"
-          }
-        ]
-      },
-      {
-        "row": "order-draft-receipts-v2",
-        "path": "db/platform/migrations/20261129160003_order_draft_receipts_v2.sql",
-        "replacedFunctions": [],
-        "createdFunctions": [
-          {
-            "signature": "public.commerce_order_draft_storage_key_v2(jsonb,text)",
-            "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.commerce_order_draft_receipt_v2_immutable()",
-            "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.commerce_read_order_draft_receipt_history_v2(text)",
-            "searchPath": "pg_catalog, pg_temp"
-          }
-        ],
-        "grantOnlyFunctions": [],
-        "dataStatements": [],
-        "createdTriggers": [
-          {
-            "name": "commerce_order_draft_receipt_v2_immutable",
-            "table": "public.commerce_order_draft_receipts_v2",
-            "sha256": "003f8055bea51ff3a1ae717bfd1277ea82009f8bb60ee69f18e1a6a667e0fe5b"
-          }
-        ]
-      },
-      {
-        "row": "order-draft-receipt-privacy-v2",
-        "path": "db/platform/migrations/20261129160004_order_draft_receipt_privacy_v2.sql",
-        "replacedFunctions": [],
-        "createdFunctions": [
-          {
-            "signature": "public.commerce_order_draft_receipt_v2_consume_erasure_mark(uuid,uuid,uuid)",
-            "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.commerce_order_draft_receipt_v2_erasure_check()",
-            "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.commerce_order_draft_receipt_privacy_matches_v2(uuid,uuid,uuid)",
-            "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.commerce_export_order_draft_receipts_v2(uuid,uuid)",
-            "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.commerce_erase_order_draft_receipts_v2(uuid,uuid,uuid)",
-            "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.commerce_read_order_draft_receipt_v2(jsonb)",
-            "searchPath": "pg_catalog, pg_temp"
-          }
-        ],
-        "grantOnlyFunctions": [],
-        "dataStatements": [
-          "INSERT INTO public.identity_privacy_required_contributors (contributor_id)\nVALUES ('order-draft-receipts') ON CONFLICT (contributor_id) DO NOTHING;"
-        ],
-        "createdTriggers": [
-          {
-            "name": "commerce_order_draft_receipt_v2_erasure_check",
-            "relation": "public.commerce_order_draft_receipts_v2",
-            "events": [
-              "UPDATE"
-            ],
-            "function": "public.commerce_order_draft_receipt_v2_erasure_check()",
-            "deferred": true,
-            "sha256": "c12b37ade3907a40e9bc7ae84c8a7e08032d5baec379268dc47caef41b035ee0"
-          }
-        ]
-      },
-      {
-        "path": "db/platform/migrations/20261129160005_order_draft_payment_entry_fence.sql",
-        "row": "order-draft-payment-entry-fence",
-        "replacedFunctions": [
-          {
-            "signature": "public.commerce_open_settlement_intent(text,uuid,text,bigint,text,jsonb,timestamptz)",
-            "beforeSha256": "9e4cea8ecd6acf411a0a7f473799ce3ce3801ef92e4daa36ee1c1788cd1a2b74",
-            "searchPath": "public, pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.payment_provider_intent_create(text,text,uuid,uuid,uuid,bigint,text,jsonb,text,timestamptz)",
-            "beforeSha256": "caa3d272344921102a17373406a3812d3df390e0c28d4d3c9a3bd55d6017b75a",
-            "searchPath": "pg_catalog, pg_temp"
-          }
-        ],
-        "createdFunctions": [
-          {
-            "signature": "public.commerce_open_settlement_intent_for_provider(text,uuid,text,bigint,text,jsonb,timestamptz)",
-            "searchPath": "public, pg_catalog, pg_temp"
-          }
-        ],
-        "grantOnlyFunctions": [],
-        "dataStatements": []
-      },
-      {
         "row": "catalog-price-core-sku-modes-v2",
         "path": "db/platform/migrations/20261129160006_catalog_price_core_sku_modes_v2.sql",
         "replacedFunctions": [
@@ -10289,19 +10075,6 @@
         "dataStatements": []
       },
       {
-        "row": "native-renewal-occurrence-producer",
-        "path": "db/platform/migrations/20261129160008_native_renewal_occurrence_producer.sql",
-        "replacedFunctions": [],
-        "createdFunctions": [
-          {
-            "signature": "public.subscriptions__allocate_renewal_occurrence(uuid,uuid,text,jsonb)",
-            "searchPath": "pg_catalog, pg_temp"
-          }
-        ],
-        "grantOnlyFunctions": [],
-        "dataStatements": []
-      },
-      {
         "row": "subscription-renewal-current-template",
         "path": "db/platform/migrations/20261129160009_subscription_renewal_current_template.sql",
         "replacedFunctions": [
@@ -10321,27 +10094,6 @@
         "dataStatements": [
           "INSERT INTO public.subscription_renewal_upgrade_cohort (renewal_operation_id, unknown_provenance)\nWITH billing_operations AS MATERIALIZED (\n  SELECT o.id, o.subscription_id,\n         jsonb_path_query_first(o.cycle_snapshot, 'strict $.templateSnapshot.version ? (\n           @.type() == \"number\" && @ > 0 && @ <= 2147483647 && @.floor() == @\n         )', '{}'::jsonb, true) AS snapshot_version\n    FROM public.subscription_renewal_operations o\n   WHERE CASE\n     WHEN jsonb_typeof(o.cycle_snapshot->'lines') IS DISTINCT FROM 'array'\n       OR o.cycle_snapshot->>'contractVersion' = 'platform.subscription.renewal.v3' THEN false\n     WHEN pg_input_is_valid(o.cycle_snapshot->>'totalAmountMinor', 'bigint') THEN\n       btrim(o.cycle_snapshot->>'settlementChannelKey') <> ''\n       AND o.cycle_snapshot->>'currency' ~ '^[A-Z]{3}$'\n       AND (o.cycle_snapshot->>'totalAmountMinor')::bigint > 0\n       AND jsonb_array_length(o.cycle_snapshot->'lines') > 0\n       AND NOT EXISTS (\n         SELECT 1 FROM jsonb_array_elements(o.cycle_snapshot->'lines') AS line(value)\n          WHERE (CASE\n            WHEN pg_input_is_valid(value->>'quantity', 'integer')\n              AND pg_input_is_valid(value->>'unitAmountMinor', 'bigint')\n            THEN btrim(value->>'sku') <> ''\n              AND (value->>'quantity')::integer > 0\n              AND (value->>'unitAmountMinor')::bigint >= 0\n          END) IS NOT TRUE\n       )\n     ELSE false\n   END\n)\nSELECT o.id, o.snapshot_version IS NULL\n  FROM billing_operations o\n  JOIN public.subscriptions s ON s.id = o.subscription_id\n WHERE o.snapshot_version IS DISTINCT FROM to_jsonb(s.template_version);"
         ]
-      },
-      {
-        "row": "native-renewal-occurrence-writer",
-        "path": "db/platform/migrations/20261129160010_native_renewal_occurrence_writer.sql",
-        "replacedFunctions": [],
-        "createdFunctions": [
-          {
-            "signature": "public.subscriptions__read_renewal_occurrence(uuid,uuid,uuid)",
-            "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.subscriptions__lock_renewal_occurrence(uuid,uuid,uuid)",
-            "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.subscriptions__create_renewal_v3_root(uuid,uuid,uuid,uuid,integer,text,text,text,integer)",
-            "searchPath": "pg_catalog, pg_temp"
-          }
-        ],
-        "grantOnlyFunctions": [],
-        "dataStatements": []
       },
       {
         "row": "subscription-destination-renewal-acquisition",
@@ -10434,30 +10186,6 @@
         "createdFunctions": [
           {
             "signature": "public.catalog_admission_derived_subscription_prices(uuid,text,uuid,integer,timestamptz)",
-            "searchPath": "pg_catalog, pg_temp"
-          }
-        ],
-        "grantOnlyFunctions": [],
-        "dataStatements": []
-      },
-      {
-        "row": "native-renewal-occurrence-privacy",
-        "path": "db/platform/migrations/20261129160014_native_renewal_occurrence_privacy.sql",
-        "replacedFunctions": [
-          {
-            "signature": "public.subscriptions__allocate_renewal_occurrence(uuid,uuid,text,jsonb)",
-            "searchPath": "pg_catalog, pg_temp",
-            "beforeSha256": "5010069482c117b5d06ae3e653545a8523162a93ba8bad2fce1b93337af0a501"
-          },
-          {
-            "signature": "public.subscriptions__create_renewal_v3_root(uuid,uuid,uuid,uuid,integer,text,text,text,integer)",
-            "searchPath": "pg_catalog, pg_temp",
-            "beforeSha256": "58a3a94c7e23bbd4f22ececaa78c471b2022d8b80f497cd5131b46e572d29eda"
-          }
-        ],
-        "createdFunctions": [
-          {
-            "signature": "public.subscriptions__read_renewal_occurrences_for_privacy(uuid,uuid)",
             "searchPath": "pg_catalog, pg_temp"
           }
         ],
@@ -10609,49 +10337,6 @@
         "dataStatements": []
       },
       {
-        "row": "catalog-governed-draft-origin-marker",
-        "path": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
-        "replacedFunctions": [
-          {
-            "signature": "public.catalog_admission_write_governed_draft(text,uuid,jsonb)",
-            "beforeSha256": "055cbcaa53d7374a42ed7a19c2b09f40806ea318ae5a855af63519a9410c4491",
-            "searchPath": "pg_catalog, pg_temp"
-          }
-        ],
-        "createdFunctions": [],
-        "grantOnlyFunctions": [],
-        "dataStatements": []
-      },
-      {
-        "row": "tax-ledger-storage",
-        "path": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
-        "replacedFunctions": [],
-        "createdFunctions": [
-          {
-            "signature": "public.tax_ledger_storage_guard_v1()",
-            "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.tax_ledger_activation_v1()",
-            "searchPath": "pg_catalog, pg_temp"
-          }
-        ],
-        "grantOnlyFunctions": [],
-        "dataStatements": [],
-        "createdTriggers": [
-          {
-            "name": "tax_transactions_storage_guard",
-            "table": "public.tax_transactions",
-            "sha256": "873200219c033e064f3f69f68088706966aa0b684266833f9b99c94557c0ec5d"
-          },
-          {
-            "name": "tax_reporting_cases_storage_guard",
-            "table": "public.tax_reporting_cases",
-            "sha256": "159935d648e9fbc9b85356c9f506e5831b328c9375be6b474fc1d2f8778900bb"
-          }
-        ]
-      },
-      {
         "row": "checkout-money-seal-and-expired-recovery",
         "path": "db/platform/migrations/20261129160023_checkout_money_seal_and_expired_recovery.sql",
         "replacedFunctions": [
@@ -10688,47 +10373,6 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
-      },
-      {
-        "row": "catalog-governed-draft-origin-cutover-fb371464181901d638de8c9afabb5683f7b4892d5a1d5225e4027e18a023d56a-04c9c65ce3ccb863d002e4922c5705137eed49c70a5a6195cb0d8607487a7555",
-        "path": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
-        "replacedFunctions": [
-          {
-            "signature": "public.catalog_admission_owner_origin_guard()",
-            "beforeSha256": "7ee06e2cdb159a4cecc239557a43fa3f2c7267ea56aa6b058a3f03d3a2782ecc",
-            "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.catalog_admission_guard_purchase_item(public.commerce_order_items)",
-            "beforeSha256": "2baed9ae9b18cafdbb469788dc8fd46f21977a907ccb4fb65357b94aebf21bcc",
-            "searchPath": "pg_catalog, pg_temp"
-          },
-          {
-            "signature": "public.catalog_order_acceptance_final(uuid)",
-            "beforeSha256": "4a430a2fc48c2f13888f6c4f33b5e0d11bbaf5a01e83dd1d37e76aa1226af709",
-            "searchPath": "pg_catalog, public, pg_temp"
-          }
-        ],
-        "createdFunctions": [],
-        "grantOnlyFunctions": [],
-        "dataStatements": [],
-        "createdTriggers": [
-          {
-            "name": "commerce_order_adjustments_00_catalog_owner_origin_guard",
-            "table": "public.commerce_order_adjustments",
-            "sha256": "5fc73db45366cc219199aec1e87a6f05a1a98350d5e5b4ae8e8dac77ef997bf5"
-          },
-          {
-            "name": "commerce_promotion_claims_catalog_owner_origin_guard",
-            "table": "public.commerce_promotion_claims",
-            "sha256": "580340db9edcd470c7ea587a55f8ef1ec32a827eec0461a0006241923f46ac8c"
-          },
-          {
-            "name": "outbox_events_catalog_owner_origin_guard",
-            "table": "public.outbox_events",
-            "sha256": "ed0f8100e774ed0edf8fa27fd1ec4d56845bd6ed04c396f17ca51ccc3029f83a"
-          }
-        ]
       }
     ]
   },
@@ -15334,115 +14978,6 @@
       ]
     },
     {
-      "path": "db/platform/migrations/20261129160002_order_money_v2_child_guards.sql",
-      "sha256": "4c5f36867655a968bb1c0e29865f5b5d65a2c01569edc6a9e74024bbfd897b2d",
-      "functions": [
-        {
-          "signature": "public.commerce_destination_v2_erase(uuid)",
-          "beforeSha256": "32e8d755b56a9cf05e50f888c36eddcd48eca85505ca48ab986bd43a9ada7e7f",
-          "afterSha256": "7c22786bf46c4b3f934f7c6790562384f608289e1b12fc1bb2fabf4e22cc2c4c"
-        },
-        {
-          "signature": "public.commerce_order_money_v2_mark_restore_orders(uuid[])",
-          "beforeSha256": null,
-          "afterSha256": "635825e0fe2792d81c10dac2be15e66df01c416f13265631dbf5f713aa94cc32"
-        },
-        {
-          "signature": "public.commerce_order_money_v2_consume_redaction_mark(uuid,text)",
-          "beforeSha256": null,
-          "afterSha256": "45b05dd2c92caa788efff3f628459b17cf7d52e5b8e72e57e0b546e629675842"
-        },
-        {
-          "signature": "public.commerce_order_money_v2_erased_insert_refused(uuid)",
-          "beforeSha256": null,
-          "afterSha256": "44d130d609c8d2498b3d2bcd53d95fe0c23bb21223702d906fad05610e3f5de9"
-        },
-        {
-          "signature": "public.commerce_order_money_v2_child_guard()",
-          "beforeSha256": null,
-          "afterSha256": "a32f9528dabe0d733663c831eb61bd0ff38082e4df6f7653ddf07b9dd6d5a6f4"
-        }
-      ]
-    },
-    {
-      "path": "db/platform/migrations/20261129160003_order_draft_receipts_v2.sql",
-      "sha256": "8cec09d45c9ea1652834280be7d1968d55aa50cd0a933f6b8ce2acf9b25fefc1",
-      "functions": [
-        {
-          "signature": "public.commerce_order_draft_storage_key_v2(jsonb,text)",
-          "beforeSha256": null,
-          "afterSha256": "6d518318ff899d62bb608f1e7a2834022d325b12291d94fc3ed88212c6ba60e2"
-        },
-        {
-          "signature": "public.commerce_order_draft_receipt_v2_immutable()",
-          "beforeSha256": null,
-          "afterSha256": "d601527d4d5f71d916fa912c2744218712b3382e5eadd0e9d3450a33d49644de"
-        },
-        {
-          "signature": "public.commerce_read_order_draft_receipt_history_v2(text)",
-          "beforeSha256": null,
-          "afterSha256": "3237b7fd22b146dbbac0b50eabc1c853d22cc215c77be4f9b0258d68fe906153"
-        }
-      ]
-    },
-    {
-      "path": "db/platform/migrations/20261129160004_order_draft_receipt_privacy_v2.sql",
-      "sha256": "f78b935ecd7c3114c96736eca4c7fce7c59dbd15b75577d6cf210595d4707a76",
-      "functions": [
-        {
-          "signature": "public.commerce_order_draft_receipt_v2_consume_erasure_mark(uuid,uuid,uuid)",
-          "beforeSha256": null,
-          "afterSha256": "204e7e797782a1de9cd0d5d0c27402081d180f72bb28b0c20213ab82a83f0402"
-        },
-        {
-          "signature": "public.commerce_order_draft_receipt_v2_erasure_check()",
-          "beforeSha256": null,
-          "afterSha256": "bfe79e7f7a8bb69b58c0a0070bd1b1355594d33ce2bbcd33d3ce3aa8e33eaf8e"
-        },
-        {
-          "signature": "public.commerce_order_draft_receipt_privacy_matches_v2(uuid,uuid,uuid)",
-          "beforeSha256": null,
-          "afterSha256": "1a89f20e589b56f2e8ec8fd362a500b13b11c02354acf25208195c56fe890303"
-        },
-        {
-          "signature": "public.commerce_export_order_draft_receipts_v2(uuid,uuid)",
-          "beforeSha256": null,
-          "afterSha256": "a324ea5dfeddc68c0d4657c11805867522f6eab94cad2b7e2466fcf5ff1e66d7"
-        },
-        {
-          "signature": "public.commerce_erase_order_draft_receipts_v2(uuid,uuid,uuid)",
-          "beforeSha256": null,
-          "afterSha256": "9ae70a75ac786c5c054f439e4b9ab7e49f93d86e671e0f9ed81989e6e72bab0f"
-        },
-        {
-          "signature": "public.commerce_read_order_draft_receipt_v2(jsonb)",
-          "beforeSha256": null,
-          "afterSha256": "3267924f242d80e0e0d79280ada8cbd1e65923f90f5d36df3f16276a1eebcb8f"
-        }
-      ]
-    },
-    {
-      "path": "db/platform/migrations/20261129160005_order_draft_payment_entry_fence.sql",
-      "sha256": "9beb09c9508a79b29d856f71abc736014e3cf1e99a9fe26896018e45813e45ec",
-      "functions": [
-        {
-          "signature": "public.commerce_open_settlement_intent(text,uuid,text,bigint,text,jsonb,timestamptz)",
-          "beforeSha256": "9e4cea8ecd6acf411a0a7f473799ce3ce3801ef92e4daa36ee1c1788cd1a2b74",
-          "afterSha256": "11cea71fab460dd84ab99d07de2063706d9daf7429961e36f6856a1314c37b30"
-        },
-        {
-          "signature": "public.payment_provider_intent_create(text,text,uuid,uuid,uuid,bigint,text,jsonb,text,timestamptz)",
-          "beforeSha256": "caa3d272344921102a17373406a3812d3df390e0c28d4d3c9a3bd55d6017b75a",
-          "afterSha256": "5394ac9acfe1ae88ac57b133ccc41fe678432575f2e5355119cb2ac3af971880"
-        },
-        {
-          "signature": "public.commerce_open_settlement_intent_for_provider(text,uuid,text,bigint,text,jsonb,timestamptz)",
-          "beforeSha256": null,
-          "afterSha256": "d384e925e0dbec58b41ae98445ea5328b3b51d825f64fb212e4057f9cc5a0933"
-        }
-      ]
-    },
-    {
       "path": "db/platform/migrations/20261129160006_catalog_price_core_sku_modes_v2.sql",
       "sha256": "81a068c40825376536f6673dc192d6d16edd8fa4264020c3e55e99df66211ddb",
       "functions": [
@@ -15470,17 +15005,6 @@
       ]
     },
     {
-      "path": "db/platform/migrations/20261129160008_native_renewal_occurrence_producer.sql",
-      "sha256": "31a544c3848c94585c4d0959c09edd875cbf781a4fe5d475a0559496cc1a07eb",
-      "functions": [
-        {
-          "signature": "public.subscriptions__allocate_renewal_occurrence(uuid,uuid,text,jsonb)",
-          "beforeSha256": null,
-          "afterSha256": "5010069482c117b5d06ae3e653545a8523162a93ba8bad2fce1b93337af0a501"
-        }
-      ]
-    },
-    {
       "path": "db/platform/migrations/20261129160009_subscription_renewal_current_template.sql",
       "sha256": "2ea799158ecb569eed5d9c2ec42f2d14c10ff80273d9502c8b16632d672129cf",
       "functions": [
@@ -15493,27 +15017,6 @@
           "signature": "public.subscription_delivery_alignment_on_delivery()",
           "beforeSha256": "7a7bc2bd0e926b7d4c4be060fc14937cabc4b4b057607dccf54b864502aad21f",
           "afterSha256": "08dfa7056ce94ed23e896f036d42e401a5bfe66ac34de256f65465966c231239"
-        }
-      ]
-    },
-    {
-      "path": "db/platform/migrations/20261129160010_native_renewal_occurrence_writer.sql",
-      "sha256": "6eea804c693944bbf0af377ebfa122d1ad213a4da62c939e68dfa7bf9cf6d6fc",
-      "functions": [
-        {
-          "signature": "public.subscriptions__read_renewal_occurrence(uuid,uuid,uuid)",
-          "beforeSha256": null,
-          "afterSha256": "5b3072d2f80fa22c9fe1ba86b836aaa87d8963a2070d4eb100d926b7797647f6"
-        },
-        {
-          "signature": "public.subscriptions__lock_renewal_occurrence(uuid,uuid,uuid)",
-          "beforeSha256": null,
-          "afterSha256": "3d19e8336fbf63ae4cbd07edfe1efed693ddce9444e9e7087bf3ca536a8e540e"
-        },
-        {
-          "signature": "public.subscriptions__create_renewal_v3_root(uuid,uuid,uuid,uuid,integer,text,text,text,integer)",
-          "beforeSha256": null,
-          "afterSha256": "58a3a94c7e23bbd4f22ececaa78c471b2022d8b80f497cd5131b46e572d29eda"
         }
       ]
     },
@@ -15602,27 +15105,6 @@
           "signature": "public.catalog_admission_derived_subscription_prices(uuid,text,uuid,integer,timestamptz)",
           "beforeSha256": null,
           "afterSha256": "cf15e4bc2ec90546d28d3cac4e0d676cfafd870666ece63f57513970ebdd0711"
-        }
-      ]
-    },
-    {
-      "path": "db/platform/migrations/20261129160014_native_renewal_occurrence_privacy.sql",
-      "sha256": "1d9dd16d9fd87cd24019f212aff1ac8b18ed41cff2d335694475ddbde5ba03cf",
-      "functions": [
-        {
-          "signature": "public.subscriptions__allocate_renewal_occurrence(uuid,uuid,text,jsonb)",
-          "beforeSha256": "5010069482c117b5d06ae3e653545a8523162a93ba8bad2fce1b93337af0a501",
-          "afterSha256": "3a85ebad954789bc08c343de18d6ed382d6ffa5da8bb6cbe46e6d3bba028201f"
-        },
-        {
-          "signature": "public.subscriptions__create_renewal_v3_root(uuid,uuid,uuid,uuid,integer,text,text,text,integer)",
-          "beforeSha256": "58a3a94c7e23bbd4f22ececaa78c471b2022d8b80f497cd5131b46e572d29eda",
-          "afterSha256": "4de4568ec4644c376821bc07c3d2c061014da3214c994f6e18d75ae316bee6e8"
-        },
-        {
-          "signature": "public.subscriptions__read_renewal_occurrences_for_privacy(uuid,uuid)",
-          "beforeSha256": null,
-          "afterSha256": "384d20b560cc0229cb7e3a19cd305537357a04180ab33534494a51d63dc9a1eb"
         }
       ]
     },
@@ -15763,33 +15245,6 @@
           "signature": "public.fulfillment_dispatch_recover_ack(jsonb,text)",
           "beforeSha256": null,
           "afterSha256": "8f7cb5c202d933351bab43c27275658bb988c29ec5fe9880fd84dd75e0af70cc"
-        }
-      ]
-    },
-    {
-      "path": "db/platform/migrations/20261129160021_catalog_governed_draft_origin_marker.sql",
-      "sha256": "4dca23d26bbf800e08731f712ca6c36c25c8b5ec947e9f269a627c8b84d534a9",
-      "functions": [
-        {
-          "signature": "public.catalog_admission_write_governed_draft(text,uuid,jsonb)",
-          "beforeSha256": "055cbcaa53d7374a42ed7a19c2b09f40806ea318ae5a855af63519a9410c4491",
-          "afterSha256": "daa61043c6ea433893ea8d9ffeb6bc4f21fdcd66c5ae208f51f5e92143fa4441"
-        }
-      ]
-    },
-    {
-      "path": "db/platform/migrations/20261129160022_tax_ledger_storage.sql",
-      "sha256": "0a31772d75608338319c479e08a20eae82db5acc457235973d48cc10e7ad8a52",
-      "functions": [
-        {
-          "signature": "public.tax_ledger_storage_guard_v1()",
-          "beforeSha256": null,
-          "afterSha256": "5e52e0cd595ea085d20024051efbacfb35564c10da55611d70b707213500302f"
-        },
-        {
-          "signature": "public.tax_ledger_activation_v1()",
-          "beforeSha256": null,
-          "afterSha256": "c2f739e27a4e2c11e3072d7356d48f10c236ce2da4e2aa000f5e85384ab7ff27"
         }
       ]
     },

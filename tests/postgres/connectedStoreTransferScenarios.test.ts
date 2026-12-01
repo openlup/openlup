@@ -10,9 +10,7 @@ import { createPostgresSandboxPaymentSimulator } from "@openlup/platform/payment
 import type { PgQueryExecutor } from "@openlup/platform/data";
 import { connectedNativeStoreTables, type ConnectedNativeStoreCapture } from "../../server/adapters/postgres/connectedStoreCapture.js";
 import { restoreConnectedNativeStore } from "../../server/adapters/postgres/connectedStoreRestore.js";
-import { tablesForTaxLedgerStorage } from "../../server/adapters/postgres/connectedStoreDomains/index.js";
 import { renewalUpgradeCohort, tablesForRenewalUpgradeCohort } from "../../server/adapters/postgres/connectedStoreDomains/subscriptions.js";
-import { taxLedgerStorage } from "../../server/adapters/postgres/connectedStoreDomains/taxAndMoney.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { withPlatformCatalog } from "../helpers/issuedPlatformCatalog.js";
 import { captureStoreJourney, journeySelection, storeJourneyResources, type JourneyTargetTemplate } from "../helpers/storeJourney.js";
@@ -20,7 +18,6 @@ import { readPlatformMigrationManifest, selectPlatformMigrationManifest, type Pl
 import { readReviewedForwardRegistry } from "../../scripts/reviewed-platform-forward.js";
 import { createPostgresMigrationRunner } from "../../server/adapters/postgres/migrationRunner.js";
 import { nativePrivacyContributors } from "../../server/runtime/auth/privacyBinding.js";
-import { composePrivacyBeforeOccurrenceReader } from "./privacyPrefix.fixture.js";
 import {
   bindDestinationOrder,
   destinationContext,
@@ -809,10 +806,8 @@ it("exports class markers for restored cross-client destination links and preser
           .toMatchObject({ replayed: false, captureSha256: packet.sha256 });
       } finally { cwd.mockRestore(); }
       expect(await ledger(restored.owner)).toEqual(prefixLedger);
-      const predecessorTables = tablesForTaxLedgerStorage(
-        tablesForRenewalUpgradeCohort(connectedNativeStoreTables,
-          prefix.qualified.forward.some(unit => renewalUpgradeCohort.forward.test(unit.file))),
-        prefix.qualified.forward.some(unit => taxLedgerStorage.forward.test(unit.file)));
+      const predecessorTables = tablesForRenewalUpgradeCohort(connectedNativeStoreTables,
+        prefix.qualified.forward.some(unit => renewalUpgradeCohort.forward.test(unit.file)));
       const retained = await census(restored.owner, predecessorTables);
       for (const table of [documentTable, orderBindingTable, selections]) {
         const name = table.slice("public.".length);
@@ -824,9 +819,6 @@ it("exports class markers for restored cross-client destination links and preser
         { id: mixed.clientId, fields: [orderClass, subscriptionClass] },
         ...[foreign.clientId, consistent.clientId, empty, withheldRenewal.ctx.clientId].map(id => ({ id, fields: [] })),
       ];
-      // The predecessor prefix ends before the occurrence privacy reader, so it mounts the contributor set that prefix supports.
-      const beforeReader = (target: typeof restored) => composePrivacyBeforeOccurrenceReader({ store: createPostgresPrivacyStore(),
-        unitOfWork: createPostgresPrivacyUnitOfWork({ connectionString: target.runtimeUrl }, { poolFactory: () => target.runtime }) }).operations;
       const observe = async (privacyFor: (target: typeof restored) => ReturnType<typeof transferredPrivacy> = transferredPrivacy) => {
         const reader = await restored.runtime.connect();
         try {
@@ -853,7 +845,7 @@ it("exports class markers for restored cross-client destination links and preser
           })) };
         } finally { await reader.query("ROLLBACK"); reader.release(); }
       };
-      const before = await observe(beforeReader);
+      const before = await observe();
       const [{ contributor: mixedBefore }, { contributor: foreignBefore }, { contributor: consistentBefore }, emptyBefore] = before.exports.slice(isolated.length);
       expect(mixedBefore!.data).toEqual(expect.arrayContaining([
         { snapshotRef: failed.binding.snapshotRef, issuedAt: expect.any(String), evidenceDisposition: "available",

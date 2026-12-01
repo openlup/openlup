@@ -98,18 +98,12 @@ export async function replayRetainedTables(input: {
   manifestCatalogueId: string;
   profileTables: readonly TableName[];
   xid: string;
-}): Promise<{ neutralized: number; erasedOrders: string[] }> {
+}): Promise<{ neutralized: number }> {
   const { client, packet, source, manifestCatalogueId, profileTables, xid } = input;
   const governedProducts = new Set(source.get("catalog_publications")!.rows.map(row => (JSON.parse(row) as { product_id: string }).product_id));
-  const erasedOrders = source.get("commerce_order_tax_snapshots")!.rows
-    .map(row => JSON.parse(row) as { order_id: string; destination_erased: boolean })
-    .filter(row => row.destination_erased).map(row => row.order_id);
   let neutralized = 0;
   for (const table of order.filter(table => profileTables.includes(table))) {
     const rows = source.get(table)!;
-    if (table === "commerce_orders" && erasedOrders.length > 0) {
-      await client.query("SELECT public.commerce_order_money_v2_mark_restore_orders($1::uuid[])", [erasedOrders]);
-    }
     const copyingPrivacyReceipts = table === "identity_privacy_erasures" && rows.rows.length > 0;
     if (copyingPrivacyReceipts) await client.query("SELECT pg_catalog.set_config('app.tax_historical_receipt_restore',$1,true)", [xid]);
     if (table === "subscription_price_policy_revisions") {
@@ -212,7 +206,7 @@ export async function replayRetainedTables(input: {
     if (table === "shipment_external_refs") await neutralizeHistoricalNotifications(client, source, xid, table);
     if (table === "commerce_order_holds") neutralized = await neutralizeHistoricalNotifications(client, source, xid, table);
   }
-  return { neutralized, erasedOrders };
+  return { neutralized };
 }
 
 async function insert(client: PoolClient, table: Rows, row: string): Promise<void> {
