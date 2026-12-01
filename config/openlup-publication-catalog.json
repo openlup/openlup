@@ -13974,6 +13974,10 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/packages/release-gates-policy.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/packages/release-index.test.ts",
       "class": "public-output"
     },
