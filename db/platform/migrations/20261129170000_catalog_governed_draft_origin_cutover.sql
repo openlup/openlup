@@ -185,6 +185,16 @@ BEGIN
       END IF;
       IF (previous IS NOT NULL AND previous_adjustment_order IS NULL)
         OR (upcoming IS NOT NULL AND upcoming_adjustment_order IS NULL) THEN
+        -- Restore holds the adjustment relation against concurrent writes. A
+        -- genuinely absent adjustment on an ordinary insert belongs to the FK.
+        IF TG_OP = 'INSERT' AND origin_mode AND owner_session
+          AND current_setting('transaction_isolation') = 'read committed'
+          AND NOT row_security_active('public.commerce_order_adjustments'::regclass)
+          AND EXISTS (SELECT FROM pg_locks WHERE pid = pg_backend_pid() AND granted
+            AND mode = 'ShareRowExclusiveLock' AND relation = 'public.commerce_order_adjustments'::regclass)
+          AND EXISTS (SELECT FROM public.commerce_orders o WHERE o.id = upcoming
+            AND NOT COALESCE(jsonb_typeof(o.metadata) = 'object' AND o.metadata ? 'catalogAdmissionOwnerOrigin', false))
+        THEN RETURN NEW; END IF;
         upcoming := NULL;
       ELSE
         parents := ARRAY[previous, upcoming, previous_adjustment_order, upcoming_adjustment_order];
@@ -209,7 +219,14 @@ BEGIN
         END IF;
       END IF;
       IF old_marked OR new_marked OR (found_parents <> (SELECT count(DISTINCT id) FROM unnest(parents) AS ids(id)) AND NOT owner_session)
-      THEN upcoming := NULL;
+      THEN
+        -- An order's FK cascade deletes items after the order row is gone.
+        -- The order guard has already rejected any delete of a marked order.
+        IF TG_TABLE_NAME = 'commerce_order_items' AND TG_OP = 'DELETE' AND found_parents = 0
+          AND origin_mode AND current_user = owner_name AND pg_trigger_depth() > 1
+          AND NOT row_security_active('public.commerce_orders'::regclass)
+        THEN RETURN OLD; END IF;
+        upcoming := NULL;
       ELSIF NOT governed THEN
         IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
         RETURN NEW;

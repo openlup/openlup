@@ -40,11 +40,41 @@ describe.each(lifecycleProfiles)('checkout recovery inspection on %s', profile =
   await expect(env.owner.query('UPDATE public.commerce_orders SET recovery_root_order_id=$2,recreated_from_order_id=$2 WHERE id=$1',[second.id,root.id])).rejects.toMatchObject({code:'23505',constraint:'idx_commerce_orders_one_replacement_per_source'});
   await env.owner.query('DELETE FROM public.commerce_destination_bindings WHERE order_id=$1',[root.id]);
   await env.owner.query('UPDATE public.commerce_orders SET recreated_from_order_id=NULL WHERE id=$1',[first.id]);
+  expect((await env.owner.query("SELECT metadata ? 'catalogAdmissionOwnerOrigin' AS stamped FROM public.commerce_orders WHERE id=$1", [root.id])).rows)
+    .toEqual([{ stamped: false }]);
   await expect(env.owner.query('DELETE FROM public.commerce_orders WHERE id=$1',[root.id])).rejects.toMatchObject({code:'23503',constraint:'commerce_orders_recovery_root_order_id_fkey'});
   await env.owner.query('UPDATE public.commerce_orders SET recovery_root_order_id=NULL,recreated_from_order_id=$2 WHERE id=$1',[first.id,root.id]);
   await expect(env.owner.query('DELETE FROM public.commerce_orders WHERE id=$1',[root.id])).rejects.toMatchObject({code:'23503',constraint:'commerce_orders_recreated_from_order_id_fkey'});
   await expect(env.owner.query('UPDATE public.commerce_orders SET recovery_root_order_id=$2 WHERE id=$1',[second.id,randomUUID()])).rejects.toMatchObject({code:'23503',constraint:'commerce_orders_recovery_root_order_id_fkey'});
   await expect(env.owner.query('UPDATE public.commerce_orders SET recreated_from_order_id=$2 WHERE id=$1',[second.id,randomUUID()])).rejects.toMatchObject({code:'23503',constraint:'commerce_orders_recreated_from_order_id_fkey'});
+ });
+ it('refuses deletion of an order carrying the reserved provenance key before the recovery FK', async () => {
+  const root = await order(), child = await order(root.client);
+  const db = await env.owner.connect();
+  const guard = 'commerce_orders_catalog_owner_origin_guard';
+  const mode = async () => (await db.query("SELECT tgenabled FROM pg_trigger WHERE tgrelid='public.commerce_orders'::regclass AND tgname=$1", [guard])).rows;
+  const installed = [{ tgenabled: 'A' }];
+  const deleteRoot = () => db.query('DELETE FROM public.commerce_orders WHERE id=$1', [root.id]);
+  try {
+   await db.query('BEGIN');
+   expect(await mode()).toEqual(installed);
+   await db.query('DELETE FROM public.commerce_destination_bindings WHERE order_id=$1', [root.id]);
+   await db.query('UPDATE public.commerce_orders SET recovery_root_order_id=$2 WHERE id=$1', [child.id, root.id]);
+   await db.query('SET CONSTRAINTS ALL IMMEDIATE');
+   await db.query(`ALTER TABLE public.commerce_orders DISABLE TRIGGER ${guard}`);
+   await db.query("UPDATE public.commerce_orders SET metadata=metadata || '{\"catalogAdmissionOwnerOrigin\":null}' WHERE id=$1", [root.id]);
+   await db.query(`ALTER TABLE public.commerce_orders ENABLE ALWAYS TRIGGER ${guard}`);
+   await db.query('SAVEPOINT before_delete');
+   await expect(deleteRoot()).rejects.toMatchObject({ code: '55000', message: 'catalog_acceptance_immutable', constraint: 'catalog_owner_origin' });
+   await db.query('ROLLBACK TO SAVEPOINT before_delete');
+   await db.query(`ALTER TABLE public.commerce_orders DISABLE TRIGGER ${guard}`);
+   await expect(deleteRoot()).rejects.toMatchObject({ code: '23503', constraint: 'commerce_orders_recovery_root_order_id_fkey' });
+  } finally {
+   await db.query('ROLLBACK');
+   db.release();
+  }
+  expect((await env.owner.query("SELECT tgenabled FROM pg_trigger WHERE tgrelid='public.commerce_orders'::regclass AND tgname=$1", [guard])).rows)
+    .toEqual(installed);
  });
  it('reads original facts and follows the root latest-created descendant from any generation without recursive traversal',async()=>{
   const root=await order(),first=await order(root.client),last=await order(root.client),side=await order(root.client);

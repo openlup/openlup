@@ -4,7 +4,7 @@
       "legacy": {
         "count": 259,
         "exactTailCount": 149,
-        "objectInventorySha256": "3f6943fb8cdc159725460af493543ab5a13658d105d99ada6abc5a3d67f266fa",
+        "objectInventorySha256": "b1a7498706d93328145265b78a0c53d617076ef047d1517cb3e5edccc18fb1f3",
         "tail": [
           {
             "file": "db/platform/migrations/20261129170001_catalog_governed_order_readiness.sql",
@@ -12,7 +12,7 @@
           },
           {
             "file": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
-            "sha256": "29d1d183a6c5c6b537f05a3f061d853f93a93591dfee02e12482cd0eb8feea5e"
+            "sha256": "46471bff217bfcc93d2272365db01e7c767e13c9a2466e296b27660557f93de2"
           },
           {
             "file": "db/platform/migrations/20261129160024_subscription_destination_read_contention.sql",
@@ -1047,7 +1047,7 @@
       "bootstrap": {
         "count": 265,
         "exactTailCount": 150,
-        "objectInventorySha256": "f938b01f667c534dfd512e3fbabb79f237ca456c65685b08aecf0b09e828624d",
+        "objectInventorySha256": "123af2398a1518667db67b8c6cfb472dcea2bf749a8c3e27dd91fd9f056d896c",
         "tail": [
           {
             "file": "db/platform/migrations/20261129170001_catalog_governed_order_readiness.sql",
@@ -1055,7 +1055,7 @@
           },
           {
             "file": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
-            "sha256": "29d1d183a6c5c6b537f05a3f061d853f93a93591dfee02e12482cd0eb8feea5e"
+            "sha256": "46471bff217bfcc93d2272365db01e7c767e13c9a2466e296b27660557f93de2"
           },
           {
             "file": "db/platform/migrations/20261129160024_subscription_destination_read_contention.sql",
@@ -2114,7 +2114,7 @@
       "separate": {
         "count": 265,
         "exactTailCount": 150,
-        "objectInventorySha256": "e1c05978595863c903db291642318e7e0240e25f5423753e9644621cf2433851",
+        "objectInventorySha256": "ea578397a4b14007fa5bcccd94128defdfbd34b59e0437ff9b11484da7ca82c1",
         "tail": [
           {
             "file": "db/platform/migrations/20261129170001_catalog_governed_order_readiness.sql",
@@ -2122,7 +2122,7 @@
           },
           {
             "file": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
-            "sha256": "29d1d183a6c5c6b537f05a3f061d853f93a93591dfee02e12482cd0eb8feea5e"
+            "sha256": "46471bff217bfcc93d2272365db01e7c767e13c9a2466e296b27660557f93de2"
           },
           {
             "file": "db/platform/migrations/20261129160024_subscription_destination_read_contention.sql",
@@ -3181,7 +3181,7 @@
       "admin-managed": {
         "count": 263,
         "exactTailCount": 149,
-        "objectInventorySha256": "b0626c183b06b9879d57eb86656b54311395ea0bbd7285872bb5a853c7a4a4e3",
+        "objectInventorySha256": "4c4fde63163f3c564909292a6275c3b6fa5651d38389613c96905cb938167565",
         "tail": [
           {
             "file": "db/platform/migrations/20261129170001_catalog_governed_order_readiness.sql",
@@ -3189,7 +3189,7 @@
           },
           {
             "file": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
-            "sha256": "29d1d183a6c5c6b537f05a3f061d853f93a93591dfee02e12482cd0eb8feea5e"
+            "sha256": "46471bff217bfcc93d2272365db01e7c767e13c9a2466e296b27660557f93de2"
           },
           {
             "file": "db/platform/migrations/20261129160024_subscription_destination_read_contention.sql",
@@ -4240,7 +4240,7 @@
       "admin-operator": {
         "count": 263,
         "exactTailCount": 149,
-        "objectInventorySha256": "866ff6e3436581e79e72842939ac1728b649e4f4cb360bb8b369df20f7ce58fc",
+        "objectInventorySha256": "67a2f6de05259ea05bfe6583ab2db2582eebeb2f734acf9fc71d6d74ba936650",
         "tail": [
           {
             "file": "db/platform/migrations/20261129170001_catalog_governed_order_readiness.sql",
@@ -4248,7 +4248,7 @@
           },
           {
             "file": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
-            "sha256": "29d1d183a6c5c6b537f05a3f061d853f93a93591dfee02e12482cd0eb8feea5e"
+            "sha256": "46471bff217bfcc93d2272365db01e7c767e13c9a2466e296b27660557f93de2"
           },
           {
             "file": "db/platform/migrations/20261129160024_subscription_destination_read_contention.sql",
