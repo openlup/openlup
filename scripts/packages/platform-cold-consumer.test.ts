@@ -1562,6 +1562,45 @@ process.stdout.write(JSON.stringify({validation,reason,prior,writer:typeof port.
  expect(result).toEqual({validation:false,reason:'unavailable',prior:'unavailable',writer:'function'});
 });
 
+it('checks the locked recovery pair in the packed runtime before payment or destination effects',()=>{
+ const consumer=pristinePackedA1Fixture();assertConsumerIsolation(consumer,root);
+ const result=JSON.parse(consumerNode(consumer,`
+const {createPostgresExpiredCheckoutRuntime,ExpiredCheckoutRecoveryError}=await import('@openlup/platform/commerce/server');
+const source='11111111-1111-4111-8111-111111111111',replacement='22222222-2222-4222-8222-222222222222';
+const client='33333333-3333-4333-8333-333333333333',events=[];
+let eligible=true;
+const order={client_id:client,subscription_cycle_id:null,total_amount_minor:100,currency_code:'XXX'};
+const db={query:async(sql,values)=>{
+ let row;
+ if(sql.includes('commerce_orders')){events.push(['order',...values]);row=values[0]===source?order:{
+  ...order,recreated_from_order_id:source,status:eligible?'pending_payment':'paid',created_at:'2040-01-02T00:00:00Z'};}
+ else if(sql.includes('runtime_eligible')){events.push(['marker',...values]);row={eligible};}
+ else if(sql.includes('settlement_intents'))events.push('intent-lock');
+ else if(sql.includes('commerce_read_destination')){events.push('read');row={result:{clientId:client,destinationId:'legacy',address:{line1:'Example'}}};}
+ else if(sql.includes('commerce_register_order_destination'))events.push('register');
+ else if(sql.includes('commerce_order_items'))events.push('items');
+ else if(sql.includes('commerce_open_settlement_intent')){events.push('intent');row={result:{settlement:{id:'intent-id'}}};}
+ else throw Error(sql);
+ return {rows:row?[row]:[]};
+}};
+const runtime=createPostgresExpiredCheckoutRuntime({run:work=>work(db)},{stockSourceKey:'stock',reservationLifetimeMs:1000,channelKey:'sandbox',
+ verifyPriorPayment:async()=>{events.push('verify');return 'safe';},
+ reserveOrderItems:async()=>{events.push('reserve');},startPayment:async input=>{events.push('start');return input;}});
+const input={idempotencyKey:'recovery-key',orderDraft:{orderId:replacement},clientId:client,
+ source:{orderId:source,shippingAddressId:'legacy'}};
+const payment=await runtime.startRuntime(input),unmarked=events.splice(0);
+eligible=false;let refusal;
+try{await runtime.startRuntime(input);}catch(error){if(!(error instanceof ExpiredCheckoutRecoveryError))throw error;refusal=error.reason;}
+process.stdout.write(JSON.stringify({unmarked,payment,marked:events,refusal}));
+`));
+ const source='11111111-1111-4111-8111-111111111111',replacement='22222222-2222-4222-8222-222222222222';
+ const locked=[['order',source],['order',replacement],'intent-lock','verify'];
+ const marker=['marker',source,replacement];
+ expect(result).toEqual({unmarked:[...locked,'read',marker,'register','items','reserve','intent','start'],
+  payment:{idempotencyKey:'recovery-key:payment-execution',settlementIntentId:'intent-id',orderId:replacement,
+   clientId:'33333333-3333-4333-8333-333333333333'},marked:[...locked,marker],refusal:'unavailable'});
+});
+
 it('executes the installed atomic guidance port and validation-only composition without database peers', () => {
   const consumer = pristinePackedA1Fixture();
   assertConsumerIsolation(consumer, root);

@@ -91,10 +91,11 @@ export type Target = {
   hold: string;
   opening: string;
 };
-export async function prepareGraph(db: PoolClient, f: Subject, selected: Destination, cycle: string, predecessor?: Target): Promise<Target> {
+export async function prepareGraph(db: PoolClient, f: Subject, selected: Destination, cycle: string, predecessor?: Target,
+  existingOrder?: string): Promise<Target> {
   await db.query("SELECT pg_advisory_xact_lock(846832106,1); LOCK TABLE public.identity_privacy_erasures IN SHARE MODE");
   await db.query("SELECT id FROM public.subscriptions WHERE id=$1 FOR UPDATE", [f.ctx.scopeRef]);
-  const preparation = randomUUID(), order = randomUUID(), intent = randomUUID(), attempt = randomUUID(), payment = randomUUID();
+  const preparation = randomUUID(), order = existingOrder ?? randomUUID(), intent = randomUUID(), attempt = randomUUID(), payment = randomUUID();
   const binding = randomUUID(), hold = randomUUID(), evaluation = randomUUID(), calculation = randomUUID();
   const binding_seq = predecessor ? 2 : 1;
   const opening = `renewal:${f.pair.operation_id}:${binding_seq}`;
@@ -125,7 +126,7 @@ export async function prepareGraph(db: PoolClient, f: Subject, selected: Destina
   });
   await db.query("UPDATE public.subscription_cycle_generations SET current_binding_ref=$2,last_binding_seq=$3 WHERE cycle_key=$1",
     [f.pair.cycle_key, binding, binding_seq]);
-  await insert(db, "commerce_orders", {
+  if (!existingOrder) await insert(db, "commerce_orders", {
     id: order, client_id: f.ctx.clientId, subscription_cycle_id: cycle, status: "pending_payment", currency_code: "XXX", total_amount_minor: 0,
   });
   await insert(db, "subscription_cycle_preparations", {

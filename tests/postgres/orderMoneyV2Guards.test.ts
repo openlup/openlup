@@ -463,10 +463,16 @@ it("attests an exact-current restore of committed versioned orders without a tem
       const evidence = await issue(source, sku, inclusive);
       const { id } = await transaction(source.owner, db => write(db, evidence, sku));
       orderIds.push(id);
+      if (!inclusive) await transaction(source.owner, async db => {
+        await eraseEvidence(db, evidence.clientId);
+        await recordErasure(db, evidence.clientId);
+      });
     }
+    expect((await source.owner.query(`SELECT destination_erased FROM public.${snapshots} ORDER BY destination_erased`)).rows)
+      .toEqual([{ destination_erased: false }, { destination_erased: true }]);
     const packet = await capture(source.owner, source.inventory, "versioned-orders");
-    const snapshots = packet.owned.find(entry => entry.table === "commerce_order_tax_snapshots");
-    expect(snapshots?.rows).toHaveLength(orderIds.length);
+    const snapshotRows = packet.owned.find(entry => entry.table === snapshots);
+    expect(snapshotRows?.rows).toHaveLength(orderIds.length);
     const freshTarget = await capture(target.migrator, target.inventory, "pristine-target");
     const sessionState = () => target.migrator.query(`SELECT pg_catalog.pg_backend_pid() AS pid,
       pg_catalog.pg_my_temp_schema()::int AS temp_oid,
@@ -629,6 +635,41 @@ it("refuses an otherwise matching terminal quote with a corrupted seal digest", 
       `(calculation.outcome_text::jsonb)->1#>'{outcome,quote}'`]]);
     await corrupt(db);
   }, "ROLLBACK");
+  await writeChecked(evidence);
+});
+
+const sealDrifts: {
+  name: string;
+  snapshot?: Record<string, unknown>;
+  pin?: readonly ["selection" | "service", string, string];
+  documentDigest?: string;
+}[] = [
+  { name: "quote identity", snapshot: { accepted_quote_id: randomUUID() } },
+  { name: "quote digest", snapshot: { accepted_quote_digest: "0".repeat(64) } },
+  { name: "money digest", snapshot: { accepted_money_digest: "0".repeat(64) } },
+  { name: "delivery selection reference", snapshot: { delivery_selection_ref: "other-selection" } },
+  { name: "destination", snapshot: { destination_digest: "0".repeat(64) } },
+  { name: "issued document digest", documentDigest: "0".repeat(64) },
+  { name: "selection", pin: ["selection", "selectionRevision", randomUUID()] },
+  { name: "service", pin: ["service", "adapterRevision", "other-revision"] },
+];
+
+it.each(sealDrifts)("refuses same-payable $name drift at commit and a named flush", async ({ snapshot, pin, documentDigest }) => {
+  const evidence = await issue(store, sku, true), orderId = randomUUID();
+  for (const flush of [false, true]) {
+    await expectMismatch(transaction(store.owner, async db => {
+      await write(db, evidence, sku, { orderId, snapshot });
+      if (documentDigest) await db.query("UPDATE public.commerce_destination_v2_documents SET document_digest=$2 WHERE snapshot_ref=$1",
+        [evidence.quote.destination.snapshotRef, documentDigest]);
+      if (pin) {
+        const [column, field, value] = pin;
+        await db.query(`UPDATE public.commerce_destination_v2_order_bindings
+          SET ${column}=jsonb_set(${column},ARRAY[$2],to_jsonb($3::text)) WHERE order_id=$1`, [orderId, field, value]);
+      }
+      if (flush) await db.query("SET CONSTRAINTS trg_commerce_orders_line_sum IMMEDIATE");
+    }), "/taxEvidence", evidenceRemedy);
+    expect((await store.owner.query("SELECT id FROM public.commerce_orders WHERE id=$1", [orderId])).rows).toEqual([]);
+  }
   await writeChecked(evidence);
 });
 
@@ -806,6 +847,28 @@ async function writeErasedRestore(db: PoolClient, evidence: Evidence, options: {
   await db.query("SELECT public.commerce_order_money_v2_mark_restore_orders($1::uuid[])", [[orderId]]);
   await write(db, evidence, sku, { ...options, orderId, erased: true });
 }
+
+it.each(["receipt", "binding", "scrubbed pins", "tombstone", "tombstone owner", "tax state"] as const)(
+  "requires the erased restore %s independently with the full owner lock set", async missing => {
+    const evidence = await issue(store, sku, true), orderId = randomUUID();
+    await expectMismatch(transaction(store.owner, async db => {
+      await ownerRestore(db);
+      if (missing !== "receipt") await recordErasure(db, evidence.clientId);
+      if (missing !== "tombstone") await db.query("SELECT public.commerce_destination_v2_erase($1)", [evidence.clientId]);
+      if (missing !== "tax state") await db.query("SELECT public.tax_calculation_erase_v1($1)", [evidence.clientId]);
+      await writeErasedRestore(db, evidence, { orderId });
+      if (missing === "binding") await db.query("DELETE FROM public.commerce_destination_v2_order_bindings WHERE order_id=$1", [orderId]);
+      if (missing === "scrubbed pins") await db.query("UPDATE public.commerce_destination_v2_order_bindings SET selection=$2,service=$3 WHERE order_id=$1",
+        [orderId, evidence.selection, evidence.service]);
+      if (missing === "tombstone owner") {
+        const { rows: [alien] } = await db.query("INSERT INTO public.clients(email) VALUES ($1) RETURNING id", [`${randomUUID()}@example.invalid`]);
+        await db.query("UPDATE public.commerce_destination_v2_documents SET client_id=$2 WHERE snapshot_ref=$1",
+          [evidence.quote.destination.snapshotRef, alien.id]);
+      }
+      await db.query("SET CONSTRAINTS trg_commerce_orders_line_sum IMMEDIATE");
+    }), "/taxEvidence", evidenceRemedy);
+    expect((await store.owner.query("SELECT id FROM public.commerce_orders WHERE id=$1", [orderId])).rows).toEqual([]);
+  });
 
 it("requires the same-order tombstone and receipt on the erased restore arm", async () => {
   const evidence = await issue(store, sku, false, body => ({

@@ -40,17 +40,22 @@ const moneyObligations = [
   { owner: "destination-documents", resource: "commerce.order-money-retained-facts", disposition: "retain",
     reasonCode: "ACCEPTED_ORDER_MONEY_RECORD", remote: false },
 ];
-const predecessorDefinitions = async (db: Pool) => (await db.query(
+const childBoundaryDefinitions = async (db: Pool | PoolClient) => (await db.query(
   "SELECT oid::regprocedure::text AS name, pg_get_functiondef(oid), proacl FROM pg_proc WHERE oid = ANY($1::regprocedure[]) ORDER BY proname",
   [[assertion, bodyReader, memo, lineSum, destinationEraser]])).rows;
 let store: AccountMutationsStore;
 let sku: Awaited<ReturnType<typeof seedSku>>;
 let applied: string[];
-let priorDefinitions: Awaited<ReturnType<typeof predecessorDefinitions>>;
+let priorDefinitions: Awaited<ReturnType<typeof childBoundaryDefinitions>>;
+let installedDefinitions: typeof priorDefinitions;
 
 beforeAll(async () => {
   store = await installAccountMutationsBeforeForward(manifest, unit.file, "bootstrap", "order-child-guards-prefix");
-  priorDefinitions = await predecessorDefinitions(store.owner);
+  priorDefinitions = await childBoundaryDefinitions(store.owner);
+  installedDefinitions = await transaction(store.owner, async db => {
+    await db.query(readFileSync(unit.file, "utf8"));
+    return childBoundaryDefinitions(db);
+  }, "ROLLBACK");
   applied = (await store.runner.apply()).applied;
   sku = await seedSku(store.owner);
 }, postgresSetupTimeoutMs);
@@ -69,7 +74,6 @@ it("applies the child guards first and preserves the installed assertion, reader
   expect((await store.owner.query("SELECT catalog_path,sha256,position FROM public.platform_schema_migrations WHERE position=$1",
     [position + 1])).rows).toEqual([{ catalog_path: unit.file, sha256: unit.sha256, position: position + 1 }]);
   expect(priorDefinitions).toHaveLength(5);
-  const installedDefinitions = await predecessorDefinitions(store.owner);
   const eraser = installedDefinitions.find(row => row.name.endsWith("commerce_destination_v2_erase(uuid)"))!;
   const installed: string = eraser.pg_get_functiondef;
   const unchangedPrefix = "  GET DIAGNOSTICS v_count = ROW_COUNT;\n";

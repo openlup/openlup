@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createExpiredCheckoutRecoveryService, createPostgresCheckoutRecoveryOrderPort, createPostgresExpiredCheckoutRecoveryPort,
  createPostgresExpiredCheckoutDraftPort, createPostgresExpiredCheckoutRuntime, createPostgresExpiredCheckoutCompensation, checkoutRecoveryExecutionFingerprint,
@@ -11,6 +12,8 @@ import { lifecycleInstallation, lifecycleProfiles, call, lifecycleSubject, type 
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from '../helpers/postgresContainer.js';
 import { graph, insertGraph, installPublicationActors, projectOfferOnlyMembership, transaction } from './catalogPublicationFixture.js';
 import { proveRuntimeCheckout } from './catalogRuntimeCheckout.proof.js';
+import { destinationContext, snapshot, testServicePin } from './destinationDocumentFixture.js';
+import { awaitReceiptWait, backendPid } from './destinationReceiptFixture.js';
 
 const money=(amountMinor:number)=>({amountMinor,currency:'XXX'});
 function quote(sku:string,mode:'subscription'|'one_time'='subscription',unit=100){return{contractVersion:'commerce.v0' as const,quote:{
@@ -65,26 +68,199 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
   return{id,client,sku,skuId,stockSource,frozen,intentId,attemptId:attempt.id,order:await read(id)};
  }
  type Subject=Awaited<ReturnType<typeof subject>>;
- function service(f:Subject,options:{unit?:number;supports?:boolean;fail?:boolean;afterPrepare?:()=>Promise<void>;beforeReserve?:(db:CheckoutRecoveryWriteExecutor)=>Promise<void>}={}){
+ function service(f:Subject,options:{unit?:number;supports?:boolean;fail?:boolean;afterPrepare?:(id:string)=>Promise<void>;
+  beforeReserve?:(db:CheckoutRecoveryWriteExecutor)=>Promise<void>;beforePayment?:()=>void;runtimeLane?:typeof lane}={}){
   const quotePort={createQuote:vi.fn(async()=>{const fresh=quote(f.sku,f.frozen.quote.context.mode,options.unit??100);Object.assign(fresh.quote.context,{cadenceDays:f.frozen.quote.context.cadenceDays,requestTrace:randomUUID()});return fresh;})};
-  const runtime=createPostgresExpiredCheckoutRuntime(lane,{stockSourceKey:f.stockSource,reservationLifetimeMs:1800000,channelKey:'sandbox',
+  const runtime=createPostgresExpiredCheckoutRuntime(options.runtimeLane??lane,{stockSourceKey:f.stockSource,reservationLifetimeMs:1800000,channelKey:'sandbox',
    verifyPriorPayment:(input,db)=>createPostgresSandboxExpiredCheckoutSafety(db).verifyPriorPayment(input),
    reserveOrderItems:async(input,db)=>{await options.beforeReserve?.(db);return createPostgresPurchaseReservationPort(db).reserveOrderItems(input);},startPayment:async (input,db)=>{
-    if(options.fail)throw new Error('downstream_failure');
+    options.beforePayment?.();if(options.fail)throw new Error('downstream_failure');
     return createPostgresSandboxPaymentSimulator(db,{dunningTemplateSlug:"dunning",recoveryUrlPath:"/recover",recoveryTemplateSlug:"recover"}).beginAttempt({idempotencyKey:input.idempotencyKey,settlementIntentId:input.settlementIntentId,requestFingerprint:checkoutRecoveryExecutionFingerprint(input),at:at()});
    }});
   const deps={supports:()=>options.supports!==false,quoteRequest:()=>({}),quotePort,
-   orderDraftPort:createPostgresExpiredCheckoutDraftPort(env.runtime,persistence()),recoveryPort:{async prepareReplacement(input:Parameters<ReturnType<typeof prepare>['prepareReplacement']>[0]){const result=await prepare().prepareReplacement(input);await options.afterPrepare?.();return result;}},
+   orderDraftPort:createPostgresExpiredCheckoutDraftPort(env.runtime,persistence()),recoveryPort:{async prepareReplacement(input:Parameters<ReturnType<typeof prepare>['prepareReplacement']>[0]){const result=await prepare().prepareReplacement(input);await options.afterPrepare?.(input.replacementOrderId);return result;}},
    paymentSafetyPort:createPostgresSandboxExpiredCheckoutSafety(env.runtime),runtimePort:runtime,compensationPort:createPostgresExpiredCheckoutCompensation(lane)};
-  return{...createExpiredCheckoutRecoveryService(deps),quotePort};
+  return{...createExpiredCheckoutRecoveryService(deps),quotePort,runtime};
  }
  const recreate=(f:Subject,s=service(f))=>s.recreate({order:f.order,clientId:f.client});
  async function sourceRows(f:Subject){return(await env.owner.query(`SELECT to_jsonb(o) AS row,xmin::text AS version,
   (SELECT jsonb_agg(to_jsonb(a)) FROM public.subscription_activations a WHERE a.order_id=o.id) AS activation FROM public.commerce_orders o WHERE o.id=$1`,[f.id])).rows;}
  async function children(id:string){return(await env.owner.query('SELECT id,status,subscription_cycle_id FROM public.commerce_orders WHERE recreated_from_order_id=$1',[id])).rows;}
  async function replacement(f:Subject,key=`checkout-recovery-recreate:${f.id}`,snapshot=f.frozen){const r=await persistence().createOrderDraft({idempotencyKey:key,quoteSnapshot:snapshot},{clientId:f.client});return r.orderDraft.orderId.replace(/^order_/,'');}
+ async function marker(f:Subject){
+  const ctx=await destinationContext(env.owner,f.client),issued=await snapshot(env.owner,ctx);
+  return (db:CheckoutRecoveryWriteExecutor,id:string)=>db.query(`INSERT INTO public.commerce_destination_v2_order_bindings
+   (order_id,snapshot_ref,selection,service) VALUES($1,$2,$3,$4)`,[id,issued.binding.snapshotRef,issued.selection,testServicePin]);
+ }
+ const admission=(db:PoolClient | LifecycleInstallation['runtime'],f:Subject,id:string,key=`checkout-recovery-recreate:${f.id}`)=>
+  call(db,'commerce_prepare_expired_checkout_recovery',[key,f.id,id,7*86400000,at()]);
+ const ineligible={code:'22023',message:'commerce_expired_recovery_source_not_eligible',detail:undefined,hint:undefined};
+ const unavailable={name:'ExpiredCheckoutRecoveryError',reason:'unavailable'};
+ const effects=(id:string)=>env.owner.query(`SELECT
+  (SELECT metadata FROM public.commerce_orders WHERE id=$1) AS metadata,
+  (SELECT count(*)::int FROM public.commerce_destinations d JOIN public.commerce_destination_bindings b ON b.destination_id=d.id WHERE b.order_id=$1) AS destinations,
+  (SELECT count(*)::int FROM public.fulfillment_inventory_reservations WHERE purchase_order_id=$1) AS reservations,
+  (SELECT count(*)::int FROM public.commerce_settlement_intents WHERE order_id=$1) AS intents,
+  (SELECT count(*)::int FROM public.payment_simulator_attempts a JOIN public.commerce_settlement_intents i ON i.id=a.settlement_intent_id WHERE i.order_id=$1) AS attempts`,[id])
+  .then(result=>result.rows[0]);
+ const noEffects={destinations:0,reservations:0,intents:0,attempts:0};
+ const runtimeInput=(f:Subject,id:string)=>({idempotencyKey:`checkout-recovery-recreate:${f.id}`,orderDraft:{orderId:id},
+  source:{...f.order,quoteSnapshot:f.frozen},quoteSnapshot:f.frozen,clientId:f.client});
+ function tracedRuntime(){
+  const trace: [string, unknown[] | undefined][]=[];
+  const runtimeLane:typeof lane={run:work=>transaction(env.runtime,async db=>{
+   await db.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+   const traced:CheckoutRecoveryWriteExecutor={query:async(sql,values)=>{trace.push([sql,values]);return db.query(sql,values);}};
+   return work(traced);
+  })};
+  return {runtimeLane,trace};
+ }
+ const priorPaymentTrace=(f:Subject,id:string)=>[
+  ['SELECT client_id,subscription_cycle_id,total_amount_minor,currency_code FROM public.commerce_orders WHERE id=$1::uuid FOR UPDATE',[f.id]],
+  ['SELECT client_id,status,subscription_cycle_id,created_at,total_amount_minor,currency_code,recreated_from_order_id FROM public.commerce_orders WHERE id=$1::uuid FOR UPDATE',[id]],
+  ['SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1::uuid ORDER BY id FOR UPDATE',[f.id]],
+  ['SELECT id,channel_key,status,amount_minor,currency_code FROM public.commerce_settlement_intents WHERE order_id=$1::uuid',[f.id]],
+  ['SELECT public.payment_simulator_read_attempt($1::uuid,NULL::uuid) AS result',[f.intentId]],
+ ];
+
+ it.each(['source','replacement'] as const)('refuses a fresh link when the %s is marked before admission',async side=>{
+  const f=await subject('one_time'),id=await replacement(f),mark=await marker(f);
+  await mark(env.owner,side==='source'?f.id:id);
+  const before=await effects(id),source=await sourceRows(f);
+  expect(before).toMatchObject(noEffects);
+  expect((await read(f.id)).shippingAddressId).toBe(f.order.shippingAddressId);
+  await expect(admission(env.runtime,f,id)).rejects.toMatchObject(ineligible);
+  expect(await effects(id)).toEqual(before);
+  expect(await children(f.id)).toEqual([]);
+  expect(await sourceRows(f)).toEqual(source);
+  if(side==='source')await transaction(env.owner,async db=>{
+   await db.query('SAVEPOINT renewal_precedence');
+   await db.query(`WITH subscription AS (
+    INSERT INTO public.subscriptions(client_id,cadence_days,next_cycle_at) VALUES($1,28,now()) RETURNING id
+   ), cycle AS (
+    INSERT INTO public.subscription_cycles(subscription_id,scheduled_at,status) SELECT id,now(),'planned' FROM subscription RETURNING id
+   ) UPDATE public.commerce_orders SET subscription_cycle_id=cycle.id FROM cycle WHERE commerce_orders.id=$2`,[f.client,f.id]);
+   await expect(admission(db,f,id)).rejects.toMatchObject({code:'22023',message:'commerce_expired_recovery_renewal_unsupported'});
+   await db.query('ROLLBACK TO SAVEPOINT renewal_precedence');
+  });
+  const payment=vi.fn();
+  await expect(recreate(f,service(f,{beforePayment:payment}))).rejects.toMatchObject(unavailable);
+  const draft=(await env.owner.query('SELECT id,status FROM public.commerce_orders WHERE id=$1',[id])).rows;
+  expect(draft).toEqual([{id,status:'cancelled'}]);
+  expect(await effects(id)).toMatchObject(noEffects);
+  expect(payment).not.toHaveBeenCalled();
+ });
+
+ it.each([['source',false],['replacement',false],['source',true],['replacement',true]] as const)(
+  'fences the %s marker added after admission, with paid replacement=%s',async (side,paid)=>{
+   const f=await subject('one_time'),id=await replacement(f),mark=await marker(f);
+   const original=await admission(env.runtime,f,id);
+   expect(original).toEqual({contractVersion:'commerce.v0',replacementOrderId:id,replayed:false});
+   if(paid){
+    const attempt=await service(f).runtime.startRuntime(runtimeInput(f,id));
+    const observation=await simulator().recordObservation({attemptId:attempt.id,idempotencyKey:`paid:${id}`,outcome:'captured',occurredAt:at()});
+    await simulator().ingress.receive({rawBody:new TextEncoder().encode(JSON.stringify({
+     settlementIntentId:attempt.settlementIntentId,attemptId:attempt.id,observationId:observation.id})),headers:{},receivedAt:at()});
+    expect(await children(f.id)).toEqual([{id,status:'paid',subscription_cycle_id:null}]);
+   }
+   await mark(env.owner,side==='source'?f.id:id);
+   const before=await effects(id),reserve=vi.fn(),payment=vi.fn();
+   expect(before).toMatchObject(paid?{destinations:1,reservations:1,intents:1,attempts:1}:noEffects);
+   const {runtime}=service(f,{beforeReserve:reserve,beforePayment:payment});
+   await expect(runtime.startRuntime(runtimeInput(f,id))).rejects.toMatchObject(unavailable);
+   expect(reserve).not.toHaveBeenCalled();expect(payment).not.toHaveBeenCalled();
+   expect(await effects(id)).toEqual(before);
+   expect(await transaction(env.runtime,async db=>{
+    await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    return admission(db,f,id);
+   })).toEqual({...original,replayed:true});
+   expect(await effects(id)).toEqual(before);
+   await expect(admission(env.runtime,f,id,'different-request-key')).rejects.toMatchObject({
+    code:'22023',message:'commerce_expired_recovery_replacement_invalid'});
+   if(!paid){
+    await expect(recreate(f,service(f,{beforeReserve:reserve,beforePayment:payment}))).rejects.toMatchObject(unavailable);
+    expect(await children(f.id)).toEqual([{id,status:'cancelled',subscription_cycle_id:null}]);
+    expect(await effects(id)).toMatchObject(noEffects);
+   }
+  });
+
+ it.each([[null,false],['source',true],['source',false],['replacement',false]] as const)(
+  'checks the %s marker before reporting late capture (marker first=%s)',async (side,markerFirst)=>{
+   const f=await subject('one_time'),id=await replacement(f);
+   await admission(env.runtime,f,id);
+   const mark=side?await marker(f):undefined,markedId=side==='source'?f.id:id;
+   if(markerFirst)await mark?.(env.owner,markedId);
+   await simulator().recordObservation({attemptId:f.attemptId,idempotencyKey:`late-capture:${f.id}`,outcome:'captured',occurredAt:at()});
+   if(!markerFirst)await mark?.(env.owner,markedId);
+   const before=await effects(id),reserve=vi.fn(),payment=vi.fn();
+   expect(before).toMatchObject(noEffects);
+   const {runtimeLane,trace}=tracedRuntime();
+   const {runtime}=service(f,{runtimeLane,beforeReserve:reserve,beforePayment:payment});
+   await expect(runtime.startRuntime(runtimeInput(f,id))).rejects.toMatchObject(side?unavailable:{...unavailable,reason:'paid'});
+   expect(trace).toEqual([...priorPaymentTrace(f,id),
+    ['SELECT public.commerce_expired_recovery_runtime_eligible($1::uuid,$2::uuid) AS eligible',[f.id,id]],
+   ]);
+   expect(await effects(id)).toEqual(before);
+   expect(reserve).not.toHaveBeenCalled();expect(payment).not.toHaveBeenCalled();
+  });
+
+ it.each(['admission','runtime'] as const)('creates then compensates the service draft when a marker fences %s',async phase=>{
+  const f=await subject('one_time'),mark=await marker(f),payment=vi.fn();
+  if(phase==='admission')await mark(env.owner,f.id);
+  const drafts=()=>env.owner.query(`SELECT o.id,o.status,o.recreated_from_order_id FROM public.commerce_order_draft_receipts r
+   JOIN public.commerce_orders o ON o.id=r.order_id WHERE r.idempotency_key=$1`,[runtimeInput(f,'').idempotencyKey]).then(r=>r.rows);
+  expect(await drafts()).toEqual([]);
+  const afterPrepare=vi.fn(async (id:string)=>{
+   expect(await effects(id)).toMatchObject(noEffects);
+   await mark(env.owner,id);
+  });
+  await expect(recreate(f,service(f,{beforePayment:payment,afterPrepare}))).rejects.toMatchObject(unavailable);
+  expect(afterPrepare).toHaveBeenCalledTimes(phase==='runtime'?1:0);
+  const rows=await drafts();
+  expect(rows).toEqual([{id:expect.any(String),status:'cancelled',recreated_from_order_id:phase==='runtime'?f.id:null}]);
+  expect(await effects(rows[0].id)).toMatchObject(noEffects);
+  expect(payment).not.toHaveBeenCalled();
+ });
+
+ it.each(['admission','runtime'] as const)('sees a marker committed while %s waits for its foreign-key order lock',async phase=>{
+  const f=await subject('one_time'),id=await replacement(f),mark=await marker(f);
+  if(phase==='runtime')await admission(env.runtime,f,id);
+  const before=await effects(id),reserve=vi.fn(),payment=vi.fn();
+  const holder=await env.owner.connect(),issuer=await env.runtime.connect();
+  let linking:Promise<unknown>|undefined;
+  try{
+   const pid=await backendPid(issuer);
+   await issuer.query('BEGIN');
+   await holder.query('BEGIN');
+   await mark(holder,id);
+   const {runtime}=service(f,{runtimeLane:{run:work=>work(issuer)},beforeReserve:reserve,beforePayment:payment});
+   linking=phase==='admission'?admission(issuer,f,id):runtime.startRuntime(runtimeInput(f,id));
+   const refusal=expect(linking).rejects.toMatchObject(phase==='admission'?ineligible:unavailable);
+   await awaitReceiptWait(env.owner,pid,'transactionid','ShareLock');
+   await holder.query('COMMIT');
+   await refusal;
+   expect(await effects(id)).toEqual(before);
+   expect(reserve).not.toHaveBeenCalled();
+   expect(payment).not.toHaveBeenCalled();
+  }finally{await holder.query('ROLLBACK');await linking?.catch(()=>undefined);await issuer.query('ROLLBACK');holder.release();issuer.release();}
+ });
+
+ it.each(['REPEATABLE READ','SERIALIZABLE'] as const)('refuses fresh admission and locked runtime in %s',async isolation=>{
+  const f=await subject('one_time'),id=await replacement(f);
+  const enter=(db:CheckoutRecoveryWriteExecutor)=>db.query(`SET TRANSACTION ISOLATION LEVEL ${isolation}`);
+  await expect(transaction(env.runtime,async db=>{await enter(db);return admission(db,f,id);})).rejects.toMatchObject(ineligible);
+  expect(await children(f.id)).toEqual([]);
+  await admission(env.runtime,f,id);
+  const before=await effects(id),reserve=vi.fn(),payment=vi.fn();
+  const runtimeLane:typeof lane={run:work=>transaction(env.runtime,async db=>{await enter(db);return work(db);})};
+  await expect(service(f,{runtimeLane,beforeReserve:reserve,beforePayment:payment}).runtime.startRuntime(runtimeInput(f,id))).rejects.toMatchObject(unavailable);
+  expect(await effects(id)).toEqual(before);
+  expect(reserve).not.toHaveBeenCalled();
+  expect(payment).not.toHaveBeenCalled();
+ });
  it('refuses a commercially identical governed replacement in the real native draft owner',async()=>{
   const f=await subject('one_time');
+  const key=`preexisting:${f.id}`,id=await replacement(f,key),mark=await marker(f);
   await installPublicationActors(env.owner);
   await transaction(env.owner,async db=>{
    await db.query("UPDATE public.catalog_products SET slug=$2,name='Article',type_key='example:article',type_version=1 WHERE id=$1",[f.skuId,`article-${f.skuId}`]);
@@ -106,6 +282,11 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
    details:{reason:'catalog_admission_quote_authority_required'}});
   expect(admitted.quotePort.createQuote).toHaveBeenCalledTimes(1);
   expect(prepared).not.toHaveBeenCalled();
+  expect(await effectCounts()).toEqual(before);
+  await mark(env.owner,f.id);
+  await expect(admission(env.runtime,f,id,key)).rejects.toMatchObject({
+   code:'55000',message:'catalog_admission_quote_authority_required',
+   hint:'Governed checkout is unavailable for this selection. Use a supported offer or replay the original request.'});
   expect(await effectCounts()).toEqual(before);
  });
  it('keeps an exact linked replay when a fresh direct link refuses the original offer',async()=>{
@@ -372,6 +553,15 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
   const f=await subject(),s=service(f,{fail:true});await expect(recreate(f,s)).rejects.toMatchObject({reason:'execution_failed'});
   const [child]=await children(f.id);expect(child.status).toBe('cancelled');
   expect((await env.owner.query('SELECT status FROM public.fulfillment_inventory_reservations WHERE purchase_order_id=$1',[child.id])).rows).toEqual([]);
+  const {runtimeLane,trace}=tracedRuntime();
+  const runtime=createPostgresExpiredCheckoutRuntime(runtimeLane,{stockSourceKey:f.stockSource,reservationLifetimeMs:1800000,channelKey:'sandbox',
+   verifyPriorPayment:async(input,db)=>{
+    const safety=await createPostgresSandboxExpiredCheckoutSafety(db).verifyPriorPayment(input);
+    expect(safety).toBe('safe');return safety;
+   },reserveOrderItems:vi.fn(),startPayment:vi.fn()});
+  await expect(runtime.startRuntime({idempotencyKey:`checkout-recovery-recreate:${f.id}`,orderDraft:{orderId:child.id},
+   source:{...f.order,quoteSnapshot:f.frozen},quoteSnapshot:f.frozen,clientId:f.client})).rejects.toMatchObject({name:'ExpiredCheckoutRecoveryError',reason:'unavailable'});
+  expect(trace).toEqual(priorPaymentTrace(f,child.id));
   await expect(recreate(f)).rejects.toMatchObject({reason:'unavailable'});expect(await children(f.id)).toHaveLength(1);
  });
  it('refuses money observed after the safety read, under the writer locks',async()=>{
