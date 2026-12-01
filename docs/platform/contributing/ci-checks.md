@@ -343,6 +343,7 @@ runs with the host user identity to preserve private capture permissions.
 The script captures output privately, scans it for credentials, removes its
 hosts, containers, databases, roles and scratch files on success or failure, and
 prints the public image identity, counts, timings and bounded failure diagnostics. It uploads no artifacts.
+After each group's journeys, `Starter browser test duration:` lines list each test slowest first from the Playwright JSON report, capped at 60 with a total line.
 Current deadlines are 20 minutes for packages, 12 per browser shard and 2 for
 the aggregate. Set each job deadline to at least 1.3 times its slowest observed
 hosted run.
