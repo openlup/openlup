@@ -2013,17 +2013,18 @@ for (const locale of market.locales) {
     expect(reads.filter(at => at > hiddenAt)).toEqual([]);
   });
 
+  // After the reload, advancing the page clock could run before the status re-read armed its first gap,
+  // so this test keeps real waits.
   test(`${locale}: pending recreated attempt starts the re-read on the payment answer and after a reload`, async ({ page }) => {
     const f = await expiredCheckout(page, locale);
     await owner.query("UPDATE public.commerce_orders SET created_at=now()-interval '2 days' WHERE id=$1", [f.orderRef]);
     await owner.query("UPDATE public.commerce_checkout_recovery_tokens SET created_at=now()-interval '2 days',expires_at=now()-interval '1 day' WHERE order_id=$1", [f.orderRef]);
-    const reads = statusReads(page), clock = await pageClock(page);
+    const reads = statusReads(page);
     await page.goto(routes.completion[locale] + '?' + new URLSearchParams({ token: f.token }));
     await page.getByRole('button', { name: copy[locale].recoveryPay, exact: true }).click();
     await expect(page.getByRole('button', { name: copy[locale].simulatePaid, exact: true })).toBeVisible();
     // The payment's own answer shows the pending attempt: a loop reading follows one gap later.
     const shownAt = Date.now();
-    await clock.advance(4_000);
     await expect.poll(() => reads.filter(read => read.at > shownAt).length, { timeout: 6_000 }).toBeGreaterThan(0);
     // After a reload the recovery read shows it again, and the late settle is shown within 10 s.
     await page.reload();
@@ -2031,7 +2032,6 @@ for (const locale of market.locales) {
     const replacement = (await runtime.query('SELECT id FROM public.commerce_orders WHERE recreated_from_order_id=$1', [f.orderRef])).rows[0].id as string;
     const attemptRef = (await owner.query('SELECT a.id FROM public.payment_simulator_attempts a JOIN public.commerce_settlement_intents i ON i.id=a.settlement_intent_id WHERE i.order_id=$1', [replacement])).rows[0].id as string;
     expect((await call(page, 'checkout.recoverySimulate', { token: f.token, orderRef: replacement, attemptRef, outcome: 'captured' })).ok).toBe(true);
-    await clock.advance(4_000);
     await expect(page.locator('main')).toContainText(copy[locale].recoveryPaid, { timeout: 10_000 });
   });
 
