@@ -68,13 +68,13 @@ describe("createPartnerInquiryIdempotencyKey", () => {
     expect(() => createPartnerInquiryIdempotencyKey()).not.toThrow();
 
     const key = createPartnerInquiryIdempotencyKey();
-    expect(key).toMatch(/^partner-\d+-[0-9a-z]+$/);
+    expect(key).toMatch(/^partner-[0-9a-f-]{36}$/);
     expect(key).not.toBe(createPartnerInquiryIdempotencyKey());
   });
 
   it("falls back when crypto itself is absent", () => {
     vi.stubGlobal("crypto", undefined);
 
-    expect(createPartnerInquiryIdempotencyKey()).toMatch(/^partner-\d+-[0-9a-z]+$/);
+    expect(createPartnerInquiryIdempotencyKey()).toMatch(/^partner-[0-9a-f-]{36}$/);
   });
 });

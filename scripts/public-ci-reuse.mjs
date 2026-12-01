@@ -512,6 +512,12 @@ export async function resolveReuseDecision(options) {
   return false;
 }
 
+export function reuseDecisionLog(reuse, eventName, reason) {
+  if (reuse) return `Reusing verified checks for this exact ${eventName} candidate.`;
+  const escaped = JSON.stringify(reason).replace(/[\u2028\u2029]/gu, character => character === '\u2028' ? '\\u2028' : '\\u2029');
+  return `Running checks: no complete reuse proof for this candidate (${escaped}).`;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   if (args[0] === '--write-pr-tree') {
@@ -543,8 +549,6 @@ async function main() {
     });
   } catch { /* Ordinary execution is the fallback, including malformed local inputs. */ }
   appendFileSync(processEnvironment.GITHUB_OUTPUT, `reuse=${reuse}\n`);
-  console.log(reuse
-    ? `Reusing verified checks for this exact ${processEnvironment.GITHUB_EVENT_NAME} candidate.`
-    : `Running checks: no complete reuse proof for this candidate (${reason}).`);
+  console.log(reuseDecisionLog(reuse, processEnvironment.GITHUB_EVENT_NAME, reason));
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

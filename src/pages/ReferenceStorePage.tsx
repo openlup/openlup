@@ -2,6 +2,7 @@ import ReferencePaymentRepairPage from "./ReferencePaymentRepairPage";
 import type { PaymentVerifyRequest } from "@/domains/commerce/paymentVerifyClient";
 import { useEffect, useRef, useState } from "react";
 import { BffClientError } from "@/lib/bff/client";
+import { createClientOpaqueId } from "@/lib/clientOpaqueId";
 import {
   getCatalogProduct,
   listCatalogProducts,
@@ -41,7 +42,7 @@ export default function ReferenceStorePage() {
   const [paymentIdentity, setPaymentIdentity] = useState<PaymentVerifyRequest | null>(null);
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const idempotencyKey = useRef(`reference-store-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const idempotencyKey = useRef(`reference-store-${createClientOpaqueId()}`);
   // The discovery half. It is the FIRST consumer in the application of the typed
   // catalog client's database-backed read; until this page called it, the three
   // listing functions had no caller outside a soak harness.

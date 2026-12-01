@@ -27454,6 +27454,14 @@
       "class": "public-output"
     },
     {
+      "path": "src/lib/clientOpaqueId.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "src/lib/clientOpaqueId.ts",
+      "class": "public-output"
+    },
+    {
       "path": "src/lib/commerceFulfillmentIntegrationBoundary.test.ts",
       "class": "public-output"
     },

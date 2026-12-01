@@ -11,6 +11,7 @@ import {
   loadCustomerDiagnosticReporterWhenEnabled,
 } from "@/lib/flags";
 import { CoralButton } from "../ui/atoms";
+import { createClientOpaqueId } from "@/lib/clientOpaqueId";
 
 // Module-level cache: one Stripe.js instance per publishable key (mirrors the recovery page).
 let cachedStripePromise: Promise<Stripe | null> | null = null;
@@ -29,9 +30,7 @@ function useStripePromise(): Promise<Stripe | null> | null {
 type Phase = "idle" | "minting" | "awaiting_card" | "saved" | "failed";
 
 function createIdempotencyKey(): string {
-  return typeof crypto !== "undefined" && "randomUUID" in crypto
-    ? `account-card:${crypto.randomUUID()}`
-    : `account-card:${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return `account-card:${createClientOpaqueId()}`;
 }
 
 /**

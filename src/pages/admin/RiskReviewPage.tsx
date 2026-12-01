@@ -4,6 +4,7 @@ import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useAuth } from "@/lib/authContext";
+import { createClientOpaqueId } from "@/lib/clientOpaqueId";
 import { decideAdminRiskCase, getAdminRiskCaseDetail, getAdminRiskCases } from "@/domains/risk/riskClient";
 import type { AdminRiskCaseDecisionRequest } from "@/domains/risk/contracts";
 import type { RiskCaseDecision, RiskCaseStatus } from "@/domains/risk/types";
@@ -213,5 +214,5 @@ function RiskTableState({ text, tone }: { text: string; tone: "muted" | "error" 
 }
 
 function randomId(): string {
-  return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return createClientOpaqueId();
 }
