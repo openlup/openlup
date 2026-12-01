@@ -335,7 +335,7 @@ for (const zone of ['default', 'Etc/GMT-9', 'Etc/GMT+5']) it(`reads shipment sna
 it('registers both destination privacy owners in the extracted native starter', () => {
   const registry = createInstalledRegistry();
   expect(registry.contributors.map(c => c.id)).toEqual(expect.arrayContaining(['destination-receipts', 'destination-documents']));
-  expect(registry.missingContributors).toEqual(['identity', 'subscriptions']);
+  expect(registry.missingContributors).toEqual([]);
 });
 
 it('reads pending, issued, corrected, retry and guest summaries and owned PDF bytes with no read effects', async () => {

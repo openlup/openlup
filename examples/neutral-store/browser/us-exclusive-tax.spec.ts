@@ -281,7 +281,10 @@ test('US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynam
       now: () => new Date(),
     });
 
-    bindings = await composeNativeBindings(runtime.href, originPolicy, usConfig, keyring, pubPass, { taxAdapter });
+    bindings = await composeNativeBindings(runtime.href, originPolicy, usConfig, keyring, pubPass, {
+      taxAdapter,
+      captureDirectory: join(stateDir, 'captured-messages'),
+    });
     assert.deepEqual(bindings.personalData?.missingContributors, []);
 
     server = createApplication(bindings, usConfig, port);

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { composeSandboxRecoveryPayments, composeExpiredRecovery } from './checkout-recovery.ts';
+import { createPrivateCapture } from './private-capture.ts';
 import { readPostgresCustomerAccountClient, createPostgresCustomerAccountMutationPort, createCustomerAccountMutationSchemas, createAccountEventPrivacyContributor } from '@openlup/platform/account-support';
 import { createPersonalDataContributorRegistry, createCustomerBillingPrivacyContributor, createCustomerSavedAddressPrivacyContributor,
   createCustomerPreferencePrivacyContributor, createFulfillmentParcelContactPrivacyContributor,
@@ -127,7 +128,7 @@ export function createStarterPersonalDataRegistry(additional: readonly PersonalD
 
 /** Local demonstration only. Publication uses a private credential on the same database. */
 export async function composeNativeBindings(connectionString: string, origin: OriginPolicy, config: StoreConfig, quoteAcceptanceKeyring?: PromotionAcceptanceKeyring,
-  publicationPassword?: string, options?: { readinessJobs?: boolean; requesterKey?: (request: IncomingMessage) => string | undefined; taxAdapter?: TaxCalculationPortV1 }): Promise<ApplicationBindings> {
+  publicationPassword?: string, options?: { readinessJobs?: boolean; requesterKey?: (request: IncomingMessage) => string | undefined; taxAdapter?: TaxCalculationPortV1; captureDirectory?: string }): Promise<ApplicationBindings> {
   const requesterKey = options?.requesterKey === undefined ? requesterKeyFor : checkedRequesterKey(options.requesterKey);
   const readinessPrincipal = options?.readinessJobs === true && isRecord(config) ? catalogueWatchdogPrincipalId(config) : undefined;
   if (!isRecord(config) || !isRecord(config.inventory) || !isRecord(config.inventory.renewalProtection) || !isRecord(config.checkoutRecoveryReminders)) {
@@ -197,10 +198,10 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const operators = createPostgresOperatorIdentityStore({ connectionString });
   const oms = createPostgresCommerceOmsControlPlane(pool);
   // Private captured mailbox; never an HTTP route, response payload or log.
+  const captureDirectory = resolve(options?.captureDirectory ?? '.context/captured-messages');
   const captured = createCapturedCustomerChallengeDelivery(async message => {
-    const directory = resolve('.context/captured-messages');
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    await appendFile(resolve(directory, 'identity.jsonl'), JSON.stringify(message) + '\n', { mode: 0o600 });
+    await mkdir(captureDirectory, { recursive: true, mode: 0o700 });
+    await appendFile(resolve(captureDirectory, 'identity.jsonl'), JSON.stringify(message) + '\n', { mode: 0o600 });
   });
   const resolved = resolveCustomerSessionBinding({ PLATFORM_BUNDLE: 'node-postgres', DATABASE_URL: connectionString },
     { issuer: sessions.issuer('customer'), delivery: captured });
@@ -226,7 +227,16 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     deliver: async (input: Parameters<ReturnType<typeof createCheckoutRecoveryDelivery>>[0]) => {
       const admittedOrigin = input.context.actor.requestOrigin;
       if (!admittedOrigin) throw new Error('starter_recovery_origin_required');
-      await createCheckoutRecoveryDelivery(admittedOrigin)(input);
+      const deliver = options?.captureDirectory
+        ? createCheckoutRecoveryDelivery(admittedOrigin, async message => {
+            const capture = createPrivateCapture(captureDirectory);
+            const key = `checkout-recovery:${message.orderRef.toLowerCase()}`;
+            await capture.writeOnce(key, { ...message });
+            const committed = await capture.read(key);
+            if (!committed) throw new Error('starter_private_capture_unavailable');
+          })
+        : createCheckoutRecoveryDelivery(admittedOrigin);
+      await deliver(input);
     },
   };
   const personalData = createStarterPersonalDataRegistry();

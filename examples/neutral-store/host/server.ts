@@ -13,11 +13,17 @@ import { dispatchAction, pendingBindings, type ApplicationBindings } from './bin
 import { createOriginPolicy, admitRequest } from './origin-policy.ts';
 
 const staticRoot = resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
+const hostOptionFlags = new Set([
+  '--configuration', '--port', '--listen', '--database-url',
+  '--quote-acceptance-key-file', '--catalogue-publication-password-file',
+]);
+const rawHostArgs = process.argv.slice(2);
 const isCliHostInvocation = Boolean(process.argv[1]
   && (process.argv[1] === '-' || resolve(process.argv[1]) === fileURLToPath(import.meta.url)));
+const hasHostFlags = rawHostArgs.length > 0 && hostOptionFlags.has(rawHostArgs[0]!);
 let options: ReturnType<typeof parseHostArguments>;
 try {
-  options = parseHostArguments(isCliHostInvocation ? process.argv.slice(2) : []);
+  options = parseHostArguments(isCliHostInvocation || hasHostFlags ? rawHostArgs : []);
 } catch (error) {
   if (starterDiagnosticCode(error) !== 'starter_port_invalid') throw error;
   process.stderr.write(`starter_port_invalid\nFix: ${hostPortFix}\n`);
