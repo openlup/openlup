@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import type { CatalogPriceSetupRefusal } from "./catalogPriceSetupSchemas.js";
 import {
   canonicalCatalogPriceSetupCommandV2,
@@ -6,6 +7,8 @@ import {
   catalogPriceSetupCommandV2Schema,
   type CatalogPriceSetupApplyResultV2,
 } from "./catalogPriceSetupV2Schemas.js";
+
+const approvalIdSchema = z.guid().refine((value) => value === value.toLowerCase(), "UUID must be lowercase");
 
 /** Persistence for the basis-aware V2 price setup use case. Answers are validated here, never trusted.
  * @experimental
@@ -49,6 +52,10 @@ export function createCatalogPriceSetupHandlerV2<Context>(deps: CatalogPriceSetu
     ): Promise<CatalogPriceSetupApplyResultV2> {
       const actor = await operator(context);
       if ("outcome" in actor) return actor;
+      if (options?.approvalId !== undefined && options.approvalId !== null
+        && !approvalIdSchema.safeParse(options.approvalId).success) {
+        return invalid();
+      }
       let canonicalCommand: string;
       try {
         canonicalCommand = canonicalCatalogPriceSetupCommandV2(input);

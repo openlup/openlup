@@ -1,19 +1,17 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test } from '@playwright/test';
 import pg from 'pg';
 import { createPostgresDataGateway } from '@openlup/platform/data';
 import { createPostgresInvoiceStore } from '@openlup/platform/invoicing';
-import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } from '@openlup/platform/migrations';
+import { formatCurrencyMinor } from '@openlup/platform/market-packs';
 import { createCatalogPriceSetupHandlerV2, createPostgresCatalogPriceSetupV2Store } from '@openlup/platform/pricing';
+import { createStripeTaxAdapter } from '@openlup/platform/tax/stripe';
 import { createApplication } from '../host/server.ts';
 import { composeNativeBindings } from '../host/native-composition.ts';
 import { createOriginPolicy } from '../host/origin-policy.ts';
@@ -22,34 +20,72 @@ import type { CaptureValue } from '../host/private-capture.ts';
 import { buildUsTaxMarketPack, createDeterministicUsTaxClient } from '../host/us-exclusive-tax.ts';
 import { readStarterCatalogueRules } from '../host/editor-catalogue.ts';
 import { applyDemoSeed, demonstrationMarker, provisionDemonstrationPublicationPassword } from '../installation/install.ts';
+import { copy } from '../owned/copy.ts';
 import { configurations } from '../owned/store.config.ts';
 import { productPath, routes } from '../shared/routes.ts';
 import type { StoreConfig } from '../shared/config.ts';
 
+type Fixture = { id: string; baseURL: string; runtimeUrl: string; ownerUrl: string; state: string };
+
 const PROP65_NOTICE = 'WARNING: This product can expose you to chemicals known to the State of California to cause cancer and birth defects or other reproductive harm. For more information go to www.P65Warnings.ca.gov.';
 
-function buildUsStoreConfig(): StoreConfig {
-  const base = structuredClone(configurations.supplements!);
+function buildUsStoreConfig(baseConfig: StoreConfig): StoreConfig {
+  const base = structuredClone(baseConfig);
+  const usId = `${base.id}-us`;
+  const prefixOfferSkus = <T extends { bySku: Record<string, unknown> }>(offer: T): T => ({
+    ...offer,
+    bySku: Object.fromEntries(Object.entries(offer.bySku).map(([sku, rules]) => [`US-${sku}`, rules])),
+  });
   return {
     ...base,
-    id: 'supplements-us',
+    id: usId,
     market: { ...base.market, country: 'US', currency: 'USD', timezone: 'America/New_York' },
     offer: {
       ...base.offer,
+      minUnits: 1,
+      maxUnits: Math.max(base.offer.maxUnits, 10),
       shippingMinor: 500,
       freeShippingFromMinor: 10_000,
       products: base.offer.products.map((product, index) => ({
         ...product,
-        unitPrice: { amountMinor: product.unitPrice.amountMinor, currency: 'USD' },
+        slug: `us-${product.slug}`,
+        sku: `US-${product.sku}`,
+        unitPrice: { amountMinor: index === 0 ? 4100 : product.unitPrice.amountMinor, currency: 'USD' },
         ...(index === 0 ? { prop65Warning: PROP65_NOTICE } : {}),
+      })),
+    },
+    subscriptionOffers: {
+      ...base.subscriptionOffers,
+      classic: prefixOfferSkus(base.subscriptionOffers.classic),
+      sized: prefixOfferSkus(base.subscriptionOffers.sized),
+    },
+    subscriptionEditing: {
+      ...base.subscriptionEditing,
+      sized: {
+        ...base.subscriptionEditing.sized,
+        offer: prefixOfferSkus(base.subscriptionEditing.sized.offer),
+      },
+      catalogue: base.subscriptionEditing.catalogue.map((product, index) => ({
+        ...product,
+        groupKey: `us-${product.groupKey}`,
+        slug: `us-${product.slug}`,
+        sku: `US-${product.sku}`,
+        unitPrice: { amountMinor: index === 0 ? 4100 : product.unitPrice.amountMinor, currency: 'USD' },
       })),
     },
     purchase: {
       ...base.purchase,
+      stock: {
+        ...base.purchase.stock,
+        syncRunId: `${base.purchase.stock.syncRunId}-us`,
+        quantities: Object.fromEntries(
+          Object.entries(base.purchase.stock.quantities).map(([sku, qty]) => [`US-${sku}`, qty]),
+        ),
+      },
       tax: { vatRateBps: 0, category: 'standard', legalBasis: 'US destination sales tax' },
       taxBasis: 'tax_exclusive',
       taxExclusive: {
-        installationRef: 'starter-demo:supplements-us',
+        installationRef: `starter-demo:${usId}`,
         accountRef: 'acct_test_us_e2e',
         mode: 'test',
         channelKey: 'sandbox',
@@ -86,75 +122,57 @@ async function loopbackPort(): Promise<number> {
 
 test.use({ storageState: { cookies: [], origins: [] } });
 
-test('US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynamic NY/CA tax, Prop 65 (PDP/checkout/paid-mail), and sales tax draft line', async ({ page }, info) => {
-  test.skip(info.project.name !== 'supplements', 'Run the US exclusive-tax E2E once against an isolated disposable PostgreSQL container');
-  test.setTimeout(120_000);
+test('US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynamic NY/CA tax, Prop 65 (PDP/checkout/paid-mail), and sales tax draft line', async ({ page, baseURL }, info) => {
+  const firstConfigId = Object.keys(configurations)[0]!;
+  test.skip(info.project.name !== firstConfigId, 'Run the US exclusive-tax E2E once on a disposable clone of catalogue_browser_template');
+  test.setTimeout(90_000);
 
-  const usConfig = buildUsStoreConfig();
-  const container = `starter-us-e2e-${process.pid}-${randomUUID().slice(0, 8)}`;
-  const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8' }).trim();
+  const baseConfig = configurations[firstConfigId]!;
+  const usConfig = buildUsStoreConfig(baseConfig);
+  const locale = usConfig.market.defaultLocale;
+  const firstProduct = usConfig.offer.products[0]!;
+  const localizedCopy = copy[locale];
+  const taxLabel = locale === 'pl' ? 'Podatek' : 'Sales tax';
+  const formatUsd = (minor: number) => formatCurrencyMinor(minor, { currency: 'USD', locale });
 
+  const entries = JSON.parse(readFileSync('.context/care-browser/fixtures.json', 'utf8')) as Fixture[];
+  const selected = entries.find(row => row.id === info.project.name && row.baseURL === baseURL);
+  assert.ok(selected && selected.ownerUrl && selected.runtimeUrl && selected.state);
+
+  const database = 'us_exclusive_' + randomUUID().replaceAll('-', '');
+  const owner = new URL(selected.ownerUrl);
+  const runtime = new URL(selected.runtimeUrl);
+  owner.pathname = '/' + database;
+  runtime.pathname = '/' + database;
+  const installRole = decodeURIComponent(owner.username);
+  const runtimeRole = decodeURIComponent(runtime.username);
+
+  const admin = new pg.Client({ connectionString: selected.ownerUrl });
+  let databaseCreated = false;
   let ownerPool: pg.Pool | undefined;
-  let migrationPool: pg.Pool | undefined;
   let runtimePool: pg.Pool | undefined;
   let stateDir: string | undefined;
   let bindings: Awaited<ReturnType<typeof composeNativeBindings>> | undefined;
   let server: ReturnType<typeof createApplication> | undefined;
 
   try {
-    docker(
-      'run', '--detach', '--name', container,
-      '--tmpfs', '/var/lib/postgresql/data:rw',
-      '--label', 'dev.disposable=1',
-      '--label', `dev.disposable.owner.pid=${process.pid}`,
-      '--label', `dev.disposable.host=${hostname()}`,
-      '--label', `dev.disposable.started=${Math.floor(Date.now() / 1000)}`,
-      '--env', 'POSTGRES_HOST_AUTH_METHOD=trust',
-      '--env', 'POSTGRES_DB=neutral_store',
-      '--publish', '127.0.0.1::5432',
-      'postgres:16',
+    await admin.connect();
+    const { rows: [target] } = await admin.query(
+      "SELECT shobj_description(oid, 'pg_database') AS marker FROM pg_database WHERE datname = current_database()",
     );
-    const endpoint = docker('port', container, '5432/tcp');
-    const ownerUrl = `postgresql://postgres@${endpoint}/neutral_store`;
-    const runtimeUrl = ownerUrl.replace('postgres@', 'starter_runtime@');
+    assert.equal(target?.marker, demonstrationMarker);
+    await admin.query(`CREATE DATABASE ${database} TEMPLATE catalogue_browser_template`);
+    databaseCreated = true;
+    await admin.query(`COMMENT ON DATABASE ${database} IS '${demonstrationMarker}'`);
 
-    ownerPool = new pg.Pool({ connectionString: ownerUrl });
-    let pgReady = false;
-    for (let attempt = 0; attempt < 100; attempt++) {
-      try {
-        await ownerPool.query('SELECT 1');
-        pgReady = true;
-        break;
-      } catch {
-        await delay(100);
-      }
-    }
-    assert.equal(pgReady, true, 'disposable PostgreSQL container did not become ready');
-    for (const role of ['starter_runtime', 'starter_restore']) {
-      await ownerPool.query(`CREATE ROLE ${role} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`);
-    }
-
-    const selection = {
-      generation: 'qualified-v2' as const,
-      roleMode: 'installer-managed' as const,
-      bootstrapLogin: 'postgres',
-      migrationLogin: 'postgres',
-      runtimeLogin: 'starter_runtime',
-      restoreLogin: 'starter_restore',
-    };
-    migrationPool = new pg.Pool({ connectionString: ownerUrl, options: qualifiedPostgresStartupOptions(selection) });
-    const runner = createPlatformPostgresMigrationRunner({ connectionString: ownerUrl }, {
-      installation: selection,
-      poolFactory: () => migrationPool!,
-    });
-    await runner.apply();
-    assert.equal((await runner.status()).pending.length, 0);
-    await ownerPool.query(`COMMENT ON DATABASE neutral_store IS '${demonstrationMarker}'`);
+    stateDir = await mkdtemp(join(selected.state, 'us-exclusive-'));
+    ownerPool = new pg.Pool({ connectionString: owner.href });
     const catalogueRules = readStarterCatalogueRules();
     const seedInstall = {
       connection: ownerPool,
-      installRole: 'postgres',
-      runtimeRole: 'starter_runtime',
+      installRole,
+      runtimeRole,
+      catalogueBuildDirectory: join(stateDir, 'catalogue-builds'),
       ...(catalogueRules ? { catalogueRules } : {}),
       close: async () => {},
     };
@@ -188,17 +206,17 @@ test('US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynam
        FROM public.price_entries pe
        JOIN public.catalog_skus s ON s.id = pe.variant_id
        JOIN public.price_lists pl ON pl.id = pe.price_list_id
-       WHERE s.sku = 'ASTER-DAWN-60' AND pe.mode = 'one_time' AND pe.active AND pl.amount_basis = 'tax_exclusive'
+       WHERE s.sku = $1 AND pe.mode = 'one_time' AND pe.active AND pl.amount_basis = 'tax_exclusive'
        LIMIT 1`,
+      [firstProduct.sku],
     );
     assert.ok(priceRow);
-    // Deactivate seeded legacy subscription price rows so derived subscription policy governs cleanly.
     await ownerPool.query(
       "UPDATE public.price_entries SET active = false, valid_to = statement_timestamp() WHERE price_list_id = $1 AND mode = 'subscription' AND active",
       [priceRow.price_list_id],
     );
 
-    runtimePool = new pg.Pool({ connectionString: runtimeUrl });
+    runtimePool = new pg.Pool({ connectionString: runtime.href });
     const v2Command = {
       schemaVersion: 2 as const,
       commandKey: `us-v2-net-${randomUUID()}`,
@@ -215,10 +233,10 @@ test('US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynam
         amountKind: 'net' as const,
       },
     };
-    const gateway = createPostgresDataGateway({ connectionString: runtimeUrl }, { poolFactory: () => runtimePool! });
+    const gateway = createPostgresDataGateway({ connectionString: runtime.href }, { poolFactory: () => runtimePool! });
     const runV2Apply = () => gateway.asActor({ role: 'authenticated', sub: adminActorId }, async db => {
       const handler = createCatalogPriceSetupHandlerV2({
-        store: createPostgresCatalogPriceSetupV2Store(db),
+        store: createPostgresCatalogPriceSetupV2Store(db as Parameters<typeof createPostgresCatalogPriceSetupV2Store>[0]),
         authorizeOperator: async () => ({ actorId: adminActorId }),
       });
       return handler.apply(v2Command, {});
@@ -230,10 +248,14 @@ test('US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynam
     const replayedV2 = await runV2Apply();
     assert.equal(replayedV2.outcome, 'replayed');
 
-    // Boot real host with real Quote V2 + Destination V2 + tax adapter wired to deterministic NY/CA client.
-    stateDir = await mkdtemp(join(tmpdir(), 'starter-us-e2e-'));
-    const pubPassFile = join(stateDir, 'publication-password');
-    await provisionDemonstrationPublicationPassword(ownerPool, pubPassFile);
+    // Reuse the fixture's publication password so the shared cluster role password stays intact.
+    const existingPubPassFile = join(selected.state, 'publication-password');
+    const pubPassFile = existsSync(existingPubPassFile)
+      ? existingPubPassFile
+      : join(stateDir, 'publication-password');
+    if (!existsSync(pubPassFile)) {
+      await provisionDemonstrationPublicationPassword(ownerPool, pubPassFile);
+    }
     const pubPass = readFileSync(pubPassFile, 'utf8').trim();
     const keyring = { current: randomBytes(32).toString('base64url') };
     await writeFile(join(stateDir, 'quote-key.json'), JSON.stringify(keyring), { mode: 0o600 });
@@ -246,10 +268,7 @@ test('US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynam
       accountRef: usConfig.purchase.taxExclusive!.accountRef,
       mode: usConfig.purchase.taxExclusive!.mode,
     });
-    const providerTransportPath = new URL('../host/provider-transport.ts', import.meta.url);
-    assert.equal(existsSync(providerTransportPath), true);
-    const { composeProviderTaxClient } = await import('../host/provider-transport.ts');
-    const taxAdapter = composeProviderTaxClient({
+    const taxAdapter = createStripeTaxAdapter({
       installationRef: usConfig.purchase.taxExclusive!.installationRef,
       marketPack,
       client: taxClient as never,
@@ -262,7 +281,7 @@ test('US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynam
       now: () => new Date(),
     });
 
-    bindings = await composeNativeBindings(runtimeUrl, originPolicy, usConfig, keyring, pubPass, { taxAdapter });
+    bindings = await composeNativeBindings(runtime.href, originPolicy, usConfig, keyring, pubPass, { taxAdapter });
     assert.deepEqual(bindings.personalData?.missingContributors, []);
 
     server = createApplication(bindings, usConfig, port);
@@ -270,20 +289,20 @@ test('US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynam
     await once(server, 'listening');
 
     // 1) PDP: verify Prop 65 warning and net base price, then add to cart.
-    await page.goto(`${usBaseUrl}${productPath('dawn', 'en')}`);
+    await page.goto(`${usBaseUrl}${productPath(firstProduct.slug, locale)}`);
     await expect(page.locator('[data-prop65="true"]')).toContainText('P65Warnings.ca.gov');
-    await expect(page.locator('.price')).toContainText('$39.00');
-    await page.getByRole('button', { name: /add|buy/i }).click();
+    await expect(page.locator('.price')).toContainText(formatUsd(3900));
+    await page.getByRole('button', { name: localizedCopy.buy }).click();
 
     // 2) Checkout: verify subdivisionCode field, NY sales tax quote, and Prop 65 notice.
-    await page.goto(`${usBaseUrl}${routes.checkout.en}`);
+    await page.goto(`${usBaseUrl}${routes.checkout[locale]}`);
     const subdivisionInput = page.locator('input[name="subdivisionCode"]');
     await expect(subdivisionInput).toBeVisible();
     await expect(subdivisionInput).toHaveValue('NY');
-    // Subtotal $39.00 + Shipping $5.00 = $44.00; NY 8.88% tax = round(3900*0.0888)=346 + round(500*0.0888)=44 = 390 ($3.90) -> Total $47.90
-    await expect(page.locator('.summary')).toContainText('Sales tax');
-    await expect(page.locator('.summary')).toContainText('$3.90');
-    await expect(page.locator('.summary')).toContainText('$47.90');
+    // Subtotal $39.00 + Shipping $5.00 = $44.00; NY 8.88% tax = 346 + 44 = 390 -> Total 4790
+    await expect(page.locator('.summary')).toContainText(taxLabel);
+    await expect(page.locator('.summary')).toContainText(formatUsd(390));
+    await expect(page.locator('.summary')).toContainText(formatUsd(4790));
     await expect(page.locator('.summary [data-prop65="true"]')).toContainText('P65Warnings.ca.gov');
 
     // 3) Switch destination state from NY -> CA and verify dynamic Quote V2 recalculation.
@@ -291,9 +310,9 @@ test('US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynam
     await subdivisionInput.fill('CA');
     await subdivisionInput.press('Tab');
     await caQuotePromise;
-    // CA 7.25% tax = round(3900*0.0725)=283 + round(500*0.0725)=36 = 319 ($3.19) -> Total $47.19
-    await expect(page.locator('.summary')).toContainText('$3.19');
-    await expect(page.locator('.summary')).toContainText('$47.19');
+    // CA 7.25% tax = 283 + 36 = 319 -> Total 4719
+    await expect(page.locator('.summary')).toContainText(formatUsd(319));
+    await expect(page.locator('.summary')).toContainText(formatUsd(4719));
 
     // 4) Accept terms and place order; verify commerce_orders persists tax_minor + tax_calculation_id.
     await page.locator('input[name="termsAccepted"]').check();
@@ -323,13 +342,13 @@ test('US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynam
     assert.equal(calcRow?.calculation_id, orderRow.tax_calculation_id);
 
     // 5) Settle order in sandbox via browser completion page.
-    await page.getByRole('link', { name: /complete payment/i }).click();
-    const simulatePaidBtn = page.getByRole('button', { name: 'Simulate successful payment' });
+    await page.getByRole('link', { name: localizedCopy.completion }).click();
+    const simulatePaidBtn = page.getByRole('button', { name: localizedCopy.simulatePaid });
     await expect(simulatePaidBtn).toBeVisible();
     await simulatePaidBtn.click();
     await expect(page.locator('[data-openlup-state="paid"]')).toBeVisible();
 
-    // 6) Paid-order email: verify tax_minor ($3.19) + Prop 65 notice are rendered.
+    // 6) Paid-order email: verify tax_minor + Prop 65 notice are rendered.
     const capturedMail = new Map<string, CaptureValue>();
     const mailHost = createPaidMailHost({
       executor: runtimePool,
@@ -342,7 +361,7 @@ test('US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynam
     await mailHost.run();
     const paidMail = [...capturedMail.values()].find(entry => (entry as { kind?: string }).kind === 'order_paid') as { body: string } | undefined;
     assert.ok(paidMail, 'expected paid-order email artifact');
-    assert.match(paidMail.body, /Sales tax: \$3\.19/);
+    assert.ok(paidMail.body.includes(`${taxLabel}: ${formatUsd(319)}`), `expected tax line in:\n${paidMail.body}`);
     assert.match(paidMail.body, /P65Warnings\.ca\.gov/);
 
     // 7) LOCAL_DOCUMENT_SQL: verify balanced draft document with 'sales tax' position.
@@ -378,9 +397,14 @@ test('US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynam
       bindings?.close(),
       runtimePool?.end(),
       ownerPool?.end(),
-      migrationPool?.end(),
     ]);
-    try { docker('rm', '--force', container); } catch { /* ignore cleanup error */ }
-    if (stateDir) await rm(stateDir, { recursive: true, force: true });
+    try {
+      if (databaseCreated) await admin.query(`DROP DATABASE ${database}`);
+    } finally {
+      try { await admin.end(); }
+      finally {
+        if (stateDir) await rm(stateDir, { recursive: true, force: true });
+      }
+    }
   }
 });

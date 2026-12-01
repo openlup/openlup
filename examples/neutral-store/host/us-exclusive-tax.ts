@@ -85,13 +85,21 @@ export async function ensureGuestQuoteOwner(
   const inserted = (await db.query(
     `INSERT INTO public.clients (email, principal_id, acquisition_source, lifecycle_stage)
      VALUES ($1, $2::uuid, 'guest-quote', 'lead')
+     ON CONFLICT DO NOTHING
      RETURNING id`,
     [email, principalRef],
   )).rows[0];
-  if (!inserted || typeof inserted.id !== 'string') {
+  if (inserted && typeof inserted.id === 'string') {
+    return { clientId: inserted.id, principalRef };
+  }
+  const fallback = (await db.query(
+    'SELECT id FROM public.clients WHERE principal_id = $1::uuid ORDER BY id LIMIT 1',
+    [principalRef],
+  )).rows[0];
+  if (!fallback || typeof fallback.id !== 'string') {
     throw new Error('starter_quote_unavailable');
   }
-  return { clientId: inserted.id, principalRef };
+  return { clientId: fallback.id, principalRef };
 }
 
 /** Read the latest installed tax coverage revision through the runtime-granted SQL reader. */
@@ -449,9 +457,13 @@ export async function executeUsExclusiveQuote(input: {
 
   const country = typeof payload.country === 'string' && /^[A-Z]{2}$/.test(payload.country)
     ? payload.country : config.market.country;
-  const hasSubdivision = typeof payload.subdivisionCode === 'string' && payload.subdivisionCode.trim() !== '';
+  const rawSubdivision = payload.subdivisionCode;
+  if (rawSubdivision !== undefined && rawSubdivision !== null && typeof rawSubdivision !== 'string') {
+    throw new Error('starter_input_invalid');
+  }
+  const hasSubdivision = typeof rawSubdivision === 'string' && rawSubdivision.trim() !== '';
   if (requireDestination || hasSubdivision) {
-    const subCheck = validateSubdivisionCode(country, payload.subdivisionCode);
+    const subCheck = validateSubdivisionCode(country, rawSubdivision);
     if (!subCheck.ok || !subCheck.value) throw new Error('starter_input_invalid');
   }
 

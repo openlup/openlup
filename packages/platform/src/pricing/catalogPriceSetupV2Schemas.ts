@@ -43,7 +43,11 @@ export const catalogPriceSetupCommandV2Schema = z.object({
   expectedListAmountBasis: catalogPriceSetupAmountBasisSchema,
   unitPriceMinor: positiveAmount,
   expected: catalogPriceSetupExpectedV2Schema,
-}).strict();
+}).strict().refine(
+  (value) => (value.expectedListAmountBasis === "tax_exclusive" && value.amountKind === "net")
+    || (value.expectedListAmountBasis === "tax_inclusive" && value.amountKind === "gross"),
+  "amountKind must align with expectedListAmountBasis",
+);
 
 /** @experimental */
 export const catalogPriceSetupReceiptV2Schema = z.object({
@@ -54,7 +58,11 @@ export const catalogPriceSetupReceiptV2Schema = z.object({
   amountBasis: catalogPriceSetupAmountBasisSchema,
   previous: catalogPriceSetupEntryV2Schema.nullable(),
   current: catalogPriceSetupEntryV2Schema,
-}).strict();
+}).strict().refine(
+  (value) => (value.amountBasis === "tax_exclusive" && value.current.amountKind === "net")
+    || (value.amountBasis === "tax_inclusive" && value.current.amountKind === "gross"),
+  "current.amountKind must align with amountBasis",
+);
 
 /** @experimental */
 export const catalogPriceSetupApplyResultV2Schema = z.union([

@@ -64,9 +64,10 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
         return { label: text(snapshot.title) ?? text(snapshot.name), quantity: Number(row.quantity),
           lineTotalMinor: amount(row.catalog_line_amount_minor ?? row.line_amount_minor) };
       });
+      const persistedTax = amount(order.tax_minor ?? 0);
       const fallbackTax = draft.taxIncluded === false
-        ? record(record(draft.totals).taxTotal).amountMinor : 0;
-      const taxMinor = amount(order.tax_minor ?? fallbackTax ?? 0);
+        ? amount(record(record(draft.totals).taxTotal).amountMinor ?? 0) : 0;
+      const taxMinor = persistedTax > 0 ? persistedTax : fallbackTax;
       return { currency: String(order.currency_code),
         subtotalMinor: lines.reduce((sum, line) => sum + line.lineTotalMinor, 0),
         discountMinor: rows.reduce((sum, row) => sum + amount(row.promotion_discount_allocated_minor ?? 0), 0),

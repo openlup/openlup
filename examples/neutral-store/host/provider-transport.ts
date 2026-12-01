@@ -319,7 +319,3 @@ export type VerifiedTestProvider = Awaited<ReturnType<typeof openTestProvider>>;
 export function composeProviderTax(provider: VerifiedTestProvider, options: Omit<Options, 'client'>) {
   return createStripeTaxAdapter({ ...options, client: provider.tax });
 }
-
-export function composeProviderTaxClient(options: Options) {
-  return createStripeTaxAdapter(options);
-}

@@ -4,6 +4,7 @@ import {
   canonicalCatalogPriceSetupCommandV2,
   catalogPriceSetupApplyResultV2Schema,
   catalogPriceSetupCommandV2Schema,
+  catalogPriceSetupReceiptV2Schema,
   createCatalogPriceSetupHandlerV2,
   createPostgresCatalogPriceSetupV2Store,
   type CatalogPriceSetupV2StorePort,
@@ -115,6 +116,64 @@ describe("catalogPriceSetup V2 contracts, handler, and postgres store", () => {
       outcome: "dependency_unavailable",
       reason: "price_setup_dependency_unavailable",
     });
+  });
+
+  it("rejects mismatched amountKind / basis pairs in command schema, canonicalizer, receipt schema, and handler without calling store", async () => {
+    const mismatchedCommands = [
+      { ...netCommand, expectedListAmountBasis: "tax_exclusive" as const, amountKind: "gross" as const },
+      { ...netCommand, expectedListAmountBasis: "tax_inclusive" as const, amountKind: "net" as const },
+    ];
+    const apply = vi.fn<CatalogPriceSetupV2StorePort["apply"]>(async () => ({
+      outcome: "committed",
+      receipt: netReceipt,
+    }));
+    const handler = createCatalogPriceSetupHandlerV2({
+      store: { apply },
+      authorizeOperator: async () => ({ actorId }),
+    });
+
+    for (const bad of mismatchedCommands) {
+      expect(catalogPriceSetupCommandV2Schema.safeParse(bad).success).toBe(false);
+      expect(() => canonicalCatalogPriceSetupCommandV2(bad)).toThrow();
+      expect(await handler.apply(bad, {})).toEqual({
+        outcome: "validation_issue",
+        reason: "price_setup_input_invalid",
+      });
+    }
+    expect(apply).not.toHaveBeenCalled();
+
+    const mismatchedReceipts = [
+      { ...netReceipt, amountBasis: "tax_exclusive" as const, current: { ...netReceipt.current, amountKind: "gross" as const } },
+      { ...netReceipt, amountBasis: "tax_inclusive" as const, current: { ...netReceipt.current, amountKind: "net" as const } },
+    ];
+    for (const badReceipt of mismatchedReceipts) {
+      expect(catalogPriceSetupReceiptV2Schema.safeParse(badReceipt).success).toBe(false);
+      expect(catalogPriceSetupApplyResultV2Schema.safeParse({ outcome: "committed", receipt: badReceipt }).success).toBe(false);
+    }
+  });
+
+  it("rejects malformed approvalId before calling store and forwards valid approvalId", async () => {
+    const apply = vi.fn<CatalogPriceSetupV2StorePort["apply"]>(async () => ({
+      outcome: "committed",
+      receipt: netReceipt,
+    }));
+    const handler = createCatalogPriceSetupHandlerV2({
+      store: { apply },
+      authorizeOperator: async () => ({ actorId }),
+    });
+
+    for (const badApprovalId of ["not-a-uuid", "", approvalId.toUpperCase()]) {
+      expect(await handler.apply(netCommand, {}, { approvalId: badApprovalId })).toEqual({
+        outcome: "validation_issue",
+        reason: "price_setup_input_invalid",
+      });
+    }
+    expect(apply).not.toHaveBeenCalled();
+
+    const ok = await handler.apply(netCommand, {}, { approvalId });
+    expect(ok).toEqual({ outcome: "committed", receipt: netReceipt });
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(apply.mock.calls[0]?.[0]?.approvalId).toBe(approvalId);
   });
 
   it("routes postgres V2 store to catalog_price_setup_apply or catalog_price_setup_apply_v2 and maps refusals", async () => {

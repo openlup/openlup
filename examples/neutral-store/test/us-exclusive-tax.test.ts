@@ -8,20 +8,23 @@ import type { SqlExecutor } from '@openlup/core/readiness';
 import {
   buildUsTaxMarketPack,
   createDeterministicUsTaxClient,
+  ensureGuestQuoteOwner,
+  executeUsExclusiveQuote,
   normalizeUsSubdivision,
   projectCommerceQuoteV2ToV0,
   validateSubdivisionCode,
 } from '../host/us-exclusive-tax.ts';
 import { configurations } from '../owned/store.config.ts';
 import { resolveProp65Warning, type StoreConfig } from '../shared/config.ts';
+import { formatCurrencyMinor } from '@openlup/platform/market-packs';
 import { COMMERCE_ORDER_PAID_EMAIL_EVENT_TYPE } from '@openlup/platform/commerce';
 import type { CommerceQuoteV2 } from '@openlup/platform/pricing';
 
 function makeUsConfig(): StoreConfig {
-  const base = structuredClone(configurations.supplements!);
+  const base = structuredClone(Object.values(configurations)[0]!);
   return {
     ...base,
-    id: 'supplements-us',
+    id: `${base.id}-us`,
     market: { ...base.market, country: 'US', currency: 'USD', timezone: 'America/New_York' },
     offer: {
       ...base.offer,
@@ -38,7 +41,7 @@ function makeUsConfig(): StoreConfig {
       tax: { vatRateBps: 0, category: 'standard', legalBasis: 'US destination sales tax' },
       taxBasis: 'tax_exclusive',
       taxExclusive: {
-        installationRef: 'starter-demo:supplements-us',
+        installationRef: `starter-demo:${base.id}-us`,
         accountRef: 'acct_test_us_demo',
         mode: 'test',
         channelKey: 'sandbox',
@@ -122,6 +125,7 @@ test('deterministic US tax client calculates distinct NY and CA exclusive sales 
 
 test('projectCommerceQuoteV2ToV0 preserves exclusive taxTotal and taxCalculationId and passes isOfferQuoteView', () => {
   const config = makeUsConfig();
+  const firstProduct = config.offer.products[0]!;
   const calcId = randomUUID();
   const digest = 'a'.repeat(64);
   const v2 = {
@@ -137,7 +141,7 @@ test('projectCommerceQuoteV2ToV0 preserves exclusive taxTotal and taxCalculation
     lines: [{
       lineKey: 'line-1',
       sourceOrdinal: 1,
-      sku: 'ASTER-DAWN-60',
+      sku: firstProduct.sku,
       mode: 'one_time',
       quantity: 1,
       preDiscountMinor: 3900,
@@ -185,7 +189,7 @@ test('projectCommerceQuoteV2ToV0 preserves exclusive taxTotal and taxCalculation
   assert.equal(projected.quote.totalGross.amountMinor, 4183);
   assert.equal(projected.quote.context.taxCalculationId, calcId);
   assert.equal(isOfferQuoteView({
-    lines: [{ sku: 'ASTER-DAWN-60', quantity: 1, baseUnitMinor: 3900, unitMinor: 3900, lineMinor: 3900 }],
+    lines: [{ sku: firstProduct.sku, quantity: 1, baseUnitMinor: 3900, unitMinor: 3900, lineMinor: 3900 }],
     subtotalMinor: 3900,
     discountMinor: 0,
     modeDiscountMinor: 0,
@@ -201,9 +205,13 @@ test('projectCommerceQuoteV2ToV0 preserves exclusive taxTotal and taxCalculation
 
 test('resolveProp65Warning and paid-mail host render sales tax and Prop 65 notice', async () => {
   const config = makeUsConfig();
-  assert.match(resolveProp65Warning(config.offer.products[0], 'en') ?? '', /P65Warnings\.ca\.gov/);
-  assert.equal(resolveProp65Warning({ attributes: { prop65Warning: 'Custom Prop 65 notice' } }, 'en'), 'Custom Prop 65 notice');
-  assert.equal(resolveProp65Warning(config.offer.products[1], 'en'), null);
+  const locale = config.market.defaultLocale;
+  const firstProduct = config.offer.products[0]!;
+  assert.match(resolveProp65Warning(firstProduct, locale) ?? '', /P65Warnings\.ca\.gov/);
+  assert.equal(resolveProp65Warning({ attributes: { prop65Warning: 'Custom Prop 65 notice' } }, locale), 'Custom Prop 65 notice');
+  if (config.offer.products[1]) {
+    assert.equal(resolveProp65Warning(config.offer.products[1], locale), null);
+  }
 
   const orderUuid = randomUUID();
   const clientId = randomUUID();
@@ -226,7 +234,7 @@ test('resolveProp65Warning and paid-mail host render sales tax and Prop 65 notic
             metadata: {
               orderDraftSnapshot: {
                 taxIncluded: false,
-                lines: [{ sku: 'ASTER-DAWN-60', title: 'Dawn' }],
+                lines: [{ sku: firstProduct.sku, title: firstProduct.slug }],
                 totals: { taxTotal: { amountMinor: 283, currency: 'USD' } },
               },
             },
@@ -249,7 +257,7 @@ test('resolveProp65Warning and paid-mail host render sales tax and Prop 65 notic
         return {
           rows: [{
             client_id: clientId,
-            metadata: { orderDraftSnapshot: { lines: [{ sku: 'ASTER-DAWN-60', title: 'Dawn' }] } },
+            metadata: { orderDraftSnapshot: { lines: [{ sku: firstProduct.sku, title: firstProduct.slug }] } },
           }] as unknown as Row[],
         };
       }
@@ -277,6 +285,55 @@ test('resolveProp65Warning and paid-mail host render sales tax and Prop 65 notic
   }, new AbortController().signal);
   assert.equal(outcome.kind, 'processed');
   const mail = [...captured.values()][0] as { body: string };
-  assert.match(mail.body, /Sales tax: \$2\.83/);
+  const expectedTaxLabel = locale === 'pl' ? 'Podatek' : 'Sales tax';
+  const expectedAmount = formatCurrencyMinor(283, { currency: 'USD', locale });
+  assert.ok(mail.body.includes(`${expectedTaxLabel}: ${expectedAmount}`), `expected tax line in:\n${mail.body}`);
   assert.match(mail.body, /P65Warnings\.ca\.gov/);
+});
+
+test('ensureGuestQuoteOwner resolves concurrently inserted guest owner via ON CONFLICT DO NOTHING fallback', async () => {
+  const existingId = randomUUID();
+  let selectCalls = 0;
+  const db = {
+    async query(sql: string) {
+      if (sql.startsWith('SELECT id, principal_id')) {
+        selectCalls += 1;
+        return { rows: [] };
+      }
+      if (sql.includes('ON CONFLICT DO NOTHING')) {
+        return { rows: [] };
+      }
+      if (sql.startsWith('SELECT id FROM public.clients')) {
+        selectCalls += 1;
+        return { rows: [{ id: existingId }] };
+      }
+      return { rows: [] };
+    },
+  };
+  const owner = await ensureGuestQuoteOwner(db, 'starter-demo:concurrent');
+  assert.equal(owner.clientId, existingId);
+  assert.equal(selectCalls, 2);
+});
+
+test('executeUsExclusiveQuote rejects non-string subdivisionCode on offer.validate instead of falling back to preview', async () => {
+  const config = makeUsConfig();
+  const firstProduct = config.offer.products[0]!;
+  const noopDb = { async query() { return { rows: [] }; } };
+  for (const badSubdivision of [123, { code: 'NY' }, ['CA'], true]) {
+    await assert.rejects(
+      () => executeUsExclusiveQuote({
+        bindings: { pool: noopDb } as never,
+        db: noopDb,
+        config,
+        cart: { schemaVersion: 1, configuration: config.id, lines: [{ sku: firstProduct.sku, quantity: 1 }], mode: 'one_time', cadenceDays: null },
+        products: [],
+        payload: { subdivisionCode: badSubdivision },
+        actor: { customerRef: null },
+        requestIdentity: 'a'.repeat(64),
+        atTime: '2026-12-01T12:00:00.000Z',
+        requireDestination: false,
+      }),
+      /starter_input_invalid/,
+    );
+  }
 });
