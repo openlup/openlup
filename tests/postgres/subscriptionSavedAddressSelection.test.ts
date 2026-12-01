@@ -6,6 +6,7 @@ import { createNativeRenewalCodec, createPostgresRenewalStore } from '@openlup/p
 import { installAccountMutations, type AccountProfile } from './customerAccountMutations.fixture.js';
 import { savedAddressPort, addressId } from './customerSavedAddresses.fixture.js';
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from '../helpers/postgresContainer.js';
+import { insertDestinationOrder, seedDestinationMarker, snapshot as issueDestination } from './destinationDocumentFixture.js';
 const at = '2026-11-11T00:00:00.000Z';
 const typed = { recipientName: 'Typed Recipient', line1: 'Typed Street 1', city: 'Example', postalCode: '12345', country: 'ZZ' };
 for (const profile of ['legacy','bootstrap','separate','admin-managed','admin-operator'] as AccountProfile[]) describe(`saved subscription destination on ${profile}`, () => {
@@ -101,7 +102,6 @@ for (const profile of ['legacy','bootstrap','separate','admin-managed','admin-op
     await db.owner.query("INSERT INTO public.catalog_products(id,slug,name) VALUES($1,$2,'Synthetic')", [product,sku]);
     await db.owner.query("INSERT INTO public.catalog_skus(id,product_id,sku,title) VALUES($1,$1,$2,'Synthetic')", [product,sku]);
     await db.owner.query("INSERT INTO public.fulfillment_stock_current(source_key,sku,total_quantity,for_sale_quantity,reserved_unavailable_quantity,inventory_class,last_synced_at,stale_after,sync_run_id,idempotency_key,operation_fingerprint) VALUES($1,$2,10,10,0,'sellable',$3,'2027-12-01T00:00:00Z','fixture',$2,$4)", [source,sku,at,'a'.repeat(64)]);
-    await select(f);
     const codec = createNativeRenewalCodec(), store = createPostgresRenewalStore(db.runtime,codec,async work => {
       const connection = await db.runtime.connect(); try { await connection.query('BEGIN');const result = await work(connection);await connection.query('COMMIT');return result; }
       catch (error) { await connection.query('ROLLBACK');throw error; } finally { connection.release(); }
@@ -111,13 +111,41 @@ for (const profile of ['legacy','bootstrap','separate','admin-managed','admin-op
       unattended_charge_authorized_at: at,next_cycle_number: counter,paid_cycle_count: counter,activation_cycle_id: randomUUID(),activation_cycle_paid: true,
       delivery_admission: 'allowed',purchase_facts: { templateId: 'synthetic',shippingAmountMinor: 0,acquisitionRef: null },lines: [{ lineOrdinal: 1,sku,quantity: 1,unitAmountMinor: 100 }] },
     { subscriptionId: f.subscription,scheduledAt: when,scheduledInstant: Date.parse(when) });
-    const frozen = snapshot(at,1), claim = await store.claimDue({ snapshot: frozen,workerId: 'fixture',now: at });
+    const ctx = { clientId: f.client, scopeRef: randomUUID(), owner: { installationRef: 'fixture-installation',
+      principalKind: 'customer', principalRef: f.principal, customerOrSessionRef: f.client } };
+    const acquisition = await insertDestinationOrder(db.owner, ctx);
+    const legacy = await port().registerOrder({ idempotencyKey: randomUUID(), orderId: acquisition, address: typed, now: at });
+    await db.owner.query(`INSERT INTO public.subscription_activations(order_id,client_id,subscription_id,cadence_days,state,
+      payment_fingerprint,activation_idempotency_key,declare_idempotency_key,activated_at) VALUES($1,$2,$3,28,'active',$4,$5,$6,$7)`,
+    [acquisition, f.client, f.subscription, 'a'.repeat(64), randomUUID(), randomUUID(), at]);
+    expect(await port().read('subscription', f.subscription)).toEqual(legacy);
+    await seedDestinationMarker(db.owner, acquisition, await issueDestination(db.runtime, ctx));
+    const frozen = snapshot(at,1), input = { snapshot: frozen, workerId: 'fixture', now: at };
+    const claimRows = async () => (await db.owner.query('SELECT to_jsonb(o) AS value FROM public.subscription_renewal_operations o WHERE subscription_id=$1', [f.subscription])).rows;
+    const before = await destinations(f);
+    await expect(store.claimDue(input)).rejects.toMatchObject({ code: '22023', message: 'commerce_destination_unavailable',
+      hint: 'Use the authorized retained destination workflow.' });
+    expect(await claimRows()).toEqual([]);
+    expect(await destinations(f)).toEqual(before);
+    const imported = await db.runtime.connect();
+    try {
+      await imported.query('BEGIN');
+      const importedSnapshot = codec.withDestination!(frozen, legacy.destinationId);
+      expect((await createPostgresRenewalStore(imported, codec).claimDue({ ...input, snapshot: importedSnapshot }))
+        .cycleSnapshot.orderSnapshot.shippingAddressRef).toBe(legacy.destinationId);
+    } finally { await imported.query('ROLLBACK'); imported.release(); }
+    await select(f);
+    const claim = await store.claimDue(input);
     const id = claim.cycleSnapshot.orderSnapshot.shippingAddressRef!;
     const immutable = (await destinations(f)).find(d => d.value.id === id)!;
     expect(immutable.value.address).toMatchObject({ savedAddressId: f.id,recipientName: null,line1: 'Saved Street 1' });
     await f.book.upsertAddress(f.principal,{ ...f.input,idempotencyKey: randomUUID(),addressId: f.id,line1: 'Future Street 2' });
     expect((await store.claimDue({ snapshot: frozen,workerId: 'fixture',now: at })).cycleSnapshot).toEqual(claim.cycleSnapshot);
-    expect(await destinations(f)).toEqual([immutable]);
+    expect(await destinations(f)).toEqual(expect.arrayContaining([...before, immutable]));
+    expect(await destinations(f)).toHaveLength(before.length + 1);
+    await db.owner.query('UPDATE public.subscriptions SET shipping_saved_address_id=NULL WHERE id=$1', [f.subscription]);
+    expect((await store.claimDue(input)).cycleSnapshot).toEqual(claim.cycleSnapshot);
+    await db.owner.query('UPDATE public.subscriptions SET shipping_saved_address_id=$2 WHERE id=$1', [f.subscription, f.id]);
     await expect(select(f)).rejects.toMatchObject({ message: 'customer_self_service_payment_blocked' });
     await rpc('fulfillment_reserve_subscription_renewal',[claim.operationId,claim.claimToken,900,at]);
     const prepared = await rpc('commerce_prepare_subscription_renewal',[claim.operationId,claim.claimToken,at]);

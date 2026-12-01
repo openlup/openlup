@@ -268,10 +268,10 @@ it("skips current and order-bound rows before LIMIT, then rechecks a late visibl
   }
 }, 45_000);
 
-const legacy = (db: Db, ctx: Context) => query(db, `SELECT public.subscription_change_shipping_destination($1,$2,$3,$4,$5,7,clock_timestamp()) AS result`,
+const legacy = (db: Db, ctx: Context, version = 7) => query(db, `SELECT public.subscription_change_shipping_destination($1,$2,$3,$4,$5,$6,clock_timestamp()) AS result`,
   [ctx.owner.principalRef, ctx.clientId, randomUUID(), ctx.scopeRef, { newAddress: {
     recipientName: "Fixture", line1: "Sample lane", city: "Example", postalCode: "00000", country: "ZZ",
-  } }]);
+  } }, version]);
 it.each([true, false])("serializes with the real v1 edit (v2 first: %s)", async v2First => {
   const { owner, runtime } = store, ctx = await subject();
   const lead = await (v2First ? owner : runtime).connect(), follow = await (v2First ? runtime : owner).connect();
@@ -336,7 +336,16 @@ it("inherits the exact order pin and races real renewal prepare with no parcel, 
 
   const renewal = await composeJourneyRenewal(db, ctx.scopeRef, "succeeded", at.toISOString());
   const frozen = await renewal.input.store.buildCycleSnapshots(renewal.due), now = at.toISOString();
-  const claim = await renewal.input.store.claimDue({ snapshot: frozen, workerId: "destination-locks", now });
+  const beforeClaim = await effects(owner, ctx);
+  const claimInput = { snapshot: frozen, workerId: "destination-locks", now };
+  await expect(renewal.input.store.claimDue(claimInput)).rejects.toMatchObject({
+    code: "22023", message: "commerce_destination_unavailable", hint: "Use the authorized retained destination workflow.",
+  });
+  expect(await effects(owner, ctx)).toEqual(beforeClaim);
+  expect(await legacy(runtime, ctx, version)).toMatchObject({ outcome: "applied_from_next_parcel",
+    currentParcel: { outcome: "skipped", reason: "retained_destination", destinationId: null } });
+  const fresh = await renewal.input.store.buildCycleSnapshots(renewal.due);
+  const claim = await renewal.input.store.claimDue({ ...claimInput, snapshot: fresh });
   expect((await renewal.input.inventory.reserve({ operationId: claim.operationId, claimToken: claim.claimToken, now })).reserved).toBe(true);
   const sealed = () => query(owner, "SELECT cycle_snapshot::text AS result FROM public.subscription_renewal_operations WHERE id=$1", [claim.operationId]);
   const originalBytes = await sealed(), beforeReplays = await effects(owner, ctx);

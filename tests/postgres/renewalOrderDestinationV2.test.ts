@@ -207,6 +207,189 @@ const exportDocuments = (db: Db, f: Subject) => createDestinationDocumentPrivacy
 });
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value), "utf8");
 
+const legacyMarkerHint = "Use the authorized retained destination workflow.";
+const legacyUnavailable = { code: "22023", message: "commerce_destination_unavailable", hint: legacyMarkerHint };
+const legacyOmsUnavailable = { ...legacyUnavailable, message: "fulfillment_contact_not_recorded" };
+const legacyRegistrationUnavailable = { ...legacyUnavailable, message: "commerce_destination_registration_unavailable" };
+const isolationRefusal = { code: "22023", message: "destination_isolation_unsupported" };
+const shipmentView = "commerce_view_shipment_destination";
+const legacyRead = "commerce_read_destination";
+const omsRead = "commerce_oms_resolve_delivery_contact_v1";
+const omsCorrect = "commerce_oms_update_shipping_address";
+const legacyRegister = "commerce_register_order_destination";
+const legacyAddress = { recipientName: "Fixture", line1: "Example Lane", city: "Example", postalCode: "00000", country: "XA" };
+
+it("upgrades the measured legacy destination predecessor and preserves the refusal order and grants", async () => {
+  const change = manifest.qualified.forward.find(entry => entry.file.endsWith("_legacy_destination_fences.sql"))!;
+  expect(catalogueAt(change.file, false).qualified.forward.some(entry =>
+    entry.file.endsWith("_subscription_destination_read_contention.sql"))).toBe(true);
+  await measuredUpgrade(change.file, "legacy-destination-fences", async (prior, replaySuffix) => {
+    const { owner, runtime, installation } = prior;
+    if (installation.generation !== "qualified-v2" || !installation.restoreLogin) throw new Error("Expected qualified restore");
+    const inherited = await boundRenewal(prior, "inherited"), direct = await boundRenewal(prior, "explicit");
+    const checkout = await subject(prior, false);
+    const actor = await parcelPrivacyActor(owner);
+    await owner.query("INSERT INTO public.commerce_operators(id,label) VALUES($1,'Fixture')", [actor.principalId]);
+    const acl = () => data(owner, `SELECT p.oid::regprocedure::text AS signature, p.proowner, p.proacl, p.proconfig,
+      p.provolatile, p.prosecdef, has_function_privilege($2,p.oid,'EXECUTE') AS restore
+      FROM pg_proc p WHERE pronamespace='public'::regnamespace AND proname=ANY($1) ORDER BY signature`,
+    [[legacyRead, legacyRegister, omsRead, omsCorrect, shipmentView, "subscription_change_shipping_destination"], installation.restoreLogin]);
+    const originalAcl = await acl();
+    expect(originalAcl).toHaveLength(6);
+    expect(originalAcl.every(row => row.prosecdef && !row.restore)).toBe(true);
+    const seedLegacy = async (f: Subject, target?: Target) => {
+      const { order } = await payForParcel(prior, f, target);
+      const [marker] = await data(owner, `DELETE FROM public.commerce_destination_v2_order_bindings WHERE order_id=$1
+        RETURNING snapshot_ref,selection,service`, [order]);
+      const mark = (orderId = order) => owner.query("INSERT INTO public.commerce_destination_v2_order_bindings VALUES($1,$2,$3,$4)",
+        [orderId, marker.snapshot_ref, marker.selection, marker.service]);
+      const registerArgs = [`register:${order}`, order, legacyAddress, AT];
+      const destination = target ? (await data(owner, `INSERT INTO public.commerce_destinations(client_id,address)
+        VALUES($1,$2) RETURNING id AS "destinationId"`, [f.ctx.clientId, legacyAddress]))[0]
+        : await call(runtime, legacyRegister, registerArgs);
+      if (target) await owner.query("INSERT INTO public.commerce_destination_bindings(order_id,destination_id) VALUES($1,$2)",
+        [order, destination.destinationId]);
+      const correct = [`correct:${order}`, order, { ...legacyAddress, contactPhone: "+00001", contactEmail: "fixture@example.invalid" }, actor.principalId];
+      await call(runtime, omsCorrect, correct);
+      const shipment = await seedShipment(owner, order);
+      await owner.query("INSERT INTO public.fulfillment_parcel_contacts(shipment_id,client_id,contact) VALUES($1,$2,$3)",
+        [shipment, f.ctx.clientId, legacyParcelContact]);
+      const replay = [`parcel:${order}`, ...correct.slice(1)];
+      expect(await call(runtime, omsCorrect, replay)).toMatchObject({ scope: "parcel", replayed: false });
+      expect(await call(runtime, legacyRead, ["shipment", shipment])).toMatchObject({ destinationId: destination.destinationId });
+      await owner.query("INSERT INTO public.fulfillment_dispatch_contexts(shipment_id,contact_revision,provider_ref) VALUES($1,$2,'fixture')",
+        [shipment, { schemaVersion: 1, source: "fixture", revision: 1 }]);
+      return { f, target, order, mark, shipment, correct, replay, registerArgs, destinationId: destination.destinationId };
+    };
+    const cases = [await seedLegacy(checkout), await seedLegacy(inherited.f, inherited.target), await seedLegacy(direct.f, direct.target)];
+    const [first, other] = cases;
+    const vacant = await insertDestinationOrder(owner, first.f.checkout), empty = await seedShipment(owner, vacant);
+    const wrongOwner = await seedShipment(owner, await insertDestinationOrder(owner, first.f.checkout));
+    await owner.query("INSERT INTO public.commerce_destination_bindings(shipment_id,destination_id) VALUES($1,$2)",
+      [wrongOwner, other.destinationId]);
+    const testCalls = [
+      { name: shipmentView, args: [null], added: 0 },
+      { name: shipmentView, args: [randomUUID()], added: 0 },
+      { name: shipmentView, args: [wrongOwner], added: 1 },
+      { name: shipmentView, args: [empty], added: 1 },
+      { name: shipmentView, args: [first.shipment], added: 1 },
+      { name: omsRead, args: [vacant], added: 1 },
+      { name: legacyRead, args: ["shipment", wrongOwner], added: 0 },
+      { name: legacyRead, args: ["order", vacant], added: 0 },
+      { name: legacyRead, args: ["shipment", empty], added: 0 },
+      { name: legacyRegister, args: [first.registerArgs[0], first.order, {}, AT], added: 0 },
+      { name: legacyRegister, args: [randomUUID(), other.order, legacyAddress, AT], added: 0 },
+      { name: legacyRegister, args: [randomUUID(), vacant, {}, AT], added: 0 },
+      { name: omsCorrect, args: [first.replay[0], first.order, { ...first.correct[2] as object, city: "Conflict" }, actor.principalId], added: 0 },
+      { name: omsRead, args: [first.order], added: 1 },
+      { name: omsCorrect, args: first.replay, added: 1 },
+      { name: legacyRead, args: ["order", first.order], added: 1 },
+      { name: legacyRead, args: ["shipment", first.shipment], added: 1 },
+      { name: legacyRead, args: ["subscription", checkout.ctx.scopeRef], added: 1 },
+      { name: legacyRegister, args: first.registerArgs, added: 1 },
+    ];
+    const scanCount = async (db: Db) => Number((await data(db, `SELECT
+      pg_stat_get_xact_numscans('public.commerce_destination_v2_order_bindings'::regclass) + coalesce(sum(pg_stat_get_xact_numscans(indexrelid)),0) AS scans
+      FROM pg_index WHERE indrelid='public.commerce_destination_v2_order_bindings'::regclass`))[0].scans);
+    const observe = async (db: PoolClient, { name, args }: Pick<(typeof testCalls)[number], "name" | "args">) => {
+      const scans = await scanCount(db);
+      await db.query("SAVEPOINT observe");
+      const sql = `SELECT public.${name}(${args.map((_, index) => `$${index + 1}`).join(",")})::text AS value`;
+      const outcome = await data(db, sql, args).catch(async (error: { code: string; message: string; detail?: string; hint?: string }) => {
+        await db.query("ROLLBACK TO observe");
+        return [{ code: error.code, message: error.message, detail: error.detail, hint: error.hint }];
+      });
+      return { outcome, scans: await scanCount(db) - scans };
+    };
+    const installed = (invocation: (typeof testCalls)[number]) => ownerTransaction(runtime, db => observe(db, invocation), false);
+    const frozenRead = (ref: string | null) => ownerTransaction(owner, async db => {
+      const { order, shipment, f } = cases[2];
+      await db.query("DELETE FROM public.commerce_destination_bindings WHERE order_id=$1 OR shipment_id=$2", [order, shipment]);
+      if (ref !== null) {
+        await db.query(`UPDATE public.subscription_cycles SET renewal_operation_id=$2,renewal_operation_fingerprint=$3
+          WHERE id=(SELECT subscription_cycle_id FROM public.commerce_orders WHERE id=$1)`,
+        [order, f.root.operation, f.root.fingerprint]);
+        await db.query(`UPDATE public.subscription_renewal_operations SET
+          cycle_snapshot=jsonb_set(cycle_snapshot,'{orderSnapshot}',jsonb_build_object('shippingAddressRef',$2::text)) WHERE id=$1`,
+        [f.root.operation, ref]);
+      }
+      await db.query("SET LOCAL ROLE service_role");
+      return observe(db, { name: shipmentView, args: [shipment] });
+    }, false);
+    const baseline: Awaited<ReturnType<typeof observe>>[] = [];
+    for (const invocation of testCalls) baseline.push(await installed(invocation));
+    const frozenCases = [["invalid", "commerce_destination_frozen_ref_invalid"], [first.destinationId, "commerce_destination_owner_mismatch"],
+      [randomUUID(), "commerce_destination_owner_mismatch"], [null, "commerce_destination_owner_mismatch"]] as const;
+    const frozenBaseline: Awaited<ReturnType<typeof frozenRead>>[] = [];
+    for (const [ref, message] of frozenCases) {
+      const result = await frozenRead(ref);
+      expect(result).toMatchObject({ outcome: [{ code: "22023", message }], scans: 0 });
+      frozenBaseline.push(result);
+    }
+    expect(baseline.map(row => row.scans)).toEqual(testCalls.map(() => 0));
+    expect(baseline.slice(0, 4).map(row => row.outcome[0].message)).toEqual([
+      "commerce_destination_invalid_scope", "commerce_destination_parent_missing",
+      "commerce_destination_owner_mismatch", "commerce_destination_unavailable",
+    ]);
+    expect(await prior.runner.apply()).toEqual({ applied: [change.file] });
+    await replaySuffix();
+    expect(await acl()).toEqual(originalAcl);
+    for (const [index, invocation] of testCalls.entries()) {
+      expect(await installed(invocation), JSON.stringify(invocation)).toEqual({ ...baseline[index], scans: invocation.added });
+    }
+    for (const [index, [ref]] of frozenCases.entries()) {
+      expect(await frozenRead(ref)).toEqual({ ...frozenBaseline[index], scans: 1 });
+    }
+    await ownerTransaction(runtime, async db => {
+      await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+      expect(await call(db, shipmentView, [first.shipment])).toMatchObject({ pinned: true });
+      expect(await call(db, legacyRead, ["shipment", first.shipment])).toMatchObject({ destinationId: first.destinationId });
+      await db.query("SAVEPOINT isolation");
+      await expect(call(db, legacyRegister, first.registerArgs)).rejects.toMatchObject(isolationRefusal);
+      await db.query("ROLLBACK TO isolation");
+      await expect(call(db, omsCorrect, [randomUUID(), ...first.correct.slice(1), { _deliveryContactExpectedRevision: 999 }]))
+        .rejects.toMatchObject(isolationRefusal);
+    }, false);
+    for (const { f, target, order, mark, shipment, correct, replay, registerArgs } of cases) {
+      await mark();
+      const effectBytes = () => data(owner, `SELECT
+        (SELECT array_agg(to_jsonb(b)::text ORDER BY destination_id) FROM public.commerce_destination_bindings b WHERE order_id=$1 OR shipment_id=$2) AS bindings,
+        (SELECT to_jsonb(c)::text FROM public.fulfillment_order_contacts c WHERE order_id=$1) AS override,
+        (SELECT to_jsonb(c)::text FROM public.fulfillment_parcel_contacts c WHERE shipment_id=$2) AS parcel,
+        (SELECT to_jsonb(c)::text FROM public.fulfillment_dispatch_contexts c WHERE shipment_id=$2) AS dispatch,
+        (SELECT array_agg(to_jsonb(r)::text ORDER BY idempotency_key) FROM public.fulfillment_contact_correction_receipts r WHERE order_id=$1) AS receipts,
+        (SELECT array_agg(to_jsonb(o)::text ORDER BY id) FROM public.commerce_order_operations o WHERE order_id=$1) AS operations,
+        (SELECT array_agg(to_jsonb(d)::text ORDER BY id) FROM public.commerce_destinations d WHERE client_id=$3) AS destinations`,
+      [order, shipment, f.ctx.clientId]);
+      const assertFenced = async (erased: boolean) => {
+        const before = await effectBytes(), oms = erased ? { code: "55000", message: "fulfillment_contact_erased" } : legacyOmsUnavailable;
+        for (const [name, args, refusal] of [
+          [omsRead, [order], oms],
+          [omsCorrect, [randomUUID(), ...correct.slice(1)], oms],
+          [omsCorrect, replay, oms],
+          [shipmentView, [shipment], legacyUnavailable],
+          [legacyRead, ["shipment", shipment], legacyUnavailable],
+          [legacyRead, ["order", order], legacyUnavailable],
+          [legacyRegister, [randomUUID(), ...registerArgs.slice(1)], target
+            ? { code: "22023", message: "commerce_destination_registration_unavailable", hint: undefined } : legacyRegistrationUnavailable],
+          ...(!target ? [[legacyRegister, registerArgs, legacyRegistrationUnavailable],
+            [legacyRead, ["subscription", f.ctx.scopeRef], legacyUnavailable]] as const : []),
+        ] as const) {
+          await expect(call(runtime, name, [...args])).rejects.toMatchObject(refusal);
+        }
+        expect(await effectBytes()).toEqual(before);
+      };
+      await assertFenced(false);
+      await call(runtime, "commerce_destination_v2_erase", [f.ctx.clientId]);
+      await assertFenced(false);
+      await call(runtime, "fulfillment_erase_parcel_contacts", [f.ctx.clientId]);
+      await assertFenced(true);
+    }
+    await first.mark(vacant);
+    await expect(call(runtime, omsRead, [vacant])).rejects.toMatchObject(legacyOmsUnavailable);
+  });
+}, postgresSetupTimeoutMs);
+
 it("upgrades the measured money catalogue and seals only verified checkout lineage", async () => {
   const forward = manifest.qualified.forward.find(entry => entry.file.endsWith("_checkout_money_seal_and_expired_recovery.sql"))!;
   const prefix = catalogueAt(forward.file, false).qualified.forward;
@@ -1794,6 +1977,10 @@ it("keeps checkout and renewal evidence through exact-current connected restore 
   const capturePaidParcel = async (f: Subject, selected: Destination, renewal?: Target) => {
     const { order } = await payForParcel(source, f, renewal);
     const { fulfillmentRef: shipment } = await paidParcelStore(source.runtime).ensureObligation(parcelObligation(order));
+    await source.owner.query(`WITH legacy AS (
+      INSERT INTO public.commerce_destinations(client_id,address) VALUES($1,$2) RETURNING id
+    ) INSERT INTO public.commerce_destination_bindings(order_id,destination_id) SELECT $3,id FROM legacy`,
+    [f.ctx.clientId, legacyAddress, order]);
     const [{ contact }] = await data(source.owner, "SELECT contact FROM public.fulfillment_parcel_contacts WHERE shipment_id=$1", [shipment]);
     expect(await verifyParcel(source.owner, shipment, order)).toStrictEqual(contact);
     const subject = { kind: "contact" as const, contactId: f.ctx.clientId };
@@ -1847,6 +2034,13 @@ it("keeps checkout and renewal evidence through exact-current connected restore 
     expect(await restored.read(f.ctx, "subscription", f.ctx.scopeRef, null))
       .toStrictEqual(await sourcePort.read(f.ctx, "subscription", f.ctx.scopeRef, null));
     expect(await restored.read(renewal ? f.ctx : f.checkout, "order", order, selected.binding)).toMatchObject({ binding: selected.binding });
+    expect(await restored.read(renewal ? f.ctx : f.checkout, "shipment", shipment, selected.binding)).toMatchObject({ binding: selected.binding });
+    await expect(call(target.runtime, shipmentView, [shipment])).rejects.toMatchObject(legacyUnavailable);
+    await expect(call(target.runtime, omsRead, [order])).rejects.toMatchObject(legacyOmsUnavailable);
+    await expect(call(target.runtime, legacyRead, ["order", order])).rejects.toMatchObject(legacyUnavailable);
+    await expect(call(target.runtime, legacyRead, ["shipment", shipment])).rejects.toMatchObject(legacyUnavailable);
+    if (!renewal) await expect(call(target.runtime, legacyRegister, [randomUUID(), order, legacyAddress, AT]))
+      .rejects.toMatchObject(legacyRegistrationUnavailable);
     expect(await restored.registerOrder(f.checkout, f.origin, checkoutCheck(f.checkout.scopeRef, f.ny))).toStrictEqual(f.ny.binding);
     if (renewal) expect(await restored.registerOrder(f.ctx, order, checkoutCheck(f.ctx.scopeRef, selected))).toMatchObject({
       code: "destination_order_binding_occupied", field: "orderId",
@@ -1868,6 +2062,8 @@ it("keeps checkout and renewal evidence through exact-current connected restore 
       hint: "Use the qualified native dispatch workflow for the original order." };
     await expect(fence()).rejects.toMatchObject(dialectRefusal);
     await call(target.runtime, "commerce_destination_v2_erase", [f.ctx.clientId]);
+    await expect(call(target.runtime, shipmentView, [shipment])).rejects.toMatchObject(legacyUnavailable);
+    await expect(call(target.runtime, omsRead, [order])).rejects.toMatchObject(legacyOmsUnavailable);
     const scrubbed = await exports(privacy, subject);
     expect(scrubbed.parcels).toStrictEqual(original.parcels);
     expect(scrubbed.destinations?.coverage).toMatchObject({ complete: true });
@@ -1877,6 +2073,8 @@ it("keeps checkout and renewal evidence through exact-current connected restore 
     await expect(fence()).rejects.toMatchObject(dialectRefusal);
     await target.owner.query("UPDATE public.subscriptions SET status='cancelled' WHERE id=$1", [f.ctx.scopeRef]);
     expect(await privacy.erase(actor, { subject, idempotencyKey: randomUUID() })).toMatchObject({ outcome: "ERASED" });
+    await expect(call(target.runtime, shipmentView, [shipment])).rejects.toMatchObject(legacyUnavailable);
+    await expect(call(target.runtime, omsRead, [order])).rejects.toMatchObject({ code: "55000", message: "fulfillment_contact_erased" });
     const erased = await exports(privacy, subject);
     expect(erased.destinations).toStrictEqual(scrubbed.destinations);
     expect(erased.parcels).toEqual({ ...scrubbed.parcels, data: [{ shipmentId: shipment, capturedAt, contact: {}, erasedAt: expect.any(String) }] });

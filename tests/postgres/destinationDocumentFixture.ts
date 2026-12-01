@@ -59,6 +59,10 @@ export async function snapshot(db: Db, ctx: Context, command: Record<string, unk
   return (await db.query<{ value: Issued }>("SELECT public.commerce_snapshot_destination_v2($1,$2,clock_timestamp()) AS value",
     [ctx, command])).rows[0]!.value;
 }
+export async function seedDestinationMarker(db: Db, order: string, issued: Issued) {
+  await db.query("INSERT INTO public.commerce_destination_v2_order_bindings(order_id,snapshot_ref,selection,service) VALUES($1,$2,$3,$4)",
+    [order, issued.binding.snapshotRef, issued.selection, testServicePin]);
+}
 export async function readSnapshot(db: Db, ctx: Context, binding: Binding, id = binding.snapshotRef, kind = "snapshot") {
   return (await db.query("SELECT public.commerce_read_destination_v2($1,$2,$3,$4) AS value", [ctx, kind, id, binding])).rows[0]!.value;
 }

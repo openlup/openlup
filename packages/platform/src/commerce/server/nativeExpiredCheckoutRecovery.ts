@@ -49,7 +49,11 @@ export function createPostgresExpiredCheckoutRuntime<Result>(lane:ExpiredRecover
   if(safety!=='safe'&&safety!=='paid')throw new ExpiredCheckoutRecoveryError(safety);
   const needsDestination=safety==='safe'&&current.status!=='paid';
   if(needsDestination&&(current.status!=='pending_payment'||current.subscription_cycle_id!==null))throw new ExpiredCheckoutRecoveryError('unavailable');
-  const document=needsDestination?await rpc(db,'commerce_read_destination',['text','uuid'],['order',input.source.orderId]):undefined;
+  const document=needsDestination?await rpc(db,'commerce_read_destination',['text','uuid'],['order',input.source.orderId]).catch((error: unknown) => {
+   if(error instanceof Error && 'code' in error && error.code==='22023' && error.message==='commerce_destination_unavailable'
+    && 'hint' in error && error.hint==='Use the authorized retained destination workflow.')throw new ExpiredCheckoutRecoveryError('unavailable');
+   throw error;
+  }):undefined;
   if(needsDestination&&(!document||document.destinationId!==input.source.shippingAddressId||document.clientId!==input.clientId))throw new ExpiredCheckoutRecoveryError('unavailable');
   // The order locks serialize with binding insertion. Fence paid outcomes and guarded effects.
   const eligible=(await db.query('SELECT public.commerce_expired_recovery_runtime_eligible($1::uuid,$2::uuid) AS eligible',[input.source.orderId,orderId])).rows[0]?.eligible;

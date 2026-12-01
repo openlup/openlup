@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createPostgresFulfillmentCommerceReadPort, createPostgresFulfillmentShipmentCommandPort, nativeFulfillmentCommerceResponseSchemas } from '@openlup/platform/fulfillment/native';
 import { createAdminCommerceFulfillmentOrderDetailHandler, createAdminCommerceFulfillmentOrdersListHandler } from '@openlup/platform/fulfillment';
 import { createBffResponder } from '@openlup/platform/bff';
@@ -10,6 +10,7 @@ import { evaluateCommerceFulfillmentEligibility } from '@openlup/platform/commer
 import { createPostgresMigrationRunner } from '../../server/adapters/postgres/migrationRunner.js';
 import { qualifiedPostgresStartupOptions } from '../../server/adapters/postgres/qualifiedInstall.js';
 import { closePostgres, runPostgresContainer, waitForPostgresTcpReady, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, type PostgresContainer } from '../helpers/postgresContainer.js';
+import { destinationContext, readSnapshot, seedDestinationMarker, snapshot } from './destinationDocumentFixture.js';
 describe.each(['default', 'Etc/GMT-9', 'Etc/GMT+5'])('shipment reads in %s', zone => {
 const zoneOptions = zone === 'default' ? '' : ` -c timezone=${zone}`;
 let container: PostgresContainer | undefined, owner: Pool, runtime: Pool;
@@ -105,6 +106,39 @@ it('filters status before paging and reports the unpaged shipment total', async 
   if (!('orders' in first) || !('orders' in next)) throw new Error('projection missing');
   expect([first.orders[0].id, next.orders[0].id]).toEqual([one.shipment, two.shipment]);
   expect(await port().listCommerceFulfillmentOrders({ page: 3, pageSize: 1, status: 'packed' })).toMatchObject({ totalCount: 2, orders: [] });
+});
+it('preflights the selected page before projection and fences both detail selectors with either reader', async () => {
+  const first = await fixture('cancelled'), marked = await fixture('cancelled');
+  await owner.query("UPDATE public.fulfillment_shipments SET updated_at='2030-01-01'::timestamptz + CASE WHEN id=$1 THEN interval '1 day' ELSE interval '0' END WHERE id IN ($1,$2)", [first.shipment, marked.shipment]);
+  await owner.query('DELETE FROM public.commerce_destination_bindings WHERE order_id=$1', [first.order]);
+  await owner.query('DELETE FROM public.commerce_destinations WHERE purchase_order_id=$1', [first.order]);
+  const read = vi.fn(async () => first.destination), orderMode = vi.fn(() => 'one_time' as const);
+  const query = vi.fn((sql: string, values?: unknown[]) => runtime.query(sql, values));
+  const base = { executor: { query }, policy: { evaluateCommerceFulfillmentEligibility }, orderMode };
+  const standard = createPostgresFulfillmentCommerceReadPort(base);
+  const injected = createPostgresFulfillmentCommerceReadPort({ ...base, destinations: { read } });
+  const page = { page: 1, pageSize: 2, status: 'cancelled' as const };
+  await expect(standard.listCommerceFulfillmentOrders(page)).rejects.toThrow('native_fulfillment_destination_unavailable');
+  await expect(injected.getCommerceFulfillmentOrderDetail({ orderId: first.order })).resolves.toMatchObject({ order: { id: first.shipment } });
+  await owner.query("UPDATE public.commerce_orders SET metadata='{}' WHERE id=$1", [first.order]);
+  await expect(injected.listCommerceFulfillmentOrders(page)).rejects.toThrow('native_fulfillment_line_snapshot_unavailable');
+  read.mockClear(); orderMode.mockClear();
+  const ctx = await destinationContext(owner, marked.client), issued = await snapshot(runtime, ctx);
+  await seedDestinationMarker(owner, marked.order, issued);
+  for (const candidate of [standard, injected]) {
+    for (const selector of [{ fulfillmentOrderId: marked.shipment }, { orderId: marked.order }]) {
+      await expect(candidate.getCommerceFulfillmentOrderDetail(selector)).rejects.toThrow('native_fulfillment_destination_unavailable');
+    }
+    query.mockClear();
+    await expect(candidate.listCommerceFulfillmentOrders(page)).rejects.toThrow('native_fulfillment_destination_unavailable');
+    expect(query).toHaveBeenCalledTimes(1);
+  }
+  await expect(injected.listCommerceFulfillmentOrders({ ...page, pageSize: 1 })).rejects.toThrow('native_fulfillment_line_snapshot_unavailable');
+  expect(read.mock.calls).toEqual([['shipment', first.shipment]]);
+  expect(orderMode).not.toHaveBeenCalled();
+  expect(await readSnapshot(runtime, ctx, issued.binding, marked.shipment, 'shipment')).toMatchObject({ binding: issued.binding });
+  await owner.query('DELETE FROM public.commerce_settlement_intents WHERE order_id=$1', [marked.order]);
+  await expect(injected.getCommerceFulfillmentOrderDetail({ orderId: marked.order })).rejects.toThrow('native_fulfillment_payment_intent_unavailable');
 });
 it('retains hold, unpaid, missing and elapsed reservation facts and names missing destination', async () => {
   const f = await fixture();

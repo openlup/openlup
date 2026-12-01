@@ -268,6 +268,21 @@ omits operation payloads. Your host owns retention and cleanup, including backup
 and transfer copies; these commands install no automatic TTL or purge. Replay
 preserves the original receipt.
 
+### Upgrade hosts using legacy destination reads or edits
+
+Apply the current native migration catalogue before serving these requests.
+For orders with a retained destination binding, use the authorized retained
+order or shipment workflow when legacy destination reads or registrations return
+`commerce_destination_unavailable` or `commerce_destination_registration_unavailable`,
+or when OMS and shipment projection return `fulfillment_contact_not_recorded`
+or `native_fulfillment_destination_unavailable`. Withhold erased contact on
+`fulfillment_contact_erased`.
+
+Run guarded legacy writes in READ COMMITTED. Pure reads keep the host's
+isolation level. A subscription shipping edit can still change future deliveries
+when the current parcel has retained evidence. Report the future-only result and
+replay its saved receipt for the same request.
+
 ## Bind replacement and customer alignment
 
 Install the complete catalogue through

@@ -10,6 +10,7 @@ import { fixture } from '../helpers/fulfillmentNative.js';
 import type { FulfillmentDispatchRequest } from '@openlup/platform/fulfillment/contracts';
 import { request, profile } from '../helpers/fulfillmentComposition.js';
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from '../helpers/postgresContainer.js';
+import { destinationContext, seedDestinationMarker, snapshot } from './destinationDocumentFixture.js';
 
 const address = { recipientName: 'Corrected recipient', contactEmail: 'corrected@example.test', contactPhone: '+0000002',
   line1: 'Corrected street 2', line2: 'Second line', city: 'Example', postalCode: '00002', country: 'zz' };
@@ -49,6 +50,19 @@ for (const generation of lifecycleProfiles) describe(`delivery contact correctio
     return createPostgresCommerceOmsPort(h.runtime).updateShippingAddress({ idempotencyKey: key, orderId: f.order, actorUserId: f.actor, address,
       expectedRevision: read.contact!.revision, expectedContactDigest: read.contactDigest!, metadata: { operatorNote: 'synthetic' } });
   }
+  it('maps marked contact correction and exact replay through the native OMS port', async () => {
+    const f = await subject(), before = await resolve(f.order), key = `correction-${randomUUID()}`;
+    await correct(f, key, before);
+    const ctx = await destinationContext(h.owner, f.client);
+    await seedDestinationMarker(h.owner, f.order, await snapshot(h.runtime, ctx));
+    const rows = await raw(f.order);
+    for (const request of [key, `correction-${randomUUID()}`]) {
+      await expect(correct(f, request, before)).rejects.toMatchObject({
+        details: { code: '22023', reason: 'fulfillment_contact_not_recorded' },
+      });
+    }
+    expect(await raw(f.order)).toEqual(rows);
+  });
   it('separates the recorded baseline, parcel provenance, exact PG digest, one increment and retained replay', async () => {
     const f = await subject(), key = `correct-${randomUUID()}`, before = await resolve(f.order), rows = await raw(f.order);
     expect(before).toMatchObject({ scope: 'parcel', baseline, contact: baseline });

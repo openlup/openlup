@@ -46,7 +46,7 @@ export function createPostgresFulfillmentCommerceReadPort(input: {
     return { destinationId: value.destinationId, clientId: value.clientId, address: value.address };
   } };
   async function project(shipment: Row) {
-    const [facts] = await rows(`SELECT to_jsonb(o) AS order_context,
+    const factsSql = `SELECT to_jsonb(o) AS order_context,
       (SELECT to_jsonb(i) FROM public.commerce_settlement_intents i WHERE i.order_id=o.id) AS payment,
       (SELECT to_jsonb(c) FROM public.subscription_cycles c WHERE c.id=o.subscription_cycle_id) AS cycle,
       (SELECT count(*) FROM public.commerce_order_holds h WHERE h.order_id=o.id AND h.status='active') AS holds,
@@ -60,10 +60,16 @@ export function createPostgresFulfillmentCommerceReadPort(input: {
       (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.created_at DESC)
         FROM public.fulfillment_inventory_reservations r WHERE r.purchase_order_id=o.id
           OR (r.renewal_operation_id=o.renewal_operation_id AND r.operation_fingerprint=o.renewal_operation_fingerprint)) AS reservations
-      FROM public.commerce_orders o WHERE o.id=$1::uuid`, [shipment.order_id, shipment.id]);
+      FROM public.commerce_orders o WHERE o.id=$1::uuid`;
+    const [facts] = await rows(shipment.destination_v2 === undefined
+      ? `WITH facts AS MATERIALIZED (${factsSql})
+        SELECT facts.*, CASE WHEN payment->>'id' IS NOT NULL
+          THEN public.fulfillment_order_has_destination_v2($2::uuid,$1::uuid) END AS destination_v2 FROM facts`
+      : factsSql, [shipment.order_id, shipment.id]);
     if (!facts) return limit('order_unavailable');
     const order = record(facts.order_context), payment = record(facts.payment), tracking = record(facts.tracking);
     if (!payment.id) return limit('payment_intent_unavailable');
+    if (shipment.destination_v2 === true || facts.destination_v2 === true) return limit('destination_unavailable');
     let destination: Awaited<ReturnType<DestinationReader['read']>>;
     try { destination = await destinations.read('shipment', String(shipment.id)); }
     catch (error) {
@@ -132,9 +138,12 @@ export function createPostgresFulfillmentCommerceReadPort(input: {
       const [result] = await rows(`WITH selected AS (SELECT * FROM public.fulfillment_shipments WHERE ($1::text IS NULL OR status=$1))
         SELECT (SELECT count(*) FROM selected) AS total,
         (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.updated_at DESC) FROM
-          (SELECT * FROM selected ORDER BY updated_at DESC LIMIT $2 OFFSET $3) s) AS shipments`, [status ?? null, pageSize, (page - 1) * pageSize]);
+          (SELECT page.*, public.fulfillment_order_has_destination_v2(page.id,page.order_id) AS destination_v2
+            FROM (SELECT * FROM selected ORDER BY updated_at DESC LIMIT $2 OFFSET $3) page) s) AS shipments`, [status ?? null, pageSize, (page - 1) * pageSize]);
+      const shipments = array(result.shipments);
+      if (shipments.some(shipment => shipment.destination_v2 === true)) return limit('destination_unavailable');
       const orders = [];
-      for (const shipment of array(result.shipments)) orders.push((await project(shipment)).order);
+      for (const shipment of shipments) orders.push((await project(shipment)).order);
       return { contractVersion: COMMERCE_FULFILLMENT_CONTRACT_VERSION, orders, totalCount: Number(result.total), page, pageSize };
     },
     async getCommerceFulfillmentOrderDetail(request) {

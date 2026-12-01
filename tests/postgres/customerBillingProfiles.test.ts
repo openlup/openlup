@@ -10,6 +10,7 @@ import {createAccountMutationsTemplate,installAccountMutations,type AccountMutat
 import {captureConnectedNativeStore} from '../../server/adapters/postgres/connectedStoreCapture.js';
 import {restoreConnectedNativeStore} from '../../server/adapters/postgres/connectedStoreRestore.js';
 import {postgresSetupTimeoutMs,postgresTeardownTimeoutMs} from '../helpers/postgresContainer.js';
+import {destinationContext,seedDestinationMarker,snapshot} from './destinationDocumentFixture.js';
 const at='2026-11-11T00:00:00.000Z';
 const tax={normalizeTaxId:(s:string)=>s.replace(/\D/g,''),isValidTaxId:(s:string)=>/^\d{10}$/.test(s)&&[6,5,7,2,3,4,5,6,7].reduce((a,w,i)=>a+w*Number(s[i]),0)%11===Number(s[9])};
 const input={idempotencyKey:'billing-request-a',fullName:'Original Buyer',email:'BUYER@example.invalid',companyName:null,taxId:null,companyVerificationLevel:'registry_verified' as const,companyIdentitySource:'registry-a',companyIdentityEvidenceHash:'sha256:synthetic',isDefault:true};
@@ -105,6 +106,33 @@ for(const profile of ['legacy','bootstrap','separate','admin-managed','admin-ope
    await f.port.upsertBillingProfile(f.principal,{...input,profileId:buyer!.ordererProfileId!,fullName:'Changed after sweep'});
    await collectInvoiceDuties({store,limit:100});
    expect((await db.owner.query('SELECT to_jsonb(s) AS row,s.xmin::text FROM public.invoicing_buyer_snapshots s WHERE duty_id=$1',[duty])).rows).toEqual(frozen);
+  }
+ });
+ it('fences fresh paid and handoff capture through both owners while preserving exact duty replay',async()=>{
+  const f=await subject(db),ctx=await destinationContext(db.owner,f.client),issued=await snapshot(db.runtime,ctx);
+  const billing=createPostgresBillingInvoiceStore(db.runtime);
+  const invoiceCapture=async(v:ReturnType<typeof captureInput>)=>(await db.runtime.query('SELECT public.invoicing_capture_duty($1,$2,$3,$4,$5,$6) AS value',
+   [v.requestKey,v.sourceKind,v.sourceId,v.orderId,v.evidence,v.occurredAt])).rows[0].value;
+  for(const captureDuty of [invoiceCapture,billing.captureDuty]){
+   for(const kind of ['paid','handoff'] as const){
+    const prior=await purchase(db,f.client),fresh=await purchase(db,f.client);
+    const input=captureInput(prior,kind),refused=captureInput(fresh,kind);
+    const captured=await captureDuty(input);
+    expect(captured).toMatchObject({dutyId:expect.any(String),status:'owed'});
+    const effects=async()=>(await db.owner.query(`SELECT
+     (SELECT array_agg(to_jsonb(d)::text ORDER BY d.id) FROM public.invoicing_duties d WHERE order_id IN ($1,$2)) AS duties,
+     (SELECT array_agg(to_jsonb(r)::text ORDER BY r.receipt_key) FROM public.invoicing_effect_receipts r JOIN public.invoicing_duties d ON d.id=r.duty_id WHERE d.order_id IN ($1,$2)) AS receipts,
+     (SELECT array_agg(to_jsonb(b)::text ORDER BY b.duty_id) FROM public.invoicing_buyer_snapshots b JOIN public.invoicing_duties d ON d.id=b.duty_id WHERE d.order_id IN ($1,$2)) AS buyers,
+     (SELECT array_agg(to_jsonb(b)::text ORDER BY shipment_id) FROM public.commerce_destination_bindings b WHERE shipment_id IN ($3,$4)) AS bindings`,
+    [prior.order,fresh.order,prior.shipment,fresh.shipment])).rows;
+    await seedDestinationMarker(db.owner,prior.order,issued);
+    await seedDestinationMarker(db.owner,fresh.order,issued);
+    const before=await effects();
+    expect(before[0].buyers).toHaveLength(1);
+    expect(await captureDuty(input)).toEqual(captured);
+    await expect(captureDuty(refused)).rejects.toMatchObject({code:'22023',message:'commerce_destination_unavailable',hint:'Use the authorized retained destination workflow.'});
+    expect(await effects()).toEqual(before);
+   }
   }
  });
  it('never backfills an existing owed duty without facts when capture is replayed',async()=>{

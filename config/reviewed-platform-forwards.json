@@ -10688,6 +10688,45 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "legacy-destination-fences",
+        "path": "db/platform/migrations/20261129160025_legacy_destination_fences.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.commerce_oms_resolve_delivery_contact_v1(uuid)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "332b9a240608832b9bf1e894e2166a413403cc36470858a5010234d98f806b0b"
+          },
+          {
+            "signature": "public.commerce_oms_update_shipping_address(text,uuid,jsonb,uuid,jsonb)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "d3ddf50d72dbbe1a30be83a8c2e77726bfd00263e3efe7f70141684403e40e19"
+          },
+          {
+            "signature": "public.commerce_view_shipment_destination(uuid)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "c2611a10d7a48d8057cd8251c5b2772a4eb60b94186419aa970177377a8128eb"
+          },
+          {
+            "signature": "public.commerce_read_destination(text,uuid)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "e5ec5dbb7c4bcc3c35dc4181df4ad86227747134a432e8d3a474369275a29420"
+          },
+          {
+            "signature": "public.commerce_register_order_destination(text,uuid,jsonb,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "a78694eafb85cd8e43a2dbf8379ae303a7f744187cba7bd290785251514efa18"
+          },
+          {
+            "signature": "public.subscription_change_shipping_destination(uuid,uuid,text,uuid,jsonb,integer,timestamptz)",
+            "searchPath": "pg_catalog, pg_temp",
+            "beforeSha256": "a177c3a1503b44d07c8428a56437bc7ea3e5ab3c7fa834d64183967477af3e43"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": []
       }
     ]
   },
@@ -15781,6 +15820,42 @@
           "signature": "public.subscription_destination_v2_read(jsonb,uuid,jsonb,uuid,jsonb,boolean)",
           "beforeSha256": "d379bfca104a12e4612b842df79ddd66f094934c5ebcdee7773bc123d371ee1e",
           "afterSha256": "6ab274d1c02d8c7e2da9646f04779446cee0c946108ced015da989dd90d1dd90"
+        }
+      ]
+    },
+    {
+      "path": "db/platform/migrations/20261129160025_legacy_destination_fences.sql",
+      "sha256": "4fcf183e117e6bb0523b7f7848a797339888eb034a299bc636f8dd990a63e9c7",
+      "functions": [
+        {
+          "signature": "public.commerce_oms_resolve_delivery_contact_v1(uuid)",
+          "beforeSha256": "332b9a240608832b9bf1e894e2166a413403cc36470858a5010234d98f806b0b",
+          "afterSha256": "54efc7297ef0dfd3474d7a92657e88dcc337263957e6d1492d72175ca30c60c9"
+        },
+        {
+          "signature": "public.commerce_oms_update_shipping_address(text,uuid,jsonb,uuid,jsonb)",
+          "beforeSha256": "d3ddf50d72dbbe1a30be83a8c2e77726bfd00263e3efe7f70141684403e40e19",
+          "afterSha256": "87a00c389b71ebd6b13d7934e4fcbcf7230a7fc686c8a0a5b20c9c0326d5919b"
+        },
+        {
+          "signature": "public.commerce_view_shipment_destination(uuid)",
+          "beforeSha256": "c2611a10d7a48d8057cd8251c5b2772a4eb60b94186419aa970177377a8128eb",
+          "afterSha256": "674ed659765864bb9f839d7588025610a4f1ed66102b0958ffb445a25ae1646b"
+        },
+        {
+          "signature": "public.commerce_read_destination(text,uuid)",
+          "beforeSha256": "e5ec5dbb7c4bcc3c35dc4181df4ad86227747134a432e8d3a474369275a29420",
+          "afterSha256": "9c388e89a12ff4994095a1a5d4a9cd7ba37b60da3d267678212e939071047690"
+        },
+        {
+          "signature": "public.commerce_register_order_destination(text,uuid,jsonb,timestamptz)",
+          "beforeSha256": "a78694eafb85cd8e43a2dbf8379ae303a7f744187cba7bd290785251514efa18",
+          "afterSha256": "5240907f4d0ee1813ffecb926744bfd4433e1631f0ebe9d6913d6131b46dfd03"
+        },
+        {
+          "signature": "public.subscription_change_shipping_destination(uuid,uuid,text,uuid,jsonb,integer,timestamptz)",
+          "beforeSha256": "a177c3a1503b44d07c8428a56437bc7ea3e5ab3c7fa834d64183967477af3e43",
+          "afterSha256": "40cdd7b1925f8af060d9d6771f3469464a83c7af4c1bcb5586f6f7ca3b6b2159"
         }
       ]
     }

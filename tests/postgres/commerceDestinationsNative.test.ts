@@ -11,6 +11,7 @@ import { createPostgresDeliveryAlignmentPort } from "@openlup/platform/fulfillme
 import { createPostgresOperatorAuthority, createOperatorRecovery, operatorAuthorityCapabilities } from "@openlup/platform/account-support";
 import { createM12OperatorSubscriptionActionRoute } from "../../server/runtime/public-reference/m12AccountSupportBinding.js";
 import { AT, later, call, alignmentInvariant, renewal, prepareOriginal } from "./subscriptionNativeFixture.js";
+import { destinationContext, seedDestinationMarker, snapshot } from "./destinationDocumentFixture.js";
 import { closePostgres, runPostgresContainer, waitForPostgresTcpReady, postgresSetupTimeoutMs, postgresTeardownTimeoutMs, type PostgresContainer } from "../helpers/postgresContainer.js";
 
 let container: PostgresContainer | undefined, owner: Pool, runtime: Pool;
@@ -337,6 +338,64 @@ it("invalidates an unowned stale dispatch candidate without changing provider se
  const context = (await runtime.query("SELECT * FROM public.fulfillment_dispatch_contexts WHERE shipment_id=$1", [f.shipment])).rows[0];
  expect(context).toMatchObject({ provider_ref: "warehouse-a", withheld: false, contact_revision: { source: `commerce-destination:${changed.futureDestinationId}` } });
  expect(await call(runtime, "fulfillment_dispatch_claim", [`candidate-${randomUUID()}`, f.shipment, f.order, "parcel", "shadow", { providerRef: "warehouse-a", contactRevision: oldRevision, commandFingerprint: "a".repeat(64) }])).toMatchObject({ kind: "refused", refusal: { reason: "contact_stale" } });
+});
+
+it.each(["support", "customer", "shipment read"] as const)("keeps a concurrently marked parcel intact during a %s operation", async actor => {
+ const f = await fixture(true), ctx = await destinationContext(owner, f.client), issued = await snapshot(runtime, ctx);
+ const mark = await owner.connect(), writer = await runtime.connect(), key = `marked-edit-${randomUUID()}`;
+ const invoke = (db: Pool | PoolClient) => actor === "shipment read" ? call(db, "commerce_read_destination", ["shipment", f.shipment])
+  : actor === "support" ? change(f, key, "Future", 1, db)
+  : call(db, "subscription_change_shipping_destination", [ctx.owner.principalRef, f.client, key, f.subscription, { newAddress: address("Future") }, 1, AT]);
+ await owner.query("INSERT INTO public.fulfillment_dispatch_contexts(shipment_id,contact_revision,provider_ref) VALUES($1,$2,'fixture')",
+  [f.shipment, { schemaVersion: 1, source: "fixture", revision: 1 }]);
+ const parcel = async () => (await owner.query(`SELECT
+   (SELECT array_agg(to_jsonb(b) ORDER BY destination_id) FROM public.commerce_destination_bindings b WHERE order_id=$1 OR shipment_id=$2) AS bindings,
+   (SELECT to_jsonb(c) FROM public.fulfillment_dispatch_contexts c WHERE shipment_id=$2) AS dispatch`, [f.order, f.shipment])).rows;
+ let edit: ReturnType<typeof invoke> | undefined;
+ try {
+  const before = await parcel();
+  const [[{ pid: blocker }], [{ pid }]] = await Promise.all([mark, writer].map(async db => (await db.query("SELECT pg_backend_pid() AS pid")).rows));
+  await mark.query("BEGIN");
+  await seedDestinationMarker(mark, f.order, issued);
+  await writer.query("SET statement_timeout='5s'");
+  edit = invoke(writer);
+  void edit.catch(() => undefined);
+  await expect.poll(async () => (await owner.query("SELECT $2::int=ANY(pg_blocking_pids($1)) AS blocked", [pid, blocker])).rows[0].blocked,
+    { timeout: 3000 }).toBe(true);
+  await mark.query("COMMIT");
+  if (actor === "shipment read") {
+   await expect(edit).rejects.toMatchObject({ code: "22023", message: "commerce_destination_unavailable",
+    hint: "Use the authorized retained destination workflow." });
+   expect(await parcel()).toEqual(before);
+   return;
+  }
+  const result = await edit;
+  expect(result).toMatchObject({ outcome: "applied_from_next_parcel", appliesFrom: "next_parcel",
+   currentParcel: { outcome: "skipped", reason: "retained_destination", destinationId: null } });
+  expect(await invoke(runtime)).toEqual({ ...result, replayed: true });
+  expect(await parcel()).toEqual(before);
+  expect(await port().read("subscription", f.subscription)).toMatchObject({ destinationId: result.futureDestinationId, address: { recipientName: "Future" } });
+ } finally {
+  await mark.query("ROLLBACK"); await edit?.catch(() => undefined); await writer.query("RESET statement_timeout");
+  mark.release(); writer.release();
+ }
+});
+
+it("refuses legacy binding writes in a higher-isolation transaction before changing rows", async () => {
+ const f = await fixture(), db = await runtime.connect(), before = await counts(f);
+ try {
+  await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ; SAVEPOINT legacy");
+  expect(await call(db, "commerce_read_destination", ["order", f.order])).toEqual(f.original);
+  for (const write of [
+   () => call(db, "commerce_read_destination", ["shipment", f.shipment]),
+   () => change(f, randomUUID(), "Blocked", 1, db),
+   () => call(db, "commerce_register_order_destination", [randomUUID(), f.order, address(), AT]),
+  ]) {
+   await expect(write()).rejects.toMatchObject({ code: "22023", message: "destination_isolation_unsupported" });
+   await db.query("ROLLBACK TO legacy");
+  }
+  expect(await counts(f)).toEqual(before);
+ } finally { await db.query("ROLLBACK"); db.release(); }
 });
 
 it("preserves next-cycle ownership before a frozen native renewal has materialized its cycle", async () => {
