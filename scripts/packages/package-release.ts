@@ -242,9 +242,10 @@ async function checkPackageRelease(root: string, input: PackageRelease, token?: 
   assertVersionUnpublished(input.name, input.version, await readPackument(input.name, fetcher));
 }
 
-/** Every guide "Requires starter" line holds for the starter released at `version` from the target. */
+/** Every guide "Requires starter" line holds for the starter released at `version` from the target; the release App's core tags are the published starters. */
 export function assertRequiredStarterLines(root: string, version: string): void {
-  const violations = requiredStarterReleaseViolations(root, version);
+  const published = appReleaseTags(root, "packages/core", "openlup-core-v*").map(({ version: tagged }) => tagged);
+  const violations = requiredStarterReleaseViolations(root, version, published);
   if (violations.length) throw new Error(`required-starter lines refuse release ${version}:\n${violations.join("\n")}`);
 }
 
