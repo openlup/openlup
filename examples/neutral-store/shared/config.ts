@@ -12,7 +12,7 @@ import type { SellableCatalogItem } from '@openlup/platform/catalog/contracts';
 import { assertEditorConfig, type SubscriptionEditorConfig } from './subscription-edit.ts';
 
 import { assertSubscriptionOffer, type SubscriptionOffers } from './subscription-offer.ts';
-import { assertLocaleMarket, type Localized, type LocaleMarket } from './locales.ts';
+import { assertLocaleMarket, type Locale, type Localized, type LocaleMarket } from './locales.ts';
 import { assertStarterCopy } from './locale-copy.ts';
 import { configuredSeedPhysical, type SeedPhysical } from './seed-physical.ts';
 export type { Locale, Localized } from './locales.ts';
@@ -31,6 +31,50 @@ export interface Product extends SellableCatalogItem {
   media: string;
   mediaAlt: Localized;
   contents: string;
+  /** Optional consumer hazard warning (for example Proposition 65 notice) rendered on PDP, checkout, and paid mail. */
+  prop65Warning?: string | Localized;
+}
+
+export interface StarterExclusiveTaxConfig {
+  installationRef: string;
+  accountRef: string;
+  mode: 'test' | 'live';
+  channelKey: string;
+  providerKey: string;
+  paymentAccountRef: string;
+  market: string;
+  shipFromRef: string;
+  policyRevision: string;
+  classMapRevision: string;
+  defaultTaxClassKey: string;
+  shippingTaxClassKey: string;
+  carrierRef: string;
+  serviceRef: string;
+  registeredSubdivisions: readonly string[];
+  origin: {
+    line1: string;
+    line2?: string;
+    city: string;
+    postalCode: string;
+    countryCode: string;
+    subdivisionCode: string;
+  };
+}
+
+export function resolveProp65Warning(
+  product: { prop65Warning?: string | Localized; attributes?: Record<string, unknown> } | undefined,
+  locale: Locale,
+): string | null {
+  if (!product) return null;
+  const configured = product.prop65Warning;
+  if (typeof configured === 'string' && configured.trim()) return configured.trim();
+  if (configured && typeof configured === 'object') {
+    const localized = configured[locale] ?? Object.values(configured)[0];
+    if (typeof localized === 'string' && localized.trim()) return localized.trim();
+  }
+  const attr = product.attributes?.prop65Warning;
+  if (typeof attr === 'string' && attr.trim()) return attr.trim();
+  return null;
 }
 
 /** Application-owned data, shared without translation between browser and host. */
@@ -98,6 +142,8 @@ export interface StoreConfig {
     reservationMinutes: number;
     stock: { quantities: Record<string, number>; collectedAt: string; staleAfter: string; providerRef: string; syncRunId: string };
     tax: { vatRateBps: number; legalBasis: string; category: string };
+    taxBasis?: 'tax_inclusive' | 'tax_exclusive';
+    taxExclusive?: StarterExclusiveTaxConfig;
     sandbox: { dunningTemplateSlug: string; recoveryTemplateSlug: string; recoveryUrlPath: string };
   };
   documents: { sandbox: { enabled: boolean; providerRef: string } };

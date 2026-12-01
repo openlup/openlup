@@ -211,7 +211,7 @@ function validFacts(facts: InvoiceFacts): boolean {
     && facts.chargedTotalGrossMinor === facts.totalGrossMinor;
 }
 
-// Local-only constructor; effective delivery is a separate position. Zero tax is not a fiscal projection.
+// Local-only constructor; effective delivery and exclusive sales tax are separate positions. Zero tax is not a fiscal projection.
 const LOCAL_DOCUMENT_SQL = `
   WITH shipping AS (
     SELECT COALESCE(sum(CASE WHEN kind='shipping_charge' THEN amount_minor
@@ -220,6 +220,7 @@ const LOCAL_DOCUMENT_SQL = `
   ), snapshot AS (
     SELECT
       order_row.total_amount_minor,
+      COALESCE(order_row.tax_minor, 0) AS tax_minor,
       COALESCE(
         jsonb_agg(
           jsonb_build_object(
@@ -235,12 +236,15 @@ const LOCAL_DOCUMENT_SQL = `
     FROM public.commerce_orders order_row
     LEFT JOIN public.commerce_order_items item ON item.order_id = order_row.id
     WHERE order_row.id = $2::uuid
-    GROUP BY order_row.id, order_row.total_amount_minor
+    GROUP BY order_row.id, order_row.total_amount_minor, order_row.tax_minor
   )
   SELECT public.accounting_document_request_from_paid_order(
     $1, $2::uuid, snapshot.positions || CASE WHEN shipping.amount>0 THEN
       jsonb_build_array(jsonb_build_object('description','delivery','quantity',1,
         'unitGrossMinor',shipping.amount,'totalGrossMinor',shipping.amount,'taxRateBps',0))
+      ELSE '[]'::jsonb END || CASE WHEN snapshot.tax_minor>0 THEN
+      jsonb_build_array(jsonb_build_object('description','sales tax','quantity',1,
+        'unitGrossMinor',snapshot.tax_minor,'totalGrossMinor',snapshot.tax_minor,'taxRateBps',0))
       ELSE '[]'::jsonb END, snapshot.total_amount_minor,
     jsonb_build_object('providerKind', $3::text)
   ) AS response

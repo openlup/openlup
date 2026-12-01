@@ -43,6 +43,8 @@ export interface OfferQuote {
   discountMinor: number;
   modeDiscountMinor: number;
   shippingMinor: number;
+  taxMinor?: number;
+  taxIncluded?: boolean;
   totalMinor: number;
   currency: string;
   mode: PurchaseMode;

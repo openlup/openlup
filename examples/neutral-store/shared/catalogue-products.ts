@@ -23,7 +23,8 @@ export function readStarterProducts(page: PublishedCatalogOfferPage, config: Sto
       if (!copy) { exclusions.push({ code: 'starter_catalogue_presentation_invalid', subject: sku }); continue; }
       if (!sell.oneTime) { exclusions.push({ code: 'starter_catalogue_one_time_required', subject: sku }); continue; }
       if (!oneTime) { exclusions.push({ code: 'starter_catalogue_price_missing', subject: sku }); continue; }
-      if (oneTime.amountBasis !== 'tax_inclusive' || oneTime.currency !== config.market.currency || !positiveInt32(oneTime.amountMinor)) {
+      const expectedBasis = config.purchase.taxBasis ?? 'tax_inclusive';
+      if (oneTime.amountBasis !== expectedBasis || oneTime.currency !== config.market.currency || !positiveInt32(oneTime.amountMinor)) {
         exclusions.push({ code: 'starter_catalogue_price_basis_unsupported', subject: sku }); continue;
       }
       if (!positiveInt32(minQuantity)) continue;

@@ -267,6 +267,9 @@ export function allowedPaymentAdapterWords(path, contents, category = "ui-13") {
     path === `packages/platform/${snapshot}` || trees.some((tree) => path.startsWith(tree)))) return [...contents.matchAll(word)].length;
   if (category === "ui-13") {
     const starterWords = {
+      "examples/neutral-store/browser/us-exclusive-tax.spec.ts": [
+        `import { createStripeTaxAdapter } from '@openlup/platform/tax/${name}';`,
+      ],
       "examples/neutral-store/host/provider-transport.ts": [
         `import type ProviderSdk from '${name}';`,
         `  const { default: Sdk } = await import('${name}');`,

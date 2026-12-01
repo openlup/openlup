@@ -1,8 +1,16 @@
+import { randomUUID } from 'node:crypto';
 import { composeSandboxRecoveryPayments, composeExpiredRecovery } from './checkout-recovery.ts';
+import { createPrivateCapture } from './private-capture.ts';
 import { readPostgresCustomerAccountClient, createPostgresCustomerAccountMutationPort, createCustomerAccountMutationSchemas, createAccountEventPrivacyContributor } from '@openlup/platform/account-support';
 import { createPersonalDataContributorRegistry, createCustomerBillingPrivacyContributor, createCustomerSavedAddressPrivacyContributor,
   createCustomerPreferencePrivacyContributor, createFulfillmentParcelContactPrivacyContributor,
-  createDestinationReceiptPrivacyContributor, createDestinationDocumentPrivacyContributor, type PersonalDataContributor } from '@openlup/platform/identity';
+  createDestinationReceiptPrivacyContributor, createDestinationDocumentPrivacyContributor,
+  createIdentityPersonalDataContributor, createPostgresPrivacyStore, createTaxCalculationPrivacyContributor,
+  PrivacyRefusal, type IdentityPrivacyPolicy, type PersonalDataContributor } from '@openlup/platform/identity';
+import type { PersonalDataObligation } from '@openlup/platform/identity/contracts';
+import { createEcommerceEventPrivacyContributor } from '@openlup/platform/communications';
+import { destinationV2Capabilities } from '@openlup/platform/commerce/server/destinations';
+import type { TaxCalculationPortV1 } from '@openlup/platform/tax';
 import type { PgQueryExecutor } from '@openlup/platform/data';
 import { customerAccountPolicy } from '../owned/acquisition-policy.ts';
 import type { SubscriptionCommand } from '@openlup/platform/subscriptions/contracts';
@@ -48,21 +56,79 @@ const success = (value: unknown) => ({ ok: true as const, value });
 const uuid = (value: unknown): value is string => typeof value === 'string'
   && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 
-/** Native data owners are registered even without a browser privacy workflow.
- * Missing identity/subscription owners and unresolved event retention remain explicit. */
+const starterIdentityPrivacyPolicy: IdentityPrivacyPolicy = {
+  retainedContactFields: Object.fromEntries(['lifecycle_stage', 'acquisition_source'].map(field => [field, {
+    owner: 'clients', resource: `clients.${field}`, disposition: 'retain' as const,
+    reasonCode: 'CONTACT_LIFECYCLE_RETENTION', remote: false,
+  }])),
+};
+
+const starterSubscriptionObligations: PersonalDataObligation[] = [
+  { owner: 'subscriptions', resource: 'subscriptions.lifecycle', disposition: 'retain', reasonCode: 'IDENTITY_ONLY_ERASURE', remote: false },
+  ...['consent', 'invoices', 'orders', 'marketing'].map(owner => ({
+    owner, resource: `${owner}.personal-data`, disposition: 'retain' as const, reasonCode: 'OWNER_PATH_REQUIRED', remote: true,
+  })),
+];
+
+function createStarterSubscriptionsPrivacyContributor(): PersonalDataContributor<PgQueryExecutor> {
+  return {
+    id: 'subscriptions',
+    version: 'subscriptions.privacy-veto.v1',
+    ownedResources: ['subscriptions.lifecycle'],
+    async prepareErasure(db) { await db.query('LOCK TABLE public.subscriptions IN SHARE MODE'); },
+    async export(db, subject) {
+      const rows = subject.contactId
+        ? (await db.query('SELECT id, status FROM public.subscriptions WHERE client_id = $1 ORDER BY id', [subject.contactId])).rows : [];
+      return {
+        contributorId: 'subscriptions',
+        version: 'subscriptions.privacy-veto.v1',
+        data: rows.map(row => ({ id: String(row.id), status: String(row.status) })),
+        coverage: { complete: false, included: ['subscription IDs and statuses'], unavailable: ['full subscription export', 'processor obligations'] },
+        obligations: starterSubscriptionObligations,
+      };
+    },
+    async assessErasure(db, subject) {
+      if (subject.contactId) {
+        const rows = (await db.query('SELECT id, status FROM public.subscriptions WHERE client_id = $1 ORDER BY id', [subject.contactId])).rows;
+        if (rows.some(row => row.status === 'active')) throw new PrivacyRefusal('PRIVACY_ACTIVE_SUBSCRIPTION');
+        if (rows.some(row => row.status === 'paused')) throw new PrivacyRefusal('PRIVACY_RESUMABLE_SUBSCRIPTION');
+        if (rows.some(row => row.status !== 'cancelled')) throw new PrivacyRefusal('PRIVACY_ASSESSMENT_UNAVAILABLE');
+      }
+      return { obligations: starterSubscriptionObligations };
+    },
+    async eraseOrRetain(_db, _subject, assessment) {
+      return { contributorId: 'subscriptions', version: 'subscriptions.privacy-veto.v1', obligations: assessment.obligations };
+    },
+  };
+}
+
+/** Native data owners are registered including identity, subscriptions, destination v2, and tax calculations. */
 export function createStarterPersonalDataRegistry(additional: readonly PersonalDataContributor<PgQueryExecutor>[] = []) {
-  return createPersonalDataContributorRegistry<PgQueryExecutor>([...additional, createCustomerBillingPrivacyContributor(),
-    createCustomerSavedAddressPrivacyContributor(), createCustomerPreferencePrivacyContributor(), createFulfillmentParcelContactPrivacyContributor(),
-    createDestinationReceiptPrivacyContributor(), createDestinationDocumentPrivacyContributor(),
-    createAccountEventPrivacyContributor({ read: null, assess: null })], { requiredContributorIds: [
-      'identity','subscriptions','account-support','fulfillment-parcel-contacts','customer-billing','customer-saved-addresses','customer-preferences',
-      'destination-receipts','destination-documents',
-    ] });
+  return createPersonalDataContributorRegistry<PgQueryExecutor>([
+    ...additional,
+    createIdentityPersonalDataContributor(createPostgresPrivacyStore(), starterIdentityPrivacyPolicy, randomUUID),
+    createStarterSubscriptionsPrivacyContributor(),
+    createCustomerBillingPrivacyContributor(),
+    createCustomerSavedAddressPrivacyContributor(),
+    createCustomerPreferencePrivacyContributor(),
+    createFulfillmentParcelContactPrivacyContributor(),
+    createDestinationReceiptPrivacyContributor(),
+    createDestinationDocumentPrivacyContributor(),
+    createTaxCalculationPrivacyContributor(),
+    createEcommerceEventPrivacyContributor(),
+    createAccountEventPrivacyContributor({ read: null, assess: null }),
+  ], {
+    requiredContributorIds: [
+      'identity', 'subscriptions', 'account-support', 'fulfillment-parcel-contacts', 'customer-billing',
+      'customer-saved-addresses', 'customer-preferences', 'destination-receipts', 'destination-documents',
+      'tax-calculations', 'communication-events',
+    ],
+  });
 }
 
 /** Local demonstration only. Publication uses a private credential on the same database. */
 export async function composeNativeBindings(connectionString: string, origin: OriginPolicy, config: StoreConfig, quoteAcceptanceKeyring?: PromotionAcceptanceKeyring,
-  publicationPassword?: string, options?: { readinessJobs?: boolean; requesterKey?: (request: IncomingMessage) => string | undefined }): Promise<ApplicationBindings> {
+  publicationPassword?: string, options?: { readinessJobs?: boolean; requesterKey?: (request: IncomingMessage) => string | undefined; taxAdapter?: TaxCalculationPortV1; captureDirectory?: string }): Promise<ApplicationBindings> {
   const requesterKey = options?.requesterKey === undefined ? requesterKeyFor : checkedRequesterKey(options.requesterKey);
   const readinessPrincipal = options?.readinessJobs === true && isRecord(config) ? catalogueWatchdogPrincipalId(config) : undefined;
   if (!isRecord(config) || !isRecord(config.inventory) || !isRecord(config.inventory.renewalProtection) || !isRecord(config.checkoutRecoveryReminders)) {
@@ -132,10 +198,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const operators = createPostgresOperatorIdentityStore({ connectionString });
   const oms = createPostgresCommerceOmsControlPlane(pool);
   // Private captured mailbox; never an HTTP route, response payload or log.
+  const configuredCaptureDirectory = options?.captureDirectory?.trim();
+  const captureDirectory = resolve(configuredCaptureDirectory || '.context/captured-messages');
+  const privateCapture = configuredCaptureDirectory ? createPrivateCapture(captureDirectory) : undefined;
   const captured = createCapturedCustomerChallengeDelivery(async message => {
-    const directory = resolve('.context/captured-messages');
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    await appendFile(resolve(directory, 'identity.jsonl'), JSON.stringify(message) + '\n', { mode: 0o600 });
+    await mkdir(captureDirectory, { recursive: true, mode: 0o700 });
+    await appendFile(resolve(captureDirectory, 'identity.jsonl'), JSON.stringify(message) + '\n', { mode: 0o600 });
   });
   const resolved = resolveCustomerSessionBinding({ PLATFORM_BUNDLE: 'node-postgres', DATABASE_URL: connectionString },
     { issuer: sessions.issuer('customer'), delivery: captured });
@@ -161,15 +229,30 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     deliver: async (input: Parameters<ReturnType<typeof createCheckoutRecoveryDelivery>>[0]) => {
       const admittedOrigin = input.context.actor.requestOrigin;
       if (!admittedOrigin) throw new Error('starter_recovery_origin_required');
-      await createCheckoutRecoveryDelivery(admittedOrigin)(input);
+      const deliver = privateCapture
+        ? createCheckoutRecoveryDelivery(admittedOrigin, async message => {
+            const key = `checkout-recovery:${message.orderRef.toLowerCase()}`;
+            await privateCapture.writeOnce(key, { ...message });
+            const committed = await privateCapture.read(key);
+            if (!committed) throw new Error('starter_private_capture_unavailable');
+          })
+        : createCheckoutRecoveryDelivery(admittedOrigin);
+      await deliver(input);
     },
   };
+  const personalData = createStarterPersonalDataRegistry();
+  const destinationV2 = destinationV2Capabilities({ rail: 'native', installed: true, issuanceEnabled: true, privacyRegistry: personalData });
+  const taxLane = createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString }, { pool });
+  const exclusiveTax = options?.taxAdapter && destinationV2.destinationAddressV2.available
+    ? { pool, lane: taxLane, privacyRegistry: personalData, taxAdapter: options.taxAdapter }
+    : undefined;
   const actions: ApplicationBindings['actions'] = { ...capabilities.actions, 'storefront.catalogue': storefront.action,
     ...composeE4Capabilities(pool, async context => {
       const authorization = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
       return authorization.ok && authorization.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
     }), ...composePurchaseCapabilities(pool, contacts, undefined, recovery, {
       ...(quoteAcceptanceKeyring ? { keyring: quoteAcceptanceKeyring } : {}),
+      ...(exclusiveTax ? { exclusiveTax } : {}),
       bindContact(session) {
         // The contact registrar owns a nested unit of the native draft transaction.
         const borrowed = { async connect() {
@@ -184,12 +267,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         return createPostgresContactClientRegistrar({ connectionString }, { pool: borrowed });
       },
     }),
-    ...composeAuthenticatedRecovery(pool), ...composeOperatorRecovery(pool), ...composeSubscriptionEditors(pool) };
+    ...composeAuthenticatedRecovery(pool), ...composeOperatorRecovery(pool, privateCapture), ...composeSubscriptionEditors(pool) };
   Object.assign(actions, composePortalCapabilities(pool, async context => {
     const auth = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
     return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
   }, quoteAcceptanceKeyring));
-  Object.assign(actions, composeExpiredRecovery(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring));
+  Object.assign(actions, composeExpiredRecovery(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring, privateCapture));
   Object.assign(actions, composeSandboxRecoveryPayments(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring));
   actions['checkout.recoveryStart'] = async (payload, context) => {
     if (!context.actor.principalRef) return refused('customer_session_required');
@@ -316,7 +399,6 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     const value = await oms.getOrderDetail({ view: 'control_plane_v1', orderId });
     return value ? success(value) : refused('starter_order_not_found');
   };
-  const personalData = createStarterPersonalDataRegistry();
   const closeReadiness = readinessPrincipal && startCatalogueReadinessJobs(connectionString, readinessPrincipal);
   return {
     personalData,
@@ -342,7 +424,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       return profile ? { ...requester, customerRef: profile.clientId, operatorRef: null, principalRef: session.principalId, sessionToken: token } : { ...nobody(), ...requester };
     },
     async close() { sessions.close(); await Promise.all([closeReadiness && closeReadiness(), capabilities.close(),
-      checkoutRecoveryTokenLane.close(), contacts.close(), operators.close(), publication?.close(), pool.end()]); },
+      taxLane.close(), checkoutRecoveryTokenLane.close(), contacts.close(), operators.close(), publication?.close(), pool.end()]); },
   };
 }
 
