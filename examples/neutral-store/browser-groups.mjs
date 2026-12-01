@@ -15,7 +15,7 @@ const patterns = [
   'portal ',
   'recovery extension ',
   'operator operations |returns portal |shipment operations ',
-  'payment guidance |account preferences |embedded browser |billing profiles ',
+  'payment guidance |account preferences |embedded browser |billing profiles |catalogue-products\\.spec\\.ts',
   'payment retry ',
   // The storefront runner's titles; the group installs only the proof file's configuration.
   'storefront proof ',
