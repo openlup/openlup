@@ -15816,7 +15816,7 @@
     },
     {
       "path": "db/platform/migrations/20261129160025_catalog_price_setup_replay_binding.sql",
-      "sha256": "cfc1955b83943368d90a90a03e37851964219c6df8114f79191dd653bdfefcd6",
+      "sha256": "d0515451a66e854645c007c476cbdd3099771bbf145d156cbeedd3dec3e2a1d9",
       "functions": [
         {
           "signature": "public.catalog_price_setup_claim(text,text)",
@@ -15836,7 +15836,7 @@
         {
           "signature": "public.catalog_price_setup_validate_v2(jsonb,text)",
           "beforeSha256": null,
-          "afterSha256": "7cf177ae0b866f1709b06837eb1b47ddd9481b3bd517ae74fde393ad929a2e7a"
+          "afterSha256": "35f36b7aa32c35b3e0602e71ae790e01cfe5083c58f2517d2328ea0698060dbb"
         }
       ]
     }

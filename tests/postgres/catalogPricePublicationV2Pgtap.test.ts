@@ -491,6 +491,54 @@ async function publicationSession(db: PoolClient, human = true) {
   if (human) await db.query("SELECT set_config('request.jwt.claims',$1,true)", [actorClaims()]);
 }
 
+it("validates v2 amount shape before range in claim and standalone replay", async () => {
+  await withPriceUpgrade("bootstrap", replayBindingForward, "price-amount-shape", async (main, candidate) => {
+    const { edit } = standaloneCorePrice();
+    const approvalId = randomUUID();
+    const invalid = JSON.parse(refusal), missingReceipt = JSON.parse(issueRequired);
+    const outOfRange = (path: string) => ({ outcome: "validation_issue", reason: "money_amount_out_of_range", path });
+    const currentRange = outOfRange("unitPriceMinor"), priorRange = outOfRange("expected.unitPriceMinor");
+    const vectors = [
+      ["fractional current", 0.5, 150, currentRange, invalid, invalid, invalid],
+      ["fractional predecessor", 120, -0.5, priorRange, invalid, invalid, invalid],
+      ["string current", "120", 150, invalid, invalid, invalid, invalid],
+      ["string predecessor", 120, "150", invalid, invalid, invalid, invalid],
+      ["missing predecessor amount with current out of range", 0, undefined, invalid, invalid, invalid, invalid],
+      ["inclusive lower bounds", 1, 0, "claimed", missingReceipt, "claimed", missingReceipt],
+      ["inclusive upper bounds", 2147483647, 2147483647, "claimed", missingReceipt, "claimed", missingReceipt],
+      ["current below range", 0, 150, currentRange, invalid, currentRange, currentRange],
+      ["current above range", 2147483648, 150, currentRange, invalid, currentRange, currentRange],
+      ["predecessor below range", 120, -1, priorRange, invalid, priorRange, priorRange],
+      ["predecessor above range", 120, 2147483648, priorRange, invalid, priorRange, priorRange],
+    ] as const;
+    for (const [profile, store] of [["main", main], ["candidate", candidate]] as const) {
+      const { owner } = store;
+      await installPublicationActors(owner);
+      await owner.query(pairedGrants());
+      const receipts = "SELECT count(*)::int AS receipts FROM public.catalog_price_setup_receipts";
+      expect((await owner.query(receipts)).rows).toEqual([{ receipts: 0 }]);
+      for (const [name, unitPriceMinor, previous, mainClaim, mainReplay, candidateClaim, candidateReplay] of vectors) {
+        const command = json({ ...edit, unitPriceMinor, expected: { ...edit.expected, unitPriceMinor: previous } });
+        const fingerprint = hash(command);
+        const expectedClaim = profile === "main" ? mainClaim : candidateClaim;
+        await transaction(owner, async db => {
+          await db.query("SELECT set_config('request.jwt.claims',$1,true)", [actorClaims()]);
+          if (expectedClaim === "claimed") await db.query("SAVEPOINT valid_price_claim");
+          const claimed = (await db.query("SELECT public.catalog_price_setup_claim($1,$2) AS result", [command, fingerprint])).rows[0].result;
+          expect(claimed, `${profile} claim / ${name}`).toEqual(expectedClaim === "claimed"
+            ? { outcome: "claimed", canonicalCommand: command, fingerprint } : expectedClaim);
+          if (expectedClaim === "claimed") await db.query("ROLLBACK TO SAVEPOINT valid_price_claim");
+          expect((await db.query(receipts)).rows).toEqual([{ receipts: 0 }]);
+          await publicationSession(db);
+          const { rows: [{ bytes }] } = await db.query(standaloneReplaySql, [command, fingerprint, approvalId]);
+          expect(JSON.parse(bytes), `${profile} replay / ${name}`).toEqual(profile === "main" ? mainReplay : candidateReplay);
+        });
+        expect((await owner.query(receipts)).rows, `${profile} receipts / ${name}`).toEqual([{ receipts: 0 }]);
+      }
+    }
+  });
+}, postgresSetupTimeoutMs);
+
 it("binds completed standalone replay to the latest approval and one exact saved operation", async () => {
   await withPriceUpgrade("bootstrap", replayBindingForward, "bound-price-replay", async ({ owner }, _fresh, upgrade) => {
     const subject = standaloneCorePrice(), operation = { ...subject.edit, unitPriceMinor: 120 };

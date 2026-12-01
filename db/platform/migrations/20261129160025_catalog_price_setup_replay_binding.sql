@@ -2,33 +2,33 @@
 CREATE FUNCTION public.catalog_price_setup_validate_v2(v_command jsonb, p_canonical_command text) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-  v_range_probe jsonb;
+  v_shape_probe jsonb := v_command;
+  v_amount numeric := CASE WHEN jsonb_typeof(v_command->'unitPriceMinor')='number'
+    THEN (v_command->'unitPriceMinor')::numeric END;
+  v_previous numeric := CASE WHEN jsonb_typeof(v_command #> '{expected,unitPriceMinor}')='number'
+    THEN (v_command #> '{expected,unitPriceMinor}')::numeric END;
   v_amount_issue text;
 BEGIN
-  v_range_probe := v_command;
-  IF jsonb_typeof(v_command->'unitPriceMinor')='number'
-    AND (v_command->>'unitPriceMinor')::numeric NOT BETWEEN 1 AND 2147483647 THEN
-    v_range_probe := jsonb_set(v_range_probe,'{unitPriceMinor}','1');
-    v_amount_issue := 'unitPriceMinor';
+  -- The incumbent validator checks range too. Substitute only integral amounts
+  -- so it can still reject fractional, wrongly typed or missing values.
+  IF v_amount = trunc(v_amount) THEN
+    v_shape_probe := jsonb_set(v_shape_probe,'{unitPriceMinor}','1');
   END IF;
-  IF jsonb_typeof(v_command #> '{expected,unitPriceMinor}')='number'
-    AND (v_command #>> '{expected,unitPriceMinor}')::numeric NOT BETWEEN 0 AND 2147483647 THEN
-    v_range_probe := jsonb_set(v_range_probe,'{expected,unitPriceMinor}','0');
-    v_amount_issue := coalesce(v_amount_issue,'expected.unitPriceMinor');
+  IF v_previous = trunc(v_previous) THEN
+    v_shape_probe := jsonb_set(v_shape_probe,'{expected,unitPriceMinor}','0');
   END IF;
-  BEGIN
-    IF public.catalog_price_setup_v2_command_valid(v_range_probe)
-      AND convert_to(public.catalog_publication_canonical(v_command,0),'UTF8') = convert_to(p_canonical_command,'UTF8') THEN
-      IF v_amount_issue IS NOT NULL THEN
-        RETURN jsonb_build_object('outcome','validation_issue','reason','money_amount_out_of_range','path',v_amount_issue);
-      END IF;
-      RETURN NULL;
-    ELSE
-      RETURN '{"outcome":"validation_issue","reason":"command_invalid"}'::jsonb;
-    END IF;
-  EXCEPTION WHEN invalid_parameter_value OR check_violation THEN
+  IF public.catalog_price_setup_v2_command_valid(v_shape_probe) IS DISTINCT FROM true
+    OR convert_to(public.catalog_publication_canonical(v_command,0),'UTF8') IS DISTINCT FROM convert_to(p_canonical_command,'UTF8') THEN
     RETURN '{"outcome":"validation_issue","reason":"command_invalid"}'::jsonb;
-  END;
+  END IF;
+  v_amount_issue := CASE WHEN v_amount NOT BETWEEN 1 AND 2147483647 THEN 'unitPriceMinor'
+    WHEN v_previous NOT BETWEEN 0 AND 2147483647 THEN 'expected.unitPriceMinor' END;
+  IF v_amount_issue IS NOT NULL THEN
+    RETURN jsonb_build_object('outcome','validation_issue','reason','money_amount_out_of_range','path',v_amount_issue);
+  END IF;
+  RETURN NULL;
+EXCEPTION WHEN invalid_parameter_value OR check_violation THEN
+  RETURN '{"outcome":"validation_issue","reason":"command_invalid"}'::jsonb;
 END;
 $$;
 REVOKE ALL ON FUNCTION public.catalog_price_setup_validate_v2(jsonb,text) FROM PUBLIC;
