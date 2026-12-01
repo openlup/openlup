@@ -77,6 +77,7 @@ export function projectVerifiedEvidence(
         // setup/method objects use their own object id as the carrier reference.
         providerPaymentId: evidence.setupRef ?? evidence.methodRef,
         methodLifecycle: lifecycle(evidence.methodLifecycle),
+        ...(evidence.providerCustomerRef !== undefined ? { providerCustomerRef: evidence.providerCustomerRef } : {}),
       }, evidence, methodOwner);
   }
   return assertNever(evidence);

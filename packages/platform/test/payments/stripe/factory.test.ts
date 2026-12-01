@@ -1,7 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { createStripePaymentAdapter, createStripePaymentReconciliationProvider, stripePaymentCapabilities,
-  type StripePaymentAdapterConfig } from "../../../src/payments/stripe/index.js";
+import { createStripePaymentAdapter, createStripePaymentReconciliationProvider, createStripeWebhookVerifyPort,
+  stripePaymentCapabilities, type StripePaymentAdapterConfig } from "../../../src/payments/stripe/index.js";
 import { mapStripeIntent, mapSetupIntent } from "../../../src/payments/stripe/intentMapper.js";
 import { projectVerifiedEvidence } from "../../../src/payments/verifiedEvidenceProjection.js";
 import { createVerifiedPaymentIngress, readMethodLifecycleEvent } from "../../../src/payments/index.js";
@@ -520,4 +520,79 @@ it.each(["setup_intent.succeeded", "payment_intent.succeeded"])("preserves reusa
     ...owner, providerMethodRef: "pm_registered", consentSnapshot: expect.objectContaining({ source: expect.any(String) }),
   } });
   expect(projectVerifiedEvidence(evidence, { receivedAt: "2026-10-21T10:00:00Z" })).not.toHaveProperty("reusableMethod");
+});
+
+describe("standalone createStripeWebhookVerifyPort and VerifiedMethodEvidence.providerCustomerRef", () => {
+  it("verifies signed webhooks without execution client credentials, supports optional mode, and refuses invalid deliveries", async () => {
+    const port = createStripeWebhookVerifyPort({
+      webhookSigningSecrets: ["old", "fixture"],
+      ownAccountRef: "acct_standalone",
+      toleranceSeconds: 120,
+      clock: () => timestamp,
+    });
+    // Without mode, both livemode: true and livemode: false are accepted.
+    expect(await port.verifyAndNormalize(signed(event("payment_intent.succeeded", {}, { livemode: true })))).toMatchObject({
+      kind: "money", outcome: "succeeded", providerEventId: "evt_fixture",
+      providerAuditPayload: { providerAccountRef: "acct_standalone", livemode: true },
+    });
+    expect(await port.verifyAndNormalize(signed(event("payment_intent.succeeded", {}, { livemode: false })))).toMatchObject({
+      kind: "money", outcome: "succeeded",
+    });
+    // Refusals: bad signature, stale timestamp, malformed body, unsupported event.
+    expect(await port.verifyAndNormalize(signed(event("payment_intent.succeeded"), timestamp, "wrong"))).toEqual({ kind: "refusal", reason: "signature" });
+    expect(await port.verifyAndNormalize(signed(event("payment_intent.succeeded"), timestamp - 121))).toEqual({ kind: "refusal", reason: "stale" });
+    expect(await port.verifyAndNormalize(signed("not-json"))).toEqual({ kind: "refusal", reason: "malformed" });
+    expect(await port.verifyAndNormalize(signed(event("customer.created")))).toEqual({ kind: "refusal", reason: "unsupported-event" });
+    // With mode pinned, disagreeing livemode is refused.
+    const testOnly = createStripeWebhookVerifyPort({ webhookSigningSecrets: ["fixture"], mode: "test", clock: () => timestamp });
+    expect(await testOnly.verifyAndNormalize(signed(event("payment_intent.succeeded", {}, { livemode: true })))).toEqual({ kind: "refusal", reason: "unsupported-event" });
+    expect(() => createStripeWebhookVerifyPort({ webhookSigningSecrets: ["fixture"], toleranceSeconds: -1 })).toThrow("Invalid signature tolerance");
+  });
+
+  it("populates providerCustomerRef on VerifiedMethodEvidence outside fingerprint and rawPayload, and wires into createVerifiedPaymentIngress", async () => {
+    const port = createStripeWebhookVerifyPort({ webhookSigningSecrets: ["fixture"], clock: () => timestamp });
+    const withoutCustomer = await port.verifyAndNormalize(signed(event("payment_method.automatically_updated", {
+      id: "pm_sync_1", card: { brand: "visa", last4: "4242", exp_month: 2, exp_year: 2030 },
+    })));
+    const withCustomer = await port.verifyAndNormalize(signed(event("payment_method.automatically_updated", {
+      id: "pm_sync_1", customer: "cus_sync_1", card: { brand: "visa", last4: "4242", exp_month: 2, exp_year: 2030 },
+    })));
+    const withExpandedCustomer = await port.verifyAndNormalize(signed(event("setup_intent.succeeded", {
+      id: "seti_sync_1", customer: { id: "cus_expanded_1" }, payment_method: "pm_sync_2",
+    })));
+    if (withoutCustomer.kind !== "method" || withCustomer.kind !== "method" || withExpandedCustomer.kind !== "method") {
+      throw new Error("expected method evidence");
+    }
+    expect(withoutCustomer).not.toHaveProperty("providerCustomerRef");
+    expect(withCustomer.providerCustomerRef).toBe("cus_sync_1");
+    expect(withCustomer.fingerprint).toBe(withoutCustomer.fingerprint);
+    expect(JSON.stringify(withCustomer.providerAuditPayload)).not.toContain("cus_sync_1");
+    expect(withExpandedCustomer.providerCustomerRef).toBe("cus_expanded_1");
+
+    const observedInMethodPort: unknown[] = [];
+    const ingress = createVerifiedPaymentIngress({
+      provider: "stripe",
+      verifyPort: port,
+      paymentControlPort: {
+        ingestPaymentEvent: async () => ({ paymentEventId: "ev-sync", paymentIntentId: null, paymentAttemptId: null, replayed: false }),
+      },
+      methodRefPort: {
+        upsertFromWebhook: async projected => {
+          observedInMethodPort.push(projected);
+          return { replayed: false };
+        },
+      },
+    });
+    const delivery = signed(event("payment_method.automatically_updated", {
+      id: "pm_sync_1", customer: "cus_sync_1", card: { brand: "visa", last4: "4242", exp_month: 2, exp_year: 2030 },
+    }));
+    expect((await ingress.receive(delivery)).status).toBe(200);
+    expect(observedInMethodPort[0]).toMatchObject({
+      provider: "stripe",
+      providerPaymentId: "pm_sync_1",
+      providerCustomerRef: "cus_sync_1",
+      methodLifecycle: { kind: "method_updated", providerMethodRef: "pm_sync_1" },
+    });
+    expect(JSON.stringify((observedInMethodPort[0] as { rawPayload: Record<string, unknown> }).rawPayload)).not.toContain("cus_sync_1");
+  });
 });

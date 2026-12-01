@@ -1481,6 +1481,8 @@ export interface NormalizedProviderPaymentWebhook {
     capturedAmountBasis?: VerifiedPaymentEvidence["capturedAmountBasis"];
     occurredAt: string;
     refundKind?: "full" | "partial" | null;
+    /** Ephemeral signed provider customer binding outside fingerprinted rawPayload, when present. */
+    providerCustomerRef?: string | null;
     rawPayload: Record<string, unknown>;
     reusableMethod?: {
         clientId: string;
@@ -1553,6 +1555,7 @@ export interface PaymentWebhookControlPort {
 export interface PaymentWebhookMethodRefPort {
     upsertFromWebhook(input: NormalizedProviderPaymentWebhook): Promise<{
         replayed: boolean;
+        usable?: boolean;
     }>;
 }
 export type PaymentWebhookAfterProcessed = (input: {

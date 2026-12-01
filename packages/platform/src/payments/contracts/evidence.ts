@@ -75,6 +75,8 @@ export type VerifiedMethodEvidence = VerifiedIdentity & {
   methodLifecycle?: PaymentMethodLifecycleEvent;
   /** Registration facts only. The host resolves client/subscription ownership. */
   reusableMethod?: VerifiedReusableMethod;
+  /** Provider customer reference carried by the signed method or setup payload, when present. */
+  providerCustomerRef?: string | null;
   methodRef: string;
   setupRef: string | null;
   intentRef: string | null;

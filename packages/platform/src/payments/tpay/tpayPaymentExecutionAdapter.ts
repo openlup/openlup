@@ -43,6 +43,8 @@ export interface TpayPaymentExecutionAdapterOptions {
   aliasRegistrationOnCodeEnabled?: boolean;
   /** One public switch for admitting new subscription BLIK Model O mandates. */
   modelOActivationEnabled?: boolean;
+  /** Prefix for generated BLIK alias values; defaults to `"openlup_"`. */
+  aliasPrefix?: string;
   resolvePayer?: (input: PaymentExecutionInput) => TpayPayerInput | null;
 }
 
@@ -54,6 +56,7 @@ export function createTpayPaymentExecutionAdapter({
   oneClickEnabled = false,
   aliasRegistrationOnCodeEnabled = false,
   modelOActivationEnabled = false,
+  aliasPrefix,
   resolvePayer = defaultPayer,
 }: TpayPaymentExecutionAdapterOptions): PaymentExecutionPort {
   const validateInput = (input: PaymentExecutionInput) => {
@@ -83,6 +86,7 @@ export function createTpayPaymentExecutionAdapter({
         errorUrl,
         aliasRegistrationOnCodeEnabled,
         modelOActivationEnabled,
+        aliasPrefix,
       });
       let response;
       try {
@@ -171,7 +175,7 @@ export function createTpayPaymentExecutionAdapter({
         redirectUrl: providerDecline ? null : response.transactionPaymentUrl,
         // A rejected activation must not publish a payment method reference.
         paymentMethodRef: transient.flow === "blik_recurring_activation" && !providerDecline
-          ? aliasValue(input.paymentIntentId)
+          ? aliasValue(input.paymentIntentId, aliasPrefix)
           : null,
         // A declined transaction produces no webhook at all: Tpay's `tr_status`
         // only ever carries `true` or `chargeback`. Claiming otherwise would

@@ -83,11 +83,14 @@ type NormalizedTpayProviderWebhook = {
   methodLifecycle: PaymentMethodLifecycleEvent | null;
 };
 
-export function normalizeTpayWebhook(rawBody: string): NormalizedTpayWebhook {
+export function normalizeTpayWebhook(
+  rawBody: string,
+  options?: { aliasPrefix?: string },
+): NormalizedTpayWebhook {
   const payload = parsePayload(rawBody);
   const aliasEvent = payload.event;
   if (aliasEvent) {
-    return normalizeAliasWebhook(payload);
+    return normalizeAliasWebhook(payload, options?.aliasPrefix);
   }
   return normalizeTransactionWebhook(payload);
 }
@@ -176,13 +179,13 @@ function normalizeTransactionWebhook(payload: Record<string, string>): Normalize
   };
 }
 
-function normalizeAliasWebhook(payload: Record<string, string>): NormalizedTpayWebhook {
+function normalizeAliasWebhook(payload: Record<string, string>, aliasPrefix?: string): NormalizedTpayWebhook {
   const aliasValue = required(payload, "msg_value[value]");
   // Tpay sends alias event names UPPERCASE; normalize defensively so the
   // classification can never be defeated by casing (see tr_status above).
   const event = required(payload, "event").toUpperCase();
   const active = event === "ALIAS_REGISTER" || event === "ALIAS_UPDATE";
-  const paymentIntentId = paymentIntentIdFromAlias(aliasValue);
+  const paymentIntentId = paymentIntentIdFromAlias(aliasValue, aliasPrefix);
   return {
     event: {
       provider_event_id: `${event}:${aliasValue}`,
@@ -268,9 +271,13 @@ function amountToMinor(value: string | undefined): number | undefined {
   return Number.isFinite(numeric) ? Math.round(numeric * 100) : undefined;
 }
 
-function paymentIntentIdFromAlias(value: string): string | null {
-  const match = /^openlup_([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i.exec(value);
-  return match ? match[1].toLowerCase() : null;
+function paymentIntentIdFromAlias(value: string, aliasPrefix = "openlup_"): string | null {
+  if (!aliasPrefix || value.length <= aliasPrefix.length) return null;
+  if (value.slice(0, aliasPrefix.length).toLowerCase() !== aliasPrefix.toLowerCase()) return null;
+  const remainder = value.slice(aliasPrefix.length);
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(remainder)
+    ? remainder.toLowerCase()
+    : null;
 }
 
 function parseUuid(value: string | undefined): string | null {
