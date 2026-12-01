@@ -4,6 +4,7 @@ import type { StoreConfig } from '../shared/config.ts';
 import type { ActionInput, ActionResult, Operation } from '../shared/api.ts';
 import { operationLimits } from '../shared/limits.ts';
 import { evaluateOffer, parseCart, validateCart } from '../shared/offer.ts';
+import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
 import type { PersonalDataContributorRegistry } from '@openlup/platform/identity';
 import type { PgQueryExecutor } from '@openlup/platform/data';
 import type { installationFinding } from '../shared/refusals.ts';
@@ -140,8 +141,24 @@ export async function dispatchAction(
         if (operation === 'offer.validate') input = { ...input, cart: parsed.cart };
       }
     }
+    const preParsed = parseCart(context.config.id, input.cart);
+    if (preParsed.ok && preParsed.cart.mode === 'subscription' && context.config.purchase.taxBasis === 'tax_exclusive') {
+      try {
+        assertGovernedSubscriptionOffer({
+          pricingMode: 'net_fixed',
+          cadenceDays: preParsed.cart.cadenceDays ?? 0,
+          hasTrial: Boolean(input.hasTrial || input.trialDays),
+          hasIntroOffer: Boolean(input.hasIntroOffer || input.introOffer),
+          hasAcquisitionTerms: Boolean(context.config.quote.acquisition.enabled),
+          delivery2DiscountBps: context.config.quote.acquisition.enabled ? context.config.quote.acquisition.delivery2DiscountBps : 0,
+        });
+      } catch (error) {
+        if (error instanceof GovernedSubscriptionPolicyError) return { ok: false, code: error.code };
+        throw error;
+      }
+    }
     const selected = operation === 'checkout.create' && bindings.actions[operation]
-      ? parseCart(context.config.id,input.cart) : validateCart(context.config,input.cart,'checkout',context.quoteProducts);
+      ? preParsed : validateCart(context.config,input.cart,'checkout',context.quoteProducts);
     if (!selected.ok) return { ok: false,code: selected.issues[0]!.code };
     if (selected.cart.mode === 'subscription' && (operation === 'offer.validate' || !bindings.actions[operation])
       && input.acquisitionCapability !== 'subscription-acquisition.v1') return { ok: false,code: 'acquisition_terms_capability_required' };

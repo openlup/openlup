@@ -125,9 +125,15 @@ export function createLifecycleNoticeHost(input: {
         const locale = resolveLocale((recipient.country ? config.renewal.notices.countryLocales?.[recipient.country.toUpperCase()] : undefined)
           ?? config.renewal.notices.locale, config.market), copy = config.renewal.notices.copy[locale];
         const selectedCopy = notice.kind in copy ? copy[notice.kind as keyof typeof copy] : null;
-        const subjects: Record<string, string> = { 'subscription.paused': portalCopy[locale].carePaused,
-          'subscription.resumed': portalCopy[locale].careResumed, 'subscription.renewal_upcoming': portalCopy[locale].careUpcoming,
-          'subscription.pause_reminder_due': portalCopy[locale].careReminder, 'subscription.renewal_at_risk': portalCopy[locale].careAtRisk };
+        const subjects: Record<string, string> = {
+          'subscription.created': locale === 'pl' ? 'Potwierdzenie subskrypcji' : 'Subscription enrollment confirmation',
+          'subscription.cancelled': locale === 'pl' ? 'Potwierdzenie anulowania subskrypcji' : 'Subscription cancellation confirmation',
+          'subscription.paused': portalCopy[locale].carePaused,
+          'subscription.resumed': portalCopy[locale].careResumed,
+          'subscription.renewal_upcoming': portalCopy[locale].careUpcoming,
+          'subscription.pause_reminder_due': portalCopy[locale].careReminder,
+          'subscription.renewal_at_risk': portalCopy[locale].careAtRisk,
+        };
         const subject = subjects[notice.kind] ?? (typeof selectedCopy === 'string' ? selectedCopy : copy.lifecycle);
         const payload = notice.payload;
         const amount = Number.isSafeInteger(payload.amountMinor) && typeof payload.currency === 'string'
@@ -143,6 +149,59 @@ export function createLifecycleNoticeHost(input: {
         }
         if (notice.kind.startsWith('payment_') && owner.status === 'active') lines.push(copy.active);
         else lines.push(`${copy.status}: ${String(owner.status)}`);
+        if (notice.kind === 'subscription.created') {
+          const enrollmentRow = (await db.query(
+            `SELECT s.cadence_days,
+               to_char(s.next_cycle_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS next_cycle_at,
+               t.currency_code,
+               COALESCE((public.subscription_renewal_purchase_terms(s.id)->>'shippingAmountMinor')::bigint, 0) AS shipping_amount_minor,
+               public.subscription_renewal_purchase_terms(s.id)#>>'{renewalTerms,pricingMode}' AS pricing_mode,
+               (SELECT COALESCE(SUM(l.quantity::bigint * l.unit_amount_minor), 0)
+                  FROM public.subscription_renewal_term_lines l WHERE l.subscription_id = s.id) AS subtotal_minor
+             FROM public.subscriptions s
+             LEFT JOIN public.subscription_renewal_terms t ON t.subscription_id = s.id
+             WHERE s.id = $1::uuid AND s.client_id = $2::uuid`,
+            [notice.subscriptionId, notice.clientId],
+          )).rows[0];
+          const cadenceDays = Number(enrollmentRow?.cadence_days ?? payload.cadenceDays ?? 0);
+          const pricingMode = enrollmentRow?.pricing_mode === 'net_fixed' || enrollmentRow?.pricing_mode === 'gross_fixed'
+            ? String(enrollmentRow.pricing_mode)
+            : (config.purchase.taxBasis === 'tax_exclusive' ? 'net_fixed' : 'gross_fixed');
+          const subtotalMinor = Number(enrollmentRow?.subtotal_minor ?? 0);
+          const shippingMinor = Number(enrollmentRow?.shipping_amount_minor ?? 0);
+          const currencyCode = typeof enrollmentRow?.currency_code === 'string' ? enrollmentRow.currency_code : config.market.currency;
+          const nextCycleAt = typeof enrollmentRow?.next_cycle_at === 'string' ? enrollmentRow.next_cycle_at : null;
+          const cancelUrl = new URL(routes.account[locale], input.publicOrigin);
+          cancelUrl.searchParams.set('sub', notice.subscriptionId);
+          cancelUrl.hash = 'subscriptions';
+          lines.push(locale === 'pl' ? `Subskrypcja: ${notice.subscriptionId}` : `Subscription: ${notice.subscriptionId}`);
+          if (Number.isSafeInteger(cadenceDays) && cadenceDays > 0) {
+            lines.push(locale === 'pl'
+              ? `Częstotliwość odnawiania: co ${cadenceDays} dni`
+              : `Renewal cadence: every ${cadenceDays} days`);
+          }
+          if (pricingMode === 'net_fixed') {
+            lines.push(locale === 'pl'
+              ? `Tryb cenowy: net_fixed (netto ${subtotalMinor} + dostawa ${shippingMinor} ${currencyCode} (${copy.minorUnits}); należny podatek obliczany przy każdym odnowieniu)`
+              : `Pricing mode: net_fixed (recurring net ${subtotalMinor} + shipping ${shippingMinor} ${currencyCode} (${copy.minorUnits}); applicable sales tax calculated at each renewal)`);
+          } else {
+            lines.push(locale === 'pl'
+              ? `Tryb cenowy: gross_fixed (kwota cykliczna ${subtotalMinor + shippingMinor} ${currencyCode} (${copy.minorUnits}), z podatkiem)`
+              : `Pricing mode: gross_fixed (recurring total ${subtotalMinor + shippingMinor} ${currencyCode} (${copy.minorUnits}), taxes included)`);
+          }
+          if (nextCycleAt) {
+            lines.push(`${copy.charge}: ${nextCycleAt}`);
+          }
+          lines.push(locale === 'pl'
+            ? `Zarządzaj lub anuluj online jednym kliknięciem przed kolejnym obciążeniem: ${cancelUrl.href}`
+            : `Manage or cancel online in 1 click before your next charge: ${cancelUrl.href}`);
+        }
+        if (notice.kind === 'subscription.cancelled') {
+          lines.push(locale === 'pl' ? `Subskrypcja: ${notice.subscriptionId}` : `Subscription: ${notice.subscriptionId}`);
+          lines.push(locale === 'pl'
+            ? 'Anulowanie weszło w życie — żadne kolejne opłaty cykliczne nie zostaną pobrane dla tej subskrypcji.'
+            : 'Cancellation confirmed — no further recurring charges will be made for this subscription.');
+        }
         if (typeof payload.nextRetryAt === 'string') lines.push(`${copy.retry}: ${new Intl.DateTimeFormat(locale, {
           timeZone: config.market.timezone, dateStyle: 'long' }).format(new Date(payload.nextRetryAt))}`);
         if (notice.kind === 'subscription.address_changed') lines.push(payload.outcome === 'applied' ? copy.addressApplied

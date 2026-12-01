@@ -924,6 +924,7 @@ export interface RenewalRetainedTerms {
     minimumPayableMinor?: number;
     normalCadenceDays?: readonly number[];
     linePricing?: readonly RenewalLinePricing[];
+    pricingMode?: "gross_fixed" | "net_fixed";
 }
 export interface RenewalPricingSnapshot {
     currency: string;

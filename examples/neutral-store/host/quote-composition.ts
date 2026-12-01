@@ -1,4 +1,5 @@
 import { resolveThresholdShipping } from '@openlup/platform/shipping';
+import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
 import type { RenewalRetainedTerms } from '@openlup/platform/subscriptions/contracts';
 import { evaluatePromotionAdjustmentsV2 } from '@openlup/core/promo';
 import type { NativeCheckoutQuery } from '@openlup/platform/commerce/server/native-checkout';
@@ -36,12 +37,15 @@ const digest = (value: unknown) => createHash('sha256').update(canonicalCatalogD
 // Preserve existing technical refusals without accepting arbitrary prefixed messages.
 const quoteErrorCodes = new Set(['cart_invalid','cart_configuration_changed','cart_empty','unknown_sku','quantity_invalid','duplicate_sku','minimum_units','maximum_units',
   'purchase_mode_unavailable', 'starter_input_invalid',
+  'subscription_cadence_not_permitted', 'subscription_intro_or_trial_unsupported',
+  'subscription_disclosure_required', 'subscription_disclosure_too_large', 'subscription_active_reprice_forbidden',
   'starter_promotion_codes_unsupported', 'starter_command_conflict', 'starter_quote_acceptance_key_required',
   'starter_acquisition_eligibility_binding_required', 'starter_acquisition_admission_binding_required',
   'catalog_authority_unavailable', 'catalog_authority_changed', 'catalog_revision_invalid', 'catalog_document_schema_invalid',
   'catalog_document_digest_mismatch', 'catalog_primary_trade_item_invalid', 'catalog_cursor_invalid', 'catalog_cardinality_exceeded']);
 
 export function quoteFailure(error: unknown): string {
+  if (error instanceof GovernedSubscriptionPolicyError) return error.code;
   if (error instanceof AcquisitionTermsError) return error.reason;
   if (error instanceof CommerceQuoteError && error.code === 'PRICE_NOT_CONFIGURED'
     && isQuoteRefusalCode(error.details.reason)) return error.details.reason;
@@ -80,6 +84,16 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     }
     if (selected.cart.mode === 'subscription' && payload.acquisitionCapability !== ACQUISITION_TERMS_CAPABILITY) {
       throw new AcquisitionTermsError('acquisition_terms_capability_required');
+    }
+    if (selected.cart.mode === 'subscription' && config.purchase.taxBasis === 'tax_exclusive') {
+      assertGovernedSubscriptionOffer({
+        pricingMode: 'net_fixed',
+        cadenceDays: selected.cart.cadenceDays ?? 0,
+        hasTrial: Boolean(payload.hasTrial || payload.trialDays),
+        hasIntroOffer: Boolean(payload.hasIntroOffer || payload.introOffer),
+        hasAcquisitionTerms: Boolean(config.quote.acquisition.enabled),
+        delivery2DiscountBps: config.quote.acquisition.enabled ? config.quote.acquisition.delivery2DiscountBps : 0,
+      });
     }
     const admitted = validateCart(config,payload.cart,'checkout',context.quoteProducts);
     if (!admitted.ok) throw new Error(admitted.issues[0]!.code);

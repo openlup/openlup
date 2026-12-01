@@ -4,10 +4,94 @@ import * as checkout from '@openlup/platform/commerce/server/native-checkout';
 import type { Pool } from 'pg';
 import type { AcquisitionFinancialPolicy, CommerceQuoteDiscount, CreateQuoteResponse } from '@openlup/platform/pricing';
 import type { PromotionRow } from '@openlup/core/promo';
-import { activateNativePurchaseWithRenewal, createPostgresNativeCheckoutSubscriptionPort, type NativeRenewalPurchaseFacts } from '@openlup/platform/subscriptions';
+import { activateNativePurchaseWithRenewal, createPostgresNativeCheckoutSubscriptionPort, type GovernedPricingMode, type NativeRenewalPurchaseFacts } from '@openlup/platform/subscriptions';
 import type { RenewalRetainedTerms } from '@openlup/platform/subscriptions/contracts';
 import { parseShippingTerms, resolveThresholdShipping, type ShippingTerms } from '@openlup/platform/shipping';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
+
+export interface StoredTermsDisclosure {
+  readonly disclosureVersion: string;
+  readonly renderedDisclosure: string;
+  readonly pricingMode: GovernedPricingMode;
+  readonly acceptedAt: string;
+}
+
+export interface SubscriptionTermsAcceptanceRecord {
+  readonly id: string;
+  readonly clientId: string;
+  readonly orderId: string | null;
+  readonly subscriptionId: string | null;
+  readonly disclosureVersion: string;
+  readonly renderedDisclosure: string;
+  readonly pricingMode: GovernedPricingMode;
+  readonly acceptedAt: string;
+  readonly createdAt: string;
+  readonly replayed?: boolean;
+}
+
+export async function recordSubscriptionTermsAcceptance(
+  db: NativeCheckoutQuery,
+  input: {
+    clientId: string;
+    orderId: string | null;
+    subscriptionId: string | null;
+    disclosureVersion: string;
+    renderedDisclosure: string;
+    pricingMode: GovernedPricingMode;
+    acceptedAt: string;
+  },
+): Promise<SubscriptionTermsAcceptanceRecord> {
+  const { rows } = await db.query(
+    `SELECT public.subscription_terms_acceptance_record(
+       $1::uuid, $2::uuid, $3::uuid, $4::text, $5::text, $6::text, $7::timestamptz
+     ) AS row`,
+    [
+      input.clientId,
+      input.orderId,
+      input.subscriptionId,
+      input.disclosureVersion,
+      input.renderedDisclosure,
+      input.pricingMode,
+      input.acceptedAt,
+    ],
+  );
+  return rows[0]?.row as SubscriptionTermsAcceptanceRecord;
+}
+
+export async function listSubscriptionTermsAcceptances(
+  db: NativeCheckoutQuery,
+  input: {
+    clientId: string;
+    orderId?: string | null;
+    subscriptionId?: string | null;
+  },
+): Promise<SubscriptionTermsAcceptanceRecord[]> {
+  const { rows } = await db.query(
+    `SELECT public.subscription_terms_acceptance_list($1::uuid, $2::uuid, $3::uuid) AS rows`,
+    [input.clientId, input.orderId ?? null, input.subscriptionId ?? null],
+  );
+  const value = rows[0]?.rows;
+  return Array.isArray(value) ? (value as SubscriptionTermsAcceptanceRecord[]) : [];
+}
+
+function readStoredTermsDisclosure(snapshot: CreateQuoteResponse): StoredTermsDisclosure | null {
+  const ctx = snapshot.quote.context as Record<string, unknown> | undefined;
+  const raw = ctx?.termsDisclosure;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.disclosureVersion !== 'string'
+    || typeof record.renderedDisclosure !== 'string'
+    || (record.pricingMode !== 'net_fixed' && record.pricingMode !== 'gross_fixed')
+    || typeof record.acceptedAt !== 'string') {
+    return null;
+  }
+  return {
+    disclosureVersion: record.disclosureVersion,
+    renderedDisclosure: record.renderedDisclosure,
+    pricingMode: record.pricingMode,
+    acceptedAt: record.acceptedAt,
+  };
+}
 
 /** Local integration seam until the installed predecessor's API is frozen. */
 export interface AcquisitionPredecessors {
@@ -65,30 +149,92 @@ export function createAcquisitionRenewalBinding(db: Pool): AcquisitionRenewalBin
 const hasAcquisitionTerms = (snapshot: CreateQuoteResponse) =>
   (snapshot.quote.context as { acquisitionTerms?: unknown })?.acquisitionTerms;
 
-/** Shared by sandbox capture actions. Validation precedes observation; activation follows ingress. */
+/** Shared by sandbox capture and verified provider webhook activation. Validation precedes observation; activation follows ingress. */
 export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRenewalBinding = createAcquisitionRenewalBinding(db)) {
   const subscriptionHost = createPostgresNativeCheckoutSubscriptionPort(db);
+  async function activateWithResult(
+    input: Parameters<AcquisitionRenewalBinding['activate']>[0] & {
+      currency: string;
+      settlementChannelKey?: string;
+      pricingMode?: GovernedPricingMode;
+      clientId?: string;
+    },
+  ): Promise<{ renewalAttachment: string; subscriptionId: string | null } | undefined> {
+    const cadenceDays = await subscriptionHost.readActivationCadenceDays(input.orderId);
+    if (cadenceDays === null) return undefined;
+    if (hasAcquisitionTerms(input.acceptedQuote)) {
+      const { currency: _currency, settlementChannelKey: _channel, pricingMode: _mode, clientId: _clientId, ...acquisitionInput } = input;
+      const renewalAttachment = await renewal.activate(acquisitionInput);
+      return { renewalAttachment, subscriptionId: null };
+    }
+    const quote = input.acceptedQuote.quote;
+    const quoteContext = quote.context as { shippingTerms?: ShippingTerms; pricingMode?: GovernedPricingMode } | undefined;
+    const shippingTerms = quoteContext?.shippingTerms;
+    const explicitPricingMode: GovernedPricingMode | undefined = input.pricingMode
+      ?? quoteContext?.pricingMode
+      ?? ((quote as { taxIncluded?: boolean }).taxIncluded === false ? 'net_fixed' : undefined);
+    const facts: NativeRenewalPurchaseFacts = {
+      settlementChannelKey: input.settlementChannelKey ?? 'sandbox',
+      ...input.methodFacts,
+      stockSourceKey: input.stockSourceKey,
+      templateId: input.templateId,
+      cadenceDays,
+      currency: input.currency,
+      shippingAmountMinor: (quote.shippingGross?.amountMinor ?? 0) - (quote.shippingDiscountGross?.amountMinor ?? 0),
+      acquisitionRef: null,
+      renewalTerms: {
+        version: 'native.renewal-terms.v1',
+        ...(explicitPricingMode ? { pricingMode: explicitPricingMode } : {}),
+        ...(shippingTerms === undefined ? {} : { shippingTerms }),
+      },
+      lines: quote.lines.map((line, index) => ({
+        lineOrdinal: index + 1,
+        sku: line.sku,
+        quantity: line.quantity,
+        unitAmountMinor: line.unitPriceGross.amountMinor,
+      })),
+    };
+    const result = await activateNativePurchaseWithRenewal(db, {
+      orderId: input.orderId,
+      idempotencyKey: `activate:${input.orderId}`,
+      capturedReference: input.capturedReference,
+      facts,
+      ...(input.editWindowHours === undefined ? {} : { editWindowHours: input.editWindowHours }),
+    });
+    const subscriptionId = typeof result.activation.subscriptionId === 'string' ? result.activation.subscriptionId : null;
+    const disclosure = readStoredTermsDisclosure(input.acceptedQuote);
+    if (disclosure && subscriptionId) {
+      const resolvedClientId = input.clientId ?? String(
+        (await db.query('SELECT client_id FROM public.commerce_orders WHERE id = $1::uuid', [input.orderId])).rows[0]?.client_id ?? '',
+      );
+      if (resolvedClientId) {
+        await recordSubscriptionTermsAcceptance(db, {
+          clientId: resolvedClientId,
+          orderId: input.orderId,
+          subscriptionId,
+          disclosureVersion: disclosure.disclosureVersion,
+          renderedDisclosure: disclosure.renderedDisclosure,
+          pricingMode: explicitPricingMode ?? disclosure.pricingMode,
+          acceptedAt: disclosure.acceptedAt,
+        });
+      }
+    }
+    return { renewalAttachment: result.renewalAttachment, subscriptionId };
+  }
   return {
     assertCaptureAvailable(snapshot: CreateQuoteResponse) {
       if (hasAcquisitionTerms(snapshot)) renewal.assertAvailable(snapshot);
     },
-    async activate(input: Parameters<AcquisitionRenewalBinding['activate']>[0] & { currency: string }): Promise<string | undefined> {
-      const cadenceDays = await subscriptionHost.readActivationCadenceDays(input.orderId);
-      if (cadenceDays === null) return undefined;
-      if (hasAcquisitionTerms(input.acceptedQuote)) {
-        const { currency: _currency, ...acquisitionInput } = input;
-        return renewal.activate(acquisitionInput);
-      }
-      const quote = input.acceptedQuote.quote;
-      const shippingTerms = (quote.context as { shippingTerms?: ShippingTerms } | undefined)?.shippingTerms;
-      const facts: NativeRenewalPurchaseFacts = { settlementChannelKey: 'sandbox', ...input.methodFacts,
-        stockSourceKey: input.stockSourceKey, templateId: input.templateId, cadenceDays,
-        currency: input.currency, shippingAmountMinor: (quote.shippingGross?.amountMinor ?? 0) - (quote.shippingDiscountGross?.amountMinor ?? 0), acquisitionRef: null,
-        renewalTerms: { version: 'native.renewal-terms.v1', ...(shippingTerms === undefined ? {} : { shippingTerms }) },
-        lines: quote.lines.map((line, index) => ({ lineOrdinal: index + 1, sku: line.sku, quantity: line.quantity, unitAmountMinor: line.unitPriceGross.amountMinor })) };
-      return (await activateNativePurchaseWithRenewal(db, { orderId: input.orderId,
-        idempotencyKey: `activate:${input.orderId}`, capturedReference: input.capturedReference, facts,
-        ...(input.editWindowHours === undefined ? {} : { editWindowHours: input.editWindowHours }) })).renewalAttachment;
+    activateWithResult,
+    async activate(
+      input: Parameters<AcquisitionRenewalBinding['activate']>[0] & {
+        currency: string;
+        settlementChannelKey?: string;
+        pricingMode?: GovernedPricingMode;
+        clientId?: string;
+      },
+    ): Promise<string | undefined> {
+      return (await activateWithResult(input))?.renewalAttachment;
     },
   };
 }

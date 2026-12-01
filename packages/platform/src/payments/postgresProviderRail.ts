@@ -45,6 +45,13 @@ export function createPostgresProviderPaymentRail(input: {
   resolveSavedMethodOwner: NonNullable<Parameters<typeof createVerifiedPaymentIngress>[0]["resolveSavedMethodOwner"]>;
   /** Select the native renewal result owner for this host's subscription population. */
   composeWebhook?: (event: NormalizedProviderPaymentWebhook, control: PaymentWebhookControlPort) => PaymentWebhookControlPort;
+  /** Optional post-settlement hook run after method-ref upsert and lifecycle delivery, before HTTP 200 ACK. */
+  afterProcessed?: (input: {
+    event: NormalizedProviderPaymentWebhook;
+    paymentIntentId: string | null;
+    resultStatus: string | null;
+    replayed: boolean;
+  }) => Promise<void>;
 }): PostgresProviderPaymentRail {
   const provider = input.adapter.capabilities.providerKind;
   const control = createPostgresProviderPaymentControlPort(input.executor, input.truth);
@@ -118,7 +125,18 @@ export function createPostgresProviderPaymentRail(input: {
         } };
         const selected = input.composeWebhook?.(event, webhook) ?? webhook;
         return { paymentControlPort: { ...selected, ingestPaymentEvent: delivery => selected.ingestPaymentEvent({ ...delivery, occurredAt: at }) },
-          methodRefPort: methods, afterProcessed: ({ event: delivery }) => consumePostgresPaymentMethodDelivery(input.executor, delivery) };
+          methodRefPort: methods,
+          afterProcessed: async ({ event: delivery, ingested, resultStatus }) => {
+            await consumePostgresPaymentMethodDelivery(input.executor, delivery);
+            if (input.afterProcessed) {
+              await input.afterProcessed({
+                event: delivery,
+                paymentIntentId: ingested.paymentIntentId,
+                resultStatus,
+                replayed: ingested.replayed,
+              });
+            }
+          } };
       },
     }),
   };

@@ -227,7 +227,10 @@
     "shared/locale-copy.ts",
     "shared/copy-keys.ts",
     "test/locales.test.ts",
-    "test/subscription-creation.test.ts"
+    "test/subscription-creation.test.ts",
+    "shared/rosca-disclosure.ts",
+    "test/rosca-governed-subscription.test.ts",
+    "browser/us-subscription-rosca-cx1.spec.ts"
   ],
   "providerQualification": {
     "managed": [

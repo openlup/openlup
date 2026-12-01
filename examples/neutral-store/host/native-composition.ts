@@ -36,8 +36,10 @@ import { createPostgresDataGateway, createPostgresRoleFreeTransactionLane, type 
 import { createPostgresCustomerOrderHistoryReadStore, createPostgresCustomerSubscriptionSnapshotPort,
   createPostgresCustomerNewsletterPreferencesPort } from '@openlup/platform/account-support';
 import { createPostgresCommerceOmsControlPlane } from '@openlup/platform/commerce/server/postgres';
-import { createPostgresProviderPaymentRail, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
+import { createPostgresProviderPaymentRail, createPostgresPaymentMethodStore, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
+import type { CreateQuoteResponse } from '@openlup/platform/pricing';
+import { createInitialPurchaseActivation } from './acquisition-predecessors.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type PaymentElementCspDirectives, type VerifiedActor } from './bindings.ts';
 import type { UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { composeWebhookWithTaxLifecycle, createTaxTransactionWebhookProcessor } from './tax-transactions.ts';
@@ -221,7 +223,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     await appendFile(resolve(captureDirectory, 'identity.jsonl'), JSON.stringify(message) + '\n', { mode: 0o600 });
   });
   const resolved = resolveCustomerSessionBinding({ PLATFORM_BUNDLE: 'node-postgres', DATABASE_URL: connectionString },
-    { issuer: sessions.issuer('customer'), delivery: captured });
+    { pool, issuer: sessions.issuer('customer'), delivery: captured });
   if (!resolved.binding) { await Promise.all([pool.end(), publication?.close()]); throw new Error('starter_customer_session_binding_required'); }
   const customer = resolved.binding;
   const operator = createOperatorSessionService({ store: operators, delivery: captured, issuer: sessions.issuer('operator') });
@@ -271,6 +273,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
   const taxProcessor = options?.taxLifecycle
     ? createTaxTransactionWebhookProcessor({ db: pool, taxLifecycle: options.taxLifecycle })
     : undefined;
+  const webhookActivation = createInitialPurchaseActivation(pool);
+  const paymentMethodStore = createPostgresPaymentMethodStore(pool);
   const activePaymentRail = options?.paymentRail
     ?? (options?.paymentAdapter
       ? createPostgresProviderPaymentRail({
@@ -278,9 +282,89 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         adapter: options.paymentAdapter,
         mode: options.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test',
         truth: config.purchase.sandbox,
-        resolveMethodOwner: async () => null,
-        resolveSavedMethodOwner: async () => null,
+        resolveMethodOwner: async (evidence) => {
+          const intentRef = evidence.intentRef;
+          if (typeof intentRef === 'string' && uuid(intentRef)) {
+            const { rows } = await pool.query<{ client_id: string }>(
+              `SELECT o.client_id
+               FROM public.commerce_settlement_intents i
+               JOIN public.commerce_orders o ON o.id = i.order_id
+               WHERE i.id = $1::uuid LIMIT 1`,
+              [intentRef],
+            );
+            if (rows[0]?.client_id) return { clientId: String(rows[0].client_id), subscriptionId: null };
+          }
+          const stored = await paymentMethodStore.read(evidence.provider, evidence.methodRef);
+          return stored ? { clientId: stored.client_id, subscriptionId: stored.subscription_id } : null;
+        },
+        resolveSavedMethodOwner: async (evidence) => {
+          const intentRef = evidence.intentRef;
+          if (typeof intentRef === 'string' && uuid(intentRef)) {
+            const { rows } = await pool.query<{ client_id: string }>(
+              `SELECT o.client_id
+               FROM public.commerce_settlement_intents i
+               JOIN public.commerce_orders o ON o.id = i.order_id
+               WHERE i.id = $1::uuid LIMIT 1`,
+              [intentRef],
+            );
+            if (rows[0]?.client_id) return { clientId: String(rows[0].client_id), subscriptionId: null };
+          }
+          const providerPaymentRef = evidence.providerPaymentRef;
+          if (typeof providerPaymentRef === 'string' && providerPaymentRef.length > 0) {
+            const { rows } = await pool.query<{ client_id: string }>(
+              `SELECT o.client_id
+               FROM public.payment_attempts a
+               JOIN public.commerce_settlement_intents i ON i.id = a.payment_intent_id
+               JOIN public.commerce_orders o ON o.id = i.order_id
+               WHERE a.provider_attempt_id = $1 LIMIT 1`,
+              [providerPaymentRef],
+            );
+            if (rows[0]?.client_id) return { clientId: String(rows[0].client_id), subscriptionId: null };
+          }
+          return null;
+        },
         ...(taxProcessor ? { composeWebhook: composeWebhookWithTaxLifecycle(pool, taxProcessor) } : {}),
+        afterProcessed: async ({ event, paymentIntentId, resultStatus }) => {
+          if (resultStatus !== 'succeeded' || !paymentIntentId || !uuid(paymentIntentId)) return;
+          const { rows } = await pool.query<{
+            id: string;
+            client_id: string;
+            currency_code: string;
+            external_ref: string | null;
+            metadata: Record<string, unknown> | null;
+          }>(
+            `SELECT o.id, o.client_id, o.currency_code, i.external_ref, o.metadata
+             FROM public.commerce_settlement_intents i
+             JOIN public.commerce_orders o ON o.id = i.order_id
+             WHERE i.id = $1::uuid LIMIT 1`,
+            [paymentIntentId],
+          );
+          const order = rows[0];
+          if (!order || !isRecord(order.metadata) || !isRecord(order.metadata.quoteSnapshot)) return;
+          const storedQuote = order.metadata.quoteSnapshot as unknown as CreateQuoteResponse;
+          if ((storedQuote.quote?.context as { mode?: string } | undefined)?.mode !== 'subscription') return;
+          const methodRef = event.reusableMethod?.providerMethodRef?.trim();
+          const storedMethod = methodRef ? await paymentMethodStore.read(event.provider, methodRef) : null;
+          if (!storedMethod || !storedMethod.active || storedMethod.status !== 'active') return;
+          await webhookActivation.activateWithResult({
+            editWindowHours: config.subscriptionCreation.editWindowHours,
+            orderId: order.id,
+            clientId: order.client_id,
+            acceptedQuote: storedQuote,
+            currency: order.currency_code,
+            capturedReference: order.external_ref ?? paymentIntentId,
+            settlementChannelKey: event.provider,
+            methodFacts: {
+              authorizationRef: `provider-event:${event.providerEventId}`,
+              unattendedChargeAuthorizedAt: event.occurredAt,
+              payerAccountRef: storedMethod.provider_customer_ref,
+              methodRef: storedMethod.provider_method_ref,
+              methodEvidenceRef: storedMethod.id,
+            },
+            stockSourceKey: `starter-demo:${config.id}`,
+            templateId: `starter:${config.id}`,
+          });
+        },
       })
       : undefined);
   const channelKey = options?.channelKey ?? activePaymentRail?.provider ?? 'sandbox';

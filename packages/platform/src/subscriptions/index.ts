@@ -116,4 +116,18 @@ export {
   readSubscriptionRescheduleTimeZonePolicy,
 } from "./rescheduleTimeZonePolicy.js";
 export type { SubscriptionRescheduleTimeZonePolicy } from "./rescheduleTimeZonePolicy.js";
+export {
+  GOVERNED_US_CADENCE_DAYS,
+  MAX_SUBSCRIPTION_DISCLOSURE_BYTES,
+  GovernedSubscriptionPolicyError,
+  assertGovernedSubscriptionOffer,
+  assertSubscriptionDisclosure,
+  assertActiveSubscriptionRepriceAllowed,
+} from "./governedSubscriptionPolicy.js";
+export type {
+  GovernedPricingMode,
+  GovernedSubscriptionPolicyErrorCode,
+  GovernedSubscriptionOfferInput,
+  ValidatedSubscriptionDisclosure,
+} from "./governedSubscriptionPolicy.js";
 

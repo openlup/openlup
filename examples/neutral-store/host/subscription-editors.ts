@@ -2,8 +2,8 @@ import { choices } from '../shared/subscription-offer.ts';
 import type { Pool } from 'pg';
 import { createPostgresAccountReadSources, createPostgresCustomerOrderHistoryReadStore,
   computeEditState, editCutoff, isCustomerVisibleSubscription, recurringPrice } from '@openlup/platform/account-support';
-import { createPostgresPackageEditor, createPostgresSizedEditor, createOfferDispatchedSubscriptionEditor, mapSizedEditError,
-  type PackageEditActor, type SubscriptionQueryExecutor } from '@openlup/platform/subscriptions';
+import { assertActiveSubscriptionRepriceAllowed, createPostgresPackageEditor, createPostgresSizedEditor, createOfferDispatchedSubscriptionEditor, GovernedSubscriptionPolicyError, mapSizedEditError,
+  type GovernedPricingMode, type PackageEditActor, type SubscriptionQueryExecutor } from '@openlup/platform/subscriptions';
 import type { EditorCandidate, EditorSubscription } from '../shared/subscription-edit.ts';
 import type { ActionContext, ApplicationBindings, VerifiedActor } from './bindings.ts';
 import { isRecord } from '../shared/offer.ts';
@@ -88,6 +88,19 @@ export function composeSubscriptionEditors(pool: Pool): ApplicationBindings['act
     try {
       return await withConnection(async db => {
         await owned(db,context,request.subscriptionId as string);
+        if (phase === 'apply') {
+          const termRow = (await db.query(
+            `SELECT public.subscription_renewal_purchase_terms($1::uuid)#>>'{renewalTerms,pricingMode}' AS pricing_mode`,
+            [request.subscriptionId],
+          )).rows[0];
+          const pricingMode = termRow?.pricing_mode === 'net_fixed' || termRow?.pricing_mode === 'gross_fixed'
+            ? (termRow.pricing_mode as GovernedPricingMode) : undefined;
+          assertActiveSubscriptionRepriceAllowed({
+            ...(pricingMode ? { pricingMode } : {}),
+            actorKind: context.actor.operatorRef ? 'operator' : 'customer',
+            hasFreshCustomerAcceptance: typeof request.expectedQuoteHash === 'string' && request.expectedQuoteHash.length > 0,
+          });
+        }
         if (request.action === 'update_plan_length' || request.action === 'update_portion'
           || request.action === 'resize_bundle' && isRecord(request.resizeLever) && request.resizeLever.kind === 'portionMode') {
           return refused('starter_subscription_resize_unconfigured');
@@ -97,6 +110,7 @@ export function composeSubscriptionEditors(pool: Pool): ApplicationBindings['act
           : await editor.apply(actor(context),context.commandKey,request as { subscriptionId: string }));
       });
     } catch (error) {
+      if (error instanceof GovernedSubscriptionPolicyError) return refused(error.code, 403);
       if (error instanceof Error && error.message === 'subscription_command_forbidden') return refused(error.message,403);
       const mapped = mapSizedEditError(error,phase,typeof request.action === 'string' ? request.action : undefined);
       return refused(mapped.reason ?? (phase === 'preview' ? 'starter_subscription_preview_unavailable' : 'starter_subscription_save_unavailable'),mapped.status);

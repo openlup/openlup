@@ -653,6 +653,54 @@ export declare function createExactSubscriptionRepricer(deps: PackageEditQuotePo
     quote(input: ExactSubscriptionEditRequest): Promise<ExactSubscriptionEditQuote | null>;
 };
 ```
+## dist/subscriptions/governedSubscriptionPolicy.d.ts
+
+```ts
+export declare const GOVERNED_US_CADENCE_DAYS: readonly [28, 30, 56, 60];
+export declare const MAX_SUBSCRIPTION_DISCLOSURE_BYTES = 65536;
+export type GovernedPricingMode = "gross_fixed" | "net_fixed";
+export type GovernedSubscriptionPolicyErrorCode = "subscription_cadence_not_permitted" | "subscription_intro_or_trial_unsupported" | "subscription_disclosure_required" | "subscription_disclosure_too_large" | "subscription_active_reprice_forbidden";
+export declare class GovernedSubscriptionPolicyError extends Error {
+    readonly code: GovernedSubscriptionPolicyErrorCode;
+    constructor(code: GovernedSubscriptionPolicyErrorCode, message?: string);
+}
+export interface GovernedSubscriptionOfferInput {
+    pricingMode: GovernedPricingMode;
+    cadenceDays: number;
+    hasTrial?: boolean;
+    hasIntroOffer?: boolean;
+    hasAcquisitionTerms?: boolean;
+    delivery2DiscountBps?: number;
+}
+/**
+ * Enforces governed US subscription offer invariants (O-19/D07):
+ * - Allowed cadences strictly `{28, 30, 56, 60}` days.
+ * - Rejects trial or introductory promotional price overrides on acquisition.
+ */
+export declare function assertGovernedSubscriptionOffer(input: GovernedSubscriptionOfferInput): void;
+export interface ValidatedSubscriptionDisclosure {
+    readonly disclosureVersion: string;
+    readonly renderedDisclosure: string;
+    readonly byteLength: number;
+}
+/**
+ * Validates inline recurring-billing disclosure evidence before subscription checkout creation.
+ * Enforces non-empty version (`1..128` chars) and rendered disclosure UTF-8 byte length `1..65536`.
+ */
+export declare function assertSubscriptionDisclosure(input: {
+    disclosureVersion: unknown;
+    renderedDisclosure: unknown;
+}): ValidatedSubscriptionDisclosure;
+/**
+ * Rejects non-customer or unaccepted repricing of an active governed `net_fixed` subscription.
+ * Catalogue repricing applies only to new orders and new subscriptions.
+ */
+export declare function assertActiveSubscriptionRepriceAllowed(input: {
+    pricingMode?: GovernedPricingMode;
+    actorKind: "customer" | "operator" | "system";
+    hasFreshCustomerAcceptance?: boolean;
+}): void;
+```
 ## dist/subscriptions/index.d.ts
 
 ```ts
@@ -743,6 +791,8 @@ export { DEFAULT_SUBSCRIPTION_EDIT_QUOTE_TTL_MINUTES, resolveSubscriptionEditQuo
 export type { SubscriptionEditQuoteTtlMinutesPolicy } from "./editQuoteTtlPolicy.js";
 export { DEFAULT_SUBSCRIPTION_RESCHEDULE_TIMEZONE, validateSubscriptionRescheduleTimeZone, installSubscriptionRescheduleTimeZonePolicy, readSubscriptionRescheduleTimeZoneOverride, readSubscriptionRescheduleTimeZonePolicy, } from "./rescheduleTimeZonePolicy.js";
 export type { SubscriptionRescheduleTimeZonePolicy } from "./rescheduleTimeZonePolicy.js";
+export { GOVERNED_US_CADENCE_DAYS, MAX_SUBSCRIPTION_DISCLOSURE_BYTES, GovernedSubscriptionPolicyError, assertGovernedSubscriptionOffer, assertSubscriptionDisclosure, assertActiveSubscriptionRepriceAllowed, } from "./governedSubscriptionPolicy.js";
+export type { GovernedPricingMode, GovernedSubscriptionPolicyErrorCode, GovernedSubscriptionOfferInput, ValidatedSubscriptionDisclosure, } from "./governedSubscriptionPolicy.js";
 ```
 ## dist/subscriptions/lifecycleMessages.d.ts
 

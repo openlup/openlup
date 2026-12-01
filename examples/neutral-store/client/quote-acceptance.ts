@@ -5,6 +5,8 @@ import type { ActionInput } from '../shared/api.ts';
 import type { LocaleCopy } from '../shared/locales.ts';
 import { resolveProp65Warning } from '../shared/config.ts';
 import { isRecord, type OfferQuote } from '../shared/offer.ts';
+import { buildRoscaDisclosure, MAX_DISCLOSURE_BYTES, type RoscaDisclosure } from '../shared/rosca-disclosure.ts';
+import { routes } from '../shared/routes.ts';
 import { quoteCopy } from '../owned/quote-copy.ts';
 import type { PageContext } from './context.ts';
 import { act } from './api.ts';
@@ -35,11 +37,25 @@ function observe(quote: OfferQuote & Record<string, unknown>, binding: string) {
   return { binding, terms, acceptance, total, validUntil };
 }
 
+export interface QuoteAcceptanceState {
+  readonly quoteRendered: boolean;
+  readonly consentChecked: boolean;
+  readonly disclosure: RoscaDisclosure | null;
+}
+
 /** Equal observations retain the acceptance and deadline the customer reviewed. */
-export function createQuoteAcceptance(context: PageContext, summary: HTMLElement) {
+export function createQuoteAcceptance(
+  context: PageContext,
+  summary: HTMLElement,
+  options?: {
+    disclosure?: HTMLElement;
+    onStateChange?: (state: QuoteAcceptanceState) => void;
+  },
+) {
   let form: HTMLFormElement;
   let generation = 0;
   let current: ReturnType<typeof observe>;
+  let disclosure: RoscaDisclosure | null = null;
   let rendered = false;
   let reviewPending = false;
   let previewOnly = false;
@@ -48,11 +64,46 @@ export function createQuoteAcceptance(context: PageContext, summary: HTMLElement
   const base = () => ({ cart: context.getCart(), configuration: context.config.id, country: context.config.market.country,
     termsRevision: context.config.legal.revision, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY });
   const binding = (input: ActionInput) => Object.fromEntries(Object.entries(input)
-    .filter(([key]) => !['termsAccepted','quoteAcceptance','expectedTotal','locale'].includes(key))
+    .filter(([key]) => !['termsAccepted','quoteAcceptance','expectedTotal','disclosureVersion','renderedDisclosure','locale'].includes(key))
     .sort(([a],[b]) => a.localeCompare(b))
     .map(([key, value]) => [key, typeof value === 'string' ? value.trim() : value]));
   const values = () => ({ ...Object.fromEntries(new FormData(form).entries()), ...base() });
   const consent = () => form.querySelector<HTMLInputElement>('input[name="termsAccepted"]')!;
+  function notify() {
+    options?.onStateChange?.({
+      quoteRendered: rendered,
+      consentChecked: Boolean(form && consent()?.checked),
+      disclosure,
+    });
+  }
+  function renderDisclosure(quote: OfferQuote | null) {
+    if (!quote || quote.mode !== 'subscription') {
+      disclosure = null;
+      if (options?.disclosure) {
+        options.disclosure.replaceChildren();
+        options.disclosure.hidden = true;
+      }
+      return;
+    }
+    const built = buildRoscaDisclosure({
+      quote,
+      locale: context.locale,
+      legalRevision: context.config.legal.revision,
+      money: context.money,
+      cancelPath: `${routes.account[context.locale]}#subscriptions`,
+    });
+    disclosure = built;
+    if (options?.disclosure) {
+      options.disclosure.setAttribute('data-disclosure-version', built.disclosureVersion);
+      options.disclosure.setAttribute('data-disclosure-bytes', String(built.byteLength));
+      options.disclosure.setAttribute('data-pricing-mode', built.pricingMode);
+      options.disclosure.replaceChildren(
+        el('h2', {}, context.locale === 'pl' ? 'Warunki odnawiania subskrypcji' : 'Subscription renewal terms'),
+        el('p', { 'data-rosca-disclosure-text': '' }, built.renderedDisclosure),
+      );
+      options.disclosure.hidden = false;
+    }
+  }
   function setPreviewOnly(active: boolean) {
     if (previewOnly === active) return;
     previewOnly = active;
@@ -66,6 +117,8 @@ export function createQuoteAcceptance(context: PageContext, summary: HTMLElement
     rendered = false;
     reviewPending = false;
     consent().checked = false;
+    renderDisclosure(null);
+    notify();
   }
   async function refresh(input: ActionInput) {
     const ownGeneration = ++generation;
@@ -114,7 +167,15 @@ export function createQuoteAcceptance(context: PageContext, summary: HTMLElement
     if (typeof quote.secondTotalMinor === 'number' && Number.isSafeInteger(quote.secondTotalMinor)) {
       summary.append(el('p', {},`${copy.second}: ${context.money(quote.secondTotalMinor)}`));
     }
+    try {
+      renderDisclosure(quote);
+    } catch {
+      clear();
+      summary.replaceChildren(el('p', {}, copy.unavailable));
+      return false;
+    }
     rendered = true;
+    notify();
     return true;
   }
   return { input: base,
@@ -124,7 +185,12 @@ export function createQuoteAcceptance(context: PageContext, summary: HTMLElement
       const attached = form = element as HTMLFormElement;
       previewOnly = false;
       attached.addEventListener('change',event => {
-        if (attached === form && (event.target as HTMLInputElement).name !== 'termsAccepted') void refresh(values());
+        if (attached !== form) return;
+        if ((event.target as HTMLInputElement).name === 'termsAccepted') {
+          notify();
+          return;
+        }
+        void refresh(values());
       });
       queueMicrotask(() => { if (attached === form && form.isConnected) void refresh(values()); });
     },
@@ -152,7 +218,21 @@ export function createQuoteAcceptance(context: PageContext, summary: HTMLElement
       const refreshed = await refresh(input);
       if (!refreshed) return null;
       if (reviewed && reviewed === current && form.isConnected && consent().checked && reviewed.validUntil > Date.now()) {
-        return { ...input,quoteAcceptance: reviewed.acceptance,expectedTotal: reviewed.total };
+        const requireDisclosure = Boolean(options?.disclosure) || context.config.purchase.taxBasis === 'tax_exclusive';
+        if (requireDisclosure) {
+          if (!disclosure || disclosure.byteLength < 1 || disclosure.byteLength > MAX_DISCLOSURE_BYTES) {
+            summary.append(el('p', {}, copy.refresh));
+            return null;
+          }
+          return {
+            ...input,
+            quoteAcceptance: reviewed.acceptance,
+            expectedTotal: reviewed.total,
+            disclosureVersion: disclosure.disclosureVersion,
+            renderedDisclosure: disclosure.renderedDisclosure,
+          };
+        }
+        return { ...input, quoteAcceptance: reviewed.acceptance, expectedTotal: reviewed.total };
       }
       if (current && current.validUntil <= Date.now()) clear();
       summary.append(el('p', {},copy.refresh));
