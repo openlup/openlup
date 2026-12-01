@@ -27,6 +27,8 @@ export interface NormalizedProviderPaymentWebhook {
   occurredAt: string;
 
   refundKind?: "full" | "partial" | null;
+  /** Ephemeral signed provider customer binding outside fingerprinted rawPayload, when present. */
+  providerCustomerRef?: string | null;
   rawPayload: Record<string, unknown>;
   reusableMethod?: {
     clientId: string;
@@ -82,7 +84,7 @@ export interface PaymentWebhookControlPort {
 }
 
 export interface PaymentWebhookMethodRefPort {
-  upsertFromWebhook(input: NormalizedProviderPaymentWebhook): Promise<{ replayed: boolean }>;
+  upsertFromWebhook(input: NormalizedProviderPaymentWebhook): Promise<{ replayed: boolean; usable?: boolean }>;
 }
 
 export type PaymentWebhookAfterProcessed = (input: {
@@ -268,7 +270,8 @@ export function createVerifiedPaymentIngress({
         });
       }
       if (ports.methodRefPort) {
-        await ports.methodRefPort.upsertFromWebhook(event);
+        const method = await ports.methodRefPort.upsertFromWebhook(event);
+        if (method?.usable === false) event = { ...event, reusableMethod: null };
       }
       if (ports.afterProcessed) {
         await ports.afterProcessed({ event, ingested, resultStatus });

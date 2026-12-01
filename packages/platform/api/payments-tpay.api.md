@@ -275,9 +275,32 @@ export interface TpayTransientProviderInput {
 ## dist/payments/tpay/index.d.ts
 
 ```ts
-import type { PaymentAdapter } from "../contracts/index.js";
+import type { PaymentAdapter, PaymentVerifyNormalizePort } from "../contracts/index.js";
 export { tpayPaymentCapabilities } from "./capabilities.js";
 import { type TpayJwsCertificateResolver } from "./webhookJwsVerifier.js";
+/** Standalone webhook verification config; requires no Tpay API execution credentials. */
+export interface TpayWebhookVerifyPortConfig {
+    /** Inline root certificate PEM, or a lazy loader invoked only after signature header presence checks. */
+    rootCertificatePem?: string | (() => string | Promise<string>);
+    /** HTTPS URL of the root certificate; fetched lazily with `redirect: "error"` when `rootCertificatePem` is omitted. */
+    rootCertificateUrl?: string;
+    /** HTTPS certificate directory ending in a slash; enforces origin/path canonicalization for `x5u` certificate fetches. */
+    allowedCertificateUrlPrefix: string;
+    /** Optional certificate fetcher; defaults to HTTPS `fetch(url, { redirect: "error" })`. */
+    resolveCertificate?: TpayJwsCertificateResolver;
+    /** Optional mode enforcement ("live" | "test"); when omitted, `test_mode` is not filtered. */
+    mode?: "live" | "test";
+    /** Prefix for BLIK alias correlation to payment intents; defaults to `"openlup_"`. */
+    aliasPrefix?: string;
+    /** Event identity dialect: `"qualified"` (default) appends outcome classes; `"legacy"` preserves bare transaction/alias IDs and chargeback refund events for existing ledgers. */
+    eventIdentityDialect?: "qualified" | "legacy";
+    /** Seven days by default: generous retry allowance assumed until provider schedule is established. */
+    maxNotificationAgeSeconds?: number;
+    /** Maximum future signed issue time relative to receipt; defaults to 300 seconds. */
+    maxClockSkewSeconds?: number;
+    /** Clock returning UTC seconds; defaults to `Date.now() / 1000`. */
+    clock?: () => number;
+}
 /** Explicit host configuration. clock returns UTC seconds; imports perform no I/O. */
 export interface TpayPaymentAdapterConfig {
     http: {
@@ -314,8 +337,12 @@ export interface TpayPaymentAdapterConfig {
     };
     modelOActivationEnabled: boolean;
     mode: "live" | "test";
+    /** Prefix for generated/parsed BLIK alias values; defaults to `"openlup_"`. */
+    aliasPrefix?: string;
     clock?: () => number;
 }
+/** Standalone webhook verify/normalize boundary; requires no execution credentials and performs no I/O on construction. */
+export declare function createTpayWebhookVerifyPort(config: TpayWebhookVerifyPortConfig): PaymentVerifyNormalizePort;
 /** Construction explicitly selects this adapter; the host owns account activation and I/O policy. */
 export declare function createTpayPaymentAdapter(config: TpayPaymentAdapterConfig): PaymentAdapter;
 /**
@@ -401,6 +428,7 @@ export declare function buildCreateTransactionInput(input: {
     errorUrl: string;
     aliasRegistrationOnCodeEnabled: boolean;
     modelOActivationEnabled: boolean;
+    aliasPrefix?: string;
 }): TpayTransactionCreateInput;
 /**
  * The autopayment model actually sent to Tpay.
@@ -414,7 +442,7 @@ export declare function buildCreateTransactionInput(input: {
  * payload must never disagree about which model this activation attempt is.
  */
 export declare function resolveRecurringModel(requested: "O" | "M" | undefined, modelOActivationEnabled: boolean): "O" | "M";
-export declare function aliasValue(paymentIntentId: string): string;
+export declare function aliasValue(paymentIntentId: string, aliasPrefix?: string): string;
 ```
 ## dist/payments/tpay/tpayDeclineEvidence.d.ts
 
@@ -704,9 +732,11 @@ export interface TpayPaymentExecutionAdapterOptions {
     aliasRegistrationOnCodeEnabled?: boolean;
     /** One public switch for admitting new subscription BLIK Model O mandates. */
     modelOActivationEnabled?: boolean;
+    /** Prefix for generated BLIK alias values; defaults to `"openlup_"`. */
+    aliasPrefix?: string;
     resolvePayer?: (input: PaymentExecutionInput) => TpayPayerInput | null;
 }
-export declare function createTpayPaymentExecutionAdapter({ client, notificationUrl, successUrl, errorUrl, oneClickEnabled, aliasRegistrationOnCodeEnabled, modelOActivationEnabled, resolvePayer, }: TpayPaymentExecutionAdapterOptions): PaymentExecutionPort;
+export declare function createTpayPaymentExecutionAdapter({ client, notificationUrl, successUrl, errorUrl, oneClickEnabled, aliasRegistrationOnCodeEnabled, modelOActivationEnabled, aliasPrefix, resolvePayer, }: TpayPaymentExecutionAdapterOptions): PaymentExecutionPort;
 export declare class TpayExecutionInputError extends Error {
     constructor(message: string);
 }

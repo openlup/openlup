@@ -37,6 +37,7 @@ export function buildCreateTransactionInput(input: {
   errorUrl: string;
   aliasRegistrationOnCodeEnabled: boolean;
   modelOActivationEnabled: boolean;
+  aliasPrefix?: string;
 }): TpayTransactionCreateInput {
   const { transient } = input;
   const effectiveModel = resolveRecurringModel(transient.recurringModel, input.modelOActivationEnabled);
@@ -71,14 +72,14 @@ export function buildCreateTransactionInput(input: {
       : undefined,
     alias: transient.flow === "blik_recurring_activation"
       ? {
-          value: aliasValue(input.input.paymentIntentId),
+          value: aliasValue(input.input.paymentIntentId, input.aliasPrefix),
           type: "PAYID",
           label: "openlup",
           ...(effectiveModel === "O" ? { recommendedAuthLevel: "NOCONFREQ" as const } : {}),
           autopayment: { model: effectiveModel },
         }
       : shouldRegisterOneTimeAlias
-        ? { value: aliasValue(input.input.paymentIntentId), type: "UID", label: "openlup" }
+        ? { value: aliasValue(input.input.paymentIntentId, input.aliasPrefix), type: "UID", label: "openlup" }
       : (transient.flow === "recurring_charge" || transient.flow === "blik_one_click") && input.input.paymentMethodRef
         ? chargeAlias(
             input.input.paymentMethodRef,
@@ -153,6 +154,6 @@ function payerReturnUrl(baseUrl: string, input: PaymentExecutionInput): string {
   return url.toString();
 }
 
-export function aliasValue(paymentIntentId: string): string {
-  return `openlup_${paymentIntentId}`;
+export function aliasValue(paymentIntentId: string, aliasPrefix = "openlup_"): string {
+  return `${aliasPrefix}${paymentIntentId}`;
 }

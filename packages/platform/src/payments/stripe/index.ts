@@ -13,6 +13,16 @@ import { parseStripeSignatureHeader, verifyStripeSignature } from "./webhookSign
 import { declineCodeHints } from "./declineFailureHints.js";
 import type { PaymentExecutionResult } from "./donorContracts.js";
 
+/** Standalone webhook verification config; requires no Stripe API execution client. */
+export interface StripeWebhookVerifyPortConfig {
+  webhookSigningSecrets: readonly string[];
+  /** Optional mode enforcement; when set, events with a disagreeing `livemode` are refused as `unsupported-event`. */
+  mode?: "live" | "test";
+  toleranceSeconds?: number;
+  clock?: () => number;
+  ownAccountRef?: string;
+}
+
 /** Host-owned client, credentials, SDK construction and mode policy. clock returns UTC seconds. */
 export interface StripePaymentAdapterConfig {
   client: Omit<StripeSandboxClient, "createSetupIntent"> & Partial<Pick<StripeSandboxClient, "createSetupIntent">> & StripePaymentIntentReader;
@@ -43,6 +53,36 @@ export const stripePaymentCapabilities: Readonly<PaymentAdapterCapabilities> = O
 type VerificationResult = Awaited<ReturnType<PaymentVerifyNormalizePort["verifyAndNormalize"]>>;
 const refusal = (reason: Extract<VerificationResult, { kind: "refusal" }>["reason"]): VerificationResult => ({ kind: "refusal", reason });
 
+/** Standalone webhook verify/normalize boundary; requires no execution credentials and performs no I/O. */
+export function createStripeWebhookVerifyPort(config: StripeWebhookVerifyPortConfig): PaymentVerifyNormalizePort {
+  if (config.mode !== undefined && config.mode !== "live" && config.mode !== "test") throw new Error("Invalid payment mode");
+  const tolerance = config.toleranceSeconds ?? 300;
+  if (!Number.isFinite(tolerance) || tolerance < 0) throw new Error("Invalid signature tolerance");
+  const secrets = [...config.webhookSigningSecrets];
+  const now = config.clock ?? (() => Math.floor(Date.now() / 1000));
+  return {
+    async verifyAndNormalize(input) {
+      const header = Object.entries(input.headers).find(([key]) => key.toLowerCase() === "stripe-signature")?.[1];
+      if (typeof header !== "string") return refusal("signature");
+      const parsed = parseStripeSignatureHeader(header);
+      const current = now();
+      if (!parsed || !Number.isFinite(current)) return refusal("signature");
+      // The preserved verifier supplies HMAC and comparison; this layer owns configurable freshness.
+      if (Math.abs(current - parsed.timestampSec) > tolerance) return refusal("stale");
+      const rawBody = Buffer.from(input.rawBody).toString("utf8");
+      if (!Buffer.from(rawBody).equals(Buffer.from(input.rawBody))) return refusal("malformed");
+      if (!verifyStripeSignature({ rawBody, signatureHeader: header, endpointSecret: secrets, now: () => parsed.timestampSec })) return refusal("signature");
+      try {
+        const raw: unknown = JSON.parse(rawBody);
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) return refusal("malformed");
+        const event = raw as Record<string, unknown>;
+        if (config.mode !== undefined && typeof event.livemode === "boolean" && event.livemode !== (config.mode === "live")) return refusal("unsupported-event");
+        return mapVerifiedStripeEvent(event, config.ownAccountRef);
+      } catch { return refusal("malformed"); }
+    },
+  };
+}
+
 /** Explicit construction is the only activation point; importing performs no I/O. */
 export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): PaymentAdapter {
   if (config.mode !== "live" && config.mode !== "test") throw new Error("Invalid payment mode");
@@ -52,11 +92,14 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
     throw new Error("Invalid supported currencies");
   }
   const supportedCurrencies = Object.freeze([...declaredCurrencies]);
-  const tolerance = config.toleranceSeconds ?? 300;
-  if (!Number.isFinite(tolerance) || tolerance < 0) throw new Error("Invalid signature tolerance");
-  const secrets = [...config.webhookSigningSecrets];
   const ownAccountRef = config.client.ownAccountRef;
-  const now = config.clock ?? (() => Math.floor(Date.now() / 1000));
+  const verifyPort = createStripeWebhookVerifyPort({
+    webhookSigningSecrets: config.webhookSigningSecrets,
+    mode: config.mode,
+    toleranceSeconds: config.toleranceSeconds,
+    clock: config.clock,
+    ownAccountRef,
+  });
   const execution = createStripeSandboxPaymentExecutionAdapter({ client: {
     createPaymentIntent: config.client.createPaymentIntent.bind(config.client),
     createSetupIntent: inputSetup,
@@ -132,27 +175,7 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
         return { kind: "ready", setupRef: setup.id, handoff: { kind: "client-confirmed", payload: setup.client_secret as TransientSecret }, replayed: false };
       },
     },
-    verifyPort: {
-      async verifyAndNormalize(input) {
-        const header = Object.entries(input.headers).find(([key]) => key.toLowerCase() === "stripe-signature")?.[1];
-        if (typeof header !== "string") return refusal("signature");
-        const parsed = parseStripeSignatureHeader(header);
-        const current = now();
-        if (!parsed || !Number.isFinite(current)) return refusal("signature");
-        // The preserved verifier supplies HMAC and comparison; this layer owns configurable freshness.
-        if (Math.abs(current - parsed.timestampSec) > tolerance) return refusal("stale");
-        const rawBody = Buffer.from(input.rawBody).toString("utf8");
-        if (!Buffer.from(rawBody).equals(Buffer.from(input.rawBody))) return refusal("malformed");
-        if (!verifyStripeSignature({ rawBody, signatureHeader: header, endpointSecret: secrets, now: () => parsed.timestampSec })) return refusal("signature");
-        try {
-          const raw: unknown = JSON.parse(rawBody);
-          if (!raw || typeof raw !== "object" || Array.isArray(raw)) return refusal("malformed");
-          const event = raw as Record<string, unknown>;
-          if (typeof event.livemode === "boolean" && event.livemode !== (config.mode === "live")) return refusal("unsupported-event");
-          return mapVerifiedStripeEvent(event, ownAccountRef);
-        } catch { return refusal("malformed"); }
-      },
-    },
+    verifyPort,
     readbackPort: {
       readPayment: read,
       ...(reader.closePayment ? { close: async (input: Parameters<PaymentReadbackPort["readPayment"]>[0]): Promise<PaymentReadbackEnvelope> => {
@@ -259,14 +282,28 @@ function mapVerifiedStripeEvent(raw: Record<string, unknown>, ownAccountRef?: st
       money: { amountMinor: priorAmount, currency: normalized.currency } })).digest("hex")
     : undefined;
   // The donor normalizer constructs this filtered carrier outside event identity.
-  return { ...result, fingerprint: createHash("sha256").update(JSON.stringify(result)).digest("hex"),
+  const fingerprint = createHash("sha256").update(JSON.stringify(result)).digest("hex");
+  const providerAuditPayload = raw.type === "payment_intent.succeeded" && occurred !== null
+    ? { ...normalized.rawPayload, captureTimeBasis: typeof raw.created === "number" && Number.isSafeInteger(raw.created)
+      ? "signed_event_v1" : "invalid_event_time" }
+    : normalized.rawPayload;
+  if (result.kind === "method") {
+    const providerCustomerRef = readStripeObjectRef(object.customer) ?? normalized.reusableMethod?.providerCustomerRef ?? undefined;
+    return { ...result, fingerprint, ...(providerCustomerRef ? { providerCustomerRef } : {}), providerAuditPayload };
+  }
+  return { ...result, fingerprint,
     ...(historicalCaptureFingerprint ? { historicalCaptureFingerprint } : {}),
-    ...(result.kind === "money" && result.outcome === "succeeded" && result.money
-      ? { capturedAmountBasis: "provider_capture_v1" as const } : {}),
-    providerAuditPayload: raw.type === "payment_intent.succeeded" && occurred !== null
-      ? { ...normalized.rawPayload, captureTimeBasis: typeof raw.created === "number" && Number.isSafeInteger(raw.created)
-        ? "signed_event_v1" : "invalid_event_time" }
-      : normalized.rawPayload };
+    ...(result.outcome === "succeeded" && result.money ? { capturedAmountBasis: "provider_capture_v1" as const } : {}),
+    providerAuditPayload };
+}
+
+function readStripeObjectRef(value: unknown): string | undefined {
+  if (typeof value === "string" && value.length > 0) return value;
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const id = (value as { id?: unknown }).id;
+    if (typeof id === "string" && id.length > 0) return id;
+  }
+  return undefined;
 }
 
 /**

@@ -166,9 +166,18 @@ export interface PaymentProviderRecoveryProvider {
 ## dist/payments/stripe/index.d.ts
 
 ```ts
-import type { PaymentAdapter, PaymentAdapterCapabilities } from "../contracts/index.js";
+import type { PaymentAdapter, PaymentAdapterCapabilities, PaymentVerifyNormalizePort } from "../contracts/index.js";
 import { type StripeSandboxClient } from "./stripeSandboxPaymentExecutionAdapter.js";
 import { type StripePaymentIntentReader } from "./stripePaymentReconciliationProvider.js";
+/** Standalone webhook verification config; requires no Stripe API execution client. */
+export interface StripeWebhookVerifyPortConfig {
+    webhookSigningSecrets: readonly string[];
+    /** Optional mode enforcement; when set, events with a disagreeing `livemode` are refused as `unsupported-event`. */
+    mode?: "live" | "test";
+    toleranceSeconds?: number;
+    clock?: () => number;
+    ownAccountRef?: string;
+}
 /** Host-owned client, credentials, SDK construction and mode policy. clock returns UTC seconds. */
 export interface StripePaymentAdapterConfig {
     client: Omit<StripeSandboxClient, "createSetupIntent"> & Partial<Pick<StripeSandboxClient, "createSetupIntent">> & StripePaymentIntentReader;
@@ -180,6 +189,8 @@ export interface StripePaymentAdapterConfig {
 }
 /** Observed protocol capabilities; account activation remains host-owned. */
 export declare const stripePaymentCapabilities: Readonly<PaymentAdapterCapabilities>;
+/** Standalone webhook verify/normalize boundary; requires no execution credentials and performs no I/O. */
+export declare function createStripeWebhookVerifyPort(config: StripeWebhookVerifyPortConfig): PaymentVerifyNormalizePort;
 /** Explicit construction is the only activation point; importing performs no I/O. */
 export declare function createStripePaymentAdapter(config: StripePaymentAdapterConfig): PaymentAdapter;
 /**

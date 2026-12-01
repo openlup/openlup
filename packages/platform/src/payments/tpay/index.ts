@@ -14,6 +14,30 @@ import { createTpayPaymentReconciliationProvider } from "./tpayPaymentReconcilia
 import { parseX509Certificate, verifyTpayJwsSignature, type TpayJwsCertificateResolver } from "./webhookJwsVerifier.js";
 import { normalizeTpayWebhook, toNormalizedProviderTpayWebhook } from "./webhookNormalizer.js";
 
+/** Standalone webhook verification config; requires no Tpay API execution credentials. */
+export interface TpayWebhookVerifyPortConfig {
+  /** Inline root certificate PEM, or a lazy loader invoked only after signature header presence checks. */
+  rootCertificatePem?: string | (() => string | Promise<string>);
+  /** HTTPS URL of the root certificate; fetched lazily with `redirect: "error"` when `rootCertificatePem` is omitted. */
+  rootCertificateUrl?: string;
+  /** HTTPS certificate directory ending in a slash; enforces origin/path canonicalization for `x5u` certificate fetches. */
+  allowedCertificateUrlPrefix: string;
+  /** Optional certificate fetcher; defaults to HTTPS `fetch(url, { redirect: "error" })`. */
+  resolveCertificate?: TpayJwsCertificateResolver;
+  /** Optional mode enforcement ("live" | "test"); when omitted, `test_mode` is not filtered. */
+  mode?: "live" | "test";
+  /** Prefix for BLIK alias correlation to payment intents; defaults to `"openlup_"`. */
+  aliasPrefix?: string;
+  /** Event identity dialect: `"qualified"` (default) appends outcome classes; `"legacy"` preserves bare transaction/alias IDs and chargeback refund events for existing ledgers. */
+  eventIdentityDialect?: "qualified" | "legacy";
+  /** Seven days by default: generous retry allowance assumed until provider schedule is established. */
+  maxNotificationAgeSeconds?: number;
+  /** Maximum future signed issue time relative to receipt; defaults to 300 seconds. */
+  maxClockSkewSeconds?: number;
+  /** Clock returning UTC seconds; defaults to `Date.now() / 1000`. */
+  clock?: () => number;
+}
+
 /** Explicit host configuration. clock returns UTC seconds; imports perform no I/O. */
 export interface TpayPaymentAdapterConfig {
   http: { baseUrl: string; clientId: string; clientSecret: string; fetchImpl: (url: string, init?: {
@@ -32,6 +56,8 @@ export interface TpayPaymentAdapterConfig {
   urls: { notificationUrl: string; successUrl: string; errorUrl: string };
   modelOActivationEnabled: boolean;
   mode: "live" | "test";
+  /** Prefix for generated/parsed BLIK alias values; defaults to `"openlup_"`. */
+  aliasPrefix?: string;
   clock?: () => number;
 }
 
@@ -41,18 +67,109 @@ const refusal = (reason: Extract<Verification, { kind: "refusal" }>["reason"]): 
 const stripUndefined = (record: Record<string, unknown>): Record<string, unknown> =>
   Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined));
 
+async function fetchTpayCertificate(url: string): Promise<string> {
+  const response = await globalThis.fetch(url, { redirect: "error" });
+  if (!response.ok) throw new Error("tpay_certificate_fetch_failed");
+  return response.text();
+}
+
+/** Standalone webhook verify/normalize boundary; requires no execution credentials and performs no I/O on construction. */
+export function createTpayWebhookVerifyPort(config: TpayWebhookVerifyPortConfig): PaymentVerifyNormalizePort {
+  if (!config || typeof config.allowedCertificateUrlPrefix !== "string") throw new Error("Required certificate configuration missing");
+  const prefix = new URL(config.allowedCertificateUrlPrefix);
+  if (prefix.protocol !== "https:" || prefix.username || prefix.password || prefix.search || prefix.hash
+    || !config.allowedCertificateUrlPrefix.endsWith("/")) throw new Error("Invalid certificate URL prefix");
+  if (config.resolveCertificate !== undefined && typeof config.resolveCertificate !== "function") {
+    throw new Error("Required certificate configuration missing");
+  }
+  const resolveCertificate = config.resolveCertificate ?? fetchTpayCertificate;
+  let staticRoot: { pem: string; cert: X509Certificate } | null = null;
+  let loadRootPem: (() => Promise<string>) | null = null;
+  if (typeof config.rootCertificatePem === "string" && config.rootCertificatePem.length > 0) {
+    staticRoot = { pem: config.rootCertificatePem, cert: parseX509Certificate(config.rootCertificatePem) };
+  } else if (typeof config.rootCertificatePem === "function") {
+    const loader = config.rootCertificatePem;
+    loadRootPem = async () => loader();
+  } else if (typeof config.rootCertificateUrl === "string" && config.rootCertificateUrl.length > 0) {
+    const rootUrl = new URL(config.rootCertificateUrl);
+    if (rootUrl.protocol !== "https:" || rootUrl.username || rootUrl.password || rootUrl.search || rootUrl.hash) {
+      throw new Error("Invalid certificate URL prefix");
+    }
+    const href = rootUrl.href;
+    loadRootPem = () => resolveCertificate(href);
+  } else {
+    throw new Error("Required certificate configuration missing");
+  }
+  const maxAge = config.maxNotificationAgeSeconds ?? 7 * 24 * 60 * 60;
+  const maxClockSkew = config.maxClockSkewSeconds ?? 300;
+  const aliasPrefix = config.aliasPrefix ?? "openlup_";
+  const dialect = config.eventIdentityDialect ?? "qualified";
+  if (!Number.isFinite(maxAge) || maxAge < 0 || !Number.isFinite(maxClockSkew) || maxClockSkew < 0
+    || (config.mode !== undefined && !["test", "live"].includes(config.mode))
+    || (dialect !== "qualified" && dialect !== "legacy")
+    || typeof aliasPrefix !== "string" || aliasPrefix.trim().length === 0) {
+    throw new Error("Invalid payment configuration");
+  }
+  const now = config.clock ?? (() => Date.now() / 1000);
+  const supportedCurrencies = tpayPaymentCapabilities.supportedCurrencies;
+  return {
+    async verifyAndNormalize(input) {
+      const header = Object.entries(input.headers).find(([key]) => key.toLowerCase() === "x-jws-signature")?.[1];
+      if (typeof header !== "string" || !header) return refusal("signature");
+      const rawBody = Buffer.from(input.rawBody).toString("utf8");
+      if (!Buffer.from(rawBody).equals(Buffer.from(input.rawBody))) return refusal("malformed");
+      try {
+        const current = now() * 1000;
+        const rootPem = staticRoot ? staticRoot.pem : await loadRootPem!();
+        const rootCert = staticRoot ? staticRoot.cert : parseX509Certificate(rootPem);
+        if (!validAt(rootCert, current)) return refusal("signature");
+        const verified = await verifyTpayJwsSignature({
+          rawBody,
+          signatureHeader: header,
+          rootCertificatePem: rootPem,
+          allowedX5uPrefix: config.allowedCertificateUrlPrefix,
+          resolveCertificate: async url => {
+            const pem = await resolveCertificate(url);
+            if (!validAt(parseX509Certificate(pem), current)) throw new Error("Certificate outside validity window");
+            return pem;
+          },
+        });
+        if (!verified) return refusal("signature");
+      } catch { return refusal("signature"); }
+      try {
+        // Only a signed protected-header issued-at assertion supplies notification time.
+        const protectedHeader = JSON.parse(Buffer.from(header.split(".")[0]!, "base64url").toString("utf8")) as { iat?: unknown };
+        const asserted = protectedHeader.iat;
+        if (asserted !== undefined && (typeof asserted !== "number" || !Number.isFinite(asserted)
+          || !Number.isFinite(new Date(asserted * 1000).getTime()))) return refusal("malformed");
+        const occurred = typeof asserted === "number" ? new Date(asserted * 1000).toISOString() : null;
+        if (occurred !== null) {
+          const received = Date.parse(input.receivedAt) / 1000;
+          if (!Number.isFinite(received)) return refusal("malformed");
+          if (received - (asserted as number) > maxAge || (asserted as number) - received > maxClockSkew) return refusal("stale");
+        }
+        return mapVerifiedTpayEvent(rawBody, occurred, config.mode, supportedCurrencies, aliasPrefix, dialect);
+      } catch { return refusal("malformed"); }
+    },
+  };
+}
+
 /** Construction explicitly selects this adapter; the host owns account activation and I/O policy. */
 export function createTpayPaymentAdapter(config: TpayPaymentAdapterConfig): PaymentAdapter {
   const capabilities = tpayPaymentCapabilities;
   const notification = config.notification;
   if (!notification?.rootCertificatePem || typeof notification.resolveCertificate !== "function") throw new Error("Required certificate configuration missing");
-  const prefix = new URL(notification.allowedCertificateUrlPrefix);
-  if (prefix.protocol !== "https:" || prefix.username || prefix.password || prefix.search || prefix.hash
-    || !notification.allowedCertificateUrlPrefix.endsWith("/")) throw new Error("Invalid certificate URL prefix");
-  const root = parseX509Certificate(notification.rootCertificatePem);
-  const maxAge = notification.maxNotificationAgeSeconds ?? 7 * 24 * 60 * 60;
-  const maxClockSkew = notification.maxClockSkewSeconds ?? 300;
-  if (!Number.isFinite(maxAge) || maxAge < 0 || !Number.isFinite(maxClockSkew) || maxClockSkew < 0 || !["test", "live"].includes(config.mode)
+  const verifyPort = createTpayWebhookVerifyPort({
+    rootCertificatePem: notification.rootCertificatePem,
+    allowedCertificateUrlPrefix: notification.allowedCertificateUrlPrefix,
+    resolveCertificate: notification.resolveCertificate,
+    maxNotificationAgeSeconds: notification.maxNotificationAgeSeconds,
+    maxClockSkewSeconds: notification.maxClockSkewSeconds,
+    mode: config.mode,
+    aliasPrefix: config.aliasPrefix,
+    clock: config.clock,
+  });
+  if (!["test", "live"].includes(config.mode)
     || typeof config.http.fetchImpl !== "function" || !config.http.clientId || !config.http.clientSecret
     || typeof config.modelOActivationEnabled !== "boolean") throw new Error("Invalid payment configuration");
   for (const url of [config.http.baseUrl, ...Object.values(config.urls)]) {
@@ -62,7 +179,7 @@ export function createTpayPaymentAdapter(config: TpayPaymentAdapterConfig): Paym
   const now = config.clock ?? (() => Date.now() / 1000);
   const client = createTpayHttpClient({ ...config.http, now: () => now() * 1000 });
   const execution = createTpayPaymentExecutionAdapter({ client, ...config.urls,
-    modelOActivationEnabled: config.modelOActivationEnabled });
+    modelOActivationEnabled: config.modelOActivationEnabled, aliasPrefix: config.aliasPrefix });
   const reconciliation = createTpayPaymentReconciliationProvider(client);
   const validateHostInput = (input: Parameters<PaymentAttemptPort["execute"]>[0]): void => {
     if (input.mode !== config.mode || !["initial", "recovery", "renewal-unattended"].includes(input.purpose)
@@ -145,40 +262,7 @@ export function createTpayPaymentAdapter(config: TpayPaymentAdapterConfig): Paym
         };
       },
     },
-    verifyPort: {
-      async verifyAndNormalize(input) {
-        const header = Object.entries(input.headers).find(([key]) => key.toLowerCase() === "x-jws-signature")?.[1];
-        if (typeof header !== "string") return refusal("signature");
-        const rawBody = Buffer.from(input.rawBody).toString("utf8");
-        if (!Buffer.from(rawBody).equals(Buffer.from(input.rawBody))) return refusal("malformed");
-        try {
-          const current = now() * 1000;
-          if (!validAt(root, current)) return refusal("signature");
-          const verified = await verifyTpayJwsSignature({ rawBody, signatureHeader: header,
-            rootCertificatePem: notification.rootCertificatePem, allowedX5uPrefix: notification.allowedCertificateUrlPrefix,
-            resolveCertificate: async url => {
-              const pem = await notification.resolveCertificate(url);
-              if (!validAt(parseX509Certificate(pem), current)) throw new Error("Certificate outside validity window");
-              return pem;
-            } });
-          if (!verified) return refusal("signature");
-        } catch { return refusal("signature"); }
-        try {
-          // Only a signed protected-header issued-at assertion supplies notification time.
-          const protectedHeader = JSON.parse(Buffer.from(header.split(".")[0]!, "base64url").toString("utf8")) as { iat?: unknown };
-          const asserted = protectedHeader.iat;
-          if (asserted !== undefined && (typeof asserted !== "number" || !Number.isFinite(asserted)
-            || !Number.isFinite(new Date(asserted * 1000).getTime()))) return refusal("malformed");
-          const occurred = typeof asserted === "number" ? new Date(asserted * 1000).toISOString() : null;
-          if (occurred !== null) {
-            const received = Date.parse(input.receivedAt) / 1000;
-            if (!Number.isFinite(received)) return refusal("malformed");
-            if (received - (asserted as number) > maxAge || (asserted as number) - received > maxClockSkew) return refusal("stale");
-          }
-          return mapVerifiedTpayEvent(rawBody, occurred, config.mode, capabilities.supportedCurrencies);
-        } catch { return refusal("malformed"); }
-      },
-    },
+    verifyPort,
     readbackPort: {
       async readPayment(input) {
         const base = { identity: input.identity, expectedMoney: input.expectedMoney, purpose: input.purpose };
@@ -228,11 +312,18 @@ function mapTpayOutcome(event: string): VerifiedPaymentEvidence["outcome"] | nul
     default: return null;
   }
 }
-function mapVerifiedTpayEvent(rawBody: string, occurred: string | null, mode: "live" | "test", supportedCurrencies: readonly string[]): Verification {
-  const webhook = normalizeTpayWebhook(rawBody);
+function mapVerifiedTpayEvent(
+  rawBody: string,
+  occurred: string | null,
+  mode: "live" | "test" | undefined,
+  supportedCurrencies: readonly string[],
+  aliasPrefix: string,
+  dialect: "qualified" | "legacy",
+): Verification {
+  const webhook = normalizeTpayWebhook(rawBody, { aliasPrefix });
   const event = webhook.event;
   const payload = event.raw_payload;
-  if (payload.testMode !== null && payload.testMode !== undefined
+  if (mode !== undefined && payload.testMode !== null && payload.testMode !== undefined
     && payload.testMode !== (mode === "test" ? "1" : "0")) return refusal("unsupported-event");
   const identity = { provider: tpayPaymentProviderProfile.provider, providerOccurredAt: occurred };
   let evidence: Omit<VerifiedPaymentEvidence, "fingerprint"> | Omit<VerifiedMethodEvidence, "fingerprint">;
@@ -243,7 +334,8 @@ function mapVerifiedTpayEvent(rawBody: string, occurred: string | null, mode: "l
     const outcome = kinds[webhook.methodLifecycleKind ?? ""];
     if (!outcome) return refusal("unsupported-event");
     const lifecycle = occurred !== null ? toNormalizedProviderTpayWebhook(webhook, occurred).methodLifecycle : null;
-    evidence = { ...identity, kind: "method", outcome, providerEventId: `${event.provider_event_id}:${outcome}`,
+    const providerEventId = dialect === "legacy" ? event.provider_event_id : `${event.provider_event_id}:${outcome}`;
+    evidence = { ...identity, kind: "method", outcome, providerEventId,
       methodRef: event.payment_provider_id, setupRef: null, intentRef: event.payment_intent_id ?? null,
       ...(lifecycle ? { methodLifecycle: lifecycle } : {}) };
   } else {
@@ -258,11 +350,14 @@ function mapVerifiedTpayEvent(rawBody: string, occurred: string | null, mode: "l
     const money = Number.isSafeInteger(amount) && amount! > 0 && typeof currency === "string" && /^[A-Za-z]{3}$/u.test(currency)
       ? { amountMinor: amount!, currency: currency.toUpperCase() } : null;
     const originalAmount = typeof payload.transactionAmount === "string"
-      ? Math.round(Number(payload.transactionAmount.replace(",", ".")) * 100) : NaN;
+      ? Math.round(Number(payload.transactionAmount.replace(",", ".")) * 100)
+      : (dialect === "legacy" && payload.transactionAmount == null && money ? money.amountMinor : NaN);
     if (outcome === "refunded" && (!money || !Number.isSafeInteger(originalAmount) || originalAmount <= 0)) return refusal("malformed");
-    evidence = { ...identity, kind: "money", providerEventId: `${event.payment_provider_id}:${outcome}`,
+    const providerEventId = dialect === "legacy" ? event.provider_event_id : `${event.payment_provider_id}:${outcome}`;
+    evidence = { ...identity, kind: "money", providerEventId,
       providerPaymentRef: event.payment_provider_id, intentRef: event.payment_intent_id ?? null, attemptRef: null, outcome, money,
-      ...(outcome === "refunded" && money ? { refund: { kind: "full-reversal" as const, reason: "chargeback" as const,
+      ...(outcome === "refunded" && money ? { refund: { kind: "full-reversal" as const,
+        reason: dialect === "legacy" ? "refund" as const : "chargeback" as const,
         operationId: `${event.payment_provider_id}:chargeback`, originalPaymentMoney: { amountMinor: originalAmount, currency: money.currency } } } : {}),
     };
   }

@@ -277,3 +277,94 @@ it("attaches host-resolved reusable method owner for method and money evidence w
     },
   });
 });
+
+it("clears reusableMethod before afterProcessed only when methodRefPort returns usable: false", async () => {
+  const withReusable: VerifiedPaymentEvidence = {
+    ...evidence,
+    providerEventId: "evt-usable",
+    reusableMethod: {
+      providerCustomerRef: "cus_usable",
+      providerMethodRef: "pm_usable",
+      providerMandateRef: null,
+      methodKind: "card",
+      status: "active",
+    },
+  };
+  for (const [usable, expectMethod] of [[undefined, true], [true, true], [false, false]] as const) {
+    const afterEvents: unknown[] = [];
+    const ingestedEvents: unknown[] = [];
+    const ingress = createVerifiedPaymentIngress({
+      provider: "provider-a",
+      verifyPort: { verifyAndNormalize: async () => withReusable },
+      resolveSavedMethodOwner: async () => ({ clientId: "client-usable", subscriptionId: "sub-usable" }),
+      paymentControlPort: {
+        ingestPaymentEvent: async ev => {
+          ingestedEvents.push(ev);
+          return { paymentEventId: "ev-usable", paymentIntentId: "intent-original", paymentAttemptId: "attempt-original", replayed: false, occurredAt: AT };
+        },
+        applyPaymentResult: async () => ({ replayed: false }),
+      },
+      methodRefPort: {
+        upsertFromWebhook: async () => (usable === undefined ? { replayed: false } : { replayed: false, usable }),
+      },
+      afterProcessed: async ({ event }) => { afterEvents.push(event); },
+    });
+    expect((await ingress.receive(input)).status).toBe(200);
+    expect(ingestedEvents[0]).toMatchObject({ reusableMethod: { providerMethodRef: "pm_usable", clientId: "client-usable" } });
+    if (expectMethod) {
+      expect(afterEvents[0]).toMatchObject({ reusableMethod: { providerMethodRef: "pm_usable", clientId: "client-usable" } });
+    } else {
+      expect(afterEvents[0]).toMatchObject({ reusableMethod: null });
+    }
+  }
+});
+
+it("projects VerifiedMethodEvidence.providerCustomerRef outside rawPayload without fingerprint drift", async () => {
+  const baseMethod: VerifiedMethodEvidence = {
+    kind: "method",
+    provider: "provider-a",
+    providerEventId: "evt-method-cust",
+    providerOccurredAt: AT,
+    fingerprint: "fp-method-cust",
+    outcome: "updated",
+    methodRef: "pm_cust_1",
+    setupRef: null,
+    intentRef: null,
+    methodLifecycle: {
+      kind: "method_updated",
+      providerKind: "provider-a",
+      providerMethodRef: "pm_cust_1",
+      providerEventId: "evt-method-cust",
+      occurredAt: AT,
+      replacement: { schemeLabel: "visa", lastDigits: "4242", expiresAt: "2030-02-28T23:59:59.999Z" },
+    },
+  };
+  const deliver = async (ev: VerifiedMethodEvidence) => {
+    const received: Array<{ providerCustomerRef?: string | null; rawPayload: Record<string, unknown> }> = [];
+    const ingress = createVerifiedPaymentIngress({
+      provider: "provider-a",
+      verifyPort: { verifyAndNormalize: async () => ev },
+      paymentControlPort: {
+        ingestPaymentEvent: async projected => {
+          received.push(projected);
+          return { paymentEventId: "ev-cust", paymentIntentId: null, paymentAttemptId: null, replayed: false, occurredAt: AT };
+        },
+      },
+      methodRefPort: {
+        upsertFromWebhook: async projected => {
+          received.push(projected);
+          return { replayed: false };
+        },
+      },
+    });
+    expect((await ingress.receive(input)).status).toBe(200);
+    return received;
+  };
+  const withoutCustomer = await deliver(baseMethod);
+  const withCustomer = await deliver({ ...baseMethod, providerCustomerRef: "cus_binding_1" });
+  expect(withCustomer[0].providerCustomerRef).toBe("cus_binding_1");
+  expect(withCustomer[1].providerCustomerRef).toBe("cus_binding_1");
+  expect(withoutCustomer[0]).not.toHaveProperty("providerCustomerRef");
+  expect(paymentPayloadFingerprint(withCustomer[0].rawPayload)).toBe(paymentPayloadFingerprint(withoutCustomer[0].rawPayload));
+  expect(JSON.stringify(withCustomer[0].rawPayload)).not.toContain("cus_binding_1");
+});

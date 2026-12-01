@@ -1,6 +1,7 @@
 import { X509Certificate } from "node:crypto";
 import { beforeAll, expect, it, vi } from "vitest";
-import { createTpayPaymentAdapter, tpayPaymentCapabilities, type TpayPaymentAdapterConfig } from "../../../src/payments/tpay/index.js";
+import { aliasValue, createTpayPaymentAdapter, createTpayWebhookVerifyPort, tpayPaymentCapabilities,
+  type TpayPaymentAdapterConfig } from "../../../src/payments/tpay/index.js";
 import * as donorExecution from "../../../src/payments/tpay/tpayPaymentExecutionAdapter.js";
 import { ProviderAttemptPreDispatchError, type TrustedProviderAttemptNoChargeFailure } from "../../../src/payments/tpay/preparedProviderAttempt.js";
 import { TpayTransactionDispatchError } from "../../../src/payments/tpay/tpayDispatchFailure.js";
@@ -675,5 +676,138 @@ it.each(["refunded", "chargeback"].flatMap(status =>
     expect(await createTpayPaymentAdapter(good).readbackPort.readPayment({ identity: {
       provider: "tpay", providerPaymentRef: "api-1", intentRef: "intent", attemptRef: "attempt" },
     expectedMoney: { amountMinor: 2599, currency: "PLN" }, purpose })).toMatchObject({ kind: "unknown", reason: "indeterminate" });
+  }
+});
+
+it("honors default openlup_ and custom aliasPrefix across Tpay adapter, execution, and standalone verifyPort", async () => {
+  const intentId = "22222222-2222-4222-8222-222222222222";
+  expect(aliasValue(intentId)).toBe(`openlup_${intentId}`);
+  expect(aliasValue(intentId, "adopter_")).toBe(`adopter_${intentId}`);
+
+  // Execution adapter forwards aliasPrefix into both createTransaction alias and paymentMethodRef.
+  const createTransaction = vi.fn(async () => ({
+    transactionId: "api-alias", title: "TR-alias", status: "pending", transactionPaymentUrl: null, payIdEligible: true, errors: [],
+  }));
+  const execution = donorExecution.createTpayPaymentExecutionAdapter({
+    client: { createTransaction, getTransaction: vi.fn(), listPaymentChannels: vi.fn() },
+    notificationUrl: "https://example.test/notify",
+    successUrl: "https://example.test/ok",
+    errorUrl: "https://example.test/err",
+    modelOActivationEnabled: true,
+    aliasPrefix: "adopter_",
+  });
+  const execResult = await execution.execute({
+    idempotencyKey: "k1", providerIdempotencyKey: "pk1", providerRequestFingerprint: "fp1",
+    paymentIntentId: intentId, orderRef: "ORD-1", amountMinor: 2599, currency: "PLN",
+    mode: "subscription_cycle", saveForFutureUse: true,
+    payer: { email: "buyer@example.test", name: "Buyer" },
+    transientProviderInput: { provider: "tpay", flow: "blik_recurring_activation", blikToken: "123456", recurringModel: "O" },
+  });
+  expect(createTransaction.mock.calls[0][0].alias).toMatchObject({ value: `adopter_${intentId}`, type: "PAYID" });
+  expect(execResult.paymentMethodRef).toBe(`adopter_${intentId}`);
+
+  // Adapter & standalone verifyPort correlate only their configured aliasPrefix.
+  const defaultAdapter = createTpayPaymentAdapter(config());
+  const customAdapter = createTpayPaymentAdapter({ ...config(), aliasPrefix: "adopter_" });
+  const customPort = createTpayWebhookVerifyPort({
+    rootCertificatePem: fixture.rootCertificatePem,
+    allowedCertificateUrlPrefix: prefix,
+    resolveCertificate: async () => fixture.signingCertificatePem,
+    aliasPrefix: "adopter_",
+    clock: () => instant,
+  });
+  const openlupAlias = `event=ALIAS_REGISTER&msg_value[value]=openlup_${intentId}`;
+  const adopterAlias = `event=ALIAS_REGISTER&msg_value[value]=adopter_${intentId}`;
+
+  expect(await verify(defaultAdapter, openlupAlias)).toMatchObject({ kind: "method", intentRef: intentId });
+  expect(await verify(defaultAdapter, adopterAlias)).toMatchObject({ kind: "method", intentRef: null });
+  expect(await verify(customAdapter, adopterAlias)).toMatchObject({ kind: "method", intentRef: intentId });
+  expect(await verify(customAdapter, openlupAlias)).toMatchObject({ kind: "method", intentRef: null });
+  expect(await customPort.verifyAndNormalize({
+    rawBody: Buffer.from(adopterAlias),
+    headers: { "x-jws-signature": fixture.signature(adopterAlias) },
+    receivedAt: new Date(instant * 1000).toISOString(),
+  })).toMatchObject({ kind: "method", intentRef: intentId, methodRef: `adopter_${intentId}` });
+  expect(() => createTpayWebhookVerifyPort({
+    rootCertificatePem: fixture.rootCertificatePem,
+    allowedCertificateUrlPrefix: prefix,
+    aliasPrefix: "   ",
+  })).toThrow("Invalid payment configuration");
+});
+
+it("supports standalone createTpayWebhookVerifyPort with lazy root cert, redirect:error, SSRF refusal, legacy dialect, and verified ingress", async () => {
+  const rootUrl = "https://secure.sandbox.tpay.com/x509/test-root.pem";
+  const signingUrl = "https://secure.sandbox.tpay.com/x509/test-signing.pem";
+  const fetchSpy = vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.redirect !== "error") throw new Error("expected redirect:error");
+    if (url === rootUrl) return new Response(fixture.rootCertificatePem);
+    if (url === signingUrl) return new Response(fixture.signingCertificatePem);
+    throw new Error(`unexpected url ${url}`);
+  });
+  vi.stubGlobal("fetch", fetchSpy);
+  try {
+    const port = createTpayWebhookVerifyPort({
+      rootCertificateUrl: rootUrl,
+      allowedCertificateUrlPrefix: prefix,
+      aliasPrefix: "adopter_",
+      eventIdentityDialect: "legacy",
+      clock: () => instant,
+    });
+    const receivedAt = new Date(instant * 1000).toISOString();
+    // Missing or empty signature refuses before any certificate fetch.
+    expect(await port.verifyAndNormalize({ rawBody: Buffer.from(body()), headers: {}, receivedAt })).toEqual({ kind: "refusal", reason: "signature" });
+    expect(await port.verifyAndNormalize({ rawBody: Buffer.from(body()), headers: { "x-jws-signature": "" }, receivedAt })).toEqual({ kind: "refusal", reason: "signature" });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // SSRF x5u URL refuses before fetching the untrusted certificate URL.
+    const raw = body("TRUE", "&test_mode=0");
+    expect(await port.verifyAndNormalize({
+      rawBody: Buffer.from(raw),
+      headers: { "x-jws-signature": fixture.signature(raw, "https://secure.sandbox.tpay.com/x509/test.pem?next=https://evil.example") },
+      receivedAt,
+    })).toEqual({ kind: "refusal", reason: "signature" });
+    expect(fetchSpy.mock.calls).toEqual([[rootUrl, { redirect: "error" }]]);
+
+    // Valid signed notification works with default redirect:"error" fetch and legacy identity dialect (mode omitted accepts test_mode=0).
+    fetchSpy.mockClear();
+    const verified = await port.verifyAndNormalize({
+      rawBody: Buffer.from(raw),
+      headers: { "x-jws-signature": fixture.signature(raw, signingUrl) },
+      receivedAt,
+    });
+    expect(verified).toMatchObject({ kind: "money", outcome: "succeeded", providerEventId: "TR-1", providerPaymentRef: "TR-1" });
+    expect(fetchSpy.mock.calls).toEqual([[rootUrl, { redirect: "error" }], [signingUrl, { redirect: "error" }]]);
+
+    // Legacy chargeback maps to providerEventId "TR-1:chargeback" and projects to payment.refunded even when tr_amount is omitted.
+    const cbRaw = "tr_id=TR-1&tr_status=CHARGEBACK&tr_paid=25.99&tr_currency=PLN";
+    const cbIngested: unknown[] = [];
+    const ingress = createVerifiedPaymentIngress({
+      provider: "tpay",
+      verifyPort: port,
+      paymentControlPort: {
+        ingestPaymentEvent: async ev => {
+          cbIngested.push(ev);
+          return { paymentEventId: "ev-cb", paymentIntentId: "intent-1", paymentAttemptId: "attempt-1", replayed: false, occurredAt: receivedAt };
+        },
+        applyPaymentResult: async () => ({ replayed: false }),
+      },
+    });
+    expect((await ingress.receive({
+      rawBody: Buffer.from(cbRaw),
+      headers: { "x-jws-signature": fixture.signature(cbRaw, signingUrl) },
+      receivedAt,
+    })).status).toBe(200);
+    expect(cbIngested[0]).toMatchObject({ providerEventId: "TR-1:chargeback", eventType: "payment.refunded", refundKind: "full" });
+
+    // Redirect error on signing certificate fetch fails closed as signature refusal.
+    fetchSpy.mockImplementationOnce(async () => new Response(fixture.rootCertificatePem));
+    fetchSpy.mockImplementationOnce(async () => { throw new TypeError("redirect mode is set to error"); });
+    expect(await port.verifyAndNormalize({
+      rawBody: Buffer.from(raw),
+      headers: { "x-jws-signature": fixture.signature(raw, signingUrl) },
+      receivedAt,
+    })).toEqual({ kind: "refusal", reason: "signature" });
+  } finally {
+    vi.unstubAllGlobals();
   }
 });
