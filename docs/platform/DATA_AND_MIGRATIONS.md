@@ -1954,10 +1954,27 @@ operator a forward creates for another operand type cannot hide what it adds:
   and `pg_rewrite` (a view's own rule included).
   Left out of the comparison: each row's own OID, parser positions inside stored
   node trees, temporary schemas and the two transaction-horizon columns of
-  `pg_database`. Every trigger that existed before the forward, an internal one and
-  its enabled state included, stays as it was; additions are limited to the declared row triggers above and the
-  enforcement trigger PostgreSQL creates internally for a constraint the forward
-  itself adds.
+  `pg_database`. Existing trigger facts, including internal triggers and deferred
+  modes, are preserved subject to the cutover exception below. Additions are
+  limited to declared row triggers and enforcement triggers for added constraints.
+- In `20261129170000_catalog_governed_draft_origin_cutover.sql`, the existing
+  `catalog_owner_origin_guard` bindings on orders, items and draft receipts move
+  from origin to always and retain their OIDs, relations and other attributes.
+  Three new bindings on adjustments, promotion claims and outbox events also
+  run in `ENABLE ALWAYS` mode, so all writers pass the seal on all six relations.
+  The census pins the definition, owner, security mode, search path and ACL of
+  five exact signatures covering the issuer, origin guard, finalizer, deferred
+  item helper and governed predicate. The finalizer replacement checks the
+  complete receipt set and preserves its attributes and grants.
+  The runner validates the exact applied-ledger prefix of reviewed, hashed units.
+  That validation, the six always-enabled guards and the checkout grant's host
+  maintenance boundary protect the cutover from changes to other callables.
+  Throughout the operation, exclude concurrent role, default and replication
+  administration and out-of-band DDL and ACL changes.
+  After the SQL returns and before recording the forward, the runner rechecks
+  authority with all six locks held. It refuses enabled logical subscriptions
+  targeting guarded relations, unapproved effective DML privileges and unapproved
+  SET, USAGE or ADMIN paths into the control plane. Legacy stamps remain owner-asserted.
 
 The privileges it reads are those on functions, relations and their columns, schemas,
 databases, default privileges and server parameters, with role membership through the

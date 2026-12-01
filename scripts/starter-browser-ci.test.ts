@@ -7,7 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
 import pg from 'pg';
-import { assertCanaryImage, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
+import { assertCanaryImage, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
 import { imageReference, readCiImage } from './ci-image-pull.mjs';
 import { decideBrowserGroupRetry, defaultRetryBudgetMs, runBrowserGroups as runBrowserGroupsWithRetry, starterBrowserRetryBudgetMs, withCleanup as withGroupCleanup } from './starter-browser-ci.mjs';
 import { browserCommandTimeoutMs, groupCommandTimeoutMs, readSelectedStorefrontProof, storefrontProofCommandTimeoutMs, storefrontVerdictDirectory } from './starter-browser-ci.mjs';
@@ -91,7 +91,7 @@ describe('installed starter browser CI', () => {
         started.push(index);
         if (index === 0) throw failure;
       }, () => 'journeys')).rejects.toBe(failure);
-      expect(started).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+      expect(started).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
       expect(report).toHaveBeenCalledWith('Starter browser group 1 failed during journeys');
     } finally { report.mockRestore(); }
   });
@@ -138,7 +138,7 @@ describe('installed starter browser CI', () => {
     await runCatalogueUpgrade(options, resolved, prove);
     expect(prove.mock.calls).toEqual(expected);
   });
-  it.each(['', '0,0', '-1', '12', '1,12', '1.5', '01', '0,', ',0', '0, 1', '1e0', 'NaN'])('refuses an invalid group subset: %s', groups => {
+  it.each(['', '0,0', '-1', '10', '1,10', '1.5', '01', '0,', ',0', '0, 1', '1e0', 'NaN'])('refuses an invalid group subset: %s', groups => {
     expect(() => parseArguments([...args, '--groups', groups])).toThrow('starter_browser_arguments_invalid');
   });
   it.each([[], args.slice(0, -1), [...args, '--preview', 'true'], [...args, '--manifest', 'duplicate.json'],
@@ -554,6 +554,58 @@ describe('starter browser failure reporting', () => {
     expect(starterBrowserFailure(coded('EPERM'), 'application').message).toBe('starter_browser_application_failed_node_EPERM');
     expect(starterBrowserFailure(coded('42501'), 'install_coffee').message).toBe('starter_browser_install_coffee_failed_sqlstate_42501');
     expect(starterBrowserFailure(coded('ERR_MODULE_NOT_FOUND'), 'application').message).toBe('starter_browser_application_failed');
+  });
+});
+
+describe('starter browser test durations', () => {
+  const test = (title: string, projectName: string, results: Array<{ status: string; duration: number }>) =>
+    ({ title, file: 'journey.spec.ts', line: 1, tests: [{ projectName, status: 'expected', results }] });
+  const report = { suites: [{ title: 'journey.spec.ts', specs: [test('opens the portal', 'coffee', [{ status: 'passed', duration: 812.6 }])],
+    suites: [{ title: 'care', specs: [
+      test('renews', 'supplements', [{ status: 'failed', duration: 4000 }, { status: 'passed', duration: 15230.2 }]),
+      test('pauses', 'coffee', [{ status: 'timedOut', duration: 60012 }]),
+      test('skips', 'coffee', [{ status: 'skipped', duration: 0 }]),
+    ] }] }] };
+
+  it('lists every test slowest first with project, duration, final status and retries, then a total', () => {
+    expect(formatTestDurations(testDurationSummaries(report), { group: 3 })).toEqual([
+      'Starter browser test duration: [coffee] care › pauses: 60012 ms, timedOut',
+      'Starter browser test duration: [supplements] care › renews: 15230 ms, passed, retries 1',
+      'Starter browser test duration: [coffee] opens the portal: 813 ms, passed',
+      'Starter browser test duration: [coffee] care › skips: 0 ms, skipped',
+      'Starter browser test durations: group 3, 4 tests, total 76055 ms',
+    ]);
+  });
+
+  it('caps the per-test lines and summarises the rest', () => {
+    const tests = Array.from({ length: 65 }, (_, index) => ({ title: `t${index}`, project: 'coffee', durationMs: index, status: 'passed', retries: 0 }));
+    const lines = formatTestDurations(tests);
+    expect(lines).toHaveLength(62);
+    expect(lines[0]).toBe('Starter browser test duration: [coffee] t64: 64 ms, passed');
+    expect(lines[59]).toBe('Starter browser test duration: [coffee] t5: 5 ms, passed');
+    expect(lines.slice(-2)).toEqual(['Starter browser test durations: 5 more tests, 10 ms', 'Starter browser test durations: 65 tests, total 2080 ms']);
+    expect(formatTestDurations(tests, { limit: 2 })).toHaveLength(4);
+  });
+
+  it('withholds titles that match private output and reports an empty run', () => {
+    expect(formatTestDurations([{ title: 'uses value-123', project: 'coffee', durationMs: 5, status: 'passed', retries: 0 }], { group: 1, privateValues: ['value-123'] }))
+      .toEqual(['Starter browser test durations: group 1, 1 tests, total 5 ms; details withheld because they matched private output']);
+    expect(formatTestDurations(testDurationSummaries({}))).toEqual(['Starter browser test durations: 0 tests, total 0 ms; none recorded in the report']);
+  });
+
+  it('prints one warning for a missing or unparsable report and never throws', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'starter-browser-durations-'));
+    const path = join(directory, browserReportName), log = vi.fn();
+    try {
+      await reportTestDurations(path, {}, log);
+      await writeFile(path, '{"suites": [');
+      await reportTestDurations(path, {}, log);
+      expect(log.mock.calls).toEqual([['Starter browser test durations: report unavailable'], ['Starter browser test durations: report unavailable']]);
+      log.mockClear();
+      await writeFile(path, JSON.stringify(report));
+      await reportTestDurations(path, { group: 2 }, log);
+      expect(log.mock.calls.map(([line]) => line).at(-1)).toBe('Starter browser test durations: group 2, 4 tests, total 76055 ms');
+    } finally { await rm(directory, { recursive: true, force: true }); }
   });
 });
 

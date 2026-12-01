@@ -314,23 +314,23 @@ for trust, evidence and support limits. The workflow adds no required PR check,
 does not hold publication open and does not delay the next dispatch.
 
 After package proof succeeds, `install-browser` runs the starter's installed
-PostgreSQL browser journeys in eleven parallel shards through
+PostgreSQL browser journeys in nine parallel shards through
 [`starter-browser-ci.mjs`](../../../scripts/starter-browser-ci.mjs). Pinned official artifact
 actions transfer only the verified manifest and public tarballs from the package
 job, retained for one day; private browser output is never uploaded. Each shard
 verifies all manifest hashes, the package inventory and the exact checkout commit
 before installing, then checks installed-package confinement. The zero-based
-`--groups` selections are `0`, `11`, `1`, `2`, `3,5`, `4`, `6`, `7`, `8`, `9` and `10`, covering every group once.
+`--groups` selections are `0`, `9`, `1`, `2`, `3,5`, `4`, `6`, `7` and `8`, covering every group once.
 Each shard acquires an isolated disposable
 PostgreSQL 16 per configuration through the shared test helper and `test-postgres`
 inventory pin. The package job's PostgreSQL 17 service retains its package proofs. The runner
 installs and seeds both demonstration configurations, verifies migration replay
 and the restricted runtime identity, and starts two loopback hosts per group.
-The twelve shared selections are subscription care; portal; recovery extension;
+The ten shared selections are subscription care; portal; recovery extension;
 combined operator operations, returns portal and shipment operations; combined
 payment guidance, account preferences, embedded browser and billing profiles;
-payment retry; the storefront proof; four pending-attempt groups, whose journeys
-wait on the status re-read's real gaps; and the remainder. Setup failures stop before another group is
+payment retry; the storefront proof; two pending-attempt groups, whose journeys
+advance the status re-read's gaps on the page clock; and the remainder. Setup failures stop before another group is
 acquired and report the group and phase; Playwright failures allow later groups
 in that shard to retain their diagnostics. An authenticated
 GHCR pull selects the pinned `starter-browser` image through the shared reader
@@ -343,6 +343,7 @@ runs with the host user identity to preserve private capture permissions.
 The script captures output privately, scans it for credentials, removes its
 hosts, containers, databases, roles and scratch files on success or failure, and
 prints the public image identity, counts, timings and bounded failure diagnostics. It uploads no artifacts.
+After each group's journeys, `Starter browser test duration:` lines list each test slowest first from the Playwright JSON report, capped at 60 with a total line.
 Current deadlines are 20 minutes for packages, 12 per browser shard and 2 for
 the aggregate. Set each job deadline to at least 1.3 times its slowest observed
 hosted run.

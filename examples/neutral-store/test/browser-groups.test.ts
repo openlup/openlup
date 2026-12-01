@@ -20,7 +20,7 @@ function matches(selection: string[], title: string) {
 const groupsOf = (title: string) => browserJourneyGroups.flatMap((group, index) => matches(group, title) ? [index] : []);
 
 test('the named groups and remainder partition journey titles', () => {
-  assert.equal(browserJourneyGroups.length, 12);
+  assert.equal(browserJourneyGroups.length, 10);
   for (const title of ['database subscription care pause', 'database subscription care en: portal recovery', 'database subscription care en: recovery extension payment', 'database subscription care en: operator operations refund', 'database subscription care en: returns portal request', 'database subscription care pl: payment guidance refusal', 'database subscription care en: shipment operations label', 'database subscription care pl: account preferences saved selection', 'database subscription care en: payment retry replay', 'database subscription care pl: embedded browser handoff', 'en: follows T01', 'sandbox purchase']) {
     assert.equal(browserJourneyGroups.filter(group => matches(group, title)).length, 1);
   }
@@ -44,16 +44,16 @@ test('one additional specific pattern partitions a nested journey without duplic
   }
 });
 
-test('T7 rows 1-4 and 9: the storefront proof is group 6, and the remainder is the last group, 11', () => {
+test('T7 rows 1-4 and 9: the storefront proof is group 6, and the remainder is the last group, 9', () => {
   assert.equal(storefrontProofGroupIndex, 6);
-  assert.equal(browserJourneyGroups.length - 1, 11);
+  assert.equal(browserJourneyGroups.length - 1, 9);
   // Playwright greps the project, the file path relative to testDir and the titles.
   for (const title of ['storefront proof lost_response_reload at 1280', 'supplements browser/storefront-runner.spec.ts storefront proof decline_retry at 390']) {
     assert.deepEqual(groupsOf(title), [6], title);
   }
   for (const title of ['page handle: clears client state', 'lost response: reload keeps one order', 'checkout controller: resumes',
     'storefront anchors: payment status', 'sandbox purchase', 'coffee browser/storefront-anchors.spec.ts storefront anchors: checkout form']) {
-    assert.deepEqual(groupsOf(title), [11], title);
+    assert.deepEqual(groupsOf(title), [9], title);
   }
   const pinned: Array<[string, number]> = [['database subscription care pause', 0], ['database subscription care en: portal recovery', 1],
     ['database subscription care en: recovery extension payment', 2], ['database subscription care en: returns portal request', 3],
@@ -74,12 +74,12 @@ test('the pending-attempt journeys run in groups of their own, so subscription c
   const pending = titles.filter(title => / (?:en|pl): (?:pending attempt |pending recreated attempt |payment status before a first attempt )/u.test(title));
   assert.equal(pending.length, 28, 'fourteen pending-attempt journeys in each locale');
   for (const title of titles) assert.equal(groupsOf(title).length, 1, title);
-  const owners = new Set(pending.flatMap(title => groupsOf(title)));
-  assert.deepEqual([...owners].sort((left, right) => left - right), [7, 8, 9, 10]);
-  // Both halves of the late-settlement witness, the real-time one and the page-clock one, keep their own group.
-  const late = pending.filter(title => title.includes(' late settlement '));
-  assert.equal(late.length, 4);
-  for (const title of late) assert.deepEqual(groupsOf(title), [8], title);
+  // Group 8 takes the late-settlement, 60-reading, tokenless-loop and shown-twice journeys; group 7 takes the rest.
+  const second = / (?:en|pl): pending attempt (?:re-read shows the late settlement |after 60 readings |loop reading without a token |shown twice )/u;
+  assert.equal(pending.filter(title => second.test(title)).length, 10);
+  for (const title of pending) assert.deepEqual(groupsOf(title), [second.test(title) ? 8 : 7], title);
+  // No other journey moves into a pending-attempt group.
+  for (const title of titles.filter(title => !pending.includes(title))) assert.ok(groupsOf(title)[0]! < 7 || groupsOf(title)[0] === 9, title);
   for (const title of pending) assert.ok(!matches(browserJourneyGroups[0]!, title), title);
   // The proof scenario of the same name stays in the proof group.
   assert.deepEqual(groupsOf('storefront proof reload_pending_attempt at 1280'), [storefrontProofGroupIndex]);

@@ -733,3 +733,84 @@ export async function assertQualifiedCheckoutOwnerState(
   if (checkout.state === "absent") checkoutLoginUnready("Prepare the dedicated checkout login and verify the handoff.");
   if (requirement === "granted" && checkout.state !== "granted") checkoutAclMismatch("checkout routines");
 }
+
+/** Recheck authority whose catalogues are outside the cutover's relation locks. */
+export async function assertGovernedOriginCutoverAuthority(
+  client: PoolClient, installation: { generation: "legacy" } | QualifiedPostgresInstallation | QualifiedAdminPostgresInstallation,
+): Promise<void> {
+  const trusted = installation.generation === "legacy" ? [] : [installation.bootstrapLogin,
+    ...(installation.generation === "qualified-admin" ? installation.trustedControlPlane?.roleNames ?? [] : [])];
+  // The installed relation grants belong to service_role and its selected runtime login.
+  const runtimeWriters = installation.generation === "legacy" ? ["service_role"] : ["service_role", installation.runtimeLogin];
+  await client.query("SET LOCAL search_path = pg_catalog, pg_temp");
+  const { rows: [authority] } = await client.query<{
+    unsafe: boolean;
+    subscription: { name: string; relation: string } | null;
+  }>(`
+    WITH database_scope AS (
+      SELECT oid, datdba FROM pg_database WHERE datname = current_database()
+    ), untrusted AS (
+      SELECT r.* FROM pg_roles r
+      -- PostgreSQL grants this built-in role implicitly to the database owner,
+      -- whose identity is checked by the selected profile or below.
+      WHERE r.oid <> 10 AND r.rolname NOT IN (current_user, 'pg_database_owner')
+        AND r.rolname <> ALL($1::name[])
+    ), guarded AS (
+      SELECT unnest(ARRAY['public.commerce_orders'::regclass, 'public.commerce_order_items'::regclass,
+        'public.commerce_order_adjustments'::regclass, 'public.commerce_promotion_claims'::regclass,
+        'public.outbox_events'::regclass, 'public.commerce_order_draft_receipts'::regclass]) AS relation
+    ), writers AS (
+      SELECT r.oid FROM pg_roles r WHERE EXISTS (SELECT 1 FROM guarded g WHERE
+        has_table_privilege(r.oid, g.relation, 'INSERT,UPDATE,DELETE')
+        OR has_any_column_privilege(r.oid, g.relation, 'INSERT,UPDATE'))
+    )
+    SELECT EXISTS (SELECT 1 FROM untrusted r CROSS JOIN database_scope d WHERE
+        r.rolsuper OR r.rolreplication
+        OR ($2 AND (r.rolcreaterole OR r.oid = d.datdba))
+        OR pg_has_role(r.oid, current_user, 'MEMBER')
+        OR ($2 AND pg_has_role(r.oid, 10::oid, 'MEMBER'))
+        OR EXISTS (SELECT 1 FROM pg_roles control WHERE control.rolname = ANY($1::name[])
+          AND (pg_has_role(r.oid, control.oid, 'SET,USAGE')
+            OR pg_has_role(r.oid, control.oid, 'MEMBER WITH ADMIN OPTION')))
+        OR (r.oid >= 16384 AND EXISTS (SELECT 1 FROM pg_roles elevated
+          WHERE elevated.rolname IN ('pg_read_server_files', 'pg_write_server_files',
+            'pg_execute_server_program', 'pg_create_subscription')
+          AND pg_has_role(r.oid, elevated.oid, 'MEMBER')))
+        OR has_parameter_privilege(r.oid, 'session_replication_role', 'SET,ALTER SYSTEM')
+        OR has_database_privilege(r.oid, d.oid, 'CREATE')
+        OR ($2 AND EXISTS (SELECT 1 FROM pg_roles owned
+          WHERE owned.rolname IN ('platform_acquisition_owner', 'openlup_retained_import_owner')
+            AND owned.oid <> r.oid AND pg_has_role(r.oid, owned.oid, 'MEMBER')))
+        OR EXISTS (SELECT 1 FROM pg_namespace n WHERE (n.nspname IN ('public','auth')
+          OR n.nspname = 'acquisition_private' AND r.rolname <> 'platform_acquisition_owner')
+          AND has_schema_privilege(r.oid, n.oid, 'CREATE'))
+        OR EXISTS (SELECT 1 FROM guarded g WHERE has_table_privilege(r.oid, g.relation,
+          'TRIGGER,TRUNCATE,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION,DELETE WITH GRANT OPTION')
+          OR has_any_column_privilege(r.oid, g.relation, 'INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION'))
+        OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE p.oid >= 16384 AND n.nspname NOT IN ('public','auth','acquisition_private') AND p.prosecdef
+            AND has_schema_privilege(r.oid,n.oid,'USAGE') AND has_function_privilege(r.oid,p.oid,'EXECUTE')))
+      OR EXISTS (SELECT 1 FROM untrusted r JOIN writers w ON r.oid = w.oid OR pg_has_role(r.oid, w.oid, 'SET')
+        -- The predefined role's DML is intrinsic. Check principals that can use it.
+        WHERE r.rolname <> 'pg_write_all_data' AND r.rolname <> ALL($3::name[]))
+      OR EXISTS (SELECT 1 FROM pg_db_role_setting s CROSS JOIN database_scope d
+        CROSS JOIN LATERAL unnest(s.setconfig) v
+        WHERE s.setdatabase IN (0, d.oid) AND v LIKE 'session_replication_role=%'
+          AND v <> 'session_replication_role=origin')
+      OR EXISTS (SELECT 1 FROM pg_settings WHERE name = 'session_replication_role' AND reset_val <> 'origin')
+      OR ($2 AND EXISTS (SELECT 1 FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+        WHERE d.defaclrole = current_user::regrole AND d.defaclobjtype IN ('r','f') AND a.grantee <> d.defaclrole
+          AND (d.defaclobjtype = 'r' OR d.defaclnamespace <> 0 OR a.grantee <> 0))) AS unsafe,
+      (SELECT json_build_object('name', s.subname, 'relation', g.relation::text)
+        FROM pg_subscription s JOIN pg_subscription_rel sr ON sr.srsubid = s.oid
+        JOIN guarded g ON g.relation = sr.srrelid JOIN database_scope d ON d.oid = s.subdbid
+        WHERE s.subenabled ORDER BY s.oid, sr.srrelid LIMIT 1) AS subscription
+  `, [trusted, installation.generation === "legacy", runtimeWriters]);
+  if (authority?.unsafe !== false) {
+    throw new Error("catalog_origin_cutover_authority_unverified. Restore the approved role bindings, grants and replication defaults before retrying.");
+  }
+  if (authority.subscription) {
+    const { name, relation } = authority.subscription;
+    throw new Error(`catalog_origin_cutover_subscription_enabled. Logical subscription ${JSON.stringify(name)} is enabled for ${relation}. Have the host administrator disable this subscription, or remove the guarded relations from its publications and refresh the subscription, before retrying.`);
+  }
+}
