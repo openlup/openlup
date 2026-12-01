@@ -49,28 +49,20 @@ Browser request, contributor-document and receipt shapes come from
 ### Upgrade native privacy operations
 
 **Trust boundary.** The runtime login is the privacy authority in the database.
-The HTTP handler authorizes the human administrator. The occurrence privacy
-helper answers only for the requested subject. The function owner and `service_role`,
-when present, can call it directly. A direct SQL call without `EXECUTE` gets a database
-permission error (`42501`). On the paired native catalogue, a fresh mounted occurrence
-assessment fails closed with `PRIVACY_ASSESSMENT_UNAVAILABLE` if the effective runtime
-role lacks helper `EXECUTE`. The subscription veto and qualified receipt replay are
-decided first and keep their own results.
+The HTTP handler authorizes the human administrator.
 
 Apply the complete native catalogue for the selected rollout. The installation
 owner declares required contributor IDs in the same ordered forward as the owner
 feature. The runtime can execute the declaration reader. Each admitted operation
 reads the current set once inside its transaction.
 Register working owners for every installed ID, including saved addresses,
-preferences, tax evaluations and order draft receipts in the reference
-composition. Keep an ID declared while its scoped evidence remains.
+preferences and tax evaluations in the reference composition. Keep an ID
+declared while its scoped evidence remains.
 
 Native store wrappers implement `NativePrivacyStore` and forward
 `readRequiredContributorIds` and `findErasureReplay` on the held transaction.
 Forward the original receipt and its covered contributor IDs. Receipt coverage
-includes recognized IDs and approvals bound to that receipt. Order draft receipt
-coverage requires its recorded contributor version and obligations or an
-approval bound to the original erasure. Inject the instance
+includes recognized IDs and approvals bound to that receipt. Inject the instance
 returned by the serving module's `createPrivacyOperations` into the reference
 host. Use `decoratePrivacyRoute` to wrap each guarded handler with host request
 scope or lifecycle logic. Probe both operations on the exact serving build

@@ -634,5 +634,3 @@ The forward is native-only. A connected settings read on the managed rail
 refuses with `commerce_setting_read_unavailable`. Use a qualified native
 PostgreSQL installation with a host-bound reader to inspect this history.
 
-### Native tax ledger evidence
-

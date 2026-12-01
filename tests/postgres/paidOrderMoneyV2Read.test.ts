@@ -436,7 +436,8 @@ function keySets(actual: unknown, expected: unknown, path = "") {
   }
 }
 
-// Exercise the installed destination and tax erasers with the retained ledger evidence.
+// The pre-guard fixture uses the already installed destination and tax erasers plus
+// the receipt and retained row images required by the order assertion.
 async function eraseFixture(f: Paid) {
   await transaction(store.owner, async db => {
     await db.query(`LOCK TABLE ${[...storageTables, "identity_privacy_erasures"].map(table => "public." + table).join(",")}

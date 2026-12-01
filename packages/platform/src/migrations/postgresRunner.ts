@@ -62,7 +62,6 @@ export interface PostgresMigrationRunnerOptions {
 }
 
 const LEDGER = "public.platform_schema_migrations";
-const GOVERNED_ORIGIN_CUTOVER = "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql";
 type PlannedMigration = Readonly<{ catalogPath: string; sha256: string; position: number; sql: string }>;
 type LoadedPlan = Readonly<{
   manifest: PlatformMigrationManifest;
@@ -197,12 +196,10 @@ type CheckoutOwnerVerifier = (
   client: PoolClient, applied: readonly (PlatformMigrationManifestEntry & { position: number })[],
   requirement: "present" | "granted",
 ) => Promise<void>;
-type CutoverAuthorityVerifier = NonNullable<PlatformMigrationSource["assertSession"]>;
 
 /** @internal @experimental Bind the platform operations that require installation authority. */
 export function createBoundPostgresMigrationRunner(env: PostgresMigrationRunnerEnv, options: PostgresMigrationRunnerOptions,
   verifyCheckoutOwner?: CheckoutOwnerVerifier,
-  verifyCutoverAuthority?: CutoverAuthorityVerifier,
 ) {
   if (options.pool && options.poolFactory) {
     throw new Error("postgres_pool_and_factory_mutually_exclusive");
@@ -288,9 +285,6 @@ export function createBoundPostgresMigrationRunner(env: PostgresMigrationRunnerE
             if (beforeWrite.oid === null || (expectedOid !== null && beforeWrite.oid !== expectedOid)
               || beforeWrite.applied.length !== unit.position) {
               throw new Error("platform migration ledger changed before write");
-            }
-            if (unit.catalogPath === GOVERNED_ORIGIN_CUTOVER && verifyCutoverAuthority) {
-              await verifyCutoverAuthority(client, ledgerEntries(beforeWrite.applied));
             }
             expectedOid = beforeWrite.oid;
             await client.query(
