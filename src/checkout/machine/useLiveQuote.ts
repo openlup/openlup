@@ -54,9 +54,11 @@ export function useLiveQuote(input: LiveQuoteInput): LiveQuoteState {
     snapshot, subscription, lengthDays, promoCodes, customerEmail,
     pricingPolicyToken, promotionAcceptanceToken, enabled = true,
   } = input;
+  const [retryEpoch, setRetryEpoch] = useState(0);
   // Key on code *content*, not the array identity, so a re-render that passes a
   // fresh-but-equal `promoCodes` array does not retrigger the fetch effect.
   const promoKey = promoCodes.join("");
+  // An explicit retry also lets a previously unavailable visitor ID be minted.
   const request = useMemo(
     () =>
       enabled
@@ -66,7 +68,7 @@ export function useLiveQuote(input: LiveQuoteInput): LiveQuoteState {
           })
         : null,
     // eslint-disable-next-line react-hooks/exhaustive-deps -- promoKey tracks promoCodes content
-    [snapshot, subscription, lengthDays, promoKey, customerEmail, pricingPolicyToken, promotionAcceptanceToken, enabled],
+    [snapshot, subscription, lengthDays, promoKey, customerEmail, pricingPolicyToken, promotionAcceptanceToken, enabled, retryEpoch],
   );
   const currentRequestKey = request ? semanticQuoteRequestKey(request) : null;
   const [state, setState] = useState<KeyedLiveQuoteState>({
@@ -75,7 +77,6 @@ export function useLiveQuote(input: LiveQuoteInput): LiveQuoteState {
     quote: null,
     requestKey: null,
   });
-  const [retryEpoch, setRetryEpoch] = useState(0);
   const loadingRef = useRef(false);
   const retryScheduledRef = useRef(false);
   const retry = useCallback(() => {
