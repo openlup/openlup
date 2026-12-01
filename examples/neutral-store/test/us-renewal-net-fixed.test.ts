@@ -708,9 +708,9 @@ test('subscription.address refuses non-US replay adding or dropping subdivisionC
   );
   const nonUsConfig = {
     ...primaryConfig,
-    market: { ...primaryConfig.market, country: 'PL' },
+    market: { ...primaryConfig.market, country: 'DE' },
   };
-  const context = {
+  const baseContext = {
     config: nonUsConfig,
     commandKey: 'idem-nonus-replay-1',
     origin: 'http://127.0.0.1:4100',
@@ -719,15 +719,16 @@ test('subscription.address refuses non-US replay adding or dropping subdivisionC
       principalRef: principalId,
       requesterKey: 'req-1',
     },
-  } as never;
+  };
+  const context = baseContext as unknown as Parameters<NonNullable<typeof actions['subscription.address']>>[1];
   const basePayload = {
     subscriptionRef: subscriptionId,
-    recipientName: 'Jan Kowalski',
-    line1: 'Marszalkowska 10',
-    postalCode: '00-001',
-    city: 'Warsaw',
-    phone: '+48500100200',
-    countryCode: 'PL',
+    recipientName: 'Example Buyer',
+    line1: '10 Example Way',
+    postalCode: '10115',
+    city: 'Example City',
+    phone: '+49000000000',
+    countryCode: 'DE',
   };
 
   // 1. Fresh non-US address update without subdivisionCode commits with 0 subdivision events.
@@ -737,8 +738,8 @@ test('subscription.address refuses non-US replay adding or dropping subdivisionC
   assert.equal(events.size, 0);
   assert.equal(txLog.at(-1), 'COMMIT');
 
-  // 2. Replay with identical key and extra subdivisionCode='MA' MUST conflict, ROLLBACK, and insert 0 events.
-  const extraSubReplay = await actions['subscription.address']!({ ...basePayload, subdivisionCode: 'MA' }, context);
+  // 2. Replay with identical key and extra subdivisionCode='BY' MUST conflict, ROLLBACK, and insert 0 events.
+  const extraSubReplay = await actions['subscription.address']!({ ...basePayload, subdivisionCode: 'BY' }, context);
   assert.deepEqual(extraSubReplay, { ok: false, code: 'starter_command_conflict' });
   assert.equal(insertCalls, 0);
   assert.equal(events.size, 0);
@@ -750,10 +751,13 @@ test('subscription.address refuses non-US replay adding or dropping subdivisionC
   assert.equal(insertCalls, 0);
   assert.equal(txLog.at(-1), 'COMMIT');
 
-  // 4. Fresh non-US address update WITH subdivisionCode='MA' followed by replay omitting it MUST conflict.
+  // 4. Fresh non-US address update WITH subdivisionCode='BY' followed by replay omitting it MUST conflict.
   changeCalls = 0;
-  const ctxWithSub = { ...context, commandKey: 'idem-nonus-replay-2' } as never;
-  const withSubFirst = await actions['subscription.address']!({ ...basePayload, subdivisionCode: 'MA' }, ctxWithSub);
+  const ctxWithSub = {
+    ...baseContext,
+    commandKey: 'idem-nonus-replay-2',
+  } as unknown as Parameters<NonNullable<typeof actions['subscription.address']>>[1];
+  const withSubFirst = await actions['subscription.address']!({ ...basePayload, subdivisionCode: 'BY' }, ctxWithSub);
   assert.equal(withSubFirst.ok, true);
   assert.equal(insertCalls, 1);
   assert.equal(events.size, 1);
