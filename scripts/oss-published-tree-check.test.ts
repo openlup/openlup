@@ -723,7 +723,7 @@ describe("complete public CI", () => {
     }
   });
   it("transfers only public verified packs with pinned official artifact actions", () => {
-    const pack = workflowJob("install-pack"), packages = workflowJob("install-packages"), browser = workflowJob("install-browser");
+    const pack = workflowJob("install-pack"), packages = workflowJob("install-packages"), browser = workflowJob("install-browser"), matrix = workflowJob("lookup-matrix");
     expect(browser).toContain("run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false");
     const upload = pack.split("      - name: Share verified candidate packages\n")[1]!;
     expect(upload).toContain("if: needs.scope-gate.outputs.run_install_pack != 'false'");
@@ -731,18 +731,62 @@ describe("complete public CI", () => {
     expect(upload).toContain("name: install-packages\n");
     expect(upload).toContain("path: |\n            ${{ runner.temp }}/package-gates/packages-manifest.json\n            ${{ runner.temp }}/package-gates/*.tgz\n");
     expect(upload).toContain("if-no-files-found: error\n          retention-days: 1");
-    for (const consumer of [packages, browser]) {
+    for (const consumer of [packages, browser, matrix]) {
       expect(consumer).toContain("uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c");
       expect(consumer).toContain("name: install-packages\n          path: ${{ runner.temp }}/package-gates");
       expect(consumer).not.toContain("upload-artifact");
     }
     expect(browser).not.toMatch(/packages:check|required-package-gates|upload-artifact/u);
+    expect(matrix).not.toMatch(/packages:check|required-package-gates/u);
+    expect(matrix).toContain('node scripts/agent-context/evaluate.mjs "$consumer"');
+    expect(matrix).toContain("npm install --offline --registry=http://127.0.0.1:9 ");
+    // The only download outside npm is the pinned ripgrep asset, fetched anonymously with no token and refused before use unless its SHA-256 matches.
+    const ripgrepUrl = "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz";
+    const [beforeRipgrep, ripgrepTail] = matrix.split("      - name: Install checksum-verified ripgrep 16.0.0\n        run: |\n");
+    const ripgrepStep = ripgrepTail?.split("\n      - name: ")[0] ?? "";
+    const outsideRipgrep = beforeRipgrep + (ripgrepTail?.slice(ripgrepStep.length) ?? "");
+    expect(matrix).toContain("    runs-on: ubuntu-24.04\n    timeout-minutes: 6\n    permissions:\n      contents: read\n      actions: read\n    steps:\n");
+    expect(ripgrepStep).toContain('test "$(uname -m)" = "x86_64" || { echo "::error::');
+    expect(ripgrepStep).toContain(' --strip-components=1 ripgrep-16.0.0-x86_64-unknown-linux-musl/rg\n');
+    expect(ripgrepStep).toContain(`curl --proto '=https' --tlsv1.2 --fail --retry 3 --retry-all-errors --silent --show-error --location --output "$archive" \\\n            ${ripgrepUrl}\n`);
+    expect(ripgrepStep).toContain('echo "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0  $archive" | sha256sum --check --strict \\\n            || { echo "::error::');
+    expect(ripgrepStep.indexOf("sha256sum --check --strict")).toBeLessThan(ripgrepStep.indexOf("tar -xzf"));
+    // Release binaries print "ripgrep 16.0.0 (rev <hex>)"; the step runs in GitHub's default bash, so it uses a bash regex.
+    const versionCheck = "rg_version_pattern='^ripgrep 16\\.0\\.0( \\(rev [0-9a-f]+\\))?$'\n          [[ \"$rg_version\" =~ $rg_version_pattern ]] || { echo \"::error::";
+    expect(ripgrepStep).toContain('rg_version="$("$install_dir/rg" --version | head -n 1)"\n          ' + versionCheck);
+    expect(matrix).not.toMatch(/\n {6}shell:/u);
+    // Every refusal in the step stops it: the architecture, checksum and version checks each end in exit 1.
+    const ripgrepLines = ripgrepStep.split("\n");
+    const failBranches = [
+      ripgrepLines.find((line) => line.startsWith('          test "$(uname -m)" = "x86_64" || {')),
+      ripgrepLines[ripgrepLines.findIndex((line) => line.includes("sha256sum --check --strict")) + 1],
+      ripgrepLines.find((line) => line.startsWith('          [[ "$rg_version" =~ $rg_version_pattern ]] || {')),
+    ];
+    for (const branch of failBranches) expect(branch).toMatch(/\|\| \{ echo "::error::[^"]+"; exit 1; \}$/u);
+    const versionSnippet = ripgrepLines.filter((line) => line.startsWith("          rg_version_pattern=") || line.startsWith('          [[ "$rg_version" =~ ')).join("\n");
+    const acceptsVersion = (line: string) => spawnSync("bash", ["-e", "-c", `rg_version="$1"\n${versionSnippet}\necho accepted`, "bash", line], { encoding: "utf8", timeout: 10_000 });
+    for (const line of ["ripgrep 16.0.0", "ripgrep 16.0.0 (rev 4649aa9700)"]) expect(acceptsVersion(line)).toMatchObject({ status: 0, stdout: "accepted\n" });
+    for (const line of ["ripgrep 16.0.01", "ripgrep 16.0.0-beta", "ripgrep 16.0.0 (rev )", "ripgrep 16.0.0 (rev xyz)", "ripgrep 16.0.0 (rev 4649aa9700) ", "ripgrep 15.1.0", ""]) {
+      const result = acceptsVersion(line);
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain("::error::extracted rg reports");
+      expect(result.stdout).not.toContain("accepted");
+    }
+    expect(ripgrepStep.indexOf("tar -xzf")).toBeLessThan(ripgrepStep.indexOf(versionCheck));
+    expect(ripgrepStep.indexOf(versionCheck)).toBeLessThan(ripgrepStep.indexOf('>> "$GITHUB_PATH"'));
+    expect(ripgrepStep.match(/curl /gu)).toHaveLength(1);
+    expect([...ripgrepStep.matchAll(/https?:\/\/\S+/gu)].map((match) => match[0])).toEqual([ripgrepUrl]);
+    expect(ripgrepStep).not.toMatch(/apt-get|wget |gh api|GH_TOKEN|github\.token|secrets\.|\$\{\{/u);
+    expect(outsideRipgrep).not.toMatch(/apt-get|apt install|curl |wget |gh api|https:\/\/|secrets\.|GH_TOKEN|github\.token|write/u);
+    // The only plain-HTTP text outside the ripgrep step is the unreachable offline registry.
+    expect(outsideRipgrep.replace("--registry=http://127.0.0.1:9 ", "")).not.toContain("http://");
+    expect(outsideRipgrep).toContain('test "$(command -v rg)" = "$RUNNER_TEMP/ripgrep/rg"');
     expect(browser).toContain('--manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --groups "$BROWSER_GROUPS"');
   });
   it("runs package proof, root shards and database diagnostics independently", () => {
     expect(workflowJob("test-prep")).toContain("    needs: [reuse-gate]\n");
     for (const name of ["install-pack", "pgtap"]) expect(workflowJob(name)).toContain("    needs: [reuse-gate, scope-gate]\n");
-    for (const name of ["install-packages", "install-browser"]) expect(workflowJob(name)).toContain("    needs: [install-pack]\n");
+    for (const name of ["install-packages", "install-browser", "lookup-matrix"]) expect(workflowJob(name)).toContain("    needs: [install-pack]\n");
     expect(workflowJob("test-full-shard")).toContain("    needs: [reuse-gate, test-prep]\n");
     for (const [name, timeoutMinutes] of [["install-pack", 5], ["install-packages", 20], ["install-browser", 12], ["test-prep", 10], ["test-full-shard", 35]] as const) {
       const job = workflowJob(name);
@@ -903,7 +947,7 @@ describe("the workflow stays in step with what it claims to run", () => {
       expect(job).not.toContain("scripts/public-ci-reuse.mjs");
       expect(job.split("\n").find(line => line.startsWith("    if:"))).toContain("needs.reuse-gate.outputs.reuse != 'true'");
     }
-    for (const name of ["install-packages", "install-browser"]) {
+    for (const name of ["install-packages", "install-browser", "lookup-matrix"]) {
       const job = workflowJob(name);
       expect(job).not.toContain("scripts/public-ci-reuse.mjs");
       expect(job.split("\n").find(line => line.startsWith("    if:"))).toContain("needs.install-pack.result == 'success'");
@@ -928,7 +972,7 @@ describe("the workflow stays in step with what it claims to run", () => {
   });
   it("exposes six required contexts, one raw diagnostic and optional native admission with trusted event fences", () => {
     const jobs = [...(workflow.split("\njobs:\n")[1] ?? "").matchAll(/^ {2}([a-z][a-z-]*):$/gm)].map((match) => match[1]);
-    expect(jobs).toEqual(["dco", "reuse-gate", "scope-gate", "typecheck", "install-pack", "install-packages", "install-browser", "install-proof", "test-prep", "test-full-shard", "test", "self-check", "gitleaks", "pgtap", "native-review"]);
+    expect(jobs).toEqual(["dco", "reuse-gate", "scope-gate", "typecheck", "install-pack", "install-packages", "install-browser", "lookup-matrix", "install-proof", "test-prep", "test-full-shard", "test", "self-check", "gitleaks", "pgtap", "native-review"]);
     expect(workflow).not.toContain("needs: applies");
     const predicate = "    if: ${{ github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}";
     const reusePredicate = predicate.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && ");
@@ -1097,7 +1141,7 @@ describe("the workflow stays in step with what it claims to run", () => {
     expect(uses.length).toBeGreaterThan(0);
     expect(uses.every((sha) => /^[a-f0-9]{40}$/u.test(sha))).toBe(true);
     expect(readFileSync(join(ROOT, ".nvmrc"), "utf8").trim()).toBe("24.21.0");
-    for (const name of ["typecheck", "install-pack", "install-packages", "install-browser", "test-prep", "test-full-shard", "pgtap"]) {
+    for (const name of ["typecheck", "install-pack", "install-packages", "install-browser", "lookup-matrix", "test-prep", "test-full-shard", "pgtap"]) {
       const job = workflowJob(name);
       expect(job).toContain('test "$(node -p \'process.versions.node.split(".")[0]\')" = "24"');
       expect(job).toContain('test "$(npm --version)" = "11.19.0"');
@@ -1107,6 +1151,8 @@ describe("the workflow stays in step with what it claims to run", () => {
     }
     expect(workflow).toContain("gitleaks_8.30.1_linux_x64.tar.gz");
     expect(workflow).toContain("551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb");
+    expect(workflow).toContain("ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz");
+    expect(workflow).toContain("54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0");
     expect(workflow).toContain("gitleaks git . --config config/gitleaks.toml --redact --no-banner");
   });
 
