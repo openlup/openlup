@@ -1,5 +1,3 @@
-import { createClientOpaqueId } from "@/lib/clientOpaqueId";
-
 /** Persistent app device id shared by public pricing, live quote and checkout.
  *
  * ⛔ It must always exist in a browser. The server can only mint a signed offer
@@ -60,5 +58,7 @@ function writeVisitorId(kind: WebStorageKind, value: string): boolean {
 }
 
 function mintVisitorId(): string {
-  return `vid-${createClientOpaqueId()}`;
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `vid-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }

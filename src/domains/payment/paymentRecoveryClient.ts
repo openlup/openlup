@@ -1,5 +1,4 @@
 import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
-import { createClientOpaqueId } from "@/lib/clientOpaqueId";
 import {
   paymentRecoveryRedeemResponseSchema,
   paymentRecoverySetupMethodResponseSchema,
@@ -17,7 +16,11 @@ const SETUP_METHOD_PATH = "/api/bff/customers/payment-recovery/setup-method";
  * re-submission must not reuse the key that row was written under.
  */
 export function createRecoveryIdempotencyKey(scope: "setup" | "redeem"): string {
-  return `payment-recovery:${scope}:${createClientOpaqueId()}`;
+  const value =
+    typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return `payment-recovery:${scope}:${value}`;
 }
 
 export function redeemPaymentRecovery(

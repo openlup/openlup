@@ -3,7 +3,6 @@ import type { TFunction } from 'i18next';
 import { formatCustomerOrderReference } from '@/lib/orderRef';
 import { formatCurrencyMinor } from '@/lib/currency/formatMinor';
 import { BffClientError } from '@/lib/bff/client';
-import { createClientOpaqueId } from '@/lib/clientOpaqueId';
 import { stepForToken, trackingPhaseKeyForStep } from '@/domains/fulfillment/statusMap';
 
 /** Generic "could not save" toast; the fallback whenever no specific reason is known. */
@@ -42,7 +41,7 @@ export function subscriptionActionErrorToastKey(error: unknown): string {
 }
 
 export function idempotencyKey(scope: string): string {
-  return `${scope}_${createClientOpaqueId()}`;
+  return `${scope}_${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}_${Math.random().toString(36).slice(2)}`}`;
 }
 
 /**

@@ -171,7 +171,6 @@
     "src/lib/brand/appBrand.ts",
     "src/lib/brand/brandConfig.ts",
     "src/lib/browserStorage.ts",
-    "src/lib/clientOpaqueId.ts",
     "src/lib/currency/currencyExponent.ts",
     "src/lib/currency/fiscalProfile.ts",
     "src/lib/currency/platformCurrency.ts",
