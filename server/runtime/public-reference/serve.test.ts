@@ -57,11 +57,16 @@ function rawStatus(origin: string, path: string): Promise<number> {
 describe("public reference static root", () => {
   it("serves only declared generated documents and assets, including after a clean rebind", async () => {
     const root = temp();
+    mkdirSync(join(root, "dist", "assets", "nested"));
+    writeFileSync(join(root, "dist", "assets", "nested", "entry.txt"), "console.log('nested')");
+    symlinkSync(join(root, "dist", "assets", "nested", "entry.txt"), join(root, "dist", "assets", "alias.js"));
     const first = await live({ root, distDir: "dist" });
     try {
       expect(await (await fetch(`${first.origin}/`)).text()).toContain("Reference collection");
       expect(await (await fetch(`${first.origin}/items/field-notes`)).text()).toContain("Field notes");
       expect((await fetch(`${first.origin}/assets/entry.js`)).status).toBe(200);
+      expect(await (await fetch(`${first.origin}/assets/nested/entry.txt`)).text()).toBe("console.log('nested')");
+      expect((await fetch(`${first.origin}/assets/alias.js`)).headers.get("content-type")).toBe("text/javascript; charset=utf-8");
     } finally {
       await first.close();
     }

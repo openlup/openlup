@@ -1,6 +1,6 @@
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { resolve, sep } from "node:path";
+import { relative, resolve, sep } from "node:path";
 import { env as runtimeEnvironment } from "node:process";
 import { fileURLToPath } from "node:url";
 import { normalizeRuntimeDeploymentUrl, normalizeRuntimeReleaseSha } from "../../_lib/observability/runtimeProvenance.ts";
@@ -24,6 +24,7 @@ const MIME_TYPES: Record<string, string> = {
 
 type Runtime = {
   pages: Map<string, string>;
+  assets: Map<string, string>;
   dist: string;
   env: NodeJS.ProcessEnv;
 };
@@ -44,7 +45,7 @@ export function readStaticReference(options: { root?: string; distDir?: string; 
   const pages = new Map<string, string>(manifest.routes.map((route) => [route.path, route.path === "/"
     ? resolve(dist, "index.html")
     : resolve(dist, route.path.slice(1), "index.html")]));
-  return { pages, dist, env };
+  return { pages, assets: staticAssets(dist), dist, env };
 }
 
 export function response(
@@ -67,16 +68,26 @@ export function requestPath(request: IncomingMessage): string | null {
   try {
     // Validate once without rewriting the query used by downstream handlers.
     decodeURIComponent(raw.slice(rawPath.length));
-    return new URL(raw, "http://public-reference.invalid").pathname;
+    return new URL(raw, "https://public-reference.invalid").pathname;
   } catch {
     return null;
   }
 }
 
-function staticAsset(dist: string, pathname: string): string | null {
-  if (!pathname.startsWith("/assets/")) return null;
-  const candidate = resolve(dist, pathname.slice(1));
-  return confinedFile(dist, candidate);
+function staticAssets(dist: string): Map<string, string> {
+  const assets = new Map<string, string>();
+  const directory = resolve(dist, "assets");
+  try {
+    if (!realpathSync(directory).startsWith(`${realpathSync(dist)}${sep}`)) return assets;
+    for (const entry of readdirSync(directory, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+      const file = resolve(entry.parentPath, entry.name);
+      assets.set(`/${relative(dist, file).split(sep).join("/")}`, file);
+    }
+  } catch {
+    // Missing build output leaves the health route available.
+  }
+  return assets;
 }
 
 export function confinedFile(dist: string, candidate: string): string | null {
@@ -116,13 +127,13 @@ export function serveStaticResponse(current: Runtime, request: IncomingMessage, 
   }
 
   const page = current.pages.get(pathname);
-  const asset = page ? null : staticAsset(current.dist, pathname);
-  const file = page ? confinedFile(current.dist, page) : asset;
-  if (!file) return response(res, 404, "Not found\n", { "content-type": "text/plain; charset=utf-8" });
+  const candidate = page ?? current.assets.get(pathname);
+  const file = candidate && confinedFile(current.dist, candidate);
+  if (!candidate || !file) return response(res, 404, "Not found\n", { "content-type": "text/plain; charset=utf-8" });
   const body = readFileSync(file);
   return response(res, 200, body, {
-    "cache-control": asset ? "public, max-age=31536000, immutable" : "no-store",
-    "content-type": contentType(file),
+    "cache-control": page ? "no-store" : "public, max-age=31536000, immutable",
+    "content-type": contentType(candidate),
   }, request.method === "HEAD");
 }
 
