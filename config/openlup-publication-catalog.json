@@ -22606,6 +22606,10 @@
       "class": "public-output"
     },
     {
+      "path": "server/runtime/public-reference/serve-static.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/runtime/public-reference/serve.test.ts",
       "class": "public-output"
     },

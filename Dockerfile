@@ -1,13 +1,12 @@
 # The published public-reference OCI descriptor. This file is projected to the
-# exported root Dockerfile; it is intentionally unrelated to the private
-# full-platform Dockerfile at the source root.
+# exported root Dockerfile and starts the dependency-free static server.
 FROM node:24-bookworm-slim@sha256:3638d9a6fe4030bd716be989438248074489337ba3275657f93595428be4fc03 AS builder
 WORKDIR /workspace
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 
 COPY package.json package-lock.json .npmrc ./
 COPY packages/core/package.json ./packages/core/package.json
-RUN npm ci
+RUN npm ci --ignore-scripts
 
 COPY . ./
 RUN npm run build
@@ -30,7 +29,7 @@ ENV PORT=8080
 COPY --from=builder /workspace/dist ./dist
 COPY --from=builder /workspace/config/site-routes.json ./config/site-routes.json
 COPY --from=builder /workspace/config/public-reference-capability-manifest.json ./config/public-reference-capability-manifest.json
-COPY --from=builder /workspace/server/runtime/public-reference/serve.ts ./server/runtime/public-reference/serve.ts
+COPY --from=builder /workspace/server/runtime/public-reference/serve-static.ts ./server/runtime/public-reference/serve-static.ts
 COPY --from=builder /workspace/server/_lib/observability/runtimeProvenance.ts ./server/_lib/observability/runtimeProvenance.ts
 COPY --from=builder /workspace/scripts/site-routes.mjs ./scripts/site-routes.mjs
 
@@ -49,4 +48,4 @@ USER node
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:8080/healthz').then((response)=>process.exit(response.ok?0:1)).catch(()=>process.exit(1))"
-ENTRYPOINT ["/bin/sh", "-ec", "read -r baked_release < /app/.public-reference-release; export APP_RELEASE_SHA=\"$baked_release\"; unset APP_DEPLOYMENT_URL; exec node --experimental-strip-types /app/server/runtime/public-reference/serve.ts"]
+ENTRYPOINT ["/bin/sh", "-ec", "read -r baked_release < /app/.public-reference-release; export APP_RELEASE_SHA=\"$baked_release\"; unset APP_DEPLOYMENT_URL; exec node --experimental-strip-types /app/server/runtime/public-reference/serve-static.ts"]
