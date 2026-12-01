@@ -16,6 +16,7 @@ const listForward = /_catalog_price_list_basis_select\.sql$/u;
 const recorderForward = /_catalog_price_publication_recorder_v2\.sql$/u;
 const coreModesForward = /_catalog_price_core_sku_modes_v2\.sql$/u;
 const readinessForward = /_catalog_price_readiness_v2\.sql$/u;
+const executeGrantForward = /_catalog_price_setup_v2_execute_grant\.sql$/u;
 const basisGate = "public.catalog_price_basis_gate(text)";
 const validator = "public.catalog_price_setup_v2_command_valid(jsonb)";
 const apply = "public.catalog_price_setup_apply(text,text)";
@@ -142,8 +143,13 @@ async function assertDormant(store: AccountMutationsStore) {
 }
 
 it.each(["legacy", "admin-managed", "bootstrap"] as const)("preserves the released path across the installed %s upgrade", async profile => {
-  await withPlatformCatalog(before(), async root => {
-    const store = await installAccountMutations(profile, true, "price-basis-upgrade", root);
+  const preGrant = prefix(executeGrantForward);
+  await withPlatformCatalog(preGrant, afterRoot => withPlatformCatalog(before(), async root => {
+    const fresh = await installAccountMutations(profile, true, "price-basis-pregrant-fresh", afterRoot);
+    try {
+      await verifyPrefix(preGrant, afterRoot, fresh);
+    } finally { await fresh.close(); }
+    const store = await installAccountMutations(profile, true, "price-basis-upgrade", root, afterRoot);
     try {
       if (profile === "admin-managed") await store.owner.query("CREATE ROLE openlup_catalog_publication LOGIN NOINHERIT");
       await installPublicationActors(store.owner);
@@ -151,7 +157,7 @@ it.each(["legacy", "admin-managed", "bootstrap"] as const)("preserves the releas
       expect(released).toBe(refusal);
       const original = await routineAttributes(store.owner, replaced);
       expect(original).toHaveLength(replaced.length);
-      const expected = current().forward.map(unit => unit.file).filter(path => recorderForward.test(path));
+      const expected = preGrant.forward.map(unit => unit.file).filter(path => recorderForward.test(path));
       expect(expected).toHaveLength(1);
       expect((await store.runner.apply()).applied.slice(0, expected.length)).toEqual(expected);
       expect(await routineAttributes(store.owner, replaced)).toEqual(original);
@@ -165,7 +171,7 @@ it.each(["legacy", "admin-managed", "bootstrap"] as const)("preserves the releas
       }
       await assertDormant(store);
     } finally { await store.close(); }
-  });
+  }));
 }, postgresSetupTimeoutMs);
 
 it("preserves raw verdict, gross preview and readiness, and v1 replay bytes across the core SKU upgrade", async () => {
@@ -355,21 +361,25 @@ it("preserves raw verdict, gross preview and readiness, and v1 replay bytes acro
 }, postgresSetupTimeoutMs);
 
 it("denies direct calls to the dormant locked price reader on a fresh qualified-v2 install", async () => {
-  const store = await installAccountMutations("bootstrap", false, "price-basis-fresh");
-  try {
-    await installPublicationActors(store.owner);
-    await assertDormant(store);
-    await store.owner.query(`GRANT EXECUTE ON FUNCTION ${applyV2} TO openlup_catalog_publication`);
-    expect(await dormant(store)).toBe(refusal);
-    for (const [pool, role] of [[store.runtime, "SET LOCAL ROLE authenticated"],
-      [store.owner, "SET LOCAL SESSION AUTHORIZATION openlup_catalog_publication"],
-      [store.owner, "SET LOCAL ROLE service_role"]] as const) {
-      await expect(transaction(pool, async db => {
-        await db.query(role);
-        await db.query("SELECT * FROM public.catalog_publication_lock_effective_base_price_v2(NULL,NULL,NULL)");
-      })).rejects.toMatchObject({ code: "42501", message: "permission denied for function catalog_publication_lock_effective_base_price_v2" });
-    }
-  } finally { await store.close(); }
+  const preGrant = prefix(executeGrantForward);
+  await withPlatformCatalog(preGrant, async root => {
+    const store = await installAccountMutations("bootstrap", true, "price-basis-fresh", root);
+    try {
+      await verifyPrefix(preGrant, root, store);
+      await installPublicationActors(store.owner);
+      await assertDormant(store);
+      await store.owner.query(`GRANT EXECUTE ON FUNCTION ${applyV2} TO openlup_catalog_publication`);
+      expect(await dormant(store)).toBe(refusal);
+      for (const [pool, role] of [[store.runtime, "SET LOCAL ROLE authenticated"],
+        [store.owner, "SET LOCAL SESSION AUTHORIZATION openlup_catalog_publication"],
+        [store.owner, "SET LOCAL ROLE service_role"]] as const) {
+        await expect(transaction(pool, async db => {
+          await db.query(role);
+          await db.query("SELECT * FROM public.catalog_publication_lock_effective_base_price_v2(NULL,NULL,NULL)");
+        })).rejects.toMatchObject({ code: "42501", message: "permission denied for function catalog_publication_lock_effective_base_price_v2" });
+      }
+    } finally { await store.close(); }
+  });
 }, postgresSetupTimeoutMs);
 
 function standaloneCorePrice() {

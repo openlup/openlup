@@ -288,7 +288,7 @@ function projectCommerceOrdersDomain(
       currency_code: row.currency, total_amount_minor: row.total_cents, source_kind: row.source_kind,
       source_channel_id: null, source_order_ref: null, renewal_operation_id: null, renewal_operation_fingerprint: null,
       recovery_root_order_id: null, recreated_from_order_id: null, catalog_acceptance: null, catalog_receipt_key: null, catalog_basket: null,
-      money_version: null,
+      money_version: null, tax_minor: 0, tax_calculation_id: null,
     });
   }
   for (const row of items) {

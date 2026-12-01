@@ -1079,6 +1079,12 @@
     "tests/postgres/taxCoverageRevisions.test.ts": [
       "tests/postgres/fixtures/taxCoverage/corpus.ts",
       "tests/postgres/fixtures/taxCoverage/settings.ts"
+    ],
+    "tests/postgres/usCommerceE2eFoundation.test.ts": [
+      "@starter",
+      "tests/postgres/catalogPublicationFixture.ts",
+      "tests/postgres/subscriptionLifecycleClosureFixture.ts",
+      "tests/postgres/subscriptionNativeFixture.ts"
     ]
   }
 }

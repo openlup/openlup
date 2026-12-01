@@ -175,8 +175,11 @@ export async function acquisitionFixture(beforeSuffix?: string, runtimeLogin: "a
       const result: Record<string, unknown> = {};
       for (const table of ["clients", "commerce_orders", "commerce_order_items", "commerce_order_adjustments", "commerce_promotion_claims",
         "commerce_promotion_claim_events", "commerce_order_draft_receipts", "outbox_events", "commerce_settlement_intents", "payment_truth_events"]) {
-        const marker = table === "commerce_orders" ? "money_version" : table === "commerce_order_items" ? "line_key" : null;
-        const value = omitOrderMoneyMarkers && marker ? `to_jsonb(t) - '${marker}'` : "to_jsonb(t)";
+        const markers = table === "commerce_orders" ? ["money_version", "tax_minor", "tax_calculation_id"]
+          : table === "commerce_order_items" ? ["line_key"] : [];
+        const value = omitOrderMoneyMarkers && markers.length > 0
+          ? `to_jsonb(t) - ARRAY[${markers.map(column => `'${column}'`).join(",")}]`
+          : "to_jsonb(t)";
         result[table] = (await owner.query(`SELECT ${value} AS value,xmin::text AS version FROM public.${table} t ORDER BY (${value})::text`)).rows;
       }
       return result;

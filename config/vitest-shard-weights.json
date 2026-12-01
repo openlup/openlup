@@ -2667,6 +2667,7 @@
     "tests/postgres/taxCalculationsV2.test.ts": 182398,
     "tests/postgres/taxCalculationsV2Pgtap.test.ts": 31474,
     "tests/postgres/taxCoveragePgtap.test.ts": 5744,
-    "tests/postgres/taxCoverageRevisions.test.ts": 17451
+    "tests/postgres/taxCoverageRevisions.test.ts": 17451,
+    "tests/postgres/usCommerceE2eFoundation.test.ts": 15000
   }
 }

@@ -33,6 +33,7 @@ export const subscriptionsDomain = {
       "subscription_method_state_events",
       "subscription_method_states",
       "subscription_activations",
+      "subscription_terms_acceptances",
     ],
     destinationSelections: [
       "subscription_destination_v2_selections",
@@ -92,6 +93,7 @@ export const subscriptionsDomain = {
       "subscription_activations",
       "subscription_renewal_attachments",
       "subscription_method_state_events",
+      "subscription_terms_acceptances",
     ],
     reminders: [
       "subscription_reminder_ledger",
