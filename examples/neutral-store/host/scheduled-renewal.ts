@@ -1,7 +1,6 @@
 import { findPackageJSON } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { createPostgresTransactionalDeliveryStore } from '@openlup/platform/communications';
-import { createPostgresRoleFreeTransactionLane, type PgQueryExecutor } from '@openlup/platform/data';
 import { createPostgresPlatformJobRunLedger } from '@openlup/platform/job-ledger';
 import { createPostgresProviderPaymentRail } from '@openlup/platform/payments';
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
@@ -69,7 +68,6 @@ export async function runScheduledRenewal(
 ) {
   assertRenewalConfig(config.renewal, config.market.locales);
   const pool = new pg.Pool({ connectionString, max: 4 });
-  let taxLane: ReturnType<typeof createPostgresRoleFreeTransactionLane<PgQueryExecutor>> | undefined;
   try {
     const role = (await pool.query(`SELECT session_user AS login,current_user AS role,rolsuper,rolbypassrls
       FROM pg_roles WHERE rolname=current_user`)).rows[0];
@@ -248,10 +246,9 @@ export async function runScheduledRenewal(
     };
     let dynamicTax: RenewalDynamicTaxPort | undefined = options.dynamicTax;
     if (!dynamicTax && options.taxLifecycle && config.purchase.taxBasis === 'tax_exclusive' && config.purchase.taxExclusive) {
-      taxLane = createPostgresRoleFreeTransactionLane<PgQueryExecutor>({ connectionString }, { pool });
       dynamicTax = createUsRenewalDynamicTaxPort({
         pool,
-        lane: taxLane,
+        lane: { run: withTransaction },
         privacyRegistry: createStarterPersonalDataRegistry(),
         config,
         taxLifecycle: options.taxLifecycle,
@@ -298,7 +295,7 @@ export async function runScheduledRenewal(
     });
     return { ...await binding.services.run(), paidMail };
   } finally {
-    await Promise.all([taxLane?.close(), pool.end()]);
+    await pool.end();
   }
 }
 
