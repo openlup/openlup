@@ -13,7 +13,7 @@ import { createPostgresMigrationRunner } from "../../server/adapters/postgres/mi
 import { composeNativePrivacy } from "../../server/runtime/auth/privacyBinding.js";
 import { withPlatformCatalog } from "../helpers/issuedPlatformCatalog.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
-import { captureStoreJourney, journeySelection, storeJourneyResources, type JourneyInstallation } from "../helpers/storeJourney.js";
+import { captureStoreJourney, journeyCensus, journeySelection, storeJourneyResources, type JourneyInstallation } from "../helpers/storeJourney.js";
 import { installAccountMutations, type AccountMutationsStore } from "./customerAccountMutations.fixture.js";
 import { insertDestinationOrder, readSnapshot, reachDestinationCutoff, snapshot } from "./destinationDocumentFixture.js";
 import { backendPid } from "./destinationReceiptFixture.js";
@@ -274,6 +274,87 @@ it("upgrades the measured money catalogue and seals only verified checkout linea
     for (const lineage of dependencies) await expect(drift(lineage)).rejects.toMatchObject(refusal);
     expect(await data(prior.owner, "SELECT id FROM public.commerce_orders WHERE id=ANY($1::uuid[])", [[...ids, memoId]])).toEqual([]);
     expect(await moneyBytes()).toEqual(before);
+  });
+}, postgresSetupTimeoutMs);
+
+it("upgrades the measured acquisition-read predecessor with identical uncontended bytes and calls", async () => {
+  const change = manifest.qualified.forward.find(entry => entry.file.endsWith("_subscription_destination_read_contention.sql"))!;
+  expect(catalogueAt(change.file, false).qualified.forward.some(entry =>
+    entry.file.endsWith("_checkout_money_seal_and_expired_recovery.sql"))).toBe(true);
+  await measuredUpgrade(change.file, "subscription-destination-read-contention", async (prior, replaySuffix) => {
+    const { owner, runtime, installation } = prior;
+    if (installation.generation !== "qualified-v2" || !installation.restoreLogin) throw new Error("Expected a with-restore qualified store");
+    const inherited = await subject(prior, false), superseded = await subject(prior, false);
+    const direct = await edit(owner, superseded.ctx, superseded.ny.selectionRevision) as Destination;
+    expect(direct.binding).toBeDefined();
+    const routine = "public.subscription_destination_v2_read";
+    const signature = `${routine}(jsonb,uuid,jsonb,uuid,jsonb,boolean)`;
+    const attrs = () => data(owner, `SELECT oid, proowner, proacl, proconfig, provolatile, prosecdef FROM pg_proc
+      WHERE oid=$1::regprocedure`, [signature]);
+    const acl = await attrs();
+    expect(acl).toEqual([expect.objectContaining({ provolatile: "v", prosecdef: false, proconfig: ["search_path=pg_catalog, pg_temp"] })]);
+    const missingSnapshot = randomUUID();
+    const observe = async () => {
+      const reader = await runtime.connect();
+      try {
+        await reader.query("BEGIN");
+        const beforeWrites = await transactionWrites(reader);
+        const trace: unknown[] = [];
+        const port = createPostgresDestinationPortV2({ async query(sql, values) {
+          const { rows } = await reader.query<{ result: string }>({
+            text: sql, values, types: { getTypeParser: () => (value: string) => value },
+          });
+          trace.push({ sql, values, rows: rows.map(row => Buffer.from(row.result, "utf8")) });
+          return { rows: rows.map(row => ({ result: JSON.parse(row.result) })) };
+        } });
+        const recheck = (f: Subject, pins: Destination) => port.recheck(f.ctx, {
+          kind: "subscription", scopeRef: f.ctx.scopeRef, expectedBinding: pins.binding,
+          expectedSelectionRevision: pins.selectionRevision, expectedService: pins.service,
+        });
+        const { ctx, checkout, origin, ny } = inherited;
+        const outcomes = [
+          await port.read(ctx, "subscription", ctx.scopeRef, null),
+          await port.read(ctx, "subscription", ctx.scopeRef, ny.binding),
+          await recheck(inherited, ny),
+          await port.read(superseded.ctx, "subscription", superseded.ctx.scopeRef, null),
+          await recheck(superseded, direct),
+          await port.read(superseded.ctx, "subscription", superseded.ctx.scopeRef, superseded.ny.binding),
+          await recheck(superseded, { ...superseded.ny, binding: { ...superseded.ny.binding, destinationDigest: "f".repeat(64) } }),
+          await port.read(ctx, "subscription", ctx.scopeRef, { ...ny.binding, snapshotRef: missingSnapshot }),
+          await port.read(checkout, "order", origin, ny.binding),
+          await port.read(checkout, "snapshot", ny.binding.snapshotRef, ny.binding),
+        ];
+        expect(outcomes).toMatchObject([
+          { binding: ny.binding }, { document: expect.any(Object) }, { binding: ny.binding },
+          { binding: direct.binding }, { binding: direct.binding },
+          { code: "destination_version_changed", field: "destination.snapshotRef" },
+          { code: "destination_digest_mismatch", field: "destinationDigest" },
+          { code: "destination_evidence_unavailable", field: "subscriptionId" },
+          { binding: ny.binding }, { binding: ny.binding },
+        ]);
+        expect(await transactionWrites(reader)).toStrictEqual(beforeWrites);
+        await reader.query("COMMIT");
+        return { trace, outcomes };
+      } finally {
+        try { await reader.query("ROLLBACK"); }
+        finally { reader.release(); }
+      }
+    };
+    const rows = await journeyCensus(owner), before = await observe();
+    expect(await prior.runner.apply()).toStrictEqual({ applied: [change.file] });
+    expect(await prior.runner.apply()).toStrictEqual({ applied: [] });
+    expect(await attrs()).toStrictEqual(acl);
+    expect(await observe()).toStrictEqual(before);
+    expect(await journeyCensus(owner)).toStrictEqual(rows);
+    await expect(runtime.query(`SELECT ${routine}(NULL,NULL,NULL,NULL,NULL,false)`)).rejects.toMatchObject({ code: "42501" });
+    expect(await data(owner, "SELECT has_function_privilege($1,$2,'EXECUTE') AS allowed", [installation.restoreLogin, signature]))
+      .toEqual([{ allowed: false }]);
+    expect(await data(owner, `SELECT proname FROM pg_proc WHERE pronamespace='public'::regnamespace
+      AND strpos(prosrc, $1)>0 ORDER BY proname`, [routine])).toEqual([
+      { proname: "commerce_read_destination_v2" }, { proname: "commerce_recheck_destination_v2" }, { proname: registerName },
+    ]);
+    await replaySuffix();
+    expect(await observe()).toStrictEqual(before);
   });
 }, postgresSetupTimeoutMs);
 
