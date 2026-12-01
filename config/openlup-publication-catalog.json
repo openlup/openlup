@@ -1738,6 +1738,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/us-exclusive-tax.spec.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/api.ts",
       "class": "public-output"
     },
@@ -2039,6 +2043,10 @@
     },
     {
       "path": "examples/neutral-store/host/subscription-editors.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/us-exclusive-tax.ts",
       "class": "public-output"
     },
     {
@@ -2551,6 +2559,10 @@
     },
     {
       "path": "examples/neutral-store/test/support.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/us-exclusive-tax.test.ts",
       "class": "public-output"
     },
     {
@@ -8258,6 +8270,14 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/pricing/catalogPriceSetupV2Handler.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/pricing/catalogPriceSetupV2Schemas.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/pricing/commerceOfferPricing.ts",
       "class": "public-output"
     },
@@ -8307,6 +8327,10 @@
     },
     {
       "path": "packages/platform/src/pricing/contracts/catalogPriceSetup.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/pricing/contracts/catalogPriceSetupV2.ts",
       "class": "public-output"
     },
     {
@@ -8383,6 +8407,10 @@
     },
     {
       "path": "packages/platform/src/pricing/postgresCatalogPriceSetupStore.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/pricing/postgresCatalogPriceSetupV2Store.ts",
       "class": "public-output"
     },
     {
@@ -11463,6 +11491,10 @@
     },
     {
       "path": "packages/platform/test/pricing/catalogPriceSetupStore.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/pricing/catalogPriceSetupV2.test.ts",
       "class": "public-output"
     },
     {

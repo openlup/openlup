@@ -337,13 +337,13 @@ test('native composition requires the selected StoreConfig before constructing a
   assert.equal(pool.mock.callCount(), 2);
 });
 
-test('the host requires billing privacy coverage and exposes incomplete privacy owners without a browser workflow', () => {
+test('the host registers complete native privacy coverage including identity, subscriptions, destination v2, and tax calculations', () => {
   const registry=createStarterPersonalDataRegistry();
   assert.ok(registry.contributors.some(c=>c.id==='customer-billing'));
-  assert.deepEqual(registry.missingContributors,['identity','subscriptions']);
+  assert.deepEqual(registry.missingContributors,[]);
   assert.ok(registry.contributors.some(c=>c.id==='account-support'));
-  for (const id of ['destination-receipts', 'destination-documents']) {
-    assert.ok(registry.contributors.some(c => c.id === id));
+  for (const id of ['identity', 'subscriptions', 'destination-receipts', 'destination-documents', 'tax-calculations', 'communication-events']) {
+    assert.ok(registry.contributors.some(c => c.id === id), `expected contributor ${id}`);
   }
 });
 for(const operation of ['account.billing','account.defaults'] as const)test(`${operation} refuses caller-supplied identity before native storage`,async()=>{

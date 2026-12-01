@@ -17,7 +17,7 @@ import { OUTBOX_ORDER_PAID_TEMPLATE_SLUG, uuidFromOrderRef } from '@openlup/plat
 import type { OrderPaidLinesPort,
   OrderRecipientPort, TransactionalEmailPort } from '@openlup/platform/commerce';
 import type { CommerceEmailRuntime } from '@openlup/platform/commerce/server';
-import type { StoreConfig, Locale } from '../shared/config.ts';
+import { resolveProp65Warning, type StoreConfig, type Locale } from '../shared/config.ts';
 import { assertRenewalConfig } from '../shared/renewal-config.ts';
 import { composeSizedPaidEmailNote } from './editor-mail.ts';
 import { createPaidMailArtifacts, paidMailKey } from './paid-mail-artifact.ts';
@@ -51,7 +51,7 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
   };
   const linesPort: OrderPaidLinesPort = {
     async read(orderUuid) {
-      const order = (await executor.query(`SELECT currency_code,total_amount_minor,metadata
+      const order = (await executor.query(`SELECT currency_code,total_amount_minor,COALESCE(tax_minor,0) AS tax_minor,metadata
         FROM public.commerce_orders WHERE id=$1::uuid`, [orderUuid])).rows[0];
       if (!order || !text(order.currency_code)) return null;
       const rows = (await executor.query(`SELECT quantity,line_ordinal,source_line_ordinal,line_amount_minor,catalog_line_amount_minor,
@@ -64,9 +64,14 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
         return { label: text(snapshot.title) ?? text(snapshot.name), quantity: Number(row.quantity),
           lineTotalMinor: amount(row.catalog_line_amount_minor ?? row.line_amount_minor) };
       });
+      const persistedTax = amount(order.tax_minor ?? 0);
+      const fallbackTax = draft.taxIncluded === false
+        ? amount(record(record(draft.totals).taxTotal).amountMinor ?? 0) : 0;
+      const taxMinor = persistedTax > 0 ? persistedTax : fallbackTax;
       return { currency: String(order.currency_code),
         subtotalMinor: lines.reduce((sum, line) => sum + line.lineTotalMinor, 0),
         discountMinor: rows.reduce((sum, row) => sum + amount(row.promotion_discount_allocated_minor ?? 0), 0),
+        ...(taxMinor > 0 ? { taxMinor } : {}),
         totalMinor: amount(order.total_amount_minor), lines };
     },
   };
@@ -79,16 +84,29 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
       send.signal.throwIfAborted();
       const key = paidMailKey(send.outboxEventId);
       if (!await artifacts.read(key)) {
-        const order = (await executor.query('SELECT client_id FROM public.commerce_orders WHERE id=$1::uuid',
+        const order = (await executor.query('SELECT client_id,metadata FROM public.commerce_orders WHERE id=$1::uuid',
           [uuidFromOrderRef(send.orderId)])).rows[0];
         if (!order?.client_id) throw new Error('starter_paid_mail_identity_unavailable');
         const locale = configuredLocale(send.locale ?? notices.locale, config.market), copy = notices.copy[locale].paid;
+        const taxCopy = (copy as { tax?: string }).tax ?? (locale === 'pl' ? 'Podatek' : 'Sales tax');
         const body = [copy.subject, `${copy.order}: ${send.orderId}`,
           ...send.items.map(item => `${item.name} — ${copy.quantity}: ${item.quantity} — ${item.lineTotalLabel}`)];
         if (send.totals?.subtotalLabel != null) body.push(`${copy.subtotal}: ${send.totals.subtotalLabel}`);
         if (send.totals?.discountLabel != null) body.push(`${copy.discount}: ${send.totals.discountLabel}`);
+        if (send.totals?.taxLabel != null) body.push(`${taxCopy}: ${send.totals.taxLabel}`);
         if (send.totals) body.push(`${copy.total}: ${send.totals.totalLabel}`);
         if (send.parcelNote) body.push(send.parcelNote);
+        const draft = record(record(order.metadata).orderDraftSnapshot);
+        const draftLines = Array.isArray(draft.lines) ? draft.lines : [];
+        const warnings = [...new Set(draftLines.map(entry => {
+          const line = record(entry);
+          const direct = text(line.prop65Warning);
+          if (direct) return direct;
+          const sku = text(line.sku);
+          const product = sku ? config.offer.products.find(item => item.sku === sku) : undefined;
+          return resolveProp65Warning(product, locale);
+        }).filter((value): value is string => value !== null))];
+        for (const warning of warnings) body.push(warning);
         send.signal.throwIfAborted();
         await artifacts.writeOnce(key, { schemaVersion: 1, kind: 'order_paid', messageKey: key,
           outboxEventId: send.outboxEventId, orderId: send.orderId, recipient: send.to,

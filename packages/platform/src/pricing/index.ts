@@ -59,6 +59,10 @@ export { createCatalogPriceSetupHandler } from "./catalogPriceSetupHandler.js";
 export type { CatalogPriceSetupStorePort, CatalogPriceSetupHandlerDeps, CatalogPriceSetupReadback } from "./catalogPriceSetupHandler.js";
 export { createPostgresCatalogPriceSetupStore, catalogPriceSetupRefusal, CATALOG_PRICE_SETUP_HARD_REFUSALS } from "./postgresCatalogPriceSetupStore.js";
 export type { CatalogPriceSetupQueryExecutor } from "./postgresCatalogPriceSetupStore.js";
+export { catalogPriceSetupAmountKindSchema, catalogPriceSetupAmountBasisSchema, catalogPriceSetupEntryV2Schema, catalogPriceSetupExpectedV2Schema, catalogPriceSetupCommandV2Schema, catalogPriceSetupReceiptV2Schema, catalogPriceSetupApplyResultV2Schema, canonicalCatalogPriceSetupCommandV2 } from "./catalogPriceSetupV2Schemas.js";
+export { createCatalogPriceSetupHandlerV2 } from "./catalogPriceSetupV2Handler.js";
+export type { CatalogPriceSetupV2StorePort, CatalogPriceSetupV2HandlerDeps } from "./catalogPriceSetupV2Handler.js";
+export { createPostgresCatalogPriceSetupV2Store } from "./postgresCatalogPriceSetupV2Store.js";
 
 export { commerceQuoteV2Schema } from "./quoteSchemasV2.js";
 export {

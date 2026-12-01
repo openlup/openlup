@@ -8,6 +8,7 @@ import type { PostgresContactClientRegistrar } from '@openlup/platform/identity'
 import { createPostgresCheckoutRateLimit, createCheckoutAttemptBindings, admitCheckoutAttempt, admitCheckoutReplay, type CheckoutRateLimit } from './checkout-attempts.ts';
 import { installedAcquisitionPredecessors, createInitialPurchaseActivation, createAcquisitionRenewalBinding, type AcquisitionPredecessors, type AcquisitionRenewalBinding } from './acquisition-predecessors.ts';
 import { createNativeQuoteService, governedCheckoutRefusal, quoteFailure } from './quote-composition.ts';
+import { validateSubdivisionCode, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import { createPostgresDestinationPort } from '@openlup/platform/commerce/server/destinations';
@@ -88,12 +89,12 @@ function legacyReviewEvidence(snapshot: CreateQuoteResponse) {
 }
 
 /** Existing request admission precedes each action; ownership is derived here. */
-export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactClientRegistrar, checkRateLimit: CheckoutRateLimit | undefined, recovery: PurchaseRecovery, quoteOptions: { predecessors?: AcquisitionPredecessors; keyring?: PromotionAcceptanceKeyring; renewal?: AcquisitionRenewalBinding; bindContact?(session: PoolClient): PostgresContactClientRegistrar } = {}): ApplicationBindings['actions'] {
+export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactClientRegistrar, checkRateLimit: CheckoutRateLimit | undefined, recovery: PurchaseRecovery, quoteOptions: { predecessors?: AcquisitionPredecessors; keyring?: PromotionAcceptanceKeyring; renewal?: AcquisitionRenewalBinding; exclusiveTax?: UsExclusiveQuoteBindings; bindContact?(session: PoolClient): PostgresContactClientRegistrar } = {}): ApplicationBindings['actions'] {
   let attemptBindings: ReturnType<typeof createCheckoutAttemptBindings> | undefined;
   const predecessors = quoteOptions.predecessors ?? installedAcquisitionPredecessors();
   const renewal = quoteOptions.renewal ?? createAcquisitionRenewalBinding(db);
   const activation = createInitialPurchaseActivation(db, renewal);
-  const quotes = createNativeQuoteService(db, predecessors, quoteOptions.keyring);
+  const quotes = createNativeQuoteService(db, predecessors, quoteOptions.keyring, quoteOptions.exclusiveTax);
   const destinations = createPostgresDestinationPort(db);
   const checkoutHost = createPostgresNativeCheckoutHostPort(db);
   const subscriptionHost = createPostgresNativeCheckoutSubscriptionPort(db);
@@ -171,12 +172,13 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       } catch { session.release(true); }
     }
     try {
-    if (!only(payload, ['email', 'cart', 'configuration', 'country', 'termsRevision', 'termsAccepted', 'firstName', 'lastName', 'phone', 'line1', 'line2', 'city', 'postalCode', 'acquisitionCapability', 'quoteAcceptance', 'expectedTotal', 'promoCodes'])
+    if (!only(payload, ['email', 'cart', 'configuration', 'country', 'subdivisionCode', 'termsRevision', 'termsAccepted', 'firstName', 'lastName', 'phone', 'line1', 'line2', 'city', 'postalCode', 'acquisitionCapability', 'quoteAcceptance', 'expectedTotal', 'promoCodes'])
       || !['firstName', 'lastName', 'phone', 'line1', 'city', 'postalCode'].every(key => text(payload[key], key === 'postalCode' ? context.config.purchase.inputLimits.postalCode
         : key === 'phone' ? context.config.purchase.inputLimits.phone
           : ['firstName', 'lastName'].includes(key) ? context.config.purchase.inputLimits.name : context.config.purchase.inputLimits.text))
       || (payload.line2 !== undefined && (typeof payload.line2 !== 'string' || payload.line2.length > context.config.purchase.inputLimits.text))
-      || payload.configuration !== context.config.id || typeof payload.country !== 'string' || !/^[A-Z]{2}$/.test(payload.country)) return refused('starter_input_invalid');
+      || payload.configuration !== context.config.id || typeof payload.country !== 'string' || !/^[A-Z]{2}$/.test(payload.country)
+      || !validateSubdivisionCode(payload.country, payload.subdivisionCode).ok) return refused('starter_input_invalid');
     const offer = parseCart(context.config.id, payload.cart);
     if (!offer.ok) return refused(offer.issues[0]!.code);
     if (!isConfiguredLocale(payload.locale, context.config.market)) return refused('starter_input_invalid');
@@ -187,7 +189,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     key = command(context, 'checkout');
     draftSession = await db.connect();
     await draftSession.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [key]);
-    const boundQuotes = createNativeQuoteService(draftSession, predecessors, quoteOptions.keyring);
+    const boundQuotes = createNativeQuoteService(draftSession, predecessors, quoteOptions.keyring, quoteOptions.exclusiveTax);
     const priorOrder = await readOwnedDraft(draftSession, key, context.actor.customerRef, email);
     // A late fresh create could otherwise follow a caller that has already moved on.
     if (!priorOrder && performance.now() - received > checkoutLateCreateMs) return refused('starter_checkout_request_stale');
@@ -249,7 +251,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         const issued = await continuationToken(draftSession, priorOrder.id);
         return issued.refusal ?? { ...success({ ...present(priorOrder), token: issued.token }), replayed: true };
       }
-      observed ??= await boundQuotes.quote(payload, context, prior, undefined, offerContext);
+      observed ??= await boundQuotes.quote(payload, context, prior, undefined, offerContext, { requireDestination: true });
       if (!prior && payload.termsRevision !== context.config.legal.revision) return refused('starter_terms_required');
       if (!prior && payload.country !== context.config.market.country) return refused('starter_input_invalid');
       if (expectedTotal) {

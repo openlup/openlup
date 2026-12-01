@@ -165,6 +165,64 @@ export type CatalogPriceSetupApplyResult = {
     receipt: CatalogPriceSetupReceipt;
 } | CatalogPriceSetupRefusal;
 ```
+## dist/pricing/contracts/catalogPriceSetupV2.d.ts
+
+```ts
+import type { CatalogPriceSetupRefusal } from "./catalogPriceSetup.js";
+/** Price entry amount basis kind supported by V2 price setup.
+ * @experimental
+ */
+export type CatalogPriceSetupAmountKind = "gross" | "net";
+/** Price list tax basis expected by a V2 base price setup command.
+ * @experimental
+ */
+export type CatalogPriceSetupAmountBasis = "tax_inclusive" | "tax_exclusive";
+/** Immediate, positive, basis-aware base price replacement for one-time SKUs.
+ * @experimental
+ */
+export interface CatalogPriceSetupCommandV2 {
+    schemaVersion: 2;
+    commandKey: string;
+    variantId: string;
+    priceListId: string;
+    mode: "one_time";
+    minQty: 1;
+    amountKind: CatalogPriceSetupAmountKind;
+    expectedListAmountBasis: CatalogPriceSetupAmountBasis;
+    unitPriceMinor: number;
+    expected: {
+        entryId: null;
+        unitPriceMinor: null;
+        amountKind: null;
+    } | {
+        entryId: string;
+        unitPriceMinor: number;
+        amountKind: CatalogPriceSetupAmountKind;
+    };
+}
+/** @experimental */
+export interface CatalogPriceSetupEntryV2 {
+    entryId: string;
+    unitPriceMinor: number;
+    validFrom: string;
+    amountKind: CatalogPriceSetupAmountKind;
+}
+/** @experimental */
+export interface CatalogPriceSetupReceiptV2 {
+    commandKey: string;
+    variantId: string;
+    priceListId: string;
+    actorId: string;
+    amountBasis: CatalogPriceSetupAmountBasis;
+    previous: CatalogPriceSetupEntryV2 | null;
+    current: CatalogPriceSetupEntryV2;
+}
+/** @experimental */
+export type CatalogPriceSetupApplyResultV2 = {
+    outcome: "committed" | "replayed";
+    receipt: CatalogPriceSetupReceiptV2;
+} | CatalogPriceSetupRefusal;
+```
 ## dist/pricing/contracts/evidence.d.ts
 
 ```ts
@@ -223,6 +281,7 @@ export type { AcquisitionQuoteRequest, AcquisitionQuoteContext, AcquisitionQuote
 export { COMMERCE_OFFER_PRICING_V3_CONTRACT_VERSION } from "./offer.js";
 export type { AcquisitionOfferPricingResponse } from "./offer.js";
 export type { CatalogPriceSetupCommand, CatalogPriceSetupEntry, CatalogPriceSetupReadiness, CatalogPriceSetupPreviewQuery, CatalogPriceSetupSubscription, CatalogPriceSetupPreview, CatalogPriceSetupReceipt, CatalogPriceSetupRefusal, CatalogPriceSetupApplyResult } from "./catalogPriceSetup.js";
+export type { CatalogPriceSetupAmountKind, CatalogPriceSetupAmountBasis, CatalogPriceSetupCommandV2, CatalogPriceSetupEntryV2, CatalogPriceSetupReceiptV2, CatalogPriceSetupApplyResultV2 } from "./catalogPriceSetupV2.js";
 export type { CommerceQuoteMoneyV2, CommerceQuoteV2, MoneyLineV2, DiscountAllocationV2, TaxPositionV2, DeliveryBucketV2, FeeLineV2 } from "./quoteV2.js";
 ```
 ## dist/pricing/contracts/money.d.ts

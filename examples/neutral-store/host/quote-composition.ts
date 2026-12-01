@@ -18,6 +18,7 @@ import { isQuoteRefusalCode } from '../owned/quote-copy.ts';
 import { checkoutOfferContext, isRecord, parseCart, starterQuoteCatalogMaxItems, validateCart, type OfferQuote } from '../shared/offer.ts';
 import type { ActionContext } from './bindings.ts';
 import type { AcquisitionPredecessors } from './acquisition-predecessors.ts';
+import { executeUsExclusiveQuote, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 
 export function quoteDocumentVerifier(schemaId: string) {
   return async (value: unknown, envelope: NeutralSkuEnvelopeV1, mixed?: MixedProductRead) =>
@@ -34,6 +35,7 @@ const acceptance = createPromotionQuoteAcceptance<Request>({ projectRequest: req
 const digest = (value: unknown) => createHash('sha256').update(canonicalCatalogDraftJson(value)).digest('hex');
 // Preserve existing technical refusals without accepting arbitrary prefixed messages.
 const quoteErrorCodes = new Set(['cart_invalid','cart_configuration_changed','cart_empty','unknown_sku','quantity_invalid','duplicate_sku','minimum_units','maximum_units',
+  'purchase_mode_unavailable', 'starter_input_invalid',
   'starter_promotion_codes_unsupported', 'starter_command_conflict', 'starter_quote_acceptance_key_required',
   'starter_acquisition_eligibility_binding_required', 'starter_acquisition_admission_binding_required',
   'catalog_authority_unavailable', 'catalog_authority_changed', 'catalog_revision_invalid', 'catalog_document_schema_invalid',
@@ -47,9 +49,9 @@ export function quoteFailure(error: unknown): string {
   return 'starter_quote_unavailable';
 }
 
-export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: AcquisitionPredecessors, keyring?: PromotionAcceptanceKeyring) {
+export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: AcquisitionPredecessors, keyring?: PromotionAcceptanceKeyring, exclusiveTax?: UsExclusiveQuoteBindings) {
   async function quote(payload: Record<string, unknown>, context: ActionContext, replay?: CreateQuoteResponse, atTime = new Date().toISOString(),
-    offerContext?: ReturnType<typeof checkoutOfferContext>) {
+    offerContext?: ReturnType<typeof checkoutOfferContext>, options?: { requireDestination?: boolean }) {
     const config = context.config;
     const selected = parseCart(config.id, payload.cart);
     if (!selected.ok) throw new Error(selected.issues[0]!.code);
@@ -64,7 +66,10 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       lines: selected.cart.lines, promoCodes: [], pricingPolicy,
       ...(payload.acquisitionCapability === ACQUISITION_TERMS_CAPABILITY ? { acquisitionCapability: ACQUISITION_TERMS_CAPABILITY } : {}),
       checkout: Object.fromEntries(['configuration','country','termsRevision','firstName','lastName','phone','line1','line2','city','postalCode']
-        .map(key => [key,payload[key] ?? null]).concat([['email',email],['purchaser',context.actor.customerRef]])) };
+        .map(key => [key,payload[key] ?? null])
+        .concat(payload.subdivisionCode !== undefined && payload.subdivisionCode !== null && payload.subdivisionCode !== ''
+          ? [['subdivisionCode', payload.subdivisionCode]] : [])
+        .concat([['email',email],['purchaser',context.actor.customerRef]])) };
     const requestIdentity = digest(request);
     if (replay) {
       if ((replay.quote.context as { starterRequest?: string } | undefined)?.starterRequest !== requestIdentity) throw new Error('starter_command_conflict');
@@ -78,6 +83,31 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     }
     const admitted = validateCart(config,payload.cart,'checkout',context.quoteProducts);
     if (!admitted.ok) throw new Error(admitted.issues[0]!.code);
+    if (config.purchase.taxBasis === 'tax_exclusive') {
+      if (!exclusiveTax) throw new Error('host_binding_required');
+      const exclusiveSnapshot = await executeUsExclusiveQuote({
+        bindings: exclusiveTax,
+        db,
+        config,
+        cart: selected.cart,
+        products: context.quoteProducts ?? config.offer.products,
+        payload,
+        actor: context.actor,
+        requestIdentity,
+        atTime,
+        offerContext,
+        requireDestination: options?.requireDestination === true,
+      });
+      const snapshot = exclusiveSnapshot as unknown as CreateQuoteResponse;
+      const accepted = acceptedRequest(request, snapshot);
+      return {
+        request: accepted,
+        snapshot,
+        token: null,
+        terms: undefined,
+        projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor),
+      };
+    }
     const eligibility = selected.cart.mode === 'subscription' && email !== null
       ? await predecessors.eligibility(db).resolve(email) : { clientId: context.actor.customerRef };
     const financialPolicy = createAcquisitionFinancialPolicy();
@@ -194,6 +224,7 @@ export function projectQuote(snapshot: CreateQuoteResponse, minimumProductPayabl
     modeDiscountMinor: quote.lines.reduce((sum,line) => sum - (line.pricingComponents ?? [])
       .filter(component => component.componentType === 'mode_discount').reduce((total,component) => total + component.amountMinor,0),0),
     shippingMinor: (quote.shippingGross?.amountMinor ?? 0) - (quote.shippingDiscountGross?.amountMinor ?? 0),
+    ...((quote as { taxIncluded?: boolean }).taxIncluded === false ? { taxMinor: quote.taxTotal.amountMinor, taxIncluded: false } : {}),
     totalMinor: quote.totalGross.amountMinor, currency: quote.currency, mode: quote.context!.mode, cadenceDays: quote.context!.cadenceDays ?? null,
     ...(terms && secondTotalMinor !== undefined ? { acquisitionTerms: terms, secondTotalMinor } : {}) };
 }

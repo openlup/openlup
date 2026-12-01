@@ -738,7 +738,13 @@ export function checkoutPage(context: PageContext): HTMLElement {
         { name: 'line1', anchor: checkoutFieldAnchors.line1, maxLength: context.config.purchase.inputLimits.text, label: 'address', value: context.t('demoStreet') },
         { name: 'line2', anchor: checkoutFieldAnchors.line2, maxLength: context.config.purchase.inputLimits.text, label: 'address2', required: false },
         { name: 'city', anchor: checkoutFieldAnchors.city, maxLength: context.config.purchase.inputLimits.text, label: 'city', value: context.t('demoCity') },
-        { name: 'postalCode', anchor: checkoutFieldAnchors.postalCode, maxLength: context.config.purchase.inputLimits.postalCode, label: 'postalCode', value: '00-001' },
+        ...(context.config.market.country === 'US' || context.config.purchase.taxBasis === 'tax_exclusive'
+          ? [{ name: 'subdivisionCode', label: { label: context.locale === 'pl' ? 'Stan / region' : 'State' },
+              maxLength: 16, pattern: '^[A-Z0-9-]{1,16}$',
+              value: context.config.purchase.taxExclusive?.registeredSubdivisions[0] ?? 'NY',
+              required: context.config.market.country === 'US' }]
+          : []),
+        { name: 'postalCode', anchor: checkoutFieldAnchors.postalCode, maxLength: context.config.purchase.inputLimits.postalCode, label: 'postalCode', value: context.config.market.country === 'US' ? '10001' : '00-001' },
         { name: 'termsAccepted', anchor: checkoutFieldAnchors.termsAccepted, label: 'termsAccept', type: 'checkbox', required: false },
       ],
       input: quote.input,

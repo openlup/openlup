@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
 import { createOperatorRecovery, createPostgresOperatorAuthority } from '@openlup/platform/account-support';
 import type { ApplicationBindings } from './bindings.ts';
-import { createPrivateCapture } from './private-capture.ts';
+import { createPrivateCapture, type PrivateCapture } from './private-capture.ts';
 import { createNoticeArtifacts, type NoticeArtifactV1 } from './notice-artifact.ts';
 import { isUuid, sameUuid } from './recurring-fence.ts';
 import { routes } from '../shared/routes.ts';
@@ -13,7 +13,7 @@ import { isRecoveryToken } from './authenticated-recovery.ts';
 const refused = () => ({ ok: false as const, code: 'starter_recovery_unavailable' });
 
 /** Native human authority revalidates the seat even on a command replay. */
-export function composeOperatorRecovery(pool: Pool): ApplicationBindings['actions'] {
+export function composeOperatorRecovery(pool: Pool, privateCapture?: PrivateCapture): ApplicationBindings['actions'] {
   return {
     'operator.recovery': async (payload, context) => {
       const actor = context.actor.operatorRef;
@@ -83,7 +83,7 @@ export function composeOperatorRecovery(pool: Pool): ApplicationBindings['action
         [createHash('sha256').update(raw).digest('hex'), customerId, caseId])).rows[0];
         if (!row || !sameUuid(row.client_id, payload.customerRef)) return refused();
         const key = `subscription-notice:dunning:${notice.id}`;
-        const capture = createNoticeArtifacts(createPrivateCapture());
+        const capture = createNoticeArtifacts(privateCapture ?? createPrivateCapture());
         const priorArtifact = await capture.read(key);
         if (prior && !priorArtifact) return refused();
         const copy = context.config.recovery ?? demoRecoveryConfiguration;

@@ -4,6 +4,7 @@ import type { Cart, OfferIssue, OfferResult } from '../../shared/offer.ts';
 import { emptyCart, validateCart } from '../../shared/offer.ts';
 import { nativeUnitPrice, refreshLiveQuote, clearLiveQuote } from '../live-quote.ts';
 import { productPath, routes } from '../../shared/routes.ts';
+import { resolveProp65Warning } from '../../shared/config.ts';
 import { selectCatalogueProduct } from '../../shared/catalogue-products.ts';
 import { append, button, el, link } from '../dom.ts';
 import { field, refusal } from '../forms.ts';
@@ -97,6 +98,10 @@ export function productPage(context: PageContext): HTMLElement {
       product.description[context.locale] && el('p', {}, product.description[context.locale]),
       product.details[context.locale] && el('p', {}, product.details[context.locale]),
       product.contents && el('p', { class: 'muted' }, `${context.t('packContents')}: ${product.contents}`),
+      (() => {
+        const warning = resolveProp65Warning(product, context.locale);
+        return warning ? el('aside', { class: 'prop65-warning', role: 'note', 'data-prop65': 'true' }, warning) : null;
+      })(),
       nativeUnitPrice(context, product),
       quantity.wrapper, add, output));
 }
