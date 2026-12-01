@@ -1391,7 +1391,7 @@ it("appends governed draft finality in place and preserves the installed runtime
   const cutoverPlan = structuredClone(prefix);
   const through = structuredClone(prefix);
   through.qualified.objectInventorySha256.bootstrapMigrator.withRestore =
-    "140a2bf8c7060d4c5a693b732291c8547c56b21edc631e25b94158a45a4641fe";
+    "4ad0c2397bf32cfd32fb857c0509628fab0148357ba5533e462385cb9e100859";
   for (const plan of [through, through.qualified, through.qualifiedAdmin]) {
     const end = plan.forward.findIndex(unit => unit.file.endsWith("_catalog_governed_draft_origin_cutover.sql"));
     expect(end).toBeGreaterThan(0);
