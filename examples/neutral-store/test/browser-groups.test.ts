@@ -72,10 +72,14 @@ async function acquisitionTitles(): Promise<string[]> {
 test('the pending-attempt journeys run in groups of their own, so subscription care keeps its time and checkout quota', async () => {
   const titles = await acquisitionTitles();
   const pending = titles.filter(title => / (?:en|pl): (?:pending attempt |pending recreated attempt |payment status before a first attempt )/u.test(title));
-  assert.equal(pending.length, 26, 'thirteen pending-attempt journeys in each locale');
+  assert.equal(pending.length, 28, 'fourteen pending-attempt journeys in each locale');
   for (const title of titles) assert.equal(groupsOf(title).length, 1, title);
   const owners = new Set(pending.flatMap(title => groupsOf(title)));
   assert.deepEqual([...owners].sort((left, right) => left - right), [7, 8, 9, 10]);
+  // Both halves of the late-settlement witness, the real-time one and the page-clock one, keep their own group.
+  const late = pending.filter(title => title.includes(' late settlement '));
+  assert.equal(late.length, 4);
+  for (const title of late) assert.deepEqual(groupsOf(title), [8], title);
   for (const title of pending) assert.ok(!matches(browserJourneyGroups[0]!, title), title);
   // The proof scenario of the same name stays in the proof group.
   assert.deepEqual(groupsOf('storefront proof reload_pending_attempt at 1280'), [storefrontProofGroupIndex]);
