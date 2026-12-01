@@ -2022,7 +2022,32 @@ describe("shift-left release-note fragment audit and bare-Node dependency bounda
         writeFileSync(join(root, "db/platform/migrations", name), readFileSync(join(ROOT, "db/platform/migrations", name)));
       }
       const manifestRaw = readFileSync(join(ROOT, "config/platform-migration-manifest.json"), "utf8");
-      writeFileSync(join(root, "config/platform-migration-manifest.json"), manifestRaw);
+      const baseManifest = JSON.parse(manifestRaw) as {
+        forward: Array<{ file: string; sha256: string }>;
+        qualified: { forward: Array<{ file: string; sha256: string }> };
+        qualifiedAdmin: { forward: Array<{ file: string; sha256: string }> };
+      };
+      const addSynthetic = (list: Array<{ file: string; sha256: string }>, file: string, sha256: string) => {
+        if (!list.some(entry => entry.file === file)) list.push({ file, sha256 });
+      };
+      const sortForward = (list: Array<{ file: string; sha256: string }>) => {
+        const prefixEnd = list.findIndex(entry => entry.file.startsWith("db/platform/migrations/2026112916"));
+        const prefix = prefixEnd < 0 ? list : list.slice(0, prefixEnd);
+        const suffix = (prefixEnd < 0 ? [] : list.slice(prefixEnd)).sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+        return [...prefix, ...suffix];
+      };
+      for (const path of UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST) {
+        const content = `-- synthetic allowlisted migration ${path}\n`;
+        const digest = createHash("sha256").update(content).digest("hex");
+        writeFileSync(join(root, path), content);
+        addSynthetic(baseManifest.forward, path, digest);
+        addSynthetic(baseManifest.qualified.forward, path, digest);
+        addSynthetic(baseManifest.qualifiedAdmin.forward, path, digest);
+      }
+      baseManifest.forward = sortForward(baseManifest.forward);
+      baseManifest.qualified.forward = sortForward(baseManifest.qualified.forward);
+      baseManifest.qualifiedAdmin.forward = sortForward(baseManifest.qualifiedAdmin.forward);
+      writeFileSync(join(root, "config/platform-migration-manifest.json"), JSON.stringify(baseManifest, null, 2) + "\n");
       const base = commit("base");
 
       // 1. Editing an allowlisted migration (instead of deleting it) is refused.
@@ -2035,16 +2060,7 @@ describe("shift-left release-note fragment audit and bare-Node dependency bounda
       // Reset to base and delete all 9 allowlisted migrations + update manifest.
       git("reset", "--hard", "-q", base);
       for (const path of UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST) unlinkSync(join(root, path));
-      const pruned = JSON.parse(manifestRaw) as {
-        forward: Array<{ file: string; sha256: string }>;
-        qualified: { forward: Array<{ file: string; sha256: string }> };
-        qualifiedAdmin: { forward: Array<{ file: string; sha256: string }> };
-      };
-      const keep = (list: Array<{ file: string; sha256: string }>) => list.filter(({ file }) => !UNPUBLISHED_POST_1_4_MIGRATION_REMOVAL_ALLOWLIST.has(file));
-      pruned.forward = keep(pruned.forward);
-      pruned.qualified.forward = keep(pruned.qualified.forward);
-      pruned.qualifiedAdmin.forward = keep(pruned.qualifiedAdmin.forward);
-      writeFileSync(join(root, "config/platform-migration-manifest.json"), JSON.stringify(pruned, null, 2) + "\n");
+      writeFileSync(join(root, "config/platform-migration-manifest.json"), manifestRaw);
       const prunedHead = commit("prune 9 unpublished post-1.4.0 migrations");
       expect(assertAppendOnlyMigrationHistory(root, base, prunedHead)).toEqual([]);
 

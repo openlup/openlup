@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import type { CommerceQuoteMoneyV2 } from "@openlup/platform/pricing/contracts";
@@ -9,7 +8,7 @@ import {
 } from "@openlup/platform/payments";
 import { restoreConnectedNativeStore } from "../../server/adapters/postgres/connectedStoreRestore.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
-import { installAccountMutations, installAccountMutationsBeforeForward, type AccountMutationsStore } from "./customerAccountMutations.fixture.js";
+import { installAccountMutations, type AccountMutationsStore } from "./customerAccountMutations.fixture.js";
 import { quoteDigest } from "./commerceQuoteV2StorageFixture.js";
 import { issue, write } from "./orderMoneyV2Guards.fixture.js";
 import { buckets, capture, insert, itemTable, orderTable, seedSku, snapshots, storageTables, transaction } from "./orderMoneyV2Storage.fixture.js";
@@ -30,25 +29,15 @@ type Money = CommerceQuoteMoneyV2 & {
   orderId: string; moneyVersion: string; schemaVersion: number; acceptedMoneyDigest: string;
   acceptedQuoteRef: Json; intentId: string; captureEvidenceRef: string; capturedAt: string; paidMinor: number;
 };
-const manifest = JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8")) as
-  Parameters<typeof installAccountMutationsBeforeForward>[0];
-const fence = manifest.forward.find(unit => unit.file.endsWith("_order_draft_payment_entry_fence.sql"));
-if (!fence) throw new Error("Expected the legacy payment entry fence");
 
 let store: AccountMutationsStore;
 let sku: Awaited<ReturnType<typeof seedSku>>;
 let fixtures: Awaited<ReturnType<typeof prepareReaderFixtures>>;
 
-const installBeforeFence = (label: string) => installAccountMutationsBeforeForward(manifest, fence.file, "bootstrap", label);
-async function applyFence(target: AccountMutationsStore) {
-  expect((await target.runner.apply()).applied[0]).toBe(fence!.file);
-}
-
 beforeAll(async () => {
-  store = await installBeforeFence("paid-money");
+  store = await installAccountMutations("bootstrap", false, "paid-money");
   sku = await seedSku(store.owner);
   fixtures = await prepareReaderFixtures();
-  await applyFence(store);
 }, postgresSetupTimeoutMs);
 afterAll(() => store?.close(), postgresTeardownTimeoutMs);
 
@@ -143,13 +132,9 @@ function refuse(id: string, field = "/captureEvidenceRef") {
   return expect(read(store.runtime, id)).resolves.toStrictEqual({ kind: "refused", code: "paid_order_money_capture_mismatch", field });
 }
 
-it("preserves paid money and exact intent replay while fencing fresh versioned payments", async () => {
+it("preserves paid money and exact intent replay", async () => {
   const { upgrade, upgradeBytes } = fixtures;
   expect(await bytes(store.runtime, upgrade.id)).toBe(upgradeBytes);
-  const fresh = await committed();
-  await expect(openProviderIntent(fresh.id, fresh.accepted.quote.payableMinor)).rejects.toMatchObject({
-    code: "22023", message: "fiscal_confirmation_unenforceable", detail: "/paymentLimits/channelKey",
-  });
   await expect(openProviderIntent(upgrade.id, upgrade.amount)).resolves.toStrictEqual({ ...upgrade.opened, replayed: true });
 });
 
@@ -219,7 +204,7 @@ it("paid_money_survives_refund", async () => {
 });
 
 it("paid_money_survives_restore", async () => {
-  const source = await installBeforeFence("paid-source");
+  const source = await installAccountMutations("bootstrap", false, "paid-source");
   let target: AccountMutationsStore | undefined;
   try {
     target = await installAccountMutations("bootstrap", false, "paid-target");
@@ -228,7 +213,6 @@ it("paid_money_survives_restore", async () => {
     const f = await committed(false, undefined, source, product);
     const payment = await prepare(f.id, f.accepted.quote.payableMinor, source);
     const event = await signed(payment, source.runtime);
-    await applyFence(source);
     await matchesLive(f.id, f.accepted, payment.intent, event, source);
     const before = await bytes(source.runtime, f.id);
     const packet = await capture(source.owner, source.inventory, "paid-source");
@@ -452,7 +436,8 @@ function keySets(actual: unknown, expected: unknown, path = "") {
   }
 }
 
-// Exercise the installed destination and tax erasers with the retained ledger evidence.
+// The pre-guard fixture uses the already installed destination and tax erasers plus
+// the receipt and retained row images required by the order assertion.
 async function eraseFixture(f: Paid) {
   await transaction(store.owner, async db => {
     await db.query(`LOCK TABLE ${[...storageTables, "identity_privacy_erasures"].map(table => "public." + table).join(",")}
@@ -468,6 +453,10 @@ async function eraseFixture(f: Paid) {
         { owner: "destination-documents", resource: "commerce.order-money-destination-pins", disposition: "erase", remote: false },
         { owner: "destination-documents", resource: "commerce.order-money-retained-facts", disposition: "retain", remote: false },
       ] }]), retained_obligations: "[]" });
+    await db.query(`UPDATE public.${snapshots} SET destination_erased=true,destination_digest=NULL,
+      destination_policy_revision=NULL,delivery_selection_ref=NULL WHERE order_id=$1`, [f.id]);
+    await db.query(`UPDATE public.${buckets} SET destination_erased=true,carrier_ref=NULL,service_ref=NULL
+      WHERE order_id=$1 AND part_no=0`, [f.id]);
     await db.query("UPDATE public.commerce_orders SET updated_at=updated_at WHERE id=$1", [f.id]);
     await db.query("SET CONSTRAINTS ALL IMMEDIATE");
   });

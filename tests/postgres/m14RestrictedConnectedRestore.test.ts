@@ -1,15 +1,12 @@
 import { captureCompatiblePostgresRows, restoreCompatiblePostgresRows, type CompatiblePostgresTable } from "@openlup/platform/portability";
-import { createPlatformPostgresMigrationRunner } from "@openlup/platform/migrations";
 import { createPostgresNativeCheckoutPersistence } from "@openlup/platform/commerce/server/native-checkout";
 import { createPostgresSubscriptionCommands } from "@openlup/platform/subscriptions";
 import type { SubscriptionCommand } from "@openlup/platform/subscriptions/contracts";
 import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
-import { Pool, type PoolClient, type QueryConfig } from "pg";
+import { Pool, type PoolClient } from "pg";
 import { aroundEach, expect, it } from "vitest";
-import { catalogOriginBindings, catalogOriginCensus, catalogOriginCutoverPath, catalogOriginLock } from "../../scripts/migrations/native-store-admission.js";
-import { readPlatformMigrationManifest, readPlatformMigrations, selectPlatformMigrationManifest, type PlatformMigrationManifest } from "../../scripts/platform-migration-manifest.js";
-import { sqlSha256 } from "../../scripts/reviewed-platform-forward.js";
+import { readPlatformMigrationManifest, selectPlatformMigrationManifest, type PlatformMigrationManifest } from "../../scripts/platform-migration-manifest.js";
 import { connectedStoreAllowedInsertTriggers } from "../../server/adapters/postgres/connectedStoreDomains/index.js";
 import { restoreConnectedNativeStore } from "../../server/adapters/postgres/connectedStoreRestore.js";
 import { closePostgres, postgresSetupTimeoutMs } from "../helpers/postgresContainer.js";
@@ -199,123 +196,6 @@ aroundEach(async (runTest, { signal, task }) => {
   if (!task.concurrent) await Promise.all(activeConcurrentFixtures);
   signal.throwIfAborted();
   await runTest();
-}, postgresSetupTimeoutMs);
-
-restoreTest("re-qualifies a governed cutover under the six locks before writing its ledger row", async () => {
-  const fixture = await installRestrictedRestore("neon", "installer-managed", "cutover", true, expect,
-    ["-c", "wal_level=logical", "-c", "max_wal_senders=2", "-c", "max_logical_replication_workers=0"]);
-  const root = fixture.pools[0]!;
-  try {
-    await root.query("CREATE DATABASE cutover_publisher");
-    const publisher = new Pool({ connectionString: fixture.container.connectionStringFor("cutover_publisher") });
-    fixture.pools.push(publisher);
-    await publisher.query("CREATE TABLE public.commerce_orders(id uuid PRIMARY KEY); CREATE PUBLICATION cutover_publication FOR TABLE public.commerce_orders");
-    await root.query(`CREATE SUBSCRIPTION cutover_subscription
-      CONNECTION 'host=/var/run/postgresql dbname=cutover_publisher user=postgres' PUBLICATION cutover_publication
-      WITH (create_slot=false, enabled=false, copy_data=false)`);
-    await root.query("CREATE ROLE cutover_outsider NOINHERIT");
-    await fixture.owner.query(`INSERT INTO public.outbox_events(aggregate_type,aggregate_id,event_type,idempotency_key,payload)
-      VALUES ('synthetic','10000000-0000-4000-8000-000000000001','synthetic.retained','cutover-snapshot','{"before":true}')`);
-
-    const { rows: [guard] } = await fixture.owner.query<{ definition: string }>(
-      "SELECT pg_get_functiondef('public.catalog_admission_owner_origin_guard()'::regprocedure) AS definition");
-    const content = [catalogOriginLock, catalogOriginCensus, guard!.definition.replace("AS $function$", "AS $function$\n-- Fixture replacement.") + ";",
-      catalogOriginBindings[0]!.enable,
-      "UPDATE public.outbox_events SET payload = '{\"after\":true}' WHERE idempotency_key = 'cutover-snapshot';"].join("\n");
-    const unit = { file: catalogOriginCutoverPath, sha256: sqlSha256(content) };
-    const manifest = readPlatformMigrationManifest(process.cwd()) as PlatformMigrationManifest | null;
-    if (manifest?.schemaVersion !== 3) throw new Error("Cutover proof requires the complete platform manifest");
-    const migrations = readPlatformMigrations(process.cwd());
-    const inventory = "cutover transaction witness";
-    const catalog = {
-      readMigrations: () => ({ ...migrations, migrations: [...migrations.migrations, { file: unit.file, content }] }),
-      readManifest: () => ({ ...manifest, forward: [...manifest.forward, unit],
-        qualified: { ...manifest.qualified, forward: [...manifest.qualified.forward, unit] },
-        qualifiedAdmin: { ...manifest.qualifiedAdmin, forward: [...manifest.qualifiedAdmin.forward, unit],
-          objectInventorySha256: { ...manifest.qualifiedAdmin.objectInventorySha256, installerManaged: sqlSha256(inventory) } } }),
-    };
-    const snapshot = async () => ({
-      ledger: (await root.query("SELECT * FROM public.platform_schema_migrations ORDER BY position")).rows,
-      guard: (await root.query("SELECT pg_get_functiondef('public.catalog_admission_owner_origin_guard()'::regprocedure) AS definition")).rows,
-      modes: (await root.query("SELECT oid,tgenabled FROM pg_trigger WHERE tgrelid = ANY($1::regclass[]) ORDER BY oid",
-        [catalogOriginBindings.map(binding => binding.table)])).rows,
-      retained: (await root.query("SELECT * FROM public.outbox_events WHERE idempotency_key = 'cutover-snapshot'")).rows,
-    });
-    const before = await snapshot();
-    const failurePrefix = `platform migration ${unit.file} failed: `;
-    const refusal = expect.stringContaining("catalog_origin_cutover_authority_unverified");
-    const faults = [
-      ["enabled subscription", "ALTER SUBSCRIPTION cutover_subscription ENABLE", "ALTER SUBSCRIPTION cutover_subscription DISABLE",
-        `${failurePrefix}catalog_origin_cutover_subscription_enabled. Logical subscription "cutover_subscription" is enabled for public.commerce_orders. Have the host administrator disable this subscription, or remove the guarded relations from its publications and refresh the subscription, before retrying.`,
-        `SELECT s.subenabled AS observed FROM pg_subscription s JOIN pg_subscription_rel sr ON sr.srsubid=s.oid
-          WHERE s.subname='cutover_subscription' AND sr.srrelid='public.commerce_orders'::regclass`],
-      ["ordinary restore UPDATE", "GRANT UPDATE ON public.commerce_order_draft_receipts TO restore_s",
-        "REVOKE UPDATE ON public.commerce_order_draft_receipts FROM restore_s", refusal,
-        `SELECT has_table_privilege('restore_s','public.commerce_order_draft_receipts','UPDATE')
-          AND NOT has_table_privilege('restore_s','public.commerce_order_draft_receipts','UPDATE WITH GRANT OPTION') AS observed`],
-      ...(["SET", "USAGE", "ADMIN"] as const).map(privilege => [
-        `control-plane ${privilege}`,
-        `GRANT neon_superuser TO cutover_outsider WITH SET ${privilege === "SET"}, INHERIT ${privilege === "USAGE"}, ADMIN ${privilege === "ADMIN"}`,
-        "REVOKE neon_superuser FROM cutover_outsider", refusal,
-        `SELECT pg_has_role('cutover_outsider','neon_superuser','${privilege === "ADMIN" ? "MEMBER WITH ADMIN OPTION" : privilege}') AS observed`,
-      ] as const),
-      ["qualified role flags", "ALTER ROLE restore_r INHERIT", "ALTER ROLE restore_r NOINHERIT",
-        expect.stringContaining("role_flags_differ_from_qualified_profile"), "SELECT rolinherit AS observed FROM pg_roles WHERE rolname='restore_r'"],
-    ] as const;
-    for (const [label, change, undo, expectedMessage, observation] of [...faults, ["clean", "", "", "", ""]] as const) {
-      const observed = { locks: 0, ledgerWrites: 0 };
-      const pool = {
-        async connect() {
-          const client = await fixture.owner.connect();
-          return {
-            async query(command: string | QueryConfig, values?: unknown[]) {
-              if (typeof command === "string" && command.startsWith("INSERT INTO public.platform_schema_migrations")) observed.ledgerWrites++;
-              const result = await client.query(command as string, values);
-              if (command === content) {
-                // A real forward has returned in this transaction. Entry admission has
-                // succeeded and a peer can see all six locks before it changes authority.
-                const { rows: [{ pid }] } = await client.query("SELECT pg_backend_pid() AS pid");
-                const { rows: [{ held }] } = await root.query(`SELECT count(*)::int AS held FROM pg_locks
-                  WHERE pid=$1 AND granted AND mode='ShareRowExclusiveLock' AND relation=ANY($2::regclass[])`,
-                [pid, catalogOriginBindings.map(binding => binding.table)]);
-                observed.locks = held;
-                if (change) {
-                  await root.query(change);
-                  expect((await root.query(observation)).rows, label).toEqual([{ observed: true }]);
-                }
-              }
-              return result;
-            },
-            release: client.release.bind(client),
-          };
-        },
-      } as unknown as Pool;
-      const runner = createPlatformPostgresMigrationRunner({ connectionString: fixture.container.connectionString }, {
-        catalog, installation: fixture.selection, poolFactory: () => pool, catalogProjectionPayload: async () => inventory,
-      });
-      try {
-        const result = await runner.apply().catch((error: unknown) => error);
-        if (change) {
-          expect(result, label).toBeInstanceOf(Error);
-          expect(result, label).toHaveProperty("message", expect.stringContaining(failurePrefix));
-          expect(result, label).toHaveProperty("message", expectedMessage);
-          expect(observed, label).toEqual({ locks: 6, ledgerWrites: 0 });
-          expect(await snapshot(), label).toEqual(before);
-        } else {
-          expect(result).toEqual({ applied: [unit.file] });
-          expect(observed).toEqual({ locks: 6, ledgerWrites: 1 });
-          const after = await snapshot();
-          expect(after.ledger.slice(0, -1)).toEqual(before.ledger);
-          expect(after.ledger.at(-1)).toMatchObject({ catalog_path: unit.file, sha256: unit.sha256 });
-          expect(after.guard).not.toEqual(before.guard);
-          expect(after.modes).not.toEqual(before.modes);
-          expect(after.retained).toMatchObject([{ payload: { after: true } }]);
-        }
-      } finally {
-        if (undo) await root.query(undo);
-      }
-    }
-  } finally { await closePostgres(fixture.container, fixture.pools); }
 }, postgresSetupTimeoutMs);
 
 restoreTest("refuses each receipt provenance key on import and repeat before opening the target", async () => {

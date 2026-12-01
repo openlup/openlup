@@ -269,8 +269,7 @@ describe('conservative tooling scope', () => {
   });
   it('loads the migrated governed-draft and renewal-destination suites from config/ci-postgres-suite-closures.json and keeps unlisted tests running', () => {
     const ownerWriteSuite = 'tests/postgres/catalogAdmissionOwnerWrite.test.ts';
-    const runtimeCommitSuite = 'tests/postgres/catalogAdmissionRuntimeCommit.test.ts';
-    const draftSuites = [ownerWriteSuite, runtimeCommitSuite];
+    const draftSuites = [ownerWriteSuite];
     const renewalDestinationSuite = 'tests/postgres/renewalOrderDestinationV2.test.ts';
     const renewalDestinationFixture = 'tests/postgres/renewalOrderDestinationV2.fixture.ts';
     const migratedSuites = [...draftSuites, renewalDestinationSuite];
@@ -1267,22 +1266,16 @@ describe('workflow scope gate (--workflow-outputs)', () => {
 describe('PostgreSQL suite closures registry', () => {
   const canon = (obj: unknown) => `${JSON.stringify(obj, null, 2)}\n`;
 
-  it('selects mounted privacy suites for their shared fixture and scopes the replay record to cutover', () => {
+  it('selects mounted privacy suite for its shared fixture and replay record', () => {
     const base = 'tests/postgres/privacyRequiredContributorsMounted';
     const cutover = `${base}Cutover.test.ts`;
-    const occurrenceRuntime = `${base}OccurrenceRuntime.test.ts`;
-    const occurrenceUpgrade = `${base}OccurrenceUpgrade.test.ts`;
     const unrelated = excludedToolingTests(['docs/platform/README.md']);
     const shared = excludedToolingTests([`${base}.fixture.ts`]);
     const replay = excludedToolingTests(['tests/postgres/fixtures/privacyReplayRecorded.json']);
 
-    for (const suite of [cutover, occurrenceRuntime, occurrenceUpgrade]) {
-      expect(unrelated).toContain(suite);
-      expect(shared).not.toContain(suite);
-    }
+    expect(unrelated).toContain(cutover);
+    expect(shared).not.toContain(cutover);
     expect(replay).not.toContain(cutover);
-    expect(replay).toContain(occurrenceRuntime);
-    expect(replay).toContain(occurrenceUpgrade);
   });
 
   it('stores valid canonical JSON, keeps control suites hardcoded, and retains agent-review-registry.test.ts on edits', () => {

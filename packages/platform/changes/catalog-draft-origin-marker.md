@@ -1,1 +1,0 @@
-The private governed checkout writer issues transaction-local evidence while it writes a draft and its related rows. Connected-store restore also refuses a governed provenance key in a draft receipt or its immediate order draft, including on repeat requests. Governed checkout writes remain closed.

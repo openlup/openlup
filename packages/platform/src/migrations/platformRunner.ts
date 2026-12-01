@@ -17,7 +17,6 @@ import { readSelectedCatalogProjection, selectedCatalogProjectionPayload } from 
 import { assertQualifiedPostgresSelection, assertQualifiedPostgresSession, qualifiedPostgresCatalogPayload,
   qualifiedPostgresStartupOptions, assertQualifiedAdminPostgresSelection, assertQualifiedAdminPostgresSession,
   qualifiedAdminPostgresCatalogPayload, qualifiedAdminPostgresStartupOptions, assertQualifiedCheckoutOwnerState,
-  assertGovernedOriginCutoverAuthority,
   type QualifiedPostgresInstallation, type QualifiedAdminPostgresInstallation } from "./qualifiedInstall.js";
 import { readPackagedPlatformCatalog } from "./packagedCatalog.js";
 import { attachPgErrorListener } from "./pgErrorListener.js";
@@ -135,9 +134,5 @@ function configuredPlatformMigrationRunner(env: PostgresMigrationRunnerEnv, opti
       return attachPgErrorListener(new PoolCtor({ connectionString: url.toString() }), "platform-migration-runner", options.onPoolError);
     } : undefined),
   }, installation.generation === "legacy" ? undefined : (client, applied, requirement) =>
-    assertQualifiedCheckoutOwnerState(client, applied, installation, MIGRATION_LOCK_NAME, requirement),
-  async (client, applied) => {
-    await source.assertSession?.(client, applied);
-    await assertGovernedOriginCutoverAuthority(client, installation);
-  });
+    assertQualifiedCheckoutOwnerState(client, applied, installation, MIGRATION_LOCK_NAME, requirement));
 }

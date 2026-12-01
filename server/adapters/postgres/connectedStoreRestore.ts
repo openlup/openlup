@@ -14,10 +14,9 @@ import {
   requiredPrivacyDeclarationTable,
   type ConnectedNativeStoreCapture,
 } from "./connectedStoreCapture.js";
-import { connectedStoreSettingsTables, tablesForTaxLedgerStorage } from "./connectedStoreDomains/index.js";
+import { connectedStoreSettingsTables } from "./connectedStoreDomains/index.js";
 import { paymentsDomain } from "./connectedStoreDomains/payments.js";
 import { renewalUpgradeCohort, tablesForRenewalUpgradeCohort } from "./connectedStoreDomains/subscriptions.js";
-import { taxLedgerStorage } from "./connectedStoreDomains/taxAndMoney.js";
 import {
   captureTables as tables,
   copyCapture,
@@ -85,8 +84,7 @@ export async function restoreConnectedNativeStore(input: {
     : installation.migrationLogin === installation.bootstrapLogin ? "bootstrap" : "separate";
   const manifest = expectedManifest(installation);
   const cohortInstalled = manifest.forward.some(unit => renewalUpgradeCohort.forward.test(unit.file));
-  const ledgerInstalled = manifest.forward.some(unit => taxLedgerStorage.forward.test(unit.file));
-  const profileTables = tablesForTaxLedgerStorage(tablesForRenewalUpgradeCohort(connectedNativeStoreTables, cohortInstalled), ledgerInstalled);
+  const profileTables = tablesForRenewalUpgradeCohort(connectedNativeStoreTables, cohortInstalled);
   const shape = connectedStoreSourceShape(profile, input.packet?.compatible?.catalogueId, manifest.objectInventorySha256);
   const packet = copyCapture(input.packet, shape, profileTables);
   const fresh = copyCapture(input.freshTarget, "current", profileTables);
@@ -196,7 +194,7 @@ export async function restoreConnectedNativeStore(input: {
       for (const table of settings) if (table !== "subscription_delivery_alignment_control") {
         await restoreSettings(client, baseline.get(table)!, source.get(table)!);
       }
-      const { neutralized, erasedOrders } = await replayRetainedTables({
+      const { neutralized } = await replayRetainedTables({
         client,
         packet,
         source,
@@ -209,9 +207,6 @@ export async function restoreConnectedNativeStore(input: {
       await restoreSettings(client, baseline.get("subscription_delivery_alignment_control")!, source.get("subscription_delivery_alignment_control")!);
       await nativeCatalogPublication.assertPublishedSkuIdentity(client);
       await client.query("SET CONSTRAINTS ALL IMMEDIATE");
-      if (erasedOrders.length > 0) {
-        await client.query("DELETE FROM public.commerce_order_money_v2_restore_marks WHERE transaction_id=pg_catalog.pg_current_xact_id()");
-      }
       await assertOutsideEmpty(client, relations, profileTables);
       if (!await equalCensus(client, source)) fail("target_conflict");
       await assertPostRestoreInvariants({

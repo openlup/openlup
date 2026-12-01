@@ -366,8 +366,7 @@ it("preserves the recovery and renewal grant boundaries on the qualified store",
       WHERE a.grantee<>p.proowner ORDER BY r.rolname) AS roles,
     EXISTS(SELECT FROM aclexplode(p.proacl) WHERE grantee<>p.proowner AND is_grantable) AS delegated
     FROM pg_proc p, pg_class t WHERE p.oid=$1::regprocedure AND t.oid='public.commerce_orders'::regclass`, [signature]))[0];
-  const privateRoutines = [registerSignature, "public.subscriptions__allocate_renewal_occurrence(uuid,uuid,text,jsonb)",
-    "public.subscriptions__create_renewal_v3_root(uuid,uuid,uuid,uuid,integer,text,text,text,integer)"];
+  const privateRoutines = [registerSignature];
   for (const signature of privateRoutines) {
     expect(await acl(owner, signature)).toEqual({ owner: true, roles: [], delegated: false });
     expect(await data(runtime, "SELECT has_function_privilege($1,'EXECUTE') AS allowed", [signature])).toEqual([{ allowed: false }]);
