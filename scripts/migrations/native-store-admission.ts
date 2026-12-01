@@ -16,6 +16,115 @@ const deferredTriggerMessages = {
 };
 
 const nativeStoreRoles = ["anon", "authenticated", "service_role"];
+export const catalogOriginCutoverPath = "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql";
+export const catalogOriginGuard = "public.catalog_admission_owner_origin_guard()";
+export const catalogOriginLockTimeout = "SET LOCAL lock_timeout = '5s';";
+export const catalogOriginBindings = [
+  { table: "public.commerce_orders", name: "commerce_orders_catalog_owner_origin_guard", existing: true },
+  { table: "public.commerce_order_items", name: "commerce_order_items_catalog_owner_origin_guard", existing: true },
+  { table: "public.commerce_order_adjustments", name: "commerce_order_adjustments_00_catalog_owner_origin_guard", existing: false },
+  { table: "public.commerce_promotion_claims", name: "commerce_promotion_claims_catalog_owner_origin_guard", existing: false },
+  { table: "public.outbox_events", name: "outbox_events_catalog_owner_origin_guard", existing: false },
+  { table: "public.commerce_order_draft_receipts", name: "commerce_order_draft_receipts_catalog_owner_origin_guard", existing: true },
+].map(binding => ({
+  ...binding,
+  create: `CREATE TRIGGER ${binding.name} BEFORE INSERT OR UPDATE OR DELETE ON ${binding.table} FOR EACH ROW EXECUTE FUNCTION ${catalogOriginGuard};`,
+  enable: `ALTER TABLE ${binding.table} ENABLE ALWAYS TRIGGER ${binding.name};`,
+}));
+export const catalogOriginLock = `LOCK TABLE ${catalogOriginBindings.map(binding => binding.table).join(",\n  ")} IN SHARE ROW EXCLUSIVE MODE;`;
+const catalogOriginRelations = catalogOriginBindings.map(binding => `'${binding.table}'::regclass`).join(",\n    ");
+export const catalogOriginCensus = `DO $catalog_origin_census$
+DECLARE
+  saved_path text := pg_catalog.current_setting('search_path');
+  saved_rls text := pg_catalog.current_setting('row_security');
+  relations oid[];
+  owner_oid oid;
+  roster text;
+  routine_pin text;
+  orders bigint; receipts bigint; events bigint;
+BEGIN
+  PERFORM pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true);
+  IF current_setting('transaction_isolation') <> 'read committed' OR current_setting('session_replication_role') <> 'origin' THEN
+    RAISE EXCEPTION 'catalog_origin_cutover_session_unverified' USING ERRCODE = '55000',
+      HINT = 'Apply this forward in READ COMMITTED isolation with session_replication_role set to origin.';
+  END IF;
+  relations := ARRAY[${catalogOriginRelations}];
+  SELECT oid INTO STRICT owner_oid FROM pg_roles WHERE rolname = current_user;
+  IF session_user <> current_user OR current_setting('role') <> 'none'
+    OR NOT has_database_privilege(owner_oid, current_database(), 'TEMP')
+  THEN
+    RAISE EXCEPTION 'catalog_origin_cutover_authority_unverified' USING ERRCODE = '55000',
+      HINT = 'Connect as the unswitched migration owner with effective database TEMP before retrying.';
+  END IF;
+  IF (SELECT count(*) FROM pg_class WHERE oid = ANY(relations) AND relowner = owner_oid AND relkind = 'r' AND relpersistence = 'p') <> 6
+    OR EXISTS (SELECT 1 FROM pg_rewrite WHERE ev_class = ANY(relations))
+  THEN
+    RAISE EXCEPTION 'catalog_origin_cutover_catalogue_unverified' USING ERRCODE = '55000',
+      HINT = 'Restore the reviewed relation owners and rewrite rules before retrying.';
+  END IF;
+  -- The definition includes SECURITY and search_path. Normalize the installation owner in ACLs.
+  WITH reviewed_routines AS (
+    SELECT p.oid::regprocedure::text AS identity, pg_get_functiondef(p.oid) AS definition,
+      (SELECT jsonb_agg(acl ORDER BY acl::text COLLATE "C")
+        FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a,
+        LATERAL (VALUES (jsonb_build_array(
+          CASE a.grantee WHEN 0 THEN 'PUBLIC' WHEN owner_oid THEN '@owner' ELSE a.grantee::regrole::text END,
+          CASE a.grantor WHEN owner_oid THEN '@owner' ELSE a.grantor::regrole::text END,
+          a.privilege_type, a.is_grantable))) normalized(acl)) AS grants
+    FROM pg_proc p WHERE p.proowner = owner_oid AND p.prokind = 'f' AND p.oid IN (
+      to_regprocedure('public.catalog_admission_write_governed_draft(text,uuid,jsonb)'),
+      to_regprocedure('${catalogOriginGuard}'),
+      to_regprocedure('public.catalog_order_acceptance_final(uuid)'),
+      to_regprocedure('public.catalog_admission_guard_purchase_item(public.commerce_order_items)'),
+      to_regprocedure('public.catalog_admission_is_governed(jsonb,jsonb)'))
+  )
+  SELECT encode(sha256(convert_to(jsonb_agg(
+    jsonb_build_array(identity, definition, grants) ORDER BY identity COLLATE "C")::text, 'UTF8')), 'hex')
+    INTO routine_pin FROM reviewed_routines;
+  IF routine_pin IS DISTINCT FROM (CASE WHEN to_regrole('service_role') IS NOT NULL
+      THEN '7869dd9bae85c21b88d1e43b3f0a1bbbeef9af6881031e55e9bd49016d877b8b'
+      ELSE '135c0754d8e37e73a3327b765097f462be20d4686fc3239b860b7a04aa4a16ed' END) THEN
+    RAISE EXCEPTION 'catalog_origin_cutover_callable_roster_unverified' USING ERRCODE = '55000',
+      HINT = 'Restore the five reviewed cutover routines and their grants before retrying.';
+  END IF;
+  SELECT encode(sha256(convert_to(coalesce(string_agg(
+      jsonb_build_array(pg_get_triggerdef(t.oid), t.tgenabled)::text,
+      E'\\n' ORDER BY t.tgrelid::regclass::text COLLATE "C", t.tgname COLLATE "C"), ''), 'UTF8')), 'hex') INTO roster
+  FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgrelid = ANY(relations);
+  IF roster <> '1ff5eab19f4e922909efc317d21a66255157a7bf39b819b6553a51449a388c85' THEN
+    RAISE EXCEPTION 'catalog_origin_cutover_trigger_roster_unverified' USING ERRCODE = '55000',
+      HINT = 'Restore the reviewed trigger definitions and modes on the six locked relations before retrying.';
+  END IF;
+
+  PERFORM set_config('row_security', 'off', true);
+  SELECT count(*) INTO orders FROM public.commerce_orders
+    WHERE jsonb_typeof(metadata) = 'object' AND metadata ? 'catalogAdmissionOwnerOrigin';
+  SELECT count(*) INTO receipts FROM public.commerce_order_draft_receipts
+    WHERE (jsonb_typeof(response_payload) = 'object' AND response_payload ? 'catalogAdmissionOwnerOrigin')
+       OR (jsonb_typeof(response_payload->'orderDraft') = 'object' AND (response_payload->'orderDraft') ? 'catalogAdmissionOwnerOrigin');
+  SELECT count(*) INTO events FROM public.outbox_events WHERE jsonb_typeof(metadata) = 'object'
+    AND (metadata ? 'catalogAdmissionOwnerOrigin' OR (event_type = 'commerce.order_draft.created' AND metadata->>'boundary' = 'catalog_admission_write_governed_draft'));
+  IF orders <> 0 OR receipts <> 0 OR events <> 0 THEN
+    RAISE EXCEPTION 'catalog_origin_cutover_unproven_rows (orders=% receipts=% outbox_events=%)',
+      orders, receipts, events USING ERRCODE = '55000',
+      HINT = 'Use the documented owner lookup to identify and review the retained rows before retrying.';
+  END IF;
+  PERFORM set_config('row_security', saved_rls, true);
+  PERFORM set_config('search_path', saved_path, true);
+END;
+$catalog_origin_census$;`;
+const catalogOriginPreamble = [catalogOriginLockTimeout, catalogOriginLock, catalogOriginCensus];
+// The existing sealed row identity carries both pins so older trusted registry readers can approve the unbound slot.
+const catalogOriginRowPrefix = "catalog-governed-draft-origin-cutover-";
+const catalogOriginCutoverRow = `${catalogOriginRowPrefix}${sqlSha256(catalogOriginLock)}-${sqlSha256(catalogOriginCensus)}`;
+const catalogOriginNewTriggers = catalogOriginBindings.filter(binding => !binding.existing)
+  .map(({ name, table, create }) => ({ name, table, sha256: sqlSha256(create) }));
+const catalogOriginFunctions = [
+  [catalogOriginGuard, "pg_catalog, pg_temp"],
+  ["public.catalog_admission_guard_purchase_item(public.commerce_order_items)", "pg_catalog, pg_temp"],
+  ["public.catalog_order_acceptance_final(uuid)", "pg_catalog, public, pg_temp"],
+];
+
 const cataloguePublicationRole = "openlup_catalog_publication";
 export const qualifiedCatalogueReadTargets = [
   ["db/platform/migrations/20261124120000_catalog_publication_reads.sql", "public.catalog_offer_memberships_page(text,jsonb,integer,text)"],
@@ -597,8 +706,17 @@ export function validateNativeStoreClass(registry: ReviewedForwardRegistry, path
     if (!keysAre(slot, keys) || typeof slot.row !== "string" || !/^[A-Za-z][A-Za-z0-9_-]*$/u.test(slot.row) || rows.has(slot.row) || !time || time <= previous || paths.has(slot.path)) throw new Error("reviewed native store slot path, row or order drifted");
     previous = time; rows.add(slot.row);
     paths.add(slot.path);
-    if (hasRevokePublic(slot)) continue;
     if (!Array.isArray(slot.replacedFunctions) || !Array.isArray(slot.createdFunctions) || !Array.isArray(slot.grantOnlyFunctions)) throw new Error("reviewed native store requires three closed function lists");
+    if (slot.path === catalogOriginCutoverPath || slot.row.startsWith(catalogOriginRowPrefix)) {
+      if (slot.path !== catalogOriginCutoverPath || slot.row !== catalogOriginCutoverRow
+        || keys !== "createdFunctions,createdTriggers,dataStatements,grantOnlyFunctions,path,replacedFunctions,row"
+        || canonical(slot.createdTriggers) !== canonical(catalogOriginNewTriggers)
+        || canonical(slot.replacedFunctions.map(fn => [fn?.signature, fn?.searchPath])) !== canonical(catalogOriginFunctions)
+        || [slot.createdFunctions, slot.grantOnlyFunctions, slot.dataStatements].some(list => canonical(list) !== "[]")) {
+        throw new Error("reviewed native store catalog origin cutover requires its exact slot, statement pins, function inventory and trigger identities");
+      }
+    }
+    if (hasRevokePublic(slot)) continue;
     if (settingsOnly) {
       const settings = slot.settingsOnlyFunctions;
       if (slot.replacedFunctions.length || slot.createdFunctions.length || slot.grantOnlyFunctions.length || !Array.isArray(slot.dataStatements) || slot.dataStatements.length) throw new Error("reviewed native store settings-only slot requires empty function definition, grant and data lists");
@@ -1651,6 +1769,12 @@ export function assertNativeStoreForward(registry: ReviewedForwardRegistry, path
   const pins = (slot.createdTriggers ?? []).filter((entry): entry is NativeDeferredTrigger => entry.deferred === true);
   const created = new Set(slot.createdFunctions.map(fn => fn.signature));
   const statements = scanNativeStoreSql(path, () => sqlStatements(bytes.toString("utf8"), false, false, true));
+  const originBindings = path === catalogOriginCutoverPath ? catalogOriginBindings : [];
+  const enabledOriginBindings = new Set<string>();
+  if (originBindings.length && (catalogOriginPreamble.some((statement, index) => statements[index] !== statement)
+    || statements.length !== catalogOriginPreamble.length + catalogOriginFunctions.length + catalogOriginNewTriggers.length + originBindings.length)) {
+    throw new Error("reviewed native store catalog origin cutover requires the exact lock timeout, lock and census first and its closed statement count");
+  }
   const pinnedMessage = (pin: NativeDeferredTrigger, name = pin.name) => {
     const digest = created.has(pin.function) && forward.functions.find(binding => binding.signature === pin.function)?.afterSha256;
     const creation = digest ? statements.find(sql => sqlSha256(sql) === digest) : undefined;
@@ -1775,6 +1899,15 @@ export function assertNativeStoreForward(registry: ReviewedForwardRegistry, path
   let droppedCheck = false, addedCheck = false, existingTablePosition = 0, insertSelectPolicy = false;
   for (let index = 0; index < statements.length; index++) {
     const statement = statements[index]!;
+    if (originBindings.length && index < catalogOriginPreamble.length) continue;
+    const enableOrigin = originBindings.find(binding => binding.enable === statement);
+    if (enableOrigin) {
+      if (enabledOriginBindings.has(statement) || (!enableOrigin.existing && !triggers.has(enableOrigin.name))) {
+        throw new Error("reviewed native store catalog origin cutover requires each ENABLE ALWAYS after its binding exists");
+      }
+      enabledOriginBindings.add(statement);
+      continue;
+    }
     const parsed = platformSqlTokens(statement, false, true), { tokens } = parsed, head = nativeTableHead(tokens);
     const word = (i: number, value: string) => nativeWord(tokens, i, value);
     const create = word(0, "CREATE"), drop = word(0, "DROP"), changing = word(0, "ALTER");
@@ -1833,7 +1966,11 @@ export function assertNativeStoreForward(registry: ReviewedForwardRegistry, path
       if (!trigger) throw new Error("reviewed native store created trigger shape refused");
       const listed = slot.createdTriggers?.find(entry => entry.deferred !== true && entry.name === trigger.name && entry.table === trigger.table);
       if (!listed || triggers.has(trigger.name) || sqlSha256(statement) !== listed.sha256) throw new Error("reviewed native store unlisted, duplicate or drifted trigger statement");
-      if (!created.has(trigger.signature) || !defined.has(trigger.signature)) throw new Error("reviewed native store created trigger requires a same-slot created function");
+      const origin = originBindings.some(binding => !binding.existing && binding.create === statement);
+      if ((!created.has(trigger.signature) && !origin) || !defined.has(trigger.signature)) {
+        throw new Error(origin ? "reviewed native store catalog origin binding requires the in-place guard replacement first"
+          : "reviewed native store created trigger requires a same-slot created function");
+      }
       if (!defined.get(trigger.signature)) throw new Error("reviewed native store trigger function requires RETURNS trigger, SECURITY INVOKER and pinned search_path");
       if (granted.has(trigger.signature)) throw new Error("reviewed native store trigger function GRANT EXECUTE refused");
       triggerFunctions.add(trigger.signature); triggers.add(trigger.name);
@@ -1997,6 +2134,7 @@ export function assertNativeStoreForward(registry: ReviewedForwardRegistry, path
   if (pending || completedConstraints.size !== replacements.length + guardedChecks.length) throw new Error("reviewed native store requires the complete named CHECK replacement");
   if (dropped.size !== droppedIndexes.length) throw new Error("reviewed native store listed index drop missing");
   if (triggers.size !== (slot.createdTriggers?.length ?? 0)) throw new Error(["reviewed native store created trigger statement missing", pins.find(pin => !triggers.has(pin.name))?.name].filter(Boolean).join(": "));
+  if (enabledOriginBindings.size !== originBindings.length) throw new Error("reviewed native store catalog origin cutover requires all six ENABLE ALWAYS statements");
   if (views.size !== (slot.createdViews?.length ?? 0)) throw new Error("reviewed native store created view missing");
   if ([...views].some(view => !revokedViews.has(view))) throw new Error("reviewed native store created view missing PUBLIC revoke");
   if (data.size !== slot.dataStatements.length) throw new Error("reviewed native store named data statement missing");

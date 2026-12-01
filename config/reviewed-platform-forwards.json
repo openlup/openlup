@@ -10688,6 +10688,47 @@
         "createdFunctions": [],
         "grantOnlyFunctions": [],
         "dataStatements": []
+      },
+      {
+        "row": "catalog-governed-draft-origin-cutover-fb371464181901d638de8c9afabb5683f7b4892d5a1d5225e4027e18a023d56a-04c9c65ce3ccb863d002e4922c5705137eed49c70a5a6195cb0d8607487a7555",
+        "path": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
+        "replacedFunctions": [
+          {
+            "signature": "public.catalog_admission_owner_origin_guard()",
+            "beforeSha256": "7ee06e2cdb159a4cecc239557a43fa3f2c7267ea56aa6b058a3f03d3a2782ecc",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.catalog_admission_guard_purchase_item(public.commerce_order_items)",
+            "beforeSha256": "2baed9ae9b18cafdbb469788dc8fd46f21977a907ccb4fb65357b94aebf21bcc",
+            "searchPath": "pg_catalog, pg_temp"
+          },
+          {
+            "signature": "public.catalog_order_acceptance_final(uuid)",
+            "beforeSha256": "4a430a2fc48c2f13888f6c4f33b5e0d11bbaf5a01e83dd1d37e76aa1226af709",
+            "searchPath": "pg_catalog, public, pg_temp"
+          }
+        ],
+        "createdFunctions": [],
+        "grantOnlyFunctions": [],
+        "dataStatements": [],
+        "createdTriggers": [
+          {
+            "name": "commerce_order_adjustments_00_catalog_owner_origin_guard",
+            "table": "public.commerce_order_adjustments",
+            "sha256": "5fc73db45366cc219199aec1e87a6f05a1a98350d5e5b4ae8e8dac77ef997bf5"
+          },
+          {
+            "name": "commerce_promotion_claims_catalog_owner_origin_guard",
+            "table": "public.commerce_promotion_claims",
+            "sha256": "580340db9edcd470c7ea587a55f8ef1ec32a827eec0461a0006241923f46ac8c"
+          },
+          {
+            "name": "outbox_events_catalog_owner_origin_guard",
+            "table": "public.outbox_events",
+            "sha256": "ed0f8100e774ed0edf8fa27fd1ec4d56845bd6ed04c396f17ca51ccc3029f83a"
+          }
+        ]
       }
     ]
   },
