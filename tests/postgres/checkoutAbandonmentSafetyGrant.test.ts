@@ -46,7 +46,7 @@ it.each([false, true])("installs the abandonment safety entry on a legacy chain 
     const bootstrap = pool(url("postgres"));
     if (service) await bootstrap.query("CREATE ROLE service_role NOLOGIN NOINHERIT BYPASSRLS");
     const before: Record<string, string> = {};
-    // Without service_role every conditional block is a no-op and the chain completes.
+    // Replay through the grant forward with the browser defaults still in force.
     for (const unit of [manifest.baseline, ...manifest.forward]) {
       if (unit.file === grant!.file) {
         before.predicate = (await privileges(bootstrap, predicate)).acl;
@@ -57,6 +57,7 @@ it.each([false, true])("installs the abandonment safety entry on a legacy chain 
         END $$; ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO anon, authenticated;`);
       }
       await bootstrap.query(readFileSync(unit.file, "utf8"));
+      if (unit.file === grant!.file) break;
     }
     await bootstrap.query("CREATE ROLE abandonment_plain NOLOGIN");
     const installed = await privileges(bootstrap, entry);

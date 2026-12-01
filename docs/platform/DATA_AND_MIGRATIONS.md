@@ -2008,6 +2008,35 @@ operator a forward creates for another operand type cannot hide what it adds:
   targeting guarded relations, unapproved effective DML privileges and unapproved
   SET, USAGE or ADMIN paths into the control plane. Legacy stamps remain owner-asserted.
 
+  If the forward reports `catalog_origin_cutover_callable_roster_unverified`,
+  run this read-only query as the migration owner to list unexpected direct
+  `EXECUTE` grantees on the five routines.
+
+  ```sql
+  WITH reviewed(signature, browser_and_service) AS (VALUES
+    ('public.catalog_admission_write_governed_draft(text,uuid,jsonb)', false),
+    ('public.catalog_admission_owner_origin_guard()', false),
+    ('public.catalog_order_acceptance_final(uuid)', false),
+    ('public.catalog_admission_guard_purchase_item(public.commerce_order_items)', true),
+    ('public.catalog_admission_is_governed(jsonb,jsonb)', true)
+  )
+  SELECT r.signature,
+         CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::pg_catalog.regrole::text END AS grantee,
+         a.grantor::pg_catalog.regrole::text AS grantor
+  FROM reviewed r
+  JOIN pg_catalog.pg_proc p ON p.oid = pg_catalog.to_regprocedure(r.signature)
+  CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
+  LEFT JOIN pg_catalog.pg_roles role ON role.oid = a.grantee
+  WHERE a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner
+    AND NOT (r.browser_and_service AND coalesce(role.rolname IN ('authenticated', 'service_role'), false))
+  ORDER BY r.signature, grantee, grantor;
+  ```
+
+  Use `REVOKE EXECUTE ON FUNCTION <signature> FROM <grantee>` for each
+  unexpected grant. Inspect `pg_default_acl` and use `ALTER DEFAULT PRIVILEGES`
+  for the creating role to revoke the defaults that produced those grants,
+  checking both global defaults and defaults in `public`. Then retry the forward.
+
 The privileges it reads are those on functions, relations and their columns, schemas,
 databases, default privileges and server parameters, with role membership through the
 guard catalogs. The ACLs on types, languages, foreign data wrappers and servers, large

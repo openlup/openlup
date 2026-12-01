@@ -15846,12 +15846,12 @@
     },
     {
       "path": "db/platform/migrations/20261129170000_catalog_governed_draft_origin_cutover.sql",
-      "sha256": "46471bff217bfcc93d2272365db01e7c767e13c9a2466e296b27660557f93de2",
+      "sha256": "c0e482140fd8ef1b1d74eb26f6d4d8fdbdc35dfe7ef55d115683cb85900c0957",
       "functions": [
         {
           "signature": "public.catalog_admission_owner_origin_guard()",
           "beforeSha256": "7ee06e2cdb159a4cecc239557a43fa3f2c7267ea56aa6b058a3f03d3a2782ecc",
-          "afterSha256": "29d6bb4df03b85be1e6f704d9404a5c4839ba44be005eededba611979986a118"
+          "afterSha256": "2009085e57074daf93e8eea5e2624921cb75371ccc557fa24bd5669754fb7e01"
         },
         {
           "signature": "public.catalog_admission_guard_purchase_item(public.commerce_order_items)",

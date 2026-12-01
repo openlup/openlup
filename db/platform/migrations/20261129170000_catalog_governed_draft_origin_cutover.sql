@@ -185,13 +185,10 @@ BEGIN
       END IF;
       IF (previous IS NOT NULL AND previous_adjustment_order IS NULL)
         OR (upcoming IS NOT NULL AND upcoming_adjustment_order IS NULL) THEN
-        -- Restore holds the adjustment relation against concurrent writes. A
-        -- genuinely absent adjustment on an ordinary insert belongs to the FK.
+        -- An ordinary owner insert for a visible unstamped order keeps its FK refusal.
         IF TG_OP = 'INSERT' AND origin_mode AND owner_session
           AND current_setting('transaction_isolation') = 'read committed'
           AND NOT row_security_active('public.commerce_order_adjustments'::regclass)
-          AND EXISTS (SELECT FROM pg_locks WHERE pid = pg_backend_pid() AND granted
-            AND mode = 'ShareRowExclusiveLock' AND relation = 'public.commerce_order_adjustments'::regclass)
           AND EXISTS (SELECT FROM public.commerce_orders o WHERE o.id = upcoming
             AND NOT COALESCE(jsonb_typeof(o.metadata) = 'object' AND o.metadata ? 'catalogAdmissionOwnerOrigin', false))
         THEN RETURN NEW; END IF;

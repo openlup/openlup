@@ -343,6 +343,53 @@ it.each(["opened", "failed"] as const)("checks indeterminate truth attached to a
   } finally { await db.query("ROLLBACK"); db.release(); }
 });
 
+it("requires the primary capture even when an indeterminate observation was co-settled", async () => {
+  const id = paid[1]!.id;
+  const db = await store.owner.connect();
+  try {
+    await db.query("BEGIN");
+    const facts = await truth(db, id);
+    const earlier = facts.find((row: { source_evidence: { observedStatus: string } }) =>
+      row.source_evidence.observedStatus === "indeterminate");
+    const capture = facts.find((row: { source_evidence: { observedStatus: string } }) =>
+      row.source_evidence.observedStatus === "captured");
+    expect(facts).toHaveLength(2);
+    expect(earlier).toMatchObject({ state: "settled", settlement_transition_id: capture.settlement_transition_id });
+    expect(await verify(db, id, [], facts)).toBe(true);
+    expect(await verify(db, id, [], [earlier])).toBe(false);
+
+    const definition = await verifierDefinition(db);
+    const withoutPrimaryCount = definition.replace(
+      "count(*) FILTER (WHERE t.id::text = settlement.payload->>'paymentTruthEventId') = 1\n      AND ", "");
+    expect(withoutPrimaryCount).not.toBe(definition);
+    await db.query(withoutPrimaryCount);
+    expect(await verify(db, id, [], [earlier])).toBe(true);
+  } finally { await db.query("ROLLBACK"); db.release(); }
+});
+
+it("requires the succeeded settlement transition to share the order paid instant", async () => {
+  const db = await store.owner.connect();
+  const assertGuards = "SELECT public.catalog_price_setup_assert_order_guards(clock_timestamp())";
+  try {
+    await db.query("BEGIN");
+    await db.query(assertGuards);
+    expect(await db.query(`UPDATE public.commerce_settlement_transitions t
+      SET occurred_at=t.occurred_at-interval '1 second'
+      FROM public.commerce_settlement_intents i
+      WHERE t.intent_id=i.id AND i.order_id=$1 AND i.channel_key='sandbox'
+        AND t.to_status='settled' AND t.outcome='succeeded'`, [paid[0]!.id])).toMatchObject({ rowCount: 1 });
+    await db.query("SAVEPOINT settlement_time");
+    await expect(db.query(assertGuards)).rejects.toMatchObject(refusal);
+    await db.query("ROLLBACK TO settlement_time");
+
+    const definition = await verifierDefinition(db);
+    const withoutTransitionTime = definition.replace(" OR settlement.occurred_at IS DISTINCT FROM o.paid_at", "");
+    expect(withoutTransitionTime).not.toBe(definition);
+    await db.query(withoutTransitionTime);
+    await db.query(assertGuards);
+  } finally { await db.query("ROLLBACK"); db.release(); }
+});
+
 it("accepts a one-minor capture through fulfillment and refuses a refunded order", async () => {
   expect(await store.owner.query(`UPDATE public.price_entries SET unit_price_minor=1
     WHERE variant_id=$1 AND active AND mode='one_time'`, [catalogue.issued.skuId])).toMatchObject({ rowCount: 1 });

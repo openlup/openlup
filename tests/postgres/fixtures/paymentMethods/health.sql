@@ -141,7 +141,8 @@ SELECT is(
   'the view verdict and the chargeable-unattended function agree on every mandate shape');
 
 SELECT ok(
-  has_function_privilege('postgres',
+  has_function_privilege(
+    (SELECT proowner FROM pg_proc WHERE oid = 'public.subscription_method_chargeable_unattended(uuid,timestamptz)'::regprocedure),
     'public.subscription_method_chargeable_unattended(uuid, timestamptz)', 'EXECUTE')
   AND NOT has_function_privilege('anon',
     'public.subscription_method_chargeable_unattended(uuid, timestamptz)', 'EXECUTE')

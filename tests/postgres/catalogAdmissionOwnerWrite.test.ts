@@ -228,6 +228,24 @@ it("refuses an item insert on a stamped order immediately", async () => {
   }
 });
 
+it("keeps the ordinary claim FK refusal and still refuses the same insert on a stamped order", async () => {
+  const db = await store.owner.connect();
+  try {
+    await db.query("BEGIN");
+    const ordinary = (await db.query(`INSERT INTO public.commerce_orders(status,total_amount_minor,currency_code)
+      VALUES('pending_payment',0,'XTS') RETURNING id`)).rows[0]!.id;
+    const missingAdjustment = randomUUID();
+    const insert = (orderId: string) => db.query(`INSERT INTO public.commerce_promotion_claims
+      (promotion_id,definition_fingerprint,adjustment_id,order_id,amount_off_minor,expires_at)
+      SELECT promotion_id,definition_fingerprint,$1,$2,1,now()+interval '1 hour'
+      FROM public.commerce_promotion_definitions WHERE promotion_id=$3`, [missingAdjustment, orderId, productPromotion]);
+    await db.query("SAVEPOINT ordinary_claim");
+    await expect(insert(ordinary)).rejects.toMatchObject({ code: "23503", constraint: "commerce_promotion_claims_adjustment_id_fkey" });
+    await db.query("ROLLBACK TO ordinary_claim");
+    await expect(insert(order.id)).rejects.toMatchObject({ ...immutable, constraint: "catalog_owner_origin" });
+  } finally { await db.query("ROLLBACK"); db.release(); }
+});
+
 it.each([
   ["a frozen field", "runtime", "UPDATE public.commerce_orders SET created_at=created_at-interval '1 second' WHERE id=$1"],
   ["the subscription cycle", "runtime", "UPDATE public.commerce_orders SET subscription_cycle_id=gen_random_uuid() WHERE id=$1"],
