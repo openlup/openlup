@@ -14,6 +14,8 @@ import { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions 
 import * as subscriptions from '@openlup/platform/subscriptions';
 import { createPostgresRenewalReservationPort } from '@openlup/platform/inventory';
 import { createPostgresSandboxPaymentSimulator } from '@openlup/platform/payments';
+import { createCheckoutPaymentContinuationCodec } from '@openlup/platform/commerce/server';
+import { sandboxRecoveryPolicy } from '../../examples/neutral-store/owned/acquisition-policy.ts';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { createPostgresTransactionalDeliveryStore } from '@openlup/platform/communications';
 import { createLifecycleNoticeHost } from '../../examples/neutral-store/host/lifecycle-notices.ts';
@@ -381,6 +383,51 @@ export default defineConfig({testDir:'../browser',testMatch:'recovery.proof.ts',
     expect((await call('checkout.read', { orderRef: upper(control.orderRef) }, f.email)).ok).toBe(true);
     expect(logs.includes(raw)).toBe(false);
   }, 10_000);
+
+  it('answers the signed-in owner its pending attempt without a token or continuation, and settles nothing on the session', async () => {
+    const continuationRequired = { ok: false, code: 'starter_continuation_required' };
+    // A pending subscription acquisition; its attempt begins on the token alone, so this caller holds no continuation.
+    const email = `owner-${randomUUID()}@example.test`, order = await createOrder(email), otherEmail = `other-${randomUUID()}@example.test`;
+    await createOrder(otherEmail);
+    expect((await call('payment.simulate', { ...order, outcome: 'indeterminate' })).ok).toBe(true);
+    await signIn(otherEmail); await signIn(email);
+    const inspect = { action: 'inspect', orderRef: order.orderRef };
+    const before = await digest();
+    const read = await call('checkout.payment', inspect, email);
+    if (!read.ok || !isRecord(read.value)) throw new Error('owner_attempt_read_required');
+    expect(Object.keys(read.value).sort()).toEqual(['attemptRef', 'orderRef', 'paymentBlocked', 'readerAuthority', 'state']);
+    expect(read.value).toMatchObject({ orderRef: order.orderRef, state: 'indeterminate', paymentBlocked: false, readerAuthority: 'customer' });
+    const attemptRef = read.value.attemptRef;
+    // Another client gets for this order exactly what it gets for an unknown one.
+    expect(await call('checkout.payment', inspect, otherEmail)).toEqual(continuationRequired);
+    expect(await call('checkout.payment', { ...inspect, orderRef: randomUUID() }, otherEmail)).toEqual(continuationRequired);
+    // The session alone settles nothing, through either settle operation.
+    expect(await call('checkout.payment', { ...inspect, action: 'simulate', attemptRef, outcome: 'captured' }, email)).toEqual(continuationRequired);
+    expect(await call('checkout.paymentSimulate', { orderRef: order.orderRef, attemptRef, outcome: 'captured' }, email)).toEqual(continuationRequired);
+    expect(await digest()).toBe(before);
+    // An anonymous caller with only the reference is refused before any storage read: it answers while the order rows are locked.
+    const lock = await owner.connect();
+    try {
+      await lock.query('BEGIN');
+      await lock.query('LOCK TABLE public.commerce_orders, public.payment_simulator_attempts IN ACCESS EXCLUSIVE MODE');
+      expect(await Promise.race([call('checkout.payment', inspect), new Promise(done => setTimeout(() => done('blocked'), 3_000))])).toEqual(continuationRequired);
+    } finally { await lock.query('ROLLBACK'); lock.release(); }
+    // The owner's renewal order is not an initial checkout order.
+    const f = await declined();
+    await signIn(f.email);
+    const renewal = await digest();
+    expect(await call('checkout.payment', { action: 'inspect', orderRef: f.row.orderId }, f.email)).toEqual(continuationRequired);
+    expect(await digest()).toBe(renewal);
+    // A continuation bound to that order is refused for the order's cycle, and keeps that refusal with the session.
+    const codec = createCheckoutPaymentContinuationCodec(JSON.parse(await readFile(keyringFile, 'utf8')).current,
+      { cookieName: sandboxRecoveryPolicy.cookieName, executionRails: sandboxRecoveryPolicy.rails })!;
+    const clientId: string = (await runtime.query('SELECT client_id FROM public.commerce_orders WHERE id=$1', [f.row.orderId])).rows[0].client_id;
+    const session = cookies.get(f.email)!;
+    cookies.set(f.email, `${session}; ${codec.issue({ journeyId: `checkout:${f.row.orderId}`, orderId: f.row.orderId, clientId,
+      paymentIntentId: randomUUID(), paymentAttemptId: randomUUID(), executionRail: 'sandbox' }).setCookie.split(';')[0]}`);
+    expect(await call('checkout.payment', { action: 'inspect', orderRef: f.row.orderId }, f.email)).toEqual({ ok: false, code: 'starter_recovery_unavailable' });
+    cookies.set(f.email, session);
+  }, 30_000);
 
   // About 4x the slowest hosted run (122,526 ms), rounded up to 5 s.
   it('requires the owned chain and server method facts, survives restart, and schedules the same unpaid obligation', async () => {
