@@ -273,6 +273,9 @@ in [Upgrade the database](../upgrade/database-migrations.md).
 | [`20261129160020_fulfillment_verified_dispatch.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/20261129160020_fulfillment_verified_dispatch.sql) |
 | [`20261129160023_checkout_money_seal_and_expired_recovery.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/20261129160023_checkout_money_seal_and_expired_recovery.sql) |
 | [`20261129160024_subscription_destination_read_contention.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/20261129160024_subscription_destination_read_contention.sql) |
+| [`20261129160025_catalog_price_setup_v2_execute_grant.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/20261129160025_catalog_price_setup_v2_execute_grant.sql) |
+| [`20261129160026_commerce_orders_tax_columns.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/20261129160026_commerce_orders_tax_columns.sql) |
+| [`20261129160027_us_commerce_e2e_m1_m2_m3_foundation.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/20261129160027_us_commerce_e2e_m1_m2_m3_foundation.sql) |
 | [`q2_00000000000000_platform_baseline.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/q2_00000000000000_platform_baseline.sql) |
 | [`q2_20260810180001_self_host_actor_auth.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/q2_20260810180001_self_host_actor_auth.sql) |
 | [`q2_20260816140000_acquisition_case_foundation.sql`](https://github.com/openlup/openlup/blob/openlup-core-v1.4.0/packages/platform/sql/q2_20260816140000_acquisition_case_foundation.sql) |

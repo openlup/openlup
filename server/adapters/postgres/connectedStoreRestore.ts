@@ -17,6 +17,7 @@ import {
 import { connectedStoreSettingsTables } from "./connectedStoreDomains/index.js";
 import { paymentsDomain } from "./connectedStoreDomains/payments.js";
 import { renewalUpgradeCohort, tablesForRenewalUpgradeCohort } from "./connectedStoreDomains/subscriptions.js";
+import { tablesForUsCommerceE2eFoundation, usCommerceE2eFoundationTables } from "./connectedStoreDomains/taxAndMoney.js";
 import {
   captureTables as tables,
   copyCapture,
@@ -84,7 +85,11 @@ export async function restoreConnectedNativeStore(input: {
     : installation.migrationLogin === installation.bootstrapLogin ? "bootstrap" : "separate";
   const manifest = expectedManifest(installation);
   const cohortInstalled = manifest.forward.some(unit => renewalUpgradeCohort.forward.test(unit.file));
-  const profileTables = tablesForRenewalUpgradeCohort(connectedNativeStoreTables, cohortInstalled);
+  const usE2eFoundationInstalled = manifest.forward.some(unit => usCommerceE2eFoundationTables.forward.test(unit.file));
+  const profileTables = tablesForUsCommerceE2eFoundation(
+    tablesForRenewalUpgradeCohort(connectedNativeStoreTables, cohortInstalled),
+    usE2eFoundationInstalled,
+  );
   const shape = connectedStoreSourceShape(profile, input.packet?.compatible?.catalogueId, manifest.objectInventorySha256);
   const packet = copyCapture(input.packet, shape, profileTables);
   const fresh = copyCapture(input.freshTarget, "current", profileTables);

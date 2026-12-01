@@ -542,6 +542,11 @@ function normalizedCensus(snapshot: Census, ids: Normalization, clocks: Normaliz
       // default. Business results, reconciliation and refunds carry an input instant.
       const serverOccurrence = table === "transitions" && ["intent", "attempt"].includes(String(row.transition_kind));
       const normalized = normalizeAuditClocks(row, clocks, serverOccurrence ? ["occurred_at"] : []);
+      if (table === "order") {
+        // Expand-only forward 20261129160026_commerce_orders_tax_columns.sql adds default tax columns.
+        if (normalized.tax_minor === 0) delete normalized.tax_minor;
+        if (normalized.tax_calculation_id === null) delete normalized.tax_calculation_id;
+      }
       const preimage = table === "receipts" ? preimages?.get(receiptIdentity(row)) : undefined;
       if (preimage !== undefined) normalized.request_fingerprint = { verifiedInputs: JSON.parse(preimage) };
       return JSON.stringify(mapExact(normalized, ids));

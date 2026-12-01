@@ -258,16 +258,29 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
   expect(reserve).not.toHaveBeenCalled();
   expect(payment).not.toHaveBeenCalled();
  });
- it('refuses a commercially identical governed replacement in the real native draft owner',async()=>{
+ it('allows an active governed replacement while refusing a source with retained catalog acceptance',async()=>{
   const f=await subject('one_time');
-  const key=`preexisting:${f.id}`,id=await replacement(f,key),mark=await marker(f);
+  const activeSource=await subject('one_time',10,{sku:f.sku,skuId:f.skuId,client:f.client,stockSource:f.stockSource});
+  const key=`preexisting:${f.id}`,id=await replacement(f,key);
+  const activeKey=`active:${activeSource.id}`,activeReplacement=await replacement(activeSource,activeKey);
   await installPublicationActors(env.owner);
-  await transaction(env.owner,async db=>{
+  const value=await transaction(env.owner,async db=>{
    await db.query("UPDATE public.catalog_products SET slug=$2,name='Article',type_key='example:article',type_version=1 WHERE id=$1",[f.skuId,`article-${f.skuId}`]);
    await db.query("UPDATE public.catalog_skus SET net_weight_g=100 WHERE id=$1",[f.skuId]);
-   const value=await graph(db,{productId:f.skuId,skuId:f.skuId,skuCode:f.sku,draftId:randomUUID(),documentId:randomUUID()},null,false,{lifecycle:'active'});
-   await insertGraph(db,value);
+   const published=await graph(db,{productId:f.skuId,skuId:f.skuId,skuCode:f.sku,draftId:randomUUID(),documentId:randomUUID()},null,false,{lifecycle:'active'});
+   await insertGraph(db,published);
+   return published;
   });
+  await expect(admission(env.runtime,activeSource,activeReplacement,activeKey)).resolves.toMatchObject({
+   replayed:false,replacementOrderId:activeReplacement,
+  });
+  const facts=value.facts as typeof value.facts & {optionDigest:string};
+  const product=value.product as typeof value.product & {definitionDigest:string};
+  const acceptance={schemaVersion:2,lines:[{schemaVersion:2,skuId:f.skuId,skuCode:facts.code,
+   skuRevisionId:value.skuRevisionId,publicationHead:value.head,typeRef:product.type,
+   definitionDigest:product.definitionDigest,optionDigest:facts.optionDigest,netContent:facts.netContent}]};
+  const receiptKey=(await env.owner.query<{idempotency_key:string}>('SELECT idempotency_key FROM public.commerce_order_draft_receipts WHERE order_id=$1',[f.id])).rows[0]!.idempotency_key;
+  await call(env.runtime,'catalog_attach_order_acceptance',[f.id,acceptance,receiptKey,{[f.sku]:1}]);
   const effectCounts=async()=>(await env.owner.query(`SELECT
    (SELECT count(*) FROM public.commerce_orders) AS orders,
    (SELECT count(*) FROM public.commerce_order_draft_receipts) AS receipts,
@@ -275,21 +288,13 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
    (SELECT count(*) FROM public.fulfillment_inventory_reservations) AS reservations,
    (SELECT count(*) FROM public.payment_simulator_attempts) AS attempts,
    (SELECT count(*) FROM public.outbox_events) AS outbox`)).rows;
-  const before=await effectCounts(),prepared=vi.fn();
-  const admitted=service(f,{afterPrepare:prepared});
-  await expect(recreate(f,admitted)).rejects.toMatchObject({
-   message:'Governed checkout is unavailable for this selection. Use a supported offer or replay the original request.',
-   details:{reason:'catalog_admission_quote_authority_required'}});
-  expect(admitted.quotePort.createQuote).toHaveBeenCalledTimes(1);
-  expect(prepared).not.toHaveBeenCalled();
-  expect(await effectCounts()).toEqual(before);
-  await mark(env.owner,f.id);
+  const before=await effectCounts();
   await expect(admission(env.runtime,f,id,key)).rejects.toMatchObject({
    code:'55000',message:'catalog_admission_quote_authority_required',
    hint:'Governed checkout is unavailable for this selection. Use a supported offer or replay the original request.'});
   expect(await effectCounts()).toEqual(before);
  });
- it('keeps an exact linked replay when a fresh direct link refuses the original offer',async()=>{
+ it('keeps an exact linked replay when a fresh direct link refuses a retained-acceptance source',async()=>{
   const f=await subject('one_time'), other=await subject('one_time',10,{sku:f.sku,skuId:f.skuId,client:f.client,stockSource:f.stockSource});
   const command=(id:string)=>({idempotencyKey:`checkout-recovery-recreate:${id}`,sourceOrderId:id});
   const linked={...command(f.id),replacementOrderId:await replacement(f)};
@@ -297,7 +302,20 @@ describe.each(lifecycleProfiles)('expired checkout recreation on %s',profile=>{
   const stranger=randomUUID();await env.owner.query('INSERT INTO public.clients(id,email)VALUES($1,$2)',[stranger,`${stranger}@example.invalid`]);
   const foreign=(await persistence().createOrderDraft({idempotencyKey:`foreign:${other.id}`,quoteSnapshot:other.frozen},{clientId:stranger})).orderDraft.orderId.slice(6);
   await expect(prepare().prepareReplacement(linked)).resolves.toMatchObject({replayed:false});
-  await projectOfferOnlyMembership(env.owner,f.skuId,f.skuId,f.sku,'1');
+  const value=await transaction(env.owner,async db=>{
+   await db.query("UPDATE public.catalog_products SET slug=$2,name='Article',type_key='example:article',type_version=1 WHERE id=$1",[f.skuId,`article-${f.skuId}`]);
+   await db.query("UPDATE public.catalog_skus SET net_weight_g=100 WHERE id=$1",[f.skuId]);
+   const published=await graph(db,{productId:f.skuId,skuId:f.skuId,skuCode:f.sku,draftId:randomUUID(),documentId:randomUUID()},null,false,{lifecycle:'active'});
+   await insertGraph(db,published);
+   return published;
+  });
+  const facts=value.facts as typeof value.facts & {optionDigest:string};
+  const product=value.product as typeof value.product & {definitionDigest:string};
+  const acceptance={schemaVersion:2,lines:[{schemaVersion:2,skuId:f.skuId,skuCode:facts.code,
+   skuRevisionId:value.skuRevisionId,publicationHead:value.head,typeRef:product.type,
+   definitionDigest:product.definitionDigest,optionDigest:facts.optionDigest,netContent:facts.netContent}]};
+  const otherReceiptKey=(await env.owner.query<{idempotency_key:string}>('SELECT idempotency_key FROM public.commerce_order_draft_receipts WHERE order_id=$1',[other.id])).rows[0]!.idempotency_key;
+  await call(env.runtime,'catalog_attach_order_acceptance',[other.id,acceptance,otherReceiptKey,{[f.sku]:1}]);
   const before=await sourceRows(other), draft=await read(candidate.replacementOrderId);
   const payments=async()=>(await env.owner.query(`SELECT (SELECT count(*) FROM public.commerce_settlement_intents) AS intents,
    (SELECT count(*) FROM public.payment_simulator_attempts) AS attempts`)).rows,paid=await payments();

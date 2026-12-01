@@ -109,7 +109,8 @@ it("fresh complete install and exact pre-M09 prefix upgrade preserve rows/histor
   expect((await h.pool.query("SELECT * FROM public.platform_schema_migrations WHERE position<$1 ORDER BY position",[prefixLength])).rows).toEqual(h.prefixHistory);
   expect((await h.pool.query("SELECT * FROM public.commerce_orders WHERE id=$1",[h.witness.order])).rows).toEqual(h.prefixRows.map(row=>({
     ...row as Record<string, unknown>,recovery_root_order_id:null,recreated_from_order_id:null,
-    catalog_acceptance:null,catalog_basket:null,catalog_receipt_key:null,money_version:null
+    catalog_acceptance:null,catalog_basket:null,catalog_receipt_key:null,money_version:null,
+    tax_minor:0,tax_calculation_id:null
   })));
   for(const unit of units.slice(prefixLength)) {
     const canonical=readFileSync(unit.file);

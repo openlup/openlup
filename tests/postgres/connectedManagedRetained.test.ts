@@ -421,6 +421,7 @@ it("projects typed managed obligations and leaves source history in the operator
   const noOrderLinks = { subscription_cycle_id: null, cancelled_at: null, refunded_at: null, source_channel_id: null, source_order_ref: null,
     renewal_operation_id: null, renewal_operation_fingerprint: null, recovery_root_order_id: null, recreated_from_order_id: null,
     catalog_acceptance: null, catalog_receipt_key: null, catalog_basket: null, money_version: null,
+    tax_minor: 0, tax_calculation_id: null,
     currency_code: "XXX", source_kind: "storefront", client_id: clientId };
   expect(await typed("SELECT * FROM public.commerce_orders WHERE id=$1", paidOrderId))
     .toEqual([{ ...noOrderLinks, id: paidOrderId, status: "paid", created_at: sourcePaidOrder.created_at, updated_at: sourcePaidOrder.updated_at,

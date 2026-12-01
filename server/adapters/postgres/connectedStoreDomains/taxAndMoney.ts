@@ -1,3 +1,15 @@
+export const usCommerceE2eFoundationTables = {
+  tables: ["tax_transactions", "subscription_terms_acceptances"] as const,
+  // Capture and restore use the migration identity across installation plans and slots.
+  forward: /^db\/platform\/migrations\/[0-9]{14}_us_commerce_e2e_m1_m2_m3_foundation\.sql$/u,
+} as const;
+
+export function tablesForUsCommerceE2eFoundation<T extends string>(tables: readonly T[], installed: boolean): readonly T[] {
+  return installed
+    ? tables
+    : tables.filter(table => !(usCommerceE2eFoundationTables.tables as readonly string[]).includes(table));
+}
+
 export const taxAndMoneyDomain = {
   owned: {
     renewalIssuances: ["subscription_cycle_tax_issuances"],
@@ -12,6 +24,7 @@ export const taxAndMoneyDomain = {
       "commerce_order_line_allocations",
       "commerce_order_tax_positions",
       "commerce_order_fee_lines",
+      "tax_transactions",
     ],
     // Authoritative installation configuration with operator audit references.
     coverageRevisions: [
@@ -33,6 +46,7 @@ export const taxAndMoneyDomain = {
       "commerce_order_line_allocations",
       "commerce_order_tax_positions",
       "commerce_order_fee_lines",
+      "tax_transactions",
     ],
   },
   allowedInsertTriggers: {

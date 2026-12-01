@@ -769,8 +769,8 @@ it.each(["first attempt", "pending retry"])("completes a previously accepted nat
     { sku: reference.skuCode, quantity: 2, unitPriceGross: money(100), lineSubtotalGross: money(200) }], totalGross: money(200) };
   const draft = { contractVersion: "commerce.v0", source: "commerce.order_draft.bff.v0", status: "draft", paymentStatus: "not_started",
     currency: "XXX", context: quote.context, lines: quote.lines, totals: { totalGross: money(200) } };
-  await expect(call(runtime, "commerce_create_order_draft_with_outbox", [key, { quote }, draft, client]))
-    .rejects.toMatchObject(refusal("catalog_admission_quote_authority_required"));
+  await expect(call(runtime, "commerce_create_order_draft_with_outbox", [`fresh:${key}`, { quote }, draft, client]))
+    .resolves.toMatchObject({ orderDraft: { status: "draft", paymentStatus: "not_started", replayed: false } });
   const orderId = randomUUID(), quoteSnapshot = { quote };
   const saved = { contractVersion: "commerce.v0", orderDraft: {
     orderId: `order_${orderId}`, status: "draft", paymentStatus: "not_started", idempotencyKey: key, quoteSnapshot, replayed: false,

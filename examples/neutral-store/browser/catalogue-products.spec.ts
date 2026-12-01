@@ -327,7 +327,7 @@ for (const width of [320, 1280]) {
         firstName: 'Example', lastName: 'Buyer', phone: '00000', line1: '1 Example Lane', city: 'Example', postalCode: '00000',
         cart: { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null, lines: [{ sku: wanted.sku, quantity: 1 }] },
       });
-      expect(await result.json(), step('checkout_refusal')).toMatchObject({ ok: false, code: 'catalog_admission_quote_authority_required' });
+      expect(await result.json(), step('checkout_refusal')).toMatchObject({ ok: false, code: 'starter_expected_total_required' });
       expect(await count(), step('order_count')).toBe(before);
     } finally { await db.end(); }
   });

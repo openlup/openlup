@@ -11,6 +11,7 @@ import type { PgQueryExecutor } from "@openlup/platform/data";
 import { connectedNativeStoreTables, type ConnectedNativeStoreCapture } from "../../server/adapters/postgres/connectedStoreCapture.js";
 import { restoreConnectedNativeStore } from "../../server/adapters/postgres/connectedStoreRestore.js";
 import { renewalUpgradeCohort, tablesForRenewalUpgradeCohort } from "../../server/adapters/postgres/connectedStoreDomains/subscriptions.js";
+import { tablesForUsCommerceE2eFoundation, usCommerceE2eFoundationTables } from "../../server/adapters/postgres/connectedStoreDomains/taxAndMoney.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { withPlatformCatalog } from "../helpers/issuedPlatformCatalog.js";
 import { captureStoreJourney, journeySelection, storeJourneyResources, type JourneyTargetTemplate } from "../helpers/storeJourney.js";
@@ -806,8 +807,11 @@ it("exports class markers for restored cross-client destination links and preser
           .toMatchObject({ replayed: false, captureSha256: packet.sha256 });
       } finally { cwd.mockRestore(); }
       expect(await ledger(restored.owner)).toEqual(prefixLedger);
-      const predecessorTables = tablesForRenewalUpgradeCohort(connectedNativeStoreTables,
-        prefix.qualified.forward.some(unit => renewalUpgradeCohort.forward.test(unit.file)));
+      const predecessorTables = tablesForUsCommerceE2eFoundation(
+        tablesForRenewalUpgradeCohort(connectedNativeStoreTables,
+          prefix.qualified.forward.some(unit => renewalUpgradeCohort.forward.test(unit.file))),
+        prefix.qualified.forward.some(unit => usCommerceE2eFoundationTables.forward.test(unit.file)),
+      );
       const retained = await census(restored.owner, predecessorTables);
       for (const table of [documentTable, orderBindingTable, selections]) {
         const name = table.slice("public.".length);
@@ -897,7 +901,27 @@ it("exports class markers for restored cross-client destination links and preser
             "Review withheld destination evidence with the destination owner. After cutoff, run commerce_destination_v2_expire for unbound documents and export again.",
           ] } });
       }
-      expect(await census(restored.owner, predecessorTables)).toEqual(retained);
+      const upgradedCensus = await census(restored.owner, predecessorTables);
+      const normalizedOrders = upgradedCensus.commerce_orders!.map(raw => {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        expect(parsed.tax_minor).toBe(0);
+        expect(parsed.tax_calculation_id).toBeNull();
+        delete parsed.tax_minor;
+        delete parsed.tax_calculation_id;
+        return parsed;
+      });
+      expect(normalizedOrders).toEqual(retained.commerce_orders!.map(raw => JSON.parse(raw) as Record<string, unknown>));
+      const addedPolicy = upgradedCensus.client_absorption_policy!.filter(raw => !retained.client_absorption_policy!.includes(raw));
+      expect(addedPolicy.map(raw => JSON.parse(raw))).toEqual([{
+        table_name: "subscription_terms_acceptances",
+        disposition: "block",
+        note: "Subscription terms acceptance records stay with their accepting subject.",
+      }]);
+      expect({
+        ...upgradedCensus,
+        commerce_orders: retained.commerce_orders,
+        client_absorption_policy: upgradedCensus.client_absorption_policy!.filter(raw => retained.client_absorption_policy!.includes(raw)),
+      }).toEqual(retained);
     } finally { await predecessor.close(); }
   });
 }, 120_000);
