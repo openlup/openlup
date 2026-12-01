@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -376,8 +376,14 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
 
     const keyFile = await prepareDemonstrationQuoteKey(ownerPool, stateDir);
     const keyring = await readQuoteAcceptanceKeyring(keyFile);
-    const pubPassFile = join(stateDir, 'publication-password');
-    await provisionDemonstrationPublicationPassword(ownerPool, pubPassFile);
+    // Reuse the fixture's publication password so the shared cluster role password stays intact.
+    const existingPubPassFile = join(selected.state, 'publication-password');
+    const pubPassFile = existsSync(existingPubPassFile)
+      ? existingPubPassFile
+      : join(stateDir, 'publication-password');
+    if (!existsSync(pubPassFile)) {
+      await provisionDemonstrationPublicationPassword(ownerPool, pubPassFile);
+    }
     const pubPass = readFileSync(pubPassFile, 'utf8').trim();
 
     const port = await loopbackPort();
