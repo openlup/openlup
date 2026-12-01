@@ -373,7 +373,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
             if ((storedQuote.quote?.context as { mode?: string } | undefined)?.mode !== 'subscription') return;
             const methodRef = event.reusableMethod?.providerMethodRef?.trim();
             const storedMethod = methodRef ? await paymentMethodStore.read(event.provider, methodRef) : null;
-            if (!storedMethod || !storedMethod.active || storedMethod.status !== 'active') return;
+            if (!storedMethod || !storedMethod.active || storedMethod.status !== 'active'
+              || storedMethod.client_id !== order.client_id) return;
             await webhookActivation.activateWithResult({
               editWindowHours: config.subscriptionCreation.editWindowHours,
               orderId: order.id,

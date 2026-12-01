@@ -24,7 +24,7 @@ const snapshotSchema = z.object({
       quoteLine: z.record(z.string(), z.unknown()) }).strict()).optional(),
     acquisition: z.object({ reasonCode: z.literal("starter_pack_delivery_2"), discountMinor: whole, basisTemplateVersion: whole.positive() }).strict().optional(),
     pricingMode: z.enum(["gross_fixed", "net_fixed"]).optional(),
-    taxAmountMinor: whole.optional(),
+    taxAmountMinor: whole.max(2_147_483_647).optional(),
     taxCalculationId: z.uuid().optional(),
     taxCalculationRef: ref.optional(),
     taxCalculationExpiresAt: z.iso.datetime().optional(),
@@ -245,14 +245,22 @@ export function createNativeRenewalCodec(): NativeRenewalCodec {
       if (snapshot.pricingSnapshot.pricingMode !== "net_fixed") {
         throw new Error("subscription_renewal_tax_requires_net_fixed");
       }
-      const taxAmountMinor = whole.parse(tax.taxAmountMinor);
+      const taxAmountMinor = whole.max(2_147_483_647).parse(tax.taxAmountMinor);
       const subtotal = snapshot.orderSnapshot.lines.reduce((sum, item) => sum + item.quantity * item.unitAmountMinor, 0);
       const discount = snapshot.pricingSnapshot.discountAmountMinor ?? 0;
       const totalAmountMinor = subtotal - discount + snapshot.pricingSnapshot.shippingAmountMinor + taxAmountMinor;
+      const {
+        taxAmountMinor: _priorTax,
+        taxCalculationId: _priorCalcId,
+        taxCalculationRef: _priorCalcRef,
+        taxCalculationExpiresAt: _priorExpiresAt,
+        taxEvidenceDigest: _priorDigest,
+        ...basePricing
+      } = snapshot.pricingSnapshot;
       const next: RenewalFrozenSnapshot = {
         ...snapshot,
         pricingSnapshot: {
-          ...snapshot.pricingSnapshot,
+          ...basePricing,
           pricingMode: "net_fixed",
           taxAmountMinor,
           ...(tax.taxCalculationId !== undefined ? { taxCalculationId: z.uuid().parse(tax.taxCalculationId) } : {}),

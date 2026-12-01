@@ -167,7 +167,7 @@ export interface TaxTransactionWebhookProcessor {
  * - `payment.succeeded`: commits tax calculation once via `taxAdapter.commit` and persists via `tax_transaction_commit`.
  * - `payment.refunded` (`full`): reverses committed tax transaction once via `taxAdapter.reverse` and persists via `tax_transaction_reverse`.
  * - `payment.refunded` (`partial`): explicit NO-OP (tax transaction remains `committed`, zero provider reversal calls).
- * - Subscription orders: untouched.
+ * - Subscription orders: skipped by default; when `includeSubscriptions` is true, commits/reverses both initial and renewal subscription orders idempotently.
  */
 export function createTaxTransactionWebhookProcessor(deps: {
   db: PgQueryExecutor;

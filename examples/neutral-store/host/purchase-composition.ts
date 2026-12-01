@@ -624,21 +624,29 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     const key = command(context, 'address');
     const priorVersion = await subscriptionHost.readCommandReceiptExpectedVersion({ actorId: context.actor.principalRef, idempotencyKey: key });
     const now = new Date().toISOString();
+    const client = await db.connect();
     try {
-      const result = await destinations.changeShippingAddress({ actorId: context.actor.principalRef, clientId: context.actor.customerRef,
+      await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      const txDestinations = createPostgresDestinationPort(client);
+      const result = await txDestinations.changeShippingAddress({ actorId: context.actor.principalRef, clientId: context.actor.customerRef,
         subscriptionId: payload.subscriptionRef, idempotencyKey: key, expectedVersion: priorVersion ?? templateVersion,
         newAddress: { recipientName: String(payload.recipientName), line1: String(payload.line1), city: String(payload.city),
           postalCode: String(payload.postalCode), country: context.config.market.country, contactPhone: String(payload.phone),
           ...(payload.line2 ? { line2: String(payload.line2) } : {}) }, now });
-      if ('refusalCode' in result) return refused(result.refusalCode);
+      if ('refusalCode' in result) {
+        await client.query('ROLLBACK');
+        return refused(result.refusalCode);
+      }
+      const subdivisionKey = `subdivision:${key}`;
       if (subCheck.value) {
-        await db.query(
+        const inserted = await client.query<{ id: string }>(
           `INSERT INTO public.subscription_events (subscription_id, event_type, idempotency_key, payload, occurred_at)
            VALUES ($1::uuid, 'subscription.destination_subdivision_updated', $2, $3::jsonb, $4::timestamptz)
-           ON CONFLICT (subscription_id, idempotency_key) DO NOTHING`,
+           ON CONFLICT (subscription_id, idempotency_key) DO NOTHING
+           RETURNING id`,
           [
             payload.subscriptionRef,
-            `subdivision:${key}`,
+            subdivisionKey,
             JSON.stringify({
               futureDestinationId: result.futureDestinationId,
               countryCode: context.config.market.country,
@@ -647,9 +655,42 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
             now,
           ],
         );
+        if (inserted.rows.length === 0) {
+          const existing = (await client.query<{ subdivision_code: string | null; future_destination_id: string | null }>(
+            `SELECT payload->>'subdivisionCode' AS subdivision_code,
+                    payload->>'futureDestinationId' AS future_destination_id
+               FROM public.subscription_events
+              WHERE subscription_id = $1::uuid AND idempotency_key = $2
+              LIMIT 1`,
+            [payload.subscriptionRef, subdivisionKey],
+          )).rows[0];
+          if (!existing
+            || existing.subdivision_code !== subCheck.value
+            || existing.future_destination_id !== result.futureDestinationId) {
+            await client.query('ROLLBACK');
+            return refused('starter_command_conflict');
+          }
+        }
+      } else {
+        const existing = (await client.query<{ id: string }>(
+          `SELECT id FROM public.subscription_events
+            WHERE subscription_id = $1::uuid AND idempotency_key = $2
+            LIMIT 1`,
+          [payload.subscriptionRef, subdivisionKey],
+        )).rows[0];
+        if (existing) {
+          await client.query('ROLLBACK');
+          return refused('starter_command_conflict');
+        }
       }
+      await client.query('COMMIT');
       return success({ ...result, ...(subCheck.value ? { subdivisionCode: subCheck.value } : {}) });
-    } catch (error) { return failure(error); }
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      return failure(error);
+    } finally {
+      client.release();
+    }
   };
   return actions;
 }

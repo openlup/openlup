@@ -146,12 +146,30 @@ export function createPostgresRenewalStore(executor: SubscriptionQueryExecutor, 
         const store = createPostgresRenewalStore(db, codec);
         const prior = await store.readRenewal(codec.identity(input.snapshot));
         if (prior) {
+          const ref = prior.cycleSnapshot.orderSnapshot.shippingAddressRef;
           if (prior.cycleSnapshot.pricingSnapshot.pricingMode === "net_fixed"
             && prior.state !== "succeeded" && prior.state !== "refused"
-            && input.snapshot.orderSnapshot.shippingAddressRef == null) {
-            return store.claimDue({ ...input, snapshot: prior.cycleSnapshot });
+            && input.snapshot.orderSnapshot.shippingAddressRef == null
+            && codec.withTax) {
+            const priorPricing = prior.cycleSnapshot.pricingSnapshot;
+            let candidate = input.snapshot;
+            if (priorPricing.taxAmountMinor !== undefined && priorPricing.taxCalculationRef
+              && priorPricing.taxCalculationExpiresAt && priorPricing.taxEvidenceDigest) {
+              candidate = codec.withTax(candidate, {
+                taxAmountMinor: priorPricing.taxAmountMinor,
+                ...(priorPricing.taxCalculationId !== undefined ? { taxCalculationId: priorPricing.taxCalculationId } : {}),
+                taxCalculationRef: priorPricing.taxCalculationRef,
+                taxCalculationExpiresAt: priorPricing.taxCalculationExpiresAt,
+                taxEvidenceDigest: priorPricing.taxEvidenceDigest,
+              });
+            }
+            if (ref) candidate = codec.withDestination!(candidate, ref);
+            if (codec.fingerprint(candidate) === prior.operationFingerprint) {
+              return store.claimDue({ ...input, snapshot: prior.cycleSnapshot });
+            }
+            // Conflicting non-tax or non-destination fields must reach SQL so 23505 fires.
+            return store.claimDue({ ...input, snapshot: candidate });
           }
-          const ref = prior.cycleSnapshot.orderSnapshot.shippingAddressRef;
           const snapshot = input.snapshot.orderSnapshot.shippingAddressRef == null && ref
             ? codec.withDestination!(input.snapshot, ref) : input.snapshot;
           return store.claimDue({ ...input, snapshot });

@@ -9,6 +9,8 @@ import { expect, test } from '@playwright/test';
 import pg from 'pg';
 import { brandTransientSecret } from '@openlup/platform/payments';
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
+import { createPostgresDestinationPort } from '@openlup/platform/commerce/server/destinations';
+import { createNativeRenewalCodec, createPostgresRenewalStore } from '@openlup/platform/subscriptions';
 import { createApplication } from '../host/server.ts';
 import { composeNativeBindings } from '../host/native-composition.ts';
 import { createOriginPolicy } from '../host/origin-policy.ts';
@@ -160,6 +162,7 @@ function createSignedWebhookHeaders(rawBody: string, secret = WEBHOOK_SECRET, st
 
 function createOfflineFullLoopCardAdapter(secret: string) {
   let seq = 0;
+  let declineNextRenewal: { code: 'soft_retryable'; declineReason: string } | null = null;
   const createdIntents: Array<{
     purpose: string;
     providerPaymentRef: string;
@@ -222,6 +225,36 @@ function createOfflineFullLoopCardAdapter(secret: string) {
           customerRef,
           storedMethodRef: input.storedMethod?.reference ?? null,
         });
+        if (isRenewal && declineNextRenewal) {
+          const decline = declineNextRenewal;
+          declineNextRenewal = null;
+          return {
+            outcome: { kind: 'decline', refusal: { code: decline.code, hints: [] } },
+            dispatch: { kind: 'dispatched', providerPaymentRef },
+            diagnostics: { webhookExpected: true, recoveryRequired: false },
+            persistence: {
+              providerSessionId: providerPaymentRef,
+              nextActionKind: null,
+              customerProviderRef: customerRef,
+              declineReason: decline.declineReason,
+              requestPayload: {
+                paymentMethodTypes: ['card'],
+                captureMethod: 'automatic',
+                offSession: true,
+                confirm: true,
+                amountMinor: input.money.amountMinor,
+                currency: input.money.currency,
+              },
+              responsePayload: {
+                providerStatus: 'requires_payment_method',
+                providerAttemptId: providerPaymentRef,
+                declineCode: decline.declineReason,
+                providerSessionIdPresent: true,
+                customerRefPresent: true,
+              },
+            },
+          };
+        }
         return {
           outcome: { kind: 'attempt', status: 'sent_to_provider' },
           dispatch: { kind: 'dispatched', providerPaymentRef },
@@ -266,7 +299,7 @@ function createOfflineFullLoopCardAdapter(secret: string) {
         }
         const parsed = JSON.parse(rawText) as {
           id: string;
-          type: 'payment.succeeded';
+          type: 'payment.succeeded' | 'payment.failed';
           createdAt: string;
           providerPaymentRef: string;
           intentRef: string;
@@ -277,7 +310,8 @@ function createOfflineFullLoopCardAdapter(secret: string) {
           setupFutureUsage?: 'off_session';
         };
         const money = { amountMinor: parsed.amountMinor, currency: parsed.currency };
-        const reusableMethod = parsed.setupFutureUsage === 'off_session' && parsed.paymentMethodRef && parsed.customerRef
+        const isFailed = parsed.type === 'payment.failed';
+        const reusableMethod = !isFailed && parsed.setupFutureUsage === 'off_session' && parsed.paymentMethodRef && parsed.customerRef
           ? {
             providerCustomerRef: parsed.customerRef,
             providerMethodRef: parsed.paymentMethodRef,
@@ -299,15 +333,16 @@ function createOfflineFullLoopCardAdapter(secret: string) {
           providerPaymentRef: parsed.providerPaymentRef,
           intentRef: parsed.intentRef,
           attemptRef: null,
-          outcome: 'succeeded' as const,
+          outcome: isFailed ? ('failed' as const) : ('succeeded' as const),
           money,
+          ...(isFailed ? { refusal: { code: 'soft_retryable' as const, hints: [] as const } } : {}),
           ...(reusableMethod ? { reusableMethod } : {}),
         };
         const fingerprint = createHash('sha256').update(JSON.stringify(base)).digest('hex');
         return {
           ...base,
           fingerprint,
-          capturedAmountBasis: 'provider_capture_v1' as const,
+          ...(!isFailed ? { capturedAmountBasis: 'provider_capture_v1' as const } : {}),
           providerAuditPayload: {
             provider: PROVIDER_KIND,
             eventId: parsed.id,
@@ -333,7 +368,13 @@ function createOfflineFullLoopCardAdapter(secret: string) {
     },
   };
 
-  return { adapter, createdIntents };
+  return {
+    adapter,
+    createdIntents,
+    setDeclineNextRenewal(decline: { code: 'soft_retryable'; declineReason: string } | null) {
+      declineNextRenewal = decline;
+    },
+  };
 }
 
 async function loopbackPort(): Promise<number> {
@@ -419,7 +460,7 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     usConfig.publicOrigin = usBaseUrl;
 
     const taxLifecycle = createUsTaxLifecycleBridge({ config: usConfig, ratesBps: { NY: 888, CA: 725 } });
-    const { adapter: paymentAdapter, createdIntents } = createOfflineFullLoopCardAdapter(WEBHOOK_SECRET);
+    const { adapter: paymentAdapter, createdIntents, setDeclineNextRenewal } = createOfflineFullLoopCardAdapter(WEBHOOK_SECRET);
 
     bindings = await composeNativeBindings(runtimeUrl, originPolicy, usConfig, keyring, pubPass, {
       taxLifecycle,
@@ -572,6 +613,10 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     });
     assert.equal(acceptances.length, 1);
 
+    const initialResolvedDest = await resolveSubscriptionDestinationForTax(ownerPool, subRow.id);
+    assert.equal(initialResolvedDest?.subdivisionCode, 'NY');
+    assert.equal(initialResolvedDest?.city, 'New York');
+
     const mailboxCapture = createPrivateCapture(mailboxDir);
     await runScheduledCare(runtimeUrl, usConfig, { publicOrigin: usBaseUrl, capture: mailboxCapture });
     const enrollNotices = await readCapturedArtifacts(mailboxDir);
@@ -667,7 +712,83 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     assert.equal(resolvedDest?.subdivisionCode, 'CA');
     assert.equal(resolvedDest?.city, 'San Francisco');
 
-    // --- 4. Scheduled renewal runs for due cycle: CA tax on locked P1 + snapshot reuse (0 23505) + webhook -> tax commit + receipt ---
+    // Finding 6 regression: subscription.address atomic idempotency replay & subdivision conflict (HTTP 409)
+    const addrReplayKey = randomUUID();
+    const addrBasePayload = {
+      subscriptionRef: subRow.id,
+      recipientName: 'Jordan Subscriber',
+      line1: '1 Market St',
+      postalCode: '94105',
+      city: 'San Francisco',
+      countryCode: 'US',
+      phone: '+14155550199',
+    };
+    const addrFirst = await postAction('subscription.address', { ...addrBasePayload, subdivisionCode: 'CA' }, addrReplayKey);
+    assert.equal(addrFirst.status, 200, JSON.stringify(addrFirst.body));
+    assert.equal(addrFirst.body.ok, true);
+    assert.equal(addrFirst.body.value?.subdivisionCode, 'CA');
+
+    const addrExactReplay = await postAction('subscription.address', { ...addrBasePayload, subdivisionCode: 'CA' }, addrReplayKey);
+    assert.equal(addrExactReplay.status, 200, JSON.stringify(addrExactReplay.body));
+    assert.equal(addrExactReplay.body.ok, true);
+    assert.equal(addrExactReplay.body.value?.subdivisionCode, 'CA');
+
+    const addrConflictReplay = await postAction('subscription.address', { ...addrBasePayload, subdivisionCode: 'NY' }, addrReplayKey);
+    assert.equal(addrConflictReplay.status, 409, JSON.stringify(addrConflictReplay.body));
+    assert.deepEqual(addrConflictReplay.body, { ok: false, code: 'starter_command_conflict' });
+
+    const { rows: [latestSubdivisionEvent] } = await ownerPool.query<{ subdivision_code: string | null }>(
+      `SELECT payload->>'subdivisionCode' AS subdivision_code
+         FROM public.subscription_events
+        WHERE subscription_id = $1::uuid
+          AND event_type = 'subscription.destination_subdivision_updated'
+        ORDER BY occurred_at DESC, id DESC
+        LIMIT 1`,
+      [subRow.id],
+    );
+    assert.equal(latestSubdivisionEvent?.subdivision_code, 'CA', 'conflicting replay must keep CA in subscription_events');
+
+    // Finding 4 regression: destination without a matching subdivision event fails closed (null) instead of falling back to initial NY
+    const { rows: [subActorInfo] } = await ownerPool.query<{ principal_id: string; template_version: number }>(
+      `SELECT c.principal_id, s.template_version
+         FROM public.subscriptions s
+         JOIN public.clients c ON c.id = s.client_id
+        WHERE s.id = $1::uuid`,
+      [subRow.id],
+    );
+    assert.ok(subActorInfo?.principal_id);
+    const staleFallbackTx = await ownerPool.connect();
+    try {
+      await staleFallbackTx.query('BEGIN');
+      const changedWithoutEvent = await createPostgresDestinationPort(staleFallbackTx).changeShippingAddress({
+        actorId: subActorInfo.principal_id,
+        clientId: subRow.client_id,
+        subscriptionId: subRow.id,
+        idempotencyKey: `probe-no-subdivision:${randomUUID()}`,
+        expectedVersion: subActorInfo.template_version,
+        newAddress: {
+          recipientName: 'Jordan Subscriber',
+          line1: '500 Pine St',
+          city: 'Seattle',
+          postalCode: '98101',
+          country: 'US',
+          contactPhone: '+12065550199',
+        },
+        now: new Date().toISOString(),
+      });
+      assert.equal('refusalCode' in changedWithoutEvent, false, JSON.stringify(changedWithoutEvent));
+      const unresolvedDest = await resolveSubscriptionDestinationForTax(staleFallbackTx, subRow.id);
+      assert.equal(unresolvedDest, null, 'destination without matching subdivision event must fail closed (null), never fall back to initial NY');
+      await staleFallbackTx.query('ROLLBACK');
+    } catch (error) {
+      await staleFallbackTx.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      staleFallbackTx.release();
+    }
+    assert.equal((await resolveSubscriptionDestinationForTax(ownerPool, subRow.id))?.subdivisionCode, 'CA');
+
+    // --- 4. Scheduled renewal runs for due cycle: transient tax outage retry + CA tax on locked P1 + snapshot reuse & conflict check + webhook -> tax commit + receipt ---
     const dueCycleAt = new Date(Date.now() - 2 * 60_000).toISOString();
     await ownerPool.query(
       `UPDATE public.subscription_cycles
@@ -688,7 +809,44 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     const nyTaxOnP1 = Math.round((agreedP1Minor * 888) / 10_000) + Math.round((agreedShippingMinor * 888) / 10_000);
     assert.notEqual(expectedCaTaxTotal, nyTaxOnP1, 'CA 7.25% tax must differ from NY 8.88% tax');
 
-    // Run #1: computes CA tax on P1, creates renewal order + pending tax_transactions, dispatches off-session charge!
+    // Finding 5 regression: transient tax outage seals an unavailable tax_calculations row and defers Cycle 2,
+    // and immediate retry after outage clears succeeds cleanly with CA 7.25% tax (no permanently poisoned key)!
+    let injectTaxOutage = true;
+    const outageTaxLifecycle = {
+      ...taxLifecycle,
+      taxAdapter: {
+        ...taxLifecycle.taxAdapter,
+        async quote(request: Parameters<typeof taxLifecycle.taxAdapter.quote>[0]) {
+          if (injectTaxOutage) {
+            injectTaxOutage = false;
+            return { kind: 'unavailable' as const, code: 'tax_adapter_unavailable' as const, effect: 'none' as const };
+          }
+          return taxLifecycle.taxAdapter.quote(request);
+        },
+      },
+    };
+    const renewalOutageRun = await runScheduledRenewal(runtimeUrl, usConfig, {
+      paymentAdapter,
+      paymentRailMode: 'test',
+      taxLifecycle: outageTaxLifecycle,
+      capture: mailboxCapture,
+      publicOrigin: usBaseUrl,
+    });
+    const outageRows = (renewalOutageRun as { renewals?: Array<{ subscriptionId: string; status: string; reason: string | null }> }).renewals ?? [];
+    const subOutage = outageRows.find(row => row.subscriptionId === subRow.id);
+    assert.ok(subOutage, `expected deferred outage row for ${subRow.id}, got ${JSON.stringify(renewalOutageRun)}`);
+    assert.equal(subOutage.status, 'deferred', JSON.stringify(subOutage));
+    assert.equal(injectTaxOutage, false, 'transient tax outage must have fired once');
+    assert.equal(createdIntents.filter(intent => intent.purpose === 'renewal-unattended').length, 0, 'deferred tax outage must not charge');
+    const { rows: [sealedUnavailable] } = await ownerPool.query<{ count: number }>(
+      `SELECT count(*)::int AS count
+         FROM public.tax_calculations
+        WHERE state = 'terminal'
+          AND outcome_text LIKE '%"kind":"unavailable"%'`,
+    );
+    assert.ok((sealedUnavailable?.count ?? 0) >= 1, 'transient tax outage must seal an unavailable tax_calculations row');
+
+    // Run #1 (immediately after outage clears): computes CA tax on P1, creates renewal order + pending tax_transactions, dispatches off-session charge!
     const renewalRun1 = await runScheduledRenewal(runtimeUrl, usConfig, {
       paymentAdapter,
       paymentRailMode: 'test',
@@ -736,6 +894,91 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     const pendingRenewalTaxTx = await readTaxTransaction(ownerPool, opRow.order_id);
     assert.equal(pendingRenewalTaxTx?.status, 'pending');
     assert.equal(pendingRenewalTaxTx?.taxCalculationId, opRow.tax_calculation_id);
+
+    // Finding 3 regression: claimDue on non-terminal net_fixed cycle with shippingAddressRef: null
+    // rejects conflicting unit price with SQLSTATE 23505, while matching pre-tax snapshot reuses prior.cycleSnapshot!
+    const renewalCodec = createNativeRenewalCodec();
+    const withOwnerTx = async <T>(work: (db: pg.PoolClient) => Promise<T>): Promise<T> => {
+      const txClient = await ownerPool!.connect();
+      try {
+        await txClient.query('BEGIN');
+        const value = await work(txClient);
+        await txClient.query('COMMIT');
+        return value;
+      } catch (error) {
+        await txClient.query('ROLLBACK').catch(() => {});
+        throw error;
+      } finally {
+        txClient.release();
+      }
+    };
+    const directRenewalStore = createPostgresRenewalStore(ownerPool, renewalCodec, withOwnerTx);
+    const storedSnapshot = renewalCodec.decode(opRow.cycle_snapshot);
+    const conflictingUnit = agreedP1Minor > 100 ? agreedP1Minor - 100 : agreedP1Minor + 1;
+    const conflictingLines = storedSnapshot.orderSnapshot.lines.map((line, index) =>
+      index === 0 ? { ...line, unitAmountMinor: conflictingUnit } : line,
+    );
+    const conflictingSubtotal = conflictingLines.reduce((sum, line) => sum + line.quantity * line.unitAmountMinor, 0);
+    const {
+      taxAmountMinor: _storedTax,
+      taxCalculationId: _storedCalcId,
+      taxCalculationRef: _storedCalcRef,
+      taxCalculationExpiresAt: _storedExp,
+      taxEvidenceDigest: _storedDigest,
+      ...storedBasePricing
+    } = storedSnapshot.pricingSnapshot;
+    const conflictingPreTax = {
+      ...storedSnapshot,
+      templateSnapshot: { ...storedSnapshot.templateSnapshot, lines: conflictingLines },
+      orderSnapshot: { ...storedSnapshot.orderSnapshot, shippingAddressRef: null, lines: conflictingLines },
+      pricingSnapshot: {
+        ...storedBasePricing,
+        pricingMode: 'net_fixed' as const,
+        productSubtotalAmountMinor: conflictingSubtotal,
+        totalAmountMinor: conflictingSubtotal - (storedBasePricing.discountAmountMinor ?? 0) + storedBasePricing.shippingAmountMinor,
+      },
+      frozenFingerprint: '',
+    };
+    conflictingPreTax.frozenFingerprint = renewalCodec.fingerprint(conflictingPreTax);
+    const conflictingTaxed = renewalCodec.withTax!(conflictingPreTax, {
+      taxAmountMinor: expectedCaTaxTotal,
+      taxCalculationRef: 'taxcalc_conflict_probe',
+      taxCalculationExpiresAt: storedSnapshot.pricingSnapshot.taxCalculationExpiresAt!,
+      taxEvidenceDigest: 'c'.repeat(64),
+    });
+    await assert.rejects(
+      () => directRenewalStore.claimDue({ snapshot: conflictingTaxed, workerId: 'conflict-probe', now: new Date().toISOString() }),
+      (error: unknown) => {
+        const pgErr = error as { code?: string; message?: string };
+        return pgErr.code === '23505' && /subscription_renewal_claim_idempotency_conflict/.test(String(pgErr.message));
+      },
+    );
+
+    const matchingPreTax = {
+      ...storedSnapshot,
+      orderSnapshot: { ...storedSnapshot.orderSnapshot, shippingAddressRef: null },
+      pricingSnapshot: {
+        ...storedBasePricing,
+        pricingMode: 'net_fixed' as const,
+        totalAmountMinor: storedSnapshot.pricingSnapshot.totalAmountMinor - expectedCaTaxTotal,
+      },
+      frozenFingerprint: '',
+    };
+    matchingPreTax.frozenFingerprint = renewalCodec.fingerprint(matchingPreTax);
+    const matchingDifferentTax = renewalCodec.withTax!(matchingPreTax, {
+      taxAmountMinor: expectedCaTaxTotal + 1,
+      taxCalculationRef: 'taxcalc_matching_probe',
+      taxCalculationExpiresAt: storedSnapshot.pricingSnapshot.taxCalculationExpiresAt!,
+      taxEvidenceDigest: 'd'.repeat(64),
+    });
+    const reusedClaim = await directRenewalStore.claimDue({
+      snapshot: matchingDifferentTax,
+      workerId: 'reuse-probe',
+      now: new Date().toISOString(),
+    });
+    assert.equal(reusedClaim.operationFingerprint, storedSnapshot.frozenFingerprint);
+    assert.equal(reusedClaim.cycleSnapshot.pricingSnapshot.taxAmountMinor, expectedCaTaxTotal);
+    assert.equal(reusedClaim.cycleSnapshot.orderSnapshot.shippingAddressRef, storedSnapshot.orderSnapshot.shippingAddressRef);
 
     // Run #2 (retry/replay after lease expires, before webhook): MUST reuse non-terminal cycle_snapshot with ZERO 23505 and ZERO duplicate charge!
     await ownerPool.query(
@@ -824,11 +1067,106 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     assert.ok(receiptBody.includes(cancelLinkPattern), 'renewal receipt must contain 1-click cancel link');
 
     // Verify ZERO dunning cases were ever created for this net_fixed subscription!
-    const { rows: [dunningCount] } = await ownerPool.query<{ count: string }>(
-      'SELECT count(*)::text AS count FROM public.subscription_dunning_cases WHERE subscription_id = $1::uuid',
+    const assertZeroDunningCases = async (stage: string) => {
+      const { rows: [dunningCount] } = await ownerPool!.query<{ count: number }>(
+        'SELECT count(*)::int AS count FROM public.subscription_dunning_cases',
+      );
+      assert.equal(dunningCount?.count ?? 0, 0, `${stage}: net_fixed must never open a dunning case`);
+    };
+    await assertZeroDunningCases('after Cycle 2 paid');
+
+    // --- 4b. Findings 1 & 2 regression: declined off-session net_fixed renewal (sync decline + payment.failed webhook) ---
+    // Cycle 3: synchronous provider decline -> clean { status: 'refused' } (NO 22023 already_terminal error),
+    // 0 dunning cases, and nativeRetryDriver at +48h performs 0 retries!
+    const dueCycle3At = new Date(Date.now() - 40_000).toISOString();
+    await ownerPool.query(
+      'UPDATE public.subscriptions SET next_cycle_at = $2::timestamptz, updated_at = now() WHERE id = $1::uuid',
+      [subRow.id, dueCycle3At],
+    );
+    setDeclineNextRenewal({ code: 'soft_retryable', declineReason: 'card_declined' });
+    const cycle3Run = await runScheduledRenewal(runtimeUrl, usConfig, {
+      paymentAdapter,
+      paymentRailMode: 'test',
+      taxLifecycle,
+      capture: mailboxCapture,
+      publicOrigin: usBaseUrl,
+    });
+    const cycle3Rows = (cycle3Run as { renewals?: Array<{ subscriptionId: string; status: string; reason: string | null }> }).renewals ?? [];
+    const subCycle3 = cycle3Rows.find(row => row.subscriptionId === subRow.id);
+    assert.ok(subCycle3, `expected Cycle 3 refusal row for ${subRow.id}, got ${JSON.stringify(cycle3Run)}`);
+    assert.equal(subCycle3.status, 'refused', `expected clean refusal (not error/22023), got ${JSON.stringify(subCycle3)}`);
+    await assertZeroDunningCases('after Cycle 3 sync decline');
+
+    const { rows: [retryObligationRow] } = await ownerPool.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM public.subscription_retry_obligations WHERE subscription_id = $1::uuid',
       [subRow.id],
     );
-    assert.equal(Number(dunningCount?.count ?? 0), 0);
+    assert.ok((retryObligationRow?.count ?? 0) >= 1, 'Cycle 3 failure must record a retry obligation row for the retry-skip check');
+
+    const futureAfter48h = new Date(Date.now() + 48 * 3_600_000).toISOString();
+    const retryRunAfterSyncDecline = await runScheduledRenewal(runtimeUrl, usConfig, {
+      paymentAdapter,
+      paymentRailMode: 'test',
+      taxLifecycle,
+      capture: mailboxCapture,
+      publicOrigin: usBaseUrl,
+      now: () => futureAfter48h,
+    });
+    const syncDeclineRetries = (retryRunAfterSyncDecline as { retries?: unknown[] }).retries ?? [];
+    assert.equal(syncDeclineRetries.length, 0, `nativeRetryDriver must skip net_fixed obligations, got ${JSON.stringify(syncDeclineRetries)}`);
+    await assertZeroDunningCases('after +48h retry sweep following Cycle 3 sync decline');
+
+    // Cycle 4: off-session attempt succeeds dispatch (awaiting_provider), then signed payment.failed webhook
+    // arrives through live composeWebhook -> HTTP 200, 0 dunning cases, 0 tax commits, 0 retries at +48h!
+    const dueCycle4At = new Date(Date.now() - 20_000).toISOString();
+    await ownerPool.query(
+      'UPDATE public.subscriptions SET next_cycle_at = $2::timestamptz, updated_at = now() WHERE id = $1::uuid',
+      [subRow.id, dueCycle4At],
+    );
+    const cycle4Run = await runScheduledRenewal(runtimeUrl, usConfig, {
+      paymentAdapter,
+      paymentRailMode: 'test',
+      taxLifecycle,
+      capture: mailboxCapture,
+      publicOrigin: usBaseUrl,
+    });
+    const cycle4Rows = (cycle4Run as { renewals?: Array<{ subscriptionId: string; status: string }> }).renewals ?? [];
+    const subCycle4 = cycle4Rows.find(row => row.subscriptionId === subRow.id);
+    assert.ok(subCycle4, `expected Cycle 4 awaiting_provider row, got ${JSON.stringify(cycle4Run)}`);
+    assert.equal(subCycle4.status, 'awaiting_provider', JSON.stringify(subCycle4));
+
+    const cycle4Intent = createdIntents.filter(intent => intent.purpose === 'renewal-unattended').at(-1);
+    assert.ok(cycle4Intent);
+    const failedWebhookPayload = JSON.stringify({
+      id: `evt_ren_failed_${randomUUID().slice(0, 8)}`,
+      type: 'payment.failed',
+      createdAt: new Date().toISOString(),
+      providerPaymentRef: cycle4Intent.providerPaymentRef,
+      intentRef: cycle4Intent.intentRef,
+      amountMinor: expectedCaRenewalTotal,
+      currency: 'USD',
+      customerRef: cycle4Intent.customerRef,
+      paymentMethodRef: savedPaymentMethodRef,
+    });
+    const failedWh = await page.request.post(`${usBaseUrl}/api/webhooks/${PROVIDER_KIND}`, {
+      headers: { 'content-type': 'application/json', ...createSignedWebhookHeaders(failedWebhookPayload) },
+      data: failedWebhookPayload,
+    });
+    assert.equal(failedWh.status(), 200, await failedWh.text());
+    await assertZeroDunningCases('after Cycle 4 payment.failed webhook through composeWebhook');
+    assert.equal(taxLifecycle.stats().commits, 2, 'failed renewals must never commit tax');
+
+    const retryRunAfterWebhookFail = await runScheduledRenewal(runtimeUrl, usConfig, {
+      paymentAdapter,
+      paymentRailMode: 'test',
+      taxLifecycle,
+      capture: mailboxCapture,
+      publicOrigin: usBaseUrl,
+      now: () => futureAfter48h,
+    });
+    const webhookFailRetries = (retryRunAfterWebhookFail as { retries?: unknown[] }).retries ?? [];
+    assert.equal(webhookFailRetries.length, 0, `nativeRetryDriver must skip net_fixed obligations after webhook failure, got ${JSON.stringify(webhookFailRetries)}`);
+    await assertZeroDunningCases('after +48h retry sweep following Cycle 4 payment.failed webhook');
 
     // --- 5. Buyer clicks 1-click online cancel (CX-1) from the renewal receipt link -> cancelled + email ---
     await page.goto(`${usBaseUrl}${cancelLinkPattern}`);

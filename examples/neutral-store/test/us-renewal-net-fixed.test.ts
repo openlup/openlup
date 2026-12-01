@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import {
   RENEWAL_TAX_DEFERRAL_CAP_MS,
   createNativeRenewalCodec,
+  createNativeRetryDriver,
   isRenewalTaxDeferralCapExceeded,
   isRenewalTaxQuoteExpired,
   runOneAutomaticSubscriptionRenewal,
@@ -522,4 +523,119 @@ test('per-charge renewal receipt renders subtotal, shipping, dynamic sales tax, 
   assert.match(formatted.body, /\$47\.19/);
   assert.match(formatted.body, /2100-01-01T12:00:00\.000000Z/);
   assert.match(formatted.body, new RegExp(`${routes.account[primaryLocale].replace('/', '\\/')}\\?sub=${subscriptionId}#subscriptions`));
+});
+
+test('isRenewalTaxDeferralCapExceeded fails closed on NaN, non-finite inputs, and invalid timestamps', () => {
+  const scheduled = Date.parse('2099-12-01T12:00:00.000Z');
+  assert.equal(isRenewalTaxDeferralCapExceeded(Number.NaN, '2099-12-01T12:00:00.000Z'), true);
+  assert.equal(isRenewalTaxDeferralCapExceeded(Number.POSITIVE_INFINITY, '2099-12-01T12:00:00.000Z'), true);
+  assert.equal(isRenewalTaxDeferralCapExceeded(scheduled, 'not-a-timestamp'), true);
+  assert.equal(isRenewalTaxDeferralCapExceeded(scheduled, '2099-12-01T12:00:00.000Z', Number.NaN), true);
+  assert.equal(isRenewalTaxDeferralCapExceeded(scheduled, '2099-12-01T12:00:00.000Z', Number.POSITIVE_INFINITY), true);
+});
+
+test('codec.withTax rejects taxAmountMinor > 2_147_483_647 and clears prior taxCalculationId when omitted', () => {
+  const codec = createNativeRenewalCodec();
+  const base = makeBaseNetFixedSnapshot('2099-12-01T12:00:00.000Z');
+
+  assert.throws(() => {
+    codec.withTax!(base, {
+      taxAmountMinor: 2_147_483_648,
+      taxCalculationRef: 'taxcalc_overflow',
+      taxCalculationExpiresAt: '2099-12-01T13:00:00.000Z',
+      taxEvidenceDigest: 'd'.repeat(64),
+    });
+  });
+
+  const firstCalcId = randomUUID();
+  const withCalcId = codec.withTax!(base, {
+    taxAmountMinor: 319,
+    taxCalculationId: firstCalcId,
+    taxCalculationRef: 'taxcalc_with_id',
+    taxCalculationExpiresAt: '2099-12-01T13:00:00.000Z',
+    taxEvidenceDigest: 'e'.repeat(64),
+  });
+  assert.equal(withCalcId.pricingSnapshot.taxCalculationId, firstCalcId);
+  assert.equal(codec.encode(withCalcId).taxCalculationId, firstCalcId);
+
+  const withoutCalcId = codec.withTax!(withCalcId, {
+    taxAmountMinor: 350,
+    taxCalculationRef: 'taxcalc_without_id',
+    taxCalculationExpiresAt: '2099-12-01T13:30:00.000Z',
+    taxEvidenceDigest: 'f'.repeat(64),
+  });
+  assert.equal(withoutCalcId.pricingSnapshot.taxCalculationId, undefined);
+  assert.equal(withoutCalcId.pricingSnapshot.taxAmountMinor, 350);
+  assert.equal(withoutCalcId.pricingSnapshot.totalAmountMinor, 4750);
+  const encoded = codec.encode(withoutCalcId);
+  assert.equal(Object.hasOwn(encoded, 'taxCalculationId'), false);
+  assert.deepEqual(codec.decode(encoded), withoutCalcId);
+});
+
+test('createNativeRetryDriver filters out and skips net_fixed retry rows without executing or propagating dunning', async () => {
+  const codec = createNativeRenewalCodec();
+  const base = makeBaseNetFixedSnapshot('2099-12-01T12:00:00.000Z');
+  const taxed = codec.withTax!(base, {
+    taxAmountMinor: 319,
+    taxCalculationId: randomUUID(),
+    taxCalculationRef: 'taxcalc_retry_skip',
+    taxCalculationExpiresAt: '2099-12-01T13:00:00.000Z',
+    taxEvidenceDigest: 'a'.repeat(64),
+  });
+  const encodedSnapshot = codec.encode(taxed);
+  let seenSql = '';
+  let txCalls = 0;
+  let executeCalls = 0;
+  let readOutcomeCalls = 0;
+
+  const driver = createNativeRetryDriver({
+    executor: {
+      async query(sql) {
+        seenSql = sql;
+        // Even if a net_fixed row were returned from storage, the driver's decode guard must skip it.
+        return {
+          rows: [{
+            renewal_operation_id: randomUUID(),
+            cycle_snapshot: encodedSnapshot,
+            failure_propagation_pending: true,
+            failure_key: 'evt_fail_1',
+            failure_input: { attemptSequence: 1 },
+          }],
+        };
+      },
+    },
+    withTransaction: async () => {
+      txCalls += 1;
+      throw new Error('must not propagate failure or open dunning for net_fixed');
+    },
+    decode: codec.decode,
+    readFrozenMandate: async () => {
+      throw new Error('must not read mandate for net_fixed retry');
+    },
+    retryInput: () => {
+      throw new Error('must not construct retry input for net_fixed');
+    },
+    validateInput: () => {},
+    payments: {
+      execute: async () => {
+        executeCalls += 1;
+        throw new Error('must not execute retry for net_fixed');
+      },
+      readOutcome: async () => {
+        readOutcomeCalls += 1;
+        throw new Error('must not read outcome for net_fixed retry');
+      },
+    },
+    failureTemplate: 'dunning-template',
+    recoveredTemplate: 'recovered-template',
+    recoveryPath: '/account',
+    classifyFailure: () => 'insufficient_funds',
+  });
+
+  const results = await driver.run('2099-12-03T12:00:00.000Z', 10);
+  assert.deepEqual(results, []);
+  assert.match(seenSql, /pricingMode','gross_fixed'\)<>'net_fixed'/);
+  assert.equal(txCalls, 0);
+  assert.equal(executeCalls, 0);
+  assert.equal(readOutcomeCalls, 0);
 });

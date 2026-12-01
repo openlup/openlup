@@ -22,7 +22,7 @@ import { assertRenewalConfig } from '../shared/renewal-config.ts';
 import { composeSizedPaidEmailNote } from './editor-mail.ts';
 import { createPaidMailArtifacts, paidMailKey } from './paid-mail-artifact.ts';
 import { createPrivateCapture, type PrivateCapture } from './private-capture.ts';
-import { resolveSubscriptionDestinationForTax } from './us-exclusive-tax.ts';
+import { resolveOrderDestinationSubdivision } from './us-exclusive-tax.ts';
 
 export interface RenewalReceiptFormatInput {
   locale: Locale;
@@ -196,7 +196,7 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
           const shippingMinor = amount(renewalOrder!.shipping_minor ?? 0);
           const currencyCode = text(renewalOrder!.currency_code) ?? config.market.currency;
           const shippingLabel = shippingMinor > 0 ? formatCurrencyMinor(shippingMinor, { currency: currencyCode, locale }) : null;
-          const dest = await resolveSubscriptionDestinationForTax(executor, subscriptionId).catch(() => null);
+          const subdivisionCode = await resolveOrderDestinationSubdivision(executor, orderUuid, subscriptionId).catch(() => null);
           const formatted = formatRenewalReceiptEmail({
             locale,
             orderId: send.orderId,
@@ -207,7 +207,7 @@ export function createPaidMailHost(input: { executor: SqlExecutor; config: Store
             discountLabel: send.totals?.discountLabel ?? null,
             shippingLabel,
             taxLabel: send.totals?.taxLabel ?? null,
-            subdivisionCode: dest?.subdivisionCode ?? null,
+            subdivisionCode,
             totalLabel: send.totals?.totalLabel ?? formatCurrencyMinor(0, { currency: currencyCode, locale }),
             nextCycleAt: text(renewalOrder!.next_cycle_at),
             publicOrigin,

@@ -14,7 +14,7 @@ export function isRenewalTaxDeferralCapExceeded(
   capMs = RENEWAL_TAX_DEFERRAL_CAP_MS,
 ): boolean {
   const nowMs = Date.parse(occurredAt);
-  return !Number.isFinite(nowMs) || nowMs - scheduledInstant > capMs;
+  return !Number.isFinite(scheduledInstant) || !Number.isFinite(nowMs) || !Number.isFinite(capMs) || nowMs - scheduledInstant > capMs;
 }
 export type AutomaticRenewalRunStatus = "succeeded" | "refused" | "deferred" | "awaiting_provider" | "error" | "lease_active" | "terminal_replay";
 export interface AutomaticRenewalRunResult {
@@ -52,80 +52,100 @@ export async function runOneAutomaticSubscriptionRenewal(deps: AutomaticRenewalR
   const identityKey = deps.policy.identityKey(due);
   let snapshot = await deps.store.buildCycleSnapshots(schedule);
   if (snapshot.pricingSnapshot.pricingMode === "net_fixed" && snapshot.pricingSnapshot.taxAmountMinor === undefined) {
-    const preDelivery = await deps.store.admitDeliveryAlignment({ ...schedule, occurredAt });
-    if (!preDelivery.allowed) {
-      return {
-        subscriptionId: due.subscriptionId,
-        identityKey,
-        operationId: "",
-        status: preDelivery.deferred ? "deferred" : "refused",
-        replayed: false,
-        reason: preDelivery.reason,
-        ...(preDelivery.deferred && preDelivery.caseRef ? { caseRef: preDelivery.caseRef } : {}),
-      };
+    const existing = await deps.store.readRenewal(identityKey);
+    if (existing && (existing.state === "succeeded" || existing.state === "refused")) {
+      return automaticRenewalResult(existing, "terminal_replay", existing.terminalReason);
     }
-    if (!deps.dynamicTax || !deps.withTax) {
-      return {
-        subscriptionId: due.subscriptionId,
-        identityKey,
-        operationId: "",
-        status: "refused",
-        replayed: false,
-        reason: "tax_calculation_unavailable",
-      };
-    }
-    let taxOutcome: RenewalDynamicTaxResult;
-    try {
-      taxOutcome = await deps.dynamicTax.quote({ snapshot, evaluationKey: identityKey, occurredAt });
-    } catch {
-      taxOutcome = { kind: "unavailable", reason: "tax_calculation_unavailable" };
-    }
-    if (taxOutcome.kind === "unavailable") {
-      if (isRenewalTaxDeferralCapExceeded(schedule.scheduledInstant, occurredAt)) {
+    const existingPricing = existing?.cycleSnapshot.pricingSnapshot;
+    if (existing && deps.withTax
+      && existingPricing?.pricingMode === "net_fixed"
+      && existingPricing.taxAmountMinor !== undefined
+      && existingPricing.taxCalculationRef
+      && existingPricing.taxCalculationExpiresAt
+      && existingPricing.taxEvidenceDigest) {
+      snapshot = deps.withTax(snapshot, {
+        taxAmountMinor: existingPricing.taxAmountMinor,
+        ...(existingPricing.taxCalculationId !== undefined ? { taxCalculationId: existingPricing.taxCalculationId } : {}),
+        taxCalculationRef: existingPricing.taxCalculationRef,
+        taxCalculationExpiresAt: existingPricing.taxCalculationExpiresAt,
+        taxEvidenceDigest: existingPricing.taxEvidenceDigest,
+      });
+    } else {
+      const preDelivery = await deps.store.admitDeliveryAlignment({ ...schedule, occurredAt });
+      if (!preDelivery.allowed) {
+        return {
+          subscriptionId: due.subscriptionId,
+          identityKey,
+          operationId: "",
+          status: preDelivery.deferred ? "deferred" : "refused",
+          replayed: false,
+          reason: preDelivery.reason,
+          ...(preDelivery.deferred && preDelivery.caseRef ? { caseRef: preDelivery.caseRef } : {}),
+        };
+      }
+      if (!deps.dynamicTax || !deps.withTax) {
         return {
           subscriptionId: due.subscriptionId,
           identityKey,
           operationId: "",
           status: "refused",
           replayed: false,
-          reason: "tax_deferral_cap_exceeded",
+          reason: "tax_calculation_unavailable",
         };
       }
-      return {
-        subscriptionId: due.subscriptionId,
-        identityKey,
-        operationId: "",
-        status: "deferred",
-        replayed: false,
-        reason: taxOutcome.reason || "tax_calculation_unavailable",
-      };
-    }
-    if (isRenewalTaxQuoteExpired(taxOutcome.tax.taxCalculationExpiresAt, occurredAt)) {
-      if (isRenewalTaxDeferralCapExceeded(schedule.scheduledInstant, occurredAt)) {
+      let taxOutcome: RenewalDynamicTaxResult;
+      try {
+        taxOutcome = await deps.dynamicTax.quote({ snapshot, evaluationKey: identityKey, occurredAt });
+      } catch {
+        taxOutcome = { kind: "unavailable", reason: "tax_calculation_unavailable" };
+      }
+      if (taxOutcome.kind === "unavailable") {
+        if (isRenewalTaxDeferralCapExceeded(schedule.scheduledInstant, occurredAt)) {
+          return {
+            subscriptionId: due.subscriptionId,
+            identityKey,
+            operationId: "",
+            status: "refused",
+            replayed: false,
+            reason: "tax_deferral_cap_exceeded",
+          };
+        }
         return {
           subscriptionId: due.subscriptionId,
           identityKey,
           operationId: "",
-          status: "refused",
+          status: "deferred",
           replayed: false,
-          reason: "tax_deferral_cap_exceeded",
+          reason: taxOutcome.reason || "tax_calculation_unavailable",
         };
       }
-      return {
-        subscriptionId: due.subscriptionId,
-        identityKey,
-        operationId: "",
-        status: "deferred",
-        replayed: false,
-        reason: "tax_calculation_expired",
-      };
+      if (isRenewalTaxQuoteExpired(taxOutcome.tax.taxCalculationExpiresAt, occurredAt)) {
+        if (isRenewalTaxDeferralCapExceeded(schedule.scheduledInstant, occurredAt)) {
+          return {
+            subscriptionId: due.subscriptionId,
+            identityKey,
+            operationId: "",
+            status: "refused",
+            replayed: false,
+            reason: "tax_deferral_cap_exceeded",
+          };
+        }
+        return {
+          subscriptionId: due.subscriptionId,
+          identityKey,
+          operationId: "",
+          status: "deferred",
+          replayed: false,
+          reason: "tax_calculation_expired",
+        };
+      }
+      snapshot = deps.withTax(snapshot, taxOutcome.tax);
     }
-    snapshot = deps.withTax(snapshot, taxOutcome.tax);
   }
   const claim = await deps.store.claimDue({ snapshot, workerId: deps.workerId, now: occurredAt });
   if (claim.state === "succeeded" || claim.state === "refused") return automaticRenewalResult(claim, "terminal_replay", claim.terminalReason);
   if (!claim.acquired) return automaticRenewalResult(claim, "lease_active", claim.reason);
-  const rail = deps.paymentRails.resolve(snapshot.settlementChannelKey);
+  const rail = deps.paymentRails.resolve(claim.cycleSnapshot.settlementChannelKey);
   if (!rail) return refuseRenewalBeforePayment({ store: deps.store, operation: claim, reason: "settlement_channel_not_configured", occurredAt });
   if (claim.state === "attempt_prepared") return resumePreparedAttempt(deps, claim, rail, occurredAt);
   if (claim.cycleSnapshot.pricingSnapshot.pricingMode === "net_fixed") {
@@ -138,7 +158,7 @@ export async function runOneAutomaticSubscriptionRenewal(deps: AutomaticRenewalR
     }
   }
   const mandate = await deps.store.readMandateEvidence(schedule);
-  if (!mandate.authorized || mandate.authorizationRef !== snapshot.authorizationRef) return refuseRenewalBeforePayment({ store: deps.store, operation: claim, reason: "authorization_evidence_mismatch", occurredAt });
+  if (!mandate.authorized || mandate.authorizationRef !== claim.cycleSnapshot.authorizationRef) return refuseRenewalBeforePayment({ store: deps.store, operation: claim, reason: "authorization_evidence_mismatch", occurredAt });
   const delivery = await deps.store.admitDeliveryAlignment({ ...schedule, occurredAt });
   if (!delivery.allowed) {
     if (delivery.deferred) return { ...automaticRenewalResult(claim, "deferred", delivery.reason), ...(delivery.caseRef ? { caseRef: delivery.caseRef } : {}) };

@@ -86,6 +86,7 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
       LEFT JOIN public.subscription_retry_receipts prep ON prep.obligation_id=o.id
         AND prep.kind='prepare' AND prep.attempt_sequence=o.attempt_sequence
       WHERE o.state<>'recovered' AND (o.renewal_quarantined_until IS NULL OR o.renewal_quarantined_until<=$1::timestamptz)
+        AND COALESCE(op.cycle_snapshot->'pricingSnapshot'->>'pricingMode','gross_fixed')<>'net_fixed'
         AND (o.state='prepared' OR o.next_retry_at<=$1::timestamptz
         OR c.id IS NULL OR c.retry_attempt<(latest.result->>'retry_attempt')::integer)
       ORDER BY o.next_retry_at NULLS FIRST,o.id LIMIT $2::integer`, [now, limit])).rows;
@@ -93,12 +94,14 @@ export function createNativeRetryDriver(options: NativeRetryDriverOptions) {
     for (const raw of rows) {
       const operationId = String(raw.renewal_operation_id);
       try {
+        const preDecoded = options.decode(raw.cycle_snapshot as Record<string, unknown>);
+        if (preDecoded.pricingSnapshot.pricingMode === "net_fixed") continue;
         if (raw.failure_propagation_pending !== false && raw.failure_key && raw.failure_input) {
           await propagateFailure(operationId, String(raw.failure_key), raw.failure_input as NativeRetryFailure);
         }
         const row = await store.read(operationId);
         if (!row || row.state === "recovered") continue;
-        const snapshot = options.decode(raw.cycle_snapshot as Record<string, unknown>);
+        const snapshot = preDecoded;
         if (snapshot.cycle.status !== "correlated" || snapshot.cycle.logicalCycleNumber !== row.logicalCycleNumber
           || snapshot.cycle.nativeRenewalCounter !== row.nativeRenewalCounter) throw new Error("subscription_renewal_cycle_correlation_required");
         let prepared: NativeRetryPreparation;

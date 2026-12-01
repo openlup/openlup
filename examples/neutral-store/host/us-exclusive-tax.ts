@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
 import {
@@ -1338,18 +1338,17 @@ export async function resolveSubscriptionDestinationForTax(
   const addr = doc.address;
   if (!destinationId || !addr || typeof addr !== 'object') return null;
 
-  const subEvents = (await db.query(
-    `SELECT payload->>'futureDestinationId' AS future_destination_id,
-            payload->>'subdivisionCode' AS subdivision_code
+  const matchedEvent = (await db.query(
+    `SELECT payload->>'subdivisionCode' AS subdivision_code
        FROM public.subscription_events
       WHERE subscription_id = $1::uuid
         AND event_type = 'subscription.destination_subdivision_updated'
+        AND payload->>'futureDestinationId' = $2
       ORDER BY occurred_at DESC, id DESC
-      LIMIT 10`,
-    [subscriptionId],
-  )).rows;
+      LIMIT 1`,
+    [subscriptionId, destinationId],
+  )).rows[0];
   let subdivisionCode: string | null = null;
-  const matchedEvent = subEvents.find(row => String(row.future_destination_id ?? '') === destinationId);
   if (matchedEvent && typeof matchedEvent.subdivision_code === 'string' && matchedEvent.subdivision_code.trim()) {
     subdivisionCode = matchedEvent.subdivision_code.trim().toUpperCase();
   }
@@ -1359,9 +1358,11 @@ export async function resolveSubscriptionDestinationForTax(
          FROM public.subscription_activations a
          JOIN public.commerce_orders o ON o.id = a.order_id
         WHERE a.subscription_id = $1::uuid
-        ORDER BY a.created_at DESC
+          AND a.state = 'active'
+          AND public.commerce_read_destination('order', a.order_id)->>'destinationId' = $2
+        ORDER BY a.activated_at DESC NULLS LAST, a.declared_at DESC
         LIMIT 1`,
-      [subscriptionId],
+      [subscriptionId, destinationId],
     )).rows[0];
     if (typeof initialRow?.subdivision_code === 'string' && initialRow.subdivision_code.trim()) {
       subdivisionCode = initialRow.subdivision_code.trim().toUpperCase();
@@ -1386,6 +1387,60 @@ export async function resolveSubscriptionDestinationForTax(
   };
 }
 
+/** Resolve the frozen subdivisionCode for a renewal order's destination without locking the mutable subscription row. */
+export async function resolveOrderDestinationSubdivision(
+  db: NativeCheckoutQuery,
+  orderId: string,
+  subscriptionId: string,
+): Promise<string | null> {
+  const destRow = (await db.query(
+    "SELECT public.commerce_read_destination('order', $1::uuid) AS destination",
+    [orderId],
+  )).rows[0];
+  const dest = destRow?.destination;
+  if (!dest || typeof dest !== 'object' || Array.isArray(dest)) return null;
+  const doc = dest as { destinationId?: unknown; address?: Record<string, unknown> };
+  const destinationId = typeof doc.destinationId === 'string' ? doc.destinationId : null;
+  const addr = doc.address;
+  if (!destinationId || !addr || typeof addr !== 'object') return null;
+
+  const matchedEvent = (await db.query(
+    `SELECT payload->>'subdivisionCode' AS subdivision_code
+       FROM public.subscription_events
+      WHERE subscription_id = $1::uuid
+        AND event_type = 'subscription.destination_subdivision_updated'
+        AND payload->>'futureDestinationId' = $2
+      ORDER BY occurred_at DESC, id DESC
+      LIMIT 1`,
+    [subscriptionId, destinationId],
+  )).rows[0];
+  let subdivisionCode: string | null = null;
+  if (matchedEvent && typeof matchedEvent.subdivision_code === 'string' && matchedEvent.subdivision_code.trim()) {
+    subdivisionCode = matchedEvent.subdivision_code.trim().toUpperCase();
+  }
+  if (!subdivisionCode) {
+    const initialRow = (await db.query(
+      `SELECT o.metadata#>>'{quoteSnapshot,quote,context,subdivisionCode}' AS subdivision_code
+         FROM public.subscription_activations a
+         JOIN public.commerce_orders o ON o.id = a.order_id
+        WHERE a.subscription_id = $1::uuid
+          AND a.state = 'active'
+          AND public.commerce_read_destination('order', a.order_id)->>'destinationId' = $2
+        ORDER BY a.activated_at DESC NULLS LAST, a.declared_at DESC
+        LIMIT 1`,
+      [subscriptionId, destinationId],
+    )).rows[0];
+    if (typeof initialRow?.subdivision_code === 'string' && initialRow.subdivision_code.trim()) {
+      subdivisionCode = initialRow.subdivision_code.trim().toUpperCase();
+    }
+  }
+  if (!subdivisionCode) return null;
+  const countryCode = typeof addr.country === 'string' ? addr.country.trim().toUpperCase() : 'US';
+  const subCheck = validateSubdivisionCode(countryCode, subdivisionCode);
+  if (!subCheck.ok || !subCheck.value) return null;
+  return normalizeUsSubdivision(subCheck.value).state;
+}
+
 /** Compose a dynamic tax port for US net_fixed subscription renewals using agreed locked unit prices and current destination. */
 export function createUsRenewalDynamicTaxPort(input: {
   pool: Pool;
@@ -1400,7 +1455,7 @@ export function createUsRenewalDynamicTaxPort(input: {
   if (!cfg) throw new Error('starter_exclusive_tax_config_required');
 
   return {
-    async quote({ snapshot, evaluationKey }): Promise<RenewalDynamicTaxResult> {
+    async quote({ snapshot, evaluationKey, occurredAt }): Promise<RenewalDynamicTaxResult> {
       try {
         const destination = await resolveSubscriptionDestinationForTax(pool, snapshot.subscriptionId);
         if (!destination) {
@@ -1416,7 +1471,21 @@ export function createUsRenewalDynamicTaxPort(input: {
           ? { clientId: snapshot.clientId, principalRef: clientRow.principal_id }
           : await ensureGuestQuoteOwner(pool, cfg.installationRef);
 
-        const scopeRef = deterministicUuid('starter-renewal-tax-scope', `${cfg.installationRef}:${evaluationKey}`);
+        const occurredMs = typeof occurredAt === 'string' ? Date.parse(occurredAt) : Number.NaN;
+        const baseNowMs = Number.isFinite(occurredMs) ? occurredMs : (input.now ? input.now().getTime() : Date.now());
+        const nowMs = Math.floor(baseNowMs / 1000) * 1000;
+        const taxDate = new Date(nowMs).toISOString();
+        const quoteCutoff = new Date(nowMs + 20 * 60_000).toISOString();
+        // Per-attempt quote key prevents a transient tax unavailability seal from permanently poisoning retries within the 72h deferral window.
+        const attemptKey = sha256({
+          evaluationKey,
+          destinationId: destination.destinationId,
+          state,
+          taxDate,
+          attemptNonce: randomUUID(),
+        }).slice(0, 48);
+
+        const scopeRef = deterministicUuid('starter-renewal-tax-scope', `${cfg.installationRef}:${attemptKey}`);
         const owner: QuoteOwnerContext = {
           installationRef: cfg.installationRef,
           clientId: ownerIds.clientId,
@@ -1443,9 +1512,6 @@ export function createUsRenewalDynamicTaxPort(input: {
         )).rows[0];
         const priceListId = priceListRow?.price_list_id ?? deterministicUuid('starter-renewal-price-list', snapshot.subscriptionId);
 
-        const nowMs = Math.floor((input.now ? input.now().getTime() : Date.now()) / 1000) * 1000;
-        const taxDate = new Date(nowMs).toISOString();
-        const quoteCutoff = new Date(nowMs + 20 * 60_000).toISOString();
         const shippingMinor = snapshot.pricingSnapshot.shippingAmountMinor;
         const deliverySelectionRef = `starter-delivery:${cfg.carrierRef}:${cfg.serviceRef}`;
         const priceContextDigest = sha256({
@@ -1620,7 +1686,7 @@ export function createUsRenewalDynamicTaxPort(input: {
 
         const port = createDbBackedCommerceQuotePortV2(deps);
         const v2Request: CommerceQuoteV2Request = {
-          key: evaluationKey,
+          key: attemptKey,
           purpose: 'final',
           mode: 'subscription',
           cadence: { schemaVersion: 1, kind: 'fixed_days', days: snapshot.templateSnapshot.cadenceDays },
@@ -1633,7 +1699,7 @@ export function createUsRenewalDynamicTaxPort(input: {
           return { kind: 'unavailable', reason: outcome.code || 'tax_calculation_unavailable' };
         }
         const calculationId = outcome.quote.taxEvidence.calculationId;
-        taxLifecycle.linkCalculationId(calculationId, evaluationKey);
+        taxLifecycle.linkCalculationId(calculationId, attemptKey);
         const accepted = taxLifecycle.getAcceptedByCalculationId(calculationId)
           ?? taxLifecycle.getAcceptedByEvidenceDigest(outcome.quote.taxEvidence.evidenceDigest);
         if (!accepted) {
