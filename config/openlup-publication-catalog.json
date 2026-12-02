@@ -1994,6 +1994,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/portable-rail-composition.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/private-capture.ts",
       "class": "public-output"
     },
