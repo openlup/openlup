@@ -1,6 +1,6 @@
 # @openlup/platform
 
-Headless subscription commerce platform for Node.js and PostgreSQL — compose checkout, payments, subscriptions, fulfillment, invoicing, promotions, catalog, identity, migrations, and HTTP/BFF dispatch in your own application. Imports never activate services or bind providers; your application owns composition, credentials, routes, and policy.
+The server runtime of OpenLup, open-source subscription-first commerce for physical products. `@openlup/platform` gives your Node.js and PostgreSQL application the services a recurring-order store needs: checkout, subscriptions with renewals and dunning, payments and recovery, fulfilment, invoicing, catalogue, pricing and tax, and customer self-service, plus HTTP/BFF dispatch, scheduled jobs and a packaged PostgreSQL migration catalogue. Imports never activate services or bind providers; your application owns composition, credentials, routes and policy. Part of the stable 1.x line; the maturity table below states each subpath's commitment.
 
 [![Node >=24](https://img.shields.io/badge/node-%3E%3D24-339933)](https://nodejs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6)](https://www.typescriptlang.org)
@@ -14,13 +14,40 @@ Headless subscription commerce platform for Node.js and PostgreSQL — compose c
 [Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.5.0/packages/core/docs/guide/reference/stability.md#public-api) ·
 [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.5.0/packages/platform/AGENTS.md)
 
+## What's new in 1.5.0
+
+- **Opt-in tax-exclusive commerce (experimental):** net (`tax_exclusive`) price lists, tax-exclusive quotes and order drafts with destination tax through a tax port, tax on paid-order emails, a `sales tax` invoice position, and `net_fixed` subscription renewals with dynamic tax. Apply the ordered 1.5.0 native PostgreSQL migrations before enabling them; tax-inclusive stores need no change. `storefrontCapabilities` still reports end-to-end destination tax at checkout as not yet supported.
+- **Mixed VAT rates (opt-in):** tax-inclusive baskets with several VAT rates in one store, with delivery VAT split proportionally. Three order-money, invoice and agreed-quote paths change without opting in, and a mixed-VAT quote refuses an order discount.
+- **Stable storefront contracts:** `./storefront` continuation contracts are stable, and `./lifecycle` adds `storefrontCapabilities`: what a selling store may need and whether this version supports it.
+- **Renewal billing fix:** with the new forward installed, a renewal snapshot proven stale by version evidence is refused (`subscription_renewal_snapshot_stale`) instead of charging a pre-edit amount. First follow [Reconcile stale native renewals](https://github.com/openlup/openlup/blob/openlup-core-v1.5.0/packages/core/docs/guide/upgrade/database-migrations.md#reconcile-stale-native-renewals).
+- **Upgrade commands:** `openlup upgrade impact`, `openlup doctor` and `openlup agents sync` run the installed `@openlup/core` tooling offline.
+- **Hardening:** standalone webhook verify ports for both shipped payment adapters; tighter timeouts, redirect handling and body-size limits on the payment, email, fulfilment and scheduler HTTP clients; batched PostgreSQL queries replace many per-row round trips.
+
+Read [Upgrading to 1.5.0](https://github.com/openlup/openlup/blob/openlup-core-v1.5.0/packages/core/docs/guide/upgrade/v1-5-0.md) before you upgrade.
+
 ## Which `@openlup/*` package do I need?
 
 | Package | Role | Install when you need |
 | --- | --- | --- |
-| [`@openlup/core`](https://www.npmjs.com/package/@openlup/core) | Pure TypeScript kernels & contracts | I/O-free subscription, bundle, pricing, promo, fulfillment, readiness, and outbox contracts (required peer) |
+| [`@openlup/core`](https://www.npmjs.com/package/@openlup/core) | Pure TypeScript kernels & contracts | I/O-free subscription, bundle, pricing, promotion, fulfilment, readiness and outbox contracts (required peer) |
 | [`@openlup/outbox`](https://www.npmjs.com/package/@openlup/outbox) | Transactional PostgreSQL outbox rail | Transactional PostgreSQL event enqueue, at-least-once dispatch, lease-bound schedules, and handler composition |
 | [`@openlup/platform`](https://www.npmjs.com/package/@openlup/platform) | Full Node.js & PostgreSQL commerce runtime | Headless checkout, payments, subscriptions, fulfillment, invoicing, promotions, catalog, identity, migrations, and HTTP/BFF server runtime |
+
+## What your store can compose
+
+| Capability | What your application gets | Main subpaths |
+| --- | --- | --- |
+| Checkout | Server-authoritative quotes, guest checkout, drafts with replay, expiry and recovery links | `./commerce`, `./commerce/server/native-checkout` |
+| Subscriptions & renewals | Activation, cadence, automatic renewal from frozen terms, payment retries and dunning, delivery alignment | `./subscriptions` |
+| Customer self-service | Order and invoice history; pause, skip, resume, cancel; date, item, address and payment-method changes | `./account-support`, `./identity` |
+| Payments | Prepared attempts, verified provider evidence, reconciliation and refund evidence; opt-in provider adapters | `./payments` |
+| Fulfilment | Paid handoff, fenced dispatch, tracking, shipping selection and stock reservations | `./fulfillment`, `./shipping`, `./inventory` |
+| Invoicing | Issue, correction and reversal workers with owned invoice reads; no fiscal provider is claimed | `./invoicing` |
+| Catalogue | Contracts, drafts and governed publication on native PostgreSQL | `./catalog` |
+| Pricing, promotions & tax | Quote engine and promotion eligibility; opt-in mixed VAT rates; experimental, opt-in tax-exclusive pricing and a tax calculation port | `./pricing`, `./promotions`, `./tax` |
+| Storefront contracts | Stable continuation contracts that resume one purchase across reloads and lost responses, plus a test runner | `./storefront`, `./storefront/testing` |
+| Events & jobs | Transactional outbox through [`@openlup/outbox`](https://www.npmjs.com/package/@openlup/outbox), lease-aware scheduled jobs, HTTP and BFF dispatch | `./scheduler`, `./http`, `./bff` |
+| Migrations | The complete PostgreSQL 16+ catalogue with checksums, installable without a source checkout | `./migrations` |
 
 ## Install & Quickstart
 

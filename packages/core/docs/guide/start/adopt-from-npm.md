@@ -24,7 +24,7 @@ declarations and shipped source when checking an option or port. The [upgrade pr
 owns package, database and application-file upgrades.
 
 Installing packages requires no OpenLup clone. For a starter application, start
-from the 1.1.0 demo store (`openlup/demo-store` on GitHub) or from your
+from the demo store (`openlup/demo-store` on GitHub) or from your
 release's starter carrier. A carrier is the directory
 `examples/neutral-store/release-inputs/openlup-core-v<version>/` on the
 default branch of `openlup/openlup`. Release 0.43.0 and every release from

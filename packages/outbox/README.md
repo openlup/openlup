@@ -1,6 +1,6 @@
 # @openlup/outbox
 
-Transactional PostgreSQL outbox rail providing atomic event enqueue, at-least-once dispatch, lease-bound scheduled jobs, and typed handler registry composition. Your application owns database transactions, credentials, drivers, and handler idempotency.
+The durable event rail of OpenLup, open-source subscription-first commerce for physical products. `@openlup/outbox` lets your Node.js application enqueue an event in the same PostgreSQL transaction as the change that caused it, then dispatch it at least once to typed handlers, with retry, snooze, discard, pruning and lease-bound scheduled jobs. Use it with `@openlup/core` alone or underneath `@openlup/platform`. Your application owns database transactions, credentials, drivers and handler idempotency.
 
 [![Node >=24](https://img.shields.io/badge/node-%3E%3D24-339933)](https://nodejs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6)](https://www.typescriptlang.org)
@@ -13,11 +13,20 @@ Transactional PostgreSQL outbox rail providing atomic event enqueue, at-least-on
 [Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.5.0/packages/core/docs/guide/reference/stability.md#public-api) ·
 [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.5.0/packages/outbox/AGENTS.md)
 
+## What's new in 1.5.0
+
+- **No API, runtime or schema change:** `@openlup/outbox` 1.5.0 ships the 1.4.0 code and SQL as part of the matching 1.5.0 package set. Upgrade it together with `@openlup/core` and `@openlup/platform`.
+- **Upgrade checks:** `@openlup/core` 1.5.0 adds `openlup-context impact` and `doctor`; `doctor` confirms that every installed `@openlup/*` package is on one exact version.
+- **Search:** `openlup-context search "outbox PostgreSQL enqueue transaction"` now ranks this package's guide and documentation above comment prose in unrelated declarations.
+- **Coming from 1.3.x?** 1.4.0 added `composeIndependentHandlers` (separate durable receipts per destination for one event) and `sql/0002_outbox_active_partial_indexes.sql`, which you apply after `sql/0001_outbox.sql`.
+
+Read [Upgrading to 1.5.0](https://github.com/openlup/openlup/blob/openlup-core-v1.5.0/packages/core/docs/guide/upgrade/v1-5-0.md) before you upgrade.
+
 ## Which `@openlup/*` package do I need?
 
 | Package | Role | Install when you need |
 | --- | --- | --- |
-| [`@openlup/core`](https://www.npmjs.com/package/@openlup/core) | Pure TypeScript kernels & contracts | I/O-free subscription, bundle, pricing, promo, fulfillment, readiness, and outbox contracts (required peer) |
+| [`@openlup/core`](https://www.npmjs.com/package/@openlup/core) | Pure TypeScript kernels & contracts | I/O-free subscription, bundle, pricing, promotion, fulfilment, readiness and outbox contracts (required peer) |
 | [`@openlup/outbox`](https://www.npmjs.com/package/@openlup/outbox) | Transactional PostgreSQL outbox rail | Transactional PostgreSQL event enqueue, at-least-once dispatch, lease-bound schedules, and handler composition |
 | [`@openlup/platform`](https://www.npmjs.com/package/@openlup/platform) | Full Node.js & PostgreSQL commerce runtime | Headless checkout, payments, subscriptions, fulfillment, invoicing, promotions, catalog, identity, migrations, and HTTP/BFF server runtime |
 

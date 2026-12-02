@@ -8,7 +8,7 @@ change reaches its structure or workflow.
 
 ## Prepare the application
 
-Start from the 1.1.0 demo store (`openlup/demo-store` on GitHub) or from your
+Start from the demo store (`openlup/demo-store` on GitHub) or from your
 release's starter carrier,
 `examples/neutral-store/release-inputs/openlup-core-v<version>/` on the default
 branch. Every release from 1.1.0 has a carrier. Extract from it only once it

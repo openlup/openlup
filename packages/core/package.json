@@ -1,22 +1,26 @@
 {
   "name": "@openlup/core",
   "version": "1.5.0",
-  "description": "Headless TypeScript contracts and pure engines for subscription, bundle, pricing, and fulfillment commerce.",
+  "description": "Pure TypeScript contracts and engines for subscription-first commerce of physical products: renewals, dunning schedules, bundles, pricing and fulfilment.",
   "keywords": [
     "openlup",
-    "ecommerce",
-    "headless-commerce",
-    "subscription",
     "subscription-commerce",
+    "subscriptions",
+    "recurring-billing",
+    "dunning",
+    "renewals",
+    "headless-commerce",
+    "ecommerce",
     "d2c",
     "bundles",
     "pricing",
     "promotions",
-    "checkout",
     "payments",
     "fulfillment",
-    "commerce",
-    "typescript"
+    "postgresql",
+    "typescript",
+    "nodejs",
+    "mcp"
   ],
   "homepage": "https://openlup.com",
   "bugs": {

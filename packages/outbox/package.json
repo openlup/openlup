@@ -2,19 +2,21 @@
   "name": "@openlup/outbox",
   "version": "1.5.0",
   "private": false,
-  "description": "Transactional PostgreSQL outbox rail with at-least-once dispatch, lease-bound schedules, and registry composition.",
+  "description": "Transactional PostgreSQL outbox for Node.js: enqueue events with your writes, dispatch them at least once, and run lease-bound scheduled jobs.",
   "keywords": [
     "openlup",
     "outbox",
     "transactional-outbox",
     "postgresql",
-    "ecommerce",
-    "headless-commerce",
-    "job-queue",
-    "scheduler",
+    "nodejs",
+    "typescript",
     "event-driven",
     "at-least-once",
-    "typescript"
+    "job-queue",
+    "scheduler",
+    "ecommerce",
+    "headless-commerce",
+    "subscription-commerce"
   ],
   "homepage": "https://openlup.com",
   "bugs": {
