@@ -6,7 +6,7 @@ import {
   type PaymentWebhookControlPort,
 } from '@openlup/platform/payments';
 import type { TaxCommitRequestV1, TaxReverseRequestV1 } from '@openlup/platform/tax/contracts';
-import type { CommittedUsTaxOriginal, CommittedUsTaxUnit, UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
+import type { CommittedUsTaxOriginal, CommittedUsTaxUnit, PersistedTaxPostingSnapshot, UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { isRecord } from '../shared/offer.ts';
 
 export interface TaxTransactionRecord {
@@ -78,6 +78,109 @@ function readTaxEvidenceDigest(order: OrderTaxRow): string | null {
     : null;
 }
 
+function nonEmptyText(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function nonNegativeMinor(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function parsePersistedTaxPostingSnapshot(raw: unknown): PersistedTaxPostingSnapshot | null {
+  if (!isRecord(raw) || !isRecord(raw.scope)) return null;
+  const { scope } = raw;
+  if (
+    !nonEmptyText(scope.adapter)
+    || !nonEmptyText(scope.adapterVersion)
+    || !nonEmptyText(scope.accountRef)
+    || (scope.mode !== 'test' && scope.mode !== 'live')
+    || !nonEmptyText(raw.calculationRef)
+    || !nonEmptyText(raw.evidenceDigest)
+    || !nonEmptyText(raw.taxDate)
+    || !nonEmptyText(raw.calculatedAt)
+    || !nonEmptyText(raw.expiresAt)
+    || !nonEmptyText(raw.currency)
+    || !nonNegativeMinor(raw.payableMinor)
+    || typeof raw.reportable !== 'boolean'
+    || !Array.isArray(raw.lines)
+  ) {
+    return null;
+  }
+  const lines: Array<{
+    lineKey: string;
+    originalPositionRef: string;
+    taxClass: string;
+    netMinor: number;
+    taxMinor: number;
+  }> = [];
+  for (const item of raw.lines) {
+    if (
+      !isRecord(item)
+      || !nonEmptyText(item.lineKey)
+      || !nonEmptyText(item.originalPositionRef)
+      || !nonEmptyText(item.taxClass)
+      || !nonNegativeMinor(item.netMinor)
+      || !nonNegativeMinor(item.taxMinor)
+    ) {
+      return null;
+    }
+    lines.push({
+      lineKey: item.lineKey,
+      originalPositionRef: item.originalPositionRef,
+      taxClass: item.taxClass,
+      netMinor: item.netMinor,
+      taxMinor: item.taxMinor,
+    });
+  }
+  let shipping: PersistedTaxPostingSnapshot['shipping'] = null;
+  if (raw.shipping !== null && raw.shipping !== undefined) {
+    if (
+      !isRecord(raw.shipping)
+      || !nonEmptyText(raw.shipping.originalPositionRef)
+      || !nonEmptyText(raw.shipping.taxClass)
+      || !nonNegativeMinor(raw.shipping.netMinor)
+      || !nonNegativeMinor(raw.shipping.taxMinor)
+    ) {
+      return null;
+    }
+    shipping = {
+      originalPositionRef: raw.shipping.originalPositionRef,
+      taxClass: raw.shipping.taxClass,
+      netMinor: raw.shipping.netMinor,
+      taxMinor: raw.shipping.taxMinor,
+    };
+  }
+  return {
+    scope: {
+      adapter: scope.adapter,
+      adapterVersion: scope.adapterVersion,
+      accountRef: scope.accountRef,
+      mode: scope.mode,
+    },
+    calculationRef: raw.calculationRef,
+    evidenceDigest: raw.evidenceDigest,
+    taxDate: raw.taxDate,
+    calculatedAt: raw.calculatedAt,
+    expiresAt: raw.expiresAt,
+    currency: raw.currency,
+    payableMinor: raw.payableMinor,
+    reportable: raw.reportable,
+    lines,
+    shipping,
+  };
+}
+
+export function readPersistedTaxPostingSnapshot(order: OrderTaxRow): PersistedTaxPostingSnapshot | null {
+  const quoteSnapshot = isRecord(order.metadata) && isRecord(order.metadata.quoteSnapshot) ? order.metadata.quoteSnapshot : null;
+  const quote = quoteSnapshot && isRecord(quoteSnapshot.quote) ? quoteSnapshot.quote : null;
+  const context = quote && isRecord(quote.context) ? quote.context : null;
+  const fromQuote = parsePersistedTaxPostingSnapshot(context?.taxPostingSnapshot);
+  if (fromQuote) return fromQuote;
+  const cycleSnapshot = isRecord(order.metadata) && isRecord(order.metadata.cycleSnapshot) ? order.metadata.cycleSnapshot : null;
+  const pricingSnapshot = cycleSnapshot && isRecord(cycleSnapshot.pricingSnapshot) ? cycleSnapshot.pricingSnapshot : null;
+  return parsePersistedTaxPostingSnapshot(pricingSnapshot?.taxPostingSnapshot);
+}
+
 function readTransactionRef(order: OrderTaxRow): string {
   if (isRecord(order.metadata) && typeof order.metadata.renewalIdentityKey === 'string' && order.metadata.renewalIdentityKey.trim().length > 0) {
     return order.metadata.renewalIdentityKey.trim();
@@ -87,61 +190,59 @@ function readTransactionRef(order: OrderTaxRow): string {
 
 function buildCommittedOriginal(input: {
   providerTransactionRef: string;
-  positions: readonly { originalPositionRef: string; postedPositionRef: string }[];
-  accepted: NonNullable<ReturnType<UsTaxLifecycleBridge['getAcceptedByEvidenceDigest']>>;
+  positions?: readonly { originalPositionRef: string; postedPositionRef: string }[];
+  snapshot: PersistedTaxPostingSnapshot;
   marketPack: UsTaxLifecycleBridge['marketPack'];
 }): CommittedUsTaxOriginal {
-  const { providerTransactionRef, positions, accepted, marketPack } = input;
-  const { request, result } = accepted;
-  const postedByOriginal = new Map(positions.map(pos => [pos.originalPositionRef, pos.postedPositionRef]));
-  const providerLineByKey = new Map((result.evidence.providerLines ?? []).map(line => [line.lineKey, line.providerLineRef]));
+  const { providerTransactionRef, positions, snapshot, marketPack } = input;
+  const postedByOriginal = positions ? new Map(positions.map(pos => [pos.originalPositionRef, pos.postedPositionRef])) : null;
   const units: CommittedUsTaxUnit[] = [];
 
-  for (const line of request.input.lines) {
-    const component = result.money.components.find(
-      item => item.ref.kind === 'merchandise' && item.ref.lineKey === line.lineKey,
-    );
-    const originalPositionRef = providerLineByKey.get(line.lineKey) ?? line.lineKey;
-    const postedPositionRef = originalPositionRef ? postedByOriginal.get(originalPositionRef) : undefined;
+  for (let index = 0; index < snapshot.lines.length; index += 1) {
+    const line = snapshot.lines[index]!;
+    const postedPositionRef = postedByOriginal
+      ? postedByOriginal.get(line.originalPositionRef)
+      : `hydrated_line:${providerTransactionRef}:${index}`;
     const taxCode = marketPack.taxCodes[line.taxClass];
-    if (!component || !originalPositionRef || !postedPositionRef || !taxCode) {
+    if (!postedPositionRef || !taxCode) {
       throw new Error('tax_transaction_position_mapping_incomplete');
     }
     units.push({
       kind: 'line',
-      originalPositionRef,
+      originalPositionRef: line.originalPositionRef,
       postedPositionRef,
       taxCode,
-      remainingNetMinor: component.final.netMinor,
-      remainingTaxMinor: component.final.taxMinor,
+      remainingNetMinor: line.netMinor,
+      remainingTaxMinor: line.taxMinor,
     });
   }
 
-  const shippingOriginalRef = `shipping:${result.evidence.calculationRef}`;
-  const shippingPostedRef = postedByOriginal.get(shippingOriginalRef);
-  if (shippingPostedRef) {
-    const deliveryComponent = result.money.components.find(item => item.ref.kind === 'delivery');
-    const deliveryInput = request.input.delivery[0];
-    const taxCode = deliveryInput ? marketPack.taxCodes[deliveryInput.taxClass] : undefined;
-    if (!deliveryComponent || !taxCode) {
-      throw new Error('tax_transaction_shipping_mapping_incomplete');
+  if (snapshot.shipping) {
+    const shippingPostedRef = postedByOriginal
+      ? postedByOriginal.get(snapshot.shipping.originalPositionRef)
+      : `hydrated_ship:${providerTransactionRef}`;
+    if (shippingPostedRef) {
+      const taxCode = marketPack.taxCodes[snapshot.shipping.taxClass];
+      if (!taxCode) {
+        throw new Error('tax_transaction_shipping_mapping_incomplete');
+      }
+      units.push({
+        kind: 'shipping',
+        originalPositionRef: snapshot.shipping.originalPositionRef,
+        postedPositionRef: shippingPostedRef,
+        taxCode,
+        remainingNetMinor: snapshot.shipping.netMinor,
+        remainingTaxMinor: snapshot.shipping.taxMinor,
+      });
     }
-    units.push({
-      kind: 'shipping',
-      originalPositionRef: shippingOriginalRef,
-      postedPositionRef: shippingPostedRef,
-      taxCode,
-      remainingNetMinor: deliveryComponent.final.netMinor,
-      remainingTaxMinor: deliveryComponent.final.taxMinor,
-    });
   }
 
   return {
     id: providerTransactionRef,
-    scope: result.evidence.scope,
-    currency: request.input.currency,
-    taxDate: result.evidence.taxDate,
-    payableMinor: result.money.payableMinor,
+    scope: snapshot.scope,
+    currency: snapshot.currency,
+    taxDate: snapshot.taxDate,
+    payableMinor: snapshot.payableMinor,
     refundedMinor: 0,
     units,
   };
@@ -200,22 +301,24 @@ export function createTaxTransactionWebhookProcessor(deps: {
         return { action: 'already_committed', row: existing };
       }
       const evidenceDigest = readTaxEvidenceDigest(order);
-      const accepted = taxLifecycle.getAcceptedByCalculationId(order.tax_calculation_id)
-        ?? (evidenceDigest ? taxLifecycle.getAcceptedByEvidenceDigest(evidenceDigest) : undefined);
-      if (!accepted) {
+      let postingSnapshot = taxLifecycle.getPostingSnapshot(order.tax_calculation_id, evidenceDigest);
+      if (!postingSnapshot) {
+        const persisted = readPersistedTaxPostingSnapshot(order);
+        if (persisted && (!evidenceDigest || persisted.evidenceDigest === evidenceDigest)) {
+          taxLifecycle.hydratePostingSnapshot(order.tax_calculation_id, persisted);
+          postingSnapshot = persisted;
+        }
+      }
+      if (!postingSnapshot) {
         throw new Error('tax_transaction_accepted_quote_missing');
       }
-      const { vector } = accepted.result.evidence.coverage;
-      const reportable = vector.some(row => row.decision === 'in_scope_taxed' || row.decision === 'in_scope_exempt')
-        && accepted.result.evidence.positions.fees.length === 0
-        && !vector.some(row => row.cell.target.kind === 'fee' && row.decision !== 'out_of_scope');
-      if (!reportable) {
+      if (!postingSnapshot.reportable) {
         return { action: 'skipped_non_reportable', row: existing };
       }
 
-      const taxDateSec = Math.floor(Date.parse(accepted.result.evidence.taxDate) / 1000);
-      const calculatedAtMs = Date.parse(accepted.result.evidence.calculatedAt);
-      const expiresAtMs = Date.parse(accepted.result.evidence.expiresAt);
+      const taxDateSec = Math.floor(Date.parse(postingSnapshot.taxDate) / 1000);
+      const calculatedAtMs = Date.parse(postingSnapshot.calculatedAt);
+      const expiresAtMs = Date.parse(postingSnapshot.expiresAt);
       const expiresSec = Math.floor(expiresAtMs / 1000);
       const minPostedSec = Math.max(taxDateSec, Math.ceil(calculatedAtMs / 1000));
       let currentNow = now();
@@ -239,9 +342,9 @@ export function createTaxTransactionWebhookProcessor(deps: {
 
       const commitRequest: TaxCommitRequestV1 = {
         calculationRef: {
-          scope: accepted.result.evidence.scope,
-          ref: accepted.result.evidence.calculationRef,
-          evidenceDigest: accepted.result.evidenceDigest,
+          scope: postingSnapshot.scope,
+          ref: postingSnapshot.calculationRef,
+          evidenceDigest: postingSnapshot.evidenceDigest,
         },
         transactionRef: readTransactionRef(order),
         postedAt,
@@ -253,8 +356,8 @@ export function createTaxTransactionWebhookProcessor(deps: {
         commitRequest,
         {
           ref: input.captureEvidenceRef,
-          currency: accepted.request.input.currency,
-          payableMinor: accepted.result.money.payableMinor,
+          currency: postingSnapshot.currency,
+          payableMinor: postingSnapshot.payableMinor,
           capturedAt,
         },
         sendBefore,
@@ -276,7 +379,7 @@ export function createTaxTransactionWebhookProcessor(deps: {
         buildCommittedOriginal({
           providerTransactionRef: commitResult.providerTransactionRef,
           positions: commitResult.positions,
-          accepted,
+          snapshot: postingSnapshot,
           marketPack: taxLifecycle.marketPack,
         }),
       );
@@ -303,7 +406,20 @@ export function createTaxTransactionWebhookProcessor(deps: {
       if (existing.status !== 'committed' || !existing.providerTransactionRef) {
         return { action: 'skipped_not_committed', row: existing };
       }
-      const original = taxLifecycle.getCommitted(order.id);
+      let original = taxLifecycle.getCommitted(order.id);
+      if (!original || original.id !== existing.providerTransactionRef) {
+        const evidenceDigest = readTaxEvidenceDigest(order);
+        const persisted = taxLifecycle.getPostingSnapshot(order.tax_calculation_id, evidenceDigest)
+          ?? readPersistedTaxPostingSnapshot(order);
+        if (persisted && (!evidenceDigest || persisted.evidenceDigest === evidenceDigest)) {
+          original = buildCommittedOriginal({
+            providerTransactionRef: existing.providerTransactionRef,
+            snapshot: persisted,
+            marketPack: taxLifecycle.marketPack,
+          });
+          taxLifecycle.hydrateCommittedOriginal(order.id, original);
+        }
+      }
       if (!original || original.id !== existing.providerTransactionRef) {
         throw new Error('tax_transaction_committed_snapshot_missing');
       }

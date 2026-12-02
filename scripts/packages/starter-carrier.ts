@@ -122,10 +122,23 @@ function carrierTree(root: string, revision: string): Map<string, TreeEntry> {
   }));
 }
 
+function preparedCarrierTagAtRevision(root: string, revision: string): string | undefined {
+  try {
+    const raw = documentationGit(root, ["show", `${revision}:packages/core/package.json`]).toString("utf8");
+    const version = (JSON.parse(raw) as { version?: unknown }).version;
+    return typeof version === "string" && STARTER_SET_VERSION.test(version) ? `openlup-core-v${version}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Compared with the base, an existing carrier file never changes and is never deleted. Only two additions
- * are allowed: manifest.json and package-lock.json together, to a directory that holds neither, and
- * snapshot.json, to a directory that holds none. A new directory is additions under the same rule.
+ * Compared with the base, an existing carrier file never changes and is never deleted, except that
+ * an untagged prepared candidate's snapshot.json matching packages/core/package.json at head (with
+ * no manifest/lock pair in base or head and unchanged 100644 blob mode) may refresh its bytes.
+ * Only two additions are allowed: manifest.json and package-lock.json together, to a directory that
+ * holds neither, and snapshot.json, to a directory that holds none. A new directory is additions
+ * under the same rule.
  */
 export function assertStarterCarriersAppendOnly(root: string, base: string, head: string): string[] {
   const recheck = "npm run oss:published-tree -- --policy";
@@ -136,21 +149,41 @@ export function assertStarterCarriersAppendOnly(root: string, base: string, head
     }
   }
   const before = carrierTree(root, base), after = carrierTree(root, head);
+  const split = (path: string) => path.slice(STARTER_CARRIER_ROOT.length + 1).split("/");
+  const preparedTag = preparedCarrierTagAtRevision(root, head);
+  const preparedPairPresent = preparedTag !== undefined && PAIR.some((file) => {
+    const pairPath = `${STARTER_CARRIER_ROOT}/${preparedTag}/${file}`;
+    return before.has(pairPath) || after.has(pairPath);
+  });
+  const canRefreshPreparedSnapshot = preparedTag !== undefined && !preparedPairPresent && !hasGitTag(root, preparedTag);
+  const observations: string[] = [];
   const fix = "restore the committed bytes and mode; a carrier file never changes once added";
   for (const [path, old] of before) {
     const next = after.get(path);
     if (!next) refuse("starter_carrier_file_deleted", path, "committed carrier files are append-only (a rename is a deletion)", fix, recheck);
-    if (next.mode !== old.mode || next.oid !== old.oid || next.type !== old.type)
+    if (next.mode !== old.mode || next.oid !== old.oid || next.type !== old.type) {
+      const parts = split(path);
+      const isAllowedPreparedRefresh = canRefreshPreparedSnapshot
+        && parts.length === 2
+        && parts[0] === preparedTag
+        && parts[1] === SNAPSHOT
+        && next.mode === old.mode
+        && next.type === old.type
+        && next.mode === "100644"
+        && next.type === "blob";
+      if (isAllowedPreparedRefresh) {
+        observations.push(`refreshed prepared ${path}`);
+        continue;
+      }
       refuse("starter_carrier_file_changed", `${path} ${old.mode} ${old.oid.slice(0, 12)} -> ${next.mode} ${next.oid.slice(0, 12)}`,
         "committed carrier files are append-only", fix, recheck);
+    }
   }
   const held = new Map<string, Set<string>>(), added = new Map<string, string[]>();
-  const split = (path: string) => path.slice(STARTER_CARRIER_ROOT.length + 1).split("/");
   for (const path of before.keys()) {
     const parts = split(path);
     if (parts.length === 2) held.set(parts[0]!, (held.get(parts[0]!) ?? new Set()).add(parts[1]!));
   }
-  const observations: string[] = [];
   for (const [path, entry] of after) {
     if (before.has(path)) continue;
     const parts = split(path);

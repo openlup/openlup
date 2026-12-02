@@ -405,7 +405,7 @@ export {};
 ## dist/subscriptions/contracts/index.d.ts
 
 ```ts
-export type { RenewalSchedule, RenewalIdentity, RenewalAdmission, RenewalLine, RenewalCycleCorrelation, RenewalTemplateSnapshot, RenewalDynamicTaxQuote, RenewalDynamicTaxResult, RenewalDynamicTaxPort, RenewalPricingSnapshot, RenewalShippingTerms, RenewalLinePricing, RenewalStarterMarker, RenewalRetainedTerms, RenewalRetainedShippingMarker, RenewalOrderSnapshot, RenewalFrozenSnapshot, RenewalDue, RenewalOperationState, RenewalReadback, RenewalPaymentEvidence, RenewalTransactionUnits, RenewalReservationResult, RenewalPreparedSettlement, RenewalStorePort, RenewalSettlementPort, RenewalExecutionRequest, RenewalPaymentRail, RenewalResult } from "./renewal.js";
+export type { RenewalSchedule, RenewalIdentity, RenewalAdmission, RenewalLine, RenewalCycleCorrelation, RenewalTemplateSnapshot, RenewalTaxPostingSnapshot, RenewalDynamicTaxQuote, RenewalDynamicTaxResult, RenewalDynamicTaxPort, RenewalPricingSnapshot, RenewalShippingTerms, RenewalLinePricing, RenewalStarterMarker, RenewalRetainedTerms, RenewalRetainedShippingMarker, RenewalOrderSnapshot, RenewalFrozenSnapshot, RenewalDue, RenewalOperationState, RenewalReadback, RenewalPaymentEvidence, RenewalTransactionUnits, RenewalReservationResult, RenewalPreparedSettlement, RenewalStorePort, RenewalSettlementPort, RenewalExecutionRequest, RenewalPaymentRail, RenewalResult } from "./renewal.js";
 export type { DunningCaseOpenInput, DunningCaseOpened, DunningCaseAdvanced, DunningRefusalCode, DunningCaseLifecyclePort, RenewalRetryState, RenewalRetryObligation, RenewalRecoveryAuthorization, RenewalFailureHandoffPort } from "./dunning.js";
 export type { StockWaitReadState, StockWaitReadNotice, StockWaitReadProjection, StockWaitOperatorSummary, StockWaitAdminPage } from "./stockWaitReads.js";
 export type { StockWaitRecoveryBinding, StockWaitDeficit, StockWaitCase, StockWaitFrozenCase, StockWaitStorePort } from "./stockWait.js";
@@ -926,12 +926,45 @@ export interface RenewalRetainedTerms {
     linePricing?: readonly RenewalLinePricing[];
     pricingMode?: "gross_fixed" | "net_fixed";
 }
+/** PII-free persisted tax posting facts needed to commit or reverse a renewal tax transaction across processes.
+ * @experimental
+ */
+export interface RenewalTaxPostingSnapshot {
+    scope: {
+        adapter: string;
+        adapterVersion: string;
+        accountRef: string;
+        mode: "test" | "live";
+    };
+    calculationRef: string;
+    evidenceDigest: string;
+    taxDate: string;
+    calculatedAt: string;
+    expiresAt: string;
+    currency: string;
+    payableMinor: number;
+    reportable: boolean;
+    lines: readonly {
+        lineKey: string;
+        originalPositionRef: string;
+        taxClass: string;
+        netMinor: number;
+        taxMinor: number;
+    }[];
+    shipping: {
+        originalPositionRef: string;
+        taxClass: string;
+        netMinor: number;
+        taxMinor: number;
+    } | null;
+}
 export interface RenewalDynamicTaxQuote {
     taxAmountMinor: number;
     taxCalculationId?: string;
     taxCalculationRef: string;
     taxCalculationExpiresAt: string;
     taxEvidenceDigest: string;
+    taxPostingSnapshot?: RenewalTaxPostingSnapshot;
 }
 export type RenewalDynamicTaxResult = {
     kind: "quoted";
@@ -968,6 +1001,7 @@ export interface RenewalPricingSnapshot {
     taxCalculationRef?: string;
     taxCalculationExpiresAt?: string;
     taxEvidenceDigest?: string;
+    taxPostingSnapshot?: RenewalTaxPostingSnapshot;
 }
 /** Kept for already-frozen operations and legacy purchases without delivery terms. */
 export interface RenewalRetainedShippingMarker {

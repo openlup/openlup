@@ -180,6 +180,7 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
               cart: { schemaVersion: 1, configuration: context.config.id, mode, cadenceDays: order.cadenceDays,
                 lines: frozen.quote.lines.map(line => ({ sku: line.sku, quantity: line.quantity })) },
             }, context);
+            if (fresh.snapshot.quote.taxIncluded === false) return false;
             return quotesMatchForRecovery(orderedRecoveryQuote(frozen), orderedRecoveryQuote(fresh.snapshot));
           } catch { return false; }
         },

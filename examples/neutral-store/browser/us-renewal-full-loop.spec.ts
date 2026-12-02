@@ -809,19 +809,21 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     const nyTaxOnP1 = Math.round((agreedP1Minor * 888) / 10_000) + Math.round((agreedShippingMinor * 888) / 10_000);
     assert.notEqual(expectedCaTaxTotal, nyTaxOnP1, 'CA 7.25% tax must differ from NY 8.88% tax');
 
-    // Finding 5 regression: transient tax outage seals an unavailable tax_calculations row and defers Cycle 2,
+    // Transient tax outage seals an unavailable tax_calculations row and defers Cycle 2,
     // and immediate retry after outage clears succeeds cleanly with CA 7.25% tax (no permanently poisoned key)!
+    // Use a separate tax lifecycle bridge for scheduled renewal quoting to prove cross-process webhook durability.
+    const renewalTaxLifecycle = createUsTaxLifecycleBridge({ config: usConfig, ratesBps: { NY: 888, CA: 725 } });
     let injectTaxOutage = true;
     const outageTaxLifecycle = {
-      ...taxLifecycle,
+      ...renewalTaxLifecycle,
       taxAdapter: {
-        ...taxLifecycle.taxAdapter,
-        async quote(request: Parameters<typeof taxLifecycle.taxAdapter.quote>[0]) {
+        ...renewalTaxLifecycle.taxAdapter,
+        async quote(request: Parameters<typeof renewalTaxLifecycle.taxAdapter.quote>[0]) {
           if (injectTaxOutage) {
             injectTaxOutage = false;
             return { kind: 'unavailable' as const, code: 'tax_adapter_unavailable' as const, effect: 'none' as const };
           }
-          return taxLifecycle.taxAdapter.quote(request);
+          return renewalTaxLifecycle.taxAdapter.quote(request);
         },
       },
     };
@@ -850,7 +852,7 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     const renewalRun1 = await runScheduledRenewal(runtimeUrl, usConfig, {
       paymentAdapter,
       paymentRailMode: 'test',
-      taxLifecycle,
+      taxLifecycle: renewalTaxLifecycle,
       capture: mailboxCapture,
       publicOrigin: usBaseUrl,
     });
@@ -925,6 +927,7 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
       taxCalculationRef: _storedCalcRef,
       taxCalculationExpiresAt: _storedExp,
       taxEvidenceDigest: _storedDigest,
+      taxPostingSnapshot: _storedPostingSnapshot,
       ...storedBasePricing
     } = storedSnapshot.pricingSnapshot;
     const conflictingPreTax = {
@@ -988,7 +991,7 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     const renewalRun2 = await runScheduledRenewal(runtimeUrl, usConfig, {
       paymentAdapter,
       paymentRailMode: 'test',
-      taxLifecycle,
+      taxLifecycle: renewalTaxLifecycle,
       capture: mailboxCapture,
       publicOrigin: usBaseUrl,
     });
@@ -998,7 +1001,8 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     assert.equal(subRun2.status, 'awaiting_provider');
     assert.equal(createdIntents.filter(intent => intent.purpose === 'renewal-unattended').length, 1, 'retry must NOT dispatch duplicate off-session charge');
 
-    // Deliver signed payment.succeeded webhook for the off-session renewal -> settles order, advances next_cycle_at, commits CA tax!
+    // Deliver signed payment.succeeded webhook for the off-session renewal to a brand-new empty tax lifecycle bridge
+    // (separate from both initial checkout and scheduled renewal) -> settles order, advances next_cycle_at, commits CA tax!
     const renewalWebhookPayload = JSON.stringify({
       id: `evt_ren_paid_${randomUUID().slice(0, 8)}`,
       type: 'payment.succeeded',
@@ -1010,19 +1014,41 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
       customerRef: renewalIntent.customerRef,
       paymentMethodRef: savedPaymentMethodRef,
     });
-    const renWh1 = await page.request.post(`${usBaseUrl}/api/webhooks/${PROVIDER_KIND}`, {
-      headers: { 'content-type': 'application/json', ...createSignedWebhookHeaders(renewalWebhookPayload) },
-      data: renewalWebhookPayload,
+    const renewalWebhookTaxLifecycle = createUsTaxLifecycleBridge({ config: usConfig, ratesBps: { NY: 888, CA: 725 } });
+    const renewalWebhookPort = await loopbackPort();
+    const renewalWebhookBaseUrl = `http://127.0.0.1:${renewalWebhookPort}`;
+    const renewalWebhookBindings = await composeNativeBindings(runtimeUrl, createOriginPolicy(usConfig, renewalWebhookPort), usConfig, keyring, pubPass, {
+      taxLifecycle: renewalWebhookTaxLifecycle,
+      paymentAdapter,
+      paymentRailMode: 'test',
+      captureDirectory: captureDir,
     });
-    assert.equal(renWh1.status(), 200, await renWh1.text());
+    const renewalWebhookServer = createApplication(renewalWebhookBindings, usConfig, renewalWebhookPort);
+    renewalWebhookServer.listen(renewalWebhookPort, '127.0.0.1');
+    await once(renewalWebhookServer, 'listening');
+    try {
+      const renWh1 = await page.request.post(`${renewalWebhookBaseUrl}/api/webhooks/${PROVIDER_KIND}`, {
+        headers: { 'content-type': 'application/json', ...createSignedWebhookHeaders(renewalWebhookPayload) },
+        data: renewalWebhookPayload,
+      });
+      assert.equal(renWh1.status(), 200, await renWh1.text());
 
-    // Duplicate signed webhook replay -> SINGLE tax commit (total commits = 2: 1 initial NY + 1 renewal CA)!
-    const renWh2 = await page.request.post(`${usBaseUrl}/api/webhooks/${PROVIDER_KIND}`, {
-      headers: { 'content-type': 'application/json', ...createSignedWebhookHeaders(renewalWebhookPayload) },
-      data: renewalWebhookPayload,
-    });
-    assert.equal(renWh2.status(), 200, await renWh2.text());
-    assert.equal(taxLifecycle.stats().commits, 2, 'duplicate renewal webhook replay must never double-commit tax');
+      // Duplicate signed webhook replay -> SINGLE tax commit on the fresh webhook bridge!
+      const renWh2 = await page.request.post(`${renewalWebhookBaseUrl}/api/webhooks/${PROVIDER_KIND}`, {
+        headers: { 'content-type': 'application/json', ...createSignedWebhookHeaders(renewalWebhookPayload) },
+        data: renewalWebhookPayload,
+      });
+      assert.equal(renWh2.status(), 200, await renWh2.text());
+      assert.equal(renewalWebhookTaxLifecycle.stats().commits, 1, 'duplicate renewal webhook replay must never double-commit tax');
+      assert.equal(renewalTaxLifecycle.stats().commits, 0, 'scheduled renewal bridge must remain untouched by cross-process webhook commit');
+      assert.equal(taxLifecycle.stats().commits, 1, 'initial checkout bridge must remain at 1 commit');
+    } finally {
+      const closing = new Promise<void>(resolve => renewalWebhookServer.close(() => resolve()));
+      renewalWebhookServer.closeIdleConnections();
+      renewalWebhookServer.closeAllConnections?.();
+      await closing.catch(() => {});
+      await renewalWebhookBindings.close().catch(() => {});
+    }
 
     const committedRenewalTaxTx = await readTaxTransaction(ownerPool, opRow.order_id);
     assert.equal(committedRenewalTaxTx?.status, 'committed');
@@ -1154,7 +1180,7 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     });
     assert.equal(failedWh.status(), 200, await failedWh.text());
     await assertZeroDunningCases('after Cycle 4 payment.failed webhook through composeWebhook');
-    assert.equal(taxLifecycle.stats().commits, 2, 'failed renewals must never commit tax');
+    assert.equal(taxLifecycle.stats().commits, 1, 'failed renewals must never commit tax');
 
     const retryRunAfterWebhookFail = await runScheduledRenewal(runtimeUrl, usConfig, {
       paymentAdapter,

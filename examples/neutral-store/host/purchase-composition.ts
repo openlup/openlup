@@ -12,7 +12,7 @@ import { validateSubdivisionCode, type UsExclusiveQuoteBindings } from './us-exc
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
 import { createPostgresDestinationPort } from '@openlup/platform/commerce/server/destinations';
-import { createPostgresNativeCheckoutHostPort } from '@openlup/platform/commerce/server/native-checkout';
+import { createPostgresNativeCheckoutHostPort, type CreateExclusiveQuoteResponse } from '@openlup/platform/commerce/server/native-checkout';
 import {
   assertGovernedSubscriptionOffer,
   assertSubscriptionDisclosure,
@@ -70,10 +70,12 @@ function originalSubmit(payload: Record<string, unknown>, context: ActionContext
   return { ...scope, submitDigest: checkoutDigest(['catalog.checkout-submit.v1', scope, { ...selection, email }]) };
 }
 
+type QuoteSnapshot = CreateQuoteResponse | CreateExclusiveQuoteResponse;
+
 async function readOwnedDraft(db: PoolClient, key: string, clientId: string | null, email: string, channelKey = 'sandbox') {
   return (await db.query<{
     id: string; client_id: string; status: string; total_amount_minor: number; currency_code: string;
-    owned: boolean; snapshot: CreateQuoteResponse; completed: boolean; submit: unknown; fingerprint: string;
+    owned: boolean; snapshot: QuoteSnapshot; completed: boolean; submit: unknown; fingerprint: string;
   }>(`SELECT o.id,o.client_id,o.status,o.total_amount_minor,o.currency_code,
     ($2::uuid IS NOT NULL AND c.id=$2 OR $2::uuid IS NULL AND lower(btrim(c.email))=$3) AS owned,
     o.metadata->'quoteSnapshot' AS snapshot,o.metadata->'catalogAdmissionSubmit' AS submit,r.request_fingerprint AS fingerprint,
@@ -82,7 +84,7 @@ async function readOwnedDraft(db: PoolClient, key: string, clientId: string | nu
     LEFT JOIN public.clients c ON c.id=o.client_id WHERE r.idempotency_key=$1`, [key, clientId, email, channelKey])).rows[0];
 }
 
-function legacyReviewEvidence(snapshot: CreateQuoteResponse) {
+function legacyReviewEvidence(snapshot: QuoteSnapshot) {
   const context = snapshot.quote.context as Record<string, unknown> | undefined;
   const priceFacts = snapshot.quote.lines.map(line => {
     if (!line.catalogFacts) return { sku: line.sku };
@@ -92,6 +94,69 @@ function legacyReviewEvidence(snapshot: CreateQuoteResponse) {
   return { identityComparison: 'unavailable',
     priceEvidenceRef: `price.v1:${checkoutDigest(['price.v1', priceFacts])}`,
     policyEvidenceRef: `policy.v1:${checkoutDigest(['policy.v1', context?.pricingPolicy ?? { applicability: 'not_applicable' }])}` };
+}
+
+/** Recover a live client-confirmed card payment handoff via provider readback for an active unpaid order. */
+async function readActiveCardHandoff(
+  db: Pick<PoolClient, 'query'>,
+  paymentRail: PostgresProviderPaymentRail | undefined,
+  orderId: string,
+  amountMinor: number,
+  currency: string,
+  existingIntentId?: string,
+  intentChannelKey?: string,
+): Promise<{ kind: 'client-confirmed'; clientSecret: string; attemptRef: string } | undefined> {
+  if (!paymentRail || paymentRail.adapter.capabilities.readback !== 'supported' || !paymentRail.adapter.readbackPort) {
+    return undefined;
+  }
+  try {
+    let intentId = existingIntentId;
+    if (!intentId) {
+      const { rows } = await db.query<{ id: string }>(
+        'SELECT id FROM public.commerce_settlement_intents WHERE order_id = $1::uuid AND channel_key = $2 ORDER BY created_at DESC LIMIT 1',
+        [orderId, intentChannelKey ?? paymentRail.provider],
+      );
+      intentId = rows[0]?.id;
+    }
+    if (!intentId) return undefined;
+    const priorAttempt = await paymentRail.readAttempt(intentId);
+    if (
+      !priorAttempt
+      || priorAttempt.captureReviewRequired
+      || !['created', 'requires_action', 'processing'].includes(priorAttempt.intentStatus)
+      || !['sent_to_provider', 'requires_action', 'processing'].includes(priorAttempt.paymentAttempt.status)
+      || !priorAttempt.paymentAttempt.providerAttemptId
+    ) {
+      return undefined;
+    }
+    const observed = await paymentRail.adapter.readbackPort.readPayment({
+      identity: {
+        provider: paymentRail.provider,
+        providerPaymentRef: priorAttempt.paymentAttempt.providerAttemptId,
+        intentRef: intentId,
+        attemptRef: priorAttempt.paymentAttempt.id,
+      },
+      expectedMoney: { amountMinor, currency },
+      purpose: 'active_checkout',
+    });
+    if (
+      observed.kind === 'pending'
+      && observed.handoff?.kind === 'client-confirmed'
+      && observed.observedMoney.amountMinor === amountMinor
+      && observed.observedMoney.currency === currency
+      && typeof observed.handoff.payload === 'string'
+      && observed.handoff.payload.length > 0
+    ) {
+      return {
+        kind: 'client-confirmed' as const,
+        clientSecret: observed.handoff.payload as string,
+        attemptRef: priorAttempt.paymentAttempt.id,
+      };
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Existing request admission precedes each action; ownership is derived here. */
@@ -277,7 +342,24 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         // A limited repeat still learns that its order exists, without a new link.
         if (!admitted || priorOrder.status !== 'pending_payment') return { ...success(present(priorOrder)),replayed: true };
         const issued = await continuationToken(draftSession, priorOrder.id);
-        return issued.refusal ?? { ...success({ ...present(priorOrder), token: issued.token }), replayed: true };
+        if (issued.refusal) return issued.refusal;
+        const paymentHandoff = await readActiveCardHandoff(
+          draftSession,
+          paymentRail,
+          priorOrder.id,
+          Number(priorOrder.total_amount_minor),
+          priorOrder.currency_code,
+          undefined,
+          channelKey,
+        );
+        return {
+          ...success({
+            ...present(priorOrder),
+            token: issued.token,
+            ...(paymentHandoff ? { paymentHandoff } : {}),
+          }),
+          replayed: true,
+        };
       }
       observed ??= await boundQuotes.quote(payload, context, prior, undefined, offerContext, { requireDestination: true });
       if (!prior && payload.termsRevision !== context.config.legal.revision) return refused('starter_terms_required');
@@ -333,7 +415,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           pricingMode,
           acceptedAt: new Date().toISOString(),
         },
-      } as NonNullable<CreateQuoteResponse['quote']['context']>;
+      } as NonNullable<typeof quoteSnapshot.quote.context>;
     }
     const quote = observed.projection;
     const shipping = address(payload, context.config.market.country);
@@ -424,6 +506,16 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
               attemptRef: attempt.paymentAttemptId,
             };
           }
+        } else {
+          paymentHandoff = await readActiveCardHandoff(
+            db,
+            paymentRail,
+            orderId,
+            quote.totalMinor,
+            quote.currency,
+            openedIntent.id,
+            channelKey,
+          );
         }
       } else {
         await checkoutHost.openSettlementIntent({
@@ -512,7 +604,24 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       if (!order.completed) return refused('starter_checkout_in_progress');
       if (!admitted) return { ...success(present(order)), replayed: true };
       const issued = await continuationToken(session, order.id);
-      return issued.refusal ?? { ...success({ ...present(order), token: issued.token }), replayed: true };
+      if (issued.refusal) return issued.refusal;
+      const paymentHandoff = await readActiveCardHandoff(
+        session,
+        paymentRail,
+        order.id,
+        Number(order.total_amount_minor),
+        order.currency_code,
+        undefined,
+        channelKey,
+      );
+      return {
+        ...success({
+          ...present(order),
+          token: issued.token,
+          ...(paymentHandoff ? { paymentHandoff } : {}),
+        }),
+        replayed: true,
+      };
     }
     if (!payable) return success({ abandoned: false, orderRef: order.id, status: order.status });
     if (!order.completed) {

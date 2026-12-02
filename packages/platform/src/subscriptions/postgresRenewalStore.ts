@@ -161,6 +161,7 @@ export function createPostgresRenewalStore(executor: SubscriptionQueryExecutor, 
                 taxCalculationRef: priorPricing.taxCalculationRef,
                 taxCalculationExpiresAt: priorPricing.taxCalculationExpiresAt,
                 taxEvidenceDigest: priorPricing.taxEvidenceDigest,
+                ...(priorPricing.taxPostingSnapshot !== undefined ? { taxPostingSnapshot: priorPricing.taxPostingSnapshot } : {}),
               });
             }
             if (ref) candidate = codec.withDestination!(candidate, ref);
@@ -188,6 +189,7 @@ export function createPostgresRenewalStore(executor: SubscriptionQueryExecutor, 
               taxCalculationRef: pricing.taxCalculationRef!,
               taxCalculationExpiresAt: pricing.taxCalculationExpiresAt!,
               taxEvidenceDigest: pricing.taxEvidenceDigest!,
+              ...(pricing.taxPostingSnapshot !== undefined ? { taxPostingSnapshot: pricing.taxPostingSnapshot } : {}),
             });
           }
           const destination = input.snapshot.orderSnapshot.shippingAddressRef;

@@ -83,17 +83,22 @@ the released `manifest.json` and `package-lock.json`:
   `ownership.json`, and a `sourceOnly` row for every file. The publication
   policy check runs it on every carrier directory.
 - **Append-only guard.** `oss-published-tree-check.ts --policy` compares
-  `release-inputs/` with the policy comparison base. An existing file never
-  changes and is never deleted. Only two additions are allowed: the manifest
-  and lock together, to a directory that holds neither, and `snapshot.json`, to
-  a directory that holds none. A new directory is additions under the same rule.
+  `release-inputs/` with the policy comparison base. Every tagged release
+  carrier file never changes and is never deleted. Only two additions are
+  allowed: the manifest and lock together, to a directory that holds neither,
+  and `snapshot.json`, to a directory that holds none. A new directory is
+  additions under the same rule. Before the release tag exists, an untagged
+  prepared candidate matching `packages/core/package.json` with no retained
+  manifest/lock pair may refresh its `snapshot.json` bytes (same regular-file
+  mode) if a pre-release repair updates managed starter files.
 - **Trust root.** The manifest binds the source revision and each package's
   SHA-512 integrity, and `npm ci` verifies the lock. A pair added after
   publication is admitted by extracting the fetched tag from it with the tag's
   own extractor, running `npm ci` and comparing the managed files with the
-  committed snapshot. Hosted CI regenerates every committed snapshot from its
-  tag with `starter-carrier.ts verify-committed` when a carrier or the carrier
-  tooling changes.
+  committed snapshot. Hosted CI runs `starter-carrier.ts verify-committed` when
+  a carrier or the carrier tooling changes, regenerating every published
+  committed snapshot from its fetched tag and verifying an untagged prepared
+  release candidate's `snapshot.json` against committed `HEAD`.
 - **Release wiring.** Every release set, minor or patch, commits its
   `snapshot.json` in the release preparation pull request; each set adds a
   `sourceOnly` row to the managed `ownership.json`, so consecutive snapshots

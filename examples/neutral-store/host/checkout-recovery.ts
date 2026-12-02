@@ -144,6 +144,7 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
           cart: { schemaVersion: 1, configuration: context.config.id, mode, cadenceDays: order.cadenceDays,
             lines: frozen.quote.lines.map(line => ({ sku: line.sku, quantity: line.quantity })) } },
         { ...context, actor: { customerRef: null, operatorRef: null } });
+        if (result.snapshot.quote.taxIncluded === false) throw new ExpiredCheckoutRecoveryError('unsupported');
         return result.snapshot;
       } },
       orderDraftPort: createPostgresExpiredCheckoutDraftPort(pool, predecessors.checkout(pool, {

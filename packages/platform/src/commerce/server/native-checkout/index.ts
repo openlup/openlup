@@ -3,7 +3,9 @@ import { z } from "zod";
 import type { PromotionRow } from "@openlup/core/promo";
 import { selectAcquisitionTerms, assertAcquisitionTermsCapability, AcquisitionTermsError, resolvedAcquisitionTermsSchema,
   createCommerceQuoteSchemas, quoteDiscountSchema, catalogFactsProvenanceSchema, COMMERCE_CONTRACT_VERSION, OFFER_POLICY_V2,
-  type CreateQuoteResponse, type AcquisitionFinancialPolicy, type CommerceQuoteDiscount } from "../../../pricing/index.js";
+  type CreateQuoteResponse, type AcquisitionFinancialPolicy, type CommerceQuoteDiscount, type CommerceCurrency,
+  type CommerceMoney, type CommerceQuotePricingComponent, type CommerceCodeRejection, type CommerceQuoteContext,
+  type CatalogFactsProvenance } from "../../../pricing/index.js";
 import { createPostgresQuoteCustomerEligibility } from "../../../promotions/index.js";
 import { commerceIdempotencyKeySchema } from "../../contractPrimitives.js";
 import type { OrderDraftSummary } from "../../contracts/order.js";
@@ -16,14 +18,84 @@ export interface NativeCheckoutQuery {
   query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
 }
 
-export interface NativeCheckoutDraftRequest {
-  idempotencyKey: string;
-  quoteSnapshot: CreateQuoteResponse;
+/**
+ * Tax breakdown for a tax-exclusive quote line (`included: false`).
+ * @experimental
+ */
+export interface ExclusiveTaxBreakdown {
+  included: false;
+  country: string;
+  category: string;
+  vatRateBps: number;
+  legalBasis: string;
+  netAmount: CommerceMoney;
+  vatAmount: CommerceMoney;
+  grossAmount: CommerceMoney;
 }
 
-export interface NativeCheckoutDraftResponse {
+/**
+ * Quote line for a tax-exclusive commerce quote.
+ * @experimental
+ */
+export interface ExclusiveQuoteLine {
+  sku: string;
+  productSlug: string;
+  quantity: number;
+  unitPriceGross: CommerceMoney;
+  lineSubtotalGross: CommerceMoney;
+  tax: ExclusiveTaxBreakdown;
+  pricingComponents?: CommerceQuotePricingComponent[];
+  catalogFacts?: CatalogFactsProvenance;
+}
+
+/**
+ * Tax-exclusive commerce quote (`taxIncluded: false`) accepted by native checkout persistence.
+ * @experimental
+ */
+export interface ExclusiveCommerceQuote {
+  currency: CommerceCurrency;
+  taxIncluded: false;
+  lines: ExclusiveQuoteLine[];
+  discounts: CommerceQuoteDiscount[];
+  codeRejections?: CommerceCodeRejection[];
+  pricingComponents?: CommerceQuotePricingComponent[];
+  context?: CommerceQuoteContext & { taxCalculationId?: string; [key: string]: unknown };
+  subtotalGross: CommerceMoney;
+  discountTotalGross: CommerceMoney;
+  shippingGross?: CommerceMoney;
+  shippingDiscountGross?: CommerceMoney;
+  totalGross: CommerceMoney;
+  netTotal: CommerceMoney;
+  taxTotal: CommerceMoney;
+}
+
+/**
+ * Tax-exclusive quote response accepted by native checkout persistence.
+ * @experimental
+ */
+export interface CreateExclusiveQuoteResponse {
   contractVersion: typeof COMMERCE_CONTRACT_VERSION;
-  orderDraft: OrderDraftSummary<CreateQuoteResponse["quote"], typeof COMMERCE_CONTRACT_VERSION>;
+  quote: ExclusiveCommerceQuote;
+}
+
+/**
+ * Quote snapshot accepted by native checkout draft persistence (tax-inclusive or tax-exclusive).
+ * @experimental
+ */
+export type NativeCheckoutQuoteSnapshot = CreateQuoteResponse | CreateExclusiveQuoteResponse;
+
+export interface NativeCheckoutDraftRequest<
+  TQuote extends NativeCheckoutQuoteSnapshot = NativeCheckoutQuoteSnapshot,
+> {
+  idempotencyKey: string;
+  quoteSnapshot: TQuote;
+}
+
+export interface NativeCheckoutDraftResponse<
+  TQuote extends NativeCheckoutQuoteSnapshot = NativeCheckoutQuoteSnapshot,
+> {
+  contractVersion: typeof COMMERCE_CONTRACT_VERSION;
+  orderDraft: OrderDraftSummary<TQuote["quote"], typeof COMMERCE_CONTRACT_VERSION>;
 }
 
 const currencySchema = z.string().regex(/^[A-Z]{3}$/);
@@ -147,7 +219,10 @@ const responseSchema = z.object({
 export function createPostgresNativeCheckoutPersistence(
   executor: NativeCheckoutQuery,
 ): {
-  createOrderDraft(request: NativeCheckoutDraftRequest, options?: { clientId?: string | null }): Promise<NativeCheckoutDraftResponse>;
+  createOrderDraft<TQuote extends NativeCheckoutQuoteSnapshot = CreateQuoteResponse>(
+    request: NativeCheckoutDraftRequest<TQuote>,
+    options?: { clientId?: string | null },
+  ): Promise<NativeCheckoutDraftResponse<TQuote>>;
 } {
   return nativeCheckoutPersistence(executor);
 }
@@ -155,7 +230,10 @@ export function createPostgresNativeCheckoutPersistence(
 function nativeCheckoutPersistence(executor: NativeCheckoutQuery,
   checkAcquisition?: (input: z.infer<typeof requestSchema>, clientId: string | null) => Promise<void>) {
   return {
-    async createOrderDraft(request: NativeCheckoutDraftRequest, options?: { clientId?: string | null }): Promise<NativeCheckoutDraftResponse> {
+    async createOrderDraft<TQuote extends NativeCheckoutQuoteSnapshot = CreateQuoteResponse>(
+      request: NativeCheckoutDraftRequest<TQuote>,
+      options?: { clientId?: string | null },
+    ): Promise<NativeCheckoutDraftResponse<TQuote>> {
       const input = requestSchema.parse(request);
       const clientId = clientIdSchema.parse(options?.clientId ?? null);
       const { quote } = input.quoteSnapshot;
@@ -223,7 +301,7 @@ function nativeCheckoutPersistence(executor: NativeCheckoutQuery,
       }
       const parsed = responseSchema.safeParse(response);
       if (!parsed.success) throw new CommerceOrderDraftInvalidResponseError();
-      return parsed.data as NativeCheckoutDraftResponse;
+      return parsed.data as NativeCheckoutDraftResponse<TQuote>;
     },
   };
 }
@@ -242,7 +320,10 @@ export interface NativeAcquisitionCheckoutOptions {
  * commit; host authorization and quote acceptance precede this boundary. */
 export function createPostgresAcquisitionCheckoutPersistence(pool: NativeAcquisitionCheckoutPool, options: NativeAcquisitionCheckoutOptions) {
   return {
-    async createOrderDraft(request: NativeCheckoutDraftRequest, identity?: { clientId?: string | null }) {
+    async createOrderDraft<TQuote extends NativeCheckoutQuoteSnapshot = CreateQuoteResponse>(
+      request: NativeCheckoutDraftRequest<TQuote>,
+      identity?: { clientId?: string | null },
+    ): Promise<NativeCheckoutDraftResponse<TQuote>> {
       const db = await pool.connect();
       let discard = false;
       try {

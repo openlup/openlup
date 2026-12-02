@@ -12,6 +12,37 @@ const ref = z.string().min(1);
 const whole = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const line = z.object({ lineOrdinal: whole.positive(), sku: ref, quantity: whole.positive(), unitAmountMinor: whole }).strict();
 const basket = z.array(line).min(1).max(100);
+const taxPostingLineSchema = z.object({
+  lineKey: ref,
+  originalPositionRef: ref,
+  taxClass: ref,
+  netMinor: whole,
+  taxMinor: whole,
+}).strict();
+const taxPostingShippingSchema = z.object({
+  originalPositionRef: ref,
+  taxClass: ref,
+  netMinor: whole,
+  taxMinor: whole,
+}).strict();
+const taxPostingSnapshotSchema = z.object({
+  scope: z.object({
+    adapter: ref,
+    adapterVersion: ref,
+    accountRef: ref,
+    mode: z.enum(["test", "live"]),
+  }).strict(),
+  calculationRef: ref,
+  evidenceDigest: z.string().regex(/^[0-9a-f]{64}$/),
+  taxDate: z.iso.datetime(),
+  calculatedAt: z.iso.datetime(),
+  expiresAt: z.iso.datetime(),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  payableMinor: whole,
+  reportable: z.boolean(),
+  lines: z.array(taxPostingLineSchema).min(1).max(100),
+  shipping: taxPostingShippingSchema.nullable(),
+}).strict();
 const snapshotSchema = z.object({
   contractVersion: z.literal(CONTRACT), frozenRevision: z.enum([REVISION, "native.purchase-renewal.v2"]), frozenFingerprint: z.string().regex(/^[0-9a-f]{64}$/),
   subscriptionId: z.uuid(), clientId: z.uuid(), scheduledAt: z.iso.datetime(), scheduledInstant: whole,
@@ -29,6 +60,7 @@ const snapshotSchema = z.object({
     taxCalculationRef: ref.optional(),
     taxCalculationExpiresAt: z.iso.datetime().optional(),
     taxEvidenceDigest: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    taxPostingSnapshot: taxPostingSnapshotSchema.optional(),
     agreementPolicy: z.literal("lock_until_edit"), proration: z.literal("none") }).strict(),
   orderSnapshot: z.object({ shippingAddressRef: ref.nullable(), shippingQuoteRef: z.union([ref, z.object({ kind: z.literal("zero_shipping"), shippingAmountMinor: z.literal(0) }).strict(),
     z.object({ kind: z.literal("retained_shipping"), shippingAmountMinor: whole, terms: renewalShippingTermsSchema.nullable() }).strict()]).nullable(), acquisitionRef: ref.nullable(), lines: basket }).strict(),
@@ -61,7 +93,7 @@ function validate(snapshot: RenewalFrozenSnapshot) {
   const expectedTotal = subtotal - discount + pricing.shippingAmountMinor + (taxAmount ?? 0);
   const dynamicTaxInvalid = hasDynamicTax
     ? (pricing.pricingMode !== "net_fixed" || !pricing.taxCalculationRef || !pricing.taxCalculationExpiresAt || !pricing.taxEvidenceDigest)
-    : (pricing.taxCalculationId !== undefined || pricing.taxCalculationRef !== undefined || pricing.taxCalculationExpiresAt !== undefined || pricing.taxEvidenceDigest !== undefined);
+    : (pricing.taxCalculationId !== undefined || pricing.taxCalculationRef !== undefined || pricing.taxCalculationExpiresAt !== undefined || pricing.taxEvidenceDigest !== undefined || pricing.taxPostingSnapshot !== undefined);
   const terms = pricing.shippingTerms;
   const marker = snapshot.orderSnapshot.shippingQuoteRef;
   if (!linesEqual(snapshot.orderSnapshot.lines, snapshot.templateSnapshot.lines)
@@ -255,8 +287,12 @@ export function createNativeRenewalCodec(): NativeRenewalCodec {
         taxCalculationRef: _priorCalcRef,
         taxCalculationExpiresAt: _priorExpiresAt,
         taxEvidenceDigest: _priorDigest,
+        taxPostingSnapshot: _priorPostingSnapshot,
         ...basePricing
       } = snapshot.pricingSnapshot;
+      const taxPostingSnapshot = tax.taxPostingSnapshot !== undefined
+        ? taxPostingSnapshotSchema.parse(tax.taxPostingSnapshot)
+        : undefined;
       const next: RenewalFrozenSnapshot = {
         ...snapshot,
         pricingSnapshot: {
@@ -267,6 +303,7 @@ export function createNativeRenewalCodec(): NativeRenewalCodec {
           taxCalculationRef: ref.parse(tax.taxCalculationRef),
           taxCalculationExpiresAt: instant(tax.taxCalculationExpiresAt),
           taxEvidenceDigest: z.string().regex(/^[0-9a-f]{64}$/).parse(tax.taxEvidenceDigest),
+          ...(taxPostingSnapshot !== undefined ? { taxPostingSnapshot } : {}),
           totalAmountMinor,
         },
       };

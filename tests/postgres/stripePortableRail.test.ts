@@ -3,7 +3,7 @@ import { rootCertificates } from "node:tls";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createPostgresProviderPaymentRail, createPostgresPaymentMethodStore, createPostgresPaymentMethodSetup,
   createPostgresPaymentWebhookControlPort, createCheckoutRecoveryPaymentResolver, verifyPaymentAttemptNow } from "@openlup/platform/payments";
-import { createStripePaymentAdapter, type StripePaymentAdapterConfig } from "@openlup/platform/payments/stripe";
+import { createStripePaymentAdapter, createStripeWebhookVerifyPort, stripePaymentElementCsp, type StripePaymentAdapterConfig } from "@openlup/platform/payments/stripe";
 import { createTpayPaymentAdapter } from "@openlup/platform/payments/tpay";
 import { createScriptedPaymentFake } from "@openlup/platform/payments/testing";
 import { activateNativePurchaseWithRenewal, createNativeRenewalCodec, createNativeSubscriptionBinding,
@@ -805,4 +805,115 @@ describe("reviewed native execution boundaries", () => {
       expect((await env.owner.query("SELECT * FROM public.payment_provider_attempt_evidence WHERE id=$1", [evidence.id])).rows[0]).toEqual(evidence);
     });
   });
+});
+
+it("verifies signed webhooks, composes Payment Element CSP directives, and recovers active_checkout client_secret handoff on readback", async () => {
+  // 1. Validate stripePaymentElementCsp origins and CSP header composition.
+  const exactOriginLists = [
+    stripePaymentElementCsp.scriptSrc,
+    stripePaymentElementCsp.frameSrc,
+    stripePaymentElementCsp.connectSrc,
+  ];
+  for (const list of exactOriginLists) {
+    expect(list.length).toBeGreaterThan(0);
+    for (const origin of list) {
+      expect(origin).not.toContain("*");
+      const parsed = new URL(origin);
+      expect(parsed.protocol).toBe("https:");
+      expect(parsed.origin).toBe(origin);
+    }
+  }
+  expect(stripePaymentElementCsp.imgSrc.length).toBeGreaterThan(0);
+  for (const origin of stripePaymentElementCsp.imgSrc) {
+    expect(origin.startsWith("https://")).toBe(true);
+  }
+  const cspHeader = [
+    `script-src 'self' ${stripePaymentElementCsp.scriptSrc.join(" ")}`,
+    `frame-src 'self' ${stripePaymentElementCsp.frameSrc.join(" ")}`,
+    `connect-src 'self' ${stripePaymentElementCsp.connectSrc.join(" ")}`,
+    `img-src 'self' ${stripePaymentElementCsp.imgSrc.join(" ")}`,
+  ].join("; ");
+  expect(cspHeader).toContain("script-src 'self' https://js.stripe.com");
+  expect(cspHeader).toContain("frame-src 'self' https://js.stripe.com https://hooks.stripe.com");
+  expect(cspHeader).toContain("connect-src 'self' https://api.stripe.com https://r.stripe.com https://m.stripe.network");
+  expect(cspHeader).toContain("img-src 'self' https://*.stripe.com");
+
+  // 2. Create a real PostgreSQL order + settlement intent + attempt for active checkout readback & webhook verification.
+  const order = randomUUID();
+  const remoteId = `pi_handoff_${randomUUID()}`;
+  await env.owner.query(`WITH made AS (
+    INSERT INTO public.commerce_orders(id,client_id,status,currency_code,total_amount_minor)
+    VALUES($1,$2,'pending_payment','XXX',200) RETURNING id)
+    INSERT INTO public.commerce_order_items(order_id,sku_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor)
+    SELECT id,$3,1,2,100,200 FROM made`, [order, clientId, sku]);
+  const createdIntent = (await rail.control.createIntent({
+    idempotencyKey: `handoff-intent:${order}`, targetKind: "one_time_order", orderId: order,
+    amountMinor: 200, currency: "XXX", channelKey: rail.provider, metadata: {}, at: time,
+  })).id;
+  const reqKeys = {
+    paymentIntentId: createdIntent,
+    providerIdempotencyKey: `handoff-provider:${order}`,
+    providerRequestFingerprint: "c".repeat(64),
+  };
+  const attempt = await rail.control.prepareProviderAttempt({
+    ...reqKeys, idempotencyKey: `handoff-prepare:${order}`, provider: rail.provider,
+    providerFlow: "one_time_payment", paymentMethodRef: null, requestPayload: {},
+  });
+  await rail.control.finalizeProviderAttempt({
+    ...reqKeys, idempotencyKey: `handoff-finalize:${order}`, paymentAttemptId: attempt.paymentAttemptId,
+    providerAttemptId: remoteId, providerSessionId: remoteId, attemptStatus: "sent_to_provider",
+    nextActionKind: null, requestPayload: {}, responsePayload: { providerStatus: "requires_payment_method" },
+  });
+
+  // 3. Readback recovers transient client-confirmed handoff for active_checkout, omits it for recovery.
+  const unsettledIntent: ProviderIntent = {
+    id: remoteId, status: "requires_payment_method", amount: 200, currency: "xxx",
+    client_secret: "pi_transient_checkout_secret",
+  };
+  fake.enqueue("read", { kind: "success", value: unsettledIntent }, { kind: "success", value: unsettledIntent });
+  const readInput = {
+    identity: { provider: rail.provider, providerPaymentRef: remoteId, intentRef: createdIntent, attemptRef: `handoff-prepare:${order}` },
+    expectedMoney: { amountMinor: 200, currency: "XXX" },
+  };
+  const activeRead = await rail.adapter.readbackPort.readPayment({ ...readInput, purpose: "active_checkout" });
+  expect(activeRead).toMatchObject({
+    kind: "pending",
+    purpose: "active_checkout",
+    observedMoney: { amountMinor: 200, currency: "XXX" },
+    handoff: { kind: "client-confirmed", payload: "pi_transient_checkout_secret" },
+  });
+  const recoveryRead = await rail.adapter.readbackPort.readPayment({ ...readInput, purpose: "recovery" });
+  expect(recoveryRead).toMatchObject({ kind: "failed", purpose: "recovery" });
+  expect(recoveryRead).not.toHaveProperty("handoff");
+
+  // 4. Standalone createStripeWebhookVerifyPort and real-PostgreSQL ingress verify signed webhooks and refuse tampered signatures.
+  const verifyPort = createStripeWebhookVerifyPort({
+    webhookSigningSecrets: [secret],
+    mode: "test",
+    ownAccountRef,
+    clock: () => Math.floor(Date.parse(time) / 1000),
+  });
+  const validWebhook = signed("payment_intent.succeeded", {
+    id: remoteId, status: "succeeded", amount: 200, amount_received: 200, currency: "xxx",
+    metadata: { paymentIntentId: createdIntent },
+  });
+  const tamperedWebhook = {
+    ...validWebhook,
+    headers: { "stripe-signature": `${validWebhook.headers["stripe-signature"]}tampered` },
+  };
+  expect(await verifyPort.verifyAndNormalize(tamperedWebhook)).toEqual({ kind: "refusal", reason: "signature" });
+  expect(await verifyPort.verifyAndNormalize(validWebhook)).toMatchObject({
+    kind: "money", outcome: "succeeded", providerPaymentRef: remoteId,
+  });
+
+  expect(await rail.ingress.receive(tamperedWebhook)).toMatchObject({ status: 400 });
+  expect((await env.owner.query("SELECT status FROM public.commerce_settlement_intents WHERE id=$1", [createdIntent])).rows)
+    .toEqual([{ status: "created" }]);
+
+  expect(await rail.ingress.receive(validWebhook)).toMatchObject({ status: 200 });
+  expect((await env.owner.query("SELECT status FROM public.commerce_settlement_intents WHERE id=$1", [createdIntent])).rows)
+    .toEqual([{ status: "settled" }]);
+  expect((await env.owner.query("SELECT status FROM public.commerce_orders WHERE id=$1", [order])).rows)
+    .toEqual([{ status: "paid" }]);
+  fake.assertDrained();
 });

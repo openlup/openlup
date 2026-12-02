@@ -1,4 +1,4 @@
-import type { NativeAcquisitionCheckoutPool, NativeCheckoutDraftRequest, NativeCheckoutDraftResponse, NativeCheckoutQuery } from '@openlup/platform/commerce/server/native-checkout';
+import type { CreateExclusiveQuoteResponse, NativeAcquisitionCheckoutPool, NativeCheckoutDraftRequest, NativeCheckoutDraftResponse, NativeCheckoutQuery } from '@openlup/platform/commerce/server/native-checkout';
 import * as promotions from '@openlup/platform/promotions';
 import * as checkout from '@openlup/platform/commerce/server/native-checkout';
 import type { Pool } from 'pg';
@@ -8,6 +8,8 @@ import { activateNativePurchaseWithRenewal, createPostgresNativeCheckoutSubscrip
 import type { RenewalRetainedTerms } from '@openlup/platform/subscriptions/contracts';
 import { parseShippingTerms, resolveThresholdShipping, type ShippingTerms } from '@openlup/platform/shipping';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
+
+type AcceptedQuoteSnapshot = CreateQuoteResponse | CreateExclusiveQuoteResponse;
 
 export interface StoredTermsDisclosure {
   readonly disclosureVersion: string;
@@ -74,7 +76,7 @@ export async function listSubscriptionTermsAcceptances(
   return Array.isArray(value) ? (value as SubscriptionTermsAcceptanceRecord[]) : [];
 }
 
-function readStoredTermsDisclosure(snapshot: CreateQuoteResponse): StoredTermsDisclosure | null {
+function readStoredTermsDisclosure(snapshot: AcceptedQuoteSnapshot): StoredTermsDisclosure | null {
   const ctx = snapshot.quote.context as Record<string, unknown> | undefined;
   const raw = ctx?.termsDisclosure;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -120,8 +122,8 @@ export function installedAcquisitionPredecessors(): AcquisitionPredecessors {
 
 /** Accepted quote evidence is consumed through the installed retained-terms writer. */
 export interface AcquisitionRenewalBinding {
-  assertAvailable(acceptedQuote?: CreateQuoteResponse): void;
-  activate(input: { orderId: string; acceptedQuote: CreateQuoteResponse; capturedReference: string;
+  assertAvailable(acceptedQuote?: AcceptedQuoteSnapshot): void;
+  activate(input: { orderId: string; acceptedQuote: AcceptedQuoteSnapshot; capturedReference: string;
     editWindowHours?: number;
     methodFacts: Pick<import('@openlup/platform/subscriptions').NativeRenewalPurchaseFacts,
       'authorizationRef' | 'unattendedChargeAuthorizedAt' | 'payerAccountRef' | 'methodRef' | 'methodEvidenceRef'>; stockSourceKey: string; templateId: string }): Promise<string>;
@@ -146,7 +148,7 @@ export function createAcquisitionRenewalBinding(db: Pool): AcquisitionRenewalBin
   };
 }
 
-const hasAcquisitionTerms = (snapshot: CreateQuoteResponse) =>
+const hasAcquisitionTerms = (snapshot: AcceptedQuoteSnapshot) =>
   (snapshot.quote.context as { acquisitionTerms?: unknown })?.acquisitionTerms;
 
 /** Shared by sandbox capture and verified provider webhook activation. Validation precedes observation; activation follows ingress. */
@@ -222,7 +224,7 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
     return { renewalAttachment: result.renewalAttachment, subscriptionId };
   }
   return {
-    assertCaptureAvailable(snapshot: CreateQuoteResponse) {
+    assertCaptureAvailable(snapshot: AcceptedQuoteSnapshot) {
       if (hasAcquisitionTerms(snapshot)) renewal.assertAvailable(snapshot);
     },
     activateWithResult,
@@ -239,7 +241,7 @@ export function createInitialPurchaseActivation(db: Pool, renewal: AcquisitionRe
   };
 }
 
-export function retainedQuoteTerms(snapshot?: CreateQuoteResponse): RenewalRetainedTerms {
+export function retainedQuoteTerms(snapshot?: AcceptedQuoteSnapshot): RenewalRetainedTerms {
   const quote = snapshot?.quote;
   const context = quote?.context as { mode?: string; cadenceDays?: number;
     shippingTerms?: unknown; acquisitionTerms?: { sourcePromotionId?: unknown; delivery2DiscountBps: number }; starterRenewalTerms?: RenewalRetainedTerms } | undefined;

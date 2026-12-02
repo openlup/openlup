@@ -69,6 +69,7 @@ export async function runOneAutomaticSubscriptionRenewal(deps: AutomaticRenewalR
         taxCalculationRef: existingPricing.taxCalculationRef,
         taxCalculationExpiresAt: existingPricing.taxCalculationExpiresAt,
         taxEvidenceDigest: existingPricing.taxEvidenceDigest,
+        ...(existingPricing.taxPostingSnapshot !== undefined ? { taxPostingSnapshot: existingPricing.taxPostingSnapshot } : {}),
       });
     } else {
       const preDelivery = await deps.store.admitDeliveryAlignment({ ...schedule, occurredAt });
