@@ -209,7 +209,7 @@ const STATIC_TOOLING_INPUTS = {
   'scripts/packages/release-workflow-authenticity.test.ts': [], // Workflow controls under .github/ (already global bailout) and scripted fixtures.
   'scripts/packages/required-package-gates.test.ts': ['packages/core/package.json', 'packages/core/scripts/build-if-missing.ts'], // Cold build/API/consumer fixtures copying core build helper.
   'scripts/packages/set-release.test.ts': ['packages/core/scripts/'], // Set-module mutations and synthetic release fixtures.
-  'scripts/packages/starter-carrier.test.ts': ['examples/neutral-store/', 'scripts/packages/', 'config/openlup-packages.json', 'packages/core/package.json'], // Extracts fixture trees with the current extractor; checks every committed carrier.
+  'scripts/packages/starter-carrier.test.ts': ['examples/neutral-store/', 'scripts/packages/', 'config/openlup-packages.json', ...PACKAGE_MANIFESTS], // Extracts fixture trees with the current extractor; checks every committed carrier.
   'tests/postgres/nativeStoreForwardCatalog.serviceRole.test.ts': ['tests/postgres/nativeStoreForwardCatalog.serviceRole.test.ts', ...NATIVE_STORE_CATALOG_SHARED_INPUTS], // Real PostgreSQL native-store catalog witness (with service_role).
   'tests/postgres/nativeStoreForwardCatalog.noServiceRole.test.ts': ['tests/postgres/nativeStoreForwardCatalog.noServiceRole.test.ts', ...NATIVE_STORE_CATALOG_SHARED_INPUTS], // Real PostgreSQL native-store catalog witness (without service_role).
   'tests/postgres/reviewedBatchForwards.test.ts': [

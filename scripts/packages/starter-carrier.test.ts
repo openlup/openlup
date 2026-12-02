@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { env as processEnv } from "node:process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { excludedToolingTests } from "../ci-test-scope.mjs";
 import { assertStarterCarriersAppendOnly, checkStarterCarrier, checkStarterCarriers, firstSnapshotDifference,
   snapshotBytesDifference, STARTER_CARRIER_ROOT, verifyCommittedSnapshots } from "./starter-carrier.ts";
 import { resolveDocumentationBase } from "../documentation-git.ts";
@@ -26,7 +27,8 @@ const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user
 const commit = (cwd: string, message = "fixture") => { git(cwd, "add", "-A"); git(cwd, "commit", "-q", "--allow-empty", "-m", message); return git(cwd, "rev-parse", "HEAD"); };
 const sha256 = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 const sha512 = (bytes: string | Buffer) => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
-const run = (args: string[], cwd = repository) => spawnSync(process.execPath, ["--experimental-strip-types", command, ...args], { cwd, encoding: "utf8" });
+const run = (args: string[], cwd = repository, env = {}) => spawnSync(process.execPath, ["--experimental-strip-types", command, ...args],
+  { cwd, encoding: "utf8", env: { ...processEnv, ...env } });
 
 // ---------------------------------------------------------------------------------------------
 // A source tree with the current extractor and a minimal starter (the released-fixture pattern).
@@ -72,14 +74,15 @@ const sdkEntry = { version: "1.0.0", resolved: "https://registry.npmjs.org/fixtu
 type Tree = ReturnType<typeof sourceTree>;
 /** Released inputs, or candidate packs, bound to the tree's current HEAD; written outside the tree. */
 function inputs(fixture: Tree, { candidate = false, qualified = false } = {}) {
+  const version = JSON.parse(readFileSync(join(fixture.tree, "packages/core/package.json"), "utf8")).version as string;
   const revision = git(fixture.tree, "rev-parse", "HEAD");
   const directory = join(fixture.work, `inputs-${candidate ? "candidate" : "released"}-${qualified ? "q" : "p"}-${revision.slice(0, 8)}`);
   const packs = join(directory, "packs");
   mkdirSync(packs, { recursive: true });
   const rows = published.map((name) => {
-    const filename = `${name.slice(1).replace("/", "-")}-${setVersion}.tgz`, bytes = `${name} pack`;
+    const filename = `${name.slice(1).replace("/", "-")}-${version}.tgz`, bytes = `${name} pack`;
     if (candidate) writeFileSync(join(packs, filename), bytes);
-    return { name, version: setVersion, filename, sha256: sha256(bytes), integrity: sha512(bytes) };
+    return { name, version, filename, sha256: sha256(bytes), integrity: sha512(bytes) };
   });
   const manifest = candidate ? join(packs, "packages-manifest.json") : join(directory, "manifest.json");
   writeFileSync(manifest, JSON.stringify({ schemaVersion: 2, commit: revision,
@@ -87,12 +90,12 @@ function inputs(fixture: Tree, { candidate = false, qualified = false } = {}) {
   const application = structuredClone(fixture.application) as Record<string, Record<string, string>>;
   delete application.providerQualification;
   if (fixture.ownership.providerQualification && !qualified) delete application.scripts!["provider:qualify"];
-  application.dependencies = { ...application.dependencies!, ...Object.fromEntries(published.map((name) => [name, setVersion])),
+  application.dependencies = { ...application.dependencies!, ...Object.fromEntries(published.map((name) => [name, version])),
     ...(qualified ? { "fixture-sdk": "1.0.0" } : {}) };
   const lock = { name: "fixture-store", version: "0.0.0", lockfileVersion: 3, packages: {
     "": application,
-    ...Object.fromEntries(rows.map((row) => [`node_modules/${row.name}`, { version: setVersion, integrity: row.integrity,
-      resolved: candidate ? `file:${join(packs, row.filename)}` : `https://registry.npmjs.org/${row.name}/-/${row.name.slice(9)}-${setVersion}.tgz` }])),
+    ...Object.fromEntries(rows.map((row) => [`node_modules/${row.name}`, { version, integrity: row.integrity,
+      resolved: candidate ? `file:${join(packs, row.filename)}` : `https://registry.npmjs.org/${row.name}/-/${row.name.slice(9)}-${version}.tgz` }])),
     ...(qualified ? { "node_modules/fixture-sdk": sdkEntry } : {}) } };
   const lockfile = join(directory, "package-lock.json");
   writeFileSync(lockfile, `${JSON.stringify(lock, null, 2)}\n`);
@@ -309,6 +312,70 @@ describe("H1 comparison", () => {
       .replace("node --experimental-strip-types scripts/packages/starter-carrier.ts verify-committed", "echo verify-committed")).script;
     expect(runStep(echoed, (root) => put(root, "scripts/packages/starter-carrier.ts", "after\n"))).toBe("");
   });
+  const sourceInputs = [
+    "examples/neutral-store/lib/a.ts", "examples/neutral-store/ownership.json", "examples/neutral-store/README.template.md",
+    "examples/neutral-store/extract.mjs", "scripts/packages/pack-manifest-input.ts", "scripts/packages/package-manifest-policy.ts",
+    "config/openlup-packages.json", "package.json", "packages/core/package.json", "packages/outbox/package.json",
+    "packages/platform/package.json", "packages/ui/package.json", ".gitattributes", "packages/ui/.gitattributes",
+  ];
+
+  it("DH3-4: source input paths select bounded H1 verification and its root suite", () => {
+    const { script } = h1Step();
+    for (const path of sourceInputs) {
+      expect(runStep(script, (root) => put(root, path, "after\n")), path).toBe(`${verify} --if-prepared`);
+      expect(excludedToolingTests([path]), path).not.toContain("scripts/packages/starter-carrier.test.ts");
+    }
+  });
+
+  function runOwnerStep(tree: string, bin: string, base: string) {
+    const { script } = h1Step();
+    return spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c",
+      `node() { shift 2; command "$OWNER_NODE" --experimental-strip-types "$OWNER_PATH" "$@"; }\n${script}`],
+    { cwd: tree, encoding: "utf8", env: { PATH: `${bin}:${processEnv.PATH}`, CARRIER_BASE_COMMIT: base,
+      OWNER_NODE: process.execPath, OWNER_PATH: command } });
+  }
+
+  it("DH3-4: actual H1 detects source-only drift and accepts the committed refresh", () => {
+    const { tree, base } = preparedTree();
+    const stale = runOwnerStep(tree, dirname(process.execPath), base);
+    expect(stale.status).toBe(1);
+    expect(stale.stderr).toContain(`fix: run ${refreshCommand}`);
+    expect(run(["refresh-prepared"], tree).status).toBe(0);
+    commit(tree, "refresh snapshot");
+    const fixed = runOwnerStep(tree, dirname(process.execPath), base);
+    expect(fixed.stderr).toBe("");
+    expect(fixed.status).toBe(0);
+    expect(fixed.stdout).toContain("matches prepared HEAD; one-byte control refused at");
+  });
+
+  it.each(["tagged", "absent", "paired", "ambiguous"] as const)(
+    "DH3-4: H1 selects a %s carrier before archive, extraction or registry resolution", (state) => {
+      const fixture = state === "absent" ? sourceTree() : preparedTree();
+      const { tree } = fixture;
+      if (state === "paired") {
+        put(tree, `${dirname(preparedPath)}/manifest.json`, "{}\n");
+        commit(tree, "pair member at event base");
+        rmSync(join(tree, dirname(preparedPath), "manifest.json"));
+      }
+      const base = git(tree, "rev-parse", "HEAD");
+      if (state === "tagged") git(tree, "tag", preparedTag, base);
+      if (state === "ambiguous") git(tree, "update-ref", `refs/tags/${preparedTag}`, git(tree, "rev-parse", `HEAD:${preparedPath}`));
+      put(tree, "examples/neutral-store/extract.mjs", "throw new Error('extraction tripwire');\n");
+      commit(tree, "source-only change");
+      const bin = temporary("starter-carrier-tripwire-");
+      const systemGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+      writeFileSync(join(bin, "git"), `#!/bin/bash\nif [[ " $* " == *" archive "* ]]; then touch "${bin}/called"; exit 91; fi\nexec "${systemGit}" "$@"\n`, { mode: 0o755 });
+      writeFileSync(join(bin, "npm"), `#!/bin/sh\ntouch "${bin}/called"\nexit 92\n`, { mode: 0o755 });
+      // For the pair-on-base case, isolate bounded selection from the full carrier trigger.
+      const result = state === "paired"
+        ? run(["verify-committed", "--if-prepared"], tree, { PATH: `${bin}:${processEnv.PATH}`, CARRIER_BASE_COMMIT: base })
+        : runOwnerStep(tree, bin, base);
+      expect(result.status).toBe(state === "ambiguous" ? 1 : 0);
+      if (state === "ambiguous") expect(result.stderr).toContain("starter_carrier_tag_unreadable");
+      else expect(result.stdout).toContain("No prepared starter carrier");
+      expect(existsSync(join(bin, "called"))).toBe(false);
+    });
+
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -626,4 +693,162 @@ describe("committed carriers (B1)", () => {
     commit(olderFixture.tree, "untagged historical carrier");
     expect(() => verifyCommittedSnapshots(olderFixture.tree, () => {})).toThrow("starter_snapshot_tag_missing");
   });
+});
+
+const preparedTag = `openlup-core-v${setVersion}`;
+const preparedPath = `${STARTER_CARRIER_ROOT}/${preparedTag}/snapshot.json`;
+const managedPage = "examples/neutral-store/lib/a.ts";
+const refreshCommand = "node --experimental-strip-types scripts/packages/starter-carrier.ts refresh-prepared";
+
+function preparedTree() {
+  const fixture = sourceTree(), { tree, ownership } = fixture;
+  (ownership.sourceOnly as string[]).push(`release-inputs/${preparedTag}/snapshot.json`);
+  put(tree, "examples/neutral-store/ownership.json", ownership);
+  commit(tree, "list prepared snapshot");
+  put(tree, preparedPath, treeSnapshot(fixture, { candidate: true }));
+  const base = commit(tree, "prepared snapshot");
+  git(tree, "update-ref", "refs/remotes/origin/main", base);
+  put(tree, managedPage, "export const a = 2;\n");
+  commit(tree, "stale managed page");
+  return { ...fixture, base, path: join(tree, preparedPath) };
+}
+
+function fileState(directory: string): unknown[] {
+  return readdirSync(directory).filter((name) => name !== ".git").sort().map((name) => {
+    const path = join(directory, name), stat = lstatSync(path);
+    const content = stat.isSymbolicLink() ? readlinkSync(path) : stat.isDirectory() ? fileState(path) : sha256(readFileSync(path));
+    return [name, stat.mode, content];
+  });
+}
+const indexBytes = (tree: string) => readFileSync(resolve(tree, git(tree, "rev-parse", "--git-path", "index")));
+
+describe("refresh-prepared", () => {
+  it("DH3-1: atomically refreshes only the current snapshot from a direct page and mapped template, then leaves equal bytes alone", () => {
+    const fixture = preparedTree(), { tree, base, path } = fixture;
+    put(tree, "examples/neutral-store/README.template.md", "Updated template\n");
+    commit(tree, "change mapped template");
+    const expected = treeSnapshot(fixture, { candidate: true });
+    put(tree, "unrelated.txt", "leave unchanged\n");
+    git(tree, "add", "unrelated.txt");
+    put(tree, "unrelated.txt", "leave unstaged edit too\n");
+    const before = indexBytes(tree);
+    const old = lstatSync(path);
+    const result = run(["refresh-prepared"], tree);
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(indexBytes(tree)).toEqual(before);
+    expect(git(tree, "diff", "--name-only")).toBe(`${preparedPath}\nunrelated.txt`);
+    expect(git(tree, "status", "--short").split("\n")).toEqual([`M ${preparedPath}`, "AM unrelated.txt"]);
+    expect(readFileSync(join(tree, "unrelated.txt"), "utf8")).toBe("leave unstaged edit too\n");
+    const refreshed = lstatSync(path);
+    expect(refreshed.ino).not.toBe(old.ino);
+    expect(refreshed.mode).toBe(old.mode);
+    expect(sha256(readFileSync(path))).toBe(sha256(expected));
+    git(tree, "commit", "-qm", "refresh snapshot only", "--", preparedPath);
+    expect(assertStarterCarriersAppendOnly(tree, base, "HEAD")).toEqual([`refreshed prepared ${preparedPath}`]);
+    const verified = run(["verify-committed"], tree);
+    expect(verified.stderr).toBe("");
+    expect(verified.status).toBe(0);
+    expect(verified.stdout).toContain("matches prepared HEAD; one-byte control refused at");
+    const noOpIndex = indexBytes(tree);
+    const noOp = run(["refresh-prepared"], tree);
+    expect(noOp.status).toBe(0);
+    expect(noOp.stdout).toContain("unchanged");
+    expect(lstatSync(path)).toMatchObject({ ino: refreshed.ino, mtimeMs: refreshed.mtimeMs, mode: refreshed.mode });
+    expect(indexBytes(tree)).toEqual(noOpIndex);
+    expect(run(["refresh-prepared", "--out", "elsewhere.json"], tree).status).toBe(2);
+  });
+
+  type Fixture = ReturnType<typeof preparedTree>;
+  const pairPath = `${dirname(preparedPath)}/manifest.json`;
+  const cases: Array<[string, string, (fixture: Fixture) => void]> = [
+    ["tagged snapshot-only", "tag already exists", ({ tree }) => { git(tree, "tag", preparedTag); }],
+    ["older untagged", "no current snapshot", ({ tree }) => { put(tree, "packages/core/package.json", { version: "0.42.0" }); commit(tree); }],
+    ["no snapshot", "no current snapshot", ({ tree, path }) => { rmSync(path); commit(tree); }],
+    ["pair at HEAD", "pair member", ({ tree }) => { put(tree, pairPath, "{}"); commit(tree); }],
+    ["pair at base", "pair member", ({ tree }) => {
+      put(tree, pairPath, "{}"); git(tree, "update-ref", "refs/remotes/origin/main", commit(tree));
+      rmSync(join(tree, pairPath)); commit(tree);
+    }],
+    ["non-commit tag", "starter_carrier_tag_unreadable", ({ tree }) => {
+      git(tree, "update-ref", `refs/tags/${preparedTag}`, git(tree, "rev-parse", `HEAD:${preparedPath}`));
+    }],
+    ["unreadable tag query", "starter_carrier_tag_unreadable", ({ tree }) => {
+      put(join(tree, ".git"), `refs/tags/${preparedTag}`, "broken ref\n");
+    }],
+    ["missing local comparison", "git fetch origin main --tags", ({ tree }) => { git(tree, "update-ref", "-d", "refs/remotes/origin/main"); }],
+    ["executable blob at HEAD", "100644", ({ tree, path }) => { chmodSync(path, 0o755); commit(tree); }],
+    ["executable blob at base", "100644", ({ tree, path }) => {
+      chmodSync(path, 0o755); git(tree, "update-ref", "refs/remotes/origin/main", commit(tree));
+      chmodSync(path, 0o644); commit(tree);
+    }],
+    ["executable destination", "non-executable", ({ path }) => { chmodSync(path, 0o755); }],
+    ["symlink destination", "regular file", ({ path }) => {
+      renameSync(path, `${path}.saved`); symlinkSync("snapshot.json.saved", path);
+    }],
+    ["symlink ancestor", "real directory", ({ tree, path }) => {
+      renameSync(dirname(path), join(tree, "moved-carrier")); symlinkSync(join(tree, "moved-carrier"), dirname(path));
+    }],
+    ["untracked pair", "pair member", ({ tree }) => { put(tree, pairPath, "{}"); }],
+    ["ignored pair", "pair member", ({ tree }) => { put(tree, `${dirname(preparedPath)}/package-lock.json`, "{}"); }],
+    ["unstaged target", "pending edits", ({ tree }) => { put(tree, preparedPath, "pending"); }],
+    ["staged target", "pending edits", ({ tree }) => { put(tree, preparedPath, "pending"); git(tree, "add", preparedPath); }],
+    ["unstaged mapped source", "commit the pending edits", ({ tree }) => { put(tree, "examples/neutral-store/README.template.md", "pending"); }],
+    ["staged source", "commit the pending edits", ({ tree }) => { put(tree, managedPage, "pending"); git(tree, "add", managedPage); }],
+    ["extraction failure", "starter_snapshot_extraction_failed", ({ tree }) => {
+      put(tree, "examples/neutral-store/extract.mjs", "throw new Error('fixture extraction refused');\n"); commit(tree);
+    }],
+  ];
+  it.each(cases)("DH3-2: refuses %s without changing output, index or mode", (_name, message, plant) => {
+    const fixture = preparedTree(), { tree } = fixture;
+    plant(fixture);
+    const before = fileState(tree), index = indexBytes(tree), head = git(tree, "rev-parse", "HEAD");
+    const result = run(["refresh-prepared"], tree);
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain(message);
+    expect(fileState(tree)).toEqual(before);
+    expect(indexBytes(tree)).toEqual(index);
+    expect(git(tree, "rev-parse", "HEAD")).toBe(head);
+  });
+});
+
+it("DH3-3: mixed mismatches give each carrier its own remedy and the printed refresh clears prepared drift", () => {
+  const fixture = sourceTree(), { tree, ownership } = fixture;
+  const newer = "0.42.0", newerTag = `openlup-core-v${newer}`, newerPath = `${STARTER_CARRIER_ROOT}/${newerTag}/snapshot.json`;
+  (ownership.sourceOnly as string[]).push(`release-inputs/${preparedTag}/snapshot.json`, `release-inputs/${preparedTag}/manifest.json`,
+    `release-inputs/${preparedTag}/package-lock.json`, `release-inputs/${newerTag}/snapshot.json`);
+  put(tree, "examples/neutral-store/ownership.json", ownership);
+  git(tree, "tag", preparedTag, commit(tree, "released source"));
+  const released = treeSnapshot(fixture);
+  const { manifest, lockfile } = inputs(fixture);
+  put(tree, preparedPath, released);
+  put(tree, `${dirname(preparedPath)}/manifest.json`, readFileSync(manifest));
+  put(tree, `${dirname(preparedPath)}/package-lock.json`, readFileSync(lockfile));
+  git(tree, "add", "-f", `${dirname(preparedPath)}/package-lock.json`);
+  for (const row of realConfig.packages) put(tree, `${row.directory}/package.json`, { name: row.name, version: newer });
+  commit(tree, "prepare next version");
+  put(tree, newerPath, treeSnapshot(fixture, { candidate: true }));
+  git(tree, "update-ref", "refs/remotes/origin/main", commit(tree, "both snapshots"));
+  put(tree, preparedPath, released.replace("a = 1", "a = 9"));
+  put(tree, managedPage, "export const a = 2;\n");
+  commit(tree, "plant both differences");
+
+  const mixed = run(["verify-committed"], tree);
+  expect(mixed.status).toBe(1);
+  expect(mixed.stdout.trim().split("\n")).toEqual([preparedTag, newerTag].map((tag) =>
+    expect.stringContaining(`${tag}: differs at lib/a.ts; one-byte control refused at `)));
+  expect(mixed.stderr).toContain(`fix: ${preparedTag}: investigate the tag and the extractor; committed carriers never change`);
+  const fix = mixed.stderr.split("\n").find((line) => line.includes(refreshCommand) && line.includes("fix:"));
+  expect(fix).toContain(`${newerTag}: run ${refreshCommand} and commit the refreshed snapshot with the starter change`);
+  const repair = fix!.slice(fix!.indexOf(refreshCommand)).split(" and commit")[0]!.split(" ").slice(3);
+  expect(run(repair, tree).status).toBe(0);
+  commit(tree, "follow prepared remedy");
+  const remaining = run(["verify-committed"], tree);
+  expect(remaining.status).toBe(1);
+  expect(remaining.stderr).toContain(`starter_snapshot_differs: ${preparedTag}: differs at lib/a.ts`);
+  expect(remaining.stderr).not.toContain(newerTag);
+  expect(remaining.stdout).toContain(`${newerTag}: matches prepared HEAD; one-byte control refused at`);
+  put(tree, preparedPath, released);
+  commit(tree, "restore released bytes");
+  expect(run(["verify-committed"], tree).status).toBe(0);
 });

@@ -54,7 +54,7 @@ retain the exact `manifest.json` and `package-lock.json` bytes from
 `prepareReleasedStarter` in the [existing qualification producer](../../scripts/packages/exact-set-qualification.mjs).
 They are public source files delivered by ordinary contributions, not release
 assets: the [package publisher](../../scripts/packages/package-release.ts)
-requires immutable, assetless releases. Preserve every committed carrier file unchanged;
+requires immutable, assetless releases. Keep tagged carrier files unchanged and
 add a new directory for another tag. The [historical 0.43.0 starter recipe](../../packages/core/docs/guide/how-to/build/customize-the-starter.md#prepare-the-application)
 selects input commit `87dadb251b27b72a18718b08ac39951dd4f1fdd0` separately
 from the released source commit. Fetch a carrier's inputs from its
@@ -89,16 +89,28 @@ the released `manifest.json` and `package-lock.json`:
   and `snapshot.json`, to a directory that holds none. A new directory is
   additions under the same rule. Before the release tag exists, an untagged
   prepared candidate matching `packages/core/package.json` with no retained
-  manifest/lock pair may refresh its `snapshot.json` bytes (same regular-file
-  mode) if a pre-release repair updates managed starter files.
+  manifest or lock at either the policy comparison base or HEAD may refresh
+  its existing `snapshot.json`. Commit the starter input edits, then run
+  `node --experimental-strip-types scripts/packages/starter-carrier.ts refresh-prepared`
+  with a current local tag view and a readable comparison base. The command
+  renders committed HEAD and replaces only the eligible snapshot when its bytes
+  differ. Review and commit that file with the starter change. If the required
+  check finds drift only on the combined tree, fetch main and run
+  `npm run landing:merge` from the task checkout under the
+  [required-check failure rule](contributing/delivery.md#when-to-run-the-landing-helper).
+  Refresh the resulting snapshot and obtain an ordinary resolution review.
 - **Trust root.** The manifest binds the source revision and each package's
   SHA-512 integrity, and `npm ci` verifies the lock. A pair added after
   publication is admitted by extracting the fetched tag from it with the tag's
   own extractor, running `npm ci` and comparing the managed files with the
   committed snapshot. Hosted CI runs `starter-carrier.ts verify-committed` when
-  a carrier or the carrier tooling changes, regenerating every published
-  committed snapshot from its fetched tag and verifying an untagged prepared
-  release candidate's `snapshot.json` against committed `HEAD`.
+  a carrier, its owner or encoder, or the workflow changes, or when the event
+  comparison base is unreadable. The full check uses each fetched tag and
+  compares the prepared snapshot with HEAD. Source-only changes to the starter,
+  extraction helpers, package inventory or manifests, or archive attributes run
+  `verify-committed --if-prepared`. This compares the prepared snapshot with
+  committed HEAD and runs the one-byte control. With no prepared carrier, the
+  source-only check exits without extraction or registry resolution.
 - **Release wiring.** Every release set, minor or patch, commits its
   `snapshot.json` in the release preparation pull request; each set adds a
   `sourceOnly` row to the managed `ownership.json`, so consecutive snapshots
