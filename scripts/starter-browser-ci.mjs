@@ -12,7 +12,7 @@ import { promisify } from 'node:util';
 import pg from 'pg';
 import { runPostgresContainer, waitForPostgresTcpReady } from '../tests/helpers/postgresContainer.ts';
 import { imageIo, imageReference, pullWithRetry, readCiImage } from './ci-image-pull.mjs';
-import { browserGroupConfigurations, browserJourneyGroups, storefrontProofGroupIndex } from '../examples/neutral-store/browser-groups.mjs';
+import { browserGroupConfigurations, browserGroupNeedsCatalogueTemplate, browserJourneyGroups, remainderGroupIndex, storefrontProofGroupIndex } from '../examples/neutral-store/browser-groups.mjs';
 import { isHostedCi, reportFlakyRetries } from './ci-flaky-retry.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -98,7 +98,7 @@ export async function runStarterImageCanary(application, archive, imageDigest, e
         const name = `canary-browser-${randomBytes(6).toString('hex')}`;
         defer(() => { if (run('docker', ['ps', '-aq', '--filter', `name=^${name}$`]).trim()) run('docker', ['rm', '-f', name]); });
         const argv = browserArguments(application, browser, name, localImage), entry = argv.indexOf('node');
-        const selection = [...browserJourneyGroups.at(-1), 'journey.spec.ts', '--grep', canaryPurchasePattern];
+        const selection = [...browserJourneyGroups[remainderGroupIndex], 'journey.spec.ts', '--grep', canaryPurchasePattern];
         let output;
         if (runtime) {
           run('docker', [argv[0], '--detach', ...argv.slice(1, entry), 'sleep', '180']);
@@ -651,7 +651,7 @@ export async function runStarterBrowser(options) {
                 await applyDemoSeed(selectConfiguration(configuration), seed);
                 await applyDemoSeed(selectConfiguration(configuration), seed);
               } finally { await installer.end(); }
-              if (groupIndex === browserJourneyGroups.length - 1)
+              if (browserGroupNeedsCatalogueTemplate(groupIndex))
                 await bootstrap.query(`CREATE DATABASE catalogue_browser_template TEMPLATE ${database} OWNER ${installRole}`);
               timed('runtime');
               const runtimeUrl = `postgresql://${runtimeRole}@127.0.0.1:${postgres.port}/${database}`;
