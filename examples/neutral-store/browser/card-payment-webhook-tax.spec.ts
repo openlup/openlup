@@ -12,6 +12,7 @@ import { brandTransientSecret } from '@openlup/platform/payments';
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import { applyTaxCoverageRevision } from '@openlup/platform/tax';
 import { createApplication, buildContentSecurityPolicy } from '../host/server.ts';
+import { bindOfflineCardElement, offlineCardModule } from './card-payment-element.ts';
 import { composeNativeBindings } from '../host/native-composition.ts';
 import { createOriginPolicy } from '../host/origin-policy.ts';
 import { readQuoteAcceptanceKeyring } from '../host/quote-secret.ts';
@@ -436,43 +437,13 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
       taxLifecycle,
       paymentAdapter,
       paymentRailMode: 'test',
-      paymentCsp,
+      paymentElement: { modulePath: offlineCardModule, csp: paymentCsp },
     });
     server = createApplication(bindings, usConfig, port);
     server.listen(port, '127.0.0.1');
     await once(server, 'listening');
 
-    // Inject offline card-only Payment Element harness on window.__openlupPaymentElement.
-    await page.addInitScript(() => {
-      const log: Array<Record<string, unknown>> = [];
-      (window as unknown as { __paymentElementLog: Array<Record<string, unknown>> }).__paymentElementLog = log;
-      window.__openlupPaymentElement = () => ({
-        elements({ clientSecret }) {
-          log.push({ step: 'elements', hasClientSecret: typeof clientSecret === 'string' && clientSecret.length > 0 });
-          return {
-            create(type, options) {
-              log.push({ step: 'create', type, options });
-              return {
-                mount(target) {
-                  log.push({ step: 'mount' });
-                  const box = document.createElement('div');
-                  box.setAttribute('data-stub-card-element', 'mounted');
-                  box.textContent = 'Card input ready';
-                  target.replaceChildren(box);
-                },
-                unmount() {
-                  log.push({ step: 'unmount' });
-                },
-              };
-            },
-          };
-        },
-        async confirmPayment({ redirect }) {
-          log.push({ step: 'confirmPayment', redirect });
-          return {};
-        },
-      });
-    });
+    await bindOfflineCardElement(page);
 
     // Verify CSP header on page response reflects active Payment Element policy while keeping strict framing/form locks.
     const pageResp = await page.goto(`${usBaseUrl}${productPath(firstProduct.slug, locale)}`);
@@ -588,9 +559,8 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
 
       // Payment Element must mount card-only (no Apple Pay / Google Pay wallets).
       await expect(page.locator('[data-stub-card-element="mounted"]')).toBeVisible();
-      const elementLog = await page.evaluate(() => (window as unknown as { __paymentElementLog: Array<Record<string, unknown>> }).__paymentElementLog);
-      const lastCreate = [...elementLog].reverse().find(entry => entry.step === 'create');
-      assert.deepEqual(lastCreate?.options, {
+      const cardOptions = await page.locator('[data-stub-card-element="mounted"]').getAttribute('data-card-options');
+      assert.deepEqual(JSON.parse(cardOptions ?? 'null'), {
         paymentMethodOrder: ['card'],
         wallets: { applePay: 'never', googlePay: 'never' },
       });
@@ -677,7 +647,7 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
       taxLifecycle: commitTaxLifecycle,
       paymentAdapter,
       paymentRailMode: 'test',
-      paymentCsp,
+      paymentElement: { modulePath: offlineCardModule, csp: paymentCsp },
     });
     const commitServer = createApplication(commitBindings, usConfig, commitPort);
     commitServer.listen(commitPort, '127.0.0.1');
@@ -747,7 +717,7 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
       taxLifecycle: refundTaxLifecycle,
       paymentAdapter,
       paymentRailMode: 'test',
-      paymentCsp,
+      paymentElement: { modulePath: offlineCardModule, csp: paymentCsp },
     });
     const refundServer = createApplication(refundBindings, usConfig, refundPort);
     refundServer.listen(refundPort, '127.0.0.1');

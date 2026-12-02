@@ -52,7 +52,7 @@ prices, tax and durable purchase behavior.
 - Open `GET /api/fixtures/scenario/<scenario-id>` for a scenario listed in
   `storefrontScenarios`. The selection entry uses the scenario's purchase
   mode. Fill the buyer email with the run's subject and drive the normal
-  checkout and sandbox actions.
+  checkout and scripted payment actions.
 - Read `GET /api/fixtures/observer?subject=<encoded-email>` with the session
   cookie to fetch the ledger in `value`. A staged address uses the subject
   `address`. Use a separate cookie jar or browser context per run. Opening an
@@ -87,9 +87,10 @@ in `frame-ancestors`. Without the option, fixture and database hosts forbid
 framing. A database target also refuses the framing option at startup.
 
 Unknown names return `starter_fixture_state_unknown` or
-`starter_fixture_scenario_unknown`. The card retry state refuses with
-`starter_fixture_card_element_required`. The tax-added state and
-tax-exclusive configurations refuse with `starter_fixture_tax_adapter_required`.
+`starter_fixture_scenario_unknown`. The card retry state mounts a scripted
+element on the existing attempt after the buyer retries. Element fixture
+addresses cover loading, ready, unavailable and load failure. The tax-added
+state and tax-exclusive configurations refuse with `starter_fixture_tax_adapter_required`.
 Each refusal reports the observed condition, cause, fix and recheck.
 
 ## Database-backed purchase acceptance recipe
@@ -141,6 +142,7 @@ line per finding, then exits 0 only when every verdict is as expected. A
 | `duplicate_submit` | `safety_only` |
 | `reload_pending_attempt` | `passed`: the sandbox driver settles the pending attempt through `checkout.paymentSimulate` after the reload |
 | `paid_pending_activation` | `not_run`: the driver declares no `activation_pending` |
+| `client_action_pending_reload_return` | `not_run`: the driver declares no `settled_after_element_return` |
 
 To prove one scenario again, run
 `npm run proof:postgres -- --scenario <id>`; it runs only that scenario's

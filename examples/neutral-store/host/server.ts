@@ -9,12 +9,15 @@ import { runtimeConnectionString, runtimeMounted } from './runtime-database.ts';
 import { isOperation, operations } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
-import { dispatchAction, pendingBindings, type ApplicationBindings, type PaymentElementCspDirectives } from './bindings.ts';
+import { dispatchAction, pendingBindings, type ApplicationBindings } from './bindings.ts';
+import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
 import { createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
 import type { createFixtureHost } from './fixture-mode.ts';
 
 const staticRoot = resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
+const paymentElementPath = '/api/payment-element.js';
+const fixturePaymentElement = '/assets/fixture-payment-element.js';
 type ApplicationMode = { dataMode: 'preview' | 'database' }
   | { dataMode: 'fixture'; fixture: Awaited<ReturnType<typeof createFixtureHost>> };
 const fixtureBanner = '<aside class="demo-banner" data-openlup-fixture-banner role="status">Fixture preview. Orders and payments are simulated.</aside>';
@@ -39,7 +42,7 @@ const { origins, frameAncestor } = previewOriginOptions(config, options);
 const originPolicy = createOriginPolicy(config, configuredPort, origins);
 const maxBodyBytes = 64 * 1024;
 const contentTypes: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json',
   '.png': 'image/png', '.ico': 'image/x-icon',
 };
@@ -90,12 +93,17 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   if (overrideConfig) assertConfig(activeConfig);
   const activeBindings = mode.dataMode === 'fixture' ? pendingBindings() : bindings;
   const allowedFrame = mode.dataMode === 'fixture' ? mode.fixture.frameAncestor : undefined;
-  const baseCsp = buildContentSecurityPolicy(activeBindings.paymentCsp);
+  const paymentElement = activeBindings.paymentElement;
+  const modulePath = mode.dataMode === 'fixture' ? fixturePaymentElement : paymentElement?.modulePath;
+  if (paymentElement && (typeof modulePath !== 'string' || modulePath === paymentElementPath || !/^\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+\.(?:m?js)$/u.test(modulePath))) {
+    throw new TypeError('starter_payment_element_module_invalid');
+  }
+  const baseCsp = buildContentSecurityPolicy(paymentElement?.csp);
   const activeCsp = allowedFrame ? baseCsp.replace("frame-ancestors 'none'", `frame-ancestors ${allowedFrame}`) : baseCsp;
   const activePort = overridePort ?? configuredPort;
   const activeOriginPolicy = overrideConfig || overridePort !== undefined ? createOriginPolicy(activeConfig, activePort) : originPolicy;
   return createServer((request, response) => {
-    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode).catch((error: unknown) => {
+    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, modulePath).catch((error: unknown) => {
       // Actionable host refusals reach the operator's log; the buyer only sees the dependency code.
       if (error instanceof Error && error.message.startsWith('OPENLUP_E_')) process.stderr.write(`${error.message}\n`);
       if (!response.headersSent) sendJson(response, 503, { ok: false, code: 'starter_dependency_unavailable' });
@@ -105,7 +113,7 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
 }
 
 async function handle(request: IncomingMessage, response: ServerResponse, bindings: ApplicationBindings, activeConfig: StoreConfig,
-  activeOriginPolicy: ReturnType<typeof createOriginPolicy>, activeCsp: string, mode: ApplicationMode): Promise<void> {
+  activeOriginPolicy: ReturnType<typeof createOriginPolicy>, activeCsp: string, mode: ApplicationMode, modulePath: string | undefined): Promise<void> {
   // Measured before the body is read or the caller is authenticated; both can wait on the host.
   const receivedAt = performance.now();
   response.setHeader('Cache-Control', 'no-store');
@@ -158,6 +166,12 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   const url = new URL(request.url ?? '/', origin);
   if (url.origin !== origin) { sendJson(response, 400, { ok: false, code: 'starter_request_invalid' }); return; }
   if (mode.dataMode === 'fixture' && await mode.fixture.route(request, response, url)) return;
+  if (url.pathname === paymentElementPath && request.method === 'GET') {
+    response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
+    response.end(modulePath ? `export { paymentElement } from ${JSON.stringify(modulePath)};\n`
+      : 'export const paymentElement = undefined;\n');
+    return;
+  }
   if (url.pathname === '/api/config' && request.method === 'GET') {
     sendJson(response, 200, { config: activeConfig, artifact: { kind: 'local-candidate', setVersion: null, verified: false } });
     return;

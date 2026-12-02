@@ -59,6 +59,10 @@ function deepFreeze<T>(value: T): T {
  *   is `paid_pending_activation`; the control blocks status reads and creates
  *   from the outcome on, keeps the outcomes and must keep that state from being
  *   shown. Requires the `activation_pending` outcome.
+ * - `client_action_pending_reload_return`: the buyer reloads with an embedded
+ *   payment action open, resumes the same action and submits the element. The
+ *   control blocks status reads from confirmation on, after the remount, and
+ *   must keep `paid` from being shown. Requires the fixture element outcome.
  *
  * @experimental
  */
@@ -222,5 +226,32 @@ export const storefrontScenarios: readonly StorefrontScenario[] = deepFreeze([
       maxCaptures: 1,
     },
     control: { kind: "block_read", negates: "paid_pending_activation", commands: ["read", "create"], from: 4, outcomes: "kept" },
+  },
+  {
+    id: "client_action_pending_reload_return",
+    title: "A reload and return from the payment element keep one attempt",
+    purchaseMode: "one_time",
+    requires: { outcomes: ["settled_after_element_return"] },
+    budget: { creates: 1 },
+    text: {
+      stimulus: "The payment element is ready, the buyer reloads, resumes the payment and confirms it in the element.",
+      safety: "The buyer keeps one order and one attempt, with at most one capture.",
+      progress: "The page shows the payment awaiting authority and then shows the order paid after the authority settles it.",
+      control: "With status reads blocked from element confirmation on, the page must not show the order paid.",
+    },
+    steps: [
+      { kind: "arrange" },
+      { kind: "act", action: "place_order", submitsCreate: true },
+      { kind: "expect", state: "payment_element_ready", offers: ["confirm_payment_element"] },
+      { kind: "reload" },
+      { kind: "act", action: "continue_payment", submitsCreate: false },
+      { kind: "expect", state: "payment_element_ready", offers: ["confirm_payment_element"] },
+      { kind: "act", action: "confirm_payment_element", submitsCreate: false },
+      { kind: "expect", state: "awaiting_authority", offers: [] },
+      { kind: "outcome", outcome: "settled_after_element_return" },
+      { kind: "expect", state: "paid", offers: [] },
+    ],
+    safety: { maxPayableOrders: 1, maxHolds: 1, maxAttempts: 1, maxCaptures: 1, noAttemptAfter: 2 },
+    control: { kind: "block_read", negates: "paid", commands: ["read", "create"], from: 6 },
   },
 ] satisfies StorefrontScenario[]);

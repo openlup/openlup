@@ -193,7 +193,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_default_locale_invalid: checkConfig,
   starter_demo_start_failed: infrastructure,
   starter_document_seed_conflict: verifySeed,
-  starter_fixture_card_element_required: fixtureAddress('Choose a sandbox state, or run the card-provider proof.'),
+  starter_payment_element_module_invalid: { fix: 'Set modulePath in owned/payment-rail.ts to a same-origin JavaScript asset path.', recheck: up },
   starter_fixture_credentials_forbidden: fixtureStartup('Remove credential options from the fixture host command.'),
   starter_fixture_frame_ancestor_invalid: fixtureStartup('Pass a canonical HTTP or HTTPS origin to --fixture-frame-ancestor.'),
   starter_fixture_frame_https_required: fixtureStartup('Configure an HTTPS public origin or pass HTTPS --public-origin values.'),

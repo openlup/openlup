@@ -98,6 +98,8 @@ export const starterOptionalOwnedFiles: ReadonlySet<string> = new Set([
 ]);
 
 export const starterSettingsHost = "owned/settings-host.ts";
+const starterPaymentRail = "owned/payment-rail.ts";
+const starterPaymentElement = "shared/payment-element.ts";
 const starterStoreConfig = "owned/store.config.ts";
 const legacyStarterPhysical = /\{ netWeightG: (\d+), unitGtin: '([0-9]+)', issuer: '([^'\r\n]+)' \}/gu;
 const settingsHeading = "\n## Change a business setting\n";
@@ -121,7 +123,15 @@ export function includeSettingsHost(app: string, target: string, to: ReturnType<
 }
 
 /** Packaged pristine-file migrations, before the proof adds its owned customizations. */
-export function migrateStarterOwned(app: string, target: string, from: ReturnType<typeof starterUpgradeSnapshot>, to: ReturnType<typeof starterUpgradeSnapshot>): void {
+export function migrateStarterOwned(app: string, target: string, from: ReturnType<typeof starterUpgradeSnapshot>, to: ReturnType<typeof starterUpgradeSnapshot>,
+  pristine = false): void {
+  if (!Object.hasOwn(from.files, starterPaymentElement) && Object.hasOwn(to.files, starterPaymentElement)) {
+    const previous = join(app, starterPaymentRail);
+    if (!existsSync(previous) || pristine) {
+      if (existsSync(previous)) from.files[starterPaymentRail] = readFileSync(previous, "utf8");
+      to.files[starterPaymentRail] = readFileSync(join(target, starterPaymentRail), "utf8");
+    }
+  }
   if (from.version === "1.3.0" && to.version !== from.version && existsSync(join(target, starterSettingsHost))) {
     const previous = readFileSync(join(app, starterAgentGuide), "utf8");
     const candidate = readFileSync(join(target, starterAgentGuide), "utf8");
@@ -691,7 +701,11 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   const previousQuotaCopy = reconcileQuotaCopy ? readFileSync(copyPath, "utf8") : undefined;
   const predecessorSettings = careUpgrade ? owned[starterSettingsHost] : undefined;
   const predecessorCopy = careUpgrade ? readFileSync(join(app, careCopy)) : undefined;
-  phase("migrate-owned-contracts", () => { migrateStarterOwned(app, pair.to, from, to); });
+  phase("migrate-owned-contracts", () => { migrateStarterOwned(app, pair.to, from, to, pair.pristine); });
+  if (!pair.pristine && Object.hasOwn(to.files, starterPaymentElement) && !Object.hasOwn(to.files, starterPaymentRail)
+    && existsSync(join(app, starterPaymentRail))) {
+    owned[starterPaymentRail] = readFileSync(join(app, starterPaymentRail));
+  }
   const physicalUpgrade = !Object.hasOwn(from.files, "shared/seed-physical.ts") && Object.hasOwn(to.files, "shared/seed-physical.ts")
     && /\bnetWeightG:/u.test(readFileSync(join(app, starterStoreConfig), "utf8"));
   if (!pair.pristine) phase("customize-owned", () => {

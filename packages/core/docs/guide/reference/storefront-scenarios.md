@@ -98,6 +98,22 @@ Required outcomes, each of which the run's outcome driver must declare for the s
 
 - `activation_pending`: The payment settles and is captured, and the purchase still awaits activation.
 
+## `client_action_pending_reload_return`
+
+A reload and return from the payment element keep one attempt.
+
+| Part | Text |
+| --- | --- |
+| Purchase mode | `one_time` |
+| Stimulus | The payment element is ready, the buyer reloads, resumes the payment and confirms it in the element. |
+| Safety | The buyer keeps one order and one attempt, with at most one capture. |
+| Progress | The page shows the payment awaiting authority and then shows the order paid after the authority settles it. |
+| Control | With status reads blocked from element confirmation on, the page must not show the order paid. |
+
+Required outcomes, each of which the run's outcome driver must declare for the scenario to be admitted:
+
+- `settled_after_element_return`: The payment authority settles the existing attempt after the buyer submits the scripted element.
+
 ## Fixture states
 
 `storefrontFixtureStates` from `@openlup/platform/storefront/testing` declares permanent state ids and reusable obligations. `createFixtureBindings` supplies normalized, scripted transports with an injected clock and identifier seed. The host owns routes, selection entries, data and wire translation. These declarations do not establish host reachability or provider parity. State anchors and offered actions use the `storefrontAnchor` vocabulary. A `null` anchor means the host shows the surface without a state anchor for this fixture. A later addition to `storefrontAnchor.state` may replace `null` in a superseding entry. An empty scenario list means no runner journey visits the state yet. Each row has a fixed epoch-millisecond clock and identifier seed. Retain an incorrect id and mark it with `supersededBy`.
@@ -126,7 +142,7 @@ Required outcomes, each of which the run's outcome driver must declare for the s
 | Reach | `selection` |
 | Clock (epoch milliseconds) | `1800000000000` |
 | Identifier seed | `cart-with_selection` |
-| Scenarios | `lost_response_reload`, `duplicate_submit`, `lost_response_edited_payload`, `reload_pending_attempt`, `decline_retry`, `paid_pending_activation` |
+| Scenarios | `lost_response_reload`, `duplicate_submit`, `lost_response_edited_payload`, `reload_pending_attempt`, `decline_retry`, `paid_pending_activation`, `client_action_pending_reload_return` |
 
 | Fact to show | Actions to offer | Authority |
 | --- | --- | --- |
@@ -296,3 +312,63 @@ Required outcomes, each of which the run's outcome driver must declare for the s
 | Fact to show | Actions to offer | Authority |
 | --- | --- | --- |
 | The provider already issued an action; resuming it reuses that action and attempt. | `continue_payment` | `payment` |
+
+### `checkout.payment_element_unavailable`
+
+| Part | Value |
+| --- | --- |
+| Surface | `checkout` |
+| Expected state anchor | `payment_element_unavailable` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `checkout-payment_element_unavailable` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The payment element is unavailable for this handoff. | None | `payment` |
+
+### `checkout.payment_element_loading`
+
+| Part | Value |
+| --- | --- |
+| Surface | `checkout` |
+| Expected state anchor | `payment_element_loading` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `checkout-payment_element_loading` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The payment element is loading. | None | `payment` |
+
+### `checkout.payment_element_ready`
+
+| Part | Value |
+| --- | --- |
+| Surface | `checkout` |
+| Expected state anchor | `payment_element_ready` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `checkout-payment_element_ready` |
+| Scenarios | `client_action_pending_reload_return` |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The payment element is ready for the buyer's confirmation. | `confirm_payment_element` | `payment` |
+
+### `checkout.payment_element_load_failed`
+
+| Part | Value |
+| --- | --- |
+| Surface | `checkout` |
+| Expected state anchor | `payment_element_load_failed` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `checkout-payment_element_load_failed` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The buyer can remount the element after a load failure. | `remount_payment_element` | `payment` |

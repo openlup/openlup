@@ -4,7 +4,8 @@ import { storefrontFixtureStates, storefrontScenarios, type StorefrontFixtureSta
 
 const ids = ["browse.default", "cart.with_selection", "checkout.declined", "checkout.awaiting_authority", "checkout.pending_attempt",
   "checkout.paid_pending_activation", "checkout.expired", "checkout.recovery_link_expired", "checkout.consent_required", "checkout.price_changed",
-  "checkout.tax_added", "checkout.declined_retry_same_attempt", "checkout.handoff_resumed"];
+  "checkout.tax_added", "checkout.declined_retry_same_attempt", "checkout.handoff_resumed",
+  "checkout.payment_element_unavailable", "checkout.payment_element_loading", "checkout.payment_element_ready", "checkout.payment_element_load_failed"];
 const frozen = (value: unknown): boolean => value === null || typeof value !== "object" || Object.isFrozen(value) && Object.values(value).every(frozen);
 
 function complete(state: StorefrontFixtureState) {

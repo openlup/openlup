@@ -675,7 +675,7 @@ const CLEAN = "storefront-run-0001-abcd-clean@example.test";
 const CONTROL = "storefront-run-0001-abcd-control@example.test";
 const producedBy = (double: Double, subject: string) => double.produced.filter(([who]) => who === subject).map(([, outcome]) => outcome);
 
-describe.each([["synchronous", false], ["asynchronous", true]] as const)("all six scenarios on a correct double, %s (R20)", (_mode, async) => {
+describe.each([["synchronous", false], ["asynchronous", true]] as const)("sandbox scenarios on a correct double, %s (R20)", (_mode, async) => {
   const controls: Record<string, StorefrontVerdict["control"]> = {
     lost_response_reload: { kind: "block_read", negates: "awaiting_payment", applied: true },
     duplicate_submit: { kind: "none", negates: null, applied: false },
@@ -684,7 +684,7 @@ describe.each([["synchronous", false], ["asynchronous", true]] as const)("all si
     decline_retry: { kind: "omit_action", action: "retry_payment", negates: "paid", applied: true },
     paid_pending_activation: { kind: "block_read", negates: "paid_pending_activation", applied: true },
   };
-  it.each(storefrontScenarios.map((scenario) => scenario.id))("%s passes with its control applied", async (id) => {
+  it.each(storefrontScenarios.filter(scenario => scenario.requires.outcomes.every(outcome => (ALL_OUTCOMES as readonly string[]).includes(outcome))).map(scenario => scenario.id))("%s passes with its control applied", async (id) => {
     const { verdict } = await run(id, { async });
     expect(verdict.findings).toEqual([]);
     expect(verdict.result).toBe(id === "duplicate_submit" ? "safety_only" : "passed");
@@ -1186,7 +1186,7 @@ describe("client state between the runs (R40–R46)", () => {
   });
 
   it.each(CONTROL_SCENARIOS)("ends %s not_run with only client_state_unisolated when the handle cannot clear, calling nothing (R42, T0.4)", async (id) => {
-    const double = storeDouble();
+    const double = storeDouble({}, { capabilities: storefrontScenarios.find(scenario => scenario.id === id)!.requires.outcomes });
     const verdict = verdictOf(await runStorefrontScenario(options(double, id, { page: unisolated(double) })));
     verdicts.push({ verdict, double });
     expect(verdict.result).toBe("not_run");
@@ -1292,7 +1292,7 @@ describe("a real bound on every anchor lookup", () => {
   const bounds = { quietMs: 5, timeoutMs: 50 };
   const fields = ["email", "first_name", "last_name", "phone", "address_line1", "city", "postal_code", "terms_accepted"];
 
-  it.each(storefrontScenarios.map((scenario) => scenario.id))("%s fills every field the form has and passes as on a correct double", async (id) => {
+  it.each(storefrontScenarios.filter(scenario => scenario.requires.outcomes.every(outcome => (ALL_OUTCOMES as readonly string[]).includes(outcome))).map(scenario => scenario.id))("%s fills every field the form has and passes as on a correct double", async (id) => {
     const { verdict, double } = await run(id, switches, bounds);
     expect(verdict.findings).toEqual([]);
     expect(verdict.result).toBe(id === "duplicate_submit" ? "safety_only" : "passed");

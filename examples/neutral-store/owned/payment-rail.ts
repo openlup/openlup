@@ -9,6 +9,14 @@ import type {
   PaymentProviderRegistry,
   PostgresPaymentTruthOptions,
 } from '@openlup/platform/payments/contracts';
+import type { OwnedPaymentElement } from '../shared/payment-element.ts';
+
+/**
+ * Declare the store's browser module and its provider origins together.
+ * Serve the module as a public asset exporting a typed `paymentElement` binding.
+ * Omit this declaration for a store that uses only sandbox payments.
+ */
+export const ownedPaymentElement: OwnedPaymentElement | undefined = undefined;
 
 type RailInput = Parameters<typeof createPostgresProviderPaymentRail>[0];
 

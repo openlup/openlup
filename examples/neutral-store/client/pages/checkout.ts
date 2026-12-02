@@ -18,17 +18,12 @@ import { offerIssues, selectionForPage } from './storefront.ts';
 import { continuationMessage, currentPurchase, forgetPurchase, rememberPurchase, visiblePurchase,
   type CheckoutContinuationText } from '../purchase.ts';
 import { embeddedCheckoutBrowserMarkers } from '../../owned/quote-copy.ts';
-import { createPurchaseContinuation, storefrontAnchor, type PurchaseContinuationSnapshot, type StatusReading } from '@openlup/platform/storefront';
+import { attachPaymentElement, createPurchaseContinuation, storefrontAnchor, type PaymentElementBinding,
+  type PaymentElementHandle, type PaymentElementView, type PurchaseContinuationSnapshot, type StatusReading } from '@openlup/platform/storefront';
 import {
   createStatusReread, pendingAttemptReadBudgetMs, pendingAttemptRereadGapMs, pendingAttemptRereadLimit,
   type StatusReading as RereadAnswer, type StatusReadKind, type StatusRereadBudget,
 } from '../status-reread.ts';
-
-/** Card-only Payment Element options (no Apple Pay or Google Pay wallets without MPAN). */
-export const cardOnlyPaymentElementOptions = Object.freeze({
-  paymentMethodOrder: Object.freeze(['card'] as const),
-  wallets: Object.freeze({ applePay: 'never' as const, googlePay: 'never' as const }),
-});
 
 /** The checkout form's fields and the storefront field anchor each one carries. */
 export const checkoutFieldAnchors = {
@@ -308,6 +303,7 @@ function continuationPanel(text: (key: CheckoutContinuationText) => string,
   const section = el('section', { class: 'panel', tabindex: -1, 'aria-labelledby': `${id}-heading`, 'data-checkout-continuation': '' },
     el('h2', { id: `${id}-heading` }, text('heading')), el('p', {}, text('intro')), choices, status);
   const host = el('div', {});
+  const showing = () => section.parentNode === host;
   return {
     node: host, section, resume,
     /** Choices act on the stored key: the page offers them only while a record is stored. */
@@ -318,7 +314,7 @@ function continuationPanel(text: (key: CheckoutContinuationText) => string,
     },
     say(...nodes: Array<Node | string>) { status.replaceChildren(...nodes); },
     show(focus = false) {
-      if (!section.isConnected) host.replaceChildren(section);
+      if (!showing()) host.replaceChildren(section);
       if (focus) section.focus();
     },
     hide() { host.replaceChildren(); },
@@ -328,9 +324,9 @@ function continuationPanel(text: (key: CheckoutContinuationText) => string,
       else section.removeAttribute('aria-busy');
     },
     /** The payment link the panel shows, if any. */
-    link(): HTMLAnchorElement | null { return section.isConnected ? status.querySelector('a') : null; },
+    link(): HTMLAnchorElement | null { return showing() ? status.querySelector('a') : null; },
     /** The resume button is on screen. */
-    resumeShown(): boolean { return section.isConnected && resume.isConnected; },
+    resumeShown(): boolean { return showing() && section.contains(resume); },
   };
 }
 
@@ -384,6 +380,133 @@ interface Instance {
   read: ActionResult | null;
 }
 
+type EmbeddedHandoff = {
+  payload: string;
+  attemptRef?: string;
+};
+
+function extractCardHandoff(value: Record<string, unknown> | undefined): EmbeddedHandoff | null {
+  const handoff = value?.paymentHandoff;
+  if (!isRecord(handoff) || handoff.kind !== 'client-confirmed'
+    || typeof handoff.clientSecret !== 'string' || handoff.clientSecret.length === 0) return null;
+  return {
+    payload: handoff.clientSecret,
+    ...(typeof handoff.attemptRef === 'string' ? { attemptRef: handoff.attemptRef } : {}),
+  };
+}
+
+export const paymentElementAnchors = {
+  unavailable: storefrontAnchor.state.payment_element_unavailable,
+  loading: storefrontAnchor.state.payment_element_loading,
+  ready: storefrontAnchor.state.payment_element_ready,
+  load_failed: storefrontAnchor.state.payment_element_load_failed,
+} as const satisfies Record<PaymentElementView, StateAnchor>;
+
+function mountManagedPaymentElement(
+  context: PageContext,
+  target: HTMLElement,
+  continuation: Pick<Controller, 'recordReturn'>,
+  order: Record<string, unknown>,
+  handoff: EmbeddedHandoff,
+  effects: {
+    awaiting(): void;
+    answer(answer: ActionResult): void;
+    terminal(value: Record<string, unknown>, paid: boolean): void;
+  },
+): () => void {
+  let payload: EmbeddedHandoff['payload'] | null = handoff.payload;
+  const orderRef = order.orderRef;
+  const token = typeof order.token === 'string' ? order.token : undefined;
+  const attemptKey = JSON.stringify([orderRef, handoff.attemptRef ?? 'card']);
+  let disposed = false;
+  let handle: PaymentElementHandle | undefined;
+  const mountPoint = el('div', {});
+  const status = el('p', { role: 'status', 'data-payment-element-status': '' });
+  const remount = button(context.locale === 'pl' ? 'Wczytaj płatność ponownie' : 'Reload payment form', mount);
+  remount.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.remount_payment_element);
+  const section = el('section', { class: 'panel', 'data-card-payment-element': '' },
+    el('h2', {}, context.t('payment')), mountPoint, status, remount);
+  target.replaceChildren(section);
+
+  const binding: PaymentElementBinding = {
+    async mount(input) {
+      const { paymentElement } = await import('openlup-store-payment-element');
+      if (disposed || !section.isConnected) return { unmount() {} };
+      if (!paymentElement || typeof paymentElement.mount !== 'function') {
+        input.onView('unavailable');
+        return { unmount() {} };
+      }
+      return await paymentElement.mount({
+        ...input,
+        onResult(result) { if (!disposed && section.isConnected) input.onResult(result); },
+      });
+    },
+  };
+  const reread = createStatusReread({
+    read: async ({ budget }) => {
+      if (disposed || !section.isConnected || !budget.current()) return noAnswer;
+      const timeoutMs = budget.remaining();
+      if (timeoutMs === null) return noAnswer;
+      const answer = await act('checkout.read', { orderRef, ...(token ? { token } : {}) }, crypto.randomUUID(), timeoutMs);
+      if (disposed || !section.isConnected || !budget.current()) return noAnswer;
+      if (!answer.ok) return noHostAnswer.has(answer.code) ? noAnswer : refusedAnswer;
+      const value = isRecord(answer.value) ? answer.value : null;
+      if (!value || value.orderRef !== orderRef) return noAnswer;
+      effects.answer(answer);
+      const paid = paidStatuses.includes(value.status);
+      if (paid || value.status === 'cancelled' || value.status === 'expired' || value.status === 'refunded') {
+        try { handle?.unmount(); }
+        finally {
+          reread.dispose();
+          effects.terminal(value, paid);
+        }
+        return finalAnswer;
+      }
+      return { kind: 'pending', attempt: attemptKey };
+    },
+    gapMs: 250,
+    budgetMs: pendingAttemptReadBudgetMs,
+    limit: pendingAttemptRereadLimit,
+    timers: { setTimeout: (cb, ms) => window.setTimeout(cb, ms), clearTimeout: h => { window.clearTimeout(h as number); }, now: () => Date.now() },
+    events: { document, window },
+  });
+
+  function mount(): void {
+    if (disposed || payload === null) return;
+    handle?.unmount();
+    const container = el('div', { 'data-payment-element-mount': '' });
+    mountPoint.replaceChildren(container);
+    handle = attachPaymentElement(continuation, binding, {
+      container, payload,
+      onView(view) {
+        const anchor = paymentElementAnchors[view];
+        status.setAttribute(storefrontAnchor.attribute.state, anchor);
+        status.textContent = checkoutStateCopy[anchor][context.locale];
+        mountPoint.hidden = view === 'load_failed' || view === 'unavailable';
+        remount.hidden = view !== 'load_failed';
+      },
+      onSubmitted() {
+        payload = null;
+        remount.hidden = true;
+        status.removeAttribute(storefrontAnchor.attribute.state);
+        status.textContent = checkoutStateCopy.awaiting_authority[context.locale];
+        effects.awaiting();
+        reread.start();
+      },
+      classifyFailure() {
+        status.textContent = context.t('refusal');
+      },
+    });
+  }
+  mount();
+  return () => {
+    disposed = true;
+    payload = null;
+    reread.dispose();
+    handle?.unmount();
+  };
+}
+
 export function checkoutPage(context: PageContext): HTMLElement {
   const page = el('div', {}, el('h1', {}, context.t('checkout')),
     el('p', { class: 'notice' }, context.t('sandboxOnly')),
@@ -419,8 +542,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
       subscriptionConsentReady = quoteRendered && consentChecked
         && disclosure !== null && disclosure.byteLength >= 1 && disclosure.byteLength <= MAX_DISCLOSURE_BYTES;
       if (!subscriptionConsentReady) {
-        clearPaymentElement();
-        links.replaceChildren();
+        replacePaymentLinks();
         links.hidden = true;
       }
       if (submitButton) {
@@ -545,153 +667,26 @@ export function checkoutPage(context: PageContext): HTMLElement {
     activeElementCleanup?.();
     activeElementCleanup = null;
   };
+  const replacePaymentLinks = (...nodes: HTMLElement[]) => {
+    clearPaymentElement();
+    links.replaceChildren(...nodes);
+  };
   context.onDispose(clearPaymentElement);
 
-  /** Mount card-only Payment Element for a transient client-confirmed handoff; settlement truth comes only from webhook-backed `checkout.read`. */
-  function mountCardPaymentElement(
-    orderValue: Record<string, unknown>,
-    handoff: { clientSecret: string; attemptRef?: string },
-  ): void {
+  function mountCardPaymentElement(orderValue: Record<string, unknown>, handoff: EmbeddedHandoff): void {
     if (isSubscription && !subscriptionConsentReady) return;
     clearPaymentElement();
     links.hidden = false;
-    let transientSecret: string | null = handoff.clientSecret;
-    const orderRef = typeof orderValue.orderRef === 'string' ? orderValue.orderRef : '';
-    const token = typeof orderValue.token === 'string' ? orderValue.token : undefined;
-    const mountTarget = el('div', { 'data-payment-element-mount': '' });
-    const statusText = el('p', { role: 'status', 'data-payment-element-status': '' }, context.t('loading'));
-    const confirmLabel = context.locale === 'pl' ? 'Zapłać kartą' : 'Pay with card';
-    const confirmBtn = button(confirmLabel, () => { void confirm(); });
-    confirmBtn.setAttribute('data-payment-element-confirm', '');
-    confirmBtn.disabled = true;
-    const section = el('section', { class: 'panel', 'data-card-payment-element': '' },
-      el('h2', {}, context.t('payment')),
-      mountTarget,
-      statusText,
-      el('div', { class: 'actions' }, confirmBtn),
-    );
-    links.replaceChildren(section);
-
-    let disposed = false;
-    let mountedClient: PaymentElementClient | null = null;
-    let mountedElements: PaymentElementsGroup | null = null;
-    let mountedElement: PaymentElementInstance | null = null;
-    let elementReread: ReturnType<typeof createStatusReread> | null = null;
-
-    activeElementCleanup = () => {
-      disposed = true;
-      transientSecret = null;
-      elementReread?.dispose();
-      elementReread = null;
-      mountedElement?.unmount?.();
-      mountedElement = null;
-      mountedElements = null;
-      mountedClient = null;
-    };
-
-    const initialize = async () => {
-      const factory = window.__openlupPaymentElement;
-      if (typeof factory !== 'function' || !transientSecret) {
-        statusText.textContent = context.t('recoveryUnavailable');
-        return;
-      }
-      try {
-        const client = await factory();
-        if (disposed || !section.isConnected || !transientSecret) return;
-        const elements = client.elements({ clientSecret: transientSecret });
-        const element = elements.create('payment', cardOnlyPaymentElementOptions);
-        element.mount(mountTarget);
-        mountedClient = client;
-        mountedElements = elements;
-        mountedElement = element;
-        statusText.textContent = '';
-        confirmBtn.disabled = false;
-      } catch {
-        if (!disposed && section.isConnected) {
-          statusText.textContent = context.t('recoveryUnavailable');
-        }
-      }
-    };
-
-    const confirm = async () => {
-      if (disposed || !mountedClient || !mountedElements || confirmBtn.disabled) return;
-      confirmBtn.disabled = true;
-      statusText.textContent = context.t('loading');
-      try {
-        const outcome = await mountedClient.confirmPayment({ elements: mountedElements, redirect: 'if_required' });
-        if (disposed || !section.isConnected) return;
-        if (outcome && isRecord(outcome.error)) {
-          statusText.textContent = typeof outcome.error.message === 'string' && outcome.error.message
-            ? outcome.error.message : context.t('refusal');
-          confirmBtn.disabled = false;
-          return;
-        }
-        // Clear transient secret once submitted; browser confirmation never establishes paid truth.
-        transientSecret = null;
-        state.set(storefrontAnchor.state.awaiting_authority);
-        statusText.textContent = checkoutStateCopy[storefrontAnchor.state.awaiting_authority][context.locale];
-        const rereadAttemptKey = JSON.stringify([orderRef, handoff.attemptRef ?? 'card']);
-        elementReread = createStatusReread({
-          read: async ({ budget }) => {
-            if (disposed || !section.isConnected || !budget.current()) return noAnswer;
-            const timeoutMs = budget.remaining();
-            if (timeoutMs === null) return noAnswer;
-            const answer = await act('checkout.read', { orderRef, ...(token ? { token } : {}) }, crypto.randomUUID(), timeoutMs);
-            if (disposed || !section.isConnected || !budget.current()) return noAnswer;
-            if (!answer.ok) return noHostAnswer.has(answer.code) ? noAnswer : refusedAnswer;
-            const readValue = isRecord(answer.value) ? answer.value : null;
-            if (!readValue) return noAnswer;
-            noteState(current().storage, answer);
-            if (paidStatuses.includes(readValue.status)) {
-              current().checkout.completed(readValue);
-              mountedElement?.unmount?.();
-              mountedElement = null;
-              state.set(storefrontAnchor.state.paid);
-              links.replaceChildren(lines({ copy: 'recoveryPaid', value: readValue }, false));
-              return finalAnswer;
-            }
-            if (readValue.status === 'cancelled' || readValue.status === 'expired' || readValue.status === 'refunded') {
-              current().checkout.completed(readValue);
-              mountedElement?.unmount?.();
-              mountedElement = null;
-              state.set(null);
-              links.replaceChildren(lines({ copy: 'recoveryCancelled', value: readValue }, false));
-              return finalAnswer;
-            }
-            return { kind: 'pending', attempt: rereadAttemptKey };
-          },
-          gapMs: 250,
-          budgetMs: pendingAttemptReadBudgetMs,
-          limit: pendingAttemptRereadLimit,
-          timers: { setTimeout: (cb, ms) => window.setTimeout(cb, ms), clearTimeout: h => { window.clearTimeout(h as number); }, now: () => Date.now() },
-          events: { document, window },
-        });
-        elementReread.start();
-      } catch {
-        if (!disposed && section.isConnected) {
-          statusText.textContent = context.t('refusal');
-          confirmBtn.disabled = false;
-        }
-      }
-    };
-
-    void initialize();
-  }
-
-  function extractCardHandoff(value: Record<string, unknown> | undefined): { clientSecret: string; attemptRef?: string } | null {
-    if (
-      !value
-      || !isRecord(value.paymentHandoff)
-      || value.paymentHandoff.kind !== 'client-confirmed'
-      || typeof value.paymentHandoff.clientSecret !== 'string'
-      || value.paymentHandoff.clientSecret.length === 0
-    ) {
-      return null;
-    }
-    return {
-      clientSecret: value.paymentHandoff.clientSecret,
-      ...(typeof value.paymentHandoff.attemptRef === 'string' ? { attemptRef: value.paymentHandoff.attemptRef } : {}),
-    };
+    const owner = current();
+    activeElementCleanup = mountManagedPaymentElement(context, links, owner.controller, orderValue, handoff, {
+      awaiting: () => state.set(storefrontAnchor.state.awaiting_authority),
+      answer: answer => noteState(owner.storage, answer),
+      terminal: (value, paid) => {
+        owner.checkout.completed(value);
+        state.set(paid ? storefrontAnchor.state.paid : null);
+        replacePaymentLinks(lines({ copy: paid ? 'recoveryPaid' : 'recoveryCancelled', value }, false));
+      },
+    });
   }
 
   /** A payable order: remembered, and its payment link shown where this answer belongs. */
@@ -706,8 +701,8 @@ export function checkoutPage(context: PageContext): HTMLElement {
       return;
     }
     if (!inPanel) {
-      if (show) { links.hidden = false; links.replaceChildren(paymentLink()); }
-      else links.replaceChildren();
+      if (show) { links.hidden = false; replacePaymentLinks(paymentLink()); }
+      else replacePaymentLinks();
       return;
     }
     openPanel({ choices: 'both', different: false }, focus, lines({ ...(token ? {} : { text: 'limited' as const }), value }, show));
@@ -747,7 +742,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
       // A paid purchase takes no further submit until the buyer starts a different purchase.
       if (snapshot.outcome === 'settled' && !snapshot.busy) {
         createView = () => {
-          links.replaceChildren();
+          replacePaymentLinks();
           openPanel({ choices: 'none', different: true }, true);
           return lines({ code: 'starter_checkout_paid', text: 'starter_checkout_paid' }, false);
         };
@@ -773,21 +768,21 @@ export function checkoutPage(context: PageContext): HTMLElement {
         if (token) { payable(value, true, true); return undefined; }
         // Without a token the order is shown with the request-limit text; the link stays only for a known token.
         rememberPurchase(configuration, value);
-        if (tokenKnown(value.orderRef)) links.replaceChildren(paymentLink());
-        else links.replaceChildren();
+        if (tokenKnown(value.orderRef)) replacePaymentLinks(paymentLink());
+        else replacePaymentLinks();
         openPanel({ choices: 'both', different: false }, true);
         return lines({ text: 'limited', value }, false);
       },
       awaiting_authority: () => views.awaiting_payment(),
       declined: () => views.awaiting_payment(),
       paid: () => {
-        links.replaceChildren();
+        replacePaymentLinks();
         openPanel({ choices: 'none', different: true }, true);
         return lines({ copy: 'recoveryPaid', ...(value ? { value } : {}) }, false);
       },
       paid_pending_activation: () => views.paid(),
       closed: () => {
-        links.replaceChildren();
+        replacePaymentLinks();
         openPanel({ choices: 'none', different: false }, true, el('p', {}, context.t('recoveryCancelled')));
         return undefined;
       },
@@ -802,7 +797,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
         }
         if (!answer.ok && earlierOrder.includes(answer.code)) {
           const view = continuationView(answer, null, 'create', false);
-          if (view.link === 'remove') links.replaceChildren();
+          if (view.link === 'remove') replacePaymentLinks();
           openPanel(view, true);
           return lines(view, false);
         }
@@ -874,7 +869,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
       return;
     }
     noteState(current().storage, applied ? snapshot.result : received?.answer ?? null);
-    if (view.link === 'remove') links.replaceChildren();
+    if (view.link === 'remove') replacePaymentLinks();
     const resumeHandoff = action === 'resume' ? extractCardHandoff(view.value) : null;
     if (resumeHandoff && view.value && (!isSubscription || subscriptionConsentReady)) {
       panel.hide();
@@ -903,8 +898,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
       catch { toMemory(); current().checkout.clearLocally(); }
       mount(current().storage);
     }
-    clearPaymentElement();
-    links.replaceChildren();
+    replacePaymentLinks();
     panel.offer('none', false);
     panel.say(el('p', {}, text('differentStarted')));
     panel.section.focus();
@@ -917,8 +911,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
     if (own.controller.getSnapshot().busy) return;
     own.checkout.clearLocally();
     mount(own.storage);
-    clearPaymentElement();
-    links.replaceChildren();
+    replacePaymentLinks();
     panel.hide();
     output?.replaceChildren();
   }
@@ -998,6 +991,7 @@ export function completionPage(context: PageContext): HTMLElement {
   };
   // The attempt view on screen and the node that starts it, so a re-read naming the same attempt and state keeps it.
   let shownAttempt: { key: string; node: Node } | null = null;
+  let disposeElement: (() => void) | undefined;
   const pendingAttempt = (orderRef: unknown, attemptRef: string, state: unknown): RereadAnswer | null =>
     state === 'dispatched' || state === 'indeterminate' ? { kind: 'pending', attempt: JSON.stringify([orderRef, attemptRef]) } : null;
   /** The attempt a recovery payment started. `keep`: a re-read, which keeps the shown view of the same attempt and state. */
@@ -1051,7 +1045,12 @@ export function completionPage(context: PageContext): HTMLElement {
       if (keep && shownAttempt?.key === key && shownAttempt.node.parentNode === state) return answer;
       const forms: HTMLElement[] = [];
       if (value.state === 'refused') {
-        if (value.canInlineRetry === true) {
+        if (value.canCardRetry === true && inspected.token) {
+          forms.push(actionForm(context, { operation: 'checkout.tokenPay', submit: 'recoveryPay',
+            submitAnchor: storefrontAnchor.action.retry_payment,
+            input: () => ({ ...inspected, expectedAttemptRef: attemptRef }),
+            display: visiblePurchase, onSuccess: () => { reread.action(); } }));
+        } else if (value.canInlineRetry === true) {
           const retryRequestId = crypto.randomUUID();
           forms.push(actionForm(context, { operation: 'checkout.inlineRetry', submit: 'inlineRetry', submitAnchor: storefrontAnchor.action.retry_payment,
             fields: [{ name: 'methodKey', label: 'sandboxChoice', type: 'select', options: [
@@ -1088,6 +1087,7 @@ export function completionPage(context: PageContext): HTMLElement {
    */
   const inspect = async (kind: StatusReadKind, reading: StatusRereadBudget): Promise<RereadAnswer> => {
     if (!reading.current()) return noAnswer;
+    if (disposeElement) return noAnswer;
     // A page detached without its disposer is disposed here; the first load runs before the page is attached.
     if (kind !== 'initial' && !page.isConnected) { reread.dispose(); return noAnswer; }
     const loop = kind === 'loop';
@@ -1159,6 +1159,22 @@ export function completionPage(context: PageContext): HTMLElement {
     }
     const inspected = Object.freeze({ ...credential, orderRef: result.value.orderRef });
     rememberPurchase(context.config.id, inspected);
+    const handoff = extractCardHandoff(result.value);
+    if (handoff) {
+      const storage = tabStorage() ?? memoryStorage(checkoutRecordKey(context.config.id), null);
+      const continuation = createPurchaseContinuation(pageBindings(context, storage).bindings);
+      showState(null);
+      disposeElement = mountManagedPaymentElement(context, state, continuation, { ...result.value, ...inspected }, handoff, {
+        awaiting: () => line.set(storefrontAnchor.state.awaiting_authority),
+        answer: answer => { if (answer.ok) learned(answer.value); },
+        terminal: (value, paid) => {
+          settled(value);
+          showState(paid ? storefrontAnchor.state.paid : null,
+            el('p', {}, context.t(paid ? 'recoveryPaid' : 'recoveryCancelled')), renderValue(visiblePurchase(value)));
+        },
+      });
+      return finalAnswer;
+    }
     const execution = await ask({ operation: 'checkout.payment', input: { action: 'inspect', ...inspected } });
     if (execution === null) return noAnswer;
     // A loop reading of a pending attempt already shown ends at a definite refusal of the payment read, and never shows
@@ -1198,6 +1214,7 @@ export function completionPage(context: PageContext): HTMLElement {
     events: { document, window },
   });
   context.onDispose(() => { reread.dispose(); });
+  context.onDispose(() => { disposeElement?.(); });
   reread.start();
   return page;
 }

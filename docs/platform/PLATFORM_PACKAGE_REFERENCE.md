@@ -4552,6 +4552,10 @@ and provider facts only through the host bindings a store passes in.
   name: a host names it as
   `Parameters<typeof createPurchaseContinuation<TPayload, TRequest, TResult, TOptions>>[0]`
   and a member as, for example, `…[0]["transport"]`.
+- **Embedded element.** `attachPaymentElement` connects an experimental
+  `PaymentElementBinding` to `recordReturn`. The store supplies the provider
+  loader, keeps the handoff in memory and reads the order status after the
+  buyer returns. A failed load can remount the same action.
 - **Markup anchors.** Production markup reads its `data-openlup-*` attribute
   names and the action, state and field names from the `storefrontAnchor`
   constant (experimental) instead of string literals. Names are only added; a
@@ -4647,8 +4651,9 @@ and never in a buyer's bundle: a browser bundle of the entry fails, and the
   the same attempt. The sandbox decline state and journey start a new attempt
   on retry. Outcomes require an admitted attempt and follow the scenario's
   declared order separately for each subject.
-  Scripted redirect addresses use `fixture.invalid`; embedded tokens are
-  synthetic and mount no card element. The host translates its wire contract,
+  Scripted redirect addresses use `fixture.invalid`. The scripted
+  `paymentElement` binding uses synthetic handoffs and can report views and
+  results through its `show` and `report` controls. The host translates its wire contract,
   owns its data and session reset, and must keep these bindings out of a real
   store. No database or provider is constructed and no price is calculated.
 - **`storefrontFixtureStates` and `StorefrontFixtureState`.** Frozen permanent

@@ -10,6 +10,7 @@
  */
 import { lstat, mkdir, chmod, readFile, readdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import pg from 'pg';
 import {
@@ -38,7 +39,7 @@ const tier = 'postgres_sandbox';
 const proofRecheck = 'Run `npm run proof:postgres` again; it reads the proof file before any database or host starts.';
 const packageNames = ['@openlup/core', '@openlup/outbox', '@openlup/platform'] as const;
 /** The outcome kinds the storefront runner knows; a scenario needing any other kind is never admitted. */
-const runnerOutcomes: ReadonlySet<string> = new Set(['declined', 'pending', 'settled', 'settled_after_pending', 'activation_pending']);
+const runnerOutcomes: ReadonlySet<string> = new Set(['declined', 'pending', 'settled', 'settled_after_pending', 'activation_pending', 'settled_after_element_return']);
 
 function deepFreeze<T>(value: T): T {
   if (value !== null && typeof value === 'object') {
@@ -348,9 +349,10 @@ export async function storefrontBuildIdentity(root: string, proof: StorefrontPro
   let lock: { packages?: Record<string, { integrity?: unknown }> } = {};
   try { lock = JSON.parse(await readFile(join(root, 'package-lock.json'), 'utf8')); } catch { /* No lock: no integrity. */ }
   const packages: BuildIdentity['build']['packages'] = [];
+  const resolveFromStore = createRequire(join(root, 'package.json')).resolve;
   for (const name of packageNames) {
     let version: unknown;
-    try { version = JSON.parse(await readFile(join(root, 'node_modules', name, 'package.json'), 'utf8')).version; } catch { version = undefined; }
+    try { version = JSON.parse(await readFile(resolveFromStore(`${name}/package.json`), 'utf8')).version; } catch { version = undefined; }
     if (typeof version !== 'string' || version.length === 0) throw unavailable(`${name} is not installed.`, 'Run `npm ci` in the application.');
     const integrity = lock.packages?.[`node_modules/${name}`]?.integrity;
     packages.push({ name, version, ...(typeof integrity === 'string' ? { integrity } : {}) });

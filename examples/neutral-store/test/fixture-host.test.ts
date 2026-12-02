@@ -173,7 +173,6 @@ test('selection refusals are named and ordinary preview leaves the native quote 
     ['state/unknown', 404, 'starter_fixture_state_unknown'],
     ['scenario/unknown', 404, 'starter_fixture_scenario_unknown'],
     ['state/checkout.tax_added', 409, 'starter_fixture_tax_adapter_required'],
-    ['state/checkout.declined_retry_same_attempt', 409, 'starter_fixture_card_element_required'],
   ] as const) {
     const response = await host.get(`/api/fixtures/${path}`);
     assert.equal(response.status, status);
@@ -312,7 +311,6 @@ test('startup refuses credential options, ambiguous exposure and unsupported def
     [['--listen', '0.0.0.0'], 'starter_fixture_non_loopback_forbidden'],
     [['--fixture-default-state', 'unknown'], 'starter_fixture_state_unknown'],
     [['--fixture-default-state', 'checkout.tax_added'], 'starter_fixture_tax_adapter_required'],
-    [['--fixture-default-state', 'checkout.declined_retry_same_attempt'], 'starter_fixture_card_element_required'],
   ] as const) {
     const result = spawnSync(process.execPath, ['host/server.ts', ...fixtureArgs, ...args], { cwd: root, encoding: 'utf8', timeout: 10_000 });
     assert.equal(result.status, 1, result.stderr);

@@ -40,6 +40,10 @@
     "owned/storefront-proof.json"
   ],
   "managed": [
+    "browser/card-payment-element.ts",
+    "fixture-browser/payment-element.ts",
+    "shared/payment-element.ts",
+    "vite.config.ts",
     "host/account-renewal.ts",
     "host/lifecycle-notices.ts",
     "host/notice-artifact.ts",

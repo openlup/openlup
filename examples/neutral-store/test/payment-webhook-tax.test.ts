@@ -15,7 +15,7 @@ import {
   recordPendingTaxTransaction,
   type TaxTransactionRecord,
 } from '../host/tax-transactions.ts';
-import { cardOnlyPaymentElementOptions } from '../client/pages/checkout.ts';
+import { cardOnlyPaymentElementOptions } from '../shared/payment-element.ts';
 import { visiblePurchase } from '../client/purchase.ts';
 import { configurations } from '../owned/store.config.ts';
 import type { StoreConfig } from '../shared/config.ts';
@@ -245,13 +245,17 @@ test('CSP header keeps strict sandbox defaults when payment rail is inactive and
   assert.match(active, /frame-ancestors 'none'; base-uri 'none'; form-action 'self'$/);
 
   const port = await loopbackPort();
-  const server = createApplication({ ...pendingBindings(), paymentCsp: activeDirectives }, baseConfig(), port);
+  const server = createApplication({ ...pendingBindings(), paymentElement: { modulePath: '/assets/card.js', csp: activeDirectives } }, baseConfig(), port);
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');
   try {
     const resp = await rawHttp(port, 'GET', '/api/config', [`Host: 127.0.0.1:${port}`], '');
     assert.equal(resp.status, 200);
     assert.equal(resp.headers['content-security-policy'], active);
+    const entry = await fetch(`http://127.0.0.1:${port}/api/payment-element.js`);
+    assert.equal(entry.status, 200);
+    assert.match(entry.headers.get('content-type') ?? '', /text\/javascript/u);
+    assert.equal(await entry.text(), 'export { paymentElement } from "/assets/card.js";\n');
   } finally {
     server.close();
     server.closeIdleConnections();
@@ -481,9 +485,12 @@ test('buildContentSecurityPolicy and createApplication reject unsafe CSP tokens,
     );
   }
   assert.throws(
-    () => createApplication({ ...pendingBindings(), paymentCsp: { scriptSrc: ["'unsafe-eval'"], frameSrc: [], connectSrc: [], imgSrc: [] } }),
+    () => createApplication({ ...pendingBindings(), paymentElement: { modulePath: '/assets/card.js', csp: { scriptSrc: ["'unsafe-eval'"] } } }),
     /starter_csp_source_invalid/,
   );
+  for (const modulePath of ['//example.test/card.js', 'https://example.test/card.js', '/assets/../card.js', '/api/payment-element.js']) {
+    assert.throws(() => createApplication({ ...pendingBindings(), paymentElement: { modulePath } }), /starter_payment_element_module_invalid/u);
+  }
   // Valid wildcard + single-char subdomain HTTPS sources remain accepted.
   const ok = buildContentSecurityPolicy({
     scriptSrc: ['https://js.gateway.example'],

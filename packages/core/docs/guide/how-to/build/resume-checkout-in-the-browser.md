@@ -1,6 +1,6 @@
 # Resume a checkout after a reload or lost response in the browser
 
-Requires starter 1.5.0 or later; check `.starter-origin.json`.
+Requires starter 1.6.0 or later; check `.starter-origin.json`.
 
 The binding sections need only the installed `@openlup/*` packages; the proof
 sections, from [The proof file](#the-proof-file) on, need that starter.
@@ -373,6 +373,29 @@ A snapshot status the UI does not know renders as `unknown`. `hasContinuation`
 in `idle` means a purchase may already exist under the stored key: submitting
 the same purchase continues it.
 
+## Mount an embedded payment element
+
+Implement the experimental `PaymentElementBinding` around your provider's
+browser loader. Its `mount` receives the container, the transient handoff
+payload and callbacks for the view and result. Return a handle whose
+`unmount` releases the mount.
+
+Use `attachPaymentElement` with the purchase continuation. A `submitted`
+result records the buyer's return and lets your application read the order
+status from the host. A `cancelled` result leaves the attempt in place.
+Classify a `failed` result for the buyer's recovery view. A `load_failed`
+view can remount against the same handoff without starting another attempt.
+Keep the handoff in memory and unmount when the buyer leaves the page.
+
+In the starter, declare `ownedPaymentElement` in `owned/payment-rail.ts`.
+Set `modulePath` to a same-origin browser module under `public/` and
+`csp` to the required provider sources. The module exports `paymentElement`
+with your loader, provider options and confirmation control. For the starter's
+card-only flow, bundle `createCardPaymentElementBinding(load)` from
+`shared/payment-element.ts` with your provider loader. It disables wallets
+and lets confirmation redirect when the provider requires it. After a reload,
+the starter uses its resume action to request an eligible handoff.
+
 ## Mark the page with anchors
 
 Anchors are attributes on the elements a buyer uses and sees, so a test can
@@ -382,8 +405,8 @@ In each group every value equals its name, and a name is never renamed.
 
 | Attribute | Group | Names |
 | --- | --- | --- |
-| `data-openlup-action` | Buyer actions (`storefrontAnchor.action`) | `proceed_to_checkout`, `place_order`, `continue_payment`, `retry_payment`, `start_over` |
-| `data-openlup-state` | States a buyer sees (`storefrontAnchor.state`) | `awaiting_payment`, `details_changed`, `awaiting_authority`, `declined`, `paid`, `paid_pending_activation` |
+| `data-openlup-action` | Buyer actions (`storefrontAnchor.action`) | `proceed_to_checkout`, `place_order`, `continue_payment`, `retry_payment`, `start_over`, `confirm_payment_element`, `remount_payment_element` |
+| `data-openlup-state` | States a buyer sees (`storefrontAnchor.state`) | `awaiting_payment`, `details_changed`, `awaiting_authority`, `declined`, `paid`, `paid_pending_activation`, `payment_element_unavailable`, `payment_element_loading`, `payment_element_ready`, `payment_element_load_failed` |
 | `data-openlup-field` | Buyer-detail fields (`storefrontAnchor.field`) | `email`, `first_name`, `last_name`, `phone`, `address_line1`, `address_line2`, `city`, `postal_code`, `address_region`, `terms_accepted` |
 | `data-openlup-value` | No named members | A value of your own that a test addresses |
 
@@ -402,6 +425,8 @@ export const actionLabels = {
   continue_payment: "Continue payment",
   retry_payment: "Try again",
   start_over: "Start over",
+  confirm_payment_element: "Confirm payment",
+  remount_payment_element: "Reload payment form",
 } satisfies Labels<typeof storefrontAnchor.action>;
 
 export const stateLabels = {
@@ -411,6 +436,10 @@ export const stateLabels = {
   declined: "Payment declined",
   paid: "Paid",
   paid_pending_activation: "Paid; your subscription is starting",
+  payment_element_unavailable: "The payment form is unavailable",
+  payment_element_loading: "Loading the payment form",
+  payment_element_ready: "The payment form is ready",
+  payment_element_load_failed: "The payment form could not load",
 } satisfies Labels<typeof storefrontAnchor.state>;
 
 export const fieldLabels = {
@@ -635,7 +664,7 @@ pristine starter is in the store's own proof notes, docs/proof.md.
 | Tier | What it drives | What it does not prove |
 | --- | --- | --- |
 | `postgres_sandbox` | The store over a disposable PostgreSQL database and the sandbox payment simulator | A live payment provider; provider-issued actions such as an [embedded card element](../../reference/storefront-capabilities.md#embedded_card_element) or [saving a payment method](../../reference/storefront-capabilities.md#storefront_payment_method_setup); any browser other than Chromium |
-| `fixture_preview` | Arrives with a later starter | |
+| `fixture_preview` | The store over scripted fixture data, including the embedded element journey | A database installation or a real provider integration |
 
 A tier is the caller's claim: the runner records it and does not verify it.
 Whether a scenario runs depends on the outcomes the driver declares, never on

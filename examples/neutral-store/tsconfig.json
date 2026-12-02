@@ -15,5 +15,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["client", "host", "installation", "owned", "shared", "test", "browser", "playwright.config.ts", "playwright.database.config.ts"]
+  "include": ["client", "fixture-browser", "host", "installation", "owned", "shared", "test", "browser", "playwright.config.ts", "playwright.database.config.ts", "vite.config.ts"]
 }

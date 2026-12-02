@@ -78,7 +78,7 @@ const CONTROL_KINDS: ReadonlySet<string> = new Set(["none", "block_read", "omit_
 /** The outcome kinds this runner knows. Each implies a payment attempt in the ledger after it is produced. */
 const KNOWN_OUTCOMES: ReadonlySet<string> = new Set(knownOutcomes);
 /** Outcomes that capture the payment: the ledger must then show more captures than at the end of the previous outcome. */
-const SETTLING_OUTCOMES: ReadonlySet<string> = new Set(["settled", "settled_after_pending", "activation_pending"]);
+const SETTLING_OUTCOMES: ReadonlySet<string> = new Set(["settled", "settled_after_pending", "activation_pending", "settled_after_element_return"]);
 /** The outcome that acts on an attempt an earlier outcome left pending; every other outcome acts on a new attempt. */
 const ON_EARLIER_ATTEMPT = "settled_after_pending";
 /** Ledger harm: once proven, a later fault of the harness does not hide it. */
@@ -438,7 +438,7 @@ type RunRecord = {
  * observer or driver call; a `safety_only` scenario runs as before.
  *
  * Outcomes: an `outcome` step asks the `outcomes` driver for one outcome
- * (`declined`, `pending`, `settled`, `settled_after_pending`,
+ * (`declined`, `pending`, `settled`, `settled_after_pending`, `settled_after_element_return`,
  * `activation_pending`). A scenario runs only when every outcome in its
  * `requires.outcomes` is one this runner knows and the driver declares; else
  * it ends `not_run` with `tier_unreachable` naming each missing outcome before
@@ -446,9 +446,9 @@ type RunRecord = {
  * Every capability must be a name; one the runner does not know is ignored.
  * Each outcome has a ledger effect, compared with the ledger at the end of the
  * previous outcome step (zero before the first): every outcome but
- * `settled_after_pending` acts on a new attempt (more attempts), a settling
- * outcome (`settled`, `settled_after_pending`, `activation_pending`) adds a
- * capture, and `declined` or `pending` adds none. A rejected `produce`, or an
+ * `settled_after_pending` needs an attempt first counted since the previous
+ * outcome. A settling outcome adds a capture, and `declined` or `pending`
+ * adds none. A rejected `produce`, or an
  * outcome whose effect the ledger does not show, is `outcome_failed` and stops
  * the run.
  *

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { composeSandboxRecoveryPayments, composeExpiredRecovery } from './checkout-recovery.ts';
 import { createPrivateCapture } from './private-capture.ts';
 import { readPostgresCustomerAccountClient, createPostgresCustomerAccountMutationPort, createCustomerAccountMutationSchemas, createAccountEventPrivacyContributor } from '@openlup/platform/account-support';
@@ -31,6 +32,7 @@ import { composeOperatorRecovery } from './operator-recovery.ts';
 import { composeAuthenticatedRecovery } from './authenticated-recovery.ts';
 import pg from 'pg';
 import type { StoreConfig } from '../shared/config.ts';
+import type { OwnedPaymentElement } from '../shared/payment-element.ts';
 import { readCheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce/server';
 import { readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
 import { mkdir, appendFile } from 'node:fs/promises';
@@ -48,7 +50,7 @@ import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import type { CreateExclusiveQuoteResponse } from '@openlup/platform/commerce/server/native-checkout';
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 import { createInitialPurchaseActivation } from './acquisition-predecessors.ts';
-import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type PaymentElementCspDirectives, type VerifiedActor } from './bindings.ts';
+import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type VerifiedActor } from './bindings.ts';
 import type { UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { composeWebhookWithTaxLifecycle, createTaxTransactionWebhookProcessor } from './tax-transactions.ts';
 import type { IncomingMessage } from 'node:http';
@@ -152,7 +154,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     paymentRail?: PostgresProviderPaymentRail;
     paymentAdapter?: PaymentAdapter;
     paymentRailMode?: 'test' | 'live';
-    paymentCsp?: PaymentElementCspDirectives;
+    paymentElement?: ApplicationBindings['paymentElement'];
   }): Promise<ApplicationBindings> {
   const requesterKey = options?.requesterKey === undefined ? requesterKeyFor : checkedRequesterKey(options.requesterKey);
   const readinessPrincipal = options?.readinessJobs === true && isRecord(config) ? catalogueWatchdogPrincipalId(config) : undefined;
@@ -162,6 +164,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       + 'Cause: Native composition needs the selected configuration for its installed-policy checks.\n'
       + 'Fix: Pass the selected StoreConfig as argument three and the optional keyring as argument four.\n'
       + 'Recheck: Rerun the same readiness check or startup after correcting the call.');
+  }
+  let paymentElement = options?.paymentElement;
+  if (!paymentElement && (options?.paymentRail || options?.paymentAdapter)
+    && existsSync(new URL('../owned/payment-rail.ts', import.meta.url))) {
+    const owned: { ownedPaymentElement?: OwnedPaymentElement | undefined } = await import('../owned/payment-rail.ts');
+    paymentElement = owned.ownedPaymentElement;
   }
   const pool = new pg.Pool({ connectionString, max: 4 });
   const publication = publicationPassword === undefined ? undefined : (() => {
@@ -606,7 +614,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
         receive: input => activePaymentRail.ingress.receive(input),
       },
     } : {}),
-    ...(options?.paymentCsp ? { paymentCsp: options.paymentCsp } : {}),
+    ...(paymentElement ? { paymentElement } : {}),
     resolveCatalogue: storefront.resolveCatalogue,
     actions,
     async authenticate(request) {

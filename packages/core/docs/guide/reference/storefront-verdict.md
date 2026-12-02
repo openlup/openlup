@@ -123,6 +123,7 @@ The outcomes an outcome driver can declare and produce. Each implies a payment a
 | `settled` | The payment attempt settles and captures the payment. |
 | `settled_after_pending` | The attempt an earlier outcome left pending settles and captures the payment. |
 | `activation_pending` | The payment settles and is captured, and the purchase still awaits activation. |
+| `settled_after_element_return` | The payment authority settles the existing attempt after the buyer submits the scripted element. |
 
 ## Finding codes
 
