@@ -1206,17 +1206,20 @@ it("admits only approved adapter tokens for all three families in assembled rele
     "@openlup/platform/" + family + "/" + name,
   ].join("\n")).join("\n");
   const path = "packages/core/docs/guide/upgrade/v1-3-0.md";
-  const changelogs = ["packages/core/CHANGELOG.md", "packages/platform/CHANGELOG.md"];
+  const changelogs = ["packages/core/CHANGELOG.md", "packages/platform/CHANGELOG.md", "packages/core/CHANGELOG-HISTORY.md", "packages/platform/CHANGELOG-HISTORY.md"];
   expect(scanSnapshots(new Map([path, ...changelogs].map(file => [file, Buffer.from(tokens)]))).rows).toEqual({});
 
   const bare = families.map(([, name]) => name).join(" ");
   const outside = "packages/core/docs/guide/upgrade/README.md";
+  const outboxHistory = "packages/outbox/CHANGELOG-HISTORY.md";
   expect(scanSnapshots(new Map([
     [path, Buffer.from(tokens + "\n" + bare)],
     [outside, Buffer.from(tokens)],
+    [outboxHistory, Buffer.from(tokens)],
   ])).rows).toEqual({
     [hash(path)]: { "ui-12": 1, "ui-14": 1, "ui-15": 1 },
     [hash(outside)]: { "ui-12": 2, "ui-14": 2, "ui-15": 2 },
+    [hash(outboxHistory)]: { "ui-12": 2, "ui-14": 2, "ui-15": 2 },
   });
 });
 
