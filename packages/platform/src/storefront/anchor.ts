@@ -40,6 +40,7 @@ export const storefrontAnchor = Object.freeze({
     address_line2: "address_line2",
     city: "city",
     postal_code: "postal_code",
+    address_region: "address_region",
     terms_accepted: "terms_accepted",
   } as const),
 } as const);
