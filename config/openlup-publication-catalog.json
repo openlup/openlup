@@ -1682,6 +1682,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/fixture-mode.spec.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/journey.spec.ts",
       "class": "public-output"
     },
@@ -1955,6 +1959,14 @@
     },
     {
       "path": "examples/neutral-store/host/editor-ports.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/fixture-actions.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/fixture-mode.ts",
       "class": "public-output"
     },
     {
@@ -2479,6 +2491,10 @@
     },
     {
       "path": "examples/neutral-store/test/extract.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixture-host.test.ts",
       "class": "public-output"
     },
     {

@@ -5,6 +5,8 @@ import { seedPhysicalGuidance } from './shared/seed-physical.ts';
 const retryBrowser = 'Run `./lifecycle browser` again.';
 const checkConfig = { fix: 'Correct the selected configuration in owned files.', recheck: up };
 const browser = fix => ({ fix, recheck: retryBrowser });
+const fixtureStartup = fix => ({ fix, recheck: 'Restart the starter host with the corrected options or proof file.' });
+const fixtureAddress = fix => ({ fix, recheck: 'Open the fixture address again.' });
 const verifySeed = { fix: 'Restore the original demonstration inputs or rebuild a disposable demo using the installed guide.', recheck: up };
 const owner = { fix: "Follow the installation command's case-specific Fix for this owner refusal.", recheck: "Use the installation command's case-specific Recheck." };
 const argumentsForUp = {
@@ -170,6 +172,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_configuration_invalid: checkConfig,
   starter_configuration_unknown: { fix: 'Select an ID exported by owned/store.config.ts.', recheck: up },
   starter_customer_session_binding_required: { fix: 'Restore the native customer session binding for the starter runtime.', recheck: up },
+  starter_data_mode_unknown: fixtureStartup('Pass --data-mode fixture, or omit --data-mode.'),
   starter_database_browser_command_failed: browser('Correct the failed command in the browser recipe.'),
   starter_database_browser_configuration_unknown: browser('Name a configuration that owned/store.config.ts defines in owned/storefront-proof.json.'),
   starter_storefront_scenario_unknown: { fix: 'Name a scenario id of the installed storefront scenario catalogue, or leave --scenario out.', recheck: 'Run `npm run proof:postgres` again.' },
@@ -240,6 +243,19 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_default_locale_invalid: checkConfig,
   starter_demo_start_failed: infrastructure,
   starter_document_seed_conflict: verifySeed,
+  starter_fixture_card_element_required: fixtureAddress('Choose a sandbox state, or run the card-provider proof.'),
+  starter_fixture_credentials_forbidden: fixtureStartup('Remove credential options from the fixture host command.'),
+  starter_fixture_non_loopback_forbidden: fixtureStartup('Use --listen 127.0.0.1, or pass --allow-fixture-non-loopback to expose the preview explicitly.'),
+  starter_fixture_option_requires_mode: fixtureStartup('Pass --data-mode fixture or remove the fixture-only options.'),
+  starter_fixture_proof_routes_required: fixtureStartup('List the active configuration, its surface routes and the one-time selection entry in owned/storefront-proof.json.'),
+  starter_fixture_proof_unreadable: fixtureStartup('Make owned/storefront-proof.json readable.'),
+  starter_fixture_scenario_unknown: fixtureAddress('Choose an id from storefrontScenarios.'),
+  starter_fixture_selection_entry_required: fixtureStartup('Add a selection entry for the requested purchase mode to owned/storefront-proof.json.'),
+  starter_fixture_session_required: fixtureAddress('Open a fixture state or scenario address first.'),
+  starter_fixture_state_unknown: fixtureAddress('Choose an id from storefrontFixtureStates.'),
+  starter_fixture_static_root_forbidden: fixtureStartup('Omit --static-root and build the starter client in dist before starting fixture mode.'),
+  starter_fixture_subject_required: fixtureAddress('Supply the checkout email in one subject query parameter.'),
+  starter_fixture_tax_adapter_required: fixtureStartup('Choose a state and configuration that can use the local estimate, or run the tax proof.'),
   starter_installation_binding_required: owner,
   starter_installation_failed: infrastructure,
   starter_installation_incomplete: { fix: 'Check the qualified package and migration set and resolve pending migrations.', recheck: up },

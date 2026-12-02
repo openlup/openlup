@@ -229,27 +229,36 @@ function selectionQuestion(context: PageContext, held: Cart, offered: Cart): HTM
   return section;
 }
 
-export function cartPage(context: PageContext): HTMLElement {
-  const page = el('div', {}, el('h1', {}, context.t('cart')));
-  let cart = context.getCart();
+/** Resolve the ordinary selection parameters before rendering a cart or checkout. */
+export function selectionForPage(context: PageContext, page: HTMLElement): Cart | null {
+  const cart = context.getCart();
   const decision = decideSelectionEntry(context.config, { query: context.query, cart,
     products: context.catalogueProducts, catalogue: selectionCatalogue(context) });
   if (decision.kind !== 'ask') focusedOffer = undefined;
   if (decision.kind === 'wait') {
     append(page, el('p', { role: 'status' }, context.t('loading')));
-    return page;
+    return null;
   }
   if (decision.kind === 'ask') {
     append(page, selectionQuestion(context, cart, decision.cart));
-    return page;
+    return null;
   }
   const issues = decision.kind === 'refuse' ? decision.issues : pendingRefusal;
   pendingRefusal = undefined;
   if (issues) append(page, selectionRefusal(context, issues));
-  if (decision.kind === 'apply') { context.setCart(decision.cart); cart = decision.cart; }
+  if (decision.kind === 'apply') context.setCart(decision.cart);
   if (decision.kind === 'apply' || decision.kind === 'same' || decision.kind === 'refuse') history.replaceState(null, '', entryAddress());
+  if (decision.kind === 'catalogue_unavailable' && cart.lines.length === 0)
+    append(page, refusal(context, context.catalogueError!, context.t('applicationUnavailable')));
+  return decision.kind === 'apply' ? decision.cart : cart;
+}
+
+export function cartPage(context: PageContext): HTMLElement {
+  const page = el('div', {}, el('h1', {}, context.t('cart')));
+  const selected = selectionForPage(context, page);
+  if (selected === null) return page;
+  const cart: Cart = selected;
   if (cart.lines.length === 0) {
-    if (decision.kind === 'catalogue_unavailable') append(page, refusal(context, context.catalogueError!, context.t('applicationUnavailable')));
     append(page, el('p', {}, context.t('cartEmpty')), link(context.t('builder'), routes.builder[context.locale]));
     return page;
   }

@@ -33,6 +33,51 @@ The default `npm run test:browser` preview cannot qualify a database purchase.
 Use the database-backed gate below for that boundary. Never change a required
 purchase result to `host_binding_required` to pass a database-less run.
 
+## Fixture preview
+
+After building the application, run `npm start -- --data-mode fixture`. Open
+`http://127.0.0.1:4319/` to start at `browse.default`, or pass
+`--fixture-default-state <state-id>` to choose another state. Use the config and
+routes in `owned/storefront-proof.json`. Fixture checkout uses the starter's
+local estimate. The price-change script changes the shipping amount by one
+minor unit after the first submit so the buyer can review a different total.
+Use the PostgreSQL proof to verify prices, tax and durable purchase behavior.
+
+- Open `GET /api/fixtures/state/<state-id>` for a state listed in
+  `storefrontFixtureStates`. A cart address uses the proof file's selection
+  entry. An existing order opens through the same token URL as the checkout
+  recovery email.
+- Open `GET /api/fixtures/scenario/<scenario-id>` for a scenario listed in
+  `storefrontScenarios`. The selection entry uses the scenario's purchase
+  mode. Fill the buyer email with the run's subject and drive the normal
+  checkout and sandbox actions.
+- Read `GET /api/fixtures/observer?subject=<encoded-email>` with the session
+  cookie to fetch the ledger in `value`. A staged address uses the subject
+  `address`. Use a separate cookie jar or browser context per run. Opening an
+  address again replaces that session, and a host restart clears every session.
+  The host keeps up to 256 sessions and discards the oldest when full.
+
+The host sets `X-OpenLup-Data-Mode: fixture` and `X-Robots-Tag: noindex, nofollow`
+on its HTTP responses. The HTML marks the banner with
+`data-openlup-fixture-banner`. The `application.status` action reports
+`dataMode` as `fixture`, `preview` or `database`. The ordinary preview's
+offer estimate leaves the authoritative `offer.validate` binding unbound.
+
+Fixture mode refuses `--database-url`, `--database-url-file`,
+`--quote-acceptance-key-file` and `--catalogue-publication-password-file` with
+`starter_fixture_credentials_forbidden`. It serves the starter build in `dist`
+so the preview banner appears. Passing `--static-root` produces
+`starter_fixture_static_root_forbidden`. The host listens on loopback by default. To deliberately expose
+it, pass `--listen 0.0.0.0 --allow-fixture-non-loopback`. Without the second
+flag, startup refuses with `starter_fixture_non_loopback_forbidden`. Use access
+controls appropriate to the preview if you expose it.
+
+Unknown names return `starter_fixture_state_unknown` or
+`starter_fixture_scenario_unknown`. The card retry state refuses with
+`starter_fixture_card_element_required`. The tax-added state and
+tax-exclusive configurations refuse with `starter_fixture_tax_adapter_required`.
+Each refusal reports the observed condition, cause, fix and recheck.
+
 ## Database-backed purchase acceptance recipe
 
 `./lifecycle browser` creates fresh PostgreSQL installations and restricted hosts

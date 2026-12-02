@@ -45,22 +45,29 @@ function imports(source: string): string[] {
   return result;
 }
 
-function assertRuntimeBoundary(files: ReadonlyMap<string, string>, entries: readonly string[]): void {
+const sourceExtensions = ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx'];
+const fixtureHostPrefix = resolve(root, 'host/fixture-');
+
+function assertRuntimeBoundary(files: ReadonlyMap<string, string>, entries: readonly string[], runtime: 'host' | 'client'): void {
   const visited = new Set<string>();
   function visit(path: string): void {
     if (path === resolve(root, 'lifecycle.mjs')
       || path === resolve(root, 'installation') || path.startsWith(resolve(root, 'installation') + sep)
       || path === resolve(root, 'owned/demo-seed.ts')) throw new Error(`starter_runtime_install_import_forbidden: ${path}`);
+    if (runtime === 'client') assert.ok(!path.startsWith(fixtureHostPrefix), `Client import reaches fixture module: ${path}`);
     if (visited.has(path)) return;
     visited.add(path);
-    if (!['.ts', '.tsx', '.js', '.mjs'].includes(extname(path))) return;
+    if (!sourceExtensions.includes(extname(path))) return;
     const source = files.get(path);
     if (source === undefined) throw new Error(`starter_import_unresolved: ${path}`);
     for (const specifier of imports(source)) {
-      if (!specifier.startsWith('.')) continue;
-      const target = resolve(dirname(path), specifier);
+      const imported = specifier.split(/[?#]/, 1)[0]!;
+      if (runtime === 'client') assert.notEqual(imported, '@openlup/platform/storefront/testing', `Client import reaches fixture package: ${path}`);
+      if (!imported.startsWith('.') && !imported.startsWith('/')) continue;
+      const target = imported.startsWith('/') ? resolve(root, '.' + imported) : resolve(dirname(path), imported);
       if (!target.startsWith(root + sep)) throw new Error('starter_import_outside_application');
-      const resolved = [target, target + '.ts', target + '.js', resolve(target, 'index.ts'), resolve(target, 'index.js')]
+      const resolved = [target, ...sourceExtensions.map(extension => target + extension),
+        ...sourceExtensions.map(extension => resolve(target, 'index' + extension))]
         .find(candidate => files.has(candidate));
       visit(resolved ?? target);
     }
@@ -68,7 +75,7 @@ function assertRuntimeBoundary(files: ReadonlyMap<string, string>, entries: read
   for (const entry of entries) visit(entry);
 }
 
-test('host and client transitive imports never reach lifecycle, installation or the owned demo seed', async () => {
+test('runtime imports cannot reach installation code and client imports cannot reach fixture code', async () => {
   const files = new Map<string, string>();
   async function collect(directory: string): Promise<void> {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -79,9 +86,10 @@ test('host and client transitive imports never reach lifecycle, installation or 
   }
   for (const directory of ['host', 'client', 'owned', 'shared', 'installation']) await collect(resolve(root, directory));
   files.set(resolve(root, 'lifecycle.mjs'), await readFile(resolve(root, 'lifecycle.mjs'), 'utf8'));
-  const entries = [...files.keys()].filter(path => path.startsWith(resolve(root, 'host') + sep)
-    || path.startsWith(resolve(root, 'client') + sep));
-  assertRuntimeBoundary(files, entries);
+  for (const runtime of ['host', 'client'] as const) {
+    const entries = [...files.keys()].filter(path => path.startsWith(resolve(root, runtime) + sep));
+    assertRuntimeBoundary(files, entries, runtime);
+  }
 });
 
 for (const planted of [
@@ -95,13 +103,30 @@ for (const planted of [
 ]) {
   test(`negative witness: transitive planted forbidden import is detected: ${planted}`, () => {
     const bridge = resolve(root, 'shared/bridge.ts');
-    for (const runtime of ['host/server.ts', 'client/main.ts']) {
-      const entry = resolve(root, runtime);
+    for (const [runtime, entryFile] of [['host', 'host/server.ts'], ['client', 'client/main.ts']] as const) {
+      const entry = resolve(root, entryFile);
       const files = new Map([[entry, "export * from '../shared/bridge.ts';"], [bridge, planted]]);
-      assert.throws(() => assertRuntimeBoundary(files, [entry]), /starter_runtime_install_import_forbidden/);
+      assert.throws(() => assertRuntimeBoundary(files, [entry], runtime), /starter_runtime_install_import_forbidden/);
     }
   });
 }
+
+test('negative witness: a fixture import through a shared module is detected in the client graph', () => {
+  const client = resolve(root, 'client/main.ts');
+  const host = resolve(root, 'host/server.ts');
+  const bridge = resolve(root, 'shared/bridge.tsx');
+  const fixture = resolve(root, 'host/fixture-mode.ts');
+  for (const planted of [
+    "export * from '../host/fixture-mode';",
+    "const load = () => import('/host/fixture-mode.ts?raw');",
+    "import '@openlup/platform/storefront/testing';",
+  ]) {
+    const source = "import '../shared/bridge';";
+    const files = new Map([[client, source], [host, source], [bridge, planted], [fixture, '']]);
+    assert.throws(() => assertRuntimeBoundary(files, [client], 'client'), /Client import reaches fixture/, planted);
+    assert.doesNotThrow(() => assertRuntimeBoundary(files, [host], 'host'), planted);
+  }
+});
 
 test('computed dynamic imports cannot conceal an installation edge', () => {
   assert.throws(() => imports('import(`../installation/${name}.ts`)'), /starter_import_dynamic_unresolved/);

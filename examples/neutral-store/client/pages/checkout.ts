@@ -11,10 +11,10 @@ import {
   type CheckoutPayload, type CheckoutRequest, type CheckoutStorage,
 } from '../../shared/storefront-bindings.ts';
 import { append, el, link, button } from '../dom.ts';
-import { actionForm, nativeActions, refusal } from '../forms.ts';
+import { actionForm, nativeActions, refusal, type ActionAnchor } from '../forms.ts';
 import { act, uncertainAction } from '../api.ts';
 import { renderValue } from '../dom.ts';
-import { offerIssues } from './storefront.ts';
+import { offerIssues, selectionForPage } from './storefront.ts';
 import { continuationMessage, currentPurchase, forgetPurchase, rememberPurchase, visiblePurchase,
   type CheckoutContinuationText } from '../purchase.ts';
 import { embeddedCheckoutBrowserMarkers } from '../../owned/quote-copy.ts';
@@ -385,10 +385,12 @@ interface Instance {
 }
 
 export function checkoutPage(context: PageContext): HTMLElement {
-  const result = validateCart(context.config, context.getCart(), 'checkout', context.catalogueProducts);
   const page = el('div', {}, el('h1', {}, context.t('checkout')),
     el('p', { class: 'notice' }, context.t('sandboxOnly')),
     el('p', {}, context.t('demoContact')));
+  const cart = context.query.has('line') || context.query.has('mode') ? selectionForPage(context, page) : context.getCart();
+  if (cart === null) return page;
+  const result = validateCart(context.config, cart, 'checkout', context.catalogueProducts);
   if (!result.ok) {
     if (context.catalogueSettled === false && result.issues.some(issue => issue.code === 'unknown_sku')) {
       append(page, el('p', { role: 'status' }, context.t('loading')));
@@ -1007,7 +1009,7 @@ export function completionPage(context: PageContext): HTMLElement {
     if (keep && shownAttempt?.key === key && shownAttempt.node.parentNode === state) return answer;
     const started = Object.freeze({ token: credential.token, orderRef: result.latestOrderRef, attemptRef: result.attemptRef });
     const first = renderValue(result);
-    showState(paymentAttemptAnchor(result.state), first, ...(result.state==='refused' && result.canTokenPay===true ? [freshPay({orderRef:result.latestOrderRef,token:credential.token}, true)] : []), ...(['captured', 'refused', 'expired', 'indeterminate'] as const).map(outcome =>
+    showState(paymentAttemptAnchor(result.state), first, ...(result.state==='refused' && result.canTokenPay===true ? [freshPay({orderRef:result.latestOrderRef,token:credential.token}, storefrontAnchor.action.retry_payment)] : []), ...(['captured', 'refused', 'expired', 'indeterminate'] as const).map(outcome =>
       actionForm(context, { operation: 'checkout.recoverySimulate', sandboxOutcome: outcome,
         submit: outcome === 'captured' ? 'simulatePaid' : outcome === 'refused' ? 'simulateDeclined' : outcome === 'expired' ? 'simulateExpired' : 'simulateIndeterminate',
         input: () => ({ ...started, outcome }), onSuccess: () => { reread.action(); } })));
@@ -1015,8 +1017,8 @@ export function completionPage(context: PageContext): HTMLElement {
     return answer;
   };
   // After a refused attempt, paying again is the buyer's retry; the first payment is not.
-  const freshPay = (inspected: {orderRef?: unknown;token?: string | undefined}, retry = false) => actionForm(context, { operation: 'checkout.tokenPay', submit: 'recoveryPay',
-      ...(retry ? { submitAnchor: storefrontAnchor.action.retry_payment } : {}),
+  const freshPay = (inspected: {orderRef?: unknown;token?: string | undefined}, anchor?: ActionAnchor) => actionForm(context, {
+      operation: 'checkout.tokenPay', submit: 'recoveryPay', ...(anchor ? { submitAnchor: anchor } : {}),
       fields: [{ name: 'methodKey', label: 'sandboxChoice', type: 'select', options: [
         { value: 'primary', text: context.t('sandboxPrimary') }, { value: 'secondary', text: context.t('sandboxSecondary') }] }],
       input: () => ({ token: inspected.token, executionRail: 'sandbox' }), onSuccess: () => { showState(null, el('p', {}, context.t('loading'))); reread.action(); } });
@@ -1037,6 +1039,10 @@ export function completionPage(context: PageContext): HTMLElement {
       return answer;
     }
     if (value?.paymentBlocked === true) { showState(null, el('p', {}, context.t('recoveryUnavailable')),renderValue({orderRef:inspected.orderRef})); return finalAnswer; }
+    if (inspected.token && isRecord(value?.action) && value.action.kind === 'redirect') {
+      showState(storefrontAnchor.state.awaiting_payment, freshPay(inspected, storefrontAnchor.action.continue_payment));
+      return finalAnswer;
+    }
     if (value && paymentStatusView(value, inspected.token) === 'attempt' && typeof value.attemptRef === 'string') {
       const attemptRef = value.attemptRef;
       const answer = pendingAttempt(inspected.orderRef, attemptRef, value.state) ?? finalAnswer;
@@ -1052,7 +1058,7 @@ export function completionPage(context: PageContext): HTMLElement {
               { value: 'primary', text: context.t('sandboxPrimary') }, { value: 'secondary', text: context.t('sandboxSecondary') }] }],
             input: () => ({ orderRef: inspected.orderRef, expectedAttemptRef: attemptRef, retryRequestId, executionRail: 'sandbox' }),
             onSuccess: () => { reread.action(); }, onFailure: code => { if (code !== 'starter_transport_unavailable') reread.action(); } }));
-        } else if (inspected.token) forms.push(freshPay(inspected, true));
+        } else if (inspected.token) forms.push(freshPay(inspected, storefrontAnchor.action.retry_payment));
       } else if (['dispatched','indeterminate'].includes(String(value.state))) {
         forms.push(...(['captured','refused','expired','indeterminate'] as const).map(outcome => actionForm(context, {
           operation: 'checkout.paymentSimulate', sandboxOutcome: outcome, submit: outcome === 'captured' ? 'simulatePaid' : outcome === 'refused' ? 'simulateDeclined' : outcome === 'expired' ? 'simulateExpired' : 'simulateIndeterminate',
@@ -1071,7 +1077,8 @@ export function completionPage(context: PageContext): HTMLElement {
   /** A definite host refusal, shown with its code. */
   const refusal = (code: string): RereadAnswer => {
     showState(null, el('p', {}, context.t(code === 'starter_recovery_expired' ? 'recoveryExpired'
-      : code === 'starter_recovery_cancelled' ? 'recoveryCancelled' : 'recoveryUnavailable')), el('code', {}, code));
+      : code === 'starter_recovery_cancelled' ? 'recoveryCancelled' : 'recoveryUnavailable')), el('code', {}, code),
+      ...(code === 'starter_recovery_expired' ? [link(context.t('signIn'), routes.auth[context.locale])] : []));
     return refusedAnswer;
   };
   /**
@@ -1136,12 +1143,18 @@ export function completionPage(context: PageContext): HTMLElement {
     learned(result.value);
     if (result.value.status === 'paid') {
       settled(result.value);
-      showState(storefrontAnchor.state.paid, el('p', {}, context.t('recoveryPaid')), renderValue(result.value));
+      const awaitingActivation = result.value.activationPending === true;
+      showState(awaitingActivation ? storefrontAnchor.state.paid_pending_activation : storefrontAnchor.state.paid,
+        ...(awaitingActivation ? [] : [el('p', {}, context.t('recoveryPaid'))]), renderValue(result.value));
       return finalAnswer;
     }
     if (result.value.status !== 'pending_payment') {
       if (result.value.status === 'cancelled' || result.value.status === 'expired') settled(result.value);
-      showState(null, el('p', {}, context.t(result.value.status === 'cancelled' ? 'recoveryCancelled' : result.value.status === 'expired' ? 'recoveryExpired' : 'recoveryUnavailable')), renderValue({ orderRef: result.value.orderRef, status: result.value.status }));
+      const expired = result.value.status === 'expired';
+      showState(null, el('p', {}, context.t(result.value.status === 'cancelled' ? 'recoveryCancelled' : expired ? 'recoveryExpired' : 'recoveryUnavailable')),
+        renderValue({ orderRef: result.value.orderRef, status: result.value.status }),
+        ...(expired ? [el('a', { href: routes.cart[context.locale], [storefrontAnchor.attribute.action]: storefrontAnchor.action.start_over },
+          context.t('cart'))] : []));
       return finalAnswer;
     }
     const inspected = Object.freeze({ ...credential, orderRef: result.value.orderRef });
@@ -1160,7 +1173,7 @@ export function completionPage(context: PageContext): HTMLElement {
       ...(isRecord(result.value.recoveryGuidance) ? [el('section', { 'data-payment-guidance': '' },
         el('h2', {}, context.t('guidanceTitle')), el('p', {}, context.t('guidanceBody')))] : []),
       el('h2', {}, context.t('payment')),
-      ...(inspected.token ? [freshPay(inspected, declined)] : []),
+      ...(inspected.token ? [freshPay(inspected, declined ? storefrontAnchor.action.retry_payment : undefined)] : []),
       ...(value?.continuationAvailable === true && typeof inspected.orderRef === 'string' && isEmbeddedCheckoutBrowser() ? [buyerLinkControl(context, inspected.orderRef)] : []),
       ...(['captured', 'refused', 'expired', 'indeterminate'] as const).map(outcome => actionForm(context, {
         operation: 'payment.simulate', sandboxOutcome: outcome,

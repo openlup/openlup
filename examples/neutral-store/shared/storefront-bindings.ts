@@ -433,8 +433,7 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
     },
     classifySubmitFailure: error => error instanceof CheckoutAnswerUncertain ? 'transport_uncertain' : 'other',
     classifyOutcome: classifyCheckoutAnswer,
-    // The starter activates a subscription in the capture path, so a paid answer waits for nothing more.
-    activationPending: () => false,
+    activationPending: result => valueOf(result)?.activationPending === true,
     declinedAttempt: result => {
       const attemptRef = valueOf(result)?.attemptRef;
       const attempts = stored()?.attempts;

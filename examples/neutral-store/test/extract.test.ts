@@ -792,6 +792,9 @@ export function selectConfiguration(id: string = defaultConfigurationId): StoreC
 }
 `;
     await writeFile(resolve(target, 'owned/store.config.ts'), owned);
+    const proofPath = resolve(target, 'owned/storefront-proof.json');
+    const proof = JSON.parse(await readFile(proofPath, 'utf8'));
+    await writeFile(proofPath, JSON.stringify({ ...proof, configurations: [config.id] }, null, 2) + '\n');
     const tests = spawnSync(process.execPath, ['--experimental-strip-types', '--test'], {
       cwd: target, encoding: 'utf8', stdio: 'pipe', env: {},
     });
