@@ -173,13 +173,40 @@ function appReleaseTags(root: string, directory: string, pattern: string): Array
   });
 }
 
-async function reportExportNames(root: string, directory: string, ref: string): Promise<Set<string>> {
+async function reportExportNames(root: string, directory: string, ref: string, stableOnly = false): Promise<Set<string>> {
   const ts = await import("typescript");
   const git = (...args: string[]) => execFileSync(SYSTEM_GIT, args, { cwd: root, encoding: "utf8" });
   const reports = new Set(git("ls-tree", "-r", "--name-only", ref, "--", `${directory}/api`).trim().split("\n"));
   const surface = JSON.parse(git("show", `${ref}:${directory}/release-gates.json`)).packageSurface ?? {};
+  type MaturityTags = { experimental: boolean; deprecated: boolean };
+  const tagsOf = (node: import("typescript").Node): MaturityTags => {
+    const names = new Set(ts.getJSDocTags(node).map((tag) => tag.tagName.text));
+    return { experimental: names.has("experimental"), deprecated: names.has("deprecated") };
+  };
+  const tagged = (tags: MaturityTags) => tags.experimental || tags.deprecated;
+  const inherit = (inner: MaturityTags, statement: MaturityTags): MaturityTags =>
+    tagged(inner) || !tagged(statement) ? inner : statement;
+  const topStatement = (node: import("typescript").Node): import("typescript").Node => {
+    let current = node;
+    while (current.parent && !ts.isSourceFile(current.parent)) current = current.parent;
+    return current;
+  };
+  const declaredTags = (declarations: readonly import("typescript").Declaration[]): MaturityTags => ({
+    experimental: declarations.length > 0 && declarations.every((d) => tagsOf(topStatement(d)).experimental),
+    deprecated: declarations.length > 0 && declarations.some((d) => tagsOf(topStatement(d)).deprecated),
+  });
+  const exportsName = (statement: import("typescript").Statement): string[] => {
+    const modifiers = ts.canHaveModifiers(statement) ? ts.getModifiers(statement) ?? [] : [];
+    if (!modifiers.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) || modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)) return [];
+    if (ts.isVariableStatement(statement)) return statement.declarationList.declarations.flatMap((d) => (ts.isIdentifier(d.name) ? [d.name.text] : []));
+    if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement) || ts.isEnumDeclaration(statement) || ts.isModuleDeclaration(statement)) {
+      return statement.name && ts.isIdentifier(statement.name) ? [statement.name.text] : [];
+    }
+    return [];
+  };
   const names = new Set<string>();
-  for (const [subpath, { entrypoint, snapshot }] of Object.entries(surface) as Array<[string, { entrypoint: string; snapshot: string }]>) {
+  for (const [subpath, { entrypoint, snapshot, maturity }] of Object.entries(surface) as Array<[string, { entrypoint: string; snapshot: string; maturity?: string }]>) {
+    if (stableOnly && (maturity === "experimental" || maturity === "testing")) continue;
     if (!reports.has(`${directory}/${snapshot}`)) continue;
     const files = new Map([...git("show", `${ref}:${directory}/${snapshot}`).matchAll(/^## (dist\/[^\n]+)\n\n```ts\n([\s\S]*?)^```/gmu)].map((match) => [resolve("/", match[1]!), match[2]!]));
     const options = { noLib: true, types: [], moduleResolution: ts.ModuleResolutionKind.Node10 };
@@ -192,10 +219,62 @@ async function reportExportNames(root: string, directory: string, ref: string): 
     const entry = program.getSourceFile(resolve("/", entrypoint));
     const module = entry && checker.getSymbolAtLocation(entry);
     if (!module) throw new Error(`${ref}:${directory}/${snapshot} has no declaration entry ${entrypoint}`);
+    const targetOf = (from: import("typescript").SourceFile, specifier: import("typescript").Expression | undefined): import("typescript").SourceFile | undefined => {
+      if (!specifier || !ts.isStringLiteral(specifier)) return undefined;
+      const resolved = ts.resolveModuleName(specifier.text, from.fileName, options, host).resolvedModule?.resolvedFileName;
+      return resolved === undefined ? undefined : program.getSourceFile(resolved);
+    };
+    const resolveExportTags = (file: import("typescript").SourceFile, name: string, seen: Set<string>): MaturityTags | undefined => {
+      const visit = `${file.fileName}\0${name}`;
+      if (seen.has(visit)) return undefined;
+      seen.add(visit);
+      const explicitMatches: MaturityTags[] = file.statements
+        .filter((statement) => exportsName(statement).includes(name))
+        .map((statement) => tagsOf(statement));
+      for (const statement of file.statements) {
+        if (!ts.isExportDeclaration(statement) || !statement.exportClause) continue;
+        if (ts.isNamespaceExport(statement.exportClause)) {
+          if (statement.exportClause.name.text === name) explicitMatches.push(tagsOf(statement));
+          continue;
+        }
+        for (const element of statement.exportClause.elements) {
+          if (element.name.text !== name) continue;
+          if (statement.moduleSpecifier) {
+            const target = targetOf(file, statement.moduleSpecifier);
+            const inner = target ? resolveExportTags(target, (element.propertyName ?? element.name).text, new Set(seen)) : undefined;
+            explicitMatches.push(inner ? inherit(inner, tagsOf(statement)) : { experimental: false, deprecated: false });
+          } else {
+            let local = checker.getExportSpecifierLocalTargetSymbol(element);
+            if (local && local.flags & ts.SymbolFlags.Alias) local = checker.getAliasedSymbol(local);
+            const decls = local?.declarations ?? [];
+            explicitMatches.push(decls.length ? inherit(declaredTags(decls), tagsOf(statement)) : { experimental: false, deprecated: false });
+          }
+        }
+      }
+      if (explicitMatches.length) {
+        return { experimental: explicitMatches.every((t) => t.experimental), deprecated: explicitMatches.some((t) => t.deprecated) };
+      }
+      const starMatches: MaturityTags[] = [];
+      for (const statement of file.statements) {
+        if (!ts.isExportDeclaration(statement) || statement.exportClause || !statement.moduleSpecifier) continue;
+        const target = targetOf(file, statement.moduleSpecifier);
+        const inner = target ? resolveExportTags(target, name, new Set(seen)) : undefined;
+        if (inner) starMatches.push(inherit(inner, tagsOf(statement)));
+      }
+      if (starMatches.length) {
+        return { experimental: starMatches.every((t) => t.experimental), deprecated: starMatches.some((t) => t.deprecated) };
+      }
+      return undefined;
+    };
     for (const symbol of checker.getExportsOfModule(module)) {
       // Cross-package re-exports cannot resolve within one report; omit them on both sides.
       const declaration = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
-      if (declaration.declarations?.length) names.add(`@openlup/${directory.slice("packages/".length)}/${subpath}/${symbol.name}`);
+      if (!declaration.declarations?.length) continue;
+      if (stableOnly) {
+        const resolved = resolveExportTags(entry, symbol.name, new Set()) ?? declaredTags(declaration.declarations);
+        if (resolved.experimental) continue;
+      }
+      names.add(`@openlup/${directory.slice("packages/".length)}/${subpath}/${symbol.name}`);
     }
   }
   return names;
@@ -230,7 +309,7 @@ export async function assertStableSetExportsUnchanged(root: string, directory: s
     .sort((left, right) => releaseVersionAbove(left.version, right.version) ? -1 : 1)[0]?.tag;
   if (!previous) return;
   const current = await reportExportNames(root, directory, target);
-  const removed = [...await reportExportNames(root, directory, previous)].filter((name) => !current.has(name));
+  const removed = [...await reportExportNames(root, directory, previous, true)].filter((name) => !current.has(name));
   if (removed.length) throw new Error(`Removed exports: ${removed.sort().join(", ")}; a removal needs a major set`);
 }
 
