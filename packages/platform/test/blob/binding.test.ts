@@ -27,7 +27,7 @@ describe("bindBlobPort", () => {
     expect(port!.urlFor("a.png")).toBe("https://files.example.com/a.png");
   });
 
-  it("binds s3 with the default client, or an injected factory, once bucket and base url are set", async () => {
+  it("binds s3 with bucket alone or with an explicit base url, using default client or injected factory", async () => {
     const putObject = vi.fn(() => Promise.resolve({}));
     const factory = vi.fn((): S3ObjectClient => ({
       putObject,
@@ -35,15 +35,26 @@ describe("bindBlobPort", () => {
       deleteObject: () => Promise.resolve({}),
       listObjectsV2: () => Promise.resolve({ Contents: [] }),
     }));
-    expect(bindBlobPort("s3", { BLOB_S3_BUCKET: "b" })).toBeNull();
     expect(bindBlobPort("s3", { BLOB_S3_BASE_URL: "https://cdn" })).toBeNull();
-    // B4: the default client binds without an injected factory (the SDK loads on first use).
+    // Without BLOB_S3_BASE_URL, urlFor and upload derive the endpoint's path-style address.
+    expect(bindBlobPort("s3", { BLOB_S3_BUCKET: "b" })?.urlFor("k")).toBe("https://s3.us-east-1.amazonaws.com/b/k");
+    expect(bindBlobPort("s3", { BLOB_S3_BUCKET: "b", BLOB_S3_REGION: "eu-central-1" })?.urlFor("k"))
+      .toBe("https://s3.eu-central-1.amazonaws.com/b/k");
+    const privateEnv = { BLOB_S3_BUCKET: "b", BLOB_S3_ENDPOINT: "http://127.0.0.1:7070/" };
+    const privatePort = bindBlobPort("s3", privateEnv, { s3ClientFactory: factory });
+    expect(privatePort?.urlFor("objects/a.txt")).toBe("http://127.0.0.1:7070/b/objects/a.txt");
+    expect(await privatePort!.upload("objects/a.txt", Buffer.from("a"))).toEqual({
+      url: "http://127.0.0.1:7070/b/objects/a.txt",
+      pathname: "objects/a.txt",
+    });
+    // With BLOB_S3_BASE_URL, behavior is unchanged.
     expect(bindBlobPort("s3", { BLOB_S3_BUCKET: "b", BLOB_S3_BASE_URL: "https://cdn" })?.urlFor("k")).toBe("https://cdn/k");
     const env = { BLOB_S3_BUCKET: "b", BLOB_S3_BASE_URL: "https://cdn" };
     const port = bindBlobPort("s3", env, { s3ClientFactory: factory });
-    await port!.upload("objects/a.txt", Buffer.from("a"));
-    expect(factory).toHaveBeenCalledExactlyOnceWith(env);
-    expect(putObject).toHaveBeenCalledWith(expect.objectContaining({ Bucket: "b", Key: "objects/a.txt" }));
+    await port!.upload("objects/b.txt", Buffer.from("b"));
+    expect(factory).toHaveBeenCalledTimes(2);
+    expect(factory).toHaveBeenLastCalledWith(env);
+    expect(putObject).toHaveBeenCalledWith(expect.objectContaining({ Bucket: "b", Key: "objects/b.txt" }));
   });
 
   it("binds supabase storage only with the injected storage client factory and bucket", async () => {

@@ -30,6 +30,9 @@ describe("filesystem blob storage", () => {
     await expect(blob.upload("../escape.png", Buffer.from("x"))).rejects.toThrow(
       /key_escapes_root/,
     );
+    await expect(blob.read!("../escape.png")).rejects.toThrow(/key_escapes_root/);
+    expect("signedReadUrl" in blob).toBe(false);
+    expect("signedUploadUrl" in blob).toBe(false);
   });
 
   it("delete tolerates a missing object and accepts full urls", async () => {

@@ -48,6 +48,16 @@ export function createFilesystemBlobStorage(options: FilesystemBlobOptions): Blo
       }
     },
 
+    async read(key) {
+      try {
+        const bytes = await fs.readFile(pathFor(key));
+        return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      }
+    },
+
     async delete(keyOrUrl) {
       const key = stripBaseUrl(keyOrUrl, baseUrl);
       await fs.rm(pathFor(key), { force: true });

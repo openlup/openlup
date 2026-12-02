@@ -271,8 +271,8 @@
       ],
       "requiredIn": [],
       "secret": false,
-      "source": "packages/platform/src/kernel/platformKernel.ts",
-      "blastRadius": "Public base URL that serves the S3-compatible bucket. Readiness refuses the capability without it; a wrong value produces broken object links."
+      "source": "packages/platform/src/blob/binding.ts",
+      "blastRadius": "Optional public base URL for the S3-compatible bucket. When omitted, bindBlobPort derives the endpoint's path-style address (not a public read grant); a wrong value produces broken object links."
     },
     {
       "name": "PLATFORM_BLOB",
@@ -343,6 +343,20 @@
       "secret": false,
       "source": "packages/platform/src/blob/s3Client.ts",
       "blastRadius": "true selects path-style bucket addressing for an S3-compatible service. A wrong value fails requests to services that need one style."
+    },
+    {
+      "name": "BLOB_S3_CHECKSUMS",
+      "owner": "platform",
+      "category": "server-runtime",
+      "default": "",
+      "environments": [
+        "local",
+        "production"
+      ],
+      "requiredIn": [],
+      "secret": false,
+      "source": "packages/platform/src/blob/s3Client.ts",
+      "blastRadius": "Opt-in when_required sets requestChecksumCalculation and responseChecksumValidation to WHEN_REQUIRED for both S3 client and presigner; unset preserves the SDK default, and unknown values refuse client creation."
     },
     {
       "name": "BLOB_S3_ACCESS_KEY_ID",

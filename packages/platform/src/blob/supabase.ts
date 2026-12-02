@@ -1,11 +1,14 @@
 // Supabase Storage adapter for the platform-runtime BlobStoragePort.
 //
 // Wraps `client.storage.from(bucket)` 1:1 with the existing application storage usage:
-// upsert uploads, public-URL resolution via getPublicUrl, and bucket-scoped list/remove. Keys
-// are bucket-relative paths. Behavior matches the current inline storage calls so the default
-// vercel-supabase bundle (which uses this for storage buckets) is byte-identical.
+// upsert uploads, public-URL resolution via getPublicUrl, bucket-scoped list/remove, and
+// optional private read/signedReadUrl when the bucket client supplies download/createSignedUrl.
+// Keys are bucket-relative paths. Behavior matches the current inline storage calls so the
+// default vercel-supabase bundle (which uses this for storage buckets) is byte-identical.
 
 import type { BlobStoragePort } from "@openlup/core/platform-runtime";
+
+import { assertSignedUrlExpiry } from "./expiry.js";
 
 /** Minimal structural shape of the Supabase Storage bucket API we depend on. */
 export interface SupabaseStorageBucket {
@@ -19,6 +22,17 @@ export interface SupabaseStorageBucket {
     prefix?: string,
   ): PromiseLike<{ data: Array<{ name: string }> | null; error: { message?: string } | null }>;
   getPublicUrl(path: string): { data: { publicUrl: string } };
+  download?(path: string): PromiseLike<{
+    data: Uint8Array | { arrayBuffer(): Promise<ArrayBuffer> } | null;
+    error: { message?: string; statusCode?: string | number; status?: number } | null;
+  }>;
+  createSignedUrl?(
+    path: string,
+    expiresIn: number,
+  ): PromiseLike<{
+    data: { signedUrl: string } | null;
+    error: { message?: string } | null;
+  }>;
 }
 
 export interface SupabaseStorageClient {
@@ -32,8 +46,9 @@ export function createSupabaseBlobStorage(
 ): BlobStoragePort {
   const from = (): SupabaseStorageBucket => client.storage.from(bucket);
   const defaultContentType = options.defaultContentType ?? "application/octet-stream";
+  const initialBucket = from();
 
-  return {
+  const port: BlobStoragePort = {
     urlFor(key: string): string {
       return from().getPublicUrl(key).data.publicUrl;
     },
@@ -76,6 +91,44 @@ export function createSupabaseBlobStorage(
       return { keys: (result.data ?? []).map((entry) => `${base}${entry.name}`) };
     },
   };
+
+  if (typeof initialBucket.download === "function") {
+    port.read = async (key) => {
+      const bucketApi = from();
+      if (typeof bucketApi.download !== "function") {
+        throw new Error("supabase_storage_read_failed:download_unavailable");
+      }
+      const result = await bucketApi.download(key);
+      if (result.error) {
+        if (isSupabaseNotFoundError(result.error)) return null;
+        throw new Error(`supabase_storage_read_failed:${result.error.message ?? "unknown"}`);
+      }
+      if (result.data === null) return null;
+      if (result.data instanceof Uint8Array) {
+        return new Uint8Array(result.data.buffer, result.data.byteOffset, result.data.byteLength);
+      }
+      return new Uint8Array(await result.data.arrayBuffer());
+    };
+  }
+
+  if (typeof initialBucket.createSignedUrl === "function") {
+    port.signedReadUrl = async (key, opts) => {
+      const expiresInSeconds = assertSignedUrlExpiry(opts.expiresInSeconds);
+      const bucketApi = from();
+      if (typeof bucketApi.createSignedUrl !== "function") {
+        throw new Error("supabase_storage_signed_read_url_failed:createSignedUrl_unavailable");
+      }
+      const result = await bucketApi.createSignedUrl(key, expiresInSeconds);
+      if (result.error || !result.data?.signedUrl) {
+        throw new Error(
+          `supabase_storage_signed_read_url_failed:${result.error?.message ?? "unknown"}`,
+        );
+      }
+      return result.data.signedUrl;
+    };
+  }
+
+  return port;
 }
 
 // Accept either a bucket-relative key or a full public URL; strip everything up to and
@@ -85,4 +138,17 @@ function toBucketKey(keyOrUrl: string, bucket: string): string {
   const idx = keyOrUrl.indexOf(marker);
   if (idx >= 0) return keyOrUrl.slice(idx + marker.length);
   return keyOrUrl;
+}
+
+function isSupabaseNotFoundError(error: {
+  message?: string;
+  statusCode?: string | number;
+  status?: number;
+}): boolean {
+  return (
+    error.statusCode === 404
+    || error.statusCode === "404"
+    || error.status === 404
+    || /\bnot\s*found\b|no\s*such\s*key/i.test(error.message ?? "")
+  );
 }

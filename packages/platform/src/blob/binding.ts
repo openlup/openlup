@@ -25,6 +25,13 @@ export interface BlobBindingDeps {
   supabaseStorageClient?: () => SupabaseStorageClient;
 }
 
+function defaultS3BaseUrl(env: Env, bucket: string): string {
+  const endpoint = env.BLOB_S3_ENDPOINT?.trim().replace(/\/+$/, "");
+  if (endpoint) return `${endpoint}/${bucket}`;
+  const region = env.BLOB_S3_REGION?.trim() || "us-east-1";
+  return `https://s3.${region}.amazonaws.com/${bucket}`;
+}
+
 /** Resolve the BlobStoragePort for a blob capability, or null when it cannot be bound. */
 export function bindBlobPort(
   blobKind: string,
@@ -38,13 +45,17 @@ export function bindBlobPort(
       return env.BLOB_FS_ROOT && env.BLOB_FS_BASE_URL
         ? createFilesystemBlobStorage({ root: env.BLOB_FS_ROOT, baseUrl: env.BLOB_FS_BASE_URL })
         : null;
-    case "s3":
-      return env.BLOB_S3_BUCKET && env.BLOB_S3_BASE_URL
-        ? createS3BlobStorage((deps.s3ClientFactory ?? createS3ClientFromEnv)(env), {
-            bucket: env.BLOB_S3_BUCKET,
-            baseUrl: env.BLOB_S3_BASE_URL,
-          })
-        : null;
+    case "s3": {
+      const bucket = env.BLOB_S3_BUCKET?.trim();
+      if (!bucket) return null;
+      // Without BLOB_S3_BASE_URL, derive the endpoint's path-style address; this identifies
+      // the object location and is not a public read grant.
+      const baseUrl = env.BLOB_S3_BASE_URL?.trim() || defaultS3BaseUrl(env, bucket);
+      return createS3BlobStorage((deps.s3ClientFactory ?? createS3ClientFromEnv)(env), {
+        bucket,
+        baseUrl,
+      });
+    }
     case "supabase": {
       if (!deps.supabaseStorageClient || !env.BLOB_SUPABASE_BUCKET) return null;
       return createSupabaseBlobStorage(deps.supabaseStorageClient(), env.BLOB_SUPABASE_BUCKET);

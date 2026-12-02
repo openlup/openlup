@@ -1,28 +1,53 @@
 // Default S3 client for the S3-compatible blob capability, built from the environment.
 //
-// `@aws-sdk/client-s3` is an optional peer: it is loaded on the first storage call, through Node's
-// own module resolution, so an application that never selects S3 needs neither the SDK nor its
-// settings. Settings:
-// BLOB_S3_REGION (default us-east-1), BLOB_S3_ENDPOINT (an S3-compatible service; path-style
-// addressing follows from BLOB_S3_FORCE_PATH_STYLE=true), and BLOB_S3_ACCESS_KEY_ID with
-// BLOB_S3_SECRET_ACCESS_KEY (both, or neither to use the SDK's default credential chain).
+// `@aws-sdk/client-s3` and `@aws-sdk/s3-request-presigner` are optional peers: each is loaded on
+// the first call that requires it, through Node's own module resolution, so an application that
+// never selects S3 (or never mints presigned URLs) needs neither the SDK nor its settings.
+// Settings: BLOB_S3_REGION (default us-east-1), BLOB_S3_ENDPOINT (an S3-compatible service;
+// path-style addressing follows from BLOB_S3_FORCE_PATH_STYLE=true), BLOB_S3_CHECKSUMS
+// (`when_required` sets requestChecksumCalculation and responseChecksumValidation to
+// WHEN_REQUIRED for both client and presigner; unset keeps the SDK default), and
+// BLOB_S3_ACCESS_KEY_ID with BLOB_S3_SECRET_ACCESS_KEY (both, or neither to use the SDK's
+// default credential chain).
 
 import { createRequire } from "node:module";
 
 import type { S3ObjectClient } from "./s3.js";
 
 type Env = Record<string, string | undefined>;
+type S3SendResult = Awaited<ReturnType<S3ObjectClient["listObjectsV2"]>> & {
+  Body?:
+    | Uint8Array
+    | { transformToByteArray(): Promise<Uint8Array> }
+    | AsyncIterable<Uint8Array | string>;
+};
+
 export interface S3Sdk {
   S3Client: new (config: {
     region: string;
     endpoint?: string;
     forcePathStyle: boolean;
     credentials?: { accessKeyId: string; secretAccessKey: string };
-  }) => { send(command: unknown): ReturnType<S3ObjectClient["listObjectsV2"]> };
+    requestChecksumCalculation?: "WHEN_REQUIRED";
+    responseChecksumValidation?: "WHEN_REQUIRED";
+  }) => { send(command: unknown): Promise<S3SendResult> };
   PutObjectCommand: new (input: Parameters<S3ObjectClient["putObject"]>[0]) => unknown;
   HeadObjectCommand: new (input: Parameters<S3ObjectClient["headObject"]>[0]) => unknown;
   DeleteObjectCommand: new (input: Parameters<S3ObjectClient["deleteObject"]>[0]) => unknown;
   ListObjectsV2Command: new (input: Parameters<S3ObjectClient["listObjectsV2"]>[0]) => unknown;
+  GetObjectCommand?: new (input: { Bucket: string; Key: string }) => unknown;
+}
+
+export interface S3PresignerSdk {
+  getSignedUrl(
+    client: InstanceType<S3Sdk["S3Client"]>,
+    command: unknown,
+    options?: {
+      expiresIn?: number;
+      signableHeaders?: Set<string>;
+      signingDate?: Date;
+    },
+  ): Promise<string>;
 }
 
 function setting(env: Env, name: string): string | undefined {
@@ -34,31 +59,54 @@ function loadS3Sdk(): S3Sdk {
   return createRequire(import.meta.url)("@aws-sdk/client-s3") as S3Sdk;
 }
 
+function loadS3Presigner(): S3PresignerSdk {
+  return createRequire(import.meta.url)("@aws-sdk/s3-request-presigner") as S3PresignerSdk;
+}
+
 /**
- * Build an `S3ObjectClient` whose SDK client is created lazily from the given environment.
- * `loadSdk` replaces the SDK loader (tests).
+ * Build an `S3ObjectClient` whose SDK client (and optional presigner) are created lazily from the
+ * given environment. `loadSdk` and `loadPresigner` replace the peer loaders (tests).
  */
-export function createS3ClientFromEnv(env: Env, loadSdk: () => S3Sdk = loadS3Sdk): S3ObjectClient {
+export function createS3ClientFromEnv(
+  env: Env,
+  loadSdk: () => S3Sdk = loadS3Sdk,
+  loadPresigner: () => S3PresignerSdk = loadS3Presigner,
+): S3ObjectClient {
   const accessKeyId = setting(env, "BLOB_S3_ACCESS_KEY_ID");
   const secretAccessKey = setting(env, "BLOB_S3_SECRET_ACCESS_KEY");
   if ((accessKeyId === undefined) !== (secretAccessKey === undefined)) {
     throw new Error("blob_s3_credentials_incomplete");
   }
+  const checksums = setting(env, "BLOB_S3_CHECKSUMS");
+  if (checksums !== undefined && checksums !== "when_required") {
+    throw new Error("blob_s3_checksums_invalid");
+  }
   let loaded: { sdk: S3Sdk; client: InstanceType<S3Sdk["S3Client"]> } | null = null;
+  let loadedPresigner: S3PresignerSdk | null = null;
   const connect = async () => {
     if (loaded) return loaded;
     let sdk: S3Sdk;
-    try { sdk = loadSdk(); } catch (cause) { peerMissing(cause); }
+    try { sdk = loadSdk(); } catch (cause) { peerMissing("@aws-sdk/client-s3", cause); }
+    const config: ConstructorParameters<S3Sdk["S3Client"]>[0] = {
+      region: setting(env, "BLOB_S3_REGION") ?? "us-east-1",
+      endpoint: setting(env, "BLOB_S3_ENDPOINT"),
+      forcePathStyle: setting(env, "BLOB_S3_FORCE_PATH_STYLE") === "true",
+      credentials: accessKeyId && secretAccessKey ? { accessKeyId, secretAccessKey } : undefined,
+    };
+    if (checksums === "when_required") {
+      config.requestChecksumCalculation = "WHEN_REQUIRED";
+      config.responseChecksumValidation = "WHEN_REQUIRED";
+    }
     loaded = {
       sdk,
-      client: new sdk.S3Client({
-        region: setting(env, "BLOB_S3_REGION") ?? "us-east-1",
-        endpoint: setting(env, "BLOB_S3_ENDPOINT"),
-        forcePathStyle: setting(env, "BLOB_S3_FORCE_PATH_STYLE") === "true",
-        credentials: accessKeyId && secretAccessKey ? { accessKeyId, secretAccessKey } : undefined,
-      }),
+      client: new sdk.S3Client(config),
     };
     return loaded;
+  };
+  const connectPresigner = async (): Promise<S3PresignerSdk> => {
+    if (loadedPresigner) return loadedPresigner;
+    try { loadedPresigner = loadPresigner(); } catch (cause) { peerMissing("@aws-sdk/s3-request-presigner", cause); }
+    return loadedPresigner;
   };
   return {
     async putObject(input) {
@@ -77,15 +125,48 @@ export function createS3ClientFromEnv(env: Env, loadSdk: () => S3Sdk = loadS3Sdk
       const { sdk, client } = await connect();
       return client.send(new sdk.ListObjectsV2Command(input));
     },
+    async getObject(input) {
+      const { sdk, client } = await connect();
+      if (!sdk.GetObjectCommand) throw new Error("blob_s3_get_object_command_missing");
+      return client.send(new sdk.GetObjectCommand(input));
+    },
+    async presignGetObject(input, options) {
+      const { sdk, client } = await connect();
+      if (!sdk.GetObjectCommand) throw new Error("blob_s3_get_object_command_missing");
+      const presigner = await connectPresigner();
+      return presigner.getSignedUrl(client, new sdk.GetObjectCommand(input), {
+        expiresIn: options.expiresInSeconds,
+      });
+    },
+    async presignPutObject(input, options) {
+      const { sdk, client } = await connect();
+      const presigner = await connectPresigner();
+      // Presigned PUT requests omit Body and explicitly sign Content-Type so the storage server
+      // refuses uploads with any other Content-Type header.
+      const command = new sdk.PutObjectCommand({
+        Bucket: input.Bucket,
+        Key: input.Key,
+        ContentType: input.ContentType,
+      } as Parameters<S3ObjectClient["putObject"]>[0]);
+      return presigner.getSignedUrl(client, command, {
+        expiresIn: options.expiresInSeconds,
+        signableHeaders: new Set(["content-type"]),
+      });
+    },
   };
 }
 
+const MISSING_PEER_PATTERNS: Readonly<Record<"@aws-sdk/client-s3" | "@aws-sdk/s3-request-presigner", RegExp>> = {
+  "@aws-sdk/client-s3": /^Cannot find (?:package|module) ['"]@aws-sdk\/client-s3['"]/,
+  "@aws-sdk/s3-request-presigner": /^Cannot find (?:package|module) ['"]@aws-sdk\/s3-request-presigner['"]/,
+};
+
 /** Translate only absence of this optional peer; preserve broken SDKs and other failures. */
-function peerMissing(cause: unknown): never {
+function peerMissing(pkg: "@aws-sdk/client-s3" | "@aws-sdk/s3-request-presigner", cause: unknown): never {
   if (cause instanceof Error && "code" in cause
     && (cause.code === "ERR_MODULE_NOT_FOUND" || cause.code === "MODULE_NOT_FOUND")
-    && /^Cannot find (?:package|module) ['"]@aws-sdk\/client-s3['"]/.test(cause.message)) {
-    throw new Error("OPENLUP_E_PEER_MISSING: @aws-sdk/client-s3 is required by the S3 blob capability; install it alongside @openlup/platform", { cause });
+    && MISSING_PEER_PATTERNS[pkg].test(cause.message)) {
+    throw new Error(`OPENLUP_E_PEER_MISSING: ${pkg} is required by the S3 blob capability; install it alongside @openlup/platform`, { cause });
   }
   throw cause;
 }

@@ -55,7 +55,7 @@ const BLOB_SETTINGS: Readonly<Record<string, ReadonlyArray<readonly string[]>>> 
   "vercel-blob": [["BLOB_READ_WRITE_TOKEN"]],
   supabase: [["SUPABASE_URL", "VITE_SUPABASE_URL"], ["SUPABASE_SERVICE_ROLE_KEY"], ["BLOB_SUPABASE_BUCKET"]],
   filesystem: [["BLOB_FS_ROOT"], ["BLOB_FS_BASE_URL"]],
-  s3: [["BLOB_S3_BUCKET"], ["BLOB_S3_BASE_URL"]],
+  s3: [["BLOB_S3_BUCKET"]],
 };
 
 function present(env: PlatformEnvInput, name: string): boolean {
