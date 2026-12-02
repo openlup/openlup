@@ -523,9 +523,14 @@ formatting uses the selected locale ID directly.
 Direct host startup reads its options from flags. Pass
 `--configuration <id>`, `--port <number>` and `--listen <address>` after `npm start --`.
 The port defaults to 4319 and accepts the full range from 1024 to 65535.
-The listen address defaults to 127.0.0.1. The only other supported
-listen address is 0.0.0.0 for explicit container transport. Unknown/duplicate flags,
+The listen address defaults to 127.0.0.1 and also accepts 0.0.0.0. Unknown/duplicate flags,
 missing values, invalid ports/addresses and unknown configurations refuse by name.
+
+Pass `--data-mode fixture` to preview scripted states and optionally set the
+initial state with `--fixture-default-state <state-id>`. To expose the fixture
+host with `--listen 0.0.0.0`, also pass `--allow-fixture-non-loopback`. See the
+[fixture preview recipe](docs/proof.md#fixture-preview).
+
 Compose passes the container listen/port flags and publishes only host loopback.
 Lifecycle accepts the optional configuration flag for `up`; the same selected ID
 reaches the one-shot installer through arguments and the child host through a
