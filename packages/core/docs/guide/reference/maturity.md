@@ -497,6 +497,10 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./commerce/server/native-checkout` | `ExclusiveCommerceQuote` | experimental | no |
 | `./commerce/server/native-checkout` | `ExclusiveQuoteLine` | experimental | no |
 | `./commerce/server/native-checkout` | `ExclusiveTaxBreakdown` | experimental | no |
+| `./commerce/server/native-checkout` | `NativeCheckoutAnyDraftRequest` | experimental | no |
+| `./commerce/server/native-checkout` | `NativeCheckoutAnyDraftResponse` | experimental | no |
+| `./commerce/server/native-checkout` | `NativeCheckoutExclusiveDraftRequest` | experimental | no |
+| `./commerce/server/native-checkout` | `NativeCheckoutExclusiveDraftResponse` | experimental | no |
 | `./commerce/server/native-checkout` | `NativeCheckoutQuoteSnapshot` | experimental | no |
 | `./communications/testing` | `runCommunicationsAdapterConformance` | experimental | no |
 | `./fulfillment` | `createFulfillmentCommandLedger` | stable | yes |
