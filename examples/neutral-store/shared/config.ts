@@ -358,10 +358,12 @@ export function parseStarterPort(value = String(defaultStarterPort), localFetch 
 /** Non-secret host arguments; the owned registry supplies the absent configuration. */
 export function parseHostArguments(args: readonly string[]): {
   configuration: string | undefined; port: number; listen: '127.0.0.1' | '0.0.0.0'; databaseUrl?: string; quoteAcceptanceKeyFile?: string;
-  cataloguePublicationPasswordFile?: string;
+  cataloguePublicationPasswordFile?: string; databaseUrlFile?: string; staticRoot?: string;
 } {
   let configuration: string | undefined;
   let databaseUrl: string | undefined;
+  let databaseUrlFile: string | undefined;
+  let staticRoot: string | undefined;
   let quoteAcceptanceKeyFile: string | undefined;
   let cataloguePublicationPasswordFile: string | undefined;
   let port = defaultStarterPort;
@@ -369,7 +371,8 @@ export function parseHostArguments(args: readonly string[]): {
   const seen = new Set<string>();
   for (let index = 0; index < args.length; index += 2) {
     const flag = args[index]!;
-    if (!['--configuration', '--port', '--listen', '--database-url', '--quote-acceptance-key-file', '--catalogue-publication-password-file'].includes(flag)) throw starterDiagnostic('starter_argument_unknown');
+    if (!['--configuration', '--port', '--listen', '--database-url', '--database-url-file', '--static-root',
+      '--quote-acceptance-key-file', '--catalogue-publication-password-file'].includes(flag)) throw starterDiagnostic('starter_argument_unknown');
     if (seen.has(flag)) throw starterDiagnostic('starter_argument_duplicate');
     seen.add(flag);
     const value = args[index + 1];
@@ -384,13 +387,17 @@ export function parseHostArguments(args: readonly string[]): {
       if (url.protocol !== 'postgresql:' || url.username !== 'starter_runtime' || url.password
         || url.search || url.hash || url.pathname !== '/neutral_store') throw starterDiagnostic('starter_runtime_connection_required');
       databaseUrl = value;
-    } else if (flag === '--configuration') configuration = value;
+    } else if (flag === '--database-url-file') databaseUrlFile = value;
+    else if (flag === '--static-root') staticRoot = value;
+    else if (flag === '--configuration') configuration = value;
     else if (flag === '--port') port = parseStarterPort(value);
     else {
       if (value !== '127.0.0.1' && value !== '0.0.0.0') throw starterDiagnostic('starter_listen_invalid');
       listen = value;
     }
   }
+  if (databaseUrl && databaseUrlFile) throw starterDiagnostic('starter_database_url_options_conflict');
   return { configuration, port, listen, ...(databaseUrl === undefined ? {} : { databaseUrl }), ...(quoteAcceptanceKeyFile ? { quoteAcceptanceKeyFile } : {}),
-    ...(cataloguePublicationPasswordFile ? { cataloguePublicationPasswordFile } : {}) };
+    ...(cataloguePublicationPasswordFile ? { cataloguePublicationPasswordFile } : {}),
+    ...(databaseUrlFile ? { databaseUrlFile } : {}), ...(staticRoot ? { staticRoot } : {}) };
 }

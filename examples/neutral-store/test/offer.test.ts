@@ -272,17 +272,22 @@ test('host arguments have a non-secret loopback default and explicit configurati
     { configuration: 'harbor-objects', port: 4321, listen: '0.0.0.0' });
 });
 
-test('host arguments accept both private file paths', () => {
+test('host arguments accept private file paths and a static root', () => {
   assert.deepEqual(parseHostArguments(['--quote-acceptance-key-file', '/private/quote-key.json',
-    '--catalogue-publication-password-file', '/private/publication-password']), {
+    '--catalogue-publication-password-file', '/private/publication-password',
+    '--database-url-file', '/private/runtime-url', '--static-root', './client-build']), {
     configuration: undefined, port: 4319, listen: '127.0.0.1', quoteAcceptanceKeyFile: '/private/quote-key.json',
-    cataloguePublicationPasswordFile: '/private/publication-password',
+    cataloguePublicationPasswordFile: '/private/publication-password', databaseUrlFile: '/private/runtime-url', staticRoot: './client-build',
   });
 });
 
 for (const [args, code] of [
   [['--unknown', 'value'], 'starter_argument_unknown'],
   [['--port'], 'starter_argument_value_required'],
+  [['--static-root'], 'starter_argument_value_required'],
+  [['--database-url-file', '--port', '4319'], 'starter_argument_value_required'],
+  [['--database-url-file', 'runtime-url', '--database-url', 'postgresql://starter_runtime@database/neutral_store'], 'starter_database_url_options_conflict'],
+  [['--database-url', 'postgresql://starter_runtime@database/neutral_store', '--database-url-file', 'runtime-url'], 'starter_database_url_options_conflict'],
   [['--configuration', '--port', '4319'], 'starter_argument_value_required'],
   [['--port', 'NaN'], 'starter_port_invalid'],
   [['--port', '4e3'], 'starter_port_invalid'],

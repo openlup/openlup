@@ -49,18 +49,19 @@ function withFourParts(error: unknown): unknown {
 test.beforeAll(async ({ baseURL, browser }, info) => {
   try { proof = await readStorefrontProof(root); } catch (error) { throw withFourParts(error); }
   if (info.project.name !== proof.configuration) return;
-  const entries: Material[] = JSON.parse(await readFile('.context/care-browser/fixtures.json', 'utf8'));
+  const entries: (Omit<Material, 'ownerUrl'> & { ownerUrl?: string })[] = JSON.parse(await readFile('.context/care-browser/fixtures.json', 'utf8'));
   const found = entries.find(row => row.id === proof.configuration);
-  if (!found || found.baseURL !== baseURL) throw new Error('starter_care_browser_fixture_required');
-  material = found;
-  identity = await storefrontBuildIdentity(root, proof);
+  const ownerUrl = env.OPENLUP_STOREFRONT_PROOF_OWNER_URL || found?.ownerUrl;
+  if (!found || found.baseURL !== baseURL || !ownerUrl) throw new Error('starter_care_browser_fixture_required');
+  material = { ...found, ownerUrl };
+  identity = await storefrontBuildIdentity(root, proof, env.OPENLUP_STOREFRONT_PROOF_STATIC_ROOT || undefined);
   // No scenario depends on the quota that earlier specs left in this installation.
-  const owner = new pg.Client({ connectionString: found.ownerUrl });
+  const owner = new pg.Client({ connectionString: ownerUrl });
   await owner.connect();
   try { await owner.query('TRUNCATE public.commerce_checkout_attempt_ledger'); } finally { await owner.end(); }
   const probe = await browser.newPage();
   try { assertRunnerIsolates(createPageHandle(probe), identity.harness.runnerVersion); } catch (error) { throw withFourParts(error); } finally { await probe.close(); }
-  observer = await openStorefrontObserver(found.ownerUrl);
+  observer = await openStorefrontObserver(ownerUrl);
 });
 test.afterAll(async () => { await observer?.close(); observer = undefined; });
 
@@ -119,7 +120,8 @@ for (const scenario of storefrontScenarios) {
       if (tag) await recordStorefrontRun(root, tag, { runId, scenario: scenario.id, width });
       const judgement = judgeStorefrontVerdict(expectedStorefrontResult(scenario, Object.keys(starterSandboxOutcomes)), verdict,
         { runId, scenario: scenario.id, width, proof, identity });
-      const summary = formatStorefrontProofSummary([{ verdict, judgement }], { configuration: proof.configuration, clientDigest: identity.build.clients[0]!.digest });
+      const summary = formatStorefrontProofSummary([{ verdict, judgement }], { configuration: proof.configuration,
+        clientDigest: identity.build.clients[0]!.digest, suppliedClient: Boolean(env.OPENLUP_STOREFRONT_PROOF_STATIC_ROOT) });
       expect(judgement, summary).toEqual({ ok: true });
     });
   }

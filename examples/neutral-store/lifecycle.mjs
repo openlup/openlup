@@ -22,6 +22,8 @@ const [command, ...args] = process.argv.slice(npmSilent ? 3 : 2);
 const packageNames = ['core', 'outbox', 'platform'];
 const installationHintLimit = 240;
 const json = args.includes('--json');
+const proofUsage = './lifecycle proof postgres [--scenario <id>] [--database-url <url>] [--static-root <directory>]';
+const markDisposableUsage = './lifecycle mark-disposable --database-url <url>';
 
 function run(executable, argv, input, toStderr = false) {
   execFileSync(executable, argv, { cwd: root,
@@ -443,6 +445,8 @@ if (command === 'refusals') {
   await databaseBrowserRecipe(args);
 } else if (command === 'proof' && args[0] === 'postgres') {
   await storefrontProofPostgres(args.slice(1));
+} else if (command === 'mark-disposable') {
+  await markDisposable(args);
 } else if (command === 'settings' && args.slice(0, [...args, '--'].indexOf('--')).includes('--help')) {
   delegate(resolve(root, 'node_modules/.bin/openlup'), ['settings', ...args]);
 } else if (['checkout-recovery', 'care', 'renewal', 'settings'].includes(command)) {
@@ -527,7 +531,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write('Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | proof postgres [--scenario <id>] | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify | upgrade <args> | ownership | origin\n');
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | ${proofUsage} | ${markDisposableUsage} | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify | upgrade <args> | ownership | origin\n`);
   process.exitCode = 2;
 }
 
@@ -995,34 +999,89 @@ function writeProofRefusal(error) {
   process.stderr.write(`${error.code}\nPath: ${error.path}\nObserved: ${error.observed}\nCause: ${error.causeText}\nFix: ${error.fix}\nRecheck: ${error.recheck}\n`);
 }
 
-/**
- * `./lifecycle proof postgres [--scenario <id>]`: the storefront proof against disposable PostgreSQL, with only the
- * proof file's configuration installed. Every refusal of its inputs comes before any Docker call.
- */
+function proofOptions(argv, usage, flags) {
+  const options = {};
+  for (let index = 0; index < argv.length; index += 2) {
+    const [flag, value] = [argv[index], argv[index + 1]];
+    if (!flags.includes(flag) || Object.hasOwn(options, flag) || !value || value.startsWith('--'))
+      throw refusal('starter_argument_unknown', 'argv', 'An option is unsupported, repeated or missing its value.',
+        'Each supported option takes one value.', `Use ${usage}.`, 'Run the corrected command again.');
+    options[flag] = value;
+  }
+  return options;
+}
+
+function proofDatabaseRefusal(code, observed) {
+  const { cause, fix, recheck } = starterGuidance(code);
+  return refusal(code, '--database-url', observed, cause, fix, recheck);
+}
+
+function proofDatabaseUrl(value) {
+  try {
+    const url = new URL(value);
+    if (['postgres:', 'postgresql:'].includes(url.protocol) && url.hostname && decodeURIComponent(url.username)
+      && url.pathname.length > 1 && !url.hash && !url.searchParams.has('options') && !url.searchParams.has('user')) {
+      decodeURI(url.pathname);
+      decodeURIComponent(url.password);
+      return url;
+    }
+  } catch { /* The diagnostic never includes the connection string. */ }
+  throw proofDatabaseRefusal('starter_proof_database_url_invalid', 'The database URL is missing or invalid.');
+}
+
+async function emptyProofDatabase(connection) {
+  const { rows: [target] } = await connection.query(`SELECT pg_catalog.current_database() AS database,
+    NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relkind IN ('r', 'p', 'f', 'm', 'v', 'S') AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+      AND pg_catalog.left(n.nspname, 8) <> 'pg_toast') AS empty`);
+  if (!target.empty) throw proofDatabaseRefusal('starter_proof_database_occupied', 'The database already contains user relations.');
+  return target.database;
+}
+
+async function markDisposable(argv) {
+  let connection;
+  try {
+    const options = proofOptions(argv, markDisposableUsage, ['--database-url']);
+    const url = proofDatabaseUrl(options['--database-url']);
+    const { default: pg } = await import('pg');
+    const { demonstrationMarker } = await import('./host/demonstration-marker.ts');
+    connection = new pg.Client({ connectionString: url.href, connectionTimeoutMillis: 5000 });
+    await connection.connect();
+    const database = await emptyProofDatabase(connection);
+    await connection.query(`COMMENT ON DATABASE ${pg.escapeIdentifier(database)} IS ${pg.escapeLiteral(demonstrationMarker)}`);
+    process.stdout.write('Disposable database marked.\n');
+  } catch (error) {
+    writeProofRefusal(error.observed ? error : proofDatabaseRefusal('starter_proof_database_mark_failed',
+      'The command could not read or mark the database.'));
+    process.exitCode = 2;
+  } finally { await connection?.end(); }
+}
+
+/** The storefront proof installs only the proof file's configuration. */
 async function storefrontProofPostgres(argv) {
   const kit = await import('./browser/storefront-proof-kit.ts');
   const { createPageHandle, storefrontScenarios } = await import('@openlup/platform/storefront/testing');
   let scenarios = storefrontScenarios;
-  let proof;
+  let proof, scenarioId, databaseUrl, staticRoot, identity;
   try {
-    if (argv.length > 0 && (argv.length !== 2 || argv[0] !== '--scenario')) {
-      throw Object.assign(new Error('starter_argument_unknown'), { code: 'starter_argument_unknown', path: 'argv',
-        observed: `proof postgres received ${JSON.stringify(argv.join(' '))}, which it does not accept.`,
-        causeText: 'The proof takes only an optional --scenario <id>; the proof file states everything else.',
-        fix: 'Use `./lifecycle proof postgres [--scenario <id>]`.',
-        recheck: 'Run `npm run proof:postgres` again.' });
-    }
-    if (argv.length === 2) {
-      scenarios = storefrontScenarios.filter(scenario => scenario.id === argv[1]);
+    const options = proofOptions(argv, proofUsage, ['--scenario', '--database-url', '--static-root']);
+    scenarioId = options['--scenario'];
+    if (scenarioId) {
+      scenarios = storefrontScenarios.filter(scenario => scenario.id === scenarioId);
       if (scenarios.length === 0) {
         throw Object.assign(new Error('starter_storefront_scenario_unknown'), { code: 'starter_storefront_scenario_unknown', path: '--scenario',
-          observed: `--scenario names ${JSON.stringify(argv[1])}, which the installed scenario catalogue does not have.`,
+          observed: 'The installed scenario catalogue does not contain the requested id.',
           causeText: 'The proof runs scenarios of the installed @openlup/platform catalogue by their ids.',
           fix: `Name one of ${storefrontScenarios.map(scenario => scenario.id).join(', ')}, or leave --scenario out.`,
           recheck: 'Run `npm run proof:postgres` again.' });
       }
     }
     proof = await kit.readStorefrontProof(root);
+    if (options['--database-url']) databaseUrl = proofDatabaseUrl(options['--database-url']);
+    if (options['--static-root']) {
+      staticRoot = resolve(root, options['--static-root']);
+      identity = await kit.storefrontBuildIdentity(root, proof, staticRoot);
+    }
   } catch (error) {
     writeProofRefusal(error);
     process.exitCode = 2;
@@ -1035,17 +1094,22 @@ async function storefrontProofPostgres(argv) {
     return;
   }
   const tag = (await import('node:crypto')).randomUUID();
-  const phases = {};
+  const phases = { build: 0, install: 0, migrate: 0, seed: 0, run: 0 };
   let playwrightExit;
   try {
-    playwrightExit = await databaseBrowserRecipe(storefrontProofPlaywrightArguments(argv.length === 2 ? argv[1] : undefined), false,
-      { configurations: [proof.configuration], environment: { OPENLUP_STOREFRONT_PROOF_RUN: tag }, phases, returnTestExit: true });
-  } finally {
-    for (const [name, ms] of Object.entries(phases)) process.stdout.write(`storefront proof phase ${name}: ${ms} ms\n`);
+    playwrightExit = await databaseBrowserRecipe(storefrontProofPlaywrightArguments(scenarioId), false,
+      { configurations: [proof.configuration], environment: { OPENLUP_STOREFRONT_PROOF_RUN: tag },
+        databaseUrl, staticRoot, phases, returnTestExit: true });
+  } catch (error) {
+    if (!databaseUrl) throw error;
+    writeProofRefusal(error.observed ? error : proofDatabaseRefusal('starter_proof_database_failed',
+      'The supplied database proof stopped before it could report a verdict.'));
+    process.exitCode = error.observed ? 2 : 1;
+    return;
   }
-  const identity = await kit.storefrontBuildIdentity(root, proof);
-  const report = await kit.storefrontProofReport(root, tag, { proof, identity, scenarios, playwrightExit });
-  process.stdout.write(`${report.text}\n`);
+  identity ??= await kit.storefrontBuildIdentity(root, proof);
+  const report = await kit.storefrontProofReport(root, tag, { proof, identity, scenarios, playwrightExit, suppliedClient: Boolean(staticRoot) });
+  process.stdout.write(`${Object.entries(phases).map(([name, ms]) => `storefront proof phase ${name}: ${ms} ms\n`).join('')}${report.text}\n`);
   process.exitCode = report.exitCode;
 }
 
@@ -1069,9 +1133,9 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
     return;
   }
   const phases = options.phases ?? {};
-  let phase = 'build', phaseStarted = performance.now();
+  let phase, phaseStarted;
   const enter = next => {
-    phases[phase] = (phases[phase] ?? 0) + Math.round(performance.now() - phaseStarted);
+    if (phase) phases[phase] = (phases[phase] ?? 0) + Math.round(performance.now() - phaseStarted);
     phase = next; phaseStarted = performance.now();
   };
   const { spawn } = await import('node:child_process');
@@ -1083,16 +1147,18 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
   const { createPlatformPostgresMigrationRunner, qualifiedPostgresStartupOptions } = await import('@openlup/platform/migrations');
   const { configurations } = await import('./owned/store.config.ts');
   const { market } = await import('./owned/market.config.ts');
-  const { applyDemoSeed, demonstrationMarker, provisionDemonstrationPublicationPassword } = await import('./installation/install.ts');
+  const { applyDemoSeed, provisionDemonstrationPublicationPassword, scramVerifier } = await import('./installation/install.ts');
+  const { demonstrationMarker, demonstrationMarkerQuery, isDemonstrationMarker } = await import('./host/demonstration-marker.ts');
   const { readStarterCatalogueRules } = await import('./host/editor-catalogue.ts');
   const application = root;
   const directory = resolve(application, '.context/care-browser');
-  const upgrade = await readFile(resolve(directory, 'upgrade.json'), 'utf8')
+  const upgrade = options.databaseUrl ? undefined : await readFile(resolve(directory, 'upgrade.json'), 'utf8')
     .then(JSON.parse, error => { if (error.code !== 'ENOENT') throw error; });
   const previous = upgrade && createRequire(resolve(upgrade.predecessor, 'package.json'));
   const previousMigrations = previous && await import(pathToFileURL(previous.resolve('@openlup/platform/migrations')).href);
   const previousSubscriptions = previous && await import(pathToFileURL(previous.resolve('@openlup/platform/subscriptions')).href);
   const containers = [], hosts = [], pools = new Set();
+  let externalState;
   const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const delay = (ms) => new Promise(done => setTimeout(done, ms));
   async function child(command, args, environment) {
@@ -1128,43 +1194,67 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
     return { email, subscriptionRef, input, key, receipt, snapshot };
   }
   try {
+    let externalOwner;
+    if (options.databaseUrl) {
+      enter('install');
+      externalOwner = new pg.Pool({ connectionString: options.databaseUrl.href, connectionTimeoutMillis: 5000 });
+      pools.add(externalOwner);
+      const { rows } = await externalOwner.query(demonstrationMarkerQuery).catch(() => {
+        throw proofDatabaseRefusal('starter_proof_database_marker_unreadable', 'The database marker could not be read.');
+      });
+      if (!isDemonstrationMarker(rows[0]?.marker))
+        throw proofDatabaseRefusal('starter_proof_database_marker_required', 'The database lacks the starter demonstration marker.');
+      await emptyProofDatabase(externalOwner);
+    }
     await mkdir(directory, { recursive: true, mode: 0o700 });
-    // An explicit isolated config avoids accidentally loading an author's parent Vite config.
-    const viteConfig = resolve(directory, 'vite.config.mjs');
-    await writeFile(viteConfig, `export default {root:${JSON.stringify(application)}};\n`, { mode: 0o600 });
-    await child('npx', ['--no', '--', 'vite', 'build', '--config', viteConfig]);
+    if (!options.staticRoot) {
+      enter('build');
+      // An explicit isolated config avoids accidentally loading an author's parent Vite config.
+      const viteConfig = resolve(directory, 'vite.config.mjs');
+      await writeFile(viteConfig, `export default {root:${JSON.stringify(application)}};\n`, { mode: 0o600 });
+      await child('npx', ['--no', '--', 'vite', 'build', '--config', viteConfig]);
+    }
     const entries = [];
     const installed = Object.values(configurations).filter(config => !options.configurations || options.configurations.includes(config.id));
     if (options.configurations && installed.length !== options.configurations.length) throw new Error('starter_database_browser_configuration_unknown');
     for (const config of installed) {
-      enter('postgres');
-      const name = `starter-care-${process.pid}-${config.id}-${randomUUID().slice(0, 8)}`;
-      containers.push(name);
-      docker('run', '--detach', '--name', name, '--tmpfs', '/var/lib/postgresql/data:rw', '--label', 'dev.disposable=1', '--label', `dev.disposable.owner.pid=${process.pid}`, '--label', `dev.disposable.host=${hostname()}`, '--label', `dev.disposable.started=${Math.floor(Date.now() / 1000)}`, '--env', 'POSTGRES_HOST_AUTH_METHOD=trust', '--env', 'POSTGRES_DB=neutral_store', '--publish', '127.0.0.1::5432', 'postgres:16');
-      const endpoint = docker('port', name, '5432/tcp');
-      const ownerUrl = `postgresql://postgres@${endpoint}/neutral_store`;
-      const owner = new pg.Pool({ connectionString: ownerUrl });
-      pools.add(owner);
-      let ready = false;
-      for (let attempt = 0; attempt < 100; attempt++) {
-        try {
-          await owner.query('SELECT 1');
-          ready = true;
-          break;
+      enter('install');
+      let ownerUrl, owner;
+      if (externalOwner) {
+        ownerUrl = options.databaseUrl.href;
+        owner = externalOwner;
+      } else {
+        const name = `starter-care-${process.pid}-${config.id}-${randomUUID().slice(0, 8)}`;
+        containers.push(name);
+        docker('run', '--detach', '--name', name, '--tmpfs', '/var/lib/postgresql/data:rw', '--label', 'dev.disposable=1', '--label', `dev.disposable.owner.pid=${process.pid}`, '--label', `dev.disposable.host=${hostname()}`, '--label', `dev.disposable.started=${Math.floor(Date.now() / 1000)}`, '--env', 'POSTGRES_HOST_AUTH_METHOD=trust', '--env', 'POSTGRES_DB=neutral_store', '--publish', '127.0.0.1::5432', 'postgres:16');
+        const endpoint = docker('port', name, '5432/tcp');
+        ownerUrl = `postgresql://postgres@${endpoint}/neutral_store`;
+        owner = new pg.Pool({ connectionString: ownerUrl });
+        pools.add(owner);
+        let ready = false;
+        for (let attempt = 0; attempt < 100; attempt++) {
+          try {
+            await owner.query('SELECT 1');
+            ready = true;
+            break;
+          }
+          catch { await delay(100); }
         }
-        catch {
-          await delay(100);
-        }
+        if (!ready) throw new Error('starter_database_browser_postgres_unavailable');
       }
-      if (!ready)
-        throw new Error('starter_database_browser_postgres_unavailable');
+      const runtime = new URL(ownerUrl);
+      const installRole = decodeURIComponent(runtime.username);
+      runtime.username = 'starter_runtime';
+      runtime.searchParams.delete('password');
+      runtime.password = externalOwner ? randomBytes(32).toString('hex') : '';
       for (const role of ['starter_runtime', 'starter_restore'])
-        await owner.query(`CREATE ROLE ${role} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`);
-      const selection = { generation: 'qualified-v2', roleMode: 'installer-managed', bootstrapLogin: 'postgres', migrationLogin: 'postgres', runtimeLogin: 'starter_runtime', restoreLogin: 'starter_restore' };
+        await owner.query(`CREATE ROLE ${role} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`
+          + (externalOwner && role === 'starter_runtime' ? ` PASSWORD '${scramVerifier(runtime.password, randomBytes(16))}'` : ''));
+      const selection = { generation: 'qualified-v2', roleMode: 'installer-managed', bootstrapLogin: installRole, migrationLogin: installRole, runtimeLogin: 'starter_runtime', restoreLogin: 'starter_restore' };
       const migration = new pg.Pool({ connectionString: ownerUrl, options: qualifiedPostgresStartupOptions(selection) });
       pools.add(migration);
       const runner = createPlatformPostgresMigrationRunner({ connectionString: ownerUrl }, { installation: selection, poolFactory: () => migration });
-      const runtimeUrl = ownerUrl.replace('postgres@', 'starter_runtime@');
+      const runtimeUrl = runtime.href;
       let legacy;
       if (previousMigrations) {
         const prior = previousMigrations.createPlatformPostgresMigrationRunner({ connectionString: ownerUrl }, { installation: selection, poolFactory: () => migration });
@@ -1176,21 +1266,24 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
           legacy = Object.fromEntries(legacy);
         } finally { await priorRuntime.end(); }
       }
-      enter('migrations');
+      enter('migrate');
       const applied = await runner.apply();
       if (previousMigrations && !applied.applied.length) throw new Error('starter_database_browser_upgrade_required');
       if ((await runner.status()).pending.length)
         throw new Error('starter_database_browser_installation_incomplete');
       enter('seed');
-      await owner.query(`COMMENT ON DATABASE neutral_store IS '${demonstrationMarker}'`);
-      await applyDemoSeed(config, { connection: owner, installRole: 'postgres', runtimeRole: 'starter_runtime',
+      if (!externalOwner) await owner.query(`COMMENT ON DATABASE neutral_store IS '${demonstrationMarker}'`);
+      await applyDemoSeed(config, { connection: owner, installRole, runtimeRole: 'starter_runtime',
         catalogueRules: readStarterCatalogueRules(), close: async () => { } });
-      const state = resolve(directory, config.id);
+      if (externalOwner) externalState = await mkdtemp(resolve(directory, 'proof-'));
+      const state = externalState ?? resolve(directory, config.id);
       await mkdir(state, { recursive: true, mode: 0o700 });
       const publicationPasswordFile = resolve(state, 'publication-password');
       await provisionDemonstrationPublicationPassword(owner, publicationPasswordFile);
       const keyring = resolve(state, 'quote-key.json');
       await writeFile(keyring, JSON.stringify({ current: randomBytes(32).toString('base64url') }), { mode: 0o600 });
+      const databaseUrlFile = externalOwner ? resolve(state, 'runtime-url') : undefined;
+      if (databaseUrlFile) await writeFile(databaseUrlFile, runtimeUrl + '\n', { mode: 0o600, flag: 'wx' });
       if (prepareCatalogueTemplate) {
         for (const pool of [migration, owner]) {
           pools.delete(pool);
@@ -1200,7 +1293,7 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
         try { await control.query('CREATE DATABASE catalogue_browser_template TEMPLATE neutral_store'); }
         finally { await control.end(); }
       }
-      enter('host');
+      enter('run');
       const probe = createServer().listen(0, '127.0.0.1');
       await once(probe, 'listening');
       const address = probe.address();
@@ -1209,14 +1302,17 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
       const port = address.port;
       await new Promise(done => probe.close(() => done()));
       const host = spawn(process.execPath, ['--experimental-strip-types', resolve(application, 'host/server.ts'),
-        '--configuration', config.id, '--port', String(port), '--database-url', runtimeUrl, '--quote-acceptance-key-file', keyring,
-        '--catalogue-publication-password-file', publicationPasswordFile], { cwd: state, stdio: ['ignore', 'pipe', 'pipe'] });
+        '--configuration', config.id, '--port', String(port),
+        ...(databaseUrlFile ? ['--database-url-file', databaseUrlFile] : ['--database-url', runtimeUrl]),
+        ...(options.staticRoot ? ['--static-root', options.staticRoot] : []),
+        '--quote-acceptance-key-file', keyring, '--catalogue-publication-password-file', publicationPasswordFile],
+      { cwd: state, stdio: ['ignore', 'pipe', 'pipe'] });
       hosts.push(host);
       let logs = '';
       host.stdout?.on('data', value => { logs += value.toString(); });
       host.stderr?.on('data', value => { logs += value.toString(); });
       const baseURL = `http://127.0.0.1:${port}`;
-      ready = false;
+      let ready = false;
       for (let attempt = 0; attempt < 150; attempt++) {
         try {
           if ((await fetch(`${baseURL}/api/config`)).ok) {
@@ -1229,16 +1325,17 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
           break;
         await delay(100);
       }
-      await writeFile(resolve(state, 'host.private.log'), logs, { mode: 0o600 });
+      if (!externalOwner) await writeFile(resolve(state, 'host.private.log'), logs, { mode: 0o600 });
       if (!ready)
         throw new Error('starter_database_browser_host_unavailable');
-      entries.push({ id: config.id, baseURL, runtimeUrl, ownerUrl, state, upgrade, legacy });
+      entries.push({ id: config.id, baseURL, state, upgrade, legacy, ...(!externalOwner && { runtimeUrl, ownerUrl }) });
     }
     await writeFile(resolve(application, '.context/database-ui-hosts.json'), JSON.stringify(entries.map(({ id, baseURL }) => ({ id, baseURL }))), { mode: 0o600 });
     await writeFile(resolve(directory, 'fixtures.json'), JSON.stringify(entries), { mode: 0o600 });
-    enter('browser');
     try {
-      await child('npx', ['--no', '--', 'playwright', 'test', '--config', 'playwright.database.config.ts', '--workers', '1', ...argv], options.environment);
+      await child('npx', ['--no', '--', 'playwright', 'test', '--config', 'playwright.database.config.ts', '--workers', '1', ...argv],
+        { ...options.environment, OPENLUP_STOREFRONT_PROOF_STATIC_ROOT: options.staticRoot ?? '',
+          OPENLUP_STOREFRONT_PROOF_OWNER_URL: options.databaseUrl?.href ?? '' });
     } catch (error) {
       if (!options.returnTestExit || error.exitCode === undefined) throw error;
       return error.exitCode;
@@ -1246,11 +1343,16 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
     return 0;
   }
   catch (error) {
-    if (options.returnTestExit) process.stderr.write(`storefront proof phase ${phase} failed: ${error.message}\n`);
+    if (options.returnTestExit && !error.observed) {
+      const code = /^qualified PostgreSQL installation refused: ([a-z0-9_]+)/u.exec(error.message)?.[1]
+        ?? (/^[0-9A-Z]{5}$/u.test(error.code) ? error.code : undefined);
+      const detail = options.databaseUrl ? code : error.message;
+      process.stderr.write(`storefront proof phase ${phase} failed${detail ? `: ${detail}` : ''}\n`);
+    }
     throw error;
   }
   finally {
-    enter('cleanup');
+    enter(null);
     for (const host of hosts) {
       if (host.exitCode === null && host.signalCode === null) {
         const exit = once(host, 'exit');
@@ -1260,6 +1362,7 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
     }
     for (const pool of pools)
       await pool.end();
+    if (externalState) await rm(externalState, { recursive: true, force: true });
     for (const name of containers) {
       try {
         docker('rm', '--force', '--volumes', name);
