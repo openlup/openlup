@@ -674,12 +674,15 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./storefront` | `storefrontAnchor` | experimental | no |
 | `./storefront/testing` | `PageHandle` | experimental | no |
 | `./storefront/testing` | `StorefrontAdapter` | experimental | no |
+| `./storefront/testing` | `StorefrontFixtureState` | experimental | no |
 | `./storefront/testing` | `StorefrontObserver` | experimental | no |
 | `./storefront/testing` | `StorefrontScenario` | experimental | no |
+| `./storefront/testing` | `createFixtureBindings` | experimental | no |
 | `./storefront/testing` | `createPageHandle` | experimental | no |
 | `./storefront/testing` | `createPostgresStorefrontObserver` | experimental | no |
 | `./storefront/testing` | `runStorefrontScenario` | experimental | no |
 | `./storefront/testing` | `serializeStorefrontVerdict` | experimental | no |
+| `./storefront/testing` | `storefrontFixtureStates` | experimental | no |
 | `./storefront/testing` | `storefrontScenarios` | experimental | no |
 | `./subscriptions` | `CatalogProfileCadenceInput` | experimental | no |
 | `./subscriptions` | `CatalogProfileCadenceResult` | experimental | no |

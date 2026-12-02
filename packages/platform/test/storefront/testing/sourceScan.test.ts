@@ -81,6 +81,6 @@ function ambientReads(fileName: string, text: string): string[] {
 it("keeps environment and wall-clock reads out of every storefront source module", () => {
   const root = fileURLToPath(new URL("../../../src/storefront/", import.meta.url));
   expect(storefrontFiles(root).flatMap(path => ambientReads(path, readFileSync(path, "utf8")).map(read => `${path}: ${read}`))).toEqual([]);
-  expect(ambientReads("probe.ts", "Date.now(); new Date(); performance.now(); process.env.X; import.meta.env; Math.random(); Math['random']();"))
+  expect(ambientReads("probe.ts", "Date.now(); new Date(); performance.now(); process['env'].X; import.meta['env']; Math.random(); Math['random']();"))
     .toEqual(["Date", "Date", "performance", "process", "import.meta", "Math.random", "Math['random']"]);
 });
