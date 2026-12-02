@@ -6,6 +6,7 @@ import {
   type RequiredSchema,
   type SchemaObservation,
 } from "@openlup/core/readiness";
+import { describeStorefrontVerification, type StorefrontVerificationReport } from "./storefrontVerification.js";
 
 /** Evidence from the existing readiness declarations, bindings and observer only. */
 export interface AppVerificationFinding {
@@ -32,9 +33,10 @@ export interface AppVerificationReport {
   candidate: ReadinessReport["candidate"];
   loadedPackages: ReadinessReport["loadedPackages"];
   findings: readonly AppVerificationFinding[];
+  storefront?: StorefrontVerificationReport;
 }
 
-export const APP_VERIFICATION_BOUNDARY = "Read-only diagnosis of supplied composition observations. Only the supplied schema observer is called; handlers, routes, schedules, migrations and installs are never run. Host inventory, bindings and probe honesty remain application-owned. No SQL behavior, ACL, provider delivery or live scheduler execution is proven.";
+export const APP_VERIFICATION_BOUNDARY = "Read-only diagnosis of supplied composition observations. Only the supplied schema observer is called; handlers, routes, schedules, migrations and installs are never run. Storefront verdicts are read, never produced. Host inventory, bindings and probe honesty remain application-owned. No SQL behavior, ACL, provider delivery or live scheduler execution is proven.";
 
 /** Reuses the one readiness evaluator; the caller owns read-only observation. */
 export async function verifyApp(input: ReadinessInput): Promise<AppVerificationReport> {
@@ -54,6 +56,7 @@ export async function verifyApp(input: ReadinessInput): Promise<AppVerificationR
     candidate: report.candidate,
     loadedPackages: report.loadedPackages,
     findings: report.issues.map(issue => describeFinding(input, issue, observations)),
+    ...(input?.storefront ? { storefront: describeStorefrontVerification(input.storefront) } : {}),
   };
 }
 

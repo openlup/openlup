@@ -1,0 +1,1 @@
+- `./lifecycle verify` reads local purchase continuation verdicts and reports host wiring, build freshness and sell status. Use `--app` to read a custom host composition.

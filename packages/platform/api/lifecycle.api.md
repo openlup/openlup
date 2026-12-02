@@ -66,6 +66,7 @@ export declare function applyAppUpgrade(input: AppUpgradeInput): Promise<{
 
 ```ts
 import { type ReadinessInput, type ReadinessIssue, type ReadinessReport } from "@openlup/core/readiness";
+import { type StorefrontVerificationReport } from "./storefrontVerification.js";
 /** Evidence from the existing readiness declarations, bindings and observer only. */
 export interface AppVerificationFinding {
     code: ReadinessIssue["code"];
@@ -90,8 +91,9 @@ export interface AppVerificationReport {
     candidate: ReadinessReport["candidate"];
     loadedPackages: ReadinessReport["loadedPackages"];
     findings: readonly AppVerificationFinding[];
+    storefront?: StorefrontVerificationReport;
 }
-export declare const APP_VERIFICATION_BOUNDARY = "Read-only diagnosis of supplied composition observations. Only the supplied schema observer is called; handlers, routes, schedules, migrations and installs are never run. Host inventory, bindings and probe honesty remain application-owned. No SQL behavior, ACL, provider delivery or live scheduler execution is proven.";
+export declare const APP_VERIFICATION_BOUNDARY = "Read-only diagnosis of supplied composition observations. Only the supplied schema observer is called; handlers, routes, schedules, migrations and installs are never run. Storefront verdicts are read, never produced. Host inventory, bindings and probe honesty remain application-owned. No SQL behavior, ACL, provider delivery or live scheduler execution is proven.";
 /** Reuses the one readiness evaluator; the caller owns read-only observation. */
 export declare function verifyApp(input: ReadinessInput): Promise<AppVerificationReport>;
 ```
@@ -105,6 +107,9 @@ export { parseStorefrontVerdict, storefrontVerdictJsonSchema, type StorefrontVer
 export { digestStorefrontFiles } from "./storefrontDigest.js";
 export { parseStorefrontProofFile, storefrontProofFileJsonSchema, type StorefrontProofFile, } from "./storefrontProofFile.js";
 export { storefrontCapabilities, type StorefrontCapability, } from "./storefrontCapabilities.js";
+export { storefrontSellStatus, type StorefrontSellStatus, type StorefrontVerificationReport } from "./storefrontVerification.js";
+export { purchaseContinuationFlow } from "./purchaseContinuationFlow.js";
+export { evaluateStorefrontFlow, type StorefrontFlowDescriptor, type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
 ```
 ## dist/lifecycle/postgresInstallQualification.d.ts
 
@@ -161,6 +166,13 @@ export interface LegacyPostgresInstallRoleReport {
  */
 export declare function inspectLegacyPostgresInstallRoles(db: PostgresInstallQuery, request: LegacyPostgresInstallRequest): Promise<LegacyPostgresInstallRoleReport>;
 ```
+## dist/lifecycle/purchaseContinuationFlow.d.ts
+
+```ts
+import type { StorefrontFlowDescriptor } from "./storefrontFlowReadiness.js";
+/** The installed purchase continuation operations and proof obligations. @experimental */
+export declare const purchaseContinuationFlow: StorefrontFlowDescriptor;
+```
 ## dist/lifecycle/storefrontCapabilities.d.ts
 
 ```ts
@@ -182,6 +194,7 @@ export declare function inspectLegacyPostgresInstallRoles(db: PostgresInstallQue
  * - `appliesTo` is the neutral condition under which the capability matters for
  *   selling: an open-set `id` and a `text` that starts "Stores that" or "Stores
  *   whose". A store that does not meet the condition is not affected.
+ * - `liveQualification` names the provider module's remaining live checks where applicable.
  *
  * @experimental
  */
@@ -194,6 +207,10 @@ export type StorefrontCapability = {
     readonly appliesTo: {
         readonly id: string;
         readonly text: string;
+    };
+    readonly liveQualification?: {
+        readonly closedBy: "provider_module";
+        readonly action: string;
     };
 };
 /**
@@ -227,6 +244,86 @@ export declare function digestStorefrontFiles(files: readonly {
     path: string;
     bytes: Uint8Array;
 }[]): Promise<string>;
+```
+## dist/lifecycle/storefrontFlowReadiness.d.ts
+
+```ts
+import type { StorefrontReadinessObservation } from "@openlup/core/readiness";
+import type { StorefrontVerdict } from "./storefrontVerdict.js";
+/** The installed requirements for one flow, independent of any workspace proof file. @experimental */
+export interface StorefrontFlowDescriptor {
+    id: string;
+    supported: boolean;
+    operations: readonly string[];
+    channels: readonly {
+        id: string;
+        widths?: readonly number[];
+    }[];
+    tiers: readonly {
+        id: string;
+        scenarios: readonly {
+            id: string;
+            result: "passed" | "safety_only";
+        }[];
+    }[];
+}
+type Finding = {
+    observed: string;
+    cause: string;
+    fix: string;
+    recheck: string;
+    file?: string;
+};
+type Result = "met" | "unmet" | "not_run";
+type Level = {
+    state: Result;
+    findings: readonly Finding[];
+};
+type Evidence = {
+    scenario: string;
+    tier: string;
+    profile: string;
+    channel: string;
+    width?: number;
+    result: string;
+    source: string;
+    workspaceClaim: true;
+    freshness: "current" | "stale" | "unknown";
+    observer: string;
+    adapterDigest: string | null;
+    autoProgress: readonly string[];
+    build: StorefrontVerdict["build"];
+    control: StorefrontVerdict["control"];
+};
+/** Separate installed, host and proof facts for one flow. @experimental */
+export interface StorefrontFlowReadiness {
+    id: string;
+    build: NonNullable<StorefrontReadinessObservation["build"]> | null;
+    supported: Level;
+    bound: Level & {
+        scope: string;
+    };
+    proven: Level & {
+        tiers: readonly {
+            id: string;
+            state: Result;
+            required: readonly string[];
+            present: readonly Evidence[];
+        }[];
+        channels: StorefrontFlowDescriptor["channels"];
+        configurations: readonly string[];
+    };
+    plantedDefects: readonly (Pick<Evidence, "scenario" | "tier" | "profile" | "channel" | "width" | "control"> & {
+        result: "caught" | "not_caught" | "not_planted" | "unconfirmed";
+    })[];
+}
+/** @internal */
+export declare function hasStorefrontRecipeReceipt(input: Pick<StorefrontReadinessObservation, "recipeReceipts">, binding: string): boolean;
+/** Compare only supplied observations. No route, binding or runner is invoked. @experimental */
+export declare function evaluateStorefrontFlow(descriptor: StorefrontFlowDescriptor, input: Omit<StorefrontReadinessObservation, "verdicts"> & {
+    readonly verdicts?: readonly StorefrontVerdict[];
+}): StorefrontFlowReadiness;
+export {};
 ```
 ## dist/lifecycle/storefrontProofFile.d.ts
 
@@ -635,4 +732,31 @@ export declare function parseStorefrontVerdict(text: string): {
  * @experimental
  */
 export declare const storefrontVerdictJsonSchema: Readonly<Record<string, unknown>>;
+```
+## dist/lifecycle/storefrontVerification.d.ts
+
+```ts
+import type { StorefrontReadinessObservation } from "@openlup/core/readiness";
+import { type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
+import { type StorefrontCapability } from "./storefrontCapabilities.js";
+type Condition = "applies" | "does_not_apply" | "undeclared";
+/** Capabilities, applicability and evidence limits for one host. @experimental */
+export interface StorefrontSellStatus {
+    summary: string;
+    capabilities: readonly (StorefrontCapability & {
+        condition: Condition;
+        hostBinding: "bound" | "unconfirmed";
+        proof: "proven" | "not_run" | "unmet";
+        guide: string;
+    })[];
+}
+/** The additive storefront section of the application verification report. @experimental */
+export interface StorefrontVerificationReport {
+    flows: readonly StorefrontFlowReadiness[];
+    sellStatus: StorefrontSellStatus;
+}
+/** Read the same sell-status summary used by application verification. @experimental */
+export declare function storefrontSellStatus(input?: Pick<StorefrontReadinessObservation, "conditions" | "boundCapabilities" | "recipeReceipts">): StorefrontSellStatus;
+export declare function describeStorefrontVerification(input: StorefrontReadinessObservation): StorefrontVerificationReport;
+export {};
 ```

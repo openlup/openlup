@@ -50,6 +50,10 @@ export interface ReadinessInput {
    * @experimental
    */
   catalogRegistry?: CatalogRegistryObservation;
+  /** Optional observations consumed by the application verification report.
+   * @experimental Storefront verification may change which evidence it accepts.
+   */
+  storefront?: StorefrontReadinessObservation;
   schemaProbe: SchemaProbePort; probeTimeoutMs?: number;
 }
 /** @beta A bounded catalog observation, not proof of SQL bodies, ACL or recovery. */
@@ -78,4 +82,27 @@ export interface CatalogRegistryObservation {
   complete?: boolean;
   /** A null installed digest means the referenced definition was unavailable. */
   referencedVersions: readonly { key: string; version: number; definitionDigest: string | null; registryDigest: string | null }[];
+}
+
+/** Host-supplied storefront bindings, build identity and proof evidence.
+ * @experimental The evidence fields may change as storefront verification evolves.
+ */
+export interface StorefrontReadinessObservation {
+  readonly configurations: readonly string[];
+  /** Declared host operation names mapped to their composition file pointers. */
+  readonly declaredOperations: Readonly<Record<string, string>>;
+  readonly boundOperations: readonly string[];
+  readonly bindingFile: string;
+  /** Receipts already checked by the host. A binding can be an operation or a capability id. */
+  readonly recipeReceipts?: readonly { readonly binding: string; readonly mountProof: string; readonly bindingRechecked: boolean }[];
+  readonly conditions?: Readonly<Record<string, boolean>>;
+  readonly boundCapabilities?: readonly string[];
+  readonly build?: {
+    readonly packages: readonly { readonly name: string; readonly version: string; readonly integrity?: string }[];
+    readonly clients: readonly { readonly name: string; readonly digest: string }[];
+    readonly proofFile: string | null;
+  };
+  /** Inert data in the platform's storefront verdict format. */
+  readonly verdicts?: readonly unknown[];
+  readonly recheck: string;
 }

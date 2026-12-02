@@ -509,7 +509,8 @@ if (command === 'refusals') {
   const binary = resolve(root, 'node_modules/.bin/openlup');
   try { await access(binary); }
   catch { throw new Error('starter_installed_verify_unavailable'); }
-  delegate(binary, ['verify', ...args]);
+  const explicitApp = args.some(arg => arg === '--app' || arg.startsWith('--app='));
+  delegate(binary, ['verify', ...args, ...(explicitApp ? [] : ['--app', './verification-input.ts'])]);
 } else if (command === 'upgrade') {
   const binary = resolve(root, 'node_modules/.bin/openlup');
   try { await access(binary); }

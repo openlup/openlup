@@ -1,0 +1,12 @@
+import { configurations } from '../owned/store.config.ts';
+
+/** Conditions selected by the starter's sandbox profiles. */
+export function starterSellingConditions(): Record<string, boolean> {
+  const profiles = Object.values(configurations);
+  return {
+    subscriptions: true,
+    adds_tax_at_checkout: profiles.some(config => config.purchase.taxBasis === 'tax_exclusive'),
+    addresses_need_region: profiles.some(config => config.market.country === 'US' || config.purchase.taxBasis === 'tax_exclusive'),
+    takes_cards: false,
+  };
+}
