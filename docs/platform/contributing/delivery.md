@@ -244,7 +244,23 @@ exact inventory bytes it measured. Keep this value with the grant, base and
 finalized head for independent verification. Hosted reservation remains inactive.
 A renamed SQL identity retains its existing review obligations.
 
-From a clean committed task checkout, refresh the remote reference, then run:
+### When to run the landing helper
+
+Run `npm run landing:merge` only when one of the following conditions applies.
+
+- Git reports a conflict with `origin/main`.
+- Published Tree CI (`self-check` or `native-review`) refuses a new ordinary
+  migration because its slot is no longer later than the checked base, or
+  `landing:merge` reports that refusal while handling another listed condition.
+- A required check failed because a carrier or fix exists only on main. Name
+  the carrier or fix that the branch needs.
+- The merge queue removed the PR because of a conflict.
+
+Otherwise, keep the reviewed head and arm or enqueue it. The merge queue tests
+the combined tree.
+
+From a clean committed task checkout, fetch main. For conditions other than a
+stale-slot refusal, run the plain helper after fetching.
 
 ```sh
 git fetch origin main

@@ -1025,6 +1025,11 @@ describe('carry-over adapter', () => {
 });
 
 describe('migration merge-queue serialization', () => {
+  const expectedPeer77Remediation = 'Wait for #77 to leave the merge queue. '
+    + 'If armed, rerun Queue Handoff for the same head. '
+    + 'If unarmed, run `node scripts/merge-queue-check-arm.mjs <PR> <head>` and arm when it reports `ready`. '
+    + 'Re-slot only after a stale-slot refusal under the landing rule (docs/platform/contributing/delivery.md#when-to-run-the-landing-helper).';
+
   function migrationHandoffFixture({
     candidate = receipt,
     changedPath = 'tests/postgres/current-installation-inventory.json',
@@ -1153,7 +1158,7 @@ describe('migration merge-queue serialization', () => {
       head: receipt.head,
       blockingPrs: [77],
       reason: 'another migration PR is already active in the merge queue',
-      remediation: expect.stringMatching(/#77[\s\S]*npm run landing:merge -- --re-slot/u),
+      remediation: expectedPeer77Remediation,
     });
     expect(f.enqueue).not.toHaveBeenCalled();
   });
@@ -1226,7 +1231,7 @@ describe('migration merge-queue serialization', () => {
       head: receipt.head,
       blockingPrs: [77],
       reason: 'another migration PR is already active in the merge queue',
-      remediation: expect.stringMatching(/#77[\s\S]*npm run landing:merge -- --re-slot/u),
+      remediation: expectedPeer77Remediation,
     });
     expect(f.enqueue).not.toHaveBeenCalled();
   });
