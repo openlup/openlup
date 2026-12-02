@@ -25,11 +25,11 @@ import { createRenewalJob, renewalLedgerReady } from './renewal-job.ts';
 import { composeRenewalSandbox } from './renewal-sandbox.ts';
 import { createPaidMailHost } from './paid-mail.ts';
 import { createStarterPersonalDataRegistry } from './native-composition.ts';
-import { composeStripePortableRail } from './provider-portable.ts';
+import { composePortablePaymentRail } from './portable-rail-composition.ts';
 import { createUsRenewalDynamicTaxPort, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { renewalPolicy } from '../owned/renewal-policy.ts';
 
-/** Structural contract satisfied by composeStripePortableRail and direct provider bindings. */
+/** Structural contract satisfied by composePortablePaymentRail and direct provider bindings. */
 export interface ScheduledRenewalProviderRail {
   readonly subscriptionPorts: {
     readonly paymentRails: { resolve(channelKey: string): RenewalPaymentRail | null };
@@ -126,7 +126,7 @@ export async function runScheduledRenewal(
       ?? options.composeProviderRail?.({ executor: pool, withTransaction, codec, now });
     if (!providerRail && options.paymentAdapter) {
       const mode = options.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
-      const composed = composeStripePortableRail({
+      const composed = composePortablePaymentRail({
         enabled: true,
         executor: pool,
         withTransaction,
