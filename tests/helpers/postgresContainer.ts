@@ -136,8 +136,6 @@ export type PostgresReadyOptions = {
   intervalMs?: number;
   /** Wall-clock budget including connection, query and retry waits. */
   timeoutMs?: number;
-  /** Observe probe failures for callers that report a sanitized readiness diagnostic. */
-  onProbeFailure?: (error: unknown) => void;
 };
 
 /**
@@ -257,8 +255,6 @@ export type PostgresContainer = {
   remove: () => Promise<void>;
 };
 
-type RunPostgresContainerStep = <T>(operation: "acquire_image" | "start_container", work: () => Promise<T>) => Promise<T>;
-
 /**
  * Start a disposable PostgreSQL container on a free loopback port.
  *
@@ -266,20 +262,12 @@ type RunPostgresContainerStep = <T>(operation: "acquire_image" | "start_containe
  * one: every other `docker run` failure retains its cause and operation, so a broken
  * image, a full disk or a dead daemon still fails the suite immediately.
  */
-export async function runPostgresContainer(
-  spec: PostgresContainerSpec,
-  runStep: RunPostgresContainerStep = (_operation, work) => work(),
-): Promise<PostgresContainer> {
+export async function runPostgresContainer(spec: PostgresContainerSpec): Promise<PostgresContainer> {
   const tmpfsSpec = resolvePostgresTmpfsSpec(spec);
   const command = resolvePostgresCommand(spec);
   const requested = spec.image ?? defaultPostgresImage;
-  const pulled = await runStep("acquire_image", () => pinnedImage(requested, spec.image !== undefined));
-  return runStep("start_container", () => startPostgresContainer(spec, { image: pulled ?? requested, pulled: Boolean(pulled), tmpfsSpec, command }));
-}
-
-async function startPostgresContainer(spec: PostgresContainerSpec, {
-  image, pulled, tmpfsSpec, command,
-}: { image: string; pulled: boolean; tmpfsSpec: string; command: string[] }): Promise<PostgresContainer> {
+  const pulled = await pinnedImage(requested, spec.image !== undefined);
+  const image = pulled ?? requested;
   // Port-conflict retries share one startup budget; they cannot multiply the
   // owning fixture's deadline by the number of attempts. Failed-start cleanup
   // still gets its own removal budget before this function rejects.
@@ -380,11 +368,10 @@ export async function waitForPostgresTcpReady(
         client.release(true);
       }
       return performance.now() < deadline;
-    } catch (error) {
+    } catch {
       // Not ready: no TCP listener yet, the temporary server is shutting down,
       // or the real server is still replaying. Any of these is a "wait", never
       // a masked failure of the caller's work.
-      options.onProbeFailure?.(error);
     } finally {
       await probe.end().catch(() => {});
     }

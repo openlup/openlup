@@ -338,10 +338,9 @@ operations, returns portal and shipment operations. Another combines payment
 guidance, account preferences, embedded browser and billing profiles. Two
 pending-attempt groups advance the status re-read's gaps on the page clock.
 Catalogue products (group 9) and the remainder (group 10) each get a seeded
-template database for journeys that clone it. Setup failures report the
-group and phase and stop before acquiring another group. PostgreSQL setup
-diagnostics also report the operation and a validated error code when available.
-Playwright failures allow later groups in that shard to retain their diagnostics. An authenticated
+template database for journeys that clone it. Setup failures stop before
+another group is acquired and report the group and phase. Playwright failures
+allow later groups in that shard to retain their diagnostics. An authenticated
 GHCR pull selects the pinned `starter-browser` image through the shared reader
 and pull loop; mirror failure refuses without a vendor fallback or browser
 download. Playwright runs the database config with one worker, traces, video and
