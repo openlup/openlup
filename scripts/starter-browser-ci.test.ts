@@ -4,10 +4,12 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
+import type { JSONReport, JSONReportSuite } from '@playwright/test/reporter';
 import pg from 'pg';
 import { assertCanaryImage, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
 import { imageReference, readCiImage } from './ci-image-pull.mjs';
@@ -17,19 +19,18 @@ import { browserGroupNeedsCatalogueTemplate, browserJourneyGroups, catalogueProd
 import { configurations } from '../examples/neutral-store/owned/store.config.ts';
 
 const args = ['--manifest', '/tmp/packs/packages-manifest.json', '--expected-commit', 'a'.repeat(40)];
+const execFileAsync = promisify(execFile);
 
-type ListedSuite = {
-  title: string;
-  suites?: ListedSuite[];
-  specs: { title: string; tags: string[]; tests: { projectName: string }[] }[];
-};
-
-function listedTitles(suite: ListedSuite, parents: string[] = []): string[] {
+function listedJourneys(suite: JSONReportSuite, parents: string[] = []): { id: string; file: string; title: string }[] {
   const path = [...parents, suite.title];
   return [
-    ...suite.specs.flatMap(spec => spec.tests.map(({ projectName }) =>
-      [projectName, ...path, spec.title, ...spec.tags.map(tag => `@${tag}`)].filter(Boolean).join(' '))),
-    ...(suite.suites ?? []).flatMap(child => listedTitles(child, path)),
+    // The reporter merges projects under one spec, so identify each journey by project and title path.
+    ...suite.specs.flatMap(spec => spec.tests.map(({ projectId, projectName }) => ({
+      id: JSON.stringify([projectId, spec.file, ...path, spec.title]),
+      file: spec.file,
+      title: [projectName, ...path, spec.title].join(' › '),
+    }))),
+    ...(suite.suites ?? []).flatMap(child => listedJourneys(child, path)),
   ];
 }
 
@@ -43,25 +44,29 @@ describe('installed starter browser CI', () => {
       const cli = createRequire(import.meta.url).resolve('@playwright/test/cli');
       // The config ignores .context, where the starter extraction tests put their fixtures.
       const config = fileURLToPath(new URL('../examples/neutral-store/playwright.database.config.ts', import.meta.url));
-      const result = spawnSync(process.execPath, [cli, 'test', '--config', config, '--list', '--reporter=json'],
-        { cwd: directory, encoding: 'utf8', timeout: 20_000 });
-      expect(result.status, result.stderr || result.stdout || String(result.error)).toBe(0);
-      const { suites }: { suites: (ListedSuite & { file: string })[] } = JSON.parse(result.stdout);
-      const journeys = suites.flatMap(suite => listedTitles(suite).map(title => ({ file: suite.file, title })));
+      const list = async (selection: string[] = []) => {
+        const { stdout } = await execFileAsync(process.execPath,
+          [cli, 'test', '--config', config, '--list', '--reporter=json', ...selection],
+          { cwd: directory, encoding: 'utf8', timeout: 20_000 });
+        const { suites }: JSONReport = JSON.parse(stdout);
+        return suites.flatMap(suite => listedJourneys(suite));
+      };
+      const journeys = await list();
+      const groups = await Promise.allSettled(browserJourneyGroups.map(selection => list(selection)));
       const catalogueSpec = 'browser/catalogue-products.spec.ts';
       expect(journeys.some(({ file }) => file === catalogueSpec)).toBe(true);
 
-      const groups = browserJourneyGroups.map(selection => {
-        const pattern = (flag: string) => {
-          const index = selection.indexOf(flag);
-          // Playwright matches --grep and --grep-invert case-insensitively.
-          return index < 0 ? null : new RegExp(selection[index + 1]!, 'i');
-        };
-        return { include: pattern('--grep'), exclude: pattern('--grep-invert') };
-      });
-      for (const { file, title } of journeys) {
-        const selected = groups.flatMap(({ include, exclude }, index) =>
-          (include?.test(title) ?? true) && !exclude?.test(title) ? [index] : []);
+      const selections = new Map(journeys.map(({ id }) => [id, [] as number[]]));
+      for (const [index, group] of groups.entries()) {
+        if (group.status === 'rejected') throw group.reason;
+        for (const { id, title } of group.value) {
+          const selected = selections.get(id);
+          expect(selected, `Group ${index} listed an unknown journey: ${title}`).toBeDefined();
+          selected!.push(index);
+        }
+      }
+      for (const { id, file, title } of journeys) {
+        const selected = selections.get(id)!;
         expect(selected, title).toHaveLength(1);
         expect(selected[0] === catalogueProductsGroupIndex, title).toBe(file === catalogueSpec);
       }

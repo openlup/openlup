@@ -13,8 +13,11 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 function matches(selection: string[], title: string) {
   const pattern = (flag: string) => {
     const index = selection.indexOf(flag);
-    // Playwright matches --grep and --grep-invert case-insensitively.
-  return index < 0 ? null : new RegExp(selection[index + 1]!, 'i');
+    if (index < 0) return null;
+    const value = selection[index + 1]!;
+    // Mirror Playwright's forceRegExp without the stateful g flag.
+    const match = value.match(/^\/(.*)\/([gi]*)$/);
+    return match ? new RegExp(match[1]!, match[2]!.replaceAll('g', '')) : new RegExp(value, 'i');
   };
   return (pattern('--grep')?.test(title) ?? true) && !(pattern('--grep-invert')?.test(title) ?? false);
 }
