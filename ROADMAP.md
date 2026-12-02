@@ -2,13 +2,13 @@
 
 > OpenLup follows the stable 1.x compatibility policy, and plans are not release commitments: the order and scope of everything below may change. Read the [README status section](README.md#status-stable-1x) before relying on any capability.
 
-Last updated: 2026-12-02 · npm set: 1.5.0
+Last updated: 2026-12-02 · npm set: 1.5.1
 
 ## Current status
 
 | Field | Value |
 | --- | --- |
-| Latest npm set | 1.5.0 |
+| Latest npm set | 1.5.1 |
 | Status | stable 1.x |
 | Stable-framework gate (P1-SF) | closed |
 | Stable compatibility policy | [stable 1.x](packages/core/docs/guide/reference/stability.md) |
@@ -129,7 +129,7 @@ Last updated: 2026-12-02 · npm set: 1.5.0
 | promotions-codes-schedule | Promotions: codes and acquisition schedule | planned | - | Promotion codes with a code catalogue, claims and limits, an operator code center and a checkout code card, plus an acquisition schedule writer with a command line. Device evidence for eligibility is decided together with a retention and erasure design. Until then, promotion codes are not available on the portable rail. |
 | a5-market-adapters | A5 market adapters | planned | - | An example company and customer lookup adapter built on Polish public registries (VAT whitelist, GUS/CEIDG), after the company-identity and invoicing ports are frozen. Data provenance, freshness, licence and fallback are settled first, and other market adapters can follow the same pattern. |
 | agent-commerce | Purchases by buyers' AI agents | planned | - | Starts after the current track. Buyers' AI agents buy and manage one-off and subscription orders through an agent commerce protocol, delivered as a provider recipe on the same engine without changes to the store's own code. It builds on what ships today: one server-authoritative quote, frozen renewal terms, idempotent commands, stable refusal codes, guest checkout, and the experimental provider recipe command and published offer projection. The protocol is chosen when the work starts, and nothing is built yet. |
-| p1-sf-stable-framework | Stable 1.x policy | shipped | 1.0.0 | 1.5.0 is the current qualified stable set; 1.1.0 was the first; 1.0.0 is superseded. The stable API and installation commitments begin at 1.0.0; see the [stability policy](packages/core/docs/guide/reference/stability.md). Evidence is a first-party demo store from npm and a first-party production deployment. Schema and code-rollback evidence retain the [database guide’s limits](packages/core/docs/guide/upgrade/database-migrations.md#check-application-compatibility). |
+| p1-sf-stable-framework | Stable 1.x policy | shipped | 1.0.0 | 1.5.1 is the current qualified stable set (a documentation patch on top of 1.5.0); 1.1.0 was the first; 1.0.0 is superseded. The stable API and installation commitments begin at 1.0.0; see the [stability policy](packages/core/docs/guide/reference/stability.md). Evidence is a first-party demo store from npm and a first-party production deployment. Schema and code-rollback evidence retain the [database guide’s limits](packages/core/docs/guide/upgrade/database-migrations.md#check-application-compatibility). |
 
 ## Providers and adapters
 

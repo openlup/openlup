@@ -1,1 +1,0 @@
-- The package README now opens with what Core gives a subscription-first store, summarizes what is new in 1.5.0, and has a sharper npm description and keywords. The 1.5.0 upgrade guide and the starter documentation no longer pin the demo store to an older release. No code, API or schema changes.
