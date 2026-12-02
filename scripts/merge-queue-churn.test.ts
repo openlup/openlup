@@ -64,6 +64,20 @@ describe('merge queue churn', () => {
     expect(report.groups).toMatchObject({ observedJobSeconds: 32, wastedJobSeconds: 32 });
   });
 
+  it('recognizes exactly the historical and current full-root shard names', () => {
+    const historical = Array.from({ length: 8 }, (_, index) => `test-full-shard (${index + 1}/8)`);
+    const current = Array.from({ length: 10 }, (_, index) => `test-full-shard (${index + 1}/10)`);
+    const invalid = ['test-full-shard (11/10)', 'test-full-shard (9/8)', 'test-full-shard (0/10)',
+      'test-full-shard (0/8)', 'test-full-shard (1/9)', 'test-full-shard (01/10)'];
+    const attempts = [...historical, ...current, ...invalid].map((name, index) => ({
+      id: `${100 + index}:1`, conclusion: 'failure', completedAt: time(index + 1),
+      jobs: [{ id: String(200 + index), name, conclusion: 'failure', startedAt: time(index), completedAt: time(index + 1) }],
+    }));
+    const report = buildQueueChurnReport({ since, until, coverage, events: [], attempts });
+    expect(report.groups.failures.map(({ jobName }: { jobName: string }) => jobName))
+      .toEqual([...historical, ...current, ...invalid.map(() => 'unknown')]);
+  });
+
   it('keeps every browser shard name with the group commit it ran on, and no other name', () => {
     const groupSha = 'c'.repeat(40);
     const shard = (attempt: number, name: string) => ({ id: `${20 + attempt}:1`, groupSha, conclusion: 'failure', completedAt: time(attempt),
@@ -111,13 +125,17 @@ describe('merge queue churn', () => {
       if (path?.includes('/workflows/')) return [{ workflow_runs: [run], total_count: 1 }];
       const ordinal = Number(/\/attempts\/(\d)/u.exec(path ?? '')?.[1]);
       return path?.includes('/jobs') ? [{ total_count: 1, jobs: [
-        { run_id: 19, run_attempt: ordinal, head_sha: mismatched && ordinal === 2 ? 'b'.repeat(40) : run.head_sha, id: ordinal, name: 'test', conclusion: 'success',
-          started_at: time(ordinal === 1 ? -35 : 1), completed_at: time(ordinal === 1 ? -15 : 5) },
-      ] }] : { ...run, workflow_id: mismatched && ordinal === 2 ? 99 : run.workflow_id, run_attempt: ordinal, status: 'completed', conclusion: 'success',
+        { run_id: 19, run_attempt: ordinal, head_sha: mismatched && ordinal === 2 ? 'b'.repeat(40) : run.head_sha, id: ordinal, name: 'test', conclusion: 'failure',
+          started_at: time(ordinal === 1 ? -35 : 1), completed_at: time(ordinal === 1 ? -15 : 5),
+          steps: [{ name: ordinal === 1 ? 'Require all eight full-root shards and pgTAP to succeed'
+            : 'Require all full-root shards and pgTAP to succeed', conclusion: 'failure' }] },
+      ] }] : { ...run, workflow_id: mismatched && ordinal === 2 ? 99 : run.workflow_id, run_attempt: ordinal, status: 'completed', conclusion: 'failure',
         updated_at: time(ordinal === 1 ? -15 : 5) };
     };
     const evidence = await collectQueueChurn({ since, until }, read);
     const report = buildQueueChurnReport(evidence);
+    expect(evidence.attempts.map((attempt: { jobs: { dependencyGuardFailed?: boolean }[] }) => attempt.jobs[0]?.dependencyGuardFailed))
+      .toEqual([true, true]);
     expect(requested.filter(request => request.includes('/attempts/'))).toHaveLength(4);
     expect(report.partial).toEqual(['events', 'attempts', 'migrations', 'latency']);
     expect(report.latency.unknown.entryToMerge).toMatchObject({ medianSeconds: null, missing: 1 });

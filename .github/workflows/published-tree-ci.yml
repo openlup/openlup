@@ -483,7 +483,7 @@ jobs:
       - name: Precompute deterministic shard plan once for all test shards
         env:
           OPENLUP_VITEST_EXCLUDE_FILE: ${{ github.workspace }}/.context/scratch/ci-test-exclude.txt
-        run: node scripts/ci-vitest-shard.mjs --total 8 --plan-out .context/scratch/ci-vitest-shard-plan.json
+        run: node scripts/ci-vitest-shard.mjs --total 10 --plan-out .context/scratch/ci-vitest-shard-plan.json
       - name: Share test scope and built workspace packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -499,7 +499,7 @@ jobs:
           retention-days: 1
 
   test-full-shard:
-    name: test-full-shard (${{ matrix.shard }}/8)
+    name: test-full-shard (${{ matrix.shard }}/10)
     needs: [reuse-gate, test-prep]
     if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.reuse-gate.outputs.reuse != 'true' && needs.test-prep.result == 'success' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
     runs-on: ubuntu-latest
@@ -511,9 +511,9 @@ jobs:
     # Cancel sibling shards after a merge-queue failure. PR and push runs collect all shard results.
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' }}
-      max-parallel: 8
+      max-parallel: 10
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -550,7 +550,7 @@ jobs:
         env:
           OPENLUP_VITEST_EXCLUDE_FILE: ${{ github.workspace }}/.context/scratch/ci-test-exclude.txt
           OPENLUP_PGTAP_DEB_CACHE: ${{ github.workspace }}/.context/scratch/cache/pgtap-debs
-        run: node scripts/ci-vitest-shard.mjs --shard ${{ matrix.shard }} --total 8 --plan .context/scratch/ci-vitest-shard-plan.json --skip-pretest
+        run: node scripts/ci-vitest-shard.mjs --shard ${{ matrix.shard }} --total 10 --plan .context/scratch/ci-vitest-shard-plan.json --skip-pretest
 
   test:
     name: test
@@ -559,7 +559,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Require all eight full-root shards and pgTAP to succeed
+      - name: Require all full-root shards and pgTAP to succeed
         env:
           REUSE_RESULT: ${{ needs.reuse-gate.result }}
           REUSE: ${{ needs.reuse-gate.outputs.reuse }}

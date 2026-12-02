@@ -94,7 +94,7 @@ its users or operators can observe.
    package's tests join the required test selection, so required CI runs them
    while the package is still unreleased. As with `packages/outbox`, extend the
    root Vitest configuration so `npm test` discovers the new package tests;
-   the eight hosted shards feed the required `test` aggregate.
+   the ten hosted shards feed the required `test` aggregate.
 3. **Refactor in later pull requests.** Each refactoring pull request keeps the
    witness unchanged. A refactor changes nothing a consumer can observe:
    results, side effects, ordering, errors and fault modes, operational logs,

@@ -135,8 +135,8 @@ export function verificationPlan(candidate, build, packs, pgtap = false, options
       : 'All thirteen mandatory local phases; no path-based narrowing or result reuse.',
     pgtap: pgtap ? 'selected' : 'not selected; use --pgtap for database inputs or an explicit diagnostic request',
     hostedOnly: [
-      { context: 'test', reason: layered ? 'Full eight Vitest shards run in hosted CI and Merge Queue; local affected tests do not prove hosted execution.'
-        : 'Eight independent hosted shards and their complete success aggregation; local selection does not prove hosted execution.' },
+      { context: 'test', reason: layered ? 'All ten Vitest shards run in hosted CI and Merge Queue; local affected tests do not prove hosted execution.'
+        : 'Ten independent hosted shards and their complete success aggregation; local selection does not prove hosted execution.' },
       { context: 'install-proof', reason: 'Event-bound dependency comparison and hosted installation environment.' },
       { context: 'native-review', reason: 'Live source/group receipt admission; local review is an execution prerequisite.' },
     ],
