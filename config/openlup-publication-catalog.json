@@ -8942,6 +8942,14 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/storefront/testing/fixtureBindings.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/fixtureStates.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/storefront/testing/index.ts",
       "class": "public-output"
     },
@@ -11911,6 +11919,14 @@
     },
     {
       "path": "packages/platform/test/storefront/testing/exports.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/storefront/testing/fixtureBindings.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/storefront/testing/fixtureStates.test.ts",
       "class": "public-output"
     },
     {

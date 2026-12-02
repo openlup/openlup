@@ -9,6 +9,7 @@ import { findingParts, findingText, findingTextKeys, partLabels, type FindingFac
 import { JUDGEMENT } from "../dist/storefront/testing/judgement.js";
 import { knownOutcomes, outcomeMeanings } from "../dist/storefront/testing/outcomes.js";
 import { storefrontScenarios } from "../dist/storefront/testing/scenarios.js";
+import { storefrontFixtureStates } from "../dist/storefront/testing/fixtureStates.js";
 
 // The only writer of the three generated storefront reference pages of the reader guide. It renders them from
 // the built package (`dist/`), so the pages hold exactly what the runner executes, and the verdict fields from
@@ -102,6 +103,19 @@ function scenariosPage(outcomes: Readonly<Record<string, string>>): string {
     "The storefront proof scenarios that `runStorefrontScenario` from `@openlup/platform/storefront/testing` runs, in the order of `storefrontScenarios`. A scenario id is never renamed; a wrong scenario is superseded by a new id. Each run writes one [storefront verdict](storefront-verdict.md).",
     "A run whose outcome driver does not declare every outcome its scenario requires is not admitted: its verdict is `not_run` with the finding code [`tier_unreachable`](storefront-verdict.md#tier_unreachable), which is missing evidence, never a pass.",
     ...scenarios,
+    "## Fixture states",
+    "`storefrontFixtureStates` from `@openlup/platform/storefront/testing` declares permanent state ids and reusable obligations. `createFixtureBindings` supplies normalized, scripted transports with an injected clock and identifier seed. The host owns routes, selection entries, data and wire translation. These declarations do not establish host reachability or provider parity. State anchors and offered actions use the `storefrontAnchor` vocabulary. A `null` anchor means the host shows the surface without a state anchor for this fixture. A later addition to `storefrontAnchor.state` may replace `null` in a superseding entry. An empty scenario list means no runner journey visits the state yet. Each row has a fixed epoch-millisecond clock and identifier seed. Retain an incorrect id and mark it with `supersededBy`.",
+    ...storefrontFixtureStates.map(state => [
+      `### ${code(state.id)}`,
+      table(["Part", "Value"], [
+        ["Surface", code(state.surface)], ["Expected state anchor", code(state.anchor ?? "null")], ["Reach", code(state.reach)],
+        ["Clock (epoch milliseconds)", code(String(state.clock))], ["Identifier seed", code(state.seed)],
+        ["Scenarios", state.scenarios.length ? state.scenarios.map(code).join(", ") : "None yet"],
+        ...(state.supersededBy ? [["Superseded by", code(state.supersededBy)]] : []),
+      ]),
+      table(["Fact to show", "Actions to offer", "Authority"], state.obligations.map(obligation =>
+        [obligation.fact, obligation.offers.length ? obligation.offers.map(code).join(", ") : "None", code(obligation.authority)])),
+    ].join("\n\n")),
   ]);
 }
 
