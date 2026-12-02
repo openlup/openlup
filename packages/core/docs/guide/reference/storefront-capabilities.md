@@ -8,17 +8,6 @@ A capability matters only to the stores its condition names. Closed by names who
 
 ## What a store cannot build yet
 
-### `address_region`
-
-Not yet: The storefront's buyer fields include an address region.
-
-| Part | Text |
-| --- | --- |
-| Applies to | Stores whose addresses need a region (`addresses_need_region`). |
-| Meanwhile | Collect the region in a field of the store's own and send it as the subdivision of the experimental destination address. |
-| Closed by | `platform` |
-| Level | `unsupported` |
-
 ### `agent_completable_states`
 
 Not yet: An agent completes every purchase state without the buyer.
@@ -63,17 +52,6 @@ Not yet: An agent manages a buyer's subscription for them.
 | Closed by | `platform` |
 | Level | `unsupported` |
 
-### `destination_tax_at_checkout`
-
-Not yet: Checkout issues orders with tax calculated for the buyer's destination on tax-exclusive prices.
-
-| Part | Text |
-| --- | --- |
-| Applies to | Stores that sell at tax-exclusive prices and add tax at checkout (`adds_tax_at_checkout`). |
-| Meanwhile | Sell at tax-inclusive prices, which the checkout quote already taxes. |
-| Closed by | `platform` |
-| Level | `unsupported` |
-
 ### `embedded_card_element`
 
 Not yet: The package supplies the card entry element the checkout embeds.
@@ -81,7 +59,7 @@ Not yet: The package supplies the card entry element the checkout embeds.
 | Part | Text |
 | --- | --- |
 | Applies to | Stores that take cards (`takes_cards`). |
-| Meanwhile | Mount the provider's card element in the store's own page and confirm the client-confirmed handoff with it. |
+| Meanwhile | Mount the provider's card element in the store's own page and confirm the client-confirmed handoff with it. Complete the live provider qualification before accepting live payments. |
 | Closed by | `provider_module` |
 | Level | `unsupported` |
 
@@ -107,17 +85,6 @@ Not yet: Items are added to an order after it is paid.
 | Closed by | `platform` |
 | Level | `unsupported` |
 
-### `recurring_consent_evidence`
-
-Not yet: The buyer's acceptance of recurring payment terms at checkout is stored as evidence.
-
-| Part | Text |
-| --- | --- |
-| Applies to | Stores that sell subscriptions (`subscriptions`). |
-| Meanwhile | Keep the buyer's acceptance, with the terms shown and its time, in the store's own records. |
-| Closed by | `platform` |
-| Level | `unsupported` |
-
 ### `storefront_payment_method_setup`
 
 Not yet: The storefront confirms a payment method setup in the buyer's browser.
@@ -131,4 +98,32 @@ Not yet: The storefront confirms a payment method setup in the buyer's browser.
 
 ## What is supported
 
-No capability in this list is supported yet.
+### `address_region`
+
+The storefront's buyer fields include an address region.
+
+| Part | Text |
+| --- | --- |
+| Applies to | Stores whose addresses need a region (`addresses_need_region`). |
+| Closed by | `platform` |
+| Level | `supported` |
+
+### `destination_tax_at_checkout`
+
+Checkout issues orders with tax calculated for the buyer's destination on tax-exclusive prices.
+
+| Part | Text |
+| --- | --- |
+| Applies to | Stores that sell at tax-exclusive prices and add tax at checkout (`adds_tax_at_checkout`). |
+| Closed by | `platform` |
+| Level | `supported` |
+
+### `recurring_consent_evidence`
+
+The buyer's acceptance of recurring payment terms at checkout is stored as evidence.
+
+| Part | Text |
+| --- | --- |
+| Applies to | Stores that sell subscriptions (`subscriptions`). |
+| Closed by | `platform` |
+| Level | `supported` |
