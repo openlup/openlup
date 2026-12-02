@@ -1544,7 +1544,17 @@ test('a supplied database is marked, installed and served without starting a con
       ` + readFileSync(host, 'utf8'));
       writeFileSync(join(app, 'check-host.mjs'), `
         import assert from 'node:assert/strict';
-        import { readFileSync, appendFileSync } from 'node:fs';
+        import { readFileSync, appendFileSync, statSync } from 'node:fs';
+        import { dirname } from 'node:path';
+        import { env } from 'node:process';
+        const [{ state, ownerUrlFile }] = JSON.parse(readFileSync('.context/care-browser/fixtures.json', 'utf8'));
+        assert.equal(dirname(ownerUrlFile), state);
+        assert.equal(statSync(state).mode & 0o777, 0o700);
+        assert.equal(statSync(ownerUrlFile).mode & 0o777, 0o600);
+        const password = new URL(readFileSync(ownerUrlFile, 'utf8').trim()).password;
+        assert.ok(password === ${JSON.stringify(fixturePassword)}, 'the file holds the owner password');
+        assert.equal(Object.values(env).some(value => value?.includes(password)), false);
+        assert.equal(Object.hasOwn(env, 'OPENLUP_STOREFRONT_PROOF_OWNER_URL'), false);
         const hosts = JSON.parse(readFileSync('.context/database-ui-hosts.json', 'utf8'));
         assert.equal(hosts.length, 1);
         const page = await fetch(hosts[0].baseURL);
@@ -1558,7 +1568,8 @@ test('a supplied database is marked, installed and served without starting a con
       assert.match(proved.stdout, /storefront proof phase build: 0 ms\nstorefront proof phase install: \d+ ms\nstorefront proof phase migrate: \d+ ms\nstorefront proof phase seed: \d+ ms\nstorefront proof phase run: \d+ ms\n/u);
       assert.match(proved.stdout, /client root supplied; client digest sha256:/u);
       assert.doesNotMatch(proved.stdout + proved.stderr, new RegExp(fixturePassword, 'u'));
-      assert.doesNotMatch(readFileSync(join(app, '.context/care-browser/fixtures.json'), 'utf8'), /ownerUrl|runtimeUrl/u);
+      const fixtures = readFileSync(join(app, '.context/care-browser/fixtures.json'), 'utf8');
+      assert.doesNotMatch(fixtures, /postgres(?:ql)?:\/\//u);
       assert.deepEqual(readdirSync(join(app, '.context/care-browser')), ['fixtures.json']);
       assert.equal(io(), 'playwright\nhost\n');
       assert.equal(existsSync(join(app, 'dist')), false);

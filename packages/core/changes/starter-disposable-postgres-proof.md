@@ -4,7 +4,8 @@
   proof against it without starting Docker. The proof checks the marker
   before issuing any other SQL and refuses a marked database with user
   relations. The proof passes a private runtime URL file to the host with
-  `--database-url-file` and can pass a prebuilt client with `--static-root`.
+  `--database-url-file`, gives the browser proof a private owner URL file
+  and can pass a prebuilt client with `--static-root`.
 
 Migration: Upgrade replaces the pristine lifecycle, host, host argument parser,
 installer, proof kit, runner, tests and proof notes. Preserve customized managed files before

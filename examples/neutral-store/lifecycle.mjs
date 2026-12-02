@@ -1284,6 +1284,8 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
       await writeFile(keyring, JSON.stringify({ current: randomBytes(32).toString('base64url') }), { mode: 0o600 });
       const databaseUrlFile = externalOwner ? resolve(state, 'runtime-url') : undefined;
       if (databaseUrlFile) await writeFile(databaseUrlFile, runtimeUrl + '\n', { mode: 0o600, flag: 'wx' });
+      const ownerUrlFile = externalOwner ? resolve(state, 'owner-url') : undefined;
+      if (ownerUrlFile) await writeFile(ownerUrlFile, ownerUrl + '\n', { mode: 0o600, flag: 'wx' });
       if (prepareCatalogueTemplate) {
         for (const pool of [migration, owner]) {
           pools.delete(pool);
@@ -1328,14 +1330,13 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
       if (!externalOwner) await writeFile(resolve(state, 'host.private.log'), logs, { mode: 0o600 });
       if (!ready)
         throw new Error('starter_database_browser_host_unavailable');
-      entries.push({ id: config.id, baseURL, state, upgrade, legacy, ...(!externalOwner && { runtimeUrl, ownerUrl }) });
+      entries.push({ id: config.id, baseURL, state, upgrade, legacy, ...(ownerUrlFile ? { ownerUrlFile } : { runtimeUrl, ownerUrl }) });
     }
     await writeFile(resolve(application, '.context/database-ui-hosts.json'), JSON.stringify(entries.map(({ id, baseURL }) => ({ id, baseURL }))), { mode: 0o600 });
     await writeFile(resolve(directory, 'fixtures.json'), JSON.stringify(entries), { mode: 0o600 });
     try {
       await child('npx', ['--no', '--', 'playwright', 'test', '--config', 'playwright.database.config.ts', '--workers', '1', ...argv],
-        { ...options.environment, OPENLUP_STOREFRONT_PROOF_STATIC_ROOT: options.staticRoot ?? '',
-          OPENLUP_STOREFRONT_PROOF_OWNER_URL: options.databaseUrl?.href ?? '' });
+        { ...options.environment, OPENLUP_STOREFRONT_PROOF_STATIC_ROOT: options.staticRoot ?? '' });
     } catch (error) {
       if (!options.returnTestExit || error.exitCode === undefined) throw error;
       return error.exitCode;

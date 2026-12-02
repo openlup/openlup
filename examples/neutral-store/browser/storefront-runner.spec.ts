@@ -49,9 +49,9 @@ function withFourParts(error: unknown): unknown {
 test.beforeAll(async ({ baseURL, browser }, info) => {
   try { proof = await readStorefrontProof(root); } catch (error) { throw withFourParts(error); }
   if (info.project.name !== proof.configuration) return;
-  const entries: (Omit<Material, 'ownerUrl'> & { ownerUrl?: string })[] = JSON.parse(await readFile('.context/care-browser/fixtures.json', 'utf8'));
+  const entries: (Omit<Material, 'ownerUrl'> & { ownerUrl?: string; ownerUrlFile?: string })[] = JSON.parse(await readFile('.context/care-browser/fixtures.json', 'utf8'));
   const found = entries.find(row => row.id === proof.configuration);
-  const ownerUrl = env.OPENLUP_STOREFRONT_PROOF_OWNER_URL || found?.ownerUrl;
+  const ownerUrl = found?.ownerUrlFile ? (await readFile(found.ownerUrlFile, 'utf8')).trim() : found?.ownerUrl;
   if (!found || found.baseURL !== baseURL || !ownerUrl) throw new Error('starter_care_browser_fixture_required');
   material = { ...found, ownerUrl };
   identity = await storefrontBuildIdentity(root, proof, env.OPENLUP_STOREFRONT_PROOF_STATIC_ROOT || undefined);
