@@ -3,7 +3,7 @@ import { rootCertificates } from "node:tls";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createPostgresProviderPaymentRail, createPostgresPaymentMethodStore, createPostgresPaymentMethodSetup,
   createPostgresPaymentWebhookControlPort, createCheckoutRecoveryPaymentResolver, verifyPaymentAttemptNow } from "@openlup/platform/payments";
-import { createStripePaymentAdapter, createStripeWebhookVerifyPort, stripePaymentElementCsp, type StripePaymentAdapterConfig } from "@openlup/platform/payments/stripe";
+import { createStripePaymentAdapter, type StripePaymentAdapterConfig } from "@openlup/platform/payments/stripe";
 import { createTpayPaymentAdapter } from "@openlup/platform/payments/tpay";
 import { createScriptedPaymentFake } from "@openlup/platform/payments/testing";
 import { activateNativePurchaseWithRenewal, createNativeRenewalCodec, createNativeSubscriptionBinding,
@@ -807,38 +807,8 @@ describe("reviewed native execution boundaries", () => {
   });
 });
 
-it("verifies signed webhooks, composes Payment Element CSP directives, and recovers active_checkout client_secret handoff on readback", async () => {
-  // 1. Validate stripePaymentElementCsp origins and CSP header composition.
-  const exactOriginLists = [
-    stripePaymentElementCsp.scriptSrc,
-    stripePaymentElementCsp.frameSrc,
-    stripePaymentElementCsp.connectSrc,
-  ];
-  for (const list of exactOriginLists) {
-    expect(list.length).toBeGreaterThan(0);
-    for (const origin of list) {
-      expect(origin).not.toContain("*");
-      const parsed = new URL(origin);
-      expect(parsed.protocol).toBe("https:");
-      expect(parsed.origin).toBe(origin);
-    }
-  }
-  expect(stripePaymentElementCsp.imgSrc.length).toBeGreaterThan(0);
-  for (const origin of stripePaymentElementCsp.imgSrc) {
-    expect(origin.startsWith("https://")).toBe(true);
-  }
-  const cspHeader = [
-    `script-src 'self' ${stripePaymentElementCsp.scriptSrc.join(" ")}`,
-    `frame-src 'self' ${stripePaymentElementCsp.frameSrc.join(" ")}`,
-    `connect-src 'self' ${stripePaymentElementCsp.connectSrc.join(" ")}`,
-    `img-src 'self' ${stripePaymentElementCsp.imgSrc.join(" ")}`,
-  ].join("; ");
-  expect(cspHeader).toContain("script-src 'self' https://js.stripe.com");
-  expect(cspHeader).toContain("frame-src 'self' https://js.stripe.com https://hooks.stripe.com");
-  expect(cspHeader).toContain("connect-src 'self' https://api.stripe.com https://r.stripe.com https://m.stripe.network");
-  expect(cspHeader).toContain("img-src 'self' https://*.stripe.com");
-
-  // 2. Create a real PostgreSQL order + settlement intent + attempt for active checkout readback & webhook verification.
+it("verifies signed webhooks through the adapter verify port and recovers active_checkout client_secret handoff on readback", async () => {
+  // 1. Create a real PostgreSQL order + settlement intent + attempt for active checkout readback & webhook verification.
   const order = randomUUID();
   const remoteId = `pi_handoff_${randomUUID()}`;
   await env.owner.query(`WITH made AS (
@@ -865,7 +835,7 @@ it("verifies signed webhooks, composes Payment Element CSP directives, and recov
     nextActionKind: null, requestPayload: {}, responsePayload: { providerStatus: "requires_payment_method" },
   });
 
-  // 3. Readback recovers transient client-confirmed handoff for active_checkout, omits it for recovery.
+  // 2. Readback recovers transient client-confirmed handoff for active_checkout, omits it for recovery.
   const unsettledIntent: ProviderIntent = {
     id: remoteId, status: "requires_payment_method", amount: 200, currency: "xxx",
     client_secret: "pi_transient_checkout_secret",
@@ -886,23 +856,17 @@ it("verifies signed webhooks, composes Payment Element CSP directives, and recov
   expect(recoveryRead).toMatchObject({ kind: "failed", purpose: "recovery" });
   expect(recoveryRead).not.toHaveProperty("handoff");
 
-  // 4. Standalone createStripeWebhookVerifyPort and real-PostgreSQL ingress verify signed webhooks and refuse tampered signatures.
-  const verifyPort = createStripeWebhookVerifyPort({
-    webhookSigningSecrets: [secret],
-    mode: "test",
-    ownAccountRef,
-    clock: () => Math.floor(Date.parse(time) / 1000),
-  });
+  // 3. Adapter verifyPort (powered by the standalone webhook verify port) and real-PostgreSQL ingress refuse tampered signatures and settle valid webhooks.
   const validWebhook = signed("payment_intent.succeeded", {
     id: remoteId, status: "succeeded", amount: 200, amount_received: 200, currency: "xxx",
     metadata: { paymentIntentId: createdIntent },
   });
   const tamperedWebhook = {
     ...validWebhook,
-    headers: { "stripe-signature": `${validWebhook.headers["stripe-signature"]}tampered` },
+    headers: Object.fromEntries(Object.entries(validWebhook.headers).map(([headerKey, headerVal]) => [headerKey, `${headerVal}tampered`])),
   };
-  expect(await verifyPort.verifyAndNormalize(tamperedWebhook)).toEqual({ kind: "refusal", reason: "signature" });
-  expect(await verifyPort.verifyAndNormalize(validWebhook)).toMatchObject({
+  expect(await rail.adapter.verifyPort.verifyAndNormalize(tamperedWebhook)).toEqual({ kind: "refusal", reason: "signature" });
+  expect(await rail.adapter.verifyPort.verifyAndNormalize(validWebhook)).toMatchObject({
     kind: "money", outcome: "succeeded", providerPaymentRef: remoteId,
   });
 

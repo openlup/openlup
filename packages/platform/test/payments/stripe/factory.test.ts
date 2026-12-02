@@ -737,4 +737,30 @@ describe("readbackPort.readPayment active_checkout handoff recovery", () => {
     expect(currencyMismatch).toMatchObject({ kind: "unknown", reason: "indeterminate" });
     expect(currencyMismatch).not.toHaveProperty("handoff");
   });
+
+  it("exposes valid HTTPS origins in stripePaymentElementCsp that compose cleanly into a CSP header", () => {
+    for (const list of [stripePaymentElementCsp.scriptSrc, stripePaymentElementCsp.frameSrc, stripePaymentElementCsp.connectSrc]) {
+      expect(list.length).toBeGreaterThan(0);
+      for (const origin of list) {
+        expect(origin).not.toContain("*");
+        const parsed = new URL(origin);
+        expect(parsed.protocol).toBe("https:");
+        expect(parsed.origin).toBe(origin);
+      }
+    }
+    expect(stripePaymentElementCsp.imgSrc.length).toBeGreaterThan(0);
+    for (const origin of stripePaymentElementCsp.imgSrc) {
+      expect(origin.startsWith("https://")).toBe(true);
+    }
+    const header = [
+      `script-src 'self' ${stripePaymentElementCsp.scriptSrc.join(" ")}`,
+      `frame-src 'self' ${stripePaymentElementCsp.frameSrc.join(" ")}`,
+      `connect-src 'self' ${stripePaymentElementCsp.connectSrc.join(" ")}`,
+      `img-src 'self' ${stripePaymentElementCsp.imgSrc.join(" ")}`,
+    ].join("; ");
+    expect(header).toContain("script-src 'self' https://js.stripe.com");
+    expect(header).toContain("frame-src 'self' https://js.stripe.com https://hooks.stripe.com");
+    expect(header).toContain("connect-src 'self' https://api.stripe.com https://r.stripe.com https://m.stripe.network");
+    expect(header).toContain("img-src 'self' https://*.stripe.com");
+  });
 });

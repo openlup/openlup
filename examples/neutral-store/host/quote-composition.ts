@@ -21,6 +21,10 @@ import type { ActionContext } from './bindings.ts';
 import type { AcquisitionPredecessors } from './acquisition-predecessors.ts';
 import { executeUsExclusiveQuote, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 
+export function isInclusiveQuoteSnapshot(snapshot: CreateQuoteResponse | CreateExclusiveQuoteResponse): snapshot is CreateQuoteResponse {
+  return snapshot.quote.taxIncluded === true;
+}
+
 export function quoteDocumentVerifier(schemaId: string) {
   return async (value: unknown, envelope: NeutralSkuEnvelopeV1, mixed?: MixedProductRead) =>
     verifyProductDocument(value, envelope, schemaId, mixed);
@@ -188,7 +192,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
   }, public(observed: Awaited<ReturnType<typeof quote>>) {
     const snap = observed.snapshot;
     let projected: QuoteSnapshot;
-    if (snap.quote.taxIncluded === false) {
+    if (!isInclusiveQuoteSnapshot(snap)) {
       const nextContext = snap.quote.context ? { ...snap.quote.context } : undefined;
       if (nextContext) {
         delete nextContext.starterRenewalTerms;

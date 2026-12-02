@@ -1,4 +1,4 @@
-import type { CreateExclusiveQuoteResponse, NativeAcquisitionCheckoutPool, NativeCheckoutDraftRequest, NativeCheckoutDraftResponse, NativeCheckoutQuery } from '@openlup/platform/commerce/server/native-checkout';
+import type { CreateExclusiveQuoteResponse, NativeAcquisitionCheckoutPool, NativeCheckoutAnyDraftRequest, NativeCheckoutAnyDraftResponse, NativeCheckoutDraftRequest, NativeCheckoutDraftResponse, NativeCheckoutExclusiveDraftRequest, NativeCheckoutExclusiveDraftResponse, NativeCheckoutQuery } from '@openlup/platform/commerce/server/native-checkout';
 import * as promotions from '@openlup/platform/promotions';
 import * as checkout from '@openlup/platform/commerce/server/native-checkout';
 import type { Pool } from 'pg';
@@ -101,6 +101,8 @@ export interface AcquisitionPredecessors {
   checkout(db: NativeAcquisitionCheckoutPool, options: { regionCode: string; financialPolicy: AcquisitionFinancialPolicy<PromotionRow>;
     isAcquisitionDiscount(discount: CommerceQuoteDiscount): boolean }): {
     createOrderDraft(request: NativeCheckoutDraftRequest, identity: { clientId: string }): Promise<NativeCheckoutDraftResponse>;
+    createOrderDraft(request: NativeCheckoutExclusiveDraftRequest, identity: { clientId: string }): Promise<NativeCheckoutExclusiveDraftResponse>;
+    createOrderDraft(request: NativeCheckoutAnyDraftRequest, identity: { clientId: string }): Promise<NativeCheckoutAnyDraftResponse>;
   };
 }
 

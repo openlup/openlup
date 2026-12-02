@@ -296,7 +296,7 @@ describe("retained renewal pricing characterization", () => {
     const schedule = { subscriptionId: sub, scheduledAt: at, scheduledInstant: Date.parse(at) };
     const digest = "a".repeat(64);
     const taxPostingSnapshot: RenewalTaxPostingSnapshot = {
-      scope: { adapter: "stripe-tax", adapterVersion: "2026-01", accountRef: "acct_tax_fixture", mode: "test" },
+      scope: { adapter: "tax-provider", adapterVersion: "2026-01", accountRef: "acct_tax_fixture", mode: "test" },
       calculationRef: "taxcalc_renewal_1",
       evidenceDigest: digest,
       taxDate: "2026-01-01T00:00:00.000Z",
