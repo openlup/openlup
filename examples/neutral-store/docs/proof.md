@@ -133,9 +133,9 @@ The runner spec runs every scenario of the installed catalogue at every width
 of the proof file, each with its control run. It writes one verdict per run to
 `.context/storefront-verdicts/`. The command reads only the verdicts named in
 its own run manifest. It prints the build, install, migrate, seed and run times
-in milliseconds, one summary line and one
-line per finding, then exits 0 only when every verdict is as expected. A
-`not_run` is missing evidence, never a pass. On the pristine starter:
+in milliseconds, the proof and sell-status summaries, and one line per finding.
+It exits 0 only when every verdict is as expected. `not_run` is missing evidence,
+never a pass. On the pristine starter:
 
 | Scenario | Result |
 | --- | --- |
@@ -152,6 +152,18 @@ runner tests, not the specs under `owned/browser/`. A proof file the kit refuses
 unknown scenario or an unknown option exits 2 with four parts before any Docker call. In
 `./lifecycle browser` the proof is its own browser group, which reads the proof
 file only when it runs; a refused file stops that group alone.
+
+## Readiness report
+
+`./lifecycle verify --json` reads the installed packages, the served files in
+`dist/`, and the newest parseable workspace verdict for each scenario, tier,
+configuration, channel and width. Its default input describes the database-less
+composition. Pass `--app` to report a different composition. The report
+requires verdicts at 320 and 1280 pixels across the declared configurations.
+The PostgreSQL proof command exercises only the configuration and widths in the
+owned proof file, so a single green proof run can leave required coverage open.
+The sell-status line also appears in the proof summary and the installed
+upgrade proof.
 
 ## Occupied file upgrade proof
 

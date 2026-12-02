@@ -1,4 +1,5 @@
 import type { StorefrontVerdict } from "./storefrontVerdict.js";
+import type { StorefrontReadinessObservation } from "@openlup/core/readiness";
 
 // Internal: for the platform's own readers; not exported from the lifecycle entry.
 
@@ -18,7 +19,7 @@ function sameMembers(a: readonly string[], b: readonly string[]): boolean {
  * `integrity`), the client digests (`name`, `digest`) and `proofFile` are equal.
  * A package with `integrity` never equals one without; `source` is ignored.
  */
-export function sameStorefrontBuild(a: BuildIdentity, b: BuildIdentity): boolean {
+export function sameStorefrontBuild(a: BuildIdentity, b: NonNullable<StorefrontReadinessObservation["build"]>): boolean {
   const pkg = (item: BuildIdentity["packages"][number]) => JSON.stringify([item.name, item.version, item.integrity === undefined ? null : item.integrity]);
   const client = (item: BuildIdentity["clients"][number]) => JSON.stringify([item.name, item.digest]);
   return a.proofFile === b.proofFile

@@ -23,7 +23,7 @@ openlup recipe list|show|add|scaffold|verify [--help] [--json] (experimental)
 
 Upgrade snapshots use the existing AppVersionSnapshot contract. All unlisted paths are application-owned; upstream-unchanged files preserve local edits. Apply requires an exclusive maintenance window. Rerun identical inputs to resume. No SQL, package installation or hooks run.
 Upgrade impact, doctor and agents sync delegate directly to the installed @openlup/core openlup-context tool offline.
-Verify loads no app implicitly. --app explicitly trusts and imports application code exporting createVerificationInput(); that module must only assemble observations and read-only probes, must not write stdout, and must close its own resources before returning/report completion. The CLI does not sandbox that module. Only the supplied schema observer is invoked by diagnosis; routes and jobs never run.
+Verify loads no app implicitly. --app explicitly trusts and imports application code exporting createVerificationInput(); that module must only assemble observations and read-only probes, must not write stdout, and must close its own resources before returning/report completion. The CLI does not sandbox that module. Only the supplied schema observer is invoked by diagnosis; routes and jobs never run. Supplied storefront verdicts are read, never produced.
 Catalogue check reads inert JSON. Catalogue project imports an explicitly trusted module exporting catalogueConformance with the operator’s process permissions and checks an external scratch subject. PASS grants no install, migration, publication or activation authority.
 Settings reads the catalogue offline by default. Connected show and preview use --database-url and explicit --app bindings where needed. Preview takes --value <json> or --value - for stdin. Settings JSON uses schemaVersion=1. A completed preview with an invalid policy exits 0, refusals exit 1, invalid syntax/input exits 64, and unavailable operations exit 74. For settings check, a missing app module or factory export exits 74, while a module that throws during loading or binding exits 1 with the cause.
 Recipe commands discover, inspect, scaffold, install into owned/adapters/<domain>/<provider>, and offline-verify (manifest parity, recipe-contract isolation, platform SemVer range, and Stages 1-3 Vitest suites) provider recipes. Passing offline Stages 1-3 never claims Stage 4 live account readiness.
@@ -591,7 +591,14 @@ async function main(args) {
       const appArgument = "'" + values.app.replaceAll("'", "'\"'\"'") + "'";
       const findings = report.findings.map(finding => ({ ...finding, recheck: `openlup verify --app ${appArgument}${json ? " --json" : ""}` }));
       const exitCode = report.state === "ready" ? 0 : report.state === "unknown" ? 2 : 1;
-      emit({ command: "verify", exitCode, ...report, findings, boundary }, `verify: ${report.state}\n${boundary}\n${findings.map(renderFinding).join("\n")}`.trimEnd());
+      const storefront = report.storefront;
+      const flowLines = storefront?.flows.flatMap(flow => [
+        `${flow.id}: supported ${flow.supported.state}, bound ${flow.bound.state}, proven ${flow.proven.state}. ${flow.bound.scope}`,
+        ...[flow.supported, flow.bound, flow.proven].flatMap(level => level.findings.map(finding =>
+          `Observed: ${finding.observed}\nCause: ${finding.cause}\nFix: ${finding.fix}\nRecheck: ${finding.recheck}`)),
+      ]) ?? [];
+      emit({ command: "verify", exitCode, ...report, findings, boundary },
+        [`verify: ${report.state}`, boundary, ...findings.map(renderFinding), ...(storefront ? [storefront.sellStatus.summary, ...flowLines] : [])].join("\n"));
     }
   } else if (positionals.length === 2 && positionals[0] === "catalogue"
     && (positionals[1] === "check" ? values.packs : positionals[1] === "project" && values["trusted-packs"])

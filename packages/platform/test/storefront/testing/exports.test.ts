@@ -20,6 +20,10 @@ const STOREFRONT_TESTING_EXPORTS = {
   createFixtureBindings: "value",
   storefrontFixtureStates: "value",
   StorefrontFixtureState: "type",
+  StorefrontFlowDescriptor: "type",
+  StorefrontFlowReadiness: "type",
+  purchaseContinuationFlow: "value",
+  evaluateStorefrontFlow: "value",
 } as const satisfies Record<string, "type" | "value">;
 
 const entryFile = fileURLToPath(new URL("../../../src/storefront/testing/index.ts", import.meta.url));
@@ -54,5 +58,6 @@ it("tags every name experimental", () => {
 it("exposes runtime values only for the listed values", async () => {
   const entry = await import("../../../src/storefront/testing/index.js");
   expect(Object.keys(entry).sort()).toEqual(names("value"));
-  for (const name of names("value")) expect(typeof entry[name]).toBe(name === "storefrontScenarios" || name === "storefrontFixtureStates" ? "object" : "function");
+  const data = ["storefrontScenarios", "storefrontFixtureStates", "purchaseContinuationFlow"];
+  for (const name of names("value")) expect(typeof entry[name]).toBe(data.includes(name) ? "object" : "function");
 });

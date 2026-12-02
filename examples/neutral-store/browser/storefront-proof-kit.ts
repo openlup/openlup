@@ -17,7 +17,7 @@ import {
   type PageHandle, type StorefrontObserver, type StorefrontScenario,
 } from '@openlup/platform/storefront/testing';
 import {
-  digestStorefrontFiles, parseStorefrontProofFile, parseStorefrontVerdict,
+  digestStorefrontFiles, parseStorefrontProofFile, parseStorefrontVerdict, storefrontSellStatus,
   type StorefrontProofFile, type StorefrontVerdict,
 } from '@openlup/platform/lifecycle';
 import { refusal } from '../shared/refusals.ts';
@@ -27,11 +27,12 @@ import { routes } from '../shared/routes.ts';
 import { selectionEntryPath } from '../shared/selection-entry.ts';
 import type { Operation } from '../shared/api.ts';
 import { configurations } from '../owned/store.config.ts';
+import { starterSellingConditions } from '../shared/selling-conditions.ts';
 
 /** The owned proof file, relative to the application root. */
-const proofPath = 'owned/storefront-proof.json';
+export const proofPath = 'owned/storefront-proof.json';
 /** Where verdicts are written, relative to the application root. */
-const verdictDirectory = '.context/storefront-verdicts';
+export const verdictDirectory = '.context/storefront-verdicts';
 /** The served client build, relative to the application root. */
 const clientRoot = 'dist';
 const tier = 'postgres_sandbox';
@@ -344,31 +345,44 @@ async function regularFiles(root: string, directory: string, requireRegular: boo
  * platform version as the runner version. The source is always `claimed`: the store's own harness runs the runner.
  */
 export async function storefrontBuildIdentity(root: string, proof: StorefrontProof, staticRoot?: string): Promise<BuildIdentity> {
-  const unavailable = (observed: string, fix: string) => refusal('starter_storefront_build_identity_unavailable', observed, observed,
+  const identity = await observeStorefrontBuild(root, proof.digest, staticRoot);
+  if (!identity.build.clients.length) {
+    throw unavailableBuild(`The client build ${clientRoot} is missing.`, 'Run `npm run build` in the application.');
+  }
+  return identity;
+}
+
+function unavailableBuild(observed: string, fix: string) {
+  return refusal('starter_storefront_build_identity_unavailable', observed, observed,
     'A verdict names the exact build it proved: the installed packages and the served client.', fix, proofRecheck);
+}
+
+/** An unbuilt default client is an absent observation. A supplied static root must be a readable build. */
+export async function observeStorefrontBuild(root: string, proofFile: string | null, staticRoot?: string): Promise<BuildIdentity> {
   let lock: { packages?: Record<string, { integrity?: unknown }> } = {};
   try { lock = JSON.parse(await readFile(join(root, 'package-lock.json'), 'utf8')); } catch { /* No lock: no integrity. */ }
   const packages: BuildIdentity['build']['packages'] = [];
   for (const name of packageNames) {
     let version: unknown;
     try { version = JSON.parse(await readFile(join(root, 'node_modules', name, 'package.json'), 'utf8')).version; } catch { version = undefined; }
-    if (typeof version !== 'string' || version.length === 0) throw unavailable(`${name} is not installed.`, 'Run `npm ci` in the application.');
+    if (typeof version !== 'string' || version.length === 0) throw unavailableBuild(`${name} is not installed.`, 'Run `npm ci` in the application.');
     const integrity = lock.packages?.[`node_modules/${name}`]?.integrity;
     packages.push({ name, version, ...(typeof integrity === 'string' ? { integrity } : {}) });
   }
-  let client: Array<{ path: string; bytes: Uint8Array }>;
+  const clients: BuildIdentity['build']['clients'] = [];
   try {
     const directory = staticRoot ?? join(root, clientRoot);
     if (!(await lstat(directory)).isDirectory()) throw new Error('not a directory');
-    client = await regularFiles(directory, '', staticRoot !== undefined);
+    const client = await regularFiles(directory, '', staticRoot !== undefined);
     if (staticRoot !== undefined && !client.some(file => file.path === 'index.html')) throw new Error('missing entry page');
+    if (client.length) clients.push({ name: 'managed', digest: await digestStorefrontFiles(client) });
   } catch {
-    if (staticRoot !== undefined) throw unavailable('The supplied static root is not a readable client build.',
+    if (staticRoot !== undefined) throw unavailableBuild('The supplied static root is not a readable client build.',
       'Pass a built client directory with an index.html entry and regular assets to --static-root.');
-    throw unavailable(`The client build ${clientRoot} is missing.`, 'Run `npm run build` in the application.');
+    // Verification leaves an unavailable default client unobserved.
   }
   return {
-    build: { source: 'claimed', packages, clients: [{ name: 'managed', digest: await digestStorefrontFiles(client) }], proofFile: proof.digest },
+    build: { source: 'claimed', packages, clients, proofFile },
     harness: { runnerVersion: packages.find(item => item.name === '@openlup/platform')!.version },
   };
 }
@@ -577,5 +591,5 @@ export function formatStorefrontProofSummary(entries: ReadonlyArray<{ verdict: S
   }
   const head = `storefront proof: tier ${tier}; configuration ${context.configuration}; client root ${context.suppliedClient ? 'supplied' : clientRoot}; client digest ${context.clientDigest}; `
     + `verdicts ${verdictDirectory}; ${counts.passed} passed, ${counts.safety_only} safety_only, ${counts.not_run} not_run (declared), ${counts.other} other`;
-  return [redact(head), ...lines].join('\n');
+  return [redact(head), storefrontSellStatus({ conditions: starterSellingConditions() }).summary, ...lines].join('\n');
 }
