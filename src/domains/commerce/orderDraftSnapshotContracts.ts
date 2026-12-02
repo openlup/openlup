@@ -1,6 +1,7 @@
 import { platformCurrencySchema } from "../../lib/currency/platformCurrency.js";
 import { z } from "../../lib/validation/zod.js";
 import { COMMERCE_CONTRACT_VERSION } from "./types.js";
+import { commerceQuoteSchema } from "./quoteContracts.js";
 import {
   commerceMoneySchema,
   createQuoteResponseSchema,
@@ -41,6 +42,15 @@ export const orderDraftSnapshotSchema = z
   .strict()
   .refine(
     (snapshot) => {
+      if (snapshot.lines.some((line) => line.tax.vatRateBps !== snapshot.lines[0]?.tax.vatRateBps)) {
+        return commerceQuoteSchema.safeParse({
+          ...snapshot.totals,
+          currency: snapshot.currency,
+          taxIncluded: snapshot.taxIncluded,
+          lines: snapshot.lines,
+          discounts: snapshot.discounts,
+        }).success;
+      }
       const lineSubtotal = snapshot.lines.reduce(
         (sum, line) => sum + line.lineSubtotalGross.amountMinor,
         0,

@@ -26,6 +26,19 @@ For an application-owned chain, compare its schema and applied identities with
 the selected catalogue and prepare compatible forwards. Use the package baseline
 for new installs. The runner refuses mismatched ledgers.
 
+## Enable mixed VAT in managed checkout
+
+For applications using this repository's managed Supabase chain, apply
+`supabase/migrations/20261202180000_managed_mixed_vat_orders.sql` before opting
+in. Pass the quote port's `resolveLineTaxProfile` and list every profile it
+can return in `supportedTaxProfiles`.
+
+Storefront drafts and invoices split charged delivery across VAT rates in
+proportion to item gross, with any spare minor unit assigned by largest
+remainder and then lower VAT rate. Mixed-rate drafts allow shipping discounts
+and refuse order discounts. A mixed-rate renewal must omit shipping totals
+entirely and have zero order discount.
+
 ## Select the complete catalogue
 
 Use `createPlatformPostgresMigrationRunner` from `@openlup/platform/migrations`.

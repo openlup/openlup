@@ -10,12 +10,13 @@ import {
 const SUB_ID = "00000000-0000-4000-8000-000000000001";
 const SCHEDULED_AT = "2026-06-09T12:00:00Z";
 
-function quoteLine(opts: { sku?: string; unitPriceMinor?: number; quantity?: number } = {}) {
+function quoteLine(opts: { sku?: string; unitPriceMinor?: number; quantity?: number; vatRateBps?: number } = {}) {
   const sku = opts.sku ?? "VEL-LAMB-01";
   const quantity = opts.quantity ?? 2;
   const unitPriceMinor = opts.unitPriceMinor ?? 4900;
   const subtotalMinor = unitPriceMinor * quantity;
-  const netMinor = Math.round((subtotalMinor * 10000) / (10000 + 800));
+  const vatRateBps = opts.vatRateBps ?? 800;
+  const netMinor = Math.round((subtotalMinor * 10000) / (10000 + vatRateBps));
   const vatMinor = subtotalMinor - netMinor;
   return {
     sku,
@@ -27,7 +28,7 @@ function quoteLine(opts: { sku?: string; unitPriceMinor?: number; quantity?: num
       included: true,
       country: "PL",
       category: "pet_food",
-      vatRateBps: 800,
+      vatRateBps,
       legalBasis: "PL VAT Annex 3 item 10c",
       netAmount: { amountMinor: netMinor, currency: "PLN" },
       vatAmount: { amountMinor: vatMinor, currency: "PLN" },
@@ -292,6 +293,38 @@ describe("buildSubscriptionCycleSnapshots", () => {
     expect(result.retryAttempt).toBe(1);
     expect(result.providerAttemptSequence).toBe(2);
     expect(result.pricingSnapshot).toMatchObject({ cycleNumber: 2 });
+  });
+
+  it("rebuilds the same three snapshots when retrying an undiscounted mixed-VAT renewal", async () => {
+    const subscriptionLinesData = [
+      renewalLine("v-a", 1, 0, "RENEWAL-A", 3000),
+      renewalLine("v-b", 1, 1, "RENEWAL-B", 3000, 2300),
+    ];
+    const templateData = {
+      ...templateRpcReturn(),
+      lines: subscriptionLinesData.map(({ variant_id, qty, sort_order }) => ({ variant_id, qty, sort_order })),
+    };
+    const due = { subscriptionId: SUB_ID, scheduledAt: "2026-06-09T12:00:00+00:00" };
+    const first = await buildSubscriptionCycleSnapshots(makeClient({ templateData, subscriptionLinesData }), due);
+    expect(first.orderSnapshot).toMatchObject({
+      lines: [{ tax: { vatRateBps: 800 } }, { tax: { vatRateBps: 2300 } }],
+    });
+    expect(first.orderSnapshot.totals).toEqual({
+      subtotalGross: { amountMinor: 6000, currency: "PLN" },
+      discountTotalGross: { amountMinor: 0, currency: "PLN" },
+      totalGross: { amountMinor: 6000, currency: "PLN" },
+      netTotal: { amountMinor: 5217, currency: "PLN" },
+      taxTotal: { amountMinor: 783, currency: "PLN" },
+    });
+    const retry = await buildSubscriptionCycleSnapshots(makeClient({
+      templateData,
+      subscriptionLinesData,
+      subscriptionCyclesData: [{
+        cycle_number: first.cycleNumber, scheduled_at: due.scheduledAt,
+        retry_attempt: 1, pricing_snapshot: first.pricingSnapshot,
+      }],
+    }), due);
+    expect(retry).toEqual({ ...first, retryAttempt: 1 });
   });
 
   it("matches the retry cycle by scheduled_at even under a different timestamp serialization", async () => {
@@ -625,6 +658,7 @@ function renewalLine(
   sortOrder: number,
   sku: string,
   unitPriceMinor: number,
+  vatRateBps?: number,
 ) {
   return {
     variant_id: variantId,
@@ -634,7 +668,7 @@ function renewalLine(
       productSnapshot: {
         sku,
         productSlug: sku.toLowerCase(),
-        quoteLine: quoteLine({ sku, quantity: qty, unitPriceMinor }),
+        quoteLine: quoteLine({ sku, quantity: qty, unitPriceMinor, vatRateBps }),
       },
     },
   };

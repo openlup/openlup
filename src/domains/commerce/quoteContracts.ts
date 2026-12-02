@@ -1,6 +1,6 @@
 import { acquisitionCapabilitySchema, resolvedAcquisitionTermsSchema, shippingTermsSchema } from "@openlup/platform/pricing/browser";
 import type { ResolvedAcquisitionTerms } from "@openlup/platform/pricing/contracts";
-import { commerceOfferVersionSchema, commerceOfferEvidenceSchema } from "@openlup/platform/commerce";
+import { commerceOfferVersionSchema, commerceOfferEvidenceSchema, deriveOrderMoney } from "@openlup/platform/commerce";
 // Browser validation binding; the pricing server entry owns the portable counterpart.
 import { z } from "../../lib/validation/zod.js";
 import { catalogAllergenSlugSchema } from "../catalog/contracts.js";
@@ -181,16 +181,11 @@ export const commerceQuoteSchema = z
     context: quoteContextSchema.optional(),
     subtotalGross: commerceMoneySchema,
     discountTotalGross: commerceMoneySchema,
-    // Shipping/discount tax split uses one quote rate; mixed-tax allocation is out of scope.
     shippingGross: commerceMoneySchema.optional(),
     shippingDiscountGross: commerceMoneySchema.optional(),
     totalGross: commerceMoneySchema,
     netTotal: commerceMoneySchema,
     taxTotal: commerceMoneySchema,
-  })
-  .refine((quote) => quote.lines.every((line) => line.tax.vatRateBps === quote.lines[0]?.tax.vatRateBps), {
-    message: "mixed VAT rates are not supported by quote discount and shipping tax allocation",
-    path: ["lines"],
   })
   .refine(
     (quote) => {
@@ -208,12 +203,7 @@ export const commerceQuoteSchema = z
         .reduce((sum, discount) => sum + discount.amountOffMinor, 0);
       const shippingGross = quote.shippingGross?.amountMinor ?? 0;
       const shippingDiscount = quote.shippingDiscountGross?.amountMinor ?? 0;
-      const { netMinor: discountNet, vatMinor: discountVat } = splitIncludedVat(discountTotal, vatRateBps);
-      const { netMinor: shipNet, vatMinor: shipVat } = splitIncludedVat(shippingGross, vatRateBps);
-      const { netMinor: shipDiscNet, vatMinor: shipDiscVat } = splitIncludedVat(shippingDiscount, vatRateBps);
-
-      return (
-        singleTaxRate &&
+      const commonValid =
         quote.subtotalGross.amountMinor === subtotal &&
         discountTotal >= 0 &&
         discountTotal <= subtotal &&
@@ -223,10 +213,38 @@ export const commerceQuoteSchema = z
         shippingDiscount <= shippingGross &&
         shippingDiscountSum === shippingDiscount &&
         quote.totalGross.amountMinor === subtotal - discountTotal + shippingGross - shippingDiscount &&
-        quote.netTotal.amountMinor === lineNet - discountNet + shipNet - shipDiscNet &&
-        quote.taxTotal.amountMinor === lineVat - discountVat + shipVat - shipDiscVat &&
-        quote.netTotal.amountMinor + quote.taxTotal.amountMinor === quote.totalGross.amountMinor
-      );
+        quote.netTotal.amountMinor + quote.taxTotal.amountMinor === quote.totalGross.amountMinor;
+      if (!commonValid) return false;
+
+      if (singleTaxRate) {
+        const { netMinor: discountNet, vatMinor: discountVat } = splitIncludedVat(discountTotal, vatRateBps);
+        const { netMinor: shipNet, vatMinor: shipVat } = splitIncludedVat(shippingGross, vatRateBps);
+        const { netMinor: shipDiscNet, vatMinor: shipDiscVat } = splitIncludedVat(shippingDiscount, vatRateBps);
+        return quote.netTotal.amountMinor === lineNet - discountNet + shipNet - shipDiscNet &&
+          quote.taxTotal.amountMinor === lineVat - discountVat + shipVat - shipDiscVat;
+      }
+
+      if (discountTotal !== 0 || quote.discounts.some((discount) => discount.appliesTo === "line")) return false;
+      if (quote.lines.some((line) => line.tax.grossAmount.amountMinor !== line.lineSubtotalGross.amountMinor)) {
+        return false;
+      }
+      return deriveOrderMoney({
+        currency: quote.currency,
+        subtotal_cents: subtotal,
+        discount_cents: discountTotal,
+        shipping_cents: shippingGross,
+        shipping_discount_cents: shippingDiscount,
+        tax_cents: quote.taxTotal.amountMinor,
+        total_cents: quote.totalGross.amountMinor,
+      }, quote.lines.map((line) => ({
+        quantity: line.quantity,
+        unit_price_cents: line.unitPriceGross.amountMinor,
+        total_cents: line.lineSubtotalGross.amountMinor,
+        discount_allocated_cents: 0,
+        effective_total_cents: line.lineSubtotalGross.amountMinor,
+        effective_net_cents: line.tax.netAmount.amountMinor,
+        vat_rate_bps: line.tax.vatRateBps,
+      })), () => {}).reconciled;
     },
     {
       message: "quote totals must match quote lines, discounts and shipping",

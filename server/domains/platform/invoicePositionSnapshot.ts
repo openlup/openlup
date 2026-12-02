@@ -42,12 +42,12 @@ type ParsedDelivery = {
   vatRateBps: number;
 };
 
-export function sumCanonicalInvoicePositions(value: unknown): InvoicePositionTotals {
+export function sumCanonicalInvoicePositions(value: unknown, sourceKind?: string): InvoicePositionTotals {
   if (!Array.isArray(value) || value.length === 0) return invalidTotals();
   const orderItemIds = new Set<string>();
   const allocationOrdinals = new Set<number>();
   const items: ParsedItem[] = [];
-  let delivery: ParsedDelivery | null = null;
+  const delivery: ParsedDelivery[] = [];
 
   for (const entry of value) {
     if (!isRecord(entry)) return invalidTotals();
@@ -63,7 +63,7 @@ export function sumCanonicalInvoicePositions(value: unknown): InvoicePositionTot
     if (entry.unitNetMinor !== roundedUnit(entry.totalNetMinor, entry.quantity)) return invalidTotals();
 
     if (positionKind === "item") {
-      if (delivery !== null) return invalidTotals();
+      if (delivery.length > 0) return invalidTotals();
       if (typeof entry.orderItemId !== "string" || entry.orderItemId.trim() !== entry.orderItemId ||
         entry.orderItemId.length === 0 || orderItemIds.has(entry.orderItemId)) {
         return invalidTotals();
@@ -95,7 +95,7 @@ export function sumCanonicalInvoicePositions(value: unknown): InvoicePositionTot
         vatRateBps,
       });
     } else {
-      if (delivery !== null || entry.orderItemId !== null || entry.allocationOrdinal !== undefined ||
+      if (entry.orderItemId !== null || entry.allocationOrdinal !== undefined ||
         entry.quantity !== 1 || entry.totalGrossMinor <= 0 ||
         entry.unitGrossMinor !== entry.totalGrossMinor || entry.unitNetMinor !== entry.totalNetMinor ||
         !moneyInteger(entry.shippingGrossMinor) || !moneyInteger(entry.shippingDiscountMinor) ||
@@ -103,18 +103,17 @@ export function sumCanonicalInvoicePositions(value: unknown): InvoicePositionTot
         entry.shippingGrossMinor - entry.shippingDiscountMinor !== entry.totalGrossMinor) {
         return invalidTotals();
       }
-      delivery = {
+      delivery.push({
         totalGrossCents: entry.totalGrossMinor,
         totalNetCents: entry.totalNetMinor,
         shippingGrossCents: entry.shippingGrossMinor,
         shippingDiscountCents: entry.shippingDiscountMinor,
         vatRateBps,
-      };
+      });
     }
   }
 
   if (items.length === 0) return invalidTotals();
-  if (delivery && items.some((item) => item.vatRateBps !== delivery.vatRateBps)) return invalidTotals();
 
   const itemGrossCents = safeSum(items.map((item) => item.totalGrossCents));
   const itemNetCents = safeSum(items.map((item) => item.totalNetCents));
@@ -134,8 +133,22 @@ export function sumCanonicalInvoicePositions(value: unknown): InvoicePositionTot
     return invalidTotals();
   }
 
-  const deliveryGrossCents = delivery?.totalGrossCents ?? 0;
-  const deliveryNetCents = delivery?.totalNetCents ?? 0;
+  const deliveryGrossCents = safeSum(delivery.map((position) => position.totalGrossCents));
+  const deliveryNetCents = safeSum(delivery.map((position) => position.totalNetCents));
+  const shippingGrossCents = safeSum(delivery.map((position) => position.shippingGrossCents));
+  const shippingDiscountCents = safeSum(delivery.map((position) => position.shippingDiscountCents));
+  if (deliveryGrossCents === null || deliveryNetCents === null ||
+    shippingGrossCents === null || shippingDiscountCents === null) return invalidTotals();
+
+  const rates = [...new Set(items.map((item) => item.vatRateBps))].sort((a, b) => a - b);
+  if (sourceKind === "storefront" && rates.length > 1) {
+    if (!matchesDeliverySplit(items, rates, itemGrossCents! > 0, delivery, deliveryGrossCents, shippingDiscountCents)) {
+      return invalidTotals();
+    }
+  } else if (delivery.length > 1 || (delivery.length === 1 && rates.some((rate) => rate !== delivery[0].vatRateBps))) {
+    return invalidTotals();
+  }
+
   const grossCents = safeAdd(itemGrossCents!, deliveryGrossCents);
   const netCents = safeAdd(itemNetCents!, deliveryNetCents);
   if (grossCents === null || netCents === null) return invalidTotals();
@@ -150,10 +163,38 @@ export function sumCanonicalInvoicePositions(value: unknown): InvoicePositionTot
     itemDiscountAllocatedCents: itemDiscountAllocatedCents!,
     deliveryGrossCents,
     deliveryNetCents,
-    shippingGrossCents: delivery?.shippingGrossCents ?? 0,
-    shippingDiscountCents: delivery?.shippingDiscountCents ?? 0,
+    shippingGrossCents,
+    shippingDiscountCents,
     items,
   };
+}
+
+function matchesDeliverySplit(
+  items: ParsedItem[],
+  rates: number[],
+  useEffectiveGross: boolean,
+  delivery: ParsedDelivery[],
+  chargedGross: number,
+  discount: number,
+): boolean {
+  if (chargedGross === 0) return delivery.length === 0;
+  const weightsByRate = new Map<number, number>();
+  for (const item of items) {
+    const weight = useEffectiveGross ? item.totalGrossCents : item.catalogGrossCents;
+    weightsByRate.set(item.vatRateBps, (weightsByRate.get(item.vatRateBps) ?? 0) + weight);
+  }
+  const weights = rates.map((rate) => weightsByRate.get(rate)!);
+  if (weights.every((weight) => weight === 0)) return false;
+  const expected = allocateMinorByWeight(weights, chargedGross)
+    .map((gross, index) => ({ gross, rate: rates[index] }))
+    .filter(({ gross }) => gross > 0);
+  return expected.length === delivery.length && expected.every(({ gross, rate }, index) => {
+    const position = delivery[index];
+    return position.vatRateBps === rate &&
+      position.totalGrossCents === gross &&
+      position.totalNetCents === netFromGross(gross, rate) &&
+      position.shippingDiscountCents === (index === 0 ? discount : 0);
+  });
 }
 
 function invalidTotals(): InvoicePositionTotals {
@@ -218,14 +259,19 @@ function allocateDiscountedGrossTotals(lineTotals: number[], chargedTotal: numbe
   if (discount === 0) return lineTotals;
   if (linesTotal === 0) throw new Error("order_money_invoice_allocation_zero_spread");
 
-  const denominator = BigInt(linesTotal);
-  const discountExact = BigInt(discount);
-  const scaled = lineTotals.map((total) => {
-    const product = BigInt(total) * discountExact;
+  const allocations = allocateMinorByWeight(lineTotals, discount);
+  return lineTotals.map((total, index) => total - allocations[index]);
+}
+
+function allocateMinorByWeight(weights: number[], amount: number): number[] {
+  const denominator = weights.reduce((sum, weight) => sum + BigInt(weight), 0n);
+  const amountExact = BigInt(amount);
+  const scaled = weights.map((weight) => {
+    const product = BigInt(weight) * amountExact;
     return { base: product / denominator, remainder: product % denominator };
   });
   const allocations = scaled.map(({ base }) => Number(base));
-  let remainder = discount - allocations.reduce((sum, total) => sum + total, 0);
+  let remainder = amount - allocations.reduce((sum, total) => sum + total, 0);
   const order = scaled
     .map((value, index) => ({ index, fraction: value.remainder }))
     .sort((left, right) => left.fraction === right.fraction
@@ -236,5 +282,5 @@ function allocateDiscountedGrossTotals(lineTotals: number[], chargedTotal: numbe
     allocations[index] += 1;
     remainder -= 1;
   }
-  return lineTotals.map((total, index) => total - allocations[index]);
+  return allocations;
 }

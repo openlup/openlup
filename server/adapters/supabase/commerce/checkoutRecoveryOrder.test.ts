@@ -1,4 +1,16 @@
 import { describe, expect, it } from "vitest";
+import type { CatalogProduct } from "../../../../src/domains/catalog/types.js";
+import { CHECKOUT_CONTRACT_VERSION, checkoutResponseSchema } from "../../../../src/domains/commerce/checkoutContracts.js";
+import {
+  createOrderDraftRequestSchema, createOrderDraftResponseSchema, createQuoteResponseSchema,
+  publicCreateQuoteBatchResponseSchema, publicCreateQuoteResponseSchema,
+} from "../../../../src/domains/commerce/contracts.js";
+import { parseCommerceOrderDraftCreatedOutboxEvent } from "../../../../src/domains/commerce/outboxEventContracts.js";
+import { orderDraftSnapshotSchema } from "../../../../src/domains/commerce/orderDraftSnapshotContracts.js";
+import { readSettlementProfile } from "../../../../src/lib/currency/platformCurrency.js";
+import { createDbBackedCommerceQuotePort } from "../../../domains/commerce/dbBackedCommerceQuotePort.js";
+import { createDbBackedCommerceQuoteSnapshotVerifier } from "../../../domains/commerce/dbBackedCommerceQuoteSnapshotVerifier.js";
+import { createOrderDraftRpcArgs } from "../../../domains/commerce/orderDraftRpcPayload.js";
 import {
   createSupabaseCheckoutRecoveryOrderPort,
   type CheckoutRecoveryOrderSupabaseClient,
@@ -95,6 +107,103 @@ function intentRow(overrides: Row = {}): Row {
 }
 
 describe("supabase checkout-recovery order port (W4)", () => {
+  it("round-trips an opt-in mixed quote through public, draft, checkout, outbox and expired-order recovery", async () => {
+    const settlementProfile = readSettlementProfile({});
+    const taxProfile = settlementProfile.fiscalProfile;
+    const higherTaxProfile = { ...taxProfile, vatRateBps: 2300 };
+    const request = {
+      mode: "one_time" as const, promoCodes: [],
+      lines: [{ sku: "MIXED-A", quantity: 1 }, { sku: "MIXED-B", quantity: 1 }],
+    };
+    const product = {
+      slug: "mixed-vat", primarySku: { variantId: "variant-a" },
+      variants: [{ sku: "MIXED-A", variantId: "variant-a" }, { sku: "MIXED-B", variantId: "variant-b" }],
+    } as CatalogProduct;
+    const quotePort = createDbBackedCommerceQuotePort({
+      catalogReadPort: {
+        listProducts: async () => [product], getProductBySlug: async () => null, listAllergens: async () => [],
+      },
+      pricingResolverPort: {
+        resolvePrice: async (query) => ({
+          variantId: query.variantId, mode: query.mode, matchedMinQty: 1,
+          unitPriceMinor: 3000, amountKind: "gross", priceListId: "list-mixed",
+          priceEntryId: "price-mixed", resolvedAt: "2026-06-25T10:00:00.000Z",
+        }),
+      },
+      commerceSettingsPort: { getShippingFlatMinor: async () => 1490 },
+      settlementProfile,
+      supportedTaxProfiles: [taxProfile, higherTaxProfile],
+      resolveLineTaxProfile: (item) => item.skuCode === "MIXED-B" ? higherTaxProfile : taxProfile,
+      now: () => "2026-06-25T10:00:00.000Z",
+    });
+    const quoted = await quotePort.createQuote(request);
+    expect(quoted.quote.lines.map(({ tax }) => tax.vatRateBps)).toEqual([800, 2300]);
+    expect(quoted.quote.netTotal.amountMinor).toBe(6513);
+
+    await createDbBackedCommerceQuoteSnapshotVerifier(quotePort).verifyQuoteSnapshot(createQuoteResponseSchema.parse(quoted));
+    const quoteSnapshot = publicCreateQuoteResponseSchema.parse(JSON.parse(JSON.stringify(quoted)));
+    expect(publicCreateQuoteBatchResponseSchema.parse({
+      contractVersion: quoted.contractVersion, quotes: [quoteSnapshot.quote],
+    }).quotes).toEqual([quoteSnapshot.quote]);
+
+    const draftRequest = createOrderDraftRequestSchema.parse({ idempotencyKey: "mixed-vat-order-01", quoteSnapshot });
+    const args = createOrderDraftRpcArgs(draftRequest);
+    const tampered = structuredClone(args.p_order_draft_snapshot);
+    tampered.totals.netTotal.amountMinor += 1;
+    tampered.totals.taxTotal.amountMinor -= 1;
+    expect(orderDraftSnapshotSchema.safeParse(tampered).success).toBe(false);
+    const draft = createOrderDraftResponseSchema.parse({
+      contractVersion: quoted.contractVersion,
+      orderDraft: {
+        ...draftRequest, orderId: `order_${ORDER_ID}`, status: "draft", paymentStatus: "not_started", replayed: true,
+      },
+    });
+    expect(draft.orderDraft.quoteSnapshot).toEqual(quoteSnapshot);
+    expect(draft.orderDraft.replayed).toBe(true);
+
+    const checkout = { contractVersion: CHECKOUT_CONTRACT_VERSION, checkoutKind: "one_time", authoritativeQuote: quoteSnapshot };
+    expect(checkoutResponseSchema.parse({
+      ...checkout, status: "processing", orderId: ORDER_ID, orderRef: `order_${ORDER_ID}`,
+    }).authoritativeQuote).toEqual(quoteSnapshot);
+    expect(checkoutResponseSchema.parse({
+      ...checkout, status: "price_changed", priceChanged: true, expectedQuote: { totalGross: quoted.quote.totalGross },
+    }).authoritativeQuote).toEqual(quoteSnapshot);
+
+    const event = parseCommerceOrderDraftCreatedOutboxEvent({
+      id: INTENT_ID, created_at: "2026-06-25T10:00:00.000Z", available_at: "2026-06-25T10:00:00.000Z",
+      processed_at: null, aggregate_type: "commerce_order", aggregate_id: ORDER_ID,
+      event_type: "commerce.order_draft.created", idempotency_key: draftRequest.idempotencyKey,
+      status: "pending", attempts: 0, error: null, metadata: {},
+      payload: {
+        orderId: `order_${ORDER_ID}`, orderUuid: ORDER_ID, quoteSnapshot,
+        orderDraftSnapshot: args.p_order_draft_snapshot,
+      },
+    });
+    const recovery = createSupabaseCheckoutRecoveryOrderPort(fakeClient({
+      order: orderRow({
+        status: "expired", mode: "one_time", subscription_id: null,
+        subtotal_cents: 6000, shipping_cents: 1490, total_cents: 7490, tax_cents: 977,
+        metadata: { paymentStatus: "expired", source: "commerce.reservation_sweep.v0", quoteSnapshot: event.payload.quoteSnapshot },
+      }),
+      items: [
+        itemRow({ unit_price_cents: 3000, total_cents: 3000, effective_total_cents: 3000, effective_net_cents: 2778 }),
+        itemRow({ unit_price_cents: 3000, total_cents: 3000, effective_total_cents: 3000, effective_net_cents: 2439, vat_rate_bps: 2300 }),
+      ],
+    }));
+    await expect(recovery.getRecoveryOrder({ orderId: ORDER_ID })).resolves.toMatchObject({
+      quoteSnapshot, technicallyExpired: true, totalMinor: 7490,
+    });
+
+    const discounted = structuredClone(quoteSnapshot);
+    discounted.quote.discounts.push({
+      promotionId: "mixed-discount", label: "Discount", appliesTo: "order_total", amountOffMinor: 1, reasonCode: "promo:test",
+    });
+    discounted.quote.discountTotalGross.amountMinor = 1;
+    discounted.quote.totalGross.amountMinor -= 1;
+    discounted.quote.taxTotal.amountMinor -= 1;
+    expect(createOrderDraftRequestSchema.safeParse({ ...draftRequest, quoteSnapshot: discounted }).success).toBe(false);
+  });
+
   it("returns null when the order is missing", async () => {
     const port = createSupabaseCheckoutRecoveryOrderPort(fakeClient({ order: null }));
     expect(await port.getRecoveryOrder({ orderId: ORDER_ID })).toBeNull();
