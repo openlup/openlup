@@ -100,15 +100,20 @@ for (const mode of ['one_time', 'subscription'] as const) {
     expect(native.ok, `${mode} ${lineNames}: PostgreSQL quote ${native.code ?? ''}`).toBe(true);
     if (!fixture.ok || !native.ok) return;
     const fixtureQuote = (fixture.value as { quote: import('@openlup/platform/pricing').CommerceQuoteV2 }).quote;
+    const nativeQuote: OfferQuote = native.value;
     for (const { sku, quantity } of cart.lines) {
       const actual = fixtureQuote.lines.find(line => line.sku === sku);
-      const expected = (native.value as OfferQuote).lines.find(line => line.sku === sku);
+      const expected = nativeQuote.lines.find(line => line.sku === sku);
       expect(expected, `${mode} ${sku}: PostgreSQL line`).toBeDefined();
       expect(actual, `${mode} ${sku}: fixture amount differs from PostgreSQL`).toMatchObject({
         quantity, unitBasisMinor: expected!.unitMinor, lineTotalMinor: expected!.lineMinor,
       });
-      expect(fixtureQuote.currency, `${mode} ${sku}: currency`).toBe(native.value.currency);
     }
+    const deliveryMinor = fixtureQuote.deliveryBuckets.filter(bucket => bucket.kind === 'shipping')
+      .flatMap(bucket => bucket.parts).reduce((sum, part) => sum + part.lineTotalMinor, 0);
+    expect(deliveryMinor, `${mode}: delivery amount (shippingMinor)`).toBe(nativeQuote.shippingMinor);
+    expect({ amountMinor: fixtureQuote.payableMinor, currency: fixtureQuote.currency }, `${mode}: total (expectedTotal)`)
+      .toStrictEqual(native.value.expectedTotal);
   });
 }
 

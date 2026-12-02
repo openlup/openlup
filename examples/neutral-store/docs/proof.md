@@ -122,12 +122,17 @@ configuration that `owned/storefront-proof.json` names. It then runs
 `browser/storefront-runner.spec.ts` and any specs under `owned/browser/`.
 Without the file, the proof uses the shipped values.
 
-The full proof also compares fixture and PostgreSQL quote amounts for each
-line in the one-time and subscription selection entries. Both tiers quote the
-same cart before buyer-specific promotions. A mismatch names the purchase
-mode and SKU. The runner skips both comparisons with a `needs_provider`
-reason for tax-exclusive configurations because fixture startup requires
-inclusive pricing.
+The full proof compares fixture and PostgreSQL line amounts, delivery amounts,
+and totals with currency for the one-time and subscription selection entries.
+Both hosts quote the same cart before buyer-specific promotions. A mismatch
+names the purchase mode and the affected SKU or field. The runner skips both
+comparisons with a `needs_provider` reason for tax-exclusive configurations
+because fixture startup requires inclusive pricing.
+
+Fixture previews omit buyer-specific promotions. For example, when a buyer
+enters an email and qualifies for a first-subscription discount, the fixture
+subscription total can be higher than the database-backed store's total for
+that buyer.
 
 To run the proof without Docker, provision a fresh PostgreSQL 16 cluster
 dedicated to this proof, with an empty database owned by the bootstrap login.
