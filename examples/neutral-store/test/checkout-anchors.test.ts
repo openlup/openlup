@@ -25,6 +25,11 @@ test('the checkout field map names every storefront field anchor exactly once', 
     assert.ok(page.includes(`{ name: '${name}', anchor: checkoutFieldAnchors.${name},`), `${name} control carries its anchor`);
 });
 
+test('the account region control carries the shared address region anchor', () => {
+  const page = readFileSync(join(root, 'client/pages/account.ts'), 'utf8');
+  assert.ok(page.includes("{ name: 'subdivisionCode', anchor: storefrontAnchor.field.address_region,"));
+});
+
 // K3: the payment-status page names a state only for the attempt states it can show.
 test('the payment-status page maps attempt states to storefront state anchors', () => {
   assert.equal(paymentAttemptAnchor('refused'), storefrontAnchor.state.declined);

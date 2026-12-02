@@ -39,6 +39,7 @@ export const checkoutFieldAnchors = {
   line1: storefrontAnchor.field.address_line1,
   line2: storefrontAnchor.field.address_line2,
   city: storefrontAnchor.field.city,
+  subdivisionCode: storefrontAnchor.field.address_region,
   postalCode: storefrontAnchor.field.postal_code,
   termsAccepted: storefrontAnchor.field.terms_accepted,
 } as const satisfies Record<string, keyof typeof storefrontAnchor.field>;
@@ -936,7 +937,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
         { name: 'line2', anchor: checkoutFieldAnchors.line2, maxLength: context.config.purchase.inputLimits.text, label: 'address2', required: false },
         { name: 'city', anchor: checkoutFieldAnchors.city, maxLength: context.config.purchase.inputLimits.text, label: 'city', value: context.t('demoCity') },
         ...(context.config.market.country === 'US' || context.config.purchase.taxBasis === 'tax_exclusive'
-          ? [{ name: 'subdivisionCode', label: { label: context.locale === 'pl' ? 'Stan / region' : 'State' },
+          ? [{ name: 'subdivisionCode', anchor: checkoutFieldAnchors.subdivisionCode, label: { label: context.locale === 'pl' ? 'Stan / region' : 'State' },
               maxLength: 16, pattern: '^[A-Z0-9-]{1,16}$',
               value: context.config.purchase.taxExclusive?.registeredSubdivisions[0] ?? 'NY',
               required: context.config.market.country === 'US' }]

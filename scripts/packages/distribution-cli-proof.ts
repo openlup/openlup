@@ -269,14 +269,14 @@ function reconcileManagedCustomization(
   return { path, bytes };
 }
 
-export const starterDisplayFiles = ["host/paid-mail.ts", "client/pages/account.ts", "browser/acquisition.spec.ts"] as const;
+export const starterDisplayFiles = ["host/paid-mail.ts", "client/pages/account.ts", "client/pages/checkout.ts", "browser/acquisition.spec.ts"] as const;
 
 export function reconcileDisplayCustomization(
   app: string, predecessor: string, applyRefused: () => Parameters<typeof assertUpgradeConflict>[0],
   path: typeof starterDisplayFiles[number],
 ) {
   return reconcileManagedCustomization(app, predecessor, applyRefused, path,
-    `owned/upgrade-notes/${path.split("/").at(-1)}`, "\n// Adopter display customization.\n");
+    `owned/upgrade-notes/display-${path.split("/").at(-1)}`, "\n// Adopter display customization.\n");
 }
 
 export const starterCheckoutFiles = [

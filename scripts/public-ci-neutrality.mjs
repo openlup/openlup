@@ -80,7 +80,8 @@ const adapterReportFiles = new Set([
 ]);
 const adapterReportToken = new RegExp(`(?<![\\w.-])communications-(?:${adapterNames.join("|")})\\.api\\.md(?![\\w./-])`, "g");
 // Assembled release notes and the machine-derived release index may carry the same adapter identifiers as their inputs.
-const releaseAdapterTokenCarrier = /^packages\/(?:core\/(?:CHANGELOG\.md|docs\/guide\/upgrade\/v[0-9-]+\.md|meta\/release-index\.json)|platform\/CHANGELOG\.md)$/;
+// The release bump moves older changelog sections verbatim into CHANGELOG-HISTORY.md, so the history keeps the same admission.
+const releaseAdapterTokenCarrier = /^packages\/(?:core\/(?:CHANGELOG(?:-HISTORY)?\.md|docs\/guide\/upgrade\/v[0-9-]+\.md|meta\/release-index\.json)|platform\/CHANGELOG(?:-HISTORY)?\.md)$/;
 function adapterCarrierTokens(path, contents, subpathFiles, subpath, report) {
   const releaseNotes = releaseAdapterTokenCarrier.test(path);
   if (!releaseNotes && !subpathFiles.has(path) && !/^packages\/platform\/changes\/[^/]+\.md$/.test(path)) return undefined;
