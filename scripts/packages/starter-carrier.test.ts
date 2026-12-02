@@ -769,6 +769,53 @@ describe("refresh-prepared", () => {
     expect(usage.stderr).toContain("Stacked branches pass --base <commit>");
   });
 
+  it("A1/B2: refuses assume-unchanged or skip-worktree on extraction inputs and the snapshot", () => {
+    const { tree, base } = preparedTree();
+    const source = readFileSync(join(tree, managedPage), "utf8");
+    for (const flag of ["assume-unchanged", "skip-worktree"]) {
+      for (const path of [managedPage, preparedPath]) {
+        git(tree, "update-index", `--${flag}`, "--", path);
+        if (path === managedPage) put(tree, path, `${source}// hidden unstaged edit\n`);
+        expect(git(tree, "status", "--porcelain")).toBe("");
+        const before = fileState(tree), index = indexBytes(tree);
+        const result = run(["refresh-prepared", "--base", base], tree);
+        expect(result.status, `${flag} on ${path}: ${result.stderr}`).toBe(1);
+        expect(result.stderr).toContain("starter_carrier_refresh_refused");
+        expect(result.stderr).toContain(path);
+        expect(fileState(tree)).toEqual(before);
+        expect(indexBytes(tree)).toEqual(index);
+        if (path === managedPage) put(tree, path, source);
+        git(tree, "update-index", `--no-${flag}`, "--", path);
+      }
+    }
+  });
+
+  it("A2: verifies and refreshes the original HEAD despite a replacement ref", () => {
+    const fixture = preparedTree(), { tree, base, path } = fixture;
+    const expected = treeSnapshot(fixture, { candidate: true });
+    git(tree, "replace", "HEAD", base);
+
+    const verified = run(["verify-committed", "--if-prepared", "--base", base], tree);
+    expect.soft(verified.status, verified.stdout).toBe(1);
+    expect.soft(verified.stderr).toContain("differs at lib/a.ts");
+    const refreshed = run(["refresh-prepared", "--base", base], tree);
+    expect(refreshed.status, refreshed.stderr).toBe(0);
+    expect(refreshed.stdout).toContain("refreshed");
+    expect(readFileSync(path, "utf8")).toBe(expected);
+  });
+
+  it("B1: isolates the extractor from a caller index pointing at the checkout", () => {
+    const fixture = preparedTree(), { tree, base, path } = fixture;
+    const expected = treeSnapshot(fixture, { candidate: true });
+    const indexPath = git(tree, "rev-parse", "--path-format=absolute", "--git-path", "index");
+    const before = sha256(readFileSync(indexPath));
+
+    const result = run(["refresh-prepared", "--base", base], tree, { GIT_INDEX_FILE: indexPath });
+    expect(sha256(readFileSync(indexPath))).toBe(before);
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(path, "utf8")).toBe(expected);
+  });
+
   type Fixture = ReturnType<typeof preparedTree>;
   const pairPath = `${dirname(preparedPath)}/manifest.json`;
   const cases: Array<[string, string, (fixture: Fixture) => void, useLocalBase?: true]> = [

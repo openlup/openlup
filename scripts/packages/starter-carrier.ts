@@ -279,13 +279,23 @@ export function snapshotBytesDifference(committed: Uint8Array, generated: string
   return firstSnapshotDifference(text, generated) ?? "encoding";
 }
 
-const git = (cwd: string, args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 }).trim();
+/** Git must discover the repository from the child's working directory. */
+function isolatedCarrierEnv(): NodeJS.ProcessEnv {
+  const env = isolatedConsumerEnv();
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE"]) delete env[name];
+  return env;
+}
+
+const git = (cwd: string, args: string[]) => execFileSync("git", ["--no-replace-objects", ...args], {
+  cwd, env: isolatedCarrierEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024,
+}).trim();
 
 /** Archives one revision with line-ending conversion pinned off, so the bytes do not depend on local Git settings. */
 function archiveRevision(repository: string, revision: string, destination: string): void {
   mkdirSync(destination, { recursive: true });
   const archive = `${destination}.tar`;
-  execFileSync("git", ["-c", "core.autocrlf=false", "archive", "--format=tar", "-o", archive, revision], { cwd: repository, stdio: "pipe" });
+  git(repository, ["-c", "core.autocrlf=false", "archive", "--format=tar", "-o", archive, revision]);
   execFileSync("tar", ["-xf", archive, "-C", destination], { stdio: "pipe" });
   rmSync(archive, { force: true });
 }
@@ -302,7 +312,7 @@ function extract(work: string, archive: string, mode: "released" | "candidate", 
   try {
     execFileSync(process.execPath, [join(archive, "examples/neutral-store/extract.mjs"), target, "--source", join(archive, "examples/neutral-store"),
       "--mode", mode, "--set-version", version, "--source-revision", revision, "--manifest", resolve(manifest), "--lockfile", resolve(lockfile)],
-    { cwd: work, env: isolatedConsumerEnv(), stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 });
+    { cwd: work, env: isolatedCarrierEnv(), stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 });
   } catch (error) {
     const detail = String((error as { stderr?: unknown }).stderr ?? error).trim().split("\n").filter(Boolean).slice(-3).join(" | ");
     refuse("starter_snapshot_extraction_failed", detail, `the tree's own extract.mjs refused the ${mode} inputs`,
@@ -482,9 +492,16 @@ function validateRefreshCheckout(root: string, tag: string, entry: TreeEntry, co
     if (lstatSync(join(dirname(file), member), { throwIfNoEntry: false }))
       invalid(member, "a released pair member exists in the checkout", "restore the committed carrier directory");
   }
-  const staged = documentationGit(root, ["ls-files", "--stage", "--", path]).toString("utf8").trimEnd();
-  if (staged !== `${entry.mode} ${entry.oid} 0\t${path}` || !readFileSync(file).equals(committed))
+  // With ls-files -v, lowercase marks assume-unchanged and S marks skip-worktree.
+  const hiddenIndexTag = /^[a-zS] /u;
+  const refuseHidden = (path: string) => invalid(path, "an index flag can hide pending edits", "clear assume-unchanged or skip-worktree and retry");
+  const staged = documentationGit(root, ["ls-files", "-v", "--stage", "-z", "--", path]).toString("utf8");
+  if (hiddenIndexTag.test(staged)) refuseHidden(path);
+  if (staged !== `H ${entry.mode} ${entry.oid} 0\t${path}\0` || !readFileSync(file).equals(committed))
     invalid(path, "the snapshot has pending edits", "restore or commit the pending edits and retry");
+  const hiddenInput = documentationGit(root, ["ls-files", "-v", "-z", "--", ...EXTRACTION_INPUTS])
+    .toString("utf8").split("\0").find((row) => hiddenIndexTag.test(row));
+  if (hiddenInput) refuseHidden(hiddenInput.slice(2));
   const changes = documentationGit(root, ["status", "--porcelain=v1", "--no-renames", "--untracked-files=all", "-z", "--", ...EXTRACTION_INPUTS]);
   if (changes.length !== 0)
     invalid(changes.toString("utf8").split("\0")[0]!, "the renderer reads committed inputs", "commit the pending edits and retry");
