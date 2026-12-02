@@ -7,7 +7,7 @@ import type {
   VerifiedMethodEvidence, VerifiedPaymentEvidence,
 } from "../contracts/index.js";
 import { brandTransientSecret } from "../transientSecret.js";
-import { createStripeSandboxPaymentExecutionAdapter, type StripeSandboxClient } from "./stripeSandboxPaymentExecutionAdapter.js";
+import { createStripeSandboxPaymentExecutionAdapter, type StripeIntentLike, type StripeSandboxClient } from "./stripeSandboxPaymentExecutionAdapter.js";
 import { createStripePaymentReconciliationProvider, readStripeIntentStatus, type StripePaymentIntentReader } from "./stripePaymentReconciliationProvider.js";
 import { noIssuerWasAsked } from "./stripeIntentConfirmationEvidence.js";
 import { normalizeStripeWebhookEvent } from "./stripeWebhookNormalizer.js";
@@ -153,7 +153,8 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
       }
       const rawStatus = readStripeIntentStatus(intent, input.identity.providerPaymentRef, input.purpose);
       const activeClientAction = input.purpose === "active_checkout"
-        && (noIssuerWasAsked(intent) || intent.status === "requires_action" || intent.status === "requires_confirmation");
+        && (noIssuerWasAsked(intent) || declinedAwaitingAnotherMethod(intent)
+          || intent.status === "requires_action" || intent.status === "requires_confirmation");
       const status = activeClientAction && (intent.status === "requires_action" || intent.status === "requires_confirmation")
         ? { ...rawStatus, status: "pending" as const }
         : rawStatus;
@@ -242,7 +243,18 @@ function readback(base: Pick<PaymentReadbackEnvelope, "identity" | "expectedMone
     providerOccurredAt: status.occurredAt,
     ...(status.capturedAmountBasis ? { capturedAmountBasis: status.capturedAmountBasis } : {}),
     ...(status.status === "succeeded" && typeof ownAccountRef === "string" && ownAccountRef.trim() ? { providerAccountRef: ownAccountRef } : {}),
-    ...(status.status === "pending" && handoff ? { handoff } : {}) };
+    ...((status.status === "pending" || status.status === "failed") && handoff ? { handoff } : {}) };
+}
+
+/**
+ * An intent the issuer declined that still takes another payment method. The provider returns a
+ * declined intent to `requires_payment_method`, keeps the refusal in `last_payment_error`, and has
+ * received nothing. The buyer still in that checkout may pay it with another method, so the
+ * `active_checkout` readback reports the decline and also hands the same intent back; it never opens
+ * a second one. A cancelled, processing, capturable or paid intent is never in this state.
+ */
+function declinedAwaitingAnotherMethod(intent: StripeIntentLike): boolean {
+  return intent.status === "requires_payment_method" && Boolean(intent.last_payment_error) && !intent.amount_received;
 }
 
 /** Preserve donor money classifications in the neutral evidence union. */

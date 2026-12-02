@@ -175,7 +175,9 @@ function matchesOrderPostingSnapshot(order: OrderTaxRow, persisted: PersistedTax
   const orderTotalMinor = Number(order.total_amount_minor);
   if (persisted.currency !== order.currency_code || persisted.payableMinor !== orderTotalMinor) return false;
   const positions = persisted.shipping ? [...persisted.lines, persisted.shipping] : persisted.lines;
-  if (positions.reduce((sum, position) => sum + position.netMinor + position.taxMinor, 0) !== persisted.payableMinor) return false;
+  // Only a reportable snapshot is posted position by position; a non-reportable one may carry payable fees outside its positions.
+  if (persisted.reportable
+    && positions.reduce((sum, position) => sum + position.netMinor + position.taxMinor, 0) !== persisted.payableMinor) return false;
   const cycleSnapshot = isRecord(order.metadata) && isRecord(order.metadata.cycleSnapshot) ? order.metadata.cycleSnapshot : null;
   const pricingSnapshot = cycleSnapshot && isRecord(cycleSnapshot.pricingSnapshot) ? cycleSnapshot.pricingSnapshot : null;
   const cycleDigest = typeof pricingSnapshot?.taxEvidenceDigest === 'string' && pricingSnapshot.taxEvidenceDigest.length > 0

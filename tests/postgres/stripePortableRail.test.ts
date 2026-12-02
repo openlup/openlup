@@ -14,6 +14,7 @@ import { createPostgresDestinationPort } from "@openlup/platform/commerce/server
 import { lifecycleInstallation, call, type LifecycleInstallation } from "./subscriptionLifecycleClosureFixture.js";
 import { postgresSetupTimeoutMs, postgresTeardownTimeoutMs } from "../helpers/postgresContainer.js";
 import { renewal as renewalFixture } from "./subscriptionNativeFixture.js";
+import { readActiveCardHandoff } from "../../examples/neutral-store/host/purchase-composition.ts";
 
 type ProviderIntent = Awaited<ReturnType<StripePaymentAdapterConfig["client"]["retrievePaymentIntent"]>>;
 const AT = "2026-09-01T12:00:00.000Z", firstDue = "2026-09-29T12:01:00.000Z", secondDue = "2026-10-27T12:01:00.000Z";
@@ -880,4 +881,122 @@ it("verifies signed webhooks through the adapter verify port and recovers active
   expect((await env.owner.query("SELECT status FROM public.commerce_orders WHERE id=$1", [order])).rows)
     .toEqual([{ status: "paid" }]);
   fake.assertDrained();
+});
+
+describe("a declined card checkout keeps its one provider attempt", () => {
+  const readsSoFar = () => fake.calls.filter(entry => entry.call === "read").length;
+  const attemptsOf = async (intent: string) => (await env.owner.query(
+    "SELECT count(*)::int n FROM public.payment_provider_attempts WHERE settlement_intent_id=$1", [intent])).rows[0].n;
+  async function pendingOrder(subscription: boolean) {
+    if (!subscription) {
+      const order = randomUUID();
+      await env.owner.query(`WITH made AS (
+        INSERT INTO public.commerce_orders(id,client_id,status,currency_code,total_amount_minor)
+        VALUES($1,$2,'pending_payment','XXX',200) RETURNING id)
+        INSERT INTO public.commerce_order_items(order_id,sku_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor)
+        SELECT id,$3,1,2,100,200 FROM made`, [order, clientId, sku]);
+      return order;
+    }
+    const quote = { context: { mode: "subscription", cadenceDays: 28 }, lines: [{ sku, quantity: 2,
+      unitPriceGross: { amountMinor: 100, currency: "XXX" }, lineSubtotalGross: { amountMinor: 200, currency: "XXX" } }], totalGross: { amountMinor: 200, currency: "XXX" } };
+    const draft = { contractVersion: "commerce.v0", source: "commerce.order_draft.bff.v0", status: "draft", paymentStatus: "not_started",
+      currency: "XXX", context: quote.context, lines: quote.lines, totals: { totalGross: quote.totalGross } };
+    const made = await call(env.runtime, "commerce_create_order_draft_with_outbox", [`declined-purchase:${randomUUID()}`, { quote }, draft, clientId]);
+    const order = String(made.orderDraft.orderId).replace(/^order_/, "");
+    await createPostgresDestinationPort(env.runtime).registerOrder({ idempotencyKey: `declined-destination:${order}`, orderId: order,
+      address: { recipientName: "Synthetic recipient", line1: "Synthetic street 1", city: "Example", postalCode: "00000", country: "ZZ" }, now: AT });
+    await call(env.runtime, "subscription_declare_provisional_activation", [`declined-declare:${order}`, order, 28, AT]);
+    return order;
+  }
+  /** One card attempt opened by checkout, then declined by the issuer through a signed webhook. */
+  async function declinedCheckout(subscription = false) {
+    const order = await pendingOrder(subscription);
+    const intent = (await rail.control.createIntent({ idempotencyKey: `declined-intent:${order}`, targetKind: "one_time_order", orderId: order,
+      amountMinor: 200, currency: "XXX", channelKey: rail.provider, metadata: {}, at: time })).id;
+    const providerRef = `pi_declined_${randomUUID()}`;
+    fake.enqueue("create", { kind: "success", value: { id: providerRef, status: "requires_payment_method", amount: 200, currency: "xxx",
+      client_secret: `secret_${providerRef}` } });
+    const { attempt } = await rail.execute({ attemptRef: `declined-attempt:${order}`, intentRef: intent, fingerprint: "e".repeat(64),
+      providerIdempotencyKey: `declined-provider:${order}`, money: { amountMinor: 200, currency: "XXX" }, mode: "test", purpose: "initial",
+      orderMode: subscription ? "subscription_cycle" : "one_time", orderRef: order, clientId,
+      ...(subscription ? { customerRef: "cus_primary", saveForFutureUse: true } : {}) });
+    expect(await rail.ingress.receive(signed("payment_intent.payment_failed", { id: providerRef, status: "requires_payment_method",
+      amount: 200, currency: "xxx", latest_charge: `ch_${providerRef}`, metadata: { paymentIntentId: intent },
+      last_payment_error: { code: "card_declined", decline_code: "insufficient_funds" } }))).toMatchObject({ status: 200 });
+    expect(await rail.readAttempt(intent)).toMatchObject({ intentStatus: "failed",
+      paymentAttempt: { id: attempt.paymentAttemptId, status: "failed", providerAttemptId: providerRef } });
+    expect((await env.owner.query("SELECT status, metadata->>'paymentStatus' AS payment FROM public.commerce_orders WHERE id=$1", [order])).rows)
+      .toEqual([{ status: "pending_payment", payment: "declined" }]);
+    return { order, intent, providerRef, attemptId: attempt.paymentAttemptId };
+  }
+  /** The provider's view of a declined intent: it takes another card and has received nothing. */
+  const providerSaysDeclined = (providerRef: string) => fake.enqueue("read", { kind: "success", value: {
+    id: providerRef, status: "requires_payment_method", amount: 200, currency: "xxx", client_secret: `secret_${providerRef}`,
+    latest_charge: `ch_${providerRef}`, last_payment_error: { code: "card_declined", decline_code: "insufficient_funds" } } });
+  const handoffFor = (order: string, caller = clientId) => readActiveCardHandoff(env.runtime, rail, order, caller, 200, "XXX", undefined, rail.provider);
+
+  it("hands the declined intent back to its own pending order on every reload, then applies that intent's later success", async () => {
+    const declined = await declinedCheckout();
+    const dispatched = requests.length;
+    for (let reload = 0; reload < 2; reload++) {
+      providerSaysDeclined(declined.providerRef);
+      expect(await handoffFor(declined.order)).toEqual({ kind: "client-confirmed",
+        clientSecret: `secret_${declined.providerRef}`, attemptRef: declined.attemptId });
+    }
+    expect(requests).toHaveLength(dispatched);
+    expect(await attemptsOf(declined.intent)).toBe(1);
+
+    // The buyer pays the same intent with another card: its success applies and the order is paid.
+    expect(await rail.ingress.receive(signed("payment_intent.succeeded", { id: declined.providerRef, status: "succeeded", amount: 200,
+      amount_received: 200, currency: "xxx", metadata: { paymentIntentId: declined.intent } }))).toMatchObject({ status: 200 });
+    expect((await env.owner.query(`SELECT o.status AS "order", i.status AS settlement FROM public.commerce_orders o
+      JOIN public.commerce_settlement_intents i ON i.order_id=o.id WHERE o.id=$1`, [declined.order])).rows)
+      .toEqual([{ order: "paid", settlement: "settled" }]);
+    expect(await rail.readAttempt(declined.intent)).toMatchObject({ intentStatus: "succeeded", settlementStatus: "settled",
+      captureReviewRequired: false, paymentAttempt: { id: declined.attemptId, status: "succeeded" } });
+    expect(await attemptsOf(declined.intent)).toBe(1);
+    expect(requests).toHaveLength(dispatched);
+
+    const reads = readsSoFar();
+    providerSaysDeclined(declined.providerRef);
+    expect(await handoffFor(declined.order)).toBeUndefined();
+    expect(readsSoFar()).toBe(reads);
+    await fake.invoke("read");
+  });
+
+  it.each([
+    { name: "a cancelled order", subscription: false, close: (order: string) =>
+      call(env.runtime, "oms_cancel_unpaid_order_owned", [`declined-cancel:${order}`, order, "buyer_cancelled", null, {}, time]) },
+    { name: "an order expired by its payment result", subscription: false, close: (order: string, intent: string) =>
+      rail.control.applyPaymentResult({ idempotencyKey: `declined-expire:${order}`, paymentIntentId: intent, paymentEventId: null,
+        resultStatus: "expired", occurredAt: time, failureReason: "checkout_expired" }) },
+    { name: "a pending order whose payment expired", subscription: false, close: (order: string) =>
+      env.owner.query("UPDATE public.commerce_orders SET metadata=metadata||'{\"paymentStatus\":\"expired\"}'::jsonb WHERE id=$1", [order]) },
+    { name: "a subscription order whose activation was compensated", subscription: true, close: (order: string) =>
+      env.owner.query("SELECT public.commerce_compensate_abandoned_checkout($1,$2,'subscription_activation_failed',now())",
+        [`declined-compensate:${order}`, order]) },
+    { name: "another client's order", subscription: false, caller: randomUUID(), close: async () => undefined },
+  ])("refuses the declined intent's handoff for $name", async ({ subscription, close, caller }) => {
+    const declined = await declinedCheckout(subscription);
+    await close(declined.order, declined.intent);
+    const reads = readsSoFar(), dispatched = requests.length;
+    providerSaysDeclined(declined.providerRef);
+    expect(await handoffFor(declined.order, caller)).toBeUndefined();
+    expect(readsSoFar()).toBe(reads);
+    expect(requests).toHaveLength(dispatched);
+    expect(await attemptsOf(declined.intent)).toBe(1);
+    await fake.invoke("read");
+  });
+
+  it("refuses a cancelled subscription checkout, whose settlement is cancelled", async () => {
+    const cancelled = await declinedCheckout(true);
+    await call(env.runtime, "oms_cancel_unpaid_order_owned", [`declined-cancel:${cancelled.order}`, cancelled.order, "buyer_cancelled", null, {}, time]);
+    expect(await rail.readAttempt(cancelled.intent)).toMatchObject({ settlementStatus: "cancelled", intentStatus: "cancelled" });
+    const reads = readsSoFar();
+    providerSaysDeclined(cancelled.providerRef);
+    expect(await handoffFor(cancelled.order)).toBeUndefined();
+    expect(readsSoFar()).toBe(reads);
+    await fake.invoke("read");
+    fake.assertDrained();
+  });
 });

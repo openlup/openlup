@@ -836,4 +836,29 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
     assert.equal(unboundBridge.stats().commits, 0, label);
     assert.equal(txRows.get(unboundOrderId)?.status, 'pending', label);
   }
+
+  // A non-reportable snapshot whose payable carries a fee outside its positions is still skipped, not refused.
+  const feeOrderId = randomUUID();
+  const feeSnapshot = { ...postingSnapshot, reportable: false, payableMinor: postingSnapshot.payableMinor + 150 };
+  const feeDb = {
+    async query(sql: string, values?: unknown[]) {
+      if (sql.includes('FROM public.commerce_orders')) {
+        return { rows: [{
+          id: feeOrderId, status: 'paid', currency_code: 'USD', total_amount_minor: feeSnapshot.payableMinor,
+          tax_calculation_id: taxCalcUuid, subscription_cycle_id: null,
+          metadata: { quoteSnapshot: { quote: {
+            taxTotal: taxTotalOf(postingSnapshot),
+            context: { mode: 'one_time', taxCalculationId: taxCalcUuid, taxEvidenceDigest: storeSealDigest, taxPostingSnapshot: feeSnapshot },
+          } } },
+        }] };
+      }
+      return mockDb.query(sql, values);
+    },
+  };
+  await recordPendingTaxTransaction(feeDb, feeOrderId, taxCalcUuid);
+  const feeBridge = createUsTaxLifecycleBridge({ config, ratesBps: { NY: 888, CA: 725 }, now: () => fixedNow });
+  const feeProcessor = createTaxTransactionWebhookProcessor({ db: feeDb, taxLifecycle: feeBridge, includeSubscriptions: true, now: () => fixedNow });
+  const feeResult = await feeProcessor.onPaymentSucceeded({ orderId: feeOrderId, captureEvidenceRef: 'capture:fee', occurredAt: fixedNow.toISOString() });
+  assert.equal(feeResult.action, 'skipped_non_reportable');
+  assert.equal(feeBridge.stats().commits, 0);
 });
