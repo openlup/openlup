@@ -79,11 +79,9 @@ Integration review distinguishes clean Git merges (`git`), closed registry union
 (`resolution`). Only an exact merge of the reviewed head and a main ancestor can
 use `derived`. Trusted generators must reproduce committed bytes; measured
 installation pins may change only `current`, preserving all historical bytes.
-SQL, size caps and every other resolution retain review. Run `npm run landing:merge`
-from a clean committed checkout to merge the fetched `origin/main`, refresh the
-carriers through their owners and local PostgreSQL, and make a DCO merge commit.
-It leaves authored conflicts for resolution and never pushes. Run
-`npm run inventory:refresh` to measure the five current installation profiles;
+SQL, size caps and every other resolution retain review. Follow the
+[landing merge rule](docs/platform/contributing/delivery.md#when-to-run-the-landing-helper).
+Run `npm run inventory:refresh` to measure the five current installation profiles;
 it rewrites only `current` in the shared inventory data file.
 
 Keep changes small, test the affected public contract, and make failures actionable. An adapter must demonstrate its declared capabilities and refusal behaviour without relying on live provider access.

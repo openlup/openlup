@@ -1153,7 +1153,8 @@ describe('migration merge-queue serialization', () => {
       head: receipt.head,
       blockingPrs: [77],
       reason: 'another migration PR is already active in the merge queue',
-      remediation: expect.stringMatching(/#77[\s\S]*npm run landing:merge -- --re-slot/u),
+      remediation: 'Wait for blocking migration PR(s) #77 to leave the merge queue, then re-run the arm check on the same head. '
+        + 'Run `npm run landing:merge -- --re-slot` only if landing preflight reports that the migration slot is no longer later than `origin/main`.',
     });
     expect(f.enqueue).not.toHaveBeenCalled();
   });

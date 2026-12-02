@@ -459,7 +459,8 @@ export async function enqueueAfterChecks({ event, env, api, enqueue, cwd = proce
         head: source.head_sha,
         blockingPrs,
         reason: 'another migration PR is already active in the merge queue',
-        remediation: `Wait for blocking migration PR(s) ${blockingList} to leave the merge queue, then run \`npm run landing:merge -- --re-slot\` and re-arm or re-run Queue Handoff.`,
+        remediation: `Wait for blocking migration PR(s) ${blockingList} to leave the merge queue, then re-run the arm check on the same head. `
+          + 'Run `npm run landing:merge -- --re-slot` only if landing preflight reports that the migration slot is no longer later than `origin/main`.',
       };
     }
   }
