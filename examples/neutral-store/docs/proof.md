@@ -45,6 +45,11 @@ price-change script adds one minor unit to shipping after the first submit so
 the buyer can review a different total. Use the PostgreSQL proof to verify
 prices, tax and durable purchase behavior.
 
+To preview a different client build, run
+`npm start -- --data-mode fixture --static-root <directory>`. The directory
+must contain `index.html`. Use a directory that contains only the files you
+intend to serve. The host refuses requests for paths outside the build.
+
 - Open `GET /api/fixtures/state/<state-id>` for a state listed in
   `storefrontFixtureStates`. A cart address uses the proof file's selection
   entry. An existing order opens through the same token URL as the checkout
@@ -60,12 +65,15 @@ prices, tax and durable purchase behavior.
   The host keeps up to 256 sessions and discards the oldest when full.
 
 The host sets `X-OpenLup-Data-Mode: fixture` and `X-Robots-Tag: noindex, nofollow`
-on its HTTP responses. The HTML marks the banner with
-`data-openlup-fixture-banner`. The `application.status` action reports
+on its HTTP responses. The host inserts the banner with
+`data-openlup-fixture-banner` immediately after the opening `<body>` tag.
+If the file omits that tag, the host returns HTTP 500 with
+`starter_fixture_banner_unplaceable`. Include an explicit body tag in every
+HTML file you serve in fixture mode. The `application.status` action reports
 `dataMode` as `fixture`, `preview` or `database`. The ordinary preview's
 offer estimate leaves the authoritative `offer.validate` binding unbound.
 
-Fixture mode refuses `--database-url`, `--quote-acceptance-key-file` and
+Fixture mode refuses `--database-url`, `--database-url-file`, `--quote-acceptance-key-file` and
 `--catalogue-publication-password-file` with
 `starter_fixture_credentials_forbidden`. Add any future credential option to
 that refusal. The host listens on loopback by default. To deliberately expose

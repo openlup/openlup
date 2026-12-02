@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/platform/pricing';
@@ -192,6 +195,103 @@ test('selection refusals are named and ordinary preview leaves the native quote 
   assert.equal(response.headers.has('x-openlup-data-mode'), false);
 });
 
+test('fixture host serves a supplied build with a banner and confines asset paths to it', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'openlup-client-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const build = join(directory, 'client');
+  await mkdir(build);
+  const html = '<!doctype html><html><head><!-- <body> --><script>const text = "<body>";</script></head>'
+    + '<BODY data-layout="a > b" class="preview"><main>Alternate storefront</main></BODY></html>';
+  await writeFile(join(build, 'index.html'), html);
+  await writeFile(join(build, 'client.js'), 'export const alternateBuild = true;');
+  await writeFile(join(directory, 'outside.txt'), 'outside the client build');
+  await symlink('../outside.txt', join(build, 'linked.txt'));
+  const host = await start(t, ['--static-root', build, ...fixtureArgs]);
+  const { cookie, target } = await host.open('/');
+  const page = await host.get(target.pathname + target.search, cookie);
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get('content-type'), 'text/html; charset=utf-8');
+  const pageHtml = await page.text();
+  assert.match(pageHtml, /<BODY data-layout="a > b" class="preview"><aside [^>]+data-openlup-fixture-banner[^>]*>Fixture preview\./u);
+  assert.equal(pageHtml.replace(/<aside [^>]+data-openlup-fixture-banner[^>]*>[^<]+<\/aside>/u, ''), html);
+  const head = await fetch(new URL('/index.html', host.origin), { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), '');
+  const script = await host.get('/client.js');
+  assert.equal(script.status, 200);
+  assert.equal(await script.text(), 'export const alternateBuild = true;');
+  const traversal = await host.get('/..%2foutside.txt');
+  const symlinkEscape = await host.get('/linked.txt');
+  for (const response of [traversal, symlinkEscape]) {
+    assert.equal(response.status, 403);
+    assert.equal((await response.json()).code, 'starter_path_invalid');
+  }
+  for (const response of [page, head, script, traversal, symlinkEscape]) {
+    assert.equal(response.headers.get('x-openlup-data-mode'), 'fixture');
+    assert.equal(response.headers.get('x-robots-tag'), 'noindex, nofollow');
+  }
+});
+
+test('fixture host refuses HTML without an explicit body and ordinary preview serves it unchanged', async t => {
+  const build = await mkdtemp(join(tmpdir(), 'openlup-body-'));
+  t.after(() => rm(build, { recursive: true, force: true }));
+  const html = '<!doctype html><html><head><!-- <body> --><title>Standalone <body> page</title>'
+    + '<template><template><body></template><body></template></head><main>Content</main></html>';
+  await writeFile(join(build, 'index.html'), html);
+  await writeFile(join(build, 'standalone.html'), html);
+  const fixture = await start(t, [...fixtureArgs, '--static-root', build]);
+  for (const path of ['/standalone.html', '/alternate-page']) {
+    const refusal = await fixture.get(path);
+    assert.equal(refusal.status, 500, path);
+    assert.equal(refusal.headers.get('content-type'), 'application/json; charset=utf-8');
+    assert.deepEqual(await refusal.json(), { ok: false, code: 'starter_fixture_banner_unplaceable' });
+    assert.equal(refusal.headers.get('x-openlup-data-mode'), 'fixture');
+    assert.equal(refusal.headers.get('x-robots-tag'), 'noindex, nofollow');
+  }
+  const preview = await start(t, ['--static-root', build]);
+  const original = await preview.get('/standalone.html');
+  assert.equal(original.status, 200);
+  assert.equal(await original.text(), html);
+  assert.equal(original.headers.get('x-openlup-data-mode'), null);
+  assert.equal(original.headers.get('x-robots-tag'), null);
+});
+
+test('supplied static roots require a client entry and keep credential files private', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'openlup-static-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const build = join(directory, 'client');
+  await mkdir(build);
+  const startRefused = (args: string[], code: string) => {
+    const result = spawnSync(process.execPath, ['host/server.ts', ...args], { cwd: root, encoding: 'utf8', timeout: 10_000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, new RegExp(`Error: ${code}\\n`, 'u'));
+    assert.equal(result.stdout, '');
+  };
+  startRefused([...fixtureArgs, '--static-root', build], 'starter_static_root_invalid');
+  const outside = join(directory, 'outside.html');
+  await writeFile(outside, '<body>Outside page</body>');
+  const index = join(build, 'index.html');
+  await symlink(outside, index);
+  startRefused([...fixtureArgs, '--static-root', build], 'starter_static_root_invalid');
+  await rm(index);
+  await writeFile(index, '<body>Fixture client</body>');
+  const urlFile = join(build, 'runtime-url');
+  await writeFile(urlFile, '');
+  const linkedUrl = join(directory, 'runtime-url');
+  await symlink(urlFile, linkedUrl);
+  for (const path of [urlFile, linkedUrl]) {
+    startRefused(['--static-root', build, '--database-url-file', path], 'starter_database_url_file_exposed');
+  }
+  startRefused(['--static-root', build, '--quote-acceptance-key-file', linkedUrl], 'starter_host_credential_file_exposed');
+  startRefused(['--static-root', build, '--database-url-file', join(directory, 'missing')], 'starter_database_url_file_unreadable');
+  const invalidUrl = join(directory, 'invalid-url');
+  await writeFile(invalidUrl, 'invalid database URL');
+  startRefused(['--static-root', build, '--database-url-file', invalidUrl], 'starter_runtime_connection_required');
+  assert.throws(() => parseHostArguments(['--database-url', 'postgresql://starter_runtime@database/neutral_store',
+    '--database-url-file', linkedUrl]), /starter_database_url_options_conflict/u);
+});
+
 test('fixture returns Quote V2 money for both modes with and without a session', async t => {
   const host = await start(t, fixtureArgs);
   const { cookie } = await host.open('/');
@@ -307,6 +407,7 @@ test('CLI refuses incompatible origin and framing options before opening a liste
 test('startup refuses credential options, ambiguous exposure and unsupported defaults', async t => {
   for (const [args, code] of [
     [['--database-url', 'postgresql://starter_runtime@database/neutral_store'], 'starter_fixture_credentials_forbidden'],
+    [['--database-url-file', 'unused'], 'starter_fixture_credentials_forbidden'],
     [['--quote-acceptance-key-file', 'unused'], 'starter_fixture_credentials_forbidden'],
     [['--catalogue-publication-password-file', 'unused'], 'starter_fixture_credentials_forbidden'],
     [['--listen', '0.0.0.0'], 'starter_fixture_non_loopback_forbidden'],
