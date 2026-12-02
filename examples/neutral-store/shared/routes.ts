@@ -62,6 +62,12 @@ export function productPath(slug: string, locale: Locale): string {
   return `${routes.catalog[locale]}/${encodeURIComponent(slug)}`;
 }
 
+export function checkoutCompletionUrl(origin: string, locale: Locale, token: string): URL {
+  const url = new URL(routes.completion[locale], origin);
+  url.searchParams.set('token', token);
+  return url;
+}
+
 /** These host destinations are also used in captured demo messages. */
 export const messageDestinations: readonly { id: string; route: RouteKey; query?: string; hash?: string }[] = [
   { id: 'T07-01', route: 'builder' },

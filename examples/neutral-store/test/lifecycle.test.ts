@@ -356,18 +356,19 @@ test('every_thrown_starter_code_is_in_the_refusal_table and discovery needs no c
   const source = ['lifecycle.mjs', 'installation/install.ts', 'installation/refusals.ts', 'shared/refusals.ts', 'installation/quote-seed.ts',
     'host/editor-catalogue.ts', 'owned/store.config.ts', 'shared/config.ts', 'shared/locales.ts',
     'shared/recovery-config.ts', 'shared/policy.ts', 'shared/quote-config.ts', 'shared/renewal-config.ts',
-    'shared/subscription-edit.ts', 'shared/subscription-offer.ts', 'host/server.ts', 'host/native-composition.ts'];
+    'shared/subscription-edit.ts', 'shared/subscription-offer.ts', 'host/server.ts', 'host/native-composition.ts', 'host/fixture-mode.ts'];
   const mapped = /catalog_[a-z_]+: '(starter_[a-z_]+)'|definition_unknown_profile_ref: '(starter_[a-z_]+)'/gu;
   for (const path of source) {
     const body = readFileSync(join(root, path), 'utf8');
     const bytes = path === 'host/server.ts' ? body.slice(body.indexOf('const publicationPasswordFile ='))
       : path === 'host/native-composition.ts' ? body.slice(body.indexOf('export async function composeNativeBindings'), body.indexOf('const customer = resolved.binding'))
       : path === 'shared/renewal-config.ts' ? body.replace(/export function admitCareCommand[\s\S]+?(?=\nexport )/u, '') : body;
-    const matches = [...bytes.matchAll(/(?:Error|refusal|buildRefusal|starterDiagnostic)\(['`"(](starter_[a-z_]+)|\bthrow (?:[a-zA-Z]+)\(['"](starter_[a-z_]+)/gu),
+    const matches = [...bytes.matchAll(/(?:Error|refusal|buildRefusal|fixtureRefusal|starterDiagnostic)\(['`"(](starter_[a-z_]+)|\bthrow (?:[a-zA-Z]+)\(['"](starter_[a-z_]+)/gu),
       ...bytes.matchAll(mapped),
       ...bytes.matchAll(/assertChoice\([^;]*, '(starter_[a-z_]+)'\);/gu)];
     for (const [, first, second] of matches) assert.ok(Object.hasOwn(table, (first ?? second)!), path + ' ' + (first ?? second));
   }
+  for (const kind of ['state', 'scenario']) assert.ok(Object.hasOwn(table, `starter_fixture_${kind}_unknown`));
   const assertLocale = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import { starterGuidance } from './lifecycle-refusals.mjs';

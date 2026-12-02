@@ -381,7 +381,7 @@ if (command === 'refusals') {
   try {
     const { assertConfig, parseHostArguments } = await import('./shared/config.ts');
     const { selectConfiguration } = await import('./owned/store.config.ts');
-    const options = parseHostArguments(args);
+    const options = parseHostArguments(args, false);
     assertConfig(selectConfiguration(options.configuration));
     const { prepareDemonstrationQuoteKey } = await import('./installation/install.ts');
     const keyFile = await freshRuntimeRead(runtimeConnectionString(options.databaseUrl),
@@ -461,7 +461,7 @@ if (command === 'refusals') {
     } else {
       const { selectConfiguration } = await import('./owned/store.config.ts');
       const { parseHostArguments, assertConfig } = await import('./shared/config.ts');
-      const options = parseHostArguments(args), config = selectConfiguration(options.configuration);
+      const options = parseHostArguments(args, false), config = selectConfiguration(options.configuration);
       assertConfig(config);
       const connectionString = runtimeConnectionString(options.databaseUrl);
       if (!connectionString) throw new Error('starter_runtime_connection_required');

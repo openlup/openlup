@@ -322,6 +322,21 @@ export function reconcileSubscriptionOfferCustomization(app: string, predecessor
 export const starterLifecycle = "lifecycle.mjs";
 const starterCompose = "compose.yaml";
 
+export function proveStarterFixtureRefusals(app: string) {
+  for (const [args, code] of [
+    [["--database-url", "postgresql://starter_runtime@database/neutral_store"], "starter_fixture_credentials_forbidden"],
+    [["--listen", "0.0.0.0"], "starter_fixture_non_loopback_forbidden"],
+    [["--fixture-default-state", "unknown"], "starter_fixture_state_unknown"],
+  ] as const) {
+    const host = spawnSync(process.execPath, ["host/server.ts", "--data-mode", "fixture", ...args],
+      { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 10_000 });
+    assert.ifError(host.error);
+    assert.equal(host.status, 1, host.stderr);
+    assert.match(host.stderr, new RegExp(`${code}\\nObserved: .+\\nCause: .+\\nFix: .+\\nRecheck: .+`, "u"));
+    assert.equal(host.stdout, "");
+  }
+}
+
 export function proveStarterPortRefusals(app: string) {
   const options = { cwd: app, env: { ...isolatedConsumerEnv(), PATH: "", OPENLUP_STARTER_PORT: "6000" }, encoding: "utf8" as const };
   const host = spawnSync(process.execPath, ["host/server.ts", "--port", "1023"], options);
@@ -769,6 +784,8 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     changed.some((file: { path: string; action: string }) => file.path === path && file.action === "replace"));
   const documentReplacements = starterDocumentFiles.filter(path =>
     changed.some((file: { path: string; action: string }) => file.path === path && file.action === "replace"));
+  const fixtureHostReplacement = Object.hasOwn(to.files, "host/fixture-mode.ts") && changed.some(
+    (file: { path: string; action: string }) => file.path === "host/server.ts" && file.action === "replace");
   const checkoutChanges = starterCheckoutFiles.filter(path =>
     changed.some((file: { path: string }) => file.path === path));
   const checkoutHostReplacement = checkoutChanges.find(path => path.startsWith("host/") && Object.hasOwn(from.files, path));
@@ -795,6 +812,12 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     writeFileSync(join(app, conflict), "adopter-managed-divergence");
     assertUpgradeConflict(applyRefused(), conflict);
     if (original) writeFileSync(join(app, conflict), original); else rmSync(join(app, conflict));
+  });
+  if (!pair.pristine && fixtureHostReplacement) phase("fixture-host-reconciliation", () => {
+    const local = reconcileManagedCustomization(app, from.files["host/server.ts"]!, applyRefused,
+      "host/server.ts", "owned/upgrade-notes/host-startup.ts", "\n// Local host startup composition.\n");
+    owned[local.path] = local.bytes;
+    pair.evidence.customizations![local.path] = hash(local.bytes);
   });
   let migratedPort: string | undefined;
   if (localPortUpgrade && !pair.pristine) phase("local-port-reconciliation", () => {
@@ -986,6 +1009,7 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     if (Object.hasOwn(to.files, "host/server.ts") && Object.hasOwn(to.files, starterLifecycle)
       && to.files["shared/config.ts"]?.includes("const fetchBlockedPorts"))
       proveStarterPortRefusals(app);
+    if (Object.hasOwn(to.files, "host/fixture-mode.ts")) proveStarterFixtureRefusals(app);
     if (catalogue130) phase("starter-1.3.0-installer-admission", () => {
       // Target packages are installed here. The role refusal witnesses a completed catalogue admission.
       assertStarterCatalogueAdmission(app, "starter_seed_runtime_role_forbidden", 3, catalogueUpgrade);

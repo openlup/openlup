@@ -1,0 +1,3 @@
+- The starter host can open scripted checkout states and scenarios with `--data-mode fixture`. Fixture sessions use a cookie, have a subject ledger, and identify responses and pages as a fixture preview. Startup refuses credential options, accidental non-loopback exposure and configurations that require destination tax quotes.
+
+Migration: pristine managed files are replaced and new fixture host files are installed. If apply reports local edits, reconcile the startup and checkout changes while preserving local composition. Keep the owned storefront proof file and ensure it names the active configuration, its surface routes and the selection entries used by the scenarios. Pass `--data-mode fixture` to the starter host without credential options. No installed-policy step.

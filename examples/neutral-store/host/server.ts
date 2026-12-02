@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile } from 'node:fs/promises';
 import { resolve, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertConfig, parseHostArguments, type StoreConfig } from '../shared/config.ts';
+import { assertConfig, hostArgumentFlags, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { hostPortFix, starterDiagnosticCode } from '../shared/refusals.ts';
 import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
 import { runtimeConnectionString } from './runtime-database.ts';
@@ -12,16 +12,16 @@ import { selectConfiguration } from '../owned/store.config.ts';
 import { dispatchAction, pendingBindings, type ApplicationBindings, type PaymentElementCspDirectives } from './bindings.ts';
 import { createOriginPolicy, admitHost, admitRequest } from './origin-policy.ts';
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
+import type { createFixtureHost } from './fixture-mode.ts';
 
 const staticRoot = resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
-const hostOptionFlags = new Set([
-  '--configuration', '--port', '--listen', '--database-url',
-  '--quote-acceptance-key-file', '--catalogue-publication-password-file',
-]);
+type ApplicationMode = { dataMode: 'preview' | 'database' }
+  | { dataMode: 'fixture'; fixture: Awaited<ReturnType<typeof createFixtureHost>> };
+const fixtureBanner = '<aside class="demo-banner" data-openlup-fixture-banner role="status">Fixture preview. Orders and payments are simulated.</aside>';
 const rawHostArgs = process.argv.slice(2);
 const isCliHostInvocation = Boolean(process.argv[1]
   && (process.argv[1] === '-' || resolve(process.argv[1]) === fileURLToPath(import.meta.url)));
-const hasHostFlags = rawHostArgs.length > 0 && hostOptionFlags.has(rawHostArgs[0]!);
+const hasHostFlags = rawHostArgs.length > 0 && hostArgumentFlags.has(rawHostArgs[0]!);
 let options: ReturnType<typeof parseHostArguments>;
 try {
   options = parseHostArguments(isCliHostInvocation || hasHostFlags ? rawHostArgs : []);
@@ -83,14 +83,16 @@ export function buildContentSecurityPolicy(paymentCsp?: PaymentElementCspDirecti
   return directives.join('; ');
 }
 
-export function createApplication(bindings: ApplicationBindings = pendingBindings(), overrideConfig?: StoreConfig, overridePort?: number) {
+export function createApplication(bindings: ApplicationBindings = pendingBindings(), overrideConfig?: StoreConfig, overridePort?: number,
+  mode: ApplicationMode = { dataMode: 'preview' }) {
   const activeConfig = overrideConfig ?? config;
   if (overrideConfig) assertConfig(activeConfig);
-  const activeCsp = buildContentSecurityPolicy(bindings.paymentCsp);
+  const activeBindings = mode.dataMode === 'fixture' ? pendingBindings() : bindings;
+  const activeCsp = buildContentSecurityPolicy(activeBindings.paymentCsp);
   const activePort = overridePort ?? configuredPort;
   const activeOriginPolicy = overrideConfig || overridePort !== undefined ? createOriginPolicy(activeConfig, activePort) : originPolicy;
   return createServer((request, response) => {
-    void handle(request, response, bindings, activeConfig, activeOriginPolicy, activeCsp).catch((error: unknown) => {
+    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode).catch((error: unknown) => {
       // Actionable host refusals reach the operator's log; the buyer only sees the dependency code.
       if (error instanceof Error && error.message.startsWith('OPENLUP_E_')) process.stderr.write(`${error.message}\n`);
       if (!response.headersSent) sendJson(response, 503, { ok: false, code: 'starter_dependency_unavailable' });
@@ -99,7 +101,8 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   });
 }
 
-async function handle(request: IncomingMessage, response: ServerResponse, bindings: ApplicationBindings, activeConfig: StoreConfig = config, activeOriginPolicy = originPolicy, activeCsp = buildContentSecurityPolicy(bindings.paymentCsp)): Promise<void> {
+async function handle(request: IncomingMessage, response: ServerResponse, bindings: ApplicationBindings, activeConfig: StoreConfig,
+  activeOriginPolicy: ReturnType<typeof createOriginPolicy>, activeCsp: string, mode: ApplicationMode): Promise<void> {
   // Measured before the body is read or the caller is authenticated; both can wait on the host.
   const receivedAt = performance.now();
   response.setHeader('Cache-Control', 'no-store');
@@ -107,6 +110,10 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   response.setHeader('Referrer-Policy', 'no-referrer');
   response.setHeader('X-Frame-Options', 'DENY');
   response.setHeader('Content-Security-Policy', activeCsp);
+  if (mode.dataMode === 'fixture') {
+    response.setHeader('X-OpenLup-Data-Mode', 'fixture');
+    response.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  }
   const hostAdmission = admitHost(activeOriginPolicy, request.rawHeaders);
   if (!hostAdmission.ok) {
     sendJson(response, 403, { ok: false, code: hostAdmission.code });
@@ -147,6 +154,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   const origin = admission.origin;
   const url = new URL(request.url ?? '/', origin);
   if (url.origin !== origin) { sendJson(response, 400, { ok: false, code: 'starter_request_invalid' }); return; }
+  if (mode.dataMode === 'fixture' && await mode.fixture.route(request, response, url)) return;
   if (url.pathname === '/api/config' && request.method === 'GET') {
     sendJson(response, 200, { config: activeConfig, artifact: { kind: 'local-candidate', setVersion: null, verified: false } });
     return;
@@ -161,16 +169,17 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     }
     const input = await body(request, operation === 'checkout.create' ? 96 * 1024 : maxBodyBytes);
     if (!isRecord(input)) { sendJson(response, 400, { ok: false, code: 'starter_input_invalid' }); return; }
+    const activeBindings = mode.dataMode === 'fixture' ? mode.fixture.bindings(request, origin) ?? bindings : bindings;
     if (operation === 'application.status') {
       sendJson(response, 200, { ok: true, value: {
-        artifact: 'local-candidate', installation: 'unknown', risk: 'off',
+        artifact: 'local-candidate', installation: 'unknown', risk: 'off', dataMode: mode.dataMode,
         bindings: operations.map(name => ({ operation: name, declared: true,
-          bound: name === 'offer.validate' || name === 'application.status' || Boolean(bindings.actions[name]), checked: false })),
+          bound: name === 'application.status' || Boolean(activeBindings.actions[name]), checked: false })),
       } });
       return;
     }
-    const actor = await bindings.authenticate(request);
-    const result = await dispatchAction(bindings, operation, input, { actor, commandKey, receivedAt, config: activeConfig, ...(request.headers.cookie ? { requestCookie: request.headers.cookie } : {}),
+    const actor = await activeBindings.authenticate(request);
+    const result = await dispatchAction(activeBindings, operation, input, { actor, commandKey, receivedAt, config: activeConfig, ...(request.headers.cookie ? { requestCookie: request.headers.cookie } : {}),
       setCookie: cookie => response.setHeader('Set-Cookie', cookie),
       accept: async () => { sendJson(response, 200, { ok: true, value: { accepted: true } }); } });
     if (!response.writableEnded) sendJson(response, result.ok ? 200 : result.status ?? 409, result);
@@ -190,7 +199,9 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   const extension = extname(candidate);
   const target = extension ? candidate : resolve(staticRoot, 'index.html');
   try {
-    const bytes = await readFile(target);
+    const bytes = mode.dataMode === 'fixture' && extname(target) === '.html'
+      ? (await readFile(target, 'utf8')).replace(/<body>/iu, `<body>${fixtureBanner}`)
+      : await readFile(target);
     response.setHeader('Content-Type', contentTypes[extname(target)] ?? 'application/octet-stream');
     response.statusCode = 200;
     response.end(request.method === 'HEAD' ? undefined : bytes);
@@ -219,20 +230,27 @@ function sendJson(response: ServerResponse, status: number, value: unknown): voi
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const publicationPasswordFile = options.cataloguePublicationPasswordFile;
-  const publicationPassword = publicationPasswordFile
-    ? (await readFile(publicationPasswordFile, 'utf8').catch(() => { throw new Error('starter_catalogue_publication_password_missing'); })).trim()
-    : undefined;
-  const connectionString = runtimeConnectionString(options.databaseUrl);
-  const bindings = connectionString
-    ? await (await import('./native-composition.ts')).composeNativeBindings(connectionString, originPolicy, config, options.quoteAcceptanceKeyFile
-      ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined, publicationPassword, { readinessJobs: true })
-    : pendingBindings();
-  const server = createApplication(bindings);
+  let bindings = pendingBindings();
+  let mode: ApplicationMode;
+  if (options.dataMode === 'fixture') {
+    const { createFixtureHost } = await import('./fixture-mode.ts');
+    mode = { dataMode: 'fixture', fixture: await createFixtureHost(config, options.fixtureDefaultState) };
+  } else {
+    const publicationPasswordFile = options.cataloguePublicationPasswordFile;
+    const publicationPassword = publicationPasswordFile
+      ? (await readFile(publicationPasswordFile, 'utf8').catch(() => { throw new Error('starter_catalogue_publication_password_missing'); })).trim()
+      : undefined;
+    const connectionString = runtimeConnectionString(options.databaseUrl);
+    if (connectionString) bindings = await (await import('./native-composition.ts')).composeNativeBindings(connectionString, originPolicy, config,
+      options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined, publicationPassword, { readinessJobs: true });
+    mode = { dataMode: connectionString ? 'database' : 'preview' };
+  }
+  const server = createApplication(bindings, undefined, undefined, mode);
   server.requestTimeout = 25000;
   server.headersTimeout = 10000;
   server.listen(configuredPort, host, () => {
-    process.stdout.write(`Neutral store local candidate: http://127.0.0.1:${configuredPort}\n`);
+    process.stdout.write(mode.dataMode === 'fixture' ? `Fixture preview: http://127.0.0.1:${configuredPort}\n`
+      : `Neutral store local candidate: http://127.0.0.1:${configuredPort}\n`);
   });
   let closing = false;
   const stop = () => {
