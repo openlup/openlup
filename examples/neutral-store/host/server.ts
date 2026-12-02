@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { resolve, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertConfig, hostArgumentFlags, parseHostArguments, type StoreConfig } from '../shared/config.ts';
@@ -14,7 +14,6 @@ import { createOriginPolicy, admitHost, admitRequest } from './origin-policy.ts'
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
 import type { createFixtureHost } from './fixture-mode.ts';
 
-const staticRoot = resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
 type ApplicationMode = { dataMode: 'preview' | 'database' }
   | { dataMode: 'fixture'; fixture: Awaited<ReturnType<typeof createFixtureHost>> };
 const fixtureBanner = '<aside class="demo-banner" data-openlup-fixture-banner role="status">Fixture preview. Orders and payments are simulated.</aside>';
@@ -30,6 +29,9 @@ try {
   process.stderr.write(`starter_port_invalid\nFix: ${hostPortFix}\n`);
   process.exit(1);
 }
+const staticRoot = options.staticRoot
+  ? await resolveStaticRoot(options.staticRoot)
+  : resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
 const config = selectConfiguration(options.configuration);
 assertConfig(config);
 const configuredPort = options.port;
@@ -45,6 +47,37 @@ const contentTypes: Record<string, string> = {
 
 const defaultCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const allowedCspSource = /^https:\/\/(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::([1-9]\d{0,4}))?$/;
+
+function hostOptionRefusal(code: string, observed: string, cause: string, fix: string): Error {
+  return new Error(`${code}\nObserved: ${observed}\nCause: ${cause}\nFix: ${fix}\nRecheck: Start the host again with the corrected arguments.`);
+}
+
+async function resolveStaticRoot(directory: string): Promise<string> {
+  const root = resolve(directory);
+  const index = await stat(resolve(root, 'index.html')).catch(() => undefined);
+  if (!index?.isFile()) throw hostOptionRefusal('starter_static_root_invalid',
+    'The supplied static root has no index.html file.',
+    'The host needs a client entry page in the supplied directory.',
+    'Pass a built client directory with index.html to --static-root.');
+  return root;
+}
+
+async function readDatabaseUrl(path: string): Promise<string> {
+  const file = await realpath(path).catch(() => undefined);
+  const root = await realpath(staticRoot).catch(() => undefined);
+  if (root && file?.startsWith(root.endsWith(sep) ? root : root + sep))
+    throw hostOptionRefusal('starter_database_url_file_exposed',
+      'The database URL file is inside the static root.',
+      'Files in the static root can be served over HTTP.',
+      'Pass a private file outside the static root to --database-url-file.');
+  const info = file && await stat(file).catch(() => undefined);
+  const url = file && info && info.isFile() && (await readFile(file, 'utf8').catch(() => '')).trim();
+  if (!url) throw hostOptionRefusal('starter_database_url_file_unreadable',
+    'The database URL file is missing, unreadable or empty.',
+    'The host needs a connection string from the supplied file.',
+    'Pass a readable private file containing the runtime connection string to --database-url-file.');
+  return url;
+}
 
 function validateCspSources(items: readonly string[] | undefined): string[] {
   if (!items) return [];
@@ -240,7 +273,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const publicationPassword = publicationPasswordFile
       ? (await readFile(publicationPasswordFile, 'utf8').catch(() => { throw new Error('starter_catalogue_publication_password_missing'); })).trim()
       : undefined;
-    const connectionString = runtimeConnectionString(options.databaseUrl);
+    const connectionString = options.databaseUrlFile
+      ? await readDatabaseUrl(options.databaseUrlFile)
+      : runtimeConnectionString(options.databaseUrl);
     if (connectionString) bindings = await (await import('./native-composition.ts')).composeNativeBindings(connectionString, originPolicy, config,
       options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined, publicationPassword, { readinessJobs: true });
     mode = { dataMode: connectionString ? 'database' : 'preview' };

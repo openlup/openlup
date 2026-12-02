@@ -1,20 +1,22 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { storefrontFixtureStates, storefrontScenarios } from '@openlup/platform/storefront/testing';
-import { createFixtureHost } from '../host/fixture-mode.ts';
-import { configurations } from '../owned/store.config.ts';
+import { createFixtureHost, readFixtureProof } from '../host/fixture-mode.ts';
+import { selectConfiguration } from '../owned/store.config.ts';
 import { parseHostArguments } from '../shared/config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { checkoutCompletionUrl } from '../shared/routes.ts';
-import proof from '../owned/storefront-proof.json' with { type: 'json' };
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const config = configurations[proof.configurations[0]!]!;
+const proof = existsSync(new URL('../owned/storefront-proof.json', import.meta.url)) ? await readFixtureProof() : undefined;
+const config = selectConfiguration(proof?.configurations[0]);
+const requiresProof = { skip: !proof && 'Fixture journeys require the owned proof file.' };
 const subject = 'buyer@example.test';
 const ledger = { orders: 0, payableOrders: 0, holds: 0, attempts: 0, captures: 0 };
 const fixtureArgs = ['--data-mode', 'fixture'];
@@ -66,13 +68,15 @@ async function start(t: { after(fn: () => Promise<void>): void }, args: string[]
 }
 
 function purchase(mode: 'one_time' | 'subscription' = 'one_time') {
-  const parsed = parseSelectionEntry(config, new URL(proof.routes.selectionEntry[mode], 'https://example.test').searchParams);
+  const entry = proof?.routes?.selectionEntry?.[mode];
+  assert.ok(entry, `The proof file needs a selection entry for ${mode}.`);
+  const parsed = parseSelectionEntry(config, new URL(entry, 'https://example.test').searchParams);
   assert.equal(parsed.kind, 'read');
   if (parsed.kind !== 'read') throw new Error('test selection is invalid');
   return { cart: parsed.candidate, email: subject, termsAccepted: true, termsRevision: config.legal.revision };
 }
 
-test('fixture addresses select isolated scripts and reopen clears the old session', async t => {
+test('fixture addresses select isolated scripts and reopen clears the old session', requiresProof, async t => {
   const args = [...fixtureArgs, '--fixture-default-state', 'checkout.declined'];
   const host = await start(t, args, Date.UTC(2020, 0, 1));
   const first = await host.open('/');
@@ -108,13 +112,13 @@ test('fixture addresses select isolated scripts and reopen clears the old sessio
   assert.equal(missingRoute.headers.get('x-frame-options'), 'DENY');
 });
 
-test('every runner scenario uses starter actions and reports a subject ledger', async t => {
+test('every runner scenario uses starter actions and reports a subject ledger', requiresProof, async t => {
   const host = await start(t, fixtureArgs);
   for (const scenario of storefrontScenarios) {
     const { cookie, target } = await host.open(`/api/fixtures/scenario/${scenario.id}`);
     const mode = scenario.purchaseMode === 'one_time' ? 'one_time' : scenario.purchaseMode === 'subscription' ? 'subscription' : undefined;
     assert.ok(mode, scenario.id);
-    assert.equal(target.pathname + target.search, proof.routes.selectionEntry[mode]);
+    assert.equal(target.pathname + target.search, proof?.routes?.selectionEntry?.[mode]);
     const input = purchase(mode);
     const key = randomUUID();
     const { value: order } = await host.action('checkout.create', input, cookie, key);
@@ -152,7 +156,7 @@ test('every runner scenario uses starter actions and reports a subject ledger', 
   }
 });
 
-test('selection refusals are named and ordinary preview leaves the native quote unbound', async t => {
+test('selection refusals are named and ordinary preview leaves the native quote unbound', requiresProof, async t => {
   const host = await start(t, fixtureArgs);
   for (const [path, status, code] of [
     ['state/unknown', 404, 'starter_fixture_state_unknown'],
@@ -180,8 +184,10 @@ test('selection refusals are named and ordinary preview leaves the native quote 
 test('startup refuses credential options, ambiguous exposure and unsupported defaults', async t => {
   for (const [args, code] of [
     [['--database-url', 'postgresql://starter_runtime@database/neutral_store'], 'starter_fixture_credentials_forbidden'],
+    [['--database-url-file', 'unused'], 'starter_fixture_credentials_forbidden'],
     [['--quote-acceptance-key-file', 'unused'], 'starter_fixture_credentials_forbidden'],
     [['--catalogue-publication-password-file', 'unused'], 'starter_fixture_credentials_forbidden'],
+    [['--static-root', 'dist'], 'starter_fixture_static_root_forbidden'],
     [['--listen', '0.0.0.0'], 'starter_fixture_non_loopback_forbidden'],
     [['--fixture-default-state', 'unknown'], 'starter_fixture_state_unknown'],
     [['--fixture-default-state', 'checkout.tax_added'], 'starter_fixture_tax_adapter_required'],
@@ -193,8 +199,12 @@ test('startup refuses credential options, ambiguous exposure and unsupported def
     assert.equal(result.stdout, '');
   }
   assert.equal(parseHostArguments([...fixtureArgs, '--allow-fixture-non-loopback', '--listen', '0.0.0.0']).listen, '0.0.0.0');
-  const exposed = await start(t, [...fixtureArgs, '--listen', '0.0.0.0', '--allow-fixture-non-loopback']);
-  assert.equal((await exposed.get('/api/config')).status, 200);
   await assert.rejects(() => createFixtureHost({ ...config, purchase: { ...config.purchase, taxBasis: 'tax_exclusive' } }),
     /starter_fixture_tax_adapter_required/u);
+  if (proof) {
+    const exposed = await start(t, [...fixtureArgs, '--listen', '0.0.0.0', '--allow-fixture-non-loopback']);
+    assert.equal((await exposed.get('/api/config')).status, 200);
+  } else {
+    await assert.rejects(() => createFixtureHost(config), /starter_fixture_proof_unreadable/u);
+  }
 });
