@@ -121,6 +121,7 @@ export declare const storefrontAnchor: Readonly<{
         readonly address_line2: "address_line2";
         readonly city: "city";
         readonly postal_code: "postal_code";
+        readonly address_region: "address_region";
         readonly terms_accepted: "terms_accepted";
     }>;
 }>;

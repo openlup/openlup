@@ -15,6 +15,15 @@ const unfrozen = (value: unknown, path: string): string[] => {
 };
 
 describe("storefrontCapabilities", () => {
+  it("reports composed buyer fields, destination tax and stored consent while card entry still needs a provider element", () => {
+    for (const id of ["address_region", "destination_tax_at_checkout", "recurring_consent_evidence"]) {
+      expect(storefrontCapabilities.find(entry => entry.id === id), id).toMatchObject({ level: "supported", meanwhile: null });
+    }
+    expect(storefrontCapabilities.find(entry => entry.id === "embedded_card_element")).toMatchObject({
+      level: "unsupported", meanwhile: expect.stringContaining("live provider qualification"),
+    });
+  });
+
   it("C1 gives every entry all six fields, grammar ids, unique capability ids, a known closer and meanwhile only while unsupported", () => {
     expect(storefrontCapabilities.length).toBeGreaterThan(0);
     for (const entry of storefrontCapabilities) {
