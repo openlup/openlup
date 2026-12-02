@@ -96,16 +96,28 @@ function legacyReviewEvidence(snapshot: QuoteSnapshot) {
     policyEvidenceRef: `policy.v1:${checkoutDigest(['policy.v1', context?.pricingPolicy ?? { applicability: 'not_applicable' }])}` };
 }
 
-/** Recover a live client-confirmed card payment handoff via provider readback for an active unpaid order. */
-async function readActiveCardHandoff(
+type CardHandoff = { kind: 'client-confirmed'; clientSecret: string; attemptRef: string };
+const liveIntentStatuses = ['created', 'requires_action', 'processing'];
+const liveAttemptStatuses = ['sent_to_provider', 'requires_action', 'processing'];
+
+/**
+ * The card handoff for the caller's unpaid order: the client secret of the order's one provider
+ * attempt, read back from the provider and never stored. A live attempt is handed back as it is.
+ * After a recorded decline the provider still takes another card on that same attempt, as the
+ * checkout page already allows in place, so a reload or resume gets the same attempt back. No
+ * second provider attempt is opened, so a buyer can never pay twice. Nothing is offered once a
+ * capture on the intent would not pay the order: a closed or expired order, or a cancelled intent.
+ */
+export async function readActiveCardHandoff(
   db: Pick<PoolClient, 'query'>,
   paymentRail: PostgresProviderPaymentRail | undefined,
   orderId: string,
+  clientId: string,
   amountMinor: number,
   currency: string,
   existingIntentId?: string,
   intentChannelKey?: string,
-): Promise<{ kind: 'client-confirmed'; clientSecret: string; attemptRef: string } | undefined> {
+): Promise<CardHandoff | undefined> {
   if (!paymentRail || paymentRail.adapter.capabilities.readback !== 'supported' || !paymentRail.adapter.readbackPort) {
     return undefined;
   }
@@ -120,15 +132,23 @@ async function readActiveCardHandoff(
     }
     if (!intentId) return undefined;
     const priorAttempt = await paymentRail.readAttempt(intentId);
+    const declined = priorAttempt?.intentStatus === 'failed' && priorAttempt.paymentAttempt.status === 'failed';
     if (
       !priorAttempt
       || priorAttempt.captureReviewRequired
-      || !['created', 'requires_action', 'processing'].includes(priorAttempt.intentStatus)
-      || !['sent_to_provider', 'requires_action', 'processing'].includes(priorAttempt.paymentAttempt.status)
+      || !sameUuid(priorAttempt.orderId, orderId)
+      || priorAttempt.settlementStatus === 'settled' || priorAttempt.settlementStatus === 'cancelled'
+      || !sameUuid(priorAttempt.requestPayload.clientId, clientId)
+      || !(declined || (liveIntentStatuses.includes(priorAttempt.intentStatus)
+        && liveAttemptStatuses.includes(priorAttempt.paymentAttempt.status)))
       || !priorAttempt.paymentAttempt.providerAttemptId
     ) {
       return undefined;
     }
+    // The platform's own answer to "would a capture on this intent be held instead of paying the order".
+    const { rows: [state] } = await db.query<{ review: boolean }>(
+      'SELECT public.payment_provider_capture_requires_review($1::uuid) AS review', [intentId]);
+    if (state?.review !== false) return undefined;
     const observed = await paymentRail.adapter.readbackPort.readPayment({
       identity: {
         provider: paymentRail.provider,
@@ -139,8 +159,9 @@ async function readActiveCardHandoff(
       expectedMoney: { amountMinor, currency },
       purpose: 'active_checkout',
     });
+    // A declined intent that takes another card reads back as failed with its handoff; nothing else does.
     if (
-      observed.kind === 'pending'
+      (observed.kind === 'pending' || (declined && observed.kind === 'failed'))
       && observed.handoff?.kind === 'client-confirmed'
       && observed.observedMoney.amountMinor === amountMinor
       && observed.observedMoney.currency === currency
@@ -347,6 +368,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
           draftSession,
           paymentRail,
           priorOrder.id,
+          priorOrder.client_id,
           Number(priorOrder.total_amount_minor),
           priorOrder.currency_code,
           undefined,
@@ -518,6 +540,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
             db,
             paymentRail,
             orderId,
+            current.client_id,
             quote.totalMinor,
             quote.currency,
             openedIntent.id,
@@ -616,6 +639,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
         session,
         paymentRail,
         order.id,
+        order.client_id,
         Number(order.total_amount_minor),
         order.currency_code,
         undefined,

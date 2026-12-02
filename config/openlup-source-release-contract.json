@@ -5,8 +5,8 @@
     "npm": "11.19.0"
   },
   "inventory": {
-    "digest": "sha256-7341d47a1f51aa7df3da5dbdeceb5dc2563fa867ed908f05a4de5361bbe4198e",
-    "classDigest": "sha256-ceca5690de01dd700999621498ce397877d6f79aa59f4d57a06d127d3c837b81"
+    "digest": "sha256-bedf55ec979247c31e841aef4d998d8f573c0d935229d298ed86e0d7338e4cde",
+    "classDigest": "sha256-c42c81c650e9cc67a82fa2478fa8b53501368cc56e32923a7eb39382911f2fdb"
   },
   "packages": {
     "manifestDigest": "sha256-580b8ff403c771ba43ada2acdda807e27081b8c653851b1190a5d55974b897da",
@@ -25,7 +25,7 @@
   },
   "policy": {
     "registryDigest": "sha256-f0195d424ae5fef0201ce30e000a8eb9181c42955db67868ee9204676b5be5b9",
-    "publicationCatalogDigest": "sha256-17096b5dc73b0e8219e7f45c83a6aa46ecd62ee53831fd95c7bff42876cd94bb"
+    "publicationCatalogDigest": "sha256-0c9f6896a5361b544932d81fd9f1473dd532981e9f794dd25ce74bf3d69f4555"
   },
   "compatibility": {
     "typecheck": {

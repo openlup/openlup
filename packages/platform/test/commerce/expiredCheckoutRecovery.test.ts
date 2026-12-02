@@ -168,7 +168,7 @@ it.each([0,1,3660,3661,2_147_483_647])('reads historical recovery order snapshot
  }
 });
 
-it('admits mixed-VAT tax-inclusive quotes in both native checkout persistence and expired checkout recovery',async()=>{
+it('admits mixed-VAT tax-inclusive quotes without an order discount in both native checkout persistence and expired checkout recovery',async()=>{
  const mixedSnapshot={contractVersion:'commerce.v0' as const,quote:{currency:'XXX',taxIncluded:true as const,
   lines:[
    {sku:'SKU-REDUCED',productSlug:'item-reduced',quantity:1,unitPriceGross:money(1080),lineSubtotalGross:money(1080),
@@ -176,10 +176,10 @@ it('admits mixed-VAT tax-inclusive quotes in both native checkout persistence an
    {sku:'SKU-STANDARD',productSlug:'item-standard',quantity:1,unitPriceGross:money(1230),lineSubtotalGross:money(1230),
     tax:{included:true as const,country:'ZZ',category:'standard',vatRateBps:2300,legalBasis:'Synthetic standard',netAmount:money(1000),vatAmount:money(230),grossAmount:money(1230)}},
   ],
-  discounts:[{promotionId:'order-promo',appliesTo:'order_total' as const,amountOffMinor:231,reasonCode:'order'}],
+  discounts:[],
   context:{mode:'one_time' as const,cadenceDays:null,promoCodes:[]},
-  subtotalGross:money(2310),discountTotalGross:money(231),shippingGross:money(200),shippingDiscountGross:money(0),
-  totalGross:money(2279),netTotal:money(1973),taxTotal:money(306)}};
+  subtotalGross:money(2310),discountTotalGross:money(0),shippingGross:money(200),shippingDiscountGross:money(0),
+  totalGross:money(2510),netTotal:money(2173),taxTotal:money(337)}};
  expect(parseRecoveryRecreationQuote(mixedSnapshot)).not.toBeNull();
  const response={contractVersion:'commerce.v0',orderDraft:{orderId:'order_11111111-1111-4111-8111-111111111111',
   status:'draft',paymentStatus:'not_started',idempotencyKey:'mixed-vat-native',quoteSnapshot:mixedSnapshot,replayed:true}};
@@ -187,4 +187,23 @@ it('admits mixed-VAT tax-inclusive quotes in both native checkout persistence an
  await expect(createPostgresNativeCheckoutPersistence({query}).createOrderDraft({
   idempotencyKey:'mixed-vat-native',quoteSnapshot:mixedSnapshot,
  })).resolves.toEqual(response);
+});
+it('refuses a stored mixed-VAT quote with an order discount as unavailable before provider, quote or write calls',async()=>{
+ const base=fixture().order.quoteSnapshot as ReturnType<typeof quote>;
+ const discounted={...base,quote:{...base.quote,
+  lines:[
+   {...base.quote.lines[0],sku:'SKU-REDUCED',unitPriceGross:money(1080),lineSubtotalGross:money(1080),
+    tax:{...base.quote.lines[0].tax,vatRateBps:800,netAmount:money(1000),vatAmount:money(80),grossAmount:money(1080)}},
+   {...base.quote.lines[0],sku:'SKU-STANDARD',unitPriceGross:money(1230),lineSubtotalGross:money(1230),
+    tax:{...base.quote.lines[0].tax,vatRateBps:2300,netAmount:money(1000),vatAmount:money(230),grossAmount:money(1230)}},
+  ],
+  discounts:[{promotionId:'order-promo',appliesTo:'order_total' as const,amountOffMinor:231,reasonCode:'order'}],
+  context:{mode:'one_time' as const,cadenceDays:null,promoCodes:[]},
+  subtotalGross:money(2310),discountTotalGross:money(231),shippingGross:money(200),shippingDiscountGross:money(0),
+  totalGross:money(2279),netTotal:money(1973),taxTotal:money(306)}};
+ expect(parseRecoveryRecreationQuote(discounted)).toBeNull();
+ const f=fixture();f.order.quoteSnapshot=discounted;f.order.mode='one_time_order';f.order.cadenceDays=null;
+ expect(await f.service.validate(f.order)).toBe(false);
+ await expect(f.recreate()).rejects.toMatchObject({name:'ExpiredCheckoutRecoveryError',reason:'unavailable'});
+ expect(f.events).toEqual([]);
 });

@@ -174,6 +174,10 @@ function matchesOrderPostingSnapshot(order: OrderTaxRow, persisted: PersistedTax
   if (!persisted) return false;
   const orderTotalMinor = Number(order.total_amount_minor);
   if (persisted.currency !== order.currency_code || persisted.payableMinor !== orderTotalMinor) return false;
+  const positions = persisted.shipping ? [...persisted.lines, persisted.shipping] : persisted.lines;
+  // Only a reportable snapshot is posted position by position; a non-reportable one may carry payable fees outside its positions.
+  if (persisted.reportable
+    && positions.reduce((sum, position) => sum + position.netMinor + position.taxMinor, 0) !== persisted.payableMinor) return false;
   const cycleSnapshot = isRecord(order.metadata) && isRecord(order.metadata.cycleSnapshot) ? order.metadata.cycleSnapshot : null;
   const pricingSnapshot = cycleSnapshot && isRecord(cycleSnapshot.pricingSnapshot) ? cycleSnapshot.pricingSnapshot : null;
   const cycleDigest = typeof pricingSnapshot?.taxEvidenceDigest === 'string' && pricingSnapshot.taxEvidenceDigest.length > 0
@@ -184,8 +188,17 @@ function matchesOrderPostingSnapshot(order: OrderTaxRow, persisted: PersistedTax
   const quote = quoteSnapshot && isRecord(quoteSnapshot.quote) ? quoteSnapshot.quote : null;
   const quoteContext = quote && isRecord(quote.context) ? quote.context : null;
   const quoteCalcId = typeof quoteContext?.taxCalculationId === 'string' ? quoteContext.taxCalculationId : null;
-  if (quoteCalcId && order.tax_calculation_id && quoteCalcId !== order.tax_calculation_id) return false;
-  return true;
+  if (quoteContext?.taxPostingSnapshot === undefined) {
+    if (quoteCalcId && order.tax_calculation_id && quoteCalcId !== order.tax_calculation_id) return false;
+    return true;
+  }
+  // A checkout snapshot travels in the accepted quote. Its context digest seals the platform
+  // evaluation, not the adapter evidence, so bind the snapshot to the quote's calculation and tax.
+  if (quoteCalcId === null || quoteCalcId !== order.tax_calculation_id) return false;
+  const taxTotal = isRecord(quote?.taxTotal) ? quote.taxTotal : null;
+  if (taxTotal?.currency !== persisted.currency
+    || taxTotal.amountMinor !== positions.reduce((sum, position) => sum + position.taxMinor, 0)) return false;
+  return persisted.shipping === null || persisted.shipping.originalPositionRef === `shipping:${persisted.calculationRef}`;
 }
 
 export function readPersistedTaxPostingSnapshot(order: OrderTaxRow): PersistedTaxPostingSnapshot | null {

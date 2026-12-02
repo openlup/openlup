@@ -616,6 +616,10 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
   const accepted = quoteBridge.getAcceptedByEvidenceDigest(quoted.evidenceDigest);
   assert.ok(accepted);
   const postingSnapshot = buildTaxPostingSnapshot(accepted);
+  const taxTotalOf = (snapshot: typeof postingSnapshot) => ({
+    amountMinor: snapshot.lines.reduce((sum, line) => sum + line.taxMinor, 0) + (snapshot.shipping?.taxMinor ?? 0),
+    currency: snapshot.currency,
+  });
 
   const checkoutOrderId = randomUUID();
   const renewalOrderId = randomUUID();
@@ -668,6 +672,7 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
               metadata: {
                 quoteSnapshot: {
                   quote: {
+                    taxTotal: taxTotalOf(postingSnapshot),
                     context: {
                       mode: 'one_time',
                       taxCalculationId: taxCalcUuid,
@@ -757,7 +762,10 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
           rows: [{
             id: zeroTaxOrderId, status: 'paid', currency_code: 'USD', total_amount_minor: zeroPostingSnapshot.payableMinor,
             tax_calculation_id: zeroTaxCalcUuid, subscription_cycle_id: null,
-            metadata: { quoteSnapshot: { quote: { context: { taxPostingSnapshot: zeroPostingSnapshot } } } },
+            metadata: { quoteSnapshot: { quote: {
+              taxTotal: taxTotalOf(zeroPostingSnapshot),
+              context: { taxCalculationId: zeroTaxCalcUuid, taxPostingSnapshot: zeroPostingSnapshot },
+            } } },
           }],
         };
       }
@@ -779,4 +787,78 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
   });
   assert.equal(zeroReversed.action, 'reversed');
   assert.equal(zeroRevBridge.stats().reversals, 1);
+
+  // A persisted snapshot that does not belong to its order is never hydrated or committed.
+  assert.ok(postingSnapshot.shipping, 'expected a shipping position in the posting snapshot');
+  const otherCalculationRef = `${postingSnapshot.calculationRef}-other`;
+  const unboundOrders: Array<[string, { taxCalculationId?: string; taxTotal?: unknown; snapshot?: unknown; cycleDigest?: string }]> = [
+    ['quote calculation id', { taxCalculationId: randomUUID() }],
+    ['calculation reference', { snapshot: { ...postingSnapshot, calculationRef: otherCalculationRef } }],
+    ['shipping position of another calculation', { snapshot: {
+      ...postingSnapshot, shipping: { ...postingSnapshot.shipping, originalPositionRef: `shipping:${otherCalculationRef}` },
+    } }],
+    ['quote tax total', { taxTotal: { ...taxTotalOf(postingSnapshot), amountMinor: taxTotalOf(postingSnapshot).amountMinor + 1 } }],
+    ['position sum', { snapshot: {
+      ...postingSnapshot, lines: postingSnapshot.lines.map((line, index) => index === 0 ? { ...line, netMinor: line.netMinor + 1 } : line),
+    } }],
+    ['renewal evidence digest', { cycleDigest: 'c'.repeat(64) }],
+  ];
+  for (const [label, patch] of unboundOrders) {
+    const unboundOrderId = randomUUID();
+    const unboundDb = {
+      async query(sql: string, values?: unknown[]) {
+        if (sql.includes('FROM public.commerce_orders')) {
+          const snapshot = patch.snapshot ?? postingSnapshot;
+          const metadata = patch.cycleDigest
+            ? { cycleSnapshot: { pricingSnapshot: { taxEvidenceDigest: patch.cycleDigest, taxPostingSnapshot: snapshot } } }
+            : { quoteSnapshot: { quote: {
+              taxTotal: patch.taxTotal ?? taxTotalOf(postingSnapshot),
+              context: { mode: 'one_time', taxCalculationId: patch.taxCalculationId ?? taxCalcUuid, taxEvidenceDigest: storeSealDigest, taxPostingSnapshot: snapshot },
+            } } };
+          return { rows: [{
+            id: unboundOrderId, status: 'paid', currency_code: 'USD', total_amount_minor: quoted.money.payableMinor,
+            tax_calculation_id: taxCalcUuid, subscription_cycle_id: patch.cycleDigest ? randomUUID() : null, metadata,
+          }] };
+        }
+        return mockDb.query(sql, values);
+      },
+    };
+    await recordPendingTaxTransaction(unboundDb, unboundOrderId, taxCalcUuid);
+    const unboundBridge = createUsTaxLifecycleBridge({ config, ratesBps: { NY: 888, CA: 725 }, now: () => fixedNow });
+    const unboundProcessor = createTaxTransactionWebhookProcessor({
+      db: unboundDb, taxLifecycle: unboundBridge, includeSubscriptions: true, now: () => fixedNow,
+    });
+    await assert.rejects(
+      unboundProcessor.onPaymentSucceeded({ orderId: unboundOrderId, captureEvidenceRef: `capture:${label}`, occurredAt: fixedNow.toISOString() }),
+      /tax_transaction_accepted_quote_missing/,
+      label,
+    );
+    assert.equal(unboundBridge.stats().commits, 0, label);
+    assert.equal(txRows.get(unboundOrderId)?.status, 'pending', label);
+  }
+
+  // A non-reportable snapshot whose payable carries a fee outside its positions is still skipped, not refused.
+  const feeOrderId = randomUUID();
+  const feeSnapshot = { ...postingSnapshot, reportable: false, payableMinor: postingSnapshot.payableMinor + 150 };
+  const feeDb = {
+    async query(sql: string, values?: unknown[]) {
+      if (sql.includes('FROM public.commerce_orders')) {
+        return { rows: [{
+          id: feeOrderId, status: 'paid', currency_code: 'USD', total_amount_minor: feeSnapshot.payableMinor,
+          tax_calculation_id: taxCalcUuid, subscription_cycle_id: null,
+          metadata: { quoteSnapshot: { quote: {
+            taxTotal: taxTotalOf(postingSnapshot),
+            context: { mode: 'one_time', taxCalculationId: taxCalcUuid, taxEvidenceDigest: storeSealDigest, taxPostingSnapshot: feeSnapshot },
+          } } },
+        }] };
+      }
+      return mockDb.query(sql, values);
+    },
+  };
+  await recordPendingTaxTransaction(feeDb, feeOrderId, taxCalcUuid);
+  const feeBridge = createUsTaxLifecycleBridge({ config, ratesBps: { NY: 888, CA: 725 }, now: () => fixedNow });
+  const feeProcessor = createTaxTransactionWebhookProcessor({ db: feeDb, taxLifecycle: feeBridge, includeSubscriptions: true, now: () => fixedNow });
+  const feeResult = await feeProcessor.onPaymentSucceeded({ orderId: feeOrderId, captureEvidenceRef: 'capture:fee', occurredAt: fixedNow.toISOString() });
+  assert.equal(feeResult.action, 'skipped_non_reportable');
+  assert.equal(feeBridge.stats().commits, 0);
 });

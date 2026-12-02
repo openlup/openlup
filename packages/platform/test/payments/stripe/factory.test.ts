@@ -651,36 +651,41 @@ describe("readbackPort.readPayment active_checkout handoff recovery", () => {
     },
   );
 
-  it("omits handoff and returns failed for active_checkout requires_payment_method with last_payment_error or latest_charge", async () => {
-    const declined = createStripePaymentAdapter({
-      client: {
-        createPaymentIntent: vi.fn(),
-        retrievePaymentIntent: vi.fn(async () => ({
-          id: "pi_fixture", status: "requires_payment_method", amount: 2599, currency: "eur",
-          client_secret: "pi_fixture_secret_declined",
-          last_payment_error: { code: "card_declined", decline_code: "insufficient_funds" },
-        })),
-      },
-      mode: "test", supportedCurrencies: ["EUR"], webhookSigningSecrets: ["fixture"], clock: () => timestamp,
-    });
-    const declinedResult = await declined.readbackPort.readPayment(baseRead("active_checkout"));
-    expect(declinedResult).toMatchObject({ kind: "failed", purpose: "active_checkout" });
-    expect(declinedResult).not.toHaveProperty("handoff");
+  const readerOf = (intent: Record<string, unknown>) => createStripePaymentAdapter({
+    client: { createPaymentIntent: vi.fn(), retrievePaymentIntent: vi.fn(async () => ({ id: "pi_fixture", amount: 2599, currency: "eur", ...intent })) },
+    mode: "test", supportedCurrencies: ["EUR"], webhookSigningSecrets: ["fixture"], clock: () => timestamp,
+  });
+  const declinedIntent = {
+    status: "requires_payment_method", client_secret: "pi_fixture_secret_declined", latest_charge: "ch_declined",
+    last_payment_error: { code: "card_declined", decline_code: "insufficient_funds" },
+  };
 
-    const charged = createStripePaymentAdapter({
-      client: {
-        createPaymentIntent: vi.fn(),
-        retrievePaymentIntent: vi.fn(async () => ({
-          id: "pi_fixture", status: "requires_payment_method", amount: 2599, currency: "eur",
-          client_secret: "pi_fixture_secret_charged",
-          latest_charge: "ch_prior_attempt",
-        })),
-      },
-      mode: "test", supportedCurrencies: ["EUR"], webhookSigningSecrets: ["fixture"], clock: () => timestamp,
+  it("reports a declined intent that takes another method as failed and hands the same intent back for active_checkout only", async () => {
+    const declined = readerOf(declinedIntent);
+    const active = await declined.readbackPort.readPayment(baseRead("active_checkout"));
+    expect(active).toMatchObject({
+      kind: "failed", purpose: "active_checkout", observedMoney: request.money,
+      handoff: { kind: "client-confirmed", payload: "pi_fixture_secret_declined" },
     });
-    const chargedResult = await charged.readbackPort.readPayment(baseRead("active_checkout"));
-    expect(chargedResult).toMatchObject({ kind: "failed", purpose: "active_checkout" });
-    expect(chargedResult).not.toHaveProperty("handoff");
+    const recovery = await declined.readbackPort.readPayment(baseRead("recovery"));
+    expect(recovery).toMatchObject({ kind: "failed", purpose: "recovery", observedMoney: request.money });
+    expect(recovery).not.toHaveProperty("handoff");
+  });
+
+  it("omits handoff for a charged intent with no decline and for a declined intent that already received money", async () => {
+    for (const intent of [
+      { status: "requires_payment_method", client_secret: "pi_fixture_secret_charged", latest_charge: "ch_prior_attempt" },
+      { ...declinedIntent, amount_received: 2599 },
+    ]) {
+      const result = await readerOf(intent).readbackPort.readPayment(baseRead("active_checkout"));
+      expect(result).toMatchObject({ kind: "failed", purpose: "active_checkout" });
+      expect(result).not.toHaveProperty("handoff");
+    }
+  });
+
+  it("never hands back a declined intent whose money does not match the order", async () => {
+    const result = await readerOf({ ...declinedIntent, amount: 2600 }).readbackPort.readPayment(baseRead("active_checkout"));
+    expect(result).toEqual({ ...baseRead("active_checkout"), kind: "unknown", reason: "indeterminate" });
   });
 
   it("omits handoff for active_checkout processing, requires_capture, succeeded, and canceled intents", async () => {

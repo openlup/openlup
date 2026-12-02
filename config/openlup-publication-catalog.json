@@ -2410,6 +2410,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/card-decline-retry.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/catalogue-apply.test.ts",
       "class": "public-output"
     },

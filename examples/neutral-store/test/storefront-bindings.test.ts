@@ -600,3 +600,19 @@ test('a create is not sent when its dispatch time cannot be stored', async () =>
   assert.equal(sent.length, 0);
   assert.equal(other.stored().id, idB, 'the key is kept for the next attempt');
 });
+
+test('a resume that reads the order keeps the card handoff its continuation answer carried', async () => {
+  const page = setup(await freshDocument());
+  page.seed({ v: 1, id: idA, fingerprint: 'f', ordered: true, orderRef: orderA });
+  const paymentHandoff = { kind: 'client-confirmed', clientSecret: 'pi_renewed_secret', attemptRef: 'a2' };
+  // A card order has no sandbox attempt, so the inspect read names none.
+  const calls = wire(call => call.operation === 'checkout.payment' ? succeeded({ orderRef: orderA, attemptRef: null, state: null })
+    : succeeded({ ...pending(orderA, 'rcv_read'), paymentHandoff }));
+  const { snapshot } = await page.controller().resume();
+  assert.deepEqual(calls.map(call => call.operation), ['checkout.continuation', 'checkout.payment']);
+  assert.equal(snapshot.source, 'read');
+  assert.equal(snapshot.status, 'awaiting_payment');
+  const value = snapshot.result?.ok ? snapshot.result.value as Record<string, unknown> : null;
+  assert.deepEqual(value?.paymentHandoff, paymentHandoff);
+  assert.equal(page.raw()?.includes('pi_renewed_secret'), false, 'the transient secret is never stored');
+});
