@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.5.0]
+
+- Publishable on the npm `latest` dist-tag as `1.5.0`, from tag
+  `openlup-outbox-v1.5.0`.
+
 ## [1.4.0]
 
 - Publishable on the npm `latest` dist-tag as `1.4.0`, from tag
@@ -27,9 +32,3 @@ Migration: apply `sql/0002_outbox_active_partial_indexes.sql` after
 Migration: No application changes required. Snapshot scoping does not alter public exports. It removes cross-subpath duplicates from generated `.api.md` snapshots.
 
 - Add optional `snoozeScope?: "all" | "event_type"` (`OutboxSnoozeScope`) on `OutboxDispatchConfig` so workers can isolate `{ kind: "snooze" }` circuit-breaking to the snoozed event type and affected aggregates without starving unrelated event types.
-
-## [1.2.0]
-
-- Publishable on the npm `latest` dist-tag as `1.2.0`, from tag
-  `openlup-outbox-v1.2.0`.
-

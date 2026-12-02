@@ -11,13 +11,12 @@ import { createPostgresDataGateway } from '@openlup/platform/data';
 import { createPostgresInvoiceStore } from '@openlup/platform/invoicing';
 import { formatCurrencyMinor } from '@openlup/platform/market-packs';
 import { createCatalogPriceSetupHandlerV2, createPostgresCatalogPriceSetupV2Store } from '@openlup/platform/pricing';
-import { createStripeTaxAdapter } from '@openlup/platform/tax/stripe';
 import { createApplication } from '../host/server.ts';
 import { composeNativeBindings } from '../host/native-composition.ts';
 import { createOriginPolicy } from '../host/origin-policy.ts';
 import { createPaidMailHost } from '../host/paid-mail.ts';
 import type { CaptureValue } from '../host/private-capture.ts';
-import { buildUsTaxMarketPack, createDeterministicUsTaxClient } from '../host/us-exclusive-tax.ts';
+import { createUsTaxLifecycleBridge } from '../host/us-exclusive-tax.ts';
 import { readStarterCatalogueRules } from '../host/editor-catalogue.ts';
 import { applyDemoSeed, demonstrationMarker, provisionDemonstrationPublicationPassword } from '../installation/install.ts';
 import { copy } from '../owned/copy.ts';
@@ -263,23 +262,7 @@ test('US tax-exclusive M2-A1 journey: pricing V2, destination_v2, Quote V2 dynam
     const port = await loopbackPort();
     const usBaseUrl = `http://127.0.0.1:${port}`;
     const originPolicy = createOriginPolicy(usConfig, port);
-    const marketPack = buildUsTaxMarketPack(usConfig);
-    const taxClient = createDeterministicUsTaxClient({
-      accountRef: usConfig.purchase.taxExclusive!.accountRef,
-      mode: usConfig.purchase.taxExclusive!.mode,
-    });
-    const taxAdapter = createStripeTaxAdapter({
-      installationRef: usConfig.purchase.taxExclusive!.installationRef,
-      marketPack,
-      client: taxClient as never,
-      effects: {
-        accepted: () => undefined,
-        commit: () => undefined,
-        reverse: () => undefined,
-        findTransactionIdByReference: () => undefined,
-      },
-      now: () => new Date(),
-    });
+    const taxAdapter = createUsTaxLifecycleBridge({ config: usConfig }).taxAdapter;
 
     bindings = await composeNativeBindings(runtime.href, originPolicy, usConfig, keyring, pubPass, {
       taxAdapter,
