@@ -175,17 +175,17 @@ only after the original callback drains. Missing Docker or PostgreSQL fails the
 witness rather than skipping it; this focused run does not replace the required
 package, coverage or full verification gates.
 
-Hosted `test-prep` runs `node scripts/ci-test-scope.mjs` and `node scripts/build-packages-incremental.mjs` once and uploads the exclusion list and built workspace `dist/` outputs as the `test-prep` artifact. Hosted `test-full-shard` jobs download that artifact and run `node scripts/ci-vitest-shard.mjs --shard N --total 8 --skip-pretest` (deterministic weighted LPT sharding over `config/vitest-shard-weights.json` that places `GIT_FIXTURE_SUITES` members one per shard first, the lightest sharing a shard only when there are more members than shards, bypassing redundant per-shard `pretest` builds) in eight independent installations. Required `test` accepts only success from the whole matrix and from the `pgtap` job; failure, cancellation or a skipped dependency job refuses. There is no `test:required` script or separate `test-full` job. A successful shard can still report individually skipped cases; record missing proof.
+Hosted `test-prep` runs `node scripts/ci-test-scope.mjs` and `node scripts/build-packages-incremental.mjs` once and uploads the exclusion list and built workspace `dist/` outputs as the `test-prep` artifact. Hosted `test-full-shard` jobs download that artifact and run `node scripts/ci-vitest-shard.mjs --shard N --total 10 --skip-pretest` (deterministic weighted LPT sharding over `config/vitest-shard-weights.json` that places `GIT_FIXTURE_SUITES` members one per shard first, the lightest sharing a shard only when there are more members than shards, bypassing redundant per-shard `pretest` builds) in ten independent installations. Required `test` accepts only success from the whole matrix and from the `pgtap` job; failure, cancellation or a skipped dependency job refuses. There is no `test:required` script or separate `test-full` job. A successful shard can still report individually skipped cases; record missing proof.
 
-Set `RUN_ID` to a completed run that executed all eight root shards.
+Set `RUN_ID` to a completed run that executed all ten root shards.
 The refresh preserves previous measurements for files missing from the log.
 
 ```sh
 gh run view "$RUN_ID" --log | node scripts/ci-vitest-shard.mjs --refresh-weights
-node scripts/ci-vitest-shard.mjs --total 8 --plan-out "$(mktemp -t shard-plan)"
+node scripts/ci-vitest-shard.mjs --total 10 --plan-out "$(mktemp -t shard-plan)"
 ```
 
-Compare each queue job's wall time with the eight-shard mean, including the
+Compare each queue job's wall time with the ten-shard mean, including the
 longest individual file. The plan balances summed file durations, so a single
 file can still set the wall time of its shard.
 
