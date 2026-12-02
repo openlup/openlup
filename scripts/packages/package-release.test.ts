@@ -197,6 +197,45 @@ describe("the release candidate at the target commit", () => {
     await expect(assertStableSetExportsUnchanged(ready.repo, "packages/core", "1.1.0", commit())).rejects.toThrow("Removed exports: @openlup/core/./Text, @openlup/core/./a, @openlup/core/./dropped, @openlup/core/./kept, @openlup/core/./local, @openlup/core/./ns, @openlup/core/./secondary, @openlup/core/./starName; a removal needs a major set");
   });
 
+  it("permits removing previously @experimental symbols and experimental/testing subpath exports in a minor set while refusing retroactive demotion of stable exports", async () => {
+    const ready = repository("1.1.0");
+    const stableReport = "packages/core/api/root.api.md";
+    const experimentalReport = "packages/core/api/exp.api.md";
+    const testingReport = "packages/core/api/testing.api.md";
+    ready.write("packages/core/release-gates.json", JSON.stringify({
+      packageSurface: {
+        ".": { entrypoint: "dist/index.d.ts", snapshot: "api/root.api.md", maturity: "stable" },
+        "./exp": { entrypoint: "dist/exp.d.ts", snapshot: "api/exp.api.md", maturity: "experimental" },
+        "./testing": { entrypoint: "dist/testing.d.ts", snapshot: "api/testing.api.md", maturity: "testing" },
+      },
+    }));
+    const commit = () => { snapshotFixture(ready.repo, ready.write); ready.git("add", "--all"); ready.git("commit", "--quiet", "-m", "surface"); return ready.git("rev-parse", "HEAD"); };
+    ready.write(stableReport, `# . API declaration snapshot\n\n## dist/index.d.ts\n\n\`\`\`ts\nexport declare const stableKeep: string;\n/** @experimental */\nexport declare function expFn(): void;\nexport type { ExpType } from "./types.js";\nexport declare function mixedOverload(a: string): void;\n/** @experimental */\nexport declare function mixedOverload(a: number): void;\n\`\`\`\n## dist/types.d.ts\n\n\`\`\`ts\n/** @experimental */\nexport type ExpType = { ok: true };\n\`\`\`\n`);
+    ready.write(experimentalReport, `# ./exp API declaration snapshot\n\n## dist/exp.d.ts\n\n\`\`\`ts\nexport declare const expSubpathExport: string;\n\`\`\`\n`);
+    ready.write(testingReport, `# ./testing API declaration snapshot\n\n## dist/testing.d.ts\n\n\`\`\`ts\nexport declare const testHelper: string;\n\`\`\`\n`);
+    const baseline = commit();
+    ready.git("-c", "user.name=openlup-release[bot]", "-c", "user.email=334697227+openlup-release[bot]@users.noreply.github.com", "tag", "-a", "-m", "OpenLup package @openlup/core 1.0.0.", "openlup-core-v1.0.0", baseline);
+
+    // Removing previously-@experimental symbols and experimental/testing subpath exports is allowed in 1.1.0.
+    ready.write(stableReport, `# . API declaration snapshot\n\n## dist/index.d.ts\n\n\`\`\`ts\nexport declare const stableKeep: string;\nexport declare function mixedOverload(a: string): void;\n\`\`\`\n`);
+    ready.write(experimentalReport, `# ./exp API declaration snapshot\n\n## dist/exp.d.ts\n\n\`\`\`ts\nexport {};\n\`\`\`\n`);
+    ready.write(testingReport, `# ./testing API declaration snapshot\n\n## dist/testing.d.ts\n\n\`\`\`ts\nexport {};\n\`\`\`\n`);
+    await expect(assertStableSetExportsUnchanged(ready.repo, "packages/core", "1.1.0", commit())).resolves.toBeUndefined();
+
+    // Removing a symbol whose previous declarations were only partially @experimental is refused fail-closed.
+    ready.write(stableReport, `# . API declaration snapshot\n\n## dist/index.d.ts\n\n\`\`\`ts\nexport declare const stableKeep: string;\n\`\`\`\n`);
+    await expect(assertStableSetExportsUnchanged(ready.repo, "packages/core", "1.1.0", commit())).rejects.toThrow("Removed exports: @openlup/core/./mixedOverload; a removal needs a major set");
+
+    // Retroactively changing subpath maturity to experimental in target cannot evade removal of a previously-stable export.
+    ready.write("packages/core/release-gates.json", JSON.stringify({
+      packageSurface: {
+        ".": { entrypoint: "dist/index.d.ts", snapshot: "api/root.api.md", maturity: "experimental" },
+      },
+    }));
+    ready.write(stableReport, `# . API declaration snapshot\n\n## dist/index.d.ts\n\n\`\`\`ts\nexport {};\n\`\`\`\n`);
+    await expect(assertStableSetExportsUnchanged(ready.repo, "packages/core", "1.1.0", commit())).rejects.toThrow("Removed exports: @openlup/core/./mixedOverload, @openlup/core/./stableKeep; a removal needs a major set");
+  });
+
   it("requires the clean target, a publishable package and exactly the requested manifest version", () => {
     const ready = repository();
     expect(() => assertReleaseCandidate(ready.repo, ready.input)).not.toThrow();

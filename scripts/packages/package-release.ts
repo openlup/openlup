@@ -173,13 +173,22 @@ function appReleaseTags(root: string, directory: string, pattern: string): Array
   });
 }
 
-async function reportExportNames(root: string, directory: string, ref: string): Promise<Set<string>> {
+async function reportExportNames(root: string, directory: string, ref: string, stableOnly = false): Promise<Set<string>> {
   const ts = await import("typescript");
   const git = (...args: string[]) => execFileSync(SYSTEM_GIT, args, { cwd: root, encoding: "utf8" });
   const reports = new Set(git("ls-tree", "-r", "--name-only", ref, "--", `${directory}/api`).trim().split("\n"));
   const surface = JSON.parse(git("show", `${ref}:${directory}/release-gates.json`)).packageSurface ?? {};
+  const topStatement = (node: import("typescript").Node): import("typescript").Node => {
+    let current = node;
+    while (current.parent && !ts.isSourceFile(current.parent)) current = current.parent;
+    return current;
+  };
+  const isExperimental = (declarations: readonly import("typescript").Declaration[]): boolean =>
+    declarations.length > 0 && declarations.every((declaration) =>
+      ts.getJSDocTags(topStatement(declaration)).some((tag) => tag.tagName.text === "experimental"));
   const names = new Set<string>();
-  for (const [subpath, { entrypoint, snapshot }] of Object.entries(surface) as Array<[string, { entrypoint: string; snapshot: string }]>) {
+  for (const [subpath, { entrypoint, snapshot, maturity }] of Object.entries(surface) as Array<[string, { entrypoint: string; snapshot: string; maturity?: string }]>) {
+    if (stableOnly && (maturity === "experimental" || maturity === "testing")) continue;
     if (!reports.has(`${directory}/${snapshot}`)) continue;
     const files = new Map([...git("show", `${ref}:${directory}/${snapshot}`).matchAll(/^## (dist\/[^\n]+)\n\n```ts\n([\s\S]*?)^```/gmu)].map((match) => [resolve("/", match[1]!), match[2]!]));
     const options = { noLib: true, types: [], moduleResolution: ts.ModuleResolutionKind.Node10 };
@@ -195,7 +204,9 @@ async function reportExportNames(root: string, directory: string, ref: string): 
     for (const symbol of checker.getExportsOfModule(module)) {
       // Cross-package re-exports cannot resolve within one report; omit them on both sides.
       const declaration = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
-      if (declaration.declarations?.length) names.add(`@openlup/${directory.slice("packages/".length)}/${subpath}/${symbol.name}`);
+      if (!declaration.declarations?.length) continue;
+      if (stableOnly && isExperimental(declaration.declarations)) continue;
+      names.add(`@openlup/${directory.slice("packages/".length)}/${subpath}/${symbol.name}`);
     }
   }
   return names;
@@ -230,7 +241,7 @@ export async function assertStableSetExportsUnchanged(root: string, directory: s
     .sort((left, right) => releaseVersionAbove(left.version, right.version) ? -1 : 1)[0]?.tag;
   if (!previous) return;
   const current = await reportExportNames(root, directory, target);
-  const removed = [...await reportExportNames(root, directory, previous)].filter((name) => !current.has(name));
+  const removed = [...await reportExportNames(root, directory, previous, true)].filter((name) => !current.has(name));
   if (removed.length) throw new Error(`Removed exports: ${removed.sort().join(", ")}; a removal needs a major set`);
 }
 
