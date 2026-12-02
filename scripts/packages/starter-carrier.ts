@@ -17,6 +17,7 @@ const CARRIER_NAME = /^openlup-core-v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]
 const COMMAND = "node --experimental-strip-types scripts/packages/starter-carrier.ts";
 const REFRESH = `${COMMAND} refresh-prepared`;
 const VERIFY = `${COMMAND} verify-committed`;
+const VERIFY_PREPARED = `${VERIFY} --if-prepared`;
 const CORE_MANIFEST = "packages/core/package.json";
 const EXTRACTION_INPUTS = [
   "examples/neutral-store", ":(exclude)examples/neutral-store/release-inputs", "scripts/packages/pack-manifest-input.ts",
@@ -177,16 +178,17 @@ function preparedBlocker(root: string, tag: string, after: Map<string, TreeEntry
   return undefined;
 }
 
-function localComparison(root: string) {
-  // Select the local policy comparison even in a shell that inherited hosted metadata.
-  return resolveDocumentationBase(root, { env: { OPENLUP_STACK_BASE: process.env.OPENLUP_STACK_BASE } });
-}
-
-function comparisonTree(root: string): Map<string, TreeEntry> {
-  const eventBase = process.env.CARRIER_BASE_COMMIT;
-  const base = eventBase === undefined ? localComparison(root).base
-    : documentationGit(root, ["rev-parse", "--verify", "--end-of-options", `${eventBase}^{commit}`]).toString("utf8").trim();
-  return carrierTree(root, base);
+function resolveCarrierComparison(root: string, requestedBase: string | undefined, recheck: string): { base: string; head: string } {
+  try {
+    if (requestedBase === undefined) return resolveDocumentationBase(root, { env: {} });
+    const base = git(root, ["rev-parse", "--verify", "--end-of-options", `${requestedBase}^{commit}`]);
+    const head = git(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
+    return { base, head };
+  } catch {
+    return refuse("starter_carrier_base_unreadable", requestedBase ?? "local policy comparison",
+      "the prepared carrier requires a readable comparison base and current tags",
+      "run git fetch origin main --tags, then retry. Stacked branches pass --base <commit>", recheck);
+  }
 }
 
 /**
@@ -489,13 +491,8 @@ function validateRefreshCheckout(root: string, tag: string, entry: TreeEntry, co
   return stat;
 }
 
-function refreshPrepared(root: string): string {
-  const comparison = () => {
-    try { return localComparison(root); } catch {
-      return refuse("starter_carrier_base_unreadable", "local policy comparison", "refresh requires a readable local comparison base and current tags",
-        "run git fetch origin main --tags, then retry", REFRESH);
-    }
-  };
+function refreshPrepared(root: string, requestedBase?: string): string {
+  const comparison = () => resolveCarrierComparison(root, requestedBase, REFRESH);
   const { base, head } = comparison();
   const tag = preparedCarrierTagAtRevision(root, head), path = preparedPath(tag), file = join(root, path);
   const eligible = () => {
@@ -530,23 +527,25 @@ function refreshPrepared(root: string): string {
 
 type PreparedSelection = { tag: string; head: string; entry: TreeEntry };
 
-function selectPreparedSnapshot(root: string): PreparedSelection | undefined {
-  const head = documentationGit(root, ["rev-parse", "--verify", "HEAD^{commit}"]).toString("utf8").trim();
+function selectPreparedSnapshot(root: string, requestedBase?: string): PreparedSelection | undefined {
+  const comparison = requestedBase === undefined ? undefined : resolveCarrierComparison(root, requestedBase, VERIFY_PREPARED);
+  const head = comparison?.head ?? git(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
   const tag = preparedCarrierTagAtRevision(root, head), after = carrierTree(root, head);
-  const blocker = preparedBlocker(root, tag, after) ?? preparedBlocker(root, tag, after, comparisonTree(root));
+  const blocker = preparedBlocker(root, tag, after) ?? preparedBlocker(root, tag, after,
+    carrierTree(root, (comparison ?? resolveCarrierComparison(root, undefined, VERIFY_PREPARED)).base));
   if (blocker?.unsafe)
     refuse("starter_carrier_refresh_refused", preparedPath(tag), blocker.reason, "restore a regular committed carrier", VERIFY);
   if (blocker) return;
   return { tag, head, entry: after.get(preparedPath(tag))! };
 }
 
-const PREPARED_FIX = `run ${REFRESH} and commit the refreshed snapshot with the starter change`;
+const PREPARED_FIX = `run ${REFRESH} and commit the refreshed snapshot with the starter change. Stacked branches pass --base <commit>`;
 const TAGGED_FIX = "investigate the tag and the extractor; committed carriers never change";
 
 function preparedMismatchFix(root: string, name: string): string {
   const head = documentationGit(root, ["rev-parse", "--verify", "HEAD^{commit}"]).toString("utf8").trim();
   let before: Map<string, TreeEntry> | undefined;
-  try { before = comparisonTree(root); } catch { /* Full verification can run without the policy base. */ }
+  try { before = carrierTree(root, resolveDocumentationBase(root, { env: {} }).base); } catch { /* Full verification can run without the policy base. */ }
   if (preparedBlocker(root, name, carrierTree(root, head), before))
     return "investigate the extractor or restore the committed snapshot";
   return PREPARED_FIX;
@@ -583,7 +582,7 @@ export function verifyCommittedSnapshots(repository: string, log: (line: string)
     const mixed = preparedFailure && failures.some((failure) => !failure.prepared);
     const fix = mixed ? failures.map((failure) => `${failure.name}: ${failure.fix}`).join("\n  fix: ") : failures[0]!.fix;
     const cause = preparedFailure ? "a committed snapshot differs from its source extraction" : "a committed snapshot is not its tag's extraction";
-    refuse("starter_snapshot_differs", failures.map((failure) => failure.observed).join("; "), cause, fix, prepared ? `${VERIFY} --if-prepared` : VERIFY);
+    refuse("starter_snapshot_differs", failures.map((failure) => failure.observed).join("; "), cause, fix, prepared ? VERIFY_PREPARED : VERIFY);
   }
 }
 
@@ -593,8 +592,10 @@ const USAGE = `usage:
   starter-carrier.ts snapshot --tag openlup-core-v<version> (--out <file> | --check <file>)
   starter-carrier.ts snapshot --tree <dir> --manifest <file> --lockfile <file> [--candidate <packs-manifest>] (--out <file> | --check <file>)
   starter-carrier.ts check [<release-inputs directory>...]
-  starter-carrier.ts verify-committed [--if-prepared]
-  starter-carrier.ts refresh-prepared
+  starter-carrier.ts verify-committed [--if-prepared [--base <commit>]]
+  starter-carrier.ts refresh-prepared [--base <commit>]
+
+Stacked branches pass --base <commit> when selecting a prepared carrier.
 `;
 
 function snapshotOptions(argv: string[]): Map<string, string> {
@@ -634,15 +635,17 @@ export function main(argv: string[], cwd: string): number {
     }
     return 0;
   }
-  if (command === "refresh-prepared" && rest.length === 0) {
+  const ifPrepared = command === "verify-committed" && rest[0] === "--if-prepared";
+  const baseArgs = ifPrepared ? rest.slice(1) : rest;
+  const validBaseArgs = baseArgs.length === 0 || (baseArgs.length === 2 && baseArgs[0] === "--base");
+  if (command === "refresh-prepared" && validBaseArgs) {
     const root = git(cwd, ["rev-parse", "--show-toplevel"]);
-    process.stdout.write(`${refreshPrepared(root)}\n`);
+    process.stdout.write(`${refreshPrepared(root, baseArgs[1])}\n`);
     return 0;
   }
-  const ifPrepared = rest.length === 1 && rest[0] === "--if-prepared";
-  if (command === "verify-committed" && (rest.length === 0 || ifPrepared)) {
+  if (command === "verify-committed" && (rest.length === 0 || (ifPrepared && validBaseArgs))) {
     const root = git(cwd, ["rev-parse", "--show-toplevel"]);
-    const prepared = ifPrepared ? selectPreparedSnapshot(root) : undefined;
+    const prepared = ifPrepared ? selectPreparedSnapshot(root, baseArgs[1]) : undefined;
     if (ifPrepared && !prepared) process.stdout.write("No prepared starter carrier to verify.\n");
     else verifyCommittedSnapshots(root, (line) => process.stdout.write(`${line}\n`), prepared);
     return 0;

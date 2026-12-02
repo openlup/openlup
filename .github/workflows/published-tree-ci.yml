@@ -604,7 +604,7 @@ jobs:
           if ! git diff --quiet "$CARRIER_BASE_COMMIT" HEAD -- examples/neutral-store/release-inputs scripts/packages/starter-carrier.ts scripts/packages/starter-snapshot.ts .github/workflows/published-tree-ci.yml; then
             node --experimental-strip-types scripts/packages/starter-carrier.ts verify-committed
           elif ! git diff --quiet "$CARRIER_BASE_COMMIT" HEAD -- examples/neutral-store scripts/packages/pack-manifest-input.ts scripts/packages/package-manifest-policy.ts config/openlup-packages.json package.json ':(glob)packages/*/package.json' ':(glob)**/.gitattributes'; then
-            node --experimental-strip-types scripts/packages/starter-carrier.ts verify-committed --if-prepared
+            node --experimental-strip-types scripts/packages/starter-carrier.ts verify-committed --if-prepared --base "$CARRIER_BASE_COMMIT"
           else
             echo "No starter carrier input changed since $CARRIER_BASE_COMMIT."
           fi

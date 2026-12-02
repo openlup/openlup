@@ -322,7 +322,7 @@ describe("H1 comparison", () => {
   it("DH3-4: source input paths select bounded H1 verification and its root suite", () => {
     const { script } = h1Step();
     for (const path of sourceInputs) {
-      expect(runStep(script, (root) => put(root, path, "after\n")), path).toBe(`${verify} --if-prepared`);
+      expect(runStep(script, (root) => put(root, path, "after\n"), "HEAD^"), path).toBe(`${verify} --if-prepared --base HEAD^`);
       expect(excludedToolingTests([path]), path).not.toContain("scripts/packages/starter-carrier.test.ts");
     }
   });
@@ -340,7 +340,7 @@ describe("H1 comparison", () => {
     const stale = runOwnerStep(tree, dirname(process.execPath), base);
     expect(stale.status).toBe(1);
     expect(stale.stderr).toContain(`fix: run ${refreshCommand}`);
-    expect(run(["refresh-prepared"], tree).status).toBe(0);
+    expect(run(["refresh-prepared", "--base", base], tree).status).toBe(0);
     commit(tree, "refresh snapshot");
     const fixed = runOwnerStep(tree, dirname(process.execPath), base);
     expect(fixed.stderr).toBe("");
@@ -368,13 +368,21 @@ describe("H1 comparison", () => {
       writeFileSync(join(bin, "npm"), `#!/bin/sh\ntouch "${bin}/called"\nexit 92\n`, { mode: 0o755 });
       // For the pair-on-base case, isolate bounded selection from the full carrier trigger.
       const result = state === "paired"
-        ? run(["verify-committed", "--if-prepared"], tree, { PATH: `${bin}:${processEnv.PATH}`, CARRIER_BASE_COMMIT: base })
+        ? run(["verify-committed", "--if-prepared", "--base", base], tree, { PATH: `${bin}:${processEnv.PATH}` })
         : runOwnerStep(tree, bin, base);
       expect(result.status).toBe(state === "ambiguous" ? 1 : 0);
       if (state === "ambiguous") expect(result.stderr).toContain("starter_carrier_tag_unreadable");
       else expect(result.stdout).toContain("No prepared starter carrier");
       expect(existsSync(join(bin, "called"))).toBe(false);
     });
+
+  it("refuses an unreadable explicit base even when no prepared carrier exists", () => {
+    const { tree } = sourceTree();
+    const result = run(["verify-committed", "--if-prepared", "--base", "missing-comparison-ref"], tree);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("starter_carrier_base_unreadable: missing-comparison-ref");
+    expect(result.stderr).toContain("fix: run git fetch origin main --tags");
+  });
 
 });
 
@@ -733,7 +741,7 @@ describe("refresh-prepared", () => {
     put(tree, "unrelated.txt", "leave unstaged edit too\n");
     const before = indexBytes(tree);
     const old = lstatSync(path);
-    const result = run(["refresh-prepared"], tree);
+    const result = run(["refresh-prepared", "--base", base], tree);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     expect(indexBytes(tree)).toEqual(before);
@@ -756,18 +764,21 @@ describe("refresh-prepared", () => {
     expect(noOp.stdout).toContain("unchanged");
     expect(lstatSync(path)).toMatchObject({ ino: refreshed.ino, mtimeMs: refreshed.mtimeMs, mode: refreshed.mode });
     expect(indexBytes(tree)).toEqual(noOpIndex);
-    expect(run(["refresh-prepared", "--out", "elsewhere.json"], tree).status).toBe(2);
+    const usage = run(["refresh-prepared", "--out", "elsewhere.json"], tree);
+    expect(usage.status).toBe(2);
+    expect(usage.stderr).toContain("Stacked branches pass --base <commit>");
   });
 
   type Fixture = ReturnType<typeof preparedTree>;
   const pairPath = `${dirname(preparedPath)}/manifest.json`;
-  const cases: Array<[string, string, (fixture: Fixture) => void]> = [
+  const cases: Array<[string, string, (fixture: Fixture) => void, useLocalBase?: true]> = [
     ["tagged snapshot-only", "tag already exists", ({ tree }) => { git(tree, "tag", preparedTag); }],
     ["older untagged", "no current snapshot", ({ tree }) => { put(tree, "packages/core/package.json", { version: "0.42.0" }); commit(tree); }],
     ["no snapshot", "no current snapshot", ({ tree, path }) => { rmSync(path); commit(tree); }],
     ["pair at HEAD", "pair member", ({ tree }) => { put(tree, pairPath, "{}"); commit(tree); }],
-    ["pair at base", "pair member", ({ tree }) => {
-      put(tree, pairPath, "{}"); git(tree, "update-ref", "refs/remotes/origin/main", commit(tree));
+    ["pair at base", "pair member", (fixture) => {
+      const { tree } = fixture;
+      put(tree, pairPath, "{}"); fixture.base = commit(tree);
       rmSync(join(tree, pairPath)); commit(tree);
     }],
     ["non-commit tag", "starter_carrier_tag_unreadable", ({ tree }) => {
@@ -776,10 +787,12 @@ describe("refresh-prepared", () => {
     ["unreadable tag query", "starter_carrier_tag_unreadable", ({ tree }) => {
       put(join(tree, ".git"), `refs/tags/${preparedTag}`, "broken ref\n");
     }],
-    ["missing local comparison", "git fetch origin main --tags", ({ tree }) => { git(tree, "update-ref", "-d", "refs/remotes/origin/main"); }],
+    ["missing local comparison", "fix: run git fetch origin main --tags", ({ tree }) => { git(tree, "update-ref", "-d", "refs/remotes/origin/main"); }, true],
+    ["unreadable explicit base", "fix: run git fetch origin main --tags", (fixture) => { fixture.base = "--missing-comparison-ref"; }],
     ["executable blob at HEAD", "100644", ({ tree, path }) => { chmodSync(path, 0o755); commit(tree); }],
-    ["executable blob at base", "100644", ({ tree, path }) => {
-      chmodSync(path, 0o755); git(tree, "update-ref", "refs/remotes/origin/main", commit(tree));
+    ["executable blob at base", "100644", (fixture) => {
+      const { tree, path } = fixture;
+      chmodSync(path, 0o755); fixture.base = commit(tree);
       chmodSync(path, 0o644); commit(tree);
     }],
     ["executable destination", "non-executable", ({ path }) => { chmodSync(path, 0o755); }],
@@ -799,11 +812,11 @@ describe("refresh-prepared", () => {
       put(tree, "examples/neutral-store/extract.mjs", "throw new Error('fixture extraction refused');\n"); commit(tree);
     }],
   ];
-  it.each(cases)("DH3-2: refuses %s without changing output, index or mode", (_name, message, plant) => {
+  it.each(cases)("DH3-2: refuses %s without changing output, index or mode", (_name, message, plant, useLocalBase) => {
     const fixture = preparedTree(), { tree } = fixture;
     plant(fixture);
     const before = fileState(tree), index = indexBytes(tree), head = git(tree, "rev-parse", "HEAD");
-    const result = run(["refresh-prepared"], tree);
+    const result = run(useLocalBase ? ["refresh-prepared"] : ["refresh-prepared", "--base", fixture.base], tree);
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toContain(message);
     expect(fileState(tree)).toEqual(before);

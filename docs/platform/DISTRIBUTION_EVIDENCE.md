@@ -92,8 +92,10 @@ the released `manifest.json` and `package-lock.json`:
   manifest or lock at either the policy comparison base or HEAD may refresh
   its existing `snapshot.json`. Commit the starter input edits, then run
   `node --experimental-strip-types scripts/packages/starter-carrier.ts refresh-prepared`
-  with a current local tag view and a readable comparison base. The command
-  renders committed HEAD and replaces only the eligible snapshot when its bytes
+  with a current local tag view and a readable comparison base. The default
+  is the local merge base with `origin/main`. On stacked branches, pass
+  `--base <commit>` with the predecessor commit. The command renders
+  committed HEAD and replaces only the eligible snapshot when its bytes
   differ. Review and commit that file with the starter change. If the required
   check finds drift only on the combined tree, fetch main and run
   `npm run landing:merge` from the task checkout under the
@@ -108,9 +110,10 @@ the released `manifest.json` and `package-lock.json`:
   comparison base is unreadable. The full check uses each fetched tag and
   compares the prepared snapshot with HEAD. Source-only changes to the starter,
   extraction helpers, package inventory or manifests, or archive attributes run
-  `verify-committed --if-prepared`. This compares the prepared snapshot with
-  committed HEAD and runs the one-byte control. With no prepared carrier, the
-  source-only check exits without extraction or registry resolution.
+  `verify-committed --if-prepared --base <commit>` using the event's comparison
+  base. This compares the prepared snapshot with committed HEAD and runs the
+  one-byte control. With no prepared carrier, the source-only check exits
+  without extraction or registry resolution.
 - **Release wiring.** Every release set, minor or patch, commits its
   `snapshot.json` in the release preparation pull request; each set adds a
   `sourceOnly` row to the managed `ownership.json`, so consecutive snapshots
