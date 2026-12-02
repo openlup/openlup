@@ -249,7 +249,13 @@ A renamed SQL identity retains its existing review obligations.
 Run `npm run landing:merge` only when one of the following conditions applies.
 
 - Git reports a conflict with `origin/main`.
-- A new migration slot is at or below the latest slot on `origin/main`.
+- A new ordinary migration slot is at or below the latest slot on
+  `origin/main`. Fetch main with `git fetch origin main`, then run the read-only
+  `npm run migration:finalize -- plan --base <origin/main-sha> --head <head-sha>`.
+  In `moves`, a different `targetVersion` shows a proposed slot move. To
+  confirm staleness, compare `sourceVersion` with the highest timestamp across
+  both rails listed by
+  `git ls-tree -r --name-only origin/main -- db/platform/migrations/ supabase/migrations/`.
 - A required check failed because a carrier or fix exists only on main. Name
   the carrier or fix that the branch needs.
 - The merge queue removed the PR because of a conflict.
@@ -257,23 +263,22 @@ Run `npm run landing:merge` only when one of the following conditions applies.
 Otherwise, keep the reviewed head and arm or enqueue it. The merge queue tests
 the combined tree.
 
-When a condition applies, use a clean committed task checkout and run the
+For a confirmed stale slot, use a clean committed task checkout and run
+`npm run landing:merge -- --re-slot` to move the migration and update its
+registries and SQL mirror. Pass `--target <YYYYMMDDHHMMSS>` with `--re-slot` to
+place the first unlanded plain migration at a specific strictly-later UTC slot
+(advancing any remaining plain migrations sequentially from there). An
+authored reference to the old filename in code, tests, SQL, or documentation
+makes this operation refuse with file and line locations. The changed SQL
+remains subject to integration review.
+
+For the other conditions, use a clean committed task checkout and run the
 following commands.
 
 ```sh
 git fetch origin main
 npm run landing:merge
 ```
-
-If a newly added SQL migration uses a slot at or before the latest timestamp on
-`origin/main`, the helper stops before builds and prints the next free UTC slot.
-Run `npm run landing:merge -- --re-slot` to opt into moving that migration and
-updating its registries and SQL mirror, or pass
-`--target <YYYYMMDDHHMMSS>` with `--re-slot` to place the first unlanded plain
-migration at a specific strictly-later UTC slot (advancing any remaining plain
-migrations sequentially from there). An authored reference to the old filename
-in code, tests, SQL, or documentation makes this operation refuse with file and
-line locations. The changed SQL remains subject to integration review.
 
 The helper merges the exact fetched `origin/main` with DCO sign-off; it never
 rebases or pushes. Configure your Git `user.name` and `user.email` before running

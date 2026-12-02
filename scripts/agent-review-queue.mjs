@@ -459,8 +459,12 @@ export async function enqueueAfterChecks({ event, env, api, enqueue, cwd = proce
         head: source.head_sha,
         blockingPrs,
         reason: 'another migration PR is already active in the merge queue',
-        remediation: `Wait for blocking migration PR(s) ${blockingList} to leave the merge queue, then re-run the arm check on the same head. `
-          + 'Run `npm run landing:merge -- --re-slot` only if landing preflight reports that the migration slot is no longer later than `origin/main`.',
+        remediation: `Wait for blocking migration PR(s) ${blockingList} to leave the merge queue. `
+          + 'For new ordinary migrations, fetch `origin/main` and run `npm run migration:finalize -- plan --base <origin/main-sha> --head <head-sha>` to preview slot moves. '
+          + 'Find the highest migration timestamp across both rails with `git ls-tree -r --name-only origin/main -- db/platform/migrations/ supabase/migrations/`. '
+          + 'Run `npm run landing:merge -- --re-slot` only if a `sourceVersion` is at or below that timestamp. '
+          + 'If the head can stay as is and auto-merge is armed, re-run Queue Handoff for the same head and leave auto-merge armed. '
+          + 'If the PR is unarmed, run `node scripts/merge-queue-check-arm.mjs <PR-number> <head-sha>` and arm it when the check reports `ready`.',
       };
     }
   }
