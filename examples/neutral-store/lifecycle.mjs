@@ -12,7 +12,7 @@ import { actionPath } from './shared/action-path.ts';
 import { assertRuntimeIdentity, connectRuntime, mountedRuntimeLine, prepareRuntimeHandoff,
   runtimeAuthFailed, runtimeConnectionString, runtimeMounted, runtimeReadFailed, runtimeUrl } from './host/runtime-database.ts';
 import { applicationHealthcheck } from './host/healthcheck.ts';
-import { browserGroupConfigurations, browserJourneyGroups, storefrontProofGroupIndex, storefrontProofPlaywrightArguments } from './browser-groups.mjs';
+import { browserGroupConfigurations, browserGroupNeedsCatalogueTemplate, browserJourneyGroups, storefrontProofGroupIndex, storefrontProofPlaywrightArguments } from './browser-groups.mjs';
 import { catalogueApplyFix, catalogueApplyRefusal, isSkuLocalPriceRefusal, localPortFix, operatorChallengeGuidance, repriceRecovery, starterGuidance, starterRefusals } from './lifecycle-refusals.mjs';
 import { installationFailure, installationFinding, installationReport, refusal } from './installation/refusals.ts';
 
@@ -1063,7 +1063,7 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
         try { selected = browserGroupConfigurations(index, (await (await import('./browser/storefront-proof-kit.ts')).readStorefrontProof(root)).configuration, []); }
         catch (error) { writeProofRefusal(error); refused = true; continue; }
       }
-      await databaseBrowserRecipe(selection, selection === browserJourneyGroups.at(-1), selected ? { configurations: selected } : {});
+      await databaseBrowserRecipe(selection, browserGroupNeedsCatalogueTemplate(index), selected ? { configurations: selected } : {});
     }
     if (refused) process.exitCode = 2;
     return;

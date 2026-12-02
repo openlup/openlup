@@ -124,10 +124,17 @@ describe("PostgreSQL container pinned image adoption", () => {
   });
   it("evicts a failed pull and never creates a container on failure", async () => {
     const { runPostgresContainer } = await import("../helpers/postgresContainer.js");
+    const steps: string[] = [];
+    const runStep = <T>(operation: string, work: () => Promise<T>) => {
+      steps.push(operation);
+      return work();
+    };
     mocks.pull.mockRejectedValueOnce(new Error("pull refused"));
-    await expect(runPostgresContainer(spec)).rejects.toThrow("pull refused");
+    await expect(runPostgresContainer(spec, runStep)).rejects.toThrow("pull refused");
     expect(mocks.exec).not.toHaveBeenCalled();
-    await runPostgresContainer(spec);
+    expect(steps).toEqual(["acquire_image"]);
+    await runPostgresContainer(spec, runStep);
+    expect(steps).toEqual(["acquire_image", "acquire_image", "start_container"]);
     expect(mocks.pull).toHaveBeenCalledTimes(2);
   });
   it("does not multiply pulls when a port conflict retries docker run", async () => {
@@ -155,11 +162,17 @@ describe("PostgreSQL lifecycle deadlines and cleanup failures", () => {
 
   it("reports a start timeout, attempts cleanup and does not retry it as a bind conflict", async () => {
     const { runPostgresContainer } = await import("../helpers/postgresContainer.js");
+    const failures: string[] = [];
+    const runStep = async <T>(operation: string, work: () => Promise<T>) => {
+      try { return await work(); }
+      catch (error) { failures.push(operation); throw error; }
+    };
     mocks.exec.mockImplementation(async (_command, args) => {
       if (args[0] === "run") throw new Error("killed: timeout");
       return { stdout: "" };
     });
-    await expect(runPostgresContainer(spec)).rejects.toThrow(`PostgreSQL Docker start ${spec.name} failed`);
+    await expect(runPostgresContainer(spec, runStep)).rejects.toThrow(`PostgreSQL Docker start ${spec.name} failed`);
+    expect(failures).toEqual(["start_container"]);
     expect(mocks.exec.mock.calls.filter(([, args]) => args[0] === "run")).toHaveLength(1);
     expect(mocks.exec.mock.calls.filter(([, args]) => args[0] === "rm")).toHaveLength(2);
     expect(mocks.exec.mock.calls.every(([, , options]) => options.timeout === 60_000 && options.killSignal === "SIGKILL")).toBe(true);
@@ -302,6 +315,16 @@ describe("PostgreSQL lifecycle deadlines and cleanup failures", () => {
     expect(await result).toBe(false);
     expect(mocks.connect.mock.calls.length).toBeLessThan(60);
     expect(mocks.end).toHaveBeenCalledTimes(mocks.connect.mock.calls.length);
+  });
+
+  it("reports a failed readiness probe to the caller and still closes its pool", async () => {
+    const { waitForPostgresTcpReady } = await import("../helpers/postgresContainer.js");
+    const failure = Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
+    const onProbeFailure = vi.fn();
+    mocks.connect.mockRejectedValueOnce(failure);
+    await expect(waitForPostgresTcpReady("postgres://synthetic", { attempts: 1, onProbeFailure })).resolves.toBe(false);
+    expect(onProbeFailure).toHaveBeenCalledExactlyOnceWith(failure);
+    expect(mocks.end).toHaveBeenCalledOnce();
   });
 
   it("bounds the readiness query and destroys the probe client before ending its pool", async () => {

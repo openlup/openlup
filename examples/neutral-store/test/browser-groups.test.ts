@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { browserGroupConfigurations, browserJourneyGroups, journeySelections, storefrontProofGroupIndex, storefrontProofPlaywrightArguments } from '../browser-groups.mjs';
+import { browserGroupConfigurations, browserGroupNeedsCatalogueTemplate, browserJourneyGroups, catalogueProductsGroupIndex, journeySelections, remainderGroupIndex, storefrontProofGroupIndex, storefrontProofPlaywrightArguments } from '../browser-groups.mjs';
 import { configurations } from '../owned/store.config.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -20,7 +22,7 @@ function matches(selection: string[], title: string) {
 const groupsOf = (title: string) => browserJourneyGroups.flatMap((group, index) => matches(group, title) ? [index] : []);
 
 test('the named groups and remainder partition journey titles', () => {
-  assert.equal(browserJourneyGroups.length, 10);
+  assert.equal(browserJourneyGroups.length, 11);
   for (const title of ['database subscription care pause', 'database subscription care en: portal recovery', 'database subscription care en: recovery extension payment', 'database subscription care en: operator operations refund', 'database subscription care en: returns portal request', 'database subscription care pl: payment guidance refusal', 'database subscription care en: shipment operations label', 'database subscription care pl: account preferences saved selection', 'database subscription care en: payment retry replay', 'database subscription care pl: embedded browser handoff', 'en: follows T01', 'sandbox purchase']) {
     assert.equal(browserJourneyGroups.filter(group => matches(group, title)).length, 1);
   }
@@ -33,7 +35,7 @@ test('the named groups and remainder partition journey titles', () => {
   }
   assert.ok(matches(browserJourneyGroups[5]!, 'database subscription care en: payment retry replay'));
   assert.equal(browserJourneyGroups.filter(group => matches(group, 'database subscription care en: billing profiles invoice')).length, 1);
-  assert.ok(matches(browserJourneyGroups.at(-1)!, 'sandbox purchase'));
+  assert.ok(matches(browserJourneyGroups[remainderGroupIndex]!, 'sandbox purchase'));
 });
 
 test('one additional specific pattern partitions a nested journey without duplicating or losing it', () => {
@@ -44,21 +46,71 @@ test('one additional specific pattern partitions a nested journey without duplic
   }
 });
 
-test('T7 rows 1-4 and 9: the storefront proof is group 6, and the remainder is the last group, 9', () => {
+test('T7 rows 1-4 and 9: the storefront proof is group 6, and the remainder is group 10', () => {
   assert.equal(storefrontProofGroupIndex, 6);
-  assert.equal(browserJourneyGroups.length - 1, 9);
+  assert.equal(remainderGroupIndex, 10);
+  assert.deepEqual(groupsOf('coffee browser/journey.spec.ts mentions browser/catalogue-products.spec.ts in its title'), [remainderGroupIndex]);
   // Playwright greps the project, the file path relative to testDir and the titles.
   for (const title of ['storefront proof lost_response_reload at 1280', 'supplements browser/storefront-runner.spec.ts storefront proof decline_retry at 390']) {
     assert.deepEqual(groupsOf(title), [6], title);
   }
   for (const title of ['page handle: clears client state', 'lost response: reload keeps one order', 'checkout controller: resumes',
     'storefront anchors: payment status', 'sandbox purchase', 'coffee browser/storefront-anchors.spec.ts storefront anchors: checkout form']) {
-    assert.deepEqual(groupsOf(title), [9], title);
+    assert.deepEqual(groupsOf(title), [remainderGroupIndex], title);
   }
   const pinned: Array<[string, number]> = [['database subscription care pause', 0], ['database subscription care en: portal recovery', 1],
     ['database subscription care en: recovery extension payment', 2], ['database subscription care en: returns portal request', 3],
     ['database subscription care pl: embedded browser handoff', 4], ['database subscription care en: payment retry replay', 5]];
   for (const [title, index] of pinned) assert.deepEqual(groupsOf(title), [index], title);
+});
+
+type ListedSuite = {
+  title: string;
+  suites?: ListedSuite[];
+  specs: { title: string; tags: string[]; tests: { projectName: string }[] }[];
+};
+
+function listedTitles(suite: ListedSuite, parents: string[] = []): string[] {
+  const path = [...parents, suite.title];
+  return [
+    ...suite.specs.flatMap(spec => spec.tests.map(({ projectName }) =>
+      [projectName, ...path, spec.title, ...spec.tags.map(tag => `@${tag}`)].filter(Boolean).join(' '))),
+    ...(suite.suites ?? []).flatMap(child => listedTitles(child, path)),
+  ];
+}
+
+test('the installed Playwright config lists each journey in exactly one group, including the dedicated catalogue specs', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'browser-journey-list-'));
+  try {
+    mkdirSync(join(directory, '.context'));
+    const hosts = Object.keys(configurations).map((id, index) => ({ id, baseURL: `http://127.0.0.1:${4401 + index}` }));
+    writeFileSync(join(directory, '.context/database-ui-hosts.json'), JSON.stringify(hosts));
+    const cli = createRequire(import.meta.url).resolve('@playwright/test/cli');
+    const result = spawnSync(process.execPath, [cli, 'test', '--config', join(root, 'playwright.database.config.ts'), '--list', '--reporter=json'],
+      { cwd: directory, encoding: 'utf8', timeout: 20_000 });
+    assert.equal(result.status, 0, result.stderr || result.stdout || String(result.error));
+    const { suites }: { suites: (ListedSuite & { file: string })[] } = JSON.parse(result.stdout);
+    assert.equal(catalogueProductsGroupIndex, 9);
+    assert.ok(suites.some(suite => suite.file === 'browser/catalogue-products.spec.ts'));
+    for (const suite of suites) {
+      for (const title of listedTitles(suite)) {
+        const groups = groupsOf(title);
+        assert.equal(groups.length, 1, title);
+        assert.equal(groups[0] === catalogueProductsGroupIndex, suite.file === 'browser/catalogue-products.spec.ts', title);
+      }
+    }
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('only the catalogue and remainder selections prepare the template database', () => {
+  for (const spec of ['us-exclusive-tax.spec.ts', 'card-payment-webhook-tax.spec.ts', 'us-subscription-rosca-cx1.spec.ts',
+    'us-renewal-full-loop.spec.ts', 'native-operator.proof.ts']) {
+    assert.deepEqual(groupsOf(`coffee browser/${spec} journey`), [remainderGroupIndex]);
+  }
+  assert.deepEqual([...browserJourneyGroups.keys()].filter(browserGroupNeedsCatalogueTemplate),
+    [catalogueProductsGroupIndex, remainderGroupIndex]);
+  const source = readFileSync(join(root, 'lifecycle.mjs'), 'utf8');
+  assert.match(source, /databaseBrowserRecipe\(selection, browserGroupNeedsCatalogueTemplate\(index\)/u);
 });
 
 // Each title of a database journey in the acquisition spec, as Playwright greps it, with `${locale}` read as both locales.
@@ -79,7 +131,7 @@ test('the pending-attempt journeys run in groups of their own, so subscription c
   assert.equal(pending.filter(title => second.test(title)).length, 10);
   for (const title of pending) assert.deepEqual(groupsOf(title), [second.test(title) ? 8 : 7], title);
   // No other journey moves into a pending-attempt group.
-  for (const title of titles.filter(title => !pending.includes(title))) assert.ok(groupsOf(title)[0]! < 7 || groupsOf(title)[0] === 9, title);
+  for (const title of titles.filter(title => !pending.includes(title))) assert.ok(groupsOf(title)[0]! < 7 || groupsOf(title)[0] === remainderGroupIndex, title);
   for (const title of pending) assert.ok(!matches(browserJourneyGroups[0]!, title), title);
   // The proof scenario of the same name stays in the proof group.
   assert.deepEqual(groupsOf('storefront proof reload_pending_attempt at 1280'), [storefrontProofGroupIndex]);

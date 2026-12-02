@@ -8,11 +8,11 @@ import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { env as processEnvironment } from 'node:process';
-import { promisify } from 'node:util';
+import { getSystemErrorMap, promisify } from 'node:util';
 import pg from 'pg';
 import { runPostgresContainer, waitForPostgresTcpReady } from '../tests/helpers/postgresContainer.ts';
 import { imageIo, imageReference, pullWithRetry, readCiImage } from './ci-image-pull.mjs';
-import { browserGroupConfigurations, browserJourneyGroups, storefrontProofGroupIndex } from '../examples/neutral-store/browser-groups.mjs';
+import { browserGroupConfigurations, browserGroupNeedsCatalogueTemplate, browserJourneyGroups, remainderGroupIndex, storefrontProofGroupIndex } from '../examples/neutral-store/browser-groups.mjs';
 import { isHostedCi, reportFlakyRetries } from './ci-flaky-retry.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -98,7 +98,7 @@ export async function runStarterImageCanary(application, archive, imageDigest, e
         const name = `canary-browser-${randomBytes(6).toString('hex')}`;
         defer(() => { if (run('docker', ['ps', '-aq', '--filter', `name=^${name}$`]).trim()) run('docker', ['rm', '-f', name]); });
         const argv = browserArguments(application, browser, name, localImage), entry = argv.indexOf('node');
-        const selection = [...browserJourneyGroups.at(-1), 'journey.spec.ts', '--grep', canaryPurchasePattern];
+        const selection = [...browserJourneyGroups[remainderGroupIndex], 'journey.spec.ts', '--grep', canaryPurchasePattern];
         let output;
         if (runtime) {
           run('docker', [argv[0], '--detach', ...argv.slice(1, entry), 'sleep', '180']);
@@ -399,13 +399,49 @@ export function browserArguments(app, reference, name, localImage, proofRun) {
     '--workers=1', '--retries=0', '--reporter=dot,json', '--output=/tmp/test-results'];
 }
 
+const postgresSetupOperations = new Set(['acquire_image', 'start_container', 'readiness', 'bootstrap_connect', 'create_roles']);
+const systemErrorCodes = new Set([...getSystemErrorMap().values()].map(([code]) => code).filter(code => code.startsWith('E')));
+
+function postgresSetupCode(code) {
+  if (systemErrorCodes.has(code)) return `node_${code}`;
+  if (typeof code === 'string' && code.length === 5 && /^(?:[0-9][0-9A-Z]|F0|HV|P0|XX)[0-9A-Z]{3}$/u.test(code)) return `sqlstate_${code}`;
+  return 'unknown';
+}
+
+class PostgresSetupError extends Error {
+  constructor(operation, error) {
+    super('starter_browser_postgres_setup_failed');
+    this.operation = postgresSetupOperations.has(operation) ? operation : 'unknown';
+    this.code = postgresSetupCode(error?.code ?? error?.cause?.code);
+  }
+}
+
+async function postgresSetupStep(operation, work) {
+  try { return await work(); }
+  catch (error) { throw new PostgresSetupError(operation, error); }
+}
+
 export async function acquireStarterPostgres(defer, io = { start: runPostgresContainer, ready: waitForPostgresTcpReady }) {
   const password = randomBytes(32).toString('hex');
   // The helper resolves its default test-postgres inventory pin through the shared pull loop.
-  const container = await io.start({ name: `starter-browser-postgres-${randomBytes(6).toString('hex')}`, password });
+  const container = await io.start({ name: `starter-browser-postgres-${randomBytes(6).toString('hex')}`, password }, postgresSetupStep);
   defer(() => container.remove());
-  if (!await io.ready(container.connectionString)) throw new Error('starter_browser_postgres_not_ready');
+  await postgresSetupStep('readiness', async () => {
+    let lastProbeError;
+    if (!await io.ready(container.connectionString, { onProbeFailure: error => { lastProbeError = error; } })) {
+      throw new Error('starter_browser_postgres_not_ready', { cause: lastProbeError });
+    }
+  });
   return { ...container, password };
+}
+
+export async function provisionStarterPostgresRoles(bootstrap, installRole, runtimeRole, restoreRole, password) {
+  await postgresSetupStep('bootstrap_connect', () => bootstrap.connect());
+  await postgresSetupStep('create_roles', async () => {
+    for (const [role, privileges] of [[installRole, 'INHERIT SUPERUSER'], [runtimeRole, 'NOINHERIT NOSUPERUSER'], [restoreRole, 'NOINHERIT NOSUPERUSER']]) {
+      await bootstrap.query(`CREATE ROLE ${role} LOGIN ${privileges} NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
+    }
+  });
 }
 
 async function freePort() {
@@ -505,6 +541,9 @@ export async function runCatalogueUpgrade({ groups, manifest, commit, localImage
 
 export function starterBrowserFailure(error, phase) {
   // Never publish assertion bodies, SQL details, connection strings or child errors.
+  if (error instanceof PostgresSetupError) {
+    return new Error(`starter_browser_${phase}_${error.operation}_failed_${error.code}`);
+  }
   if (phase === 'catalogue_upgrade') {
     const code = error?.code;
     if (code === 'starter_catalogue_browser_server_not_ready') return new Error(code);
@@ -616,13 +655,10 @@ export async function runStarterBrowser(options) {
               privateValues.push(postgres.password);
               const bootstrap = guard(new pg.Client({ connectionString: postgres.connectionString, connectionTimeoutMillis: 5000 }));
               defer(() => bootstrap.end());
-              await bootstrap.connect();
               const installRole = 'starter_install', runtimeRole = 'starter_runtime', restoreRole = 'starter_restore';
               const password = randomBytes(32).toString('hex');
               privateValues.push(password);
-              for (const [role, privileges] of [[installRole, 'INHERIT SUPERUSER'], [runtimeRole, 'NOINHERIT NOSUPERUSER'], [restoreRole, 'NOINHERIT NOSUPERUSER']]) {
-                await bootstrap.query(`CREATE ROLE ${role} LOGIN ${privileges} NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${password}'`);
-              }
+              await provisionStarterPostgresRoles(bootstrap, installRole, runtimeRole, restoreRole, password);
               timed(`install_${configuration}`);
               const database = 'neutral_store';
               await bootstrap.query(`CREATE DATABASE ${database} OWNER ${installRole}`);
@@ -651,7 +687,7 @@ export async function runStarterBrowser(options) {
                 await applyDemoSeed(selectConfiguration(configuration), seed);
                 await applyDemoSeed(selectConfiguration(configuration), seed);
               } finally { await installer.end(); }
-              if (groupIndex === browserJourneyGroups.length - 1)
+              if (browserGroupNeedsCatalogueTemplate(groupIndex))
                 await bootstrap.query(`CREATE DATABASE catalogue_browser_template TEMPLATE ${database} OWNER ${installRole}`);
               timed('runtime');
               const runtimeUrl = `postgresql://${runtimeRole}@127.0.0.1:${postgres.port}/${database}`;
