@@ -9,6 +9,7 @@
 
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { env as processEnvironment } from "node:process";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -74,7 +75,7 @@ function requireStorage(
   ctx: { skip: (note?: string) => void },
   available: boolean,
   initialized: boolean,
-  requireDocker = process.env.BLOB_S3_REQUIRE_DOCKER === "1",
+  requireDocker = processEnvironment.BLOB_S3_REQUIRE_DOCKER === "1",
 ): void {
   if (!available) {
     if (requireDocker) {

@@ -29,8 +29,8 @@ async function run(module: string, failure: Error, expected?: string): Promise<v
     });
     const client = createS3ClientFromEnv({}, stubSdk, () => { throw failure; });
     for (const operation of [
-      client.presignGetObject!({ Bucket: "synthetic", Key: "probe" }, { expiresInSeconds: 60 }),
-      client.presignPutObject!({ Bucket: "synthetic", Key: "probe", ContentType: "text/plain" }, { expiresInSeconds: 60 }),
+      client.presignGetObject!({ Bucket: "synthetic", Key: "probe" }, { expiresInSeconds: 900 }),
+      client.presignPutObject!({ Bucket: "synthetic", Key: "probe", ContentType: "text/plain" }, { expiresInSeconds: 900 }),
     ]) {
       if (expected) await expect(operation).rejects.toMatchObject({ message: expected, cause: failure });
       else await expect(operation).rejects.toBe(failure);

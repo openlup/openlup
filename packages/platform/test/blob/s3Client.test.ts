@@ -99,10 +99,10 @@ describe("default S3 client", () => {
       BLOB_S3_REGION: "eu-central-1",
       BLOB_S3_CHECKSUMS: "when_required",
     }, fakeSdk, fakePresigner);
-    await client.presignGetObject!({ Bucket: "b", Key: "private/a.pdf" }, { expiresInSeconds: 120 });
+    await client.presignGetObject!({ Bucket: "b", Key: "private/a.pdf" }, { expiresInSeconds: 900 });
     await client.presignPutObject!(
       { Bucket: "b", Key: "private/a.pdf", ContentType: "application/pdf" },
-      { expiresInSeconds: 300 },
+      { expiresInSeconds: 1200 },
     );
     expect(sdk.configs).toEqual([{
       region: "eu-central-1",
@@ -117,12 +117,12 @@ describe("default S3 client", () => {
     expect(sdk.signed[0]).toMatchObject({
       command: "get",
       input: { Bucket: "b", Key: "private/a.pdf" },
-      options: { expiresIn: 120 },
+      options: { expiresIn: 900 },
     });
     expect(sdk.signed[1]).toMatchObject({
       command: "put",
       input: { Bucket: "b", Key: "private/a.pdf", ContentType: "application/pdf" },
-      options: { expiresIn: 300, signableHeaders: new Set(["content-type"]) },
+      options: { expiresIn: 1200, signableHeaders: new Set(["content-type"]) },
     });
     expect("Body" in (sdk.signed[1]!.input as Record<string, unknown>)).toBe(false);
     expect(sdk.signed[0]!.client).toBe(sdk.signed[1]!.client);
@@ -132,13 +132,13 @@ describe("default S3 client", () => {
   it("refuses getObject and presignGetObject when an injected S3Sdk omits GetObjectCommand", async () => {
     const client = createS3ClientFromEnv({}, () => fakeSdk({ includeGetObject: false }), fakePresigner);
     await expect(client.getObject!({ Bucket: "b", Key: "k" })).rejects.toThrow("blob_s3_get_object_command_missing");
-    await expect(client.presignGetObject!({ Bucket: "b", Key: "k" }, { expiresInSeconds: 60 }))
+    await expect(client.presignGetObject!({ Bucket: "b", Key: "k" }, { expiresInSeconds: 900 }))
       .rejects.toThrow("blob_s3_get_object_command_missing");
   });
 
   it("signs deterministic offline S3 GET and PUT URLs with a fixed clock and strips checksums when BLOB_S3_CHECKSUMS=when_required", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-06-01T12:00:00Z"));
+    vi.setSystemTime(new Date("2035-06-01T12:00:00Z"));
 
     const baseEnv = {
       BLOB_S3_REGION: "eu-central-1",
@@ -153,18 +153,18 @@ describe("default S3 client", () => {
       { bucket: "objects", baseUrl: "http://127.0.0.1:7070/objects" },
     );
 
-    const readUrl = new URL(await whenRequiredPort.signedReadUrl!("private/doc.pdf", { expiresInSeconds: 300 }));
+    const readUrl = new URL(await whenRequiredPort.signedReadUrl!("private/doc.pdf", { expiresInSeconds: 900 }));
     expect(readUrl.origin).toBe("http://127.0.0.1:7070");
     expect(readUrl.pathname).toBe("/objects/private/doc.pdf");
     expect(readUrl.searchParams.get("X-Amz-Algorithm")).toBe("AWS4-HMAC-SHA256");
-    expect(readUrl.searchParams.get("X-Amz-Date")).toBe("20260601T120000Z");
-    expect(readUrl.searchParams.get("X-Amz-Expires")).toBe("300");
-    expect(readUrl.searchParams.get("X-Amz-Credential")).toBe("synthetic-access/20260601/eu-central-1/s3/aws4_request");
+    expect(readUrl.searchParams.get("X-Amz-Date")).toBe("20350601T120000Z");
+    expect(readUrl.searchParams.get("X-Amz-Expires")).toBe("900");
+    expect(readUrl.searchParams.get("X-Amz-Credential")).toBe("synthetic-access/20350601/eu-central-1/s3/aws4_request");
     expect(readUrl.searchParams.get("X-Amz-SignedHeaders")).toBe("host");
     expect(readUrl.searchParams.get("X-Amz-Signature")).toMatch(/^[a-f0-9]{64}$/);
 
     const uploadGrant = await whenRequiredPort.signedUploadUrl!("private/doc.pdf", {
-      expiresInSeconds: 900,
+      expiresInSeconds: 1200,
       contentType: "application/pdf",
     });
     expect(uploadGrant.method).toBe("PUT");
@@ -174,8 +174,8 @@ describe("default S3 client", () => {
     expect(putUrl.origin).toBe("http://127.0.0.1:7070");
     expect(putUrl.pathname).toBe("/objects/private/doc.pdf");
     expect(putUrl.searchParams.get("X-Amz-Algorithm")).toBe("AWS4-HMAC-SHA256");
-    expect(putUrl.searchParams.get("X-Amz-Date")).toBe("20260601T120000Z");
-    expect(putUrl.searchParams.get("X-Amz-Expires")).toBe("900");
+    expect(putUrl.searchParams.get("X-Amz-Date")).toBe("20350601T120000Z");
+    expect(putUrl.searchParams.get("X-Amz-Expires")).toBe("1200");
     expect(putUrl.searchParams.get("X-Amz-SignedHeaders")?.split(";")).toEqual(["content-type", "host"]);
     expect(putUrl.searchParams.get("X-Amz-Signature")).toMatch(/^[a-f0-9]{64}$/);
     const putParamNames = [...putUrl.searchParams.keys()].map((name) => name.toLowerCase());

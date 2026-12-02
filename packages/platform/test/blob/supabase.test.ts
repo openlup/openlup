@@ -153,7 +153,7 @@ describe("supabase blob storage", () => {
     const signedOnlyBlob = createSupabaseBlobStorage(signedOnlyClient, "media");
     expect("read" in signedOnlyBlob).toBe(false);
     expect(typeof signedOnlyBlob.signedReadUrl).toBe("function");
-    await expect(signedOnlyBlob.signedReadUrl!("doc.pdf", { expiresInSeconds: 60 }))
+    await expect(signedOnlyBlob.signedReadUrl!("doc.pdf", { expiresInSeconds: 900 }))
       .rejects.toThrow("supabase_storage_signed_read_url_failed:denied");
   });
 });
