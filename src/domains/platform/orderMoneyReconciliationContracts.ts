@@ -40,6 +40,7 @@ export type PaidOrderMoneyRow = {
   id: string;
   order_number: string | null;
   mode: string;
+  source_kind?: string;
   status: string;
   subtotal_cents: number;
   discount_cents: number;
