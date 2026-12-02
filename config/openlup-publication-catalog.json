@@ -1578,6 +1578,10 @@
       "class": "public-output"
     },
     {
+      "path": "docs/platform/plans/supabase-neutralization-intent.md",
+      "class": "platform-documentation"
+    },
+    {
       "path": "eslint.config.js",
       "class": "public-output"
     },
