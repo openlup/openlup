@@ -178,6 +178,26 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_database_browser_port_required: browser('Allow the browser recipe to bind a local port.'),
   starter_database_browser_postgres_unavailable: browser('Check local Docker and the disposable PostgreSQL service.'),
   starter_database_browser_predecessor_required: browser('Supply the qualified predecessor extraction for the upgrade witness.'),
+  starter_database_url_file_exposed: {
+    cause: 'Files in the static root can be served over HTTP.',
+    fix: 'Pass a private file outside the static root to --database-url-file.',
+    recheck: 'Start the host again with the corrected arguments.',
+  },
+  starter_database_url_file_unreadable: {
+    cause: 'The database URL file is missing, unreadable or empty.',
+    fix: 'Pass a readable private file containing the runtime connection string to --database-url-file.',
+    recheck: 'Start the host again with the corrected arguments.',
+  },
+  starter_database_url_options_conflict: {
+    cause: 'The host accepts only one source for the database URL.',
+    fix: 'Use either --database-url with a password-free runtime URL or --database-url-file with a private file.',
+    recheck: 'Start the host again with the corrected arguments.',
+  },
+  starter_static_root_invalid: {
+    cause: 'The supplied static root must contain an index.html file.',
+    fix: 'Pass a built client directory with index.html to --static-root.',
+    recheck: 'Start the host again with the corrected arguments.',
+  },
   starter_proof_database_url_invalid: {
     cause: 'The command requires a PostgreSQL URL with an explicit login and database.',
     fix: 'Specify the login and database in the URL itself and omit startup options.',
