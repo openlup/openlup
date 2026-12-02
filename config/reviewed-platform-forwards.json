@@ -15525,6 +15525,11 @@
       "path": "supabase/migrations/20261124200000_checkout_attempt_ledger.sql",
       "sha256": "8780f37eb06d02cff9d8250816eb8131440609738a623235c7947745847c2f57",
       "prefixSha256": "2ca09123119170400600b3285d36b62bcfdbbf2418f7c405ded25c132570c456"
+    },
+    {
+      "path": "supabase/migrations/20261202180000_managed_mixed_vat_orders.sql",
+      "sha256": "a4e14978a0a819004384298a696bc0259c37fd30fff0460492b0fa9dcde0a962",
+      "prefixSha256": "8fe9700ea51700658502758941c18c261b2cfa5aa68a39f6fc733834b77290a7"
     }
   ]
 }
