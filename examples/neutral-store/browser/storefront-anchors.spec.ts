@@ -11,6 +11,7 @@ import { createPageHandle } from '@openlup/platform/storefront/testing';
 import { copy } from '../owned/copy.ts';
 import { market } from '../owned/market.config.ts';
 import { configurations } from '../owned/store.config.ts';
+import type { AppConfigurationResponse } from '../shared/api.ts';
 import { routes } from '../shared/routes.ts';
 import { checkoutContinuationCopy } from '../shared/limits.ts';
 import { stubFirst } from './route-stub.ts';
@@ -81,15 +82,22 @@ async function advance(control: Locator): Promise<void> {
   }
 }
 
-test('storefront anchors: the checkout form names its nine fields and place_order', async ({ page }) => {
+test('storefront anchors: the checkout form names its configured fields and place_order', async ({ page }) => {
   await openCheckout(page);
-  for (const name of Object.values(storefrontAnchor.field)) {
+  const response = await page.request.get('/api/config');
+  await expect(response).toBeOK();
+  const { config } = await response.json() as AppConfigurationResponse;
+  const showsRegion = config.market.country === 'US' || config.purchase.taxBasis === 'tax_exclusive';
+  const region = storefrontAnchor.field.address_region;
+  const expectedFields = Object.values(storefrontAnchor.field).filter(name => showsRegion || name !== region);
+  if (!showsRegion) await expect(page.locator(`[${attribute.field}="${region}"]`), region).toHaveCount(0);
+  for (const name of expectedFields) {
     const control = page.locator(`[${attribute.field}="${name}"]`);
     await expect(control, name).toHaveCount(1);
     await expect(control, name).toBeVisible();
     expect(await control.evaluate(element => ['INPUT', 'SELECT', 'TEXTAREA'].includes(element.tagName)), name).toBe(true);
   }
-  await expect(page.locator(`[${attribute.field}]`)).toHaveCount(Object.keys(storefrontAnchor.field).length);
+  await expect(page.locator(`[${attribute.field}]`)).toHaveCount(expectedFields.length);
   const place = await oneSubmit(page, storefrontAnchor.action.place_order);
   await expect(place).toHaveAccessibleName(t.placeOrder);
   // No other action and no state on the checkout page yet.
