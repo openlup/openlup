@@ -735,4 +735,46 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
   assert.equal(renewalCommitted.action, 'committed');
   assert.equal(txRows.get(renewalOrderId)?.status, 'committed');
   assert.equal(renewalCommitBridge.stats().commits, 1);
+
+  // Zero-tax full refund across a fresh bridge normalizes 0 deltas without emitting -0.
+  const zeroTaxOrderId = randomUUID();
+  const zeroTaxCalcUuid = randomUUID();
+  const zeroLinesNet = postingSnapshot.lines.reduce((sum, line) => sum + line.netMinor, 0);
+  const zeroPostingSnapshot = {
+    ...postingSnapshot,
+    netMinor: zeroLinesNet,
+    taxMinor: 0,
+    payableMinor: zeroLinesNet,
+    lines: postingSnapshot.lines.map(line => ({ ...line, taxMinor: 0 })),
+    shipping: postingSnapshot.shipping ? { ...postingSnapshot.shipping, netMinor: 0, taxMinor: 0 } : null,
+  };
+  const zeroMockDb = {
+    async query(sql: string, values?: unknown[]) {
+      if (sql.includes('FROM public.commerce_orders')) {
+        return {
+          rows: [{
+            id: zeroTaxOrderId, status: 'paid', currency_code: 'USD', total_amount_minor: zeroPostingSnapshot.payableMinor,
+            tax_calculation_id: zeroTaxCalcUuid, subscription_cycle_id: null,
+            metadata: { quoteSnapshot: { quote: { context: { taxPostingSnapshot: zeroPostingSnapshot } } } },
+          }],
+        };
+      }
+      return mockDb.query(sql, values);
+    },
+  };
+  await recordPendingTaxTransaction(zeroMockDb, zeroTaxOrderId, zeroTaxCalcUuid);
+  const zeroCommitBridge = createUsTaxLifecycleBridge({ config, ratesBps: { NY: 888, CA: 725 }, now: () => fixedNow });
+  const zeroCommitProc = createTaxTransactionWebhookProcessor({ db: zeroMockDb, taxLifecycle: zeroCommitBridge, now: () => fixedNow });
+  const zeroCommitted = await zeroCommitProc.onPaymentSucceeded({
+    orderId: zeroTaxOrderId, captureEvidenceRef: 'capture:zero_1', occurredAt: fixedNow.toISOString(),
+  });
+  assert.equal(zeroCommitted.action, 'committed');
+  const zeroRevBridge = createUsTaxLifecycleBridge({ config, ratesBps: { NY: 888, CA: 725 }, now: () => fixedNow });
+  const zeroRevProc = createTaxTransactionWebhookProcessor({ db: zeroMockDb, taxLifecycle: zeroRevBridge, now: () => fixedNow });
+  const zeroReversed = await zeroRevProc.onPaymentRefunded({
+    orderId: zeroTaxOrderId, refundKind: 'full', operationId: 'ch_zero_full',
+    refundEvidenceRef: 'refund:ch_zero_full', occurredAt: fixedNow.toISOString(),
+  });
+  assert.equal(zeroReversed.action, 'reversed');
+  assert.equal(zeroRevBridge.stats().reversals, 1);
 });

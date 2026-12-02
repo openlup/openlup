@@ -4,8 +4,7 @@ import type { PromotionRow } from "@openlup/core/promo";
 import { selectAcquisitionTerms, assertAcquisitionTermsCapability, AcquisitionTermsError, resolvedAcquisitionTermsSchema,
   createCommerceQuoteSchemas, quoteDiscountSchema, catalogFactsProvenanceSchema, COMMERCE_CONTRACT_VERSION, OFFER_POLICY_V2,
   type CreateQuoteResponse, type AcquisitionFinancialPolicy, type CommerceQuoteDiscount } from "../../../pricing/index.js";
-import type { CommerceCurrency, CommerceMoney, CommerceQuotePricingComponent, CommerceCodeRejection, CommerceQuoteContext } from "../../../pricing/contracts/index.js";
-import type { CatalogFactsProvenance } from "../../../pricing/contracts/provenance.js";
+import type { CatalogFactsProvenance, CommerceCurrency, CommerceMoney, CommerceQuotePricingComponent, CommerceCodeRejection, CommerceQuoteContext } from "../../../pricing/contracts/index.js";
 import { createPostgresQuoteCustomerEligibility } from "../../../promotions/index.js";
 import { commerceIdempotencyKeySchema } from "../../contractPrimitives.js";
 import type { OrderDraftSummary } from "../../contracts/order.js";
@@ -112,21 +111,6 @@ export interface NativeCheckoutExclusiveDraftResponse {
   orderDraft: OrderDraftSummary<CreateExclusiveQuoteResponse["quote"], typeof COMMERCE_CONTRACT_VERSION>;
 }
 
-/**
- * Union draft request accepting either tax-inclusive or tax-exclusive quote snapshots.
- * @experimental
- */
-export interface NativeCheckoutAnyDraftRequest {
-  idempotencyKey: string;
-  quoteSnapshot: NativeCheckoutQuoteSnapshot;
-}
-
-/**
- * Union draft response returning either a tax-inclusive or tax-exclusive order draft.
- * @experimental
- */
-export type NativeCheckoutAnyDraftResponse = NativeCheckoutDraftResponse | NativeCheckoutExclusiveDraftResponse;
-
 const currencySchema = z.string().regex(/^[A-Z]{3}$/);
 const contextSchema = z.object({
   mode: z.enum(["one_time", "subscription"]),
@@ -227,6 +211,10 @@ const requestSchema = z.object({
   idempotencyKey: commerceIdempotencyKeySchema,
   quoteSnapshot: anyQuoteResponseSchema,
 }).strict();
+const exclusiveRequestSchema = z.object({
+  idempotencyKey: commerceIdempotencyKeySchema,
+  quoteSnapshot: exclusiveQuoteResponseSchema,
+}).strict();
 const clientIdSchema = z.guid().nullable();
 const responseSchema = z.object({
   contractVersion: z.literal(COMMERCE_CONTRACT_VERSION),
@@ -236,6 +224,17 @@ const responseSchema = z.object({
     paymentStatus: z.literal("not_started"),
     idempotencyKey: commerceIdempotencyKeySchema,
     quoteSnapshot: anyQuoteResponseSchema,
+    replayed: z.boolean(),
+  }),
+});
+const exclusiveResponseSchema = z.object({
+  contractVersion: z.literal(COMMERCE_CONTRACT_VERSION),
+  orderDraft: z.object({
+    orderId: z.string().regex(/^order_[0-9a-f-]{36}$/),
+    status: z.literal("draft"),
+    paymentStatus: z.literal("not_started"),
+    idempotencyKey: commerceIdempotencyKeySchema,
+    quoteSnapshot: exclusiveQuoteResponseSchema,
     replayed: z.boolean(),
   }),
 });
@@ -253,38 +252,20 @@ export function createPostgresNativeCheckoutPersistence(
     options?: { clientId?: string | null },
   ): Promise<NativeCheckoutDraftResponse>;
   /** @experimental */
-  createOrderDraft(
+  createExclusiveOrderDraft(
     request: NativeCheckoutExclusiveDraftRequest,
     options?: { clientId?: string | null },
   ): Promise<NativeCheckoutExclusiveDraftResponse>;
-  /** @experimental */
-  createOrderDraft(
-    request: NativeCheckoutAnyDraftRequest,
-    options?: { clientId?: string | null },
-  ): Promise<NativeCheckoutAnyDraftResponse>;
 } {
   return nativeCheckoutPersistence(executor);
 }
 
 function nativeCheckoutPersistence(executor: NativeCheckoutQuery,
   checkAcquisition?: (input: z.infer<typeof requestSchema>, clientId: string | null) => Promise<void>) {
-  function createOrderDraft(
-    request: NativeCheckoutDraftRequest,
+  async function persistOrderDraft(
+    input: z.infer<typeof requestSchema>,
     options?: { clientId?: string | null },
-  ): Promise<NativeCheckoutDraftResponse>;
-  function createOrderDraft(
-    request: NativeCheckoutExclusiveDraftRequest,
-    options?: { clientId?: string | null },
-  ): Promise<NativeCheckoutExclusiveDraftResponse>;
-  function createOrderDraft(
-    request: NativeCheckoutAnyDraftRequest,
-    options?: { clientId?: string | null },
-  ): Promise<NativeCheckoutAnyDraftResponse>;
-  async function createOrderDraft(
-    request: NativeCheckoutAnyDraftRequest,
-    options?: { clientId?: string | null },
-  ): Promise<NativeCheckoutAnyDraftResponse> {
-      const input = requestSchema.parse(request);
+  ): Promise<unknown> {
       const clientId = clientIdSchema.parse(options?.clientId ?? null);
       const { quote } = input.quoteSnapshot;
       const draft = {
@@ -349,11 +330,29 @@ function nativeCheckoutPersistence(executor: NativeCheckoutQuery,
         }
         throw new CommerceOrderDraftPersistenceError(undefined, { code });
       }
-      const parsed = responseSchema.safeParse(response);
-      if (!parsed.success) throw new CommerceOrderDraftInvalidResponseError();
-      return parsed.data as NativeCheckoutAnyDraftResponse;
+      return response;
   }
-  return { createOrderDraft };
+  async function createOrderDraft(
+    request: NativeCheckoutDraftRequest,
+    options?: { clientId?: string | null },
+  ): Promise<NativeCheckoutDraftResponse> {
+    const input = requestSchema.parse(request);
+    const response = await persistOrderDraft(input, options);
+    const parsed = responseSchema.safeParse(response);
+    if (!parsed.success) throw new CommerceOrderDraftInvalidResponseError();
+    return parsed.data as NativeCheckoutDraftResponse;
+  }
+  async function createExclusiveOrderDraft(
+    request: NativeCheckoutExclusiveDraftRequest,
+    options?: { clientId?: string | null },
+  ): Promise<NativeCheckoutExclusiveDraftResponse> {
+    const input = exclusiveRequestSchema.parse(request);
+    const response = await persistOrderDraft(input, options);
+    const parsed = exclusiveResponseSchema.safeParse(response);
+    if (!parsed.success) throw new CommerceOrderDraftInvalidResponseError();
+    return parsed.data as NativeCheckoutExclusiveDraftResponse;
+  }
+  return { createOrderDraft, createExclusiveOrderDraft };
 }
 
 export interface NativeAcquisitionCheckoutPool {
@@ -374,37 +373,20 @@ export function createPostgresAcquisitionCheckoutPersistence(pool: NativeAcquisi
     identity?: { clientId?: string | null },
   ): Promise<NativeCheckoutDraftResponse>;
   /** @experimental */
-  createOrderDraft(
+  createExclusiveOrderDraft(
     request: NativeCheckoutExclusiveDraftRequest,
     identity?: { clientId?: string | null },
   ): Promise<NativeCheckoutExclusiveDraftResponse>;
-  /** @experimental */
-  createOrderDraft(
-    request: NativeCheckoutAnyDraftRequest,
-    identity?: { clientId?: string | null },
-  ): Promise<NativeCheckoutAnyDraftResponse>;
 } {
-  function createOrderDraft(
-    request: NativeCheckoutDraftRequest,
-    identity?: { clientId?: string | null },
-  ): Promise<NativeCheckoutDraftResponse>;
-  function createOrderDraft(
-    request: NativeCheckoutExclusiveDraftRequest,
-    identity?: { clientId?: string | null },
-  ): Promise<NativeCheckoutExclusiveDraftResponse>;
-  function createOrderDraft(
-    request: NativeCheckoutAnyDraftRequest,
-    identity?: { clientId?: string | null },
-  ): Promise<NativeCheckoutAnyDraftResponse>;
-  async function createOrderDraft(
-    request: NativeCheckoutAnyDraftRequest,
-    identity?: { clientId?: string | null },
-  ): Promise<NativeCheckoutAnyDraftResponse> {
+  async function runInTransaction<T>(
+    idempotencyKey: string,
+    execute: (persistence: ReturnType<typeof nativeCheckoutPersistence>) => Promise<T>,
+  ): Promise<T> {
       const db = await pool.connect();
       let discard = false;
       try {
         await db.query("BEGIN ISOLATION LEVEL READ COMMITTED");
-        const key = commerceIdempotencyKeySchema.parse(request.idempotencyKey);
+        const key = commerceIdempotencyKeySchema.parse(idempotencyKey);
         await db.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1::text, 0))", [key]);
         const persistence = nativeCheckoutPersistence(db, async (input, clientId) => {
           const context = input.quoteSnapshot.quote.context;
@@ -458,7 +440,7 @@ export function createPostgresAcquisitionCheckoutPersistence(pool: NativeAcquisi
             } else if (candidate !== undefined || hasStarterMarker || hasGrant) changed();
           }
         });
-        const result = await persistence.createOrderDraft(request, identity);
+        const result = await execute(persistence);
         await db.query("COMMIT");
         return result;
       } catch (error) {
@@ -472,7 +454,14 @@ export function createPostgresAcquisitionCheckoutPersistence(pool: NativeAcquisi
         (db.release as (err?: Error | boolean) => void)(discard);
       }
   }
-  return { createOrderDraft };
+  return {
+    createOrderDraft(request, identity) {
+      return runInTransaction(request.idempotencyKey, (persistence) => persistence.createOrderDraft(request, identity));
+    },
+    createExclusiveOrderDraft(request, identity) {
+      return runInTransaction(request.idempotencyKey, (persistence) => persistence.createExclusiveOrderDraft(request, identity));
+    },
+  };
 }
 
 export interface NativeCheckoutOrderRow {

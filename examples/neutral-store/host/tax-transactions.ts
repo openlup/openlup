@@ -438,8 +438,8 @@ export function createTaxTransactionWebhookProcessor(deps: {
         mode: 'full',
         positions: original.units.map(unit => ({
           originalPositionRef: unit.originalPositionRef,
-          netDeltaMinor: -unit.remainingNetMinor,
-          taxDeltaMinor: -unit.remainingTaxMinor,
+          netDeltaMinor: unit.remainingNetMinor === 0 ? 0 : -unit.remainingNetMinor,
+          taxDeltaMinor: unit.remainingTaxMinor === 0 ? 0 : -unit.remainingTaxMinor,
           feeDeltaMinor: 0 as const,
         })),
       };

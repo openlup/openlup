@@ -7,7 +7,7 @@ import { setTimeout } from 'node:timers/promises';
 import type { PostgresContactClientRegistrar } from '@openlup/platform/identity';
 import { createPostgresCheckoutRateLimit, createCheckoutAttemptBindings, admitCheckoutAttempt, admitCheckoutReplay, type CheckoutRateLimit } from './checkout-attempts.ts';
 import { installedAcquisitionPredecessors, createInitialPurchaseActivation, createAcquisitionRenewalBinding, type AcquisitionPredecessors, type AcquisitionRenewalBinding } from './acquisition-predecessors.ts';
-import { createNativeQuoteService, governedCheckoutRefusal, quoteFailure } from './quote-composition.ts';
+import { createNativeQuoteService, governedCheckoutRefusal, isInclusiveQuoteSnapshot, quoteFailure } from './quote-composition.ts';
 import { validateSubdivisionCode, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
@@ -436,7 +436,14 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     let created: { id: string; fresh: boolean } | null = null;
     let writingStock = false;
     try {
-      const orderId = priorOrder?.id ?? (await drafts.createOrderDraft({ idempotencyKey: key, quoteSnapshot }, { clientId: contact.clientId })).orderDraft.orderId.slice(6);
+      const createdDraft = priorOrder?.id
+        ? null
+        : isInclusiveQuoteSnapshot(quoteSnapshot)
+          ? await drafts.createOrderDraft({ idempotencyKey: key, quoteSnapshot }, { clientId: contact.clientId })
+          : drafts.createExclusiveOrderDraft
+            ? await drafts.createExclusiveOrderDraft({ idempotencyKey: key, quoteSnapshot }, { clientId: contact.clientId })
+            : (() => { throw new Error('starter_purchase_unavailable'); })();
+      const orderId = priorOrder?.id ?? createdDraft!.orderDraft.orderId.slice(6);
       created = { id: orderId, fresh: !priorOrder };
       draftTransaction = false;
       await releaseDraftSession();
