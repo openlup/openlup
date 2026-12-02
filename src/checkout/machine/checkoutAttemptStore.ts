@@ -1,3 +1,4 @@
+import { createClientOpaqueId } from "@/lib/clientOpaqueId";
 import type { ConfiguratorIntent } from "@/domains/commerce/configuratorIntentContracts";
 import type { CheckoutQuoteExpectation } from "@/checkout/composer/configuratorFormStore";
 import {
@@ -138,7 +139,7 @@ function attemptRecordStorage(): ContinuationRecordStorageBinding {
 
 function attemptKeyIdentifier(): IdentifierBinding {
   return {
-    next: () => `checkout:${crypto.randomUUID()}`,
+    next: () => `checkout:${createClientOpaqueId()}`,
     accepts: (value) => isCheckoutAttemptKey(value),
   };
 }

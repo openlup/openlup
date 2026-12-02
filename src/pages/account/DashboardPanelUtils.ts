@@ -1,4 +1,6 @@
+import { createClientOpaqueId, tryCreateClientOpaqueId } from "@/lib/clientOpaqueId";
 import type { TFunction } from 'i18next';
+import { toast } from 'sonner';
 
 import { formatCustomerOrderReference } from '@/lib/orderRef';
 import { formatCurrencyMinor } from '@/lib/currency/formatMinor';
@@ -41,7 +43,13 @@ export function subscriptionActionErrorToastKey(error: unknown): string {
 }
 
 export function idempotencyKey(scope: string): string {
-  return `${scope}_${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}_${Math.random().toString(36).slice(2)}`}`;
+  return `${scope}_${createClientOpaqueId()}`;
+}
+
+export function subscriptionActionKey(scope: string, t: TFunction): string | undefined {
+  const key = tryCreateClientOpaqueId();
+  if (key !== undefined) return `${scope}_${key}`;
+  toast.error(t(SUBSCRIPTION_ACTION_FALLBACK_TOAST_KEY));
 }
 
 /**

@@ -8,15 +8,16 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { PUBLIC_EXECUTION_ENTRYPOINTS } from "./oss-publication-contract.ts";
 import { PUBLIC_PACKAGE_COMMANDS, PUBLIC_PACKAGE_EXECUTION_SURFACES, createPublicPublicationCatalog, isGuidePage, isManifestPinnedSqlArea } from "./oss-publication-policy.ts";
-import { readDocumentationState, type DocumentationSurface } from "./documentation-routing.ts";
+import { documentationGit, readDocumentationState, type DocumentationSurface } from "./documentation-routing.ts";
 import { AGENT_GUIDE_PATH, renderAgentGuide, renderDocumentationSourceMap } from "./documentation-navigation.ts";
 import { resolveDocumentationBase } from "./documentation-git.ts";
+import { SYSTEM_GIT } from "./packages/system-git.ts";
 
 const fetchMock = vi.hoisted(() => ({ source: "", calls: [] as { args: string[]; options: ExecFileSyncOptions }[] }));
 vi.mock("node:child_process", async (original) => {
   const actual = await original<typeof import("node:child_process")>();
   return { ...actual, execFileSync: (command: string, args: string[], options: ExecFileSyncOptions) => {
-    if (command === "git" && args.includes("fetch") && args.includes("https://github.com/openlup/openlup.git")) {
+    if (command === SYSTEM_GIT && args.includes("fetch") && args.includes("https://github.com/openlup/openlup.git")) {
       fetchMock.calls.push({ args, options });
       if (!fetchMock.source) throw new Error("simulated public base fetch failure");
       // The test transport alone admits the synthetic file repository; production admits HTTPS only.
@@ -338,6 +339,14 @@ describe("strict documentation base attribution", () => {
   function commit(root: string): string {
     git(root, "add", "."); git(root, "-c", "user.name=Documentation Test", "-c", "user.email=test@example.org", "commit", "-qm", "fixture"); return git(root, "rev-parse", "HEAD");
   }
+  it("reads the same repository objects without Git on PATH", () => {
+    const root = temporary();
+    git(root, "init", "-q");
+    write(root, "README.md", "# Fixture\n");
+    const revision = commit(root);
+    vi.stubEnv("PATH", temporary());
+    expect(documentationGit(root, ["show", `${revision}:README.md`]).toString("utf8")).toBe("# Fixture\n");
+  });
   const OWNER = "docs/owner.md";
   const SOURCE = "src/domains/demo/main.ts";
   const ownerText = "# Owner\n\n## Canonical\n\nThe contract preserves replay safety.\n\nUpdated: 2026-09-26\n\n## Other\n\nSeparate guidance.\n";

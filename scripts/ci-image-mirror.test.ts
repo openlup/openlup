@@ -1,5 +1,6 @@
 import type { OwnedCiImage } from "./ci-image-mirror.mjs";
 import { existsSync, readFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { env as processEnvironment } from "node:process";
 import { describe, expect, it, vi } from "vitest";
 import { MIRROR_REGISTRY, inspect, mirrorImage, mirrorImages, ownedImages, resolveImage, resolvePlan } from "./ci-image-mirror.mjs";
@@ -89,7 +90,9 @@ describe("CI image mirror planning and digest preservation", () => {
     vi.stubEnv("GHCR_ACTOR", "test-actor");
     vi.stubEnv("DOCKER_CONFIG", "/previous-config");
     let directory = "";
-    const exec = vi.mocked(execFileSync).mockReset().mockImplementation((_file, _args, options) => {
+    const exec = vi.mocked(execFileSync).mockReset().mockImplementation((file, _args, options) => {
+      expect(isAbsolute(file)).toBe(true);
+      if (process.platform === "linux") expect(file).toBe("/usr/bin/docker");
       directory = processEnvironment.DOCKER_CONFIG!;
       expect(existsSync(directory)).toBe(true);
       expect(directory).not.toBe("/previous-config");
@@ -100,7 +103,7 @@ describe("CI image mirror planning and digest preservation", () => {
     try {
       if (fail) expect(() => mirrorImages([])).toThrow("login failed");
       else mirrorImages([]);
-      expect(exec).toHaveBeenCalledExactlyOnceWith("docker", ["login", "ghcr.io", "--username", "test-actor", "--password-stdin"], expect.any(Object));
+      expect(exec).toHaveBeenCalledExactlyOnceWith(expect.any(String), ["login", "ghcr.io", "--username", "test-actor", "--password-stdin"], expect.any(Object));
       expect(existsSync(directory)).toBe(false);
       expect(processEnvironment.DOCKER_CONFIG).toBe("/previous-config");
     } finally { vi.unstubAllEnvs(); }
@@ -163,6 +166,8 @@ describe("CI image mirror planning and digest preservation", () => {
     const actual = inspect(resolved.target);
     exec.mockReturnValueOnce("");
     expect(mirrorImage({ ...resolved, digest: actual }, vi.fn().mockReturnValueOnce(null).mockReturnValueOnce(actual))).toBe("copied and verified");
-    expect(exec.mock.calls[1]?.slice(0, 2)).toEqual(["docker", ["buildx", "imagetools", "create", "--prefer-index=false", "--tag", resolved.target, resolved.source]]);
+    const [inspectBinary] = exec.mock.calls[0]!;
+    expect(isAbsolute(inspectBinary)).toBe(true);
+    expect(exec.mock.calls[1]?.slice(0, 2)).toEqual([inspectBinary, ["buildx", "imagetools", "create", "--prefer-index=false", "--tag", resolved.target, resolved.source]]);
   });
 });

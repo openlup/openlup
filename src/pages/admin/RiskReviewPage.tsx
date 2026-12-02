@@ -1,3 +1,4 @@
+import { createClientOpaqueId } from "@/lib/clientOpaqueId";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
@@ -52,7 +53,7 @@ export default function RiskReviewPage() {
         caseId: selectedCaseId,
         decision,
         note: note.trim() || undefined,
-        idempotencyKey: `risk-ui:${selectedCaseId}:${decision}:${randomId()}`,
+        idempotencyKey: `risk-ui:${selectedCaseId}:${decision}:${createClientOpaqueId()}`,
       };
       return decideAdminRiskCase(accessToken, request);
     },
@@ -210,8 +211,4 @@ function RiskTableState({ text, tone }: { text: string; tone: "muted" | "error" 
       </TableCell>
     </TableRow>
   );
-}
-
-function randomId(): string {
-  return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }

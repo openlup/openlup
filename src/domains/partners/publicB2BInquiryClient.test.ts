@@ -60,21 +60,17 @@ describe("createPartnerInquiryIdempotencyKey", () => {
     expect(randomUUID).toHaveBeenCalledTimes(1);
   });
 
-  // The key is minted during PrivateLabelForm's render, so a browser without
-  // crypto.randomUUID must still get a key instead of a thrown blank route.
-  it("falls back to a distinct prefixed key when crypto.randomUUID is unavailable", () => {
-    vi.stubGlobal("crypto", {});
-
-    expect(() => createPartnerInquiryIdempotencyKey()).not.toThrow();
+  it("uses Web Crypto bytes when randomUUID is unavailable", () => {
+    const getRandomValues = crypto.getRandomValues.bind(crypto);
+    vi.stubGlobal("crypto", { getRandomValues });
 
     const key = createPartnerInquiryIdempotencyKey();
-    expect(key).toMatch(/^partner-\d+-[0-9a-z]+$/);
+    expect(key).toMatch(/^partner-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     expect(key).not.toBe(createPartnerInquiryIdempotencyKey());
   });
 
-  it("falls back when crypto itself is absent", () => {
+  it("refuses to create a request key without Web Crypto", () => {
     vi.stubGlobal("crypto", undefined);
-
-    expect(createPartnerInquiryIdempotencyKey()).toMatch(/^partner-\d+-[0-9a-z]+$/);
+    expect(() => createPartnerInquiryIdempotencyKey()).toThrow("Secure browser identifier unavailable");
   });
 });

@@ -1,3 +1,4 @@
+import { createClientOpaqueId } from "@/lib/clientOpaqueId";
 import ReferencePaymentRepairPage from "./ReferencePaymentRepairPage";
 import type { PaymentVerifyRequest } from "@/domains/commerce/paymentVerifyClient";
 import { useEffect, useRef, useState } from "react";
@@ -41,7 +42,7 @@ export default function ReferenceStorePage() {
   const [paymentIdentity, setPaymentIdentity] = useState<PaymentVerifyRequest | null>(null);
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const idempotencyKey = useRef(`reference-store-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const idempotencyKey = useRef<string | null>(null);
   // The discovery half. It is the FIRST consumer in the application of the typed
   // catalog client's database-backed read; until this page called it, the three
   // listing functions had no caller outside a soak harness.
@@ -97,6 +98,7 @@ export default function ReferenceStorePage() {
     setResult(null);
     setPaymentIdentity(null);
     try {
+      idempotencyKey.current ??= `reference-store-${createClientOpaqueId()}`;
       const checkout = await submitReferenceCheckout({
         command: {
           version: "commerce.checkout_command.v1",

@@ -50,7 +50,7 @@ export default function PrivateLabelForm() {
   const [status, setStatus] = useState<"idle" | "loading" | "success" | "error">("idle");
   const [errorMsg, setErrorMsg] = useState("");
   const honeypotRef = useRef<HTMLInputElement>(null);
-  const idempotencyKeyRef = useRef(createPartnerInquiryIdempotencyKey());
+  const idempotencyKeyRef = useRef<string | null>(null);
   const emailError = privateLabelForm.formState.errors.email;
   const notes = privateLabelForm.watch("notes") ?? "";
 
@@ -63,6 +63,7 @@ export default function PrivateLabelForm() {
     setStatus("loading");
     setErrorMsg("");
     try {
+      idempotencyKeyRef.current ??= createPartnerInquiryIdempotencyKey();
       const response = await submitPublicB2BInquiry({
         company: form.company,
         country: form.country,

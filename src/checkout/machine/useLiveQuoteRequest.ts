@@ -28,6 +28,9 @@ export function buildQuoteRequest(input: LiveQuoteInput): PublicCreateQuoteReque
   } = input;
   if (!isCheckoutableRecommendation(snapshot) || !snapshot.dailyKcal) return null;
 
+  const visitorId = getOrCreateVisitorId();
+  if (typeof window !== "undefined" && !visitorId) return null;
+
   const mode = subscription ? "subscription" : "one_time";
   // Coverage is informational; quote cadence is the explicit 14/21/28 choice.
   const cadenceDays = subscription ? lengthDays : null;
@@ -47,7 +50,7 @@ export function buildQuoteRequest(input: LiveQuoteInput): PublicCreateQuoteReque
       variantId: line.variantId,
       modeAtLine: mode,
     })),
-    visitorId: getOrCreateVisitorId(),
+    visitorId,
     ...(pricingPolicyToken
       ? { pricingPolicy: { capability: OFFER_POLICY_V2_CAPABILITY, token: pricingPolicyToken } }
       : offerPolicyV2CapabilityEnabled()

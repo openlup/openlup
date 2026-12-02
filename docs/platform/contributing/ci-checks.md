@@ -82,6 +82,10 @@ two attribute-version witness pins), the starter Node base, the starter browser
 image and the qualification Syft scanner (`qualification-syft`).
 Every pin is validated before the first registry request. No Supabase CLI or
 derived image set takes part.
+The mirror runs `/usr/bin/docker` on its Ubuntu runner for inspect, login and
+copy. Local mirror commands also recognize `/usr/local/bin/docker` or
+`/opt/homebrew/bin/docker` on macOS and the default Docker Desktop installation
+under Program Files on Windows.
 The reviewed-batch gate and shared PostgreSQL test helper read these JSON pins
 through [the shared reader and pull loop](../../../scripts/ci-image-pull.mjs). The reader
 imports the JSON module directly so the same pins load in plain Node and both

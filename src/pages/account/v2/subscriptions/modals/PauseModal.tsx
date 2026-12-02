@@ -4,7 +4,7 @@ import { Pause } from "lucide-react";
 
 import type { CustomerSubscriptionActionRequest } from "@/domains/customers/selfServiceContracts";
 import { cn } from "@/lib/utils";
-import { idempotencyKey } from "../../../DashboardPanelUtils";
+import { subscriptionActionKey } from "../../../DashboardPanelUtils";
 import type { Subscription } from "../../lib/subscriptionEditModel";
 import { CoralButton, GhostButton } from "../../ui/atoms";
 import { ManageDialog } from "./ManageDialog";
@@ -36,10 +36,12 @@ export function PauseModal({
   }, [open]);
 
   function confirm() {
+    const idempotencyKey = subscriptionActionKey("pause", t);
+    if (!idempotencyKey) return;
     onOpenChange(false);
     void onAction({
       action: "pause",
-      idempotencyKey: idempotencyKey("pause"),
+      idempotencyKey,
       subscriptionId: subscription.subscriptionId,
       pausePreset: duration,
       reason: `pause_duration=${duration}`,

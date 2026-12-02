@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const { requestBff } = vi.hoisted(() => ({ requestBff: vi.fn() }));
 vi.mock("@/lib/bff/client", () => ({ requestBff }));
 
-import { redeemPaymentRecovery } from "./paymentRecoveryClient";
+import { createRecoveryIdempotencyKey, redeemPaymentRecovery } from "./paymentRecoveryClient";
 
 const REQUEST = {
   idempotencyKey: "payment-recovery:test-1",
@@ -30,6 +30,21 @@ describe("payment recovery client", () => {
   beforeEach(() => {
     requestBff.mockReset();
     requestBff.mockResolvedValue(RESPONSE);
+  });
+
+  it("preserves recovery key scopes and requires Web Crypto before minting", () => {
+    const getRandomValues = crypto.getRandomValues.bind(crypto);
+    vi.stubGlobal("crypto", { getRandomValues });
+    try {
+      expect(createRecoveryIdempotencyKey("setup")).toMatch(/^payment-recovery:setup:[0-9a-f-]{36}$/);
+      expect(createRecoveryIdempotencyKey("redeem")).toMatch(/^payment-recovery:redeem:[0-9a-f-]{36}$/);
+      vi.stubGlobal("crypto", undefined);
+      expect(() => createRecoveryIdempotencyKey("setup")).toThrow("Secure browser identifier unavailable");
+      expect(() => createRecoveryIdempotencyKey("redeem")).toThrow("Secure browser identifier unavailable");
+      expect(requestBff).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("POSTs recovery redemption with the customer bearer token", async () => {

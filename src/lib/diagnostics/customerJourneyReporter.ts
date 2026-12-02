@@ -48,7 +48,7 @@ export function setCustomerJourneyDiagnosticAuth(accessTokenAtEmission: string |
   setCustomerJourneyAuthContext(accessTokenAtEmission);
 }
 
-export function createCustomerJourneyDiagnosticActionKey(): string {
+export function createCustomerJourneyDiagnosticActionKey(): string | undefined {
   return createCustomerJourneyActionKey();
 }
 
@@ -63,12 +63,14 @@ export function reportCustomerJourneyDiagnostic(
       overflowDropped += 1;
       return;
     }
+    const clientEventKey = createCustomerJourneyActionKey();
+    if (!clientEventKey) return;
     queue.push({
       ...observation,
       ...(validDuration(observation.durationMs) ? {} : { durationMs: undefined }),
       ...(validRequestId(observation.relatedRequestId) ? {} : { relatedRequestId: undefined }),
       ...(validUuid(observation.clientActionKey) ? {} : { clientActionKey: undefined }),
-      clientEventKey: createCustomerJourneyActionKey(),
+      clientEventKey,
       accessToken: accessTokenAtEmission,
     });
     void drain();

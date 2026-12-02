@@ -87,6 +87,24 @@ describe("buildCheckoutIntent", () => {
     expect(createHash("sha256").update(JSON.stringify(intent)).digest("hex")).toBe("4a5f49c3d5618db39c5a147b3e3f2fbff1e3e85faeb1e380d10f556de74aa453");
   });
 
+  it("refuses a browser checkout and its wallet path without a visitor ID", async () => {
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("crypto", undefined);
+    const form = completeForm({ checkoutQuoteExpectation: { totalGross: { amountMinor: 12900, currency: "XTS" } } });
+    try {
+      expect(buildCheckoutIntent(form, { knownCompositionSlugs: KNOWN_COMPOSITION_SLUGS, idempotencyKey: IDEMPOTENCY_KEY })).toBeNull();
+      await expect(startStripeWalletCheckout(form, {
+        knownCompositionSlugs: KNOWN_COMPOSITION_SLUGS,
+        subscriptionCheckoutEnabled: true,
+        deliverySelectionEnabled: true,
+        dhlOnlyDeliveryEnabled: true,
+      })).resolves.toEqual({ kind: "quote_unavailable" });
+      expect(submitWalletCheckout).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("uses a deployment policy while retaining the legacy wire validator", () => {
     const form = completeForm({ dogAge: "", dogWeightKg: "" });
     const options = { knownCompositionSlugs: KNOWN_COMPOSITION_SLUGS, idempotencyKey: IDEMPOTENCY_KEY };

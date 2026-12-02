@@ -78,6 +78,18 @@ describe("PaymentCardSetup (CJ63-A)", () => {
   });
   afterEach(() => vi.unstubAllEnvs());
 
+  it("shows a setup failure without calling the endpoint when Web Crypto is unavailable", async () => {
+    vi.stubGlobal("crypto", undefined);
+    try {
+      renderWithI18n(<PaymentCardSetup subscriptionId={SUB} accessToken="tok" />);
+      fireEvent.click(screen.getByText("Zmień kartę"));
+      expect(await screen.findByText("Nie udało się rozpocząć aktualizacji karty.")).toBeInTheDocument();
+      expect(startCustomerCardSetup).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("mints a SetupIntent, collects a card, and confirms saved", async () => {
     startCustomerCardSetup.mockResolvedValueOnce({
       contractVersion: "customer.payment-method-setup.v1",
