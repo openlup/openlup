@@ -671,21 +671,65 @@ it("refuses the deleted Z identity and the pre-fold N2 bytes even after file/sta
   }
 });
 
+const portableRail = "db/platform/migrations", managedRail = "supabase/migrations";
+const slotProbeSql = "CREATE TABLE public.tail_refusal_probe(id uuid);\n";
+function appendSlotProbes(f: ReturnType<typeof correctionFixture>, ...paths: string[]) {
+  const manifestPath = "config/platform-migration-manifest.json";
+  const manifest = JSON.parse(readFileSync(join(f.root, manifestPath), "utf8"));
+  for (const path of paths) {
+    f.put(path, slotProbeSql);
+    if (path.startsWith(`${portableRail}/`)) manifest.forward.push({ file: path, sha256: sqlSha256(slotProbeSql) });
+  }
+  f.put(manifestPath, JSON.stringify(manifest));
+  return f.commit();
+}
+
 it.each([
-  ["db/platform/migrations", "20261022195000"],
-  ["db/platform/migrations", "20261022194959"],
-  ["supabase/migrations", "20261022195100"],
-  ["supabase/migrations", "20261022195059"],
-])("refuses a new version at or below the current rail tail: %s %s", (directory, version) => {
+  [portableRail, portableRail, "20990101015959"], [portableRail, portableRail, "20990101020000"],
+  [managedRail, managedRail, "20990101015959"], [managedRail, managedRail, "20990101020000"],
+  [portableRail, managedRail, "20990101015959"], [portableRail, managedRail, "20990101020000"],
+  [managedRail, portableRail, "20990101015959"], [managedRail, portableRail, "20990101020000"],
+])("refuses a new version at or below the current rail tail: %s floor, %s addition %s", (floorRail, directory, version) => {
   const f = correctionFixture();
   try {
-    // Preserve the actual complete landed rails; harmless expand-only SQL reaches
-    // the version gate independently of the fixed M10 registry-path refusal.
-    for (const rail of ["db/platform/migrations", "supabase/migrations"]) for (const file of readdirSync(rail)) f.put(`${rail}/${file}`, readFileSync(`${rail}/${file}`));
-    const base = f.commit();
-    f.put(`${directory}/${version}_tail_refusal_probe.sql`, "CREATE TABLE public.tail_refusal_probe(id uuid);\n");
-    const head = f.commit();
-    expect(() => assertAppendOnlyMigrationHistory(f.root, base, head)).toThrow("non-increasing version");
+    const base = appendSlotProbes(f, `${floorRail}/20990101020000_base.sql`);
+    const path = `${directory}/${version}_tail_refusal_probe.sql`;
+    const head = appendSlotProbes(f, path);
+    expect(() => assertAppendOnlyMigrationHistory(f.root, base, head)).toThrow(new RegExp(`non-increasing version: ${path}.*20990101020000`, "u"));
+  } finally { f.cleanup(); }
+});
+
+it("uses inherited qualified and non-UTC slot tokens even with UTC enforcement disabled", () => {
+  const f = correctionFixture();
+  try {
+    const base = appendSlotProbes(f, `${managedRail}/qb_20990101016000_legacy.sql`, `${managedRail}/20990101010099_legacy.sql`, `${managedRail}/20990101040000_notes.txt`);
+    f.put("README.md", "# Non-migration change\n");
+    expect(assertAppendOnlyMigrationHistory(f.root, base, f.commit())).toEqual([]);
+    const path = `${portableRail}/20990101015559_stale.sql`;
+    const head = appendSlotProbes(f, path);
+    for (const enforceUtc of [true, false]) {
+      expect(() => assertAppendOnlyMigrationHistory(f.root, base, head, { enforceUtc })).toThrow(new RegExp(`${path}.*20990101016000`, "u"));
+    }
+    f.git("reset", "--hard", "-q", base);
+    expect(assertAppendOnlyMigrationHistory(f.root, base, appendSlotProbes(f, `${portableRail}/20990101020000_valid.sql`))).toEqual([]);
+  } finally { f.cleanup(); }
+});
+
+it.each([
+  { name: "distinct slots encountered newest first", managed: "20990101020001", secondRail: portableRail, second: "20990101030000", observation: "" },
+  { name: "same-rail duplicate", managed: "20990101020001", secondRail: managedRail, second: "20990101020001", observation: "repeats introduced ordinary version" },
+  { name: "cross-rail duplicate", managed: "20990101020001", secondRail: portableRail, second: "20990101020001", observation: "repeats introduced ordinary version" },
+  { name: "invalid UTC slot", managed: "20990101020099", secondRail: portableRail, second: "20990101030000", observation: "requires an exact UTC second" },
+])("preserves validation of $name above the base floor", ({ managed, secondRail, second, observation }) => {
+  const f = correctionFixture();
+  try {
+    const base = appendSlotProbes(f, `${portableRail}/20990101020000_base.sql`);
+    const head = appendSlotProbes(f, `${managedRail}/${managed}_a.sql`, `${secondRail}/${second}_b.sql`);
+    const check = (enforceUtc: boolean) => assertAppendOnlyMigrationHistory(f.root, base, head, { enforceUtc });
+    if (observation) expect(() => check(true)).toThrow(observation);
+    else expect(check(true)).toEqual([]);
+    if (secondRail === managedRail) expect(() => check(false)).toThrow(`non-increasing version: ${managedRail}/${second}_b.sql`);
+    else expect(check(false)).toEqual(observation ? [expect.stringContaining(observation)] : []);
   } finally { f.cleanup(); }
 });
 
