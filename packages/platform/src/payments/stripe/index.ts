@@ -2,12 +2,14 @@ import { stripePaymentProviderProfile } from "./providerProfile.js";
 import { createHash } from "node:crypto";
 import { classifyPaymentFailure, isPaymentRetryAdviceCode, type PaymentMethodLifecycleEvent } from "@openlup/core/payment";
 import type {
-  PaymentAdapter, PaymentAdapterCapabilities, PaymentAttemptPort, PaymentReadbackEnvelope,
+  PaymentAdapter, PaymentAdapterCapabilities, PaymentAttemptPort, PaymentMethodHandoff, PaymentReadbackEnvelope,
   PaymentReadbackPort, PaymentRefusalEnvelope, PaymentVerifyNormalizePort, TransientSecret,
   VerifiedMethodEvidence, VerifiedPaymentEvidence,
 } from "../contracts/index.js";
+import { brandTransientSecret } from "../transientSecret.js";
 import { createStripeSandboxPaymentExecutionAdapter, type StripeSandboxClient } from "./stripeSandboxPaymentExecutionAdapter.js";
 import { createStripePaymentReconciliationProvider, readStripeIntentStatus, type StripePaymentIntentReader } from "./stripePaymentReconciliationProvider.js";
+import { noIssuerWasAsked } from "./stripeIntentConfirmationEvidence.js";
 import { normalizeStripeWebhookEvent } from "./stripeWebhookNormalizer.js";
 import { parseStripeSignatureHeader, verifyStripeSignature } from "./webhookSignature.js";
 import { declineCodeHints } from "./declineFailureHints.js";
@@ -149,8 +151,19 @@ export function createStripePaymentAdapter(config: StripePaymentAdapterConfig): 
         || intent.currency?.toUpperCase() !== input.expectedMoney.currency.toUpperCase()) {
         return { ...base, kind: "unknown", reason: "indeterminate" };
       }
-      const status = readStripeIntentStatus(intent, input.identity.providerPaymentRef, input.purpose);
-      return readback(base, status, ownAccountRef);
+      const rawStatus = readStripeIntentStatus(intent, input.identity.providerPaymentRef, input.purpose);
+      const activeClientAction = input.purpose === "active_checkout"
+        && (noIssuerWasAsked(intent) || intent.status === "requires_action" || intent.status === "requires_confirmation");
+      const status = activeClientAction && (intent.status === "requires_action" || intent.status === "requires_confirmation")
+        ? { ...rawStatus, status: "pending" as const }
+        : rawStatus;
+      const clientSecret = typeof intent.client_secret === "string" && intent.client_secret.trim().length > 0
+        ? intent.client_secret
+        : null;
+      const handoff: PaymentMethodHandoff | undefined = activeClientAction && clientSecret
+        ? { kind: "client-confirmed" as const, payload: brandTransientSecret(clientSecret) }
+        : undefined;
+      return readback(base, status, ownAccountRef, handoff);
     } catch { return { ...base, kind: "unknown", reason: "indeterminate" }; }
   };
   return {
@@ -219,7 +232,8 @@ function neutralDecline(decline: NonNullable<PaymentExecutionResult["providerDec
 
 function readback(base: Pick<PaymentReadbackEnvelope, "identity" | "expectedMoney" | "purpose">,
   status: Awaited<ReturnType<ReturnType<typeof createStripePaymentReconciliationProvider>["readPayment"]>>,
-  ownAccountRef?: string): PaymentReadbackEnvelope {
+  ownAccountRef?: string,
+  handoff?: PaymentMethodHandoff): PaymentReadbackEnvelope {
   if (status.status === "unknown" || status.amountMinor === null || !Number.isSafeInteger(status.amountMinor) || !status.currency
     || (status.status === "succeeded" && status.capturedAmountBasis !== "provider_capture_v1")) {
     return { ...base, kind: "unknown", reason: "indeterminate" };
@@ -227,7 +241,8 @@ function readback(base: Pick<PaymentReadbackEnvelope, "identity" | "expectedMone
   return { ...base, kind: status.status, observedMoney: { amountMinor: status.amountMinor, currency: status.currency },
     providerOccurredAt: status.occurredAt,
     ...(status.capturedAmountBasis ? { capturedAmountBasis: status.capturedAmountBasis } : {}),
-    ...(status.status === "succeeded" && typeof ownAccountRef === "string" && ownAccountRef.trim() ? { providerAccountRef: ownAccountRef } : {}) };
+    ...(status.status === "succeeded" && typeof ownAccountRef === "string" && ownAccountRef.trim() ? { providerAccountRef: ownAccountRef } : {}),
+    ...(status.status === "pending" && handoff ? { handoff } : {}) };
 }
 
 /** Preserve donor money classifications in the neutral evidence union. */

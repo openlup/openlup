@@ -65,7 +65,7 @@ import { normalizeSandboxPaymentRecoveryEvidence, createPostgresSandboxExpiredCh
 import { createPostgresNativeCheckoutHostPort } from '@openlup/platform/commerce/server/native-checkout';
 import { createPostgresNativeCheckoutSubscriptionPort } from '@openlup/platform/subscriptions';
 import { createPostgresPurchaseReservationPort } from '@openlup/platform/inventory';
-import { createNativeQuoteService, governedCheckoutRefusal } from './quote-composition.ts';
+import { createNativeQuoteService, governedCheckoutRefusal, isInclusiveQuoteSnapshot } from './quote-composition.ts';
 import { installedAcquisitionPredecessors, createInitialPurchaseActivation } from './acquisition-predecessors.ts';
 import { createAcquisitionFinancialPolicy, checkoutLinkPolicy } from '../owned/acquisition-policy.ts';
 import { isRecord } from '../shared/offer.ts';
@@ -144,6 +144,7 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
           cart: { schemaVersion: 1, configuration: context.config.id, mode, cadenceDays: order.cadenceDays,
             lines: frozen.quote.lines.map(line => ({ sku: line.sku, quantity: line.quantity })) } },
         { ...context, actor: { customerRef: null, operatorRef: null } });
+        if (!isInclusiveQuoteSnapshot(result.snapshot)) throw new ExpiredCheckoutRecoveryError('unavailable');
         return result.snapshot;
       } },
       orderDraftPort: createPostgresExpiredCheckoutDraftPort(pool, predecessors.checkout(pool, {

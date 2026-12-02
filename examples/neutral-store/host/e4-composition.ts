@@ -5,7 +5,7 @@ import { createPostgresCommerceReturnsPort, createPostgresCommerceOmsPort, creat
 import { createCommerceReturnsSchemas, returnApproveSchema, returnRejectSchema, adminCommerceOrderCancelRequestSchema, adminCommerceOrderMarkRefundedRequestSchema, CommerceOmsConflictError } from '@openlup/platform/commerce';
 import { isUuid } from './recurring-fence.ts';
 import { createPostgresDestinationPort } from '@openlup/platform/commerce/server/destinations';
-import { createNativeQuoteService } from './quote-composition.ts';
+import { createNativeQuoteService, isInclusiveQuoteSnapshot } from './quote-composition.ts';
 import { installedAcquisitionPredecessors } from './acquisition-predecessors.ts';
 import { quotesMatchForRecovery } from '@openlup/platform/commerce/server';
 import type { PromotionAcceptanceKeyring } from '@openlup/platform/promotions';
@@ -180,6 +180,7 @@ export function composePortalCapabilities(pool: Pool, authorizeOperator: (contex
               cart: { schemaVersion: 1, configuration: context.config.id, mode, cadenceDays: order.cadenceDays,
                 lines: frozen.quote.lines.map(line => ({ sku: line.sku, quantity: line.quantity })) },
             }, context);
+            if (!isInclusiveQuoteSnapshot(fresh.snapshot)) return false;
             return quotesMatchForRecovery(orderedRecoveryQuote(frozen), orderedRecoveryQuote(fresh.snapshot));
           } catch { return false; }
         },

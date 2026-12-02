@@ -2,7 +2,7 @@ import { resolveThresholdShipping } from '@openlup/platform/shipping';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
 import type { RenewalRetainedTerms } from '@openlup/platform/subscriptions/contracts';
 import { evaluatePromotionAdjustmentsV2 } from '@openlup/core/promo';
-import type { NativeCheckoutQuery } from '@openlup/platform/commerce/server/native-checkout';
+import type { CreateExclusiveQuoteResponse, NativeCheckoutQuery } from '@openlup/platform/commerce/server/native-checkout';
 import { createHash } from 'node:crypto';
 import { createPostgresCommerceQuoteCatalogReadPort, canonicalCatalogDraftJson, type NeutralSkuEnvelopeV1 } from '@openlup/platform/catalog';
 import { createPostgresCommercePriceAuthorityReadPort } from '@openlup/platform/commerce/server/postgres';
@@ -20,6 +20,10 @@ import { checkoutOfferContext, isRecord, parseCart, starterQuoteCatalogMaxItems,
 import type { ActionContext } from './bindings.ts';
 import type { AcquisitionPredecessors } from './acquisition-predecessors.ts';
 import { executeUsExclusiveQuote, type UsExclusiveQuoteBindings } from './us-exclusive-tax.ts';
+
+export function isInclusiveQuoteSnapshot(snapshot: CreateQuoteResponse | CreateExclusiveQuoteResponse): snapshot is CreateQuoteResponse {
+  return snapshot.quote.taxIncluded === true;
+}
 
 export function quoteDocumentVerifier(schemaId: string) {
   return async (value: unknown, envelope: NeutralSkuEnvelopeV1, mixed?: MixedProductRead) =>
@@ -53,8 +57,10 @@ export function quoteFailure(error: unknown): string {
   return 'starter_quote_unavailable';
 }
 
+type QuoteSnapshot = CreateQuoteResponse | CreateExclusiveQuoteResponse;
+
 export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: AcquisitionPredecessors, keyring?: PromotionAcceptanceKeyring, exclusiveTax?: UsExclusiveQuoteBindings) {
-  async function quote(payload: Record<string, unknown>, context: ActionContext, replay?: CreateQuoteResponse, atTime = new Date().toISOString(),
+  async function quote(payload: Record<string, unknown>, context: ActionContext, replay?: QuoteSnapshot, atTime = new Date().toISOString(),
     offerContext?: ReturnType<typeof checkoutOfferContext>, options?: { requireDestination?: boolean }) {
     const config = context.config;
     const selected = parseCart(config.id, payload.cart);
@@ -99,7 +105,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     if (!admitted.ok) throw new Error(admitted.issues[0]!.code);
     if (config.purchase.taxBasis === 'tax_exclusive') {
       if (!exclusiveTax) throw new Error('host_binding_required');
-      const exclusiveSnapshot = await executeUsExclusiveQuote({
+      const snapshot: QuoteSnapshot = await executeUsExclusiveQuote({
         bindings: exclusiveTax,
         db,
         config,
@@ -112,7 +118,6 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
         offerContext,
         requireDestination: options?.requireDestination === true,
       });
-      const snapshot = exclusiveSnapshot as unknown as CreateQuoteResponse;
       const accepted = acceptedRequest(request, snapshot);
       return {
         request: accepted,
@@ -174,7 +179,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
     return { request: accepted, snapshot, token, terms, projection: projectQuote(snapshot, config.quote.acquisition.minimumProductPayableMinor) };
   }
   return { quote, verify(observed: Awaited<ReturnType<typeof quote>>, payload: Record<string, unknown>) {
-    if (!observed.terms) return;
+    if (!observed.terms || observed.snapshot.quote.taxIncluded === false) return;
     const shippingTerms = (observed.snapshot.quote.context as { shippingTerms?: import('@openlup/platform/shipping').ShippingTerms } | undefined)?.shippingTerms;
     if (typeof payload.quoteAcceptance !== 'string' || !isRecord(payload.expectedTotal)
       || typeof payload.expectedTotal.amountMinor !== 'number' || typeof payload.expectedTotal.currency !== 'string'
@@ -185,11 +190,31 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
       throw new Error('starter_quote_refresh_required');
     }
   }, public(observed: Awaited<ReturnType<typeof quote>>) {
-    const projected = projectPublicQuoteSnapshot(observed.snapshot);
-    if (projected.quote.context) {
-      const context = { ...projected.quote.context } as typeof projected.quote.context & { starterRenewalTerms?: RenewalRetainedTerms };
-      delete context.starterRenewalTerms;
-      projected.quote.context = context;
+    const snap = observed.snapshot;
+    let projected: QuoteSnapshot;
+    if (!isInclusiveQuoteSnapshot(snap)) {
+      const nextContext = snap.quote.context ? { ...snap.quote.context } : undefined;
+      if (nextContext) {
+        delete nextContext.starterRenewalTerms;
+        delete nextContext.taxPostingSnapshot;
+      }
+      projected = {
+        ...snap,
+        quote: {
+          ...snap.quote,
+          lines: snap.quote.lines.map(({ catalogFacts: _catalogFacts, ...line }) => line),
+          ...(nextContext ? { context: nextContext } : {}),
+        },
+      };
+    } else {
+      const inclusive = projectPublicQuoteSnapshot(snap);
+      if (inclusive.quote.context) {
+        const nextContext = { ...inclusive.quote.context } as Record<string, unknown>;
+        delete nextContext.starterRenewalTerms;
+        delete nextContext.taxPostingSnapshot;
+        inclusive.quote.context = nextContext as unknown as typeof inclusive.quote.context;
+      }
+      projected = inclusive;
     }
     return { ...observed.projection, quote: projected, quoteAcceptance: observed.token,
       ...(observed.terms ? acquisitionProjectionFreshness(projectAcquisitionTerms(observed.terms),new Date().toISOString()) : {}),
@@ -198,7 +223,7 @@ export function createNativeQuoteService(db: NativeCheckoutQuery, predecessors: 
 }
 
 /** The request an acceptance signs: the quote request plus the retained renewal and price-policy facts. */
-function acceptedRequest(request: Request, snapshot: CreateQuoteResponse): Request {
+function acceptedRequest(request: Request, snapshot: QuoteSnapshot): Request {
   const retained = (snapshot.quote.context as { starterRenewalTerms?: RenewalRetainedTerms } | undefined)?.starterRenewalTerms;
   return { ...request, ...(retained ? { renewalPolicy: { minimumPayableMinor: retained.minimumPayableMinor,
     normalCadenceDays: retained.normalCadenceDays, starterIntervalDays: retained.starterPack!.starterIntervalDays,
@@ -212,7 +237,7 @@ function requireKeyring(keyring?: PromotionAcceptanceKeyring) {
   if (!keyring || keyring.current.length < 32) throw new Error('starter_quote_acceptance_key_required');
   return keyring;
 }
-function secondProductTotal(snapshot: CreateQuoteResponse, minimumProductPayableMinor: number): number | undefined {
+function secondProductTotal(snapshot: QuoteSnapshot, minimumProductPayableMinor: number): number | undefined {
   const quote = snapshot.quote;
   const terms = (quote.context as { acquisitionTerms?: ResolvedAcquisitionTerms } | undefined)?.acquisitionTerms;
   const referenceProductMinor = quote.lines.reduce((sum,line) => sum + (line.catalogFacts?.baseUnitAmountMinor ?? line.unitPriceGross.amountMinor) * line.quantity,0);
@@ -225,7 +250,7 @@ function secondProductTotal(snapshot: CreateQuoteResponse, minimumProductPayable
   return saved ? saved.basisSubtotalMinor - saved.discountMinor : second ? quote.subtotalGross.amountMinor - second.adjustments.reduce((sum,item) => sum + item.amountOffMinor,0) : undefined;
 }
 
-export function projectQuote(snapshot: CreateQuoteResponse, minimumProductPayableMinor: number): OfferQuote & { acquisitionTerms?: ResolvedAcquisitionTerms; secondTotalMinor?: number } {
+export function projectQuote(snapshot: QuoteSnapshot, minimumProductPayableMinor: number): OfferQuote & { acquisitionTerms?: ResolvedAcquisitionTerms; secondTotalMinor?: number } {
   const quote = snapshot.quote;
   const terms = (quote.context as { acquisitionTerms?: ResolvedAcquisitionTerms } | undefined)?.acquisitionTerms;
   const product = secondProductTotal(snapshot, minimumProductPayableMinor);
@@ -238,7 +263,7 @@ export function projectQuote(snapshot: CreateQuoteResponse, minimumProductPayabl
     modeDiscountMinor: quote.lines.reduce((sum,line) => sum - (line.pricingComponents ?? [])
       .filter(component => component.componentType === 'mode_discount').reduce((total,component) => total + component.amountMinor,0),0),
     shippingMinor: (quote.shippingGross?.amountMinor ?? 0) - (quote.shippingDiscountGross?.amountMinor ?? 0),
-    ...((quote as { taxIncluded?: boolean }).taxIncluded === false ? { taxMinor: quote.taxTotal.amountMinor, taxIncluded: false } : {}),
+    ...(quote.taxIncluded === false ? { taxMinor: quote.taxTotal.amountMinor, taxIncluded: false } : {}),
     totalMinor: quote.totalGross.amountMinor, currency: quote.currency, mode: quote.context!.mode, cadenceDays: quote.context!.cadenceDays ?? null,
     ...(terms && secondTotalMinor !== undefined ? { acquisitionTerms: terms, secondTotalMinor } : {}) };
 }

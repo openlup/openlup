@@ -7,7 +7,7 @@ import { createNativeRenewalCodec } from "../../src/subscriptions/nativeRenewalC
 import { graduateNativeRenewal, nativeRenewalPrice, nativeRenewalTermsSchema } from "../../src/subscriptions/nativeRenewalTerms.js";
 import { resolveThresholdShipping, summarizeThresholdShipping } from "../../src/shipping/thresholdPolicy.js";
 import { mapInvoiceClaimToProviderSnapshot } from "../../src/invoicing/snapshot.js";
-import type { RenewalRetainedTerms } from "../../src/subscriptions/contracts/renewal.js";
+import type { RenewalRetainedTerms, RenewalTaxPostingSnapshot } from "../../src/subscriptions/contracts/renewal.js";
 
 const at = "2026-01-01T00:00:00.123456Z";
 const sub = "abcdef01-2345-4678-9abc-def012345678", client = "abcdef02-2345-4678-9abc-def012345678";
@@ -289,5 +289,75 @@ describe("retained renewal pricing characterization", () => {
     const propagated = makeDriver(true);
     expect(await propagated.driver.run(at, 10)).toEqual([]);
     expect(propagated.withTransaction).toHaveBeenCalledOnce();
+  });
+
+  it("round-trips taxPostingSnapshot through nativeRenewalCodec on net_fixed snapshots and refuses it on non-net_fixed or untaxed snapshots", () => {
+    const codec = createNativeRenewalCodec();
+    const schedule = { subscriptionId: sub, scheduledAt: at, scheduledInstant: Date.parse(at) };
+    const digest = "a".repeat(64);
+    const taxPostingSnapshot: RenewalTaxPostingSnapshot = {
+      scope: { adapter: "tax-provider", adapterVersion: "2026-01", accountRef: "acct_tax_fixture", mode: "test" },
+      calculationRef: "taxcalc_renewal_1",
+      evidenceDigest: digest,
+      taxDate: "2026-01-01T00:00:00.000Z",
+      calculatedAt: "2026-01-01T00:00:00.000Z",
+      expiresAt: "2026-01-01T01:00:00.000Z",
+      currency: "XXX",
+      payableMinor: 8480,
+      reportable: true,
+      lines: [
+        { lineKey: "line-1", originalPositionRef: "taxli_1", taxClass: "txcd_general", netMinor: 7200, taxMinor: 600 },
+      ],
+      shipping: { originalPositionRef: "taxship_1", taxClass: "txcd_shipping", netMinor: 640, taxMinor: 40 },
+    };
+    const netFixedRetained: RenewalRetainedTerms = { ...terms(), pricingMode: "net_fixed" };
+    const netFixedSnapshot = codec.freeze(row(netFixedRetained), schedule);
+    const taxed = codec.withTax!(netFixedSnapshot, {
+      taxAmountMinor: 640,
+      taxCalculationRef: "taxcalc_renewal_1",
+      taxCalculationExpiresAt: "2026-01-01T01:00:00.000Z",
+      taxEvidenceDigest: digest,
+      taxPostingSnapshot,
+    });
+    expect(taxed.pricingSnapshot.taxPostingSnapshot).toEqual(taxPostingSnapshot);
+    expect(taxed.pricingSnapshot.totalAmountMinor).toBe(8480);
+    const wire = codec.encode(taxed);
+    expect(codec.decode(wire)).toEqual(taxed);
+
+    // Also round-trips when shipping is null.
+    const noShippingPosting: RenewalTaxPostingSnapshot = { ...taxPostingSnapshot, shipping: null };
+    const taxedNoShipping = codec.withTax!(netFixedSnapshot, {
+      taxAmountMinor: 600,
+      taxCalculationRef: "taxcalc_renewal_1",
+      taxCalculationExpiresAt: "2026-01-01T01:00:00.000Z",
+      taxEvidenceDigest: digest,
+      taxPostingSnapshot: noShippingPosting,
+    });
+    expect(codec.decode(codec.encode(taxedNoShipping))).toEqual(taxedNoShipping);
+
+    // Refused via withTax on gross_fixed and legacy snapshots.
+    const grossFixedSnapshot = codec.freeze(row({ ...terms(), pricingMode: "gross_fixed" }), schedule);
+    expect(() => codec.withTax!(grossFixedSnapshot, {
+      taxAmountMinor: 640,
+      taxCalculationRef: "taxcalc_renewal_1",
+      taxCalculationExpiresAt: "2026-01-01T01:00:00.000Z",
+      taxEvidenceDigest: digest,
+      taxPostingSnapshot,
+    })).toThrow("subscription_renewal_tax_requires_net_fixed");
+
+    // Refused during validation when taxPostingSnapshot is present without dynamic tax or on gross_fixed.
+    const untaxedWithPosting = {
+      ...netFixedSnapshot,
+      pricingSnapshot: { ...netFixedSnapshot.pricingSnapshot, taxPostingSnapshot },
+    };
+    untaxedWithPosting.frozenFingerprint = codec.fingerprint(untaxedWithPosting);
+    expect(() => codec.encode(untaxedWithPosting)).toThrow("subscription_renewal_snapshot_inconsistent");
+
+    const grossWithPosting = {
+      ...grossFixedSnapshot,
+      pricingSnapshot: { ...grossFixedSnapshot.pricingSnapshot, taxPostingSnapshot },
+    };
+    grossWithPosting.frozenFingerprint = codec.fingerprint(grossWithPosting);
+    expect(() => codec.encode(grossWithPosting)).toThrow("subscription_renewal_snapshot_inconsistent");
   });
 });

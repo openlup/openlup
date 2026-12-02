@@ -45,6 +45,7 @@ import { createPostgresCustomerOrderHistoryReadStore, createPostgresCustomerSubs
 import { createPostgresCommerceOmsControlPlane } from '@openlup/platform/commerce/server/postgres';
 import { createPostgresProviderPaymentRail, createPostgresPaymentMethodStore, type NormalizedProviderPaymentWebhook, type PaymentWebhookControlPort, type PostgresProviderPaymentRail } from '@openlup/platform/payments';
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
+import type { CreateExclusiveQuoteResponse } from '@openlup/platform/commerce/server/native-checkout';
 import type { CreateQuoteResponse } from '@openlup/platform/pricing';
 import { createInitialPurchaseActivation } from './acquisition-predecessors.ts';
 import { checkedRequesterKey, requesterKeyFor, type ActionBinding, type ApplicationBindings, type PaymentElementCspDirectives, type VerifiedActor } from './bindings.ts';
@@ -274,7 +275,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       lane: taxLane,
       privacyRegistry: personalData,
       taxAdapter: effectiveTaxAdapter,
-      ...(options?.taxLifecycle ? { linkCalculationId: options.taxLifecycle.linkCalculationId } : {}),
+      ...(options?.taxLifecycle
+        ? {
+          linkCalculationId: options.taxLifecycle.linkCalculationId,
+          getPostingSnapshot: options.taxLifecycle.getPostingSnapshot,
+        }
+        : {}),
     }
     : undefined;
   const taxProcessor = options?.taxLifecycle
@@ -369,7 +375,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
             );
             const order = rows[0];
             if (!order || !isRecord(order.metadata) || !isRecord(order.metadata.quoteSnapshot)) return;
-            const storedQuote = order.metadata.quoteSnapshot as unknown as CreateQuoteResponse;
+            const storedQuote = order.metadata.quoteSnapshot as unknown as CreateQuoteResponse | CreateExclusiveQuoteResponse;
             if ((storedQuote.quote?.context as { mode?: string } | undefined)?.mode !== 'subscription') return;
             const methodRef = event.reusableMethod?.providerMethodRef?.trim();
             const storedMethod = methodRef ? await paymentMethodStore.read(event.provider, methodRef) : null;

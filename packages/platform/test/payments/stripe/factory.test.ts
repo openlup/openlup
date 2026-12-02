@@ -614,3 +614,153 @@ it("exports frozen Stripe Payment Element CSP directives covering scripts, frame
     expect(Object.isFrozen(value)).toBe(true);
   }
 });
+
+describe("readbackPort.readPayment active_checkout handoff recovery", () => {
+  const baseRead = (purpose: "active_checkout" | "recovery" = "active_checkout") => ({
+    identity: { provider: "stripe", providerPaymentRef: "pi_fixture", intentRef: "intent-a", attemptRef: "attempt-a" },
+    expectedMoney: request.money,
+    purpose,
+  });
+
+  it("returns transient client-confirmed handoff for active_checkout requires_payment_method with no issuer attempt", async () => {
+    const { adapter } = subject({
+      id: "pi_fixture", status: "requires_payment_method", amount: 2599, currency: "eur", client_secret: "pi_fixture_secret_live",
+    });
+    const result = await adapter.readbackPort.readPayment(baseRead("active_checkout"));
+    expect(result).toMatchObject({
+      kind: "pending",
+      purpose: "active_checkout",
+      observedMoney: request.money,
+      handoff: { kind: "client-confirmed", payload: "pi_fixture_secret_live" },
+    });
+  });
+
+  it.each(["requires_action", "requires_confirmation"] as const)(
+    "lowers active_checkout %s to pending and returns client-confirmed handoff",
+    async status => {
+      const { adapter } = subject({
+        id: "pi_fixture", status, amount: 2599, currency: "eur", client_secret: "pi_fixture_secret_action",
+      });
+      const result = await adapter.readbackPort.readPayment(baseRead("active_checkout"));
+      expect(result).toMatchObject({
+        kind: "pending",
+        purpose: "active_checkout",
+        observedMoney: request.money,
+        handoff: { kind: "client-confirmed", payload: "pi_fixture_secret_action" },
+      });
+    },
+  );
+
+  it("omits handoff and returns failed for active_checkout requires_payment_method with last_payment_error or latest_charge", async () => {
+    const declined = createStripePaymentAdapter({
+      client: {
+        createPaymentIntent: vi.fn(),
+        retrievePaymentIntent: vi.fn(async () => ({
+          id: "pi_fixture", status: "requires_payment_method", amount: 2599, currency: "eur",
+          client_secret: "pi_fixture_secret_declined",
+          last_payment_error: { code: "card_declined", decline_code: "insufficient_funds" },
+        })),
+      },
+      mode: "test", supportedCurrencies: ["EUR"], webhookSigningSecrets: ["fixture"], clock: () => timestamp,
+    });
+    const declinedResult = await declined.readbackPort.readPayment(baseRead("active_checkout"));
+    expect(declinedResult).toMatchObject({ kind: "failed", purpose: "active_checkout" });
+    expect(declinedResult).not.toHaveProperty("handoff");
+
+    const charged = createStripePaymentAdapter({
+      client: {
+        createPaymentIntent: vi.fn(),
+        retrievePaymentIntent: vi.fn(async () => ({
+          id: "pi_fixture", status: "requires_payment_method", amount: 2599, currency: "eur",
+          client_secret: "pi_fixture_secret_charged",
+          latest_charge: "ch_prior_attempt",
+        })),
+      },
+      mode: "test", supportedCurrencies: ["EUR"], webhookSigningSecrets: ["fixture"], clock: () => timestamp,
+    });
+    const chargedResult = await charged.readbackPort.readPayment(baseRead("active_checkout"));
+    expect(chargedResult).toMatchObject({ kind: "failed", purpose: "active_checkout" });
+    expect(chargedResult).not.toHaveProperty("handoff");
+  });
+
+  it("omits handoff for active_checkout processing, requires_capture, succeeded, and canceled intents", async () => {
+    const cases = [
+      { status: "processing", expectedKind: "pending" },
+      { status: "requires_capture", expectedKind: "pending" },
+      { status: "succeeded", amount_received: 2599, expectedKind: "succeeded" },
+      { status: "canceled", expectedKind: "failed" },
+    ] as const;
+    for (const item of cases) {
+      const adapter = createStripePaymentAdapter({
+        client: {
+          createPaymentIntent: vi.fn(),
+          retrievePaymentIntent: vi.fn(async () => ({
+            id: "pi_fixture", status: item.status, amount: 2599, currency: "eur",
+            client_secret: "pi_fixture_secret_never_return",
+            ...("amount_received" in item ? { amount_received: item.amount_received } : {}),
+          })),
+        },
+        mode: "test", supportedCurrencies: ["EUR"], webhookSigningSecrets: ["fixture"], clock: () => timestamp,
+      });
+      const result = await adapter.readbackPort.readPayment(baseRead("active_checkout"));
+      expect(result).toMatchObject({ kind: item.expectedKind, purpose: "active_checkout" });
+      expect(result).not.toHaveProperty("handoff");
+    }
+  });
+
+  it("keeps recovery purpose unchanged with no handoff for requires_payment_method and requires_action", async () => {
+    for (const status of ["requires_payment_method", "requires_action"] as const) {
+      const { adapter } = subject({
+        id: "pi_fixture", status, amount: 2599, currency: "eur", client_secret: "pi_fixture_secret_recovery",
+      });
+      const result = await adapter.readbackPort.readPayment(baseRead("recovery"));
+      expect(result).toMatchObject({ kind: "failed", purpose: "recovery" });
+      expect(result).not.toHaveProperty("handoff");
+    }
+  });
+
+  it("returns unknown without handoff on amount or currency mismatch", async () => {
+    const { adapter } = subject({
+      id: "pi_fixture", status: "requires_payment_method", amount: 2599, currency: "eur", client_secret: "pi_fixture_secret_mismatch",
+    });
+    const amountMismatch = await adapter.readbackPort.readPayment({
+      ...baseRead("active_checkout"),
+      expectedMoney: { amountMinor: 2600, currency: "EUR" },
+    });
+    expect(amountMismatch).toMatchObject({ kind: "unknown", reason: "indeterminate" });
+    expect(amountMismatch).not.toHaveProperty("handoff");
+
+    const currencyMismatch = await adapter.readbackPort.readPayment({
+      ...baseRead("active_checkout"),
+      expectedMoney: { amountMinor: 2599, currency: "USD" },
+    });
+    expect(currencyMismatch).toMatchObject({ kind: "unknown", reason: "indeterminate" });
+    expect(currencyMismatch).not.toHaveProperty("handoff");
+  });
+
+  it("exposes valid HTTPS origins in stripePaymentElementCsp that compose cleanly into a CSP header", () => {
+    for (const list of [stripePaymentElementCsp.scriptSrc, stripePaymentElementCsp.frameSrc, stripePaymentElementCsp.connectSrc]) {
+      expect(list.length).toBeGreaterThan(0);
+      for (const origin of list) {
+        expect(origin).not.toContain("*");
+        const parsed = new URL(origin);
+        expect(parsed.protocol).toBe("https:");
+        expect(parsed.origin).toBe(origin);
+      }
+    }
+    expect(stripePaymentElementCsp.imgSrc.length).toBeGreaterThan(0);
+    for (const origin of stripePaymentElementCsp.imgSrc) {
+      expect(origin.startsWith("https://")).toBe(true);
+    }
+    const header = [
+      `script-src 'self' ${stripePaymentElementCsp.scriptSrc.join(" ")}`,
+      `frame-src 'self' ${stripePaymentElementCsp.frameSrc.join(" ")}`,
+      `connect-src 'self' ${stripePaymentElementCsp.connectSrc.join(" ")}`,
+      `img-src 'self' ${stripePaymentElementCsp.imgSrc.join(" ")}`,
+    ].join("; ");
+    expect(header).toContain("script-src 'self' https://js.stripe.com");
+    expect(header).toContain("frame-src 'self' https://js.stripe.com https://hooks.stripe.com");
+    expect(header).toContain("connect-src 'self' https://api.stripe.com https://r.stripe.com https://m.stripe.network");
+    expect(header).toContain("img-src 'self' https://*.stripe.com");
+  });
+});

@@ -675,25 +675,34 @@ export function checkoutPage(context: PageContext): HTMLElement {
     void initialize();
   }
 
+  function extractCardHandoff(value: Record<string, unknown> | undefined): { clientSecret: string; attemptRef?: string } | null {
+    if (
+      !value
+      || !isRecord(value.paymentHandoff)
+      || value.paymentHandoff.kind !== 'client-confirmed'
+      || typeof value.paymentHandoff.clientSecret !== 'string'
+      || value.paymentHandoff.clientSecret.length === 0
+    ) {
+      return null;
+    }
+    return {
+      clientSecret: value.paymentHandoff.clientSecret,
+      ...(typeof value.paymentHandoff.attemptRef === 'string' ? { attemptRef: value.paymentHandoff.attemptRef } : {}),
+    };
+  }
+
   /** A payable order: remembered, and its payment link shown where this answer belongs. */
   function payable(value: Record<string, unknown>, inPanel: boolean, focus: boolean): void {
     rememberPurchase(configuration, value);
     const token = typeof value.token === 'string';
     const show = tokenKnown(value.orderRef);
-    const handoff = isRecord(value.paymentHandoff)
-      && value.paymentHandoff.kind === 'client-confirmed'
-      && typeof value.paymentHandoff.clientSecret === 'string'
-      && value.paymentHandoff.clientSecret.length > 0
-      ? {
-        clientSecret: value.paymentHandoff.clientSecret,
-        ...(typeof value.paymentHandoff.attemptRef === 'string' ? { attemptRef: value.paymentHandoff.attemptRef } : {}),
-      }
-      : null;
+    const handoff = extractCardHandoff(value);
+    if (handoff) {
+      panel.hide();
+      mountCardPaymentElement(value, handoff);
+      return;
+    }
     if (!inPanel) {
-      if (handoff) {
-        mountCardPaymentElement(value, handoff);
-        return;
-      }
       if (show) { links.hidden = false; links.replaceChildren(paymentLink()); }
       else links.replaceChildren();
       return;
@@ -863,6 +872,13 @@ export function checkoutPage(context: PageContext): HTMLElement {
     }
     noteState(current().storage, applied ? snapshot.result : received?.answer ?? null);
     if (view.link === 'remove') links.replaceChildren();
+    const resumeHandoff = action === 'resume' ? extractCardHandoff(view.value) : null;
+    if (resumeHandoff && view.value && (!isSubscription || subscriptionConsentReady)) {
+      panel.hide();
+      mountCardPaymentElement(view.value, resumeHandoff);
+      reflect();
+      return;
+    }
     const withLink = view.link !== 'remove' && view.value !== undefined && tokenKnown(view.value.orderRef);
     openPanel(view, false, lines(view, withLink));
     // The pressed button may be gone; focus stays in the panel that holds the answer.

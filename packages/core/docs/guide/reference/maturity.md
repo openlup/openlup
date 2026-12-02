@@ -493,6 +493,13 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./commerce/server/destinations` | `createCheckoutCommandV2Schema` | experimental | no |
 | `./commerce/server/destinations` | `createPostgresDestinationPortV2` | experimental | no |
 | `./commerce/server/destinations` | `destinationV2Capabilities` | experimental | no |
+| `./commerce/server/native-checkout` | `CreateExclusiveQuoteResponse` | experimental | no |
+| `./commerce/server/native-checkout` | `ExclusiveCommerceQuote` | experimental | no |
+| `./commerce/server/native-checkout` | `ExclusiveQuoteLine` | experimental | no |
+| `./commerce/server/native-checkout` | `ExclusiveTaxBreakdown` | experimental | no |
+| `./commerce/server/native-checkout` | `NativeCheckoutExclusiveDraftRequest` | experimental | no |
+| `./commerce/server/native-checkout` | `NativeCheckoutExclusiveDraftResponse` | experimental | no |
+| `./commerce/server/native-checkout` | `NativeCheckoutQuoteSnapshot` | experimental | no |
 | `./communications/testing` | `runCommunicationsAdapterConformance` | experimental | no |
 | `./fulfillment` | `createFulfillmentCommandLedger` | stable | yes |
 | `./fulfillment/testing` | `runFulfillmentAdapterConformance` | experimental | no |
@@ -705,6 +712,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./subscriptions` | `validateSubscriptionEditQuoteTtlMinutes` | experimental | no |
 | `./subscriptions` | `validateSubscriptionRescheduleTimeZone` | experimental | no |
 | `./subscriptions` | `validateSubscriptionRetrySchedule` | experimental | no |
+| `./subscriptions/contracts` | `RenewalTaxPostingSnapshot` | experimental | no |
 | `./subscriptions/contracts` | `StockWaitAdminPage` | experimental | no |
 | `./subscriptions/contracts` | `StockWaitOperatorSummary` | experimental | no |
 | `./subscriptions/contracts` | `StockWaitReadNotice` | experimental | no |

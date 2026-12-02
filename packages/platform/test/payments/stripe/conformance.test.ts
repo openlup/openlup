@@ -19,7 +19,7 @@ it("passes every named safety case with the extracted scripted client across two
   expect(report.subjects.map(row => row.execution.dispatch)).toEqual([{"kind": "dispatched", "providerPaymentRef": "pi_a"}, {"kind": "dispatched", "providerPaymentRef": "pi_b"}]);
   for (const [index, subject] of report.subjects.entries()) {
     expect(subject.execution.dispatch.kind).toBe("dispatched");
-    expect(subject.readback).toMatchObject({ kind: "failed", identity: fixture.subjects[index].readbackInput.identity,
+    expect(subject.readback).toMatchObject({ kind: "pending", identity: fixture.subjects[index].readbackInput.identity,
       observedMoney: fixture.subjects[index].readbackInput.expectedMoney });
     expect(subject.execution).not.toHaveProperty("handoff");
     expect(JSON.stringify(report)).not.toContain("transient_");

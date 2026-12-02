@@ -9,7 +9,7 @@ import { buildContentSecurityPolicy, createApplication } from '../host/server.ts
 import { pendingBindings, type ApplicationBindings } from '../host/bindings.ts';
 import { admitHost, createOriginPolicy } from '../host/origin-policy.ts';
 import { composePurchaseCapabilities } from '../host/purchase-composition.ts';
-import { createUsTaxLifecycleBridge } from '../host/us-exclusive-tax.ts';
+import { buildTaxPostingSnapshot, createUsTaxLifecycleBridge } from '../host/us-exclusive-tax.ts';
 import {
   createTaxTransactionWebhookProcessor,
   recordPendingTaxTransaction,
@@ -554,4 +554,229 @@ test('checkout.read TOCTOU recheck refuses concurrently revoked or expired token
     ok: true,
     value: { status: 'paid', orderRef: orderId },
   });
+});
+
+test('tax transaction commit and full-refund reversal succeed across brand-new empty bridges via persisted posting snapshot', async () => {
+  const fixedNow = new Date('2026-12-01T15:00:00.000Z');
+  const config = makeUsConfig();
+  const firstProduct = config.offer.products[0]!;
+  const quoteBridge = createUsTaxLifecycleBridge({ config, ratesBps: { NY: 888, CA: 725 }, now: () => fixedNow });
+  const quoteReq = makeTaxQuoteRequest(`quote-cross-${randomUUID()}`, {
+    scope: quoteBridge.marketPack.scope,
+    market: 'US',
+    currency: 'USD',
+    purpose: 'final',
+    taxDate: '2026-12-01T14:55:00.000Z',
+    shipFromRef: config.purchase.taxExclusive!.shipFromRef,
+    policyRevision: config.purchase.taxExclusive!.policyRevision,
+    classMapRevision: config.purchase.taxExclusive!.classMapRevision,
+    destination: {
+      snapshotRef: randomUUID(),
+      digest: 'b'.repeat(64),
+      policyRevision: config.purchase.taxExclusive!.policyRevision,
+      address: { line1: '1 Market St', city: 'San Francisco', postalCode: '94105', countryCode: 'US', subdivisionCode: 'CA' },
+    },
+    money: {
+      amountBasis: 'exclusive',
+      sources: [{ lineKey: 'line-1', sourceOrdinal: 1, quantity: 1, unitBasisMinor: 3900 }],
+      delivery: [{ bucketKey: 'shipping-1', deliveryKind: 'shipping', amountMinor: 500 }],
+      adjustments: [],
+      fees: [],
+    },
+    lines: [{ lineKey: 'line-1', sku: firstProduct.sku, mode: 'one_time', taxClass: 'standard', assignmentRef: `assign:sku:${firstProduct.sku}` }],
+    delivery: [{
+      bucketKey: 'shipping-1',
+      carrierRef: 'carrier-us',
+      serviceRef: 'ground',
+      cost: { ref: 'cost:ground', currency: 'USD', amountMinor: 500 },
+      separatelyStated: true,
+      taxClass: 'shipping',
+      assignmentRef: 'assign:shipping:ground',
+    }],
+    required: [
+      { target: { kind: 'line', key: 'line-1' }, jurisdiction: 'US-CA', taxKind: 'sales_tax', level: 'state', sourcing: 'destination' },
+      { target: { kind: 'delivery', key: 'shipping-1' }, jurisdiction: 'US-CA', taxKind: 'sales_tax', level: 'state', sourcing: 'destination' },
+    ],
+    coverage: {
+      schemaVersion: 1,
+      accountRef: config.purchase.taxExclusive!.accountRef,
+      revision: 'us-ny-ca-v1',
+      declarations: [{
+        jurisdiction: 'US-CA',
+        taxKind: 'sales_tax',
+        status: 'registered',
+        effective: { from: '2020-01-01T00:00:00.000Z' },
+        actorRef: 'starter-installer',
+        recordedAt: '2026-12-01T14:00:00.000Z',
+      }],
+    },
+  });
+  const quoted = await quoteBridge.taxAdapter.quote(quoteReq);
+  assert.equal(quoted.kind, 'final');
+  const accepted = quoteBridge.getAcceptedByEvidenceDigest(quoted.evidenceDigest);
+  assert.ok(accepted);
+  const postingSnapshot = buildTaxPostingSnapshot(accepted);
+
+  const checkoutOrderId = randomUUID();
+  const renewalOrderId = randomUUID();
+  const taxCalcUuid = randomUUID();
+  const storeSealDigest = 'a'.repeat(64);
+  const txRows = new Map<string, TaxTransactionRecord>();
+
+  const mockDb = {
+    async query(sql: string, params?: unknown[]) {
+      if (sql.includes('tax_transaction_record_pending')) {
+        const oid = String(params?.[0]);
+        const calcId = params?.[1] ? String(params[1]) : null;
+        const created: TaxTransactionRecord = {
+          id: randomUUID(), orderId: oid, taxCalculationId: calcId, status: 'pending',
+          providerTransactionRef: null, providerReversalRef: null, committedAt: null, reversedAt: null, replayed: false,
+        };
+        txRows.set(oid, created);
+        return { rows: [{ row: created }] };
+      }
+      if (sql.includes('tax_transaction_read')) {
+        return { rows: [{ row: txRows.get(String(params?.[0])) ?? null }] };
+      }
+      if (sql.includes('tax_transaction_commit')) {
+        const oid = String(params?.[0]);
+        const existing = txRows.get(oid);
+        const updated: TaxTransactionRecord = {
+          id: existing?.id ?? randomUUID(), orderId: oid, taxCalculationId: existing?.taxCalculationId ?? String(params?.[3]),
+          status: 'committed', providerTransactionRef: String(params?.[1]), providerReversalRef: null,
+          committedAt: String(params?.[2]), reversedAt: null, replayed: false,
+        };
+        txRows.set(oid, updated);
+        return { rows: [{ row: updated }] };
+      }
+      if (sql.includes('tax_transaction_reverse')) {
+        const oid = String(params?.[0]);
+        const existing = txRows.get(oid)!;
+        const updated: TaxTransactionRecord = {
+          ...existing, status: 'reversed', providerReversalRef: String(params?.[1]), reversedAt: String(params?.[2]), replayed: false,
+        };
+        txRows.set(oid, updated);
+        return { rows: [{ row: updated }] };
+      }
+      if (sql.includes('FROM public.commerce_orders')) {
+        const oid = String(params?.[0]);
+        if (oid === checkoutOrderId) {
+          return {
+            rows: [{
+              id: checkoutOrderId, status: 'paid', currency_code: 'USD', total_amount_minor: quoted.money.payableMinor,
+              tax_calculation_id: taxCalcUuid, subscription_cycle_id: null,
+              metadata: {
+                quoteSnapshot: {
+                  quote: {
+                    context: {
+                      mode: 'one_time',
+                      taxCalculationId: taxCalcUuid,
+                      taxEvidenceDigest: storeSealDigest,
+                      taxPostingSnapshot: postingSnapshot,
+                    },
+                  },
+                },
+              },
+            }],
+          };
+        }
+        if (oid === renewalOrderId) {
+          return {
+            rows: [{
+              id: renewalOrderId, status: 'paid', currency_code: 'USD', total_amount_minor: quoted.money.payableMinor,
+              tax_calculation_id: taxCalcUuid, subscription_cycle_id: randomUUID(),
+              metadata: {
+                renewalIdentityKey: `renewal:${renewalOrderId}`,
+                cycleSnapshot: {
+                  pricingSnapshot: {
+                    taxEvidenceDigest: quoted.evidenceDigest,
+                    taxPostingSnapshot: postingSnapshot,
+                  },
+                },
+              },
+            }],
+          };
+        }
+        return { rows: [] };
+      }
+      throw new Error(`Unexpected SQL: ${sql}`);
+    },
+  };
+
+  // Commit checkout order on a brand-new empty bridge.
+  await recordPendingTaxTransaction(mockDb, checkoutOrderId, taxCalcUuid);
+  const commitBridge = createUsTaxLifecycleBridge({ config, ratesBps: { NY: 888, CA: 725 }, now: () => fixedNow });
+  const commitProcessor = createTaxTransactionWebhookProcessor({ db: mockDb, taxLifecycle: commitBridge, now: () => fixedNow });
+  const committed = await commitProcessor.onPaymentSucceeded({
+    orderId: checkoutOrderId, captureEvidenceRef: 'capture:cross_1', occurredAt: fixedNow.toISOString(),
+  });
+  assert.equal(committed.action, 'committed');
+  assert.equal(txRows.get(checkoutOrderId)?.status, 'committed');
+  assert.equal(commitBridge.stats().commits, 1);
+
+  // Reverse checkout order on a second brand-new empty bridge.
+  const reverseBridge = createUsTaxLifecycleBridge({ config, ratesBps: { NY: 888, CA: 725 }, now: () => fixedNow });
+  const reverseProcessor = createTaxTransactionWebhookProcessor({ db: mockDb, taxLifecycle: reverseBridge, now: () => fixedNow });
+  const reversed = await reverseProcessor.onPaymentRefunded({
+    orderId: checkoutOrderId, refundKind: 'full', operationId: 'ch_cross_full',
+    refundEvidenceRef: 'refund:ch_cross_full', occurredAt: fixedNow.toISOString(),
+  });
+  assert.equal(reversed.action, 'reversed');
+  assert.equal(txRows.get(checkoutOrderId)?.status, 'reversed');
+  assert.equal(reverseBridge.stats().reversals, 1);
+
+  // Commit renewal order (snapshot stored under cycleSnapshot.pricingSnapshot) on a third brand-new empty bridge.
+  await recordPendingTaxTransaction(mockDb, renewalOrderId, taxCalcUuid);
+  const renewalCommitBridge = createUsTaxLifecycleBridge({ config, ratesBps: { NY: 888, CA: 725 }, now: () => fixedNow });
+  const renewalProcessor = createTaxTransactionWebhookProcessor({
+    db: mockDb, taxLifecycle: renewalCommitBridge, includeSubscriptions: true, now: () => fixedNow,
+  });
+  const renewalCommitted = await renewalProcessor.onPaymentSucceeded({
+    orderId: renewalOrderId, captureEvidenceRef: 'capture:renewal_1', occurredAt: fixedNow.toISOString(),
+  });
+  assert.equal(renewalCommitted.action, 'committed');
+  assert.equal(txRows.get(renewalOrderId)?.status, 'committed');
+  assert.equal(renewalCommitBridge.stats().commits, 1);
+
+  // Zero-tax full refund across a fresh bridge normalizes 0 deltas without emitting -0.
+  const zeroTaxOrderId = randomUUID();
+  const zeroTaxCalcUuid = randomUUID();
+  const zeroLinesNet = postingSnapshot.lines.reduce((sum, line) => sum + line.netMinor, 0);
+  const zeroPostingSnapshot = {
+    ...postingSnapshot,
+    netMinor: zeroLinesNet,
+    taxMinor: 0,
+    payableMinor: zeroLinesNet,
+    lines: postingSnapshot.lines.map(line => ({ ...line, taxMinor: 0 })),
+    shipping: postingSnapshot.shipping ? { ...postingSnapshot.shipping, netMinor: 0, taxMinor: 0 } : null,
+  };
+  const zeroMockDb = {
+    async query(sql: string, values?: unknown[]) {
+      if (sql.includes('FROM public.commerce_orders')) {
+        return {
+          rows: [{
+            id: zeroTaxOrderId, status: 'paid', currency_code: 'USD', total_amount_minor: zeroPostingSnapshot.payableMinor,
+            tax_calculation_id: zeroTaxCalcUuid, subscription_cycle_id: null,
+            metadata: { quoteSnapshot: { quote: { context: { taxPostingSnapshot: zeroPostingSnapshot } } } },
+          }],
+        };
+      }
+      return mockDb.query(sql, values);
+    },
+  };
+  await recordPendingTaxTransaction(zeroMockDb, zeroTaxOrderId, zeroTaxCalcUuid);
+  const zeroCommitBridge = createUsTaxLifecycleBridge({ config, ratesBps: { NY: 888, CA: 725 }, now: () => fixedNow });
+  const zeroCommitProc = createTaxTransactionWebhookProcessor({ db: zeroMockDb, taxLifecycle: zeroCommitBridge, now: () => fixedNow });
+  const zeroCommitted = await zeroCommitProc.onPaymentSucceeded({
+    orderId: zeroTaxOrderId, captureEvidenceRef: 'capture:zero_1', occurredAt: fixedNow.toISOString(),
+  });
+  assert.equal(zeroCommitted.action, 'committed');
+  const zeroRevBridge = createUsTaxLifecycleBridge({ config, ratesBps: { NY: 888, CA: 725 }, now: () => fixedNow });
+  const zeroRevProc = createTaxTransactionWebhookProcessor({ db: zeroMockDb, taxLifecycle: zeroRevBridge, now: () => fixedNow });
+  const zeroReversed = await zeroRevProc.onPaymentRefunded({
+    orderId: zeroTaxOrderId, refundKind: 'full', operationId: 'ch_zero_full',
+    refundEvidenceRef: 'refund:ch_zero_full', occurredAt: fixedNow.toISOString(),
+  });
+  assert.equal(zeroReversed.action, 'reversed');
+  assert.equal(zeroRevBridge.stats().reversals, 1);
 });

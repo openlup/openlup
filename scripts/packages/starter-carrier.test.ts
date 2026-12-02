@@ -513,6 +513,56 @@ describe("append-only guard (G)", () => {
     expect(Object.keys(base)).toHaveLength(2);
     expect(() => guard(base, (root) => { for (const [path, bytes] of Object.entries(files)) put(root, `${STARTER_CARRIER_ROOT}/${path}`, bytes); })()).not.toThrow();
   });
+
+  it("allows refreshing snapshot.json for an untagged prepared version matching packages/core/package.json and refuses once tagged, paired, deleted, or mode-changed", () => {
+    const version = "1.5.0";
+    const tag = `openlup-core-v${version}`;
+    const snapRel = `${STARTER_CARRIER_ROOT}/${tag}/snapshot.json`;
+
+    const setupPreparedRepo = (extraBase: Record<string, string> = {}) => {
+      const root = temporary("starter-carrier-prepared-");
+      git(root, "init", "-q", "--initial-branch=main");
+      put(root, "packages/core/package.json", { name: "@openlup/core", version });
+      put(root, snapRel, validSnapshot(version, { "lib/a.ts": "a1\n", "ownership.json": `${JSON.stringify(carrierOwnership)}\n` }));
+      for (const [path, bytes] of Object.entries(extraBase)) put(root, `${STARTER_CARRIER_ROOT}/${path}`, bytes);
+      const before = commit(root, "base");
+      return { root, before };
+    };
+
+    // 1. Untagged prepared snapshot refresh passes with observation.
+    const allowed = setupPreparedRepo();
+    put(allowed.root, snapRel, validSnapshot(version, { "lib/a.ts": "a2\n", "ownership.json": `${JSON.stringify(carrierOwnership)}\n` }));
+    const allowedHead = commit(allowed.root, "refresh prepared snapshot");
+    expect(assertStarterCarriersAppendOnly(allowed.root, allowed.before, allowedHead)).toEqual([`refreshed prepared ${snapRel}`]);
+
+    // 2. Once the release tag exists, changing snapshot.json throws starter_carrier_file_changed.
+    git(allowed.root, "tag", tag, allowed.before);
+    expect(() => assertStarterCarriersAppendOnly(allowed.root, allowed.before, allowedHead)).toThrow("starter_carrier_file_changed");
+
+    // 3. Mode change on an untagged prepared snapshot.json throws starter_carrier_file_changed.
+    const modeChanged = setupPreparedRepo();
+    chmodSync(join(modeChanged.root, snapRel), 0o755);
+    const modeHead = commit(modeChanged.root, "chmod prepared snapshot");
+    expect(() => assertStarterCarriersAppendOnly(modeChanged.root, modeChanged.before, modeHead)).toThrow("starter_carrier_file_changed");
+
+    // 4. Deleting an untagged prepared snapshot.json still throws starter_carrier_file_deleted.
+    const deleted = setupPreparedRepo();
+    rmSync(join(deleted.root, snapRel));
+    const deletedHead = commit(deleted.root, "delete prepared snapshot");
+    expect(() => assertStarterCarriersAppendOnly(deleted.root, deleted.before, deletedHead)).toThrow("starter_carrier_file_deleted");
+
+    // 5. Presence of manifest.json / package-lock.json in base or head refuses snapshot.json changes.
+    const pairedBase = setupPreparedRepo(within(tag, pair));
+    put(pairedBase.root, snapRel, validSnapshot(version, { "lib/a.ts": "a3\n", "ownership.json": `${JSON.stringify(carrierOwnership)}\n` }));
+    const pairedBaseHead = commit(pairedBase.root, "change paired snapshot");
+    expect(() => assertStarterCarriersAppendOnly(pairedBase.root, pairedBase.before, pairedBaseHead)).toThrow("starter_carrier_file_changed");
+
+    const pairedAfter = setupPreparedRepo();
+    put(pairedAfter.root, snapRel, validSnapshot(version, { "lib/a.ts": "a4\n", "ownership.json": `${JSON.stringify(carrierOwnership)}\n` }));
+    for (const [file, bytes] of Object.entries(pair)) put(pairedAfter.root, `${STARTER_CARRIER_ROOT}/${tag}/${file}`, bytes);
+    const pairedAfterHead = commit(pairedAfter.root, "change snapshot while adding pair");
+    expect(() => assertStarterCarriersAppendOnly(pairedAfter.root, pairedAfter.before, pairedAfterHead)).toThrow("starter_carrier_file_changed");
+  });
 });
 
 // ---------------------------------------------------------------------------------------------

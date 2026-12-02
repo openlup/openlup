@@ -2,7 +2,6 @@ import { findPackageJSON } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { createPostgresTransactionalDeliveryStore } from '@openlup/platform/communications';
 import { createPostgresPlatformJobRunLedger } from '@openlup/platform/job-ledger';
-import { createPostgresProviderPaymentRail } from '@openlup/platform/payments';
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import { createPrivateCapture, type PrivateCapture } from './private-capture.ts';
 import { createLifecycleNoticeHost, createCareCapture } from './lifecycle-notices.ts';
@@ -11,7 +10,6 @@ import { createHash } from 'node:crypto';
 import { buildSchemaObjectProbe } from '@openlup/core/readiness';
 import {
   createNativeRenewalCodec,
-  createPostgresProviderRenewalBinding,
   createPostgresRenewalSettlementPort,
   createPostgresSubscriptionAutoResume,
   createPostgresLifecycleMessages,
@@ -27,10 +25,11 @@ import { createRenewalJob, renewalLedgerReady } from './renewal-job.ts';
 import { composeRenewalSandbox } from './renewal-sandbox.ts';
 import { createPaidMailHost } from './paid-mail.ts';
 import { createStarterPersonalDataRegistry } from './native-composition.ts';
+import { composePortablePaymentRail } from './portable-rail-composition.ts';
 import { createUsRenewalDynamicTaxPort, type UsTaxLifecycleBridge } from './us-exclusive-tax.ts';
 import { renewalPolicy } from '../owned/renewal-policy.ts';
 
-/** Structural contract satisfied by composeStripePortableRail and direct provider bindings. */
+/** Structural contract satisfied by composePortablePaymentRail and direct provider bindings. */
 export interface ScheduledRenewalProviderRail {
   readonly subscriptionPorts: {
     readonly paymentRails: { resolve(channelKey: string): RenewalPaymentRail | null };
@@ -126,70 +125,34 @@ export async function runScheduledRenewal(
     let providerRail: ScheduledRenewalProviderRail | undefined = options.stripeRail
       ?? options.composeProviderRail?.({ executor: pool, withTransaction, codec, now });
     if (!providerRail && options.paymentAdapter) {
-      const adapter = options.paymentAdapter;
       const mode = options.paymentRailMode ?? config.purchase.taxExclusive?.mode ?? 'test';
-      const truth = {
-        dunningTemplateSlug: config.purchase.sandbox.dunningTemplateSlug,
-        recoveryTemplateSlug: config.purchase.sandbox.recoveryTemplateSlug,
-        recoveryUrlPath: config.purchase.sandbox.recoveryUrlPath,
-      };
-      const settlement = (db: pg.Pool | pg.PoolClient) => createPostgresRenewalSettlementPort(db, codec, withTransaction);
-      const paymentRail = createPostgresProviderPaymentRail({
-        executor: pool,
-        adapter,
-        mode,
-        truth,
-        resolveMethodOwner: async () => null,
-        resolveSavedMethodOwner: async () => null,
-      });
-      const renewalBinding = createPostgresProviderRenewalBinding({
+      const composed = composePortablePaymentRail({
         enabled: true,
-        channelKey: adapter.capabilities.providerKind,
         executor: pool,
         withTransaction,
-        codec,
-        settlement,
-        truth,
-        now,
-        paymentRail: {
-          ...paymentRail,
-          adapter: {
-            readbackPort: {
-              async readPayment(request) {
-                const observed = await paymentRail.adapter.readbackPort.readPayment(request);
-                if (!('observedMoney' in observed)) return observed;
-                const readback: Omit<typeof observed, 'capturedAmountBasis'> & {
-                  capturedAmountBasis?: NonNullable<typeof observed.capturedAmountBasis>;
-                } = {
-                  kind: observed.kind,
-                  identity: observed.identity,
-                  expectedMoney: observed.expectedMoney,
-                  purpose: observed.purpose,
-                  observedMoney: observed.observedMoney,
-                  providerOccurredAt: observed.providerOccurredAt,
-                };
-                if ('refusal' in observed) readback.refusal = observed.refusal;
-                if ('handoff' in observed) readback.handoff = observed.handoff;
-                const capturedAmountBasis = observed.capturedAmountBasis;
-                if (capturedAmountBasis !== undefined) readback.capturedAmountBasis = capturedAmountBasis;
-                return readback;
-              },
-            },
-          },
+        adapter: options.paymentAdapter,
+        mode,
+        searchPaymentIntentsByMetadata: async query => options.searchPaymentIntentsByMetadata
+          ? options.searchPaymentIntentsByMetadata(query)
+          : { ids: [] },
+        ensureCustomer: async () => { throw new Error('starter_renewal_customer_setup_unsupported'); },
+        resolveMethodOwner: async () => null,
+        resolveSavedMethodOwner: async () => null,
+        retry: {
+          readFrozenMandate: sandbox.retry.readFrozenMandate,
+          retryInput: sandbox.retry.retryInput,
         },
-        search: async ({ localIntentId, limit }) => options.searchPaymentIntentsByMetadata
-          ? (await options.searchPaymentIntentsByMetadata({ key: 'paymentIntentId', value: localIntentId, limit })).ids
-          : [],
+        failureTemplate: config.purchase.sandbox.dunningTemplateSlug,
+        recoveredTemplate: config.purchase.sandbox.recoveryTemplateSlug,
+        recoveryPath: config.purchase.sandbox.recoveryUrlPath,
+        now,
       });
       providerRail = {
         subscriptionPorts: {
-          paymentRails: renewalBinding.paymentRails,
-          providerLifecycle: renewalBinding.lifecycle,
+          paymentRails: composed.subscriptionPorts.paymentRails,
+          providerLifecycle: composed.subscriptionPorts.providerLifecycle,
           retry: {
-            readFrozenMandate: sandbox.retry.readFrozenMandate,
-            retryInput: sandbox.retry.retryInput,
-            payments: renewalBinding.retryPayments,
-            recoveredTemplate: config.purchase.sandbox.recoveryTemplateSlug,
+            ...composed.subscriptionPorts.retry,
             retryCadence: { backoffHours: config.renewal.retryBackoffHours },
           },
         },

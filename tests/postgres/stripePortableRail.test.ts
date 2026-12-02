@@ -806,3 +806,78 @@ describe("reviewed native execution boundaries", () => {
     });
   });
 });
+
+it("verifies signed webhooks through the adapter verify port and recovers active_checkout client_secret handoff on readback", async () => {
+  // 1. Create a real PostgreSQL order + settlement intent + attempt for active checkout readback & webhook verification.
+  const order = randomUUID();
+  const remoteId = `pi_handoff_${randomUUID()}`;
+  await env.owner.query(`WITH made AS (
+    INSERT INTO public.commerce_orders(id,client_id,status,currency_code,total_amount_minor)
+    VALUES($1,$2,'pending_payment','XXX',200) RETURNING id)
+    INSERT INTO public.commerce_order_items(order_id,sku_id,line_ordinal,quantity,unit_amount_minor,line_amount_minor)
+    SELECT id,$3,1,2,100,200 FROM made`, [order, clientId, sku]);
+  const createdIntent = (await rail.control.createIntent({
+    idempotencyKey: `handoff-intent:${order}`, targetKind: "one_time_order", orderId: order,
+    amountMinor: 200, currency: "XXX", channelKey: rail.provider, metadata: {}, at: time,
+  })).id;
+  const reqKeys = {
+    paymentIntentId: createdIntent,
+    providerIdempotencyKey: `handoff-provider:${order}`,
+    providerRequestFingerprint: "c".repeat(64),
+  };
+  const attempt = await rail.control.prepareProviderAttempt({
+    ...reqKeys, idempotencyKey: `handoff-prepare:${order}`, provider: rail.provider,
+    providerFlow: "one_time_payment", paymentMethodRef: null, requestPayload: {},
+  });
+  await rail.control.finalizeProviderAttempt({
+    ...reqKeys, idempotencyKey: `handoff-finalize:${order}`, paymentAttemptId: attempt.paymentAttemptId,
+    providerAttemptId: remoteId, providerSessionId: remoteId, attemptStatus: "sent_to_provider",
+    nextActionKind: null, requestPayload: {}, responsePayload: { providerStatus: "requires_payment_method" },
+  });
+
+  // 2. Readback recovers transient client-confirmed handoff for active_checkout, omits it for recovery.
+  const unsettledIntent: ProviderIntent = {
+    id: remoteId, status: "requires_payment_method", amount: 200, currency: "xxx",
+    client_secret: "pi_transient_checkout_secret",
+  };
+  fake.enqueue("read", { kind: "success", value: unsettledIntent }, { kind: "success", value: unsettledIntent });
+  const readInput = {
+    identity: { provider: rail.provider, providerPaymentRef: remoteId, intentRef: createdIntent, attemptRef: `handoff-prepare:${order}` },
+    expectedMoney: { amountMinor: 200, currency: "XXX" },
+  };
+  const activeRead = await rail.adapter.readbackPort.readPayment({ ...readInput, purpose: "active_checkout" });
+  expect(activeRead).toMatchObject({
+    kind: "pending",
+    purpose: "active_checkout",
+    observedMoney: { amountMinor: 200, currency: "XXX" },
+    handoff: { kind: "client-confirmed", payload: "pi_transient_checkout_secret" },
+  });
+  const recoveryRead = await rail.adapter.readbackPort.readPayment({ ...readInput, purpose: "recovery" });
+  expect(recoveryRead).toMatchObject({ kind: "failed", purpose: "recovery" });
+  expect(recoveryRead).not.toHaveProperty("handoff");
+
+  // 3. Adapter verifyPort (powered by the standalone webhook verify port) and real-PostgreSQL ingress refuse tampered signatures and settle valid webhooks.
+  const validWebhook = signed("payment_intent.succeeded", {
+    id: remoteId, status: "succeeded", amount: 200, amount_received: 200, currency: "xxx",
+    metadata: { paymentIntentId: createdIntent },
+  });
+  const tamperedWebhook = {
+    ...validWebhook,
+    headers: Object.fromEntries(Object.entries(validWebhook.headers).map(([headerKey, headerVal]) => [headerKey, `${headerVal}tampered`])),
+  };
+  expect(await rail.adapter.verifyPort.verifyAndNormalize(tamperedWebhook)).toEqual({ kind: "refusal", reason: "signature" });
+  expect(await rail.adapter.verifyPort.verifyAndNormalize(validWebhook)).toMatchObject({
+    kind: "money", outcome: "succeeded", providerPaymentRef: remoteId,
+  });
+
+  expect(await rail.ingress.receive(tamperedWebhook)).toMatchObject({ status: 400 });
+  expect((await env.owner.query("SELECT status FROM public.commerce_settlement_intents WHERE id=$1", [createdIntent])).rows)
+    .toEqual([{ status: "created" }]);
+
+  expect(await rail.ingress.receive(validWebhook)).toMatchObject({ status: 200 });
+  expect((await env.owner.query("SELECT status FROM public.commerce_settlement_intents WHERE id=$1", [createdIntent])).rows)
+    .toEqual([{ status: "settled" }]);
+  expect((await env.owner.query("SELECT status FROM public.commerce_orders WHERE id=$1", [order])).rows)
+    .toEqual([{ status: "paid" }]);
+  fake.assertDrained();
+});

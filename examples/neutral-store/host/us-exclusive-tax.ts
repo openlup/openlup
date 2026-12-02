@@ -13,20 +13,16 @@ import {
   destinationV2Capabilities,
   type DestinationContextV2,
 } from '@openlup/platform/commerce/server/destinations';
-import type { NativeCheckoutQuery } from '@openlup/platform/commerce/server/native-checkout';
+import type { CreateExclusiveQuoteResponse, NativeCheckoutQuery } from '@openlup/platform/commerce/server/native-checkout';
 import type { PgQueryExecutor } from '@openlup/platform/data';
 import type { PersonalDataContributorRegistry } from '@openlup/platform/identity';
-import { COMMERCE_CONTRACT_VERSION, type CommerceQuoteV2, type CreateQuoteResponse, type PlanCommerceQuoteMoneyV2Input } from '@openlup/platform/pricing';
+import { COMMERCE_CONTRACT_VERSION, type CommerceQuoteV2, type PlanCommerceQuoteMoneyV2Input } from '@openlup/platform/pricing';
 import { assertGovernedSubscriptionOffer } from '@openlup/platform/subscriptions';
 import type { RenewalDynamicTaxPort, RenewalDynamicTaxResult } from '@openlup/platform/subscriptions/contracts';
 
-export type ExclusiveQuoteSnapshot = Omit<CreateQuoteResponse, 'quote'> & {
-  quote: Omit<CreateQuoteResponse['quote'], 'taxIncluded' | 'lines' | 'context'> & {
-    taxIncluded: false;
-    context: Record<string, unknown> & { mode: 'one_time' | 'subscription'; cadenceDays: number | null; promoCodes: string[] };
-    lines: Array<Omit<CreateQuoteResponse['quote']['lines'][number], 'tax'> & {
-      tax: Omit<CreateQuoteResponse['quote']['lines'][number]['tax'], 'included'> & { included: false };
-    }>;
+export type ExclusiveQuoteSnapshot = CreateExclusiveQuoteResponse & {
+  quote: CreateExclusiveQuoteResponse['quote'] & {
+    context: NonNullable<CreateExclusiveQuoteResponse['quote']['context']>;
   };
 };
 import { localRateTable, type TaxCalculationPortV1, type TaxCalculationTransactionLane, type TaxCoverageRevision } from '@openlup/platform/tax';
@@ -525,6 +521,88 @@ export type AcceptedUsTaxQuote = {
   closed: boolean;
 };
 
+/** PII-free tax posting evidence persisted in order metadata for cross-process commit and full-refund reversal. */
+export interface PersistedTaxPostingSnapshot {
+  scope: { adapter: string; adapterVersion: string; accountRef: string; mode: 'test' | 'live' };
+  calculationRef: string;
+  evidenceDigest: string;
+  taxDate: string;
+  calculatedAt: string;
+  expiresAt: string;
+  currency: string;
+  payableMinor: number;
+  reportable: boolean;
+  lines: readonly {
+    lineKey: string;
+    originalPositionRef: string;
+    taxClass: string;
+    netMinor: number;
+    taxMinor: number;
+  }[];
+  shipping: {
+    originalPositionRef: string;
+    taxClass: string;
+    netMinor: number;
+    taxMinor: number;
+  } | null;
+}
+
+export function buildTaxPostingSnapshot(accepted: AcceptedUsTaxQuote): PersistedTaxPostingSnapshot {
+  const { request, result } = accepted;
+  const { vector } = result.evidence.coverage;
+  const reportable = vector.some(row => row.decision === 'in_scope_taxed' || row.decision === 'in_scope_exempt')
+    && result.evidence.positions.fees.length === 0
+    && !vector.some(row => row.cell.target.kind === 'fee' && row.decision !== 'out_of_scope');
+  const providerLineByKey = new Map(
+    (result.evidence.providerLines ?? []).map(line => [line.lineKey, line.providerLineRef]),
+  );
+  const lines = request.input.lines.map((line) => {
+    const component = result.money.components.find(
+      item => item.ref.kind === 'merchandise' && item.ref.lineKey === line.lineKey,
+    );
+    if (!component) {
+      throw new Error('tax_transaction_position_mapping_incomplete');
+    }
+    return {
+      lineKey: line.lineKey,
+      originalPositionRef: providerLineByKey.get(line.lineKey) ?? line.lineKey,
+      taxClass: line.taxClass,
+      netMinor: component.final.netMinor,
+      taxMinor: component.final.taxMinor,
+    };
+  });
+  const deliveryInput = request.input.delivery[0];
+  const deliveryComponent = deliveryInput
+    ? result.money.components.find(item => item.ref.kind === 'delivery')
+    : undefined;
+  const shipping = deliveryInput && deliveryComponent
+    ? {
+      originalPositionRef: `shipping:${result.evidence.calculationRef}`,
+      taxClass: deliveryInput.taxClass,
+      netMinor: deliveryComponent.final.netMinor,
+      taxMinor: deliveryComponent.final.taxMinor,
+    }
+    : null;
+  return {
+    scope: {
+      adapter: result.evidence.scope.adapter,
+      adapterVersion: result.evidence.scope.adapterVersion,
+      accountRef: result.evidence.scope.accountRef,
+      mode: result.evidence.scope.mode,
+    },
+    calculationRef: result.evidence.calculationRef,
+    evidenceDigest: result.evidenceDigest,
+    taxDate: result.evidence.taxDate,
+    calculatedAt: result.evidence.calculatedAt,
+    expiresAt: result.evidence.expiresAt,
+    currency: request.input.currency,
+    payableMinor: result.money.payableMinor,
+    reportable,
+    lines,
+    shipping,
+  };
+}
+
 export interface CommittedUsTaxUnit {
   kind: 'line' | 'shipping';
   originalPositionRef: string;
@@ -551,6 +629,9 @@ export interface UsTaxLifecycleBridge {
   linkCalculationId(calculationId: string, evidenceDigest: string): void;
   getAcceptedByCalculationId(calculationId: string): AcceptedUsTaxQuote | undefined;
   getAcceptedByEvidenceDigest(evidenceDigest: string): AcceptedUsTaxQuote | undefined;
+  hydratePostingSnapshot(calculationId: string, snapshot: PersistedTaxPostingSnapshot): void;
+  hydrateCommittedOriginal(orderId: string, original: CommittedUsTaxOriginal): void;
+  getPostingSnapshot(calculationId: string, evidenceDigest?: string | null): PersistedTaxPostingSnapshot | undefined;
   reserveCommit(request: TaxCommitRequestV1, capture: { ref: string; currency: string; payableMinor: number; capturedAt: string }, sendBefore: string): void;
   recordCommitted(orderId: string, original: CommittedUsTaxOriginal): void;
   getCommitted(orderId: string): CommittedUsTaxOriginal | undefined;
@@ -575,6 +656,9 @@ export function createUsTaxLifecycleBridge(input: {
   const acceptedByEvidenceDigest = new Map<string, AcceptedUsTaxQuote>();
   const acceptedByEvaluationKey = new Map<string, AcceptedUsTaxQuote>();
   const acceptedByCalculationId = new Map<string, AcceptedUsTaxQuote>();
+  const hydratedByProviderRef = new Map<string, PersistedTaxPostingSnapshot>();
+  const hydratedByCalculationId = new Map<string, PersistedTaxPostingSnapshot>();
+  const hydratedByEvidenceDigest = new Map<string, PersistedTaxPostingSnapshot>();
   const saleReservations = new Map<string, {
     requestDigest: string;
     send: { kind: 'ready'; before: string };
@@ -588,6 +672,7 @@ export function createUsTaxLifecycleBridge(input: {
   }>();
   const committedByOrder = new Map<string, CommittedUsTaxOriginal>();
   const committedTransactionIds = new Set<string>();
+  const hydratedCommittedRefs = new Set<string>();
 
   const registeredStates = cfg.registeredSubdivisions.map(code => normalizeUsSubdivision(code));
   const effective = { from: '2020-01-01T00:00:00.000Z' } as const;
@@ -655,22 +740,23 @@ export function createUsTaxLifecycleBridge(input: {
       const data = parsed.data;
       const reservation = saleReservations.get(data.transactionRef);
       const accepted = acceptedByProviderRef.get(data.calculationRef.ref);
-      if (!reservation || !accepted || accepted.result.evidenceDigest !== data.calculationRef.evidenceDigest) {
+      const snapshot = accepted ? buildTaxPostingSnapshot(accepted) : hydratedByProviderRef.get(data.calculationRef.ref);
+      if (!reservation || !snapshot || snapshot.evidenceDigest !== data.calculationRef.evidenceDigest) {
         return { kind: 'refused', code: 'tax_reference_conflict', field: '/calculationRef', remedy: 'Reserve and supply an accepted calculation reference.' };
       }
-      if (data.postedAt < data.capturedAt || data.capturedAt < accepted.result.evidence.calculatedAt || data.postedAt >= accepted.result.evidence.expiresAt) {
+      if (data.postedAt < data.capturedAt || data.capturedAt < snapshot.calculatedAt || data.postedAt >= snapshot.expiresAt) {
         return { kind: 'refused', code: 'tax_invalid_input', field: '/postedAt', remedy: 'Supply a posting instant between capture and calculation expiry.' };
       }
       commitCount += 1;
       const providerTransactionRef = `tax_sale_${commitCount}_${sha256(data.transactionRef).slice(0, 12)}`;
       const positions: Array<{ originalPositionRef: string; postedPositionRef: string }> = [
-        ...accepted.request.input.lines.map((line, index) => ({
-          originalPositionRef: line.lineKey,
+        ...snapshot.lines.map((line, index) => ({
+          originalPositionRef: line.originalPositionRef,
           postedPositionRef: `tax_line_${commitCount}_${index}`,
         })),
-        ...(accepted.request.input.delivery.length > 0
+        ...(snapshot.shipping
           ? [{
-            originalPositionRef: `shipping:${accepted.result.evidence.calculationRef}`,
+            originalPositionRef: snapshot.shipping.originalPositionRef,
             postedPositionRef: `tax_ship_${commitCount}`,
           }]
           : []),
@@ -690,7 +776,7 @@ export function createUsTaxLifecycleBridge(input: {
       }
       const data = parsed.data;
       const reservation = refundReservations.get(data.reversalRef);
-      if (!reservation || !committedTransactionIds.has(data.originalRef)) {
+      if (!reservation || (!committedTransactionIds.has(data.originalRef) && !hydratedCommittedRefs.has(data.originalRef))) {
         return { kind: 'refused', code: 'tax_reference_conflict', field: '/originalRef', remedy: 'Reserve and supply a committed original transaction reference.' };
       }
       reversalCount += 1;
@@ -710,6 +796,22 @@ export function createUsTaxLifecycleBridge(input: {
     },
     getAcceptedByCalculationId: calculationId => acceptedByCalculationId.get(calculationId),
     getAcceptedByEvidenceDigest: digest => acceptedByEvidenceDigest.get(digest),
+    hydratePostingSnapshot(calculationId, snapshot) {
+      hydratedByCalculationId.set(calculationId, snapshot);
+      hydratedByProviderRef.set(snapshot.calculationRef, snapshot);
+      hydratedByEvidenceDigest.set(snapshot.evidenceDigest, snapshot);
+    },
+    hydrateCommittedOriginal(orderId, original) {
+      committedByOrder.set(orderId, original);
+      hydratedCommittedRefs.add(original.id);
+    },
+    getPostingSnapshot(calculationId, evidenceDigest) {
+      const accepted = acceptedByCalculationId.get(calculationId)
+        ?? (evidenceDigest ? acceptedByEvidenceDigest.get(evidenceDigest) : undefined);
+      if (accepted) return buildTaxPostingSnapshot(accepted);
+      return hydratedByCalculationId.get(calculationId)
+        ?? (evidenceDigest ? hydratedByEvidenceDigest.get(evidenceDigest) : undefined);
+    },
     reserveCommit(request, capture, sendBefore) {
       const requestDigest = sha256({ operation: 'commit', request, capture });
       saleReservations.set(request.transactionRef, {
@@ -766,8 +868,9 @@ export function projectCommerceQuoteV2ToV0(input: {
   atTime?: string;
   derivedFactsBySku?: ReadonlyMap<string, DerivedSubscriptionCatalogFacts>;
   offerContext?: Record<string, unknown> | undefined;
+  taxPostingSnapshot?: PersistedTaxPostingSnapshot;
 }): ExclusiveQuoteSnapshot {
-  const { v2, config, products, mode, cadenceDays, starterRequest, country, subdivisionCode, atTime, derivedFactsBySku, offerContext } = input;
+  const { v2, config, products, mode, cadenceDays, starterRequest, country, subdivisionCode, atTime, derivedFactsBySku, offerContext, taxPostingSnapshot } = input;
   const currency = v2.currency;
   const money = (amountMinor: number) => ({ amountMinor, currency });
   const shippingParts = v2.deliveryBuckets.flatMap(bucket => bucket.parts);
@@ -852,6 +955,7 @@ export function projectCommerceQuoteV2ToV0(input: {
         ...(mode === 'subscription' ? { pricingMode: 'net_fixed' as const, shippingTerms } : {}),
         taxCalculationId: v2.taxEvidence.calculationId,
         taxEvidenceDigest: v2.taxEvidence.evidenceDigest,
+        ...(taxPostingSnapshot ? { taxPostingSnapshot } : {}),
         quoteDigest: v2.quoteDigest,
         moneyDigest: v2.moneyDigest,
         destination: v2.destination,
@@ -873,6 +977,7 @@ export interface UsExclusiveQuoteBindings {
   privacyRegistry: PersonalDataContributorRegistry<PgQueryExecutor>;
   taxAdapter: TaxCalculationPortV1;
   linkCalculationId?: (calculationId: string, evidenceDigest: string) => void;
+  getPostingSnapshot?: (calculationId: string, evidenceDigest?: string | null) => PersistedTaxPostingSnapshot | undefined;
 }
 
 /** Execute a real Quote V2 + Destination V2 + Tax Adapter quote for a US tax-exclusive store configuration. */
@@ -1295,6 +1400,10 @@ export async function executeUsExclusiveQuote(input: {
     throw new Error(outcome.code || 'starter_quote_unavailable');
   }
   bindings.linkCalculationId?.(outcome.quote.taxEvidence.calculationId, evaluationKey);
+  const taxPostingSnapshot = bindings.getPostingSnapshot?.(
+    outcome.quote.taxEvidence.calculationId,
+    outcome.quote.taxEvidence.evidenceDigest,
+  );
   return projectCommerceQuoteV2ToV0({
     v2: outcome.quote,
     config,
@@ -1307,6 +1416,7 @@ export async function executeUsExclusiveQuote(input: {
     atTime,
     ...(derivedFactsBySku.size > 0 ? { derivedFactsBySku } : {}),
     offerContext,
+    ...(taxPostingSnapshot ? { taxPostingSnapshot } : {}),
   });
 }
 
@@ -1705,6 +1815,7 @@ export function createUsRenewalDynamicTaxPort(input: {
         if (!accepted) {
           return { kind: 'unavailable', reason: 'tax_calculation_evidence_missing' };
         }
+        const taxPostingSnapshot = buildTaxPostingSnapshot(accepted);
         return {
           kind: 'quoted',
           tax: {
@@ -1713,6 +1824,7 @@ export function createUsRenewalDynamicTaxPort(input: {
             taxCalculationRef: accepted.result.evidence.calculationRef,
             taxCalculationExpiresAt: accepted.result.evidence.expiresAt,
             taxEvidenceDigest: accepted.result.evidenceDigest,
+            taxPostingSnapshot,
           },
         };
       } catch {

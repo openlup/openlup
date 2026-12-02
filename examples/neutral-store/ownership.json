@@ -43,6 +43,7 @@
     "host/account-renewal.ts",
     "host/lifecycle-notices.ts",
     "host/notice-artifact.ts",
+    "host/portable-rail-composition.ts",
     "host/renewal-job.ts",
     "host/renewal-sandbox.ts",
     "host/scheduled-renewal.ts",

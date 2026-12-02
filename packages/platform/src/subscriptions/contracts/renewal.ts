@@ -255,12 +255,40 @@ export interface RenewalRetainedTerms {
   minimumPayableMinor?: number; normalCadenceDays?: readonly number[]; linePricing?: readonly RenewalLinePricing[];
   pricingMode?: "gross_fixed" | "net_fixed";
 }
+/** PII-free persisted tax posting facts needed to commit or reverse a renewal tax transaction across processes.
+ * @experimental
+ */
+export interface RenewalTaxPostingSnapshot {
+  scope: { adapter: string; adapterVersion: string; accountRef: string; mode: "test" | "live" };
+  calculationRef: string;
+  evidenceDigest: string;
+  taxDate: string;
+  calculatedAt: string;
+  expiresAt: string;
+  currency: string;
+  payableMinor: number;
+  reportable: boolean;
+  lines: readonly {
+    lineKey: string;
+    originalPositionRef: string;
+    taxClass: string;
+    netMinor: number;
+    taxMinor: number;
+  }[];
+  shipping: {
+    originalPositionRef: string;
+    taxClass: string;
+    netMinor: number;
+    taxMinor: number;
+  } | null;
+}
 export interface RenewalDynamicTaxQuote {
   taxAmountMinor: number;
   taxCalculationId?: string;
   taxCalculationRef: string;
   taxCalculationExpiresAt: string;
   taxEvidenceDigest: string;
+  taxPostingSnapshot?: RenewalTaxPostingSnapshot;
 }
 export type RenewalDynamicTaxResult =
   | { kind: "quoted"; tax: RenewalDynamicTaxQuote }
@@ -284,6 +312,7 @@ export interface RenewalPricingSnapshot {
   taxCalculationRef?: string;
   taxCalculationExpiresAt?: string;
   taxEvidenceDigest?: string;
+  taxPostingSnapshot?: RenewalTaxPostingSnapshot;
 }
 /** Kept for already-frozen operations and legacy purchases without delivery terms. */
 export interface RenewalRetainedShippingMarker { kind: "retained_shipping"; shippingAmountMinor: number; terms: RenewalShippingTerms | null }

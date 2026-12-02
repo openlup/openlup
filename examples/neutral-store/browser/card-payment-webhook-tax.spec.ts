@@ -83,6 +83,7 @@ function createSignedWebhookHeaders(rawBody: string, secret = WEBHOOK_SECRET, st
 
 function createOfflineCardGatewayAdapter(secret: string) {
   let seq = 0;
+  const settledRefs = new Set<string>();
   const createdIntents: Array<{
     providerPaymentRef: string;
     clientSecret: string;
@@ -106,7 +107,7 @@ function createOfflineCardGatewayAdapter(secret: string) {
       mandateUpsertIsSubscriptionScoped: false,
       supportedCurrencies: ['USD'],
       unattended: 'unsupported',
-      readback: 'unsupported',
+      readback: 'supported',
       close: 'unsupported',
       exactAbsence: 'unsupported',
       refundObservation: 'supported',
@@ -204,6 +205,9 @@ function createOfflineCardGatewayAdapter(secret: string) {
             : {}),
         };
         const fingerprint = createHash('sha256').update(JSON.stringify(base)).digest('hex');
+        if (parsed.type === 'payment.succeeded' || parsed.type === 'payment.refunded') {
+          settledRefs.add(parsed.providerPaymentRef);
+        }
         return {
           ...base,
           fingerprint,
@@ -221,7 +225,35 @@ function createOfflineCardGatewayAdapter(secret: string) {
     },
     readbackPort: {
       async readPayment(input) {
-        return { identity: input.identity, expectedMoney: input.expectedMoney, purpose: input.purpose, kind: 'unsupported' };
+        const intent = createdIntents.find(item => item.providerPaymentRef === input.identity.providerPaymentRef);
+        if (!intent) {
+          return { identity: input.identity, expectedMoney: input.expectedMoney, purpose: input.purpose, kind: 'unknown', reason: 'indeterminate' };
+        }
+        if (settledRefs.has(intent.providerPaymentRef)) {
+          return {
+            identity: input.identity,
+            expectedMoney: input.expectedMoney,
+            purpose: input.purpose,
+            kind: 'succeeded',
+            observedMoney: { amountMinor: intent.amountMinor, currency: intent.currency },
+            providerOccurredAt: null,
+            capturedAmountBasis: 'provider_capture_v1',
+          };
+        }
+        const includeHandoff = input.purpose === 'active_checkout'
+          && intent.amountMinor === input.expectedMoney.amountMinor
+          && intent.currency === input.expectedMoney.currency;
+        return {
+          identity: input.identity,
+          expectedMoney: input.expectedMoney,
+          purpose: input.purpose,
+          kind: 'pending',
+          observedMoney: { amountMinor: intent.amountMinor, currency: intent.currency },
+          providerOccurredAt: null,
+          ...(includeHandoff
+            ? { handoff: { kind: 'client-confirmed' as const, payload: brandTransientSecret(intent.clientSecret) } }
+            : {}),
+        };
       },
     },
   };
@@ -500,14 +532,59 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
       const createPromise = page.waitForResponse(res => res.url().endsWith('/api/actions/checkout.create'));
       await page.locator('button[type="submit"]').click();
       const createResp = await createPromise;
+      const createReq = createResp.request();
+      const idempotencyKey = createReq.headers()['idempotency-key'];
+      const createPayload = createReq.postDataJSON() as Record<string, unknown>;
       const createBody = await createResp.json() as {
         ok: boolean;
-        value?: { orderRef: string; paymentHandoff?: { kind: string; clientSecret: string } };
+        value?: { orderRef: string; paymentHandoff?: { kind: string; clientSecret: string; attemptRef?: string } };
       };
       assert.equal(createBody.ok, true, JSON.stringify(createBody));
       const orderId = createBody.value!.orderRef;
       const clientSecret = createBody.value!.paymentHandoff?.clientSecret;
+      const attemptRef = createBody.value!.paymentHandoff?.attemptRef;
+      assert.ok(idempotencyKey, 'expected Idempotency-Key header on checkout.create');
       assert.ok(clientSecret && clientSecret.includes('_secret_'), 'expected transient clientSecret handoff');
+      assert.ok(attemptRef, 'expected attemptRef in paymentHandoff');
+
+      // Replaying checkout.create with the same Idempotency-Key returns the identical live handoff with zero duplicate provider intents.
+      const intentCountBeforeReplay = createdIntents.length;
+      const replayResp = await page.request.post(`${usBaseUrl}/api/actions/checkout.create`, {
+        headers: { Origin: usBaseUrl, 'X-Starter-Request': '1', 'Idempotency-Key': idempotencyKey },
+        data: createPayload,
+      });
+      assert.equal(replayResp.status(), 200, await replayResp.text());
+      const replayBody = await replayResp.json() as {
+        ok: boolean;
+        value?: { orderRef: string; paymentHandoff?: { kind: string; clientSecret: string; attemptRef?: string } };
+      };
+      assert.equal(replayBody.ok, true, JSON.stringify(replayBody));
+      assert.equal(replayBody.value?.orderRef, orderId);
+      assert.deepEqual(replayBody.value?.paymentHandoff, {
+        kind: 'client-confirmed',
+        clientSecret,
+        attemptRef,
+      });
+      assert.equal(createdIntents.length, intentCountBeforeReplay, 'checkout.create replay must not create a duplicate provider intent');
+
+      // Resuming the pending card order via checkout.continuation also recovers the live handoff without creating a new intent.
+      const resumeResp = await page.request.post(`${usBaseUrl}/api/actions/checkout.continuation`, {
+        headers: { Origin: usBaseUrl, 'X-Starter-Request': '1', 'Idempotency-Key': idempotencyKey },
+        data: { locale, action: 'resume' },
+      });
+      assert.equal(resumeResp.status(), 200, await resumeResp.text());
+      const resumeBody = await resumeResp.json() as {
+        ok: boolean;
+        value?: { orderRef: string; paymentHandoff?: { kind: string; clientSecret: string; attemptRef?: string } };
+      };
+      assert.equal(resumeBody.ok, true, JSON.stringify(resumeBody));
+      assert.equal(resumeBody.value?.orderRef, orderId);
+      assert.deepEqual(resumeBody.value?.paymentHandoff, {
+        kind: 'client-confirmed',
+        clientSecret,
+        attemptRef,
+      });
+      assert.equal(createdIntents.length, intentCountBeforeReplay, 'checkout.continuation resume must not create a duplicate provider intent');
 
       // Payment Element must mount card-only (no Apple Pay / Google Pay wallets).
       await expect(page.locator('[data-stub-card-element="mounted"]')).toBeVisible();
@@ -591,45 +668,65 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
     });
     assert.equal(badWebhookResp.status, 400);
 
-    // Valid signed POST /api/webhooks/card_gateway (WITHOUT Origin or X-Starter-Request headers!) settles order & commits tax!
+    // Deliver signed POST /api/webhooks/card_gateway to a brand-new empty tax lifecycle bridge (cross-process durability)!
+    const commitTaxLifecycle = createUsTaxLifecycleBridge({ config: usConfig, ratesBps: { NY: 888, CA: 725 } });
+    const commitPort = await loopbackPort();
+    const commitBaseUrl = `http://127.0.0.1:${commitPort}`;
+    const commitBindings = await composeNativeBindings(runtimeUrl.href, createOriginPolicy(usConfig, commitPort), usConfig, keyring, pubPass, {
+      captureDirectory: join(stateDir, 'captured-messages'),
+      taxLifecycle: commitTaxLifecycle,
+      paymentAdapter,
+      paymentRailMode: 'test',
+      paymentCsp,
+    });
+    const commitServer = createApplication(commitBindings, usConfig, commitPort);
+    commitServer.listen(commitPort, '127.0.0.1');
+    await once(commitServer, 'listening');
     const paidWebhookHeaders1 = { 'Content-Type': 'application/json', ...createSignedWebhookHeaders(succeededPayload1) };
-    const paidResp1 = await fetch(`${usBaseUrl}/api/webhooks/${PROVIDER_KIND}`, {
-      method: 'POST',
-      headers: paidWebhookHeaders1,
-      body: succeededPayload1,
-    });
-    assert.equal(paidResp1.status, 200, await paidResp1.text());
+    try {
+      const paidResp1 = await fetch(`${commitBaseUrl}/api/webhooks/${PROVIDER_KIND}`, {
+        method: 'POST',
+        headers: paidWebhookHeaders1,
+        body: succeededPayload1,
+      });
+      assert.equal(paidResp1.status, 200, await paidResp1.text());
 
-    // Real browser polls checkout.read and transitions from awaiting_authority -> paid!
-    await expect(page.locator('[data-openlup-state="paid"]')).toBeVisible();
+      // Real browser polls checkout.read and transitions from awaiting_authority -> paid!
+      await expect(page.locator('[data-openlup-state="paid"]')).toBeVisible();
 
-    const { rows: [dbOrder1Paid] } = await ownerPool.query<{ status: string }>(
-      'SELECT status FROM public.commerce_orders WHERE id = $1::uuid',
-      [order1.orderId],
-    );
-    assert.equal(dbOrder1Paid?.status, 'paid');
+      const { rows: [dbOrder1Paid] } = await ownerPool.query<{ status: string }>(
+        'SELECT status FROM public.commerce_orders WHERE id = $1::uuid',
+        [order1.orderId],
+      );
+      assert.equal(dbOrder1Paid?.status, 'paid');
 
-    const { rows: [dbTax1Committed] } = await ownerPool.query<{
-      status: string; provider_transaction_ref: string | null; committed_at: string | null;
-    }>(
-      'SELECT status, provider_transaction_ref, committed_at FROM public.tax_transactions WHERE order_id = $1::uuid',
-      [order1.orderId],
-    );
-    assert.equal(dbTax1Committed?.status, 'committed');
-    assert.ok(dbTax1Committed?.provider_transaction_ref?.startsWith('tax_sale_'));
-    assert.ok(dbTax1Committed?.committed_at);
-    assert.equal(taxLifecycle.stats().commits, 1);
+      const { rows: [dbTax1Committed] } = await ownerPool.query<{
+        status: string; provider_transaction_ref: string | null; committed_at: string | null;
+      }>(
+        'SELECT status, provider_transaction_ref, committed_at FROM public.tax_transactions WHERE order_id = $1::uuid',
+        [order1.orderId],
+      );
+      assert.equal(dbTax1Committed?.status, 'committed');
+      assert.ok(dbTax1Committed?.provider_transaction_ref?.startsWith('tax_sale_'));
+      assert.ok(dbTax1Committed?.committed_at);
+      assert.equal(commitTaxLifecycle.stats().commits, 1);
+      assert.equal(taxLifecycle.stats().commits, 0);
 
-    // Duplicate webhook replay of payment.succeeded stays 200 and NEVER calls taxAdapter.commit a second time!
-    const paidReplay1 = await fetch(`${usBaseUrl}/api/webhooks/${PROVIDER_KIND}`, {
-      method: 'POST',
-      headers: paidWebhookHeaders1,
-      body: succeededPayload1,
-    });
-    assert.equal(paidReplay1.status, 200);
-    assert.equal(taxLifecycle.stats().commits, 1);
+      // Duplicate webhook replay of payment.succeeded stays 200 and NEVER calls taxAdapter.commit a second time!
+      const paidReplay1 = await fetch(`${commitBaseUrl}/api/webhooks/${PROVIDER_KIND}`, {
+        method: 'POST',
+        headers: paidWebhookHeaders1,
+        body: succeededPayload1,
+      });
+      assert.equal(paidReplay1.status, 200);
+      assert.equal(commitTaxLifecycle.stats().commits, 1);
+    } finally {
+      commitServer.close();
+      commitServer.closeIdleConnections();
+      await commitBindings.close();
+    }
 
-    // Full refund webhook reverses tax transaction EXACTLY ONCE!
+    // Full refund webhook delivered to a second brand-new empty tax lifecycle bridge reverses tax transaction EXACTLY ONCE!
     const fullRefundPayload1 = JSON.stringify({
       id: `evt_refund_full_${randomUUID()}`,
       type: 'payment.refunded',
@@ -642,38 +739,58 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
       chargeId: `ch_full_${randomUUID().slice(0, 8)}`,
     });
     const fullRefundHeaders1 = { 'Content-Type': 'application/json', ...createSignedWebhookHeaders(fullRefundPayload1) };
-    const fullRefundResp1 = await fetch(`${usBaseUrl}/api/webhooks/${PROVIDER_KIND}`, {
-      method: 'POST',
-      headers: fullRefundHeaders1,
-      body: fullRefundPayload1,
+    const refundTaxLifecycle = createUsTaxLifecycleBridge({ config: usConfig, ratesBps: { NY: 888, CA: 725 } });
+    const refundPort = await loopbackPort();
+    const refundBaseUrl = `http://127.0.0.1:${refundPort}`;
+    const refundBindings = await composeNativeBindings(runtimeUrl.href, createOriginPolicy(usConfig, refundPort), usConfig, keyring, pubPass, {
+      captureDirectory: join(stateDir, 'captured-messages'),
+      taxLifecycle: refundTaxLifecycle,
+      paymentAdapter,
+      paymentRailMode: 'test',
+      paymentCsp,
     });
-    assert.equal(fullRefundResp1.status, 200, await fullRefundResp1.text());
+    const refundServer = createApplication(refundBindings, usConfig, refundPort);
+    refundServer.listen(refundPort, '127.0.0.1');
+    await once(refundServer, 'listening');
+    try {
+      const fullRefundResp1 = await fetch(`${refundBaseUrl}/api/webhooks/${PROVIDER_KIND}`, {
+        method: 'POST',
+        headers: fullRefundHeaders1,
+        body: fullRefundPayload1,
+      });
+      assert.equal(fullRefundResp1.status, 200, await fullRefundResp1.text());
 
-    const { rows: [dbOrder1Refunded] } = await ownerPool.query<{ status: string }>(
-      'SELECT status FROM public.commerce_orders WHERE id = $1::uuid',
-      [order1.orderId],
-    );
-    assert.equal(dbOrder1Refunded?.status, 'refunded');
+      const { rows: [dbOrder1Refunded] } = await ownerPool.query<{ status: string }>(
+        'SELECT status FROM public.commerce_orders WHERE id = $1::uuid',
+        [order1.orderId],
+      );
+      assert.equal(dbOrder1Refunded?.status, 'refunded');
 
-    const { rows: [dbTax1Reversed] } = await ownerPool.query<{
-      status: string; provider_reversal_ref: string | null; reversed_at: string | null;
-    }>(
-      'SELECT status, provider_reversal_ref, reversed_at FROM public.tax_transactions WHERE order_id = $1::uuid',
-      [order1.orderId],
-    );
-    assert.equal(dbTax1Reversed?.status, 'reversed');
-    assert.ok(dbTax1Reversed?.provider_reversal_ref?.startsWith('tax_rev_'));
-    assert.ok(dbTax1Reversed?.reversed_at);
-    assert.equal(taxLifecycle.stats().reversals, 1);
+      const { rows: [dbTax1Reversed] } = await ownerPool.query<{
+        status: string; provider_reversal_ref: string | null; reversed_at: string | null;
+      }>(
+        'SELECT status, provider_reversal_ref, reversed_at FROM public.tax_transactions WHERE order_id = $1::uuid',
+        [order1.orderId],
+      );
+      assert.equal(dbTax1Reversed?.status, 'reversed');
+      assert.ok(dbTax1Reversed?.provider_reversal_ref?.startsWith('tax_rev_'));
+      assert.ok(dbTax1Reversed?.reversed_at);
+      assert.equal(refundTaxLifecycle.stats().reversals, 1);
+      assert.equal(taxLifecycle.stats().reversals, 0);
 
-    // Duplicate replay of full refund webhook stays 200 and NEVER calls taxAdapter.reverse a second time!
-    const fullRefundReplay1 = await fetch(`${usBaseUrl}/api/webhooks/${PROVIDER_KIND}`, {
-      method: 'POST',
-      headers: fullRefundHeaders1,
-      body: fullRefundPayload1,
-    });
-    assert.equal(fullRefundReplay1.status, 200);
-    assert.equal(taxLifecycle.stats().reversals, 1);
+      // Duplicate replay of full refund webhook stays 200 and NEVER calls taxAdapter.reverse a second time!
+      const fullRefundReplay1 = await fetch(`${refundBaseUrl}/api/webhooks/${PROVIDER_KIND}`, {
+        method: 'POST',
+        headers: fullRefundHeaders1,
+        body: fullRefundPayload1,
+      });
+      assert.equal(fullRefundReplay1.status, 200);
+      assert.equal(refundTaxLifecycle.stats().reversals, 1);
+    } finally {
+      refundServer.close();
+      refundServer.closeIdleConnections();
+      await refundBindings.close();
+    }
 
     // === ORDER 2: Partial refund is a strict NO-OP for tax reversal ===
     await page.evaluate(() => { sessionStorage.clear(); localStorage.clear(); });
@@ -703,7 +820,7 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
     });
     assert.equal(paidResp2.status, 200);
     await expect(page.locator('[data-openlup-state="paid"]')).toBeVisible();
-    assert.equal(taxLifecycle.stats().commits, 2);
+    assert.equal(taxLifecycle.stats().commits, 1);
 
     // Deliver PARTIAL refund ($5.00 < total) -> tax_transactions MUST stay 'committed', zero reverse calls!
     const partialRefundPayload2 = JSON.stringify({
@@ -732,7 +849,7 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
     );
     assert.equal(dbTax2AfterPartial?.status, 'committed');
     assert.equal(dbTax2AfterPartial?.provider_reversal_ref, null);
-    assert.equal(taxLifecycle.stats().reversals, 1);
+    assert.equal(taxLifecycle.stats().reversals, 0);
   } finally {
     try {
       if (server) {
