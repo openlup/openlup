@@ -5,12 +5,12 @@ import { fileURLToPath } from 'node:url';
 import { assertConfig, hostArgumentFlags, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { hostPortFix, starterDiagnosticCode } from '../shared/refusals.ts';
 import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
-import { runtimeConnectionString } from './runtime-database.ts';
+import { runtimeConnectionString, runtimeMounted } from './runtime-database.ts';
 import { isOperation, operations } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { dispatchAction, pendingBindings, type ApplicationBindings, type PaymentElementCspDirectives } from './bindings.ts';
-import { createOriginPolicy, admitHost, admitRequest } from './origin-policy.ts';
+import { createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
 import type { createFixtureHost } from './fixture-mode.ts';
 
@@ -24,7 +24,7 @@ const isCliHostInvocation = Boolean(process.argv[1]
 const hasHostFlags = rawHostArgs.length > 0 && hostArgumentFlags.has(rawHostArgs[0]!);
 let options: ReturnType<typeof parseHostArguments>;
 try {
-  options = parseHostArguments(isCliHostInvocation || hasHostFlags ? rawHostArgs : []);
+  options = parseHostArguments(isCliHostInvocation || hasHostFlags ? rawHostArgs : [], true, isCliHostInvocation && runtimeMounted());
 } catch (error) {
   if (starterDiagnosticCode(error) !== 'starter_port_invalid') throw error;
   process.stderr.write(`starter_port_invalid\nFix: ${hostPortFix}\n`);
@@ -35,7 +35,8 @@ assertConfig(config);
 const configuredPort = options.port;
 // Listening on the container bridge is an explicit argument; Compose publishes loopback only.
 const host = options.listen;
-const originPolicy = createOriginPolicy(config, configuredPort);
+const { origins, frameAncestor } = previewOriginOptions(config, options);
+const originPolicy = createOriginPolicy(config, configuredPort, origins);
 const maxBodyBytes = 64 * 1024;
 const contentTypes: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
@@ -88,7 +89,9 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   const activeConfig = overrideConfig ?? config;
   if (overrideConfig) assertConfig(activeConfig);
   const activeBindings = mode.dataMode === 'fixture' ? pendingBindings() : bindings;
-  const activeCsp = buildContentSecurityPolicy(activeBindings.paymentCsp);
+  const allowedFrame = mode.dataMode === 'fixture' ? mode.fixture.frameAncestor : undefined;
+  const baseCsp = buildContentSecurityPolicy(activeBindings.paymentCsp);
+  const activeCsp = allowedFrame ? baseCsp.replace("frame-ancestors 'none'", `frame-ancestors ${allowedFrame}`) : baseCsp;
   const activePort = overridePort ?? configuredPort;
   const activeOriginPolicy = overrideConfig || overridePort !== undefined ? createOriginPolicy(activeConfig, activePort) : originPolicy;
   return createServer((request, response) => {
@@ -108,7 +111,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   response.setHeader('Cache-Control', 'no-store');
   response.setHeader('X-Content-Type-Options', 'nosniff');
   response.setHeader('Referrer-Policy', 'no-referrer');
-  response.setHeader('X-Frame-Options', 'DENY');
+  if (mode.dataMode !== 'fixture' || !mode.fixture.frameAncestor) response.setHeader('X-Frame-Options', 'DENY');
   response.setHeader('Content-Security-Policy', activeCsp);
   if (mode.dataMode === 'fixture') {
     response.setHeader('X-OpenLup-Data-Mode', 'fixture');
@@ -169,7 +172,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     }
     const input = await body(request, operation === 'checkout.create' ? 96 * 1024 : maxBodyBytes);
     if (!isRecord(input)) { sendJson(response, 400, { ok: false, code: 'starter_input_invalid' }); return; }
-    const activeBindings = mode.dataMode === 'fixture' ? mode.fixture.bindings(request, origin) ?? bindings : bindings;
+    const activeBindings = mode.dataMode === 'fixture' ? mode.fixture.bindings(request, origin) : bindings;
     if (operation === 'application.status') {
       sendJson(response, 200, { ok: true, value: {
         artifact: 'local-candidate', installation: 'unknown', risk: 'off', dataMode: mode.dataMode,
@@ -234,7 +237,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   let mode: ApplicationMode;
   if (options.dataMode === 'fixture') {
     const { createFixtureHost } = await import('./fixture-mode.ts');
-    mode = { dataMode: 'fixture', fixture: await createFixtureHost(config, options.fixtureDefaultState) };
+    mode = { dataMode: 'fixture', fixture: await createFixtureHost(config, options.fixtureDefaultState, undefined,
+      { ...(frameAncestor ? { frameAncestor } : {}), separateOriginCookies: origins.length > 1 }) };
   } else {
     const publicationPasswordFile = options.cataloguePublicationPasswordFile;
     const publicationPassword = publicationPasswordFile
@@ -249,8 +253,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   server.requestTimeout = 25000;
   server.headersTimeout = 10000;
   server.listen(configuredPort, host, () => {
-    process.stdout.write(mode.dataMode === 'fixture' ? `Fixture preview: http://127.0.0.1:${configuredPort}\n`
-      : `Neutral store local candidate: http://127.0.0.1:${configuredPort}\n`);
+    const addresses = options.publicOrigins ? origins.map(origin => origin.origin).join(', ') : `http://127.0.0.1:${configuredPort}`;
+    process.stdout.write(`${mode.dataMode === 'fixture' ? 'Fixture preview' : 'Neutral store local candidate'}: ${addresses}\n`);
   });
   let closing = false;
   const stop = () => {

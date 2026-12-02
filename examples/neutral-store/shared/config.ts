@@ -356,9 +356,9 @@ export function parseStarterPort(value = String(defaultStarterPort), localFetch 
 }
 
 const fixtureCredentialFlags = ['--database-url', '--quote-acceptance-key-file', '--catalogue-publication-password-file'];
+const fixtureOptionFlags = ['--data-mode', '--fixture-default-state', '--allow-fixture-non-loopback', '--fixture-frame-ancestor'];
 export const hostArgumentFlags = new Set([
-  '--configuration', '--port', '--listen', ...fixtureCredentialFlags,
-  '--data-mode', '--fixture-default-state', '--allow-fixture-non-loopback',
+  '--configuration', '--port', '--listen', '--public-origin', ...fixtureCredentialFlags, ...fixtureOptionFlags,
 ]);
 
 export function fixtureRefusal(code: string, observed: string, cause: string, fix: string,
@@ -375,9 +375,10 @@ function fixtureArgumentError(...args: Parameters<typeof fixtureRefusal>): never
 }
 
 /** Host arguments; the owned registry supplies the absent configuration. */
-export function parseHostArguments(args: readonly string[], allowFixtureOptions = true): {
+export function parseHostArguments(args: readonly string[], allowHostPreviewOptions = true, mountedDatabaseTarget = false): {
   configuration: string | undefined; port: number; listen: '127.0.0.1' | '0.0.0.0'; databaseUrl?: string; quoteAcceptanceKeyFile?: string;
   cataloguePublicationPasswordFile?: string; dataMode?: 'fixture'; fixtureDefaultState?: string;
+  publicOrigins?: string[]; fixtureFrameAncestor?: string;
 } {
   let configuration: string | undefined;
   let databaseUrl: string | undefined;
@@ -387,14 +388,16 @@ export function parseHostArguments(args: readonly string[], allowFixtureOptions 
   let listen: '127.0.0.1' | '0.0.0.0' = '127.0.0.1';
   let fixture = false;
   let fixtureDefaultState: string | undefined;
+  let fixtureFrameAncestor: string | undefined;
+  const publicOrigins: string[] = [];
   const seen = new Set<string>();
   for (let index = 0; index < args.length;) {
     const flag = args[index++]!;
     if (!hostArgumentFlags.has(flag)) throw starterDiagnostic('starter_argument_unknown');
-    if (!allowFixtureOptions && (flag === '--data-mode' || flag === '--fixture-default-state' || flag === '--allow-fixture-non-loopback')) {
+    if (!allowHostPreviewOptions && (fixtureOptionFlags.includes(flag) || flag === '--public-origin')) {
       throw starterDiagnostic('starter_argument_unknown');
     }
-    if (seen.has(flag)) throw starterDiagnostic('starter_argument_duplicate');
+    if (seen.has(flag) && flag !== '--public-origin') throw starterDiagnostic('starter_argument_duplicate');
     seen.add(flag);
     if (flag === '--allow-fixture-non-loopback') continue;
     const value = args[index++];
@@ -410,6 +413,8 @@ export function parseHostArguments(args: readonly string[], allowFixtureOptions 
         'The only explicit data mode is fixture.', 'Pass --data-mode fixture, or omit --data-mode.');
       fixture = true;
     } else if (flag === '--fixture-default-state') fixtureDefaultState = value;
+    else if (flag === '--fixture-frame-ancestor') fixtureFrameAncestor = value;
+    else if (flag === '--public-origin') publicOrigins.push(value);
     else if (flag === '--configuration') configuration = value;
     else if (flag === '--port') port = parseStarterPort(value);
     else {
@@ -420,13 +425,20 @@ export function parseHostArguments(args: readonly string[], allowFixtureOptions 
   const allowNonLoopback = seen.has('--allow-fixture-non-loopback');
   // Every future option that supplies or points to credentials belongs in this refusal.
   const credentialFlags = fixtureCredentialFlags.filter(flag => seen.has(flag));
+  if (mountedDatabaseTarget) credentialFlags.push('the mounted database target');
   if (fixture && credentialFlags.length) fixtureArgumentError('starter_fixture_credentials_forbidden',
     `Fixture mode was requested with ${credentialFlags.join(', ')}.`, 'Fixture sessions use synthetic data without credentials.',
     `Remove ${credentialFlags.join(', ')} to start a fixture host, or remove --data-mode fixture and its options.`);
   if (fixture && listen !== '127.0.0.1' && !allowNonLoopback) fixtureArgumentError('starter_fixture_non_loopback_forbidden',
     'Fixture mode was requested with --listen 0.0.0.0.', 'A non-loopback listener exposes synthetic checkout to other machines.',
     'Use --listen 127.0.0.1, or pass --allow-fixture-non-loopback to expose the preview explicitly.');
-  if (!fixture && (fixtureDefaultState !== undefined || allowNonLoopback)) fixtureArgumentError('starter_fixture_option_requires_mode',
+  if ((databaseUrl !== undefined || mountedDatabaseTarget) && (publicOrigins.length || fixtureFrameAncestor !== undefined)) {
+    fixtureArgumentError('starter_host_origin_options_database_forbidden',
+      'A database target and a preview origin or framing option were supplied.', 'Database hosts use their configured origin and forbid framing.',
+      'Remove --public-origin and --fixture-frame-ancestor from the database host command.');
+  }
+  if (!fixture && publicOrigins.length > 1) throw starterDiagnostic('starter_argument_duplicate');
+  if (!fixture && (fixtureDefaultState !== undefined || allowNonLoopback || fixtureFrameAncestor !== undefined)) fixtureArgumentError('starter_fixture_option_requires_mode',
     'A fixture-only option was supplied.', 'Fixture options apply only to synthetic sessions.',
     'Pass --data-mode fixture or remove the fixture-only options.');
   if (databaseUrl !== undefined) {
@@ -437,5 +449,6 @@ export function parseHostArguments(args: readonly string[], allowFixtureOptions 
   }
   return { configuration, port, listen, ...(databaseUrl === undefined ? {} : { databaseUrl }), ...(quoteAcceptanceKeyFile ? { quoteAcceptanceKeyFile } : {}),
     ...(cataloguePublicationPasswordFile ? { cataloguePublicationPasswordFile } : {}), ...(fixture ? { dataMode: 'fixture' } : {}),
-    ...(fixtureDefaultState === undefined ? {} : { fixtureDefaultState }) };
+    ...(fixtureDefaultState === undefined ? {} : { fixtureDefaultState }), ...(publicOrigins.length ? { publicOrigins } : {}),
+    ...(fixtureFrameAncestor === undefined ? {} : { fixtureFrameAncestor }) };
 }

@@ -38,10 +38,12 @@ purchase result to `host_binding_required` to pass a database-less run.
 After building the application, run `npm start -- --data-mode fixture`. Open
 `http://127.0.0.1:4319/` to start at `browse.default`, or pass
 `--fixture-default-state <state-id>` to choose another state. Use the config and
-routes in `owned/storefront-proof.json`. Fixture checkout uses the starter's
-local estimate. The price-change script changes the shipping amount by one
-minor unit after the first submit so the buyer can review a different total.
-Use the PostgreSQL proof to verify prices, tax and durable purchase behavior.
+routes in `owned/storefront-proof.json`. Fixture checkout quotes the owned
+catalogue and pricing configuration in both purchase modes. The response includes
+a Quote V2 estimate with fixture destination and included-tax evidence. The
+price-change script adds one minor unit to shipping after the first submit so
+the buyer can review a different total. Use the PostgreSQL proof to verify
+prices, tax and durable purchase behavior.
 
 - Open `GET /api/fixtures/state/<state-id>` for a state listed in
   `storefrontFixtureStates`. A cart address uses the proof file's selection
@@ -70,6 +72,19 @@ that refusal. The host listens on loopback by default. To deliberately expose
 it, pass `--listen 0.0.0.0 --allow-fixture-non-loopback`. Without the second
 flag, startup refuses with `starter_fixture_non_loopback_forbidden`. Use access
 controls appropriate to the preview if you expose it.
+
+Pass `--public-origin https://preview.example.test` to admit that origin in
+place of the configured origin or loopback defaults. In fixture mode, repeat
+the option once per preview origin. Each origin keeps its own session. The
+host uses `Host` for admission and ignores forwarded headers. A database target
+refuses the option with `starter_host_origin_options_database_forbidden` and
+uses the store's configured origin.
+
+For an embedded fixture preview, pass `--fixture-frame-ancestor
+https://editor.example.test`. Every admitted preview origin must use HTTPS.
+The host sets a secure, partitioned session cookie and uses that one ancestor
+in `frame-ancestors`. Without the option, fixture and database hosts forbid
+framing. A database target also refuses the framing option at startup.
 
 Unknown names return `starter_fixture_state_unknown` or
 `starter_fixture_scenario_unknown`. The card retry state refuses with
@@ -104,6 +119,12 @@ installs, migrates and seeds one disposable PostgreSQL database for the
 configuration that `owned/storefront-proof.json` names. It then runs
 `browser/storefront-runner.spec.ts` and any specs under `owned/browser/`.
 Without the file, the proof uses the shipped values.
+
+The full proof also compares fixture and PostgreSQL quote amounts for each
+line in the one-time and subscription selection entries. Both tiers quote the
+same cart before buyer-specific promotions. A mismatch names the purchase
+mode and SKU. Tax-exclusive configurations report `needs_provider` for these
+two comparisons because fixture startup requires inclusive pricing.
 
 The runner spec runs every scenario of the installed catalogue at every width
 of the proof file, each with its control run. It writes one verdict per run to

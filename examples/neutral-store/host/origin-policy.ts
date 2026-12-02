@@ -1,17 +1,56 @@
-import type { StoreConfig } from '../shared/config.ts';
+import { assertPublicOrigin, fixtureRefusal, fixtureStartupError, type parseHostArguments, type StoreConfig } from '../shared/config.ts';
+import { starterDiagnosticCode } from '../shared/refusals.ts';
 
 export interface OriginPolicy {
   originFor(authority: string): string | null;
   secureCookies: boolean;
 }
 
-/** Input has passed assertConfig. Forwarded headers are deliberately not inputs. */
-export function createOriginPolicy(config: Pick<StoreConfig, 'publicOrigin'>, port: number): OriginPolicy {
-  const configured = config.publicOrigin === undefined ? null : new URL(config.publicOrigin);
-  const authorities = configured ? [configured.host] : [`127.0.0.1:${port}`, `localhost:${port}`];
+const frameHostname = /^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*|\[[0-9a-f:]+\])$/u;
+
+export function previewOriginOptions(config: StoreConfig, options: ReturnType<typeof parseHostArguments>) {
+  const origins = options.publicOrigins?.map(publicOrigin => {
+    const candidate = { publicOrigin, allowInsecurePublicOrigin: config.allowInsecurePublicOrigin === true };
+    try { assertPublicOrigin(candidate); }
+    catch (error) {
+      const code = starterDiagnosticCode(error);
+      if (!code) throw error;
+      throw fixtureStartupError(fixtureRefusal(code, 'A --public-origin value failed validation.',
+        'The option uses the configured public origin rules.', 'Supply a canonical origin and use HTTPS for non-loopback hosts.'));
+    }
+    return new URL(candidate.publicOrigin);
+  }) ?? (config.publicOrigin ? [new URL(config.publicOrigin)] : []);
+  if (new Set(origins.map(origin => origin.host)).size !== origins.length) {
+    throw fixtureStartupError(fixtureRefusal('starter_public_origin_authority_duplicate', 'Two --public-origin values share an HTTP Host value.',
+      'The host selects one origin from the request Host.', 'Supply only one origin per canonical hostname and port.'));
+  }
+  let frameAncestor: string | undefined;
+  if (options.fixtureFrameAncestor !== undefined) {
+    if (!origins.length || origins.some(origin => origin.protocol !== 'https:')) {
+      throw fixtureStartupError(fixtureRefusal('starter_fixture_frame_https_required', 'A framed fixture preview has no HTTPS origin or admits an HTTP origin.',
+        'The partitioned session cookie requires HTTPS.', 'Configure an HTTPS public origin or pass HTTPS --public-origin values.'));
+    }
+    const candidate = { publicOrigin: options.fixtureFrameAncestor, allowInsecurePublicOrigin: true };
+    const invalidAncestor = () => fixtureStartupError(fixtureRefusal('starter_fixture_frame_ancestor_invalid',
+      'The frame ancestor is not a canonical HTTP or HTTPS origin usable in a framing policy.',
+      'The framing policy matches a single scheme, hostname and port.', 'Pass a canonical origin without credentials, path, query or fragment.'));
+    try { assertPublicOrigin(candidate); }
+    catch { throw invalidAncestor(); }
+    // URL host syntax permits delimiters that a CSP source expression cannot contain.
+    if (!frameHostname.test(new URL(candidate.publicOrigin).hostname)) throw invalidAncestor();
+    frameAncestor = candidate.publicOrigin;
+  }
+  return { origins, frameAncestor };
+}
+
+/** Use canonical origins. Forwarded headers are deliberately not inputs. */
+export function createOriginPolicy(config: Pick<StoreConfig, 'publicOrigin'>, port: number,
+  origins = config.publicOrigin ? [new URL(config.publicOrigin)] : []): OriginPolicy {
+  const authorities = new Map(origins.length ? origins.map(origin => [origin.host, origin.origin] as const)
+    : [`127.0.0.1:${port}`, `localhost:${port}`].map(authority => [authority, `http://${authority}`] as const));
   return {
-    originFor: authority => authorities.includes(authority) ? configured?.origin ?? `http://${authority}` : null,
-    secureCookies: configured?.protocol === 'https:',
+    originFor: authority => authorities.get(authority) ?? null,
+    secureCookies: origins.length > 0 && origins.every(origin => origin.protocol === 'https:'),
   };
 }
 

@@ -4,7 +4,8 @@ import type { ActionBinding, ApplicationBindings } from './bindings.ts';
 import { pendingBindings } from './bindings.ts';
 import type { ActionResult } from '../shared/api.ts';
 import type { StoreConfig } from '../shared/config.ts';
-import { evaluateOffer, isRecord } from '../shared/offer.ts';
+import { isRecord } from '../shared/offer.ts';
+import { fixtureQuote } from './fixture-quote.ts';
 
 type Script = ReturnType<typeof createFixtureBindings>;
 type Snapshot = Extract<Awaited<ReturnType<Script['status']>>, { ok: true }>['value'];
@@ -16,7 +17,7 @@ const expired = () => refused('starter_recovery_expired');
 const attemptState = (snapshot: Snapshot) =>
   snapshot.attemptStatus === 'failed' ? 'refused' : snapshot.attemptStatus === 'processing' ? 'indeterminate' : 'dispatched';
 
-export function fixtureActions(script: Script, sessionId: string, config: StoreConfig, resumesHandoff: boolean) {
+export function fixtureActions(script: Script, sessionId: string, config: StoreConfig, clock: number, resumesHandoff: boolean) {
   const subjects = new Map<string, string>();
   const orders = new Map<string, { subject: string; orderId: string }>();
   const byToken = new Map<string, string>();
@@ -46,22 +47,12 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     return result.ok ? result.value : null;
   }
 
-  function quote(input: unknown) {
-    const result = evaluateOffer(config, input);
-    if (!result.ok) return result;
-    // The price-change script changes one shipping unit so the buyer can see and review the new total.
-    const adjustment = Number(priceChanged);
-    const totalMinor = result.quote.totalMinor + adjustment;
-    return { ok: true as const, quote: { ...result.quote, shippingMinor: result.quote.shippingMinor + adjustment, totalMinor,
-      expectedTotal: { amountMinor: totalMinor, currency: result.quote.currency }, quoteAcceptance: null } };
-  }
-  actions['offer.validate'] = async input => {
-    const result = quote(input.cart);
-    return result.ok ? success(result.quote) : refused(result.issues[0]!.code);
-  };
+  // The price-change script changes one shipping unit so the buyer can review the new total.
+  const quote = (cart: unknown) => fixtureQuote(config, cart, clock, Number(priceChanged));
+  actions['offer.validate'] = async input => quote(input.cart);
   actions['checkout.create'] = async (input, { commandKey }) => {
     const resultQuote = quote(input.cart);
-    if (!resultQuote.ok) return refused(resultQuote.issues[0]!.code);
+    if (!resultQuote.ok) return resultQuote;
     if (typeof input.email !== 'string' || input.email.length > config.purchase.inputLimits.email
       || !/^[\x21-\x7e]+@[\x21-\x7e]+$/u.test(input.email)) return refused('starter_email_invalid');
     if (input.termsAccepted !== true || input.termsRevision !== config.legal.revision) return refused('starter_terms_required');
@@ -69,7 +60,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     const fingerprint = digest(JSON.stringify(input, (_key, value: unknown) => isRecord(value)
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : value));
     const priceAccepted = priceChanged && isRecord(input.expectedTotal)
-      && input.expectedTotal.amountMinor === resultQuote.quote.totalMinor && input.expectedTotal.currency === resultQuote.quote.currency;
+      && input.expectedTotal.amountMinor === resultQuote.value.totalMinor && input.expectedTotal.currency === resultQuote.value.currency;
     const result = await script.create({ subject, commandKey, fingerprint, consentAccepted: true, priceAccepted });
     if (!result.ok) {
       if (result.code === 'storefront_fixture_price_changed') {
