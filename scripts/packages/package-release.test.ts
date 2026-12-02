@@ -235,9 +235,19 @@ export * from "./star-exp.js";
 export declare function mixedOverload(a: string): void;
 /** @experimental */
 export declare function mixedOverload(a: number): void;
-export type { MergedDual } from "./types.js";
+declare const MergedLocal: number;
 /** @experimental */
-export { MergedDual } from "./types.js";
+export interface MergedLocal { a: string; }
+export { MergedLocal };
+/** @experimental */
+export interface MergedReexport { a: string; }
+export { MergedReexport } from "./types.js";
+export * as MergedNs from "./types.js";
+/** @experimental */
+export interface MergedNs { a: string; }
+export { default as MergedDefault } from "./default-val.js";
+/** @experimental */
+export interface MergedDefault { a: string; }
 \`\`\`
 ## dist/types.d.ts
 
@@ -248,8 +258,13 @@ export type ReexportedExpType = { ok: true };
 export declare function reexportedExpFn(): void;
 /** @deprecated Scheduled for removal in 2.0.0. */
 export declare const deprecatedTarget: string;
-export type MergedDual = { kind: string };
-export declare const MergedDual: { make(): MergedDual };
+export declare const MergedReexport: number;
+\`\`\`
+## dist/default-val.d.ts
+
+\`\`\`ts
+declare const defaultVal: number;
+export default defaultVal;
 \`\`\`
 ## dist/star-exp.d.ts
 
@@ -271,16 +286,19 @@ export declare const starExpConst: string;
 export declare const stableKeep: string;
 export declare const deprecatedTarget: string;
 export declare function mixedOverload(a: string): void;
-export type MergedDual = { kind: string };
+export declare const MergedLocal: number;
+export declare const MergedReexport: number;
+export declare const MergedNs: number;
+export declare const MergedDefault: number;
 \`\`\`
 `);
     ready.write(experimentalReport, `# ./exp API declaration snapshot\n\n## dist/exp.d.ts\n\n\`\`\`ts\nexport {};\n\`\`\`\n`);
     ready.write(testingReport, `# ./testing API declaration snapshot\n\n## dist/testing.d.ts\n\n\`\`\`ts\nexport {};\n\`\`\`\n`);
     await expect(assertStableSetExportsUnchanged(ready.repo, "packages/core", "1.1.0", commit())).resolves.toBeUndefined();
 
-    // Removing a symbol whose previous declarations were only partially @experimental, or whose target carried @deprecated without @experimental, is refused fail-closed.
+    // Removing a symbol whose previous declarations were only partially @experimental, merged with a stable local/remote/namespace/default export, or whose target carried @deprecated without @experimental, is refused fail-closed.
     ready.write(stableReport, `# . API declaration snapshot\n\n## dist/index.d.ts\n\n\`\`\`ts\nexport declare const stableKeep: string;\n\`\`\`\n`);
-    await expect(assertStableSetExportsUnchanged(ready.repo, "packages/core", "1.1.0", commit())).rejects.toThrow("Removed exports: @openlup/core/./MergedDual, @openlup/core/./deprecatedTarget, @openlup/core/./mixedOverload; a removal needs a major set");
+    await expect(assertStableSetExportsUnchanged(ready.repo, "packages/core", "1.1.0", commit())).rejects.toThrow("Removed exports: @openlup/core/./MergedDefault, @openlup/core/./MergedLocal, @openlup/core/./MergedNs, @openlup/core/./MergedReexport, @openlup/core/./deprecatedTarget, @openlup/core/./mixedOverload; a removal needs a major set");
 
     // Retroactively changing subpath maturity to experimental in target cannot evade removal of a previously-stable export.
     ready.write("packages/core/release-gates.json", JSON.stringify({
@@ -289,7 +307,7 @@ export type MergedDual = { kind: string };
       },
     }));
     ready.write(stableReport, `# . API declaration snapshot\n\n## dist/index.d.ts\n\n\`\`\`ts\nexport {};\n\`\`\`\n`);
-    await expect(assertStableSetExportsUnchanged(ready.repo, "packages/core", "1.1.0", commit())).rejects.toThrow("Removed exports: @openlup/core/./MergedDual, @openlup/core/./deprecatedTarget, @openlup/core/./mixedOverload, @openlup/core/./stableKeep; a removal needs a major set");
+    await expect(assertStableSetExportsUnchanged(ready.repo, "packages/core", "1.1.0", commit())).rejects.toThrow("Removed exports: @openlup/core/./MergedDefault, @openlup/core/./MergedLocal, @openlup/core/./MergedNs, @openlup/core/./MergedReexport, @openlup/core/./deprecatedTarget, @openlup/core/./mixedOverload, @openlup/core/./stableKeep; a removal needs a major set");
   });
 
   it("requires the clean target, a publishable package and exactly the requested manifest version", () => {

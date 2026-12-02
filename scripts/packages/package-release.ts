@@ -228,15 +228,13 @@ async function reportExportNames(root: string, directory: string, ref: string, s
       const visit = `${file.fileName}\0${name}`;
       if (seen.has(visit)) return undefined;
       seen.add(visit);
-      const direct = file.statements.filter((statement) => exportsName(statement).includes(name));
-      if (direct.length) {
-        return { experimental: direct.every((s) => tagsOf(s).experimental), deprecated: direct.some((s) => tagsOf(s).deprecated) };
-      }
-      const namedMatches: MaturityTags[] = [];
+      const explicitMatches: MaturityTags[] = file.statements
+        .filter((statement) => exportsName(statement).includes(name))
+        .map((statement) => tagsOf(statement));
       for (const statement of file.statements) {
         if (!ts.isExportDeclaration(statement) || !statement.exportClause) continue;
         if (ts.isNamespaceExport(statement.exportClause)) {
-          if (statement.exportClause.name.text === name) namedMatches.push(tagsOf(statement));
+          if (statement.exportClause.name.text === name) explicitMatches.push(tagsOf(statement));
           continue;
         }
         for (const element of statement.exportClause.elements) {
@@ -244,17 +242,17 @@ async function reportExportNames(root: string, directory: string, ref: string, s
           if (statement.moduleSpecifier) {
             const target = targetOf(file, statement.moduleSpecifier);
             const inner = target ? resolveExportTags(target, (element.propertyName ?? element.name).text, new Set(seen)) : undefined;
-            if (inner) namedMatches.push(inherit(inner, tagsOf(statement)));
+            explicitMatches.push(inner ? inherit(inner, tagsOf(statement)) : { experimental: false, deprecated: false });
           } else {
             let local = checker.getExportSpecifierLocalTargetSymbol(element);
             if (local && local.flags & ts.SymbolFlags.Alias) local = checker.getAliasedSymbol(local);
             const decls = local?.declarations ?? [];
-            if (decls.length) namedMatches.push(inherit(declaredTags(decls), tagsOf(statement)));
+            explicitMatches.push(decls.length ? inherit(declaredTags(decls), tagsOf(statement)) : { experimental: false, deprecated: false });
           }
         }
       }
-      if (namedMatches.length) {
-        return { experimental: namedMatches.every((t) => t.experimental), deprecated: namedMatches.some((t) => t.deprecated) };
+      if (explicitMatches.length) {
+        return { experimental: explicitMatches.every((t) => t.experimental), deprecated: explicitMatches.some((t) => t.deprecated) };
       }
       const starMatches: MaturityTags[] = [];
       for (const statement of file.statements) {
