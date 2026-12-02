@@ -10,7 +10,7 @@ import pg from 'pg';
 import { assertCanaryImage, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
 import { imageReference, readCiImage } from './ci-image-pull.mjs';
 import { decideBrowserGroupRetry, defaultRetryBudgetMs, runBrowserGroups as runBrowserGroupsWithRetry, starterBrowserRetryBudgetMs, withCleanup as withGroupCleanup } from './starter-browser-ci.mjs';
-import { browserCommandTimeoutMs, groupCommandTimeoutMs, provisionStarterPostgresRoles, readSelectedStorefrontProof, storefrontProofCommandTimeoutMs, storefrontVerdictDirectory } from './starter-browser-ci.mjs';
+import { browserCommandTimeoutMs, groupCommandTimeoutMs, provisionStarterCatalogueTemplate, provisionStarterPostgresRoles, readSelectedStorefrontProof, storefrontProofCommandTimeoutMs, storefrontVerdictDirectory } from './starter-browser-ci.mjs';
 import { browserGroupNeedsCatalogueTemplate, browserJourneyGroups, catalogueProductsGroupIndex, remainderGroupIndex, storefrontProofGroupIndex } from '../examples/neutral-store/browser-groups.mjs';
 
 const args = ['--manifest', '/tmp/packs/packages-manifest.json', '--expected-commit', 'a'.repeat(40)];
@@ -311,12 +311,17 @@ describe('installed starter browser CI', () => {
       expect(shards).toContain(String(index));
     }
   });
-  it('provisions the seeded template for the catalogue selection as well as the remainder', () => {
+  it('provisions the seeded template only for the catalogue selection and the remainder', async () => {
     expect([...browserJourneyGroups.keys()].filter(browserGroupNeedsCatalogueTemplate))
       .toEqual([catalogueProductsGroupIndex, remainderGroupIndex]);
     expect(catalogueProductsGroupIndex).not.toBe(browserJourneyGroups.length - 1);
     const source = readFileSync('scripts/starter-browser-ci.mjs', 'utf8');
-    expect(source).toMatch(/if \(browserGroupNeedsCatalogueTemplate\(groupIndex\)\)\s+await bootstrap\.query\(`CREATE DATABASE catalogue_browser_template /u);
+    expect(source).toContain('await provisionStarterCatalogueTemplate(bootstrap, groupIndex, database, installRole)');
+    for (const index of browserJourneyGroups.keys()) {
+      const query = vi.fn();
+      await provisionStarterCatalogueTemplate({ query }, index, 'neutral_store', 'starter_install');
+      expect(query).toHaveBeenCalledTimes([catalogueProductsGroupIndex, remainderGroupIndex].includes(index) ? 1 : 0);
+    }
   });
   it('gives only the storefront proof group its own Playwright command time limit', () => {
     expect(storefrontProofCommandTimeoutMs).toBe(540_000);
@@ -365,6 +370,19 @@ describe('database connection errors', () => {
   const reject = (error: Error) => async () => { throw error; };
 
   it.each([
+    ['55006', 'sqlstate_55006'],
+    ['EUNKNOWN', 'unknown'],
+  ])('sanitizes a catalogue template query failure with code %s', async (code, label) => {
+    const query = vi.fn(reject(failure(code)));
+    const result = await provisionStarterCatalogueTemplate({ query }, catalogueProductsGroupIndex, 'neutral_store', 'starter_install')
+      .catch(error => starterBrowserFailure(error, 'seed_supplements'));
+    expect(query).toHaveBeenCalledExactlyOnceWith('CREATE DATABASE catalogue_browser_template TEMPLATE neutral_store OWNER starter_install');
+    expect(result?.message).toBe(`starter_browser_seed_supplements_create_catalogue_template_failed_${label}`);
+    expect(result).not.toHaveProperty('cause');
+    for (const value of [password, connectionString, sql]) expect(String(result)).not.toContain(value);
+  });
+
+  it.each([
     ['acquire_image', 'ENOENT', 'node_ENOENT'],
     ['start_container', 'EPERM', 'node_EPERM'],
     ['readiness', 'ECONNREFUSED', 'node_ECONNREFUSED'],
@@ -393,6 +411,12 @@ describe('database connection errors', () => {
     expect(result?.message).toBe(`starter_browser_${phase}_${operation}_failed_${label}`);
     expect(result).not.toHaveProperty('cause');
     for (const value of [password, connectionString, sql]) expect(String(result)).not.toContain(value);
+  });
+
+  it('sanitizes container setup failures outside the helper’s labeled steps', async () => {
+    const result = await acquireStarterPostgres(vi.fn(), { start: reject(failure('EUNKNOWN')), ready: async () => true })
+      .catch(error => starterBrowserFailure(error, phase));
+    expect(result?.message).toBe('starter_browser_postgres_supplements_start_container_failed_unknown');
   });
 
   it.each(['UNKNOWN', 'EUNKNOWN', 'HELLO', '42501\n', 'ERR_MODULE_NOT_FOUND', 125, sql, connectionString, undefined])(

@@ -328,8 +328,10 @@ before installing, then checks installed-package confinement. The zero-based
 Each shard acquires an isolated disposable
 PostgreSQL 16 per configuration through the shared test helper and `test-postgres`
 inventory pin. The package job's PostgreSQL 17 service retains its package proofs. The runner
-installs and seeds both demonstration configurations, verifies migration replay
-and the restricted runtime identity, and starts two loopback hosts per group.
+installs and seeds the selected demonstration configurations, verifies migration
+replay and the restricted runtime identity, and starts one loopback host per
+configuration. The storefront proof group selects one configuration, and the
+other groups select both.
 The eleven shared selections include subscription care, portal, recovery
 extension, payment retry and the storefront proof. One group combines operator
 operations, returns portal and shipment operations. Another combines payment
