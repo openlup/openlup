@@ -10,6 +10,7 @@ import { knownFindingCodes, knownResults, knownTiers, resultMeanings, tierMeanin
 import { findingTextKeys, partLabels } from "../../../src/storefront/testing/findings.js";
 import { knownOutcomes, outcomeMeanings } from "../../../src/storefront/testing/outcomes.js";
 import { storefrontScenarios } from "../../../src/storefront/testing/scenarios.js";
+import { storefrontFixtureStates } from "../../../src/storefront/testing/fixtureStates.js";
 
 const rendered = renderStorefrontReference();
 const committed = Object.fromEntries(storefrontReferencePages.map((name) => [name, readFileSync(storefrontReferencePath(name), "utf8")])) as Record<(typeof storefrontReferencePages)[number], string>;
@@ -93,8 +94,20 @@ describe("generated storefront reference pages", () => {
     expect(anchors(verdict).filter((id) => (knownFindingCodes as readonly string[]).includes(id))).toEqual([...knownFindingCodes]);
 
     const scenarios = rendered["storefront-scenarios.md"];
-    expect(anchors(scenarios).slice(1)).toEqual(storefrontScenarios.map((scenario) => scenario.id));
+    expect(anchors(scenarios).filter(id => storefrontScenarios.some(scenario => scenario.id === id))).toEqual(storefrontScenarios.map((scenario) => scenario.id));
     for (const scenario of storefrontScenarios) expect(scenarios).toContain(scenario.text.control);
+    const fixtureSections = sections(scenarios, "###");
+    for (const state of storefrontFixtureStates) {
+      const section = fixtureSections.get(ticked(state.id))!;
+      expect(rows(section)).toContainEqual(["Expected state anchor", ticked(state.anchor ?? "null")]);
+      expect(section).toContain(ticked(String(state.clock)));
+      expect(section).toContain(ticked(state.seed));
+      for (const obligation of state.obligations) {
+        expect(rows(section)).toContainEqual([
+          obligation.fact, obligation.offers.map(ticked).join(", ") || "None", ticked(obligation.authority),
+        ]);
+      }
+    }
 
     const capabilities = rendered["storefront-capabilities.md"];
     const ids = anchors(capabilities).filter((id) => storefrontCapabilities.some((entry) => entry.id === id));

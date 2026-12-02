@@ -17,6 +17,9 @@ const STOREFRONT_TESTING_EXPORTS = {
   storefrontScenarios: "value",
   runStorefrontScenario: "value",
   createPostgresStorefrontObserver: "value",
+  createFixtureBindings: "value",
+  storefrontFixtureStates: "value",
+  StorefrontFixtureState: "type",
 } as const satisfies Record<string, "type" | "value">;
 
 const entryFile = fileURLToPath(new URL("../../../src/storefront/testing/index.ts", import.meta.url));
@@ -35,7 +38,7 @@ function entryExports() {
   return { checker, exports: checker.getExportsOfModule(module!) };
 }
 
-it("exports exactly the nine listed names (E1)", () => {
+it("exports exactly the listed names (E1)", () => {
   expect(entryExports().exports.map((symbol) => symbol.getName()).sort()).toEqual(names());
 });
 
@@ -51,5 +54,5 @@ it("tags every name experimental", () => {
 it("exposes runtime values only for the listed values", async () => {
   const entry = await import("../../../src/storefront/testing/index.js");
   expect(Object.keys(entry).sort()).toEqual(names("value"));
-  for (const name of names("value")) expect(typeof entry[name]).toBe(name === "storefrontScenarios" ? "object" : "function");
+  for (const name of names("value")) expect(typeof entry[name]).toBe(name === "storefrontScenarios" || name === "storefrontFixtureStates" ? "object" : "function");
 });

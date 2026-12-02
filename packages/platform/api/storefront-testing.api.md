@@ -357,6 +357,156 @@ export type PageHandle = {
 };
 export {};
 ```
+## dist/storefront/testing/fixtureBindings.d.ts
+
+```ts
+import type { ChangedPayloadPolicy } from "../index.js";
+import type { StorefrontObserver } from "./contracts.js";
+type FixtureAction = {
+    readonly kind: "redirect";
+    readonly url: string;
+} | {
+    readonly kind: "embedded";
+    readonly provider: "fixture";
+    readonly actionToken: string;
+};
+type FixtureSnapshot = {
+    readonly orderId: string;
+    readonly subject: string;
+    readonly state: string;
+    readonly createdAt: string;
+    readonly updatedAt: string;
+    readonly attemptId: string | null;
+    readonly attemptStatus: "requires_action" | "processing" | "failed" | "succeeded" | null;
+    readonly action: FixtureAction | null;
+};
+type FixtureResult = {
+    readonly ok: true;
+    readonly value: FixtureSnapshot;
+    readonly replayed: boolean;
+} | {
+    readonly ok: false;
+    readonly code: string;
+};
+type CreateCommand = {
+    readonly subject: string;
+    readonly commandKey: string;
+    /** Opaque canonical payload fingerprint supplied by the host. */
+    readonly fingerprint: string;
+    readonly consentAccepted?: boolean;
+    readonly priceAccepted?: boolean;
+};
+type PaymentCommand = {
+    readonly subject: string;
+    readonly orderId: string;
+    readonly commandKey: string;
+    /** Scripted provider action only; no SDK or interactive element is mounted. */
+    readonly actionKind?: "redirect" | "embedded";
+};
+type FixtureOptions = {
+    /** Select exactly one known scenario or catalogue state. */
+    readonly scenario?: string;
+    readonly state?: string;
+    readonly clock: {
+        now(): number;
+    };
+    readonly identifierSeed: string;
+    /** Absent or unknown means refuse_changed, as in the storefront contract. */
+    readonly changedPayloadPolicy?: ChangedPayloadPolicy;
+};
+/**
+ * Creates one isolated scripted fixture session, with subject-isolated orders,
+ * command keys and outcome cursors. The host adapts these normalized transports
+ * to its own wire contract; this function binds no HTTP routes and supplies no
+ * catalogue, prices, database, provider adapter or credentials.
+ *
+ * `create` and `replay` share identity and return current authoritative status;
+ * changed fingerprints follow the selected policy. `pay` issues one scripted
+ * provider action. Its exact command replay returns the retained response;
+ * another command while an attempt is live resumes the same action. After a
+ * definitive decline, the card retry state issues a fresh action for the same
+ * attempt. The sandbox decline state and journey start a new attempt on retry.
+ * Redirects use the reserved `fixture.invalid` origin, and embedded tokens are
+ * synthetic.
+ *
+ * `observer` and `outcomes` plug into `runStorefrontScenario`. Outcomes require
+ * an admitted attempt and follow the selected scenario's order. Catalogue-only
+ * states have no outcome capabilities. Selecting a state stages its facts on
+ * each new order, never in another subject's ledger. Consent and
+ * price refusals create nothing until their corresponding acceptance is true.
+ * Expired recovery links refuse payment without closing the payment authority.
+ *
+ * All timestamps come from the injected epoch-millisecond clock; identifiers
+ * come from the seed and per-subject counter. Reopening/resetting a session is
+ * a new call with the same options. Returned snapshots cannot mutate the script.
+ *
+ * @experimental
+ */
+export declare function createFixtureBindings(options: FixtureOptions): Readonly<{
+    create: (command: CreateCommand) => Promise<FixtureResult>;
+    replay: (command: CreateCommand) => Promise<FixtureResult>;
+    status: (query: {
+        readonly subject: string;
+        readonly orderId?: string;
+        readonly commandKey?: string;
+    }) => Promise<FixtureResult>;
+    pay: (command: PaymentCommand) => Promise<FixtureResult>;
+    observer: StorefrontObserver;
+    outcomes: Readonly<{
+        capabilities: readonly string[];
+        produce(outcome: string, context: {
+            readonly subject: string;
+        }): Promise<void>;
+    }>;
+}>;
+export {};
+```
+## dist/storefront/testing/fixtureStates.d.ts
+
+```ts
+import type { storefrontAnchor } from "../index.js";
+/**
+ * One permanent fixture state name and the facts and actions any rendering must
+ * expose. Routes, selections, copy and prices belong to the store. `anchor` is
+ * the expected `data-openlup-state` value from `storefrontAnchor.state`. With
+ * `null`, the host shows the surface without a state anchor for this fixture.
+ * A later state anchor added to `storefrontAnchor.state` may replace `null` in
+ * a superseding entry.
+ * `scenarios` lists existing journeys associated with this state; visiting it
+ * depends on store-owned arrangement. An empty list means no runner journey
+ * yet. `reach` tells a host
+ * whether to open a surface address, its selection entry, or drive a journey.
+ * `clock` is fixed epoch milliseconds; `seed` is an opaque identifier prefix.
+ * Names are never renamed: retain an incorrect row and set `supersededBy`.
+ *
+ * @experimental
+ */
+export type StorefrontFixtureState = {
+    readonly id: `${string}.${string}`;
+    readonly surface: "product" | "cart" | "checkout";
+    readonly anchor: keyof typeof storefrontAnchor.state | null;
+    readonly reach: "address" | "selection" | "driven";
+    readonly clock: number;
+    readonly seed: string;
+    readonly scenarios: readonly string[];
+    readonly obligations: readonly {
+        readonly fact: string;
+        /** Empty when the surface offers no anchored buyer action. */
+        readonly offers: readonly (keyof typeof storefrontAnchor.action)[];
+        readonly authority: "catalogue" | "buyer" | "quote" | "payment" | "activation" | "recovery";
+    }[];
+    readonly supersededBy?: `${string}.${string}`;
+};
+/**
+ * The frozen fixture state catalogue. Obligations are facts plus offered
+ * actions, reusable by a screen or a structured response. A row declares a
+ * fixture contract; it does not claim that a host or a live provider implements
+ * it. Account, quote-session and interactive card-element views are excluded.
+ *
+ * @experimental
+ */
+export declare const storefrontFixtureStates: readonly StorefrontFixtureState[];
+```
 ## dist/storefront/testing/index.d.ts
 
 ```ts
@@ -366,6 +516,9 @@ export { createPostgresStorefrontObserver } from "./postgresObserver.js";
 export { runStorefrontScenario } from "./runner.js";
 export { storefrontScenarios } from "./scenarios.js";
 export { serializeStorefrontVerdict } from "./serialize.js";
+export { createFixtureBindings } from "./fixtureBindings.js";
+export { storefrontFixtureStates } from "./fixtureStates.js";
+export type { StorefrontFixtureState } from "./fixtureStates.js";
 ```
 ## dist/storefront/testing/pageHandle.d.ts
 

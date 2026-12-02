@@ -1190,6 +1190,8 @@
       "compatibilityPolicy": "testing",
       "packageSmokeEvidence": [
         "test/storefront/testing/exports.test.ts",
+        "test/storefront/testing/fixtureBindings.test.ts",
+        "test/storefront/testing/fixtureStates.test.ts",
         "test/storefront/testing/pageHandle.test.ts",
         "test/storefront/testing/postgresObserver.test.ts",
         "test/storefront/testing/runner.test.ts",
