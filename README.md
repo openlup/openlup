@@ -31,7 +31,8 @@ New in 1.5.0 ([upgrade notes](packages/core/docs/guide/upgrade/v1-5-0.md)):
 
 - Opt-in, experimental tax-exclusive commerce for native PostgreSQL stores:
   net price lists, destination tax through a tax calculation port, and
-  `net_fixed` subscriptions whose renewals recalculate tax.
+  `net_fixed` subscriptions whose renewals recalculate tax. `storefrontCapabilities`
+  still reports end-to-end destination tax at checkout as not yet supported.
 - Opt-in tax-inclusive baskets with several VAT rates in one store.
 - Stable storefront continuation contracts: your own UI resumes one purchase
   across reloads and lost responses.
