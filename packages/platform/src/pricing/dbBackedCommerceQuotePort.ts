@@ -7,7 +7,7 @@ import { buildLineBreakdown } from "@openlup/core/pricing";
 import type { CreateQuoteResponse, PricingPolicySnapshot, CreateQuoteRequest, CommerceQuoteContext, CommerceQuoteLine, CommerceQuotePricingComponent, CommerceTaxProfile, CommerceQuoteDiscount, CommerceCodeRejection, CommerceCodeRejectionDetail, CartLineInput } from "./contracts/index.js";
 import { COMMERCE_CONTRACT_VERSION, PROMOTION_ENGINE_V2 } from "./contracts/index.js";
 import { CommerceQuoteError, type CreateQuoteOptions } from "./quotePorts.js";
-import { splitIncludedVat } from "./quoteSchemas.js";
+import { calculateMixedVatQuoteTotals, splitIncludedVat } from "./quoteSchemas.js";
 import type { CommercePriceAuthorityPort } from "./ports.js";
 import { assertSubscriptionCheapest, buildSkuIndex, calculateIncludedVat, eligibleQtyForMode, mapPricingComponent, moneyIn, resolveOneTimeComparison, resolveStrictQuotePrice, sum, toGrossMinor } from "./dbBackedCommerceQuoteHelpers.js";
 import { assertSupportedCommerceTaxProfile } from "./taxProfileGuard.js";
@@ -28,6 +28,12 @@ export interface DbBackedCommerceQuotePortDeps<Request extends CreateQuoteReques
   pricingResolverPort?: PricingResolverPort;
   taxProfile: CommerceTaxProfile;
   supportedTaxProfiles: readonly CommerceTaxProfile[];
+  /**
+   * Optional per-line tax profile resolver for baskets with multiple VAT rates.
+   * Each resolved profile is validated against `supportedTaxProfiles`.
+   * Hosts verifying mixed-VAT quotes via `createCommerceQuoteSchemas` must pass `allowMixedVatRates: true`.
+   */
+  resolveLineTaxProfile?: (item: Item, line: CartLineInput) => CommerceTaxProfile;
   regionCode: string;
   currency: string;
   now?: () => string;
@@ -54,7 +60,7 @@ export function createDbBackedCommerceQuotePort<
   LineContext extends object, Context extends CommerceQuoteContext,
 >(deps: DbBackedCommerceQuotePortDeps<Request, Item, LineContext, Context>) {
   const {
-    taxProfile, supportedTaxProfiles, regionCode, currency,
+    taxProfile, supportedTaxProfiles, resolveLineTaxProfile, regionCode, currency,
     now = () => new Date().toISOString(),
     quoteCatalogReadPort, isStrictD1Quote, pricingResolverPort,
     commercePriceAuthorityPort, shippingFlatMinor, resolveAutomaticQuotePromotions,
@@ -139,20 +145,32 @@ export function createDbBackedCommerceQuotePort<
               atTime,
             })
           : oneTime;
+        const lineTaxProfile = resolveLineTaxProfile
+          ? resolveLineTaxProfile(entry.item, requestLine)
+          : taxProfile;
+        if (resolveLineTaxProfile) {
+          if (!lineTaxProfile || typeof lineTaxProfile !== "object") {
+            throw new CommerceQuoteError("UNSUPPORTED_TAX_PROFILE", "Unsupported commerce tax profile", {
+              sku: requestLine.sku,
+              reason: "resolveLineTaxProfile must return a CommerceTaxProfile declared in supportedTaxProfiles",
+            });
+          }
+          assertSupportedCommerceTaxProfile(lineTaxProfile, supportedTaxProfiles);
+        }
         assertSubscriptionCheapest({
           requestSku: requestLine.sku,
           modeAtLine,
           resolved,
           oneTime,
-          vatRateBps: taxProfile.vatRateBps,
+          vatRateBps: lineTaxProfile.vatRateBps,
         });
         const allocated = offer?.bySku.get(requestLine.sku);
-        const unitPriceGrossMinor = allocated?.unitGrossMinor ?? toGrossMinor(resolved, taxProfile.vatRateBps);
-        const baseUnitGrossMinor = oneTime ? toGrossMinor(oneTime, taxProfile.vatRateBps) : unitPriceGrossMinor;
+        const unitPriceGrossMinor = allocated?.unitGrossMinor ?? toGrossMinor(resolved, lineTaxProfile.vatRateBps);
+        const baseUnitGrossMinor = oneTime ? toGrossMinor(oneTime, lineTaxProfile.vatRateBps) : unitPriceGrossMinor;
         if (allocated && (oneTime?.amountKind !== "gross" || unitPriceGrossMinor > baseUnitGrossMinor
           || !Number.isSafeInteger(baseUnitGrossMinor * requestLine.quantity))) throw invalidOfferPricing();
         const grossMinor = unitPriceGrossMinor * requestLine.quantity;
-        const tax = calculateIncludedVat(grossMinor, taxProfile.vatRateBps);
+        const tax = calculateIncludedVat(grossMinor, lineTaxProfile.vatRateBps);
         const pricingComponents = buildLineBreakdown({
           variant_id: entry.item.variantId,
           line_qty: requestLine.quantity,
@@ -164,7 +182,7 @@ export function createDbBackedCommerceQuotePort<
           ...(allocated ? { bundle_allocated_discount_minor: baseUnitGrossMinor * requestLine.quantity - grossMinor } : {}),
         }).map((component) => mapPricingComponent(component, "line"));
         const catalogFacts = isStrictD1Quote
-          ? catalogFactsForQuoteLine(true, entry.item, resolved, oneTime!, modeAtLine, atTime, currency, unitPriceGrossMinor, grossMinor, toGrossMinor(oneTime!, taxProfile.vatRateBps), strictResolution?.policy, offer?.priceReference)
+          ? catalogFactsForQuoteLine(true, entry.item, resolved, oneTime!, modeAtLine, atTime, currency, unitPriceGrossMinor, grossMinor, toGrossMinor(oneTime!, lineTaxProfile.vatRateBps), strictResolution?.policy, offer?.priceReference)
           : undefined;
         return {
           line: {
@@ -174,7 +192,7 @@ export function createDbBackedCommerceQuotePort<
             unitPriceGross: money(unitPriceGrossMinor),
             lineSubtotalGross: money(grossMinor),
             tax: {
-              ...taxProfile,
+              ...lineTaxProfile,
               netAmount: money(tax.netMinor),
               vatAmount: money(tax.vatMinor),
               grossAmount: money(grossMinor),
@@ -184,7 +202,7 @@ export function createDbBackedCommerceQuotePort<
           },
           pricingComponents,
           ...lineContext(requestLine, entry.item),
-          referenceGrossMinor: toGrossMinor(promotionReference ?? oneTime ?? resolved, taxProfile.vatRateBps)
+          referenceGrossMinor: toGrossMinor(promotionReference ?? oneTime ?? resolved, lineTaxProfile.vatRateBps)
             * requestLine.quantity,
         };
       }));
@@ -248,12 +266,46 @@ export function createDbBackedCommerceQuotePort<
         .filter((d) => d.appliesTo === "shipping")
         .reduce((total, d) => total + d.amountOffMinor, 0);
 
-      const { netMinor: discountNetMinor, vatMinor: discountVatMinor } = splitIncludedVat(
-        orderDiscountMinor,
-        taxProfile.vatRateBps,
-      );
-      const ship = splitIncludedVat(shippingGrossMinor, taxProfile.vatRateBps);
-      const shipDiscount = splitIncludedVat(shippingDiscountMinor, taxProfile.vatRateBps);
+      const singleRateBps = lines[0]?.tax.vatRateBps ?? taxProfile.vatRateBps;
+      const singleTaxRate = lines.every((line) => line.tax.vatRateBps === singleRateBps);
+      let finalNetTotalMinor: number;
+      let finalTaxTotalMinor: number;
+      if (singleTaxRate) {
+        const { netMinor: discountNetMinor, vatMinor: discountVatMinor } = splitIncludedVat(
+          orderDiscountMinor,
+          singleRateBps,
+        );
+        const ship = splitIncludedVat(shippingGrossMinor, singleRateBps);
+        const shipDiscount = splitIncludedVat(shippingDiscountMinor, singleRateBps);
+        finalNetTotalMinor = netTotalMinor - discountNetMinor + ship.netMinor - shipDiscount.netMinor;
+        finalTaxTotalMinor = taxTotalMinor - discountVatMinor + ship.vatMinor - shipDiscount.vatMinor;
+      } else {
+        if (discounts.some((discount) => discount.appliesTo === "line")) {
+          throw new CommerceQuoteError(
+            "PRICING_INVARIANT_VIOLATION",
+            "Untargeted line discounts are not supported on mixed-VAT quotes",
+            { reason: "mixed_vat_line_discount_unsupported" },
+          );
+        }
+        const mixed = calculateMixedVatQuoteTotals({
+          lines: lines.map((line) => ({
+            lineSubtotalGrossMinor: line.lineSubtotalGross.amountMinor,
+            vatRateBps: line.tax.vatRateBps,
+          })),
+          orderDiscountMinor,
+          shippingGrossMinor,
+          shippingDiscountMinor,
+        });
+        if (!mixed) {
+          throw new CommerceQuoteError(
+            "PRICING_INVARIANT_VIOLATION",
+            "Mixed-VAT shipping cannot be allocated without positive merchandise basis",
+            { reason: "mixed_vat_shipping_basis_empty" },
+          );
+        }
+        finalNetTotalMinor = mixed.netMinor;
+        finalTaxTotalMinor = mixed.taxMinor;
+      }
       const shippingFields = hasShipping
         ? {
             shippingGross: money(shippingGrossMinor),
@@ -280,8 +332,8 @@ export function createDbBackedCommerceQuotePort<
           discountTotalGross: money(orderDiscountMinor),
           ...shippingFields,
           totalGross: money(subtotalGrossMinor - orderDiscountMinor + shippingGrossMinor - shippingDiscountMinor),
-          netTotal: money(netTotalMinor - discountNetMinor + ship.netMinor - shipDiscount.netMinor),
-          taxTotal: money(taxTotalMinor - discountVatMinor + ship.vatMinor - shipDiscount.vatMinor),
+          netTotal: money(finalNetTotalMinor),
+          taxTotal: money(finalTaxTotalMinor),
         },
       };
     }

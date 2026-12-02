@@ -35,3 +35,118 @@ it("refuses unproved canonical amounts, mixed legacy kinds, bad delivery and hea
   ]) expect(() => mapInvoiceClaimToProviderSnapshot({ ...input, linesSnapshot: lines }, options)).toThrow(/accounting_invoice_canonical_/);
   expect(() => mapCanonicalIssueLines([item, delivery], 1188, 1099, "Host item")).toThrow(/header_mismatch/);
 });
+
+it("accepts mixed-VAT canonical items with split per-rate delivery positions and refuses invalid multi-delivery rows", () => {
+  const itemReduced = {
+    positionKind: "item",
+    name: "Saved reduced item",
+    quantity: 1,
+    unitGrossMinor: 972,
+    unitNetMinor: 900,
+    totalGrossMinor: 972,
+    totalNetMinor: 900,
+    vatRate: "8",
+    vatRateBps: 800,
+    catalogTotalGrossMinor: 1080,
+    discountAllocatedMinor: 108,
+  };
+  const itemStandard = {
+    positionKind: "item",
+    name: "Saved standard item",
+    quantity: 1,
+    unitGrossMinor: 1107,
+    unitNetMinor: 900,
+    totalGrossMinor: 1107,
+    totalNetMinor: 900,
+    vatRate: "23",
+    vatRateBps: 2300,
+    catalogTotalGrossMinor: 1230,
+    discountAllocatedMinor: 123,
+  };
+  const deliveryReduced = {
+    positionKind: "delivery",
+    name: "Host delivery (8%)",
+    quantity: 1,
+    unitGrossMinor: 94,
+    unitNetMinor: 87,
+    totalGrossMinor: 94,
+    totalNetMinor: 87,
+    vatRate: "8",
+    vatRateBps: 800,
+    shippingGrossMinor: 118,
+    shippingDiscountMinor: 24,
+  };
+  const deliveryStandard = {
+    positionKind: "delivery",
+    name: "Host delivery (23%)",
+    quantity: 1,
+    unitGrossMinor: 106,
+    unitNetMinor: 86,
+    totalGrossMinor: 106,
+    totalNetMinor: 86,
+    vatRate: "23",
+    vatRateBps: 2300,
+    shippingGrossMinor: 132,
+    shippingDiscountMinor: 26,
+  };
+
+  // Zero-delivery mixed-VAT items
+  expect(mapCanonicalIssueLines([itemReduced, itemStandard], 2079, 1800, options.defaultLineLabel)).toHaveLength(2);
+  // Single-delivery mixed-VAT items (e.g., fixed shipping VAT rate)
+  expect(mapCanonicalIssueLines([itemReduced, itemStandard, deliveryStandard], 2185, 1886, options.defaultLineLabel)).toHaveLength(3);
+  // Multi-rate split delivery positions
+  const mapped = mapCanonicalIssueLines(
+    [itemReduced, itemStandard, deliveryReduced, deliveryStandard],
+    2279,
+    1973,
+    options.defaultLineLabel,
+  );
+  expect(mapped).toEqual([
+    { name: "Saved reduced item", quantity: 1, unitGrossMinor: 972, unitNetMinor: 900, totalGrossMinor: 972, totalNetMinor: 900, vatRate: "8" },
+    { name: "Saved standard item", quantity: 1, unitGrossMinor: 1107, unitNetMinor: 900, totalGrossMinor: 1107, totalNetMinor: 900, vatRate: "23" },
+    { name: "Host delivery (8%)", quantity: 1, unitGrossMinor: 94, unitNetMinor: 87, totalGrossMinor: 94, totalNetMinor: 87, vatRate: "8" },
+    { name: "Host delivery (23%)", quantity: 1, unitGrossMinor: 106, unitNetMinor: 86, totalGrossMinor: 106, totalNetMinor: 86, vatRate: "23" },
+  ]);
+  const snapshot = mapInvoiceClaimToProviderSnapshot(
+    {
+      ...input,
+      linesSnapshot: [itemReduced, itemStandard, deliveryReduced, deliveryStandard],
+      totalGrossMinor: 2279,
+      totalNetMinor: 1973,
+    },
+    options,
+  );
+  expect(snapshot.lines).toEqual(mapped);
+
+  // Duplicate delivery VAT rate fails closed
+  expect(() =>
+    mapCanonicalIssueLines(
+      [itemReduced, itemStandard, deliveryReduced, { ...deliveryReduced, name: "Duplicate 8%" }],
+      2267,
+      1974,
+      options.defaultLineLabel,
+    ),
+  ).toThrow("accounting_invoice_canonical_position_cardinality_invalid");
+
+  // Unknown positionKind fails closed
+  expect(() =>
+    mapCanonicalIssueLines(
+      [itemReduced, { ...deliveryReduced, positionKind: "fee" }],
+      1066,
+      987,
+      options.defaultLineLabel,
+    ),
+  ).toThrow("accounting_invoice_canonical_position_cardinality_invalid");
+
+  // Zero-gross or quantity !== 1 or mismatched unit/shipping on split delivery fails closed
+  for (const badDelivery of [
+    { ...deliveryStandard, totalGrossMinor: 0, totalNetMinor: 0, unitGrossMinor: 0, unitNetMinor: 0, shippingGrossMinor: 0, shippingDiscountMinor: 0 },
+    { ...deliveryStandard, quantity: 2 },
+    { ...deliveryStandard, unitGrossMinor: 105 },
+    { ...deliveryStandard, shippingDiscountMinor: 25 },
+  ]) {
+    expect(() =>
+      mapCanonicalIssueLines([itemReduced, itemStandard, deliveryReduced, badDelivery], 2279, 1973, options.defaultLineLabel),
+    ).toThrow("accounting_invoice_canonical_delivery_mismatch");
+  }
+});

@@ -14,6 +14,131 @@ export function splitIncludedVat(grossMinor: number, vatRateBps: number): { netM
   return { netMinor, vatMinor };
 }
 
+function apportionMinorByBigIntWeights(weights: readonly bigint[], totalMinor: number): number[] {
+  const sumExact = weights.reduce((acc, weight) => acc + weight, 0n);
+  const totalExact = BigInt(totalMinor);
+  const scaled = weights.map((weight) => {
+    const product = weight * totalExact;
+    return { base: product / sumExact, remainder: product % sumExact };
+  });
+  const allocated = scaled.map(({ base }) => Number(base));
+  let remainder = totalMinor - allocated.reduce((acc, value) => acc + value, 0);
+  const byFraction = scaled
+    .map((entry, index) => ({ index, remainder: entry.remainder }))
+    .sort((a, b) => (a.remainder === b.remainder ? a.index - b.index : a.remainder > b.remainder ? -1 : 1));
+  for (const { index } of byFraction) {
+    if (remainder <= 0) break;
+    allocated[index] += 1;
+    remainder -= 1;
+  }
+  return allocated;
+}
+
+/** @internal Compute deterministic net/VAT totals for a tax-inclusive mixed-VAT quote. */
+export function calculateMixedVatQuoteTotals(input: {
+  lines: readonly { lineSubtotalGrossMinor: number; vatRateBps: number }[];
+  orderDiscountMinor: number;
+  shippingGrossMinor: number;
+  shippingDiscountMinor: number;
+}): { netMinor: number; taxMinor: number } | null {
+  const { lines, orderDiscountMinor, shippingGrossMinor, shippingDiscountMinor } = input;
+  if (
+    lines.length === 0 ||
+    !Number.isSafeInteger(orderDiscountMinor) ||
+    !Number.isSafeInteger(shippingGrossMinor) ||
+    !Number.isSafeInteger(shippingDiscountMinor) ||
+    orderDiscountMinor < 0 ||
+    shippingGrossMinor < 0 ||
+    shippingDiscountMinor < 0 ||
+    shippingDiscountMinor > shippingGrossMinor
+  ) {
+    return null;
+  }
+  let subtotalExact = 0n;
+  for (const line of lines) {
+    if (
+      !Number.isSafeInteger(line.lineSubtotalGrossMinor) ||
+      line.lineSubtotalGrossMinor < 0 ||
+      !Number.isInteger(line.vatRateBps) ||
+      line.vatRateBps < 0 ||
+      line.vatRateBps > 10_000
+    ) {
+      return null;
+    }
+    subtotalExact += BigInt(line.lineSubtotalGrossMinor);
+  }
+  if (BigInt(orderDiscountMinor) > subtotalExact) return null;
+
+  let effectiveTotals: number[];
+  if (orderDiscountMinor === 0) {
+    effectiveTotals = lines.map((line) => line.lineSubtotalGrossMinor);
+  } else {
+    if (subtotalExact === 0n) return null;
+    const allocatedDiscounts = apportionMinorByBigIntWeights(
+      lines.map((line) => BigInt(line.lineSubtotalGrossMinor)),
+      orderDiscountMinor,
+    );
+    effectiveTotals = lines.map((line, index) => line.lineSubtotalGrossMinor - allocatedDiscounts[index]!);
+  }
+
+  let linesNetMinor = 0;
+  for (let index = 0; index < lines.length; index += 1) {
+    linesNetMinor += splitIncludedVat(effectiveTotals[index]!, lines[index]!.vatRateBps).netMinor;
+  }
+
+  const shippingEffective = shippingGrossMinor - shippingDiscountMinor;
+  let shippingNetMinor = 0;
+  if (shippingEffective > 0) {
+    const rateSet = [...new Set(lines.map((line) => line.vatRateBps))].sort((a, b) => a - b);
+    const primaryWeights = rateSet.map((rate) => {
+      let sum = 0n;
+      for (let index = 0; index < lines.length; index += 1) {
+        if (lines[index]!.vatRateBps === rate) sum += BigInt(effectiveTotals[index]!);
+      }
+      return sum;
+    });
+    const primaryTotal = primaryWeights.reduce((acc, weight) => acc + weight, 0n);
+    const weights = primaryTotal > 0n
+      ? primaryWeights
+      : rateSet.map((rate) => {
+          let sum = 0n;
+          for (let index = 0; index < lines.length; index += 1) {
+            if (lines[index]!.vatRateBps === rate) sum += BigInt(lines[index]!.lineSubtotalGrossMinor);
+          }
+          return sum;
+        });
+    const weightTotal = weights.reduce((acc, weight) => acc + weight, 0n);
+    if (weightTotal === 0n) return null;
+
+    const activeGroups: { rateBps: number; weight: bigint }[] = [];
+    for (let index = 0; index < rateSet.length; index += 1) {
+      if (weights[index]! > 0n) {
+        activeGroups.push({ rateBps: rateSet[index]!, weight: weights[index]! });
+      }
+    }
+    const shippingShares = apportionMinorByBigIntWeights(
+      activeGroups.map((group) => group.weight),
+      shippingEffective,
+    );
+    for (let index = 0; index < activeGroups.length; index += 1) {
+      const share = shippingShares[index]!;
+      if (share > 0) {
+        shippingNetMinor += splitIncludedVat(share, activeGroups[index]!.rateBps).netMinor;
+      }
+    }
+  }
+
+  const totalGrossExact = subtotalExact - BigInt(orderDiscountMinor) + BigInt(shippingEffective);
+  if (totalGrossExact < 0n || totalGrossExact > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  const totalGrossMinor = Number(totalGrossExact);
+  const netMinor = linesNetMinor + shippingNetMinor;
+  const taxMinor = totalGrossMinor - netMinor;
+  if (netMinor < 0 || taxMinor < 0 || !Number.isSafeInteger(netMinor) || !Number.isSafeInteger(taxMinor)) {
+    return null;
+  }
+  return { netMinor, taxMinor };
+}
+
 /** Backstop: every Money in a quote must use the quote's own currency. */
 export function quoteMoneyCurrenciesMatch(quote: CommerceQuote): boolean {
   const monies = [
@@ -40,7 +165,10 @@ export function createCommerceQuoteSchemas<Context extends z.ZodType>(input: {
   currencySchema: z.ZodType<string>;
   productSlugSchema: z.ZodType<string>;
   contextSchema: Context;
+  /** Opt in to mixed-VAT inclusive quotes produced with per-line tax profiles. */
+  allowMixedVatRates?: boolean;
 }) {
+  const allowMixedVatRates = input.allowMixedVatRates === true;
   const { commerceCurrencySchema, commerceMoneySchema, commerceSkuSchema, commerceTaxCategorySchema,
     commerceTaxCountrySchema, commerceTaxLegalBasisSchema } = createCommerceQuotePrimitives(input.currencySchema);
   const commerceProductSlugSchema = input.productSlugSchema;
@@ -131,17 +259,20 @@ export function createCommerceQuoteSchemas<Context extends z.ZodType>(input: {
       context: quoteContextSchema.optional(),
       subtotalGross: commerceMoneySchema,
       discountTotalGross: commerceMoneySchema,
-      // Shipping/discount tax split uses one quote rate; mixed-tax allocation is out of scope.
+      // Single-rate quotes split shipping/discount by one rate; mixed-VAT quotes allocate proportionally when opted in.
       shippingGross: commerceMoneySchema.optional(),
       shippingDiscountGross: commerceMoneySchema.optional(),
       totalGross: commerceMoneySchema,
       netTotal: commerceMoneySchema,
       taxTotal: commerceMoneySchema,
     })
-    .refine((quote) => quote.lines.every((line) => line.tax.vatRateBps === quote.lines[0]?.tax.vatRateBps), {
-      message: "mixed VAT rates are not supported by quote discount and shipping tax allocation",
-      path: ["lines"],
-    })
+    .refine(
+      (quote) => allowMixedVatRates || quote.lines.every((line) => line.tax.vatRateBps === quote.lines[0]?.tax.vatRateBps),
+      {
+        message: "mixed VAT rates are not supported by quote discount and shipping tax allocation",
+        path: ["lines"],
+      },
+    )
     .refine(
       (quote) => {
         const subtotal = sumAmounts(quote.lines.map((line) => line.lineSubtotalGross));
@@ -158,12 +289,7 @@ export function createCommerceQuoteSchemas<Context extends z.ZodType>(input: {
           .reduce((sum, discount) => sum + discount.amountOffMinor, 0);
         const shippingGross = quote.shippingGross?.amountMinor ?? 0;
         const shippingDiscount = quote.shippingDiscountGross?.amountMinor ?? 0;
-        const { netMinor: discountNet, vatMinor: discountVat } = splitIncludedVat(discountTotal, vatRateBps);
-        const { netMinor: shipNet, vatMinor: shipVat } = splitIncludedVat(shippingGross, vatRateBps);
-        const { netMinor: shipDiscNet, vatMinor: shipDiscVat } = splitIncludedVat(shippingDiscount, vatRateBps);
-
-        return (
-          singleTaxRate &&
+        const commonValid =
           quote.subtotalGross.amountMinor === subtotal &&
           discountTotal >= 0 &&
           discountTotal <= subtotal &&
@@ -173,9 +299,43 @@ export function createCommerceQuoteSchemas<Context extends z.ZodType>(input: {
           shippingDiscount <= shippingGross &&
           shippingDiscountSum === shippingDiscount &&
           quote.totalGross.amountMinor === subtotal - discountTotal + shippingGross - shippingDiscount &&
-          quote.netTotal.amountMinor === lineNet - discountNet + shipNet - shipDiscNet &&
-          quote.taxTotal.amountMinor === lineVat - discountVat + shipVat - shipDiscVat &&
-          quote.netTotal.amountMinor + quote.taxTotal.amountMinor === quote.totalGross.amountMinor
+          quote.netTotal.amountMinor + quote.taxTotal.amountMinor === quote.totalGross.amountMinor;
+        if (!commonValid) return false;
+
+        if (singleTaxRate) {
+          const { netMinor: discountNet, vatMinor: discountVat } = splitIncludedVat(discountTotal, vatRateBps);
+          const { netMinor: shipNet, vatMinor: shipVat } = splitIncludedVat(shippingGross, vatRateBps);
+          const { netMinor: shipDiscNet, vatMinor: shipDiscVat } = splitIncludedVat(shippingDiscount, vatRateBps);
+          return (
+            quote.netTotal.amountMinor === lineNet - discountNet + shipNet - shipDiscNet &&
+            quote.taxTotal.amountMinor === lineVat - discountVat + shipVat - shipDiscVat
+          );
+        }
+
+        if (!allowMixedVatRates) return false;
+        if (quote.discounts.some((discount) => discount.appliesTo === "line")) return false;
+        const lineTaxConsistent = quote.lines.every((line) => {
+          const expected = splitIncludedVat(line.lineSubtotalGross.amountMinor, line.tax.vatRateBps);
+          return (
+            line.tax.grossAmount.amountMinor === line.lineSubtotalGross.amountMinor &&
+            line.tax.netAmount.amountMinor === expected.netMinor
+          );
+        });
+        if (!lineTaxConsistent) return false;
+
+        const mixed = calculateMixedVatQuoteTotals({
+          lines: quote.lines.map((line) => ({
+            lineSubtotalGrossMinor: line.lineSubtotalGross.amountMinor,
+            vatRateBps: line.tax.vatRateBps,
+          })),
+          orderDiscountMinor: discountTotal,
+          shippingGrossMinor: shippingGross,
+          shippingDiscountMinor: shippingDiscount,
+        });
+        return (
+          mixed !== null &&
+          quote.netTotal.amountMinor === mixed.netMinor &&
+          quote.taxTotal.amountMinor === mixed.taxMinor
         );
       },
       {

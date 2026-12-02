@@ -37,6 +37,7 @@ const { createQuoteResponseSchema, quotePricingComponentSchema, quoteCodeRejecti
   currencySchema,
   productSlugSchema: z.string().trim().min(1),
   contextSchema,
+  allowMixedVatRates: true,
 });
 const exclusiveMoneySchema = z.object({ amountMinor: z.number().int().min(0), currency: currencySchema });
 const exclusiveTaxBreakdownSchema = z.object({

@@ -288,6 +288,161 @@ it("preserves the complete BASE money and diagnostic transcript for 63 boundary 
     return { result, diagnostics };
   });
   expect(cases).toHaveLength(63);
+  expect(transcript[62]!.result.issueCodes).toEqual([
+    "item_net_vat_mismatch",
+    "catalog_subtotal_mismatch",
+    "allocated_discount_mismatch",
+    "effective_subtotal_mismatch",
+    "total_positions_mismatch",
+    "tax_total_mismatch",
+  ]);
   expect(createHash("sha256").update(JSON.stringify(transcript)).digest("hex"))
-    .toBe("47c390eec8b87aa154c07730703a379a135a49e91c7d4fa6fbcfab0c774151cf");
+    .toBe("b40e135648fd3e6a47681de3f40e7e5b041c6e685f67352e53a2b092de266785");
+});
+
+describe("deriveOrderMoney mixed-VAT reconciliation", () => {
+  it("reconciles mixed-VAT orders with zero shipping and proportional shipping independently of line order", () => {
+    const lineReduced: OrderMoneyItemRow = {
+      id: "line-8",
+      quantity: 1,
+      unit_price_cents: 1080,
+      total_cents: 1080,
+      discount_allocated_cents: 108,
+      effective_total_cents: 972,
+      effective_net_cents: 900,
+      vat_rate_bps: 800,
+    };
+    const lineStandard: OrderMoneyItemRow = {
+      id: "line-23",
+      quantity: 1,
+      unit_price_cents: 1230,
+      total_cents: 1230,
+      discount_allocated_cents: 123,
+      effective_total_cents: 1107,
+      effective_net_cents: 900,
+      vat_rate_bps: 2300,
+    };
+    const freeShipHeader: OrderMoneyHeaderRow = {
+      id: "order-mixed-free-ship",
+      currency: "XXX",
+      subtotal_cents: 2310,
+      discount_cents: 231,
+      shipping_cents: 0,
+      shipping_discount_cents: 0,
+      tax_cents: 279,
+      total_cents: 2079,
+    };
+    expect(deriveOrderMoney(freeShipHeader, [lineReduced, lineStandard], () => {})).toMatchObject({
+      reconciled: true,
+      issueCodes: [],
+    });
+
+    // Effective shipping 200 -> weights [972 @ 8%, 1107 @ 23%] -> [94 @ 8% (net 87), 106 @ 23% (net 86)] = 173 net.
+    // Total net = 1800 + 173 = 1973, total gross = 2279, tax = 306.
+    const paidShipHeader: OrderMoneyHeaderRow = {
+      id: "order-mixed-paid-ship",
+      currency: "XXX",
+      subtotal_cents: 2310,
+      discount_cents: 231,
+      shipping_cents: 250,
+      shipping_discount_cents: 50,
+      tax_cents: 306,
+      total_cents: 2279,
+    };
+    expect(deriveOrderMoney(paidShipHeader, [lineReduced, lineStandard], () => {})).toMatchObject({
+      reconciled: true,
+      issueCodes: [],
+    });
+    expect(deriveOrderMoney(paidShipHeader, [lineStandard, lineReduced], () => {})).toMatchObject({
+      reconciled: true,
+      issueCodes: [],
+    });
+    expect(
+      deriveOrderMoney({ ...paidShipHeader, tax_cents: 305 }, [lineReduced, lineStandard], () => {}).issueCodes,
+    ).toEqual(["tax_total_mismatch"]);
+  });
+
+  it("uses pre-discount catalog weights on 100%-discounted mixed-VAT orders and never throws on zero-weight or malformed rows", () => {
+    const zeroEffReduced: OrderMoneyItemRow = {
+      id: "line-8",
+      quantity: 1,
+      unit_price_cents: 1000,
+      total_cents: 1000,
+      discount_allocated_cents: 1000,
+      effective_total_cents: 0,
+      effective_net_cents: 0,
+      vat_rate_bps: 800,
+    };
+    const zeroEffStandard: OrderMoneyItemRow = {
+      id: "line-23",
+      quantity: 1,
+      unit_price_cents: 1000,
+      total_cents: 1000,
+      discount_allocated_cents: 1000,
+      effective_total_cents: 0,
+      effective_net_cents: 0,
+      vat_rate_bps: 2300,
+    };
+    const fullDiscountHeader: OrderMoneyHeaderRow = {
+      id: "order-mixed-full-discount",
+      currency: "XXX",
+      subtotal_cents: 2000,
+      discount_cents: 2000,
+      shipping_cents: 200,
+      shipping_discount_cents: 0,
+      tax_cents: 26,
+      total_cents: 200,
+    };
+    expect(deriveOrderMoney(fullDiscountHeader, [zeroEffReduced, zeroEffStandard], () => {})).toMatchObject({
+      reconciled: true,
+      issueCodes: [],
+    });
+
+    // Odd shipping (201) across equal weights ties to ascending vatRateBps: 101 @ 8% (net 94) + 100 @ 23% (net 81) = 175 net, 26 tax.
+    const oddTieHeader: OrderMoneyHeaderRow = {
+      ...fullDiscountHeader,
+      id: "order-mixed-odd-ship-tie",
+      shipping_cents: 201,
+      tax_cents: 26,
+      total_cents: 201,
+    };
+    expect(deriveOrderMoney(oddTieHeader, [zeroEffReduced, zeroEffStandard], () => {})).toMatchObject({
+      reconciled: true,
+      issueCodes: [],
+    });
+    expect(deriveOrderMoney(oddTieHeader, [zeroEffStandard, zeroEffReduced], () => {})).toMatchObject({
+      reconciled: true,
+      issueCodes: [],
+    });
+
+    const zeroCatalogHeader: OrderMoneyHeaderRow = {
+      id: "order-mixed-zero-catalog",
+      currency: "XXX",
+      subtotal_cents: 0,
+      discount_cents: 0,
+      shipping_cents: 200,
+      shipping_discount_cents: 0,
+      tax_cents: 26,
+      total_cents: 200,
+    };
+    const zeroCatalogResult = deriveOrderMoney(
+      zeroCatalogHeader,
+      [
+        { ...zeroEffReduced, unit_price_cents: 0, total_cents: 0, discount_allocated_cents: 0 },
+        { ...zeroEffStandard, unit_price_cents: 0, total_cents: 0, discount_allocated_cents: 0 },
+      ],
+      () => {},
+    );
+    expect(zeroCatalogResult.reconciled).toBe(false);
+    expect(zeroCatalogResult.issueCodes).toEqual(["mixed_vat_rates"]);
+
+    const malformedResult = deriveOrderMoney(
+      { ...fullDiscountHeader, shipping_discount_cents: 300 },
+      [zeroEffReduced, { ...zeroEffStandard, vat_rate_bps: 10_001 }],
+      () => {},
+    );
+    expect(malformedResult.reconciled).toBe(false);
+    expect(malformedResult.issueCodes).toContain("mixed_vat_rates");
+    expect(malformedResult.issueCodes).toContain("item_vat_rate_out_of_range");
+  });
 });

@@ -61,6 +61,6 @@ export function mergeSubscriptionAgreedQuote(input: { request: SizedQuoteRequest
     pricingComponents: lines.flatMap(line => line.pricingComponents ?? []),
     context: changed?.context ?? { mode: "subscription", cadenceDays: input.request.cadenceDays, promoCodes: [] },
     subtotalGross: total, discountTotalGross: money(0), totalGross: total, netTotal: money(sum("netAmount")), taxTotal: money(sum("vatAmount")) };
-  if (!Number.isSafeInteger(total.amountMinor) || lines.some(line => line.unitPriceGross.currency !== input.currency || line.tax.vatRateBps !== lines[0].tax.vatRateBps)) throw new Error("subscription_reprice_sized_agreed_price_unreadable");
+  if (!Number.isSafeInteger(total.amountMinor) || lines.some(line => line.unitPriceGross.currency !== input.currency)) throw new Error("subscription_reprice_sized_agreed_price_unreadable");
   return quote;
 }

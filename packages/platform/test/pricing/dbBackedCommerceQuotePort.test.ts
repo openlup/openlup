@@ -3,8 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import type { CatalogReadPort } from "./catalogFixtures.js";
 import type { CatalogProduct } from "./catalogFixtures.js";
 import { createQuoteResponseSchema } from "./quoteSchemaFixtures.js";
+import { z } from "zod";
 import {
+  createCommerceQuoteSchemas,
   createDbBackedCommerceQuotePort as createQuoteEngine,
+  createDbBackedCommerceQuoteSnapshotVerifier,
+  type CommerceTaxProfile,
   type OneTimeOfferPricing,
   CommercePriceAuthorityError,
   type CommercePriceAuthorityPort,
@@ -302,6 +306,252 @@ describe("db backed commerce quote port", () => {
         },
       }),
     ).toThrowError("Unsupported commerce tax profile");
+  });
+
+  describe("per-line tax profiles and mixed-VAT quotes", () => {
+    const reducedProfile: CommerceTaxProfile = {
+      included: true,
+      country: "QZ",
+      category: "reduced",
+      vatRateBps: 800,
+      legalBasis: "Example reduced VAT rule",
+    };
+    const standardProfile: CommerceTaxProfile = {
+      included: true,
+      country: "QZ",
+      category: "standard",
+      vatRateBps: 2300,
+      legalBasis: "Example standard VAT rule",
+    };
+    const mixedSchemas = createCommerceQuoteSchemas({
+      currencySchema: z.literal("XXX"),
+      productSlugSchema: z.string().min(1),
+      contextSchema: z.object({
+        mode: z.enum(["one_time", "subscription"]),
+        cadenceDays: z.number().int().positive().nullable().optional(),
+        promoCodes: z.array(z.string()),
+      }),
+      allowMixedVatRates: true,
+    });
+    const strictSchemas = createCommerceQuoteSchemas({
+      currencySchema: z.literal("XXX"),
+      productSlugSchema: z.string().min(1),
+      contextSchema: z.object({
+        mode: z.enum(["one_time", "subscription"]),
+        cadenceDays: z.number().int().positive().nullable().optional(),
+        promoCodes: z.array(z.string()),
+      }),
+    });
+
+    function buildMultiRatePort(options?: {
+      prices?: Record<string, number>;
+      shippingFlatMinor?: number;
+      discounts?: { promotionId: string; appliesTo: "order_total" | "line" | "shipping"; amountOffMinor: number; reasonCode: string }[];
+      resolveLineTaxProfile?: (item: { skuCode: string }) => CommerceTaxProfile;
+    }) {
+      const prices = options?.prices ?? {
+        "variant-reduced:one_time": 1080,
+        "variant-standard:one_time": 1230,
+      };
+      const items = [
+        {
+          skuCode: "SKU-REDUCED",
+          productSlug: "item-reduced",
+          variantId: "variant-reduced",
+          sellability: { oneTime: true, subscription: true },
+        },
+        {
+          skuCode: "SKU-STANDARD",
+          productSlug: "item-standard",
+          variantId: "variant-standard",
+          sellability: { oneTime: true, subscription: true },
+        },
+      ];
+      return createQuoteEngine({
+        quoteCatalogReadPort: { listQuoteCatalogItems: async () => items },
+        isStrictD1Quote: false,
+        pricingResolverPort: createPricingResolver(
+          Object.fromEntries(
+            Object.entries(prices).map(([key, unitPriceMinor]) => [
+              key,
+              price({ mode: "one_time", unitPriceMinor, priceEntryId: `price-${key}` }),
+            ]),
+          ),
+        ),
+        taxProfile: reducedProfile,
+        supportedTaxProfiles: [reducedProfile, standardProfile],
+        resolveLineTaxProfile: options?.resolveLineTaxProfile ?? ((item) =>
+          item.skuCode === "SKU-STANDARD" ? standardProfile : reducedProfile
+        ),
+        regionCode: "QZ",
+        currency: "XXX",
+        now: () => "2029-06-05T10:00:00.000Z",
+        ...(options?.shippingFlatMinor !== undefined ? { shippingFlatMinor: async () => options.shippingFlatMinor! } : {}),
+        hasPromotionCodePort: false,
+        lineContext: () => ({}),
+        quoteContext: (request) => () => ({
+          mode: request.mode,
+          cadenceDays: request.cadenceDays ?? null,
+          promoCodes: request.promoCodes,
+        }),
+        resolveAutomaticQuotePromotions: async () => ({
+          discounts: options?.discounts ?? [],
+          codeRejections: [],
+        }),
+        applyPromotionCodesV2: async ({ discounts, codeRejections }) => ({
+          discounts,
+          codeRejections,
+          codeRejectionDetails: [],
+        }),
+      });
+    }
+
+    it("uses the resolved single rate when a uniform basket differs from the store default taxProfile", async () => {
+      const port = buildMultiRatePort({
+        prices: { "variant-standard:one_time": 1230 },
+        shippingFlatMinor: 246,
+        discounts: [{ promotionId: "p1", appliesTo: "order_total", amountOffMinor: 123, reasonCode: "order_promo" }],
+      });
+      const response = await port.createQuote({
+        mode: "one_time",
+        lines: [{ sku: "SKU-STANDARD", quantity: 1 }],
+        promoCodes: [],
+      });
+
+      expect(strictSchemas.createQuoteResponseSchema.parse(response)).toEqual(response);
+      expect(mixedSchemas.createQuoteResponseSchema.parse(response)).toEqual(response);
+      expect(response.quote.totalGross.amountMinor).toBe(1353);
+      expect(response.quote.netTotal.amountMinor).toBe(1100);
+      expect(response.quote.taxTotal.amountMinor).toBe(253);
+    });
+
+    it("quotes mixed-VAT baskets with deterministic discount allocation, proportional shipping split, and verifier parity", async () => {
+      const port = buildMultiRatePort({
+        prices: {
+          "variant-reduced:one_time": 105,
+          "variant-standard:one_time": 105,
+        },
+        shippingFlatMinor: 100,
+        discounts: [
+          { promotionId: "order-tie", appliesTo: "order_total", amountOffMinor: 1, reasonCode: "order_promo" },
+          { promotionId: "ship-off", appliesTo: "shipping", amountOffMinor: 20, reasonCode: "ship_promo" },
+        ],
+      });
+      const response = await port.createQuote({
+        mode: "one_time",
+        lines: [
+          { sku: "SKU-REDUCED", quantity: 1 },
+          { sku: "SKU-STANDARD", quantity: 1 },
+        ],
+        promoCodes: [],
+      });
+
+      expect(strictSchemas.createQuoteResponseSchema.safeParse(response).success).toBe(false);
+      expect(mixedSchemas.createQuoteResponseSchema.parse(response)).toEqual(response);
+      // Order discount tie-break gives -1 to line 0 (8%): eff [104, 105] -> nets [96, 85] = 181.
+      // Effective shipping 80 splits by weights [104, 105] -> [40 @ 8% (net 37), 40 @ 23% (net 33)] = 70.
+      expect(response.quote.totalGross.amountMinor).toBe(289);
+      expect(response.quote.netTotal.amountMinor).toBe(251);
+      expect(response.quote.taxTotal.amountMinor).toBe(38);
+
+      const verifier = createDbBackedCommerceQuoteSnapshotVerifier(
+        port,
+        (snapshot) => ({
+          mode: snapshot.quote.context?.mode ?? "one_time",
+          lines: snapshot.quote.lines.map((line) => ({ sku: line.sku, quantity: line.quantity })),
+          promoCodes: snapshot.quote.context?.promoCodes ?? [],
+        }),
+        mixedSchemas.createQuoteResponseSchema,
+      );
+      await expect(verifier.verifyQuoteSnapshot(response)).resolves.toEqual(response);
+    });
+
+    it("falls back to pre-discount catalog weights when a 100% merchandise discount pairs with paid shipping", async () => {
+      const port = buildMultiRatePort({
+        prices: {
+          "variant-reduced:one_time": 1000,
+          "variant-standard:one_time": 1000,
+        },
+        shippingFlatMinor: 200,
+        discounts: [{ promotionId: "all-off", appliesTo: "order_total", amountOffMinor: 2000, reasonCode: "full_discount" }],
+      });
+      const response = await port.createQuote({
+        mode: "one_time",
+        lines: [
+          { sku: "SKU-REDUCED", quantity: 1 },
+          { sku: "SKU-STANDARD", quantity: 1 },
+        ],
+        promoCodes: [],
+      });
+
+      expect(mixedSchemas.createQuoteResponseSchema.parse(response)).toEqual(response);
+      // Equal pre-discount weights split shipping 200 -> 100 @ 8% (net 93) + 100 @ 23% (net 81) = 174.
+      expect(response.quote.totalGross.amountMinor).toBe(200);
+      expect(response.quote.netTotal.amountMinor).toBe(174);
+      expect(response.quote.taxTotal.amountMinor).toBe(26);
+    });
+
+    it("refuses zero-catalog mixed-VAT paid shipping, untargeted line discounts, and undeclared or null per-line profiles", async () => {
+      const zeroCatalogPort = buildMultiRatePort({
+        prices: {
+          "variant-reduced:one_time": 0,
+          "variant-standard:one_time": 0,
+        },
+        shippingFlatMinor: 200,
+      });
+      await expect(
+        zeroCatalogPort.createQuote({
+          mode: "one_time",
+          lines: [
+            { sku: "SKU-REDUCED", quantity: 1 },
+            { sku: "SKU-STANDARD", quantity: 1 },
+          ],
+          promoCodes: [],
+        }),
+      ).rejects.toMatchObject({
+        code: "PRICING_INVARIANT_VIOLATION",
+        details: { reason: "mixed_vat_shipping_basis_empty" },
+      });
+
+      const lineDiscountPort = buildMultiRatePort({
+        discounts: [{ promotionId: "bad-line", appliesTo: "line", amountOffMinor: 100, reasonCode: "line_promo" }],
+      });
+      await expect(
+        lineDiscountPort.createQuote({
+          mode: "one_time",
+          lines: [
+            { sku: "SKU-REDUCED", quantity: 1 },
+            { sku: "SKU-STANDARD", quantity: 1 },
+          ],
+          promoCodes: [],
+        }),
+      ).rejects.toMatchObject({
+        code: "PRICING_INVARIANT_VIOLATION",
+        details: { reason: "mixed_vat_line_discount_unsupported" },
+      });
+
+      const undeclaredPort = buildMultiRatePort({
+        resolveLineTaxProfile: () => ({ ...standardProfile, vatRateBps: 500 }),
+      });
+      await expect(
+        undeclaredPort.createQuote({
+          mode: "one_time",
+          lines: [{ sku: "SKU-REDUCED", quantity: 1 }],
+          promoCodes: [],
+        }),
+      ).rejects.toMatchObject({ code: "UNSUPPORTED_TAX_PROFILE" });
+
+      const nullProfilePort = buildMultiRatePort({
+        resolveLineTaxProfile: () => undefined as unknown as CommerceTaxProfile,
+      });
+      await expect(
+        nullProfilePort.createQuote({
+          mode: "one_time",
+          lines: [{ sku: "SKU-REDUCED", quantity: 1 }],
+          promoCodes: [],
+        }),
+      ).rejects.toMatchObject({ code: "UNSUPPORTED_TAX_PROFILE" });
+    });
   });
 
   it("rejects unknown opaque SKUs and missing DB prices", async () => {
