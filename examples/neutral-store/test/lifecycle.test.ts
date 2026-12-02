@@ -4,7 +4,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -1352,9 +1352,8 @@ test('up_json_installed_starter_recipe', { skip: !recipeApp, timeout: 600_000 },
   }
 });
 
-/** An application copy under .context, with `docker` and `npx` stubs that record every call and fail. */
-function proofApplication(prefix: string) {
-  const scratch = join(root, '.context');
+/** An application copy with `docker` and `npx` stubs that record every call and fail. */
+function proofApplication(prefix: string, timeout = 30_000, scratch = join(root, '.context')) {
   mkdirSync(scratch, { recursive: true });
   const app = mkdtempSync(join(scratch, prefix));
   for (const path of ['lifecycle', 'lifecycle.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs', 'host', 'shared', 'owned', 'installation', 'browser/storefront-proof-kit.ts'])
@@ -1363,10 +1362,57 @@ function proofApplication(prefix: string) {
   for (const tool of ['docker', 'npx']) writeFileSync(join(app, tool), `#!/bin/sh\nprintf "${tool}\\n" >> io\nexit 70\n`, { mode: 0o755 });
   writeFileSync(join(app, 'io'), '');
   const env = { ...processEnv, PATH: [app, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
-  const invoke = (...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', ...args], { cwd: app, env, encoding: 'utf8', timeout: 30_000 });
+  const invoke = (...args: string[]) => spawnSync(process.execPath, ['lifecycle.mjs', ...args], { cwd: app, env, encoding: 'utf8', timeout });
   return { app, invoke, io: () => readFileSync(join(app, 'io'), 'utf8') };
 }
 const fourParts = /^([a-z][a-z_]+)\nPath: .+\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+\n$/u;
+
+test('the starter host source does not read process environment variables', () => {
+  const environmentRead = /\b(?:process\s*\.\s*env\b|env\s*(?:\.|\[))/u;
+  for (const source of ['process . env.EXAMPLE', "process . env['EXAMPLE']", 'env.EXAMPLE', "env['EXAMPLE']"])
+    assert.match(source, environmentRead);
+  assert.doesNotMatch(readFileSync(join(root, 'host/server.ts'), 'utf8'), environmentRead);
+});
+
+test('the starter host checks the static root and reads a private database URL file', () => {
+  const { app } = proofApplication('proof-host-');
+  const start = (...args: string[]) => spawnSync(process.execPath, ['host/server.ts', ...args], {
+    cwd: app, env: {}, encoding: 'utf8', timeout: 20_000,
+  });
+  try {
+    mkdirSync(join(app, 'client-build'));
+    mkdirSync(join(app, 'client-build/index.html'));
+    for (const [args, code] of [
+      [['--static-root', 'missing'], 'starter_static_root_invalid'],
+      [['--static-root', 'client-build'], 'starter_static_root_invalid'],
+      [['--database-url-file', 'missing'], 'starter_database_url_file_unreadable'],
+      [['--database-url-file', 'client-build'], 'starter_database_url_file_unreadable'],
+    ] as const) {
+      const result = start(...args);
+      assert.ifError(result.error);
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, new RegExp(`Error: ${code}\\nObserved: .+\\nCause: .+\\nFix: .+\\nRecheck: .+\\n`, 'u'));
+    }
+
+    rmSync(join(app, 'client-build/index.html'), { recursive: true });
+    writeFileSync(join(app, 'client-build/index.html'), '<title>Proof client</title>');
+    writeFileSync(join(app, 'client-build/runtime-url'), '');
+    const exposed = start('--static-root', 'client-build', '--database-url-file', 'client-build/runtime-url');
+    assert.equal(exposed.status, 1, exposed.stderr);
+    assert.match(exposed.stderr, /Error: starter_database_url_file_exposed/u);
+    writeFileSync(join(app, 'runtime-url'), '  postgresql://starter_runtime@database/proof\n', { mode: 0o600 });
+    writeFileSync(join(app, 'host/native-composition.ts'), `
+      import assert from 'node:assert/strict';
+      export function composeNativeBindings(connectionString) {
+        assert.equal(connectionString, 'postgresql://starter_runtime@database/proof');
+        process.exit(0);
+      }
+    `);
+    const accepted = start('--static-root', './client-build', '--database-url-file', 'runtime-url');
+    assert.ifError(accepted.error);
+    assert.equal(accepted.status, 0, accepted.stderr);
+  } finally { rmSync(app, { recursive: true, force: true }); }
+});
 
 test('proof postgres T5 rows 1 and 9: refusals of the proof file, the scenario or the platform come before any Docker call', {
   skip: extractionSharesDependencies && 'The packed starter suite runs the subprocess witness.',
@@ -1385,12 +1431,16 @@ test('proof postgres T5 rows 1 and 9: refusals of the proof file, the scenario o
     const extra = invoke('proof', 'postgres', '--width', '1280');
     assert.equal(extra.status, 2);
     assert.equal(fourParts.exec(extra.stderr)?.[1], 'starter_argument_unknown');
-    assert.match(extra.stderr, /Observed: proof postgres received "--width 1280", which it does not accept\.\nCause: .+\nFix: Use `\.\/lifecycle proof postgres \[--scenario <id>\]`\.\nRecheck: Run `npm run proof:postgres` again\.\n$/u);
+    assert.match(extra.stderr, /Fix: Use \.\/lifecycle proof postgres \[--scenario <id>\] \[--database-url <url>\] \[--static-root <directory>\]\./u);
+    const invalidUrl = invoke('proof', 'postgres', '--database-url', 'not-a-database-url');
+    assert.equal(invalidUrl.status, 2);
+    assert.equal(fourParts.exec(invalidUrl.stderr)?.[1], 'starter_proof_database_url_invalid');
+    assert.doesNotMatch(invalidUrl.stderr, /not-a-database-url/u);
     assert.equal(io(), '');
     // A platform whose page handle has no clearClientState: the runner cannot isolate the two buyers.
     // Every subpath forwards to the installed platform, except a createPageHandle without the member.
     const shim = join(app, 'node_modules/@openlup/platform');
-    const installed = join(root, 'node_modules/@openlup/platform');
+    const installed = dirname(findPackageJSON('@openlup/platform', import.meta.url)!);
     mkdirSync(shim, { recursive: true });
     const exportsMap = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8')).exports as Record<string, string | { import?: string; default?: string }>;
     const forwarded: Record<string, string> = {};
@@ -1410,6 +1460,135 @@ test('proof postgres T5 rows 1 and 9: refusals of the proof file, the scenario o
     assert.equal(io(), '');
   } finally { rmSync(app, { recursive: true, force: true }); }
 });
+
+test('a supplied database is marked, installed and served without starting a container or rebuilding the client',
+  { timeout: 240_000 }, async context => {
+    const image = readFileSync(join(root, 'compose.yaml'), 'utf8').match(/^\s*image: (postgres:16@sha256:[a-f0-9]{64})$/mu)?.[1];
+    assert.ok(image, 'the starter must pin its PostgreSQL image');
+    if (spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore' }).status !== 0) {
+      context.skip('The test fixture needs the starter\'s pinned PostgreSQL image locally.');
+      return;
+    }
+    const { default: pg } = await import('pg');
+    const { demonstrationMarker, demonstrationMarkerQuery } = await import('../host/demonstration-marker.ts');
+    const { app, invoke, io } = proofApplication('proof-external-', 180_000, realpathSync(tmpdir()));
+    const name = `starter-proof-test-${randomUUID()}`;
+    const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 30_000 }).trim();
+    const logs = () => spawnSync('docker', ['logs', name], { encoding: 'utf8' }).stderr;
+    const fixturePassword = 'temporary-fixture-password';
+    const database = 'proof database';
+    let owner: InstanceType<typeof pg.Pool> | undefined;
+    try {
+      const modules = join(dirname(findPackageJSON('pg', import.meta.url)!), '..');
+      symlinkSync(modules, join(app, 'node_modules'), 'dir');
+      docker('run', '--pull', 'never', '--detach', '--name', name, '--tmpfs', '/var/lib/postgresql/data:rw',
+        '--label', 'dev.disposable=1', '--env', `POSTGRES_PASSWORD=${fixturePassword}`, '--env', `POSTGRES_DB=${database}`,
+        '--publish', '127.0.0.1::5432', image, '-c', 'log_statement=all');
+      const url = `postgresql://postgres:${fixturePassword}@${docker('port', name, '5432/tcp')}/${encodeURIComponent(database)}`;
+      owner = new pg.Pool({ connectionString: url, connectionTimeoutMillis: 1000 });
+      let ready = false;
+      for (let attempt = 0; attempt < 100 && !ready; attempt++) {
+        ready = await owner.query('SELECT 1').then(() => true, () => false);
+        if (!ready) await delay(100);
+      }
+      assert.ok(ready, 'test database did not start');
+      const start = logs().length;
+      const unmarked = invoke('proof', 'postgres', '--database-url', url);
+      assert.equal(unmarked.status, 2, unmarked.stderr);
+      assert.equal(fourParts.exec(unmarked.stderr)?.[1], 'starter_proof_database_marker_required');
+      assert.deepEqual(logs().slice(start).match(/statement: .+/gu), [`statement: ${demonstrationMarkerQuery.split('\n')[0]}`]);
+      assert.equal(io(), '');
+      const missingBuild = invoke('proof', 'postgres', '--database-url', url, '--static-root', 'missing');
+      assert.equal(missingBuild.status, 2, missingBuild.stderr);
+      assert.equal(fourParts.exec(missingBuild.stderr)?.[1], 'starter_storefront_build_identity_unavailable');
+      assert.equal(io(), '');
+
+      await owner.query('CREATE TABLE public.occupied (id int)');
+      const occupied = invoke('mark-disposable', '--database-url', url);
+      assert.equal(occupied.status, 2, occupied.stderr);
+      assert.equal(fourParts.exec(occupied.stderr)?.[1], 'starter_proof_database_occupied');
+      assert.equal((await owner.query(demonstrationMarkerQuery)).rows[0].marker, null);
+      await owner.query('DROP TABLE public.occupied');
+      const marked = invoke('mark-disposable', '--database-url', url);
+      assert.equal(marked.status, 0, marked.stderr);
+      assert.equal((await owner.query(demonstrationMarkerQuery)).rows[0].marker, demonstrationMarker);
+      await owner.query('CREATE TABLE public.occupied (id int)');
+      const markedButOccupied = invoke('proof', 'postgres', '--database-url', url);
+      assert.equal(markedButOccupied.status, 2, markedButOccupied.stderr);
+      assert.equal(fourParts.exec(markedButOccupied.stderr)?.[1], 'starter_proof_database_occupied');
+      assert.equal(io(), '');
+      await owner.query('DROP TABLE public.occupied');
+
+      for (const path of ['client', 'public', 'index.html', 'browser', 'playwright.database.config.ts'])
+        cpSync(join(root, path), join(app, path), { recursive: true });
+      writeFileSync(join(app, 'vite.config.mjs'), 'export default {};\n');
+      const vite = join(dirname(findPackageJSON('vite', import.meta.url)!), 'bin/vite.js');
+      const playwright = join(dirname(findPackageJSON('@playwright/test', import.meta.url)!), 'cli.js');
+      const build = spawnSync(process.execPath, [vite, 'build', '--outDir', 'prebuilt'], { cwd: app, encoding: 'utf8', timeout: 30_000 });
+      assert.equal(build.status, 0, build.stderr);
+      const host = join(app, 'host/server.ts');
+      writeFileSync(host, `
+        import { strict as witness } from 'node:assert';
+        import { readFileSync as readFixture, statSync } from 'node:fs';
+        import { dirname } from 'node:path';
+        import { env as hostEnvironment } from 'node:process';
+        const args = process.argv.slice(2);
+        const urlFile = args[args.indexOf('--database-url-file') + 1];
+        witness.ok(args.includes('--database-url-file') && urlFile);
+        witness.equal(dirname(urlFile), process.cwd());
+        witness.equal(statSync(urlFile).mode & 0o777, 0o600);
+        const password = new URL(readFixture(urlFile, 'utf8').trim()).password;
+        witness.ok(password.length > 0);
+        witness.equal(args.includes('--database-url'), false);
+        witness.equal([...args, ...Object.values(hostEnvironment)].some(value => value?.includes(password)), false);
+      ` + readFileSync(host, 'utf8'));
+      writeFileSync(join(app, 'check-host.mjs'), `
+        import assert from 'node:assert/strict';
+        import { readFileSync, appendFileSync, statSync } from 'node:fs';
+        import { dirname } from 'node:path';
+        import { env } from 'node:process';
+        const [{ state, ownerUrlFile }] = JSON.parse(readFileSync('.context/care-browser/fixtures.json', 'utf8'));
+        assert.equal(dirname(ownerUrlFile), state);
+        assert.equal(statSync(state).mode & 0o777, 0o700);
+        assert.equal(statSync(ownerUrlFile).mode & 0o777, 0o600);
+        const password = new URL(readFileSync(ownerUrlFile, 'utf8').trim()).password;
+        assert.ok(password === ${JSON.stringify(fixturePassword)}, 'the file holds the owner password');
+        assert.equal(Object.values(env).some(value => value?.includes(password)), false);
+        assert.equal(Object.hasOwn(env, 'OPENLUP_STOREFRONT_PROOF_OWNER_URL'), false);
+        const hosts = JSON.parse(readFileSync('.context/database-ui-hosts.json', 'utf8'));
+        assert.equal(hosts.length, 1);
+        const page = await fetch(hosts[0].baseURL);
+        assert.equal(page.status, 200);
+        assert.equal(await page.text(), readFileSync('prebuilt/index.html', 'utf8'));
+        appendFileSync('io', 'host\\n');
+      `);
+      writeFileSync(join(app, 'npx'), `#!/bin/sh\nshift 2\nprintf '%s\\n' "$1" >> io\n[ "$1" = playwright ] || exit 70\nshift\n"${process.execPath}" check-host.mjs || exit 71\nexec "${process.execPath}" "${playwright}" "$@"\n`);
+      const proved = invoke('proof', 'postgres', '--database-url', url, '--static-root', 'prebuilt', '--scenario', 'decline_retry');
+      assert.ifError(proved.error);
+      assert.match(proved.stdout, /storefront proof phase build: 0 ms\nstorefront proof phase install: \d+ ms\nstorefront proof phase migrate: \d+ ms\nstorefront proof phase seed: \d+ ms\nstorefront proof phase run: \d+ ms\n/u);
+      assert.match(proved.stdout, /client root supplied; client digest sha256:/u);
+      assert.doesNotMatch(proved.stdout + proved.stderr, new RegExp(fixturePassword, 'u'));
+      const fixtures = readFileSync(join(app, '.context/care-browser/fixtures.json'), 'utf8');
+      assert.doesNotMatch(fixtures, /postgres(?:ql)?:\/\//u);
+      assert.deepEqual(readdirSync(join(app, '.context/care-browser')), ['fixtures.json']);
+      assert.equal(io(), 'playwright\nhost\n');
+      assert.equal(existsSync(join(app, 'dist')), false);
+      assert.equal((await owner.query(demonstrationMarkerQuery)).rows[0].marker, demonstrationMarker);
+      await context.test('Chromium writes a passing verdict', browser => {
+        if (proved.status === 1 && /browserType\.launch: Executable doesn't exist|MachPortRendezvousServer\.\d+: Permission denied/u.test(proved.stdout)) {
+          assert.match(proved.stdout, /starter_storefront_verdict_missing/u);
+          browser.skip('Chromium cannot launch in this test environment.');
+          return;
+        }
+        assert.equal(proved.status, 0, proved.stdout + proved.stderr);
+        assert.match(proved.stdout, /1 passed, 0 safety_only, 0 not_run \(declared\), 0 other/u);
+      });
+    } finally {
+      await owner?.end();
+      spawnSync('docker', ['rm', '--force', '--volumes', name], { stdio: 'ignore' });
+      rmSync(app, { recursive: true, force: true });
+    }
+  });
 
 test('T7 row 11: ./lifecycle browser with selection flags never reads the proof file', {
   skip: extractionSharesDependencies && 'The packed starter suite runs the subprocess witness.',
