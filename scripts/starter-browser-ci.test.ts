@@ -54,7 +54,8 @@ describe('installed starter browser CI', () => {
       const groups = browserJourneyGroups.map(selection => {
         const pattern = (flag: string) => {
           const index = selection.indexOf(flag);
-          return index < 0 ? null : new RegExp(selection[index + 1]!);
+          // Playwright matches --grep and --grep-invert case-insensitively.
+          return index < 0 ? null : new RegExp(selection[index + 1]!, 'i');
         };
         return { include: pattern('--grep'), exclude: pattern('--grep-invert') };
       });

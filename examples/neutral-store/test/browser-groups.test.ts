@@ -13,7 +13,8 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 function matches(selection: string[], title: string) {
   const pattern = (flag: string) => {
     const index = selection.indexOf(flag);
-    return index < 0 ? null : new RegExp(selection[index + 1]!);
+    // Playwright matches --grep and --grep-invert case-insensitively.
+  return index < 0 ? null : new RegExp(selection[index + 1]!, 'i');
   };
   return (pattern('--grep')?.test(title) ?? true) && !(pattern('--grep-invert')?.test(title) ?? false);
 }
@@ -64,6 +65,7 @@ test('T7 rows 1-4 and 9: the storefront proof is group 6, and the remainder is g
 test('only the catalogue spec path selects the catalogue group', () => {
   assert.equal(catalogueProductsGroupIndex, 9);
   assert.deepEqual(groupsOf('coffee browser/catalogue-products.spec.ts catalogue journey'), [catalogueProductsGroupIndex]);
+  assert.deepEqual(groupsOf('COFFEE BROWSER/CATALOGUE-PRODUCTS.SPEC.TS CATALOGUE JOURNEY'), [catalogueProductsGroupIndex]);
   assert.deepEqual(groupsOf('coffee browser/journey.spec.ts mentions browser/catalogue-products.spec.ts in its title'), [remainderGroupIndex]);
 });
 
