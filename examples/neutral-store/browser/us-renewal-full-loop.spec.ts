@@ -1017,13 +1017,14 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     const renewalWebhookTaxLifecycle = createUsTaxLifecycleBridge({ config: usConfig, ratesBps: { NY: 888, CA: 725 } });
     const renewalWebhookPort = await loopbackPort();
     const renewalWebhookBaseUrl = `http://127.0.0.1:${renewalWebhookPort}`;
-    const renewalWebhookBindings = await composeNativeBindings(runtimeUrl, createOriginPolicy(usConfig, renewalWebhookPort), usConfig, keyring, pubPass, {
+    const renewalWebhookConfig = { ...usConfig, publicOrigin: renewalWebhookBaseUrl };
+    const renewalWebhookBindings = await composeNativeBindings(runtimeUrl, createOriginPolicy(renewalWebhookConfig, renewalWebhookPort), renewalWebhookConfig, keyring, pubPass, {
       taxLifecycle: renewalWebhookTaxLifecycle,
       paymentAdapter,
       paymentRailMode: 'test',
       captureDirectory: captureDir,
     });
-    const renewalWebhookServer = createApplication(renewalWebhookBindings, usConfig, renewalWebhookPort);
+    const renewalWebhookServer = createApplication(renewalWebhookBindings, renewalWebhookConfig, renewalWebhookPort);
     renewalWebhookServer.listen(renewalWebhookPort, '127.0.0.1');
     await once(renewalWebhookServer, 'listening');
     try {

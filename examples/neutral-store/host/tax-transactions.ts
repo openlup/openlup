@@ -170,6 +170,24 @@ function parsePersistedTaxPostingSnapshot(raw: unknown): PersistedTaxPostingSnap
   };
 }
 
+function matchesOrderPostingSnapshot(order: OrderTaxRow, persisted: PersistedTaxPostingSnapshot | null): persisted is PersistedTaxPostingSnapshot {
+  if (!persisted) return false;
+  const orderTotalMinor = Number(order.total_amount_minor);
+  if (persisted.currency !== order.currency_code || persisted.payableMinor !== orderTotalMinor) return false;
+  const cycleSnapshot = isRecord(order.metadata) && isRecord(order.metadata.cycleSnapshot) ? order.metadata.cycleSnapshot : null;
+  const pricingSnapshot = cycleSnapshot && isRecord(cycleSnapshot.pricingSnapshot) ? cycleSnapshot.pricingSnapshot : null;
+  const cycleDigest = typeof pricingSnapshot?.taxEvidenceDigest === 'string' && pricingSnapshot.taxEvidenceDigest.length > 0
+    ? pricingSnapshot.taxEvidenceDigest
+    : null;
+  if (cycleDigest && persisted.evidenceDigest !== cycleDigest) return false;
+  const quoteSnapshot = isRecord(order.metadata) && isRecord(order.metadata.quoteSnapshot) ? order.metadata.quoteSnapshot : null;
+  const quote = quoteSnapshot && isRecord(quoteSnapshot.quote) ? quoteSnapshot.quote : null;
+  const quoteContext = quote && isRecord(quote.context) ? quote.context : null;
+  const quoteCalcId = typeof quoteContext?.taxCalculationId === 'string' ? quoteContext.taxCalculationId : null;
+  if (quoteCalcId && order.tax_calculation_id && quoteCalcId !== order.tax_calculation_id) return false;
+  return true;
+}
+
 export function readPersistedTaxPostingSnapshot(order: OrderTaxRow): PersistedTaxPostingSnapshot | null {
   const quoteSnapshot = isRecord(order.metadata) && isRecord(order.metadata.quoteSnapshot) ? order.metadata.quoteSnapshot : null;
   const quote = quoteSnapshot && isRecord(quoteSnapshot.quote) ? quoteSnapshot.quote : null;
@@ -304,7 +322,7 @@ export function createTaxTransactionWebhookProcessor(deps: {
       let postingSnapshot = taxLifecycle.getPostingSnapshot(order.tax_calculation_id, evidenceDigest);
       if (!postingSnapshot) {
         const persisted = readPersistedTaxPostingSnapshot(order);
-        if (persisted && (!evidenceDigest || persisted.evidenceDigest === evidenceDigest)) {
+        if (matchesOrderPostingSnapshot(order, persisted)) {
           taxLifecycle.hydratePostingSnapshot(order.tax_calculation_id, persisted);
           postingSnapshot = persisted;
         }
@@ -409,12 +427,12 @@ export function createTaxTransactionWebhookProcessor(deps: {
       let original = taxLifecycle.getCommitted(order.id);
       if (!original || original.id !== existing.providerTransactionRef) {
         const evidenceDigest = readTaxEvidenceDigest(order);
-        const persisted = taxLifecycle.getPostingSnapshot(order.tax_calculation_id, evidenceDigest)
-          ?? readPersistedTaxPostingSnapshot(order);
-        if (persisted && (!evidenceDigest || persisted.evidenceDigest === evidenceDigest)) {
+        const cached = taxLifecycle.getPostingSnapshot(order.tax_calculation_id, evidenceDigest);
+        const persisted = cached ?? readPersistedTaxPostingSnapshot(order);
+        if (cached || matchesOrderPostingSnapshot(order, persisted)) {
           original = buildCommittedOriginal({
             providerTransactionRef: existing.providerTransactionRef,
-            snapshot: persisted,
+            snapshot: persisted!,
             marketPack: taxLifecycle.marketPack,
           });
           taxLifecycle.hydrateCommittedOriginal(order.id, original);

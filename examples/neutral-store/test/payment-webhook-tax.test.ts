@@ -620,6 +620,7 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
   const checkoutOrderId = randomUUID();
   const renewalOrderId = randomUUID();
   const taxCalcUuid = randomUUID();
+  const storeSealDigest = 'a'.repeat(64);
   const txRows = new Map<string, TaxTransactionRecord>();
 
   const mockDb = {
@@ -669,7 +670,8 @@ test('tax transaction commit and full-refund reversal succeed across brand-new e
                   quote: {
                     context: {
                       mode: 'one_time',
-                      taxEvidenceDigest: quoted.evidenceDigest,
+                      taxCalculationId: taxCalcUuid,
+                      taxEvidenceDigest: storeSealDigest,
                       taxPostingSnapshot: postingSnapshot,
                     },
                   },

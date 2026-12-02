@@ -378,10 +378,10 @@ export function createPostgresAcquisitionCheckoutPersistence(pool: NativeAcquisi
     identity?: { clientId?: string | null },
   ): Promise<NativeCheckoutExclusiveDraftResponse>;
 } {
-  async function runInTransaction<T>(
+  const runInTransaction = async <T>(
     idempotencyKey: string,
     execute: (persistence: ReturnType<typeof nativeCheckoutPersistence>) => Promise<T>,
-  ): Promise<T> {
+  ): Promise<T> => {
       const db = await pool.connect();
       let discard = false;
       try {
