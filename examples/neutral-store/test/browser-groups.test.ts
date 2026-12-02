@@ -3,8 +3,6 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { browserGroupConfigurations, browserGroupNeedsCatalogueTemplate, browserJourneyGroups, catalogueProductsGroupIndex, journeySelections, remainderGroupIndex, storefrontProofGroupIndex, storefrontProofPlaywrightArguments } from '../browser-groups.mjs';
@@ -49,7 +47,6 @@ test('one additional specific pattern partitions a nested journey without duplic
 test('T7 rows 1-4 and 9: the storefront proof is group 6, and the remainder is group 10', () => {
   assert.equal(storefrontProofGroupIndex, 6);
   assert.equal(remainderGroupIndex, 10);
-  assert.deepEqual(groupsOf('coffee browser/journey.spec.ts mentions browser/catalogue-products.spec.ts in its title'), [remainderGroupIndex]);
   // Playwright greps the project, the file path relative to testDir and the titles.
   for (const title of ['storefront proof lost_response_reload at 1280', 'supplements browser/storefront-runner.spec.ts storefront proof decline_retry at 390']) {
     assert.deepEqual(groupsOf(title), [6], title);
@@ -64,42 +61,10 @@ test('T7 rows 1-4 and 9: the storefront proof is group 6, and the remainder is g
   for (const [title, index] of pinned) assert.deepEqual(groupsOf(title), [index], title);
 });
 
-type ListedSuite = {
-  title: string;
-  suites?: ListedSuite[];
-  specs: { title: string; tags: string[]; tests: { projectName: string }[] }[];
-};
-
-function listedTitles(suite: ListedSuite, parents: string[] = []): string[] {
-  const path = [...parents, suite.title];
-  return [
-    ...suite.specs.flatMap(spec => spec.tests.map(({ projectName }) =>
-      [projectName, ...path, spec.title, ...spec.tags.map(tag => `@${tag}`)].filter(Boolean).join(' '))),
-    ...(suite.suites ?? []).flatMap(child => listedTitles(child, path)),
-  ];
-}
-
-test('the installed Playwright config lists each journey in exactly one group, including the dedicated catalogue specs', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'browser-journey-list-'));
-  try {
-    mkdirSync(join(directory, '.context'));
-    const hosts = Object.keys(configurations).map((id, index) => ({ id, baseURL: `http://127.0.0.1:${4401 + index}` }));
-    writeFileSync(join(directory, '.context/database-ui-hosts.json'), JSON.stringify(hosts));
-    const cli = createRequire(import.meta.url).resolve('@playwright/test/cli');
-    const result = spawnSync(process.execPath, [cli, 'test', '--config', join(root, 'playwright.database.config.ts'), '--list', '--reporter=json'],
-      { cwd: directory, encoding: 'utf8', timeout: 20_000 });
-    assert.equal(result.status, 0, result.stderr || result.stdout || String(result.error));
-    const { suites }: { suites: (ListedSuite & { file: string })[] } = JSON.parse(result.stdout);
-    assert.equal(catalogueProductsGroupIndex, 9);
-    assert.ok(suites.some(suite => suite.file === 'browser/catalogue-products.spec.ts'));
-    for (const suite of suites) {
-      for (const title of listedTitles(suite)) {
-        const groups = groupsOf(title);
-        assert.equal(groups.length, 1, title);
-        assert.equal(groups[0] === catalogueProductsGroupIndex, suite.file === 'browser/catalogue-products.spec.ts', title);
-      }
-    }
-  } finally { rmSync(directory, { recursive: true, force: true }); }
+test('only the catalogue spec path selects the catalogue group', () => {
+  assert.equal(catalogueProductsGroupIndex, 9);
+  assert.deepEqual(groupsOf('coffee browser/catalogue-products.spec.ts catalogue journey'), [catalogueProductsGroupIndex]);
+  assert.deepEqual(groupsOf('coffee browser/journey.spec.ts mentions browser/catalogue-products.spec.ts in its title'), [remainderGroupIndex]);
 });
 
 test('only the catalogue and remainder selections prepare the template database', () => {

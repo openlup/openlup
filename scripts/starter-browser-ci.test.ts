@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
@@ -12,10 +14,58 @@ import { imageReference, readCiImage } from './ci-image-pull.mjs';
 import { decideBrowserGroupRetry, defaultRetryBudgetMs, runBrowserGroups as runBrowserGroupsWithRetry, starterBrowserRetryBudgetMs, withCleanup as withGroupCleanup } from './starter-browser-ci.mjs';
 import { browserCommandTimeoutMs, groupCommandTimeoutMs, readSelectedStorefrontProof, storefrontProofCommandTimeoutMs, storefrontVerdictDirectory } from './starter-browser-ci.mjs';
 import { browserGroupNeedsCatalogueTemplate, browserJourneyGroups, catalogueProductsGroupIndex, remainderGroupIndex, storefrontProofGroupIndex } from '../examples/neutral-store/browser-groups.mjs';
+import { configurations } from '../examples/neutral-store/owned/store.config.ts';
 
 const args = ['--manifest', '/tmp/packs/packages-manifest.json', '--expected-commit', 'a'.repeat(40)];
 
+type ListedSuite = {
+  title: string;
+  suites?: ListedSuite[];
+  specs: { title: string; tags: string[]; tests: { projectName: string }[] }[];
+};
+
+function listedTitles(suite: ListedSuite, parents: string[] = []): string[] {
+  const path = [...parents, suite.title];
+  return [
+    ...suite.specs.flatMap(spec => spec.tests.map(({ projectName }) =>
+      [projectName, ...path, spec.title, ...spec.tags.map(tag => `@${tag}`)].filter(Boolean).join(' '))),
+    ...(suite.suites ?? []).flatMap(child => listedTitles(child, path)),
+  ];
+}
+
 describe('installed starter browser CI', () => {
+  it('selects each listed Playwright journey exactly once and reserves the catalogue group for its spec', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'browser-journey-list-'));
+    try {
+      await mkdir(join(directory, '.context'));
+      const hosts = Object.keys(configurations).map((id, index) => ({ id, baseURL: `http://127.0.0.1:${4401 + index}` }));
+      await writeFile(join(directory, '.context/database-ui-hosts.json'), JSON.stringify(hosts));
+      const cli = createRequire(import.meta.url).resolve('@playwright/test/cli');
+      // The config ignores .context, where the starter extraction tests put their fixtures.
+      const config = fileURLToPath(new URL('../examples/neutral-store/playwright.database.config.ts', import.meta.url));
+      const result = spawnSync(process.execPath, [cli, 'test', '--config', config, '--list', '--reporter=json'],
+        { cwd: directory, encoding: 'utf8', timeout: 20_000 });
+      expect(result.status, result.stderr || result.stdout || String(result.error)).toBe(0);
+      const { suites }: { suites: (ListedSuite & { file: string })[] } = JSON.parse(result.stdout);
+      const journeys = suites.flatMap(suite => listedTitles(suite).map(title => ({ file: suite.file, title })));
+      const catalogueSpec = 'browser/catalogue-products.spec.ts';
+      expect(journeys.some(({ file }) => file === catalogueSpec)).toBe(true);
+
+      const groups = browserJourneyGroups.map(selection => {
+        const pattern = (flag: string) => {
+          const index = selection.indexOf(flag);
+          return index < 0 ? null : new RegExp(selection[index + 1]!);
+        };
+        return { include: pattern('--grep'), exclude: pattern('--grep-invert') };
+      });
+      for (const { file, title } of journeys) {
+        const selected = groups.flatMap(({ include, exclude }, index) =>
+          (include?.test(title) ?? true) && !exclude?.test(title) ? [index] : []);
+        expect(selected, title).toHaveLength(1);
+        expect(selected[0] === catalogueProductsGroupIndex, title).toBe(file === catalogueSpec);
+      }
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
   it('selects the purchase from Playwright full titles including project and file', () => {
     const purchase = new RegExp(canaryPurchasePattern);
     for (const project of ['supplements', 'coffee']) expect(purchase.test(`${project} journey.spec.ts completes sandbox purchase through the installed engine`)).toBe(true);
