@@ -1,27 +1,23 @@
-// The storefront runner over the starter's real pages, against the installed PostgreSQL host of the proof file's
-// configuration. Every scenario of the installed catalogue runs at every width of the proof file, with its control.
-// CI: titles start "storefront proof ", so the file runs in its own browser group, which installs only that
-// configuration. Locally, `npm run proof:postgres` runs it and prints the summary.
-// Tests run in file order under one worker, never in serial mode: one red scenario must not skip the others' verdicts.
-// Quota: beforeAll truncates the attempt ledger, so creates of earlier specs in a shared database never count.
-// This file names no configuration, route or locator: they come from the proof file and the storefront anchors.
+// Both tiers drive the managed pages and run the catalogue's controls. The database tier retains one worker and
+// resets its attempt quota. The fixture tier uses an independent scripted session for each clean and control run.
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { env } from 'node:process';
 import pg from 'pg';
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { createFixtureBindings, createPageHandle, runStorefrontScenario, storefrontFixtureStates, storefrontScenarios, type StorefrontObserver } from '@openlup/platform/storefront/testing';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import {
   assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
-  openStorefrontObserver, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
+  fixtureOutcomes, fixtureRecheck, fixtureWidths, openStorefrontObserver, postSandboxCapture, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
   starterStorefrontCommands, storefrontBuildIdentity, storefrontTestTimeoutMs, writeStorefrontVerdict,
   type StorefrontProof,
 } from './storefront-proof-kit.ts';
 import { purchaseRecordKey } from '../client/purchase.ts';
 import { dispatchAction } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
+import { fixtureObserverAddress, fixtureScenarioAddress } from '../host/fixture-mode.ts';
 import { configurations } from '../owned/store.config.ts';
 import { actionPath } from '../shared/action-path.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
@@ -55,23 +51,26 @@ function withFourParts(error: unknown): unknown {
 
 test.beforeAll(async ({ baseURL, browser }, info) => {
   try { proof = await readStorefrontProof(root); } catch (error) { throw withFourParts(error); }
-  if (info.project.name !== proof.configuration) return;
+  const fixture = info.project.metadata.dataMode === 'fixture';
+  if (!fixture && info.project.name !== proof.configuration) return;
+  identity = await storefrontBuildIdentity(root, proof);
+  const probe = await browser.newPage();
+  try { assertRunnerIsolates(createPageHandle(probe), identity.harness.runnerVersion); } catch (error) { throw withFourParts(error); } finally { await probe.close(); }
+  if (fixture) return;
   const entries: Material[] = JSON.parse(await readFile('.context/care-browser/fixtures.json', 'utf8'));
   const found = entries.find(row => row.id === proof.configuration);
   if (!found || found.baseURL !== baseURL) throw new Error('starter_care_browser_fixture_required');
   material = found;
-  identity = await storefrontBuildIdentity(root, proof);
   // No scenario depends on the quota that earlier specs left in this installation.
   const owner = new pg.Client({ connectionString: found.ownerUrl });
   await owner.connect();
   try { await owner.query('TRUNCATE public.commerce_checkout_attempt_ledger'); } finally { await owner.end(); }
-  const probe = await browser.newPage();
-  try { assertRunnerIsolates(createPageHandle(probe), identity.harness.runnerVersion); } catch (error) { throw withFourParts(error); } finally { await probe.close(); }
   observer = await openStorefrontObserver(found.ownerUrl);
 });
 test.afterAll(async () => { await observer?.close(); observer = undefined; });
 
-for (const mode of ['one_time', 'subscription'] as const) {
+const fixtureProject = env.OPENLUP_STOREFRONT_FIXTURE_PROJECT === '1';
+for (const mode of fixtureProject ? [] : ['one_time', 'subscription'] as const) {
   test(`storefront proof price parity ${mode}`, async ({ request }, info) => {
     test.skip(info.project.name !== proof.configuration, `the storefront proof runs only in ${proof.configuration}`);
     const config = configurations[proof.configuration]!;
@@ -137,36 +136,79 @@ async function lateAnswerRefusesAnotherOrder(subject: string, credential: () => 
   }
 }
 
+function fixtureSession(page: Page, origin: string, scenario: string) {
+  const handle = createPageHandle(page, { origin });
+  let currentSubject: string | undefined;
+  const observer: StorefrontObserver = {
+    kind: 'fixture',
+    async ledger(subject) {
+      if (currentSubject !== subject) {
+        const address = await page.request.get(fixtureScenarioAddress(scenario), { maxRedirects: 0 });
+        if (address.status() !== 303) throw new Error(`Fixture scenario address returned HTTP ${address.status()}.`);
+        currentSubject = subject;
+      }
+      const response = await page.request.get(fixtureObserverAddress, { params: { subject } });
+      if (!response.ok()) throw new Error(`Fixture observer returned HTTP ${response.status()}.`);
+      return (await response.json()).value;
+    },
+  };
+  return {
+    observer,
+    handle: { ...handle, async clearClientState() {
+      // The runner sampled this session's empty ledger. Preserve its authority cookie while clearing the UI.
+      const cookies = await page.context().cookies(origin);
+      await handle.clearClientState!();
+      await page.context().addCookies(cookies);
+    } },
+  };
+}
+
 for (const scenario of storefrontScenarios) {
-  for (const width of declaredWidths()) {
-    test(`storefront proof ${scenario.id} at ${String(width)}`, async ({ page }, info) => {
-      test.skip(info.project.name !== proof.configuration, `the storefront proof runs only in the proof file's configuration, ${proof.configuration}`);
+  const widths = declaredWidths();
+  for (const width of fixtureProject ? fixtureWidths(widths) : widths) {
+    test(`storefront proof ${scenario.id} at ${String(width)}`, async ({ page, baseURL }, info) => {
+      const fixture = info.project.metadata.dataMode === 'fixture';
+      test.skip(!fixture && (!widths.includes(width) || info.project.name !== proof.configuration), `The database proof uses the declared configuration and widths.`);
       test.setTimeout(storefrontTestTimeoutMs(scenario));
       await page.setViewportSize({ width, height: 900 });
-      const handle = createPageHandle(page, { origin: material.baseURL });
+      const tier = fixture ? 'fixture_preview' : 'postgres_sandbox';
+      const session = fixture ? fixtureSession(page, baseURL!, scenario.id) : {
+        handle: createPageHandle(page, { origin: material.baseURL }), observer: observer!.observer,
+      };
       const runId = randomUUID();
-      const credential = () => page.evaluate(key => JSON.parse(sessionStorage.getItem(key) ?? 'null') as unknown, purchaseRecordKey(proof.configuration));
-      const lateAnswer = createStarterLateAnswer({ request: page.request, baseURL: material.baseURL, ownerUrl: material.ownerUrl, credential });
+      const credential = () => page.evaluate(key => JSON.parse(sessionStorage.getItem(key) ?? 'null') as { orderRef: string; token: string } | null,
+        purchaseRecordKey(proof.configuration));
+      const fixtureCapture = async () => {
+        const record = await credential();
+        if (!record) throw new Error('The active fixture checkout has no purchase record.');
+        await postSandboxCapture(page.request, baseURL!, { orderRef: record.orderRef, token: record.token });
+      };
+      const lateAnswer = fixture ? fixtureCapture : createStarterLateAnswer({ request: page.request, baseURL: material.baseURL, ownerUrl: material.ownerUrl, credential });
       let lateAnswerChecked = false;
+      const sandbox = createStarterOutcomeDriver(session.handle, { timeoutMs: 10_000, counter: page,
+        lateAnswer: async subject => {
+          if (!fixture && !lateAnswerChecked) { lateAnswerChecked = true; await lateAnswerRefusesAnotherOrder(subject, credential); }
+          await lateAnswer(subject);
+        } });
+      const outcomes = fixture ? {
+        capabilities: fixtureOutcomes,
+        produce: (outcome: string, context: { subject: string }) => sandbox.produce(outcome === 'activation_pending' ? 'settled' : outcome, context),
+      } : sandbox;
       const result = await runStorefrontScenario({
-        scenario, profile: proof.configuration, width, page: handle, observer: observer!.observer, tier: 'postgres_sandbox',
-        commands: starterStorefrontCommands, proofFile: proof.proofFile, build: identity.build, harness: identity.harness,
+        scenario, profile: proof.configuration, width, page: session.handle, observer: session.observer, tier,
+        commands: starterStorefrontCommands, proofFile: fixture ? { ...proof.proofFile, recheck: fixtureRecheck(scenario.id, width) } : proof.proofFile,
+        build: identity.build, harness: identity.harness,
         runId, clock: { now: () => Date.now() },
-        outcomes: createStarterOutcomeDriver(handle, { timeoutMs: 10_000, counter: page,
-          // The late answer settles the pending attempt over HTTP with the buyer's token from the page's purchase record.
-          lateAnswer: async subject => {
-            if (!lateAnswerChecked) { lateAnswerChecked = true; await lateAnswerRefusesAnotherOrder(subject, credential); }
-            await lateAnswer(subject);
-          } }),
+        outcomes,
       });
       if (result.kind !== 'verdict') throw new Error('starter_storefront_run_stopped');
       const { verdict } = result;
       await writeStorefrontVerdict(root, verdict);
       const tag = env.OPENLUP_STOREFRONT_PROOF_RUN;
       if (tag) await recordStorefrontRun(root, tag, { runId, scenario: scenario.id, width });
-      const judgement = judgeStorefrontVerdict(expectedStorefrontResult(scenario, Object.keys(starterSandboxOutcomes)), verdict,
-        { runId, scenario: scenario.id, width, proof, identity });
-      const summary = formatStorefrontProofSummary([{ verdict, judgement }], { configuration: proof.configuration, clientDigest: identity.build.clients[0]!.digest });
+      const judgement = judgeStorefrontVerdict(expectedStorefrontResult(scenario, fixture ? fixtureOutcomes : Object.keys(starterSandboxOutcomes)), verdict,
+        { runId, scenario: scenario.id, width, proof, identity, tier });
+      const summary = formatStorefrontProofSummary([{ verdict, judgement }], { configuration: proof.configuration, clientDigest: identity.build.clients[0]!.digest, tier });
       expect(judgement, summary).toEqual({ ok: true });
     });
   }

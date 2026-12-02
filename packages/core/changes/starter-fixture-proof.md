@@ -1,0 +1,3 @@
+- Use the starter’s `proof:fixture` script (`./lifecycle proof fixture`) to prove storefront scenarios. List the fixture state catalogue with `./lifecycle preview --states --json`.
+
+Migration: The upgrade replaces pristine managed proof, browser and lifecycle files. If apply finds local edits, reconcile them with the updated fixture project and retain the store’s routes and selections. Keep the owned storefront proof file or add it before starting a fixture proof. Use a tax-inclusive configuration and start without database credential options. Install Chromium for this proof. No installed-policy step.

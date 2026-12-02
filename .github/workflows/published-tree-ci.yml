@@ -364,6 +364,10 @@ jobs:
         with:
           name: install-packages
           path: ${{ runner.temp }}/package-gates
+      - name: Starter fixture storefront proof
+        if: matrix.groups == '2'
+        timeout-minutes: 7
+        run: node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --tier fixture
       - name: Authenticate GitHub Container Registry pulls
         env:
           GH_TOKEN: ${{ github.token }}

@@ -325,6 +325,12 @@ job, retained for one day; private browser output is never uploaded. Each shard
 verifies all manifest hashes, the package inventory and the exact checkout commit
 before installing, then checks installed-package confinement. The zero-based
 `--groups` selections are `0`, `9`, `1`, `2`, `3,5`, `4`, `6`, `7` and `8`, covering every group once.
+Group 2 first extracts a separate copy of the starter from the same verified
+candidate set and runs `proof:fixture` without PostgreSQL. That step installs the
+Chromium headless shell and records install, browser download, type-check,
+build, host start, browser and verdict times. Its seven-minute cap fits inside
+the 12-minute job limit with at least one minute reserved based on the observed
+group 2 wall time before the fixture step was added.
 Each shard acquires an isolated disposable
 PostgreSQL 16 per configuration through the shared test helper and `test-postgres`
 inventory pin. The package job's PostgreSQL 17 service retains its package proofs. The runner

@@ -35,10 +35,27 @@ purchase result to `host_binding_required` to pass a database-less run.
 
 ## Fixture preview
 
+On macOS or Linux, install the packages selected by the application's README
+and run `npx --no -- playwright install chromium --only-shell` once. The proof
+command uses Chromium and runs without Docker or a database.
+
+```sh
+npm run proof:fixture
+./lifecycle preview --states --json
+```
+
+The proof type-checks and builds the store. It runs the storefront runner and
+any specs under `owned/browser/` with four workers. It uses the configuration
+and widths from `owned/storefront-proof.json` and also runs at 320 pixels. The
+state command reads the same catalogue as the host and prints each relative
+address, surface, expected anchor, route to reach it, and obligations. It
+needs installed packages and no running host.
+
 After building the application, run `npm start -- --data-mode fixture`. Open
 `http://127.0.0.1:4319/` to start at `browse.default`, or pass
 `--fixture-default-state <state-id>` to choose another state. Use the config and
-routes in `owned/storefront-proof.json`. Fixture checkout quotes the owned
+routes in `owned/storefront-proof.json`. Pass `--port 0` on loopback to let the
+OS assign a free port, then use the address printed by the host. Fixture checkout quotes the owned
 catalogue and pricing configuration in both purchase modes. The response includes
 a Quote V2 estimate with fixture destination and included-tax evidence. The
 price-change script adds one minor unit to shipping after the first submit so
@@ -91,6 +108,26 @@ Unknown names return `starter_fixture_state_unknown` or
 `starter_fixture_card_element_required`. The tax-added state and
 tax-exclusive configurations refuse with `starter_fixture_tax_adapter_required`.
 Each refusal reports the observed condition, cause, fix and recheck.
+
+### Fixture proof timings
+
+Run the inner loop from an installed store with Chromium already present. The
+command in each fixture verdict finding selects its own scenario and width.
+
+```sh
+npm run proof:fixture -- --scenario duplicate_submit --width 1280
+```
+
+Measure each warm command three times on the hosted browser runner. Keep the
+type-check, build, host, browser and verdict phase times from each run and
+report the median wall time and its largest component. The full gate includes
+every scenario and its applicable control at both shipped fixture widths.
+
+| Measurement | Budget | Hosted result |
+| --- | --- | --- |
+| Inner loop | Median under 30 seconds | Pending hosted CI. Run `for run in 1 2 3; do /usr/bin/time -p npm run proof:fixture -- --scenario duplicate_submit --width 1280 \|\| exit; done` in the installed store. |
+| Full fixture gate | Median under 180 seconds | Pending hosted CI. Run `for run in 1 2 3; do /usr/bin/time -p npm run proof:fixture \|\| exit; done` in the installed store. |
+| Cold install, browser download, build and host start | Seven-minute step in browser group 2 | Pending hosted CI. Run `node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --tier fixture` from the repository root. |
 
 ## Database-backed purchase acceptance recipe
 

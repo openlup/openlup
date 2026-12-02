@@ -87,6 +87,26 @@ function purchase(mode: 'one_time' | 'subscription' = 'one_time') {
   return { cart: parsed.candidate, email: subject, termsAccepted: true, termsRevision: config.legal.revision };
 }
 
+test('the offline state list matches the catalogue and its addresses resolve', async t => {
+  const command = spawnSync(process.execPath, ['lifecycle.mjs', 'preview', '--states', '--json'], { cwd: root, encoding: 'utf8' });
+  assert.equal(command.status, 0, command.stderr);
+  const states: ReturnType<typeof import('../host/fixture-mode.ts').fixtureStateList> = JSON.parse(command.stdout);
+  assert.deepEqual(states, storefrontFixtureStates.map(({ clock: _clock, seed: _seed, ...state }) =>
+    ({ ...state, address: `/api/fixtures/state/${state.id}` })));
+  const host = await start(t, fixtureArgs);
+  for (const { id, address } of states) {
+    const response = await host.get(address);
+    if (id === 'checkout.tax_added' || id === 'checkout.declined_retry_same_attempt') {
+      assert.equal(response.status, 409);
+      const { observed, cause, fix, recheck } = await response.json();
+      assert.ok([observed, cause, fix, recheck].every(value => typeof value === 'string' && value.length > 0));
+    } else {
+      assert.equal(response.status, 303, address);
+      assert.equal(new URL(response.headers.get('location')!).origin, host.origin);
+    }
+  }
+});
+
 test('fixture addresses select isolated scripts and reopen clears the old session', async t => {
   const args = [...fixtureArgs, '--fixture-default-state', 'checkout.declined'];
   const host = await start(t, args, Date.UTC(2020, 0, 1));
@@ -134,6 +154,10 @@ test('every runner scenario uses starter actions and reports a subject ledger', 
     const key = randomUUID();
     const { value: order } = await host.action('checkout.create', input, cookie, key);
     const continuation = { orderRef: order.orderRef, token: order.token };
+    assert.deepEqual(await host.action('checkout.recovery', { action: 'inspect', token: order.token }, cookie),
+      { ok: true, value: { recoverable: false } });
+    assert.equal((await host.action('checkout.recovery', { action: 'pay', token: order.token }, cookie)).code,
+      'starter_recovery_unavailable');
     const replay = await host.action('checkout.create', { ...input, cart: { ...input.cart } }, cookie, key);
     assert.equal(replay.value.orderRef, order.orderRef);
     assert.equal(replay.replayed, true);
@@ -320,6 +344,9 @@ test('startup refuses credential options, ambiguous exposure and unsupported def
     assert.equal(result.stdout, '');
   }
   assert.equal(parseHostArguments([...fixtureArgs, '--allow-fixture-non-loopback', '--listen', '0.0.0.0']).listen, '0.0.0.0');
+  assert.equal(parseHostArguments([...fixtureArgs, '--port', '0']).port, 0);
+  assert.throws(() => parseHostArguments(['--port', '0'], true, true), /starter_port_invalid/u);
+  assert.throws(() => parseHostArguments(['--port', '0', '--listen', '0.0.0.0']), /starter_port_invalid/u);
   const exposed = await start(t, [...fixtureArgs, '--listen', '0.0.0.0', '--allow-fixture-non-loopback']);
   assert.equal((await exposed.get('/api/config')).status, 200);
   await assert.rejects(() => createFixtureHost({ ...config, purchase: { ...config.purchase, taxBasis: 'tax_exclusive' } }),

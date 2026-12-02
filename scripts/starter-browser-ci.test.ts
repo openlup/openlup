@@ -99,6 +99,11 @@ describe('installed starter browser CI', () => {
     expect(parseArguments(args)).toEqual({ manifest: args[1], commit: args[3] });
     expect(parseArguments([...args.slice(2), ...args.slice(0, 2)])).toEqual(parseArguments(args));
   });
+  it('selects fixture proof without accepting database selection or an image override', () => {
+    expect(parseArguments([...args, '--tier', 'fixture']).tier).toBe('fixture');
+    for (const option of [['--groups', '2'], ['--local-image', 'image']])
+      expect(() => parseArguments([...args, '--tier', 'fixture', ...option])).toThrow('starter_browser_arguments_invalid');
+  });
   it('selects only the requested groups, preserving original selections and group numbers', async () => {
     const options = parseArguments([...args, '--groups', '3,0']);
     expect(options.groups).toEqual([3, 0]);

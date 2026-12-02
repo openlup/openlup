@@ -92,8 +92,10 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     return snapshot.state === 'recovery_link_expired' ? expired() : success(present(snapshot));
   };
   actions['checkout.recovery'] = async input => {
-    const snapshot = await read(input);
-    return snapshot?.state === 'recovery_link_expired' ? expired() : unavailable();
+    const snapshot = input.action === 'inspect' ? await read(input) : null;
+    if (!snapshot) return unavailable();
+    // Let the status reader continue to the order and attempt reads. A refusal stops its polling loop.
+    return snapshot.state === 'recovery_link_expired' ? expired() : success({ recoverable: false });
   };
   actions['checkout.payment'] = async input => {
     const snapshot = input.action === 'inspect' ? await read(input) : null;

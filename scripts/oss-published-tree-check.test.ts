@@ -783,6 +783,9 @@ describe("complete public CI", () => {
     expect(outsideRipgrep.replace("--registry=http://127.0.0.1:9 ", "")).not.toContain("http://");
     expect(outsideRipgrep).toContain('test "$(command -v rg)" = "$RUNNER_TEMP/ripgrep/rg"');
     expect(browser).toContain('--manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --groups "$BROWSER_GROUPS"');
+    expect(browser).toContain("      - name: Starter fixture storefront proof\n        if: matrix.groups == '2'\n        timeout-minutes: 7\n");
+    expect(browser).toContain('--manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --tier fixture');
+    expect(browser.indexOf("Starter fixture storefront proof")).toBeLessThan(browser.indexOf("Starter database browser journeys"));
   });
   it("runs package proof, root shards and database diagnostics independently", () => {
     expect(workflowJob("test-prep")).toContain("    needs: [reuse-gate]\n");

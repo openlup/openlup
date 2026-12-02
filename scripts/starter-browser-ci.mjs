@@ -126,13 +126,15 @@ export async function runStarterImageCanary(application, archive, imageDigest, e
 
 export function parseArguments(args) {
   const result = {};
-  const names = new Map([['--manifest', 'manifest'], ['--expected-commit', 'commit'], ['--local-image', 'localImage'], ['--groups', 'groups']]);
+  const names = new Map([['--manifest', 'manifest'], ['--expected-commit', 'commit'], ['--local-image', 'localImage'], ['--groups', 'groups'], ['--tier', 'tier']]);
   for (let index = 0; index < args.length; index += 2) {
     const name = names.get(args[index]), value = args[index + 1];
     if (!name || !value || value.startsWith('--') || result[name] !== undefined) throw new Error('starter_browser_arguments_invalid');
     result[name] = value;
   }
   if (!result.manifest || !/^[a-f0-9]{40}$/u.test(result.commit ?? '')) throw new Error('starter_browser_arguments_invalid');
+  if (result.tier !== undefined && (result.tier !== 'fixture' || result.groups !== undefined || result.localImage !== undefined))
+    throw new Error('starter_browser_arguments_invalid');
   if (result.groups !== undefined) {
     if (!/^(?:0|[1-9]\d*)(?:,(?:0|[1-9]\d*))*$/u.test(result.groups)) throw new Error('starter_browser_arguments_invalid');
     result.groups = result.groups.split(',').map(Number);
@@ -551,10 +553,12 @@ export async function runStarterBrowser(options) {
       const commit = (await command('git', ['rev-parse', 'HEAD'])).trim();
       if (options.commit !== commit) throw new Error('starter_browser_candidate_mismatch');
       const packs = readCurrentPackManifest(root, options.manifest, options.commit);
-      phase = 'image';
-      image = await resolveBrowserImage(undefined, options.localImage);
-      console.log(`Starter browser image: ${image}`);
-      console.log(`Starter browser image resolution: ${Math.round(performance.now() - started)} ms`);
+      if (options.tier !== 'fixture') {
+        phase = 'image';
+        image = await resolveBrowserImage(undefined, options.localImage);
+        console.log(`Starter browser image: ${image}`);
+        console.log(`Starter browser image resolution: ${Math.round(performance.now() - started)} ms`);
+      }
       phase = 'application';
       await mkdir(join(root, '.context/scratch'), { recursive: true });
       const scratch = await mkdtemp(join(root, '.context/scratch/starter-browser-'));
@@ -585,8 +589,27 @@ export async function runStarterBrowser(options) {
         if (!artifact) throw new Error('starter_browser_package_missing');
         await copyFile(artifact.path, join(app, 'artifacts', `openlup-${name}.tgz`));
       }
+      const installStarted = performance.now();
       await command('npm', ['install', '--ignore-scripts', '--legacy-peer-deps', '--prefer-offline', '--no-audit', '--fund=false'], app, env);
       assertInstalledPackages(app, ['@openlup/core', '@openlup/outbox', '@openlup/platform']);
+      if (options.tier === 'fixture') {
+        console.log(`Starter fixture install: ${Math.round(performance.now() - installStarted)} ms`);
+        phase = 'fixture_browser_download';
+        const downloadStarted = performance.now();
+        await command(process.execPath, ['node_modules/@playwright/test/cli.js', 'install', 'chromium', '--only-shell'], app, env);
+        console.log(`Starter fixture browser download: ${Math.round(performance.now() - downloadStarted)} ms`);
+        phase = 'fixture_proof';
+        try {
+          await command('npm', ['run', 'proof:fixture'], app, env, 360_000);
+        } finally {
+          const output = outputs.slice(-2).join('\n').replace(/\x1b\[[0-9;]*m/gu, '');
+          const publicLines = output.split(/\r?\n/u).filter(line =>
+            /^(?:(?:\[WebServer\] )?storefront proof(?: phase |:)|Readiness: fixture_preview;| {2}\S.*(?:UNEXPECTED|observed .* cause .* fix .* recheck ))/u.test(line));
+          scanPrivateOutput(publicLines.join('\n'));
+          for (const line of publicLines) console.log(line);
+        }
+        return;
+      }
       await command('npm', ['run', 'build'], app, env);
       const installed = createRequire(join(app, 'package.json'));
       const migrations = await import(pathToFileURL(installed.resolve('@openlup/platform/migrations')).href);

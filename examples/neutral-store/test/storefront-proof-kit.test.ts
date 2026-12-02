@@ -344,7 +344,8 @@ test('K4 T4: a not_run verdict with each of the 21 causes is red, except tier_un
 test('K5 T5: the summary line, finding lines, subject redaction, unexpected results and no verdicts', () => {
   const context = { configuration: firstConfiguration, clientDigest };
   const empty = formatStorefrontProofSummary([], context);
-  assert.deepEqual(empty.split('\n'), [`storefront proof: tier postgres_sandbox; configuration ${firstConfiguration}; client root dist; client digest ${clientDigest}; verdicts .context/storefront-verdicts; 0 passed, 0 safety_only, 0 not_run (declared), 0 other`]);
+  assert.deepEqual(empty.split('\n'), [`storefront proof: tier postgres_sandbox; configuration ${firstConfiguration}; client root dist; client digest ${clientDigest}; verdicts .context/storefront-verdicts; 0 passed, 0 safety_only, 0 not_run (declared), 0 other`,
+    'Readiness: postgres_sandbox; sandbox evidence; whether this store can sell: see verify']);
   const admitted = scenario('admitted_one', ['declined'], 'block_read'), safety = scenario('safety_one', [], 'none'), unreached = scenario('unreached_one', ['activation_pending'], 'block_read');
   const subjectFinding = (run: 'clean' | 'control') => ({ ...finding('stimulus_not_applied', run, 3),
     observed: `The page sent no create for storefront-${runId}-${run}@example.test.`, cause: `Subject storefront-${runId}-clean@example.test and storefront-${runId}-control@example.test.` });
@@ -946,7 +947,7 @@ test('P11 T5 row 7: a manifest verdict that does not parse exits 1 with the pack
   await writeFile(join(directory, '.context/storefront-verdicts', `${third!.scenario}.${width}.${third!.runId}.json`), '{"formatVersion": 2}');
   const report = await storefrontProofReport(directory, tag, { proof, identity, scenarios: pristine, playwrightExit: 0 });
   assert.equal(report.exitCode, 1);
-  assert.match(report.text, new RegExp(`\\.context/storefront-verdicts/unreachable\\.${width}\\.${runId}\\.json: [a-z_]+: observed .+ cause .+ fix .+ recheck .+`, 'u'));
+  assert.match(report.text, new RegExp(`\\.context/storefront-verdicts/unreachable\\.${width}\\.${runId}\\.json: [a-z_]+ \\(whole scenario\\): observed .+ cause .+ fix .+ recheck .+`, 'u'));
 });
 
 test('P11 T5 row 8 and control 2.7: verdicts outside this run\'s manifest are ignored, whatever their completion time', async () => {
@@ -981,4 +982,24 @@ test('the run manifest refuses a tag that could name another file, and a manifes
   const recorded = await application();
   await recordStorefrontRun(recorded, tag, { runId, scenario: 'admitted', width });
   assert.equal((await stat(join(recorded, `.context/storefront-verdicts/run-${tag}.json`))).mode & 0o777, 0o600);
+});
+
+test('parallel proof workers retain every run record', async () => {
+  const directory = await application();
+  const entries = Array.from({ length: 12 }, (_, index) => ({ runId: `run-fixture-${index}`, scenario: 'admitted', width }));
+  await Promise.all(entries.map(entry => recordStorefrontRun(directory, tag, entry)));
+  assert.deepEqual((await readStorefrontRunManifest(directory, tag)).sort((a, b) => a.runId.localeCompare(b.runId)),
+    entries.sort((a, b) => a.runId.localeCompare(b.runId)));
+});
+
+test('fixture verdicts require an explicit tier and fixture observer', () => {
+  const verdict = verdictFor(admitted, 'passed', [], value => { value.tier = 'fixture_preview'; value.harness.observer = 'fixture'; });
+  const expected = expectedStorefrontResult(admitted, declared);
+  const run = { ...runOf(admitted), tier: 'fixture_preview' as const };
+  assert.deepEqual(judgeStorefrontVerdict(expected, verdict, run), { ok: true });
+  const { tier: _tier, ...untiered } = verdict;
+  assert.match(JSON.stringify(judgeStorefrontVerdict(expected, JSON.stringify(untiered), run)), /verdict_invalid/u);
+  assert.match(JSON.stringify(judgeStorefrontVerdict(expected, verdict, runOf(admitted))), /tier_mismatch/u);
+  verdict.control.applied = false;
+  assert.match(JSON.stringify(judgeStorefrontVerdict(expected, verdict, run)), /control_not_applied/u);
 });

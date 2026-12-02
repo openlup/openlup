@@ -1,6 +1,5 @@
 /**
- * The starter's storefront proof kit: what a PostgreSQL-tier storefront proof needs from the host, and nothing from
- * the UI. It reads the owned proof file, matches the starter's checkout commands, drives the sandbox outcomes through
+ * The starter's storefront proof kit reads the owned proof file, matches the checkout commands, drives outcomes through
  * the starter's marker, binds the package observer to one database session, names the build, and judges and reports
  * each verdict.
  *
@@ -8,7 +7,7 @@
  * The one selector it builds is the sandbox outcome marker. It imports no browser library at run time, so a command
  * can import it.
  */
-import { lstat, mkdir, chmod, readFile, readdir, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, chmod, readFile, readdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import pg from 'pg';
@@ -34,7 +33,8 @@ const proofPath = 'owned/storefront-proof.json';
 const verdictDirectory = '.context/storefront-verdicts';
 /** The served client build, relative to the application root. */
 const clientRoot = 'dist';
-const tier = 'postgres_sandbox';
+export type ProofTier = Extract<StorefrontVerdict['tier'], 'postgres_sandbox' | 'fixture_preview'>;
+const defaultTier: ProofTier = 'postgres_sandbox';
 const proofRecheck = 'Run `npm run proof:postgres` again; it reads the proof file before any database or host starts.';
 const packageNames = ['@openlup/core', '@openlup/outbox', '@openlup/platform'] as const;
 /** The outcome kinds the storefront runner knows; a scenario needing any other kind is never admitted. */
@@ -85,6 +85,9 @@ export type StorefrontProof = {
   /** The one configuration this tier proves. */
   configuration: string;
 };
+
+export const fixtureWidths = (widths: readonly number[]) => [...new Set([...widths, 320])];
+export const fixtureRecheck = (scenario: string, width: number) => `npm run proof:fixture -- --scenario ${scenario} --width ${width}`;
 
 /**
  * Reads `owned/storefront-proof.json` under `root`, or the shipped values when it is absent. The package parser owns
@@ -174,6 +177,7 @@ export const starterSandboxOutcomes: Readonly<Record<string, 'captured' | 'refus
   settled: 'captured',
   settled_after_pending: 'captured',
 });
+export const fixtureOutcomes = [...Object.keys(starterSandboxOutcomes), 'activation_pending'];
 /** The outcome the driver produces through its late answer, never by a page click. */
 const lateOutcome = 'settled_after_pending';
 
@@ -291,20 +295,26 @@ export function createStarterLateAnswer(options: {
         'The late answer settles exactly one pending attempt, the one the buyer is waiting for, with the buyer\'s own token.',
         'Run the late answer only for a subject that owns one order, with one sandbox intent and one pending attempt, while the payment-status page holds that order\'s purchase record.', proofRecheck);
     }
-    const response = await options.request.post(`${origin}${actionPath('checkout.paymentSimulate')}`, {
-      data: { orderRef, attemptRef, token: record.token, outcome: 'captured' },
-      headers: { Origin: origin, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() },
-    });
-    const answer: unknown = await response.json().catch(() => null);
-    const ok = answer !== null && typeof answer === 'object' && (answer as Record<string, unknown>).ok === true;
-    if (!ok) {
-      const code = answer !== null && typeof answer === 'object' ? (answer as Record<string, unknown>).code : undefined;
-      throw refusal('starter_storefront_late_answer_refused', 'outcome driver',
-        `checkout.paymentSimulate answered ${response.status()} with ${typeof code === 'string' ? code : 'no code'} for the subject's attempt.`,
-        'The late answer settles the pending attempt only through the existing operation, which refused it.',
-        'Make the attempt the order\'s active, uncaptured attempt and the order payable, then settle it again.', proofRecheck);
-    }
+    await postSandboxCapture(options.request, origin, { orderRef, attemptRef, token: record.token });
   };
+}
+
+/** Delivers a sandbox authority answer without updating the page directly. */
+export async function postSandboxCapture(request: LateAnswerRequest, origin: string,
+  credential: { orderRef: string; token: string; attemptRef?: string }): Promise<void> {
+  const response = await request.post(`${origin}${actionPath('checkout.paymentSimulate')}`, {
+    data: { ...credential, outcome: 'captured' },
+    headers: { Origin: origin, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() },
+  });
+  const answer: unknown = await response.json().catch(() => null);
+  const ok = answer !== null && typeof answer === 'object' && (answer as Record<string, unknown>).ok === true;
+  if (!ok) {
+    const code = answer !== null && typeof answer === 'object' ? (answer as Record<string, unknown>).code : undefined;
+    throw refusal('starter_storefront_late_answer_refused', 'outcome driver',
+      `checkout.paymentSimulate answered ${response.status()} with ${typeof code === 'string' ? code : 'no code'} for the subject's attempt.`,
+      'The late answer settles the pending attempt only through the existing operation, which refused it.',
+      'Make the attempt the order\'s active, uncaptured attempt and the order payable, then settle it again.', proofRecheck);
+  }
 }
 
 /**
@@ -386,7 +396,7 @@ export function expectedStorefrontResult(scenario: StorefrontScenario, declared:
 }
 
 /** The run a verdict must belong to. */
-export type StorefrontProofRun = { runId: string; scenario: string; width: number; proof: StorefrontProof; identity: BuildIdentity };
+export type StorefrontProofRun = { runId: string; scenario: string; width: number; proof: StorefrontProof; identity: BuildIdentity; tier?: ProofTier };
 export type StorefrontJudgement =
   | { ok: true }
   | { ok: false; reason: string; detail: string; refusal?: { code: string; observed: string; cause: string; fix: string; recheck: string } };
@@ -407,6 +417,8 @@ export function judgeStorefrontVerdict(expected: ExpectedStorefrontResult, verdi
   const parsed = parseStorefrontVerdict(typeof verdict === 'string' ? verdict : JSON.stringify(verdict));
   if (!parsed.ok) return { ok: false, reason: 'verdict_invalid', detail: parsed.refusal.observed, refusal: parsed.refusal };
   const found = parsed.verdict;
+  const tier = run.tier ?? defaultTier;
+  const observer = tier === 'fixture_preview' ? 'fixture' : 'package';
   const { build, harness } = found;
   const checks: Array<[boolean, string, string]> = [
     [found.runId === run.runId, 'run_id_mismatch', `runId ${found.runId}, expected ${run.runId}`],
@@ -419,7 +431,7 @@ export function judgeStorefrontVerdict(expected: ExpectedStorefrontResult, verdi
     [sameList(build.clients.map(item => [item.name, item.digest]), run.identity.build.clients.map(item => [item.name, item.digest])), 'clients_mismatch', 'the client digests differ from this build'],
     [sameList(build.packages.map(packageKey).sort(), run.identity.build.packages.map(packageKey).sort()), 'packages_mismatch', 'the package set differs from the installed packages'],
     [harness.adapter.kind === 'default' && harness.adapter.fields.length === 0 && harness.adapter.digest === null, 'adapter_mismatch', `adapter ${harness.adapter.kind}, expected default`],
-    [harness.observer === 'package', 'observer_mismatch', `observer ${harness.observer}, expected package`],
+    [harness.observer === observer, 'observer_mismatch', `observer ${harness.observer}, expected ${observer}`],
     [sameList(harness.declaredOutcomes, expected.declared), 'declared_outcomes_mismatch', `declared ${harness.declaredOutcomes.join(', ')}, expected ${expected.declared.join(', ')}`],
     [harness.runnerVersion === run.identity.harness.runnerVersion, 'runner_version_mismatch', `runner ${harness.runnerVersion}, expected ${run.identity.harness.runnerVersion}`],
     [sameList(harness.autoProgress, run.proof.proofFile.autoProgress ?? []), 'auto_progress_mismatch', `autoProgress ${harness.autoProgress.join(', ')}`],
@@ -428,6 +440,10 @@ export function judgeStorefrontVerdict(expected: ExpectedStorefrontResult, verdi
   for (const [holds, reason, detail] of checks) if (!holds) return red(reason, detail);
   const unexpected = red('result_unexpected', `result ${found.result}, expected ${expected.result}`);
   if (found.result !== expected.result) return unexpected;
+  if (tier === 'fixture_preview' && expected.result === 'not_run')
+    return red('result_unexpected', 'every scenario must run in fixture preview');
+  if (tier === 'fixture_preview' && expected.result === 'passed' && !found.control.applied)
+    return red('control_not_applied', 'the fixture verdict must record its negative control');
   if (expected.result === 'not_run') {
     const only = found.findings.length === 1 ? found.findings[0]! : null;
     const declaredOnly = only !== null && only.code === 'tier_unreachable' && only.run === null && only.step === null;
@@ -486,22 +502,19 @@ export async function readStorefrontRunManifest(root: string, tag: string): Prom
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
-  const entries: unknown = JSON.parse(text);
-  if (!Array.isArray(entries) || entries.some(entry => typeof entry?.runId !== 'string' || typeof entry?.scenario !== 'string' || !Number.isSafeInteger(entry?.width))) {
-    throw refusal('starter_storefront_run_manifest_invalid', `${verdictDirectory}/run-${tag}.json`, 'The run manifest is not a list of { runId, scenario, width }.',
-      'Only the runner spec writes the manifest; a verdict is selected by the run ids it names.', 'Delete the manifest and run the proof again.', proofRecheck);
-  }
-  return entries as StorefrontRunEntry[];
+  try {
+    const entries = text.split('\n').filter(Boolean).map(line => JSON.parse(line));
+    if (entries.every(entry => typeof entry?.runId === 'string' && typeof entry?.scenario === 'string' && Number.isSafeInteger(entry?.width))) return entries;
+  } catch { /* The same refusal covers malformed JSON and entries. */ }
+  throw refusal('starter_storefront_run_manifest_invalid', `${verdictDirectory}/run-${tag}.json`, 'The run manifest does not contain one { runId, scenario, width } per line.',
+    'Only the runner spec writes the manifest; a verdict is selected by the run ids it names.', 'Delete the manifest and run the proof again.', proofRecheck);
 }
 
-/** Adds one run to the proof run's manifest, readable by the owner only. Tests run one at a time, so a rewrite is safe. */
+/** Appends one small record in a single write so parallel workers do not overwrite each other's runs. */
 export async function recordStorefrontRun(root: string, tag: string, entry: StorefrontRunEntry): Promise<void> {
   const path = manifestPath(root, tag);
-  const entries = await readStorefrontRunManifest(root, tag);
   await mkdir(join(root, verdictDirectory), { recursive: true, mode: 0o700 });
-  const recorded = entries.concat({ runId: entry.runId, scenario: entry.scenario, width: entry.width });
-  await writeFile(path, JSON.stringify(recorded) + '\n', { mode: 0o600 });
-  await chmod(path, 0o600);
+  await appendFile(path, JSON.stringify(entry) + '\n', { mode: 0o600 });
 }
 
 /**
@@ -512,14 +525,16 @@ export async function recordStorefrontRun(root: string, tag: string, entry: Stor
  */
 export async function storefrontProofReport(root: string, tag: string, options: {
   proof: StorefrontProof; identity: BuildIdentity; scenarios: readonly StorefrontScenario[]; playwrightExit: number;
+  tier?: ProofTier; widths?: readonly number[];
 }): Promise<{ exitCode: 0 | 1; text: string }> {
-  const { proof, identity } = options;
+  const { proof, identity, tier = defaultTier, widths = proof.proofFile.widths } = options;
   const manifest = await readStorefrontRunManifest(root, tag);
-  const declared = Object.keys(starterSandboxOutcomes);
+  const declared = tier === 'fixture_preview' ? fixtureOutcomes : Object.keys(starterSandboxOutcomes);
   const entries: Array<{ verdict: StorefrontVerdict; judgement: StorefrontJudgement }> = [];
   const problems: string[] = [];
   for (const scenario of options.scenarios) {
-    for (const width of proof.proofFile.widths) {
+    for (const width of widths) {
+      const recheck = tier === 'fixture_preview' ? fixtureRecheck(scenario.id, width) : proofRecheck;
       // The latest entry wins; the root test project's library has no findLast.
       const run = [...manifest].reverse().find(item => item.scenario === scenario.id && item.width === width);
       const name = run === undefined ? null : `${scenario.id}.${String(width)}.${run.runId}.json`;
@@ -527,21 +542,21 @@ export async function storefrontProofReport(root: string, tag: string, options: 
       if (run === undefined || text === null) {
         problems.push(redact(`  ${scenario.id} at ${String(width)}: starter_storefront_verdict_missing (whole scenario): observed No verdict of run ${tag} names `
           + `${scenario.id} at ${String(width)}. cause Every expected scenario and width writes one verdict, even when it fails. fix Read the Playwright output above for the test `
-          + `"storefront proof ${scenario.id} at ${String(width)}". recheck ${proofRecheck}`));
+          + `"storefront proof ${scenario.id} at ${String(width)}". recheck ${recheck}`));
         continue;
       }
       const parsed = parseStorefrontVerdict(text);
       if (!parsed.ok) {
         const { code, observed, cause, fix, recheck } = parsed.refusal;
-        problems.push(redact(`  ${verdictDirectory}/${name}: ${code}: observed ${observed} cause ${cause} fix ${fix} recheck ${recheck}`));
+        problems.push(redact(`  ${verdictDirectory}/${name}: ${code} (whole scenario): observed ${observed} cause ${cause} fix ${fix} recheck ${tier === 'fixture_preview' ? fixtureRecheck(scenario.id, width) : recheck}`));
         continue;
       }
-      entries.push({ verdict: parsed.verdict, judgement: judgeStorefrontVerdict(expectedStorefrontResult(scenario, declared), parsed.verdict, { runId: run.runId, scenario: scenario.id, width, proof, identity }) });
+      entries.push({ verdict: parsed.verdict, judgement: judgeStorefrontVerdict(expectedStorefrontResult(scenario, declared), parsed.verdict, { runId: run.runId, scenario: scenario.id, width, proof, identity, tier }) });
     }
   }
-  const summary = formatStorefrontProofSummary(entries, { configuration: proof.configuration, clientDigest: identity.build.clients[0]?.digest ?? 'none' });
+  const summary = formatStorefrontProofSummary(entries, { configuration: proof.configuration, clientDigest: identity.build.clients[0]?.digest ?? 'none', tier }, problems);
   const green = options.playwrightExit === 0 && problems.length === 0 && entries.every(entry => entry.judgement.ok);
-  return { exitCode: green ? 0 : 1, text: [summary, ...problems].join('\n') };
+  return { exitCode: green ? 0 : 1, text: summary };
 }
 
 /** A run subject's e-mail, which names the run; summaries print `<subject>` instead. */
@@ -553,7 +568,8 @@ const redact = (text: string) => text.replace(runSubject, '<subject>');
  * verdict whose judgement is red first gets a line `UNEXPECTED <result>`. Run subjects are replaced by `<subject>`.
  */
 export function formatStorefrontProofSummary(entries: ReadonlyArray<{ verdict: StorefrontVerdict; judgement: StorefrontJudgement }>,
-  context: { configuration: string; clientDigest: string }): string {
+  { configuration, clientDigest, tier = defaultTier }: { configuration: string; clientDigest: string; tier?: ProofTier },
+  problems: readonly string[] = []): string {
   const counts = { passed: 0, safety_only: 0, not_run: 0, other: 0 };
   const lines: string[] = [];
   for (const { verdict, judgement } of entries) {
@@ -569,7 +585,7 @@ export function formatStorefrontProofSummary(entries: ReadonlyArray<{ verdict: S
       lines.push(redact(`${at} ${item.code} (${place}): observed ${item.observed} cause ${item.cause} fix ${item.fix} recheck ${item.recheck}`));
     }
   }
-  const head = `storefront proof: tier ${tier}; configuration ${context.configuration}; client root ${clientRoot}; client digest ${context.clientDigest}; `
+  const head = `storefront proof: tier ${tier}; configuration ${configuration}; client root ${clientRoot}; client digest ${clientDigest}; `
     + `verdicts ${verdictDirectory}; ${counts.passed} passed, ${counts.safety_only} safety_only, ${counts.not_run} not_run (declared), ${counts.other} other`;
-  return [redact(head), ...lines].join('\n');
+  return [redact(head), ...lines, ...problems, `Readiness: ${tier}; sandbox evidence; whether this store can sell: see verify`].join('\n');
 }

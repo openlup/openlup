@@ -1,39 +1,24 @@
 import { expect, test } from '@playwright/test';
-import { once } from 'node:events';
-import { createServer } from 'node:net';
+import { execFileSync } from 'node:child_process';
 import { storefrontFixtureStates } from '@openlup/platform/storefront/testing';
-import { createApplication } from '../host/server.ts';
-import { createFixtureHost } from '../host/fixture-mode.ts';
-import { configurations } from '../owned/store.config.ts';
-import proof from '../owned/storefront-proof.json' with { type: 'json' };
 
-const config = configurations[proof.configurations[0]!]!;
-let host: ReturnType<typeof createApplication>;
-let origin: string;
-
+let states: { id: string; address: string }[];
 test.beforeAll(async () => {
-  const probe = createServer().listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  const address = probe.address();
-  if (!address || typeof address === 'string') throw new Error('test port unavailable');
-  await new Promise<void>(resolve => probe.close(() => resolve()));
-  const fixture = await createFixtureHost(config);
-  host = createApplication(undefined, config, address.port, { dataMode: 'fixture', fixture }).listen(address.port, '127.0.0.1');
-  await once(host, 'listening');
-  origin = `http://127.0.0.1:${address.port}`;
-});
-test.afterAll(async () => {
-  if (host) await new Promise<void>(resolve => host.close(() => resolve()));
+  states = JSON.parse(execFileSync(process.execPath, ['lifecycle.mjs', 'preview', '--states', '--json'], { encoding: 'utf8' }));
+  expect(states).toEqual(storefrontFixtureStates.map(({ clock: _clock, seed: _seed, ...state }) => ({
+    ...state, address: `/api/fixtures/state/${state.id}`,
+  })));
 });
 
 for (const state of storefrontFixtureStates) {
   test(`fixture address opens ${state.id}`, async ({ page }) => {
-    const response = await page.goto(`${origin}/api/fixtures/state/${state.id}`);
+    const response = await page.goto(states.find(value => value.id === state.id)!.address);
     const refusal = state.id === 'checkout.tax_added' ? 'starter_fixture_tax_adapter_required'
       : state.id === 'checkout.declined_retry_same_attempt' ? 'starter_fixture_card_element_required' : null;
     if (refusal) {
       expect(response?.status()).toBe(409);
-      expect(await response?.json()).toMatchObject({ ok: false, code: refusal });
+      expect(await response?.json()).toMatchObject({ ok: false, code: refusal, observed: expect.any(String),
+        cause: expect.any(String), fix: expect.any(String), recheck: expect.any(String) });
       return;
     }
     expect(response?.status()).toBe(200);
@@ -54,7 +39,7 @@ for (const state of storefrontFixtureStates) {
 test('fixture price change requires a second review before creating an order', async ({ page }) => {
   const quote = () => page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate') && response.ok());
   const initial = quote();
-  await page.goto(`${origin}/api/fixtures/state/checkout.price_changed`);
+  await page.goto('/api/fixtures/state/checkout.price_changed');
   const terms = page.locator('[data-openlup-field="terms_accepted"]');
   const submit = page.locator('[data-openlup-action="place_order"]');
   await expect(terms).toBeVisible();

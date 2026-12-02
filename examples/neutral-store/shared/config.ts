@@ -416,13 +416,15 @@ export function parseHostArguments(args: readonly string[], allowHostPreviewOpti
     else if (flag === '--fixture-frame-ancestor') fixtureFrameAncestor = value;
     else if (flag === '--public-origin') publicOrigins.push(value);
     else if (flag === '--configuration') configuration = value;
-    else if (flag === '--port') port = parseStarterPort(value);
+    else if (flag === '--port') port = value === '0' && allowHostPreviewOptions ? 0 : parseStarterPort(value);
     else {
       if (value !== '127.0.0.1' && value !== '0.0.0.0') throw starterDiagnostic('starter_listen_invalid');
       listen = value;
     }
   }
   const allowNonLoopback = seen.has('--allow-fixture-non-loopback');
+  if (port === 0 && (databaseUrl !== undefined || mountedDatabaseTarget || listen !== '127.0.0.1'))
+    throw starterDiagnostic('starter_port_invalid');
   // Every future option that supplies or points to credentials belongs in this refusal.
   const credentialFlags = fixtureCredentialFlags.filter(flag => seen.has(flag));
   if (mountedDatabaseTarget) credentialFlags.push('the mounted database target');

@@ -1369,6 +1369,14 @@ function proofApplication(prefix: string) {
 }
 const fourParts = /^([a-z][a-z_]+)\nPath: .+\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+\n$/u;
 
+test('fixture proof reports unsupported platforms before running the build', () => {
+  const preload = `data:text/javascript,${encodeURIComponent("Object.defineProperty(process, 'platform', { value: 'win32' })")}`;
+  const result = spawnSync(process.execPath, ['--import', preload, 'lifecycle.mjs', 'proof', 'fixture'], { cwd: root, encoding: 'utf8' });
+  assert.equal(result.status, 2, result.stderr);
+  assert.equal(fourParts.exec(result.stderr)?.[1], 'starter_fixture_proof_platform_unsupported');
+  assert.equal(result.stdout, '');
+});
+
 test('proof postgres T5 rows 1 and 9: refusals of the proof file, the scenario or the platform come before any Docker call', {
   skip: extractionSharesDependencies && 'The packed starter suite runs the subprocess witness.',
 }, () => {
