@@ -14162,6 +14162,14 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/public-ci-managed-services.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/public-ci-managed-services.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/public-ci-neutrality.mjs",
       "class": "public-output"
     },
