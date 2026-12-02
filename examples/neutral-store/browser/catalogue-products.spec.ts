@@ -221,7 +221,7 @@ test.beforeAll(async ({ request, baseURL }, info) => {
   const selected = entries.find(row => row.id === info.project.name && row.baseURL === baseURL);
   assert.ok(selected && selected.ownerUrl && selected.runtimeUrl && selected.state);
   const admin = new pg.Client({ connectionString: selected.ownerUrl });
-  // The template captures the installed seed before the remainder group's purchases.
+  // The template captures the installed seed before any catalogue journeys run.
   const database = 'catalogue_browser_' + randomUUID().replaceAll('-', '');
   const owner = new URL(selected.ownerUrl), runtime = new URL(selected.runtimeUrl);
   owner.pathname = '/' + database;

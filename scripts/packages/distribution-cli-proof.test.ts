@@ -15,7 +15,7 @@ import { readToolchainPins } from "../local-toolchain.mjs";
 import { browserContainerArguments, starterBrowserFailure } from "../starter-browser-ci.mjs";
 import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
 import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimeProof, ProofFailures, site, previousPublishedSet, migrateStarterOwned,
-  includeSettingsHost, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort, proveStarterPortRefusals, reconcileReminderInstallationTest, proveStarterCatalogueWrappers, retiresStarterCatalogue, proveStarterCatalogue130,
+  includeSettingsHost, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort, proveStarterPortRefusals, proveStarterDisposableProofOptions, reconcileReminderInstallationTest, proveStarterCatalogueWrappers, retiresStarterCatalogue, proveStarterCatalogue130,
   reminderInstallationTest, starterLifecycle, starterOptionalOwnedFiles, starterUpgradeSnapshot,
   starterDisplayFiles, reconcileDisplayCustomization, reconcileStarterAgentGuide,
   starterSubscriptionOffer, reconcileSubscriptionOfferCustomization, starterEditorPorts, starterDocumentFiles,
@@ -488,7 +488,7 @@ it("prints a bounded installation hint after the existing refusal and preserves 
   write("package.json", { type: "module" });
   write(starterLifecycle, readFileSync(resolve("examples/neutral-store", starterLifecycle), "utf8"));
   write("lifecycle-refusals.mjs", readFileSync(resolve("examples/neutral-store/lifecycle-refusals.mjs"), "utf8"));
-  write("browser-groups.mjs", "export const browserJourneyGroups = []; export const storefrontProofGroupIndex = -1; export const browserGroupConfigurations = () => []; export const storefrontProofPlaywrightArguments = () => [];");
+  write("browser-groups.mjs", "export const browserJourneyGroups = []; export const storefrontProofGroupIndex = -1; export const browserGroupConfigurations = () => []; export const browserGroupNeedsCatalogueTemplate = () => false; export const storefrontProofPlaywrightArguments = () => [];");
   write("host/healthcheck.ts", "export const applicationHealthcheck = () => undefined;");
   write("host/runtime-database.ts", readFileSync(resolve("examples/neutral-store/host/runtime-database.ts"), "utf8"));
   write("owned/store.config.ts", "export const selectConfiguration = () => ({});");
@@ -1529,6 +1529,7 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
   }
   symlinkSync(resolve("node_modules"), join(app, "node_modules"), "dir");
   proveStarterPortRefusals(app);
+  proveStarterDisposableProofOptions(app);
   if (localLifecycle) {
     const launch = spawnSync(process.execPath, [localLifecycle.path, "ownership"], { cwd: app, encoding: "utf8" });
     expect(launch.status, launch.stderr).toBe(0);
@@ -1639,7 +1640,8 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
     }`,
       "test/candidate.test.mjs": `import {readFileSync} from 'node:fs'; readFileSync(new URL('../owned/${required}', import.meta.url));`,
       [reminderInstallationTest]: "import 'node:test';",
-      [starterLifecycle]: readFileSync(resolve("examples/neutral-store", starterLifecycle), "utf8"),
+      // The fixture exercises managed-file reconciliation. The real starter cases exercise the lifecycle commands.
+      [starterLifecycle]: "// Managed by OpenLup.\nexport {};\n",
       ...Object.fromEntries(starterDisplayFiles.map(path => [path, readFileSync(resolve("examples/neutral-store", path), "utf8")])),
       "browser/dev-loop.proof.ts": "import 'node:assert/strict';",
       ".gitignore": "node_modules/\npackage-lock.json\n",

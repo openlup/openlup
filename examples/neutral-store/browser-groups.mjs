@@ -10,6 +10,8 @@ export function journeySelections(patterns) {
   ];
 }
 
+// Playwright greps the project, the relative spec path, then the suite and test titles.
+const catalogueProductsPattern = '^\\s*\\S+ browser[/\\\\]catalogue-products\\.spec\\.ts ';
 const patterns = [
   'database subscription care',
   'portal ',
@@ -25,6 +27,7 @@ const patterns = [
   // creates 18 and the second 12 across both locales. The first takes every pending-attempt journey the second leaves.
   'pending attempt |pending recreated attempt |payment status before a first attempt ',
   'pending attempt re-read shows the late settlement |pending attempt after 60 readings |pending attempt loop reading without a token |pending attempt shown twice ',
+  catalogueProductsPattern,
 ];
 
 // Add a specific group here; earlier groups and the remainder exclude it automatically.
@@ -32,6 +35,13 @@ export const browserJourneyGroups = journeySelections(patterns);
 
 /** The browser group of the storefront proof. */
 export const storefrontProofGroupIndex = patterns.indexOf('storefront proof ');
+export const catalogueProductsGroupIndex = patterns.indexOf(catalogueProductsPattern);
+export const remainderGroupIndex = patterns.length;
+
+/** The catalogue, US tax and renewal, and native operator journeys clone the seeded database. */
+export function browserGroupNeedsCatalogueTemplate(index) {
+  return index === catalogueProductsGroupIndex || index === remainderGroupIndex;
+}
 
 /**
  * The one owner of which configurations a browser group installs: the proof group installs only the proof file's

@@ -1,8 +1,8 @@
 # Verify the starter
 
 Status: current starter verification recipe for stable 1.x. Run from the independent application
-root with its exact selected artifacts, Node 24, npm 11.19.0 and Docker with
-Compose. Install the selected package set using the application's README first;
+root with its exact selected artifacts, Node 24 and npm 11.19.0. The full recipe
+uses Docker with Compose. Install the selected package set using the application's README first;
 for a candidate import, `./lifecycle candidate` must finish before `npm ci`.
 
 ```sh
@@ -61,12 +61,36 @@ configuration that `owned/storefront-proof.json` names. It then runs
 `browser/storefront-runner.spec.ts` and any specs under `owned/browser/`.
 Without the file, the proof uses the shipped values.
 
+To run the proof without Docker, provision a fresh PostgreSQL 16 cluster
+dedicated to this proof, with an empty database owned by the bootstrap login.
+Use the PostgreSQL version pinned in the starter's Compose file.
+Use a URL for that login with the database explicitly named. The proof uses
+the qualified installation, which creates cluster-wide roles. Give the
+proof exclusive use of the cluster and discard the cluster after the run.
+
+```sh
+./lifecycle mark-disposable --database-url "$PROOF_DATABASE_URL"
+./lifecycle proof postgres --database-url "$PROOF_DATABASE_URL" --static-root dist
+```
+
+`mark-disposable` writes the starter demonstration marker only to an empty
+database. The proof reads that marker as its first SQL statement and refuses
+an absent or different marker. It also checks that the marked database is
+still empty before installing. The provisioner owns cleanup, including after
+a failed or interrupted installation.
+
+`--static-root` is optional with either database setup. Point it at a built
+client directory with `index.html` and regular assets. The host serves that
+directory, the verdict digests its files, and the build phase reports zero.
+With the option omitted, the proof builds its client locally.
+
 The runner spec runs every scenario of the installed catalogue at every width
 of the proof file, each with its control run. It writes one verdict per run to
 `.context/storefront-verdicts/`. The command reads only the verdicts named in
-its own run manifest. It prints the time of each phase, the proof and sell-status
-summaries, and one line per finding. It exits 0 only when every verdict is as expected. A
-`not_run` is missing evidence, never a pass. On the pristine starter:
+its own run manifest. It prints the build, install, migrate, seed and run times
+in milliseconds, the proof and sell-status summaries, and one line per finding.
+It exits 0 only when every verdict is as expected. `not_run` is missing evidence,
+never a pass. On the pristine starter:
 
 | Scenario | Result |
 | --- | --- |

@@ -320,6 +320,21 @@ export function reconcileSubscriptionOfferCustomization(app: string, predecessor
 }
 
 export const starterLifecycle = "lifecycle.mjs";
+
+export function proveStarterDisposableProofOptions(app: string) {
+  for (const command of [["mark-disposable"], ["proof", "postgres", "--static-root", "dist"]]) {
+    const result = spawnSync(process.execPath, [starterLifecycle, ...command, "--database-url", "invalid"],
+      { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 30_000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /^starter_proof_database_url_invalid\nPath: --database-url\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+\n$/u);
+  }
+  const host = spawnSync(process.execPath, ["host/server.ts", "--static-root", "package.json"],
+    { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 30_000 });
+  assert.ifError(host.error);
+  assert.equal(host.status, 1, host.stderr);
+  assert.match(host.stderr, /Error: starter_static_root_invalid\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u);
+}
 const starterCompose = "compose.yaml";
 
 export function proveStarterPortRefusals(app: string) {
@@ -999,6 +1014,8 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     if (Object.hasOwn(to.files, "host/server.ts") && Object.hasOwn(to.files, starterLifecycle)
       && to.files["shared/config.ts"]?.includes("const fetchBlockedPorts"))
       proveStarterPortRefusals(app);
+    if (to.files[starterLifecycle]?.includes("function markDisposable("))
+      phase("starter-disposable-proof-options", () => proveStarterDisposableProofOptions(app));
     if (catalogue130) phase("starter-1.3.0-installer-admission", () => {
       // Target packages are installed here. The role refusal witnesses a completed catalogue admission.
       assertStarterCatalogueAdmission(app, "starter_seed_runtime_role_forbidden", 3, catalogueUpgrade);
