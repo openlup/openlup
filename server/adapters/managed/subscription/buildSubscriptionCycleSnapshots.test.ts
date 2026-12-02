@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { rowErrorReasonKey } from "../../../../api/_cron/subscription-renewal-aggregation.js";
+import { PLATFORM_DEFAULT_CURRENCY } from "../../../../src/lib/currency/platformCurrency.js";
 import { createStarterPackCyclePort } from "../../supabase/subscription/starterPackCycle.js";
 import {
   buildSubscriptionCycleSnapshots,
@@ -296,6 +297,7 @@ describe("buildSubscriptionCycleSnapshots", () => {
   });
 
   it("rebuilds the same three snapshots when retrying an undiscounted mixed-VAT renewal", async () => {
+    const currency = PLATFORM_DEFAULT_CURRENCY;
     const subscriptionLinesData = [
       renewalLine("v-a", 1, 0, "RENEWAL-A", 3000),
       renewalLine("v-b", 1, 1, "RENEWAL-B", 3000, 2300),
@@ -304,17 +306,17 @@ describe("buildSubscriptionCycleSnapshots", () => {
       ...templateRpcReturn(),
       lines: subscriptionLinesData.map(({ variant_id, qty, sort_order }) => ({ variant_id, qty, sort_order })),
     };
-    const due = { subscriptionId: SUB_ID, scheduledAt: "2026-06-09T12:00:00+00:00" };
+    const due = { subscriptionId: SUB_ID, scheduledAt: "2000-06-09T12:00:00+00:00" };
     const first = await buildSubscriptionCycleSnapshots(makeClient({ templateData, subscriptionLinesData }), due);
     expect(first.orderSnapshot).toMatchObject({
       lines: [{ tax: { vatRateBps: 800 } }, { tax: { vatRateBps: 2300 } }],
     });
     expect(first.orderSnapshot.totals).toEqual({
-      subtotalGross: { amountMinor: 6000, currency: "PLN" },
-      discountTotalGross: { amountMinor: 0, currency: "PLN" },
-      totalGross: { amountMinor: 6000, currency: "PLN" },
-      netTotal: { amountMinor: 5217, currency: "PLN" },
-      taxTotal: { amountMinor: 783, currency: "PLN" },
+      subtotalGross: { amountMinor: 6000, currency },
+      discountTotalGross: { amountMinor: 0, currency },
+      totalGross: { amountMinor: 6000, currency },
+      netTotal: { amountMinor: 5217, currency },
+      taxTotal: { amountMinor: 783, currency },
     });
     const retry = await buildSubscriptionCycleSnapshots(makeClient({
       templateData,

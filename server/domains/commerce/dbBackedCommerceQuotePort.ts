@@ -36,7 +36,8 @@ interface DbBackedCommerceQuotePortBaseDeps {
   commerceSettingsPort?: CommerceSettingsPort;
   taxProfile?: CommerceTaxProfile;
   supportedTaxProfiles?: readonly CommerceTaxProfile[];
-  resolveLineTaxProfile?: (item: CommerceQuoteCatalogItem, line: CreateQuoteRequest["lines"][number]) => CommerceTaxProfile;
+  /** Resolve from catalog data so an order snapshot can be re-quoted by SKU. */
+  resolveLineTaxProfile?: (item: CommerceQuoteCatalogItem) => CommerceTaxProfile;
   /** What this deployment settles in; the two defaults below are read from it. */
   settlementProfile?: SettlementProfile;
   regionCode?: string;
@@ -71,7 +72,8 @@ export function createDbBackedCommerceQuotePort(deps: DbBackedCommerceQuotePortD
     quoteCatalogReadPort, isStrictD1Quote,
     commercePriceAuthorityPort: deps.commercePriceAuthorityPort,
     pricingResolverPort: deps.pricingResolverPort,
-    taxProfile, supportedTaxProfiles, resolveLineTaxProfile, regionCode, currency, now,
+    taxProfile, supportedTaxProfiles, regionCode, currency, now,
+    resolveLineTaxProfile: resolveLineTaxProfile ? (item) => resolveLineTaxProfile(item) : undefined,
     shippingFlatMinor: commerceSettingsPort ? () => commerceSettingsPort.getShippingFlatMinor() : undefined,
     hasPromotionCodePort: !!promotionCodeQuotePort,
     resolveAutomaticQuotePromotions: (input) => resolveAutomaticQuotePromotions({ ...input, promoDataPort }),

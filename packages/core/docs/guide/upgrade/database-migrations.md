@@ -30,8 +30,9 @@ for new installs. The runner refuses mismatched ledgers.
 
 For applications using this repository's managed Supabase chain, apply
 `supabase/migrations/20261202180000_managed_mixed_vat_orders.sql` before opting
-in. Pass the quote port's `resolveLineTaxProfile` and list every profile it
-can return in `supportedTaxProfiles`.
+in. Pass a `resolveLineTaxProfile` that selects a profile from the catalog
+item. Include the fallback `taxProfile` and every profile the resolver can
+return in `supportedTaxProfiles`.
 
 Storefront drafts and invoices split charged delivery across VAT rates in
 proportion to item gross, with any spare minor unit assigned by largest

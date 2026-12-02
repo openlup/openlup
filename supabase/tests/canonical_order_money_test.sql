@@ -1265,7 +1265,7 @@ INSERT INTO public.commerce_payments (
   id, order_id, provider, provider_payment_id, status, amount_cents, currency
 ) VALUES (
   'ca000000-0000-4000-8000-000000000053', 'ca000000-0000-4000-8000-000000000052',
-  'stripe', 'pi_channel_mixed_vat', 'succeeded', 1713, 'XTS'
+  'synthetic_payment', 'pi_channel_mixed_vat', 'succeeded', 1713, 'XTS'
 );
 INSERT INTO public.commerce_payment_intents (
   target_kind, order_id, payment_id, status, amount_cents, currency, provider_payment_id
@@ -1416,11 +1416,11 @@ CREATE FUNCTION pg_temp.mixed_vat_cycle(key text, snapshot jsonb) RETURNS jsonb
 LANGUAGE sql AS $$
   SELECT public.subscription_create_cycle_order_with_outbox(
     key, 'ca000000-0000-4000-8000-000000000004',
-    3, '2026-10-01T10:00:00+00:00',
+    3, '2000-10-01T10:00:00+00:00',
     public.subscription_current_template_snapshot('ca000000-0000-4000-8000-000000000004'),
     jsonb_build_object('contractVersion', 'commerce.v0', 'source', 'subscription.own_engine.v0',
       'subscriptionId', 'ca000000-0000-4000-8000-000000000004', 'cycleNumber', 3,
-      'scheduledAt', '2026-10-01T10:00:00+00:00', 'totals', snapshot->'totals'),
+      'scheduledAt', '2000-10-01T10:00:00+00:00', 'totals', snapshot->'totals'),
     snapshot
   );
 $$;
@@ -1526,7 +1526,7 @@ WHERE id = (SELECT order_id FROM _mixed_vat_invoice_order);
 INSERT INTO public.commerce_payments (
   id, order_id, provider, provider_payment_id, status, amount_cents, currency
 )
-SELECT 'ca000000-0000-4000-8000-000000000061', order_id, 'stripe', 'pi_storefront_mixed_vat', 'succeeded', 7490, 'XTS'
+SELECT 'ca000000-0000-4000-8000-000000000061', order_id, 'synthetic_payment', 'pi_storefront_mixed_vat', 'succeeded', 7490, 'XTS'
 FROM _mixed_vat_invoice_order;
 INSERT INTO public.commerce_payment_intents (
   target_kind, order_id, payment_id, status, amount_cents, currency, provider_payment_id
@@ -1566,7 +1566,7 @@ SELECT public.accounting_invoice_issue_outbox_claim(10, 300, NULL, 'accounting.i
 SELECT is(
   public.accounting_invoice_issue_payment_preflight(
     invoice_id, 'succeeded', 7490, 'XTS',
-    '{"source":"provider_api","provider":"stripe","providerPaymentId":"pi_storefront_mixed_vat"}',
+    '{"source":"provider_api","provider":"synthetic_payment","providerPaymentId":"pi_storefront_mixed_vat"}',
     id, attempt_count
   )->>'ok',
   'true', 'the claimed mixed storefront invoice passes provider-bound preflight'
