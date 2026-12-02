@@ -19,7 +19,7 @@ import { AGENT_GUIDE_PATH, renderAgentGuide, renderDocumentationSourceMap, SOURC
 import { assertMaterializedOutputInventory } from "./oss-published-tree-output.ts";
 import { isChangelogFragment, isChangelogFragmentArea } from "./packages/changelog-fragments.ts";
 import { PACKAGES_CONFIG_PATH } from "./packages/package-manifest-policy.ts";
-import { isUtcMigrationSlot, migrationIdentity } from "./migration-slots.mjs";
+import { isMigrationSlotAfter, isUtcMigrationSlot, MIGRATION_RAILS, migrationIdentity, migrationSlotFloor } from "./migration-slots.mjs";
 import { assertMigrationBlocks } from "./packages/packages-check.ts";
 import { assertStarterCarriersAppendOnly, checkStarterCarriers } from "./packages/starter-carrier.ts";
 import { RELEASE_NOTE_PACKAGED_CONTENT_REMEDY, assertSimulatedUpgradePage, findReleaseNotePackagedContentViolations, preparedCoreVersion } from "./packages/release-docs-pass.ts";
@@ -30,13 +30,12 @@ export { assertMaterializedOutputInventory, materializedOutputPaths } from "./os
 /** Append-only migration history at the PR, merge-group, or local committed comparison boundary. */
 const MIGRATION_SHA = /^[a-f0-9]{40}$/u;
 const MIGRATION_MANIFEST = "config/platform-migration-manifest.json";
-const RAILS = ["db/platform/migrations/", "supabase/migrations/"] as const;
 const FORWARD = /^(?:db\/platform|supabase)\/migrations\/\d{14}_[A-Za-z0-9_-]+\.sql$/u;
 const BASELINES = new Set(["db/platform/migrations/00000000000000_platform_baseline.sql", "supabase/migrations/00000000000000_platform_schema_baseline.sql"]);
 type MigrationEntry = { path: string; mode: string; oid: string };
 
 function migrationSnapshot(root: string, revision: string): Map<string, MigrationEntry> {
-  const rows = documentationGit(root, ["ls-tree", "-r", "-z", "--full-tree", revision, "--", MIGRATION_MANIFEST, ...RAILS]).toString("utf8").split("\0").filter(Boolean);
+  const rows = documentationGit(root, ["ls-tree", "-r", "-z", "--full-tree", revision, "--", MIGRATION_MANIFEST, ...MIGRATION_RAILS]).toString("utf8").split("\0").filter(Boolean);
   const entries = rows.map((row) => {
     const match = /^(100644|100755) blob ([a-f0-9]{40})\t([^\0]+)$/u.exec(row);
     if (!match) throw new Error(`migration history: unsupported Git entry at ${revision}`);
@@ -56,6 +55,7 @@ export function assertAppendOnlyMigrationHistory(root: string, base: string, hea
   documentationGit(root, ["merge-base", "--is-ancestor", base, head]);
   const before = migrationSnapshot(root, base), after = migrationSnapshot(root, head);
   const additions: string[] = [];
+  const ordinaryAdditions: { path: string; version: string; rail: string }[] = [];
   const observations: string[] = [];
   const introduced = new Set<string>();
   for (const path of new Set([...before.keys(), ...after.keys()])) {
@@ -70,30 +70,34 @@ export function assertAppendOnlyMigrationHistory(root: string, base: string, hea
     additions.push(path);
     const identity = migrationIdentity(path);
     if (identity && !identity.qualifier) {
-      if (!isUtcMigrationSlot(identity.version)) observations.push(`migration history requires an exact UTC second: ${path}`);
-      if (introduced.has(identity.version)) observations.push(`migration history repeats introduced ordinary version ${identity.version}: ${path}`);
-      introduced.add(identity.version);
+      const { version, rail } = identity;
+      ordinaryAdditions.push({ path, version, rail });
+      if (!isUtcMigrationSlot(version)) observations.push(`migration history requires an exact UTC second: ${path}`);
+      if (introduced.has(version)) observations.push(`migration history repeats introduced ordinary version ${version}: ${path}`);
+      introduced.add(version);
     }
   }
   if (enforceUtc && observations.length) throw new Error(observations.join("\n"));
-  for (const rail of RAILS) {
-    let version = [...before.keys()].filter((path) => path.startsWith(rail)).map((path) => /^\d{14}/u.exec(path.slice(rail.length))?.[0] ?? "").sort().at(-1) ?? "";
-    for (const path of additions.filter((item) => item.startsWith(rail) && !isQualifiedPlatformMigrationPath(item)).sort()) {
-      const next = path.slice(rail.length, rail.length + 14);
-      if (next <= version) throw new Error(`migration history refuses a non-increasing version: ${path}`);
-      version = next;
+  const floor = migrationSlotFloor(before.keys());
+  const railVersions = new Set<string>();
+  for (const { path, version, rail } of ordinaryAdditions) {
+    if (!isMigrationSlotAfter(version, floor)) {
+      throw new Error(`migration history refuses a non-increasing version: ${path}; slot must be strictly later than ${floor} across both migration rails in the checked base. For your stale PR, fetch origin/main and use npm run landing:merge -- --re-slot (When to run the landing helper).`);
     }
+    const railVersion = `${rail}:${version}`;
+    if (railVersions.has(railVersion)) throw new Error(`migration history refuses a non-increasing version: ${path}`);
+    railVersions.add(railVersion);
   }
-  if (additions.some((path) => path.startsWith(RAILS[1])) && !before.has("supabase/migrations/00000000000000_platform_schema_baseline.sql"))
+  if (additions.some((path) => path.startsWith(MIGRATION_RAILS[1])) && !before.has("supabase/migrations/00000000000000_platform_schema_baseline.sql"))
     throw new Error("migration history requires the frozen managed baseline");
   const priorEntry = before.get(MIGRATION_MANIFEST), currentEntry = after.get(MIGRATION_MANIFEST);
   if (!priorEntry || !currentEntry || priorEntry.mode !== "100644" || currentEntry.mode !== "100644") throw new Error("migration history requires both regular portable manifests");
   const prior = JSON.parse(readMigrationBlob(root, priorEntry)) as PlatformMigrationManifest;
   const current = JSON.parse(readMigrationBlob(root, currentEntry)) as PlatformMigrationManifest;
-  const migrations = [...after.values()].filter(({ path }) => path.startsWith(RAILS[0])).map((entry) => ({ file: entry.path, content: readMigrationBlob(root, entry) }));
+  const migrations = [...after.values()].filter(({ path }) => path.startsWith(MIGRATION_RAILS[0])).map((entry) => ({ file: entry.path, content: readMigrationBlob(root, entry) }));
   const errors = evaluatePlatformMigrationManifest({ manifest: current, migrations });
   if (errors.length) throw new Error(`migration history manifest refuses: ${errors.join("; ")}`);
-  const historyErrors = evaluatePlatformMigrationManifestHistory(prior, current, additions.filter((path) => path.startsWith(RAILS[0])));
+  const historyErrors = evaluatePlatformMigrationManifestHistory(prior, current, additions.filter((path) => path.startsWith(MIGRATION_RAILS[0])));
   if (historyErrors.length) throw new Error(`migration history manifest refuses: ${historyErrors.join("; ")}`);
   return observations;
 }
