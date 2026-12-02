@@ -1885,6 +1885,12 @@ export interface DbBackedCommerceQuotePortDeps<Request extends CreateQuoteReques
     pricingResolverPort?: PricingResolverPort;
     taxProfile: CommerceTaxProfile;
     supportedTaxProfiles: readonly CommerceTaxProfile[];
+    /**
+     * Optional per-line tax profile resolver for baskets with multiple VAT rates.
+     * Each resolved profile is validated against `supportedTaxProfiles`.
+     * Hosts verifying mixed-VAT quotes via `createCommerceQuoteSchemas` must pass `allowMixedVatRates: true`.
+     */
+    resolveLineTaxProfile?: (item: Item, line: CartLineInput) => CommerceTaxProfile;
     regionCode: string;
     currency: string;
     now?: () => string;
@@ -3060,6 +3066,19 @@ export declare function splitIncludedVat(grossMinor: number, vatRateBps: number)
     netMinor: number;
     vatMinor: number;
 };
+/** @internal Compute deterministic net/VAT totals for a tax-inclusive mixed-VAT quote. */
+export declare function calculateMixedVatQuoteTotals(input: {
+    lines: readonly {
+        lineSubtotalGrossMinor: number;
+        vatRateBps: number;
+    }[];
+    orderDiscountMinor: number;
+    shippingGrossMinor: number;
+    shippingDiscountMinor: number;
+}): {
+    netMinor: number;
+    taxMinor: number;
+} | null;
 /** Backstop: every Money in a quote must use the quote's own currency. */
 export declare function quoteMoneyCurrenciesMatch(quote: CommerceQuote): boolean;
 /** Preserve quote validation while hosts bind currency, product identifiers and context. */
@@ -3067,6 +3086,8 @@ export declare function createCommerceQuoteSchemas<Context extends z.ZodType>(in
     currencySchema: z.ZodType<string>;
     productSlugSchema: z.ZodType<string>;
     contextSchema: Context;
+    /** Opt in to mixed-VAT inclusive quotes produced with per-line tax profiles. */
+    allowMixedVatRates?: boolean;
 }): {
     createQuoteRequestSchema: z.ZodObject<{
         mode: z.ZodDefault<z.ZodEnum<{

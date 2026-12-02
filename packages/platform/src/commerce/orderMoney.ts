@@ -177,7 +177,6 @@ function validateLines(
   }
 
   const rates = new Set(lines.map((line) => line.vatRateBps));
-  if (lines.length > 0 && rates.size !== 1) issueCodes.add("mixed_vat_rates");
   if (lines.length > 0 && rates.size === 1) {
     const vatRateBps = lines[0]?.vatRateBps ?? 0;
     const netTotal = sum(lines, (line) => line.effectiveNet)
@@ -185,9 +184,90 @@ function validateLines(
     if (order.total_cents - netTotal !== order.tax_cents) {
       issueCodes.add("tax_total_mismatch");
     }
+  } else if (lines.length > 0 && rates.size > 1) {
+    const shippingEffective = order.shipping_cents - order.shipping_discount_cents;
+    const canReconcileMixed =
+      isNonNegativeSafeInteger(shippingEffective) &&
+      isNonNegativeSafeInteger(order.total_cents) &&
+      isNonNegativeSafeInteger(order.tax_cents) &&
+      lines.every(
+        (line) =>
+          isNonNegativeSafeInteger(line.vatRateBps) &&
+          line.vatRateBps <= 10_000 &&
+          isNonNegativeSafeInteger(line.effectiveGross) &&
+          isNonNegativeSafeInteger(line.catalogTotal) &&
+          isNonNegativeSafeInteger(line.effectiveNet),
+      );
+    if (!canReconcileMixed) {
+      issueCodes.add("mixed_vat_rates");
+    } else if (shippingEffective === 0) {
+      const netTotal = sum(lines, (line) => line.effectiveNet);
+      if (order.total_cents - netTotal !== order.tax_cents) {
+        issueCodes.add("tax_total_mismatch");
+      }
+    } else {
+      const shippingNet = splitMixedVatShippingNet(lines, shippingEffective);
+      if (shippingNet === null) {
+        issueCodes.add("mixed_vat_rates");
+      } else {
+        const netTotal = sum(lines, (line) => line.effectiveNet) + shippingNet;
+        if (order.total_cents - netTotal !== order.tax_cents) {
+          issueCodes.add("tax_total_mismatch");
+        }
+      }
+    }
   } else if (lines.length === 0 && order.total_cents !== order.tax_cents) {
     issueCodes.add("tax_total_mismatch");
   }
+}
+
+function splitMixedVatShippingNet(
+  lines: readonly CanonicalOrderMoneyLine[],
+  shippingEffective: number,
+): number | null {
+  const orderedRates = [...new Set(lines.map((line) => line.vatRateBps))].sort((a, b) => a - b);
+  const primaryWeights = orderedRates.map((rate) =>
+    lines.reduce((acc, line) => (line.vatRateBps === rate ? acc + BigInt(line.effectiveGross) : acc), 0n),
+  );
+  const primarySum = primaryWeights.reduce((acc, weight) => acc + weight, 0n);
+  const weights = primarySum > 0n
+    ? primaryWeights
+    : orderedRates.map((rate) =>
+        lines.reduce((acc, line) => (line.vatRateBps === rate ? acc + BigInt(line.catalogTotal) : acc), 0n),
+      );
+  const weightSum = weights.reduce((acc, weight) => acc + weight, 0n);
+  if (weightSum === 0n) return null;
+
+  const activeGroups: { rateBps: number; weight: bigint }[] = [];
+  for (let index = 0; index < orderedRates.length; index += 1) {
+    if (weights[index]! > 0n) {
+      activeGroups.push({ rateBps: orderedRates[index]!, weight: weights[index]! });
+    }
+  }
+  const shippingExact = BigInt(shippingEffective);
+  const scaled = activeGroups.map((group) => {
+    const product = group.weight * shippingExact;
+    return { base: product / weightSum, remainder: product % weightSum };
+  });
+  const shares = scaled.map(({ base }) => Number(base));
+  let remainder = shippingEffective - shares.reduce((acc, value) => acc + value, 0);
+  const byFraction = scaled
+    .map((entry, index) => ({ index, remainder: entry.remainder }))
+    .sort((a, b) => (a.remainder === b.remainder ? a.index - b.index : a.remainder > b.remainder ? -1 : 1));
+  for (const { index } of byFraction) {
+    if (remainder <= 0) break;
+    shares[index] += 1;
+    remainder -= 1;
+  }
+
+  let shippingNet = 0;
+  for (let index = 0; index < activeGroups.length; index += 1) {
+    const share = shares[index]!;
+    if (share > 0) {
+      shippingNet += netFromGross(share, activeGroups[index]!.rateBps);
+    }
+  }
+  return shippingNet;
 }
 
 function netFromGross(gross: number, vatRateBps: number): number {

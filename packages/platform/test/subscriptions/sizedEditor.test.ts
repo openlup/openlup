@@ -110,6 +110,40 @@ describe("full agreed pricing", () => {
   it("refuses malformed or disagreeing saved agreements", () => {
     const line = agreed(); line.qty = 5; expect(() => agreedSubscriptionTotal([line])).toThrow("subscription_reprice_sized_agreed_price_unreadable");
   });
+  it("merges agreed and changed subscription lines that carry different VAT rates", () => {
+    const saved = agreed();
+    const standardLine = {
+      ...quoteLine(ids.b, 1, 1230),
+      tax: {
+        included: true as const,
+        country: "ZZ",
+        category: "standard",
+        vatRateBps: 2300,
+        legalBasis: "Synthetic standard",
+        netAmount: money(1000),
+        vatAmount: money(230),
+        grossAmount: money(1230),
+      },
+    };
+    const request = {
+      mode: "subscription" as const,
+      promoCodes: [],
+      cadenceDays: 30,
+      lines: [{ sku: saved.sku, quantity: 4, isAddon: false }, { sku: ids.b, quantity: 1, isAddon: true }],
+    };
+    const split = splitBySubscriptionAgreement(request, [saved]);
+    const merged = mergeSubscriptionAgreedQuote({
+      request,
+      ...split,
+      currency: "XXX",
+      changedQuote: fullQuote([standardLine]),
+    });
+    expect(merged.lines.map(line => line.tax.vatRateBps)).toEqual([saved.quoteLine.tax.vatRateBps, 2300]);
+    expect(merged.totalGross.amountMinor).toBe(saved.quoteLine.lineSubtotalGross.amountMinor + 1230);
+    expect(merged.netTotal.amountMinor).toBe(saved.quoteLine.tax.netAmount.amountMinor + 1000);
+    expect(merged.taxTotal.amountMinor).toBe(saved.quoteLine.tax.vatAmount.amountMinor + 230);
+    expect(merged.netTotal.amountMinor + merged.taxTotal.amountMinor).toBe(merged.totalGross.amountMinor);
+  });
 });
 describe("request scope and derived phase", () => {
   it("memoizes subscription/opt-in per request, clones results, and reads on a new request", async () => {

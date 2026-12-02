@@ -15,6 +15,13 @@ in the source repository.
 - Publishable on the npm `latest` dist-tag as `1.5.0`, from tag
   `openlup-platform-v1.5.0`.
 
+- `@openlup/platform/pricing`, `@openlup/platform/commerce`, `@openlup/platform/commerce/server`, `@openlup/platform/commerce/server/native-checkout`, `@openlup/platform/invoicing`, and `@openlup/platform/subscriptions` add opt-in support for tax-inclusive baskets containing multiple VAT rates in one store:
+  - `DbBackedCommerceQuotePortDeps` adds optional `resolveLineTaxProfile` (validated against `supportedTaxProfiles`) with deterministic per-line order-discount allocation and proportional ancillary delivery VAT splitting across distinct VAT rates while preserving byte-identical output for single-rate baskets.
+  - `createCommerceQuoteSchemas` adds opt-in `allowMixedVatRates` (default `false` to preserve strict single-rate contracts; enabled by `native-checkout` and `expiredCheckoutRecovery`).
+  - `deriveOrderMoney` reconciles mixed-VAT orders and proportional delivery VAT by default while retaining `"mixed_vat_rates"` in `OrderMoneyIssueCode` for unallocatable zero-weight or malformed inputs.
+  - `mapCanonicalIssueLines` verifies multi-rate canonical `delivery` positions (at most one per distinct VAT rate, each with consistent `shippingGrossMinor - shippingDiscountMinor === totalGrossMinor`), and `mergeSubscriptionAgreedQuote` merges mixed-VAT subscription lines.
+  - Known 1.5.0 boundaries (deferred to 1.6.0 under the 1.5.0 SQL freeze): `createDbBackedCommerceQuotePortV2` inclusive mode remains single-fiscal-profile per installation, and native SQL promoted order-draft tie-break/line-split rounding parity with discount-allocated mixed-VAT quotes awaits a 1.6.0 SQL forward.
+
 - `@openlup/platform/catalog` releases the secondary snapshot probe connection in the catalog admission fence immediately after its visibility probe settles instead of holding it through the checkout read and commit.
 
 Migration: None. Existing callers require no code or schema changes.

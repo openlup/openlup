@@ -1,6 +1,10 @@
 import type { InvoiceLine } from "./contracts/facts.js";
 import { allocateDiscountedGrossTotals } from "./accountingLineAllocation.js";
 
+// Verify canonical item and delivery issue positions as a zero-delta passthrough.
+// Multi-VAT orders may carry one `delivery` position per distinct VAT rate; each
+// split delivery row carries its own consistent `shippingGrossMinor` and
+// `shippingDiscountMinor` (`shippingGrossMinor - shippingDiscountMinor === totalGrossMinor`).
 export function mapCanonicalIssueLines(
   linesSnapshot: unknown[],
   chargedTotalGrossMinor: number,
@@ -38,19 +42,42 @@ export function mapCanonicalIssueLines(
   });
   const items = lines.filter((line) => line.positionKind === "item");
   const delivery = lines.filter((line) => line.positionKind === "delivery");
-  if (items.length === 0 || delivery.length > 1) {
+  if (items.length === 0 || items.length + delivery.length !== lines.length) {
     throw new Error("accounting_invoice_canonical_position_cardinality_invalid");
   }
+  if (delivery.length > 1) {
+    const seenDeliveryRates = new Set<string>();
+    for (const position of delivery) {
+      if (seenDeliveryRates.has(position.vatRate)) {
+        throw new Error("accounting_invoice_canonical_position_cardinality_invalid");
+      }
+      seenDeliveryRates.add(position.vatRate);
+      if (
+        position.totalGrossMinor <= 0 ||
+        position.quantity !== 1 ||
+        position.unitGrossMinor !== position.totalGrossMinor ||
+        position.unitNetMinor !== position.totalNetMinor
+      ) {
+        throw new Error("accounting_invoice_canonical_delivery_mismatch");
+      }
+    }
+  }
 
-  const actualDelivery = delivery[0]?.totalGrossMinor ?? 0;
-  if (delivery.length === 1) {
-    const shippingGross = delivery[0]!.shippingGrossMinor;
-    const shippingDiscount = delivery[0]!.shippingDiscountMinor;
-    if (!Number.isSafeInteger(shippingGross) || !Number.isSafeInteger(shippingDiscount)
-      || shippingGross! < 0 || shippingDiscount! < 0 || shippingDiscount! > shippingGross!
-      || shippingGross! - shippingDiscount! !== actualDelivery) {
+  let actualDelivery = 0;
+  for (const position of delivery) {
+    const shippingGross = position.shippingGrossMinor;
+    const shippingDiscount = position.shippingDiscountMinor;
+    if (
+      !Number.isSafeInteger(shippingGross) ||
+      !Number.isSafeInteger(shippingDiscount) ||
+      shippingGross! < 0 ||
+      shippingDiscount! < 0 ||
+      shippingDiscount! > shippingGross! ||
+      shippingGross! - shippingDiscount! !== position.totalGrossMinor
+    ) {
       throw new Error("accounting_invoice_canonical_delivery_mismatch");
     }
+    actualDelivery += position.totalGrossMinor;
   }
 
   const catalogTotals = items.map((line) => {
