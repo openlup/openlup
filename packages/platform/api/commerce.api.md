@@ -6962,7 +6962,7 @@ export declare class CommerceOrderDraftPriceChangedError extends Error {
     readonly details: Record<string, unknown>;
     constructor(message?: string, details?: Record<string, unknown>);
 }
-export type CommerceOrderDraftUnsupportedMoneyReason = "line_promotion_unsupported" | "net_shipping_unsupported" | "zero_payable_unsupported";
+export type CommerceOrderDraftUnsupportedMoneyReason = "line_promotion_unsupported" | "mixed_vat_order_discount_unsupported" | "net_shipping_unsupported" | "zero_payable_unsupported";
 export declare class CommerceOrderDraftUnsupportedMoneyError extends Error {
     readonly reason: CommerceOrderDraftUnsupportedMoneyReason;
     constructor(reason: CommerceOrderDraftUnsupportedMoneyReason);

@@ -96,8 +96,62 @@ function legacyReviewEvidence(snapshot: QuoteSnapshot) {
     policyEvidenceRef: `policy.v1:${checkoutDigest(['policy.v1', context?.pricingPolicy ?? { applicability: 'not_applicable' }])}` };
 }
 
-/** Recover a live client-confirmed card payment handoff via provider readback for an active unpaid order. */
-async function readActiveCardHandoff(
+type CardHandoff = { kind: 'client-confirmed'; clientSecret: string; attemptRef: string };
+
+/**
+ * After a recorded card decline, open the next card attempt on the same settlement intent.
+ * The declined attempt's id names the next attempt, so a repeat of the same request finds it
+ * active and reads its handoff back instead. The new attempt repeats the declined attempt's
+ * request facts, so the consent given at checkout is the one the new attempt carries.
+ */
+async function renewDeclinedCardHandoff(
+  db: Pick<PoolClient, 'query'>,
+  paymentRail: PostgresProviderPaymentRail,
+  declined: NonNullable<Awaited<ReturnType<PostgresProviderPaymentRail['readAttempt']>>>,
+  intentId: string,
+  orderId: string,
+  amountMinor: number,
+  currency: string,
+): Promise<CardHandoff | undefined> {
+  const previous = declined.requestPayload;
+  const subscription = previous.orderMode === 'subscription_cycle';
+  if (declined.orderId !== orderId.toLowerCase() || declined.settlementStatus === 'settled' || declined.settlementStatus === 'cancelled'
+    || declined.amountMinor !== amountMinor || declined.currency !== currency
+    || previous.purpose !== 'initial' || previous.orderRef !== orderId || !uuid(previous.clientId)
+    || (!subscription && previous.orderMode !== 'one_time') || previous.saveForFutureUse !== subscription) return undefined;
+  // The order is still the buyer's unpaid initial order; a subscription order still awaits its activation.
+  const { rows: [order] } = await db.query<{ renewable: boolean }>(`SELECT o.status='pending_payment'
+    AND COALESCE(o.metadata->>'paymentStatus','')<>'expired' AND o.client_id=$2::uuid
+    AND ($3::boolean IS FALSE OR EXISTS(SELECT 1 FROM public.subscription_activations a WHERE a.order_id=o.id
+      AND a.client_id=o.client_id AND a.state='provisional' AND a.subscription_id IS NULL)) AS renewable
+    FROM public.commerce_orders o WHERE o.id=$1::uuid`, [orderId, previous.clientId, subscription]);
+  if (order?.renewable !== true) return undefined;
+  const attemptRef = `card-retry:${declined.paymentAttempt.id}`;
+  const { execution, attempt } = await paymentRail.execute({
+    attemptRef,
+    intentRef: intentId,
+    fingerprint: hash([orderId, intentId, amountMinor, currency, declined.paymentAttempt.id]),
+    providerIdempotencyKey: attemptRef,
+    money: { amountMinor, currency },
+    mode: paymentRail.mode,
+    purpose: 'initial',
+    orderMode: subscription ? 'subscription_cycle' : 'one_time',
+    orderRef: orderId,
+    clientId: previous.clientId,
+    ...(subscription ? { saveForFutureUse: true } : {}),
+    methodSelection: { family: 'card' },
+  });
+  return execution.handoff?.kind === 'client-confirmed' && typeof execution.handoff.payload === 'string' && execution.handoff.payload.length > 0
+    ? { kind: 'client-confirmed', clientSecret: execution.handoff.payload, attemptRef: attempt.paymentAttemptId }
+    : undefined;
+}
+
+/**
+ * The card handoff for an unpaid order: a live attempt's handoff via provider readback, or,
+ * after a recorded decline, the handoff of a fresh attempt on the same intent. A declined
+ * attempt's handoff is never offered again.
+ */
+export async function readActiveCardHandoff(
   db: Pick<PoolClient, 'query'>,
   paymentRail: PostgresProviderPaymentRail | undefined,
   orderId: string,
@@ -105,7 +159,7 @@ async function readActiveCardHandoff(
   currency: string,
   existingIntentId?: string,
   intentChannelKey?: string,
-): Promise<{ kind: 'client-confirmed'; clientSecret: string; attemptRef: string } | undefined> {
+): Promise<CardHandoff | undefined> {
   if (!paymentRail || paymentRail.adapter.capabilities.readback !== 'supported' || !paymentRail.adapter.readbackPort) {
     return undefined;
   }
@@ -120,6 +174,10 @@ async function readActiveCardHandoff(
     }
     if (!intentId) return undefined;
     const priorAttempt = await paymentRail.readAttempt(intentId);
+    if (priorAttempt && !priorAttempt.captureReviewRequired && priorAttempt.intentStatus === 'failed'
+      && priorAttempt.paymentAttempt.status === 'failed') {
+      return await renewDeclinedCardHandoff(db, paymentRail, priorAttempt, intentId, orderId, amountMinor, currency);
+    }
     if (
       !priorAttempt
       || priorAttempt.captureReviewRequired

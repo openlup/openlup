@@ -5315,8 +5315,8 @@ export interface ExpiredCheckoutRecoveryWritePort {
 }
 export declare class ExpiredCheckoutRecoveryError extends Error {
     readonly reason: 'paid' | 'order_changed' | 'unavailable' | 'execution_failed' | 'cadence_limit_exceeded';
-    readonly code?: "native_prepared_attempt_store_unsupported" | undefined;
-    constructor(reason: 'paid' | 'order_changed' | 'unavailable' | 'execution_failed' | 'cadence_limit_exceeded', code?: "native_prepared_attempt_store_unsupported" | undefined, options?: ErrorOptions);
+    readonly code?: "native_prepared_attempt_store_unsupported" | "mixed_vat_order_discount_unsupported" | undefined;
+    constructor(reason: 'paid' | 'order_changed' | 'unavailable' | 'execution_failed' | 'cadence_limit_exceeded', code?: "native_prepared_attempt_store_unsupported" | "mixed_vat_order_discount_unsupported" | undefined, options?: ErrorOptions);
 }
 /** Internal normalization preserves JSON values across JSONB key ordering. */
 export declare function parseRecoveryRecreationQuote(value: unknown): CreateQuoteResponse | null;

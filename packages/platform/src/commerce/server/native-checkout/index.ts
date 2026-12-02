@@ -12,6 +12,7 @@ import { CommerceOrderDraftConflictError, CommerceOrderDraftInvalidResponseError
 import { CommerceOrderDraftPriceChangedError, CommerceOrderDraftUnsupportedMoneyError } from "../../orderDraftErrors.js";
 import { catalogAdmissionRefusal } from "../catalogAdmissionRefusal.js";
 import { catalogAdmissionRefusalMessage } from "../catalogAdmissionRefusalMessage.js";
+import { isMixedVatOrderDiscount } from "../mixedVatOrderDiscount.js";
 
 export interface NativeCheckoutQuery {
   query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
@@ -269,6 +270,8 @@ function nativeCheckoutPersistence(executor: NativeCheckoutQuery,
   ): Promise<unknown> {
       const clientId = clientIdSchema.parse(options?.clientId ?? null);
       const { quote } = input.quoteSnapshot;
+      // The promoted draft writer would store this quote with different money; refuse before any read or write.
+      if (isMixedVatOrderDiscount(quote)) throw new CommerceOrderDraftUnsupportedMoneyError("mixed_vat_order_discount_unsupported");
       const draft = {
         contractVersion: COMMERCE_CONTRACT_VERSION,
         source: "commerce.order_draft.bff.v0",

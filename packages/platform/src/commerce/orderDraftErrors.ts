@@ -17,6 +17,7 @@ export class CommerceOrderDraftPriceChangedError extends Error {
 
 export type CommerceOrderDraftUnsupportedMoneyReason =
   | "line_promotion_unsupported"
+  | "mixed_vat_order_discount_unsupported"
   | "net_shipping_unsupported"
   | "zero_payable_unsupported";
 
