@@ -178,14 +178,32 @@ async function reportExportNames(root: string, directory: string, ref: string, s
   const git = (...args: string[]) => execFileSync(SYSTEM_GIT, args, { cwd: root, encoding: "utf8" });
   const reports = new Set(git("ls-tree", "-r", "--name-only", ref, "--", `${directory}/api`).trim().split("\n"));
   const surface = JSON.parse(git("show", `${ref}:${directory}/release-gates.json`)).packageSurface ?? {};
+  type MaturityTags = { experimental: boolean; deprecated: boolean };
+  const tagsOf = (node: import("typescript").Node): MaturityTags => {
+    const names = new Set(ts.getJSDocTags(node).map((tag) => tag.tagName.text));
+    return { experimental: names.has("experimental"), deprecated: names.has("deprecated") };
+  };
+  const tagged = (tags: MaturityTags) => tags.experimental || tags.deprecated;
+  const inherit = (inner: MaturityTags, statement: MaturityTags): MaturityTags =>
+    tagged(inner) || !tagged(statement) ? inner : statement;
   const topStatement = (node: import("typescript").Node): import("typescript").Node => {
     let current = node;
     while (current.parent && !ts.isSourceFile(current.parent)) current = current.parent;
     return current;
   };
-  const isExperimental = (declarations: readonly import("typescript").Declaration[]): boolean =>
-    declarations.length > 0 && declarations.every((declaration) =>
-      ts.getJSDocTags(topStatement(declaration)).some((tag) => tag.tagName.text === "experimental"));
+  const declaredTags = (declarations: readonly import("typescript").Declaration[]): MaturityTags => ({
+    experimental: declarations.length > 0 && declarations.every((d) => tagsOf(topStatement(d)).experimental),
+    deprecated: declarations.length > 0 && declarations.some((d) => tagsOf(topStatement(d)).deprecated),
+  });
+  const exportsName = (statement: import("typescript").Statement): string[] => {
+    const modifiers = ts.canHaveModifiers(statement) ? ts.getModifiers(statement) ?? [] : [];
+    if (!modifiers.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) || modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)) return [];
+    if (ts.isVariableStatement(statement)) return statement.declarationList.declarations.flatMap((d) => (ts.isIdentifier(d.name) ? [d.name.text] : []));
+    if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement) || ts.isEnumDeclaration(statement) || ts.isModuleDeclaration(statement)) {
+      return statement.name && ts.isIdentifier(statement.name) ? [statement.name.text] : [];
+    }
+    return [];
+  };
   const names = new Set<string>();
   for (const [subpath, { entrypoint, snapshot, maturity }] of Object.entries(surface) as Array<[string, { entrypoint: string; snapshot: string; maturity?: string }]>) {
     if (stableOnly && (maturity === "experimental" || maturity === "testing")) continue;
@@ -201,11 +219,63 @@ async function reportExportNames(root: string, directory: string, ref: string, s
     const entry = program.getSourceFile(resolve("/", entrypoint));
     const module = entry && checker.getSymbolAtLocation(entry);
     if (!module) throw new Error(`${ref}:${directory}/${snapshot} has no declaration entry ${entrypoint}`);
+    const targetOf = (from: import("typescript").SourceFile, specifier: import("typescript").Expression | undefined): import("typescript").SourceFile | undefined => {
+      if (!specifier || !ts.isStringLiteral(specifier)) return undefined;
+      const resolved = ts.resolveModuleName(specifier.text, from.fileName, options, host).resolvedModule?.resolvedFileName;
+      return resolved === undefined ? undefined : program.getSourceFile(resolved);
+    };
+    const resolveExportTags = (file: import("typescript").SourceFile, name: string, seen: Set<string>): MaturityTags | undefined => {
+      const visit = `${file.fileName}\0${name}`;
+      if (seen.has(visit)) return undefined;
+      seen.add(visit);
+      const direct = file.statements.filter((statement) => exportsName(statement).includes(name));
+      if (direct.length) {
+        return { experimental: direct.every((s) => tagsOf(s).experimental), deprecated: direct.some((s) => tagsOf(s).deprecated) };
+      }
+      const namedMatches: MaturityTags[] = [];
+      for (const statement of file.statements) {
+        if (!ts.isExportDeclaration(statement) || !statement.exportClause) continue;
+        if (ts.isNamespaceExport(statement.exportClause)) {
+          if (statement.exportClause.name.text === name) namedMatches.push(tagsOf(statement));
+          continue;
+        }
+        for (const element of statement.exportClause.elements) {
+          if (element.name.text !== name) continue;
+          if (statement.moduleSpecifier) {
+            const target = targetOf(file, statement.moduleSpecifier);
+            const inner = target ? resolveExportTags(target, (element.propertyName ?? element.name).text, new Set(seen)) : undefined;
+            if (inner) namedMatches.push(inherit(inner, tagsOf(statement)));
+          } else {
+            let local = checker.getExportSpecifierLocalTargetSymbol(element);
+            if (local && local.flags & ts.SymbolFlags.Alias) local = checker.getAliasedSymbol(local);
+            const decls = local?.declarations ?? [];
+            if (decls.length) namedMatches.push(inherit(declaredTags(decls), tagsOf(statement)));
+          }
+        }
+      }
+      if (namedMatches.length) {
+        return { experimental: namedMatches.every((t) => t.experimental), deprecated: namedMatches.some((t) => t.deprecated) };
+      }
+      const starMatches: MaturityTags[] = [];
+      for (const statement of file.statements) {
+        if (!ts.isExportDeclaration(statement) || statement.exportClause || !statement.moduleSpecifier) continue;
+        const target = targetOf(file, statement.moduleSpecifier);
+        const inner = target ? resolveExportTags(target, name, new Set(seen)) : undefined;
+        if (inner) starMatches.push(inherit(inner, tagsOf(statement)));
+      }
+      if (starMatches.length) {
+        return { experimental: starMatches.every((t) => t.experimental), deprecated: starMatches.some((t) => t.deprecated) };
+      }
+      return undefined;
+    };
     for (const symbol of checker.getExportsOfModule(module)) {
       // Cross-package re-exports cannot resolve within one report; omit them on both sides.
       const declaration = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
       if (!declaration.declarations?.length) continue;
-      if (stableOnly && isExperimental(declaration.declarations)) continue;
+      if (stableOnly) {
+        const resolved = resolveExportTags(entry, symbol.name, new Set()) ?? declaredTags(declaration.declarations);
+        if (resolved.experimental) continue;
+      }
       names.add(`@openlup/${directory.slice("packages/".length)}/${subpath}/${symbol.name}`);
     }
   }

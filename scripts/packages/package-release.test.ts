@@ -210,21 +210,77 @@ describe("the release candidate at the target commit", () => {
       },
     }));
     const commit = () => { snapshotFixture(ready.repo, ready.write); ready.git("add", "--all"); ready.git("commit", "--quiet", "-m", "surface"); return ready.git("rev-parse", "HEAD"); };
-    ready.write(stableReport, `# . API declaration snapshot\n\n## dist/index.d.ts\n\n\`\`\`ts\nexport declare const stableKeep: string;\n/** @experimental */\nexport declare function expFn(): void;\nexport type { ExpType } from "./types.js";\nexport declare function mixedOverload(a: string): void;\n/** @experimental */\nexport declare function mixedOverload(a: number): void;\n\`\`\`\n## dist/types.d.ts\n\n\`\`\`ts\n/** @experimental */\nexport type ExpType = { ok: true };\n\`\`\`\n`);
+    ready.write(stableReport, `# . API declaration snapshot
+
+## dist/index.d.ts
+
+\`\`\`ts
+export declare const stableKeep: string;
+/** @experimental */
+export declare function expFn(): void;
+/** @experimental */
+export declare const multiExpA: string, multiExpB: string;
+declare const localExp: string;
+/** @experimental */
+export { localExp };
+export type { ExpType } from "./types.js";
+/** @experimental */
+export type { ReexportedExpType } from "./types.js";
+/** @experimental */
+export { reexportedExpFn, deprecatedTarget } from "./types.js";
+/** @experimental */
+export * as expNs from "./types.js";
+/** @experimental */
+export * from "./star-exp.js";
+export declare function mixedOverload(a: string): void;
+/** @experimental */
+export declare function mixedOverload(a: number): void;
+export type { MergedDual } from "./types.js";
+/** @experimental */
+export { MergedDual } from "./types.js";
+\`\`\`
+## dist/types.d.ts
+
+\`\`\`ts
+/** @experimental */
+export type ExpType = { ok: true };
+export type ReexportedExpType = { ok: true };
+export declare function reexportedExpFn(): void;
+/** @deprecated Scheduled for removal in 2.0.0. */
+export declare const deprecatedTarget: string;
+export type MergedDual = { kind: string };
+export declare const MergedDual: { make(): MergedDual };
+\`\`\`
+## dist/star-exp.d.ts
+
+\`\`\`ts
+export declare const starExpConst: string;
+\`\`\`
+`);
     ready.write(experimentalReport, `# ./exp API declaration snapshot\n\n## dist/exp.d.ts\n\n\`\`\`ts\nexport declare const expSubpathExport: string;\n\`\`\`\n`);
     ready.write(testingReport, `# ./testing API declaration snapshot\n\n## dist/testing.d.ts\n\n\`\`\`ts\nexport declare const testHelper: string;\n\`\`\`\n`);
     const baseline = commit();
     ready.git("-c", "user.name=openlup-release[bot]", "-c", "user.email=334697227+openlup-release[bot]@users.noreply.github.com", "tag", "-a", "-m", "OpenLup package @openlup/core 1.0.0.", "openlup-core-v1.0.0", baseline);
 
-    // Removing previously-@experimental symbols and experimental/testing subpath exports is allowed in 1.1.0.
-    ready.write(stableReport, `# . API declaration snapshot\n\n## dist/index.d.ts\n\n\`\`\`ts\nexport declare const stableKeep: string;\nexport declare function mixedOverload(a: string): void;\n\`\`\`\n`);
+    // Removing previously-@experimental symbols (direct, multi-declarator, re-exported, namespace, star-exported) and experimental/testing subpath exports is allowed in 1.1.0.
+    ready.write(stableReport, `# . API declaration snapshot
+
+## dist/index.d.ts
+
+\`\`\`ts
+export declare const stableKeep: string;
+export declare const deprecatedTarget: string;
+export declare function mixedOverload(a: string): void;
+export type MergedDual = { kind: string };
+\`\`\`
+`);
     ready.write(experimentalReport, `# ./exp API declaration snapshot\n\n## dist/exp.d.ts\n\n\`\`\`ts\nexport {};\n\`\`\`\n`);
     ready.write(testingReport, `# ./testing API declaration snapshot\n\n## dist/testing.d.ts\n\n\`\`\`ts\nexport {};\n\`\`\`\n`);
     await expect(assertStableSetExportsUnchanged(ready.repo, "packages/core", "1.1.0", commit())).resolves.toBeUndefined();
 
-    // Removing a symbol whose previous declarations were only partially @experimental is refused fail-closed.
+    // Removing a symbol whose previous declarations were only partially @experimental, or whose target carried @deprecated without @experimental, is refused fail-closed.
     ready.write(stableReport, `# . API declaration snapshot\n\n## dist/index.d.ts\n\n\`\`\`ts\nexport declare const stableKeep: string;\n\`\`\`\n`);
-    await expect(assertStableSetExportsUnchanged(ready.repo, "packages/core", "1.1.0", commit())).rejects.toThrow("Removed exports: @openlup/core/./mixedOverload; a removal needs a major set");
+    await expect(assertStableSetExportsUnchanged(ready.repo, "packages/core", "1.1.0", commit())).rejects.toThrow("Removed exports: @openlup/core/./MergedDual, @openlup/core/./deprecatedTarget, @openlup/core/./mixedOverload; a removal needs a major set");
 
     // Retroactively changing subpath maturity to experimental in target cannot evade removal of a previously-stable export.
     ready.write("packages/core/release-gates.json", JSON.stringify({
@@ -233,7 +289,7 @@ describe("the release candidate at the target commit", () => {
       },
     }));
     ready.write(stableReport, `# . API declaration snapshot\n\n## dist/index.d.ts\n\n\`\`\`ts\nexport {};\n\`\`\`\n`);
-    await expect(assertStableSetExportsUnchanged(ready.repo, "packages/core", "1.1.0", commit())).rejects.toThrow("Removed exports: @openlup/core/./mixedOverload, @openlup/core/./stableKeep; a removal needs a major set");
+    await expect(assertStableSetExportsUnchanged(ready.repo, "packages/core", "1.1.0", commit())).rejects.toThrow("Removed exports: @openlup/core/./MergedDual, @openlup/core/./deprecatedTarget, @openlup/core/./mixedOverload, @openlup/core/./stableKeep; a removal needs a major set");
   });
 
   it("requires the clean target, a publishable package and exactly the requested manifest version", () => {
