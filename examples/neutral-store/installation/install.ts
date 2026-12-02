@@ -72,7 +72,7 @@ export async function provisionDemonstrationPublicationPassword(connection: Inst
   return password;
 }
 
-function scramVerifier(password: string, salt: Buffer) {
+export function scramVerifier(password: string, salt: Buffer) {
   const salted = pbkdf2Sync(password, salt, 4096, 32, 'sha256');
   const clientKey = createHmac('sha256', salted).update('Client Key').digest();
   const storedKey = createHash('sha256').update(clientKey).digest('base64');

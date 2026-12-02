@@ -1,17 +1,18 @@
 import { expect, test } from '@playwright/test';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { storefrontFixtureStates } from '@openlup/platform/storefront/testing';
 import { createApplication } from '../host/server.ts';
-import { createFixtureHost } from '../host/fixture-mode.ts';
-import { configurations } from '../owned/store.config.ts';
-import proof from '../owned/storefront-proof.json' with { type: 'json' };
+import { createFixtureHost, readFixtureProof } from '../host/fixture-mode.ts';
+import { selectConfiguration } from '../owned/store.config.ts';
 
-const config = configurations[proof.configurations[0]!]!;
+test.skip(!existsSync(new URL('../owned/storefront-proof.json', import.meta.url)), 'Fixture journeys require the owned proof file.');
 let host: ReturnType<typeof createApplication>;
 let origin: string;
 
 test.beforeAll(async () => {
+  const config = selectConfiguration((await readFixtureProof()).configurations[0]);
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const address = probe.address();
