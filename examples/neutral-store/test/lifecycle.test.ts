@@ -1369,7 +1369,7 @@ const fourParts = /^([a-z][a-z_]+)\nPath: .+\nObserved: .+\nCause: .+\nFix: .+\n
 
 test('the starter host source does not read process environment variables', () => {
   const environmentRead = /\b(?:process\s*\.\s*env\b|env\s*(?:\.|\[))/u;
-  for (const source of ['process.env.EXAMPLE', "process.env['EXAMPLE']", 'env.EXAMPLE', "env['EXAMPLE']"])
+  for (const source of ['process . env.EXAMPLE', "process . env['EXAMPLE']", 'env.EXAMPLE', "env['EXAMPLE']"])
     assert.match(source, environmentRead);
   assert.doesNotMatch(readFileSync(join(root, 'host/server.ts'), 'utf8'), environmentRead);
 });

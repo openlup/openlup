@@ -1639,7 +1639,8 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
     }`,
       "test/candidate.test.mjs": `import {readFileSync} from 'node:fs'; readFileSync(new URL('../owned/${required}', import.meta.url));`,
       [reminderInstallationTest]: "import 'node:test';",
-      [starterLifecycle]: readFileSync(resolve("examples/neutral-store", starterLifecycle), "utf8"),
+      // The fixture exercises managed-file reconciliation. The real starter cases exercise the lifecycle commands.
+      [starterLifecycle]: "// Managed by OpenLup.\nexport {};\n",
       ...Object.fromEntries(starterDisplayFiles.map(path => [path, readFileSync(resolve("examples/neutral-store", path), "utf8")])),
       "browser/dev-loop.proof.ts": "import 'node:assert/strict';",
       ".gitignore": "node_modules/\npackage-lock.json\n",
