@@ -459,7 +459,10 @@ export async function enqueueAfterChecks({ event, env, api, enqueue, cwd = proce
         head: source.head_sha,
         blockingPrs,
         reason: 'another migration PR is already active in the merge queue',
-        remediation: `Wait for blocking migration PR(s) ${blockingList} to leave the merge queue, then run \`npm run landing:merge -- --re-slot\` and re-arm or re-run Queue Handoff.`,
+        remediation: `Wait for ${blockingList} to leave the merge queue. `
+          + 'If armed, rerun Queue Handoff for the same head. '
+          + 'If unarmed, run `node scripts/merge-queue-check-arm.mjs <PR> <head>` and arm when it reports `ready`. '
+          + 'Re-slot only after a stale-slot refusal under the landing rule (docs/platform/contributing/delivery.md#when-to-run-the-landing-helper).',
       };
     }
   }

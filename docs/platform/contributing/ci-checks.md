@@ -251,7 +251,7 @@ consumer imports both optional subpaths with ambient I/O disabled and no SDK.
 Focused loopback transport tests fence every socket except their disposable
 local listener; they never establish provider-account readiness.
 
-Required root `test` accepts only success from all eight `test-full-shard` jobs;
+Required root `test` accepts only success from all ten `test-full-shard` jobs;
 failed, cancelled or skipped shard jobs refuse it. Main-push reuse requires a
 complete successful exact-commit merge-group run, including raw pgTAP.
 The `test-full-shard` and `pgtap` jobs authenticate ghcr.io pulls with the
@@ -513,7 +513,7 @@ For a shorter opt-in local loop after review, use `node scripts/verify-local.mjs
 `npm test -- <affected paths>` selected by `scripts/affected-tests.mjs`. If no
 Vitest file is affected, the tests phase reports `0 affected Vitest files
 (full suite runs in hosted CI)` and succeeds. The default command still runs
-`test:scoped`; hosted CI and Merge Queue run all eight Vitest shards.
+`test:scoped`; hosted CI and Merge Queue run all ten Vitest shards.
 
 Each phase uses the existing native before/after review and candidate checks.
 Where the optional resource broker is installed, a closed phase map selects its
@@ -567,11 +567,11 @@ node --experimental-strip-types scripts/packages/required-package-gates.ts \
   --out "$GATE_PACKS" --expected-commit "$(git rev-parse HEAD)"
 # test: omit bounded tooling fixtures whose inputs are untouched, including dirty files.
 npm run test:scoped
-# Hosted test-prep runs once before the eight test-full-shard jobs:
+# Hosted test-prep runs once before the ten test-full-shard jobs:
 # node scripts/ci-test-scope.mjs (OPENLUP_VITEST_EXCLUDE_FILE -> .context/scratch/ci-test-exclude.txt)
 # node scripts/build-packages-incremental.mjs (shared as the test-prep artifact)
-# Hosted test-full-shard runs eight parallel independent installations with that artifact:
-# node scripts/ci-vitest-shard.mjs --shard N --total 8 --skip-pretest (N = 1, 2, 3, 4, 5, 6, 7, 8)
+# Hosted test-full-shard runs ten parallel independent installations with that artifact:
+# node scripts/ci-vitest-shard.mjs --shard N --total 10 --skip-pretest (N = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
 # pgtap (Docker required; no Supabase CLI or npm install)
 node scripts/public-ci-pgtap.mjs
 ```

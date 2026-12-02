@@ -16,6 +16,7 @@ export function createPreflightIntegrationFixture() {
   let directory = "";
   let root = "";
   let fork = "";
+  let fastInvocations = 0;
 
   const options = (): ExecFileSyncOptionsWithStringEncoding => ({
     cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
@@ -102,6 +103,7 @@ export function createPreflightIntegrationFixture() {
   function fast(label: string, expected: string[], message?: string, remedy?: string) {
     const state = snapshot();
     const started = performance.now();
+    fastInvocations++;
     const result = spawnSync(process.execPath, [npmCli, "run", "preflight", "--", "--fast"], options());
     console.info(`D3 fast preflight ${label}: ${(performance.now() - started).toFixed(0)} ms`);
     expect(result.error).toBeUndefined();
@@ -121,18 +123,23 @@ export function createPreflightIntegrationFixture() {
     return verdict;
   }
 
-  return { npmCli, setup, teardown, cold, reset, run, path, put, get, commit, fast };
+  return { npmCli, setup, teardown, cold, reset, run, path, put, get, commit, fast,
+    get fastInvocations() { return fastInvocations; },
+  };
 }
 
 export type PreflightIntegrationFixture = ReturnType<typeof createPreflightIntegrationFixture>;
 
-export function verifyStaleApiReportRepair(fixture: PreflightIntegrationFixture, cache: "warm-seeded" | "cold", warm: boolean) {
+export function stageStaleApiReport(fixture: PreflightIntegrationFixture, warm = false) {
   fixture.reset(warm);
   const entry = "packages/platform/src/portability/index.ts";
-  const api = "packages/platform/api/portability.api.md";
   fixture.put(entry, fixture.get(entry) + "\nexport const fixtureFreshness = 1;\n");
   fixture.put("packages/platform/changes/fixture-freshness.md", "- Exercise the portability report owner.\n");
   fixture.commit("Add the fixture export with its original report");
+}
+
+export function verifyStaleApiReportRefusal(fixture: PreflightIntegrationFixture, cache: "warm-seeded" | "cold", warm: boolean) {
+  const api = "packages/platform/api/portability.api.md";
   const declaration = "packages/platform/dist/portability/index.d.ts";
   if (warm) expect(fixture.get(declaration)).not.toContain("fixtureFreshness");
   else expect(existsSync(fixture.path(declaration))).toBe(false);
@@ -143,6 +150,11 @@ export function verifyStaleApiReportRepair(fixture: PreflightIntegrationFixture,
     "npm run api:update --workspace=@openlup/platform",
   );
   expect(fixture.get(declaration)).toContain("fixtureFreshness");
+}
+
+export function verifyStaleApiReportRepair(fixture: PreflightIntegrationFixture, cache: "warm-seeded" | "cold", warm: boolean) {
+  stageStaleApiReport(fixture, warm);
+  verifyStaleApiReportRefusal(fixture, cache, warm);
   fixture.run(process.execPath, "packages/platform/scripts/api-contract.ts", "--update");
   fixture.commit("Regenerate the API report");
   fixture.fast(`API repaired (${cache})`, []);

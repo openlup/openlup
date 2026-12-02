@@ -537,12 +537,12 @@ describe("complete public CI", () => {
       "npm ci --ignore-scripts --prefer-offline --no-audit --fund=false",
       "mkdir -p .context/scratch && node scripts/ci-test-scope.mjs",
       "node scripts/build-packages-incremental.mjs",
-      "node scripts/ci-vitest-shard.mjs --total 8 --plan-out .context/scratch/ci-vitest-shard-plan.json",
+      "node scripts/ci-vitest-shard.mjs --total 10 --plan-out .context/scratch/ci-vitest-shard-plan.json",
     ]);
     expect(workflowCommands(workflowJob("test-full-shard"))).toEqual([
       "npm ci --ignore-scripts --prefer-offline --no-audit --fund=false",
       'echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin',
-      "node scripts/ci-vitest-shard.mjs --shard ${{ matrix.shard }} --total 8 --plan .context/scratch/ci-vitest-shard-plan.json --skip-pretest",
+      "node scripts/ci-vitest-shard.mjs --shard ${{ matrix.shard }} --total 10 --plan .context/scratch/ci-vitest-shard-plan.json --skip-pretest",
     ]);
     expect(PUBLIC_TEST_COMMAND).toBe("node scripts/run-vitest.mjs run");
     expect(workflow).not.toMatch(/--exclude|continue-on-error|\|\|\s*true|set \+e/u);
@@ -603,10 +603,10 @@ describe("complete public CI", () => {
       "docker rm --force install-proof-postgres",
     ]);
   });
-  it("partitions complete root discovery across exactly eight independent runners and fails closed", () => {
+  it("partitions complete root discovery across exactly ten independent runners and fails closed", () => {
     const prep = workflowJob("test-prep");
     const shard = workflowJob("test-full-shard");
-    expect(shard).toContain("name: test-full-shard (${{ matrix.shard }}/8)");
+    expect(shard).toContain("name: test-full-shard (${{ matrix.shard }}/10)");
     const eventFence = workflowJob("dco").split("\n").find(line => line.startsWith("    if:"))!;
     const pgtapFence = eventFence.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.scope-gate.outputs.run_pgtap != 'false' && ");
     const prepFence = eventFence.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.reuse-gate.outputs.reuse != 'true' && ");
@@ -620,13 +620,13 @@ describe("complete public CI", () => {
     expect(prep).toContain("name: test-prep\n");
     const planStep = prep.split(/(?=^ {6}- )/mu).find(step => /run: node scripts\/ci-vitest-shard\.mjs/u.test(step));
     expect(planStep).toContain("        env:\n          OPENLUP_VITEST_EXCLUDE_FILE: ${{ github.workspace }}/.context/scratch/ci-test-exclude.txt");
-    expect(prep.indexOf("run: node scripts/ci-vitest-shard.mjs --total 8 --plan-out")).toBeLessThan(prep.indexOf("uses: actions/upload-artifact@"));
+    expect(prep.indexOf("run: node scripts/ci-vitest-shard.mjs --total 10 --plan-out")).toBeLessThan(prep.indexOf("uses: actions/upload-artifact@"));
     expect(prep).toContain("path: |\n            .context/scratch/ci-test-exclude.txt\n            .context/scratch/ci-vitest-shard-plan.json\n            packages/core/dist\n            packages/outbox/dist\n            packages/platform/dist\n");
     expect(prep).toContain("include-hidden-files: true\n          if-no-files-found: error\n          retention-days: 1");
     expect(shard).toContain("needs: [reuse-gate, test-prep]");
     expect(shard.split("\n").find(line => line.startsWith("    if:"))).toBe(shardFence);
     expect(workflowJob("test").split("\n").find(line => line.startsWith("    if:"))).toBe(eventFence.replace("${{ ", "${{ !cancelled() && "));
-    expect(shard).toContain("    strategy:\n      fail-fast: ${{ github.event_name == 'merge_group' }}\n      max-parallel: 8\n      matrix:\n        shard: [1, 2, 3, 4, 5, 6, 7, 8]\n");
+    expect(shard).toContain("    strategy:\n      fail-fast: ${{ github.event_name == 'merge_group' }}\n      max-parallel: 10\n      matrix:\n        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]\n");
     expect(shard).not.toMatch(/include:|exclude:|continue-on-error|--(?:maxWorkers|pool|retry|testTimeout|hookTimeout|bail)/u);
     expect(shard).toContain("    runs-on: ubuntu-latest\n    timeout-minutes: 35\n");
     expect(shard).toContain("          fetch-depth: 0\n");
@@ -860,8 +860,8 @@ describe("complete public CI", () => {
       expect(full.error).toBeUndefined();
       expect(full.status).toBe(0);
       expect(JSON.parse(readFileSync(log, "utf8"))).toEqual(["run"]);
-      for (const shard of [1, 2, 3, 4, 5, 6, 7, 8]) {
-        const args = ["run", `--shard=${shard}/8`];
+      for (const shard of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+        const args = ["run", `--shard=${shard}/10`];
         const result = run(args, 29);
         expect(result.error).toBeUndefined();
         expect(result.status).toBe(29);
@@ -1238,8 +1238,8 @@ describe("the workflow stays in step with what it claims to run", () => {
     const scope = [...PUBLIC_TEST_SCOPE];
     expect(workflow).toContain("run: node scripts/ci-vitest-shard.mjs");
     expect(workflow.match(/run: node scripts\/ci-vitest-shard\.mjs[^\n]*/gu)).toEqual([
-      "run: node scripts/ci-vitest-shard.mjs --total 8 --plan-out .context/scratch/ci-vitest-shard-plan.json",
-      "run: node scripts/ci-vitest-shard.mjs --shard ${{ matrix.shard }} --total 8 --plan .context/scratch/ci-vitest-shard-plan.json --skip-pretest",
+      "run: node scripts/ci-vitest-shard.mjs --total 10 --plan-out .context/scratch/ci-vitest-shard-plan.json",
+      "run: node scripts/ci-vitest-shard.mjs --shard ${{ matrix.shard }} --total 10 --plan .context/scratch/ci-vitest-shard-plan.json --skip-pretest",
     ]);
     expect(PUBLIC_TEST_COMMAND).toBe("node scripts/run-vitest.mjs run");
     expect(scope).toEqual(["api", "mcp", "scripts", "server", "src", "tests"]);

@@ -262,15 +262,16 @@ describe("ci-vitest-shard", () => {
     expect(partitionShards([...Object.keys(durationsMs)].reverse(), 8, manifest)).toEqual(shards);
   });
 
-  it("covers 100% of real repository test files across 8 shards with zero missing/duplicates and <= 1.15x imbalance", () => {
+  it("covers 100% of real repository test files across 10 shards with zero missing/duplicates and <= 1.15x imbalance", () => {
+    const totalShards = 10;
     const manifest = loadShardWeights(DEFAULT_WEIGHTS_PATH);
     const unfilteredEnv = { ...processEnvironment };
     delete unfilteredEnv.OPENLUP_VITEST_EXCLUDE_FILE;
     const files = listVitestFiles(process.cwd(), unfilteredEnv);
     expect(files.length).toBeGreaterThan(2000);
 
-    const shards = partitionShards(files, 8, manifest);
-    expect(shards).toHaveLength(8);
+    const shards = partitionShards(files, totalShards, manifest);
+    expect(shards).toHaveLength(totalShards);
 
     const seen = new Set<string>();
     const duplicates: string[] = [];
@@ -293,7 +294,7 @@ describe("ci-vitest-shard", () => {
     expectGitFixtureSpread(shards, weightOf(manifest));
     // A scoped run drops files; the spread holds for any subset.
     const scoped = files.filter((file) => file !== "scripts/agent-review-derived-slots.test.ts");
-    expectGitFixtureSpread(partitionShards(scoped, 8, manifest), weightOf(manifest));
+    expectGitFixtureSpread(partitionShards(scoped, totalShards, manifest), weightOf(manifest));
   }, 30_000);
 
   it("respects OPENLUP_VITEST_EXCLUDE_FILE when listing files", () => {

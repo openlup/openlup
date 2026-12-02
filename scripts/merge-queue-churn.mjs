@@ -23,9 +23,9 @@ const outcomeByReason = new Map([
   ['branch_protection_failure', 'branchProtection'],
 ]);
 const aggregateGuards = new Map([
-  ['test', 'Require all eight full-root shards and pgTAP to succeed'],
-  ['install-proof', 'Require package proof and every browser shard to succeed'],
-  ['native-review', 'Require six actual mechanical successes'],
+  ['test', ['Require all full-root shards and pgTAP to succeed', 'Require all eight full-root shards and pgTAP to succeed']],
+  ['install-proof', ['Require package proof and every browser shard to succeed']],
+  ['native-review', ['Require six actual mechanical successes']],
 ]);
 const numericId = value => Number.isSafeInteger(value) && value > 0;
 const numericIdText = value => typeof value === 'string' && /^[1-9][0-9]{0,15}$/u.test(value) && numericId(Number(value));
@@ -34,7 +34,8 @@ const numericIdText = value => typeof value === 'string' && /^[1-9][0-9]{0,15}$/
 // `install-browser (9)` became the remainder when those merged into 7-8, so read shard records with their group commit,
 // never across such a change by name alone.
 const jobLabel = value => typeof value === 'string' && (workflowJobs.has(value) ||
-  /^test-full-shard \([1-8]\/8\)$/u.test(value) || /^install-browser \((?:0|6|7|8|9|10|11|1|2|1,2|3,5|4|1,6|2,4)\)$/u.test(value)) ? value : 'unknown';
+  /^test-full-shard \((?:[1-8]\/8|(?:[1-9]|10)\/10)\)$/u.test(value) ||
+  /^install-browser \((?:0|6|7|8|9|10|11|1|2|1,2|3,5|4|1,6|2,4)\)$/u.test(value)) ? value : 'unknown';
 
 export function timestamp(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/u.test(value)) return null;
@@ -749,9 +750,9 @@ function validRun(run) {
 }
 
 function guardFailureEvidence(job) {
-  const name = aggregateGuards.get(job.name);
-  if (!name || !Array.isArray(job.steps)) return undefined;
-  const guards = job.steps.filter(step => step?.name === name);
+  const names = aggregateGuards.get(job.name);
+  if (!names || !Array.isArray(job.steps)) return undefined;
+  const guards = job.steps.filter(step => names.includes(step?.name));
   if (guards.length !== 1) return undefined;
   if (guards[0].conclusion === 'failure') return true;
   if (guards[0].conclusion === 'success' && job.steps.every(step => step?.status === 'completed' && typeof step.conclusion === 'string') &&

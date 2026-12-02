@@ -51,6 +51,6 @@ description: Use when writing, checking, or handing off a repository contributio
    the open finding cards and rulings in its brief. After a second FAIL, stop
    and regroup, including when the rounds did not converge. At about 150 turns,
    stop and report progress and remaining work. [Repair rules](../../../CONTRIBUTING.md#deliver-a-change) · [Session limits](../../../docs/platform/contributing/delivery.md#agent-coordination-harness)
-8. When integration needs a merge, run `npm run landing:merge` from a clean
-   committed checkout with refreshed `origin/main`. Use the verified receipt
-   and queue steps within merge authority. [Landing carriers](../../../docs/platform/contributing/delivery.md#derived-landing-carriers) · [Merge queue](../../../docs/platform/contributing/delivery.md#merge-queue)
+8. Follow the [landing merge rule](../../../docs/platform/contributing/delivery.md#when-to-run-the-landing-helper).
+   Use the verified receipt and queue steps within merge authority.
+   [Merge queue](../../../docs/platform/contributing/delivery.md#merge-queue)

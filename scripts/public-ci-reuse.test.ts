@@ -33,8 +33,7 @@ function fixture() {
   const jobs = ["dco", "typecheck", "install-proof", "test", "self-check", "gitleaks", "pgtap", "install-packages",
     "install-browser (0)", "install-browser (9)", "install-browser (1)", "install-browser (2)", "install-browser (3,5)", "install-browser (4)", "install-browser (6)",
     "install-browser (7)", "install-browser (8)",
-    "test-full-shard (1/8)", "test-full-shard (2/8)", "test-full-shard (3/8)", "test-full-shard (4/8)",
-    "test-full-shard (5/8)", "test-full-shard (6/8)", "test-full-shard (7/8)", "test-full-shard (8/8)"].map((name, id) => ({
+    ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((shard) => `test-full-shard (${shard}/10)`)].map((name, id) => ({
     id: id + 1, name, head_sha: sha, status: "completed", conclusion: "success",
   }));
   const listing = { total_count: 1, workflow_runs: [structuredClone(run)] };

@@ -170,6 +170,156 @@ describe("declaration append boundary", () => {
   }, 90_000);
 });
 
+async function arrangeDestinationPrivacy(label: string) {
+  const clean = await sourceTemplates.clone(label);
+  const operator = randomUUID();
+  const now = (await clean.owner.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now;
+  await clean.owner.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)", [operator, `${operator}@example.invalid`]);
+  await clean.owner.query("INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at) VALUES($1,'admin','active','legacy',$2)", [operator, now]);
+
+  const store = createPostgresPrivacyStore();
+  const contributors = nativePrivacyContributors(store);
+  const documents = contributors.find(owner => owner.id === "destination-documents")!;
+  const contributor = contributors.find(owner => owner.id === "destination-receipts")!;
+  const registry = createPersonalDataContributorRegistry(contributors,
+    { requiredContributorIds: ["identity", "destination-receipts", "destination-documents", "tax-calculations"] });
+  const unitOfWork = (onStart?: (pid: number) => void) => ({
+    async run<T>(work: (db: PgQueryExecutor) => Promise<T>): Promise<T> {
+      const db = await clean.runtime.connect();
+      try {
+        await db.query("BEGIN");
+        if (onStart) onStart(await backendPid(db));
+        const result = await work(db);
+        await db.query("COMMIT");
+        return result;
+      } catch (error) {
+        await db.query("ROLLBACK");
+        throw error;
+      } finally { db.release(); }
+    },
+  });
+  const operations = (privacyStore = store, onStart?: (pid: number) => void) => createPrivacyOperations({
+    store: privacyStore, registry, now: () => now, randomId: randomUUID, unitOfWork: unitOfWork(onStart),
+  });
+  const actor = { principalId: operator };
+  const subject = (contactId: string) => ({ kind: "contact" as const, contactId });
+  const request = (id: string) => ({ subject: subject(id), idempotencyKey: randomUUID() });
+  const alterStoredBytes = (ref: string) => clean.owner.query(`UPDATE ${documentTable} SET document_text=document_text||' ' WHERE snapshot_ref=$1`, [ref]);
+  return { clean, store, documents, contributor, unitOfWork, operations, actor, subject, request, alterStoredBytes };
+}
+
+describe("destination receipt privacy interleavings", () => {
+  it("erases a destination issued while erasure waits", async () => {
+    const { clean, store, documents, contributor, unitOfWork, operations, actor, subject, request } =
+      await arrangeDestinationPrivacy("destination-receipts-issuance-first");
+    const issuedCtx = await destinationContext(clean.owner), issued = issuedCtx.clientId;
+    const firstDocument = await snapshot(clean.runtime, issuedCtx);
+    await reachDestinationCutoff(clean.owner, firstDocument.binding);
+    await clean.owner.query("SELECT public.commerce_destination_v2_expire(clock_timestamp(),1000)");
+    const boundDocument = await snapshot(clean.runtime, issuedCtx);
+    await bindDestinationOrder(clean.owner, issuedCtx, boundDocument);
+    const issuedArgs = receiptArgs(issued);
+    const outcome = await receiptOutcome(clean.owner);
+
+    const observeWait = vi.fn(awaitReceiptWait);
+    const writer = await clean.owner.connect();
+    let firstErasure: ReturnType<ReturnType<typeof operations>["erase"]> | undefined;
+    const erasureRequest = request(issued);
+    let issuedReceipt: { eventId: string };
+    const { command: issuedCommand } = snapshotCommand(issuedCtx);
+    let issuedDocument: Awaited<ReturnType<typeof snapshot>>;
+    try {
+      await writer.query("BEGIN");
+      expect(await receiptCall(writer, "lock", issuedArgs)).toEqual({ kind: "absent" });
+      issuedDocument = await snapshot(writer, issuedCtx, issuedCommand);
+      const erasurePid = deferred<number>();
+      firstErasure = operations(store, erasurePid.resolve).erase(actor, erasureRequest);
+      void firstErasure.catch(erasurePid.reject);
+      await observeWait(clean.owner, await erasurePid.promise, "relation", "ShareRowExclusiveLock");
+      expect(observeWait).toHaveResolvedTimes(1);
+      issuedReceipt = await receiptCall(writer, "commit", issuedArgs, outcome);
+      await writer.query("COMMIT");
+    } finally {
+      try { await writer.query("ROLLBACK"); } finally { writer.release(); }
+      await Promise.allSettled([firstErasure]);
+    }
+    expect(await firstErasure).toMatchObject({ outcome: "ERASED" });
+    expect(await operations().erase(actor, erasureRequest)).toMatchObject({ outcome: "ALREADY_ERASED" });
+    const exported = (await operations().export(actor, subject(issued))).documents;
+    expect(exported.find(d => d.contributorId === contributor.id)?.data).toEqual(expect.arrayContaining([{
+      eventId: issuedReceipt.eventId, eventSchemaVersion: 1, createdAt: expect.stringMatching(/Z$/u), evidenceDisposition: "erased",
+    }]));
+    expect(exported.find(d => d.contributorId === documents.id)?.data).toEqual(expect.arrayContaining([firstDocument, issuedDocument, boundDocument].map(result => ({
+      snapshotRef: result.binding.snapshotRef, issuedAt: expect.any(String), evidenceDisposition: "erased",
+    }))));
+    expect((await clean.owner.query(`SELECT owner_scope,scope_ref,binding,document_text,document_digest FROM ${documentTable}
+      WHERE client_id=$1`, [issued])).rows).toEqual(Array.from({ length: 3 }, () => ({
+      owner_scope: null, scope_ref: null, binding: null, document_text: null, document_digest: null,
+    })));
+    expect((await clean.owner.query(`SELECT snapshot_ref FROM ${selectionTable} WHERE scope_ref=$1`, [issuedCtx.scopeRef])).rows).toEqual([]);
+    expect(await snapshot(clean.runtime, issuedCtx, issuedCommand)).toEqual({ evidenceDisposition: "erased" });
+    await expect(readSnapshot(clean.runtime, issuedCtx, issuedDocument.binding)).resolves.toMatchObject({ code: "destination_evidence_unavailable" });
+    await unitOfWork().run(async db => {
+      await store.prepareErasure(db);
+      expect((await db.query("SELECT public.commerce_destination_v2_receipts_erase($1) AS count", [issued])).rows).toEqual([{ count: 0 }]);
+      expect((await db.query("SELECT public.commerce_destination_v2_erase($1) AS count", [issued])).rows).toEqual([{ count: 0 }]);
+    });
+    const tombstone = { kind: "receipt", eventId: issuedReceipt.eventId, evidenceDisposition: "erased", outcome: null };
+    expect(await receiptCall(clean.runtime, "read", issuedArgs)).toEqual(tombstone);
+    expect(await receiptCall(clean.owner, "lock", issuedArgs)).toEqual(tombstone);
+    await expect(receiptCall(clean.runtime, "read", [issuedArgs[0], issuedArgs[1], issuedArgs[2], "e".repeat(64)]))
+      .rejects.toMatchObject(idempotencyConflict);
+  }, 30_000);
+
+  it("refuses destination issuance while erasure holds the lock", async () => {
+    const { clean, store, documents, operations, actor, subject, request, alterStoredBytes } =
+      await arrangeDestinationPrivacy("destination-receipts-erasure-first");
+    const erasedFirstCtx = await destinationContext(clean.owner), erasedFirst = erasedFirstCtx.clientId;
+    const firstEraseArgs = receiptArgs(erasedFirst);
+    const documentPayload = async (id: string) => (await operations().export(actor, subject(id))).documents.find(d => d.contributorId === documents.id)?.data;
+    const withheld = (ref: string) => ({ snapshotRef: ref, issuedAt: expect.stringMatching(/Z$/u), evidenceDisposition: "available",
+      verification: { status: "failed", code: "destination_digest_mismatch", field: "documentDigest" } });
+    const withheldDocument = await snapshot(clean.runtime, erasedFirstCtx);
+    await alterStoredBytes(withheldDocument.binding.snapshotRef);
+    expect(await documentPayload(erasedFirst)).toEqual([withheld(withheldDocument.binding.snapshotRef)]);
+    const observeWait = vi.fn(awaitReceiptWait);
+    const secondWriter = await clean.owner.connect();
+    const prepared = deferred<void>(), release = deferred<void>();
+    const erasure = operations({ ...store, async prepareErasure(db) {
+      await store.prepareErasure(db);
+      prepared.resolve();
+      await release.promise;
+    } }).erase(actor, request(erasedFirst));
+    void erasure.catch(prepared.reject);
+    let fresh: Promise<unknown> | undefined;
+    try {
+      await prepared.promise;
+      const pid = await backendPid(secondWriter);
+      fresh = snapshot(secondWriter, erasedFirstCtx);
+      void fresh.catch(() => undefined);
+      await observeWait(clean.owner, pid, "relation", "ShareLock");
+      expect(observeWait).toHaveResolvedTimes(1);
+      release.resolve();
+      expect(await erasure).toMatchObject({ outcome: "ERASED" });
+      await expect(fresh).resolves.toMatchObject({ outcome: "refused", code: "destination_evidence_erased", field: "owner",
+        fix: "Review the privacy disposition." });
+    } finally {
+      release.resolve();
+      await Promise.allSettled([erasure, fresh]);
+      secondWriter.release();
+    }
+    expect(await receiptCall(clean.runtime, "read", firstEraseArgs)).toEqual({ kind: "absent" });
+    expect(await documentPayload(erasedFirst)).toEqual([{
+      snapshotRef: withheldDocument.binding.snapshotRef, issuedAt: expect.stringMatching(/Z$/u), evidenceDisposition: "erased",
+    }]);
+    expect((await clean.owner.query(`SELECT owner_scope,scope_ref,binding,document_text,document_digest FROM ${documentTable}
+      WHERE client_id=$1`, [erasedFirst])).rows).toEqual([{
+      owner_scope: null, scope_ref: null, binding: null, document_text: null, document_digest: null,
+    }]);
+    expect((await clean.owner.query(`SELECT snapshot_ref FROM ${selectionTable} WHERE scope_ref=$1`, [erasedFirstCtx.scopeRef])).rows).toEqual([]);
+  }, 30_000);
+});
+
 describe("self-contained transfer scenarios", () => {
   // Each case owns a fresh qualified target and can run without another case.
   beforeEach(async () => {
@@ -447,50 +597,14 @@ try {
   }, 160_000);
 
   it("destination_receipt_privacy_round_trip", async () => {
-    const clean = await sourceTemplates.clone("destination-receipts");
-    const operator = randomUUID();
-    const [issued, erasedFirst, retained] = await Promise.all([
-      receiptClient(clean.owner), receiptClient(clean.owner), receiptClient(clean.owner),
-    ]);
-    const now = (await clean.owner.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now;
-    await clean.owner.query("INSERT INTO public.platform_human_principals(principal_id,email) VALUES($1,$2)", [operator, `${operator}@example.invalid`]);
-    await clean.owner.query("INSERT INTO public.platform_human_memberships(principal_id,role,membership_state,membership_provenance,membership_accepted_at) VALUES($1,'admin','active','legacy',$2)", [operator, now]);
-
-    const store = createPostgresPrivacyStore();
-    const contributors = nativePrivacyContributors(store);
-    const documents = contributors.find(owner => owner.id === "destination-documents")!;
-    const contributor = contributors.find(owner => owner.id === "destination-receipts")!;
-    const registry = createPersonalDataContributorRegistry(contributors,
-      { requiredContributorIds: ["identity", "destination-receipts", "destination-documents", "tax-calculations"] });
-    const unitOfWork = (onStart?: (pid: number) => void) => ({
-      async run<T>(work: (db: PgQueryExecutor) => Promise<T>): Promise<T> {
-        const db = await clean.runtime.connect();
-        try {
-          await db.query("BEGIN");
-          onStart?.(await backendPid(db));
-          const result = await work(db);
-          await db.query("COMMIT");
-          return result;
-        } catch (error) {
-          await db.query("ROLLBACK");
-          throw error;
-        } finally { db.release(); }
-      },
-    });
-    const operations = (privacyStore = store, onStart?: (pid: number) => void) => createPrivacyOperations({
-      store: privacyStore, registry, now: () => now, randomId: randomUUID, unitOfWork: unitOfWork(onStart),
-    });
-    const actor = { principalId: operator };
-    const subject = (contactId: string) => ({ kind: "contact" as const, contactId });
-    const request = (id: string) => ({ subject: subject(id), idempotencyKey: randomUUID() });
-    const payload = async (id: string) => (await operations().export(actor, subject(id))).documents.find(d => d.contributorId === contributor.id)?.data;
-
-    const documentPayload = async (id: string) => (await operations().export(actor, subject(id))).documents.find(d => d.contributorId === documents.id)?.data;
+    const { clean, documents, contributor, operations, actor, subject, request, alterStoredBytes } =
+      await arrangeDestinationPrivacy("destination-receipts");
     const [issuedCtx, erasedFirstCtx, retainedCtx] = await Promise.all(
-      [issued, erasedFirst, retained].map(id => destinationContext(clean.owner, id)));
+      Array.from({ length: 3 }, () => destinationContext(clean.owner)));
+    const issued = issuedCtx.clientId, erasedFirst = erasedFirstCtx.clientId, retained = retainedCtx.clientId;
+    const payload = async (id: string) => (await operations().export(actor, subject(id))).documents.find(d => d.contributorId === contributor.id)?.data;
     const firstDocument = await snapshot(clean.runtime, issuedCtx), expired = await snapshot(clean.runtime, retainedCtx);
     // Recovery transcript: altered stored bytes are withheld until owner expiry retires the payload.
-    const alterStoredBytes = (ref: string) => clean.owner.query(`UPDATE ${documentTable} SET document_text=document_text||' ' WHERE snapshot_ref=$1`, [ref]);
     const documentExport = async (id: string) => (await operations().export(actor, subject(id))).documents.find(d => d.contributorId === documents.id);
     const withheld = (ref: string) => ({ snapshotRef: ref, issuedAt: expect.stringMatching(/Z$/u), evidenceDisposition: "available",
       verification: { status: "failed", code: "destination_digest_mismatch", field: "documentDigest" } });
@@ -510,13 +624,13 @@ try {
       data: [{ snapshotRef: firstDocument.binding.snapshotRef, issuedAt: expect.stringMatching(/Z$/u), evidenceDisposition: "expired" }] });
     const live = await snapshot(clean.runtime, retainedCtx);
     const liveRead = await readSnapshot(clean.runtime, retainedCtx, live.binding);
-    expect(await documentPayload(retained)).toEqual(expect.arrayContaining([
+    expect((await documentExport(retained))?.data).toEqual(expect.arrayContaining([
       { snapshotRef: expired.binding.snapshotRef, issuedAt: expect.any(String), evidenceDisposition: "expired" },
       { snapshotRef: live.binding.snapshotRef, issuedAt: expect.any(String), evidenceDisposition: "available",
         scopeRef: retainedCtx.scopeRef, document: liveRead.document, documentDigest: liveRead.documentDigest, evidenceExpiresAt: live.evidenceExpiresAt },
     ]));
 
-    const issuedArgs = receiptArgs(issued), firstEraseArgs = receiptArgs(erasedFirst), retainedArgs = receiptArgs(retained);
+    const issuedArgs = receiptArgs(issued), retainedArgs = receiptArgs(retained);
     const outcome = await receiptOutcome(clean.owner);
     const available = await receiptCall(clean.owner, "commit", retainedArgs, outcome);
     expect(await payload(retained)).toEqual(expect.arrayContaining([{
@@ -550,85 +664,14 @@ try {
     expect(JSON.stringify(withheldBinding?.data)).not.toContain("withheld-pin");
     await clean.owner.query(`UPDATE ${orderBindingTable} SET service=$2 WHERE order_id=$1`, [boundOrder, testServicePin]);
 
-    const writer = await clean.owner.connect();
-    let firstErasure: ReturnType<ReturnType<typeof operations>["erase"]> | undefined;
-    const erasureRequest = request(issued);
-    let issuedReceipt: { eventId: string };
+    // Seed the source dispositions without making either lock interleaving part of transfer.
     const { command: issuedCommand } = snapshotCommand(issuedCtx);
-    let issuedDocument: Awaited<ReturnType<typeof snapshot>>;
-    try {
-      await writer.query("BEGIN");
-      expect(await receiptCall(writer, "lock", issuedArgs)).toEqual({ kind: "absent" });
-      issuedDocument = await snapshot(writer, issuedCtx, issuedCommand);
-      const erasurePid = deferred<number>();
-      firstErasure = operations(store, erasurePid.resolve).erase(actor, erasureRequest);
-      void firstErasure.catch(erasurePid.reject);
-      await awaitReceiptWait(clean.owner, await erasurePid.promise, "relation", "ShareRowExclusiveLock");
-      issuedReceipt = await receiptCall(writer, "commit", issuedArgs, outcome);
-      await writer.query("COMMIT");
-    } finally { await writer.query("ROLLBACK"); writer.release(); }
-    expect(await firstErasure).toMatchObject({ outcome: "ERASED" });
-    expect(await operations().erase(actor, erasureRequest)).toMatchObject({ outcome: "ALREADY_ERASED" });
-    expect(await payload(issued)).toEqual(expect.arrayContaining([{
-      eventId: issuedReceipt.eventId, eventSchemaVersion: 1, createdAt: expect.stringMatching(/Z$/u), evidenceDisposition: "erased",
-    }]));
-    expect(await documentPayload(issued)).toEqual(expect.arrayContaining([firstDocument, issuedDocument, boundDocument].map(result => ({
-      snapshotRef: result.binding.snapshotRef, issuedAt: expect.any(String), evidenceDisposition: "erased",
-    }))));
-    expect((await clean.owner.query(`SELECT owner_scope,scope_ref,binding,document_text,document_digest FROM ${documentTable}
-      WHERE client_id=$1`, [issued])).rows).toEqual(Array.from({ length: 3 }, () => ({
-      owner_scope: null, scope_ref: null, binding: null, document_text: null, document_digest: null,
-    })));
-    expect((await clean.owner.query(`SELECT snapshot_ref FROM ${selectionTable} WHERE scope_ref=$1`, [issuedCtx.scopeRef])).rows).toEqual([]);
-    expect(await snapshot(clean.runtime, issuedCtx, issuedCommand)).toEqual({ evidenceDisposition: "erased" });
-    await expect(readSnapshot(clean.runtime, issuedCtx, issuedDocument.binding)).resolves.toMatchObject({ code: "destination_evidence_unavailable" });
-    await unitOfWork().run(async db => {
-      await store.prepareErasure(db);
-      expect((await db.query("SELECT public.commerce_destination_v2_receipts_erase($1) AS count", [issued])).rows).toEqual([{ count: 0 }]);
-      expect((await db.query("SELECT public.commerce_destination_v2_erase($1) AS count", [issued])).rows).toEqual([{ count: 0 }]);
-    });
+    await snapshot(clean.runtime, issuedCtx, issuedCommand);
+    const issuedReceipt = await receiptCall(clean.owner, "commit", issuedArgs, outcome);
+    await snapshot(clean.runtime, erasedFirstCtx);
+    expect(await operations().erase(actor, request(issued))).toMatchObject({ outcome: "ERASED" });
+    expect(await operations().erase(actor, request(erasedFirst))).toMatchObject({ outcome: "ERASED" });
     const tombstone = { kind: "receipt", eventId: issuedReceipt.eventId, evidenceDisposition: "erased", outcome: null };
-    expect(await receiptCall(clean.runtime, "read", issuedArgs)).toEqual(tombstone);
-    expect(await receiptCall(clean.owner, "lock", issuedArgs)).toEqual(tombstone);
-    await expect(receiptCall(clean.runtime, "read", [issuedArgs[0], issuedArgs[1], issuedArgs[2], "e".repeat(64)]))
-      .rejects.toMatchObject(idempotencyConflict);
-
-    const withheldDocument = await snapshot(clean.runtime, erasedFirstCtx);
-    await alterStoredBytes(withheldDocument.binding.snapshotRef);
-    expect(await documentPayload(erasedFirst)).toEqual([withheld(withheldDocument.binding.snapshotRef)]);
-    const prepared = deferred<void>(), release = deferred<void>();
-    const erasure = operations({ ...store, async prepareErasure(db) {
-      await store.prepareErasure(db);
-      prepared.resolve();
-      await release.promise;
-    } }).erase(actor, request(erasedFirst));
-    void erasure.catch(prepared.reject);
-    const secondWriter = await clean.owner.connect();
-    let fresh: Promise<unknown> | undefined;
-    try {
-      await prepared.promise;
-      const pid = await backendPid(secondWriter);
-      fresh = snapshot(secondWriter, erasedFirstCtx);
-      void fresh.catch(() => undefined);
-      await awaitReceiptWait(clean.owner, pid, "relation", "ShareLock");
-      release.resolve();
-      expect(await erasure).toMatchObject({ outcome: "ERASED" });
-      await expect(fresh).resolves.toMatchObject({ outcome: "refused", code: "destination_evidence_erased", field: "owner",
-        fix: "Review the privacy disposition." });
-    } finally {
-      release.resolve();
-      await Promise.allSettled([erasure, fresh]);
-      secondWriter.release();
-    }
-    expect(await receiptCall(clean.runtime, "read", firstEraseArgs)).toEqual({ kind: "absent" });
-    expect(await documentPayload(erasedFirst)).toEqual([{
-      snapshotRef: withheldDocument.binding.snapshotRef, issuedAt: expect.stringMatching(/Z$/u), evidenceDisposition: "erased",
-    }]);
-    expect((await clean.owner.query(`SELECT owner_scope,scope_ref,binding,document_text,document_digest FROM ${documentTable}
-      WHERE client_id=$1`, [erasedFirst])).rows).toEqual([{
-      owner_scope: null, scope_ref: null, binding: null, document_text: null, document_digest: null,
-    }]);
-    expect((await clean.owner.query(`SELECT snapshot_ref FROM ${selectionTable} WHERE scope_ref=$1`, [erasedFirstCtx.scopeRef])).rows).toEqual([]);
 
     const transferred = await captureStoreJourney(clean.owner, "destination-receipts-source");
     const invalid = structuredClone(transferred);
