@@ -58,3 +58,29 @@ it("refuses every other specifier form", () => {
     "../anchor.js", "../../kernel/index.js", "node:fs", "zod", "../../lifecycle/storefrontVerdict.js", "<computed>", "../bindings.js",
   ]);
 });
+
+/** Includes the browser-shareable parent entry as well as the testing entry. */
+function storefrontFiles(path: string): string[] {
+  return readdirSync(path, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
+    ? storefrontFiles(join(path, entry.name)) : [join(path, entry.name)]);
+}
+
+function ambientReads(fileName: string, text: string): string[] {
+  const found: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && ["Date", "performance", "process"].includes(node.text)) found.push(node.text);
+    if (ts.isMetaProperty(node)) found.push(node.getText());
+    if (ts.isPropertyAccessExpression(node) && node.expression.getText() === "Math" && node.name.text === "random") found.push("Math.random");
+    if (ts.isElementAccessExpression(node) && node.expression.getText() === "Math") found.push(node.getText());
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(fileName, text, ts.ScriptTarget.ES2022, true));
+  return found;
+}
+
+it("keeps environment and wall-clock reads out of every storefront source module", () => {
+  const root = fileURLToPath(new URL("../../../src/storefront/", import.meta.url));
+  expect(storefrontFiles(root).flatMap(path => ambientReads(path, readFileSync(path, "utf8")).map(read => `${path}: ${read}`))).toEqual([]);
+  expect(ambientReads("probe.ts", "Date.now(); new Date(); performance.now(); process['env'].X; import.meta['env']; Math.random(); Math['random']();"))
+    .toEqual(["Date", "Date", "performance", "process", "import.meta", "Math.random", "Math['random']"]);
+});

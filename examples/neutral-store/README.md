@@ -4,7 +4,7 @@ This starter is an application inside the OpenLup source repository, separate
 from its npm workspaces. It combines public package entries with application-owned
 configuration, browser pages and a local demonstration host.
 
-Start your application from the [1.1.0 demo store](https://github.com/openlup/demo-store)
+Start your application from the [demo store](https://github.com/openlup/demo-store)
 or, if your release has one, from its [starter carrier](../../docs/platform/DISTRIBUTION_EVIDENCE.md#released-starter-inputs)
 once it holds its manifest and lock.
 This starter application includes both one-time and subscription purchases.
@@ -117,7 +117,7 @@ account to reconcile it. Run the command again only for a new qualification.
 
 ## Start from an exact source archive
 
-Start from the [1.1.0 demo store](https://github.com/openlup/demo-store) or use
+Start from the [demo store](https://github.com/openlup/demo-store) or use
 the starter carrier of your selected release:
 `release-inputs/openlup-core-v<version>/` beside this README on the default
 branch. Release 0.43.0 and every release from 1.1.0 have a carrier; 1.0.0 and

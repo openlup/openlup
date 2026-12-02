@@ -1,3 +1,4 @@
+import { storefrontAnchor } from '@openlup/platform/storefront';
 import { accountPreferencePolicy } from '../../owned/renewal.config.ts';
 import { rememberPurchase } from '../purchase.ts';
 import { act, uncertainAction } from '../api.ts';
@@ -125,7 +126,7 @@ export function addressForm(context: PageContext, operation: Operation): HTMLEle
       { name: 'postalCode', maxLength: context.config.purchase.inputLimits.postalCode, label: 'postalCode' },
       { name: 'city', maxLength: context.config.purchase.inputLimits.text, label: 'city' },
       ...(needsSubdivision
-        ? [{ name: 'subdivisionCode', label: { label: context.locale === 'pl' ? 'Stan / region' : 'State' }, maxLength: 16, required: true }]
+        ? [{ name: 'subdivisionCode', anchor: storefrontAnchor.field.address_region, label: { label: context.locale === 'pl' ? 'Stan / region' : 'State' }, maxLength: 16, required: true }]
         : []),
       { name: 'phone', maxLength: context.config.purchase.inputLimits.phone, label: 'phone', type: 'tel' },
     ], input: () => ({ countryCode: context.config.market.country }),

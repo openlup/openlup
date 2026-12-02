@@ -384,7 +384,7 @@ In each group every value equals its name, and a name is never renamed.
 | --- | --- | --- |
 | `data-openlup-action` | Buyer actions (`storefrontAnchor.action`) | `proceed_to_checkout`, `place_order`, `continue_payment`, `retry_payment`, `start_over` |
 | `data-openlup-state` | States a buyer sees (`storefrontAnchor.state`) | `awaiting_payment`, `details_changed`, `awaiting_authority`, `declined`, `paid`, `paid_pending_activation` |
-| `data-openlup-field` | Buyer-detail fields (`storefrontAnchor.field`) | `email`, `first_name`, `last_name`, `phone`, `address_line1`, `address_line2`, `city`, `postal_code`, `terms_accepted` |
+| `data-openlup-field` | Buyer-detail fields (`storefrontAnchor.field`) | `email`, `first_name`, `last_name`, `phone`, `address_line1`, `address_line2`, `city`, `postal_code`, `address_region`, `terms_accepted` |
 | `data-openlup-value` | No named members | A value of your own that a test addresses |
 
 Give each name its visible text in one place. A name added to a group later
@@ -422,6 +422,7 @@ export const fieldLabels = {
   address_line2: "Address, line 2",
   city: "City",
   postal_code: "Postal code",
+  address_region: "State / region",
   terms_accepted: "I accept the terms",
 } satisfies Labels<typeof storefrontAnchor.field>;
 ```

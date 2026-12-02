@@ -1993,8 +1993,9 @@ describe("required-starter line", () => {
   const guideRoot = join(packageRoot, "docs/guide");
   const repositoryRoot = resolve(packageRoot, "../..");
 
-  it("passes the real guide against the next minor release", () => {
-    expect(requiredStarterReleaseViolations(repositoryRoot, "1.5.0")).toEqual([]);
+  it("passes the real guide against the prepared release", () => {
+    const prepared = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")).version as string;
+    expect(requiredStarterReleaseViolations(repositoryRoot, prepared)).toEqual([]);
   });
   const guidePages = (directory: string): string[] => readdirSync(directory, { withFileTypes: true })
     .flatMap((entry) => entry.isDirectory() ? guidePages(join(directory, entry.name)) : entry.name.endsWith(".md") ? [join(directory, entry.name)] : []);

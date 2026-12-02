@@ -113,6 +113,6 @@ it("holds the anchor names as frozen strings", async () => {
   }
   expect(Object.keys(storefrontAnchor.action)).toEqual(["proceed_to_checkout", "place_order", "continue_payment", "retry_payment", "start_over"]);
   expect(Object.keys(storefrontAnchor.state)).toEqual(["awaiting_payment", "details_changed", "awaiting_authority", "declined", "paid", "paid_pending_activation"]);
-  expect(Object.keys(storefrontAnchor.field)).toEqual(["email", "first_name", "last_name", "phone", "address_line1", "address_line2", "city", "postal_code", "terms_accepted"]);
+  expect(Object.keys(storefrontAnchor.field)).toEqual(["email", "first_name", "last_name", "phone", "address_line1", "address_line2", "city", "postal_code", "address_region", "terms_accepted"]);
   expect(storefrontAnchor.action.proceed_to_checkout).toBe("proceed_to_checkout");
 });

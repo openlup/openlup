@@ -4636,6 +4636,34 @@ and never in a buyer's bundle: a browser bundle of the entry fails, and the
   orders, orders holding stock, payment attempts and captures).
   `payableOrdersInDatabase` exists only when the observer reads a database
   exclusive to one run.
+- **`createFixtureBindings({ scenario | state, clock, identifierSeed, changedPayloadPolicy? })`.**
+  Creates one isolated fixture session with normalized `create`, `replay`,
+  `status` and `pay` transports, a subject-scoped `observer`, and the runner's
+  `outcomes` driver. Select exactly one existing scenario or catalogue state.
+  The clock supplies epoch milliseconds; the seed supplies deterministic
+  identifiers. Create replays read current authority; exact payment replays
+  retain their original responses. A live payment resumes its issued action.
+  After a definitive decline, the card retry state issues a fresh action on
+  the same attempt. The sandbox decline state and journey start a new attempt
+  on retry. Outcomes require an admitted attempt and follow the scenario's
+  declared order separately for each subject.
+  Scripted redirect addresses use `fixture.invalid`; embedded tokens are
+  synthetic and mount no card element. The host translates its wire contract,
+  owns its data and session reset, and must keep these bindings out of a real
+  store. No database or provider is constructed and no price is calculated.
+- **`storefrontFixtureStates` and `StorefrontFixtureState`.** Frozen permanent
+  ids with surface, expected anchor, reach, fixed clock and seed, existing
+  scenario mappings and obligations expressed as facts, offered actions and
+  deciding authorities. State anchors and offered actions use `storefrontAnchor`.
+  With a `null` anchor, the host shows the surface without a state anchor for
+  that fixture. A later addition to `storefrontAnchor.state` may replace `null`
+  in a superseding entry. An empty scenario list means no runner journey yet.
+  `cart.with_selection` uses a selection entry. The [generated catalogue](../../packages/core/docs/guide/reference/storefront-scenarios.md#fixture-states)
+  declares later host obligations; it does not prove browser reachability.
+  Consent and price-change fixture refusals create no order until accepted;
+  the tax state declares a labelled scripted line without supplying quote
+  amounts. Expired recovery credentials do not establish expired payment
+  authority. Retain an incorrect state id and mark it with `supersededBy`.
 - **`PageHandle` and `createPageHandle(page, options?)`.** Wraps a Playwright
   page without importing a browser library: navigation, the current path
   without query, the width, anchor lookup and visibility, the visible

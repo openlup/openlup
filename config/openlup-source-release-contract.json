@@ -5,13 +5,13 @@
     "npm": "11.19.0"
   },
   "inventory": {
-    "digest": "sha256-bedf55ec979247c31e841aef4d998d8f573c0d935229d298ed86e0d7338e4cde",
-    "classDigest": "sha256-c42c81c650e9cc67a82fa2478fa8b53501368cc56e32923a7eb39382911f2fdb"
+    "digest": "sha256-a5340cbc99663caec4d9251431c6552f7598f937e2e25e19b65bcac60a6ccf13",
+    "classDigest": "sha256-b83f0458bf2db9d3b89359bdbbecd97659c59063ff39cc4b04d8df18b9e414f3"
   },
   "packages": {
     "manifestDigest": "sha256-580b8ff403c771ba43ada2acdda807e27081b8c653851b1190a5d55974b897da",
-    "rootLockDigest": "sha256-e9f3f641144db5d1969bf2479cf859291f15a618a6b1c45ddc714902ace58cad",
-    "coreLockDigest": "sha256-b8d017274c16016ee75dda26578fa4bdd853b145204c2ee3b64838004f8193d3"
+    "rootLockDigest": "sha256-cc40bf141141ffc64c848cfa56e68e7856cd57817f4a8f1118d44c59c5c8be98",
+    "coreLockDigest": "sha256-445e4fe23e082deb90ddceeb3d8292c0c20a68e180c4637b34f7e898827c2aa3"
   },
   "platformMigrationManifest": {
     "path": "config/platform-migration-manifest.json",
@@ -25,7 +25,7 @@
   },
   "policy": {
     "registryDigest": "sha256-f0195d424ae5fef0201ce30e000a8eb9181c42955db67868ee9204676b5be5b9",
-    "publicationCatalogDigest": "sha256-0c9f6896a5361b544932d81fd9f1473dd532981e9f794dd25ce74bf3d69f4555"
+    "publicationCatalogDigest": "sha256-06b1a2ea6343a19ce83d6cfa6fa3b850d8c7d19188bf6a11192783764039f4b8"
   },
   "compatibility": {
     "typecheck": {

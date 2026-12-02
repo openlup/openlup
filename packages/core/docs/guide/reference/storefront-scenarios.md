@@ -97,3 +97,202 @@ A settled payment with activation pending is not shown as paid.
 Required outcomes, each of which the run's outcome driver must declare for the scenario to be admitted:
 
 - `activation_pending`: The payment settles and is captured, and the purchase still awaits activation.
+
+## Fixture states
+
+`storefrontFixtureStates` from `@openlup/platform/storefront/testing` declares permanent state ids and reusable obligations. `createFixtureBindings` supplies normalized, scripted transports with an injected clock and identifier seed. The host owns routes, selection entries, data and wire translation. These declarations do not establish host reachability or provider parity. State anchors and offered actions use the `storefrontAnchor` vocabulary. A `null` anchor means the host shows the surface without a state anchor for this fixture. A later addition to `storefrontAnchor.state` may replace `null` in a superseding entry. An empty scenario list means no runner journey visits the state yet. Each row has a fixed epoch-millisecond clock and identifier seed. Retain an incorrect id and mark it with `supersededBy`.
+
+### `browse.default`
+
+| Part | Value |
+| --- | --- |
+| Surface | `product` |
+| Expected state anchor | `null` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `browse-default` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The store's catalogue shows its prices in each available purchase mode. | `proceed_to_checkout` | `catalogue` |
+
+### `cart.with_selection`
+
+| Part | Value |
+| --- | --- |
+| Surface | `cart` |
+| Expected state anchor | `null` |
+| Reach | `selection` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `cart-with_selection` |
+| Scenarios | `lost_response_reload`, `duplicate_submit`, `lost_response_edited_payload`, `reload_pending_attempt`, `decline_retry`, `paid_pending_activation` |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The cart contains the store's sellable selection in the selected purchase mode. | `proceed_to_checkout` | `catalogue` |
+
+### `checkout.declined`
+
+| Part | Value |
+| --- | --- |
+| Surface | `checkout` |
+| Expected state anchor | `declined` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `checkout-declined` |
+| Scenarios | `decline_retry` |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The sandbox payment authority declined the attempt without a capture. The retry can start a new attempt on the same order. | `retry_payment` | `payment` |
+
+### `checkout.awaiting_authority`
+
+| Part | Value |
+| --- | --- |
+| Surface | `checkout` |
+| Expected state anchor | `awaiting_authority` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `checkout-awaiting_authority` |
+| Scenarios | `reload_pending_attempt` |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| A payment may still settle; only a later authority reading can decide its outcome. | None | `payment` |
+
+### `checkout.pending_attempt`
+
+| Part | Value |
+| --- | --- |
+| Surface | `checkout` |
+| Expected state anchor | `awaiting_authority` |
+| Reach | `driven` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `checkout-pending_attempt` |
+| Scenarios | `reload_pending_attempt` |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The existing payment attempt remains pending across status reads and reloads. | None | `payment` |
+
+### `checkout.paid_pending_activation`
+
+| Part | Value |
+| --- | --- |
+| Surface | `checkout` |
+| Expected state anchor | `paid_pending_activation` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `checkout-paid_pending_activation` |
+| Scenarios | `paid_pending_activation` |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| Payment was captured once and activation is still pending; another payment must not be offered. | None | `activation` |
+
+### `checkout.expired`
+
+| Part | Value |
+| --- | --- |
+| Surface | `checkout` |
+| Expected state anchor | `null` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `checkout-expired` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The checkout is closed with no payment that may still settle. | `start_over` | `payment` |
+
+### `checkout.recovery_link_expired`
+
+| Part | Value |
+| --- | --- |
+| Surface | `checkout` |
+| Expected state anchor | `null` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `checkout-recovery_link_expired` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The recovery link expired. The buyer signs in to view the order and its payment status. | None | `recovery` |
+
+### `checkout.consent_required`
+
+| Part | Value |
+| --- | --- |
+| Surface | `checkout` |
+| Expected state anchor | `null` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `checkout-consent_required` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| No order or payment has been created. The buyer must accept the terms and submit the order. | `place_order` | `buyer` |
+
+### `checkout.price_changed`
+
+| Part | Value |
+| --- | --- |
+| Surface | `checkout` |
+| Expected state anchor | `null` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `checkout-price_changed` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The quote changed. The buyer reviews the refreshed total, accepts the terms again and submits the order. | `place_order` | `quote` |
+
+### `checkout.tax_added`
+
+| Part | Value |
+| --- | --- |
+| Surface | `checkout` |
+| Expected state anchor | `null` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `checkout-tax_added` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The quote includes a labelled scripted tax line and the total requires review. | `place_order` | `quote` |
+
+### `checkout.declined_retry_same_attempt`
+
+| Part | Value |
+| --- | --- |
+| Surface | `checkout` |
+| Expected state anchor | `declined` |
+| Reach | `driven` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `checkout-declined_retry_same_attempt` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| After a definitive card decline, retrying issues a fresh action on the same provider attempt. Replaying the retry returns the saved answer. | `retry_payment` | `payment` |
+
+### `checkout.handoff_resumed`
+
+| Part | Value |
+| --- | --- |
+| Surface | `checkout` |
+| Expected state anchor | `awaiting_payment` |
+| Reach | `driven` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `checkout-handoff_resumed` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The provider already issued an action; resuming it reuses that action and attempt. | `continue_payment` | `payment` |

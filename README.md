@@ -2,9 +2,11 @@
 
 **Subscription-first, open-source commerce for physical products.**
 
-Build recurring orders, payments and delivery cycles into your TypeScript
-application. Your application owns its brand, catalogue, policies and
-integrations; OpenLup supplies reusable commerce engines and contracts.
+OpenLup gives your TypeScript application the commerce engines a
+recurring-order store needs: renewals, dunning and payment recovery, checkout,
+fulfilment, invoicing and customer self-service, as npm packages for Node.js and
+PostgreSQL. Your application owns its brand, catalogue, policies and
+integrations; OpenLup supplies reusable engines and contracts, on code you own.
 
 Shaped by real subscription-commerce work at [Velipet](https://velipet.com/)
 and designed for development with AI agents, OpenLup combines explicit domain
@@ -18,11 +20,25 @@ boundaries, typed ports and executable contract checks.
 
 ## Status: stable 1.x
 
-OpenLup 1.0.0 begins the stable 1.x line. The [stability reference](packages/core/docs/guide/reference/stability.md#public-api)
+OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.5.1, a documentation patch on top of 1.5.0.
+The [stability reference](packages/core/docs/guide/reference/stability.md#public-api)
 owns the compatibility commitment and links to the generated subpath classifications.
 The [support window](.github/VERSIONING_AND_EOL.md#support-window) and
 [supported installation](.github/INSTALL_SUPPORT_POLICY.md) define what to rely on.
 Source availability and a successful build do not establish production readiness.
+
+New in 1.5.0 ([upgrade notes](packages/core/docs/guide/upgrade/v1-5-0.md)):
+
+- Opt-in, experimental tax-exclusive commerce for native PostgreSQL stores:
+  net price lists, destination tax through a tax calculation port, and
+  `net_fixed` subscriptions whose renewals recalculate tax. `storefrontCapabilities`
+  still reports end-to-end destination tax at checkout as not yet supported.
+- Opt-in tax-inclusive baskets with several VAT rates in one store.
+- Stable storefront continuation contracts: your own UI resumes one purchase
+  across reloads and lost responses.
+- Offline upgrade tooling: `openlup-context impact`, `doctor` and `agents-sync`.
+- A renewal billing fix that refuses a stale renewal snapshot instead of
+  charging a pre-edit amount.
 
 ## Shaped by a real business
 
@@ -78,9 +94,10 @@ Use the same exact version for every `@openlup/*` package you install. See
 
 ### Run the starter store
 
-Start from the [1.1.0 demo store](https://github.com/openlup/demo-store) or use
-[release-matched starter inputs](docs/platform/DISTRIBUTION_EVIDENCE.md#released-starter-inputs)
-when available.
+Start from the [demo store](https://github.com/openlup/demo-store), a
+first-party store built only from published npm packages (its `package.json`
+names the set it pins, which can trail the latest release), or use the
+[release-matched starter inputs](docs/platform/DISTRIBUTION_EVIDENCE.md#released-starter-inputs).
 The local demonstration supports both subscriptions and one-time purchases.
 Select the supported artifact set under the [install policy](.github/INSTALL_SUPPORT_POLICY.md).
 
@@ -121,7 +138,24 @@ Each deployment serves one store. Portable PostgreSQL works without Supabase.
 The managed Supabase installation has its own migration history.
 
 ## What is already in the repository
-Moved to [Platform source map](docs/platform/SOURCE_MAP.md).
+
+- **Subscriptions:** activation, cadence, automatic renewal from frozen terms,
+  payment retries, dunning and recovery links, and delivery alignment.
+- **Checkout and payments:** server-authoritative quotes, guest checkout,
+  prepared payment attempts, verified provider evidence and reconciliation.
+- **Fulfilment and invoicing:** paid handoff, fenced dispatch, tracking, stock
+  reservations, and invoice issue, correction and reversal.
+- **Catalogue, pricing and tax:** governed catalogue publication on native
+  PostgreSQL, promotions, tax-inclusive pricing, and the opt-in tax-exclusive
+  and mixed-VAT paths above.
+- **Customer self-service:** order and invoice history; pause, skip, resume and
+  cancel; date, item, address and payment-method changes.
+- **Runtime:** transactional outbox, lease-aware scheduled jobs, HTTP and BFF
+  dispatch, and the packaged PostgreSQL migration catalogue.
+
+The [platform source map](docs/platform/SOURCE_MAP.md) lists every domain with
+its owner and code paths; the [maturity reference](packages/core/docs/guide/reference/maturity.md)
+classifies each subpath.
 
 ## Current limits and direction
 
@@ -139,6 +173,17 @@ by order, without inventing a subscription association.
 Root `ui-*` neutrality counts remain shrink-only reference-source debt; copying
 root pages takes on that debt. Neutral starter and deployment examples are
 constrained to system fonts only.
+
+U.S. tax-exclusive commerce ships opt-in and experimental in 1.5.0, switched off
+by default. Selling live in the United States waits on a legal, tax and
+operational pilot gate, and OpenLup makes no legal or tax compliance claim. The
+[storefront capability list](packages/core/docs/guide/reference/storefront-capabilities.md)
+states what a selling store may need and whether this version supports it.
+
+U.S. market readiness is the current priority. The settings configurator,
+provider recipes, storefront rails and hostability (hosted runs and provider
+portability) follow; the [roadmap](ROADMAP.md) carries status and order, which
+are plans rather than release commitments.
 
 Read [current limits](packages/core/docs/guide/reference/limits.md) and [versioning and stability](packages/core/docs/guide/reference/stability.md).
 

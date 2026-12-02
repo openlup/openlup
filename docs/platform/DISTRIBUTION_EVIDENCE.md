@@ -39,7 +39,7 @@ This qualifies the 1.0.0 npm set without an image; it remains superseded by 1.1.
 
 ## Released starter inputs
 
-Start from the [1.1.0 demo store](https://github.com/openlup/demo-store) or use
+Start from the [demo store](https://github.com/openlup/demo-store) or use
 the starter carrier of the selected release,
 `examples/neutral-store/release-inputs/openlup-core-v<version>/` on the default
 branch, once it holds the released `manifest.json` and `package-lock.json`.

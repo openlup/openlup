@@ -65,7 +65,7 @@ export const storefrontCapabilities: readonly StorefrontCapability[] = Object.fr
   }),
   entry({
     id: "embedded_card_element",
-    level: UNSUPPORTED, meanwhile: "Mount the provider's card element in the store's own page and confirm the client-confirmed handoff with it.",
+    level: UNSUPPORTED, meanwhile: "Mount the provider's card element in the store's own page and confirm the client-confirmed handoff with it. Complete the live provider qualification before accepting live payments.",
     statement: "The package supplies the card entry element the checkout embeds",
     closedBy: "provider_module",
     appliesTo: { id: "takes_cards", text: "Stores that take cards" },
@@ -79,21 +79,21 @@ export const storefrontCapabilities: readonly StorefrontCapability[] = Object.fr
   }),
   entry({
     id: "destination_tax_at_checkout",
-    level: UNSUPPORTED, meanwhile: "Sell at tax-inclusive prices, which the checkout quote already taxes.",
+    level: "supported", meanwhile: null,
     statement: "Checkout issues orders with tax calculated for the buyer's destination on tax-exclusive prices",
     closedBy: "platform",
     appliesTo: { id: "adds_tax_at_checkout", text: "Stores that sell at tax-exclusive prices and add tax at checkout" },
   }),
   entry({
     id: "address_region",
-    level: UNSUPPORTED, meanwhile: "Collect the region in a field of the store's own and send it as the subdivision of the experimental destination address.",
+    level: "supported", meanwhile: null,
     statement: "The storefront's buyer fields include an address region",
     closedBy: "platform",
     appliesTo: { id: "addresses_need_region", text: "Stores whose addresses need a region" },
   }),
   entry({
     id: "recurring_consent_evidence",
-    level: UNSUPPORTED, meanwhile: "Keep the buyer's acceptance, with the terms shown and its time, in the store's own records.",
+    level: "supported", meanwhile: null,
     statement: "The buyer's acceptance of recurring payment terms at checkout is stored as evidence",
     closedBy: "platform",
     appliesTo: { id: "subscriptions", text: "Stores that sell subscriptions" },
