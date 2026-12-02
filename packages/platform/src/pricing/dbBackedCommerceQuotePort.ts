@@ -287,6 +287,17 @@ export function createDbBackedCommerceQuotePort<
             { reason: "mixed_vat_line_discount_unsupported" },
           );
         }
+        // The native promoted order-draft writer rewrites the order items when an order
+        // discount applies: it allocates the discounted subtotal with its own tie-break and
+        // splits a line into whole-unit-price rows. Its stored item nets and tax could then
+        // disagree with this quote, so refuse that shape until the writer matches.
+        if (orderDiscountMinor > 0) {
+          throw new CommerceQuoteError(
+            "PRICING_INVARIANT_VIOLATION",
+            "Order discounts are not supported on mixed-VAT quotes",
+            { reason: "mixed_vat_order_discount_unsupported" },
+          );
+        }
         const mixed = calculateMixedVatQuoteTotals({
           lines: lines.map((line) => ({
             lineSubtotalGrossMinor: line.lineSubtotalGross.amountMinor,

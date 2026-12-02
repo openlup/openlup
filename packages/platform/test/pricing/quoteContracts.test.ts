@@ -8,6 +8,7 @@ import {
   splitIncludedVat,
 } from "../../src/pricing/index.js";
 import { catalogFactsProvenanceSchema } from "../../src/pricing/index.js";
+import { calculateMixedVatQuoteTotals } from "../../src/pricing/quoteSchemas.js";
 import { COMMERCE_CONTRACT_VERSION } from "../../src/pricing/contracts/index.js";
 import type { CommerceCurrency, CommerceMoney, CommerceQuote } from "../../src/pricing/contracts/index.js";
 
@@ -266,7 +267,7 @@ describe("quote money currency backstop", () => {
     }
   });
 
-  it("validates mixed-VAT quotes when allowMixedVatRates is enabled and rejects tampered totals or untargeted line discounts", () => {
+  it("validates mixed-VAT quotes when allowMixedVatRates is enabled and rejects order discounts, tampered totals or untargeted line discounts", () => {
     const { commerceQuoteSchema: mixedSchema } = createCommerceQuoteSchemas({
       currencySchema: z.literal("XXX"),
       productSlugSchema: z.string().min(1),
@@ -312,22 +313,91 @@ describe("quote money currency backstop", () => {
         },
       ],
       discounts: [
-        { promotionId: "order-promo", appliesTo: "order_total", amountOffMinor: 231, reasonCode: "order" },
         { promotionId: "ship-promo", appliesTo: "shipping", amountOffMinor: 50, reasonCode: "shipping" },
       ],
       subtotalGross: money(2310, "XXX"),
-      discountTotalGross: money(231, "XXX"),
+      discountTotalGross: money(0, "XXX"),
       shippingGross: money(250, "XXX"),
       shippingDiscountGross: money(50, "XXX"),
+      // Lines [1080 @ 8% (net 1000), 1230 @ 23% (net 1000)] = 2000.
+      // Effective shipping 200 -> weights [1080, 1230] (sum 2310) -> [94 @ 8% (net 87), 106 @ 23% (net 86)] = 173.
+      totalGross: money(2510, "XXX"),
+      netTotal: money(2173, "XXX"),
+      taxTotal: money(337, "XXX"),
+    };
+
+    expect(mixedSchema.safeParse(baseMixed).success).toBe(true);
+    expect(commerceQuoteSchema.safeParse(baseMixed).success).toBe(false);
+
+    // An order discount on a mixed-VAT quote fails even with consistent totals: the native
+    // order-draft writer allocates it to stored items differently from the quote.
+    const orderDiscounted: CommerceQuote = {
+      ...baseMixed,
+      discounts: [
+        { promotionId: "order-promo", appliesTo: "order_total", amountOffMinor: 231, reasonCode: "order" },
+        { promotionId: "ship-promo", appliesTo: "shipping", amountOffMinor: 50, reasonCode: "shipping" },
+      ],
+      discountTotalGross: money(231, "XXX"),
       // Discount 231 -> [108, 123] -> eff [972 @ 8% (net 900), 1107 @ 23% (net 900)] = 1800.
       // Effective shipping 200 -> weights [972, 1107] (sum 2079) -> [94 @ 8% (net 87), 106 @ 23% (net 86)] = 173.
       totalGross: money(2279, "XXX"),
       netTotal: money(1973, "XXX"),
       taxTotal: money(306, "XXX"),
     };
+    expect(calculateMixedVatQuoteTotals({
+      lines: [{ lineSubtotalGrossMinor: 1080, vatRateBps: 800 }, { lineSubtotalGrossMinor: 1230, vatRateBps: 2300 }],
+      orderDiscountMinor: 231, shippingGrossMinor: 250, shippingDiscountMinor: 50,
+    })).toEqual({ netMinor: 1973, taxMinor: 306 });
+    expect(mixedSchema.safeParse(orderDiscounted).success).toBe(false);
 
-    expect(mixedSchema.safeParse(baseMixed).success).toBe(true);
-    expect(commerceQuoteSchema.safeParse(baseMixed).success).toBe(false);
+    // Lines 1999 @ 8 %, 1999 @ 23 %, 499 @ 5 % with order discount 100: the quote allocates effective
+    // lines [1954, 1955, 488] while the native promoted draft writer stores [1955, 1954, 488].
+    const exampleRows = [
+      { sku: "EXAMPLE-SKU-REDUCED", rate: 800, gross: 1999 },
+      { sku: "EXAMPLE-SKU-STANDARD", rate: 2300, gross: 1999 },
+      { sku: "EXAMPLE-SKU-LOW", rate: 500, gross: 499 },
+    ];
+    const exampleTotals = calculateMixedVatQuoteTotals({
+      lines: exampleRows.map((row) => ({ lineSubtotalGrossMinor: row.gross, vatRateBps: row.rate })),
+      orderDiscountMinor: 100, shippingGrossMinor: 0, shippingDiscountMinor: 0,
+    })!;
+    const example: CommerceQuote = {
+      ...baseMixed,
+      lines: exampleRows.map((row) => {
+        const { netMinor, vatMinor } = splitIncludedVat(row.gross, row.rate);
+        return {
+          ...baseMixed.lines[0]!,
+          sku: row.sku,
+          unitPriceGross: money(row.gross, "XXX"),
+          lineSubtotalGross: money(row.gross, "XXX"),
+          tax: { ...baseMixed.lines[0]!.tax, vatRateBps: row.rate, netAmount: money(netMinor, "XXX"),
+            vatAmount: money(vatMinor, "XXX"), grossAmount: money(row.gross, "XXX") },
+        };
+      }),
+      discounts: [{ promotionId: "order-promo", appliesTo: "order_total", amountOffMinor: 100, reasonCode: "order" }],
+      subtotalGross: money(4497, "XXX"),
+      discountTotalGross: money(100, "XXX"),
+      shippingGross: money(0, "XXX"),
+      shippingDiscountGross: money(0, "XXX"),
+      totalGross: money(4397, "XXX"),
+      netTotal: money(exampleTotals.netMinor, "XXX"),
+      taxTotal: money(exampleTotals.taxMinor, "XXX"),
+    };
+    expect(mixedSchema.safeParse(example).success).toBe(false);
+    expect(mixedSchema.safeParse({
+      ...example,
+      discounts: [],
+      discountTotalGross: money(0, "XXX"),
+      totalGross: money(4497, "XXX"),
+      netTotal: money(calculateMixedVatQuoteTotals({
+        lines: exampleRows.map((row) => ({ lineSubtotalGrossMinor: row.gross, vatRateBps: row.rate })),
+        orderDiscountMinor: 0, shippingGrossMinor: 0, shippingDiscountMinor: 0,
+      })!.netMinor, "XXX"),
+      taxTotal: money(calculateMixedVatQuoteTotals({
+        lines: exampleRows.map((row) => ({ lineSubtotalGrossMinor: row.gross, vatRateBps: row.rate })),
+        orderDiscountMinor: 0, shippingGrossMinor: 0, shippingDiscountMinor: 0,
+      })!.taxMinor, "XXX"),
+    }).success).toBe(true);
 
     // Zero-gross free mixed-VAT quote with zero shipping passes cleanly.
     const freeMixed: CommerceQuote = {
@@ -363,8 +433,8 @@ describe("quote money currency backstop", () => {
     expect(
       mixedSchema.safeParse({
         ...baseMixed,
-        netTotal: money(1974, "XXX"),
-        taxTotal: money(305, "XXX"),
+        netTotal: money(2174, "XXX"),
+        taxTotal: money(336, "XXX"),
       }).success,
     ).toBe(false);
 
@@ -385,7 +455,7 @@ describe("quote money currency backstop", () => {
     // Untargeted `line` discount on mixed-VAT quote fails.
     expect(
       mixedSchema.safeParse({
-        ...baseMixed,
+        ...orderDiscounted,
         discounts: [
           { promotionId: "line-promo", appliesTo: "line", amountOffMinor: 231, reasonCode: "line" },
           { promotionId: "ship-promo", appliesTo: "shipping", amountOffMinor: 50, reasonCode: "shipping" },

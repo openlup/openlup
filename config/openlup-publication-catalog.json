@@ -5606,10 +5606,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/src/commerce/server/mixedVatOrderDiscount.ts",
-      "class": "public-output"
-    },
-    {
       "path": "packages/platform/src/commerce/server/native-checkout/index.ts",
       "class": "public-output"
     },

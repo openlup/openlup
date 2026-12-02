@@ -6,7 +6,6 @@ import { createCheckoutRecoveryValidationPolicy, type NativeCheckoutRecoveryOrde
 import { quotesMatchForRecovery } from './checkoutExpiredRecoveryPolicy.js';
 import { isStockUnavailableCheckoutConflict } from './checkoutConflictClassifiers.js';
 import { catalogAdmissionRefusal } from './catalogAdmissionRefusal.js';
-import { isMixedVatOrderDiscount } from './mixedVatOrderDiscount.js';
 
 export type ExpiredCheckoutRecoveryOrder = NativeCheckoutRecoveryOrder & { quoteSnapshot: CreateQuoteResponse | null };
 export interface ExpiredCheckoutPaymentSafetyPort {
@@ -16,7 +15,7 @@ export interface ExpiredCheckoutRecoveryWritePort {
   prepareReplacement(input: { idempotencyKey: string; sourceOrderId: string; replacementOrderId: string }): Promise<{ replacementOrderId: string; replayed: boolean }>;
 }
 export class ExpiredCheckoutRecoveryError extends Error {
-  constructor(readonly reason: 'paid' | 'order_changed' | 'unavailable' | 'execution_failed' | 'cadence_limit_exceeded', readonly code?: 'native_prepared_attempt_store_unsupported' | 'mixed_vat_order_discount_unsupported', options?: ErrorOptions) {
+  constructor(readonly reason: 'paid' | 'order_changed' | 'unavailable' | 'execution_failed' | 'cadence_limit_exceeded', readonly code?: 'native_prepared_attempt_store_unsupported', options?: ErrorOptions) {
     super(reason === 'cadence_limit_exceeded' ? `Choose a subscription cadence from 1..${MAX_CADENCE_DAYS} days before recreating an expired checkout` : `expired_checkout_recovery_${reason}`,options); this.name = 'ExpiredCheckoutRecoveryError';
   }
 }
@@ -49,10 +48,6 @@ export function createExpiredCheckoutRecoveryService<Request, Draft extends { or
     cancelUnstartedPromotionOrder(input: { idempotencyKey: string; orderId: string; reason: string }): Promise<unknown>;
   };
 }) {
-  // The native draft writer would store a mixed-VAT order discount with different money.
-  function unsupportedDraftMoney(snapshot: CreateQuoteResponse) {
-    if (isMixedVatOrderDiscount(snapshot.quote)) throw new ExpiredCheckoutRecoveryError('unavailable','mixed_vat_order_discount_unsupported');
-  }
   function assertExecutableCadence(order: NativeCheckoutRecoveryOrder) {
     const snapshot = order.quoteSnapshot as { quote?: { context?: { cadenceDays?: number | null } } } | null;
     const days = [order.cadenceDays, snapshot?.quote?.context?.cadenceDays];
@@ -64,7 +59,6 @@ export function createExpiredCheckoutRecoveryService<Request, Draft extends { or
     if (order.subscriptionCycleId !== null) throw new ExpiredCheckoutRecoveryError('unavailable');
     const quote = parseRecoveryRecreationQuote(order.quoteSnapshot);
     if (!quote) throw new ExpiredCheckoutRecoveryError('unavailable');
-    unsupportedDraftMoney(quote);
     return { ...order,quoteSnapshot:quote };
   }
   async function freshMatchingQuote(order: ExpiredCheckoutRecoveryOrder) {
@@ -74,7 +68,6 @@ export function createExpiredCheckoutRecoveryService<Request, Draft extends { or
     const fresh = parseRecoveryRecreationQuote(await deps.quotePort.createQuote(deps.quoteRequest(order),{clientId:order.clientId,
       ...(context?.pricingPolicy ? { pricingPolicy:context.pricingPolicy } : {}),...(context?.offerVersion ? { offerVersion:context.offerVersion } : {})}));
     if(!fresh)throw new ExpiredCheckoutRecoveryError('unavailable');
-    unsupportedDraftMoney(fresh);
     if (!quotesMatchForRecovery(order.quoteSnapshot,fresh)) throw new ExpiredCheckoutRecoveryError('order_changed');
     if (!context?.offerVersion) return fresh;
     if (!fresh.quote.context) throw new ExpiredCheckoutRecoveryError('unavailable');
