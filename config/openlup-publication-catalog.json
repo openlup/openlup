@@ -2406,6 +2406,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/selling-conditions.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/storefront-bindings.ts",
       "class": "public-output"
     },
@@ -2647,6 +2651,10 @@
     },
     {
       "path": "examples/neutral-store/tsconfig.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/verification-input.ts",
       "class": "public-output"
     },
     {
@@ -4395,6 +4403,10 @@
     },
     {
       "path": "packages/platform/src/blob/binding.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/blob/expiry.ts",
       "class": "public-output"
     },
     {
@@ -7474,6 +7486,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/lifecycle/purchaseContinuationFlow.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/lifecycle/recipeCli.mjs",
       "class": "public-output"
     },
@@ -7490,6 +7506,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/lifecycle/storefrontFlowReadiness.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/lifecycle/storefrontProofFile.ts",
       "class": "public-output"
     },
@@ -7499,6 +7519,10 @@
     },
     {
       "path": "packages/platform/src/lifecycle/storefrontVerdictSchema.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/storefrontVerification.ts",
       "class": "public-output"
     },
     {
@@ -14163,6 +14187,14 @@
     },
     {
       "path": "scripts/public-ci-dependencies.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/public-ci-managed-services.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/public-ci-managed-services.test.ts",
       "class": "public-output"
     },
     {
@@ -29591,6 +29623,10 @@
     },
     {
       "path": "supabase/migrations/20261124200000_checkout_attempt_ledger.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/migrations/20261202180000_managed_mixed_vat_orders.sql",
       "class": "public-output"
     },
     {

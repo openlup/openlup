@@ -10,7 +10,7 @@ const templateGuardMigration = [effectiveFunctionBody("subscription_current_temp
 
 describe("subscription own-engine RPC boundary", () => {
   it("keeps the cycle-order RPC a definer function with a fixed idempotency scope", () => {
-    expect(cycleOrderRpc).toContain("CREATE FUNCTION public.subscription_create_cycle_order_with_outbox");
+    expect(cycleOrderRpc).toMatch(/CREATE (?:OR REPLACE )?FUNCTION public\.subscription_create_cycle_order_with_outbox/u);
     expect(cycleOrderRpc).toContain("SECURITY DEFINER");
     expect(cycleOrderRpc).toContain("v_scope constant text := 'subscription.cycle_order.create'");
   });

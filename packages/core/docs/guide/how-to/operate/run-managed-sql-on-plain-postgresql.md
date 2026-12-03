@@ -1,0 +1,588 @@
+# Run managed SQL on plain PostgreSQL
+
+Run the OpenLup managed SQL migration chain on a plain PostgreSQL 17 server
+without granting `SUPERUSER`, `REPLICATION`, or `BYPASSRLS` to the database
+administrator role.
+
+This page defines the four executable SQL blocks that prepare a plain
+PostgreSQL host, configure non-superuser service roles, add host-level grants
+after Supabase Auth migrations, and maintain explicit row-security bypass
+policies for administrative roles.
+
+## SQL blocks
+
+Each fenced `sql` block below is preceded by an `<!-- openlup-sql: <name> -->`
+marker so automated verification executes the exact bytes shown on this page.
+
+### Host-provided prerequisites
+
+**Precondition:** A self-run cluster must be initialized with a distinct
+bootstrap superuser (for example, set the image's `POSTGRES_USER` to another
+name such as `ci_bootstrap`, as the managed-services CI lane does) so that
+`postgres` is the restricted administrator rather than the cluster's bootstrap
+superuser (OID 10). On a managed host, the provider already supplies that split.
+
+Run this block once as the host bootstrap superuser (for example the managed
+PostgreSQL provider's initial master role). It refuses early if run as
+`postgres` or if `postgres` is the cluster bootstrap superuser (OID 10).
+Otherwise it installs `pg_trgm` in `public`, creates or updates the `postgres`
+administrator role with `LOGIN`, `CREATEROLE`, and `CREATEDB` — without
+`SUPERUSER`, `REPLICATION`, or `BYPASSRLS` — and makes `postgres` the owner of
+the target database.
+
+<!-- openlup-sql: host-provided -->
+```sql
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_roles
+    WHERE rolname = 'postgres'
+      AND oid = 10
+  ) THEN
+    RAISE EXCEPTION 'host_provided_requires_distinct_bootstrap_superuser: postgres is the cluster bootstrap superuser (oid 10); initialize the cluster with a distinct bootstrap superuser';
+  END IF;
+  IF current_user = 'postgres' THEN
+    RAISE EXCEPTION 'host_provided_requires_distinct_bootstrap_superuser: connect as the distinct bootstrap superuser, not postgres';
+  END IF;
+END $$;
+
+CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres') THEN
+    CREATE ROLE postgres;
+  END IF;
+END $$;
+
+ALTER ROLE postgres NOSUPERUSER INHERIT CREATEROLE CREATEDB LOGIN NOREPLICATION NOBYPASSRLS;
+
+DO $$
+BEGIN
+  EXECUTE format('ALTER DATABASE %I OWNER TO postgres', current_database());
+END $$;
+```
+
+Set the login password for `postgres` through your host's secret management
+after applying `host-provided`.
+
+### Bootstrap service roles
+
+Run this block as the non-superuser `postgres` administrator. It uses only role
+attributes, settings, memberships, and schema grants that a non-superuser with
+`CREATEROLE` can apply, and it is safe to re-run idempotently. It omits
+superuser-only settings (`log_statement`), predefined-role grants, parameter
+grants, and roles that migrations create themselves (such as
+`openlup_channel_purchase_writer`).
+
+<!-- openlup-sql: bootstrap-roles -->
+```sql
+DO $$
+DECLARE
+  role_name text;
+BEGIN
+  FOREACH role_name IN ARRAY ARRAY[
+    'anon',
+    'authenticated',
+    'service_role',
+    'authenticator',
+    'supabase_auth_admin',
+    'openlup_mcp_reader'
+  ] LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+      EXECUTE format('CREATE ROLE %I', role_name);
+    END IF;
+  END LOOP;
+END $$;
+
+ALTER ROLE anon INHERIT NOCREATEROLE NOCREATEDB NOLOGIN;
+ALTER ROLE authenticated INHERIT NOCREATEROLE NOCREATEDB NOLOGIN;
+ALTER ROLE service_role INHERIT NOCREATEROLE NOCREATEDB NOLOGIN;
+ALTER ROLE authenticator NOINHERIT NOCREATEROLE NOCREATEDB LOGIN;
+ALTER ROLE supabase_auth_admin NOINHERIT NOCREATEROLE NOCREATEDB LOGIN;
+ALTER ROLE openlup_mcp_reader NOINHERIT NOCREATEROLE NOCREATEDB NOLOGIN;
+
+ALTER ROLE postgres SET search_path = "\$user", public, extensions;
+ALTER ROLE anon SET statement_timeout = '3s';
+ALTER ROLE authenticated SET statement_timeout = '8s';
+ALTER ROLE authenticator SET statement_timeout = '8s';
+ALTER ROLE authenticator SET lock_timeout = '8s';
+ALTER ROLE supabase_auth_admin SET search_path = auth;
+
+DO $$
+BEGIN
+  EXECUTE format('GRANT CREATE ON DATABASE %I TO supabase_auth_admin', current_database());
+END $$;
+
+GRANT USAGE ON SCHEMA public TO postgres, anon, authenticated, service_role;
+
+GRANT anon, authenticated, service_role, authenticator, supabase_auth_admin
+  TO postgres WITH INHERIT TRUE, SET TRUE;
+GRANT anon, authenticated, service_role
+  TO authenticator WITH INHERIT FALSE, SET TRUE;
+
+CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION supabase_auth_admin;
+ALTER SCHEMA auth OWNER TO supabase_auth_admin;
+GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role, postgres;
+```
+
+Set strong passwords for the `authenticator` and `supabase_auth_admin` login
+roles before starting PostgREST and Supabase Auth.
+
+### Auth host grants
+
+Run Supabase Auth's `auth migrate` command as `supabase_auth_admin` against the
+target database with `search_path=auth`. Auth migrations create `auth.uid()`,
+`auth.role()`, `auth.email()`, `auth.jwt()`, enable row security on `auth`
+tables, and grant `SELECT` on `auth.users` and `auth.identities` to `postgres`.
+
+Run this block as `supabase_auth_admin` immediately after `auth migrate` to add
+`REFERENCES` and `TRIGGER` on `auth.users` and the remaining host-level grants
+and default privileges in `auth` that `auth migrate` does not create.
+
+<!-- openlup-sql: auth-host-grants -->
+```sql
+GRANT ALL ON TABLE auth.users, auth.identities TO postgres;
+GRANT SELECT ON TABLE auth.users, auth.identities TO postgres WITH GRANT OPTION;
+GRANT EXECUTE ON FUNCTION auth.jwt() TO postgres;
+ALTER DEFAULT PRIVILEGES FOR ROLE supabase_auth_admin IN SCHEMA auth GRANT ALL ON TABLES TO postgres;
+ALTER DEFAULT PRIVILEGES FOR ROLE supabase_auth_admin IN SCHEMA auth GRANT ALL ON SEQUENCES TO postgres;
+ALTER DEFAULT PRIVILEGES FOR ROLE supabase_auth_admin IN SCHEMA auth GRANT ALL ON FUNCTIONS TO postgres;
+```
+
+### Bypass policies
+
+Because `postgres` and `service_role` do not hold `BYPASSRLS` on plain
+PostgreSQL, tables with row security enabled (including `FORCE ROW LEVEL
+SECURITY` tables such as `public.notification_recipients`) require explicit
+permissive `FOR ALL` bypass policies for each listed administrative role.
+
+Run this block as `postgres`. It creates the non-exposed `openlup_admin` schema,
+the `openlup_admin.bypass_role` registry table (restored with its data on plain
+PostgreSQL, left empty on a managed source where `BYPASSRLS` is native), and
+`openlup_admin.apply_bypass_policies(fix boolean DEFAULT false)` with `EXECUTE`
+revoked from `PUBLIC`.
+
+- **Check mode** (`apply_bypass_policies(false)`, the default) raises
+  `bypass_roles_empty` when `openlup_admin.bypass_role` is empty. Otherwise it
+  raises one exception naming every defect found: each row-secured table in the
+  exposed schemas (`public`) and `auth` lacking `openlup_bypass_<role>` for each
+  listed role; each existing `openlup_bypass_<role>` policy whose definition is
+  malformed (naming the policy, table, and what differs: not `PERMISSIVE`, not
+  `FOR ALL`, roles not exactly that role, or `USING`/`WITH CHECK` not literally
+  `true`); each `RESTRICTIVE` policy whose target roles include `PUBLIC` or any
+  role reachable by a listed role via `pg_has_role(listed, r, 'USAGE')`; and
+  each non-superuser, unlisted role `m` with `pg_has_role(m, listed, 'USAGE')`.
+- **Fix mode** (`apply_bypass_policies(true)`) returns without changing any
+  catalogue row when `openlup_admin.bypass_role` is empty. Otherwise it creates
+  each missing `openlup_bypass_<role>` policy (`FOR ALL TO <role> USING (true)
+  WITH CHECK (true)`) and then runs check mode. It never drops or alters an
+  existing policy; if an existing `openlup_bypass_<role>` policy is malformed,
+  fix mode leaves it untouched and still raises in its final check so an
+  operator resolves it manually.
+
+<!-- openlup-sql: bypass-policies -->
+```sql
+CREATE SCHEMA IF NOT EXISTS openlup_admin;
+REVOKE ALL ON SCHEMA openlup_admin FROM PUBLIC;
+
+CREATE TABLE IF NOT EXISTS openlup_admin.bypass_role (
+  role regrole PRIMARY KEY
+);
+REVOKE ALL ON TABLE openlup_admin.bypass_role FROM PUBLIC;
+
+INSERT INTO openlup_admin.bypass_role (role)
+VALUES ('service_role'::regrole), ('postgres'::regrole)
+ON CONFLICT DO NOTHING;
+
+CREATE OR REPLACE FUNCTION openlup_admin.apply_bypass_policies(fix boolean DEFAULT false)
+RETURNS void
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
+DECLARE
+  v_target_schemas constant text[] := ARRAY['public', 'auth'];
+  v_role_count integer;
+  v_rec record;
+  v_diffs text[];
+  v_issues text[] := ARRAY[]::text[];
+BEGIN
+  SELECT count(*) INTO v_role_count FROM openlup_admin.bypass_role;
+
+  IF v_role_count = 0 THEN
+    IF fix THEN
+      RETURN;
+    END IF;
+    RAISE EXCEPTION 'bypass_roles_empty';
+  END IF;
+
+  IF fix THEN
+    FOR v_rec IN
+      SELECT
+        n.nspname AS schema_name,
+        c.relname AS table_name,
+        r.rolname AS role_name,
+        'openlup_bypass_' || r.rolname AS policy_name
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      CROSS JOIN openlup_admin.bypass_role b
+      JOIN pg_catalog.pg_roles r ON r.oid = b.role
+      WHERE n.nspname = ANY (v_target_schemas)
+        AND c.relkind IN ('r', 'p')
+        AND c.relrowsecurity
+        AND NOT EXISTS (
+          SELECT 1
+          FROM pg_catalog.pg_policy p
+          WHERE p.polrelid = c.oid
+            AND p.polname = 'openlup_bypass_' || r.rolname
+        )
+      ORDER BY n.nspname, c.relname, r.rolname
+    LOOP
+      EXECUTE format(
+        'CREATE POLICY %I ON %I.%I AS PERMISSIVE FOR ALL TO %I USING (true) WITH CHECK (true)',
+        v_rec.policy_name,
+        v_rec.schema_name,
+        v_rec.table_name,
+        v_rec.role_name
+      );
+    END LOOP;
+  END IF;
+
+  FOR v_rec IN
+    SELECT
+      n.nspname AS schema_name,
+      c.relname AS table_name,
+      r.rolname AS role_name,
+      b.role::oid AS role_oid,
+      'openlup_bypass_' || r.rolname AS policy_name,
+      p.oid AS policy_oid,
+      p.polpermissive,
+      p.polcmd,
+      p.polroles,
+      pg_catalog.pg_get_expr(p.polqual, p.polrelid) AS qual_expr,
+      pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid) AS with_check_expr
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN openlup_admin.bypass_role b
+    JOIN pg_catalog.pg_roles r ON r.oid = b.role
+    LEFT JOIN pg_catalog.pg_policy p
+      ON p.polrelid = c.oid
+     AND p.polname = 'openlup_bypass_' || r.rolname
+    WHERE n.nspname = ANY (v_target_schemas)
+      AND c.relkind IN ('r', 'p')
+      AND c.relrowsecurity
+    ORDER BY n.nspname, c.relname, r.rolname
+  LOOP
+    IF v_rec.policy_oid IS NULL THEN
+      v_issues := pg_catalog.array_append(
+        v_issues,
+        format('missing bypass policy %I on %I.%I for role %I', v_rec.policy_name, v_rec.schema_name, v_rec.table_name, v_rec.role_name)
+      );
+    ELSE
+      v_diffs := ARRAY[]::text[];
+      IF NOT v_rec.polpermissive THEN
+        v_diffs := pg_catalog.array_append(v_diffs, 'not PERMISSIVE');
+      END IF;
+      IF v_rec.polcmd <> '*' THEN
+        v_diffs := pg_catalog.array_append(
+          v_diffs,
+          format(
+            'command is %s, expected ALL',
+            CASE v_rec.polcmd
+              WHEN 'r' THEN 'SELECT'
+              WHEN 'a' THEN 'INSERT'
+              WHEN 'w' THEN 'UPDATE'
+              WHEN 'd' THEN 'DELETE'
+              ELSE v_rec.polcmd::text
+            END
+          )
+        );
+      END IF;
+      IF v_rec.polroles IS DISTINCT FROM ARRAY[v_rec.role_oid] THEN
+        v_diffs := pg_catalog.array_append(v_diffs, format('roles do not match %I', v_rec.role_name));
+      END IF;
+      IF v_rec.qual_expr IS DISTINCT FROM 'true' THEN
+        v_diffs := pg_catalog.array_append(v_diffs, format('USING is %s, expected true', COALESCE(v_rec.qual_expr, '<none>')));
+      END IF;
+      IF v_rec.with_check_expr IS DISTINCT FROM 'true' THEN
+        v_diffs := pg_catalog.array_append(v_diffs, format('WITH CHECK is %s, expected true', COALESCE(v_rec.with_check_expr, '<none>')));
+      END IF;
+      IF pg_catalog.array_length(v_diffs, 1) IS NOT NULL THEN
+        v_issues := pg_catalog.array_append(
+          v_issues,
+          format(
+            'malformed bypass policy %I on %I.%I for role %I (%s)',
+            v_rec.policy_name,
+            v_rec.schema_name,
+            v_rec.table_name,
+            v_rec.role_name,
+            pg_catalog.array_to_string(v_diffs, ', ')
+          )
+        );
+      END IF;
+    END IF;
+  END LOOP;
+
+  FOR v_rec IN
+    SELECT DISTINCT
+      n.nspname AS schema_name,
+      c.relname AS table_name,
+      p.polname AS policy_name
+    FROM pg_catalog.pg_policy p
+    JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = ANY (v_target_schemas)
+      AND c.relkind IN ('r', 'p')
+      AND NOT p.polpermissive
+      AND EXISTS (
+        SELECT 1
+        FROM pg_catalog.unnest(p.polroles) AS pr(role_oid)
+        WHERE CASE
+          WHEN pr.role_oid = 0::oid THEN true
+          ELSE EXISTS (
+            SELECT 1
+            FROM openlup_admin.bypass_role b
+            WHERE pg_catalog.pg_has_role(b.role::oid, pr.role_oid, 'USAGE')
+          )
+        END
+      )
+    ORDER BY n.nspname, c.relname, p.polname
+  LOOP
+    v_issues := pg_catalog.array_append(
+      v_issues,
+      format('restrictive policy %I on %I.%I blocks a bypass role', v_rec.policy_name, v_rec.schema_name, v_rec.table_name)
+    );
+  END LOOP;
+
+  FOR v_rec IN
+    SELECT
+      r.rolname AS member_name,
+      lr.rolname AS listed_name
+    FROM pg_catalog.pg_roles r
+    CROSS JOIN openlup_admin.bypass_role b
+    JOIN pg_catalog.pg_roles lr ON lr.oid = b.role
+    WHERE NOT r.rolsuper
+      AND NOT EXISTS (
+        SELECT 1
+        FROM openlup_admin.bypass_role listed
+        WHERE listed.role = r.oid
+      )
+      AND pg_catalog.pg_has_role(r.oid, b.role::oid, 'USAGE')
+    ORDER BY r.rolname, lr.rolname
+  LOOP
+    v_issues := pg_catalog.array_append(
+      v_issues,
+      format('unlisted role %I inherits bypass role %I', v_rec.member_name, v_rec.listed_name)
+    );
+  END LOOP;
+
+  IF pg_catalog.array_length(v_issues, 1) IS NOT NULL THEN
+    RAISE EXCEPTION 'bypass_policy_check_failed: %', pg_catalog.array_to_string(v_issues, '; ');
+  END IF;
+END;
+$$;
+
+REVOKE EXECUTE ON FUNCTION openlup_admin.apply_bypass_policies(boolean) FROM PUBLIC;
+```
+
+## Replay without superuser
+
+Apply the full managed chain on a fresh PostgreSQL 17 database in this order:
+
+1. Connect as the host bootstrap superuser and apply `host-provided`.
+2. Verify that `postgres` holds none of `rolsuper`, `rolreplication`, or
+   `rolbypassrls` (`SELECT rolsuper, rolreplication, rolbypassrls FROM pg_roles
+   WHERE rolname = 'postgres';` returns `f, f, f`). Disconnect the bootstrap
+   superuser; every remaining step runs as `postgres` or `supabase_auth_admin`.
+3. Connect as `postgres` and apply `bootstrap-roles`.
+4. Run Supabase Auth migrations (`auth migrate`) as `supabase_auth_admin` with
+   `search_path=auth`.
+5. Connect as `supabase_auth_admin` and apply `auth-host-grants`.
+6. Connect as `postgres` and replay every SQL file in `supabase/migrations/` in
+   sorted filename order. In each migration session, call
+   `SELECT public.similarity('a', 'a');` once before executing the migration
+   file so PostgreSQL loads `pg_trgm` and registers
+   `pg_trgm.similarity_threshold` as a user-settable parameter without requiring
+   superuser privileges or `GRANT SET ON PARAMETER`.
+7. Connect as `postgres`, apply `bypass-policies`, and run:
+
+```sql
+SELECT openlup_admin.apply_bypass_policies(true);
+NOTIFY pgrst, 'reload schema';
+```
+
+Configure PostgREST (`PGRST_DB_SCHEMAS=public`, `PGRST_DB_ANON_ROLE=anon`,
+`PGRST_DB_CHANNEL=pgrst`, connected as `authenticator`) and Supabase Auth
+(`GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated`, connected as
+`supabase_auth_admin`) with your shared JWT signing configuration.
+Do not add `openlup_admin` or `private` to `PGRST_DB_SCHEMAS`.
+
+## Keep bypass policies current
+
+Bypass policies must stay aligned with every table that enables row security in
+exposed schemas or `auth`:
+
+- **Inside migrations:** Any migration that enables row security on a table
+  includes this guarded fix call in the same migration file so it is a no-op
+  when `openlup_admin.apply_bypass_policies(boolean)` is not installed (or when
+  `openlup_admin.bypass_role` is empty on a managed host) and atomically adds
+  missing `openlup_bypass_<role>` policies when the block is installed. On a
+  fresh replay, `bypass-policies` stays after the migration chain, and the final
+  fix-and-check step after the chain closes every gap across all replayed
+  migrations.
+
+<!-- openlup-sql: guarded-fix-call -->
+```sql
+DO $$
+BEGIN
+  IF pg_catalog.to_regprocedure('openlup_admin.apply_bypass_policies(boolean)') IS NOT NULL THEN
+    PERFORM openlup_admin.apply_bypass_policies(true);
+  END IF;
+END $$;
+```
+
+- **After every migration and Auth image bump, and as a deploy gate:** Run check
+  mode as `postgres`:
+
+```sql
+SELECT openlup_admin.apply_bypass_policies(false);
+```
+
+  If an Auth upgrade introduces a new row-secured table in `auth`, run
+  `SELECT openlup_admin.apply_bypass_policies(true);` as `postgres` and re-run
+  check mode before opening traffic.
+- **After schema or policy changes:** Notify PostgREST to refresh its schema
+  cache:
+
+```sql
+NOTIFY pgrst, 'reload schema';
+```
+
+## Restore a managed dump
+
+Restoring a managed dump onto a target with a restricted administrator is
+covered by a later recipe. Until then, compare source and target with the
+[parity checklist](#parity-checklist) before resuming writes.
+
+## Parity checklist
+
+Before routing production traffic to standalone PostgreSQL, PostgREST, and
+Supabase Auth, verify parity across the gateway, services, and operational
+controls that a hosted project previously bundled:
+
+- **`apikey` enforcement:** Enforce any expected `apikey` header at the reverse
+  proxy or API gateway; standalone PostgREST and Auth do not require a gateway
+  API key on their own.
+- **CORS:** Configure allowed origins, methods, headers, credentials, and
+  preflight responses at the gateway (and Auth/PostgREST where exposed) to
+  match storefront and admin origins.
+- **PostgREST `max_rows`:** Set `PGRST_DB_MAX_ROWS` explicitly so unpaginated
+  queries match your hosted cap instead of returning unbounded result sets.
+- **Search path:** Align `PGRST_DB_EXTRA_SEARCH_PATH` and role `search_path`
+  settings (`postgres` with `public, extensions`, `supabase_auth_admin` with
+  `auth`).
+- **Pool:** Size `PGRST_DB_POOL`, `PGRST_DB_POOL_ACQUISITION_TIMEOUT`, and
+  Auth's database connection pool (`GOTRUE_DB_MAX_POOL_SIZE`) for your
+  workload.
+- **Schemas:** Restrict `PGRST_DB_SCHEMAS` to `public` (never expose
+  `openlup_admin`, `private`, `auth`, or `supabase_migrations`).
+- **Path prefixes:** Route `/rest/v1/*` to PostgREST and `/auth/v1/*` to
+  Supabase Auth at the reverse proxy if clients expect standard prefixed paths.
+- **Auth external URL:** Set `API_EXTERNAL_URL` to the public base URL used in
+  verification links, OAuth callbacks, and redirects.
+- **Rate limits including OTP:** Configure Auth rate limits for signup,
+  verification, token refresh, email, SMS, and OTP flows alongside edge rate
+  limits.
+- **Redirects:** Configure `GOTRUE_URI_ALLOW_LIST` with every allowed
+  post-auth redirect target.
+- **Site URL:** Set `GOTRUE_SITE_URL` to the canonical application origin.
+- **Send-email hook:** Configure `GOTRUE_HOOK_SEND_EMAIL_ENABLED`,
+  `GOTRUE_HOOK_SEND_EMAIL_URI`, and `GOTRUE_HOOK_SEND_EMAIL_SECRETS` if auth
+  emails route through your application hook.
+- **SMTP:** Configure SMTP host, port, credentials, and sender identity if Auth
+  delivers mail directly or falls back from the send-email hook.
+- **Issuer:** Align `GOTRUE_JWT_ISSUER` (the `iss` claim) with PostgREST and
+  server-side token verification.
+- **Signing keys:** Share the JWT signing secret or asymmetric JWKS key set
+  across Auth, PostgREST, and server runtime, with a documented rotation path.
+- **Token rotation:** Enable refresh token rotation and set the refresh token
+  reuse interval in Auth.
+- **MFA secrets:** Configure Auth MFA factor settings and encryption keys when
+  multi-factor authentication is enabled.
+- **Session storage key:** Confirm client session storage keys when changing
+  the auth base URL so browser sessions migrate or re-authenticate cleanly.
+- **Schema reload:** Keep `PGRST_DB_CHANNEL=pgrst` active and issue
+  `NOTIFY pgrst, 'reload schema';` after every schema or policy migration.
+- **Connection budget:** Partition PostgreSQL `max_connections` across
+  PostgREST, Auth, server runtime, background jobs, migrations, and emergency
+  admin headroom.
+- **Backups:** Enable automated provider snapshots / point-in-time recovery and
+  regularly test restores; back up with the provider's backups, because a
+  complete logical dump needs a role that bypasses row security, which the
+  target administrator is not.
+- **Logs:** Collect structured logs from PostgreSQL, PostgREST, Auth, and the
+  reverse proxy with retention controls and secret/PII redaction.
+- **Alerts:** Alert on connection exhaustion, backup failures, Auth/PostgREST
+  health or 5xx spikes, and `openlup_admin.apply_bypass_policies(false)`
+  failures.
+- **Dashboard workflows:** Replace hosted dashboard tasks (user lookup, SQL
+  inspection, role/secret rotation, log inspection) with audited CLI runbooks.
+- **CI tied to a project reference:** Replace CI jobs that depend on a hosted
+  project reference (linked migrations, type generation, remote deploys) with
+  direct PostgreSQL workflows and `--database-url` verification against
+  disposable empty databases.
+
+## First target: Cloud SQL and Cloud Storage
+
+This section records operational configuration notes for operators who choose
+Google Cloud SQL for PostgreSQL and Google Cloud Storage as a first
+plain-PostgreSQL deployment target. It is **not** a support claim and does not
+make Cloud SQL or Cloud Storage an officially supported installation profile
+under the [install support policy](https://github.com/openlup/openlup/blob/openlup-core-v1.5.1/.github/INSTALL_SUPPORT_POLICY.md).
+
+- **Edition:** Cloud SQL Enterprise or Enterprise Plus (standard PostgreSQL
+  wire protocol; neither edition grants `SUPERUSER`).
+- **Major version:** PostgreSQL 17, matching the managed chain verified by
+  `scripts/public-ci-managed-services.mjs`.
+- **Administrator attributes:** Cloud SQL's `postgres` user has the `LOGIN`,
+  `CREATEROLE`, and `CREATEDB` role attributes directly — without `SUPERUSER`,
+  `REPLICATION`, or `BYPASSRLS` (`f, f, f`). Its membership in
+  `cloudsqlsuperuser` is a separate fact (role attributes such as `LOGIN`,
+  `CREATEROLE`, and `CREATEDB` are not inherited through role membership).
+  Against a fresh empty Cloud SQL database, skip `host-provided`; to verify
+  with `node scripts/public-ci-managed-services.mjs --database-url <admin-url>`,
+  run it before creating any user object or extension (the runner refuses any
+  user object, any existing managed cluster role, or unexpected administrator
+  attributes before resolving Auth/PostgREST images, installing `pg_trgm`, or
+  creating roles, and installs `pg_trgm` in `public` itself). For manual replay,
+  assert `rolsuper`, `rolreplication`, and `rolbypassrls` are `false` and
+  `rolcreaterole` and `rolcreatedb` are `true`, run
+  `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;` as `postgres`,
+  and then apply `bootstrap-roles`.
+- **Connector:** Use the Cloud SQL Auth Proxy on loopback (recommended for
+  runtime services — `authenticator`, `supabase_auth_admin`, server runtime —
+  and administrative sessions, including local `--database-url` verification
+  with `sslmode=disable`): the proxy handles IAM authentication and encrypts the
+  connection to Cloud SQL. Where a sidecar proxy is not used in runtime
+  deployments, Private IP or Private Service Connect with TLS enforced is an
+  alternative.
+- **XML endpoint:** Use Cloud Storage's S3-compatible XML API endpoint for the
+  `@openlup/platform` `s3` blob adapter: set
+  `BLOB_S3_ENDPOINT=https://storage.googleapis.com`, `BLOB_S3_BUCKET=<bucket>`,
+  and `BLOB_S3_REGION=auto` (or the bucket's region); set
+  `BLOB_S3_FORCE_PATH_STYLE=true` when path-style addressing is required.
+- **HMAC keys:** Create a dedicated service-account HMAC key pair and pass it
+  via `BLOB_S3_ACCESS_KEY_ID` and `BLOB_S3_SECRET_ACCESS_KEY` (avoid
+  user-account HMAC keys). The HMAC key inherits the service account's IAM
+  grants, so bucket scope comes from a bucket-level IAM binding on the target
+  bucket rather than a project-wide storage role.
+- **`BLOB_S3_CHECKSUMS`:** Set `BLOB_S3_CHECKSUMS=when_required` so direct S3
+  client calls use `WHEN_REQUIRED` checksum calculation and validation
+  compatible with the Cloud Storage XML API (presigned uploads already force
+  `WHEN_REQUIRED`).
+- **Bucket CORS:** Configure a CORS policy on the Cloud Storage bucket for your
+  storefront and admin origins allowing the methods (`GET`, `HEAD`, `PUT`) and
+  headers (such as `Content-Type`) required by signed reads and signed browser
+  uploads. Do not list `OPTIONS`; Cloud Storage answers the preflight itself and
+  matches the requested method.

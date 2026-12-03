@@ -116,6 +116,8 @@ Required outcomes, each of which the run's outcome driver must declare for the s
 
 ## Fixture states
 
+Sell status: unsupported none declared | bindings unconfirmed none declared | proof pending none declared | conditions undeclared mixed_purchase_modes, post_purchase_add_ons, subscriptions, takes_cards, replaces_payment_methods, adds_tax_at_checkout, addresses_need_region, agent_payments, agent_subscription_management, agent_purchases.
+
 `storefrontFixtureStates` from `@openlup/platform/storefront/testing` declares permanent state ids and reusable obligations. `createFixtureBindings` supplies normalized, scripted transports with an injected clock and identifier seed. The host owns routes, selection entries, data and wire translation. These declarations do not establish host reachability or provider parity. State anchors and offered actions use the `storefrontAnchor` vocabulary. A `null` anchor means the host shows the surface without a state anchor for this fixture. A later addition to `storefrontAnchor.state` may replace `null` in a superseding entry. An empty scenario list means no runner journey visits the state yet. Each row has a fixed epoch-millisecond clock and identifier seed. Retain an incorrect id and mark it with `supersededBy`.
 
 ### `browse.default`

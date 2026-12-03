@@ -11,6 +11,7 @@ import { PUBLIC_PACKAGE_COMMANDS, PUBLIC_PACKAGE_EXECUTION_SURFACES, createPubli
 import { documentationGit, readDocumentationState, type DocumentationSurface } from "./documentation-routing.ts";
 import { AGENT_GUIDE_PATH, renderAgentGuide, renderDocumentationSourceMap } from "./documentation-navigation.ts";
 import { resolveDocumentationBase } from "./documentation-git.ts";
+import { landingSlotPlan } from "./agent-review-landing.mjs";
 import { SYSTEM_GIT } from "./packages/system-git.ts";
 
 const fetchMock = vi.hoisted(() => ({ source: "", calls: [] as { args: string[]; options: ExecFileSyncOptions }[] }));
@@ -35,6 +36,12 @@ function write(root: string, path: string, bytes: string | Buffer): void { mkdir
 function commit(root: string): string {
   git(root, ["add", "."]); git(root, ["-c", "user.name=CLI Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]);
   return git(root, ["rev-parse", "HEAD"]);
+}
+function commitPublicationTree(root: string): string {
+  git(root, ["add", "."]);
+  const paths = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" }).split("\0").filter(Boolean).sort();
+  write(root, "config/openlup-publication-catalog.json", createPublicPublicationCatalog(paths.filter((path) => !isGuidePage(path) && !isManifestPinnedSqlArea(path)).map((path) => ({ path, class: "public-output" })), []).contents);
+  return commit(root);
 }
 
 function copyRuntimeClosure(root: string, path: string, seen = new Set<string>()): void {
@@ -87,10 +94,7 @@ function seed(root: string): string {
   write(root, "config/openlup-source-release-contract.json", createSourceReleaseContract({ inventoryDigest: zero, classDigest: zero, packageDigest: zero, rootLockDigest: zero, coreLockDigest: zero, migrationManifestDigest: zero, databaseTypesDigest: zero, policyRegistryDigest: zero, publicationCatalogDigest: zero }).contents);
   for (const path of ["package-lock.json", "packages/core/package-lock.json", "src/integrations/supabase/types.ts"]) write(root, path, "{}\n");
   write(root, "config/openlup-publication-catalog.json", "{}");
-  git(root, ["add", "."]);
-  const paths = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" }).split("\0").filter(Boolean).sort();
-  write(root, "config/openlup-publication-catalog.json", createPublicPublicationCatalog(paths.filter((path) => !isGuidePage(path) && !isManifestPinnedSqlArea(path)).map((path) => ({ path, class: "public-output" })), []).contents);
-  return commit(root);
+  return commitPublicationTree(root);
 }
 
 describe("documentation CLI on the bare public runtime", () => {
@@ -179,6 +183,56 @@ describe("documentation CLI on the bare public runtime", () => {
       expect(unmigratedApi.status).toBe(1); expect(unmigratedApi.stderr).toContain("migration-block @openlup/core: packages/core/api/demo.api.md removes or changes a declaration line");
     } finally { rmSync(temporary, { recursive: true, force: true }); }
   });
+  it.each(["pull_request", "merge_group"])("refuses a stale cross-rail slot and accepts the landing planner's repair on the bare runtime for %s", (eventName) => {
+    const temporary = mkdtempSync(join(tmpdir(), "documentation-cross-rail-cli-"));
+    try {
+      const checkout = join(temporary, "checkout"); mkdirSync(checkout); const fork = seed(checkout);
+      const floor = "20990101020000";
+      const mainPath = `db/platform/migrations/${floor}_fixture_main.sql`;
+      const stalePath = "supabase/migrations/20990101010000_fixture_pr.sql";
+      const sql = "CREATE TABLE public.fixture_slots (id integer primary key);\n";
+      const manifestPath = "config/platform-migration-manifest.json";
+      const manifest = JSON.parse(readFileSync(join(checkout, manifestPath), "utf8"));
+      write(checkout, mainPath, sql);
+      manifest.forward.push({ file: mainPath, sha256: createHash("sha256").update(sql).digest("hex") });
+      write(checkout, manifestPath, JSON.stringify(manifest));
+      const base = commit(checkout);
+      const event = join(temporary, "event.json"), ref = "refs/heads/gh-readonly-queue/main/pr-1-fixture";
+      const identity = ["-c", "user.name=CLI Fixture", "-c", "user.email=fixture@example.invalid"];
+      const execute = (path: string) => {
+        const pullRequest = eventName === "pull_request";
+        git(checkout, ["checkout", "-q", "--detach", pullRequest ? fork : base]);
+        write(checkout, path, sql);
+        const source = commitPublicationTree(checkout);
+        if (pullRequest) {
+          git(checkout, ["checkout", "-q", "--detach", base]);
+          git(checkout, [...identity, "merge", "-q", "--no-ff", "-m", "PR integration", source]);
+        } else {
+          git(checkout, [...identity, "commit", "-qm", "Merge group", "--allow-empty"]);
+        }
+        const head = git(checkout, ["rev-parse", "HEAD"]);
+        const range = pullRequest ? { pull_request: { base: { sha: fork }, head: { sha: source } } }
+          : { action: "checks_requested", merge_group: { base_sha: base, base_ref: "refs/heads/main", head_sha: head, head_ref: ref,
+            head_commit: { id: head, tree_id: git(checkout, ["rev-parse", "HEAD^{tree}"]) } } };
+        writeFileSync(event, JSON.stringify({ repository: { full_name: "openlup/openlup", private: false }, ...range }));
+        const result = spawnSync(process.execPath, ["--experimental-strip-types", ENTRYPOINT, "--policy", "--docs-base", source], {
+          cwd: checkout, encoding: "utf8", timeout: 30_000,
+          env: { ...localEnvironment, GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: "openlup/openlup", GITHUB_EVENT_NAME: eventName, GITHUB_REF: ref, GITHUB_SHA: head, GITHUB_EVENT_PATH: event },
+        });
+        expect(result.stdout).toContain(`${base} (${pullRequest ? "pull-request" : "merge-group"})`);
+        return result;
+      };
+      const stale = execute(stalePath);
+      const plan = landingSlotPlan([stalePath], [mainPath]);
+      expect(plan.changes).toEqual([{ path: stalePath, target: "supabase/migrations/20990101020001_fixture_pr.sql" }]);
+      const repaired = execute(plan.changes[0].target);
+      expect(repaired.stderr).toBe(""); expect(repaired.status).toBe(0);
+      expect(stale.status, stale.stderr).toBe(1);
+      expect(stale.stderr).toContain(stalePath);
+      expect(stale.stderr).toContain(floor);
+      expect(stale.stderr).toContain("npm run landing:merge -- --re-slot");
+    } finally { rmSync(temporary, { recursive: true, force: true }); }
+  });
   it("runs in a shallow checkout without node_modules, checks navigation and trusts hosted attribution", () => {
     const temporary = mkdtempSync(join(tmpdir(), "documentation-cli-"));
     try {
@@ -238,10 +292,7 @@ describe("documentation CLI on the bare public runtime", () => {
       // 2. Ahead of base with a non-UTC forward slot: refuses by default (enforceUtc=true), then a valid UTC slot passes.
       const invalidForwardPath = "supabase/migrations/20261124000099_local_slot_obs.sql";
       write(checkout, invalidForwardPath, "CREATE TABLE IF NOT EXISTS public.local_slot_obs (id integer primary key);\n");
-      git(checkout, ["add", "."]);
-      let tracked = execFileSync("git", ["ls-files", "-z"], { cwd: checkout, encoding: "utf8" }).split("\0").filter(Boolean).sort();
-      write(checkout, "config/openlup-publication-catalog.json", createPublicPublicationCatalog(tracked.filter((path) => !isGuidePage(path) && !isManifestPinnedSqlArea(path)).map((path) => ({ path, class: "public-output" })), []).contents);
-      commit(checkout);
+      commitPublicationTree(checkout);
       for (const [args, extraEnv] of [[["--docs-base", base], redirectedEnv], [[], undefined]] as const) {
         const refused = execute([...args], extraEnv);
         expect(refused.status).toBe(1);
@@ -250,10 +301,7 @@ describe("documentation CLI on the bare public runtime", () => {
       git(checkout, ["reset", "--hard", "-q", base]);
       const forwardPath = "supabase/migrations/20261124000059_local_slot_valid.sql";
       write(checkout, forwardPath, "CREATE TABLE IF NOT EXISTS public.local_slot_obs (id integer primary key);\n");
-      git(checkout, ["add", "."]);
-      tracked = execFileSync("git", ["ls-files", "-z"], { cwd: checkout, encoding: "utf8" }).split("\0").filter(Boolean).sort();
-      write(checkout, "config/openlup-publication-catalog.json", createPublicPublicationCatalog(tracked.filter((path) => !isGuidePage(path) && !isManifestPinnedSqlArea(path)).map((path) => ({ path, class: "public-output" })), []).contents);
-      commit(checkout);
+      commitPublicationTree(checkout);
       for (const [args, extraEnv] of [[["--docs-base", base], redirectedEnv], [[], undefined]] as const) {
         const ok = execute([...args], extraEnv);
         expect(ok.stderr).toBe(""); expect(ok.status).toBe(0);

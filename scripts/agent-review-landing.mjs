@@ -13,7 +13,7 @@ import { PG_SUITE_CLOSURES_PATH, REGISTRY_PATHS, SHARD_WEIGHTS_PATH, registryUni
 import { INVENTORY_PATH, MIGRATION_REGISTRIES, inventoryEnvelope, migrationRegistryUnion } from './agent-review-derived.mjs';
 import * as carrierGenerators from './agent-review-generators.mjs';
 import { DEFAULT_INCREMENTAL_PACKAGES, TSBUILDINFO_FILENAME } from './build-packages-incremental.mjs';
-import { isUtcMigrationSlot, MIGRATION_RAILS, migrationIdentity, nextFreeMigrationSlot, planMigrationSlots } from './migration-slots.mjs';
+import { isMigrationSlotAfter, isUtcMigrationSlot, MIGRATION_RAILS, migrationIdentity, migrationSlotFloor, nextFreeMigrationSlot, planMigrationSlots } from './migration-slots.mjs';
 export { nextFreeMigrationSlot };
 import { resolveResourceGateInvocation } from './resource-gate.mjs';
 import { documentationGit } from './documentation-routing.ts';
@@ -473,7 +473,7 @@ export function landingSlotPlan(prAddedPaths, mainMigrationPaths, { target, bran
   }
   const baseline = '00000000000000';
   const mainSlots = mainMigrationPaths.flatMap(path => migrationIdentity(path)?.version ?? []);
-  const maxMainSlot = [baseline, ...mainSlots].sort().at(-1);
+  const maxMainSlot = migrationSlotFloor(mainMigrationPaths);
   const branchAndOriginalSlots = [...branchMigrationPaths, ...prAddedPaths].flatMap(path => migrationIdentity(path)?.version ?? []);
   const requiredFloor = [maxMainSlot, ...branchAndOriginalSlots].sort().at(-1);
   const additions = prAddedPaths.flatMap(path => {
@@ -488,7 +488,7 @@ export function landingSlotPlan(prAddedPaths, mainMigrationPaths, { target, bran
     if (oldVersions.has(version)) throw new Error(`migration slots: ambiguous draft version ${version} at ${path}`);
     oldVersions.add(version);
   }
-  if (target <= requiredFloor) {
+  if (!isMigrationSlotAfter(target, requiredFloor)) {
     throw new Error(`landing: --target ${target} must be strictly later than ${requiredFloor}`);
   }
   const occupied = new Set(

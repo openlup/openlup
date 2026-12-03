@@ -110,6 +110,37 @@ describe("commerce BFF client", () => {
     )).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
   });
 
+  it("parses mixed VAT in single quotes, batch quotes and draft replays", async () => {
+    const mixed = quote();
+    const second = structuredClone(mixed.lines[0]!);
+    second.sku = "MIXED-VAT-23";
+    second.tax.vatRateBps = 2300;
+    second.tax.netAmount.amountMinor = 1211;
+    second.tax.vatAmount.amountMinor = 279;
+    mixed.lines.push(second);
+    mixed.subtotalGross.amountMinor = 2980;
+    mixed.shippingGross = { amountMinor: 1490, currency: mixed.currency };
+    mixed.totalGross.amountMinor = 4470;
+    mixed.netTotal.amountMinor = 3887;
+    mixed.taxTotal.amountMinor = 583;
+    const request = { lines: mixed.lines.map(({ sku, quantity }) => ({ sku, quantity })) };
+    const snapshot: CreateQuoteResponse = { contractVersion: COMMERCE_CONTRACT_VERSION, quote: mixed };
+
+    await expect(createCommerceQuote(request, { fetcher: createFetcher(snapshot) })).resolves.toEqual(snapshot);
+    const batch = { contractVersion: COMMERCE_CONTRACT_VERSION, quotes: [mixed] };
+    await expect(createCommerceQuoteBatch({ quotes: [request] }, { fetcher: createFetcher(batch) })).resolves.toEqual(batch);
+    const draft = orderDraftResponse();
+    draft.orderDraft.quoteSnapshot = snapshot;
+    draft.orderDraft.replayed = true;
+    await expect(createCommerceOrderDraft({
+      idempotencyKey: draft.orderDraft.idempotencyKey, quoteSnapshot: snapshot,
+    }, { fetcher: createFetcher(draft) })).resolves.toEqual(draft);
+
+    second.catalogFacts = catalogFacts(mixed.currency);
+    await expect(createCommerceQuote(request, { fetcher: createFetcher(snapshot) })).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    await expect(createCommerceQuoteBatch({ quotes: [request] }, { fetcher: createFetcher(batch) })).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+  });
+
   it("reads the configurator offer layout through the typed BFF client", async () => {
     const fetcher = createFetcher({
       contractVersion: COMMERCE_OFFER_LAYOUT_CONTRACT_VERSION,

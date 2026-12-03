@@ -25,6 +25,14 @@ export interface BlobBindingDeps {
   supabaseStorageClient?: () => SupabaseStorageClient;
 }
 
+function defaultS3BaseUrl(env: Env, bucket: string): string {
+  const endpoint = env.BLOB_S3_ENDPOINT?.trim().replace(/\/+$/, "");
+  if (endpoint) return `${endpoint}/${bucket}`;
+  const region = env.BLOB_S3_REGION?.trim() || "us-east-1";
+  const hostSuffix = region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
+  return `https://s3.${region}.${hostSuffix}/${bucket}`;
+}
+
 /** Resolve the BlobStoragePort for a blob capability, or null when it cannot be bound. */
 export function bindBlobPort(
   blobKind: string,
@@ -38,13 +46,29 @@ export function bindBlobPort(
       return env.BLOB_FS_ROOT && env.BLOB_FS_BASE_URL
         ? createFilesystemBlobStorage({ root: env.BLOB_FS_ROOT, baseUrl: env.BLOB_FS_BASE_URL })
         : null;
-    case "s3":
-      return env.BLOB_S3_BUCKET && env.BLOB_S3_BASE_URL
-        ? createS3BlobStorage((deps.s3ClientFactory ?? createS3ClientFromEnv)(env), {
-            bucket: env.BLOB_S3_BUCKET,
-            baseUrl: env.BLOB_S3_BASE_URL,
-          })
-        : null;
+    case "s3": {
+      const bucket = env.BLOB_S3_BUCKET;
+      if (!bucket) return null;
+      if (env.BLOB_S3_BASE_URL) {
+        // Explicit base URL: preserve BLOB_S3_BUCKET and BLOB_S3_BASE_URL verbatim (released parity).
+        return createS3BlobStorage((deps.s3ClientFactory ?? createS3ClientFromEnv)(env), {
+          bucket,
+          baseUrl: env.BLOB_S3_BASE_URL,
+        });
+      }
+      // Bucket-only (derived URL) path: refuse leading/trailing whitespace rather than trimming.
+      if (/^\s|\s$/.test(bucket)) {
+        throw new Error(
+          "blob_s3_bucket_invalid: BLOB_S3_BUCKET must not have leading or trailing whitespace when deriving a URL",
+        );
+      }
+      // Without BLOB_S3_BASE_URL, derive the endpoint's path-style address; this identifies
+      // the object location and is not a public read grant.
+      return createS3BlobStorage((deps.s3ClientFactory ?? createS3ClientFromEnv)(env), {
+        bucket,
+        baseUrl: defaultS3BaseUrl(env, bucket),
+      });
+    }
     case "supabase": {
       if (!deps.supabaseStorageClient || !env.BLOB_SUPABASE_BUCKET) return null;
       return createSupabaseBlobStorage(deps.supabaseStorageClient(), env.BLOB_SUPABASE_BUCKET);

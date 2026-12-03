@@ -782,14 +782,17 @@ A release may append expand-only platform forwards to either chain:
 - Managed Supabase: `supabase/migrations/<14-digit-version>_<name>.sql` after
   the frozen `00000000000000_platform_schema_baseline.sql` baseline.
 
-Each new version must exceed every preceding version in its own chain. Existing
+At release time, each new version must exceed every preceding version in its own chain. Existing
 migration bytes and modes are immutable. The schema-5 release inventory binds
 forward bytes; the source contract binds the extended portable manifest digest.
 Database types, policy registry and bootstrap SQL remain frozen for this path.
-Required pull-request and merge-group self-check compares the exact event base
-with the candidate commit for this append-only migration rule. The preview
-producer separately compares the selected release commit with the prior preview;
-the earlier check does not replace that release-time comparison.
+Required pull-request and merge-group self-check compares the candidate commit
+with the checked base. Each new ordinary migration must use a UTC slot strictly
+later than the highest version across both rails in that base, including
+qualified history. For a stale slot, follow
+[When to run the landing helper](contributing/delivery.md#when-to-run-the-landing-helper)
+to re-slot your unlanded migration. The preview producer separately compares
+the selected release commit with the prior preview.
 The self-check validates the manifest's shape and history, while the portable
 runner checks `objectInventorySha256` against its live selected catalogue after
 applying the chain. That runtime check remains required for database acceptance.
