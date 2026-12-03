@@ -2,7 +2,7 @@
 // exact fenced SQL blocks from the plain-PostgreSQL reader guide, supports
 // --database-url against a supplied empty non-superuser database, and exercises
 // pinned Supabase Auth + PostgREST.
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -32,9 +32,11 @@ export const DATABASE_URL_PARAM_TO_PG_ENV = Object.freeze({
 });
 export const ALLOWED_DATABASE_URL_PARAMS = Object.freeze(Object.keys(DATABASE_URL_PARAM_TO_PG_ENV));
 export const ALLOWED_SSLMODES = Object.freeze(["disable", "require"]);
+export const ALLOWED_PROVIDER_PROFILES = Object.freeze(["stock", "cloudsql"]);
 export const DATABASE_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_-]{0,62}$/u;
 const ALLOWED_DATABASE_URL_PARAM_SET = new Set(ALLOWED_DATABASE_URL_PARAMS);
 const ALLOWED_SSLMODE_SET = new Set(ALLOWED_SSLMODES);
+const ALLOWED_PROVIDER_PROFILE_SET = new Set(ALLOWED_PROVIDER_PROFILES);
 const MANAGED_CLUSTER_ROLE_SET = new Set(MANAGED_CLUSTER_ROLES);
 
 const ALL_GUIDE_SQL_BLOCKS = Object.freeze([
@@ -46,6 +48,31 @@ const NL = String.fromCharCode(10);
 const TAB = String.fromCharCode(9);
 const NUL = String.fromCharCode(0);
 const FENCE = "```";
+
+const CLOUDSQL_ENVELOPE_PRE_GRANT_CHECK =
+  "    IF EXISTS(SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.roleid='openlup_channel_purchase_writer'::regrole OR m.member='openlup_channel_purchase_writer'::regrole) THEN RAISE EXCEPTION 'channel_purchase_writer_role_unsafe'; END IF;";
+const CLOUDSQL_ENVELOPE_POST_GRANT_CHECK =
+  "    IF (SELECT count(*) FROM pg_catalog.pg_auth_members m WHERE m.roleid='openlup_channel_purchase_writer'::regrole OR m.member='openlup_channel_purchase_writer'::regrole)<>1 OR NOT EXISTS(SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.roleid='openlup_channel_purchase_writer'::regrole AND m.member=(SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname=installer) AND m.grantor=10::oid AND NOT m.admin_option AND m.set_option AND NOT m.inherit_option) THEN RAISE EXCEPTION 'channel_purchase_writer_grant_edge_mismatch'; END IF;";
+const CLOUDSQL_ENVELOPE_POST_REVOKE_CHECK =
+  "    IF EXISTS(SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.roleid='openlup_channel_purchase_writer'::regrole OR m.member='openlup_channel_purchase_writer'::regrole) OR pg_catalog.pg_has_role(installer,'openlup_channel_purchase_writer','SET') OR pg_catalog.pg_has_role(installer,'openlup_channel_purchase_writer','USAGE') THEN RAISE EXCEPTION 'channel_purchase_writer_revoke_incomplete'; END IF;";
+
+export const CLOUDSQL_ENVELOPE_ADAPTATION = Object.freeze({
+  migrationName: "20261030122000_channel_purchased_source.sql",
+  migrationPath: "supabase/migrations/20261030122000_channel_purchased_source.sql",
+  sourceSha256: "51b4606ff0ddf250fb7c4d79489fb2c12bf4bc03bc2670dc2bad708ef2fdb02e",
+  derivedSha256: "aefe24d19a6121c20c7a482a006a90d6cb0c07b9fed2b11b29e434c7c39c3152",
+  expectedReplacements: 2,
+  replacements: Object.freeze([
+    Object.freeze({
+      from: "    EXECUTE format('GRANT openlup_channel_purchase_writer TO %I WITH ADMIN FALSE, SET TRUE, INHERIT FALSE GRANTED BY %I',installer,installer);",
+      to: `${CLOUDSQL_ENVELOPE_PRE_GRANT_CHECK}${NL}    EXECUTE format('GRANT openlup_channel_purchase_writer TO %I WITH ADMIN FALSE, SET TRUE, INHERIT FALSE',installer);${NL}${CLOUDSQL_ENVELOPE_POST_GRANT_CHECK}`,
+    }),
+    Object.freeze({
+      from: "    EXECUTE format('REVOKE openlup_channel_purchase_writer FROM %I GRANTED BY %I',installer,installer);",
+      to: `    EXECUTE format('REVOKE openlup_channel_purchase_writer FROM %I',installer);${NL}${CLOUDSQL_ENVELOPE_POST_REVOKE_CHECK}`,
+    }),
+  ]),
+});
 
 export const EMPTY_DATABASE_CATALOGUES = Object.freeze([
   "pg_class", "pg_proc", "pg_type", "pg_namespace", "pg_collation",
@@ -169,8 +196,41 @@ export function readManagedMigrationChain(checkout = root, { suppliedMode = fals
   });
 }
 
+const sha256Hex = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+
+export function adaptChannelPurchasedSourceForCloudSql(sourceSql, spec = CLOUDSQL_ENVELOPE_ADAPTATION) {
+  if (typeof sourceSql !== "string" || sha256Hex(sourceSql) !== spec.sourceSha256) {
+    throw new SuppliedFixedDiagnosticError("provider_profile_adaptation_failed: source migration sha256 mismatch");
+  }
+  let derivedSql = sourceSql;
+  let totalReplacements = 0;
+  for (const { from, to } of spec.replacements) {
+    const count = derivedSql.split(from).length - 1;
+    if (count !== 1) throw new SuppliedFixedDiagnosticError("provider_profile_adaptation_failed: unexpected envelope replacement count");
+    derivedSql = derivedSql.replaceAll(from, () => to);
+    totalReplacements += count;
+  }
+  if (totalReplacements !== spec.expectedReplacements) throw new SuppliedFixedDiagnosticError("provider_profile_adaptation_failed: unexpected envelope replacement count");
+  if (sha256Hex(derivedSql) !== spec.derivedSha256) throw new SuppliedFixedDiagnosticError("provider_profile_adaptation_failed: derived migration sha256 mismatch");
+  return derivedSql;
+}
+
+export function applyProviderProfileToMigrations(migrations, providerProfile = "stock", spec = CLOUDSQL_ENVELOPE_ADAPTATION) {
+  if (!ALLOWED_PROVIDER_PROFILE_SET.has(providerProfile)) throw new SuppliedFixedDiagnosticError("cli_invalid: unsupported --provider-profile value");
+  if (providerProfile === "stock") return { migrations, adaptation: null };
+  const matches = migrations.map((entry, index) => (entry?.name === spec.migrationName ? index : -1)).filter((index) => index >= 0);
+  if (matches.length !== 1) throw new SuppliedFixedDiagnosticError("provider_profile_adaptation_failed: target migration missing or duplicated");
+  const targetIndex = matches[0];
+  const derivedSql = adaptChannelPurchasedSourceForCloudSql(migrations[targetIndex].sql, spec);
+  return {
+    migrations: migrations.map((entry, index) => (index === targetIndex ? { ...entry, sql: derivedSql } : entry)),
+    adaptation: { path: spec.migrationPath, ordinal: targetIndex + 1, sourceSha256: spec.sourceSha256, derivedSha256: spec.derivedSha256 },
+  };
+}
+
 export function parseCliArgs(argv) {
   let databaseUrl = null;
+  let providerProfile = null;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--database-url") {
@@ -188,12 +248,24 @@ export function parseCliArgs(argv) {
       databaseUrl = value;
       continue;
     }
+    if (arg === "--provider-profile" || arg.startsWith("--provider-profile=")) {
+      if (providerProfile !== null) throw new Error("duplicate --provider-profile option");
+      const value = arg === "--provider-profile" ? argv[++i] : arg.slice("--provider-profile=".length);
+      if (!value || (arg === "--provider-profile" && value.startsWith("--"))) throw new Error("missing value for --provider-profile");
+      if (!ALLOWED_PROVIDER_PROFILE_SET.has(value)) throw new Error("cli_invalid: unsupported --provider-profile value");
+      providerProfile = value;
+      continue;
+    }
     if (arg.startsWith("-")) {
       throw new Error("cli_invalid: unknown CLI option");
     }
     throw new Error("cli_invalid: unexpected CLI positional argument");
   }
-  return { databaseUrl };
+  const resolvedProfile = providerProfile ?? "stock";
+  if (resolvedProfile === "cloudsql" && databaseUrl === null) {
+    throw new Error("cli_invalid: cloudsql profile requires --database-url");
+  }
+  return { databaseUrl, providerProfile: resolvedProfile };
 }
 
 function stripIpv6Brackets(host) {
@@ -971,7 +1043,12 @@ async function replayChainAndVerify(ctx, {
   authenticatorPassword, authAdminPassword, jwtSecret, userPassword,
   networkArgs, useHostNetworking = false, secrets = [],
 }) {
-  const { blocks, migrations, elapsed } = ctx;
+  const { blocks, migrations, adaptation, elapsed } = ctx;
+  if (adaptation) {
+    console.log(
+      `[${label}] Cloud SQL replay adaptation: path=${adaptation.path} ordinal=${adaptation.ordinal} source_sha256=${adaptation.sourceSha256} derived_sha256=${adaptation.derivedSha256}`,
+    );
+  }
   applyBootstrapRoles(db, blocks, { adminUser, adminPassword, authenticatorPassword, authAdminPassword, verifyIdempotency: true });
   console.log(`[${label}] bootstrap-roles applied idempotently as non-superuser (${elapsed()})`);
 
@@ -1273,10 +1350,15 @@ async function runSuppliedDatabaseMode(ctx, parsed, deps) {
     pullImageForSuppliedMode(deps.pullWithRetry, authPin, "auth image pull", deps.imageIo),
     pullImageForSuppliedMode(deps.pullWithRetry, postgrestPin, "postgrest image pull", deps.imageIo),
   ]);
+  const rawMigrations = deps.readManagedMigrationChain(root, { suppliedMode: true, runSubprocess });
+  const { migrations, adaptation } = ctx.providerProfile === "cloudsql"
+    ? applyProviderProfileToMigrations(rawMigrations, ctx.providerProfile)
+    : { migrations: rawMigrations, adaptation: null };
   const fullCtx = {
     ...ctx,
     blocks: deps.readGuideSqlBlocks(root, ALL_GUIDE_SQL_BLOCKS),
-    migrations: deps.readManagedMigrationChain(root, { suppliedMode: true, runSubprocess }),
+    migrations,
+    adaptation,
     authPin,
     authImage,
     postgrestPin,
@@ -1310,7 +1392,7 @@ async function runSuppliedDatabaseMode(ctx, parsed, deps) {
 }
 
 export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
-  const { databaseUrl } = parseCliArgs(argv);
+  const { databaseUrl, providerProfile } = parseCliArgs(argv);
   const parsedDb = databaseUrl ? parseDatabaseUrl(databaseUrl) : null;
   const secrets = parsedDb ? parsedDb.secrets : [];
   const deps = { readCiImage, pullWithRetry, imageIo, readGuideSqlBlocks, readManagedMigrationChain, runSubprocess: run, ...depsOverrides };
@@ -1339,6 +1421,7 @@ export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
       tracker,
       elapsed,
       suppliedMode,
+      providerProfile,
       runSubprocess: deps.runSubprocess,
     };
     if (parsedDb) {
@@ -1355,7 +1438,7 @@ export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
       const [postgresPin, authPin, postgrestPin] = [deps.readCiImage("install-proof-postgres"), deps.readCiImage("managed-services-auth"), deps.readCiImage("managed-services-postgrest")];
       const [postgresImage, authImage, postgrestImage] = await Promise.all([deps.pullWithRetry(postgresPin), deps.pullWithRetry(authPin), deps.pullWithRetry(postgrestPin)]);
       console.log(`Pinned images ready (${elapsed()})`);
-      const ctx = { ...baseCtx, blocks, migrations, postgresImage, authImage, authPin, postgrestImage, postgrestPin };
+      const ctx = { ...baseCtx, blocks, migrations, adaptation: null, postgresImage, authImage, authPin, postgrestImage, postgrestPin };
       await runReplayLeg(ctx);
     }
   } catch (error) {

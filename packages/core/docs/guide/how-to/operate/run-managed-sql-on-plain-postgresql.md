@@ -545,13 +545,28 @@ under the [install support policy](https://github.com/openlup/openlup/blob/openl
   wire protocol; neither edition grants `SUPERUSER`).
 - **Major version:** PostgreSQL 17, matching the managed chain verified by
   `scripts/public-ci-managed-services.mjs`.
+- **Replay profile (`--provider-profile cloudsql`):** On measured Cloud SQL for
+  PostgreSQL 17 Enterprise instances, `cloudsqladmin` is OID 10, `CREATE ROLE`
+  by `postgres` leaves no creator `ADMIN` row in `pg_auth_members`, explicit
+  `GRANT ... GRANTED BY postgres` fails (`42501`), and plain `GRANT`/`REVOKE`
+  without `GRANTED BY` succeed with `cloudsqladmin` (OID 10) as grantor. Pass
+  `--provider-profile cloudsql` together with `--database-url <admin-url>` to
+  `scripts/public-ci-managed-services.mjs` (refused without `--database-url`;
+  default `stock` sends committed SQL unchanged without Cloud SQL digest
+  checks). The adaptation exists only
+  for the single installer envelope in
+  `supabase/migrations/20261030122000_channel_purchased_source.sql` (leaving its
+  entry guard untouched, verifying exact source/derived SHA-256 digests and
+  replacement count before any write, asserting the exact single OID-10 grant
+  edge after plain `GRANT`, and asserting zero writer edges plus no effective
+  `SET`/`USAGE` path after plain `REVOKE`).
 - **Administrator attributes:** Cloud SQL's `postgres` user has the `LOGIN`,
   `CREATEROLE`, and `CREATEDB` role attributes directly — without `SUPERUSER`,
   `REPLICATION`, or `BYPASSRLS` (`f, f, f`). Its membership in
   `cloudsqlsuperuser` is a separate fact (role attributes such as `LOGIN`,
   `CREATEROLE`, and `CREATEDB` are not inherited through role membership).
   Against a fresh empty Cloud SQL database, skip `host-provided`; to verify
-  with `node scripts/public-ci-managed-services.mjs --database-url <admin-url>`,
+  with `node scripts/public-ci-managed-services.mjs --database-url <admin-url> --provider-profile cloudsql`,
   run it before creating any user object or extension (the runner refuses any
   user object, any existing managed cluster role, or unexpected administrator
   attributes before resolving Auth/PostgREST images, installing `pg_trgm`, or
