@@ -38,6 +38,7 @@ import {
   extractBootstrapRoles,
   extractDbSettingsAndAclsFromDump,
   extractRoleSafetyBlock,
+  extractSchemaCreateGrants,
   extractSqlBlocks,
   filterRestoreToc,
   formatSuppliedSubprocessFailure,
@@ -47,6 +48,7 @@ import {
   normalizeSchemaDump,
   parseCliArgs,
   parseDatabaseUrl,
+  planTemporarySchemaCreates,
   readGuideSqlBlocks,
   readManagedMigrationChain,
   redactSensitiveText,
@@ -1581,19 +1583,25 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     expect(() => diffNormalizedStatements(srcG, ["ALTER ROLE authenticated SET statement_timeout TO '9s';", ...dstG.slice(1)], gAllow, "g-set")).toThrow(/9s/u);
     expect(() => diffNormalizedStatements(srcG, [...dstG, "GRANT pg_read_all_data TO postgres GRANTED BY ci_bootstrap;"], gAllow, "g-pg")).toThrow(/pg_read_all_data/u);
 
+    const crlfSet = "ALTER DATABASE src_db SET app.banner TO 'line1\r\nline2';", crlfRole = "ALTER ROLE adopter_a SET app.banner TO 'line1\r\nline2';";
     const replayed = extractDbSettingsAndAclsFromDump([
       "CREATE DATABASE src_db WITH TEMPLATE = template0;", "ALTER DATABASE src_db OWNER TO postgres;",
-      `ALTER DATABASE src_db SET search_path TO '"$user"', 'public';`, "ALTER ROLE adopter_a IN DATABASE src_db SET statement_timeout TO '11s';",
+      `ALTER DATABASE src_db SET search_path TO '"$user"', 'public';`, crlfSet,
+      "ALTER ROLE adopter_a IN DATABASE src_db SET statement_timeout TO '11s';",
       "REVOKE CONNECT,TEMPORARY ON DATABASE src_db FROM PUBLIC;", "GRANT CONNECT ON DATABASE src_db TO adopter_a;",
-      "COMMENT ON DATABASE src_db IS 'keep src_db';", "GRANT SELECT ON TABLE public.clients TO anon;",
+      "ALTER DATABASE other_db SET statement_timeout TO '5s';", "GRANT CONNECT ON DATABASE other_db TO anon;",
+      'CREATE TABLE public."report ON DATABASE src_db" (id int);', 'GRANT SELECT ON TABLE public."report ON DATABASE src_db" TO anon;',
+      'GRANT ALL ON TABLE public."report ON DATABASE src_db" TO anon;',
+      `COMMENT ON TABLE public."report ON DATABASE src_db" IS 'ALTER DATABASE src_db SET work_mem = ''1MB''; GRANT CONNECT ON DATABASE src_db TO anon;';`,
     ].join(NL), { sourceDb: "src_db", targetDb: "dst_db" });
-    expect(replayed.split(NL)).toEqual([
-      `ALTER DATABASE dst_db SET search_path TO '"$user"', 'public';`, "ALTER ROLE adopter_a IN DATABASE dst_db SET statement_timeout TO '11s';",
-      "REVOKE CONNECT,TEMPORARY ON DATABASE dst_db FROM PUBLIC;", "GRANT CONNECT ON DATABASE dst_db TO adopter_a;",
-    ]);
+    expect(replayed).toBe([`ALTER DATABASE dst_db SET search_path TO '"$user"', 'public';`, "ALTER DATABASE dst_db SET app.banner TO 'line1\r\nline2';", "ALTER ROLE adopter_a IN DATABASE dst_db SET statement_timeout TO '11s';", "REVOKE CONNECT,TEMPORARY ON DATABASE dst_db FROM PUBLIC;", "GRANT CONNECT ON DATABASE dst_db TO adopter_a;"].join(NL));
+    expect(normalizeSchemaDump(['GRANT SELECT ON TABLE public."report ON DATABASE src_db" TO anon;', crlfSet].join(NL), { databaseName: "src_db" })).toEqual(['GRANT SELECT ON TABLE public."report ON DATABASE src_db" TO anon;', "ALTER DATABASE __DB__ SET app.banner TO 'line1\r\nline2';"]);
+    expect(normalizeSchemaDump(crlfSet, { databaseName: "src_db" })).not.toEqual(normalizeSchemaDump(crlfSet.replace("\r\n", NL), { databaseName: "src_db" }));
+    expect(normalizeGlobalsDump(crlfRole, ["adopter_a"])).toEqual([crlfRole]);
+    expect(normalizeGlobalsDump(crlfRole, ["adopter_a"])).not.toEqual(normalizeGlobalsDump(crlfRole.replace("\r\n", NL), ["adopter_a"]));
   });
 
-  it("handles JSON inventory (T2), archive-wide owner/ACL refusal (T4), streamed restore (T8), hash-only MV diffs (T9), and guide contracts (T5/T6/T10)", () => {
+  it("handles JSON inventory (T2), archive-wide owner/ACL refusal (T4), streamed restore (T8), hash-only MV diffs (T9), U2/U4/U5, and guide contracts (T5/T6/T10)", () => {
     const queries: string[] = [];
     const digests = captureDataDigests((sql: string) => {
       queries.push(sql);
@@ -1601,19 +1609,16 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
         ? JSON.stringify([{ qname: 'adopter_app."pipe|widget"', relkind: "r", populated: true }, { qname: "public.empty_mv", relkind: "m", populated: false }])
         : JSON.stringify({ qname: 'adopter_app."pipe|widget"', rowCount: "1", contentHash: "abc123" });
     }, ["adopter_app", "public"]);
-    expect(queries[0]).toContain("json_agg");
-    expect(queries[0]).toContain("format('%I.%I', n.nspname, c.relname)");
-    expect(queries[1]).toContain('FROM adopter_app."pipe|widget" AS t');
+    expect(queries[0]).toContain("json_agg"); expect(queries[0]).toContain("format('%I.%I', n.nspname, c.relname)");
+    expect(queries[1]).toContain('md5(ROW(x.*)::text) AS h FROM adopter_app."pipe|widget" AS x');
     expect(digests.get('adopter_app."pipe|widget"')).toEqual({ relkind: "r", populated: true, rowCount: "1", contentHash: "abc123" });
+    expect(runnerSource).toContain("delegated_database_grant"); expect(runnerSource).toContain("a.grantor <> d.datdba");
 
     const props = { encoding: "UTF8", datlocprovider: "i", datcollate: "en_US.utf8", datctype: "en_US.utf8", datlocale: "en-US", daticurules: "", datcollversion: "153.120" };
     expect(() => assertMatchingDatabaseProperties(props, { ...props })).not.toThrow();
     expect(() => assertMatchingDatabaseProperties(props, { ...props, datcollversion: "153.121" })).toThrow(/datcollversion/u);
     expect(() => assertMatchingDatabaseProperties(props, { ...props, daticurules: "&a < b" })).toThrow(/daticurules/u);
-    expect(() => assertMatchingDataDigests(
-      new Map([["public.mv", { relkind: "m", populated: true, rowCount: "2", contentHash: "h1" }]]),
-      new Map([["public.mv", { relkind: "m", populated: true, rowCount: "2", contentHash: "h2" }]]), "hash-only",
-    )).toThrow(/public\.mv \(contentHash\):/u);
+    expect(() => assertMatchingDataDigests(new Map([["public.mv", { relkind: "m", populated: true, rowCount: "2", contentHash: "h1" }]]), new Map([["public.mv", { relkind: "m", populated: true, rowCount: "2", contentHash: "h2" }]]), "hash-only")).toThrow(/public\.mv \(contentHash\):/u);
 
     const toc = ["; hdr", "1; 1 1 SCHEMA - auth supabase_auth_admin", "2; 2 2 SCHEMA - public pg_database_owner", "3; 3 3 EXTENSION - pg_trgm ", "4; 4 4 TABLE public clients postgres", "5; 0 0 ACL public TABLE clients postgres", "6; 0 0 DEFAULT ACL public DEFAULT PRIVILEGES FOR TABLES postgres"].join(NL);
     expect(extractAclTocLines(toc)).toHaveLength(2);
@@ -1625,6 +1630,15 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
       aclSql: ['GRANT SELECT ON TABLE public."tbl TO trap" TO unlisted_grantee, "quoted,role" GRANTED BY postgres;', "ALTER DEFAULT PRIVILEGES FOR ROLE unlisted_def_owner IN SCHEMA public GRANT SELECT ON TABLES TO PUBLIC;"].join(NL),
     })).toThrow(/restore_archive_unlisted_roles: quoted,role, unlisted_def_owner, unlisted_grantee/u);
     expect(extractAclRoles('REVOKE ALL ON FUNCTION public.fn(a text, "FROM" int) FROM PUBLIC;')).toEqual([]);
+
+    const u5Toc = ["1; 1 1 SCHEMA - public pg_database_owner", "2; 2 2 SCHEMA - adopter_app adopter_owner", "3; 3 3 TABLE public adopter_rows adopter_with_create", "4; 4 4 TABLE public adopter_nocreate_rows adopter_no_create", "5; 5 5 TABLE adopter_app widgets adopter_owner", "6; 6 6 MATERIALIZED VIEW adopter_app shared_mv adopter_no_create"].join(NL);
+    const u5Acl = ["GRANT CREATE ON SCHEMA public TO adopter_with_create, PUBLIC;", "REVOKE GRANT OPTION FOR CREATE ON SCHEMA public FROM adopter_with_create;", "GRANT USAGE ON SCHEMA public TO adopter_no_create;", "GRANT ALL ON SCHEMA adopter_app TO adopter_no_create;", "REVOKE CREATE ON SCHEMA adopter_app FROM adopter_no_create;"].join(NL);
+    expect([...extractSchemaCreateGrants(u5Acl)]).toEqual(["public\0adopter_with_create"]);
+    expect(planTemporarySchemaCreates(u5Toc, u5Toc.split(NL).slice(1), u5Acl, ["adopter_owner", "adopter_with_create", "adopter_no_create"])).toEqual([
+      { schema: "public", role: "adopter_with_create", schemaOwner: "pg_database_owner", keepAfterRestore: true },
+      { schema: "public", role: "adopter_no_create", schemaOwner: "pg_database_owner", keepAfterRestore: false },
+      { schema: "adopter_app", role: "adopter_no_create", schemaOwner: "adopter_owner", keepAfterRestore: false },
+    ]);
 
     const restoreFn = runnerSource.slice(runnerSource.indexOf("function restoreAndVerifyDatabase"), runnerSource.indexOf("async function runRestoreLeg"));
     expect(restoreFn.indexOf("filterRestoreToc(")).toBeGreaterThan(0);

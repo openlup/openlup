@@ -186,23 +186,24 @@ const lexSort = (arr) => arr.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
 export function parseCliArgs(argv) {
   let databaseUrl = null, adopterRoles = null;
+  const readVal = (flag, arg, i) => {
+    const v = arg === flag ? argv[i + 1] : arg.slice(flag.length + 1);
+    if (!v || (arg === flag && v.startsWith("--"))) throw new Error(`missing value for ${flag}`);
+    return [v, arg === flag ? i + 1 : i];
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--database-url" || arg.startsWith("--database-url=")) {
       if (databaseUrl !== null) throw new Error("duplicate --database-url option");
-      const value = arg === "--database-url" ? argv[++i] : arg.slice("--database-url=".length);
-      if (!value || (arg === "--database-url" && value.startsWith("--"))) throw new Error("missing value for --database-url");
-      databaseUrl = value;
+      [databaseUrl, i] = readVal("--database-url", arg, i);
     } else if (arg === "--adopter-roles" || arg.startsWith("--adopter-roles=")) {
       if (adopterRoles !== null) throw new Error("duplicate --adopter-roles option");
-      const value = arg === "--adopter-roles" ? argv[++i] : arg.slice("--adopter-roles=".length);
-      if (!value || (arg === "--adopter-roles" && value.startsWith("--"))) throw new Error("missing value for --adopter-roles");
-      const roles = value.split(",").map((r) => r.trim()).filter(Boolean);
+      let raw; [raw, i] = readVal("--adopter-roles", arg, i);
+      const roles = raw.split(",").map((r) => r.trim()).filter(Boolean);
       if (!roles.length) throw new Error("missing value for --adopter-roles");
       for (const role of roles) if (!VALID_ROLE_IDENT.test(role)) throw new Error("cli_invalid: invalid role name in --adopter-roles");
       adopterRoles = [...new Set(roles)];
-    } else if (arg.startsWith("-")) throw new Error("cli_invalid: unknown CLI option");
-    else throw new Error("cli_invalid: unexpected CLI positional argument");
+    } else throw new Error(arg.startsWith("-") ? "cli_invalid: unknown CLI option" : "cli_invalid: unexpected CLI positional argument");
   }
   return { databaseUrl, adopterRoles: adopterRoles ?? [] };
 }
@@ -262,21 +263,31 @@ export function splitSqlStatements(sql) {
   return statements;
 }
 
+const DB_PRIV_WORDS = new Set(["ALL", "PRIVILEGES", "CREATE", "CONNECT", "TEMPORARY", "TEMP"]);
+const tokIdent = (t) => (t?.kind === "ident" ? t.value : t?.kind === "word" ? t.value.toLowerCase() : null);
+const isWord = (t, w) => t?.kind === "word" && t.upper === w;
+
+function matchDatabaseStatement(stmt, dbName) {
+  const toks = tokenizeTopLevelSql(stmt), isDb = (t) => tokIdent(t) === dbName;
+  if ((isWord(toks[0], "CREATE") || isWord(toks[0], "ALTER")) && isWord(toks[1], "DATABASE") && isDb(toks[2])) return { start: toks[2].start, end: toks[2].end, extract: isWord(toks[0], "ALTER") && isWord(toks[3], "SET") };
+  if (isWord(toks[0], "ALTER") && (isWord(toks[1], "ROLE") || isWord(toks[1], "USER")) && tokIdent(toks[2]) !== null && isWord(toks[3], "IN") && isWord(toks[4], "DATABASE") && isDb(toks[5])) return { start: toks[5].start, end: toks[5].end, extract: isWord(toks[6], "SET") };
+  if (isWord(toks[0], "GRANT") || isWord(toks[0], "REVOKE")) {
+    const op = toks[0].upper;
+    let p = op === "REVOKE" && isWord(toks[1], "GRANT") && isWord(toks[2], "OPTION") && isWord(toks[3], "FOR") ? 4 : 1, sawPriv = false;
+    for (; p < toks.length; p++) { if (toks[p].kind === "word" && DB_PRIV_WORDS.has(toks[p].upper)) sawPriv = true; else if (!(toks[p].kind === "punct" && toks[p].value === ",")) break; }
+    if (sawPriv && isWord(toks[p], "ON") && isWord(toks[p + 1], "DATABASE") && isDb(toks[p + 2]) && isWord(toks[p + 3], op === "GRANT" ? "TO" : "FROM")) return { start: toks[p + 2].start, end: toks[p + 2].end, extract: true };
+  }
+  return null;
+}
+
 function replaceDbTokenInStatement(stmt, dbName, replacement = "__DB__") {
-  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), pat = `(?:${esc(quoteIdent(dbName))}|\\b${esc(dbName)}\\b)`;
-  const sub = (_, prefix) => `${prefix}${replacement}`;
-  if (/^\\connect\s+/u.test(stmt)) return stmt.replace(new RegExp(`^(\\\\connect\\s+(?:-reuse-previous=\\S+\\s+)?)${pat}`, "u"), sub);
-  if (/^(?:CREATE|ALTER)\s+DATABASE\s+/u.test(stmt)) return stmt.replace(new RegExp(`^((?:CREATE|ALTER)\\s+DATABASE\\s+)${pat}`, "u"), sub);
-  if (/^(?:GRANT|REVOKE)\s+[\s\S]+?\s+ON\s+DATABASE\s+/u.test(stmt)) return stmt.replace(new RegExp(`(\\bON\\s+DATABASE\\s+)${pat}`, "u"), sub);
-  if (/^ALTER\s+ROLE\s+(?:"(?:""|[^"])+"|\S+)\s+IN\s+DATABASE\s+/u.test(stmt)) return stmt.replace(new RegExp(`(\\bIN\\s+DATABASE\\s+)${pat}`, "u"), sub);
-  return stmt;
+  if (/^\\connect\s+/u.test(stmt)) { const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"); return stmt.replace(new RegExp(`^(\\\\connect\\s+(?:-reuse-previous=\\S+\\s+)?)(?:${esc(quoteIdent(dbName))}|\\b${esc(dbName)}\\b)`, "u"), (_, p) => `${p}${replacement}`); }
+  const m = matchDatabaseStatement(stmt, dbName);
+  return m ? `${stmt.slice(0, m.start)}${replacement}${stmt.slice(m.end)}` : stmt;
 }
 
 export const extractDbSettingsAndAclsFromDump = (schemaDumpText, { sourceDb, targetDb }) =>
-  splitSqlStatements(schemaDumpText)
-    .filter((s) => /^(?:ALTER\s+DATABASE\s+(?:"(?:""|[^"])+"|\S+)\s+SET\s+|ALTER\s+ROLE\s+(?:"(?:""|[^"])+"|\S+)\s+IN\s+DATABASE\s+(?:"(?:""|[^"])+"|\S+)\s+SET\s+|(?:GRANT|REVOKE)\s+[\s\S]+?\s+ON\s+DATABASE\s+)/u.test(s))
-    .map((s) => replaceDbTokenInStatement(s.replace(/\r\n/gu, NL), sourceDb, pgIdent(targetDb)))
-    .join(NL);
+  splitSqlStatements(schemaDumpText).flatMap((s) => { const m = matchDatabaseStatement(s, sourceDb); return m?.extract ? [`${s.slice(0, m.start)}${pgIdent(targetDb)}${s.slice(m.end)}`] : []; }).join(NL);
 
 // PG 17 desugars BETWEEN in CHECK constraints into nested AND on source, which pg_restore flattens on target.
 // Token-aware: skips single-quoted, E'...', double-quoted, and dollar-quoted spans so literals are never touched.
@@ -315,7 +326,7 @@ function normalizeCheckConstraints(stmt) {
 }
 
 export function normalizeSchemaDump(dumpText, { databaseName }) {
-  const stmts = splitSqlStatements(dumpText).map((s) => normalizeCheckConstraints(replaceDbTokenInStatement(s, databaseName).replace(/\r\n/gu, NL)));
+  const stmts = splitSqlStatements(dumpText).map((s) => normalizeCheckConstraints(replaceDbTokenInStatement(s, databaseName)));
   const kindOf = (s) => (/^(?:GRANT|REVOKE)\s+/u.test(s) ? "acl" : /^CREATE\s+POLICY\s+/u.test(s) ? "pol" : /^ALTER\s+DEFAULT\s+PRIVILEGES\s+/u.test(s) ? "def" : null);
   const out = [];
   for (let i = 0; i < stmts.length;) {
@@ -348,21 +359,17 @@ export function normalizeGlobalsDump(dumpText, allowedRoles) {
     if (cr) return allowed.has(unquoteIdent(cr[1]));
     const gr = /^GRANT\s+("(?:""|[^"])+"|[^\s;]+)\s+TO\s+("(?:""|[^"])+"|[^\s;]+)/u.exec(s);
     return Boolean(gr && (allowed.has(unquoteIdent(gr[1])) || allowed.has(unquoteIdent(gr[2]))));
-  }).map((s) => canonicalizeAlterRoleWith(s.replace(/\r\n/gu, NL))));
+  }).map((s) => canonicalizeAlterRoleWith(s)));
 }
 
 export function buildClosedSchemaAllowlist({ bypassRoles = [], rowSecuredTables = [], openlupAdminStatements = [] } = {}) {
   const requiredTargetStatements = [], targetOnly = new Set(openlupAdminStatements);
-  for (const { schema, table, qname } of rowSecuredTables) {
-    const rel = qname ?? `${pgIdent(schema)}.${pgIdent(table)}`;
-    for (const role of bypassRoles) {
-      const stmt = `CREATE POLICY ${pgIdent(`openlup_bypass_${role}`)} ON ${rel} TO ${pgIdent(role)} USING (true) WITH CHECK (true);`;
-      targetOnly.add(stmt); requiredTargetStatements.push(stmt);
-    }
+  for (const { schema, table, qname } of rowSecuredTables) for (const role of bypassRoles) {
+    const stmt = `CREATE POLICY ${pgIdent(`openlup_bypass_${role}`)} ON ${qname ?? `${pgIdent(schema)}.${pgIdent(table)}`} TO ${pgIdent(role)} USING (true) WITH CHECK (true);`;
+    targetOnly.add(stmt); requiredTargetStatements.push(stmt);
   }
   return { sourceOnly: new Set(), targetOnly, requiredTargetStatements };
 }
-
 export function buildClosedGlobalsAllowlist({ sourceGlobals, sourceGrantor = null, targetGrantor = null }) {
   const sourceOnly = new Set(), targetOnly = new Set();
   for (const stmt of sourceGlobals) {
@@ -378,7 +385,6 @@ export function buildClosedGlobalsAllowlist({ sourceGlobals, sourceGrantor = nul
   }
   return { sourceOnly, targetOnly, requiredTargetStatements: [] };
 }
-
 export function diffNormalizedStatements(sourceStatements, targetStatements, allowlist, label) {
   const count = (l) => l.reduce((m, s) => m.set(s, (m.get(s) ?? 0) + 1), new Map());
   const srcC = count(sourceStatements), dstC = count(targetStatements), diffs = [];
@@ -393,7 +399,6 @@ export function diffNormalizedStatements(sourceStatements, targetStatements, all
     throw new Error(`parity_order_mismatch (${label}) at #${idx}:${NL}- ${remS[idx] ?? "<eof>"}${NL}+ ${remD[idx] ?? "<eof>"}`);
   }
 }
-
 export function buildOpenlupAdminAllowlistStatements(bypassPoliciesSql, targetAdmin = "postgres") {
   const fnMatch = /CREATE\s+OR\s+REPLACE\s+FUNCTION\s+openlup_admin\.apply_bypass_policies\([\s\S]+?\$\$([\s\S]+?)\$\$\s*;/u.exec(bypassPoliciesSql);
   if (!fnMatch) throw new Error("cannot extract apply_bypass_policies body from bypass-policies SQL block");
@@ -401,89 +406,95 @@ export function buildOpenlupAdminAllowlistStatements(bypassPoliciesSql, targetAd
   return [
     "CREATE SCHEMA openlup_admin;", `ALTER SCHEMA openlup_admin OWNER TO ${a};`,
     `CREATE FUNCTION openlup_admin.apply_bypass_policies(fix boolean DEFAULT false) RETURNS void${NL}    LANGUAGE plpgsql${NL}    SET search_path TO 'pg_catalog'${NL}    AS $$${fnMatch[1]}$$;`,
-    `ALTER FUNCTION openlup_admin.apply_bypass_policies(fix boolean) OWNER TO ${a};`,
-    `CREATE TABLE openlup_admin.bypass_role (${NL}    role regrole NOT NULL${NL});`,
-    `ALTER TABLE openlup_admin.bypass_role OWNER TO ${a};`,
-    `ALTER TABLE ONLY openlup_admin.bypass_role${NL}    ADD CONSTRAINT bypass_role_pkey PRIMARY KEY (role);`,
-    "REVOKE ALL ON FUNCTION openlup_admin.apply_bypass_policies(fix boolean) FROM PUBLIC;",
-    `GRANT ALL ON FUNCTION openlup_admin.apply_bypass_policies(fix boolean) TO ${a};`,
+    `ALTER FUNCTION openlup_admin.apply_bypass_policies(fix boolean) OWNER TO ${a};`, `CREATE TABLE openlup_admin.bypass_role (${NL}    role regrole NOT NULL${NL});`,
+    `ALTER TABLE openlup_admin.bypass_role OWNER TO ${a};`, `ALTER TABLE ONLY openlup_admin.bypass_role${NL}    ADD CONSTRAINT bypass_role_pkey PRIMARY KEY (role);`,
+    "REVOKE ALL ON FUNCTION openlup_admin.apply_bypass_policies(fix boolean) FROM PUBLIC;", `GRANT ALL ON FUNCTION openlup_admin.apply_bypass_policies(fix boolean) TO ${a};`,
   ];
 }
-
 export function assertMatchingDatabaseProperties(srcProps, dstProps) {
   const diffs = DB_PROPERTY_KEYS.filter((k) => String(srcProps[k] ?? "") !== String(dstProps[k] ?? "")).map((k) => `${k}: source=${srcProps[k] ?? ""} vs target=${dstProps[k] ?? ""}`);
   if (diffs.length) throw new Error(`restore_db_property_mismatch: ${diffs.join("; ")}`);
 }
-
 export function assertMatchingDataDigests(srcDigests, dstDigests, label) {
   const sk = [...srcDigests.keys()].sort(), dk = [...dstDigests.keys()].sort();
   if (sk.join(NL) !== dk.join(NL)) throw new Error(`data_parity_inventory_mismatch (${label}): source=[${sk.join(",")}] vs target=[${dk.join(",")}]`);
-  const diffs = sk.flatMap((k) => {
-    const a = srcDigests.get(k), b = dstDigests.get(k);
-    const reasons = ["relkind", "populated", "rowCount", "contentHash"].filter((f) => a[f] !== b[f]);
-    return reasons.length ? [`${k} (${reasons.join(",")}): source=${JSON.stringify(a)} vs target=${JSON.stringify(b)}`] : [];
-  });
+  const diffs = sk.flatMap((k) => { const a = srcDigests.get(k), b = dstDigests.get(k), r = ["relkind", "populated", "rowCount", "contentHash"].filter((f) => a[f] !== b[f]); return r.length ? [`${k} (${r.join(",")}): source=${JSON.stringify(a)} vs target=${JSON.stringify(b)}`] : []; });
   if (diffs.length) throw new Error(`data_parity_mismatch (${label}):${NL}${diffs.join(NL)}`);
 }
-
 export const extractAclTocLines = (tocText) => tocText.split(NL).filter((line) => /^\d+; \d+ \d+ (?:DEFAULT )?ACL\b/u.test(line));
-
 function tokenizeTopLevelSql(stmt) {
   const tokens = [];
   for (let i = 0; i < stmt.length;) {
     const c = stmt[i];
     if (/\s/u.test(c)) { i++; continue; }
-    if (c === "(") {
-      let d = 1; i++;
-      while (i < stmt.length && d > 0) { const next = skipSqlAtom(stmt, i); if (next > i) i = next; else { if (stmt[i] === "(") d++; else if (stmt[i] === ")") d--; i++; } }
-      continue;
-    }
+    if (c === "(") { let d = 1; i++; while (i < stmt.length && d > 0) { const next = skipSqlAtom(stmt, i); if (next > i) i = next; else { if (stmt[i] === "(") d++; else if (stmt[i] === ")") d--; i++; } } continue; }
     const next = skipSqlAtom(stmt, i);
-    if (next > i) { tokens.push(c === '"' ? { kind: "ident", value: unquoteIdent(stmt.slice(i, next)) } : { kind: "str" }); i = next; continue; }
-    if (c === "," || c === ";") { tokens.push({ kind: "punct", value: c }); i++; continue; }
+    if (next > i) { tokens.push(c === '"' ? { kind: "ident", value: unquoteIdent(stmt.slice(i, next)), start: i, end: next } : { kind: "str", start: i, end: next }); i = next; continue; }
+    if (c === "," || c === ";") { tokens.push({ kind: "punct", value: c, start: i, end: i + 1 }); i++; continue; }
     let j = i; while (j < stmt.length && !/[\s(),;'"]/u.test(stmt[j])) j++;
     const value = stmt.slice(i, j);
-    tokens.push({ kind: "word", value, upper: value.toUpperCase() }); i = j;
+    tokens.push({ kind: "word", value, upper: value.toUpperCase(), start: i, end: j }); i = j;
   }
   return tokens;
 }
-
 export function extractAclRoles(aclSql) {
-  const roles = new Set(), builtIn = new Set(["PUBLIC", "CURRENT_USER", "CURRENT_ROLE", "SESSION_USER"]);
-  const stopWords = new Set(["WITH", "GRANTED", "CASCADE", "RESTRICT", "IN", "GRANT", "REVOKE"]);
+  const roles = new Set(), builtIn = new Set(["PUBLIC", "CURRENT_USER", "CURRENT_ROLE", "SESSION_USER"]), stop = new Set(["WITH", "GRANTED", "CASCADE", "RESTRICT", "IN", "GRANT", "REVOKE"]);
   const addRole = (t) => { if (t && (t.kind === "ident" || (t.kind === "word" && !builtIn.has(t.upper)))) roles.add(t.value); };
-  const collectList = (toks, idx) => {
-    for (; idx < toks.length; idx++) {
-      const t = toks[idx];
-      if ((t.kind === "punct" && t.value === ";") || (t.kind === "word" && stopWords.has(t.upper))) break;
-      if ((t.kind === "punct" && t.value === ",") || (t.kind === "word" && t.upper === "GROUP")) continue;
-      addRole(t);
-    }
-    return idx;
-  };
+  const collectList = (toks, idx) => { for (; idx < toks.length; idx++) { const t = toks[idx]; if ((t.kind === "punct" && t.value === ";") || (t.kind === "word" && stop.has(t.upper))) break; if ((t.kind === "punct" && t.value === ",") || isWord(t, "GROUP")) continue; addRole(t); } return idx; };
   for (const stmt of splitSqlStatements(aclSql)) {
     const toks = tokenizeTopLevelSql(stmt);
     if (!toks.length || toks[0].kind !== "word") continue;
     let idx = 0;
-    if (toks[0].upper === "SET" && toks[1]?.kind === "word") {
-      if (toks[1].upper === "ROLE" && toks[2] && !(toks[2].kind === "word" && (toks[2].upper === "NONE" || toks[2].upper === "DEFAULT"))) addRole(toks[2]);
-      if (toks[1].upper === "SESSION" && toks[2]?.upper === "AUTHORIZATION" && toks[3] && !(toks[3].kind === "word" && toks[3].upper === "DEFAULT")) addRole(toks[3]);
+    if (isWord(toks[0], "SET") && toks[1]?.kind === "word") {
+      if (isWord(toks[1], "ROLE") && toks[2] && !isWord(toks[2], "NONE") && !isWord(toks[2], "DEFAULT")) addRole(toks[2]);
+      if (isWord(toks[1], "SESSION") && isWord(toks[2], "AUTHORIZATION") && toks[3] && !isWord(toks[3], "DEFAULT")) addRole(toks[3]);
       continue;
     }
-    if (toks[0].upper === "ALTER" && toks[1]?.upper === "DEFAULT" && toks[2]?.upper === "PRIVILEGES") {
-      idx = 3;
-      if (toks[idx]?.upper === "FOR" && (toks[idx + 1]?.upper === "ROLE" || toks[idx + 1]?.upper === "USER")) idx = collectList(toks, idx + 2);
-      while (idx < toks.length && !(toks[idx].kind === "word" && (toks[idx].upper === "GRANT" || toks[idx].upper === "REVOKE"))) idx++;
+    if (isWord(toks[0], "ALTER") && isWord(toks[1], "DEFAULT") && isWord(toks[2], "PRIVILEGES")) {
+      idx = isWord(toks[3], "FOR") && (isWord(toks[4], "ROLE") || isWord(toks[4], "USER")) ? collectList(toks, 5) : 3;
+      while (idx < toks.length && !isWord(toks[idx], "GRANT") && !isWord(toks[idx], "REVOKE")) idx++;
     }
     const op = toks[idx]?.kind === "word" ? toks[idx].upper : "";
     if (op !== "GRANT" && op !== "REVOKE") continue;
-    const kwIdx = toks.findIndex((t, p) => p > idx && t.kind === "word" && t.upper === (op === "GRANT" ? "TO" : "FROM"));
+    const kwIdx = toks.findIndex((t, p) => p > idx && isWord(t, op === "GRANT" ? "TO" : "FROM"));
     if (kwIdx === -1) continue;
-    for (let p = collectList(toks, kwIdx + 1); p < toks.length; p++) {
-      if (toks[p].kind === "word" && toks[p].upper === "GRANTED" && toks[p + 1]?.upper === "BY") { addRole(toks[p + 2]); break; }
-    }
+    for (let p = collectList(toks, kwIdx + 1); p < toks.length; p++) if (isWord(toks[p], "GRANTED") && isWord(toks[p + 1], "BY")) { addRole(toks[p + 2]); break; }
   }
   return [...roles].sort();
+}
+const TOC_ENTRY_RE = /^\d+; \d+ \d+ (TEXT SEARCH (?:PARSER|DICTIONARY|TEMPLATE|CONFIGURATION)|REFRESH MATERIALIZED VIEW|MATERIALIZED VIEW DATA|SEQUENCE OWNED BY|FOREIGN DATA WRAPPER|MATERIALIZED VIEW|FOREIGN TABLE|TABLE DATA|SEQUENCE SET|FK CONSTRAINT|CHECK CONSTRAINT|INDEX ATTACH|TABLE ATTACH|DEFAULT ACL|SECURITY LABEL|OPERATOR FAMILY|OPERATOR CLASS|ROW SECURITY|EVENT TRIGGER|USER MAPPING|PUBLICATION TABLES IN SCHEMA|PUBLICATION TABLE|ACCESS METHOD|\S+) (\S+) ([\s\S]*)$/u;
+const NON_OWNED_TOC_DESCS = new Set(["SCHEMA", "ACL", "DEFAULT ACL", "COMMENT", "SECURITY LABEL"]);
+export function extractSchemaCreateGrants(aclSql) {
+  const grants = new Set(), stop = new Set(["WITH", "GRANTED", "CASCADE", "RESTRICT"]);
+  for (const stmt of splitSqlStatements(aclSql)) {
+    const toks = tokenizeTopLevelSql(stmt), op = isWord(toks[0], "GRANT") || isWord(toks[0], "REVOKE") ? toks[0].upper : "";
+    if (!op || (op === "REVOKE" && isWord(toks[1], "GRANT") && isWord(toks[2], "OPTION") && isWord(toks[3], "FOR"))) continue;
+    let p = 1, hasCreate = false;
+    for (; p < toks.length && !isWord(toks[p], "ON"); p++) if (isWord(toks[p], "CREATE") || isWord(toks[p], "ALL")) hasCreate = true;
+    const schema = hasCreate && isWord(toks[p], "ON") && isWord(toks[p + 1], "SCHEMA") && isWord(toks[p + 3], op === "GRANT" ? "TO" : "FROM") ? tokIdent(toks[p + 2]) : null;
+    if (!schema) continue;
+    for (let i = p + 4; i < toks.length; i++) {
+      const t = toks[i];
+      if ((t.kind === "punct" && t.value === ";") || (t.kind === "word" && stop.has(t.upper))) break;
+      if ((t.kind === "punct" && t.value === ",") || isWord(t, "GROUP") || isWord(t, "PUBLIC")) continue;
+      const role = tokIdent(t);
+      if (role) op === "GRANT" ? grants.add(`${schema}\0${role}`) : grants.delete(`${schema}\0${role}`);
+    }
+  }
+  return grants;
+}
+export function planTemporarySchemaCreates(tocText, keptTocLines, aclSql, candidateRoles) {
+  const candidates = new Set(candidateRoles), schemaOwners = new Map(), seen = new Set(), plan = [], archiveCreates = extractSchemaCreateGrants(aclSql);
+  const parseToc = (line) => { const m = TOC_ENTRY_RE.exec(line); if (!m) return null; const sp = line.endsWith(" ") ? -1 : m[3].lastIndexOf(" "); return { desc: m[1], ns: m[2], tag: sp === -1 ? m[3].trimEnd() : m[3].slice(0, sp), owner: sp === -1 ? "" : m[3].slice(sp + 1) }; };
+  for (const line of tocText.split(NL)) { const e = parseToc(line); if (e?.desc === "SCHEMA" && e.ns === "-" && e.tag && e.owner) schemaOwners.set(e.tag, e.owner); }
+  for (const line of keptTocLines) {
+    const e = parseToc(line);
+    if (!e || NON_OWNED_TOC_DESCS.has(e.desc) || e.ns === "-" || !candidates.has(e.owner)) continue;
+    const schemaOwner = schemaOwners.get(e.ns) ?? null, key = `${e.ns}\0${e.owner}`;
+    if (schemaOwner === e.owner || seen.has(key)) continue;
+    seen.add(key); plan.push({ schema: e.ns, role: e.owner, schemaOwner, keepAfterRestore: archiveCreates.has(key) });
+  }
+  return plan;
 }
 
 export function filterRestoreToc(tocText, { allowedRoles, excludeHostProvidedPgTrgm = false, aclSql = "" } = {}) {
@@ -1519,19 +1530,9 @@ async function runReplayLeg(ctx) {
 }
 
 const captureError = (fn) => { try { fn(); return null; } catch (error) { return error instanceof Error ? error : new Error(String(error)); } };
-const dbExec = (container, database, user, password) => {
-  const client = createDockerPsqlClient({ container, database });
-  return (sql, opts = {}) => client.exec({ user, password, input: `${sql}${NL}`, ...opts });
-};
-const authEnvArgs = (dbUrl, jwtSecret, extra = []) => [
-  "-e", "GOTRUE_DB_DRIVER=postgres", "-e", `GOTRUE_DB_DATABASE_URL=${dbUrl}`,
-  "-e", "GOTRUE_API_HOST=0.0.0.0", "-e", "GOTRUE_API_PORT=9999",
-  "-e", "API_EXTERNAL_URL=http://127.0.0.1:9999", "-e", "GOTRUE_SITE_URL=http://127.0.0.1:3000",
-  "-e", `GOTRUE_JWT_SECRET=${jwtSecret}`, ...extra,
-];
-
+const dbExec = (container, database, user, password) => { const c = createDockerPsqlClient({ container, database }); return (sql, opts = {}) => c.exec({ user, password, input: `${sql}${NL}`, ...opts }); };
+const authEnvArgs = (dbUrl, jwtSecret, extra = []) => ["-e", "GOTRUE_DB_DRIVER=postgres", "-e", `GOTRUE_DB_DATABASE_URL=${dbUrl}`, "-e", "GOTRUE_API_HOST=0.0.0.0", "-e", "GOTRUE_API_PORT=9999", "-e", "API_EXTERNAL_URL=http://127.0.0.1:9999", "-e", "GOTRUE_SITE_URL=http://127.0.0.1:3000", "-e", `GOTRUE_JWT_SECRET=${jwtSecret}`, ...extra];
 const queryDbProperties = (exec) => JSON.parse(exec("SELECT json_build_object('encoding', pg_encoding_to_char(encoding), 'datlocprovider', datlocprovider::text, 'datcollate', coalesce(datcollate, ''), 'datctype', coalesce(datctype, ''), 'datlocale', coalesce(datlocale, ''), 'daticurules', coalesce(daticurules, ''), 'datcollversion', coalesce(datcollversion, ''))::text FROM pg_catalog.pg_database WHERE datname = current_database();", { tuplesOnly: true }).trim());
-
 function buildCreateDatabaseSql(targetDb, p, owner = "postgres") {
   const opts = [`OWNER ${pgIdent(owner)}`, "TEMPLATE template0", `ENCODING ${quoteLit(p.encoding)}`];
   if (p.datlocprovider === "i") { opts.push("LOCALE_PROVIDER 'icu'"); if (p.datlocale) opts.push(`ICU_LOCALE ${quoteLit(p.datlocale)}`); if (p.daticurules) opts.push(`ICU_RULES ${quoteLit(p.daticurules)}`); }
@@ -1540,7 +1541,6 @@ function buildCreateDatabaseSql(targetDb, p, owner = "postgres") {
   if (p.datctype) opts.push(`LC_CTYPE ${quoteLit(p.datctype)}`);
   return `CREATE DATABASE ${pgIdent(targetDb)} WITH ${opts.join(" ")};`;
 }
-
 function preflightSourceDatabase(exec, { allowedRoles, selectedSchemas, targetMajorVersion = 17 }) {
   const major = Math.floor(Number(exec("SHOW server_version_num;", { tuplesOnly: true }).trim()) / 10000);
   if (major !== targetMajorVersion) throw new Error(`restore_pg_major_mismatch: source=${major} target=${targetMajorVersion}`);
@@ -1555,37 +1555,27 @@ function preflightSourceDatabase(exec, { allowedRoles, selectedSchemas, targetMa
     "  UNION ALL SELECT 'event_trigger', evtname FROM pg_catalog.pg_event_trigger",
     "  UNION ALL SELECT 'restrictive_policy', n.nspname || '.' || c.relname || '.' || p.polname FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid = p.polrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN ('public', 'auth') AND NOT p.polpermissive AND EXISTS (SELECT 1 FROM unnest(p.polroles) AS pr(oid) WHERE pr.oid = 0::oid OR pg_has_role('postgres', pr.oid, 'USAGE') OR pg_has_role('service_role', pr.oid, 'USAGE'))",
     "  UNION ALL SELECT 'unlisted_bypass_inheritor', r.rolname || '->' || b.rolname FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_roles b ON b.rolname IN ('postgres', 'service_role') WHERE NOT r.rolsuper AND r.rolname NOT IN ('postgres', 'service_role') AND pg_has_role(r.oid, b.oid, 'USAGE')",
+    "  UNION ALL SELECT 'delegated_database_grant', coalesce(g.rolname, a.grantor::text) || '->' || coalesce(e.rolname, 'PUBLIC') || ':' || a.privilege_type || ' (outside this recipe)' FROM pg_catalog.pg_database d CROSS JOIN LATERAL pg_catalog.aclexplode(CASE WHEN cardinality(d.datacl) > 0 THEN d.datacl END) a LEFT JOIN pg_catalog.pg_roles g ON g.oid = a.grantor LEFT JOIN pg_catalog.pg_roles e ON e.oid = a.grantee WHERE d.datname = current_database() AND a.grantor <> d.datdba",
     ") f ORDER BY kind, detail;",
   ].join(NL), { tuplesOnly: true }).trim().split(NL).filter(Boolean);
   if (findings.length) throw new Error(`restore_preflight_refused: ${findings.join("; ")}`);
-  return {
-    pgTrgmSchema: exec(PG_TRGM_SCHEMA_SQL, { tuplesOnly: true }).trim() || null,
-    openlupAdminPresent: exec("SELECT pg_catalog.to_regnamespace('openlup_admin') IS NOT NULL;", { tuplesOnly: true }).trim() === "t",
-  };
+  return { pgTrgmSchema: exec(PG_TRGM_SCHEMA_SQL, { tuplesOnly: true }).trim() || null, openlupAdminPresent: exec("SELECT pg_catalog.to_regnamespace('openlup_admin') IS NOT NULL;", { tuplesOnly: true }).trim() === "t" };
 }
-
 export function captureDataDigests(exec, schemas) {
   const schemaArr = `ARRAY[${schemas.map(quoteLit).join(",")}]::text[]`;
   const meta = JSON.parse(exec(`SELECT coalesce(json_agg(json_build_object('qname', format('%I.%I', n.nspname, c.relname), 'relkind', c.relkind::text, 'populated', c.relispopulated) ORDER BY n.nspname, c.relname), '[]'::json)::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ANY(${schemaArr}) AND c.relkind IN ('r', 'm') AND NOT (n.nspname = 'openlup_admin' AND c.relname = 'bypass_role');`, { tuplesOnly: true }).trim());
   const gucs = ["SET search_path = '';", "SET timezone = 'UTC';", "SET extra_float_digits = 0;", "SET bytea_output = 'hex';", "SET datestyle = 'ISO, MDY';", "SET intervalstyle = 'postgres';"];
-  const hashSql = meta.filter((m) => m.populated).map((m) => `SELECT json_build_object('qname', ${quoteLit(m.qname)}, 'rowCount', count(*)::bigint::text, 'contentHash', coalesce(md5(string_agg(h, '' ORDER BY h COLLATE "C")), md5('')))::text FROM (SELECT md5(t::text) AS h FROM ${m.qname} AS t) AS rows;`);
+  const hashSql = meta.filter((m) => m.populated).map((m) => `SELECT json_build_object('qname', ${quoteLit(m.qname)}, 'rowCount', count(*)::bigint::text, 'contentHash', coalesce(md5(string_agg(h, '' ORDER BY h COLLATE "C")), md5('')))::text FROM (SELECT md5(ROW(x.*)::text) AS h FROM ${m.qname} AS x) AS rows;`);
   const byKey = new Map();
-  if (hashSql.length) {
-    for (const dl of exec([...gucs, ...hashSql].join(NL), { tuplesOnly: true, singleTransaction: true }).trim().split(NL).filter(Boolean)) {
-      const { qname, rowCount, contentHash } = JSON.parse(dl);
-      byKey.set(qname, { rowCount, contentHash });
-    }
-  }
+  if (hashSql.length) for (const dl of exec([...gucs, ...hashSql].join(NL), { tuplesOnly: true, singleTransaction: true }).trim().split(NL).filter(Boolean)) { const { qname, rowCount, contentHash } = JSON.parse(dl); byKey.set(qname, { rowCount, contentHash }); }
   return new Map(meta.map((m) => [m.qname, { relkind: m.relkind, populated: m.populated, ...(byKey.get(m.qname) ?? { rowCount: "0", contentHash: "" }) }]));
 }
-
 function runPgDump(container, { database, user, password, args, binary = false }) {
   const res = spawnSync("docker", ["exec", "-e", `PGPASSWORD=${password}`, container, "pg_dump", ...args, "-h", "127.0.0.1", "-U", user, "-d", database], { maxBuffer: 128 * 1024 * 1024, encoding: binary ? undefined : "utf8" });
   if (res.error) throw res.error;
   if (res.status !== 0) throw new Error(`pg_dump failed: ${res.stderr?.toString("utf8")}`);
   return res.stdout;
 }
-
 function applyManagedRolesFromGlobals(dstDbClient, dstAdmin, { sourceGlobals, allowedRoles, blocks, adminPassword, authenticatorPassword, authAdminPassword }) {
   applyBootstrapRoles(dstDbClient, blocks, { adminUser: "postgres", adminPassword, authenticatorPassword, authAdminPassword });
   const allowed = new Set(allowedRoles), superOnly = new Set(["SUPERUSER", "NOSUPERUSER", "BYPASSRLS", "NOBYPASSRLS", "REPLICATION", "NOREPLICATION"]), createSql = [], alterSql = [];
@@ -1598,44 +1588,31 @@ function applyManagedRolesFromGlobals(dstDbClient, dstAdmin, { sourceGlobals, al
   }
   if (createSql.length || alterSql.length) dstAdmin([...createSql, ...alterSql].join(NL));
 }
-
-function restoreAndVerifyDatabase({
-  srcContainer, dstContainer, srcDb, dstDb, srcBootstrapPassword, dstBootstrapPassword, dstAdminPassword,
-  dstAuthenticatorPassword, dstAuthAdminPassword, blocks, migrations, allowedRoles, adopterRoles = [],
-  extraSchemas = [], label, skipSourceMvRefresh = false,
-  targetCreateSqlOverride = null, preExistingTargetDb = false, injectTargetFaultAfterRestore = null, injectRestoreFailure = false,
-}) {
-  const srcBoot = dbExec(srcContainer, srcDb, "ci_bootstrap", srcBootstrapPassword);
-  const dstBootRoot = dbExec(dstContainer, "postgres", "ci_bootstrap", dstBootstrapPassword);
+function restoreAndVerifyDatabase({ srcContainer, dstContainer, srcDb, dstDb, srcBootstrapPassword, dstBootstrapPassword, dstAdminPassword, dstAuthenticatorPassword, dstAuthAdminPassword, blocks, migrations, allowedRoles, adopterRoles = [], extraSchemas = [], label, skipSourceMvRefresh = false, targetCreateSqlOverride = null, preExistingTargetDb = false, injectTargetFaultAfterRestore = null, injectRestoreFailure = false }) {
+  const srcBoot = dbExec(srcContainer, srcDb, "ci_bootstrap", srcBootstrapPassword), dstBootRoot = dbExec(dstContainer, "postgres", "ci_bootstrap", dstBootstrapPassword);
   const dstDbClient = createDockerPsqlClient({ container: dstContainer, database: dstDb });
   const dstBoot = (sql, opts = {}) => dstDbClient.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, input: `${sql}${NL}`, ...opts });
   const dstAdmin = (sql, opts = {}) => dstDbClient.exec({ user: "postgres", password: dstAdminPassword, input: `${sql}${NL}`, ...opts });
-
   const baseSchemas = [...new Set([...BASE_SELECTED_SCHEMAS, ...extraSchemas])];
   const { pgTrgmSchema, openlupAdminPresent } = preflightSourceDatabase(srcBoot, { allowedRoles, selectedSchemas: baseSchemas });
   const selectedSchemas = pgTrgmSchema === "extensions" ? [...new Set([...baseSchemas, "extensions"])] : baseSchemas;
   const selectionFlags = buildSelectionFlags({ schemas: selectedSchemas, includePgTrgm: Boolean(pgTrgmSchema) });
-
   if (!skipSourceMvRefresh) {
-    const schemaArr = `ARRAY[${selectedSchemas.map(quoteLit).join(",")}]::text[]`;
-    const mvs = srcBoot(`SELECT format('%I.%I', n.nspname, c.relname) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ANY(${schemaArr}) AND c.relkind = 'm' AND c.relispopulated ORDER BY 1;`, { tuplesOnly: true }).trim().split(NL).filter(Boolean);
+    const mvs = srcBoot(`SELECT format('%I.%I', n.nspname, c.relname) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ANY(ARRAY[${selectedSchemas.map(quoteLit).join(",")}]::text[]) AND c.relkind = 'm' AND c.relispopulated ORDER BY 1;`, { tuplesOnly: true }).trim().split(NL).filter(Boolean);
     if (mvs.length) srcBoot(mvs.map((mv) => `REFRESH MATERIALIZED VIEW ${mv};`).join(NL));
   }
-
   const srcProps = queryDbProperties(srcBoot);
   const dumpBytes = runPgDump(srcContainer, { database: srcDb, user: "ci_bootstrap", password: srcBootstrapPassword, args: ["--format=custom", "--no-publications", "--no-subscriptions", ...selectionFlags], binary: true });
   const srcSchemaDump = runPgDump(srcContainer, { database: srcDb, user: "ci_bootstrap", password: srcBootstrapPassword, args: ["--schema-only", "--create", "--format=plain", "--no-publications", "--no-subscriptions", ...selectionFlags] });
   const dbSettingsAndAclsSql = extractDbSettingsAndAclsFromDump(srcSchemaDump, { sourceDb: srcDb, targetDb: dstDb });
   const srcGlobals = normalizeGlobalsDump(must("docker", ["exec", "-e", `PGPASSWORD=${srcBootstrapPassword}`, srcContainer, "pg_dumpall", "--globals-only", "--no-role-passwords", "-h", "127.0.0.1", "-U", "ci_bootstrap"]), allowedRoles);
   const srcDigests = captureDataDigests(srcBoot, selectedSchemas);
-
   const stem = `/tmp/${label.replace(/[^a-z0-9]/giu, "_")}`;
   let createdTargetDb = false;
   try {
     // Archive-wide role refusal (owners + ACL/DEFAULT ACL grantees, including dropped entries) BEFORE any target write.
     must("docker", ["exec", "-i", dstContainer, "sh", "-c", `cat > ${stem}.dump`], { input: dumpBytes });
-    const tocText = must("docker", ["exec", dstContainer, "pg_restore", "--list", `${stem}.dump`]);
-    const aclLines = extractAclTocLines(tocText);
+    const tocText = must("docker", ["exec", dstContainer, "pg_restore", "--list", `${stem}.dump`]), aclLines = extractAclTocLines(tocText);
     let aclSql = "";
     if (aclLines.length) {
       must("docker", ["exec", "-i", dstContainer, "sh", "-c", `cat > ${stem}.acl.list`], { input: `${aclLines.join(NL)}${NL}` });
@@ -1644,29 +1621,39 @@ function restoreAndVerifyDatabase({
     const tocLines = filterRestoreToc(tocText, { allowedRoles, excludeHostProvidedPgTrgm: pgTrgmSchema === "public", aclSql });
     const adminFlags = dstBootRoot("SELECT rolsuper, rolreplication, rolbypassrls FROM pg_roles WHERE rolname = 'postgres';", { tuplesOnly: true }).trim();
     assert(adminFlags === "f|f|f", `[${label}] target postgres holds disallowed privileges: ${adminFlags}`);
-
     if (!preExistingTargetDb) { dstBootRoot(targetCreateSqlOverride ?? buildCreateDatabaseSql(dstDb, srcProps, "postgres")); createdTargetDb = true; }
     const nonEmpty = dstAdmin(EMPTY_DATABASE_CHECK_SQL, { tuplesOnly: true }).trim().split(NL).filter(Boolean);
     if (nonEmpty.length) throw new Error(`database_not_empty: ${nonEmpty.join(", ")}`);
     assertMatchingDatabaseProperties(srcProps, queryDbProperties(dstAdmin));
-
     if (pgTrgmSchema === "public") dstAdmin("CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;");
     applyManagedRolesFromGlobals(dstDbClient, dstAdmin, { sourceGlobals: srcGlobals, allowedRoles, blocks, adminPassword: dstAdminPassword, authenticatorPassword: dstAuthenticatorPassword, authAdminPassword: dstAuthAdminPassword });
     if (dbSettingsAndAclsSql) dstAdmin(dbSettingsAndAclsSql);
-
     // Step 4: Single-pass streamed pg_restore inside guarded-role & adopter-owner try/finally envelope.
-    must("docker", ["exec", "-i", dstContainer, "sh", "-c", `cat > ${stem}.list`], { input: `${tocLines.join(NL)}${NL}` });
-
     const envelopeRoles = [...new Set([DEFAULT_GUARDED_WRITER_ROLE, ...adopterRoles])].filter((r) => dstAdmin(`SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ${quoteLit(r)});`, { tuplesOnly: true }).trim() === "t");
     const writerExists = envelopeRoles.includes(DEFAULT_GUARDED_WRITER_ROLE);
-    const hadCreate = writerExists && dstAdmin(`SELECT pg_catalog.has_schema_privilege(${quoteLit(DEFAULT_GUARDED_WRITER_ROLE)}, 'public', 'CREATE');`, { tuplesOnly: true }).trim() === "t";
+    const schemaCreatePlan = planTemporarySchemaCreates(tocText, tocLines, aclSql, envelopeRoles);
+    const existingSchemas = new Set(dstAdmin("SELECT nspname FROM pg_catalog.pg_namespace;", { tuplesOnly: true }).trim().split(NL).filter(Boolean));
+    const preCreateSchemas = [...new Map(schemaCreatePlan.filter((p) => !existingSchemas.has(p.schema)).map((p) => [p.schema, p.schemaOwner])).entries()];
+    const preCreateSet = new Set(preCreateSchemas.map(([s]) => s));
+    const finalTocLines = preCreateSet.size ? tocLines.filter((l) => !preCreateSet.has(/^\d+; \d+ \d+ SCHEMA - (\S+) \S+$/u.exec(l)?.[1])) : tocLines;
+    must("docker", ["exec", "-i", dstContainer, "sh", "-c", `cat > ${stem}.list`], { input: `${finalTocLines.join(NL)}${NL}` });
+    const asSchemaOwner = (owner, sql) => (owner && owner !== "postgres" && owner !== "pg_database_owner" ? `SET ROLE ${pgIdent(owner)}; ${sql} RESET ROLE;` : sql);
+    const tempCreates = [];
+    let restoreSucceeded = false;
     try {
-      const grants = [...envelopeRoles.map((r) => `GRANT ${pgIdent(r)} TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres;`), ...(writerExists && !hadCreate ? [`GRANT CREATE ON SCHEMA public TO ${pgIdent(DEFAULT_GUARDED_WRITER_ROLE)};`] : [])];
-      if (grants.length) dstAdmin(grants.join(NL));
+      if (envelopeRoles.length) dstAdmin(envelopeRoles.map((r) => `GRANT ${pgIdent(r)} TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres;`).join(NL));
+      for (const [schema, owner] of preCreateSchemas) dstAdmin(`CREATE SCHEMA ${pgIdent(schema)}${owner ? ` AUTHORIZATION ${pgIdent(owner)}` : ""};`);
+      for (const item of schemaCreatePlan) {
+        if (dstAdmin(`SELECT pg_catalog.has_schema_privilege(${quoteLit(item.role)}, ${quoteLit(item.schema)}, 'CREATE');`, { tuplesOnly: true }).trim() !== "t") {
+          dstAdmin(asSchemaOwner(item.schemaOwner, `GRANT CREATE ON SCHEMA ${pgIdent(item.schema)} TO ${pgIdent(item.role)};`));
+          tempCreates.push(item);
+        }
+      }
       if (injectRestoreFailure) throw new Error("planted_restore_failure");
       must("docker", buildStreamedRestoreArgs({ container: dstContainer, database: dstDb, password: dstAdminPassword, listPath: `${stem}.list`, dumpPath: `${stem}.dump`, preloadPgTrgm: pgTrgmSchema === "public" }));
+      restoreSucceeded = true;
     } finally {
-      const revokes = [...(writerExists && !hadCreate ? [`REVOKE CREATE ON SCHEMA public FROM ${pgIdent(DEFAULT_GUARDED_WRITER_ROLE)};`] : []), ...envelopeRoles.map((r) => `REVOKE ${pgIdent(r)} FROM postgres GRANTED BY postgres;`)];
+      const revokes = [...tempCreates.filter((c) => !restoreSucceeded || !c.keepAfterRestore).map((c) => asSchemaOwner(c.schemaOwner, `REVOKE CREATE ON SCHEMA ${pgIdent(c.schema)} FROM ${pgIdent(c.role)};`)), ...envelopeRoles.map((r) => `REVOKE ${pgIdent(r)} FROM postgres GRANTED BY postgres;`)];
       if (revokes.length) dstAdmin(revokes.join(NL));
     }
 
@@ -1812,32 +1799,24 @@ async function runRestoreLeg(ctx) {
     if (!opts.preExistingTargetDb) assertAbsent(opts.dstDb, tag);
     return err;
   };
-
   expectFault({ dstDb: "w_fault_role_set", injectTargetFaultAfterRestore: () => dbExec(dstContainer, "w_fault_role_set", "postgres", dstAdminPw)("ALTER ROLE authenticated SET statement_timeout = '9s';") }, ["parity_diff_failed (fault:role-set:globals)", "9s", "8s"], "fault:role-set");
   dstAdminRoot("ALTER ROLE authenticated SET statement_timeout = '8s';");
-
   // T1 live witness: predefined pg_* role membership on a listed role must fail globals parity.
   expectFault({ dstDb: "w_fault_pg_member", injectTargetFaultAfterRestore: () => dstBootRoot("GRANT pg_read_all_data TO postgres;") }, ["parity_diff_failed (fault:pg-member:globals)", "pg_read_all_data"], "fault:pg-member");
   dstBootRoot("REVOKE pg_read_all_data FROM postgres;");
-
   const icuCreate = "CREATE DATABASE w_fault_icu OWNER postgres TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER 'icu' ICU_LOCALE 'en-US' ICU_RULES '&a < b';";
   expectFault({ dstDb: "w_fault_icu", targetCreateSqlOverride: icuCreate }, ["restore_db_property_mismatch", "daticurules"], "fault:icu-rules");
   dstBootRoot(icuCreate);
   assert(runPgDump(dstContainer, { database: "w_fault_icu", user: "ci_bootstrap", password: dstBootPw, args: ["--schema-only", "--create", "--format=plain", "--schema=public"] }).includes("&a < b"), "[fault:icu-rules] --create dump missing ICU_RULES");
   dstBootRoot("DROP DATABASE w_fault_icu WITH (FORCE);");
-
   // T9: mutate an existing row (UPDATE) so counts remain equal and only contentHash detects staleness.
   srcAdmin("UPDATE public.restore_mv_source SET label = 'mutated-post-mv' WHERE id = 2;");
   const staleMvErr = expectFault({ dstDb: "w_fault_stale_mv", skipSourceMvRefresh: true }, ["data_parity_mismatch", "public.restore_mv_witness (contentHash):", '"rowCount":"2"'], "fault:stale-mv");
   assert(!staleMvErr.message.includes("rowCount,contentHash"), `[fault:stale-mv] expected equal rowCount and contentHash-only diff, got: ${staleMvErr.message}`);
-
   expectFault({ dstDb: "w_fault_db_acl", injectTargetFaultAfterRestore: () => dbExec(dstContainer, "w_fault_db_acl", "postgres", dstAdminPw)("GRANT CREATE ON DATABASE w_fault_db_acl TO anon; REVOKE CONNECT ON DATABASE w_fault_db_acl FROM PUBLIC;") }, ["parity_diff_failed (fault:db-acl:schema)", "ON DATABASE __DB__"], "fault:db-acl");
-
   expectFault({ dstDb: "w_fault_cleanup", injectRestoreFailure: true }, ["planted_restore_failure"], "fault:cleanup");
   assert(dstAdminRoot(`SELECT pg_has_role('postgres', ${quoteLit(DEFAULT_GUARDED_WRITER_ROLE)}, 'SET'), pg_has_role('postgres', ${quoteLit(DEFAULT_GUARDED_WRITER_ROLE)}, 'USAGE');`, { tuplesOnly: true }).trim() === "f|f", "[fault:cleanup] guarded role leaked");
-
   expectFault({ dstDb: "w_fault_extra_pol", injectTargetFaultAfterRestore: () => dbExec(dstContainer, "w_fault_extra_pol", "postgres", dstAdminPw)("CREATE POLICY openlup_bypass_extra_rogue ON public.clients FOR SELECT TO anon USING (true);") }, ["parity_diff_failed (fault:extra-policy:schema)", "openlup_bypass_extra_rogue"], "fault:extra-policy");
-
   expectFault({
     dstDb: "w_fault_rls_hash",
     injectTargetFaultAfterRestore: () => {
@@ -1848,60 +1827,67 @@ async function runRestoreLeg(ctx) {
       assert(captureDataDigests(fAdmin, ["public"]).get("public.notification_recipients")?.rowCount === "0", "[fault:rls-hash] expected restricted postgres to see 0 rows without bypass");
     },
   }, ["parity_diff_failed", "openlup_bypass_postgres"], "fault:rls-hash");
-
-  // Refusal boundaries: J1 non-empty target, rogue role, pgcrypto, wrong pg_trgm owner/schema, event trigger.
+  // Refusal boundaries: J1 non-empty target, rogue role, pgcrypto, wrong pg_trgm owner/schema, event trigger, delegated DB grant.
   dstBootRoot("CREATE DATABASE w_non_empty OWNER postgres TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER 'icu' ICU_LOCALE 'en-US';");
   dbExec(dstContainer, "w_non_empty", "postgres", dstAdminPw)("CREATE TABLE public.already_here (id int);");
   expectFault({ dstDb: "w_non_empty", preExistingTargetDb: true }, ["database_not_empty", "pg_class"], "fault:non-empty");
   dstBootRoot("DROP DATABASE w_non_empty WITH (FORCE);");
-
   srcBootRoot("CREATE ROLE rogue_witness_role NOLOGIN;");
-  try {
-    assert(captureError(() => preflightSourceDatabase(srcBoot, { allowedRoles: managedRoles, selectedSchemas: BASE_SELECTED_SCHEMAS }))?.message.includes("unmanaged_role: rogue_witness_role"), "[fault:rogue-role] missing refusal");
-  } finally { srcBootRoot("DROP ROLE rogue_witness_role;"); }
-
+  try { assert(captureError(() => preflightSourceDatabase(srcBoot, { allowedRoles: managedRoles, selectedSchemas: BASE_SELECTED_SCHEMAS }))?.message.includes("unmanaged_role: rogue_witness_role"), "[fault:rogue-role] missing refusal"); }
+  finally { srcBootRoot("DROP ROLE rogue_witness_role;"); }
   for (const [dbName, setupSql, expectFrag] of [
     ["w_src_pgcrypto", "CREATE EXTENSION pgcrypto WITH SCHEMA public;", "disallowed_extension: pgcrypto"],
     ["w_src_trgm_owner", "CREATE EXTENSION pg_trgm WITH SCHEMA public;", "disallowed_extension: pg_trgm@public:ci_bootstrap"],
     ["w_src_trgm_schema", "CREATE SCHEMA bad_ext AUTHORIZATION postgres; SET ROLE postgres; CREATE EXTENSION pg_trgm WITH SCHEMA bad_ext;", "disallowed_extension: pg_trgm@bad_ext:postgres"],
     ["w_src_evt", "CREATE FUNCTION public.evt_noop() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END; $$; CREATE EVENT TRIGGER w_evt ON ddl_command_start EXECUTE FUNCTION public.evt_noop();", "event_trigger: w_evt"],
+    ["w_src_delegated_grant", "SET ROLE postgres; GRANT CONNECT ON DATABASE w_src_delegated_grant TO anon WITH GRANT OPTION; SET ROLE anon; GRANT CONNECT ON DATABASE w_src_delegated_grant TO authenticated;", "delegated_database_grant: anon->authenticated:CONNECT"],
   ]) {
     srcBootRoot(`CREATE DATABASE ${dbName} OWNER postgres TEMPLATE template0 ENCODING 'UTF8';`);
     try {
-      const fBoot = dbExec(srcContainer, dbName, "ci_bootstrap", srcBootPw);
-      fBoot(setupSql);
-      assert(captureError(() => preflightSourceDatabase(fBoot, { allowedRoles: managedRoles, selectedSchemas: BASE_SELECTED_SCHEMAS }))?.message.includes(expectFrag), `[fault:${dbName}] missing ${expectFrag}`);
+      const fBoot = dbExec(srcContainer, dbName, "ci_bootstrap", srcBootPw); fBoot(setupSql);
+      const err = captureError(() => preflightSourceDatabase(fBoot, { allowedRoles: managedRoles, selectedSchemas: BASE_SELECTED_SCHEMAS }));
+      assert(err?.message.includes(expectFrag), `[fault:${dbName}] missing ${expectFrag}, got: ${err?.message}`);
     } finally { srcBootRoot(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE);`); }
   }
 
-  // Adopter-role + T2 (pipe identifier) + T7 (list GUC + DB ACL) + T4 (pre-write ACL grantee refusal) witnesses.
-  const adopterRole = "adopter_app_owner";
+  // Adopter-role + T2 (pipe identifier) + T7 (list GUC + DB ACL) + U4 (t/x columns) + U5 (public owners) + T4 (ACL grantee refusal).
+  const adopterRole = "adopter_app_owner", adopterPubCreate = "adopter_pub_create", adopterPubNoCreate = "adopter_pub_nocreate";
+  const adopterWitnessRoles = [adopterRole, adopterPubCreate, adopterPubNoCreate];
   srcBootRoot("CREATE DATABASE w_adopter_src OWNER postgres TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER 'icu' ICU_LOCALE 'en-US';");
   try {
     dbExec(srcContainer, "w_adopter_src", "postgres", srcAdminPw)([
       `CREATE ROLE ${adopterRole} NOLOGIN NOINHERIT CONNECTION LIMIT 5; ALTER ROLE ${adopterRole} SET statement_timeout = '12s';`,
+      `CREATE ROLE ${adopterPubCreate} NOLOGIN NOINHERIT; CREATE ROLE ${adopterPubNoCreate} NOLOGIN NOINHERIT;`,
       `ALTER DATABASE w_adopter_src SET search_path TO '"$user"', 'public'; ALTER ROLE ${adopterRole} IN DATABASE w_adopter_src SET statement_timeout = '11s';`,
       `REVOKE CONNECT,TEMPORARY ON DATABASE w_adopter_src FROM PUBLIC; GRANT CONNECT ON DATABASE w_adopter_src TO ${adopterRole};`,
       "CREATE EXTENSION pg_trgm WITH SCHEMA public;", blocks["bootstrap-roles"],
-      `GRANT ${adopterRole} TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT TRUE; CREATE SCHEMA adopter_app AUTHORIZATION ${adopterRole}; SET ROLE ${adopterRole};`,
+      `GRANT ${adopterWitnessRoles.join(", ")} TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT TRUE; GRANT CREATE ON SCHEMA public TO ${adopterPubCreate}, ${adopterPubNoCreate};`,
+      `CREATE SCHEMA adopter_app AUTHORIZATION ${adopterRole}; SET ROLE ${adopterRole};`,
       `CREATE TABLE adopter_app.widgets (id integer PRIMARY KEY, name text NOT NULL); INSERT INTO adopter_app.widgets VALUES (1, 'sprocket');`,
-      `CREATE TABLE adopter_app."pipe|widget" (id integer PRIMARY KEY, note text NOT NULL); INSERT INTO adopter_app."pipe|widget" VALUES (1, 'has|pipe');`,
+      `CREATE TABLE adopter_app."pipe|widget" (id integer PRIMARY KEY, t text NOT NULL, x text NOT NULL, note text NOT NULL); INSERT INTO adopter_app."pipe|widget" VALUES (1, 'same_t', 'same_x', 'has|pipe');`,
       `GRANT USAGE ON SCHEMA adopter_app TO postgres; GRANT SELECT ON TABLE adopter_app.widgets, adopter_app."pipe|widget" TO postgres;`,
-      `RESET ROLE; REVOKE ${adopterRole} FROM postgres;`,
+      `SET ROLE ${adopterPubCreate}; CREATE TABLE public.adopter_rows (id integer PRIMARY KEY, label text NOT NULL); INSERT INTO public.adopter_rows VALUES (1, 'with-create'); GRANT SELECT ON TABLE public.adopter_rows TO postgres;`,
+      `SET ROLE ${adopterPubNoCreate}; CREATE TABLE public.adopter_nocreate_rows (id integer PRIMARY KEY, label text NOT NULL); INSERT INTO public.adopter_nocreate_rows VALUES (1, 'without-create'); GRANT SELECT ON TABLE public.adopter_nocreate_rows TO postgres;`,
+      `RESET ROLE; REVOKE CREATE ON SCHEMA public FROM ${adopterPubNoCreate}; REVOKE ${adopterWitnessRoles.join(", ")} FROM postgres;`,
     ].join(NL));
-    const adopterAllowed = buildManagedRoleSet({ adopterRoles: [...cliOpts.adopterRoles, adopterRole] });
-    restoreAndVerifyDatabase({ ...baseArgs, srcDb: "w_adopter_src", dstDb: "w_adopter_dst", allowedRoles: adopterAllowed, adopterRoles: [...cliOpts.adopterRoles, adopterRole], extraSchemas: ["adopter_app"], label: "witness:adopter-role" });
-    dstBootRoot(`DROP DATABASE IF EXISTS w_adopter_dst WITH (FORCE); DROP ROLE IF EXISTS ${adopterRole};`);
+    const srcAdopterBoot = dbExec(srcContainer, "w_adopter_src", "ci_bootstrap", srcBootPw);
+    const hBefore = captureDataDigests(srcAdopterBoot, ["adopter_app"]).get('adopter_app."pipe|widget"')?.contentHash;
+    srcAdopterBoot(`UPDATE adopter_app."pipe|widget" SET note = 'changed|pipe' WHERE id = 1;`);
+    assert(captureDataDigests(srcAdopterBoot, ["adopter_app"]).get('adopter_app."pipe|widget"')?.contentHash !== hBefore, "[witness:u4] ROW(x.*) digest must include non-t/x columns");
+    const adopterAllowed = buildManagedRoleSet({ adopterRoles: [...cliOpts.adopterRoles, ...adopterWitnessRoles] });
+    restoreAndVerifyDatabase({ ...baseArgs, srcDb: "w_adopter_src", dstDb: "w_adopter_dst", allowedRoles: adopterAllowed, adopterRoles: [...cliOpts.adopterRoles, ...adopterWitnessRoles], extraSchemas: ["adopter_app"], label: "witness:adopter-role" });
+    assert(dbExec(dstContainer, "w_adopter_dst", "postgres", dstAdminPw)(`SELECT has_schema_privilege(${quoteLit(adopterPubCreate)}, 'public', 'CREATE'), has_schema_privilege(${quoteLit(adopterPubNoCreate)}, 'public', 'CREATE');`, { tuplesOnly: true }).trim() === "t|f", "[witness:u5] unexpected public CREATE grants after restore");
+    dstBootRoot(`DROP DATABASE IF EXISTS w_adopter_dst WITH (FORCE); DROP ROLE IF EXISTS ${adopterWitnessRoles.join(", ")};`);
 
     // T4 live witness: unlisted ACL grantee (ci_bootstrap owns no objects so preflight passes) refused BEFORE any target write.
     dbExec(srcContainer, "w_adopter_src", "ci_bootstrap", srcBootPw)("GRANT SELECT ON TABLE adopter_app.widgets TO ci_bootstrap;");
     dstBootRoot("CREATE DATABASE w_t4_untouched OWNER postgres TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER 'icu' ICU_LOCALE 'en-US';");
     try {
-      expectFault({ srcDb: "w_adopter_src", dstDb: "w_t4_untouched", preExistingTargetDb: true, allowedRoles: adopterAllowed, adopterRoles: [...cliOpts.adopterRoles, adopterRole], extraSchemas: ["adopter_app"] }, ["restore_archive_unlisted_roles", "ci_bootstrap"], "fault:t4-acl-grantee");
+      expectFault({ srcDb: "w_adopter_src", dstDb: "w_t4_untouched", preExistingTargetDb: true, allowedRoles: adopterAllowed, adopterRoles: [...cliOpts.adopterRoles, ...adopterWitnessRoles], extraSchemas: ["adopter_app"] }, ["restore_archive_unlisted_roles", "ci_bootstrap"], "fault:t4-acl-grantee");
       assert(dbExec(dstContainer, "w_t4_untouched", "postgres", dstAdminPw)(EMPTY_DATABASE_CHECK_SQL, { tuplesOnly: true }).trim() === "", "[fault:t4-acl-grantee] target DB was modified before refusal");
       assert(dstBootRoot(`SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ${quoteLit(adopterRole)});`, { tuplesOnly: true }).trim() === "f", "[fault:t4-acl-grantee] target cluster role created before refusal");
     } finally { dstBootRoot("DROP DATABASE IF EXISTS w_t4_untouched WITH (FORCE);"); }
-  } finally { srcBootRoot(`DROP DATABASE IF EXISTS w_adopter_src WITH (FORCE); DROP ROLE IF EXISTS ${adopterRole};`); }
+  } finally { srcBootRoot(`DROP DATABASE IF EXISTS w_adopter_src WITH (FORCE); DROP ROLE IF EXISTS ${adopterWitnessRoles.join(", ")};`); }
   console.log(`[restore] All planted-fault, refusal, and adopter-role witnesses passed (${elapsed()})`);
 }
 

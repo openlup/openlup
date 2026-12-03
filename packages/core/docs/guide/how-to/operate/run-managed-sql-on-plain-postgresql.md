@@ -471,7 +471,7 @@ and dump-diff parity.
 - `ADOPTER_ROLES`: optional comma-separated adopter roles beyond the OpenLup managed set (`postgres`, `anon`, `authenticated`, `service_role`, `authenticator`, `supabase_auth_admin`, `openlup_mcp_reader`, `openlup_channel_purchase_writer`). An adopter whose migration names the guarded non-login writer role differently substitutes that role name in place of `openlup_channel_purchase_writer` in the commands below.
 - `SELECTION_FLAGS`: `--schema=public --schema=private --schema=auth --schema=supabase_migrations --schema=openlup_admin --extension=pg_trgm` (append `--schema=extensions` only when `pg_trgm` resides in `extensions`, plus `--schema=<schema>` for adopter-owned schemas). Used identically for transport and schema-only parity dumps.
 
-Stop before writing to the target if any refusal holds: PG major version on source or target is not `17`; source has any non-`pg_*` role outside the managed set plus `ADOPTER_ROLES` (excluding an unreferenced bootstrap superuser), any unlisted owner or ACL/`DEFAULT ACL` grantee referenced anywhere in `source.dump` (including entries the restore list drops), any extension outside `{plpgsql, pg_trgm}`, `pg_trgm` outside `public`/`extensions` or not owned by `postgres`, or any event trigger; target is non-empty (any row with `oid >= 16384` in the user object catalogues); target `postgres` holds `SUPERUSER`, `REPLICATION`, or `BYPASSRLS`; or target `pg_database` creation properties (`encoding`, `datlocprovider`, `datcollate`, `datctype`, `datlocale`, `daticurules`, `datcollversion`) differ from source. When a managed provider forbids SQL `CREATE DATABASE ... TEMPLATE template0`, a property mismatch remains a hard refusal: recreate the target database through the provider's console or API before retrying. A refusal that occurs before the first target write leaves the target untouched and does not require discarding it.
+Stop before writing to the target if any refusal holds: PG major version on source or target is not `17`; source has any non-`pg_*` role outside the managed set plus `ADOPTER_ROLES` (excluding an unreferenced bootstrap superuser), any unlisted owner or ACL/`DEFAULT ACL` grantee referenced anywhere in `source.dump` (including entries the restore list drops), any delegated database ACL entry whose grantor is not the database owner, any extension outside `{plpgsql, pg_trgm}`, `pg_trgm` outside `public`/`extensions` or not owned by `postgres`, or any event trigger; target is non-empty (any row with `oid >= 16384` in the user object catalogues); target `postgres` holds `SUPERUSER`, `REPLICATION`, or `BYPASSRLS`; or target `pg_database` creation properties (`encoding`, `datlocprovider`, `datcollate`, `datctype`, `datlocale`, `daticurules`, `datcollversion`) differ from source. When a managed provider forbids SQL `CREATE DATABASE ... TEMPLATE template0`, a property mismatch remains a hard refusal: recreate the target database through the provider's console or API before retrying. A refusal that occurs before the first target write leaves the target untouched and does not require discarding it.
 
 ### Capture, restore, and verify
 
@@ -491,7 +491,7 @@ pg_dumpall --globals-only --no-role-passwords -d "$SOURCE_URL" > source.globals.
 ```sql
 GRANT openlup_channel_purchase_writer TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres;
 -- Repeat WITH ADMIN FALSE, SET TRUE, INHERIT TRUE for each object-owning role in ADOPTER_ROLES.
--- Grant CREATE on public only if openlup_channel_purchase_writer does not already hold it:
+-- Grant temporary CREATE on each non-owned schema where a listed role owns an archived object and lacks CREATE on target:
 GRANT CREATE ON SCHEMA public TO openlup_channel_purchase_writer;
 ```
 
@@ -505,12 +505,12 @@ set -euo pipefail
 } | psql -v ON_ERROR_STOP=1 -X "$TARGET_ADMIN_URL"
 ```
 
-   In `finally`, unconditionally revoke temporary privileges even on failure:
+   In `finally`, unconditionally revoke every temporary membership and every temporary `CREATE` grant that the archive's own schema ACL does not grant (even on failure):
 
 ```sql
 REVOKE CREATE ON SCHEMA public FROM openlup_channel_purchase_writer;
 REVOKE openlup_channel_purchase_writer FROM postgres GRANTED BY postgres;
--- Revoke every temporary ADOPTER_ROLES membership granted above.
+-- Revoke every temporary ADOPTER_ROLES membership and non-archived CREATE grant above.
 ```
 
 4. **Post-restore setup.** Because the source already carries `auth-host-grants`, `pg_restore` restores those privileges directly without re-running `auth-host-grants`. As `postgres`, install `bypass-policies` if `openlup_admin` was absent on source, populate `openlup_admin.bypass_role` with `service_role` and `postgres`, run `SELECT openlup_admin.apply_bypass_policies(true);`, execute `NOTIFY pgrst, 'reload schema';`, and assert the role-safety block in `supabase/migrations/20261030122000_channel_purchased_source.sql` (lines 18–31) passes. On a target where the administrator can grant `BYPASSRLS`, the operator may grant it to `service_role` and `postgres` instead, and then the bypass-policy allowlist entries are absent.
