@@ -14114,6 +14114,54 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/packages/cold-consumer/account-support.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/adapters-postgres.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/catalog.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/commerce.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/communications.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/compiler.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/fulfillment.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/harness.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/heavy-managed.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/marketing-bindings.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/operations-lifecycle.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/payments-subscriptions.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/packages/consumer-evidence.mjs",
       "class": "public-output"
     },
