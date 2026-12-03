@@ -1,8 +1,8 @@
 # Verify the starter
 
 Status: current starter verification recipe for stable 1.x. Run from the independent application
-root with its exact selected artifacts, Node 24, npm 11.19.0 and Docker with
-Compose. Install the selected package set using the application's README first;
+root with its exact selected artifacts, Node 24 and npm 11.19.0. The full recipe
+uses Docker with Compose. Install the selected package set using the application's README first;
 for a candidate import, `./lifecycle candidate` must finish before `npm ci`.
 
 ```sh
@@ -73,8 +73,8 @@ HTML file you serve in fixture mode. The `application.status` action reports
 `dataMode` as `fixture`, `preview` or `database`. The ordinary preview's
 offer estimate leaves the authoritative `offer.validate` binding unbound.
 
-Fixture mode refuses `--database-url`, `--database-url-file`, `--quote-acceptance-key-file` and
-`--catalogue-publication-password-file` with
+Fixture mode refuses `--database-url`, `--database-url-file`,
+`--quote-acceptance-key-file` and `--catalogue-publication-password-file` with
 `starter_fixture_credentials_forbidden`. Add any future credential option to
 that refusal. The host listens on loopback by default. To deliberately expose
 it, pass `--listen 0.0.0.0 --allow-fixture-non-loopback`. Without the second
@@ -84,15 +84,16 @@ controls appropriate to the preview if you expose it.
 Pass `--public-origin https://preview.example.test` to admit that origin in
 place of the configured origin or loopback defaults. In fixture mode, repeat
 the option once per preview origin. Each origin keeps its own session. The
-host uses `Host` for admission and ignores forwarded headers. A database target
-refuses the option with `starter_host_origin_options_database_forbidden` and
-uses the store's configured origin.
+host uses `Host` for admission and ignores forwarded headers. A database host
+uses the store's configured origin. Targets supplied through `--database-url`,
+`--database-url-file` or a mounted runtime credential refuse preview origin
+and framing options with `starter_host_origin_options_database_forbidden`.
 
 For an embedded fixture preview, pass `--fixture-frame-ancestor
 https://editor.example.test`. Every admitted preview origin must use HTTPS.
 The host sets a secure, partitioned session cookie and uses that one ancestor
 in `frame-ancestors`. Without the option, fixture and database hosts forbid
-framing. A database target also refuses the framing option at startup.
+framing.
 
 Unknown names return `starter_fixture_state_unknown` or
 `starter_fixture_scenario_unknown`. The card retry state refuses with
@@ -128,18 +129,48 @@ configuration that `owned/storefront-proof.json` names. It then runs
 `browser/storefront-runner.spec.ts` and any specs under `owned/browser/`.
 Without the file, the proof uses the shipped values.
 
-The full proof also compares fixture and PostgreSQL quote amounts for each
-line in the one-time and subscription selection entries. Both tiers quote the
-same cart before buyer-specific promotions. A mismatch names the purchase
-mode and SKU. Tax-exclusive configurations report `needs_provider` for these
-two comparisons because fixture startup requires inclusive pricing.
+The full proof compares fixture and PostgreSQL line amounts, delivery amounts,
+and totals with currency for the one-time and subscription selection entries.
+Both hosts quote the same cart before buyer-specific promotions. A mismatch
+names the purchase mode and the affected SKU or field. The runner skips both
+comparisons with a `needs_provider` reason for tax-exclusive configurations
+because fixture startup requires inclusive pricing.
+
+Fixture previews omit buyer-specific promotions. For example, when a buyer
+enters an email and qualifies for a first-subscription discount, the fixture
+subscription total can be higher than the database-backed store's total for
+that buyer.
+
+To run the proof without Docker, provision a fresh PostgreSQL 16 cluster
+dedicated to this proof, with an empty database owned by the bootstrap login.
+Use the PostgreSQL version pinned in the starter's Compose file.
+Use a URL for that login with the database explicitly named. The proof uses
+the qualified installation, which creates cluster-wide roles. Give the
+proof exclusive use of the cluster and discard the cluster after the run.
+
+```sh
+./lifecycle mark-disposable --database-url "$PROOF_DATABASE_URL"
+./lifecycle proof postgres --database-url "$PROOF_DATABASE_URL" --static-root dist
+```
+
+`mark-disposable` writes the starter demonstration marker only to an empty
+database. The proof reads that marker as its first SQL statement and refuses
+an absent or different marker. It also checks that the marked database is
+still empty before installing. The provisioner owns cleanup, including after
+a failed or interrupted installation.
+
+`--static-root` is optional with either database setup. Point it at a built
+client directory with `index.html` and regular assets. The host serves that
+directory, the verdict digests its files, and the build phase reports zero.
+With the option omitted, the proof builds its client locally.
 
 The runner spec runs every scenario of the installed catalogue at every width
 of the proof file, each with its control run. It writes one verdict per run to
 `.context/storefront-verdicts/`. The command reads only the verdicts named in
-its own run manifest. It prints the time of each phase, one summary line and one
-line per finding, then exits 0 only when every verdict is as expected. A
-`not_run` is missing evidence, never a pass. On the pristine starter:
+its own run manifest. It prints the build, install, migrate, seed and run times
+in milliseconds, the proof and sell-status summaries, and one line per finding.
+It exits 0 only when every verdict is as expected. `not_run` counts as missing
+evidence. On the pristine starter:
 
 | Scenario | Result |
 | --- | --- |
@@ -156,6 +187,18 @@ runner tests, not the specs under `owned/browser/`. A proof file the kit refuses
 unknown scenario or an unknown option exits 2 with four parts before any Docker call. In
 `./lifecycle browser` the proof is its own browser group, which reads the proof
 file only when it runs; a refused file stops that group alone.
+
+## Readiness report
+
+`./lifecycle verify --json` reads the installed packages, the served files in
+`dist/`, and the newest parseable workspace verdict for each scenario, tier,
+configuration, channel and width. Its default input describes the database-less
+composition. Pass `--app` to report a different composition. The report
+requires verdicts at 320 and 1280 pixels across the declared configurations.
+The PostgreSQL proof command exercises only the configuration and widths in the
+owned proof file, so a single green proof run can leave required coverage open.
+The sell-status line also appears in the proof summary and the installed
+upgrade proof.
 
 ## Occupied file upgrade proof
 

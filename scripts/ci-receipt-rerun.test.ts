@@ -8,7 +8,7 @@ import { RECEIPT_MARKER_PREFIX, RERUN_JOB, WORKFLOW_PATH, WRITE_PERMISSIONS, has
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const head = "a".repeat(40);
 const previous = "b".repeat(40);
-const NAMES = ["dco", "typecheck", "install-pack", "install-packages", ...["0", "9", "1", "2", "3,5", "4", "6", "7", "8"].map((groups) => `install-browser (${groups})`),
+const NAMES = ["dco", "typecheck", "install-pack", "install-packages", ...["0", "10", "1", "2", "3,5", "4", "6", "7", "8", "9"].map((groups) => `install-browser (${groups})`),
   "install-proof", ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((shard) => `test-full-shard (${shard}/10)`),
   "test", "self-check", "gitleaks", "pgtap", "native-review"];
 const source = { branch: "feature", repositoryId: 77 };
@@ -254,7 +254,7 @@ describe("receipt rerun flow", () => {
     ["an incomplete run listing", (f: Fixture) => { f.listing.total_count = 101; }],
     ["only a run of another branch", (f: Fixture) => { f.listing.workflow_runs = [run({ head_branch: "other" })]; }],
     ["only a run of another repository", (f: Fixture) => { f.listing.workflow_runs = [run({ head_repository: { id: 78 } })]; }],
-    ["an incomplete job listing", (f: Fixture) => { f.jobsResult.total_count = 30; }],
+    ["an incomplete job listing", (f: Fixture) => { f.jobsResult.total_count = f.jobsResult.jobs.length + 1; }],
     ["another failed job", (f: Fixture) => { f.jobsResult.jobs[0].conclusion = "failure"; }],
     ["a rerun started meanwhile", (f: Fixture) => { f.latest.run_attempt = 2; }],
     ["a run now in progress", (f: Fixture) => { f.latest.status = "in_progress"; }],

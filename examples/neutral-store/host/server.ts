@@ -327,8 +327,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const publicationPassword = publicationPasswordFile
       ? (await readFile(publicationPasswordFile, 'utf8').catch(() => { throw new Error('starter_catalogue_publication_password_missing'); })).trim()
       : undefined;
-    const connectionString = runtimeConnectionString(options.databaseUrlFile === undefined
-      ? options.databaseUrl : await readDatabaseUrl(options.databaseUrlFile));
+    const connectionString = options.databaseUrlFile === undefined
+      ? runtimeConnectionString(options.databaseUrl) : await readDatabaseUrl(options.databaseUrlFile);
     if (connectionString) bindings = await (await import('./native-composition.ts')).composeNativeBindings(connectionString, originPolicy, config,
       options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined, publicationPassword, { readinessJobs: true });
     mode = { dataMode: connectionString ? 'database' : 'preview' };

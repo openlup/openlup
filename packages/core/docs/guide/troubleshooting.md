@@ -43,9 +43,15 @@ Find the refusal code below, read its cause and repair, then consult the [refusa
 
 The starter's storefront proof and the proof-file parser print these codes. [Resume a checkout in the browser](how-to/build/resume-checkout-in-the-browser.md#refusals) explains the proof file and the command they refer to.
 
-| Code | Cause | Repair |
+| Code | Cause | Fix |
 | --- | --- | --- |
-| `starter_argument_unknown` | `proof postgres` received arguments other than an optional `--scenario <id>`. | Use `./lifecycle proof postgres [--scenario <id>]`. |
+| `starter_argument_unknown` | A supplied option is unknown, repeated or missing its value. | Use the options shown by the refusal. |
+| `starter_proof_database_url_invalid` | The database URL is absent or invalid. | Specify a PostgreSQL login and database in the URL itself and omit startup options. |
+| `starter_proof_database_marker_required` | The supplied database lacks the starter demonstration marker. | Mark an empty database in a fresh disposable cluster with `./lifecycle mark-disposable`. |
+| `starter_proof_database_marker_unreadable` | The proof could not read the marker. | Check the disposable database connection and login. |
+| `starter_proof_database_occupied` | A marking or proof target already contains user relations. | Provision a fresh disposable cluster with an empty database. |
+| `starter_proof_database_mark_failed` | The marking command could not read or comment on the database. | Check the connection and use the database owner login. |
+| `starter_proof_database_failed` | Installation or startup on the supplied cluster failed. | Check the phase and the cluster's PostgreSQL version, ownership and freshness. |
 | `starter_storefront_scenario_unknown` | `--scenario` names an id the installed scenario catalogue does not have. | Name one of the ids it lists, or leave `--scenario` out. |
 | `starter_storefront_proof_file_unreadable` | The proof file exists but cannot be read as a file. | Make it a readable regular file, or remove it to prove the shipped values. |
 | `storefront_proof_file_invalid` | The proof file is not a JSON object, or does not match format version 1 at the path it names. | Write it as format version 1 and correct that path. |
@@ -54,7 +60,7 @@ The starter's storefront proof and the proof-file parser print these codes. [Res
 | `starter_storefront_proof_configuration_count` | The proof file lists more or fewer than one configuration. | List exactly one configuration id. |
 | `starter_storefront_proof_configuration_unknown` | The configuration it names is not one of the store's configurations. | Name one of the ids it lists. |
 | `starter_storefront_runner_unisolated` | The installed page handle cannot clear the browser's state between the clean and the control buyer. | Install an `@openlup/platform` release whose `createPageHandle` provides `clearClientState`. |
-| `starter_storefront_build_identity_unavailable` | A package is not installed, or the client build is missing. | Run `npm ci`, or `npm run build`, in the application. |
+| `starter_storefront_build_identity_unavailable` | A package or build is missing, or the supplied static root is invalid. | Install the packages, build the client, or pass a readable built client directory. |
 | `starter_storefront_outcome_undeclared` | The runner asked for an outcome the sandbox driver does not declare. | Run the scenario with a driver that declares that outcome. |
 | `starter_storefront_outcome_control_missing` | No enabled sandbox simulate button for the outcome appeared, or it could not be clicked. | Show one enabled sandbox simulate button with the outcome's marker value while the payment is awaited. |
 | `starter_storefront_outcome_control_ambiguous` | Several elements carry the outcome's marker value. | Render one sandbox simulate group at a time. |

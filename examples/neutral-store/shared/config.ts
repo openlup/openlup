@@ -378,8 +378,9 @@ function fixtureArgumentError(...args: Parameters<typeof fixtureRefusal>): never
 /** Host arguments; the owned registry supplies the absent configuration. */
 export function parseHostArguments(args: readonly string[], allowHostOnlyOptions = true, mountedDatabaseTarget = false): {
   configuration: string | undefined; port: number; listen: '127.0.0.1' | '0.0.0.0'; databaseUrl?: string; quoteAcceptanceKeyFile?: string;
+  databaseUrlFile?: string; staticRoot?: string;
   cataloguePublicationPasswordFile?: string; dataMode?: 'fixture'; fixtureDefaultState?: string;
-  publicOrigins?: string[]; fixtureFrameAncestor?: string; staticRoot?: string; databaseUrlFile?: string;
+  publicOrigins?: string[]; fixtureFrameAncestor?: string;
 } {
   let configuration: string | undefined;
   let databaseUrl: string | undefined;

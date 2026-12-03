@@ -23,7 +23,7 @@ openlup recipe list|show|add|scaffold|verify [--help] [--json] (experimental)
 
 Upgrade snapshots use the existing AppVersionSnapshot contract. All unlisted paths are application-owned; upstream-unchanged files preserve local edits. Apply requires an exclusive maintenance window. Rerun identical inputs to resume. No SQL, package installation or hooks run.
 Upgrade impact, doctor and agents sync delegate directly to the installed @openlup/core openlup-context tool offline.
-Verify loads no app implicitly. --app explicitly trusts and imports application code exporting createVerificationInput(); that module must only assemble observations and read-only probes, must not write stdout, and must close its own resources before returning/report completion. The CLI does not sandbox that module. Only the supplied schema observer is invoked by diagnosis; routes and jobs never run.
+Verify loads no app implicitly. --app explicitly trusts and imports application code exporting createVerificationInput(); that module must only assemble observations and read-only probes, must not write stdout, and must close its own resources before returning/report completion. The CLI does not sandbox that module. Only the supplied schema observer is invoked by diagnosis; routes and jobs never run. Supplied storefront verdicts are read, never produced.
 Catalogue check reads inert JSON. Catalogue project imports an explicitly trusted module exporting catalogueConformance with the operator’s process permissions and checks an external scratch subject. PASS grants no install, migration, publication or activation authority.
 Settings reads the catalogue offline by default. Connected show and preview use --database-url and explicit --app bindings where needed. Preview takes --value <json> or --value - for stdin. Settings JSON uses schemaVersion=1. A completed preview with an invalid policy exits 0, refusals exit 1, invalid syntax/input exits 64, and unavailable operations exit 74. For settings check, a missing app module or factory export exits 74, while a module that throws during loading or binding exits 1 with the cause.
 Recipe commands discover, inspect, scaffold, install into owned/adapters/<domain>/<provider>, and offline-verify (manifest parity, recipe-contract isolation, platform SemVer range, and Stages 1-3 Vitest suites) provider recipes. Passing offline Stages 1-3 never claims Stage 4 live account readiness.
@@ -42,6 +42,17 @@ for the observed ordinal and recovery procedure.
 observations can include the fixed starter `OPENLUP_E_STARTER_STORE_CONFIG_REQUIRED`
 diagnostic in the finding's cause. Pass the selected `StoreConfig` as argument
 three of `composeNativeBindings` and the optional keyring as argument four.
+
+Supplying the experimental `ReadinessInput.storefront` field adds a `storefront`
+section to the same JSON format. Its `flows` list names the installed support,
+host bindings and runner evidence for each flow. Missing host bindings point
+to the composition file. Proof requires every configured profile and every
+channel and width the flow descriptor requires. Workspace verdicts carry the
+runner's stated source and are labeled as claims. Their freshness covers the
+installed package set, served client and proof-file digest. The section also
+reports selling capabilities and the controls recorded on the current build.
+The existing application readiness state and exit code still describe the
+application composition.
 
 ## `openlup-context`
 

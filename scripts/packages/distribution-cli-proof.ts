@@ -320,11 +320,27 @@ export function reconcileSubscriptionOfferCustomization(app: string, predecessor
 }
 
 export const starterLifecycle = "lifecycle.mjs";
+
+export function proveStarterDisposableProofOptions(app: string) {
+  for (const command of [["mark-disposable"], ["proof", "postgres", "--static-root", "dist"]]) {
+    const result = spawnSync(process.execPath, [starterLifecycle, ...command, "--database-url", "invalid"],
+      { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 30_000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /^starter_proof_database_url_invalid\nPath: --database-url\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+\n$/u);
+  }
+  const host = spawnSync(process.execPath, ["host/server.ts", "--static-root", "package.json"],
+    { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 30_000 });
+  assert.ifError(host.error);
+  assert.equal(host.status, 1, host.stderr);
+  assert.match(host.stderr, /Error: starter_static_root_invalid\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u);
+}
 const starterCompose = "compose.yaml";
 
 export function proveStarterFixtureRefusals(app: string) {
   for (const [args, code] of [
     [["--database-url", "postgresql://starter_runtime@database/neutral_store"], "starter_fixture_credentials_forbidden"],
+    [["--database-url-file", "unused"], "starter_fixture_credentials_forbidden"],
     [["--listen", "0.0.0.0"], "starter_fixture_non_loopback_forbidden"],
     [["--fixture-default-state", "unknown"], "starter_fixture_state_unknown"],
   ] as const) {
@@ -1006,10 +1022,25 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   rmSync(workspace, { recursive: true, force: true });
   return () => phase("installed-application-and-owned-bytes", () => {
     assertCompleteStarter(app, to); checkUpgradeFiles();
+    if (Object.hasOwn(to.files, "verification-input.ts")) phase("installed-storefront-readiness", () => {
+      const result = spawnSync(process.execPath, [starterLifecycle, "verify", "--json"],
+        { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 30_000 });
+      assert.ifError(result.error);
+      assert.equal(result.status, 2, result.stderr || result.stdout);
+      const verification = JSON.parse(result.stdout);
+      assert.equal(verification.formatVersion, 1);
+      assert.equal(verification.storefront.flows[0].id, "purchase_continuation");
+      assert.equal(verification.storefront.flows[0].bound.state, "unmet");
+      const summary = verification.storefront.sellStatus.summary;
+      assert.match(summary, /^Sell status: [^\n]+$/u);
+      process.stdout.write(summary + "\n");
+    });
     if (Object.hasOwn(to.files, "host/server.ts") && Object.hasOwn(to.files, starterLifecycle)
       && to.files["shared/config.ts"]?.includes("const fetchBlockedPorts"))
       proveStarterPortRefusals(app);
     if (Object.hasOwn(to.files, "host/fixture-mode.ts")) proveStarterFixtureRefusals(app);
+    if (to.files[starterLifecycle]?.includes("function markDisposable("))
+      phase("starter-disposable-proof-options", () => proveStarterDisposableProofOptions(app));
     if (catalogue130) phase("starter-1.3.0-installer-admission", () => {
       // Target packages are installed here. The role refusal witnesses a completed catalogue admission.
       assertStarterCatalogueAdmission(app, "starter_seed_runtime_role_forbidden", 3, catalogueUpgrade);
@@ -1849,6 +1880,14 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
     site("cutover_project_record_match", "cutover_project_record_match", () => assert.equal(projectRecord, project + "\n"));
     mark("occupied_same_volume_file_upgrade", "occupied same-volume file upgrade");
     mark("verbatim_documented_cutover", "verbatim documented cutover from a fresh shell preserves the custom project, coffee configuration and listener port");
+    if (site("upgrade_verification_input", "upgrade_verification_input_lookup_failed", () => existsSync(join(to, "verification-input.ts")))) {
+      const diagnosis = site("upgrade_storefront_verification", "upgrade_storefront_verification_failed",
+        () => run(to, process.execPath, [starterLifecycle, "verify", "--json"], undefined, env, 2), { exit: true });
+      const summary = site("upgrade_sell_status_decode", "upgrade_sell_status_decode_failed",
+        () => JSON.parse(diagnosis.stdout).storefront?.sellStatus?.summary);
+      site("upgrade_sell_status_shape", "upgrade_sell_status_missing", () => assert(typeof summary === "string" && /^Sell status: [^\n]+$/u.test(summary)));
+      site("upgrade_sell_status_write", "upgrade_sell_status_write_failed", () => process.stdout.write(summary + "\n"));
+    }
     const committedVerifier = verifier("cutover");
     site("startup_replay", "startup_replay", () => up(), { exit: true });
     const replayCredential = site("replay_credential_read", "replay_credential_read", () => readFileSync(source, "utf8").trim());

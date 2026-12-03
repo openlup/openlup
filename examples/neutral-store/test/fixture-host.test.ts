@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
@@ -11,16 +12,17 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/platform/pricing';
 import { storefrontFixtureStates, storefrontScenarios } from '@openlup/platform/storefront/testing';
-import { createFixtureHost } from '../host/fixture-mode.ts';
+import { createFixtureHost, readFixtureProof } from '../host/fixture-mode.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
-import { configurations } from '../owned/store.config.ts';
+import { selectConfiguration } from '../owned/store.config.ts';
 import { parseHostArguments } from '../shared/config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { checkoutCompletionUrl } from '../shared/routes.ts';
-import proof from '../owned/storefront-proof.json' with { type: 'json' };
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const config = configurations[proof.configurations[0]!]!;
+const proof = existsSync(new URL('../owned/storefront-proof.json', import.meta.url)) ? await readFixtureProof() : undefined;
+const config = selectConfiguration(proof?.configurations[0]);
+const requiresProof = { skip: !proof && 'Fixture journeys require the owned proof file.' };
 const subject = 'buyer@example.test';
 const ledger = { orders: 0, payableOrders: 0, holds: 0, attempts: 0, captures: 0 };
 const fixtureArgs = ['--data-mode', 'fixture'];
@@ -38,7 +40,8 @@ async function start(t: { after(fn: () => Promise<void>): void }, args: string[]
       static now() { return ${date}; }
     };
   `)];
-  const child = spawn(process.execPath, [...clock, 'host/server.ts', '--port', String(address.port), ...args], { cwd: root });
+  const child = spawn(process.execPath,
+    [...clock, 'host/server.ts', '--configuration', config.id, '--port', String(address.port), ...args], { cwd: root });
   const closed = once(child, 'close');
   t.after(async () => { child.kill(); await closed; });
   let stderr = '';
@@ -84,13 +87,15 @@ async function start(t: { after(fn: () => Promise<void>): void }, args: string[]
 }
 
 function purchase(mode: 'one_time' | 'subscription' = 'one_time') {
-  const parsed = parseSelectionEntry(config, new URL(proof.routes.selectionEntry[mode], 'https://example.test').searchParams);
+  const entry = proof?.routes?.selectionEntry?.[mode];
+  assert.ok(entry, `The proof file needs a selection entry for ${mode}.`);
+  const parsed = parseSelectionEntry(config, new URL(entry, 'https://example.test').searchParams);
   assert.equal(parsed.kind, 'read');
   if (parsed.kind !== 'read') throw new Error('test selection is invalid');
   return { cart: parsed.candidate, email: subject, termsAccepted: true, termsRevision: config.legal.revision };
 }
 
-test('fixture addresses select isolated scripts and reopen clears the old session', async t => {
+test('fixture addresses select isolated scripts and reopen clears the old session', requiresProof, async t => {
   const args = [...fixtureArgs, '--fixture-default-state', 'checkout.declined'];
   const host = await start(t, args, Date.UTC(2020, 0, 1));
   const first = await host.open('/');
@@ -126,13 +131,13 @@ test('fixture addresses select isolated scripts and reopen clears the old sessio
   assert.equal(missingRoute.headers.get('x-frame-options'), 'DENY');
 });
 
-test('every runner scenario uses starter actions and reports a subject ledger', async t => {
+test('every runner scenario uses starter actions and reports a subject ledger', requiresProof, async t => {
   const host = await start(t, fixtureArgs);
   for (const scenario of storefrontScenarios) {
     const { cookie, target } = await host.open(`/api/fixtures/scenario/${scenario.id}`);
     const mode = scenario.purchaseMode === 'one_time' ? 'one_time' : scenario.purchaseMode === 'subscription' ? 'subscription' : undefined;
     assert.ok(mode, scenario.id);
-    assert.equal(target.pathname + target.search, proof.routes.selectionEntry[mode]);
+    assert.equal(target.pathname + target.search, proof?.routes?.selectionEntry?.[mode]);
     const input = purchase(mode);
     const key = randomUUID();
     const { value: order } = await host.action('checkout.create', input, cookie, key);
@@ -170,7 +175,7 @@ test('every runner scenario uses starter actions and reports a subject ledger', 
   }
 });
 
-test('selection refusals are named and ordinary preview leaves the native quote unbound', async t => {
+test('selection refusals are named and ordinary preview leaves the native quote unbound', requiresProof, async t => {
   const host = await start(t, fixtureArgs);
   for (const [path, status, code] of [
     ['state/unknown', 404, 'starter_fixture_state_unknown'],
@@ -195,7 +200,7 @@ test('selection refusals are named and ordinary preview leaves the native quote 
   assert.equal(response.headers.has('x-openlup-data-mode'), false);
 });
 
-test('fixture host serves a supplied build with a banner and confines asset paths to it', async t => {
+test('fixture host serves a supplied build with a banner and confines asset paths to it', requiresProof, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'openlup-client-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const build = join(directory, 'client');
@@ -232,7 +237,7 @@ test('fixture host serves a supplied build with a banner and confines asset path
   }
 });
 
-test('fixture host refuses HTML without an explicit body and ordinary preview serves it unchanged', async t => {
+test('fixture host refuses HTML without an explicit body and ordinary preview serves it unchanged', requiresProof, async t => {
   const build = await mkdtemp(join(tmpdir(), 'openlup-body-'));
   t.after(() => rm(build, { recursive: true, force: true }));
   const html = '<!doctype html><html><head><!-- <body> --><title>Standalone <body> page</title>'
@@ -292,7 +297,7 @@ test('supplied static roots require a client entry and keep credential files pri
     '--database-url-file', linkedUrl]), /starter_database_url_options_conflict/u);
 });
 
-test('fixture returns Quote V2 money for both modes with and without a session', async t => {
+test('fixture returns Quote V2 money for both modes with and without a session', requiresProof, async t => {
   const host = await start(t, fixtureArgs);
   const { cookie } = await host.open('/');
   for (const mode of ['one_time', 'subscription'] as const) {
@@ -323,7 +328,7 @@ test('fixture returns Quote V2 money for both modes with and without a session',
   }
 });
 
-test('fixture price review updates both the Quote V2 estimate and the accepted total', async t => {
+test('fixture price review updates both the Quote V2 estimate and the accepted total', requiresProof, async t => {
   const host = await start(t, fixtureArgs);
   const { cookie } = await host.open('/api/fixtures/state/checkout.price_changed');
   const input = purchase();
@@ -339,7 +344,7 @@ test('fixture price review updates both the Quote V2 estimate and the accepted t
   assert.equal((await submit(after.expectedTotal)).ok, true);
 });
 
-test('CLI origins admit their own requests and keep sessions on different ports separate', async t => {
+test('CLI origins admit their own requests and keep sessions on different ports separate', requiresProof, async t => {
   const first = 'https://preview.example.test';
   const second = `${first}:8443`;
   const host = await start(t, [...fixtureArgs, '--public-origin', `${first}:443/`, '--public-origin', second]);
@@ -367,7 +372,7 @@ test('CLI origins admit their own requests and keep sessions on different ports 
   assert.equal((await action.json()).code, 'starter_same_origin_required');
 });
 
-test('framed fixture permits one ancestor and issues a partitioned session cookie', async t => {
+test('framed fixture permits one ancestor and issues a partitioned session cookie', requiresProof, async t => {
   const preview = 'https://preview.example.test', frame = 'https://editor.example.test:8443';
   const host = await start(t, [...fixtureArgs, '--public-origin', preview, '--fixture-frame-ancestor', `${frame}/`]);
   const response = await host.get('/', undefined, { host: new URL(preview).host });
@@ -380,12 +385,16 @@ test('framed fixture permits one ancestor and issues a partitioned session cooki
 
 test('CLI refuses incompatible origin and framing options before opening a listener', () => {
   const db = ['--database-url', 'postgresql://starter_runtime@database/neutral_store'];
+  const dbFile = ['--database-url-file', 'unused'];
   const origin = ['--public-origin', 'https://preview.example.test'];
   const frame = ['--fixture-frame-ancestor', 'https://editor.example.test'];
   for (const [args, code] of [
     [[...db, ...origin], 'starter_host_origin_options_database_forbidden'],
     [[...frame, ...db], 'starter_host_origin_options_database_forbidden'],
+    [[...dbFile, ...origin], 'starter_host_origin_options_database_forbidden'],
+    [[...frame, ...dbFile], 'starter_host_origin_options_database_forbidden'],
     [[...fixtureArgs, ...db, ...origin, ...frame], 'starter_fixture_credentials_forbidden'],
+    [[...fixtureArgs, ...dbFile, ...origin, ...frame], 'starter_fixture_credentials_forbidden'],
     [[...frame], 'starter_fixture_option_requires_mode'],
     [[...fixtureArgs, ...frame], 'starter_fixture_frame_https_required'],
     [[...fixtureArgs, ...origin, '--public-origin', 'http://localhost:4321', ...frame], 'starter_fixture_frame_https_required'],
@@ -421,8 +430,12 @@ test('startup refuses credential options, ambiguous exposure and unsupported def
     assert.equal(result.stdout, '');
   }
   assert.equal(parseHostArguments([...fixtureArgs, '--allow-fixture-non-loopback', '--listen', '0.0.0.0']).listen, '0.0.0.0');
-  const exposed = await start(t, [...fixtureArgs, '--listen', '0.0.0.0', '--allow-fixture-non-loopback']);
-  assert.equal((await exposed.get('/api/config')).status, 200);
   await assert.rejects(() => createFixtureHost({ ...config, purchase: { ...config.purchase, taxBasis: 'tax_exclusive' } }),
     /starter_fixture_tax_adapter_required/u);
+  if (proof) {
+    const exposed = await start(t, [...fixtureArgs, '--listen', '0.0.0.0', '--allow-fixture-non-loopback']);
+    assert.equal((await exposed.get('/api/config')).status, 200);
+  } else {
+    await assert.rejects(() => createFixtureHost(config), /starter_fixture_proof_unreadable/u);
+  }
 });

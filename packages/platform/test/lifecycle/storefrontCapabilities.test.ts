@@ -24,10 +24,10 @@ describe("storefrontCapabilities", () => {
     });
   });
 
-  it("C1 gives every entry all six fields, grammar ids, unique capability ids, a known closer and meanwhile only while unsupported", () => {
+  it("C1 gives every entry the required fields, grammar ids, unique capability ids, a known closer and meanwhile only while unsupported", () => {
     expect(storefrontCapabilities.length).toBeGreaterThan(0);
     for (const entry of storefrontCapabilities) {
-      expect(Object.keys(entry).sort(), entry.id).toEqual(FIELDS);
+      expect(Object.keys(entry).filter(key => key !== "liveQualification").sort(), entry.id).toEqual(FIELDS);
       expect(entry.id).toMatch(ID);
       expect(Object.keys(entry.appliesTo).sort(), entry.id).toEqual(["id", "text"]);
       expect(entry.appliesTo.id, entry.id).toMatch(ID);
@@ -38,6 +38,14 @@ describe("storefrontCapabilities", () => {
     }
     const ids = storefrontCapabilities.map((entry) => entry.id);
     expect(ids.filter((id, index) => ids.indexOf(id) !== index)).toEqual([]);
+  });
+
+  it("names the live qualification action for destination tax, consent evidence and card entry", () => {
+    const qualified = storefrontCapabilities.filter(entry => entry.liveQualification);
+    expect(qualified.map(entry => entry.id).sort()).toEqual(["destination_tax_at_checkout", "embedded_card_element", "recurring_consent_evidence"]);
+    for (const { liveQualification } of qualified) {
+      expect(liveQualification).toMatchObject({ closedBy: "provider_module", action: expect.stringContaining("live provider") });
+    }
   });
 
   it("C1 states each level explicitly and only as a package level, one token for every unsupported entry", () => {
