@@ -281,11 +281,28 @@ should stay under 15 minutes; above 20, simplify before adding cases.
   and Auth migrations replay with no superuser, `REPLICATION` or `BYPASSRLS`.
   The run needs `pg_trgm` loaded once per session. 2.5x the line estimate
   and 5 review rounds.
-- [ ] PR-1b landed
+- [x] PR-1b landed, split in two: openlup/openlup#1449, 2026-12-03, runs the
+  chain on a supplied disposable database. The dump restore moved to PR-1c,
+  where parity is a diff of normalized dumps.
+- [ ] PR-1c landed (openlup/openlup#1450): dump restore with dump-diff parity;
+  regrouped after round 7 to structural checks and a frozen scope
+- [x] PR-1d landed: openlup/openlup#1451, 2026-12-03 (C1 option 1, owner
+  2026-12-03: stay on Cloud SQL and adapt OpenLup). On Cloud SQL, `CREATE ROLE`
+  gives the creator no `ADMIN` row, so `GRANTED BY postgres` fails with 42501.
+  `--provider-profile cloudsql` replays one installer envelope without that
+  clause, pinned by the SHA-256 of the source and the derived text.
 - [x] PR-2 landed: openlup/openlup#1448, 2026-12-03. The Supabase adapter offers
   `read` and `signedReadUrl` only; its SDK cannot meet the upload expiry
   and content-type contract. 2.1x the line estimate; 6 review rounds,
   regrouped after round 3
 - [ ] C2 release
-- [ ] PR-3 landed; E1, E4 recorded; resources deleted
+- [x] PR-3 receipt; E1, E4 recorded; resources deleted (2026-12-03, Cloud SQL
+  for PostgreSQL 17 Enterprise, europe-central2). From main after PR-1d, the
+  managed chain, Auth and PostgREST witnesses pass in 84 s with
+  `--provider-profile cloudsql`. E1 is falsified: the Cloud SQL administrator
+  can grant `BYPASSRLS`, which is an option there; the bypass policies stay
+  the portable default. E4 passed: Cloud Storage's XML API with an HMAC key
+  meets the blob S3 contract, including signed and expired URLs and refused
+  tampering. All instances, the bucket, the key and the service account were
+  deleted the same day.
 - [ ] C3 accepted; private plan handed over
