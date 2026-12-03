@@ -674,7 +674,7 @@ The summary names the tier, client build and verdict directory.
 
 The state list needs no running host. Each row gives the state address, surface,
 expected anchor, how it is reached, and the facts and actions it must show.
-After a build, start the host with `npm start -- --data-mode fixture`. Open a
+After a build, run the starter's `start` script with `--data-mode fixture`. Open a
 listed `/api/fixtures/state/<state-id>` address on that origin or set the opening
 state with `--fixture-default-state <state-id>`. Pass `--port 0` to take an
 available loopback port. To expose the fixture deliberately, pair
