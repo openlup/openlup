@@ -32,6 +32,7 @@ export const DATABASE_URL_PARAM_TO_PG_ENV = Object.freeze({
 });
 export const ALLOWED_DATABASE_URL_PARAMS = Object.freeze(Object.keys(DATABASE_URL_PARAM_TO_PG_ENV));
 export const ALLOWED_SSLMODES = Object.freeze(["disable", "require"]);
+export const DATABASE_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_-]{0,62}$/u;
 const ALLOWED_DATABASE_URL_PARAM_SET = new Set(ALLOWED_DATABASE_URL_PARAMS);
 const ALLOWED_SSLMODE_SET = new Set(ALLOWED_SSLMODES);
 
@@ -119,19 +120,25 @@ export function readGuideSqlBlocks(checkout = root, requiredNames = SQL_BLOCK_NA
 }
 
 // Bind replay to committed migration bytes before starting any disposable container.
-export function readManagedMigrationChain(checkout = root) {
+export function readManagedMigrationChain(checkout = root, { suppliedMode = false, runSubprocess = spawnSync } = {}) {
   const folder = join(checkout, "supabase/migrations");
   if (!lstatSync(folder).isDirectory() || lstatSync(folder).isSymbolicLink()) {
     throw new Error("invalid managed migration directory");
   }
   const { binary, path: gitPath } = resolveGitExecutable();
   const env = { ...processEnvironment, PATH: gitPath };
-  const result = spawnSync(
+  const result = runSubprocess(
     binary,
     ["--no-replace-objects", "-C", checkout, "ls-tree", "-r", "-z", "HEAD", "--", "supabase/migrations"],
     { encoding: "utf8", env },
   );
-  if (result.error || result.status !== 0) throw new Error("cannot read committed supabase/migrations");
+  if (result.error || result.status !== 0) {
+    throw new Error(
+      suppliedMode
+        ? formatSuppliedSubprocessFailure("migration chain listing", result)
+        : "cannot read committed supabase/migrations",
+    );
+  }
   const files = result.stdout
     .split(NUL)
     .filter(Boolean)
@@ -146,12 +153,18 @@ export function readManagedMigrationChain(checkout = root) {
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   if (!files.length) throw new Error("no managed migrations found in HEAD");
   return files.map(({ name, oid }) => {
-    const blob = spawnSync(binary, ["--no-replace-objects", "-C", checkout, "cat-file", "blob", oid], {
+    const blob = runSubprocess(binary, ["--no-replace-objects", "-C", checkout, "cat-file", "blob", oid], {
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
       env,
     });
-    if (blob.error || blob.status !== 0) throw new Error(`cannot read committed migration ${name}`);
+    if (blob.error || blob.status !== 0) {
+      throw new Error(
+        suppliedMode
+          ? formatSuppliedSubprocessFailure("migration blob read", blob)
+          : `cannot read committed migration ${name}`,
+      );
+    }
     return { name, sql: blob.stdout };
   });
 }
@@ -192,6 +205,13 @@ export function isLoopbackHost(host) {
   return normalized === "127.0.0.1" || normalized === "localhost" || normalized === "::1" || normalized === "0:0:0:0:0:0:0:1";
 }
 
+function validateDatabaseName(database) {
+  if (typeof database !== "string" || !DATABASE_NAME_PATTERN.test(database)) {
+    throw new Error("database_url_invalid: invalid database name");
+  }
+  return database;
+}
+
 function validateDatabaseUrlParam(key, value) {
   if (!ALLOWED_DATABASE_URL_PARAM_SET.has(key)) {
     throw new Error("database_url_invalid: unsupported URL query parameter");
@@ -208,6 +228,9 @@ function validateDatabaseUrlParam(key, value) {
 }
 
 export function parseDatabaseUrl(rawUrl) {
+  if (typeof rawUrl !== "string") {
+    throw new Error("database_url_invalid: invalid PostgreSQL URL");
+  }
   let parsed;
   try {
     parsed = new URL(rawUrl);
@@ -220,24 +243,47 @@ export function parseDatabaseUrl(rawUrl) {
   if (parsed.hash) {
     throw new Error("database_url_invalid: URL fragment is not allowed");
   }
+  if (/[\0\r\n]/u.test(rawUrl)) {
+    throw new Error("database_url_invalid: control characters are not allowed in URL");
+  }
+  const schemeEnd = rawUrl.indexOf("://");
+  if (schemeEnd === -1) {
+    throw new Error("database_url_invalid: invalid PostgreSQL URL");
+  }
+  const authorityAndPath = rawUrl.slice(schemeEnd + 3).split(/[?#]/u, 1)[0];
+  const pathStart = authorityAndPath.indexOf("/");
+  if (pathStart === -1) {
+    throw new Error("database_url_invalid: URL path must be a single segment");
+  }
+  const rawDbSegment = authorityAndPath.slice(pathStart + 1);
+  if (
+    !rawDbSegment
+    || rawDbSegment.includes("/")
+    || !parsed.pathname.startsWith("/")
+    || !parsed.pathname.slice(1)
+    || parsed.pathname.slice(1).includes("/")
+  ) {
+    throw new Error("database_url_invalid: URL path must be a single segment");
+  }
   const host = stripIpv6Brackets(parsed.hostname);
   let database;
   let user;
   let password;
   try {
-    database = decodeURIComponent(parsed.pathname.replace(/^\/+/u, ""));
+    database = decodeURIComponent(rawDbSegment);
     user = decodeURIComponent(parsed.username);
     password = decodeURIComponent(parsed.password);
   } catch {
     throw new Error("database_url_invalid: malformed percent-encoding in URL");
   }
   const port = parsed.port ? Number(parsed.port) : 5432;
-  if (!host || !database || !user || !Number.isInteger(port) || port < 1 || port > 65535) {
+  if (!host || !user || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error("database_url_invalid: URL must include user, host, valid port, and database name");
   }
   if (/[\0\r\n]/u.test(host) || /[\0\r\n]/u.test(database) || /[\0\r\n]/u.test(user) || /[\0\r\n]/u.test(password)) {
     throw new Error("database_url_invalid: control characters are not allowed in URL");
   }
+  validateDatabaseName(database);
   const canonicalParams = new URLSearchParams();
   const seenKeys = new Set();
   if (parsed.search.length > 1) {
@@ -299,6 +345,7 @@ const encodeUriComponentRfc3986 = (value) =>
   encodeURIComponent(value).replace(/[!'()*]/gu, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
 
 export function buildPostgresUri({ user, password, host, port, database, searchParams, extraParams = {} }) {
+  validateDatabaseName(database);
   const bareHost = stripIpv6Brackets(host);
   const formattedHost = bareHost.includes(":") ? `[${bareHost}]` : bareHost;
   const merged = new Map();
@@ -319,6 +366,7 @@ export function buildPostgresUri({ user, password, host, port, database, searchP
 }
 
 export function buildPsqlArgs({ container, host = "127.0.0.1", port = 5432, database = "postgres", sslmode = "", searchParams = null, user, password, singleTransaction = false, tuplesOnly = false, quiet = true }) {
+  validateDatabaseName(database);
   const args = ["exec", "-i"];
   if (password) args.push("-e", `PGPASSWORD=${password}`);
   const pgEnv = new Map([["PGDATABASE", database]]);
@@ -358,8 +406,40 @@ function run(command, args, options = {}) {
   return spawnSync(command, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...options });
 }
 
-function must(command, args, options = {}, secrets = []) {
-  const result = run(command, args, options);
+export function formatSuppliedSubprocessFailure(step, result, { isPsql = false } = {}) {
+  const stepName = step || "subprocess execution";
+  const status = result && typeof result.status === "number" ? result.status : null;
+  const signal = result && typeof result.signal === "string" && result.signal ? result.signal : null;
+  if (isPsql && status === 2 && !result?.error) {
+    return `supplied database: connection failed during ${stepName} (exit ${status})`;
+  }
+  if (status !== null) {
+    return `supplied database: subprocess failed during ${stepName} (exit ${status})`;
+  }
+  if (signal) {
+    return `supplied database: subprocess failed during ${stepName} (signal ${signal})`;
+  }
+  return `supplied database: subprocess failed during ${stepName} (exit unknown)`;
+}
+
+async function pullImageForSuppliedMode(pullFn, pin, step) {
+  try {
+    return await pullFn(pin);
+  } catch (error) {
+    const status = typeof error?.code === "number" ? error.code : null;
+    const signal = typeof error?.signal === "string" && error.signal ? error.signal : null;
+    throw new Error(formatSuppliedSubprocessFailure(step, { status, signal, error }));
+  }
+}
+
+function must(command, args, options = {}, secrets = [], { suppliedMode = false, step = "", isPsql = false, runSubprocess = run } = {}) {
+  const result = runSubprocess(command, args, options);
+  if (suppliedMode) {
+    if (result.error || result.status !== 0) {
+      throw new Error(formatSuppliedSubprocessFailure(step, result, { isPsql }));
+    }
+    return result.stdout;
+  }
   if (result.error) throw new Error(redactSensitiveText(result.error.message, secrets));
   if (result.status !== 0) {
     const details = redactSensitiveText(result.stderr || result.stdout, secrets);
@@ -395,10 +475,13 @@ async function waitForHttp(url, { timeoutMs = 45_000, headers = {} } = {}) {
   throw new Error(`timed out waiting for ${url} (${lastError})`);
 }
 
-function publishedPort(container, internalPort) {
-  const out = must("docker", ["port", container, `${internalPort}/tcp`]).trim();
+function publishedPort(container, internalPort, { suppliedMode = false, step = "container port lookup", runSubprocess = run } = {}) {
+  const out = must("docker", ["port", container, `${internalPort}/tcp`], {}, [], { suppliedMode, step, runSubprocess }).trim();
   const match = /:(\d+)$/u.exec(out.split(NL)[0] ?? "");
-  if (!match) throw new Error(`cannot parse published port for ${container}:${internalPort}: ${out}`);
+  if (!match) {
+    if (suppliedMode) throw new Error(`supplied database: invalid port output during ${step}`);
+    throw new Error(`cannot parse published port for ${container}:${internalPort}: ${out}`);
+  }
   return Number(match[1]);
 }
 
@@ -417,13 +500,18 @@ function reserveLoopbackPort() {
   });
 }
 
-function assertNoVolumeMounts(container, label) {
-  const mounts = JSON.parse(must("docker", ["inspect", "-f", "{{json .Mounts}}", container]).trim() || "[]");
+function assertNoVolumeMounts(container, label, { suppliedMode = false, step = "container volume inspection", runSubprocess = run } = {}) {
+  const mounts = JSON.parse(must("docker", ["inspect", "-f", "{{json .Mounts}}", container], {}, [], { suppliedMode, step, runSubprocess }).trim() || "[]");
   const volumes = mounts.filter((mount) => mount?.Type === "volume");
-  assert(volumes.length === 0, `expected zero Docker volumes on ${label} container ${container}, found: ${JSON.stringify(volumes)}`);
+  assert(
+    volumes.length === 0,
+    suppliedMode
+      ? `supplied database: unexpected Docker volume mount during ${step}`
+      : `expected zero Docker volumes on ${label} container ${container}, found: ${JSON.stringify(volumes)}`,
+  );
 }
 
-function createResourceTracker() {
+function createResourceTracker({ suppliedMode = false, runSubprocess = run } = {}) {
   const containers = [];
   const networks = [];
   let cleanedUp = false;
@@ -435,15 +523,23 @@ function createResourceTracker() {
       cleanedUp = true;
       const errors = [];
       for (const container of [...containers].reverse()) {
-        const res = run("docker", ["rm", "-f", "-v", container]);
-        if (res.error || (res.status !== 0 && !/No such container/iu.test(res.stderr))) {
-          errors.push(`container ${container}: ${res.stderr || res.error?.message || "unknown error"}`);
+        const res = runSubprocess("docker", ["rm", "-f", "-v", container]);
+        if (res.error || (res.status !== 0 && !/No such container/iu.test(res.stderr ?? ""))) {
+          errors.push(
+            suppliedMode
+              ? formatSuppliedSubprocessFailure("container cleanup", res)
+              : `container ${container}: ${res.stderr || res.error?.message || "unknown error"}`,
+          );
         }
       }
       for (const network of [...networks].reverse()) {
-        const res = run("docker", ["network", "rm", network]);
-        if (res.error || (res.status !== 0 && !/not found|No such network/iu.test(res.stderr))) {
-          errors.push(`network ${network}: ${res.stderr || res.error?.message || "unknown error"}`);
+        const res = runSubprocess("docker", ["network", "rm", network]);
+        if (res.error || (res.status !== 0 && !/not found|No such network/iu.test(res.stderr ?? ""))) {
+          errors.push(
+            suppliedMode
+              ? formatSuppliedSubprocessFailure("network cleanup", res)
+              : `network ${network}: ${res.stderr || res.error?.message || "unknown error"}`,
+          );
         }
       }
       return errors;
@@ -451,16 +547,22 @@ function createResourceTracker() {
   };
 }
 
-function createDockerPsqlClient({ container, host = "127.0.0.1", port = 5432, database = "postgres", sslmode = "", searchParams = null, secrets = [] }) {
+function createDockerPsqlClient({ container, host = "127.0.0.1", port = 5432, database = "postgres", sslmode = "", searchParams = null, secrets = [], suppliedMode = false, runSubprocess = run }) {
   const base = { container, host, port, database, sslmode, searchParams };
   return {
-    exec({ user, password, input, singleTransaction = false, tuplesOnly = false }) {
+    exec({ user, password, input, singleTransaction = false, tuplesOnly = false, step = "psql query" }) {
       const args = buildPsqlArgs({ ...base, user, password, singleTransaction, tuplesOnly, quiet: true });
-      return must("docker", args, { input }, secrets);
+      return must("docker", args, { input }, secrets, { suppliedMode, step, isPsql: true, runSubprocess });
     },
-    execExpectFail({ user, password, input }) {
+    execExpectFail({ user, password, input, step = "expected-failure psql check" }) {
       const args = buildPsqlArgs({ ...base, user, password, quiet: false });
-      const result = run("docker", args, { input });
+      const result = runSubprocess("docker", args, { input });
+      if (suppliedMode) {
+        if (result.error) throw new Error(formatSuppliedSubprocessFailure(step, result, { isPsql: true }));
+        if (result.status === 0) throw new Error(`supplied database: expected psql statement to fail during ${step} (exit 0)`);
+        if (result.status !== 3) throw new Error(formatSuppliedSubprocessFailure(step, result, { isPsql: true }));
+        return redactSensitiveText(`${result.stderr}${NL}${result.stdout}`, secrets);
+      }
       if (result.error) throw new Error(redactSensitiveText(result.error.message, secrets));
       if (result.status === 0) throw new Error("expected psql statement to fail, but it succeeded");
       return redactSensitiveText(`${result.stderr}${NL}${result.stdout}`, secrets);
@@ -499,12 +601,12 @@ function runAuthMigrate(ctx, { containerName, networkArgs, authDbUrl, jwtSecret,
     "-e", "GOTRUE_API_HOST=0.0.0.0", "-e", "GOTRUE_API_PORT=9999",
     "-e", "API_EXTERNAL_URL=http://127.0.0.1:9999", "-e", "GOTRUE_SITE_URL=http://127.0.0.1:3000",
     "-e", `GOTRUE_JWT_SECRET=${jwtSecret}`, ctx.authImage, "auth", "migrate",
-  ], {}, secrets);
+  ], {}, secrets, { suppliedMode: Boolean(ctx.suppliedMode), step: "auth migrate", runSubprocess: ctx.runSubprocess });
 }
 
 function replayMigrations(db, migrations, { user = "postgres", password }) {
   for (const migration of migrations) {
-    db.exec({ user, password, singleTransaction: true, input: `SELECT public.similarity('a', 'a');${NL}${migration.sql}${NL}` });
+    db.exec({ user, password, singleTransaction: true, input: `SELECT public.similarity('a', 'a');${NL}${migration.sql}${NL}`, step: "managed migration replay" });
   }
 }
 
@@ -513,7 +615,7 @@ function seedWitnessRows(db, { user, password, wrap = (sql) => sql, singleTransa
 VALUES ('ops1@example.test', 'Ops One', 'daily_report', true), ('ops2@example.test', 'Ops Two', 'daily_report', true) RETURNING id;
 INSERT INTO public.clients (email, first_name)
 VALUES ('svc-witness-1@example.test', 'Svc One'), ('svc-witness-2@example.test', 'Svc Two');`;
-  const ids = db.exec({ user, password, singleTransaction, tuplesOnly: true, input: `${wrap(seedSql)}${NL}` }).trim().split(NL).filter(Boolean);
+  const ids = db.exec({ user, password, singleTransaction, tuplesOnly: true, input: `${wrap(seedSql)}${NL}`, step: "witness row seeding" }).trim().split(NL).filter(Boolean);
   assert(ids.length === 2, `expected 2 inserted notification_recipients rows, got ${ids.length}`, secrets);
   return ids[0];
 }
@@ -524,9 +626,9 @@ function applyBootstrapRoles(db, blocks, { adminUser = "postgres", adminPassword
     guideRoles.length === BOOTSTRAP_MANAGED_ROLES.length && guideRoles.every((role, i) => role === BOOTSTRAP_MANAGED_ROLES[i]),
     `bootstrap-roles role list (${guideRoles.join(", ")}) does not match BOOTSTRAP_MANAGED_ROLES (${BOOTSTRAP_MANAGED_ROLES.join(", ")})`,
   );
-  db.exec({ user: adminUser, password: adminPassword, input: blocks["bootstrap-roles"] });
-  if (verifyIdempotency) db.exec({ user: adminUser, password: adminPassword, input: blocks["bootstrap-roles"] });
-  db.exec({ user: adminUser, password: adminPassword, input: `ALTER ROLE authenticator PASSWORD '${authenticatorPassword}';${NL}ALTER ROLE supabase_auth_admin PASSWORD '${authAdminPassword}';${NL}` });
+  db.exec({ user: adminUser, password: adminPassword, input: blocks["bootstrap-roles"], step: "bootstrap-roles apply" });
+  if (verifyIdempotency) db.exec({ user: adminUser, password: adminPassword, input: blocks["bootstrap-roles"], step: "bootstrap-roles idempotency check" });
+  db.exec({ user: adminUser, password: adminPassword, input: `ALTER ROLE authenticator PASSWORD '${authenticatorPassword}';${NL}ALTER ROLE supabase_auth_admin PASSWORD '${authAdminPassword}';${NL}`, step: "managed role password setup" });
 }
 
 export function assertSuppliedAdminRole(rawOutput) {
@@ -557,7 +659,7 @@ export function assertAuthGrantResponse(grant, expectedUserId, grantLabel, secre
 
 function evalAdminEmailPolicy(db, { adminUser, adminPassword, recipientId }) {
   return JSON.parse(db.exec({
-    user: adminUser, password: adminPassword, tuplesOnly: true,
+    user: adminUser, password: adminPassword, tuplesOnly: true, step: "admin email policy evaluation",
     input: `BEGIN; SELECT public.communication_evaluate_email_policy('ops1@example.test', 'admin_notification', 'managed_services_witness', 'internal_admin', 'notification_recipients', '${recipientId}'::uuid)::text; ROLLBACK;${NL}`,
   }).trim());
 }
@@ -587,13 +689,14 @@ async function runBypassAndServiceWitnesses(ctx, {
   authContainerName, pgrstContainerName, authDbUrl, pgrstDbUri, jwtSecret, userPassword,
   networkArgs, useHostNetworking = false, secrets = [],
 }) {
-  const { blocks, authImage, authPin, postgrestImage, postgrestPin, labels, tracker, elapsed } = ctx;
+  const { blocks, authImage, authPin, postgrestImage, postgrestPin, labels, tracker, elapsed, suppliedMode = false, runSubprocess = run } = ctx;
 
   // Witness 1: empty bypass_role table — fix mode changes no catalogue row; check mode raises bypass_roles_empty.
   const emptyWitness = db.exec({
     user: adminUser,
     password: adminPassword,
     tuplesOnly: true,
+    step: "empty bypass_role witness",
     input: `BEGIN;
 DELETE FROM openlup_admin.bypass_role;
 CREATE TEMP TABLE _policy_before ON COMMIT DROP AS
@@ -637,6 +740,7 @@ ROLLBACK;
     password,
     tuplesOnly: true,
     singleTransaction: asServiceRole,
+    step: "bypass policy row count check",
     input: asServiceRole
       ? `SET LOCAL ROLE service_role; SELECT count(id) FROM public.clients WHERE email LIKE 'svc-witness-%';${NL}`
       : `SELECT count(*) FROM public.notification_recipients;${NL}`,
@@ -644,7 +748,7 @@ ROLLBACK;
 
   if (bootstrapPassword) {
     assert(queryCounts("ci_bootstrap", bootstrapPassword) === "2", `[${label}] expected superuser notification_recipients count 2`, secrets);
-    const superClients = db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: `SELECT count(id) FROM public.clients WHERE email LIKE 'svc-witness-%';${NL}` }).trim();
+    const superClients = db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, step: "bypass policy row count check", input: `SELECT count(id) FROM public.clients WHERE email LIKE 'svc-witness-%';${NL}` }).trim();
     assert(superClients === "2", `[${label}] expected superuser clients count 2, got ${superClients}`, secrets);
   }
 
@@ -653,18 +757,19 @@ ROLLBACK;
   const preFixEval = evalAdminEmailPolicy(db, { adminUser, adminPassword, recipientId });
   assert(preFixEval.allowed === false && preFixEval.reason === "admin_recipient_inactive", `[${label}] unexpected pre-fix eval: ${JSON.stringify(preFixEval)}`, secrets);
 
-  db.exec({ user: adminUser, password: adminPassword, input: `SELECT openlup_admin.apply_bypass_policies(true);${NL}` });
+  db.exec({ user: adminUser, password: adminPassword, step: "bypass policy fix apply", input: `SELECT openlup_admin.apply_bypass_policies(true);${NL}` });
   assert(queryCounts(adminUser, adminPassword) === "2", `[${label}] expected post-fix owner notification_recipients count 2`, secrets);
   assert(queryCounts(adminUser, adminPassword, true) === "2", `[${label}] expected post-fix service_role clients count 2`, secrets);
   const postFixEval = evalAdminEmailPolicy(db, { adminUser, adminPassword, recipientId });
   assert(postFixEval.allowed === true && postFixEval.reason === "allowed", `[${label}] unexpected post-fix eval: ${JSON.stringify(postFixEval)}`, secrets);
-  db.exec({ user: adminUser, password: adminPassword, input: `SELECT openlup_admin.apply_bypass_policies(false);${NL}` });
+  db.exec({ user: adminUser, password: adminPassword, step: "bypass policy verification", input: `SELECT openlup_admin.apply_bypass_policies(false);${NL}` });
 
   // Guarded in-migration call creates missing bypass policies on a planted RLS table.
   const postInstallGuarded = db.exec({
     user: adminUser,
     password: adminPassword,
     tuplesOnly: true,
+    step: "guarded-fix-call post-install witness",
     input: `BEGIN;
 CREATE TABLE public.witness_guarded_rls (id integer PRIMARY KEY);
 ALTER TABLE public.witness_guarded_rls ENABLE ROW LEVEL SECURITY;
@@ -679,11 +784,14 @@ ROLLBACK;
   const gapErr = db.execExpectFail({
     user: adminUser,
     password: adminPassword,
+    step: "planted gap witness",
     input: `BEGIN; DROP POLICY openlup_bypass_service_role ON public.notification_recipients; SELECT openlup_admin.apply_bypass_policies(false); ROLLBACK;${NL}`,
   });
   assert(
     gapErr.includes("missing bypass policy") && gapErr.includes("openlup_bypass_service_role") && gapErr.includes("public.notification_recipients"),
-    `[${label}] planted gap error did not name missing policy/table: ${gapErr}`,
+    suppliedMode
+      ? "supplied database: planted gap witness did not report missing bypass policy"
+      : `[${label}] planted gap error did not name missing policy/table: ${gapErr}`,
     secrets,
   );
 
@@ -691,6 +799,7 @@ ROLLBACK;
     const malformedErr = db.execExpectFail({
       user: adminUser,
       password: adminPassword,
+      step: "planted malformed policy witness",
       input: `BEGIN;
 DROP POLICY openlup_bypass_service_role ON public.notification_recipients;
 CREATE POLICY openlup_bypass_service_role ON public.notification_recipients AS PERMISSIVE FOR ALL TO service_role USING (false) WITH CHECK (true);
@@ -704,7 +813,9 @@ ROLLBACK;
         && malformedErr.includes("openlup_bypass_service_role")
         && malformedErr.includes("public.notification_recipients")
         && malformedErr.includes("USING is false, expected true"),
-      `[${label}] planted malformed (fix=${fix}) error mismatch: ${malformedErr}`,
+      suppliedMode
+        ? `supplied database: planted malformed policy witness (fix=${fix}) did not match expected diagnostic`
+        : `[${label}] planted malformed (fix=${fix}) error mismatch: ${malformedErr}`,
       secrets,
     );
   }
@@ -712,6 +823,7 @@ ROLLBACK;
   const restrictiveErr = db.execExpectFail({
     user: adminUser,
     password: adminPassword,
+    step: "planted restrictive policy witness",
     input: `BEGIN;
 CREATE POLICY witness_restrictive_auth ON public.notification_recipients AS RESTRICTIVE FOR SELECT TO authenticated USING (false);
 CREATE POLICY witness_restrictive_public ON public.notification_recipients AS RESTRICTIVE FOR SELECT TO PUBLIC USING (false);
@@ -719,11 +831,18 @@ SELECT openlup_admin.apply_bypass_policies(false);
 ROLLBACK;
 `,
   });
-  assert(restrictiveErr.includes("witness_restrictive_auth") && restrictiveErr.includes("witness_restrictive_public"), `[${label}] restrictive policy error mismatch: ${restrictiveErr}`, secrets);
+  assert(
+    restrictiveErr.includes("witness_restrictive_auth") && restrictiveErr.includes("witness_restrictive_public"),
+    suppliedMode
+      ? "supplied database: planted restrictive policy witness did not match expected diagnostic"
+      : `[${label}] restrictive policy error mismatch: ${restrictiveErr}`,
+    secrets,
+  );
 
   const twoHopErr = db.execExpectFail({
     user: adminUser,
     password: adminPassword,
+    step: "planted two-hop role witness",
     input: `BEGIN;
 CREATE ROLE witness_hop_one NOLOGIN INHERIT;
 CREATE ROLE witness_hop_two NOLOGIN INHERIT;
@@ -733,7 +852,13 @@ SELECT openlup_admin.apply_bypass_policies(false);
 ROLLBACK;
 `,
   });
-  assert(twoHopErr.includes("witness_hop_one") && twoHopErr.includes("witness_hop_two"), `[${label}] two-hop inheriting role error mismatch: ${twoHopErr}`, secrets);
+  assert(
+    twoHopErr.includes("witness_hop_one") && twoHopErr.includes("witness_hop_two"),
+    suppliedMode
+      ? "supplied database: planted two-hop role witness did not match expected diagnostic"
+      : `[${label}] two-hop inheriting role error mismatch: ${twoHopErr}`,
+    secrets,
+  );
   console.log(`[${label}] Bypass-policy witnesses, guarded call, and planted-defect refusals passed (${elapsed()})`);
 
   // Witness 3: Start Auth and PostgREST with the lane-only HS256 secret.
@@ -749,8 +874,8 @@ ROLLBACK;
     "-e", `GOTRUE_API_PORT=${authInternalPort}`, "-e", `API_EXTERNAL_URL=http://127.0.0.1:${authInternalPort}`,
     "-e", "GOTRUE_SITE_URL=http://127.0.0.1:3000", "-e", `GOTRUE_JWT_SECRET=${jwtSecret}`,
     "-e", "GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated", "-e", "GOTRUE_DISABLE_SIGNUP=false", authImage,
-  ], {}, secrets);
-  assertNoVolumeMounts(authContainerName, `${label} auth`);
+  ], {}, secrets, { suppliedMode, step: "auth container start", runSubprocess });
+  assertNoVolumeMounts(authContainerName, `${label} auth`, { suppliedMode, step: "auth container inspection", runSubprocess });
 
   tracker.trackContainer(pgrstContainerName);
   must("docker", [
@@ -760,11 +885,11 @@ ROLLBACK;
     "-e", `PGRST_JWT_SECRET=${jwtSecret}`, "-e", "PGRST_DB_CHANNEL=pgrst",
     ...(useHostNetworking ? ["-e", "PGRST_SERVER_HOST=127.0.0.1", "-e", `PGRST_SERVER_PORT=${pgrstInternalPort}`] : []),
     postgrestImage,
-  ], {}, secrets);
-  assertNoVolumeMounts(pgrstContainerName, `${label} postgrest`);
+  ], {}, secrets, { suppliedMode, step: "postgrest container start", runSubprocess });
+  assertNoVolumeMounts(pgrstContainerName, `${label} postgrest`, { suppliedMode, step: "postgrest container inspection", runSubprocess });
 
-  const authBaseUrl = `http://127.0.0.1:${useHostNetworking ? authInternalPort : publishedPort(authContainerName, authInternalPort)}`;
-  const restBaseUrl = `http://127.0.0.1:${useHostNetworking ? pgrstInternalPort : publishedPort(pgrstContainerName, pgrstInternalPort)}`;
+  const authBaseUrl = `http://127.0.0.1:${useHostNetworking ? authInternalPort : publishedPort(authContainerName, authInternalPort, { suppliedMode, step: "auth port lookup", runSubprocess })}`;
+  const restBaseUrl = `http://127.0.0.1:${useHostNetworking ? pgrstInternalPort : publishedPort(pgrstContainerName, pgrstInternalPort, { suppliedMode, step: "postgrest port lookup", runSubprocess })}`;
   const health = await (await waitForHttp(`${authBaseUrl}/health`)).json();
   assert(health.version === authPin.tag, `[${label}] Auth health version ${health.version} != ${authPin.tag}`, secrets);
   await waitForHttp(`${restBaseUrl}/`);
@@ -784,7 +909,7 @@ ROLLBACK;
   assertAuthGrantResponse(refreshGrant, ownerUser.id, `[${label}] refresh grant`, secrets);
 
   db.exec({
-    user: adminUser, password: adminPassword,
+    user: adminUser, password: adminPassword, step: "service witness fixture seeding",
     input: `INSERT INTO public.settings (key, value) VALUES ('tester_cap', '${JSON.stringify({ limit: 100 })}'::jsonb), ('internal_witness_only', '${JSON.stringify({ secret: true })}'::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
 INSERT INTO public.clients (email, auth_user_id, first_name) VALUES ('witness-owner@example.test', '${ownerUser.id}'::uuid, 'Owner'), ('witness-other@example.test', '${otherUser.id}'::uuid, 'Other');${NL}`,
   });
@@ -798,11 +923,11 @@ INSERT INTO public.clients (email, auth_user_id, first_name) VALUES ('witness-ow
   const ownerClients = await readJsonOk(await fetch(`${restBaseUrl}/clients?select=id,auth_user_id,email`, { headers: { Authorization: `Bearer ${refreshGrant.access_token}` } }), `[${label}] authenticated clients read`);
   assert(ownerClients.length === 1 && ownerClients[0].auth_user_id === ownerUser.id, `[${label}] unexpected owner clients: ${JSON.stringify(ownerClients)}`, secrets);
 
-  db.exec({ user: adminUser, password: adminPassword, input: `CREATE TABLE public.managed_services_reload_witness (id integer PRIMARY KEY, label text NOT NULL); GRANT SELECT ON TABLE public.managed_services_reload_witness TO anon; INSERT INTO public.managed_services_reload_witness (id, label) VALUES (1, 'visible-after-reload');${NL}` });
+  db.exec({ user: adminUser, password: adminPassword, step: "schema reload witness table setup", input: `CREATE TABLE public.managed_services_reload_witness (id integer PRIMARY KEY, label text NOT NULL); GRANT SELECT ON TABLE public.managed_services_reload_witness TO anon; INSERT INTO public.managed_services_reload_witness (id, label) VALUES (1, 'visible-after-reload');${NL}` });
   const beforeReload = await fetch(`${restBaseUrl}/managed_services_reload_witness?select=id,label`, { headers: { Authorization: `Bearer ${anonJwt}` } });
   assert(beforeReload.status === 404, `[${label}] expected 404 before schema reload, got ${beforeReload.status}`, secrets);
 
-  db.exec({ user: adminUser, password: adminPassword, input: `NOTIFY pgrst, 'reload schema';${NL}` });
+  db.exec({ user: adminUser, password: adminPassword, step: "schema reload notification", input: `NOTIFY pgrst, 'reload schema';${NL}` });
   const afterReloadRows = await (await waitForHttp(`${restBaseUrl}/managed_services_reload_witness?select=id,label`, { timeoutMs: 15_000, headers: { Authorization: `Bearer ${anonJwt}` } })).json();
   assert(afterReloadRows.length === 1 && afterReloadRows[0].label === "visible-after-reload", `[${label}] unexpected reload rows: ${JSON.stringify(afterReloadRows)}`, secrets);
   console.log(`[${label}] Auth (${authPin.tag}) and PostgREST (${postgrestPin.tag}) witnesses passed (${elapsed()})`);
@@ -821,7 +946,7 @@ async function replayChainAndVerify(ctx, {
   runAuthMigrate(ctx, { containerName: authMigrateContainer, networkArgs, authDbUrl, jwtSecret, secrets });
   console.log(`[${label}] Auth migrate completed (${elapsed()})`);
 
-  db.exec({ user: "supabase_auth_admin", password: authAdminPassword, input: blocks["auth-host-grants"] });
+  db.exec({ user: "supabase_auth_admin", password: authAdminPassword, input: blocks["auth-host-grants"], step: "auth-host-grants apply" });
   console.log(`[${label}] auth-host-grants applied (${elapsed()})`);
 
   replayMigrations(db, migrations, { user: adminUser, password: adminPassword });
@@ -831,12 +956,13 @@ async function replayChainAndVerify(ctx, {
     user: adminUser,
     password: adminPassword,
     tuplesOnly: true,
+    step: "guarded-fix-call pre-install check",
     input: `${blocks[GUARDED_FIX_CALL_BLOCK]}SELECT pg_catalog.to_regnamespace('openlup_admin') IS NULL;${NL}`,
   }).trim();
   assert(preInstallGuarded === "t", `[${label}] expected guarded-fix-call pre-install no-op, got ${preInstallGuarded}`, secrets);
   console.log(`[${label}] Guarded in-migration call pre-install no-op verified (${elapsed()})`);
 
-  db.exec({ user: adminUser, password: adminPassword, input: blocks["bypass-policies"] });
+  db.exec({ user: adminUser, password: adminPassword, input: blocks["bypass-policies"], step: "bypass-policies apply" });
 
   await runBypassAndServiceWitnesses(ctx, {
     label, db, adminUser, adminPassword, bootstrapPassword,
@@ -944,11 +1070,18 @@ async function runReplayLeg(ctx) {
     assert(db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: EXISTING_MANAGED_ROLES_CHECK_SQL }).trim() === "", "[replay:pg_trgm] supplied mode created roles after refusal");
   }, true);
 
-  // SM5 live witness: a database literally named "supplied_eq=literal" (containing '=') must be passed
-  // via PGDATABASE so psql connects literally instead of parsing it as a conninfo string.
-  withRefusalDb("supplied_eq=literal", (tempDb) => {
-    tempDb.exec({ user: "postgres", password: adminPassword, input: `CREATE COLLATION public.witness_eq_coll FROM "C";${NL}` });
-    assertSuppliedRefusal(suppliedUrlFor("supplied_eq=literal"), adminPassword, ["database_not_empty", "pg_collation"], "replay:sm5-db-literal");
+  // SM9 + SM5 live witness: disallowed DB names (e.g. containing '=') are refused at parse time,
+  // while a valid percent-encoded name feeds PGDATABASE and reaches the emptiness check.
+  assertSuppliedRefusal(
+    suppliedUrlFor("supplied_eq=literal"),
+    adminPassword,
+    ["database_url_invalid: invalid database name"],
+    "replay:sm9-invalid-db-name",
+  );
+  withRefusalDb("Supplied_Db-1", (tempDb) => {
+    tempDb.exec({ user: "postgres", password: adminPassword, input: `CREATE COLLATION public.witness_valid_coll FROM "C";${NL}` });
+    const encodedDbUrl = `postgresql://postgres:${encodeUriComponentRfc3986(adminPassword)}@127.0.0.1:${pgLoopbackPort}/%53upplied_Db%2D1?sslmode=disable`;
+    assertSuppliedRefusal(encodedDbUrl, adminPassword, ["database_not_empty", "pg_collation"], "replay:sm9-valid-decoded-db-name");
   }, true);
 
   // SM3 + SM1 live witness: pre-existing openlup_channel_purchase_writer alone refuses before Auth/PostgREST resolution.
@@ -1041,7 +1174,7 @@ async function runReplayLeg(ctx) {
 }
 
 async function runSuppliedDatabaseMode(ctx, parsed, deps) {
-  const { runToken, postgresImage, labels, tracker, elapsed } = ctx;
+  const { runToken, postgresImage, labels, tracker, elapsed, runSubprocess = run } = ctx;
   const { secrets } = parsed;
   const useHostNetworking = parsed.isLoopback && processPlatform === "linux";
   const containerDbHost = parsed.isLoopback && !useHostNetworking ? "host.docker.internal" : parsed.host;
@@ -1054,14 +1187,20 @@ async function runSuppliedDatabaseMode(ctx, parsed, deps) {
     networkArgs = ["--network", "host"];
   } else {
     const network = `openlup-managed-services-supplied-${runToken}`;
-    must("docker", ["network", "create", network], {}, secrets);
+    must("docker", ["network", "create", network], {}, secrets, { suppliedMode: true, step: "docker network creation", runSubprocess });
     tracker.trackNetwork(network);
     networkArgs = ["--network", network, ...(parsed.isLoopback ? ["--add-host=host.docker.internal:host-gateway"] : [])];
   }
 
   tracker.trackContainer(clientContainer);
-  must("docker", ["run", "-d", "--name", clientContainer, "--pull=never", ...labels, "--tmpfs", "/var/lib/postgresql/data", ...networkArgs, "--entrypoint", "sleep", postgresImage, "infinity"], {}, secrets);
-  assertNoVolumeMounts(clientContainer, "supplied psql client");
+  must(
+    "docker",
+    ["run", "-d", "--name", clientContainer, "--pull=never", ...labels, "--tmpfs", "/var/lib/postgresql/data", ...networkArgs, "--entrypoint", "sleep", postgresImage, "infinity"],
+    {},
+    secrets,
+    { suppliedMode: true, step: "psql client container start", runSubprocess },
+  );
+  assertNoVolumeMounts(clientContainer, "supplied psql client", { suppliedMode: true, step: "psql client container inspection", runSubprocess });
 
   const db = createDockerPsqlClient({
     container: clientContainer,
@@ -1070,33 +1209,38 @@ async function runSuppliedDatabaseMode(ctx, parsed, deps) {
     database: parsed.database,
     searchParams: parsed.searchParams,
     secrets,
+    suppliedMode: true,
+    runSubprocess,
   });
 
   // SM1/SM2/SM3/J1: BEFORE resolving/pulling Auth or PostgREST and BEFORE installing pg_trgm or creating any role:
   // 1) refuse non-empty DB, 2) refuse existing managed cluster roles, 3) verify administrator role attributes.
-  const existingCatalogues = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim().split(NL).filter(Boolean);
+  const existingCatalogues = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL, step: "emptiness check" }).trim().split(NL).filter(Boolean);
   assert(existingCatalogues.length === 0, `database_not_empty: refused --database-url because database already contains user objects in catalogues (${existingCatalogues.join(", ")}); the mode needs a fresh, disposable instance`, secrets);
-  const existingRoles = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: EXISTING_MANAGED_ROLES_CHECK_SQL }).trim().split(NL).filter(Boolean);
+  const existingRoles = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: EXISTING_MANAGED_ROLES_CHECK_SQL, step: "existing cluster roles check" }).trim().split(NL).filter(Boolean);
   assert(existingRoles.length === 0, `cluster_roles_exist: refused --database-url because managed roles already exist in this cluster (${existingRoles.join(", ")}); the mode needs a fresh, disposable instance`, secrets);
-  const adminRoleCheck = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: ADMIN_ROLE_ATTRIBUTES_CHECK_SQL }).trim();
+  const adminRoleCheck = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: ADMIN_ROLE_ATTRIBUTES_CHECK_SQL, step: "administrator role attributes check" }).trim();
   assertSuppliedAdminRole(adminRoleCheck);
   console.log(`[supplied] Emptiness, fresh-cluster role, and administrator-attribute checks passed before any change (${elapsed()})`);
 
   // SM1: Resolve and pull Auth + PostgREST only after emptiness, cluster-role, and administrator checks pass.
   const [authPin, postgrestPin] = [deps.readCiImage("managed-services-auth"), deps.readCiImage("managed-services-postgrest")];
-  const [authImage, postgrestImage] = await Promise.all([deps.pullWithRetry(authPin), deps.pullWithRetry(postgrestPin)]);
+  const [authImage, postgrestImage] = await Promise.all([
+    pullImageForSuppliedMode(deps.pullWithRetry, authPin, "auth image pull"),
+    pullImageForSuppliedMode(deps.pullWithRetry, postgrestPin, "postgrest image pull"),
+  ]);
   const fullCtx = {
     ...ctx,
     blocks: deps.readGuideSqlBlocks(root, ALL_GUIDE_SQL_BLOCKS),
-    migrations: deps.readManagedMigrationChain(root),
+    migrations: deps.readManagedMigrationChain(root, { suppliedMode: true, runSubprocess }),
     authPin,
     authImage,
     postgrestPin,
     postgrestImage,
   };
 
-  db.exec({ user: parsed.user, password: parsed.password, input: `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;${NL}` });
-  const installedPgTrgmSchema = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: PG_TRGM_SCHEMA_SQL }).trim();
+  db.exec({ user: parsed.user, password: parsed.password, input: `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;${NL}`, step: "pg_trgm extension installation" });
+  const installedPgTrgmSchema = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: PG_TRGM_SCHEMA_SQL, step: "pg_trgm schema verification" }).trim();
   assert(installedPgTrgmSchema === "public", `pg_trgm_wrong_schema: expected pg_trgm extnamespace public after creation, got ${installedPgTrgmSchema || "<missing>"}`, secrets);
   console.log(`[supplied] pg_trgm verified in public; postgres flags f|f|f|t|t verified (${elapsed()})`);
 
@@ -1125,10 +1269,11 @@ export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
   const { databaseUrl } = parseCliArgs(argv);
   const parsedDb = databaseUrl ? parseDatabaseUrl(databaseUrl) : null;
   const secrets = parsedDb ? parsedDb.secrets : [];
-  const deps = { readCiImage, pullWithRetry, readGuideSqlBlocks, readManagedMigrationChain, ...depsOverrides };
+  const deps = { readCiImage, pullWithRetry, readGuideSqlBlocks, readManagedMigrationChain, runSubprocess: run, ...depsOverrides };
   const started = Date.now();
   const elapsed = () => `${((Date.now() - started) / 1000).toFixed(1)}s`;
-  const tracker = createResourceTracker();
+  const suppliedMode = Boolean(parsedDb);
+  const tracker = createResourceTracker({ suppliedMode, runSubprocess: deps.runSubprocess });
 
   const onSignal = (signal) => {
     const errors = tracker.cleanup();
@@ -1141,9 +1286,20 @@ export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
   process.once("SIGTERM", onSignal);
 
   try {
-    const baseCtx = { runToken: randomHex(6), labels: disposableLabelArgs({ lane: "managed-services" }), tracker, elapsed };
+    const baseCtx = {
+      runToken: randomHex(6),
+      labels: disposableLabelArgs({ lane: "managed-services" }),
+      tracker,
+      elapsed,
+      suppliedMode,
+      runSubprocess: deps.runSubprocess,
+    };
     if (parsedDb) {
-      const postgresImage = await deps.pullWithRetry(deps.readCiImage("install-proof-postgres"));
+      const postgresImage = await pullImageForSuppliedMode(
+        deps.pullWithRetry,
+        deps.readCiImage("install-proof-postgres"),
+        "postgres client image pull",
+      );
       await runSuppliedDatabaseMode({ ...baseCtx, postgresImage }, parsedDb, deps);
     } else {
       const blocks = deps.readGuideSqlBlocks(root, ALL_GUIDE_SQL_BLOCKS);

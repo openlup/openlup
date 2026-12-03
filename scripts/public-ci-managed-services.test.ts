@@ -7,6 +7,7 @@ import {
   ALLOWED_DATABASE_URL_PARAMS,
   ALLOWED_SSLMODES,
   BOOTSTRAP_MANAGED_ROLES,
+  DATABASE_NAME_PATTERN,
   DATABASE_URL_PARAM_TO_PG_ENV,
   EMPTY_DATABASE_CATALOGUES,
   EMPTY_DATABASE_CHECK_SQL,
@@ -21,6 +22,7 @@ import {
   buildPsqlArgs,
   extractBootstrapRoles,
   extractSqlBlocks,
+  formatSuppliedSubprocessFailure,
   isLoopbackHost,
   main,
   parseCliArgs,
@@ -382,16 +384,24 @@ describe("public-ci-managed-services supplied database mode and guide sections",
     expect(psqlArgs).toContain("PGDATABASE=appdb");
     expect(psqlArgs).not.toContain("-d");
 
-    // SM5: conninfo-like or URI-like database names must stay literal via PGDATABASE, never bare -d.
+    // SM5 + SM9: valid database names pass via PGDATABASE (never bare -d); conninfo-like or URI-like names are refused fail-closed.
+    for (const validDb of ["a", "_", "_App_DB-09", "a".repeat(63)]) {
+      const validArgs = buildPsqlArgs({
+        container: "c1",
+        host: "127.0.0.1",
+        database: validDb,
+        user: "postgres",
+      });
+      expect(validArgs).toContain(`PGDATABASE=${validDb}`);
+      expect(validArgs).not.toContain("-d");
+    }
     for (const trickyDb of ["dbname=other host=evil.example", "postgresql://evil.example/other", "supplied_eq=literal"]) {
-      const trickyArgs = buildPsqlArgs({
+      expect(() => buildPsqlArgs({
         container: "c1",
         host: "127.0.0.1",
         database: trickyDb,
         user: "postgres",
-      });
-      expect(trickyArgs).toContain(`PGDATABASE=${trickyDb}`);
-      expect(trickyArgs).not.toContain("-d");
+      })).toThrow("database_url_invalid: invalid database name");
     }
 
     const psqlArgsFromBracketed = buildPsqlArgs({ container: "c1", host: "[::1]", user: "postgres" });
@@ -677,5 +687,337 @@ describe("public-ci-managed-services supplied database mode and guide sections",
     expect(authResolveIdx).toBeGreaterThan(adminCheckIdx);
     expect(postgrestResolveIdx).toBeGreaterThan(adminCheckIdx);
     expect(createPgTrgmIdx).toBeGreaterThan(adminCheckIdx);
+  });
+
+  it("enforces single-segment URL path and ^[A-Za-z_][A-Za-z0-9_-]{0,62}$ database name shape after percent-decoding and feeds PGDATABASE and service URIs (SM9)", async () => {
+    expect(DATABASE_NAME_PATTERN.source).toBe("^[A-Za-z_][A-Za-z0-9_-]{0,62}$");
+
+    // Valid shapes at boundaries and after percent-decoding.
+    const maxLenDb = `A${"b0_-".repeat(15)}cd`;
+    expect(maxLenDb).toHaveLength(63);
+    for (const [rawSegment, expectedDb] of [
+      ["a", "a"],
+      ["_", "_"],
+      ["postgres", "postgres"],
+      ["_App_DB-09", "_App_DB-09"],
+      ["%5FApp_%44B%2D09", "_App_DB-09"],
+      [maxLenDb, maxLenDb],
+    ]) {
+      const parsed = parseDatabaseUrl(`postgresql://postgres:pw@127.0.0.1:5432/${rawSegment}?sslmode=disable`);
+      expect(parsed.database).toBe(expectedDb);
+
+      const psqlArgs = buildPsqlArgs({
+        container: "c-sm9",
+        host: parsed.host,
+        port: parsed.port,
+        database: parsed.database,
+        searchParams: parsed.searchParams,
+        user: parsed.user,
+        password: parsed.password,
+      });
+      expect(psqlArgs).toContain(`PGDATABASE=${expectedDb}`);
+      expect(psqlArgs).not.toContain("-d");
+
+      const uriBase = { host: parsed.host, port: parsed.port, database: parsed.database, searchParams: parsed.searchParams };
+      expect(buildPostgresUri({ ...uriBase, user: "supabase_auth_admin", password: "apw", extraParams: { search_path: "auth" } }))
+        .toBe(`postgres://supabase_auth_admin:apw@127.0.0.1:5432/${expectedDb}?sslmode=disable&search_path=auth`);
+      expect(buildPostgresUri({ ...uriBase, user: "authenticator", password: "rpw" }))
+        .toBe(`postgres://authenticator:rpw@127.0.0.1:5432/${expectedDb}?sslmode=disable`);
+    }
+
+    const secretUser = "sm9_secret_user";
+    const secretPw = "Sm9Secret!Pw";
+    const secretHost = "sm9-secret-host.internal.test";
+
+    // Reject missing, empty, multi-segment, trailing-slash, double-slash, and dot-segment URL paths with fixed diagnostic.
+    const badPathUrls = [
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432?sslmode=disable`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432//canary_db`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/canary_db/`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/canary_a/canary_b`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/canary_a/../canary_b`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/./canary_b`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/..`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/.`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/%2e%2e`,
+    ];
+    for (const badUrl of badPathUrls) {
+      let errMsg = "";
+      try {
+        parseDatabaseUrl(badUrl);
+      } catch (error) {
+        errMsg = error instanceof Error ? error.message : String(error);
+      }
+      expect(errMsg, `expected single-segment refusal for ${badUrl}`).toBe("database_url_invalid: URL path must be a single segment");
+      for (const leak of [secretUser, secretPw, secretHost, "canary_db", "canary_a", "canary_b", badUrl]) {
+        expect(errMsg).not.toContain(leak);
+      }
+    }
+
+    // Reject disallowed decoded database names with fixed diagnostic and no caller text.
+    const overLenDb = `a${"b".repeat(63)}`;
+    expect(overLenDb).toHaveLength(64);
+    const badDbSegments = [
+      "1canary",
+      "-canary",
+      overLenDb,
+      "supplied_eq=literal",
+      "canary%3Dval",
+      "canary%2Fsub",
+      "canary%20space",
+      "canary.dot",
+      "canary;semi",
+      "canary'quote",
+      "canary%09tab",
+      "canary%C4%85",
+    ];
+    for (const badSegment of badDbSegments) {
+      const badUrl = `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/${badSegment}?sslmode=disable`;
+      let errMsg = "";
+      try {
+        parseDatabaseUrl(badUrl);
+      } catch (error) {
+        errMsg = error instanceof Error ? error.message : String(error);
+      }
+      expect(errMsg, `expected invalid database name refusal for ${badSegment}`).toBe("database_url_invalid: invalid database name");
+      for (const leak of [secretUser, secretPw, secretHost, badSegment, "canary", "supplied_eq", badUrl]) {
+        expect(errMsg).not.toContain(leak);
+      }
+    }
+
+    // Reject percent-encoded NUL in database name without leaking caller text.
+    expect(() => parseDatabaseUrl(`postgresql://${secretUser}:${secretPw}@${secretHost}:5432/canary%00db`)).toThrow(
+      "database_url_invalid: control characters are not allowed in URL",
+    );
+
+    // Fail-closed validation in buildPostgresUri and buildPsqlArgs.
+    for (const badDb of ["", "1bad", "-bad", overLenDb, "a/b", "supplied_eq=literal"]) {
+      expect(() => buildPostgresUri({ user: "authenticator", password: "pw", host: "127.0.0.1", port: 5432, database: badDb })).toThrow(
+        "database_url_invalid: invalid database name",
+      );
+      expect(() => buildPsqlArgs({ container: "c1", user: "postgres", database: badDb })).toThrow(
+        "database_url_invalid: invalid database name",
+      );
+    }
+
+    // Refuses before resolving or pulling any image when invoked via main().
+    const resolved: string[] = [];
+    await expect(
+      main(["--database-url", `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/a/b`], {
+        readCiImage: (name: string) => {
+          resolved.push(name);
+          throw new Error(`unexpected readCiImage(${name})`);
+        },
+        pullWithRetry: async () => {
+          throw new Error("unexpected pullWithRetry");
+        },
+      }),
+    ).rejects.toThrow("database_url_invalid: URL path must be a single segment");
+    expect(resolved).toEqual([]);
+  });
+
+  it("reports supplied-mode runtime subprocess failures with fixed step-named diagnostics and exit status, never command args, env, or captured output (SM10)", async () => {
+    expect(formatSuppliedSubprocessFailure("emptiness check", { status: 2, stderr: "leaky stderr" }, { isPsql: true }))
+      .toBe("supplied database: connection failed during emptiness check (exit 2)");
+    expect(formatSuppliedSubprocessFailure("emptiness check", { status: 3, stderr: "leaky stderr" }, { isPsql: true }))
+      .toBe("supplied database: subprocess failed during emptiness check (exit 3)");
+    expect(formatSuppliedSubprocessFailure("auth migrate", { status: 125, stdout: "leaky stdout" }))
+      .toBe("supplied database: subprocess failed during auth migrate (exit 125)");
+    expect(formatSuppliedSubprocessFailure("auth migrate", { status: null, signal: "SIGKILL" }))
+      .toBe("supplied database: subprocess failed during auth migrate (signal SIGKILL)");
+    expect(formatSuppliedSubprocessFailure("docker network creation", { status: null, error: new Error("spawn docker ENOENT secret-canary") }))
+      .toBe("supplied database: subprocess failed during docker network creation (exit unknown)");
+
+    const secretUser = "sm10_admin_user";
+    const secretPw = "Sm10S3cret!Pass";
+    const secretHost = "sm10-db-host.internal.test";
+    const secretApp = "sm10_canary_app_name";
+    const secretDb = "sm10_target_db";
+    const suppliedUrl = `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/${secretDb}?sslmode=require&connect_timeout=12&application_name=${secretApp}`;
+    const leakyStderr = `FATAL: connection to ${secretHost} as ${secretUser} failed; PGAPPNAME=${secretApp} STDERR_CANARY_TOKEN`;
+    const leakyStdout = `STDOUT_CANARY_TOKEN ${secretDb} ${secretPw}`;
+    const canaries = [
+      secretUser,
+      secretPw,
+      secretHost,
+      secretApp,
+      secretDb,
+      suppliedUrl,
+      "STDERR_CANARY_TOKEN",
+      "STDOUT_CANARY_TOKEN",
+      "PGDATABASE",
+      "PGAPPNAME",
+      "PGSSLMODE",
+      "PGCONNECT_TIMEOUT",
+      "GOTRUE_DB_DATABASE_URL",
+      "GOTRUE_JWT_SECRET",
+      "docker exec",
+      "docker run",
+      "docker network create",
+      "openlup-managed-services-",
+    ];
+
+    const assertNoLeaks = (message: string) => {
+      for (const canary of canaries) {
+        expect(message, `diagnostic leaked ${canary}`).not.toContain(canary);
+      }
+    };
+
+    const baseDeps = {
+      readCiImage: (name: string) => ({ name, tag: "v1.0.0", digest: "sha256:test" }),
+      pullWithRetry: async (pin: { name: string }) => `mirror/${pin.name}:v1.0.0`,
+      readManagedMigrationChain: () => [{ name: "0001_init.sql", sql: "SELECT 1;" }],
+    };
+
+    // Helper that succeeds through container start/inspect and lets each case fail a chosen step.
+    const makeSubprocessStub = (onExec: (args: string[], options: { input?: string }) => { status: number | null; stdout?: string; stderr?: string; signal?: string | null; error?: Error }) =>
+      (_command: string, args: string[], options: { input?: string } = {}) => {
+        if (args[0] === "network" && args[1] === "create") return { status: 0, stdout: "net-id\n", stderr: "" };
+        if (args[0] === "run" && args.includes("sleep")) return { status: 0, stdout: "cid\n", stderr: "" };
+        if (args[0] === "inspect") return { status: 0, stdout: "[]\n", stderr: "" };
+        if (args[0] === "rm" || (args[0] === "network" && args[1] === "rm")) return { status: 0, stdout: "", stderr: "" };
+        return onExec(args, options);
+      };
+
+    // Case 1: psql connection failure (exit 2) during emptiness check.
+    let errMsg = "";
+    try {
+      await main(["--database-url", suppliedUrl], {
+        ...baseDeps,
+        runSubprocess: makeSubprocessStub(() => ({ status: 2, stdout: leakyStdout, stderr: leakyStderr })),
+      });
+    } catch (error) {
+      errMsg = error instanceof Error ? error.message : String(error);
+    }
+    expect(errMsg).toBe("supplied database: connection failed during emptiness check (exit 2)");
+    assertNoLeaks(errMsg);
+
+    // Case 2: psql SQL error (exit 3) during existing cluster roles check.
+    errMsg = "";
+    try {
+      await main(["--database-url", suppliedUrl], {
+        ...baseDeps,
+        runSubprocess: makeSubprocessStub((_args, options) => {
+          if (options.input === EMPTY_DATABASE_CHECK_SQL) return { status: 0, stdout: "", stderr: "" };
+          return { status: 3, stdout: leakyStdout, stderr: leakyStderr };
+        }),
+      });
+    } catch (error) {
+      errMsg = error instanceof Error ? error.message : String(error);
+    }
+    expect(errMsg).toBe("supplied database: subprocess failed during existing cluster roles check (exit 3)");
+    assertNoLeaks(errMsg);
+
+    // Case 3: psql failure (exit 3) during administrator role attributes check.
+    errMsg = "";
+    try {
+      await main(["--database-url", suppliedUrl], {
+        ...baseDeps,
+        runSubprocess: makeSubprocessStub((_args, options) => {
+          if (options.input === EMPTY_DATABASE_CHECK_SQL || options.input === EXISTING_MANAGED_ROLES_CHECK_SQL) {
+            return { status: 0, stdout: "", stderr: "" };
+          }
+          return { status: 3, stdout: leakyStdout, stderr: leakyStderr };
+        }),
+      });
+    } catch (error) {
+      errMsg = error instanceof Error ? error.message : String(error);
+    }
+    expect(errMsg).toBe("supplied database: subprocess failed during administrator role attributes check (exit 3)");
+    assertNoLeaks(errMsg);
+
+    // Case 4: auth migrate container fails (exit 125) with secret DB URL and JWT secret in docker run args.
+    errMsg = "";
+    try {
+      await main(["--database-url", suppliedUrl], {
+        ...baseDeps,
+        runSubprocess: makeSubprocessStub((args, options) => {
+          if (args[0] === "run" && args.includes("migrate")) {
+            return { status: 125, stdout: leakyStdout, stderr: leakyStderr };
+          }
+          if (options.input === EMPTY_DATABASE_CHECK_SQL || options.input === EXISTING_MANAGED_ROLES_CHECK_SQL) {
+            return { status: 0, stdout: "", stderr: "" };
+          }
+          if (options.input === ADMIN_ROLE_ATTRIBUTES_CHECK_SQL) {
+            return { status: 0, stdout: "postgres|f|f|f|t|t\n", stderr: "" };
+          }
+          if (options.input?.includes("pg_extension")) {
+            return { status: 0, stdout: "public\n", stderr: "" };
+          }
+          return { status: 0, stdout: "", stderr: "" };
+        }),
+      });
+    } catch (error) {
+      errMsg = error instanceof Error ? error.message : String(error);
+    }
+    expect(errMsg).toBe("supplied database: subprocess failed during auth migrate (exit 125)");
+    assertNoLeaks(errMsg);
+
+    // Case 5: docker network creation spawn error (status null, leaky error.message).
+    errMsg = "";
+    try {
+      await main(["--database-url", suppliedUrl], {
+        ...baseDeps,
+        runSubprocess: (_command: string, args: string[]) => {
+          if (args[0] === "network" && args[1] === "create") {
+            return { status: null, stdout: "", stderr: "", error: new Error(`spawn docker ENOENT ${leakyStderr}`) };
+          }
+          return { status: 0, stdout: "", stderr: "" };
+        },
+      });
+    } catch (error) {
+      errMsg = error instanceof Error ? error.message : String(error);
+    }
+    expect(errMsg).toBe("supplied database: subprocess failed during docker network creation (exit unknown)");
+    assertNoLeaks(errMsg);
+
+    // Case 6: image pull failure in supplied mode reports fixed step diagnostic + exit status, never pull args/stderr.
+    errMsg = "";
+    try {
+      await main(["--database-url", suppliedUrl], {
+        ...baseDeps,
+        pullWithRetry: async () => {
+          const pullErr = Object.assign(new Error(`Command failed: docker pull ${leakyStderr}`), { code: 1 });
+          throw pullErr;
+        },
+      });
+    } catch (error) {
+      errMsg = error instanceof Error ? error.message : String(error);
+    }
+    expect(errMsg).toBe("supplied database: subprocess failed during postgres client image pull (exit 1)");
+    assertNoLeaks(errMsg);
+
+    // Case 7: cleanup subprocess failure in supplied mode logs fixed diagnostic + exit status, never raw stderr.
+    const loggedErrors: string[] = [];
+    const origConsoleError = console.error;
+    const origExitCode = process.exitCode;
+    console.error = (...parts: unknown[]) => {
+      loggedErrors.push(parts.map(String).join(" "));
+    };
+    try {
+      await expect(
+        main(["--database-url", suppliedUrl], {
+          ...baseDeps,
+          runSubprocess: (_command: string, args: string[]) => {
+            if (args[0] === "network" && args[1] === "create") return { status: 0, stdout: "net\n", stderr: "" };
+            if (args[0] === "run" && args.includes("sleep")) return { status: 0, stdout: "cid\n", stderr: "" };
+            if (args[0] === "inspect") return { status: 0, stdout: "[]\n", stderr: "" };
+            if (args[0] === "exec") return { status: 2, stdout: leakyStdout, stderr: leakyStderr };
+            if (args[0] === "rm") return { status: 1, stdout: "", stderr: leakyStderr };
+            if (args[0] === "network" && args[1] === "rm") return { status: 1, stdout: "", stderr: leakyStderr };
+            return { status: 0, stdout: "", stderr: "" };
+          },
+        }),
+      ).rejects.toThrow("supplied database: connection failed during emptiness check (exit 2)");
+    } finally {
+      console.error = origConsoleError;
+      process.exitCode = origExitCode;
+    }
+    const cleanupOutput = loggedErrors.join(NL);
+    expect(cleanupOutput).toContain("supplied database: subprocess failed during container cleanup (exit 1)");
+    expect(cleanupOutput).toContain("supplied database: subprocess failed during network cleanup (exit 1)");
+    assertNoLeaks(cleanupOutput);
   });
 });
