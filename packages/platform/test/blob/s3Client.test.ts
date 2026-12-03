@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { createS3BlobStorage } from "../../src/blob/s3.js";
+import { execFileSync } from "node:child_process";
+import { describe, expect, it, vi } from "vitest";
 import { createS3ClientFromEnv, type S3PresignerSdk, type S3Sdk } from "../../src/blob/s3Client.js";
 
 const sdk = vi.hoisted(() => ({
@@ -47,10 +47,6 @@ function fakePresigner(): S3PresignerSdk {
     },
   };
 }
-
-afterEach(() => {
-  vi.useRealTimers();
-});
 
 describe("default S3 client", () => {
   it("creates no SDK client until the first call, then one client for every call", async () => {
@@ -136,24 +132,58 @@ describe("default S3 client", () => {
       .rejects.toThrow("blob_s3_get_object_command_missing");
   });
 
-  it("signs deterministic offline S3 GET and PUT URLs with a fixed clock and strips checksums when BLOB_S3_CHECKSUMS=when_required", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2035-06-01T12:00:00Z"));
-
-    const baseEnv = {
-      BLOB_S3_REGION: "eu-central-1",
-      BLOB_S3_ENDPOINT: "http://127.0.0.1:7070",
-      BLOB_S3_FORCE_PATH_STYLE: "true",
-      BLOB_S3_ACCESS_KEY_ID: "synthetic-access",
-      BLOB_S3_SECRET_ACCESS_KEY: "synthetic-secret",
+  it("signs deterministic offline S3 GET and PUT URLs with a fixed clock and strips checksums when BLOB_S3_CHECKSUMS=when_required", () => {
+    // Run in a plain Node child process so Node resolves `@aws-sdk/client-s3` and
+    // `@aws-sdk/s3-request-presigner` with production conditions rather than Vitest's bundler build.
+    const s3Module = new URL("../../src/blob/s3.ts", import.meta.url).href;
+    const clientModule = new URL("../../src/blob/s3Client.ts", import.meta.url).href;
+    const script = `
+      const fixedMs = Date.parse("2035-06-01T12:00:00Z");
+      const RealDate = Date;
+      globalThis.Date = class FixedDate extends RealDate {
+        constructor(...args) { super(...(args.length ? args : [fixedMs])); }
+        static now() { return fixedMs; }
+      };
+      const { createS3BlobStorage } = await import(${JSON.stringify(s3Module)});
+      const { createS3ClientFromEnv } = await import(${JSON.stringify(clientModule)});
+      const baseEnv = {
+        BLOB_S3_REGION: "eu-central-1",
+        BLOB_S3_ENDPOINT: "http://127.0.0.1:7070",
+        BLOB_S3_FORCE_PATH_STYLE: "true",
+        BLOB_S3_ACCESS_KEY_ID: "synthetic-access",
+        BLOB_S3_SECRET_ACCESS_KEY: "synthetic-secret",
+      };
+      const whenRequiredPort = createS3BlobStorage(
+        createS3ClientFromEnv({ ...baseEnv, BLOB_S3_CHECKSUMS: "when_required" }),
+        { bucket: "objects", baseUrl: "http://127.0.0.1:7070/objects" },
+      );
+      const readUrl = await whenRequiredPort.signedReadUrl("private/doc.pdf", { expiresInSeconds: 900 });
+      const uploadGrant = await whenRequiredPort.signedUploadUrl("private/doc.pdf", {
+        expiresInSeconds: 1200,
+        contentType: "application/pdf",
+      });
+      const defaultPort = createS3BlobStorage(
+        createS3ClientFromEnv(baseEnv),
+        { bucket: "objects", baseUrl: "http://127.0.0.1:7070/objects" },
+      );
+      const defaultUploadGrant = await defaultPort.signedUploadUrl("private/doc.pdf", {
+        expiresInSeconds: 1200,
+        contentType: "application/pdf",
+      });
+      process.stdout.write(JSON.stringify({ readUrl, uploadGrant, defaultUploadGrant }));
+    `;
+    const stdout = execFileSync(
+      process.execPath,
+      ["--import", "tsx", "--input-type=module", "-e", script],
+      { encoding: "utf8", env: {} },
+    );
+    const result = JSON.parse(stdout) as {
+      readUrl: string;
+      uploadGrant: { url: string; method: "PUT"; headers: Record<string, string> };
+      defaultUploadGrant: { url: string; method: "PUT"; headers: Record<string, string> };
     };
 
-    const whenRequiredPort = createS3BlobStorage(
-      createS3ClientFromEnv({ ...baseEnv, BLOB_S3_CHECKSUMS: "when_required" }),
-      { bucket: "objects", baseUrl: "http://127.0.0.1:7070/objects" },
-    );
-
-    const readUrl = new URL(await whenRequiredPort.signedReadUrl!("private/doc.pdf", { expiresInSeconds: 900 }));
+    const readUrl = new URL(result.readUrl);
     expect(readUrl.origin).toBe("http://127.0.0.1:7070");
     expect(readUrl.pathname).toBe("/objects/private/doc.pdf");
     expect(readUrl.searchParams.get("X-Amz-Algorithm")).toBe("AWS4-HMAC-SHA256");
@@ -163,14 +193,10 @@ describe("default S3 client", () => {
     expect(readUrl.searchParams.get("X-Amz-SignedHeaders")).toBe("host");
     expect(readUrl.searchParams.get("X-Amz-Signature")).toMatch(/^[a-f0-9]{64}$/);
 
-    const uploadGrant = await whenRequiredPort.signedUploadUrl!("private/doc.pdf", {
-      expiresInSeconds: 1200,
-      contentType: "application/pdf",
-    });
-    expect(uploadGrant.method).toBe("PUT");
-    expect(uploadGrant.headers).toEqual({ "Content-Type": "application/pdf" });
+    expect(result.uploadGrant.method).toBe("PUT");
+    expect(result.uploadGrant.headers).toEqual({ "Content-Type": "application/pdf" });
 
-    const putUrl = new URL(uploadGrant.url);
+    const putUrl = new URL(result.uploadGrant.url);
     expect(putUrl.origin).toBe("http://127.0.0.1:7070");
     expect(putUrl.pathname).toBe("/objects/private/doc.pdf");
     expect(putUrl.searchParams.get("X-Amz-Algorithm")).toBe("AWS4-HMAC-SHA256");
@@ -183,16 +209,7 @@ describe("default S3 client", () => {
     expect(putParamNames).not.toContain("x-amz-sdk-checksum-algorithm");
 
     // Unset BLOB_S3_CHECKSUMS preserves the SDK default behavior (different from when_required).
-    const defaultPort = createS3BlobStorage(
-      createS3ClientFromEnv(baseEnv),
-      { bucket: "objects", baseUrl: "http://127.0.0.1:7070/objects" },
-    );
-    const defaultPutUrl = new URL(
-      (await defaultPort.signedUploadUrl!("private/doc.pdf", {
-        expiresInSeconds: 900,
-        contentType: "application/pdf",
-      })).url,
-    );
+    const defaultPutUrl = new URL(result.defaultUploadGrant.url);
     expect(defaultPutUrl.searchParams.get("X-Amz-SignedHeaders")?.split(";")).toEqual(["content-type", "host"]);
     expect(defaultPutUrl.searchParams.has("x-amz-sdk-checksum-algorithm")).toBe(true);
   });
