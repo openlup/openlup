@@ -18,6 +18,7 @@ export const SQL_BLOCK_NAMES = Object.freeze([
   "auth-host-grants",
   "bypass-policies",
 ]);
+export const GUARDED_FIX_CALL_BLOCK = "guarded-fix-call";
 
 const MARKER_PATTERN = /^<!-- openlup-sql: ([a-z0-9-]+) -->$/u;
 const NL = String.fromCharCode(10);
@@ -59,9 +60,9 @@ export function extractSqlBlocks(markdown, requiredNames = SQL_BLOCK_NAMES) {
   return Object.fromEntries(blocks);
 }
 
-export function readGuideSqlBlocks(checkout = root) {
+export function readGuideSqlBlocks(checkout = root, requiredNames = SQL_BLOCK_NAMES) {
   const guidePath = join(checkout, GUIDE_PAGE_RELATIVE_PATH);
-  return extractSqlBlocks(readFileSync(guidePath, "utf8"));
+  return extractSqlBlocks(readFileSync(guidePath, "utf8"), requiredNames);
 }
 
 // Bind replay to committed migration bytes before starting any disposable container.
@@ -176,11 +177,21 @@ function publishedPort(container, internalPort) {
   return Number(match[1]);
 }
 
+function assertNoVolumeMounts(container, label) {
+  const raw = must("docker", ["inspect", "-f", "{{json .Mounts}}", container]).trim();
+  const mounts = JSON.parse(raw || "[]");
+  const volumes = mounts.filter((mount) => mount?.Type === "volume");
+  assert(
+    volumes.length === 0,
+    `expected zero Docker volumes on ${label} container ${container}, found: ${JSON.stringify(volumes)}`,
+  );
+}
+
 async function main() {
   const started = Date.now();
   const elapsed = () => `${((Date.now() - started) / 1000).toFixed(1)}s`;
 
-  const blocks = readGuideSqlBlocks(root);
+  const blocks = readGuideSqlBlocks(root, [...SQL_BLOCK_NAMES, GUARDED_FIX_CALL_BLOCK]);
   const migrations = readManagedMigrationChain(root);
 
   const postgresPin = readCiImage("install-proof-postgres");
@@ -196,6 +207,10 @@ async function main() {
 
   const runToken = randomBytes(6).toString("hex");
   const network = `openlup-managed-services-${runToken}`;
+  const pgContainer = `openlup-managed-services-pg-${runToken}`;
+  const authMigrateContainer = `openlup-managed-services-auth-migrate-${runToken}`;
+  const authContainer = `openlup-managed-services-auth-${runToken}`;
+  const pgrstContainer = `openlup-managed-services-rest-${runToken}`;
   const bootstrapPassword = randomBytes(24).toString("hex");
   const adminPassword = randomBytes(24).toString("hex");
   const authenticatorPassword = randomBytes(24).toString("hex");
@@ -206,20 +221,54 @@ async function main() {
 
   const containers = [];
   let networkCreated = false;
+  let cleanedUp = false;
+
+  const cleanup = () => {
+    if (cleanedUp) return [];
+    cleanedUp = true;
+    const cleanupErrors = [];
+    for (const container of [...containers].reverse()) {
+      const removed = run("docker", ["rm", "-f", "-v", container]);
+      if (removed.error || (removed.status !== 0 && !/No such container/iu.test(removed.stderr))) {
+        cleanupErrors.push(`container ${container}: ${removed.stderr || removed.error?.message || "unknown error"}`);
+      }
+    }
+    if (networkCreated) {
+      const removed = run("docker", ["network", "rm", network]);
+      if (removed.error || (removed.status !== 0 && !/not found|No such network/iu.test(removed.stderr))) {
+        cleanupErrors.push(`network ${network}: ${removed.stderr || removed.error?.message || "unknown error"}`);
+      }
+    }
+    return cleanupErrors;
+  };
+
+  const onSignal = (signal) => {
+    const errors = cleanup();
+    if (errors.length) {
+      console.error(`Owned resource cleanup failed on ${signal}:${NL}${errors.join(NL)}`);
+    }
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
 
   try {
     must("docker", ["network", "create", network]);
     networkCreated = true;
 
-    const pgContainer = must("docker", [
-      "run", "-d", "--pull=never", ...labels,
+    containers.push(pgContainer);
+    must("docker", [
+      "run", "-d", "--name", pgContainer, "--pull=never", ...labels,
+      "--tmpfs", "/var/lib/postgresql/data",
       "--network", network, "--network-alias", "db",
       "-e", "POSTGRES_USER=ci_bootstrap",
       "-e", `POSTGRES_PASSWORD=${bootstrapPassword}`,
       "-e", "POSTGRES_DB=postgres",
       postgresImage,
-    ]).trim();
-    containers.push(pgContainer);
+    ]);
+    assertNoVolumeMounts(pgContainer, "postgres");
 
     let ready = false;
     for (let attempt = 0; attempt < 120 && !ready; attempt++) {
@@ -232,6 +281,26 @@ async function main() {
     if (!ready) throw new Error(`stock PostgreSQL did not become ready:${NL}${run("docker", ["logs", "--tail", "40", pgContainer]).stderr}`);
     console.log(`Stock PostgreSQL 17 ready (${elapsed()})`);
 
+    // 1a. Witness early refusal when postgres is the bootstrap superuser (oid 10).
+    const bootstrapOidRefusal = psqlExpectFail(pgContainer, {
+      user: "ci_bootstrap",
+      password: bootstrapPassword,
+      input: [
+        "BEGIN;",
+        "CREATE ROLE r1_other_super SUPERUSER;",
+        "SET LOCAL SESSION AUTHORIZATION r1_other_super;",
+        "ALTER ROLE ci_bootstrap RENAME TO postgres;",
+        blocks["host-provided"],
+        "ROLLBACK;",
+        "",
+      ].join(NL),
+    });
+    assert(
+      bootstrapOidRefusal.includes("host_provided_requires_distinct_bootstrap_superuser")
+        && bootstrapOidRefusal.includes("oid 10"),
+      `host-provided did not refuse early on bootstrap oid 10: ${bootstrapOidRefusal}`,
+    );
+
     // 1. host-provided as bootstrap superuser, then set ephemeral password on postgres.
     psql(pgContainer, { user: "ci_bootstrap", password: bootstrapPassword, input: blocks["host-provided"] });
     psql(pgContainer, {
@@ -239,6 +308,18 @@ async function main() {
       password: bootstrapPassword,
       input: `ALTER ROLE postgres PASSWORD '${adminPassword}';${NL}`,
     });
+
+    // 1b. Witness early refusal when host-provided is run as current_user = 'postgres'.
+    const postgresUserRefusal = psqlExpectFail(pgContainer, {
+      user: "postgres",
+      password: adminPassword,
+      input: blocks["host-provided"],
+    });
+    assert(
+      postgresUserRefusal.includes("host_provided_requires_distinct_bootstrap_superuser")
+        && postgresUserRefusal.includes("not postgres"),
+      `host-provided did not refuse early when run as postgres: ${postgresUserRefusal}`,
+    );
 
     // 2. Assert postgres has no SUPERUSER, REPLICATION or BYPASSRLS.
     const adminFlags = psql(pgContainer, {
@@ -248,7 +329,7 @@ async function main() {
       input: `SELECT rolsuper, rolreplication, rolbypassrls, rolcreaterole, rolcreatedb, rolcanlogin FROM pg_roles WHERE rolname = 'postgres';${NL}`,
     }).trim();
     assert(adminFlags === "f|f|f|t|t|t", `unexpected postgres role flags: ${adminFlags}`);
-    console.log(`host-provided applied; postgres flags verified f|f|f|t|t|t (${elapsed()})`);
+    console.log(`host-provided applied; bootstrap refusals and postgres flags f|f|f|t|t|t verified (${elapsed()})`);
 
     // 3. bootstrap-roles as non-superuser postgres (twice to verify idempotency).
     psql(pgContainer, { user: "postgres", password: adminPassword, input: blocks["bootstrap-roles"] });
@@ -266,8 +347,9 @@ async function main() {
 
     // 4. Supabase Auth migrate as supabase_auth_admin.
     const authDbUrl = `postgres://supabase_auth_admin:${authAdminPassword}@db:5432/postgres?search_path=auth&sslmode=disable`;
+    containers.push(authMigrateContainer);
     must("docker", [
-      "run", "--rm", "--pull=never", ...labels,
+      "run", "--rm", "--name", authMigrateContainer, "--pull=never", ...labels,
       "--network", network,
       "-e", "GOTRUE_DB_DRIVER=postgres",
       "-e", `GOTRUE_DB_DATABASE_URL=${authDbUrl}`,
@@ -295,6 +377,20 @@ async function main() {
       });
     }
     console.log(`Replayed ${migrations.length} managed migrations without superuser (${elapsed()})`);
+
+    // Witness R1-order (pre-install): guarded in-migration call is a no-op before bypass-policies is installed.
+    const preInstallGuarded = psql(pgContainer, {
+      user: "postgres",
+      password: adminPassword,
+      tuplesOnly: true,
+      input: [
+        blocks[GUARDED_FIX_CALL_BLOCK],
+        "SELECT pg_catalog.to_regnamespace('openlup_admin') IS NULL;",
+        "",
+      ].join(NL),
+    }).trim();
+    assert(preInstallGuarded === "t", `expected guarded-fix-call pre-install to leave openlup_admin absent, got ${preInstallGuarded}`);
+    console.log(`Guarded in-migration call pre-install no-op verified (${elapsed()})`);
 
     // 7. bypass-policies as non-superuser postgres.
     psql(pgContainer, { user: "postgres", password: adminPassword, input: blocks["bypass-policies"] });
@@ -492,7 +588,27 @@ async function main() {
       input: `SELECT openlup_admin.apply_bypass_policies(false);${NL}`,
     });
 
-    // Planted defects: gap, restrictive policy (reachable role and PUBLIC), and two-hop inheriting role.
+    // Witness R1-order (post-install): guarded in-migration call creates missing bypass policies on a planted RLS table.
+    const postInstallGuarded = psql(pgContainer, {
+      user: "postgres",
+      password: adminPassword,
+      tuplesOnly: true,
+      input: [
+        "BEGIN;",
+        "CREATE TABLE public.witness_guarded_rls (id integer PRIMARY KEY);",
+        "ALTER TABLE public.witness_guarded_rls ENABLE ROW LEVEL SECURITY;",
+        blocks[GUARDED_FIX_CALL_BLOCK],
+        "SELECT string_agg(polname, ',' ORDER BY polname) FROM pg_policy WHERE polrelid = 'public.witness_guarded_rls'::regclass;",
+        "ROLLBACK;",
+        "",
+      ].join(NL),
+    }).trim();
+    assert(
+      postInstallGuarded === "openlup_bypass_postgres,openlup_bypass_service_role",
+      `expected guarded-fix-call post-install to create bypass policies, got: ${postInstallGuarded}`,
+    );
+
+    // Planted defects: gap, malformed policy (check + fix mode), restrictive policy (reachable role and PUBLIC), and two-hop inheriting role.
     const gapErr = psqlExpectFail(pgContainer, {
       user: "postgres",
       password: adminPassword,
@@ -505,8 +621,52 @@ async function main() {
       ].join(NL),
     });
     assert(
-      gapErr.includes("openlup_bypass_service_role") && gapErr.includes("public.notification_recipients"),
+      gapErr.includes("missing bypass policy")
+        && gapErr.includes("openlup_bypass_service_role")
+        && gapErr.includes("public.notification_recipients"),
       `planted gap error did not name missing policy/table: ${gapErr}`,
+    );
+
+    const malformedCheckErr = psqlExpectFail(pgContainer, {
+      user: "postgres",
+      password: adminPassword,
+      input: [
+        "BEGIN;",
+        "DROP POLICY openlup_bypass_service_role ON public.notification_recipients;",
+        "CREATE POLICY openlup_bypass_service_role ON public.notification_recipients AS PERMISSIVE FOR ALL TO service_role USING (false) WITH CHECK (true);",
+        "SELECT openlup_admin.apply_bypass_policies(false);",
+        "ROLLBACK;",
+        "",
+      ].join(NL),
+    });
+    assert(
+      malformedCheckErr.includes("malformed bypass policy")
+        && !malformedCheckErr.includes("missing bypass policy")
+        && malformedCheckErr.includes("openlup_bypass_service_role")
+        && malformedCheckErr.includes("public.notification_recipients")
+        && malformedCheckErr.includes("USING is false, expected true"),
+      `planted malformed check-mode error did not report malformed policy distinctly: ${malformedCheckErr}`,
+    );
+
+    const malformedFixErr = psqlExpectFail(pgContainer, {
+      user: "postgres",
+      password: adminPassword,
+      input: [
+        "BEGIN;",
+        "DROP POLICY openlup_bypass_service_role ON public.notification_recipients;",
+        "CREATE POLICY openlup_bypass_service_role ON public.notification_recipients AS PERMISSIVE FOR ALL TO service_role USING (false) WITH CHECK (true);",
+        "SELECT openlup_admin.apply_bypass_policies(true);",
+        "ROLLBACK;",
+        "",
+      ].join(NL),
+    });
+    assert(
+      malformedFixErr.includes("malformed bypass policy")
+        && !malformedFixErr.includes("missing bypass policy")
+        && malformedFixErr.includes("openlup_bypass_service_role")
+        && malformedFixErr.includes("public.notification_recipients")
+        && malformedFixErr.includes("USING is false, expected true"),
+      `planted malformed fix-mode error did not leave policy untouched and report malformed distinctly: ${malformedFixErr}`,
     );
 
     const restrictiveErr = psqlExpectFail(pgContainer, {
@@ -544,11 +704,12 @@ async function main() {
       twoHopErr.includes("witness_hop_one") && twoHopErr.includes("witness_hop_two"),
       `planted two-hop inheriting role error did not name both roles: ${twoHopErr}`,
     );
-    console.log(`Bypass-policy witnesses and planted-defect refusals passed (${elapsed()})`);
+    console.log(`Bypass-policy witnesses, guarded call, and planted-defect refusals passed (${elapsed()})`);
 
     // Witness 3: Start Auth and PostgREST with the lane-only HS256 secret.
-    const authContainer = must("docker", [
-      "run", "-d", "--pull=never", ...labels,
+    containers.push(authContainer);
+    must("docker", [
+      "run", "-d", "--name", authContainer, "--pull=never", ...labels,
       "--network", network, "--network-alias", "auth",
       "-p", "127.0.0.1:0:9999",
       "-e", "GOTRUE_DB_DRIVER=postgres",
@@ -561,12 +722,13 @@ async function main() {
       "-e", "GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated",
       "-e", "GOTRUE_DISABLE_SIGNUP=false",
       authImage,
-    ]).trim();
-    containers.push(authContainer);
+    ]);
+    assertNoVolumeMounts(authContainer, "auth");
 
     const pgrstDbUri = `postgres://authenticator:${authenticatorPassword}@db:5432/postgres?sslmode=disable`;
-    const pgrstContainer = must("docker", [
-      "run", "-d", "--pull=never", ...labels,
+    containers.push(pgrstContainer);
+    must("docker", [
+      "run", "-d", "--name", pgrstContainer, "--pull=never", ...labels,
       "--network", network, "--network-alias", "rest",
       "-p", "127.0.0.1:0:3000",
       "-e", `PGRST_DB_URI=${pgrstDbUri}`,
@@ -575,8 +737,8 @@ async function main() {
       "-e", `PGRST_JWT_SECRET=${jwtSecret}`,
       "-e", "PGRST_DB_CHANNEL=pgrst",
       postgrestImage,
-    ]).trim();
-    containers.push(pgrstContainer);
+    ]);
+    assertNoVolumeMounts(pgrstContainer, "postgrest");
 
     const authBaseUrl = `http://127.0.0.1:${publishedPort(authContainer, 9999)}`;
     const restBaseUrl = `http://127.0.0.1:${publishedPort(pgrstContainer, 3000)}`;
@@ -725,19 +887,9 @@ async function main() {
 
     console.log(`Auth (${authPin.tag}) and PostgREST (${postgrestPin.tag}) witnesses passed (${elapsed()})`);
   } finally {
-    const cleanupErrors = [];
-    for (const container of containers.reverse()) {
-      const removed = run("docker", ["rm", "-f", container]);
-      if (removed.error || removed.status !== 0) {
-        cleanupErrors.push(`container ${container}: ${removed.stderr || removed.error?.message || "unknown error"}`);
-      }
-    }
-    if (networkCreated) {
-      const removed = run("docker", ["network", "rm", network]);
-      if (removed.error || removed.status !== 0) {
-        cleanupErrors.push(`network ${network}: ${removed.stderr || removed.error?.message || "unknown error"}`);
-      }
-    }
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+    const cleanupErrors = cleanup();
     if (cleanupErrors.length) {
       console.error(`Owned resource cleanup failed:${NL}${cleanupErrors.join(NL)}`);
       process.exitCode = 1;

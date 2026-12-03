@@ -16,14 +16,37 @@ marker so automated verification executes the exact bytes shown on this page.
 
 ### Host-provided prerequisites
 
+**Precondition:** A self-run cluster must be initialized with a distinct
+bootstrap superuser (for example, set the image's `POSTGRES_USER` to another
+name such as `ci_bootstrap`, as the managed-services CI lane does) so that
+`postgres` is the restricted administrator rather than the cluster's bootstrap
+superuser (OID 10). On a managed host, the provider already supplies that split.
+
 Run this block once as the host bootstrap superuser (for example the managed
-PostgreSQL provider's initial master role). It installs `pg_trgm` in `public`,
-creates or updates the `postgres` administrator role with `LOGIN`, `CREATEROLE`,
-and `CREATEDB` — without `SUPERUSER`, `REPLICATION`, or `BYPASSRLS` — and makes
-`postgres` the owner of the target database.
+PostgreSQL provider's initial master role). It refuses early if run as
+`postgres` or if `postgres` is the cluster bootstrap superuser (OID 10).
+Otherwise it installs `pg_trgm` in `public`, creates or updates the `postgres`
+administrator role with `LOGIN`, `CREATEROLE`, and `CREATEDB` — without
+`SUPERUSER`, `REPLICATION`, or `BYPASSRLS` — and makes `postgres` the owner of
+the target database.
 
 <!-- openlup-sql: host-provided -->
 ```sql
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_roles
+    WHERE rolname = 'postgres'
+      AND oid = 10
+  ) THEN
+    RAISE EXCEPTION 'host_provided_requires_distinct_bootstrap_superuser: postgres is the cluster bootstrap superuser (oid 10); initialize the cluster with a distinct bootstrap superuser';
+  END IF;
+  IF current_user = 'postgres' THEN
+    RAISE EXCEPTION 'host_provided_requires_distinct_bootstrap_superuser: connect as the distinct bootstrap superuser, not postgres';
+  END IF;
+END $$;
+
 CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
 
 DO $$
@@ -145,14 +168,19 @@ revoked from `PUBLIC`.
   `bypass_roles_empty` when `openlup_admin.bypass_role` is empty. Otherwise it
   raises one exception naming every defect found: each row-secured table in the
   exposed schemas (`public`) and `auth` lacking `openlup_bypass_<role>` for each
-  listed role; each `RESTRICTIVE` policy whose target roles include `PUBLIC` or
-  any role reachable by a listed role via `pg_has_role(listed, r, 'USAGE')`; and
+  listed role; each existing `openlup_bypass_<role>` policy whose definition is
+  malformed (naming the policy, table, and what differs: not `PERMISSIVE`, not
+  `FOR ALL`, roles not exactly that role, or `USING`/`WITH CHECK` not literally
+  `true`); each `RESTRICTIVE` policy whose target roles include `PUBLIC` or any
+  role reachable by a listed role via `pg_has_role(listed, r, 'USAGE')`; and
   each non-superuser, unlisted role `m` with `pg_has_role(m, listed, 'USAGE')`.
 - **Fix mode** (`apply_bypass_policies(true)`) returns without changing any
   catalogue row when `openlup_admin.bypass_role` is empty. Otherwise it creates
   each missing `openlup_bypass_<role>` policy (`FOR ALL TO <role> USING (true)
-  WITH CHECK (true)`) and then runs check mode. It never drops an existing
-  policy.
+  WITH CHECK (true)`) and then runs check mode. It never drops or alters an
+  existing policy; if an existing `openlup_bypass_<role>` policy is malformed,
+  fix mode leaves it untouched and still raises in its final check so an
+  operator resolves it manually.
 
 <!-- openlup-sql: bypass-policies -->
 ```sql
@@ -177,6 +205,7 @@ DECLARE
   v_target_schemas constant text[] := ARRAY['public', 'auth'];
   v_role_count integer;
   v_rec record;
+  v_diffs text[];
   v_issues text[] := ARRAY[]::text[];
 BEGIN
   SELECT count(*) INTO v_role_count FROM openlup_admin.bypass_role;
@@ -225,31 +254,74 @@ BEGIN
       n.nspname AS schema_name,
       c.relname AS table_name,
       r.rolname AS role_name,
-      'openlup_bypass_' || r.rolname AS policy_name
+      b.role::oid AS role_oid,
+      'openlup_bypass_' || r.rolname AS policy_name,
+      p.oid AS policy_oid,
+      p.polpermissive,
+      p.polcmd,
+      p.polroles,
+      pg_catalog.pg_get_expr(p.polqual, p.polrelid) AS qual_expr,
+      pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid) AS with_check_expr
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     CROSS JOIN openlup_admin.bypass_role b
     JOIN pg_catalog.pg_roles r ON r.oid = b.role
+    LEFT JOIN pg_catalog.pg_policy p
+      ON p.polrelid = c.oid
+     AND p.polname = 'openlup_bypass_' || r.rolname
     WHERE n.nspname = ANY (v_target_schemas)
       AND c.relkind IN ('r', 'p')
       AND c.relrowsecurity
-      AND NOT EXISTS (
-        SELECT 1
-        FROM pg_catalog.pg_policy p
-        WHERE p.polrelid = c.oid
-          AND p.polname = 'openlup_bypass_' || r.rolname
-          AND p.polpermissive
-          AND p.polcmd = '*'
-          AND p.polroles = ARRAY[b.role::oid]
-          AND pg_catalog.pg_get_expr(p.polqual, p.polrelid) = 'true'
-          AND pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid) = 'true'
-      )
     ORDER BY n.nspname, c.relname, r.rolname
   LOOP
-    v_issues := pg_catalog.array_append(
-      v_issues,
-      format('missing bypass policy %I on %I.%I for role %I', v_rec.policy_name, v_rec.schema_name, v_rec.table_name, v_rec.role_name)
-    );
+    IF v_rec.policy_oid IS NULL THEN
+      v_issues := pg_catalog.array_append(
+        v_issues,
+        format('missing bypass policy %I on %I.%I for role %I', v_rec.policy_name, v_rec.schema_name, v_rec.table_name, v_rec.role_name)
+      );
+    ELSE
+      v_diffs := ARRAY[]::text[];
+      IF NOT v_rec.polpermissive THEN
+        v_diffs := pg_catalog.array_append(v_diffs, 'not PERMISSIVE');
+      END IF;
+      IF v_rec.polcmd <> '*' THEN
+        v_diffs := pg_catalog.array_append(
+          v_diffs,
+          format(
+            'command is %s, expected ALL',
+            CASE v_rec.polcmd
+              WHEN 'r' THEN 'SELECT'
+              WHEN 'a' THEN 'INSERT'
+              WHEN 'w' THEN 'UPDATE'
+              WHEN 'd' THEN 'DELETE'
+              ELSE v_rec.polcmd::text
+            END
+          )
+        );
+      END IF;
+      IF v_rec.polroles IS DISTINCT FROM ARRAY[v_rec.role_oid] THEN
+        v_diffs := pg_catalog.array_append(v_diffs, format('roles do not match %I', v_rec.role_name));
+      END IF;
+      IF v_rec.qual_expr IS DISTINCT FROM 'true' THEN
+        v_diffs := pg_catalog.array_append(v_diffs, format('USING is %s, expected true', COALESCE(v_rec.qual_expr, '<none>')));
+      END IF;
+      IF v_rec.with_check_expr IS DISTINCT FROM 'true' THEN
+        v_diffs := pg_catalog.array_append(v_diffs, format('WITH CHECK is %s, expected true', COALESCE(v_rec.with_check_expr, '<none>')));
+      END IF;
+      IF pg_catalog.array_length(v_diffs, 1) IS NOT NULL THEN
+        v_issues := pg_catalog.array_append(
+          v_issues,
+          format(
+            'malformed bypass policy %I on %I.%I for role %I (%s)',
+            v_rec.policy_name,
+            v_rec.schema_name,
+            v_rec.table_name,
+            v_rec.role_name,
+            pg_catalog.array_to_string(v_diffs, ', ')
+          )
+        );
+      END IF;
+    END IF;
   END LOOP;
 
   FOR v_rec IN
@@ -352,11 +424,24 @@ Bypass policies must stay aligned with every table that enables row security in
 exposed schemas or `auth`:
 
 - **Inside migrations:** Any migration that enables row security on a table
-  calls `SELECT openlup_admin.apply_bypass_policies(true);` in the same
-  migration file. On a managed host where `openlup_admin.bypass_role` is empty,
-  fix mode returns without modifying any catalogue row; on plain PostgreSQL it
-  adds the missing `openlup_bypass_<role>` policies atomically and verifies the
-  result.
+  includes this guarded fix call in the same migration file so it is a no-op
+  when `openlup_admin.apply_bypass_policies(boolean)` is not installed (or when
+  `openlup_admin.bypass_role` is empty on a managed host) and atomically adds
+  missing `openlup_bypass_<role>` policies when the block is installed. On a
+  fresh replay, `bypass-policies` stays after the migration chain, and the final
+  fix-and-check step after the chain closes every gap across all replayed
+  migrations.
+
+<!-- openlup-sql: guarded-fix-call -->
+```sql
+DO $$
+BEGIN
+  IF pg_catalog.to_regprocedure('openlup_admin.apply_bypass_policies(boolean)') IS NOT NULL THEN
+    PERFORM openlup_admin.apply_bypass_policies(true);
+  END IF;
+END $$;
+```
+
 - **After every migration and Auth image bump, and as a deploy gate:** Run check
   mode as `postgres`:
 
