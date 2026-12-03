@@ -5,7 +5,7 @@
 // the same time for every presented token of the secret's byte length, so a mismatch reveals no
 // matching prefix; a token of another byte length (including any non-ASCII one) is refused first.
 
-import { timingSafeEqual } from "node:crypto";
+import { timingSafeEqualString } from "../_internal/timingSafeEqual.js";
 
 import type { PlatformHttpRequest } from "@openlup/core/platform-runtime";
 
@@ -19,8 +19,5 @@ export function bearerToken(req: PlatformHttpRequest): string | null {
 /** True when the presented token equals the configured secret, compared in constant time. */
 export function cronSecretMatches(presented: string | null, expected: string): boolean {
   if (presented === null) return false;
-  const presentedBytes = Buffer.from(presented, "utf8");
-  const expectedBytes = Buffer.from(expected, "utf8");
-  if (presentedBytes.length !== expectedBytes.length) return false;
-  return timingSafeEqual(presentedBytes, expectedBytes);
+  return timingSafeEqualString(presented, expected);
 }

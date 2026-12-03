@@ -15,7 +15,9 @@ const ENVIRONMENT_READ = new RegExp(["process", "env"].join("\\s*\\.\\s*"));
 const CONTRACTS_LOADER_IDENTIFIERS = new Set([
   "require", "module", "exports", "process", "globalThis", "global", "__dirname", "__filename", "Buffer",
 ]);
+const INTERNAL_HELPER_DIR = "_internal";
 const PG_ADAPTERS = new Set([
+  "_internal/pgLoader.ts",
   "data/postgresGateway.ts",
   "marketing/server/postgres/acquisitionCaseRoutines.ts",
   "marketing/server/postgres/acquisitionEvidenceRoutines.ts",
@@ -150,12 +152,17 @@ function assertModuleExports(modules: string[], graph: ModuleGraph, manifestExpo
 }
 
 const platformExports = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8")).exports as Record<string, unknown>;
-const moduleDirectories = readdirSync(SOURCE_ROOT, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+const moduleDirectories = readdirSync(SOURCE_ROOT, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory() && entry.name !== INTERNAL_HELPER_DIR)
+  .map((entry) => entry.name);
 
 function relativeImportAllowed(path: string, specifier: string): boolean {
   // Exact browser re-export of the pure validator owner, with no shipping handlers.
   if (path === "pricing/browser/index.ts" && specifier === "../../shipping/thresholdPolicy.js") return true;
   const ownModule = path.split("/")[0]!;
+  if (ownModule === INTERNAL_HELPER_DIR) {
+    return /^\.\/[A-Za-z0-9_-]+\.js$/.test(specifier);
+  }
   if (path.split("/")[1] === "contracts") return contractsImportAllowed(path, specifier, graph);
   const sameModule = /^\.\/[^/]+$/.test(specifier);
   const ownContracts = graph[ownModule]!.contracts === true && contractsImportAllowed(path, specifier, graph);
@@ -164,6 +171,9 @@ function relativeImportAllowed(path: string, specifier: string): boolean {
   if (!/^(?:\.\/)?(?:\.\.\/)*(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.js$/.test(specifier) || !specifier.startsWith(".")) return false;
   const target = posix.normalize(posix.join(posix.dirname(path), specifier));
   const targetModule = target.split("/")[0]!;
+  if (targetModule === INTERNAL_HELPER_DIR && ownModule !== "storefront" && path !== "pricing/browser/index.ts") {
+    return /^_internal\/[A-Za-z0-9_-]+\.js$/.test(target);
+  }
   if (!moduleDirectories.includes(targetModule)) return false;
   const declared = (entry: string) => Object.hasOwn(platformExports, `./${entry}`) && moduleDirectories.includes(entry.split("/")[0]!);
   // Nested callers may use their own module's implementation, while imports
@@ -288,7 +298,10 @@ describe("package source boundary", () => {
   });
 
   it("gives every module its public entry and exactly its declared contracts sub-entry", () => {
-    const modules = readdirSync(SOURCE_ROOT, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+    const modules = readdirSync(SOURCE_ROOT, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name !== INTERNAL_HELPER_DIR)
+      .map((entry) => entry.name)
+      .sort();
     const manifest = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8")) as {
       exports: Record<string, unknown>;
     };

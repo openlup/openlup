@@ -1,4 +1,5 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
+import { timingSafeEqualString } from "../_internal/timingSafeEqual.js";
 
 export const COMMUNICATION_INTEGRATION_SIGNATURE_TOLERANCE_SECONDS = 300;
 export const COMMUNICATION_INTEGRATION_SIGNATURE_HEADER = "x-openlup-communications-signature";
@@ -25,7 +26,7 @@ export function verifyCommunicationIntegrationEventSignature(input: {
     timestamp,
     secret: input.secret,
   });
-  return safeEqual(signature, expected);
+  return timingSafeEqualString(signature, expected);
 }
 
 export function signCommunicationIntegrationEvent(input: {
@@ -40,10 +41,4 @@ export function signCommunicationIntegrationEvent(input: {
 
 function normalizeSignature(value: string): string {
   return value.trim().replace(/^sha256=/i, "");
-}
-
-function safeEqual(left: string, right: string): boolean {
-  const leftBuffer = Buffer.from(left);
-  const rightBuffer = Buffer.from(right);
-  return leftBuffer.length === rightBuffer.length && timingSafeEqual(leftBuffer, rightBuffer);
 }

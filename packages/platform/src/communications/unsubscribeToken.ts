@@ -11,6 +11,8 @@
  * WebCrypto only (global `crypto.subtle`/`btoa`/`atob`, Node 18+).
  */
 
+import { timingSafeEqualString } from "../_internal/timingSafeEqual.js";
+
 export interface UnsubscribePayload {
   email: string;
   purpose: string;
@@ -60,13 +62,6 @@ function base64urlDecodeToString(value: string): string {
     "=",
   );
   return atob(padded);
-}
-
-function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
 }
 
 async function hmacBase64url(secret: string, message: string): Promise<string> {
@@ -165,7 +160,7 @@ export async function verifyUnsubscribeToken(
   const body = token.slice(0, dot);
   const sig = token.slice(dot + 1);
   const expected = await hmacBase64url(secret, body);
-  if (!timingSafeEqual(sig, expected)) return null;
+  if (!timingSafeEqualString(sig, expected)) return null;
   try {
     const parsed = JSON.parse(base64urlDecodeToString(body)) as {
       e?: unknown;

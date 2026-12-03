@@ -1,4 +1,5 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
+import { timingSafeEqualString } from "../../_internal/timingSafeEqual.js";
 import { CHECKOUT_PAYMENT_CONTINUATION_TTL_SECONDS } from "../paymentContinuation.js";
 export type CheckoutContinuationAction = { kind: string; provider?: string; clientSecret?: string; url?: string };
 
@@ -137,9 +138,7 @@ export function createCheckoutPaymentContinuationCodec<Rail extends string>(
       const payload = token.slice(0, separator);
       const suppliedSignature = token.slice(separator + 1);
       const expectedSignature = sign(payload);
-      const supplied = Buffer.from(suppliedSignature, "utf8");
-      const expected = Buffer.from(expectedSignature, "utf8");
-      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return null;
+      if (!timingSafeEqualString(suppliedSignature, expectedSignature)) return null;
       try {
         const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as unknown;
         if (!isValidClaims(parsed, options.executionRails)) return null;

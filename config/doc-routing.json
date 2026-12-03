@@ -1124,6 +1124,16 @@
       "anchor": "#provider-recipe-contract"
     },
     {
+      "id": "platform-internal-helpers",
+      "when": "Package-private internal helpers shared across @openlup/platform server modules and conformance harnesses",
+      "paths": [
+        "packages/platform/src/_internal/**",
+        "packages/platform/test/_internal/**"
+      ],
+      "doc": "docs/platform/ARCHITECTURE_AND_EXTENSIONS.md",
+      "anchor": "#provider-recipe-contract"
+    },
+    {
       "id": "platform-storefront",
       "when": "Browser-safe storefront purchase-continuation types, recovery functions, continuation controller, host bindings and markup anchor names",
       "paths": [

@@ -1,6 +1,7 @@
 import type { ShippingTerms } from "../shipping/index.js";
 import type { ResolvedAcquisitionTerms } from "../pricing/index.js";
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
+import { timingSafeEqualString } from "../_internal/timingSafeEqual.js";
 import { z } from "zod";
 import type { CommerceQuote, CommerceQuoteDiscount } from "../pricing/index.js";
 import type { PromotionAcceptanceDiagnostic, PromotionAcceptanceKeyring } from "./promotionQuoteAcceptance.js";
@@ -112,9 +113,7 @@ function sign(encoded: string, secret: string, reviewsOffer: boolean): string {
 }
 
 function safeEqual(left: string, right: string): boolean {
-  const a = Buffer.from(left);
-  const b = Buffer.from(right);
-  return a.length === b.length && timingSafeEqual(a, b);
+  return timingSafeEqualString(left, right);
 }
 
 function assertSecret(secret: string): void {

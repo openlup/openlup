@@ -4210,6 +4210,18 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/_internal/conformanceGuards.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/_internal/pgLoader.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/_internal/timingSafeEqual.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/account-support/accountReadFacade.ts",
       "class": "public-output"
     },
@@ -9507,6 +9519,18 @@
     },
     {
       "path": "packages/platform/src/tax/taxCalculationStore.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/_internal/conformanceGuards.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/_internal/pgLoader.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/_internal/timingSafeEqual.test.ts",
       "class": "public-output"
     },
     {

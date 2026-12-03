@@ -17,6 +17,7 @@
     "resolveJsonModule": true
   },
   "include": [
+    "src/account-support/**/*.ts",
     "src/**/*.ts"
   ]
 }

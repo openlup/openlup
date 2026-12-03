@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { timingSafeEqualString } from "../../_internal/timingSafeEqual.js";
 import type { OmnipackWebhookEvidence } from "./mappers.js";
 import type { NormalizedProviderStatus } from "./omnipackStatusVocabulary.js";
 
@@ -67,7 +67,5 @@ function decodeBase64(value: string): string | null {
 
 function safeEqual(actual: string | undefined, expected: string): boolean {
   if (!actual) return false;
-  const actualBytes = Buffer.from(actual);
-  const expectedBytes = Buffer.from(expected);
-  return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes);
+  return timingSafeEqualString(actual, expected);
 }

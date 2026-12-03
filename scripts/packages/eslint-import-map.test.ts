@@ -486,7 +486,7 @@ describe("eslint platform module boundaries", { timeout: 60_000 }, () => {
     const { PLATFORM_MODULE_GRAPH: graph } = await import("../../eslint.config.js") as unknown as {
       PLATFORM_MODULE_GRAPH: Record<string, { values: string[]; types: string[] }>;
     };
-    const entries = readdirSync(platformSource, { withFileTypes: true });
+    const entries = readdirSync(platformSource, { withFileTypes: true }).filter((entry) => entry.name !== "_internal");
     expect(entries.filter((entry) => !entry.isDirectory()).map(({ name }) => name)).toEqual([]);
     expect(Object.keys(graph).sort()).toEqual([...entries.map(({ name }) => name), "commerce/server", "marketing/server", "operations/server", "risk/server", "company-identity/server", "channels/server", "catalog/testing", "storefront/testing"].sort());
     for (const [module, { values, types }] of Object.entries(graph)) {
@@ -796,16 +796,19 @@ describe("eslint platform module boundaries", { timeout: 60_000 }, () => {
     const files = (directory: string): string[] => readdirSync(directory, { withFileTypes: true })
       .flatMap((entry) => entry.isDirectory() ? files(join(directory, entry.name)) : /\.(?:ts|tsx|js|mjs|cjs)$/.test(entry.name) ? [join(directory, entry.name)] : []);
     for (const path of files(platformSource)) {
+      const relPath = relative(platformSource, path).split(sep).join("/");
+      if (relPath.startsWith("_internal/")) continue;
       const module = owner(path);
       const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
       const edge = (specifier: string, typeOnly: boolean) => {
         if (!specifier.startsWith(".")) return;
         // The single pure-validator re-export is an exact file exception,
         // not a module-wide pricing-to-shipping permission.
-        if (relative(platformSource, path).split(sep).join("/") === "pricing/browser/index.ts" && specifier === "../../shipping/thresholdPolicy.js") return;
+        if (relPath === "pricing/browser/index.ts" && specifier === "../../shipping/thresholdPolicy.js") return;
         const resolved = resolve(dirname(path), specifier);
-        const targetOwner = owner(resolved);
         const targetPath = relative(platformSource, resolved).split(sep).join("/");
+        if (targetPath.startsWith("_internal/")) return;
+        const targetOwner = owner(resolved);
         const target = targetPath === `${targetOwner}/contracts/index.js` ? `${targetOwner}/contracts` : targetOwner;
         if (targetOwner !== module) actual.get(module)![typeOnly ? "types" : "values"].add(target);
       };

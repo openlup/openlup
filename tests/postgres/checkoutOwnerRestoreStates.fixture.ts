@@ -49,6 +49,7 @@ export async function withGrantArtifact<T>(work: (pkg: InstalledMigrations, root
     mkdirSync(join(root, "packages/platform/sql"));
     cpSync("scripts/platform-migration-manifest.ts", join(root, "scripts/platform-migration-manifest.ts"));
     cpSync("packages/platform/package.json", join(root, "packages/platform/package.json"));
+    cpSync("packages/platform/dist/_internal", join(root, "packages/platform/dist/_internal"), { recursive: true });
     cpSync("packages/platform/dist/migrations", join(root, "packages/platform/dist/migrations"), { recursive: true });
     symlinkSync(resolve("node_modules"), join(root, "node_modules"), "dir");
     expect(checkPlatformMigrationProjection(root, true)).toEqual([]);

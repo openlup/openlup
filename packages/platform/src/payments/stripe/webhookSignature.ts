@@ -1,4 +1,5 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
+import { timingSafeEqualString } from "../../_internal/timingSafeEqual.js";
 export const STRIPE_TIMESTAMP_TOLERANCE_SECONDS = 300;
 
 export interface ParsedStripeSignatureHeader {
@@ -79,7 +80,5 @@ function hmac(value: string, secret: string): string {
 }
 
 function timingSafeStringEqual(left: string, right: string): boolean {
-  const leftBuffer = Buffer.from(left);
-  const rightBuffer = Buffer.from(right);
-  return leftBuffer.length === rightBuffer.length && timingSafeEqual(leftBuffer, rightBuffer);
+  return timingSafeEqualString(left, right);
 }
