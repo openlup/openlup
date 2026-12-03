@@ -595,18 +595,18 @@ jobs:
         env:
           NEUTRALITY_BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: node scripts/public-ci-neutrality.mjs --base-commit "$NEUTRALITY_BASE_COMMIT"
-      # Each committed starter snapshot is regenerated from its fetched tag by that tag's own extractor
-      # (its retained manifest and lock, otherwise a registry lock used once and discarded) and compared
-      # byte for byte, with a one-byte-edit control. It runs when the event changes a carrier or the
-      # carrier tooling, and whenever the event base cannot be compared.
+      # Carrier, owner or workflow changes verify every snapshot. Source-only changes
+      # verify the prepared snapshot while its release tag and released pair are absent.
       - name: Regenerate committed starter snapshots from their tags
         env:
           CARRIER_BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
-          if git diff --quiet "$CARRIER_BASE_COMMIT" HEAD -- examples/neutral-store/release-inputs scripts/packages/starter-carrier.ts scripts/packages/starter-snapshot.ts .github/workflows/published-tree-ci.yml; then
-            echo "No starter carrier input changed since $CARRIER_BASE_COMMIT."
-          else
+          if ! git diff --quiet "$CARRIER_BASE_COMMIT" HEAD -- examples/neutral-store/release-inputs scripts/packages/starter-carrier.ts scripts/packages/starter-snapshot.ts .github/workflows/published-tree-ci.yml; then
             node --experimental-strip-types scripts/packages/starter-carrier.ts verify-committed
+          elif ! git diff --quiet "$CARRIER_BASE_COMMIT" HEAD -- examples/neutral-store scripts/packages/pack-manifest-input.ts scripts/packages/package-manifest-policy.ts config/openlup-packages.json package.json ':(glob)packages/*/package.json' ':(glob)**/.gitattributes'; then
+            node --experimental-strip-types scripts/packages/starter-carrier.ts verify-committed --if-prepared --base "$CARRIER_BASE_COMMIT"
+          else
+            echo "No starter carrier input changed since $CARRIER_BASE_COMMIT."
           fi
 
   gitleaks:
