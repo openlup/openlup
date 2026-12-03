@@ -336,14 +336,13 @@ jobs:
       contents: read
       actions: read
       packages: read
-    # Nine shards isolate the heavy remainder journeys (group 9), group 1 (catalogue upgrade), group 2, the
-    # storefront proof (group 6, one configuration, its own Playwright time limit) and each pending-attempt group
-    # (7-8, which advance the status re-read's gaps on the page clock) on separate runners.
+    # Separate runners isolate the catalogue products (group 9) and the remainder (group 10), group 1
+    # (catalogue upgrade), group 2, the storefront proof (group 6) and each pending-attempt group (7-8).
     strategy:
       fail-fast: false
       max-parallel: 9
       matrix:
-        groups: ['0', '9', '1', '2', '3,5', '4', '6', '7', '8']
+        groups: ['0', '10', '1', '2', '3,5', '4', '6', '7', '8', '9']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

@@ -35,8 +35,18 @@ function cookieFrom(request: IncomingMessage, name: string) {
   return values?.length === 1 ? values[0]!.slice(name.length + 1) : undefined;
 }
 
+export async function readFixtureProof(proofFile = new URL(`../${proofPath}`, import.meta.url)) {
+  const bytes = await readFile(proofFile, 'utf8').catch(() => {
+    throw fixtureStartupError(fixtureRefusal('starter_fixture_proof_unreadable', `${proofPath} could not be read.`,
+      'Fixture addresses use the routes in the store proof file.', `Make ${proofPath} readable.`, proofRecheck));
+  });
+  const parsed = parseStorefrontProofFile(bytes);
+  if (!parsed.ok) throw fixtureStartupError({ ...parsed.refusal, recheck: proofRecheck });
+  return parsed.proofFile;
+}
+
 export async function createFixtureHost(config: StoreConfig, defaultState = 'browse.default',
-  proofFile = new URL(`../${proofPath}`, import.meta.url),
+  proofFile?: URL,
   { frameAncestor, separateOriginCookies = false }: { frameAncestor?: string; separateOriginCookies?: boolean } = {}) {
   const initial = storefrontFixtureStates.find(({ id }) => id === defaultState);
   const stateRefusal = (state: StorefrontFixtureState) => {
@@ -53,13 +63,7 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
     'The selected configuration uses tax-exclusive checkout.', 'This fixture host has no destination tax quote binding.',
     'Choose a configuration with tax-inclusive checkout, or start the native tax proof.'));
 
-  const bytes = await readFile(proofFile, 'utf8').catch(() => {
-    throw fixtureStartupError(fixtureRefusal('starter_fixture_proof_unreadable', `${proofPath} could not be read.`,
-      'Fixture addresses use the routes in the store proof file.', `Make ${proofPath} readable.`, proofRecheck));
-  });
-  const parsed = parseStorefrontProofFile(bytes);
-  if (!parsed.ok) throw fixtureStartupError({ ...parsed.refusal, recheck: proofRecheck });
-  const proof = parsed.proofFile;
+  const proof = await readFixtureProof(proofFile);
   const surfaces = proof.routes?.surfaces;
   const entries = proof.routes?.selectionEntry;
   if (!proof.configurations.includes(config.id) || !surfaces?.product || !surfaces.cart || !surfaces.checkout || !entries?.one_time) {

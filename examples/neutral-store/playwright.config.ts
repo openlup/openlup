@@ -1,10 +1,11 @@
 import { defineConfig } from '@playwright/test';
 import { existsSync } from 'node:fs';
+import { env } from 'node:process';
 import { readStorefrontProof } from './browser/storefront-proof-kit.ts';
 
-const standaloneProof = process.env.OPENLUP_STOREFRONT_FIXTURE_ONLY === '1';
+const standaloneProof = env.OPENLUP_STOREFRONT_FIXTURE_ONLY === '1';
 const fixtureProof = standaloneProof || existsSync('owned/storefront-proof.json') ? await readStorefrontProof(process.cwd()) : null;
-if (fixtureProof) process.env.OPENLUP_STOREFRONT_FIXTURE_PROJECT = '1';
+if (fixtureProof) env.OPENLUP_STOREFRONT_FIXTURE_PROJECT = '1';
 const previews = standaloneProof ? [] : ['supplements', 'coffee'];
 const hosts = previews.map(id => ({ id, key: id, fixture: false }));
 if (fixtureProof) hosts.push({ id: fixtureProof.configuration, key: 'fixture', fixture: true });
@@ -17,7 +18,7 @@ export default defineConfig({
   expect: { timeout: 10_000 },
   use: { headless: true, trace: 'off', screenshot: 'off', video: 'off' },
   projects: hosts.map(({ id, key, fixture }) => {
-    const baseURL = process.env[`OPENLUP_BROWSER_${key.toUpperCase()}_URL`];
+    const baseURL = env[`OPENLUP_BROWSER_${key.toUpperCase()}_URL`];
     return {
       name: fixture ? 'fixture_preview' : id,
       metadata: { dataMode: fixture ? 'fixture' : 'preview', configuration: id },

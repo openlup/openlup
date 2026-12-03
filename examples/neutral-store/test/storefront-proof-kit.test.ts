@@ -11,7 +11,7 @@ import { request } from 'node:http';
 import { once } from 'node:events';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { serializeStorefrontVerdict, storefrontScenarios, type StorefrontScenario } from '@openlup/platform/storefront/testing';
-import { digestStorefrontFiles, parseStorefrontVerdict, type StorefrontVerdict } from '@openlup/platform/lifecycle';
+import { digestStorefrontFiles, parseStorefrontVerdict, storefrontSellStatus, verifyApp, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import {
   assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary,
   judgeStorefrontVerdict, readStorefrontProof, readStorefrontRunManifest, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
@@ -24,6 +24,8 @@ import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { validateCart } from '../shared/offer.ts';
 import { routes } from '../shared/routes.ts';
 import { configurations } from '../owned/store.config.ts';
+import { createVerificationInput } from '../verification-input.ts';
+import { starterSellingConditions } from '../shared/selling-conditions.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const kitPath = join(root, 'browser/storefront-proof-kit.ts');
@@ -232,6 +234,38 @@ const judge = (target: StorefrontScenario, verdict: unknown) =>
   judgeStorefrontVerdict(expectedStorefrontResult(target, declared), verdict as StorefrontVerdict, runOf(target));
 const notAdmittedFindings = () => [finding('tier_unreachable', null, null)];
 
+test('verification reports database-less bindings and compares the newest workspace verdicts with the served build', async () => {
+  const app = await application({
+    ...Object.fromEntries(identity.build.packages.map(({ name, version }) => [`node_modules/${name}/package.json`, JSON.stringify({ version })])),
+    'dist/index.html': 'first build',
+    'owned/storefront-proof.json': await shippedText(),
+  });
+  let input = await createVerificationInput(app);
+  let flow = (await verifyApp(input)).storefront!.flows[0]!;
+  assert.equal(flow.bound.state, 'unmet');
+  assert.ok(flow.bound.findings.some(item => item.file === 'host/purchase-composition.ts' && item.fix.includes('checkout.create')));
+  assert.equal(flow.proven.state, 'not_run');
+  const requirement = storefrontScenarios.find(item => item.id === 'lost_response_reload')!;
+  const observed = input.storefront!.build!;
+  const newest = verdictFor(requirement, 'passed', [], v => {
+    v.width = 1280;
+    v.build = { source: 'ci', packages: [...observed.packages], clients: [...observed.clients], proofFile: observed.proofFile };
+  });
+  const older = { ...newest, runId: 'earlier-run', result: 'failed', completedAt: '2026-01-01T00:00:00.000Z' };
+  await writeStorefrontVerdict(app, newest);
+  await writeStorefrontVerdict(app, older);
+  await writeStorefrontVerdict(app, { ...newest, width: 320 });
+  input = await createVerificationInput(app);
+  assert.equal(input.storefront!.verdicts!.length, 2);
+  flow = (await verifyApp(input)).storefront!.flows[0]!;
+  assert.ok(flow.proven.tiers[1]!.present.every(item => item.result === 'passed' && item.freshness === 'current' && item.workspaceClaim));
+  assert.deepEqual(flow.proven.configurations, Object.keys(configurations));
+  await writeFile(join(app, 'dist/index.html'), 'rebuilt client');
+  flow = (await verifyApp(await createVerificationInput(app))).storefront!.flows[0]!;
+  assert.ok(flow.proven.tiers[1]!.present.every(item => item.freshness === 'stale'));
+  assert.ok(flow.proven.findings.some(item => item.observed.includes('stale') && item.recheck === 'npm run proof:postgres -- --scenario lost_response_reload'));
+});
+
 test('K1: expected result follows admission and the control', () => {
   assert.equal(expectedStorefrontResult(scenario('a', ['declined'], 'block_read'), declared).result, 'passed');
   assert.equal(expectedStorefrontResult(scenario('b', [], 'none'), declared).result, 'safety_only');
@@ -345,7 +379,9 @@ test('K5 T5: the summary line, finding lines, subject redaction, unexpected resu
   const context = { configuration: firstConfiguration, clientDigest };
   const empty = formatStorefrontProofSummary([], context);
   assert.deepEqual(empty.split('\n'), [`storefront proof: tier postgres_sandbox; configuration ${firstConfiguration}; client root dist; client digest ${clientDigest}; verdicts .context/storefront-verdicts; 0 passed, 0 safety_only, 0 not_run (declared), 0 other`,
+    storefrontSellStatus({ conditions: starterSellingConditions() }).summary,
     'Readiness: postgres_sandbox; sandbox evidence; whether this store can sell: see verify']);
+  assert.match(formatStorefrontProofSummary([], { ...context, suppliedClient: true }), /client root supplied;/u);
   const admitted = scenario('admitted_one', ['declined'], 'block_read'), safety = scenario('safety_one', [], 'none'), unreached = scenario('unreached_one', ['activation_pending'], 'block_read');
   const subjectFinding = (run: 'clean' | 'control') => ({ ...finding('stimulus_not_applied', run, 3),
     observed: `The page sent no create for storefront-${runId}-${run}@example.test.`, cause: `Subject storefront-${runId}-clean@example.test and storefront-${runId}-control@example.test.` });

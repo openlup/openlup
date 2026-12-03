@@ -1,21 +1,77 @@
 import { readFileSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
+import type { JSONReport, JSONReportSuite } from '@playwright/test/reporter';
 import pg from 'pg';
 import { assertCanaryImage, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
 import { imageReference, readCiImage } from './ci-image-pull.mjs';
 import { decideBrowserGroupRetry, defaultRetryBudgetMs, runBrowserGroups as runBrowserGroupsWithRetry, starterBrowserRetryBudgetMs, withCleanup as withGroupCleanup } from './starter-browser-ci.mjs';
 import { browserCommandTimeoutMs, groupCommandTimeoutMs, readSelectedStorefrontProof, storefrontProofCommandTimeoutMs, storefrontVerdictDirectory } from './starter-browser-ci.mjs';
-import { browserJourneyGroups, storefrontProofGroupIndex } from '../examples/neutral-store/browser-groups.mjs';
+import { browserGroupNeedsCatalogueTemplate, browserJourneyGroups, catalogueProductsGroupIndex, remainderGroupIndex, storefrontProofGroupIndex } from '../examples/neutral-store/browser-groups.mjs';
+import { configurations } from '../examples/neutral-store/owned/store.config.ts';
 
 const args = ['--manifest', '/tmp/packs/packages-manifest.json', '--expected-commit', 'a'.repeat(40)];
+const execFileAsync = promisify(execFile);
+
+function listedJourneys(suite: JSONReportSuite, parents: string[] = []): { id: string; file: string; title: string }[] {
+  const path = [...parents, suite.title];
+  return [
+    // The reporter merges projects under one spec, so identify each journey by project and title path.
+    ...suite.specs.flatMap(spec => spec.tests.map(({ projectId, projectName }) => ({
+      id: JSON.stringify([projectId, spec.file, ...path, spec.title]),
+      file: spec.file,
+      title: [projectName, ...path, spec.title].join(' › '),
+    }))),
+    ...(suite.suites ?? []).flatMap(child => listedJourneys(child, path)),
+  ];
+}
 
 describe('installed starter browser CI', () => {
+  it('selects each listed Playwright journey exactly once and reserves the catalogue group for its spec', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'browser-journey-list-'));
+    try {
+      await mkdir(join(directory, '.context'));
+      const hosts = Object.keys(configurations).map((id, index) => ({ id, baseURL: `http://127.0.0.1:${4401 + index}` }));
+      await writeFile(join(directory, '.context/database-ui-hosts.json'), JSON.stringify(hosts));
+      const cli = createRequire(import.meta.url).resolve('@playwright/test/cli');
+      // The config ignores .context, where the starter extraction tests put their fixtures.
+      const config = fileURLToPath(new URL('../examples/neutral-store/playwright.database.config.ts', import.meta.url));
+      const list = async (selection: string[] = []) => {
+        const { stdout } = await execFileAsync(process.execPath,
+          [cli, 'test', '--config', config, '--list', '--reporter=json', ...selection],
+          { cwd: directory, encoding: 'utf8', timeout: 20_000 });
+        const { suites }: JSONReport = JSON.parse(stdout);
+        return suites.flatMap(suite => listedJourneys(suite));
+      };
+      const journeys = await list();
+      const groups = await Promise.allSettled(browserJourneyGroups.map(selection => list(selection)));
+      const catalogueSpec = 'browser/catalogue-products.spec.ts';
+      expect(journeys.some(({ file }) => file === catalogueSpec)).toBe(true);
+
+      const selections = new Map(journeys.map(({ id }) => [id, [] as number[]]));
+      for (const [index, group] of groups.entries()) {
+        if (group.status === 'rejected') throw group.reason;
+        for (const { id, title } of group.value) {
+          const selected = selections.get(id);
+          expect(selected, `Group ${index} listed an unknown journey: ${title}`).toBeDefined();
+          selected!.push(index);
+        }
+      }
+      for (const { id, file, title } of journeys) {
+        const selected = selections.get(id)!;
+        expect(selected, title).toHaveLength(1);
+        expect(selected[0] === catalogueProductsGroupIndex, title).toBe(file === catalogueSpec);
+      }
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
   it('selects the purchase from Playwright full titles including project and file', () => {
     const purchase = new RegExp(canaryPurchasePattern);
     for (const project of ['supplements', 'coffee']) expect(purchase.test(`${project} journey.spec.ts completes sandbox purchase through the installed engine`)).toBe(true);
@@ -91,7 +147,7 @@ describe('installed starter browser CI', () => {
         started.push(index);
         if (index === 0) throw failure;
       }, () => 'journeys')).rejects.toBe(failure);
-      expect(started).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      expect(started).toEqual([...browserJourneyGroups.keys()]);
       expect(report).toHaveBeenCalledWith('Starter browser group 1 failed during journeys');
     } finally { report.mockRestore(); }
   });
@@ -135,6 +191,7 @@ describe('installed starter browser CI', () => {
     const prove = vi.fn();
     await runCatalogueUpgrade({ ...options, groups: [0] }, resolved, prove);
     await runCatalogueUpgrade({ ...options, groups: [storefrontProofGroupIndex] }, resolved, prove);
+    await runCatalogueUpgrade({ ...options, groups: [catalogueProductsGroupIndex, remainderGroupIndex] }, resolved, prove);
     expect(prove).not.toHaveBeenCalled();
     await runCatalogueUpgrade({ ...options, groups: [1, 2] }, resolved, prove);
     const expected = [[args[1], args[3], { reference, localImage, containerArguments: browserContainerArguments }]];
@@ -143,7 +200,7 @@ describe('installed starter browser CI', () => {
     await runCatalogueUpgrade(options, resolved, prove);
     expect(prove.mock.calls).toEqual(expected);
   });
-  it.each(['', '0,0', '-1', '10', '1,10', '1.5', '01', '0,', ',0', '0, 1', '1e0', 'NaN'])('refuses an invalid group subset: %s', groups => {
+  it.each(['', '0,0', '-1', '11', '1,11', '1.5', '01', '0,', ',0', '0, 1', '1e0', 'NaN'])('refuses an invalid group subset: %s', groups => {
     expect(() => parseArguments([...args, '--groups', groups])).toThrow('starter_browser_arguments_invalid');
   });
   it.each([[], args.slice(0, -1), [...args, '--preview', 'true'], [...args, '--manifest', 'duplicate.json'],
@@ -290,7 +347,7 @@ describe('installed starter browser CI', () => {
   it('permits counts and safe host diagnostics', () => {
     expect(() => scanPrivateOutput('102 passed (20s)\nNeutral store local candidate: http://127.0.0.1:4319\n' + 'safe_identifier_'.repeat(5))).not.toThrow();
   });
-  it('keeps every journey under the authenticated required install-proof context', () => {
+  it('runs fixture proof before registry login and authenticates the database journeys', () => {
     const workflow = readFileSync('.github/workflows/published-tree-ci.yml', 'utf8');
     const install = workflow.split('  install-browser:')[1]!.split('  install-proof:')[0]!;
     expect(install).toContain('packages: read');
@@ -298,17 +355,28 @@ describe('installed starter browser CI', () => {
     // The retry budget is the 12-minute job deadline less about a minute for the steps before the groups start.
     expect(install).toContain("OPENLUP_STARTER_BROWSER_RETRY_BUDGET_MS: '660000'");
     expect(install).toContain('docker login ghcr.io');
-    expect(install.indexOf('docker login')).toBeLessThan(install.indexOf('scripts/starter-browser-ci.mjs'));
-    expect(install).toContain('scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --groups "$BROWSER_GROUPS"');
+    const registryLogin = install.indexOf('docker login');
+    const fixture = install.indexOf(' --tier fixture');
+    const database = install.indexOf(' --groups "$BROWSER_GROUPS"');
+    expect(fixture).toBeGreaterThan(0);
+    expect(fixture).toBeLessThan(registryLogin);
+    expect(database).toBeGreaterThan(registryLogin);
     expect(install).toContain('needs: [install-pack]');
     expect(workflow).toContain('needs: [reuse-gate, install-pack, install-packages, install-browser]');
-    const groups = install.match(/groups: \[(.*)\]/u)![1]!.replaceAll("'", '').split(', ').flatMap(shard => shard.split(',').map(Number));
+    const shards = install.match(/groups: \[(.*)\]/u)![1]!.replaceAll("'", '').split(', ');
+    const groups = shards.flatMap(shard => parseArguments([...args, '--groups', shard]).groups!);
     expect(groups.filter(index => index === catalogueUpgradeGroupIndex)).toHaveLength(1);
     expect(groups.sort((left, right) => left - right)).toEqual(browserJourneyGroups.map((_, index) => index));
     expect(workflow).toContain('needs: [dco, typecheck, self-check, gitleaks]');
-    // The storefront proof group has a shard of its own, and the remainder stays the last group.
-    expect(install.match(/groups: \[(.*)\]/u)![1]!.replaceAll("'", '').split(', ')).toContain(String(storefrontProofGroupIndex));
-    expect(browserJourneyGroups.length - 1).not.toBe(storefrontProofGroupIndex);
+    for (const index of [storefrontProofGroupIndex, catalogueProductsGroupIndex, remainderGroupIndex]) {
+      expect(shards).toContain(String(index));
+    }
+  });
+  it('provisions the seeded template only for the catalogue selection and the remainder', () => {
+    expect([...browserJourneyGroups.keys()].filter(browserGroupNeedsCatalogueTemplate))
+      .toEqual([catalogueProductsGroupIndex, remainderGroupIndex]);
+    const source = readFileSync('scripts/starter-browser-ci.mjs', 'utf8');
+    expect(source).toMatch(/if \(browserGroupNeedsCatalogueTemplate\(groupIndex\)\)\s+await bootstrap\.query\(`CREATE DATABASE catalogue_browser_template /u);
   });
   it('gives only the storefront proof group its own Playwright command time limit', () => {
     expect(storefrontProofCommandTimeoutMs).toBe(540_000);

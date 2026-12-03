@@ -570,7 +570,9 @@ describe("complete public CI", () => {
       expect(login).toContain("        env:\n          GH_TOKEN: ${{ github.token }}\n          GH_ACTOR: ${{ github.actor }}\n");
       expect(login.split("run:")[1]).not.toContain("${{");
       expect(login).toContain('run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin');
-      expect(job.indexOf("docker login")).toBeLessThan(job.indexOf(`run: ${command}`));
+      const step = name === "install-browser" ? job.indexOf("      - name: Starter database browser journeys\n") : 0;
+      expect(step).toBeGreaterThanOrEqual(0);
+      expect(job.indexOf(`run: ${command}`, step)).toBeGreaterThan(job.indexOf("docker login"));
       expect(job).not.toContain("    services:");
     }
     const packages = workflowJob("install-packages");
@@ -694,7 +696,7 @@ describe("complete public CI", () => {
     expect(browser).not.toContain("needs.install-pack.outputs.reuse");
     expect(browser).not.toContain("scripts/public-ci-reuse.mjs");
     expect(browser).toContain("fail-fast: false\n      max-parallel: 9");
-    expect(browser).toContain("groups: ['0', '9', '1', '2', '3,5', '4', '6', '7', '8']");
+    expect(browser).toContain("groups: ['0', '10', '1', '2', '3,5', '4', '6', '7', '8', '9']");
     expect(aggregate).toContain("name: install-proof\n");
     expect(aggregate).toContain("needs: [reuse-gate, install-pack, install-packages, install-browser]");
     expect(aggregate).toContain("\n    timeout-minutes: 2\n");
@@ -797,7 +799,10 @@ describe("complete public CI", () => {
       expect(job).toContain(`    runs-on: ubuntu-latest\n    timeout-minutes: ${timeoutMinutes}\n`);
       expect(job).toContain("      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n");
       expect(job).toContain("      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: 24.21.0\n          cache: npm\n");
-      const unconditionalPrGroup = job.replace(/^ {8}if: (?:needs\.scope-gate\.outputs\.run_install_pack != 'false'|needs\.install-pack\.outputs\.run_reference_build != 'false' \|\| needs\.install-pack\.outputs\.run_package_gates != 'false'|needs\.install-pack\.outputs\.run_(?:reference_build|package_gates) != 'false'|always\(\) && steps\.postgres\.outcome != 'skipped')\n/gmu, "");
+      const requiredJobs = name === "install-browser"
+        ? job.replace("      - name: Starter fixture storefront proof\n        if: matrix.groups == '2'\n", "      - name: Starter fixture storefront proof\n")
+        : job;
+      const unconditionalPrGroup = requiredJobs.replace(/^ {8}if: (?:needs\.scope-gate\.outputs\.run_install_pack != 'false'|needs\.install-pack\.outputs\.run_reference_build != 'false' \|\| needs\.install-pack\.outputs\.run_package_gates != 'false'|needs\.install-pack\.outputs\.run_(?:reference_build|package_gates) != 'false'|always\(\) && steps\.postgres\.outcome != 'skipped')\n/gmu, "");
       expect(unconditionalPrGroup).not.toMatch(/^ {6}(?:- | {2})if:|^ {10}ref:|continue-on-error/mu);
       expect(job.indexOf("      - name: Assert Node and npm contract\n")).toBeGreaterThan(0);
       expect(job.indexOf("      - run: npm ci")).toBeGreaterThan(job.indexOf("      - name: Assert Node and npm contract\n"));
