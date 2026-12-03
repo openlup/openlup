@@ -458,3 +458,323 @@ SELECT openlup_admin.apply_bypass_policies(false);
 ```sql
 NOTIFY pgrst, 'reload schema';
 ```
+
+## Restore a managed dump
+
+Migrating an existing database from a hosted PostgreSQL provider onto plain
+PostgreSQL 17 preserves object owners, privileges, row-security policies,
+`auth`, and `supabase_migrations` without granting `SUPERUSER`, `REPLICATION`,
+or `BYPASSRLS` on the target.
+
+### Dump the source database
+
+1. **Connect as a superuser or `BYPASSRLS` role:** `pg_dump` sets
+   `row_security = off` and fails on any row-secured table the dumping role
+   cannot read in full. Take the custom-format archive (`pg_dump -Fc`) with a
+   superuser or `BYPASSRLS` role on the source.
+2. **Exclude platform event triggers and unsupported extension schemas:** Omit
+   hosted platform event triggers and any schemas belonging to extensions the
+   target lacks (for example `--exclude-schema=storage --exclude-schema=realtime
+   --exclude-schema=_realtime --exclude-schema=supabase_functions
+   --exclude-schema=vault --exclude-schema=pgsodium --exclude-schema=cron
+   --exclude-schema=net --exclude-schema=graphql
+   --exclude-schema=graphql_public`, or remove their TOC entries with
+   `pg_restore --list` / `-L`). Keep `public`, `auth`, `private`,
+   `openlup_admin` (if present), and `supabase_migrations`.
+3. **List object owners on the source:** Run the query below against the source
+   database before restoring to find every role that owns a remaining schema,
+   relation, function, type, or default-privilege entry (excluding objects
+   owned by installed extensions). Create every role outside `bootstrap-roles`
+   on the target as an ordinary non-superuser role with its non-superuser
+   source attributes, or exclude its schema from the dump. **Never** create any
+   owner role with `SUPERUSER`, `REPLICATION`, or `BYPASSRLS`.
+
+<!-- openlup-sql: restore-object-owners -->
+```sql
+WITH owned_objects AS (
+  SELECT n.nspowner AS role_oid
+  FROM pg_catalog.pg_namespace n
+  WHERE n.nspname NOT IN (
+    'pg_catalog', 'information_schema', 'pg_toast',
+    'extensions', 'storage', 'realtime', '_realtime',
+    'supabase_functions', 'vault', 'pgsodium', 'cron',
+    'net', 'graphql', 'graphql_public'
+  )
+    AND n.nspname NOT LIKE 'pg_temp_%'
+    AND n.nspname NOT LIKE 'pg_toast_temp_%'
+  UNION
+  SELECT c.relowner AS role_oid
+  FROM pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname NOT IN (
+    'pg_catalog', 'information_schema', 'pg_toast',
+    'extensions', 'storage', 'realtime', '_realtime',
+    'supabase_functions', 'vault', 'pgsodium', 'cron',
+    'net', 'graphql', 'graphql_public'
+  )
+    AND n.nspname NOT LIKE 'pg_temp_%'
+    AND n.nspname NOT LIKE 'pg_toast_temp_%'
+    AND NOT EXISTS (
+      SELECT 1
+      FROM pg_catalog.pg_depend dep
+      WHERE dep.objid = c.oid
+        AND dep.deptype = 'e'
+    )
+  UNION
+  SELECT p.proowner AS role_oid
+  FROM pg_catalog.pg_proc p
+  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname NOT IN (
+    'pg_catalog', 'information_schema', 'pg_toast',
+    'extensions', 'storage', 'realtime', '_realtime',
+    'supabase_functions', 'vault', 'pgsodium', 'cron',
+    'net', 'graphql', 'graphql_public'
+  )
+    AND n.nspname NOT LIKE 'pg_temp_%'
+    AND n.nspname NOT LIKE 'pg_toast_temp_%'
+    AND NOT EXISTS (
+      SELECT 1
+      FROM pg_catalog.pg_depend dep
+      WHERE dep.objid = p.oid
+        AND dep.deptype = 'e'
+    )
+  UNION
+  SELECT t.typowner AS role_oid
+  FROM pg_catalog.pg_type t
+  JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+  WHERE t.typtype IN ('c', 'd', 'e', 'r', 'm')
+    AND n.nspname NOT IN (
+      'pg_catalog', 'information_schema', 'pg_toast',
+      'extensions', 'storage', 'realtime', '_realtime',
+      'supabase_functions', 'vault', 'pgsodium', 'cron',
+      'net', 'graphql', 'graphql_public'
+    )
+    AND n.nspname NOT LIKE 'pg_temp_%'
+    AND n.nspname NOT LIKE 'pg_toast_temp_%'
+    AND NOT EXISTS (
+      SELECT 1
+      FROM pg_catalog.pg_depend dep
+      WHERE dep.objid = t.oid
+        AND dep.deptype = 'e'
+    )
+  UNION
+  SELECT d.defaclrole AS role_oid
+  FROM pg_catalog.pg_default_acl d
+  JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace
+  WHERE n.nspname NOT IN (
+    'pg_catalog', 'information_schema', 'pg_toast',
+    'extensions', 'storage', 'realtime', '_realtime',
+    'supabase_functions', 'vault', 'pgsodium', 'cron',
+    'net', 'graphql', 'graphql_public'
+  )
+)
+SELECT
+  r.rolname,
+  r.rolcanlogin,
+  r.rolinherit,
+  r.rolcreaterole,
+  r.rolcreatedb,
+  r.rolsuper,
+  r.rolreplication,
+  r.rolbypassrls
+FROM owned_objects o
+JOIN pg_catalog.pg_roles r ON r.oid = o.role_oid
+WHERE r.rolname NOT LIKE 'pg_%'
+ORDER BY r.rolname;
+```
+
+### Restore order on the target
+
+Run step 1 once on a self-run cluster (skip it on a managed PostgreSQL host
+that already provisions the non-superuser `postgres` administrator and install
+`pg_trgm` in `public` as `postgres`). Every step from step 2 onward runs as the
+non-superuser administrator `postgres` (or `supabase_auth_admin` in step 7):
+
+1. **Prepare host prerequisites:** Connect as the host bootstrap superuser and
+   apply `host-provided`, then verify `rolsuper`, `rolreplication`, and
+   `rolbypassrls` are `false` on `postgres`. Disconnect the bootstrap
+   superuser.
+2. **Bootstrap service roles:** Connect as `postgres` and apply
+   `bootstrap-roles`, then set strong passwords for `authenticator` and
+   `supabase_auth_admin`.
+3. **Create remaining object-owner roles:** For every role listed by the owner
+   query above that is not created by `bootstrap-roles` (for example
+   `openlup_channel_purchase_writer`), create it as `postgres` with its
+   non-superuser source attributes (`NOLOGIN NOCREATEDB NOCREATEROLE NOINHERIT`
+   for `openlup_channel_purchase_writer`). Never grant `SUPERUSER`,
+   `REPLICATION`, or `BYPASSRLS`.
+4. **Temporarily grant guarded-role `SET` authority:** For a role guarded by a
+   migration (such as `openlup_channel_purchase_writer`), grant the
+   administrator `SET TRUE, INHERIT FALSE` (and temporary `CREATE ON SCHEMA
+   public` so `ALTER FUNCTION ... OWNER TO` succeeds) only for the restore,
+   matching the migration's own temporary grant:
+
+```sql
+GRANT openlup_channel_purchase_writer TO postgres
+  WITH ADMIN FALSE, SET TRUE, INHERIT FALSE GRANTED BY postgres;
+GRANT CREATE ON SCHEMA public TO openlup_channel_purchase_writer;
+```
+
+5. **Restore the archive keeping owners and ACLs:** Run `pg_restore
+   --exit-on-error --no-publications --no-subscriptions` as `postgres` without
+   `--no-owner` or `--no-privileges`, keeping `supabase_migrations`. Filter the
+   TOC with `pg_restore --list` / `-L` to omit `SCHEMA - auth` (already created
+   by `bootstrap-roles`), any platform event triggers or unsupported extension
+   schemas, and — when `pg_trgm` is already installed on the target —
+   `EXTENSION - pg_trgm` and `COMMENT - EXTENSION pg_trgm`. When `pg_trgm` is
+   already installed, preload it in the restore session (`SELECT
+   public.similarity('a', 'a');` before the `pg_restore ... -f - | psql -X -v
+   ON_ERROR_STOP=1` stream) so `CREATE FUNCTION` statements setting
+   `pg_trgm.similarity_threshold` succeed without superuser. Apply ACL entries
+   for objects owned by a guarded `INHERIT FALSE` role in a second pass with
+   `pg_restore --exit-on-error --no-publications --no-subscriptions
+   --role=openlup_channel_purchase_writer -L <guarded-acl.list>` so the
+   administrator never needs `INHERIT TRUE` on that role.
+6. **Revoke temporary guarded-role grants immediately:**
+
+```sql
+REVOKE CREATE ON SCHEMA public FROM openlup_channel_purchase_writer;
+REVOKE openlup_channel_purchase_writer FROM postgres GRANTED BY postgres;
+```
+
+   Confirm the migration's role-safety check for
+   `openlup_channel_purchase_writer` passes as `postgres`.
+7. **Apply Auth host grants:** Connect as `supabase_auth_admin` and apply
+   `auth-host-grants`.
+8. **Populate `openlup_admin.bypass_role`:** Connect as `postgres`. If the
+   source database did not already include `openlup_admin`, apply
+   `bypass-policies` now; otherwise insert the administrative roles into the
+   restored empty `openlup_admin.bypass_role` table:
+
+```sql
+INSERT INTO openlup_admin.bypass_role (role)
+VALUES ('service_role'::regrole), ('postgres'::regrole)
+ON CONFLICT DO NOTHING;
+```
+
+9. **Apply and verify bypass policies, then reload PostgREST:** Connect as
+   `postgres` and run:
+
+```sql
+SELECT openlup_admin.apply_bypass_policies(true);
+SELECT openlup_admin.apply_bypass_policies(false);
+NOTIFY pgrst, 'reload schema';
+```
+
+### Subsequent logical dumps on the target
+
+Because `postgres` holds neither `SUPERUSER` nor `BYPASSRLS` on the target, a
+plain `pg_dump` fails when it tries to disable row security on RLS-enabled
+tables. Take later logical dumps as `postgres` with `--enable-row-security`
+(`pg_dump -Fc --enable-row-security`), which relies on the
+`openlup_bypass_postgres` policies to read every row in full (including tables
+with `FORCE ROW LEVEL SECURITY`).
+
+## Parity checklist
+
+Before routing production traffic to standalone PostgreSQL, PostgREST, and
+Supabase Auth, verify parity across the gateway, services, and operational
+controls that a hosted project previously bundled:
+
+- **`apikey` enforcement:** Enforce any expected `apikey` header at the reverse
+  proxy or API gateway; standalone PostgREST and Auth do not require a gateway
+  API key on their own.
+- **CORS:** Configure allowed origins, methods, headers, credentials, and
+  preflight responses at the gateway (and Auth/PostgREST where exposed) to
+  match storefront and admin origins.
+- **PostgREST `max_rows`:** Set `PGRST_DB_MAX_ROWS` explicitly so unpaginated
+  queries match your hosted cap instead of returning unbounded result sets.
+- **Search path:** Align `PGRST_DB_EXTRA_SEARCH_PATH` and role `search_path`
+  settings (`postgres` with `public, extensions`, `supabase_auth_admin` with
+  `auth`).
+- **Pool:** Size `PGRST_DB_POOL`, `PGRST_DB_POOL_ACQUISITION_TIMEOUT`, and
+  Auth's database connection pool (`GOTRUE_DB_MAX_POOL_SIZE`) for your
+  workload.
+- **Schemas:** Restrict `PGRST_DB_SCHEMAS` to `public` (never expose
+  `openlup_admin`, `private`, `auth`, or `supabase_migrations`).
+- **Path prefixes:** Route `/rest/v1/*` to PostgREST and `/auth/v1/*` to
+  Supabase Auth at the reverse proxy if clients expect standard prefixed paths.
+- **Auth external URL:** Set `API_EXTERNAL_URL` to the public base URL used in
+  verification links, OAuth callbacks, and redirects.
+- **Rate limits including OTP:** Configure Auth rate limits for signup,
+  verification, token refresh, email, SMS, and OTP flows alongside edge rate
+  limits.
+- **Redirects:** Configure `GOTRUE_URI_ALLOW_LIST` with every allowed
+  post-auth redirect target.
+- **Site URL:** Set `GOTRUE_SITE_URL` to the canonical application origin.
+- **Send-email hook:** Configure `GOTRUE_HOOK_SEND_EMAIL_ENABLED`,
+  `GOTRUE_HOOK_SEND_EMAIL_URI`, and `GOTRUE_HOOK_SEND_EMAIL_SECRETS` if auth
+  emails route through your application hook.
+- **SMTP:** Configure SMTP host, port, credentials, and sender identity if Auth
+  delivers mail directly or falls back from the send-email hook.
+- **Issuer:** Align `GOTRUE_JWT_ISSUER` (the `iss` claim) with PostgREST and
+  server-side token verification.
+- **Signing keys:** Share the JWT signing secret or asymmetric JWKS key set
+  across Auth, PostgREST, and server runtime, with a documented rotation path.
+- **Token rotation:** Enable refresh token rotation and set the refresh token
+  reuse interval in Auth.
+- **MFA secrets:** Configure Auth MFA factor settings and encryption keys when
+  multi-factor authentication is enabled.
+- **Session storage key:** Confirm client session storage keys when changing
+  the auth base URL so browser sessions migrate or re-authenticate cleanly.
+- **Schema reload:** Keep `PGRST_DB_CHANNEL=pgrst` active and issue
+  `NOTIFY pgrst, 'reload schema';` after every schema or policy migration.
+- **Connection budget:** Partition PostgreSQL `max_connections` across
+  PostgREST, Auth, server runtime, background jobs, migrations, and emergency
+  admin headroom.
+- **Backups:** Enable automated provider snapshots / point-in-time recovery and
+  regularly test logical dumps (`pg_dump -Fc --enable-row-security`) and
+  restores.
+- **Logs:** Collect structured logs from PostgreSQL, PostgREST, Auth, and the
+  reverse proxy with retention controls and secret/PII redaction.
+- **Alerts:** Alert on connection exhaustion, backup failures, Auth/PostgREST
+  health or 5xx spikes, and `openlup_admin.apply_bypass_policies(false)`
+  failures.
+- **Dashboard workflows:** Replace hosted dashboard tasks (user lookup, SQL
+  inspection, role/secret rotation, log inspection) with audited CLI runbooks.
+- **CI tied to a project reference:** Replace CI jobs that depend on a hosted
+  project reference (linked migrations, type generation, remote deploys) with
+  direct PostgreSQL workflows and `--database-url` verification against
+  disposable empty databases.
+
+## First target: Cloud SQL and Cloud Storage
+
+This section records operational configuration notes for operators who choose
+Google Cloud SQL for PostgreSQL and Google Cloud Storage as a first
+plain-PostgreSQL deployment target. It is **not** a support claim and does not
+make Cloud SQL or Cloud Storage an officially supported installation profile
+under the [install support policy](https://github.com/openlup/openlup/blob/openlup-core-v1.5.1/.github/INSTALL_SUPPORT_POLICY.md).
+
+- **Edition:** Cloud SQL Enterprise or Enterprise Plus (standard PostgreSQL
+  wire protocol; neither edition grants `SUPERUSER`).
+- **Major version:** PostgreSQL 17, matching the managed chain verified by
+  `scripts/public-ci-managed-services.mjs`.
+- **Administrator attributes:** Cloud SQL's `postgres` role inherits
+  `cloudsqlsuperuser`, which provides `LOGIN`, `CREATEROLE`, and `CREATEDB`
+  without `SUPERUSER`, `REPLICATION`, or `BYPASSRLS` (`f, f, f`). Against a
+  fresh empty Cloud SQL database, skip `host-provided`, run
+  `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;` as `postgres`,
+  assert `rolsuper`, `rolreplication`, and `rolbypassrls` are `false`, and
+  verify with `node scripts/public-ci-managed-services.mjs --database-url
+  <admin-url>` (which refuses any non-empty database before running another
+  statement).
+- **Connector:** Route runtime services (`authenticator`, `supabase_auth_admin`,
+  server runtime) and administrative sessions through the Cloud SQL Auth Proxy
+  or Private IP / Private Service Connect with TLS enforced.
+- **XML endpoint:** Use Cloud Storage's S3-compatible XML API endpoint for the
+  `@openlup/platform` `s3` blob adapter: set
+  `BLOB_S3_ENDPOINT=https://storage.googleapis.com`, `BLOB_S3_BUCKET=<bucket>`,
+  and `BLOB_S3_REGION=auto` (or the bucket's region); set
+  `BLOB_S3_FORCE_PATH_STYLE=true` when path-style addressing is required.
+- **HMAC keys:** Create a dedicated service-account HMAC key pair scoped to the
+  target bucket and pass it via `BLOB_S3_ACCESS_KEY_ID` and
+  `BLOB_S3_SECRET_ACCESS_KEY` (avoid user-account HMAC keys).
+- **`BLOB_S3_CHECKSUMS`:** Set `BLOB_S3_CHECKSUMS=when_required` so direct S3
+  client calls use `WHEN_REQUIRED` checksum calculation and validation
+  compatible with the Cloud Storage XML API (presigned uploads already force
+  `WHEN_REQUIRED`).
+- **Bucket CORS:** Configure a CORS policy on the Cloud Storage bucket for your
+  storefront and admin origins allowing the methods (`GET`, `HEAD`, `PUT`,
+  `OPTIONS`) and headers (such as `Content-Type`) required by signed reads and
+  signed browser uploads.
+
