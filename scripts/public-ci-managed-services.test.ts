@@ -32,11 +32,11 @@ import {
   readManagedMigrationChain,
   redactSensitiveText,
   BASE_SELECTED_SCHEMAS, DEFAULT_GUARDED_WRITER_ROLE, assertMatchingDataDigests, assertMatchingDatabaseProperties,
-  buildClosedGlobalsAllowlist, buildClosedSchemaAllowlist, buildCreateDatabaseSql, buildEnvelopeRoleGrantsSql,
+  buildClosedGlobalsAllowlist, buildClosedSchemaAllowlist, buildCreateDatabaseSql, buildDatabaseAclSyncSql, buildEnvelopeRoleGrantsSql,
   buildManagedRoleSet, buildManagedRolesSql, buildOpenlupAdminAllowlistStatements, buildPreCreateSchemaSql,
   buildRestoreEnvelopeRevokesSql, buildSelectionFlags, buildStreamedRestoreArgs, buildTemporarySchemaCreateGrantSql,
   buildTemporarySchemaCreatePlanSql, captureDataDigests, diffNormalizedStatements, extractAclRoles, extractAclTocLines,
-  extractDbSettingsAndAclsFromDump, extractRoleSafetyBlock, filterRestoreToc, normalizeGlobalsDump, normalizeSchemaDump,
+  extractDbSettingsAndAclsFromDump, extractRoleSafetyBlock, filterGlobalsStatements, filterRestoreToc, normalizeGlobalsDump, normalizeSchemaDump,
   quoteIdent, removeSchemaEntriesByDumpId, splitSqlStatements,
 } from "./public-ci-managed-services.mjs";
 
@@ -1522,18 +1522,19 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     expect(normA).not.toEqual(normalizeSchemaDump(dumpB.replace("id <= 9", "id <= 8"), { databaseName: "dst_db" }));
   });
 
-  it("retains memberships with either endpoint listed including pg_* predefined roles (T1)", () => {
-    const norm = normalizeGlobalsDump([
-      "\\restrict x", "CREATE ROLE ci_bootstrap;", "ALTER ROLE ci_bootstrap WITH SUPERUSER LOGIN;",
+  it("retains role comments (Y1) and memberships with either endpoint listed including pg_* predefined roles (T1)", () => {
+    const raw = [
+      "\\restrict x", "CREATE ROLE ci_bootstrap;", "ALTER ROLE ci_bootstrap WITH SUPERUSER LOGIN;", "COMMENT ON ROLE ci_bootstrap IS 'drop unlisted comment';",
       "CREATE ROLE adopter_a;", "ALTER ROLE adopter_a WITH NOLOGIN CONNECTION LIMIT 5 NOINHERIT VALID UNTIL '2099-01-01';",
-      "ALTER ROLE adopter_a SET statement_timeout TO '12s';", "GRANT pg_read_all_data TO adopter_a GRANTED BY postgres;",
-      "GRANT adopter_a TO rogue_member GRANTED BY postgres;", "GRANT rogue_a TO rogue_b GRANTED BY ci_bootstrap;", "\\unrestrict x",
-    ].join(NL), buildManagedRoleSet({ adopterRoles: ["adopter_a"] }));
-    for (const s of ["ALTER ROLE adopter_a WITH CONNECTION LIMIT 5 NOINHERIT NOLOGIN VALID UNTIL '2099-01-01';", "ALTER ROLE adopter_a SET statement_timeout TO '12s';", "GRANT pg_read_all_data TO adopter_a GRANTED BY postgres;", "GRANT adopter_a TO rogue_member GRANTED BY postgres;"]) expect(norm).toContain(s);
-    for (const s of ["CREATE ROLE ci_bootstrap;", "GRANT rogue_a TO rogue_b GRANTED BY ci_bootstrap;"]) expect(norm).not.toContain(s);
+      "ALTER ROLE adopter_a SET statement_timeout TO '12s';", "COMMENT ON ROLE adopter_a IS 'keep listed comment';",
+      "GRANT pg_read_all_data TO adopter_a GRANTED BY postgres;", "GRANT adopter_a TO rogue_member GRANTED BY postgres;", "GRANT rogue_a TO rogue_b GRANTED BY ci_bootstrap;", "\\unrestrict x",
+    ].join(NL);
+    const norm = normalizeGlobalsDump(raw, buildManagedRoleSet({ adopterRoles: ["adopter_a"] }));
+    for (const s of ["ALTER ROLE adopter_a WITH CONNECTION LIMIT 5 NOINHERIT NOLOGIN VALID UNTIL '2099-01-01';", "ALTER ROLE adopter_a SET statement_timeout TO '12s';", "COMMENT ON ROLE adopter_a IS 'keep listed comment';", "GRANT pg_read_all_data TO adopter_a GRANTED BY postgres;", "GRANT adopter_a TO rogue_member GRANTED BY postgres;"]) expect(norm).toContain(s);
+    for (const s of ["CREATE ROLE ci_bootstrap;", "COMMENT ON ROLE ci_bootstrap IS 'drop unlisted comment';", "GRANT rogue_a TO rogue_b GRANTED BY ci_bootstrap;"]) expect(norm).not.toContain(s);
   });
 
-  it("enforces closed allowlists with zero auth-host-grants exemption (T6) and replays pg_dump --create DB settings/ACLs/comments verbatim (T7/X5)", () => {
+  it("enforces closed allowlists with zero auth-host-grants exemption (T6), envelope globals allowlist (Y7), and verbatim DB settings/ACLs/comments (T7/X5)", () => {
     const allow = buildClosedSchemaAllowlist({ bypassRoles: ["postgres", "service_role"], rowSecuredTables: [{ schema: "public", table: "clients" }], openlupAdminStatements: buildOpenlupAdminAllowlistStatements(readGuideSqlBlocks()["bypass-policies"]) });
     const src = ["CREATE TABLE public.clients (id uuid);"];
     const dst = ["CREATE TABLE public.clients (id uuid);", "CREATE POLICY openlup_bypass_postgres ON public.clients TO postgres USING (true) WITH CHECK (true);", "CREATE POLICY openlup_bypass_service_role ON public.clients TO service_role USING (true) WITH CHECK (true);"];
@@ -1545,11 +1546,12 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     expect(() => diffNormalizedStatements(src, dst.slice(0, 2), allow, "missing")).toThrow(/missing expected target statement/u);
 
     const srcG = ["ALTER ROLE authenticated SET statement_timeout TO '8s';", "ALTER ROLE postgres WITH BYPASSRLS CREATEDB CREATEROLE INHERIT LOGIN NOSUPERUSER REPLICATION;", "GRANT openlup_channel_purchase_writer TO postgres WITH ADMIN OPTION, INHERIT FALSE, SET FALSE GRANTED BY src_boot;"];
-    const dstG = ["ALTER ROLE authenticated SET statement_timeout TO '8s';", "ALTER ROLE postgres WITH CREATEDB CREATEROLE INHERIT LOGIN NOBYPASSRLS NOREPLICATION NOSUPERUSER;", "GRANT openlup_channel_purchase_writer TO postgres WITH ADMIN OPTION, INHERIT FALSE, SET FALSE GRANTED BY dst_boot;"];
-    const gAllow = buildClosedGlobalsAllowlist({ sourceGlobals: srcG, sourceGrantor: "src_boot", targetGrantor: "dst_boot" });
+    const dstG = ["ALTER ROLE authenticated SET statement_timeout TO '8s';", "ALTER ROLE postgres WITH CREATEDB CREATEROLE INHERIT LOGIN NOBYPASSRLS NOREPLICATION NOSUPERUSER;", "GRANT adopter_owner TO postgres WITH INHERIT TRUE GRANTED BY postgres;", "GRANT openlup_channel_purchase_writer TO postgres WITH ADMIN OPTION, INHERIT FALSE, SET FALSE GRANTED BY dst_boot;"];
+    const gAllow = buildClosedGlobalsAllowlist({ sourceGlobals: srcG, sourceGrantor: "src_boot", targetGrantor: "dst_boot", envelopeRoles: ["adopter_owner"] });
     expect(() => diffNormalizedStatements(srcG, dstG, gAllow, "g-ok")).not.toThrow();
     expect(() => diffNormalizedStatements(srcG, ["ALTER ROLE authenticated SET statement_timeout TO '9s';", ...dstG.slice(1)], gAllow, "g-set")).toThrow(/9s/u);
     expect(() => diffNormalizedStatements(srcG, [...dstG, "GRANT pg_read_all_data TO postgres GRANTED BY ci_bootstrap;"], gAllow, "g-pg")).toThrow(/pg_read_all_data/u);
+    expect(() => diffNormalizedStatements(srcG, [...dstG, "GRANT rogue_role TO postgres WITH INHERIT TRUE GRANTED BY postgres;"], gAllow, "g-env")).toThrow(/rogue_role/u);
 
     const crlfSet = "ALTER DATABASE src_db SET app.banner TO 'line1\r\nline2';", crlfRole = "ALTER ROLE adopter_a SET app.banner TO 'line1\r\nline2';";
     const replayed = extractDbSettingsAndAclsFromDump([
@@ -1566,20 +1568,39 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     expect(normalizeGlobalsDump(crlfRole, ["adopter_a"])).not.toEqual(normalizeGlobalsDump(crlfRole.replace("\r\n", NL), ["adopter_a"]));
   });
 
-  it("double-quotes SQL identifiers (W2), replays listed non-bootstrap GRANTs (X3), and documents Bash selection (W1)", () => {
+  it("double-quotes SQL identifiers (W2), replays role comments (Y1) & memberships in pg_dumpall order (X3/Y5), reconciles DB ACL (Y9), and emits ICU_RULES '' (Y4)", () => {
     expect([quoteIdent("public"), quoteIdent("order"), quoteIdent('a"b')]).toEqual(['"public"', '"order"', '"a""b"']);
     expect(buildSelectionFlags({ schemas: ["order", 'my"schema'], includePgTrgm: false })).toEqual(['--schema="order"', '--schema="my""schema"']);
-    const props = { encoding: "UTF8", datlocprovider: "i", datcollate: "en_US.utf8", datctype: "en_US.utf8", datlocale: "en-US", daticurules: "", datcollversion: "153.120" };
-    expect(buildCreateDatabaseSql("order", props, "postgres")).toBe(`CREATE DATABASE "order" WITH OWNER "postgres" TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER 'icu' ICU_LOCALE 'en-US' LC_COLLATE 'en_US.utf8' LC_CTYPE 'en_US.utf8';`);
+    const propsNull = { encoding: "UTF8", datlocprovider: "i", datcollate: "en_US.utf8", datctype: "en_US.utf8", datlocale: "en-US", daticurules: null, datcollversion: "153.120" };
+    expect(buildCreateDatabaseSql("order", propsNull, "postgres")).toBe(`CREATE DATABASE "order" WITH OWNER "postgres" TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER 'icu' ICU_LOCALE 'en-US' LC_COLLATE 'en_US.utf8' LC_CTYPE 'en_US.utf8';`);
+    expect(buildCreateDatabaseSql("order", { ...propsNull, daticurules: "" }, "postgres")).toBe(`CREATE DATABASE "order" WITH OWNER "postgres" TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER 'icu' ICU_LOCALE 'en-US' ICU_RULES '' LC_COLLATE 'en_US.utf8' LC_CTYPE 'en_US.utf8';`);
     expect(extractDbSettingsAndAclsFromDump("ALTER DATABASE src_db SET work_mem TO '4MB';\nGRANT CONNECT ON DATABASE src_db TO anon;", { sourceDb: "src_db", targetDb: "order" })).toBe(`ALTER DATABASE "order" SET work_mem TO '4MB';\nGRANT CONNECT ON DATABASE "order" TO anon;`);
-    expect(buildManagedRolesSql([
-      'CREATE ROLE "order";', 'ALTER ROLE "order" WITH NOLOGIN BYPASSRLS;', 'ALTER ROLE "order" SET statement_timeout TO \'5s\';',
-      "GRANT adopter_reader TO adopter_member WITH INHERIT FALSE, SET TRUE GRANTED BY postgres;", "GRANT anon TO postgres WITH INHERIT TRUE, SET TRUE GRANTED BY postgres;",
-      "GRANT anon TO authenticator WITH INHERIT FALSE, SET TRUE GRANTED BY postgres;", "GRANT adopter_reader TO postgres WITH ADMIN OPTION, INHERIT FALSE, SET FALSE GRANTED BY ci_bootstrap;",
-      "GRANT pg_read_all_data TO adopter_member GRANTED BY ci_bootstrap;", "GRANT adopter_reader TO unlisted_member GRANTED BY postgres;",
-    ], ["postgres", "anon", "authenticator", "order", "adopter_reader", "adopter_member"])).toBe([
+    expect(buildDatabaseAclSyncSql("order", [
+      { grantee: "postgres", privilege: "CONNECT", grantable: false }, { grantee: "adopter_owner", privilege: "CONNECT", grantable: true },
+    ], [
+      { grantee: "postgres", privilege: "CONNECT", grantable: false }, { grantee: "PUBLIC", privilege: "TEMPORARY", grantable: false },
+      { grantee: "supabase_auth_admin", privilege: "CREATE", grantable: false }, { grantee: "adopter_owner", privilege: "CONNECT", grantable: false },
+    ])).toBe([
+      'REVOKE TEMPORARY ON DATABASE "order" FROM PUBLIC;', 'REVOKE CREATE ON DATABASE "order" FROM "supabase_auth_admin";', 'GRANT CONNECT ON DATABASE "order" TO "adopter_owner" WITH GRANT OPTION;',
+    ].join(NL));
+    expect(buildDatabaseAclSyncSql("order", [{ grantee: "anon", privilege: "CONNECT", grantable: false }], [{ grantee: "anon", privilege: "CONNECT", grantable: true }])).toBe('REVOKE GRANT OPTION FOR CONNECT ON DATABASE "order" FROM "anon";');
+    expect(buildDatabaseAclSyncSql("order", [{ grantee: "anon", privilege: "CONNECT", grantable: false }], [{ grantee: "anon", privilege: "CONNECT", grantable: false }])).toBe("");
+
+    const rawGlobals = [
+      'CREATE ROLE "order";', 'ALTER ROLE "order" WITH NOLOGIN BYPASSRLS;', 'ALTER ROLE "order" SET statement_timeout TO \'5s\';', 'COMMENT ON ROLE "order" IS \'order role comment\';', 'COMMENT ON ROLE ci_bootstrap IS \'ignore unlisted\';',
+      "GRANT adopter_reader TO supabase_auth_admin WITH ADMIN OPTION, INHERIT FALSE, SET FALSE GRANTED BY postgres;",
+      "GRANT adopter_reader TO adopter_member WITH INHERIT FALSE, SET TRUE GRANTED BY supabase_auth_admin;",
+      "GRANT anon TO postgres WITH INHERIT TRUE, SET TRUE GRANTED BY postgres;", "GRANT anon TO authenticator WITH INHERIT FALSE, SET TRUE GRANTED BY postgres;",
+      "GRANT adopter_reader TO postgres WITH ADMIN OPTION, INHERIT FALSE, SET FALSE GRANTED BY ci_bootstrap;", "GRANT pg_read_all_data TO adopter_member GRANTED BY ci_bootstrap;", "GRANT adopter_reader TO unlisted_member GRANTED BY postgres;",
+    ].join(NL);
+    const y5Roles = ["postgres", "anon", "authenticator", "supabase_auth_admin", "order", "adopter_reader", "adopter_member"];
+    const sortedG = normalizeGlobalsDump(rawGlobals, y5Roles);
+    expect(sortedG.indexOf("GRANT adopter_reader TO adopter_member WITH INHERIT FALSE, SET TRUE GRANTED BY supabase_auth_admin;")).toBeLessThan(sortedG.indexOf("GRANT adopter_reader TO supabase_auth_admin WITH ADMIN OPTION, INHERIT FALSE, SET FALSE GRANTED BY postgres;"));
+    expect(buildManagedRolesSql(filterGlobalsStatements(rawGlobals, y5Roles), y5Roles)).toBe([
       `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'order') THEN CREATE ROLE "order"; END IF; END $$;`,
-      'ALTER ROLE "order" WITH NOLOGIN;', 'ALTER ROLE "order" SET statement_timeout TO \'5s\';', "GRANT adopter_reader TO adopter_member WITH INHERIT FALSE, SET TRUE GRANTED BY postgres;",
+      'ALTER ROLE "order" WITH NOLOGIN;', 'ALTER ROLE "order" SET statement_timeout TO \'5s\';', 'COMMENT ON ROLE "order" IS \'order role comment\';',
+      "GRANT adopter_reader TO supabase_auth_admin WITH ADMIN OPTION, INHERIT FALSE, SET FALSE GRANTED BY postgres;",
+      "GRANT adopter_reader TO adopter_member WITH INHERIT FALSE, SET TRUE GRANTED BY supabase_auth_admin;",
     ].join(NL));
     expect(buildEnvelopeRoleGrantsSql(["order", 'role"x'])).toBe(['GRANT "order" TO "postgres" WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY "postgres";', 'GRANT "role""x" TO "postgres" WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY "postgres";'].join(NL));
     expect([buildPreCreateSchemaSql("order", "postgres"), buildPreCreateSchemaSql('bad"schema', "order")]).toEqual(['CREATE SCHEMA "order" AUTHORIZATION "postgres";', 'CREATE SCHEMA "bad""schema" AUTHORIZATION "order";']);
@@ -1591,31 +1612,37 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     ].join(NL));
     expect(runnerSource).not.toMatch(/\bpgIdent\b/u);
     const restoreGuideSection = guideMarkdown.slice(guideMarkdown.indexOf("## Restore a managed dump"), guideMarkdown.indexOf("## Parity checklist"));
-    for (const s of ["The shell commands in this section are **Bash** commands.", "SELECTION=(--schema=public", 'pg_dump --format=custom --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.dump', 'pg_dump --schema-only --create --format=plain --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.schema.sql', 'pg_dump --schema-only --create --format=plain --no-publications --no-subscriptions "${SELECTION[@]}" "$TARGET_ADMIN_URL"', "extra_float_digits = 3", "COMMENT ON DATABASE"]) expect(restoreGuideSection).toContain(s);
+    for (const s of ["The shell commands in this section are **Bash** commands.", "SELECTION=(--schema=public", 'pg_dump --format=custom --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.dump', 'pg_dump --schema-only --create --format=plain --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.schema.sql', 'pg_dump --schema-only --create --format=plain --no-publications --no-subscriptions "${SELECTION[@]}" "$TARGET_ADMIN_URL"', "extra_float_digits = 3", "COMMENT ON DATABASE", "COMMENT ON ROLE", "Before revoking the Step 3 envelope, capture target", "NO FORCE ROW LEVEL SECURITY", "FROM ONLY"]) expect(restoreGuideSection).toContain(s);
     expect(restoreGuideSection).not.toContain("SELECTION_FLAGS"); expect(restoreGuideSection).not.toMatch(/(?<!")\$SELECTION\b/u);
   });
 
-  it("handles JSON inventory (T2/X1/X4), archive-wide/datacl refusal (T4/X2), streamed restore (T8), hash-only MV diffs (T9), and guide contracts", () => {
+  it("handles JSON/FROM ONLY/forced-RLS digests (T2/X1/X4/Y3/Y6), preflight refusals (T4/X2/Y3/Y8/Y10), extension comment TOC (Y2), envelope order (Y7), and guide contracts", () => {
     const queries: string[] = [];
     const digests = captureDataDigests((sql: string) => {
       queries.push(sql);
       return queries.length === 1
-        ? JSON.stringify([{ qname: 'adopter_app."pipe|widget"', relkind: "r", populated: true, owner: "adopter_owner" }, { qname: "public.empty_mv", relkind: "m", populated: false, owner: "postgres" }])
-        : JSON.stringify({ qname: 'adopter_app."pipe|widget"', rowCount: "1", contentHash: "abc123" });
-    }, ["adopter_app", "public"], { ownerRoles: ["adopter_owner"] });
-    expect(queries[0]).toContain("json_agg"); expect(queries[0]).toContain("format('%I.%I', n.nspname, c.relname)"); expect(queries[0]).toContain("'owner', r.rolname");
+        ? JSON.stringify([{ qname: 'adopter_app."pipe|widget"', relkind: "r", populated: true, owner: "adopter_owner", forced: false }, { qname: "public.adopter_rows", relkind: "r", populated: true, owner: "adopter_pub_create", forced: true }, { qname: "public.empty_mv", relkind: "m", populated: false, owner: "postgres", forced: false }])
+        : [JSON.stringify({ qname: 'adopter_app."pipe|widget"', rowCount: "1", contentHash: "abc123" }), JSON.stringify({ qname: "public.adopter_rows", rowCount: "1", contentHash: "def456" })].join(NL);
+    }, ["adopter_app", "public"], { ownerRoles: ["adopter_owner", "adopter_pub_create"] });
+    expect(queries[0]).toContain("json_agg"); expect(queries[0]).toContain("'owner', r.rolname"); expect(queries[0]).toContain("'forced', c.relforcerowsecurity");
     expect(queries[1]).toContain("SET extra_float_digits = 3;");
-    expect(queries[1]).toContain('SET ROLE "adopter_owner"; SELECT json_build_object'); expect(queries[1]).toContain('md5(ROW(x.*)::text) AS h FROM adopter_app."pipe|widget" AS x) AS rows; RESET ROLE;');
+    expect(queries[1]).toContain('SET ROLE "adopter_owner"; SELECT json_build_object'); expect(queries[1]).toContain('md5(ROW(x.*)::text) AS h FROM ONLY adopter_app."pipe|widget" AS x) AS rows; RESET ROLE;');
+    expect(queries[1]).toContain('SET ROLE "adopter_pub_create"; ALTER TABLE public.adopter_rows NO FORCE ROW LEVEL SECURITY; SELECT json_build_object');
+    expect(queries[1]).toContain("FROM ONLY public.adopter_rows AS x) AS rows; ALTER TABLE public.adopter_rows FORCE ROW LEVEL SECURITY; RESET ROLE;");
     expect(digests.get('adopter_app."pipe|widget"')).toEqual({ relkind: "r", populated: true, rowCount: "1", contentHash: "abc123" });
-    expect(runnerSource).toContain("delegated_database_grant"); expect(runnerSource).toContain("a.grantor <> d.datdba"); expect(runnerSource).toContain("unlisted_database_acl_role");
+    expect(digests.get("public.adopter_rows")).toEqual({ relkind: "r", populated: true, rowCount: "1", contentHash: "def456" });
+    for (const s of ["delegated_database_grant", "a.grantor <> d.datdba", "unlisted_database_acl_role", "cross_selection_inherit", "preexisting_admin_membership", "unlisted_membership_endpoint"]) expect(runnerSource).toContain(s);
 
-    const props = { encoding: "UTF8", datlocprovider: "i", datcollate: "en_US.utf8", datctype: "en_US.utf8", datlocale: "en-US", daticurules: "", datcollversion: "153.120" };
+    const props = { encoding: "UTF8", datlocprovider: "i", datcollate: "en_US.utf8", datctype: "en_US.utf8", datlocale: "en-US", daticurules: null, datcollversion: "153.120" };
     expect(() => assertMatchingDatabaseProperties(props, { ...props })).not.toThrow();
+    expect(() => assertMatchingDatabaseProperties({ ...props, daticurules: "" }, { ...props, daticurules: "" })).not.toThrow();
+    expect(() => assertMatchingDatabaseProperties(props, { ...props, daticurules: "" })).toThrow(/daticurules: source=<null> vs target=/u);
+    expect(() => assertMatchingDatabaseProperties({ ...props, daticurules: "" }, props)).toThrow(/daticurules: source= vs target=<null>/u);
     expect(() => assertMatchingDatabaseProperties(props, { ...props, datcollversion: "153.121" })).toThrow(/datcollversion/u);
     expect(() => assertMatchingDatabaseProperties(props, { ...props, daticurules: "&a < b" })).toThrow(/daticurules/u);
     expect(() => assertMatchingDataDigests(new Map([["public.mv", { relkind: "m", populated: true, rowCount: "2", contentHash: "h1" }]]), new Map([["public.mv", { relkind: "m", populated: true, rowCount: "2", contentHash: "h2" }]]), "hash-only")).toThrow(/public\.mv \(contentHash\):/u);
 
-    const toc = ["; hdr", "1; 1 1 SCHEMA - auth supabase_auth_admin", "2; 2 2 SCHEMA - public pg_database_owner", "3; 3 3 EXTENSION - pg_trgm ", "4; 4 4 TABLE public clients postgres", "5; 0 0 ACL public TABLE clients postgres", "6; 0 0 DEFAULT ACL public DEFAULT PRIVILEGES FOR TABLES postgres"].join(NL);
+    const toc = ["; hdr", "1; 1 1 SCHEMA - auth supabase_auth_admin", "2; 2 2 SCHEMA - public pg_database_owner", "3; 3 3 EXTENSION - pg_trgm ", "31; 0 0 COMMENT - EXTENSION pg_trgm ", "4; 4 4 TABLE public clients postgres", "5; 0 0 ACL public TABLE clients postgres", "6; 0 0 DEFAULT ACL public DEFAULT PRIVILEGES FOR TABLES postgres"].join(NL);
     expect(extractAclTocLines(toc)).toHaveLength(2);
     expect(filterRestoreToc(toc, { allowedRoles: buildManagedRoleSet(), excludeHostProvidedPgTrgm: true })).toEqual(toc.split(NL).slice(4));
     expect(() => filterRestoreToc("1; 1 1 SCHEMA - public dropped_rogue_owner", { allowedRoles: buildManagedRoleSet() })).toThrow(/restore_archive_unlisted_roles: dropped_rogue_owner/u);
@@ -1636,7 +1663,11 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     expect(restoreFn.indexOf("filterRestoreToc(")).toBeGreaterThan(0);
     expect(restoreFn.indexOf("filterRestoreToc(")).toBeLessThan(restoreFn.indexOf("buildCreateDatabaseSql("));
     expect(restoreFn.indexOf("filterRestoreToc(")).toBeLessThan(restoreFn.indexOf("applyManagedRolesFromGlobals("));
+    expect(restoreFn).toContain("sourceGlobals: srcGlobalsOrdered");
     expect(restoreFn.indexOf("captureDataDigests(dstAdmin")).toBeLessThan(restoreFn.indexOf("} finally {"));
+    expect(restoreFn.indexOf("dstSchemaDump = runPgDump(dstContainer")).toBeLessThan(restoreFn.indexOf("} finally {"));
+    expect(restoreFn.indexOf("dstGlobals = normalizeGlobalsDump(")).toBeLessThan(restoreFn.indexOf("} finally {"));
+    expect(restoreFn).not.toContain('user: "ci_bootstrap", password: dstBootstrapPassword');
     expect(restoreFn).not.toContain("const restoreSql");
     const streamCmd = buildStreamedRestoreArgs({ container: "c1", database: "db1", password: "pw", listPath: "/tmp/a.list", dumpPath: "/tmp/a.dump", preloadPgTrgm: true }).join(" ");
     for (const frag of ["set -euo pipefail", "SELECT public.similarity('a', 'a');", 'pg_restore --exit-on-error --no-publications --no-subscriptions -L "$1" -f - "$2"', "| psql -v ON_ERROR_STOP=1"]) expect(streamCmd).toContain(frag);
