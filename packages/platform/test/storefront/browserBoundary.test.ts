@@ -12,10 +12,11 @@ it.each(["src", "dist"])("bundles the complete %s/storefront entry for browsers 
   });
   const imports = Object.values(result.metafile.inputs).flatMap(input => input.imports);
   expect(imports.filter(input => input.external || input.path.startsWith("node:") || builtinModules.includes(input.path))).toEqual([]);
-  // Every bundled input is a file directly in the entry's directory: no subdirectory, no other module.
+  // Every bundled input stays inside storefront/ (directly or in internal purchase-continuation/): no testing/, no other module.
+  const allowedDirs = new Set([resolve(directory), resolve(directory, "purchase-continuation")]);
   const outside = Object.keys(result.metafile.inputs)
     .map(path => resolve(path))
-    .filter(path => dirname(path) !== resolve(directory))
+    .filter(path => !allowedDirs.has(dirname(path)))
     .map(path => relative(directory, path));
   expect(outside).toEqual([]);
   expect(result.outputFiles).toHaveLength(1);

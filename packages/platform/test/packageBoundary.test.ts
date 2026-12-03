@@ -24,6 +24,9 @@ const PG_ADAPTERS = new Set([
   "migrations/postgresRunner.ts",
   "migrations/platformRunner.ts",
   "migrations/qualifiedInstall.ts",
+  "migrations/qualified-install/adminProfile.ts",
+  "migrations/qualified-install/checkoutOwner.ts",
+  "migrations/qualified-install/v2Profile.ts",
   "migrations/selectedCatalogProjection.ts",
   "scheduler/advisoryLock.ts",
 ]);
