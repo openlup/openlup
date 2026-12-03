@@ -1,12 +1,15 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   ADMIN_ROLE_ATTRIBUTES_CHECK_SQL,
   ALLOWED_DATABASE_URL_PARAMS,
+  ALLOWED_PROVIDER_PROFILES,
   ALLOWED_SSLMODES,
   BOOTSTRAP_MANAGED_ROLES,
+  CLOUDSQL_ENVELOPE_ADAPTATION,
   DATABASE_NAME_PATTERN,
   DATABASE_URL_PARAM_TO_PG_ENV,
   EMPTY_DATABASE_CATALOGUES,
@@ -16,6 +19,8 @@ import {
   GUIDE_PAGE_RELATIVE_PATH,
   MANAGED_CLUSTER_ROLES,
   SQL_BLOCK_NAMES,
+  adaptChannelPurchasedSourceForCloudSql,
+  applyProviderProfileToMigrations,
   assertAuthGrantResponse,
   assertNoVolumeMounts,
   assertSuppliedAdminRole,
@@ -299,16 +304,28 @@ describe("public-ci-managed-services supplied database mode and guide sections",
   });
 
   it("parses --database-url strictly with fixed parse-time diagnostics that never echo caller text (SM6, S4)", () => {
-    expect(parseCliArgs([])).toEqual({ databaseUrl: null });
+    expect(ALLOWED_PROVIDER_PROFILES).toEqual(["stock", "cloudsql"]);
+    expect(parseCliArgs([])).toEqual({ databaseUrl: null, providerProfile: "stock" });
     expect(parseCliArgs(["--database-url", "postgresql://postgres:pw@127.0.0.1:5432/postgres"])).toEqual({
       databaseUrl: "postgresql://postgres:pw@127.0.0.1:5432/postgres",
+      providerProfile: "stock",
     });
-    expect(parseCliArgs(["--database-url=postgresql://postgres:pw@127.0.0.1:5432/postgres"])).toEqual({
+    expect(parseCliArgs(["--database-url=postgresql://postgres:pw@127.0.0.1:5432/postgres", "--provider-profile", "cloudsql"])).toEqual({
       databaseUrl: "postgresql://postgres:pw@127.0.0.1:5432/postgres",
+      providerProfile: "cloudsql",
     });
+    expect(parseCliArgs(["--provider-profile=stock"])).toEqual({ databaseUrl: null, providerProfile: "stock" });
     expect(() => parseCliArgs(["--database-url"])).toThrow("missing value for --database-url");
     expect(() => parseCliArgs(["--database-url="])).toThrow("missing value for --database-url");
     expect(() => parseCliArgs(["--database-url", "a", "--database-url=b"])).toThrow("duplicate --database-url option");
+    expect(() => parseCliArgs(["--provider-profile"])).toThrow("missing value for --provider-profile");
+    expect(() => parseCliArgs(["--provider-profile="])).toThrow("missing value for --provider-profile");
+    expect(() => parseCliArgs(["--provider-profile", "stock", "--provider-profile=cloudsql"])).toThrow("duplicate --provider-profile option");
+    const badProfileCanary = "fixture-bad-profile";
+    let badProfileMsg = "";
+    try { parseCliArgs(["--provider-profile", badProfileCanary]); } catch (error) { badProfileMsg = error instanceof Error ? error.message : String(error); }
+    expect(badProfileMsg).toBe("cli_invalid: unsupported --provider-profile value");
+    expect(badProfileMsg).not.toContain(badProfileCanary);
 
     const canaryOpt = "--canary-secret-opt-99";
     const mistypedSecret = "MistypedS3cret!99";
@@ -346,6 +363,7 @@ describe("public-ci-managed-services supplied database mode and guide sections",
     for (const cliArgs of [
       [`${canaryOpt}=${mistypedUrl}`],
       ["--database-url", mistypedUrl, extraUrl],
+      ["--provider-profile", mistypedSecret],
       ["--database-url", `postgresql://${mistypedUser}:${mistypedSecret}@${mistypedHost}:5432/postgres?canaryKey=canaryVal`],
     ]) {
       const res = spawnSync(process.execPath, ["scripts/public-ci-managed-services.mjs", ...cliArgs], { encoding: "utf8" });
@@ -1459,5 +1477,82 @@ describe("public-ci-managed-services supplied database mode and guide sections",
       }),
     ).rejects.toThrow("supplied database: unexpected Docker volume mount during psql client container inspection");
     expect(volumeExecCalls).toBe(0);
+  });
+
+  it("pins Cloud SQL envelope digests and replacement count, keeps stock replay byte-identical, refuses drift before writes, and documents the profile (D1-D4)", async () => {
+    const committedSql = readFileSync(CLOUDSQL_ENVELOPE_ADAPTATION.migrationPath, "utf8");
+    const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+    expect(sha256(committedSql)).toBe(CLOUDSQL_ENVELOPE_ADAPTATION.sourceSha256);
+
+    const chain = [{ name: "0001_first.sql", sql: "SELECT 1;" }, { name: CLOUDSQL_ENVELOPE_ADAPTATION.migrationName, sql: committedSql }];
+    const stockResult = applyProviderProfileToMigrations(chain, "stock");
+    expect(stockResult).toEqual({ migrations: chain, adaptation: null });
+    expect(stockResult.migrations[1].sql).toBe(committedSql);
+
+    const cloudSqlResult = applyProviderProfileToMigrations(chain, "cloudsql");
+    expect(cloudSqlResult.adaptation).toEqual({
+      path: CLOUDSQL_ENVELOPE_ADAPTATION.migrationPath, ordinal: 2,
+      sourceSha256: CLOUDSQL_ENVELOPE_ADAPTATION.sourceSha256, derivedSha256: CLOUDSQL_ENVELOPE_ADAPTATION.derivedSha256,
+    });
+    expect(cloudSqlResult.migrations[0]).toBe(chain[0]);
+    const derivedSql = cloudSqlResult.migrations[1].sql;
+    expect(sha256(derivedSql)).toBe(CLOUDSQL_ENVELOPE_ADAPTATION.derivedSha256);
+    expect(derivedSql.split(NL).slice(17, 31)).toEqual(committedSql.split(NL).slice(17, 31));
+    expect(derivedSql).not.toContain("GRANTED BY %I");
+    for (const token of ["channel_purchase_writer_role_unsafe", "m.grantor=10::oid AND NOT m.admin_option AND m.set_option AND NOT m.inherit_option", "channel_purchase_writer_grant_edge_mismatch", "channel_purchase_writer_revoke_incomplete", "pg_catalog.pg_has_role(installer,'openlup_channel_purchase_writer','SET')"]) {
+      expect(derivedSql).toContain(token);
+    }
+
+    // Refusals: source drift, missing/duplicate target, replacement count mismatch, derived digest mismatch.
+    expect(() => adaptChannelPurchasedSourceForCloudSql(`${committedSql} `)).toThrow("provider_profile_adaptation_failed: source migration sha256 mismatch");
+    expect(() => applyProviderProfileToMigrations([chain[0]], "cloudsql")).toThrow("provider_profile_adaptation_failed: target migration missing or duplicated");
+    expect(() => applyProviderProfileToMigrations([chain[1], chain[1]], "cloudsql")).toThrow("provider_profile_adaptation_failed: target migration missing or duplicated");
+    expect(() => adaptChannelPurchasedSourceForCloudSql(committedSql, { ...CLOUDSQL_ENVELOPE_ADAPTATION, expectedReplacements: 3 })).toThrow("provider_profile_adaptation_failed: unexpected envelope replacement count");
+    expect(() => adaptChannelPurchasedSourceForCloudSql(committedSql, { ...CLOUDSQL_ENVELOPE_ADAPTATION, derivedSha256: "0".repeat(64) })).toThrow("provider_profile_adaptation_failed: derived migration sha256 mismatch");
+    const dupSource = `${committedSql}${NL}${CLOUDSQL_ENVELOPE_ADAPTATION.replacements[0].from}`;
+    expect(() => adaptChannelPurchasedSourceForCloudSql(dupSource, { ...CLOUDSQL_ENVELOPE_ADAPTATION, sourceSha256: sha256(dupSource) })).toThrow("provider_profile_adaptation_failed: unexpected envelope replacement count");
+
+    // Supplied-mode drift refuses before any DB write; stock sends committed bytes and cloudsql sends derived bytes.
+    const writeInputs: string[] = [];
+    const suppliedBaseDeps = {
+      readCiImage: (name: string) => ({ name, tag: "v1.0.0", digest: "sha256:test" }),
+      pullWithRetry: async (pin: { name: string }) => `mirror/${pin.name}:v1.0.0`,
+    };
+    const makeSuppliedStub = (stopAtReplay: boolean) => (_command: string, args: string[], options: { input?: string } = {}) => {
+      if (args[0] === "network" && args[1] === "create") return { status: 0, stdout: "net\n", stderr: "" };
+      if (args[0] === "run" && args.includes("sleep")) return { status: 0, stdout: "cid\n", stderr: "" };
+      if (args[0] === "inspect") return { status: 0, stdout: "[]\n", stderr: "" };
+      if (args[0] === "run" || args[0] === "rm" || args[0] === "network") return { status: 0, stdout: "", stderr: "" };
+      const input = options.input ?? "";
+      if (input === EMPTY_DATABASE_CHECK_SQL || input === EXISTING_MANAGED_ROLES_CHECK_SQL) return { status: 0, stdout: "", stderr: "" };
+      if (input === ADMIN_ROLE_ATTRIBUTES_CHECK_SQL) return { status: 0, stdout: "postgres|f|f|f|t|t\n", stderr: "" };
+      writeInputs.push(input);
+      if (input.includes("pg_extension")) return { status: 0, stdout: "public\n", stderr: "" };
+      if (stopAtReplay && input.includes("SELECT public.similarity")) return { status: 3, stdout: "", stderr: "stop-after-capture" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const suppliedUrl = "postgresql://postgres:fixture-pw@db.internal.test:5432/appdb?sslmode=require";
+    await expect(main(["--database-url", suppliedUrl, "--provider-profile", "cloudsql"], {
+      ...suppliedBaseDeps,
+      readManagedMigrationChain: () => [{ name: CLOUDSQL_ENVELOPE_ADAPTATION.migrationName, sql: `${committedSql} ` }],
+      runSubprocess: makeSuppliedStub(false),
+    })).rejects.toThrow("provider_profile_adaptation_failed: source migration sha256 mismatch");
+    expect(writeInputs).toEqual([]);
+
+    for (const [profile, expectedSql] of [["stock", committedSql], ["cloudsql", derivedSql]] as const) {
+      writeInputs.length = 0;
+      const args = ["--database-url", suppliedUrl, ...(profile === "cloudsql" ? ["--provider-profile", "cloudsql"] : [])];
+      await expect(main(args, {
+        ...suppliedBaseDeps,
+        readManagedMigrationChain: () => [{ name: CLOUDSQL_ENVELOPE_ADAPTATION.migrationName, sql: committedSql }],
+        runSubprocess: makeSuppliedStub(true),
+      })).rejects.toThrow("supplied database: subprocess failed during managed migration replay (exit 3)");
+      expect(writeInputs.at(-1)).toBe(`SELECT public.similarity('a', 'a');${NL}${expectedSql}${NL}`);
+    }
+
+    for (const token of ["--provider-profile cloudsql", "`cloudsqladmin` is OID 10", "no creator `ADMIN` row", "plain `GRANT`/`REVOKE`", "20261030122000_channel_purchased_source.sql"]) {
+      expect(guideMarkdown).toContain(token);
+    }
+    expect(ciChecksMarkdown).toContain("--provider-profile cloudsql");
   });
 });
