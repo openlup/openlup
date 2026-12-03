@@ -79,6 +79,63 @@ describe("bindBlobPort", () => {
     expect(putObject).toHaveBeenCalledWith(expect.objectContaining({ Bucket: "b", Key: "objects/b.txt" }));
   });
 
+  it("uses one trimmed S3 bucket name for both derived path-style URLs and every client call", async () => {
+    const receivedBuckets: string[] = [];
+    const recordingClient: S3ObjectClient = {
+      putObject: vi.fn(async (input) => {
+        receivedBuckets.push(input.Bucket);
+        return {};
+      }),
+      headObject: vi.fn(async (input) => {
+        receivedBuckets.push(input.Bucket);
+        return {};
+      }),
+      deleteObject: vi.fn(async (input) => {
+        receivedBuckets.push(input.Bucket);
+        return {};
+      }),
+      listObjectsV2: vi.fn(async (input) => {
+        receivedBuckets.push(input.Bucket);
+        return { Contents: [] };
+      }),
+      getObject: vi.fn(async (input) => {
+        receivedBuckets.push(input.Bucket);
+        return { Body: new Uint8Array([1]) };
+      }),
+      presignGetObject: vi.fn(async (input) => {
+        receivedBuckets.push(input.Bucket);
+        return `http://127.0.0.1:7070/${input.Bucket}/${input.Key}?sig=get`;
+      }),
+      presignPutObject: vi.fn(async (input) => {
+        receivedBuckets.push(input.Bucket);
+        return `http://127.0.0.1:7070/${input.Bucket}/${input.Key}?sig=put`;
+      }),
+    };
+
+    const port = bindBlobPort(
+      "s3",
+      { BLOB_S3_BUCKET: " example-objects ", BLOB_S3_ENDPOINT: "http://127.0.0.1:7070/" },
+      { s3ClientFactory: () => recordingClient },
+    );
+    expect(port).not.toBeNull();
+    expect(port!.urlFor("dir/file.txt")).toBe("http://127.0.0.1:7070/example-objects/dir/file.txt");
+
+    const uploaded = await port!.upload("dir/file.txt", Buffer.from("hi"));
+    expect(uploaded.url).toBe("http://127.0.0.1:7070/example-objects/dir/file.txt");
+    await port!.exists("dir/file.txt");
+    await port!.list("dir/");
+    await port!.read!("dir/file.txt");
+    await port!.signedReadUrl!("dir/file.txt", { expiresInSeconds: 900 });
+    await port!.signedUploadUrl!("dir/file.txt", {
+      expiresInSeconds: 900,
+      contentType: "text/plain",
+    });
+    await port!.delete(uploaded.url);
+
+    expect(receivedBuckets).toHaveLength(7);
+    expect(receivedBuckets.every((bucket) => bucket === "example-objects")).toBe(true);
+  });
+
   it("binds supabase storage only with the injected storage client factory and bucket", async () => {
     const upload = vi.fn(async () => ({ data: {}, error: null }));
     const supabaseStorageClient = vi.fn(() => ({

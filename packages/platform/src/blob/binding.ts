@@ -54,7 +54,7 @@ export function bindBlobPort(
       // byte-identically to the released adapter.
       const baseUrl = env.BLOB_S3_BASE_URL || defaultS3BaseUrl(env, bucket);
       return createS3BlobStorage((deps.s3ClientFactory ?? createS3ClientFromEnv)(env), {
-        bucket: env.BLOB_S3_BUCKET!,
+        bucket,
         baseUrl,
       });
     }

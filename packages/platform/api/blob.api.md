@@ -194,6 +194,9 @@ export interface SupabaseStorageBucket {
             message?: string;
             statusCode?: string | number;
             status?: number;
+            code?: string;
+            error?: string;
+            name?: string;
         } | null;
     }>;
     createSignedUrl?(path: string, expiresIn: number): PromiseLike<{

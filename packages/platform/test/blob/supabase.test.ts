@@ -132,27 +132,80 @@ describe("supabase blob storage", () => {
     );
   });
 
-  it("refuses read and signedReadUrl when the lazily resolved bucket omits download or createSignedUrl", async () => {
-    const blob = createSupabaseBlobStorage(makeMinimalClient(), "media");
-    expect("signedUploadUrl" in blob).toBe(false);
-    await expect(blob.read!("doc.pdf")).rejects.toThrow("supabase_storage_read_failed:download_unavailable");
-    await expect(blob.signedReadUrl!("doc.pdf", { expiresInSeconds: 900 })).rejects.toThrow(
-      "supabase_storage_signed_read_url_failed:createSignedUrl_unavailable",
+  it("exposes optional port members only when the injected bucket provides their provider methods", () => {
+    const minimal = createSupabaseBlobStorage(makeMinimalClient(), "media");
+    expect(typeof minimal.read).toBe("undefined");
+    expect(typeof minimal.signedReadUrl).toBe("undefined");
+    expect(typeof minimal.signedUploadUrl).toBe("undefined");
+    expect("read" in minimal).toBe(false);
+    expect("signedReadUrl" in minimal).toBe(false);
+    expect("signedUploadUrl" in minimal).toBe(false);
+
+    const full = createSupabaseBlobStorage(makeFakeClient("media"), "media");
+    expect(typeof full.read).toBe("function");
+    expect(typeof full.signedReadUrl).toBe("function");
+    expect(typeof full.signedUploadUrl).toBe("undefined");
+    expect("read" in full).toBe(true);
+    expect("signedReadUrl" in full).toBe(true);
+    expect("signedUploadUrl" in full).toBe(false);
+
+    const onlyDownload = createSupabaseBlobStorage(
+      {
+        storage: {
+          from: () => ({
+            upload: () => Promise.resolve({ data: {}, error: null }),
+            remove: () => Promise.resolve({ data: {}, error: null }),
+            list: () => Promise.resolve({ data: [], error: null }),
+            getPublicUrl: (p: string) => ({ data: { publicUrl: p } }),
+            download: () => Promise.resolve({ data: new Uint8Array([1]), error: null }),
+          }),
+        },
+      },
+      "media",
     );
+    expect(typeof onlyDownload.read).toBe("function");
+    expect(typeof onlyDownload.signedReadUrl).toBe("undefined");
+    expect(typeof onlyDownload.signedUploadUrl).toBe("undefined");
+
+    const onlySignedRead = createSupabaseBlobStorage(
+      {
+        storage: {
+          from: () => ({
+            upload: () => Promise.resolve({ data: {}, error: null }),
+            remove: () => Promise.resolve({ data: {}, error: null }),
+            list: () => Promise.resolve({ data: [], error: null }),
+            getPublicUrl: (p: string) => ({ data: { publicUrl: p } }),
+            createSignedUrl: () => Promise.resolve({ data: { signedUrl: "https://example.test/s" }, error: null }),
+          }),
+        },
+      },
+      "media",
+    );
+    expect(typeof onlySignedRead.read).toBe("undefined");
+    expect(typeof onlySignedRead.signedReadUrl).toBe("function");
+    expect(typeof onlySignedRead.signedUploadUrl).toBe("undefined");
   });
 
-  it("decides read errors by HTTP status first so 401 and 403 throw even when the message says not found", async () => {
-    const cases: Array<{
+  it("maps 404 object-absent codes to null even when message mentions bucket, while 401/403 and bucket-absent errors throw", async () => {
+    const throwCases: Array<{
       label: string;
-      error: { message?: string; statusCode?: string | number; status?: number };
+      error: {
+        message?: string;
+        statusCode?: string | number;
+        status?: number;
+        code?: string;
+        error?: string;
+      };
     }> = [
       { label: "403 bucket not found or access denied", error: { status: 403, message: "Bucket not found or access denied" } },
       { label: "403 authorization policy not found", error: { status: 403, message: "Authorization policy not found" } },
-      { label: "403 string statusCode", error: { statusCode: "403", message: "Bucket not found or access denied" } },
-      { label: "401 object not found", error: { status: 401, message: "Object not found" } },
-      { label: "404 bucket not found", error: { status: 404, message: "Bucket not found" } },
+      { label: "403 string statusCode with object-absent code", error: { statusCode: "403", code: "NoSuchKey", message: "Object not found" } },
+      { label: "401 object not found with code", error: { status: 401, code: "not_found", message: "Object not found" } },
+      { label: "404 NoSuchBucket code", error: { status: 404, code: "NoSuchBucket", message: "Bucket not found" } },
+      { label: "404 bucket_not_found error", error: { statusCode: "404", error: "bucket_not_found", message: "Bucket not found" } },
+      { label: "404 bucket not found message without code", error: { status: 404, message: "Bucket not found" } },
     ];
-    for (const { error } of cases) {
+    for (const { error } of throwCases) {
       const client: SupabaseStorageClient = {
         storage: {
           from: () => ({
@@ -170,8 +223,11 @@ describe("supabase blob storage", () => {
       );
     }
 
-    // Provider object-absent responses (404 or HTTP 400 carrying statusCode "404") still return null.
+    // Status 404 with object-absent code returns null even when message mentions the bucket.
     for (const absentError of [
+      { status: 404, code: "NoSuchKey", message: "Object not found in bucket media" },
+      { statusCode: "404", error: "not_found", message: "Object not found in bucket media" },
+      { status: 400, statusCode: "404", code: "not_found", message: "Object not found in bucket media" },
       { statusCode: "404", message: "Object not found" },
       { status: 400, statusCode: "404", message: "Object not found" },
       { status: 404, message: "The resource was not found" },
@@ -192,9 +248,14 @@ describe("supabase blob storage", () => {
     }
   });
 
-  it("validates keys in read and signedReadUrl before calling the provider", async () => {
-    const download = vi.fn();
-    const createSignedUrl = vi.fn();
+  it("refuses unsafe or traversal keys in read and signedReadUrl before calling the provider while ordinary keys work", async () => {
+    const download = vi.fn(() => Promise.resolve({ data: new Uint8Array([7, 8]), error: null }));
+    const createSignedUrl = vi.fn((path: string, expiresIn: number) =>
+      Promise.resolve({
+        data: { signedUrl: `https://proj.supabase.co/storage/v1/object/sign/media/${path}?expires=${expiresIn}` },
+        error: null,
+      }),
+    );
     const from = vi.fn(() => ({
       upload: () => Promise.resolve({ data: {}, error: null }),
       remove: () => Promise.resolve({ data: {}, error: null }),
@@ -204,8 +265,26 @@ describe("supabase blob storage", () => {
       createSignedUrl,
     }));
     const blob = createSupabaseBlobStorage({ storage: { from } }, "media");
+    expect(typeof blob.read).toBe("function");
+    expect(typeof blob.signedReadUrl).toBe("function");
+    from.mockClear();
 
-    for (const badKey of ["..", "a/../b", "", "/abs/path"]) {
+    for (const badKey of [
+      "",
+      "/abs/path",
+      "..",
+      "a/../b",
+      "%2e%2e/x",
+      "a/%2E%2E/b",
+      "a\\..\\b",
+      "./a",
+      "a//b",
+      "dir/file.txt?download=1",
+      "dir/file.txt#frag",
+      "dir/\nfile.txt",
+      "dir/\u0000file.txt",
+      "dir/\u007ffile.txt",
+    ]) {
       await expect(blob.read!(badKey)).rejects.toThrow("supabase_storage_key_invalid");
       await expect(blob.signedReadUrl!(badKey, { expiresInSeconds: 900 })).rejects.toThrow(
         "supabase_storage_key_invalid",
@@ -214,6 +293,13 @@ describe("supabase blob storage", () => {
     expect(from).not.toHaveBeenCalled();
     expect(download).not.toHaveBeenCalled();
     expect(createSignedUrl).not.toHaveBeenCalled();
+
+    expect(Array.from((await blob.read!("dir/file.txt")) ?? [])).toEqual([7, 8]);
+    expect(await blob.signedReadUrl!("dir/file.txt", { expiresInSeconds: 900 })).toBe(
+      "https://proj.supabase.co/storage/v1/object/sign/media/dir/file.txt?expires=900",
+    );
+    expect(download).toHaveBeenCalledExactlyOnceWith("dir/file.txt");
+    expect(createSignedUrl).toHaveBeenCalledExactlyOnceWith("dir/file.txt", 900);
   });
 
   it("surfaces provider errors on read and signedReadUrl", async () => {
