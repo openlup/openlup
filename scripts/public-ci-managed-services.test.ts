@@ -1775,26 +1775,45 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     ].join(NL));
     expect(runnerSource).not.toMatch(/\bpgIdent\b/u);
     const restoreGuideSection = guideMarkdown.slice(guideMarkdown.indexOf("## Restore a managed dump"), guideMarkdown.indexOf("## Parity checklist"));
-    for (const s of ["The shell commands in this section are **Bash** commands.", "SELECTION=(--schema=public", 'pg_dump --format=custom --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.dump', 'pg_dump --schema-only --create --format=plain --encoding=UTF8 --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.schema.sql', 'pg_dumpall --globals-only --no-role-passwords --encoding=UTF8 -d "$SOURCE_URL" > source.globals.sql', 'pg_dump --schema-only --create --format=plain --encoding=UTF8 --no-publications --no-subscriptions "${SELECTION[@]}" "$TARGET_ADMIN_URL"', 'pg_dumpall --globals-only --no-role-passwords --encoding=UTF8 -d "$TARGET_ADMIN_URL"', "extra_float_digits = 3", "COMMENT ON DATABASE", "COMMENT ON ROLE", "Before revoking the Step 3 envelope, capture target", "NO FORCE ROW LEVEL SECURITY", "FROM ONLY", "### Supported inputs and limits", "pg_shdepend", "row_to_json", "openlup_admin.bypass_role"]) expect(restoreGuideSection).toContain(s);
+    const cloudSqlGuideSection = guideMarkdown.slice(guideMarkdown.indexOf("## First target: Cloud SQL and Cloud Storage"));
+    for (const s of ["The shell commands in this section are **Bash** commands.", "SELECTION=(--schema=public --schema=private --schema=auth --schema=supabase_migrations --schema=openlup_admin)", 'if [[ -n "$PG_TRGM_SCHEMA" ]]; then SELECTION+=(--extension=pg_trgm); fi', 'pg_dump --format=custom --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.dump', 'pg_dump --schema-only --create --format=plain --encoding=UTF8 --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.schema.sql', 'pg_dumpall --globals-only --no-role-passwords --encoding=UTF8 -d "$SOURCE_URL" > source.globals.sql', 'pg_dump --schema-only --create --format=plain --encoding=UTF8 --no-publications --no-subscriptions "${SELECTION[@]}" "$TARGET_ADMIN_URL"', 'pg_dumpall --globals-only --no-role-passwords --encoding=UTF8 -d "$TARGET_ADMIN_URL"', "extra_float_digits = 3", "COMMENT ON DATABASE", "COMMENT ON ROLE", "Before revoking the Step 3 envelope, capture target", "NO FORCE ROW LEVEL SECURITY", "FROM ONLY", "### Supported inputs and limits", "pg_shdepend", "row_to_json", "openlup_admin.bypass_role"]) expect(restoreGuideSection).toContain(s);
     expect(restoreGuideSection).not.toContain("SELECTION_FLAGS"); expect(restoreGuideSection).not.toMatch(/(?<!")\$SELECTION\b/u);
+    expect(restoreGuideSection).not.toContain("SELECTION=(--schema=public --schema=private --schema=auth --schema=supabase_migrations --schema=openlup_admin --extension=pg_trgm)");
+    expect(restoreGuideSection).not.toContain("grant `BYPASSRLS`");
+    expect(cloudSqlGuideSection).toContain("can grant `BYPASSRLS` may grant it to `service_role` and");
   });
 
-  it("handles JSON/FROM ONLY/forced-RLS digests (T2/X1/X4/Y3/Y6/Z5), preflight refusals (T4/X2/Y3/Y8/Y10/Z1), encoding/properties/extensions (Z2/Z3/Z4), extension comment TOC (Y2), envelope order (Y7), and guide contracts (Z6)", () => {
+  it("handles JSON/FROM ONLY/forced-RLS digests (T2/X1/X4/Y3/Y6/Z5/AA1), preflight refusals (T4/X2/Y3/Y8/Y10/Z1), encoding/properties/extensions (Z2/Z3/Z4), extension comment TOC (Y2), envelope order (Y7), and guide contracts (Z6/AA2/AA3)", () => {
     const queries: string[] = [];
     const digests = captureDataDigests((sql: string) => {
       queries.push(sql);
       return queries.length === 1
-        ? JSON.stringify([{ qname: 'adopter_app."pipe|widget"', relkind: "r", populated: true, owner: "adopter_owner", forced: false }, { qname: "public.adopter_rows", relkind: "r", populated: true, owner: "adopter_pub_create", forced: true }, { qname: "public.empty_mv", relkind: "m", populated: false, owner: "postgres", forced: false }])
-        : [JSON.stringify({ qname: 'adopter_app."pipe|widget"', rowCount: "1", contentHash: "abc123" }), JSON.stringify({ qname: "public.adopter_rows", rowCount: "1", contentHash: "def456" })].join(NL);
-    }, ["adopter_app", "public"], { ownerRoles: ["adopter_owner", "adopter_pub_create"] });
-    expect(queries[0]).toContain("json_agg"); expect(queries[0]).toContain("'owner', r.rolname"); expect(queries[0]).toContain("'forced', c.relforcerowsecurity");
+        ? JSON.stringify([
+          { qname: 'adopter_app."pipe|widget"', relkind: "r", populated: true, owner: "adopter_owner", forced: false, isOwner: false, canSetRole: true },
+          { qname: "private.pg_forced_rows", relkind: "r", populated: true, owner: "postgres", forced: true, isOwner: true, canSetRole: true },
+          { qname: "public.adopter_rows", relkind: "r", populated: true, owner: "adopter_pub_create", forced: true, isOwner: false, canSetRole: true },
+          { qname: "public.empty_mv", relkind: "m", populated: false, owner: "postgres", forced: false, isOwner: true, canSetRole: true },
+        ])
+        : [
+          JSON.stringify({ qname: 'adopter_app."pipe|widget"', rowCount: "1", contentHash: "abc123" }),
+          JSON.stringify({ qname: "private.pg_forced_rows", rowCount: "2", contentHash: "priv22" }),
+          JSON.stringify({ qname: "public.adopter_rows", rowCount: "1", contentHash: "def456" }),
+        ].join(NL);
+    }, ["adopter_app", "private", "public"]);
+    expect(queries[0]).toContain("json_agg"); expect(queries[0]).toContain("'owner', r.rolname"); expect(queries[0]).toContain("'forced', c.relforcerowsecurity"); expect(queries[0]).toContain("'isOwner', r.rolname = current_user"); expect(queries[0]).toContain("'canSetRole'");
     expect(queries[0]).not.toContain("bypass_role");
     expect(queries[1]).toContain("SET extra_float_digits = 3;");
     expect(queries[1]).toContain('SET ROLE "adopter_owner"; SELECT json_build_object'); expect(queries[1]).toContain('md5(ROW(x.*)::text) AS h FROM ONLY adopter_app."pipe|widget" AS x) AS rows; RESET ROLE;');
+    expect(queries[1]).toContain("ALTER TABLE private.pg_forced_rows NO FORCE ROW LEVEL SECURITY; SELECT json_build_object");
+    expect(queries[1]).toContain("FROM ONLY private.pg_forced_rows AS x) AS rows; ALTER TABLE private.pg_forced_rows FORCE ROW LEVEL SECURITY;");
+    expect(queries[1]).not.toContain('SET ROLE "postgres";');
     expect(queries[1]).toContain('SET ROLE "adopter_pub_create"; ALTER TABLE public.adopter_rows NO FORCE ROW LEVEL SECURITY; SELECT json_build_object');
     expect(queries[1]).toContain("FROM ONLY public.adopter_rows AS x) AS rows; ALTER TABLE public.adopter_rows FORCE ROW LEVEL SECURITY; RESET ROLE;");
     expect(digests.get('adopter_app."pipe|widget"')).toEqual({ relkind: "r", populated: true, rowCount: "1", contentHash: "abc123" });
+    expect(digests.get("private.pg_forced_rows")).toEqual({ relkind: "r", populated: true, rowCount: "2", contentHash: "priv22" });
     expect(digests.get("public.adopter_rows")).toEqual({ relkind: "r", populated: true, rowCount: "1", contentHash: "def456" });
+    expect(() => captureDataDigests(() => JSON.stringify([{ qname: "public.unassumable", relkind: "r", populated: true, owner: "openlup_mcp_reader", forced: true, isOwner: false, canSetRole: false }]), ["public"])).toThrow(/restore_forced_rls_owner_unassumable: public\.unassumable \(owner: openlup_mcp_reader\)/u);
+    expect(() => captureDataDigests(() => JSON.stringify([{ qname: "public.unassumable", relkind: "r", populated: true, owner: "openlup_mcp_reader", forced: true, isOwner: false, canSetRole: true }]), ["public"], { assumableOwners: ["postgres"] })).toThrow(/restore_forced_rls_owner_unassumable: public\.unassumable \(owner: openlup_mcp_reader\)/u);
     for (const s of ["unlisted_shdepend_role", "pg_catalog.pg_shdepend", "row_to_json(t)", "delegated_database_grant", "a.grantor <> d.datdba", "unlisted_database_acl_role", "cross_selection_inherit", "preexisting_admin_membership", "unlisted_membership_endpoint"]) expect(runnerSource).toContain(s);
     const preflightFn = runnerSource.slice(runnerSource.indexOf("function preflightSourceDatabase"), runnerSource.indexOf("export function captureDataDigests"));
     expect(preflightFn).not.toContain("c.relowner = r.oid"); expect(preflightFn).not.toContain("p.proowner = r.oid"); expect(preflightFn).not.toContain("n.nspowner = r.oid");
