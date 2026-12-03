@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  ALLOWED_DATABASE_URL_PARAMS,
   BOOTSTRAP_MANAGED_ROLES,
   EMPTY_DATABASE_CATALOGUES,
   EMPTY_DATABASE_CHECK_SQL,
@@ -10,6 +11,7 @@ import {
   GUARDED_RESTORE_ROLE,
   GUIDE_PAGE_RELATIVE_PATH,
   RESTORE_CATALOGUE_SNAPSHOT_BLOCK,
+  RESTORE_DB_PROPERTIES_BLOCK,
   RESTORE_EXCLUDED_SCHEMAS,
   RESTORE_PREFLIGHT_QUERY_BLOCK,
   RESTORE_ROW_COUNTS_BLOCK,
@@ -45,6 +47,7 @@ describe("public-ci-managed-services SQL block extraction and contracts", () => 
       ...SQL_BLOCK_NAMES,
       GUARDED_FIX_CALL_BLOCK,
       RESTORE_PREFLIGHT_QUERY_BLOCK,
+      RESTORE_DB_PROPERTIES_BLOCK,
       RESTORE_CATALOGUE_SNAPSHOT_BLOCK,
       RESTORE_ROW_COUNTS_BLOCK,
     ];
@@ -232,8 +235,9 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(dumpedSchemasCte).not.toContain("'extensions'");
     expect(dumpedSchemasCte).not.toContain("'storage'");
     expect(dumpedSchemasCte).not.toContain("'realtime'");
-    // L1: invalid_pg_trgm allows only public or postgres-owned extensions, naming any other schema/owner or missing.
+    // L1/P3: invalid_pg_trgm requires pg_trgm owned by postgres and living in public or postgres-owned extensions.
     expect(preflightQuery).toContain("invalid_pg_trgm AS");
+    expect(preflightQuery).toContain("pg_catalog.pg_get_userbyid(e.extowner) = 'postgres'");
     expect(preflightQuery).toContain("n.nspname = 'public'");
     expect(preflightQuery).toContain("n.nspname = 'extensions' AND pg_catalog.pg_get_userbyid(n.nspowner) = 'postgres'");
     expect(preflightQuery).toContain("'pg_trgm'::text AS kind");
@@ -262,6 +266,30 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(restoreSection).toContain("supabase_migrations");
     expect(restoreSection).toContain("auth-host-grants");
     expect(restoreSection).toContain("openlup_admin.bypass_role");
+
+    // P1: step 5 re-applies database settings and privileges from the guide's source query; forbidden settings fail loudly (N2).
+    const dbPropsSql = readGuideSqlBlocks()[RESTORE_DB_PROPERTIES_BLOCK];
+    expect(dbPropsSql).toContain("REVOKE ALL ON DATABASE");
+    expect(dbPropsSql).toContain("GRANT %s ON DATABASE");
+    expect(dbPropsSql).toContain("ALTER DATABASE");
+    expect(dbPropsSql).toContain("ALTER ROLE");
+    expect(dbPropsSql).toContain("pg_catalog.pg_db_role_setting");
+    expect(restoreSection).toContain("restore-db-properties.sql");
+    expect(restoreSection).toContain("apply-db-properties.sql");
+    expect(restoreSection).toMatch(/Any setting the administrator\s+may not set .* fails loudly/u);
+
+    // P2: guide tells readers to refresh every materialized view on source after writes freeze and before pg_dump.
+    const refreshMvIdx = restoreSection.indexOf("Refresh every materialized view after writes freeze and before the dump");
+    const pgDumpCmdIdx = restoreSection.indexOf("pg_dump -Fc \\");
+    expect(refreshMvIdx).toBeGreaterThan(0);
+    expect(pgDumpCmdIdx).toBeGreaterThan(refreshMvIdx);
+    expect(restoreSection).toContain("REFRESH MATERIALIZED VIEW");
+
+    // P5: show pg_restore --list source.dump > restore.list before TOC filtering instructions.
+    const listTocIdx = restoreSection.indexOf("pg_restore --list source.dump > restore.list");
+    const filterTocIdx = restoreSection.indexOf("# Filter restore.list only for excluded items:");
+    expect(listTocIdx).toBeGreaterThan(0);
+    expect(filterTocIdx).toBeGreaterThan(listTocIdx);
 
     // M1: guide documents refusing any extension other than plpgsql and pg_trgm before any dump or restore statement.
     expect(restoreSection).toMatch(/Preflight managed shape before any dump or restore statement/u);
@@ -299,7 +327,7 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
 
     // N2: one sentence stating preflight is a fast, advisory early refusal and correctness rests on pg_restore + parity.
     expect(restoreSection).toMatch(
-      /This preflight is a fast, advisory early\s+refusal; correctness rests on `pg_restore --exit-on-error` plus the\s+catalogue and row-count parity check in step 6, so a case that makes the\s+restore or the parity check fail loudly is not a defect of this recipe\./u,
+      /This preflight is a fast, advisory early\s+refusal; correctness rests on `pg_restore --exit-on-error` plus the\s+catalogue and row-count parity check in step 7, so a case that makes the\s+restore or the parity check fail loudly is not a defect of this recipe\./u,
     );
 
     // N3: record target and source CREATE on public for openlup_channel_purchase_writer; revoke only if neither held it.
@@ -559,6 +587,50 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(() => parseDatabaseUrl("http://postgres:pw@localhost:5432/postgres")).toThrow(/database_url_invalid/u);
     expect(() => parseDatabaseUrl("not a url")).toThrow(/database_url_invalid/u);
     expect(() => parseDatabaseUrl("postgresql://localhost:5432/postgres")).toThrow(/database_url_invalid/u);
+
+    // P4: refuse conflicting dbname and all other disallowed query parameters without leaking URL, password, or values.
+    const conflictSecret = "ConflictPw!42";
+    const conflictUrl = `postgresql://postgres:${conflictSecret}@127.0.0.1:5432/postgres?dbname=other_db`;
+    let conflictMsg = "";
+    try {
+      parseDatabaseUrl(conflictUrl);
+    } catch (error) {
+      conflictMsg = error instanceof Error ? error.message : String(error);
+    }
+    expect(conflictMsg).toMatch(/database_url_invalid.*dbname/u);
+    expect(conflictMsg).not.toContain(conflictSecret);
+    expect(conflictMsg).not.toContain("other_db");
+    expect(conflictMsg).not.toContain(conflictUrl);
+
+    for (const forbidden of [
+      "dbname", "host", "hostaddr", "port", "user", "password", "service", "options",
+      "sslpassword", "search_path", "passfile", "target_session_attrs", "DBNAME",
+    ]) {
+      const secretVal = `SecretVal_${forbidden}_99`;
+      const badUrl = `postgresql://postgres:${conflictSecret}@127.0.0.1:5432/postgres?sslmode=require&${forbidden}=${secretVal}`;
+      let errMsg = "";
+      try {
+        parseDatabaseUrl(badUrl);
+      } catch (error) {
+        errMsg = error instanceof Error ? error.message : String(error);
+      }
+      expect(errMsg, `expected refusal for query parameter ${forbidden}`).toMatch(/database_url_invalid/u);
+      expect(errMsg).not.toContain(conflictSecret);
+      expect(errMsg).not.toContain(secretVal);
+      expect(errMsg).not.toContain(badUrl);
+    }
+
+    const allowedQuery = ALLOWED_DATABASE_URL_PARAMS.map((param) => `${param}=value`).join("&");
+    const allowedParsed = parseDatabaseUrl(`postgresql://postgres:pw@db.example.test:5432/appdb?${allowedQuery}`);
+    expect(allowedParsed.database).toBe("appdb");
+    expect(allowedParsed.host).toBe("db.example.test");
+    expect(allowedParsed.port).toBe(5432);
+    expect(allowedParsed.user).toBe("postgres");
+    expect(ALLOWED_DATABASE_URL_PARAMS).toEqual(
+      expect.arrayContaining(["sslmode", "sslrootcert", "sslcert", "sslkey", "connect_timeout", "application_name"]),
+    );
+    expect(ALLOWED_DATABASE_URL_PARAMS).not.toContain("sslpassword");
+    expect(ALLOWED_DATABASE_URL_PARAMS).not.toContain("dbname");
   });
 
   it("checks all 32 catalogues by FirstNormalObjectId (oid >= 16384) in EMPTY_DATABASE_CHECK_SQL (J1) and checks all six bootstrap roles for supplied-mode isolation", () => {
@@ -619,6 +691,19 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(catalogueSql).toContain("COALESCE(t.typacl, acldefault('T', t.typowner))");
     expect(catalogueSql).toContain("WHERE NOT (left(r.rolname, 3) = 'pg_' AND left(m.rolname, 3) = 'pg_')");
     expect(catalogueSql).not.toContain("NOT LIKE 'pg_%'");
+    // P1: database owner, datacl, and every pg_db_role_setting row for this database (including role 0).
+    expect(catalogueSql).toContain("SELECT 'DATABASE';");
+    expect(catalogueSql).toContain("COALESCE(d.datacl, acldefault('d', d.datdba))");
+    expect(catalogueSql).toContain("SELECT 'DB_SETTINGS';");
+    expect(catalogueSql).toContain("FROM pg_catalog.pg_db_role_setting s");
+    expect(catalogueSql).toContain("s.setrole = 0");
+    // P3: pg_extension name, schema, owner, and version.
+    expect(catalogueSql).toContain("SELECT 'EXTENSIONS';");
+    expect(catalogueSql).toContain("SELECT e.extname, n.nspname, pg_get_userbyid(e.extowner), e.extversion");
+    // P2: row counts include materialized views without refreshing.
+    expect(rowCountsSql).toContain("AND c.relkind IN ('r', 'p', 'm')");
+    expect(rowCountsSql).toContain("c.relispopulated");
+    expect(rowCountsSql).not.toMatch(/REFRESH\s+MATERIALIZED\s+VIEW/iu);
 
     const base = [
       "OWNERS_REL",
@@ -627,14 +712,26 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
       "public|notification_recipients|c|=U/postgres,postgres=U/postgres",
       "ACL_DEFAULT",
       "<global>|postgres|r|openlup_mcp_reader=r/postgres",
+      "DATABASE",
+      "postgres|=c/postgres,postgres=CTc/postgres",
+      "DB_SETTINGS",
+      "<all>|statement_timeout=30s",
+      "EXTENSIONS",
+      "pg_trgm|public|postgres|1.6",
     ].join(NL);
     const diffForceRls = base.replace("|t|t", "|t|f");
     const diffTypeAcl = base.replace("=U/postgres,postgres=U/postgres", "=U/postgres,openlup_mcp_reader=U/postgres,postgres=U/postgres");
     const diffGlobalDefaultAcl = base.replace("<global>|postgres|r|openlup_mcp_reader=r/postgres", "");
+    const diffDbAcl = base.replace("=c/postgres", "=Tc/postgres");
+    const diffDbSetting = base.replace("<all>|statement_timeout=30s", "");
+    const diffExtOwner = base.replace("pg_trgm|public|postgres|1.6", "pg_trgm|public|supabase_auth_admin|1.6");
 
     expect(() => assertEqualSnapshots(base, diffForceRls, "force-rls")).toThrow(/force-rls mismatch/u);
     expect(() => assertEqualSnapshots(base, diffTypeAcl, "type-acl")).toThrow(/type-acl mismatch/u);
     expect(() => assertEqualSnapshots(base, diffGlobalDefaultAcl, "global-default-acl")).toThrow(/global-default-acl mismatch/u);
+    expect(() => assertEqualSnapshots(base, diffDbAcl, "db-acl")).toThrow(/db-acl mismatch/u);
+    expect(() => assertEqualSnapshots(base, diffDbSetting, "db-setting")).toThrow(/db-setting mismatch/u);
+    expect(() => assertEqualSnapshots(base, diffExtOwner, "ext-owner")).toThrow(/ext-owner mismatch/u);
   });
 
   it("extracts lines 18-31 role-safety block from the committed channel_purchased_source migration", () => {
@@ -722,8 +819,8 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
         "role|witness_unexpected_owner",
         "extra_membership|openlup_mcp_reader -> pg_monitor (admin=false, inherit=true, set=true)",
         "missing_membership|anon -> authenticator (admin=false, inherit=false, set=true)",
-        "pg_trgm|schema=extensions, owner=openlup_mcp_reader",
-        "pg_trgm|schema=auth, owner=supabase_auth_admin",
+        "pg_trgm|schema=extensions, schema_owner=openlup_mcp_reader, ext_owner=ci_bootstrap",
+        "pg_trgm|schema=public, schema_owner=pg_database_owner, ext_owner=supabase_auth_admin",
         "extension|name=hstore, schema=storage",
       ].join(NL)),
     ).toEqual([
@@ -731,8 +828,8 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
       { kind: "role", detail: "witness_unexpected_owner" },
       { kind: "extra_membership", detail: "openlup_mcp_reader -> pg_monitor (admin=false, inherit=true, set=true)" },
       { kind: "missing_membership", detail: "anon -> authenticator (admin=false, inherit=false, set=true)" },
-      { kind: "pg_trgm", detail: "schema=extensions, owner=openlup_mcp_reader" },
-      { kind: "pg_trgm", detail: "schema=auth, owner=supabase_auth_admin" },
+      { kind: "pg_trgm", detail: "schema=extensions, schema_owner=openlup_mcp_reader, ext_owner=ci_bootstrap" },
+      { kind: "pg_trgm", detail: "schema=public, schema_owner=pg_database_owner, ext_owner=supabase_auth_admin" },
       { kind: "extension", detail: "name=hstore, schema=storage" },
     ]);
 

@@ -20,6 +20,7 @@ export const GUIDE_PAGE_RELATIVE_PATH = "packages/core/docs/guide/how-to/operate
 export const SQL_BLOCK_NAMES = Object.freeze(["host-provided", "bootstrap-roles", "auth-host-grants", "bypass-policies"]);
 export const GUARDED_FIX_CALL_BLOCK = "guarded-fix-call";
 export const RESTORE_PREFLIGHT_QUERY_BLOCK = "restore-preflight";
+export const RESTORE_DB_PROPERTIES_BLOCK = "restore-db-properties";
 export const RESTORE_CATALOGUE_SNAPSHOT_BLOCK = "restore-catalogue-snapshot";
 export const RESTORE_ROW_COUNTS_BLOCK = "restore-row-counts";
 export const GUARDED_RESTORE_ROLE = "openlup_channel_purchase_writer";
@@ -30,11 +31,30 @@ export const RESTORE_EXCLUDED_SCHEMAS = Object.freeze([
   "storage", "realtime", "_realtime", "supabase_functions",
   "vault", "pgsodium", "cron", "net", "graphql", "graphql_public",
 ]);
+export const ALLOWED_DATABASE_URL_PARAMS = Object.freeze([
+  "sslmode",
+  "sslnegotiation",
+  "sslcompression",
+  "sslcert",
+  "sslkey",
+  "sslcertmode",
+  "sslrootcert",
+  "sslcrl",
+  "sslcrldir",
+  "sslsni",
+  "ssl_min_protocol_version",
+  "ssl_max_protocol_version",
+  "channel_binding",
+  "connect_timeout",
+  "application_name",
+]);
+const ALLOWED_DATABASE_URL_PARAM_SET = new Set(ALLOWED_DATABASE_URL_PARAMS);
 
 const ALL_GUIDE_SQL_BLOCKS = Object.freeze([
   ...SQL_BLOCK_NAMES,
   GUARDED_FIX_CALL_BLOCK,
   RESTORE_PREFLIGHT_QUERY_BLOCK,
+  RESTORE_DB_PROPERTIES_BLOCK,
   RESTORE_CATALOGUE_SNAPSHOT_BLOCK,
   RESTORE_ROW_COUNTS_BLOCK,
 ]);
@@ -227,6 +247,12 @@ export function parseDatabaseUrl(rawUrl) {
   const port = parsed.port ? Number(parsed.port) : 5432;
   if (!host || !database || !user || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error("database_url_invalid: --database-url must include user, host, valid port, and database name");
+  }
+  for (const key of parsed.searchParams.keys()) {
+    if (!ALLOWED_DATABASE_URL_PARAM_SET.has(key)) {
+      const safeKey = /^[a-z0-9_-]{1,64}$/iu.test(key) ? key : "<invalid>";
+      throw new Error(`database_url_invalid: unsupported --database-url query parameter ${safeKey}`);
+    }
   }
   const secrets = new Set([rawUrl]);
   if (parsed.password) secrets.add(parsed.password);
@@ -552,6 +578,14 @@ function preflightRestoreManagedShape(srcDb, blocks, srcBootstrapPassword) {
 
 function hasGuardedRolePublicCreate(db, user, password) {
   return db.exec({ user, password, tuplesOnly: true, input: GUARDED_ROLE_PUBLIC_CREATE_SQL }).trim() === "t";
+}
+
+function applySourceDatabaseProperties(srcDb, dstDb, blocks, { srcUser, srcPassword, dstPassword }) {
+  const generatedSql = srcDb.exec({
+    user: srcUser, password: srcPassword, tuplesOnly: true,
+    input: blocks[RESTORE_DB_PROPERTIES_BLOCK],
+  });
+  dstDb.exec({ user: "postgres", password: dstPassword, input: `${generatedSql}${NL}` });
 }
 
 function runCatalogueSnapshot(db, blocks, { user, password, excludedSchemas = [] }) {
@@ -1058,9 +1092,10 @@ DELETE FROM openlup_admin.bypass_role;
 
   const seededRecipientId = seedWitnessRows(srcDb, { user: "ci_bootstrap", password: srcBootstrapPassword });
 
-  // H4/L2/N1 witnesses: commented platform event trigger (dropped in TOC), storage schema owned by an
+  // H4/L2/N1/P1/P2 witnesses: commented platform event trigger (dropped in TOC), storage schema owned by an
   // unmanaged role (excluded identically by RESTORE_EXCLUDED_SCHEMAS in preflight, pg_dump, and source parity),
-  // and a managed-owned "extensions audit" schema with a table and anon grants (covered by N1 parity).
+  // managed-owned "extensions audit" schema with a table, anon grants, and materialized view (P2), plus
+  // database-level statement_timeout (role 0 and anon) and revoked PUBLIC TEMPORARY (P1).
   srcDb.exec({
     user: "postgres",
     password: srcAdminPassword,
@@ -1070,6 +1105,11 @@ GRANT USAGE ON SCHEMA "extensions audit" TO anon;
 CREATE TABLE "extensions audit".entries (id integer PRIMARY KEY, label text NOT NULL);
 GRANT SELECT ON TABLE "extensions audit".entries TO anon;
 INSERT INTO "extensions audit".entries (id, label) VALUES (1, 'n1-witness');
+CREATE MATERIALIZED VIEW "extensions audit".entries_mv AS SELECT id, label FROM "extensions audit".entries;
+INSERT INTO "extensions audit".entries (id, label) VALUES (2, 'p2-stale-witness');
+ALTER DATABASE postgres SET statement_timeout = '30s';
+ALTER ROLE anon IN DATABASE postgres SET statement_timeout = '5s';
+REVOKE TEMPORARY ON DATABASE postgres FROM PUBLIC;
 `,
   });
   srcDb.exec({
@@ -1091,17 +1131,18 @@ CREATE TABLE storage.objects (id integer PRIMARY KEY); ALTER TABLE storage.objec
   applyBootstrapRoles(dstDb, blocks, { adminPassword: dstAdminPassword, authenticatorPassword: dstAuthenticatorPassword, authAdminPassword: dstAuthAdminPassword });
   dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE ROLE ${GUARDED_RESTORE_ROLE} NOLOGIN NOINHERIT NOCREATEROLE NOCREATEDB;${NL}` });
 
-  // L1/M1/K1 witnesses: refuse pg_trgm in auth, pg_trgm in extensions owned by openlup_mcp_reader,
-  // and hstore installed in storage (owned by postgres) with pg_trgm in public before any dump or
-  // restore statement; restore pg_trgm in extensions owned by postgres with full parity.
+  // L1/M1/K1/P2/P3 witnesses: refuse pg_trgm in auth, pg_trgm in extensions owned by openlup_mcp_reader,
+  // pg_trgm installed by supabase_auth_admin (P3, plus parity diff vs postgres-owned target), and hstore
+  // installed in storage before any dump or restore statement; restore pg_trgm in extensions owned by
+  // postgres with full catalogue parity and verify a stale materialized view makes row-count parity differ (P2).
   srcDb.exec({ user: "postgres", password: srcAdminPassword, input: `CREATE DATABASE witness_ext_trgm_src;${NL}` });
   dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE DATABASE witness_ext_trgm_dst;${NL}` });
   try {
     const extSrcDb = createDockerPsqlClient({ container: srcContainer, database: "witness_ext_trgm_src" });
     const extDstDb = createDockerPsqlClient({ container: dstContainer, database: "witness_ext_trgm_dst" });
     for (const [caseName, setupUser, setupSql, expectedDetail, teardownSql] of [
-      ["auth", "ci_bootstrap", "CREATE SCHEMA auth AUTHORIZATION supabase_auth_admin; CREATE EXTENSION pg_trgm WITH SCHEMA auth;", "pg_trgm: schema=auth, owner=supabase_auth_admin", "DROP EXTENSION pg_trgm; DROP SCHEMA auth;"],
-      ["extensions-mcp-owner", "ci_bootstrap", "CREATE SCHEMA extensions AUTHORIZATION openlup_mcp_reader; CREATE EXTENSION pg_trgm WITH SCHEMA extensions;", "pg_trgm: schema=extensions, owner=openlup_mcp_reader", "DROP EXTENSION pg_trgm; DROP SCHEMA extensions;"],
+      ["auth", "ci_bootstrap", "CREATE SCHEMA auth AUTHORIZATION supabase_auth_admin; CREATE EXTENSION pg_trgm WITH SCHEMA auth;", "pg_trgm: schema=auth, schema_owner=supabase_auth_admin, ext_owner=ci_bootstrap", "DROP EXTENSION pg_trgm; DROP SCHEMA auth;"],
+      ["extensions-mcp-owner", "ci_bootstrap", "CREATE SCHEMA extensions AUTHORIZATION openlup_mcp_reader; CREATE EXTENSION pg_trgm WITH SCHEMA extensions;", "pg_trgm: schema=extensions, schema_owner=openlup_mcp_reader, ext_owner=ci_bootstrap", "DROP EXTENSION pg_trgm; DROP SCHEMA extensions;"],
       ["hstore-in-storage", "postgres", "CREATE EXTENSION pg_trgm WITH SCHEMA public; CREATE SCHEMA storage; CREATE EXTENSION hstore WITH SCHEMA storage;", "extension: name=hstore, schema=storage", "DROP EXTENSION hstore; DROP SCHEMA storage; DROP EXTENSION pg_trgm;"],
     ]) {
       extSrcDb.exec({ user: setupUser, password: setupUser === "postgres" ? srcAdminPassword : srcBootstrapPassword, input: `${setupSql}${NL}` });
@@ -1110,6 +1151,25 @@ CREATE TABLE storage.objects (id integer PRIMARY KEY); ALTER TABLE storage.objec
       assert(extDstDb.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim() === "", `[restore:l1/m1:${caseName}] target modified despite preflight refusal`);
       extSrcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, input: `${teardownSql}${NL}` });
     }
+
+    // P3 witness: pg_trgm installed in public by supabase_auth_admin is refused by preflight and differs in catalogue parity.
+    extSrcDb.exec({ user: "postgres", password: srcAdminPassword, input: `GRANT CREATE ON DATABASE witness_ext_trgm_src TO supabase_auth_admin; GRANT CREATE ON SCHEMA public TO supabase_auth_admin;${NL}` });
+    extSrcDb.exec({ user: "supabase_auth_admin", password: srcAuthAdminPassword, input: `CREATE EXTENSION pg_trgm WITH SCHEMA public;${NL}` });
+    extSrcDb.exec({ user: "postgres", password: srcAdminPassword, input: `REVOKE CREATE ON DATABASE witness_ext_trgm_src FROM supabase_auth_admin; REVOKE CREATE ON SCHEMA public FROM supabase_auth_admin;${NL}` });
+    const p3Err = captureError(() => preflightRestoreManagedShape(extSrcDb, blocks, srcBootstrapPassword));
+    assert(p3Err instanceof Error && p3Err.message === "restore_unmanaged_shape: source failed managed-shape preflight (pg_trgm: schema=public, schema_owner=pg_database_owner, ext_owner=supabase_auth_admin)", `[restore:p3] unexpected preflight error: ${p3Err}`);
+    assert(extDstDb.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim() === "", "[restore:p3] target modified despite preflight refusal");
+    const p3SrcSnap = runCatalogueSnapshot(extSrcDb, blocks, { user: "ci_bootstrap", password: srcBootstrapPassword });
+    const p3DstSnap = extDstDb.exec({
+      user: "postgres",
+      password: dstAdminPassword,
+      tuplesOnly: true,
+      variables: { excluded_schemas: "" },
+      input: `BEGIN;${NL}CREATE EXTENSION pg_trgm WITH SCHEMA public;${NL}${blocks[RESTORE_CATALOGUE_SNAPSHOT_BLOCK]}ROLLBACK;${NL}`,
+    }).trim();
+    assert(p3SrcSnap.includes("pg_trgm|public|supabase_auth_admin|") && p3DstSnap.includes("pg_trgm|public|postgres|"), `[restore:p3] expected EXTENSIONS owner rows in snapshots:${NL}${p3SrcSnap}`);
+    assert(captureError(() => assertEqualSnapshots(p3SrcSnap, p3DstSnap, "[restore:p3-parity]")) !== null, "[restore:p3] expected catalogue parity to differ when pg_trgm is owned by supabase_auth_admin");
+    extSrcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, input: `DROP EXTENSION pg_trgm;${NL}` });
 
     extSrcDb.exec({
       user: "postgres",
@@ -1122,6 +1182,8 @@ CREATE TABLE storage.objects (id integer PRIMARY KEY); ALTER TABLE storage.objec
         "CREATE INDEX ext_trgm_docs_title_trgm_idx ON public.ext_trgm_docs USING gin (title extensions.gin_trgm_ops);",
         `CREATE FUNCTION public.ext_trgm_search(q text) RETURNS SETOF public.ext_trgm_docs LANGUAGE sql STABLE SET "pg_trgm.similarity_threshold" = '0.28' AS $$ SELECT * FROM public.ext_trgm_docs WHERE extensions.similarity(title, q) > 0.1; $$;`,
         "INSERT INTO public.ext_trgm_docs VALUES (1, 'alpha'), (2, 'beta');",
+        "CREATE MATERIALIZED VIEW public.ext_trgm_docs_mv AS SELECT id, title FROM public.ext_trgm_docs;",
+        "INSERT INTO public.ext_trgm_docs VALUES (3, 'gamma');",
         "",
       ].join(NL),
     });
@@ -1141,7 +1203,9 @@ CREATE TABLE storage.objects (id integer PRIMARY KEY); ALTER TABLE storage.objec
       "",
     ].join(NL);
     const extSrcCat = runCatalogueSnapshot(extSrcDb, blocks, { user: "ci_bootstrap", password: srcBootstrapPassword });
-    assert(extSrcCat.includes("extensions|postgres") && extSrcCat.includes("extensions|anon=U/postgres,postgres=UC/postgres"), `[restore:l1/n1] catalogue snapshot missing extensions schema owner/ACL:${NL}${extSrcCat}`);
+    assert(extSrcCat.includes("extensions|postgres") && extSrcCat.includes("extensions|anon=U/postgres,postgres=UC/postgres") && extSrcCat.includes("pg_trgm|extensions|postgres|"), `[restore:l1/n1/p3] catalogue snapshot missing extensions schema/owner/extension row:${NL}${extSrcCat}`);
+    const extSrcStaleRows = runRowCounts(extSrcDb, blocks, { user: "ci_bootstrap", password: srcBootstrapPassword });
+    assert(extSrcStaleRows.includes("public.ext_trgm_docs=3") && extSrcStaleRows.includes("public.ext_trgm_docs_mv=2"), `[restore:p2] expected stale materialized view count (2 vs 3):${NL}${extSrcStaleRows}`);
     const extSrcMeta = extSrcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, tuplesOnly: true, input: extMetaSql }).trim();
     const extDump = dumpSourceDatabase(srcContainer, srcBootstrapPassword, "witness_ext_trgm_src", "restore:l1");
     const extFilteredToc = filterRestoreToc(must("docker", ["exec", "-i", dstContainer, "pg_restore", "--list"], { input: extDump }), { excludeHostProvidedPgTrgm: false });
@@ -1150,11 +1214,15 @@ CREATE TABLE storage.objects (id integer PRIMARY KEY); ALTER TABLE storage.objec
     assert(extCreateIdx >= 0 && extFnIdx > extCreateIdx && extFilteredToc.some((line) => /^\d+; \d+ \d+ SCHEMA - extensions postgres$/u.test(line)), "[restore:l1] filtered TOC missing extensions schema or pg_trgm ordering");
     runPgRestoreToPsql({ container: dstContainer, database: "witness_ext_trgm_dst", password: dstAdminPassword, dumpBytes: extDump, tocLines: extFilteredToc, label: "restore:l1" });
     assertEqualSnapshots(extSrcCat, runCatalogueSnapshot(extDstDb, blocks, { user: "postgres", password: dstAdminPassword }), "[restore:l1] catalogue");
+    // P2 witness: stale materialized view on source had 2 rows; pg_restore refreshed it to 3 rows on target, so parity differs.
+    const extDstRows = runRowCounts(extDstDb, blocks, { user: "ci_bootstrap", password: dstBootstrapPassword });
+    assert(extDstRows.includes("public.ext_trgm_docs=3") && extDstRows.includes("public.ext_trgm_docs_mv=3"), `[restore:p2] expected refreshed materialized view on target (3):${NL}${extDstRows}`);
+    assert(captureError(() => assertEqualSnapshots(extSrcStaleRows, extDstRows, "[restore:p2-stale-mv]")) !== null, "[restore:p2] expected stale materialized view on source to make row-count parity differ");
     const extDstMeta = extDstDb.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, tuplesOnly: true, input: extMetaSql }).trim();
     assertEqualSnapshots(extSrcMeta, extDstMeta, "[restore:l1] extensions parity");
     assert(extDstMeta.includes("extensions|postgres|anon=U/postgres,postgres=UC/postgres|extension schema witness") && extDstMeta.includes("extensions.gin_trgm_ops") && extDstMeta.includes("pg_trgm.similarity_threshold=0.28"), `[restore:l1] missing expected metadata:${NL}${extDstMeta}`);
     assert(extDstDb.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: `SELECT count(*) FROM public.ext_trgm_search('alpha');${NL}` }).trim() === "1", "[restore:l1] ext_trgm_search failed");
-    console.log(`[restore] L1/M1 pg_trgm extensions(postgres) parity and auth/openlup_mcp_reader/hstore-in-storage refusals verified (${elapsed()})`);
+    console.log(`[restore] L1/M1/P2/P3 pg_trgm extensions(postgres), supabase_auth_admin refusal/parity, and stale materialized view witnesses verified (${elapsed()})`);
   } finally {
     srcDb.exec({ user: "postgres", password: srcAdminPassword, input: `DROP DATABASE IF EXISTS witness_ext_trgm_src;${NL}` });
     dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `DROP DATABASE IF EXISTS witness_ext_trgm_dst;${NL}` });
@@ -1249,6 +1317,15 @@ REVOKE anon FROM authenticator GRANTED BY postgres;
   const sourceHadCreate = hasGuardedRolePublicCreate(srcDb, "ci_bootstrap", srcBootstrapPassword);
   assert(!sourceHadCreate, "[restore:n3] expected source guarded role not to hold CREATE on public");
 
+  // P2: Capture stale materialized view counts before refreshing, then refresh on source before dump per guide.
+  const staleSourceRowCounts = runRowCounts(srcDb, blocks, {
+    user: "ci_bootstrap",
+    password: srcBootstrapPassword,
+    excludedSchemas: RESTORE_EXCLUDED_SCHEMAS,
+  });
+  assert(staleSourceRowCounts.includes('"extensions audit".entries=2') && staleSourceRowCounts.includes('"extensions audit".entries_mv=1'), `[restore:p2] expected stale materialized view counts on source:${NL}${staleSourceRowCounts}`);
+  srcDb.exec({ user: "postgres", password: srcAdminPassword, input: `REFRESH MATERIALIZED VIEW "extensions audit".entries_mv;${NL}` });
+
   const sourceCatalogue = runCatalogueSnapshot(srcDb, blocks, {
     user: "ci_bootstrap",
     password: srcBootstrapPassword,
@@ -1260,7 +1337,9 @@ REVOKE anon FROM authenticator GRANTED BY postgres;
     excludedSchemas: RESTORE_EXCLUDED_SCHEMAS,
   });
   assert(sourceCatalogue.includes("extensions audit|postgres") && sourceCatalogue.includes("extensions audit|anon=U/postgres,postgres=UC/postgres"), `[restore:n1] source catalogue missing "extensions audit" schema owner/ACL:${NL}${sourceCatalogue}`);
-  assert(sourceRowCounts.includes('"extensions audit".entries=1'), `[restore:n1] source row counts missing "extensions audit".entries:${NL}${sourceRowCounts}`);
+  assert(sourceCatalogue.includes("<all>|statement_timeout=30s") && sourceCatalogue.includes("anon|statement_timeout=5s") && sourceCatalogue.includes("=c/postgres") && !sourceCatalogue.includes("=Tc/postgres"), `[restore:p1] source catalogue missing DB settings or revoked PUBLIC TEMPORARY:${NL}${sourceCatalogue}`);
+  assert(sourceCatalogue.includes("pg_trgm|public|postgres|"), `[restore:p3] source catalogue missing pg_trgm extension owner row:${NL}${sourceCatalogue}`);
+  assert(sourceRowCounts.includes('"extensions audit".entries=2') && sourceRowCounts.includes('"extensions audit".entries_mv=2'), `[restore:n1/p2] source row counts missing "extensions audit" table or refreshed matview:${NL}${sourceRowCounts}`);
   assert(sourceRowCounts.includes(`supabase_migrations.schema_migrations=${migrations.length}`), "[restore] missing supabase_migrations row count");
 
   const dumpBytes = dumpSourceDatabase(srcContainer, srcBootstrapPassword, "postgres", "restore");
@@ -1295,13 +1374,22 @@ REVOKE anon FROM authenticator GRANTED BY postgres;
   assert(dstDb.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: `SELECT count(*) FROM pg_catalog.pg_event_trigger;${NL}` }).trim() === "0", "[restore:h4] expected zero event triggers on restored target");
   console.log(`[restore] Single-pass non-superuser pg_restore complete, temp grants revoked, and role-safety block passed (${elapsed()})`);
 
+  // P1 witness: skipping step 5 (database settings and privileges) makes catalogue parity differ; applying
+  // step 5 as non-superuser postgres restores parity; a superuser-only setting fails loudly (N2).
   dstDb.exec({ user: "supabase_auth_admin", password: dstAuthAdminPassword, input: blocks["auth-host-grants"] });
+  const preDbPropsCatalogue = runCatalogueSnapshot(dstDb, blocks, { user: "postgres", password: dstAdminPassword });
+  const p1SkippedErr = captureError(() => assertEqualSnapshots(sourceCatalogue, preDbPropsCatalogue, "[restore:p1-skipped]"));
+  assert(p1SkippedErr instanceof Error && !preDbPropsCatalogue.includes("statement_timeout=30s") && preDbPropsCatalogue.includes("=Tc/postgres"), `[restore:p1] expected catalogue parity to differ when step 5 (database properties) is skipped: ${p1SkippedErr}`);
+  applySourceDatabaseProperties(srcDb, dstDb, blocks, { srcUser: "ci_bootstrap", srcPassword: srcBootstrapPassword, dstPassword: dstAdminPassword });
+  const superSettingErr = dstDb.execExpectFail({ user: "postgres", password: dstAdminPassword, input: `ALTER DATABASE postgres SET log_statement TO 'all';${NL}` });
+  assert(superSettingErr.includes('permission denied to set parameter "log_statement"'), `[restore:p1/n2] expected superuser-only setting to fail loudly: ${superSettingErr}`);
 
   const targetCatalogue = runCatalogueSnapshot(dstDb, blocks, { user: "postgres", password: dstAdminPassword });
   assertEqualSnapshots(sourceCatalogue, targetCatalogue, "[restore] catalogue");
 
   const targetRowCounts = runRowCounts(dstDb, blocks, { user: "ci_bootstrap", password: dstBootstrapPassword });
   assertEqualSnapshots(sourceRowCounts, targetRowCounts, "[restore] row counts");
+  assert(captureError(() => assertEqualSnapshots(staleSourceRowCounts, targetRowCounts, "[restore:p2-main-stale]")) !== null, "[restore:p2] expected pre-refresh stale source row counts to differ from restored target");
 
   // G4/S9/J2/N1 witnesses: FORCE RLS, global default ACL, typacl, literal pg_ prefix, pg_ predefined endpoints,
   // and N1 "extensions audit" anon grants (schema and table) + row count drift.

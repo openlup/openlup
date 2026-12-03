@@ -25,10 +25,10 @@ superuser (OID 10). On a managed host, the provider already supplies that split.
 Run this block once as the host bootstrap superuser (for example the managed
 PostgreSQL provider's initial master role). It refuses early if run as
 `postgres` or if `postgres` is the cluster bootstrap superuser (OID 10).
-Otherwise it installs `pg_trgm` in `public`, creates or updates the `postgres`
-administrator role with `LOGIN`, `CREATEROLE`, and `CREATEDB` — without
-`SUPERUSER`, `REPLICATION`, or `BYPASSRLS` — and makes `postgres` the owner of
-the target database.
+Otherwise it creates or updates the `postgres` administrator role with `LOGIN`,
+`CREATEROLE`, and `CREATEDB` — without `SUPERUSER`, `REPLICATION`, or
+`BYPASSRLS` — makes `postgres` the owner of the target database, and installs
+`pg_trgm` in `public` owned by `postgres`.
 
 <!-- openlup-sql: host-provided -->
 ```sql
@@ -47,8 +47,6 @@ BEGIN
   END IF;
 END $$;
 
-CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
-
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres') THEN
@@ -61,6 +59,9 @@ ALTER ROLE postgres NOSUPERUSER INHERIT CREATEROLE CREATEDB LOGIN NOREPLICATION 
 DO $$
 BEGIN
   EXECUTE format('ALTER DATABASE %I OWNER TO postgres', current_database());
+  SET LOCAL ROLE postgres;
+  CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
+  RESET ROLE;
 END $$;
 ```
 
@@ -469,15 +470,16 @@ policy targets, and role membership endpoints) are all in the managed set —
 `supabase_auth_admin`, `openlup_mcp_reader`, and
 `openlup_channel_purchase_writer` — whose role memberships match what
 `bootstrap-roles` grants, and whose installed extensions are limited to
-`plpgsql` and `pg_trgm` (with `pg_trgm` living only in `public` or in a schema
-named `extensions` owned by `postgres`, the managed default; `bootstrap-roles`
-does not create `extensions`). Dumps that reference any other role, any
-membership edge outside `bootstrap-roles`, any other installed extension (in
-any schema, including excluded schemas — remove such extensions from the source
-first or treat the dump as outside this recipe), any other `pg_trgm` schema or
-owner, or dumps taken with any other `pg_dump` options or schema selection are
-outside this recipe and must be reduced or handled by the operator. The restore
-preserves object owners, privileges, row-security policies, `auth`, and
+`plpgsql` and `pg_trgm` (with `pg_trgm` owned by `postgres` and living only in
+`public` or in a schema named `extensions` owned by `postgres`, the managed
+default; `bootstrap-roles` does not create `extensions`). Dumps that reference
+any other role, any membership edge outside `bootstrap-roles`, any other
+installed extension (in any schema, including excluded schemas — remove such
+extensions from the source first or treat the dump as outside this recipe), any
+other `pg_trgm` schema or owner, or dumps taken with any other `pg_dump`
+options or schema selection are outside this recipe and must be reduced or
+handled by the operator. The restore preserves object owners, privileges,
+row-security policies, database settings and database privileges, `auth`, and
 `supabase_migrations` without granting `SUPERUSER`, `REPLICATION`, or
 `BYPASSRLS` on the target. Run the restore before the target serves traffic.
 
@@ -487,7 +489,14 @@ preserves object owners, privileges, row-security policies, `auth`, and
    `row_security = off` and fails on any row-secured table the dumping role
    cannot read in full. Take the custom-format archive (`pg_dump -Fc`) with a
    superuser or `BYPASSRLS` role on the source.
-2. **Use the exact schema selection and `pg_dump` command:** Pass the exact
+2. **Refresh every materialized view after writes freeze and before the dump:**
+   After freezing writes on the source and before running `pg_dump`, run
+   `REFRESH MATERIALIZED VIEW` on every materialized view in the included
+   schemas. `pg_restore` refreshes populated materialized views from the
+   restored base tables, while the row-count parity query in step 7 counts
+   materialized views without refreshing them; a stale materialized view on the
+   source therefore makes row-count parity differ.
+3. **Use the exact schema selection and `pg_dump` command:** Pass the exact
    same excluded hosted platform schema list to both the preflight query and
    `pg_dump` (`storage` is excluded by both), spelling out every
    `--exclude-schema` flag literally on `pg_dump` (no shell variable or word
@@ -507,7 +516,9 @@ psql -X -v ON_ERROR_STOP=1 \
   -h "$SOURCE_HOST" -U "$SOURCE_SUPERUSER" -d "$SOURCE_DB" \
   -f restore-preflight.sql
 
-# 2. Take the custom-format archive with every --exclude-schema flag spelled out literally.
+# 2. After writes freeze, refresh every materialized view in the included schemas on the source.
+
+# 3. Take the custom-format archive with every --exclude-schema flag spelled out literally.
 pg_dump -Fc \
   --exclude-schema=storage \
   --exclude-schema=realtime \
@@ -522,7 +533,7 @@ pg_dump -Fc \
   -h "$SOURCE_HOST" -U "$SOURCE_SUPERUSER" -d "$SOURCE_DB" -f source.dump
 ```
 
-3. **Preflight managed shape before any dump or restore statement:** Run the
+4. **Preflight managed shape before any dump or restore statement:** Run the
    query below (`restore-preflight.sql`) against the source database with the
    exact `-v excluded_schemas="..."` list shown above before any dump or
    restore statement. It uses the exact same excluded schema selection as the
@@ -532,25 +543,24 @@ pg_dump -Fc \
    `pg_dump --exclude-schema` still dumps database-level extension definitions),
    listing each unexpected extension's name and schema; remove such extensions
    from the source first or treat the dump as outside this recipe. It accepts
-   `pg_trgm` only in `public`, or in `extensions` owned by `postgres`, refusing
-   and naming any other schema or owner (or missing `pg_trgm`), and it treats
-   `extensions` like any other included schema for grants (its grantees must be
-   in the managed set). It excludes predefined `pg_` roles
-   (`left(r.rolname, 3) <> 'pg_'`) from the unexpected role list and lists
-   every role outside the managed set referenced as an owner (schema, relation,
-   function, type, or default-privilege entry, excluding extension-owned
-   objects), ACL grantee (schema, relation, column, function, type, or default
-   ACL including global default ACLs), row-security policy target, or
-   membership endpoint on a managed-role edge. It also computes every
-   `pg_auth_members` edge (including edges to or from predefined `pg_` roles)
-   that has a managed role at either end and compares it against the exact edge
-   set created by `bootstrap-roles` and the managed chain
+   `pg_trgm` only when owned by `postgres` in `public`, or in `extensions`
+   owned by `postgres`, refusing and naming any other schema or owner (or
+   missing `pg_trgm`), and it treats `extensions` like any other included schema
+   for grants (its grantees must be in the managed set). It excludes predefined
+   `pg_` roles (`left(r.rolname, 3) <> 'pg_'`) from the unexpected role list and
+   lists every role outside the managed set referenced as an owner (schema,
+   relation, function, type, or default-privilege entry, excluding
+   extension-owned objects), ACL grantee (schema, relation, column, function,
+   type, or default ACL including global default ACLs), row-security policy
+   target, or membership endpoint on a managed-role edge. It also computes
+   every `pg_auth_members` edge (including edges to or from predefined `pg_`
+   roles) that has a managed role at either end and compares it against the exact edge set created by `bootstrap-roles` and the managed chain
    `(role, member, admin_option, inherit_option, set_option)`, refusing and
    listing any extra or missing edge. If the query returns any row, **refuse**
    to proceed with this recipe: such dumps are outside this recipe and must be
    reduced or handled by the operator. This preflight is a fast, advisory early
    refusal; correctness rests on `pg_restore --exit-on-error` plus the
-   catalogue and row-count parity check in step 6, so a case that makes the
+   catalogue and row-count parity check in step 7, so a case that makes the
    restore or the parity check fail loudly is not a defect of this recipe.
 
 <!-- openlup-sql: restore-preflight -->
@@ -734,13 +744,17 @@ invalid_pg_trgm AS (
   SELECT
     'pg_trgm'::text AS kind,
     'schema=' || pg_catalog.quote_ident(n.nspname)
-      || ', owner=' || pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(n.nspowner)) AS detail
+      || ', schema_owner=' || pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(n.nspowner))
+      || ', ext_owner=' || pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(e.extowner)) AS detail
   FROM pg_catalog.pg_extension e
   JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
   WHERE e.extname = 'pg_trgm'
     AND NOT (
-      n.nspname = 'public'
-      OR (n.nspname = 'extensions' AND pg_catalog.pg_get_userbyid(n.nspowner) = 'postgres')
+      pg_catalog.pg_get_userbyid(e.extowner) = 'postgres'
+      AND (
+        n.nspname = 'public'
+        OR (n.nspname = 'extensions' AND pg_catalog.pg_get_userbyid(n.nspowner) = 'postgres')
+      )
     )
   UNION ALL
   SELECT 'pg_trgm'::text AS kind, 'missing'::text AS detail
@@ -779,7 +793,7 @@ ORDER BY kind, detail;
 Run step 1's bootstrap-superuser preparation once on a self-run cluster (skip
 `host-provided` on a managed PostgreSQL host that already provisions the
 non-superuser `postgres` administrator). Every remaining step runs as the
-non-superuser administrator `postgres` (or `supabase_auth_admin` in step 5),
+non-superuser administrator `postgres` (or `supabase_auth_admin` in step 6),
 before the target serves traffic:
 
 1. **Prepare host prerequisites and `pg_trgm`:** On the source, record which
@@ -852,9 +866,16 @@ CREATE ROLE openlup_channel_purchase_writer NOLOGIN NOINHERIT NOCREATEROLE NOCRE
    single procedure whose final step (`trap ... EXIT`, or a `finally` block)
    **always revokes both temporary grants, including on failure** (subject to
    preserving pre-existing target or source `CREATE ON SCHEMA public` above;
-   parity in step 6 catches any remaining difference). A failed
+   parity in step 7 catches any remaining difference). A failed
    restore means the target database must be discarded and recreated; do not
    try to repair a half-restored target.
+
+   First list the archive table of contents into `restore.list`, then filter
+   `restore.list` as described below before calling `restore_with_temp_grants`:
+
+```sh
+pg_restore --list source.dump > restore.list
+```
 
 ```sh
 restore_with_temp_grants() (
@@ -939,19 +960,109 @@ restore_with_temp_grants() (
    'CREATE')` matches `source_had_create` (`false` for the standard managed
    chain), and the migration's role-safety check for
    `openlup_channel_purchase_writer` passes as `postgres`.
-5. **Apply Auth host grants:** Connect as `supabase_auth_admin` and apply
+5. **Re-apply database settings and database privileges:** `pg_dump -Fc`
+   without `--create` does not emit database-level `ALTER DATABASE ... SET ...`,
+   `ALTER ROLE ... IN DATABASE ... SET ...`, or `GRANT ... ON DATABASE ...`
+   statements. Run `restore-db-properties.sql` (below) against the source
+   database to generate the target statements, then apply them on the target as
+   the non-superuser administrator `postgres`. Any setting the administrator
+   may not set (for example a superuser-only parameter) fails loudly under
+   `ON_ERROR_STOP=1` (N2).
+
+```sh
+psql -X -q -t -A -v ON_ERROR_STOP=1 \
+  -h "$SOURCE_HOST" -U "$SOURCE_SUPERUSER" -d "$SOURCE_DB" \
+  -f restore-db-properties.sql > apply-db-properties.sql
+psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -f apply-db-properties.sql
+```
+
+<!-- openlup-sql: restore-db-properties -->
+```sql
+SELECT $$DO $db$
+DECLARE
+  v_role oid;
+BEGIN
+  EXECUTE format('REVOKE ALL ON DATABASE %I FROM PUBLIC', current_database());
+  FOR v_role IN
+    SELECT DISTINCT acl.grantee
+    FROM pg_catalog.pg_database d,
+    LATERAL pg_catalog.aclexplode(COALESCE(d.datacl, pg_catalog.acldefault('d', d.datdba))) AS acl
+    WHERE d.datname = current_database()
+      AND acl.grantee <> 0::oid
+  LOOP
+    EXECUTE format('REVOKE ALL ON DATABASE %I FROM %I', current_database(), pg_catalog.pg_get_userbyid(v_role));
+  END LOOP;
+END $db$;$$
+UNION ALL
+SELECT statement
+FROM (
+  SELECT
+    format(
+      'DO %L;',
+      format(
+        'BEGIN EXECUTE %L || pg_catalog.quote_ident(current_database()) || %L; END;',
+        format('GRANT %s ON DATABASE ', acl.privilege_type),
+        format(
+          ' TO %s%s',
+          CASE WHEN acl.grantee = 0::oid THEN 'PUBLIC' ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(acl.grantee)) END,
+          CASE WHEN acl.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END
+        )
+      )
+    ) AS statement
+  FROM pg_catalog.pg_database d,
+  LATERAL pg_catalog.aclexplode(COALESCE(d.datacl, pg_catalog.acldefault('d', d.datdba))) AS acl
+  WHERE d.datname = current_database()
+  ORDER BY acl.grantee, acl.privilege_type
+) grants
+UNION ALL
+SELECT statement
+FROM (
+  SELECT
+    format(
+      'DO %L;',
+      format(
+        'BEGIN EXECUTE %L || pg_catalog.quote_ident(current_database()) || %L; END;',
+        CASE WHEN s.setrole = 0::oid
+          THEN 'ALTER DATABASE '
+          ELSE 'ALTER ROLE ' || pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(s.setrole)) || ' IN DATABASE '
+        END,
+        format(
+          ' SET %s TO %s',
+          pg_catalog.quote_ident(left(cfg, strpos(cfg, '=') - 1)),
+          CASE WHEN lower(left(cfg, strpos(cfg, '=') - 1)) IN (
+            'local_preload_libraries', 'search_path', 'session_preload_libraries',
+            'shared_preload_libraries', 'temp_tablespaces'
+          )
+            THEN substr(cfg, strpos(cfg, '=') + 1)
+            ELSE pg_catalog.quote_literal(substr(cfg, strpos(cfg, '=') + 1))
+          END
+        )
+      )
+    ) AS statement
+  FROM pg_catalog.pg_db_role_setting s
+  JOIN pg_catalog.pg_database d ON d.oid = s.setdatabase,
+  LATERAL unnest(s.setconfig) AS cfg
+  WHERE d.datname = current_database()
+  ORDER BY s.setrole, cfg
+) settings;
+```
+
+6. **Apply Auth host grants:** Connect as `supabase_auth_admin` and apply
    `auth-host-grants`.
-6. **Verify catalogue and row-count parity across every user schema:** Run the
+7. **Verify catalogue and row-count parity across every user schema:** Run the
    two exact parity queries below (`restore-catalogue-snapshot.sql` and
    `restore-row-counts.sql`) against the source (passing the same
    `-v excluded_schemas="..."` list as `pg_dump`) and against the target
    (passing `-v excluded_schemas=""` so every schema on the target except
    `pg_catalog`, `information_schema`, `pg_toast`, and `pg_temp_*` /
    `pg_toast_temp_*` is covered, with no schema allowlist — including schema
-   owners and schema ACLs). Run `restore-catalogue-snapshot.sql` on the target
-   as `postgres` **before** step 7/8 (before adding target-only bypass
-   policies). Run `restore-row-counts.sql` on the target before step 7 when a
-   `BYPASSRLS` role is available, or as `postgres` after step 8
+   owners and schema ACLs, database owner, `datacl`, `pg_db_role_setting`,
+   and `pg_extension` name, schema, owner, and version; row counts include
+   materialized views without refreshing them). Run
+   `restore-catalogue-snapshot.sql` on the target as `postgres` **before**
+   step 8/9 (before adding target-only bypass policies). Run
+   `restore-row-counts.sql` on the target before step 8 when a `BYPASSRLS`
+   role is available, or as `postgres` after step 9
    (`apply_bypass_policies(true)`) on a managed target without `BYPASSRLS`
    (accounting only for `openlup_admin.bypass_role`). **A restore whose parity
    differs from the source is a failed restore: discard and recreate the
@@ -1107,6 +1218,24 @@ JOIN pg_catalog.pg_roles m ON m.oid = am.member
 JOIN pg_catalog.pg_roles g ON g.oid = am.grantor
 WHERE NOT (left(r.rolname, 3) = 'pg_' AND left(m.rolname, 3) = 'pg_')
 ORDER BY 1, 2, 3;
+SELECT 'DATABASE';
+SELECT pg_get_userbyid(d.datdba),
+       (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(COALESCE(d.datacl, acldefault('d', d.datdba))) a)
+FROM pg_catalog.pg_database d
+WHERE d.datname = current_database();
+SELECT 'DB_SETTINGS';
+SELECT CASE WHEN s.setrole = 0 THEN '<all>' ELSE pg_get_userbyid(s.setrole) END,
+       cfg
+FROM pg_catalog.pg_db_role_setting s
+JOIN pg_catalog.pg_database d ON d.oid = s.setdatabase,
+LATERAL unnest(s.setconfig) AS cfg
+WHERE d.datname = current_database()
+ORDER BY 1, 2;
+SELECT 'EXTENSIONS';
+SELECT e.extname, n.nspname, pg_get_userbyid(e.extowner), e.extversion
+FROM pg_catalog.pg_extension e
+JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+ORDER BY 1;
 ```
 
 <!-- openlup-sql: restore-row-counts -->
@@ -1115,33 +1244,38 @@ CREATE TEMP TABLE _parity_excluded (nspname text);
 INSERT INTO _parity_excluded (nspname)
 SELECT unnest(pg_catalog.string_to_array(:'excluded_schemas', ' '));
 
-CREATE TEMP TABLE _row_counts (rel text PRIMARY KEY, cnt bigint NOT NULL);
+CREATE TEMP TABLE _row_counts (rel text PRIMARY KEY, cnt text NOT NULL);
 DO $$
 DECLARE
   v_rec record;
   v_cnt bigint;
 BEGIN
   FOR v_rec IN
-    SELECT n.nspname, c.relname
+    SELECT n.nspname, c.relname, c.relkind, c.relispopulated
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
       AND NOT EXISTS (SELECT 1 FROM _parity_excluded e WHERE e.nspname = n.nspname)
       AND left(n.nspname, 8) <> 'pg_temp_'
       AND left(n.nspname, 14) <> 'pg_toast_temp_'
-      AND c.relkind IN ('r', 'p')
+      AND c.relkind IN ('r', 'p', 'm')
       AND NOT c.relispartition
     ORDER BY n.nspname, c.relname
   LOOP
-    EXECUTE format('SELECT count(*) FROM %I.%I', v_rec.nspname, v_rec.relname) INTO v_cnt;
-    INSERT INTO _row_counts (rel, cnt)
-    VALUES (format('%I.%I', v_rec.nspname, v_rec.relname), v_cnt);
+    IF v_rec.relkind = 'm' AND NOT v_rec.relispopulated THEN
+      INSERT INTO _row_counts (rel, cnt)
+      VALUES (format('%I.%I', v_rec.nspname, v_rec.relname), 'unpopulated');
+    ELSE
+      EXECUTE format('SELECT count(*) FROM %I.%I', v_rec.nspname, v_rec.relname) INTO v_cnt;
+      INSERT INTO _row_counts (rel, cnt)
+      VALUES (format('%I.%I', v_rec.nspname, v_rec.relname), v_cnt::text);
+    END IF;
   END LOOP;
 END $$;
 SELECT rel || '=' || cnt FROM _row_counts ORDER BY rel;
 ```
 
-7. **Populate `openlup_admin.bypass_role`:** Connect as `postgres`. If the
+8. **Populate `openlup_admin.bypass_role`:** Connect as `postgres`. If the
    source database did not already include `openlup_admin`, apply
    `bypass-policies` now; otherwise insert the administrative roles into the
    restored empty `openlup_admin.bypass_role` table:
@@ -1152,7 +1286,7 @@ VALUES ('service_role'::regrole), ('postgres'::regrole)
 ON CONFLICT DO NOTHING;
 ```
 
-8. **Apply and verify bypass policies, then reload PostgREST:** Connect as
+9. **Apply and verify bypass policies, then reload PostgREST:** Connect as
    `postgres` and run:
 
 ```sql
