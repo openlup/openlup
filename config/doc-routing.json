@@ -236,9 +236,11 @@
       "when": "Installed offline agent context lookup and its command launcher",
       "paths": [
         "packages/core/src/agent-context-cli.ts",
+        "packages/core/src/agent-context-cli/**",
         "packages/core/src/agent-context-mcp.ts",
         "packages/core/src/openlup-context.js",
-        "packages/core/src/upgrade-impact.ts"
+        "packages/core/src/upgrade-impact.ts",
+        "packages/core/src/upgrade-impact/**"
       ],
       "doc": "packages/core/README.md",
       "anchor": "#agent-context-lookup"

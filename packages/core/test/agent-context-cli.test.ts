@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
-import { collectExportedSymbols, declaredSymbolMaturity, formatContextResult, jsdocTags, searchContext } from "../src/agent-context-cli";
+import { collectExportedSymbols, declaredSymbolMaturity, formatContextResult, jsdocTags, parseSearchArgs, readOptionValue, searchContext } from "../src/agent-context-cli";
 import { declaredSymbolMaturities } from "../scripts/documentation-contract.ts";
 
 const roots: string[] = [];
@@ -258,7 +258,7 @@ describe("installed agent context", () => {
     expect(result.hits[0]?.file).toBe(join(root, "node_modules/@openlup/core/dist/subscription.d.ts"));
     expect(searchContext(app, "selectedAppNeedle", true).hits[0]?.file).toBe(join(app, "local.ts"));
     expect(searchContext(app, "siblingAppNeedle", true).hits).toEqual([]);
-    const cli = fileURLToPath(new URL("../src/agent-context-cli.ts", import.meta.url));
+    const cli = fileURLToPath(new URL("../src/openlup-context.js", import.meta.url));
     const run = spawnSync(process.execPath, [cli, "search", "nextRetryAttemptAt", "--json"], { cwd: app, encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
     // A child process's cwd uses the real path (notably /private/var on macOS).
@@ -342,7 +342,7 @@ describe("installed agent context", () => {
 
   it("explains declaration evidence in CLI help without displaying an import recipe", () => {
     const root = fixture();
-    const cli = fileURLToPath(new URL("../src/agent-context-cli.ts", import.meta.url));
+    const cli = fileURLToPath(new URL("../src/openlup-context.js", import.meta.url));
     const run = spawnSync(process.execPath, [cli, "--help"], { cwd: root, encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toContain("Declaration occurrences are unverified import leads");
@@ -371,7 +371,7 @@ describe("installed agent context", () => {
     expect(result.scans.find((scan) => scan.scope === scope)).toMatchObject({ scannedFiles: limit, limitReached: true });
     expect(result.hits).toEqual([]);
     if (scope === "application") {
-      const cli = fileURLToPath(new URL("../src/agent-context-cli.ts", import.meta.url));
+      const cli = fileURLToPath(new URL("../src/openlup-context.js", import.meta.url));
       const text = spawnSync(process.execPath, [cli, "search", "beyondBoundNeedle", "--code"], { cwd: root, encoding: "utf8" });
       expect(text.status, text.stderr).toBe(0);
       expect(text.stdout).toContain("application 2500/2500; inspect a known path with scoped rg");
@@ -473,7 +473,7 @@ describe("installed agent context", () => {
   it("reports an empty search without claiming the public seam is absent", () => {
     const root = fixture();
     expect(searchContext(root, "unmatchedneedle").hits).toEqual([]);
-    const cli = fileURLToPath(new URL("../src/agent-context-cli.ts", import.meta.url));
+    const cli = fileURLToPath(new URL("../src/openlup-context.js", import.meta.url));
     const run = spawnSync(process.execPath, [cli, "search", "unmatchedneedle"], { cwd: root, encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toContain("does not prove a public seam is absent");
@@ -521,7 +521,7 @@ describe("installed agent context", () => {
     expect(() => searchContext(root, "MultiHitNeedle", false, false, { limit: 0 })).toThrow(/between 1 and 50/);
     expect(() => searchContext(root, "MultiHitNeedle", false, false, { limit: 51 })).toThrow(/between 1 and 50/);
 
-    const cli = fileURLToPath(new URL("../src/agent-context-cli.ts", import.meta.url));
+    const cli = fileURLToPath(new URL("../src/openlup-context.js", import.meta.url));
     const spaceFlag = spawnSync(process.execPath, [cli, "search", "MultiHitNeedle", "--limit", "10", "--json"], { cwd: root, encoding: "utf8" });
     expect(spaceFlag.status, spaceFlag.stderr).toBe(0);
     expect(JSON.parse(spaceFlag.stdout).hits).toHaveLength(10);
@@ -709,7 +709,7 @@ function maturityFixture(files: Record<string, string>, options: { gates?: false
 
 const exportHit = (root: string, symbol: string) =>
   searchContext(root, symbol).hits.find((hit) => hit.reason === "declared public export" && hit.title === `@openlup/core/feature (${symbol})`);
-const cliSource = fileURLToPath(new URL("../src/agent-context-cli.ts", import.meta.url));
+const cliSource = fileURLToPath(new URL("../src/openlup-context.js", import.meta.url));
 
 const tagged = [
   "/** @experimental */",
@@ -1139,4 +1139,96 @@ describe("the shipped reader and the compiler agree on built Core", () => {
     expect(pairs).toBeGreaterThan(100);
     expect(disagreements.slice(0, 10)).toEqual([]);
   }, 120_000);
+});
+
+describe("openlup-context CLI search & option ergonomics", () => {
+  it("supports --root <dir> and --root=<dir> for search from a different working directory", () => {
+    const appRoot = fixture();
+    const otherCwd = mkdtempSync(join(tmpdir(), "openlup-context-other-cwd-"));
+    roots.push(otherCwd);
+
+    const spaceRoot = spawnSync(
+      process.execPath,
+      [cliSource, "search", "nextRetryAttemptAt", "--root", appRoot, "--json"],
+      { cwd: otherCwd, encoding: "utf8" },
+    );
+    expect(spaceRoot.status, spaceRoot.stderr).toBe(0);
+    expect(JSON.parse(spaceRoot.stdout)).toEqual(searchContext(appRoot, "nextRetryAttemptAt"));
+
+    const equalsRoot = spawnSync(
+      process.execPath,
+      [cliSource, "search", "nextRetryAttemptAt", `--root=${appRoot}`, "--json"],
+      { cwd: otherCwd, encoding: "utf8" },
+    );
+    expect(equalsRoot.status, equalsRoot.stderr).toBe(0);
+    expect(JSON.parse(equalsRoot.stdout)).toEqual(searchContext(appRoot, "nextRetryAttemptAt"));
+  });
+
+  it("supports -- end-of-options separator so queries starting with '-' can be searched cleanly", () => {
+    const appRoot = fixture();
+    writeFileSync(
+      join(appRoot, "node_modules/@openlup/core/AGENTS.md"),
+      "# Flags\nDocumented -custom-flag and --help literal search tokens.\n",
+    );
+
+    const parsed = parseSearchArgs(["search", "--json", "--", "-custom-flag", "--help"], appRoot);
+    expect(parsed).toMatchObject({ help: false, json: true, task: "-custom-flag --help" });
+
+    const run = spawnSync(
+      process.execPath,
+      [cliSource, "search", "--json", "--", "-custom-flag"],
+      { cwd: appRoot, encoding: "utf8" },
+    );
+    expect(run.status, run.stderr).toBe(0);
+    const payload = JSON.parse(run.stdout) as { hits: Array<{ title: string }> };
+    expect(payload.hits.some((hit) => hit.title === "Flags")).toBe(true);
+
+    const helpLiteral = spawnSync(
+      process.execPath,
+      [cliSource, "search", "--json", "--", "--help"],
+      { cwd: appRoot, encoding: "utf8" },
+    );
+    expect(helpLiteral.status, helpLiteral.stderr).toBe(0);
+    const helpPayload = JSON.parse(helpLiteral.stdout) as { hits: Array<{ title: string }> };
+    expect(helpPayload.hits.some((hit) => hit.title === "Flags")).toBe(true);
+  });
+
+  it("rejects missing or flag-like option values in readOptionValue and CLI subcommands", () => {
+    expect(() => readOptionValue(["--root"], 0, "--root")).toThrow("--root requires a value");
+    expect(() => readOptionValue(["--root="], 0, "--root")).toThrow("--root requires a value");
+    expect(() => readOptionValue(["--root", "--json"], 0, "--root")).toThrow("--root requires a value");
+    expect(() => readOptionValue(["--root", "--"], 0, "--root")).toThrow("--root requires a value");
+    expect(() => readOptionValue(["--root", "-h"], 0, "--root")).toThrow("--root requires a value");
+    expect(readOptionValue(["--root", "/tmp/app"], 0, "--root")).toEqual({ value: "/tmp/app", nextIndex: 1 });
+    expect(readOptionValue(["--root=/tmp/app"], 0, "--root")).toEqual({ value: "/tmp/app", nextIndex: 0 });
+
+    const appRoot = fixture();
+    for (const badArgs of [
+      ["search", "retry", "--root"],
+      ["search", "retry", "--root="],
+      ["search", "retry", "--root", "--json"],
+      ["search", "retry", "--limit", "--json"],
+      ["impact", "--from", "--json"],
+      ["doctor", "--receipt", "--json"],
+      ["agents-sync", "--root", "--check"],
+    ]) {
+      const res = spawnSync(process.execPath, [cliSource, ...badArgs], { cwd: appRoot, encoding: "utf8" });
+      expect(res.status, `expected non-zero exit for ${badArgs.join(" ")}`).toBe(1);
+      expect(res.stderr).toContain("requires a value");
+    }
+  });
+
+  it.each([
+    ["search", "Usage: openlup-context search <task>"],
+    ["impact", "Usage: openlup-context impact --from <version>"],
+    ["doctor", "Usage: openlup-context doctor [--root <dir>]"],
+    ["agents-sync", "Usage: openlup-context agents-sync [--root <dir>]"],
+    ["mcp", "Usage: openlup-context mcp"],
+  ] as const)("prints dedicated help for `%s --help` and `%s -h`", (subcommand, expectedUsage) => {
+    for (const flag of ["--help", "-h"] as const) {
+      const res = spawnSync(process.execPath, [cliSource, subcommand, flag], { encoding: "utf8" });
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.stdout).toContain(expectedUsage);
+    }
+  });
 });

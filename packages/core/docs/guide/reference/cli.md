@@ -60,7 +60,7 @@ application composition.
 
 <!-- generated:cli:openlup-context -->
 ```text
-Usage: openlup-context search <task> [--code] [--package-code] [--limit <1..50>] [--json]
+Usage: openlup-context search <task> [--code] [--package-code] [--limit <1..50>] [--root <dir>] [--json] [-- <query...>]
        openlup-context impact --from <version> [--to <version>] [--manifest <path>] [--rail <managed|native>] [--exclude-starter] [--include-dormant] [--format <json|markdown>] [--json] [--root <dir>]
        openlup-context doctor [--root <dir>] [--receipt <path>] [--json]
        openlup-context agents-sync [--root <dir>] [--check] [--json]
