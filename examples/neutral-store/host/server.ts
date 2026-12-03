@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { resolve, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { realpathSync } from 'node:fs';
 import { assertConfig, fixtureRefusal, fixtureStartupError, hostArgumentFlags, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { hostPortFix, starterDiagnosticCode } from '../shared/refusals.ts';
 import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
@@ -15,6 +16,10 @@ import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
 import type { createFixtureHost } from './fixture-mode.ts';
 
 const defaultStaticRoot = resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
+// Resolve synchronously: an extra top-level await here hides a later listen error such as EADDRINUSE.
+function defaultRealStaticRoot(): string {
+  try { return realpathSync(defaultStaticRoot); } catch { return defaultStaticRoot; }
+}
 type ApplicationMode = { dataMode: 'preview' | 'database' }
   | { dataMode: 'fixture'; fixture: Awaited<ReturnType<typeof createFixtureHost>> };
 const fixtureBanner = '<aside class="demo-banner" data-openlup-fixture-banner role="status">Fixture preview. Orders and payments are simulated.</aside>';
@@ -31,7 +36,7 @@ try {
   process.exit(1);
 }
 const staticRoot = options.staticRoot === undefined
-  ? await realpath(defaultStaticRoot).catch(() => defaultStaticRoot)
+  ? defaultRealStaticRoot()
   : await resolveStaticRoot(options.staticRoot);
 const config = selectConfiguration(options.configuration);
 assertConfig(config);
@@ -336,6 +341,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const server = createApplication(bindings, undefined, undefined, mode);
   server.requestTimeout = 25000;
   server.headersTimeout = 10000;
+  // Report a listen failure such as EADDRINUSE and exit non-zero instead of relying on the default crash.
+  server.once('error', error => {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(1);
+  });
   server.listen(configuredPort, host, () => {
     const addresses = options.publicOrigins ? origins.map(origin => origin.origin).join(', ') : `http://127.0.0.1:${configuredPort}`;
     process.stdout.write(`${mode.dataMode === 'fixture' ? 'Fixture preview' : 'Neutral store local candidate'}: ${addresses}\n`);
