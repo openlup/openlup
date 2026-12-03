@@ -43,12 +43,13 @@ export function createPreflightIntegrationFixture() {
     git("checkout", "-q", "--detach");
     for (const file of [
       "scripts/preflight.ts",
+      "scripts/preflight",
       "scripts/local-toolchain.mjs",
       "scripts/settings-candidate-guard.ts",
       "scripts/agent-review-landing.mjs",
       ...["core", "outbox", "platform"].map(pkg => `packages/${pkg}/scripts/api-contract.ts`),
     ]) {
-      cpSync(join(source, file), path(file));
+      cpSync(join(source, file), path(file), { recursive: true });
     }
     git("config", "user.name", "Fixture");
     git("config", "user.email", "fixture@example.invalid");

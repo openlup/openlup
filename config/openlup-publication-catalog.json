@@ -13130,6 +13130,30 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/agent-review/coverage.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-review/git-candidate.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-review/integration.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-review/sql-objects.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-review/sql-tokenize.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-review/state.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/applied-migration-immutability.ts",
       "class": "public-output"
     },
@@ -14338,11 +14362,39 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/preflight-inventory-anchor.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/preflight.test.ts",
       "class": "public-output"
     },
     {
       "path": "scripts/preflight.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/preflight/checks.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/preflight/diff-checks.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/preflight/exec.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/preflight/inventory.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/preflight/modes.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/preflight/types.ts",
       "class": "public-output"
     },
     {
