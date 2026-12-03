@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import type { MigrationRunnerPort } from "@openlup/core/platform-runtime";
+import { loadPg } from "../_internal/pgLoader.js";
 import {
   createBoundPostgresMigrationRunner,
   type PlatformMigrationSource,
@@ -129,8 +130,7 @@ function configuredPlatformMigrationRunner(env: PostgresMigrationRunnerEnv, opti
       if (!["postgres:", "postgresql:"].includes(url.protocol) || url.searchParams.has("options")) throw new Error("qualified migrations refuse arbitrary connection startup options");
       url.searchParams.set("options", installation.generation === "qualified-v2"
         ? qualifiedPostgresStartupOptions(installation) : qualifiedAdminPostgresStartupOptions(installation));
-      const pg = await import("pg");
-      const PoolCtor = pg.default?.Pool ?? pg.Pool;
+      const { Pool: PoolCtor } = await loadPg("the Postgres migration runner");
       return attachPgErrorListener(new PoolCtor({ connectionString: url.toString() }), "platform-migration-runner", options.onPoolError);
     } : undefined),
   }, installation.generation === "legacy" ? undefined : (client, applied, requirement) =>

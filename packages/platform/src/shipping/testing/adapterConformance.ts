@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { types } from "node:util";
+import { assertNoCanaryLeak, rejectProxy as rejectProxyValue } from "../../_internal/conformanceGuards.js";
 import {
   CARRIER_RATE_QUOTE_CONTRACT_VERSION,
   carrierRateCapabilitiesSchema,
@@ -85,22 +85,9 @@ function fail(code: string, message: string, location: string): never {
 }
 
 function rejectProxy(value: unknown, location: string): void {
-  if ((typeof value === "object" && value !== null) || typeof value === "function") {
-    if (types.isProxy(value)) {
-      fail("proxy_rejected", "Proxy subjects, harnesses, adapters, or results are forbidden in conformance certification.", location);
-    }
-  }
-}
-
-function containsSensitiveValue(text: string, sensitiveValues: readonly string[]): boolean {
-  const lower = text.toLowerCase();
-  for (const secret of sensitiveValues) {
-    if (secret.length < 4) continue;
-    if (text.includes(secret)) return true;
-    const encoded = encodeURIComponent(secret);
-    if (text.includes(encoded) || lower.includes(encoded.toLowerCase())) return true;
-  }
-  return false;
+  rejectProxyValue(value, () => {
+    fail("proxy_rejected", "Proxy subjects, harnesses, adapters, or results are forbidden in conformance certification.", location);
+  });
 }
 
 function assertNoSensitiveLeak(
@@ -108,50 +95,13 @@ function assertNoSensitiveLeak(
   sensitiveValues: readonly string[] | undefined,
   location: string,
 ): void {
-  if (!sensitiveValues || sensitiveValues.length === 0) return;
-  const seen = new WeakSet<object>();
-
-  const walk = (value: unknown): void => {
-    if (value === null || value === undefined) return;
-    if (typeof value === "string") {
-      if (containsSensitiveValue(value, sensitiveValues)) {
-        fail(
-          "secret_leak",
-          "A sensitive canary value appeared in adapter output or error diagnostics. Redact credentials and PII before returning.",
-          location,
-        );
-      }
-      return;
-    }
-    if (typeof value !== "object") return;
-    if (seen.has(value)) return;
-    seen.add(value);
-
-    if (Array.isArray(value)) {
-      for (const item of value) walk(item);
-      return;
-    }
-
-    if (value instanceof Error) {
-      walk(value.name);
-      walk(value.message);
-      walk(value.stack);
-      if ("cause" in value) walk((value as Error & { cause?: unknown }).cause);
-    }
-
-    for (const key of Reflect.ownKeys(value)) {
-      if (typeof key === "string") walk(key);
-      let propValue: unknown;
-      try {
-        propValue = Reflect.get(value, key);
-      } catch {
-        continue;
-      }
-      walk(propValue);
-    }
-  };
-
-  walk(payload);
+  assertNoCanaryLeak(payload, sensitiveValues, () => {
+    fail(
+      "secret_leak",
+      "A sensitive canary value appeared in adapter output or error diagnostics. Redact credentials and PII before returning.",
+      location,
+    );
+  });
 }
 
 function snapshotCapabilities(adapter: CarrierRateQuotePort, location: string): {

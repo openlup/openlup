@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import type { Pool, PoolClient } from "pg";
+import { loadPg } from "../../../_internal/pgLoader.js";
 import { attachPgErrorListener } from "./pgErrorListener.js";
 
 import { ACQUISITION_CASE_CONTRACT_VERSION, acquisitionCaseListResponseSchema, acquisitionCaseProjectionSchema } from "../../acquisitionCaseSchemas.js";
@@ -216,18 +217,8 @@ function databaseFailure(error: unknown): AcquisitionCaseResult<never> {
 }
 
 async function defaultPoolFactory(env: Env): Promise<Pool> {
-  const pg = await import("pg").catch(peerMissing);
-  const PoolCtor = (pg.default?.Pool ?? pg.Pool) as typeof import("pg").Pool;
+  const { Pool: PoolCtor } = await loadPg("the Postgres acquisition case port");
   return new PoolCtor({ connectionString: env.connectionString });
-}
-
-function peerMissing(cause: unknown): never {
-  if (cause instanceof Error && "code" in cause
-    && (cause.code === "ERR_MODULE_NOT_FOUND" || cause.code === "MODULE_NOT_FOUND")
-    && /^Cannot find (?:package|module) ['"]pg['"]/.test(cause.message)) {
-    throw new Error("OPENLUP_E_PEER_MISSING: pg is required by the Postgres acquisition case port; install it alongside @openlup/platform", { cause });
-  }
-  throw cause;
 }
 
 function failure<T>(kind: AcquisitionCaseFailureKind): AcquisitionCaseResult<T> {

@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
-import { types } from "node:util";
 import { z } from "zod";
+import {
+  assertNoCanaryLeak,
+  rejectDeepProxy as rejectDeepProxyValue,
+  rejectProxy as rejectProxyValue,
+} from "../../_internal/conformanceGuards.js";
 import {
   projectTelemetryStaticCapabilities,
   TELEMETRY_CONTRACT_VERSION,
@@ -152,66 +156,15 @@ function fail(code: string, message: string, location: string): never {
 }
 
 function rejectProxy(v: unknown, location: string): void {
-  if (((typeof v === "object" && v !== null) || typeof v === "function") && types.isProxy(v)) {
-    fail("proxy_rejected", "Proxy subjects, adapters, harnesses, or results are forbidden.", location);
-  }
+  rejectProxyValue(v, () => fail("proxy_rejected", "Proxy subjects, adapters, harnesses, or results are forbidden.", location));
 }
 
 function rejectDeepProxy(root: unknown, location: string): void {
-  const seen = new WeakSet<object>();
-  const walk = (v: unknown): void => {
-    rejectProxy(v, location);
-    if (typeof v !== "object" || v === null || seen.has(v)) return;
-    seen.add(v);
-    if (Array.isArray(v)) {
-      for (const item of v) walk(item);
-      return;
-    }
-    for (const k of Reflect.ownKeys(v)) {
-      let prop: unknown;
-      try { prop = Reflect.get(v, k); } catch { continue; }
-      walk(prop);
-    }
-  };
-  walk(root);
+  rejectDeepProxyValue(root, () => fail("proxy_rejected", "Proxy subjects, adapters, harnesses, or results are forbidden.", location));
 }
 
 function assertNoLeak(payload: unknown, sensitive: readonly string[] | undefined, location: string): void {
-  if (!sensitive || sensitive.length === 0) return;
-  const seen = new WeakSet<object>();
-  const walk = (v: unknown): void => {
-    if (v === null || v === undefined) return;
-    if (typeof v === "string") {
-      const lower = v.toLowerCase();
-      for (const s of sensitive) {
-        if (s.length < 4) continue;
-        const enc = encodeURIComponent(s);
-        if (v.includes(s) || v.includes(enc) || lower.includes(enc.toLowerCase())) {
-          fail("secret_leak", "Sensitive canary leaked into telemetry payload or flush result.", location);
-        }
-      }
-      return;
-    }
-    if (typeof v !== "object" || seen.has(v)) return;
-    seen.add(v);
-    if (v instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && v instanceof SharedArrayBuffer)) {
-      walk(new TextDecoder().decode(new Uint8Array(v)));
-      return;
-    }
-    if (ArrayBuffer.isView(v)) {
-      const bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
-      walk(new TextDecoder().decode(bytes));
-      return;
-    }
-    if (Array.isArray(v)) { for (const i of v) walk(i); return; }
-    for (const k of Reflect.ownKeys(v)) {
-      if (typeof k === "string") walk(k);
-      let prop: unknown;
-      try { prop = Reflect.get(v, k); } catch { continue; }
-      walk(prop);
-    }
-  };
-  walk(payload);
+  assertNoCanaryLeak(payload, sensitive, () => fail("secret_leak", "Sensitive canary leaked into telemetry payload or flush result.", location));
 }
 
 function snapCaps(adapter: TelemetryPort, location: string): { caps: TelemetryCapabilities; digest: string } {

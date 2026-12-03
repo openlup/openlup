@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { types } from "node:util";
+import { assertNoCanaryLeak, rejectProxy as rejectProxyValue } from "../_internal/conformanceGuards.js";
 import { guardEmailTransport } from "./emailEgress.js";
 import type { EmailMessage, EmailSendResult, EmailTransport } from "./emailTransport.js";
 import type { MarketingSyncProvider, SyncRequest, SyncResult } from "./contracts/marketingSync.js";
@@ -102,61 +102,19 @@ function requireFact(value: unknown, code: string, fix: string): asserts value {
 }
 
 function rejectProxy(value: unknown, code = "proxy_rejected"): void {
-  if ((typeof value === "object" && value !== null) || typeof value === "function") {
-    requireFact(!types.isProxy(value), code, "Supply plain non-Proxy subjects, adapters, harnesses, and results");
-  }
-}
-
-function containsSensitive(text: string, sensitiveValues: readonly string[]): boolean {
-  const lower = text.toLowerCase();
-  for (const secret of sensitiveValues) {
-    if (secret.length < 4) continue;
-    if (text.includes(secret)) return true;
-    const encoded = encodeURIComponent(secret);
-    if (text.includes(encoded) || lower.includes(encoded.toLowerCase())) return true;
-  }
-  return false;
+  rejectProxyValue(value, () => {
+    throw new ContractFailure(
+      `COMMUNICATIONS_CONFORMANCE:${code}. Supply plain non-Proxy subjects, adapters, harnesses, and results. Recheck with runCommunicationsAdapterConformance using the corrected offline fixture.`,
+    );
+  });
 }
 
 function assertNoSensitiveLeak(payload: unknown, sensitiveValues: readonly string[] | undefined): void {
-  if (!sensitiveValues || sensitiveValues.length === 0) return;
-  const seen = new WeakSet<object>();
-
-  const walk = (value: unknown): void => {
-    if (value === null || value === undefined) return;
-    if (typeof value === "string") {
-      requireFact(
-        !containsSensitive(value, sensitiveValues),
-        "secret_leak",
-        "Redact credentials, tokens, and sensitive canary values before returning or throwing",
-      );
-      return;
-    }
-    if (typeof value !== "object") return;
-    if (seen.has(value)) return;
-    seen.add(value);
-    if (Array.isArray(value)) {
-      for (const item of value) walk(item);
-      return;
-    }
-    if (value instanceof Error) {
-      walk(value.name);
-      walk(value.message);
-      walk(value.stack);
-      if ("cause" in value) walk((value as Error & { cause?: unknown }).cause);
-    }
-    for (const key of Reflect.ownKeys(value)) {
-      if (typeof key === "string") walk(key);
-      let propValue: unknown;
-      try {
-        propValue = Reflect.get(value, key);
-      } catch {
-        continue;
-      }
-      walk(propValue);
-    }
-  };
-  walk(payload);
+  assertNoCanaryLeak(payload, sensitiveValues, () => {
+    throw new ContractFailure(
+      "COMMUNICATIONS_CONFORMANCE:secret_leak. Redact credentials, tokens, and sensitive canary values before returning or throwing. Recheck with runCommunicationsAdapterConformance using the corrected offline fixture.",
+    );
+  });
 }
 
 function same(left: unknown, right: unknown): boolean {

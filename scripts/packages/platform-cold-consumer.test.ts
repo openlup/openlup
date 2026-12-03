@@ -123,6 +123,7 @@ function fixture() {
   platformMetadata.exports["./account-support/contracts"].default = "./contracts.js";
   platformMetadata.exports["./marketing/server"].types = "./marketing-server.d.ts";
   writeFileSync(platformManifest, JSON.stringify(platformMetadata));
+  cpSync(join(root, "packages/platform/dist/_internal"), join(consumer, "node_modules/@openlup/platform/_internal"), { recursive: true });
   cpSync(join(root, "packages/platform/dist/portability"), join(consumer, "node_modules/@openlup/platform/portability"), { recursive: true });
   cpSync(join(root, "packages/platform/dist/lifecycle"), join(consumer, "node_modules/@openlup/platform/lifecycle"), { recursive: true });
   for (const entry of ["commerce/contracts", "commerce/server/destinations"]) {
