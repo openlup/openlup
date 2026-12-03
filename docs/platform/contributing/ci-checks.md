@@ -295,7 +295,10 @@ restrictive-policy, and two-hop inheriting-role refusals), and exercises pinned
 Supabase Auth (`managed-services-auth`) and PostgREST (`managed-services-postgrest`)
 with a lane-only HS256 secret (Auth health pin, confirmed user password and refresh
 grants, anonymous public and authenticated owner-only REST reads, and schema
-cache reload). Locally it also accepts `--database-url <url>` to run the replay
+cache reload), plus the managed-dump restore leg (single-pass `pg_restore`,
+dump-diff parity on schema, globals, `pg_database`, and data digests against a
+closed allowlist, adopter-role coverage, and planted-fault/refusal witnesses).
+Locally it also accepts `--database-url <url>` to run the replay
 leg against a supplied empty non-superuser database on a fresh disposable instance
 (refusing any user object, any existing managed cluster role, or unexpected
 administrator attributes before resolving Auth/PostgREST images or modifying the
