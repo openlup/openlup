@@ -14,8 +14,18 @@ export async function storefrontCatalogue() {
     : { ok: false as const, code: 'starter_response_invalid' };
 }
 
-export async function configuration(): Promise<AppConfigurationResponse> {
-  const response = await fetch('/api/config', { credentials: 'same-origin', cache: 'no-store' });
+const defaultFetchTimeoutMs = 15_000;
+
+function composeTimeoutSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+export async function configuration(
+  options?: { signal?: AbortSignal; timeoutMs?: number },
+): Promise<AppConfigurationResponse> {
+  const signal = composeTimeoutSignal(options?.timeoutMs ?? defaultFetchTimeoutMs, options?.signal);
+  const response = await fetch('/api/config', { credentials: 'same-origin', cache: 'no-store', signal });
   if (!response.ok) throw new Error('starter_configuration_unavailable');
   return response.json() as Promise<AppConfigurationResponse>;
 }

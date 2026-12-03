@@ -248,6 +248,10 @@ export function createPageHandle(page: StructuralPage, options: { readonly origi
         const from = request.redirectedFrom();
         if (from !== null && claimed.has(from)) claim(request, owner);
       };
+      const detach = () => {
+        page.off("request", started);
+        for (const event of FINISHED) page.off(event, finished);
+      };
       page.on("request", started);
       for (const event of FINISHED) page.on(event, finished);
       const handler = async (route: StructuralRoute) => {
@@ -275,14 +279,19 @@ export function createPageHandle(page: StructuralPage, options: { readonly origi
           entry.finish();
         }
       };
-      await page.route(EVERY_REQUEST, handler);
+      try {
+        await page.route(EVERY_REQUEST, handler);
+      } catch (error) {
+        detach();
+        for (const entry of [...pending.values()]) if (entry.owner === owner) entry.finish();
+        throw error;
+      }
       let removed = false;
       return async () => {
         if (removed) return;
         removed = true;
         await page.unroute(EVERY_REQUEST, handler);
-        page.off("request", started);
-        for (const event of FINISHED) page.off(event, finished);
+        detach();
         // Nothing reports these requests any longer, so no settle waits for them.
         for (const entry of [...pending.values()]) if (entry.owner === owner) entry.finish();
       };
@@ -290,19 +299,27 @@ export function createPageHandle(page: StructuralPage, options: { readonly origi
     async settled({ quietMs, timeoutMs = SETTLE_TIMEOUT_MS }) {
       const quiet = bound(quietMs);
       const limit = bound(timeoutMs);
+      let cancelled = false;
       const work = (async () => {
-        for (;;) {
-          while (pending.size > 0) await Promise.all([...pending.values()].map((entry) => entry.done));
+        while (!cancelled) {
+          while (!cancelled && pending.size > 0) await Promise.all([...pending.values()].map((entry) => entry.done));
+          if (cancelled) return "cancelled" as const;
           const before = seen;
           await page.waitForTimeout(quiet);
+          if (cancelled) return "cancelled" as const;
           if (seen === before && pending.size === 0) return "settled" as const;
         }
+        return "cancelled" as const;
       })();
       // The bound is the page's own timer; a request left open (a stream, a long poll, a page closed mid-request)
       // ends the wait with a refusal naming it instead of keeping the step pending for ever.
       const deadline = page.waitForTimeout(limit).then(() => "expired" as const, () => "expired" as const);
-      if (await Promise.race([work, deadline]) === "settled") return;
-      work.catch(() => undefined);
+      try {
+        if (await Promise.race([work, deadline]) === "settled") return;
+      } finally {
+        cancelled = true;
+        work.catch(() => undefined);
+      }
       const open = [...pending.values()].map((entry) => entry.label);
       throw new Error(`storefront_page_settle_timeout: ${open.length} request${open.length === 1 ? "" : "s"} did not finish within ${limit} ms`
         + `${open.length > 0 ? `: ${open.join(", ")}` : ""}. Cause: a stream, a long poll or a request left open keeps the page from settling, `

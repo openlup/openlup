@@ -59,6 +59,7 @@ export function createQuoteAcceptance(
   let rendered = false;
   let reviewPending = false;
   let previewOnly = false;
+  let disposed = false;
   let expiry: ReturnType<typeof setTimeout> | undefined;
   const copy = quoteCopy[context.locale];
   const base = () => ({ cart: context.getCart(), configuration: context.config.id, country: context.config.market.country,
@@ -113,14 +114,32 @@ export function createQuoteAcceptance(
   }
   function clear() {
     clearTimeout(expiry);
+    expiry = undefined;
     current = undefined;
     rendered = false;
     reviewPending = false;
-    consent().checked = false;
+    if (form) consent().checked = false;
     renderDisclosure(null);
     notify();
   }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    ++generation;
+    clearTimeout(expiry);
+    expiry = undefined;
+    current = undefined;
+    rendered = false;
+    reviewPending = false;
+    if (form) {
+      const checkbox = consent();
+      if (checkbox) checkbox.checked = false;
+    }
+    renderDisclosure(null);
+  }
+  context.onDispose?.(dispose);
   async function refresh(input: ActionInput) {
+    if (disposed) return false;
     const ownGeneration = ++generation;
     const review = binding(input);
     const scope = JSON.stringify(review);
@@ -130,7 +149,7 @@ export function createQuoteAcceptance(
     reviewPending = true;
     summary.replaceChildren(el('p', {}, copy.loading));
     const result = await act('offer.validate',review,crypto.randomUUID());
-    if (ownGeneration !== generation) return false;
+    if (disposed || ownGeneration !== generation) return false;
     reviewPending = false;
     if (!form.isConnected) { clear(); return false; }
     const quote = result.ok && isOfferQuoteView(result.value) ? result.value : undefined;
@@ -156,7 +175,7 @@ export function createQuoteAcceptance(
       clear();
       current = next;
       if (Number.isFinite(next.validUntil)) expiry = setTimeout(() => {
-        if (current !== next) return;
+        if (disposed || current !== next) return;
         clear();
         if (form.isConnected) summary.replaceChildren(el('p', {},copy.refresh));
       }, Math.max(0,next.validUntil - Date.now()));
@@ -179,23 +198,26 @@ export function createQuoteAcceptance(
     return true;
   }
   return { input: base,
+    dispose,
     attach(element: HTMLElement) {
+      if (disposed) return;
       if (form) clear();
       ++generation;
       const attached = form = element as HTMLFormElement;
       previewOnly = false;
       attached.addEventListener('change',event => {
-        if (attached !== form) return;
+        if (disposed || attached !== form) return;
         if ((event.target as HTMLInputElement).name === 'termsAccepted') {
           notify();
           return;
         }
         void refresh(values());
       });
-      queueMicrotask(() => { if (attached === form && form.isConnected) void refresh(values()); });
+      queueMicrotask(() => { if (!disposed && attached === form && form.isConnected) void refresh(values()); });
     },
     // A total refusal writes nothing, so the command keeps its key: a repeat under it cannot create a second order.
     refused(code: string) {
+      if (disposed) return;
       const totalRefused = code === 'starter_expected_total_required' || code === 'starter_quote_price_changed';
       if (totalRefused || (code === 'starter_quote_refresh_required' && context.getCart().mode === 'one_time')) {
         ++generation;
@@ -206,7 +228,7 @@ export function createQuoteAcceptance(
       }
     },
     async prepare(input: ActionInput): Promise<ActionInput | null> {
-      if (previewOnly) return null;
+      if (disposed || previewOnly) return null;
       const matching = current?.binding === JSON.stringify(binding(input)) ? current : undefined;
       const reviewed = consent().checked ? matching : undefined;
       if (context.getCart().mode === 'one_time') {
