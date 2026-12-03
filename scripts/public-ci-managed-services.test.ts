@@ -3,7 +3,9 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   ALLOWED_DATABASE_URL_PARAMS,
+  ALL_MANAGED_ROLES,
   BOOTSTRAP_MANAGED_ROLES,
+  DATABASE_CREATION_PROPERTY_KEYS,
   EMPTY_DATABASE_CATALOGUES,
   EMPTY_DATABASE_CHECK_SQL,
   EXISTING_BOOTSTRAP_ROLES_CHECK_SQL,
@@ -11,6 +13,7 @@ import {
   GUARDED_RESTORE_ROLE,
   GUIDE_PAGE_RELATIVE_PATH,
   RESTORE_CATALOGUE_SNAPSHOT_BLOCK,
+  RESTORE_DB_CREATION_PROPERTIES_BLOCK,
   RESTORE_DB_PROPERTIES_BLOCK,
   RESTORE_EXCLUDED_SCHEMAS,
   RESTORE_PREFLIGHT_QUERY_BLOCK,
@@ -18,7 +21,9 @@ import {
   SQL_BLOCK_NAMES,
   TEMP_RESTORE_GRANT_SQL,
   TEMP_RESTORE_REVOKE_SQL,
+  assertCatalogueParity,
   assertEqualSnapshots,
+  assertMatchingDatabaseCreationProperties,
   buildPostgresUri,
   buildPsqlArgs,
   buildRestoreDumpArgs,
@@ -28,11 +33,13 @@ import {
   isLoopbackHost,
   main,
   parseCliArgs,
+  parseDatabaseCreationProperties,
   parseDatabaseUrl,
   parseRestorePreflightFindings,
   readGuideSqlBlocks,
   readManagedMigrationChain,
   redactSensitiveText,
+  splitCatalogueBypassRls,
 } from "./public-ci-managed-services.mjs";
 
 const NL = String.fromCharCode(10);
@@ -47,6 +54,7 @@ describe("public-ci-managed-services SQL block extraction and contracts", () => 
       ...SQL_BLOCK_NAMES,
       GUARDED_FIX_CALL_BLOCK,
       RESTORE_PREFLIGHT_QUERY_BLOCK,
+      RESTORE_DB_CREATION_PROPERTIES_BLOCK,
       RESTORE_DB_PROPERTIES_BLOCK,
       RESTORE_CATALOGUE_SNAPSHOT_BLOCK,
       RESTORE_ROW_COUNTS_BLOCK,
@@ -732,6 +740,121 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(() => assertEqualSnapshots(base, diffDbAcl, "db-acl")).toThrow(/db-acl mismatch/u);
     expect(() => assertEqualSnapshots(base, diffDbSetting, "db-setting")).toThrow(/db-setting mismatch/u);
     expect(() => assertEqualSnapshots(base, diffExtOwner, "ext-owner")).toThrow(/ext-owner mismatch/u);
+  });
+
+  it("covers Q1 cluster globals (role attributes, target-false rolbypassrls, per-role settings across all DBs) and database creation properties in preflight, restore, and parity", () => {
+    const blocks = readGuideSqlBlocks();
+    const creationSql = blocks[RESTORE_DB_CREATION_PROPERTIES_BLOCK];
+    const dbPropsSql = blocks[RESTORE_DB_PROPERTIES_BLOCK];
+    const catalogueSql = blocks[RESTORE_CATALOGUE_SNAPSHOT_BLOCK];
+    const restoreSection = guideMarkdown.slice(
+      guideMarkdown.indexOf("## Restore a managed dump"),
+      guideMarkdown.indexOf("## Parity checklist"),
+    );
+
+    // Guide documents database creation properties preflight before any restore statement.
+    expect(restoreSection).toContain("restore-db-creation-properties.sql");
+    expect(restoreSection).toContain("diff -u source-db-creation.txt target-db-creation.txt");
+    expect(restoreSection).toMatch(/before any restore\s+statement/u);
+    expect(creationSql).toContain("pg_catalog.pg_encoding_to_char(d.encoding)");
+    expect(creationSql).toContain("d.datcollate");
+    expect(creationSql).toContain("d.datctype");
+    expect(creationSql).toContain("d.datlocprovider");
+    expect(creationSql).toContain("to_jsonb(d)->>'datlocale'");
+    expect(creationSql).toContain("to_jsonb(d)->>'daticulocale'");
+    expect(creationSql).toContain("COALESCE(d.datcollversion, '')");
+
+    // Step 5 resets and re-applies per-role settings (ALTER ROLE ... SET and IN DATABASE ... SET) across all databases including 0.
+    expect(dbPropsSql).toContain("ALTER DATABASE %I RESET ALL");
+    expect(dbPropsSql).toContain("ALTER ROLE %I RESET ALL");
+    expect(dbPropsSql).toContain("ALTER ROLE %I IN DATABASE %I RESET ALL");
+    expect(dbPropsSql).toContain("WHEN s.setdatabase = 0::oid THEN");
+    expect(dbPropsSql).toContain("'ALTER ROLE %I SET %I TO %s;'");
+    expect(dbPropsSql).toContain("'ALTER ROLE %I IN DATABASE %I SET %I TO %s;'");
+
+    // Catalogue snapshot covers DATABASE_CREATION, ROLES, ROLE_SETTINGS, and ROLE_BYPASSRLS (at the end).
+    expect(catalogueSql).toContain("SELECT 'DATABASE_CREATION';");
+    expect(catalogueSql).toContain("SELECT 'ROLES';");
+    expect(catalogueSql).toContain("r.rolinherit");
+    expect(catalogueSql).toContain("r.rolcanlogin");
+    expect(catalogueSql).toContain("r.rolconnlimit");
+    expect(catalogueSql).toContain("r.rolvaliduntil");
+    expect(catalogueSql).toContain("SELECT 'ROLE_SETTINGS';");
+    expect(catalogueSql).toContain("WHEN s.setdatabase = 0 THEN '<all>'");
+    expect(catalogueSql).toContain("WHEN d.datname = current_database() THEN '<current>'");
+    expect(catalogueSql).toContain("SELECT 'ROLE_BYPASSRLS';");
+    expect(catalogueSql).toContain("r.rolbypassrls");
+    expect(catalogueSql.lastIndexOf("SELECT 'ROLE_BYPASSRLS';")).toBeGreaterThan(catalogueSql.lastIndexOf("SELECT 'EXTENSIONS';"));
+    expect(restoreSection).toContain("awk '/^ROLE_BYPASSRLS$/{exit} {print}' source-catalogue.txt");
+    expect(restoreSection).toContain("count != 8 || bad");
+
+    // Database creation properties parser and preflight mismatch detection across all 6 fields.
+    const icuEn = "UTF8|en_US.utf8|en_US.utf8|i|en-US|153.128";
+    expect(parseDatabaseCreationProperties(icuEn)).toEqual({
+      encoding: "UTF8",
+      datcollate: "en_US.utf8",
+      datctype: "en_US.utf8",
+      datlocprovider: "i",
+      datlocale: "en-US",
+      datcollversion: "153.128",
+    });
+    expect(assertMatchingDatabaseCreationProperties(icuEn, icuEn)).toEqual(parseDatabaseCreationProperties(icuEn));
+    expect(() => parseDatabaseCreationProperties("")).toThrow(/restore_db_creation_invalid/u);
+    expect(() => parseDatabaseCreationProperties("UTF8|en_US.utf8")).toThrow(/restore_db_creation_invalid/u);
+    expect(() => assertMatchingDatabaseCreationProperties(icuEn, "UTF8|en_US.utf8|en_US.utf8|i|de-DE|153.128")).toThrow(
+      /restore_db_creation_mismatch.*datlocale: source=en-US vs target=de-DE/u,
+    );
+    const mismatchedFields: Record<string, string> = {
+      encoding: "SQL_ASCII|en_US.utf8|en_US.utf8|i|en-US|153.128",
+      datcollate: "UTF8|C|en_US.utf8|i|en-US|153.128",
+      datctype: "UTF8|en_US.utf8|C|i|en-US|153.128",
+      datlocprovider: "UTF8|en_US.utf8|en_US.utf8|c||153.128",
+      datlocale: "UTF8|en_US.utf8|en_US.utf8|i|de-DE|153.128",
+      datcollversion: "UTF8|en_US.utf8|en_US.utf8|i|en-US|153.120",
+    };
+    for (const key of DATABASE_CREATION_PROPERTY_KEYS) {
+      expect(() => assertMatchingDatabaseCreationProperties(icuEn, mismatchedFields[key])).toThrow(
+        new RegExp(`restore_db_creation_mismatch.*${key}:`, "u"),
+      );
+    }
+
+    // assertCatalogueParity: source reports rolbypassrls=t on postgres/service_role while target reports all f.
+    const commonHead = [
+      "DATABASE_CREATION",
+      "UTF8|en_US.utf8|en_US.utf8|c||2.41",
+      "ROLES",
+      "anon|t|f|-1|",
+      "authenticated|t|f|-1|",
+      "authenticator|f|t|-1|",
+      "openlup_channel_purchase_writer|f|f|-1|",
+      "openlup_mcp_reader|f|f|-1|",
+      "postgres|t|t|-1|",
+      "service_role|t|f|-1|",
+      "supabase_auth_admin|f|t|-1|",
+      "ROLE_SETTINGS",
+      "authenticator|<all>|statement_timeout=2s",
+      "ROLE_BYPASSRLS",
+    ].join(NL);
+    const srcBypass = ALL_MANAGED_ROLES.map((r) => `${r}|${r === "postgres" || r === "service_role" ? "t" : "f"}`).join(NL);
+    const dstBypass = ALL_MANAGED_ROLES.map((r) => `${r}|f`).join(NL);
+    const srcSnap = `${commonHead}${NL}${srcBypass}`;
+    const dstSnap = `${commonHead}${NL}${dstBypass}`;
+
+    const parityResult = assertCatalogueParity(srcSnap, dstSnap, "q1-ok");
+    expect(parityResult.sourceBypassRls).toContain("postgres|t");
+    expect(parityResult.sourceBypassRls).toContain("service_role|t");
+    expect(parityResult.targetBypassRls.every((line) => line.endsWith("|f"))).toBe(true);
+
+    // Target with rolbypassrls=t fails parity; missing/incomplete ROLE_BYPASSRLS fails; role/setting/creation diffs fail.
+    expect(() => assertCatalogueParity(srcSnap, `${commonHead}${NL}${dstBypass.replace("service_role|f", "service_role|t")}`, "q1-bypass")).toThrow(/target rolbypassrls expected false.*service_role=t/u);
+    expect(() => splitCatalogueBypassRls("DATABASE_CREATION\nUTF8|C|C|c||")).toThrow(/expected exactly one ROLE_BYPASSRLS/u);
+    expect(() => assertCatalogueParity(srcSnap, `${commonHead}${NL}${dstBypass.replace("supabase_auth_admin|f", "").trim()}`, "q1-missing-role")).toThrow(/do not match managed roles/u);
+    expect(() => assertCatalogueParity(srcSnap, dstSnap.replace("authenticator|f|t|-1|", "authenticator|t|t|-1|"), "q1-inherit")).toThrow(/q1-inherit mismatch/u);
+    expect(() => assertCatalogueParity(srcSnap, dstSnap.replace("openlup_mcp_reader|f|f|-1|", "openlup_mcp_reader|f|t|-1|"), "q1-login")).toThrow(/q1-login mismatch/u);
+    expect(() => assertCatalogueParity(srcSnap, dstSnap.replace("authenticator|f|t|-1|", "authenticator|f|t|10|"), "q1-connlimit")).toThrow(/q1-connlimit mismatch/u);
+    expect(() => assertCatalogueParity(srcSnap, dstSnap.replace("authenticator|f|t|-1|", "authenticator|f|t|-1|2030-01-01T00:00:00.000000Z"), "q1-validuntil")).toThrow(/q1-validuntil mismatch/u);
+    expect(() => assertCatalogueParity(srcSnap, dstSnap.replace("statement_timeout=2s", "statement_timeout=8s"), "q1-role-setting")).toThrow(/q1-role-setting mismatch/u);
+    expect(() => assertCatalogueParity(srcSnap, dstSnap.replace("c||2.41", "i|de-DE|153.128"), "q1-db-creation")).toThrow(/q1-db-creation mismatch/u);
   });
 
   it("extracts lines 18-31 role-safety block from the committed channel_purchased_source migration", () => {

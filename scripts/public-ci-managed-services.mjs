@@ -20,12 +20,17 @@ export const GUIDE_PAGE_RELATIVE_PATH = "packages/core/docs/guide/how-to/operate
 export const SQL_BLOCK_NAMES = Object.freeze(["host-provided", "bootstrap-roles", "auth-host-grants", "bypass-policies"]);
 export const GUARDED_FIX_CALL_BLOCK = "guarded-fix-call";
 export const RESTORE_PREFLIGHT_QUERY_BLOCK = "restore-preflight";
+export const RESTORE_DB_CREATION_PROPERTIES_BLOCK = "restore-db-creation-properties";
 export const RESTORE_DB_PROPERTIES_BLOCK = "restore-db-properties";
 export const RESTORE_CATALOGUE_SNAPSHOT_BLOCK = "restore-catalogue-snapshot";
 export const RESTORE_ROW_COUNTS_BLOCK = "restore-row-counts";
 export const GUARDED_RESTORE_ROLE = "openlup_channel_purchase_writer";
 export const BOOTSTRAP_MANAGED_ROLES = Object.freeze([
   "anon", "authenticated", "service_role", "authenticator", "supabase_auth_admin", "openlup_mcp_reader",
+]);
+export const ALL_MANAGED_ROLES = Object.freeze(["postgres", ...BOOTSTRAP_MANAGED_ROLES, GUARDED_RESTORE_ROLE].sort());
+export const DATABASE_CREATION_PROPERTY_KEYS = Object.freeze([
+  "encoding", "datcollate", "datctype", "datlocprovider", "datlocale", "datcollversion",
 ]);
 export const RESTORE_EXCLUDED_SCHEMAS = Object.freeze([
   "storage", "realtime", "_realtime", "supabase_functions",
@@ -54,6 +59,7 @@ const ALL_GUIDE_SQL_BLOCKS = Object.freeze([
   ...SQL_BLOCK_NAMES,
   GUARDED_FIX_CALL_BLOCK,
   RESTORE_PREFLIGHT_QUERY_BLOCK,
+  RESTORE_DB_CREATION_PROPERTIES_BLOCK,
   RESTORE_DB_PROPERTIES_BLOCK,
   RESTORE_CATALOGUE_SNAPSHOT_BLOCK,
   RESTORE_ROW_COUNTS_BLOCK,
@@ -331,6 +337,46 @@ export function buildPsqlArgs({ container, host = "127.0.0.1", port = 5432, data
   return args;
 }
 
+export function parseDatabaseCreationProperties(output) {
+  const lines = String(output ?? "").trim().split(NL).filter(Boolean);
+  if (lines.length !== 1) {
+    throw new Error(`restore_db_creation_invalid: expected 1 database creation row, got ${lines.length}`);
+  }
+  const fields = lines[0].split("|");
+  if (fields.length !== DATABASE_CREATION_PROPERTY_KEYS.length) {
+    throw new Error(`restore_db_creation_invalid: expected ${DATABASE_CREATION_PROPERTY_KEYS.length} fields, got ${fields.length}`);
+  }
+  return Object.fromEntries(DATABASE_CREATION_PROPERTY_KEYS.map((key, idx) => [key, fields[idx]]));
+}
+
+export function assertMatchingDatabaseCreationProperties(sourceOutput, targetOutput) {
+  const src = parseDatabaseCreationProperties(sourceOutput);
+  const dst = parseDatabaseCreationProperties(targetOutput);
+  const diffs = DATABASE_CREATION_PROPERTY_KEYS
+    .filter((key) => src[key] !== dst[key])
+    .map((key) => `${key}: source=${src[key] || "<empty>"} vs target=${dst[key] || "<empty>"}`);
+  if (diffs.length) {
+    throw new Error(`restore_db_creation_mismatch: target database creation properties differ from source (${diffs.join("; ")}); recreate the target database with the source's properties`);
+  }
+  return src;
+}
+
+export function splitCatalogueBypassRls(snapshotText) {
+  const lines = String(snapshotText ?? "").trim().split(NL);
+  const markerIndices = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i] === "ROLE_BYPASSRLS") markerIndices.push(i);
+  }
+  if (markerIndices.length !== 1) {
+    throw new Error(`catalogue snapshot expected exactly one ROLE_BYPASSRLS section, found ${markerIndices.length}`);
+  }
+  const idx = markerIndices[0];
+  return {
+    comparable: lines.slice(0, idx).join(NL),
+    bypassRlsLines: lines.slice(idx + 1).filter(Boolean),
+  };
+}
+
 export function assertEqualSnapshots(leftText, rightText, label) {
   if (leftText === rightText) return;
   const leftLines = leftText.split(NL);
@@ -342,6 +388,34 @@ export function assertEqualSnapshots(leftText, rightText, label) {
     }
   }
   throw new Error(`${label} mismatch between source and restored target:${NL}${diffs.join(NL)}`);
+}
+
+export function assertCatalogueParity(sourceSnapshot, targetSnapshot, label) {
+  const src = splitCatalogueBypassRls(sourceSnapshot);
+  const dst = splitCatalogueBypassRls(targetSnapshot);
+  assertEqualSnapshots(src.comparable, dst.comparable, label);
+  const validateReportedRoles = (rows, side) => {
+    const parsed = rows.map((line) => {
+      const sep = line.indexOf("|");
+      if (sep === -1) throw new Error(`${label} malformed ${side} ROLE_BYPASSRLS row: ${line}`);
+      const role = line.slice(0, sep);
+      const flag = line.slice(sep + 1);
+      if (flag !== "t" && flag !== "f") throw new Error(`${label} invalid ${side} rolbypassrls flag for ${role}: ${flag}`);
+      return { role, flag };
+    });
+    const reportedRoles = parsed.map((entry) => entry.role);
+    if (reportedRoles.length !== ALL_MANAGED_ROLES.length || reportedRoles.some((role, i) => role !== ALL_MANAGED_ROLES[i])) {
+      throw new Error(`${label} ${side} ROLE_BYPASSRLS reported roles [${reportedRoles.join(", ")}] do not match managed roles [${ALL_MANAGED_ROLES.join(", ")}]`);
+    }
+    return parsed;
+  };
+  validateReportedRoles(src.bypassRlsLines, "source");
+  const targetBypass = validateReportedRoles(dst.bypassRlsLines, "target");
+  const nonFalse = targetBypass.filter((entry) => entry.flag !== "f");
+  if (nonFalse.length) {
+    throw new Error(`${label} target rolbypassrls expected false for every managed role (got: ${nonFalse.map((entry) => `${entry.role}=${entry.flag}`).join(", ")})`);
+  }
+  return { sourceBypassRls: src.bypassRlsLines, targetBypassRls: dst.bypassRlsLines };
 }
 
 function signHs256Jwt(payload, secret) {
@@ -574,6 +648,12 @@ function preflightRestoreManagedShape(srcDb, blocks, srcBootstrapPassword) {
   if (findings.length) {
     throw new Error(`restore_unmanaged_shape: source failed managed-shape preflight (${findings.map((f) => `${f.kind}: ${f.detail}`).join("; ")})`);
   }
+}
+
+function preflightRestoreDatabaseCreationProperties(srcDb, dstDb, blocks, { srcUser = "ci_bootstrap", srcPassword, dstUser = "postgres", dstPassword }) {
+  const srcProps = srcDb.exec({ user: srcUser, password: srcPassword, tuplesOnly: true, input: blocks[RESTORE_DB_CREATION_PROPERTIES_BLOCK] });
+  const dstProps = dstDb.exec({ user: dstUser, password: dstPassword, tuplesOnly: true, input: blocks[RESTORE_DB_CREATION_PROPERTIES_BLOCK] });
+  return assertMatchingDatabaseCreationProperties(srcProps, dstProps);
 }
 
 function hasGuardedRolePublicCreate(db, user, password) {
@@ -1107,9 +1187,6 @@ GRANT SELECT ON TABLE "extensions audit".entries TO anon;
 INSERT INTO "extensions audit".entries (id, label) VALUES (1, 'n1-witness');
 CREATE MATERIALIZED VIEW "extensions audit".entries_mv AS SELECT id, label FROM "extensions audit".entries;
 INSERT INTO "extensions audit".entries (id, label) VALUES (2, 'p2-stale-witness');
-ALTER DATABASE postgres SET statement_timeout = '30s';
-ALTER ROLE anon IN DATABASE postgres SET statement_timeout = '5s';
-REVOKE TEMPORARY ON DATABASE postgres FROM PUBLIC;
 `,
   });
   srcDb.exec({
@@ -1168,7 +1245,7 @@ CREATE TABLE storage.objects (id integer PRIMARY KEY); ALTER TABLE storage.objec
       input: `BEGIN;${NL}CREATE EXTENSION pg_trgm WITH SCHEMA public;${NL}${blocks[RESTORE_CATALOGUE_SNAPSHOT_BLOCK]}ROLLBACK;${NL}`,
     }).trim();
     assert(p3SrcSnap.includes("pg_trgm|public|supabase_auth_admin|") && p3DstSnap.includes("pg_trgm|public|postgres|"), `[restore:p3] expected EXTENSIONS owner rows in snapshots:${NL}${p3SrcSnap}`);
-    assert(captureError(() => assertEqualSnapshots(p3SrcSnap, p3DstSnap, "[restore:p3-parity]")) !== null, "[restore:p3] expected catalogue parity to differ when pg_trgm is owned by supabase_auth_admin");
+    assert(captureError(() => assertCatalogueParity(p3SrcSnap, p3DstSnap, "[restore:p3-parity]")) !== null, "[restore:p3] expected catalogue parity to differ when pg_trgm is owned by supabase_auth_admin");
     extSrcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, input: `DROP EXTENSION pg_trgm;${NL}` });
 
     extSrcDb.exec({
@@ -1193,6 +1270,7 @@ CREATE TABLE storage.objects (id integer PRIMARY KEY); ALTER TABLE storage.objec
     extSrcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, input: `REVOKE USAGE ON SCHEMA extensions FROM witness_ext_grantee; DROP ROLE witness_ext_grantee;${NL}` });
 
     preflightRestoreManagedShape(extSrcDb, blocks, srcBootstrapPassword);
+    preflightRestoreDatabaseCreationProperties(extSrcDb, extDstDb, blocks, { srcPassword: srcBootstrapPassword, dstPassword: dstAdminPassword });
     assert(extSrcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, tuplesOnly: true, input: PG_TRGM_SCHEMA_SQL }).trim() === "extensions", "[restore:l1] expected source pg_trgm in extensions");
     const extMetaSql = [
       `SELECT n.nspname, pg_get_userbyid(n.nspowner), ${AGG_ACL("COALESCE(n.nspacl, acldefault('n', n.nspowner))")}, COALESCE(obj_description(n.oid, 'pg_namespace'), '') FROM pg_catalog.pg_namespace n WHERE n.nspname = 'extensions';`,
@@ -1213,7 +1291,7 @@ CREATE TABLE storage.objects (id integer PRIMARY KEY); ALTER TABLE storage.objec
     const extFnIdx = extFilteredToc.findIndex((line) => /FUNCTION public ext_trgm_search\(text\)/u.test(line));
     assert(extCreateIdx >= 0 && extFnIdx > extCreateIdx && extFilteredToc.some((line) => /^\d+; \d+ \d+ SCHEMA - extensions postgres$/u.test(line)), "[restore:l1] filtered TOC missing extensions schema or pg_trgm ordering");
     runPgRestoreToPsql({ container: dstContainer, database: "witness_ext_trgm_dst", password: dstAdminPassword, dumpBytes: extDump, tocLines: extFilteredToc, label: "restore:l1" });
-    assertEqualSnapshots(extSrcCat, runCatalogueSnapshot(extDstDb, blocks, { user: "postgres", password: dstAdminPassword }), "[restore:l1] catalogue");
+    assertCatalogueParity(extSrcCat, runCatalogueSnapshot(extDstDb, blocks, { user: "postgres", password: dstAdminPassword }), "[restore:l1] catalogue");
     // P2 witness: stale materialized view on source had 2 rows; pg_restore refreshed it to 3 rows on target, so parity differs.
     const extDstRows = runRowCounts(extDstDb, blocks, { user: "ci_bootstrap", password: dstBootstrapPassword });
     assert(extDstRows.includes("public.ext_trgm_docs=3") && extDstRows.includes("public.ext_trgm_docs_mv=3"), `[restore:p2] expected refreshed materialized view on target (3):${NL}${extDstRows}`);
@@ -1226,6 +1304,32 @@ CREATE TABLE storage.objects (id integer PRIMARY KEY); ALTER TABLE storage.objec
   } finally {
     srcDb.exec({ user: "postgres", password: srcAdminPassword, input: `DROP DATABASE IF EXISTS witness_ext_trgm_src;${NL}` });
     dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `DROP DATABASE IF EXISTS witness_ext_trgm_dst;${NL}` });
+  }
+
+  // Q1 database creation properties witness: a target with a different ICU locale is refused by preflight
+  // before any restore statement and fails catalogue parity; recreating the target with matching ICU locale passes.
+  srcDb.exec({ user: "postgres", password: srcAdminPassword, input: `CREATE DATABASE witness_icu_src TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER icu ICU_LOCALE 'en-US';${NL}` });
+  dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE DATABASE witness_icu_dst TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER icu ICU_LOCALE 'de-DE';${NL}` });
+  try {
+    const icuSrcDb = createDockerPsqlClient({ container: srcContainer, database: "witness_icu_src" });
+    const icuDstDb = createDockerPsqlClient({ container: dstContainer, database: "witness_icu_dst" });
+    const icuErr = captureError(() => preflightRestoreDatabaseCreationProperties(icuSrcDb, icuDstDb, blocks, { srcPassword: srcBootstrapPassword, dstPassword: dstAdminPassword }));
+    assert(
+      icuErr instanceof Error && icuErr.message.includes("restore_db_creation_mismatch") && icuErr.message.includes("datlocale: source=en-US vs target=de-DE"),
+      `[restore:q1-icu] expected preflight refusal on ICU locale mismatch, got: ${icuErr}`,
+    );
+    assert(icuDstDb.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim() === "", "[restore:q1-icu] target modified despite ICU locale refusal");
+    const icuSrcCat = runCatalogueSnapshot(icuSrcDb, blocks, { user: "ci_bootstrap", password: srcBootstrapPassword });
+    const icuDstCat = runCatalogueSnapshot(icuDstDb, blocks, { user: "postgres", password: dstAdminPassword });
+    assert(icuSrcCat.includes("|i|en-US|") && icuDstCat.includes("|i|de-DE|"), `[restore:q1-icu] expected DATABASE_CREATION rows in snapshots:${NL}${icuSrcCat}`);
+    assert(captureError(() => assertCatalogueParity(icuSrcCat, icuDstCat, "[restore:q1-icu-parity]")) !== null, "[restore:q1-icu] expected catalogue parity to detect ICU locale mismatch");
+    dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `DROP DATABASE witness_icu_dst; CREATE DATABASE witness_icu_dst TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER icu ICU_LOCALE 'en-US';${NL}` });
+    const matchedIcu = preflightRestoreDatabaseCreationProperties(icuSrcDb, icuDstDb, blocks, { srcPassword: srcBootstrapPassword, dstPassword: dstAdminPassword });
+    assert(matchedIcu.datlocprovider === "i" && matchedIcu.datlocale === "en-US" && matchedIcu.encoding === "UTF8", `[restore:q1-icu] unexpected matched properties: ${JSON.stringify(matchedIcu)}`);
+    console.log(`[restore] Q1 database creation properties preflight refusal (ICU en-US vs de-DE) and match verified (${elapsed()})`);
+  } finally {
+    srcDb.exec({ user: "postgres", password: srcAdminPassword, input: `DROP DATABASE IF EXISTS witness_icu_src;${NL}` });
+    dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `DROP DATABASE IF EXISTS witness_icu_dst;${NL}` });
   }
 
   // N3/N4 witnesses on a fresh target database without host-provided:
@@ -1247,7 +1351,7 @@ CREATE TABLE storage.objects (id integer PRIMARY KEY); ALTER TABLE storage.objec
     withTempRestoreGrants(n3Db, dstAdminPassword, () => {}, { sourceHadCreate: false });
     assertTempGrantsRevoked(n3Db, dstAdminPassword, "restore:n3-target-had-create", { expectedPublicCreate: true });
     const n3DirtyCat = runCatalogueSnapshot(n3Db, blocks, { user: "postgres", password: dstAdminPassword });
-    assert(captureError(() => assertEqualSnapshots(n3CleanCat, n3DirtyCat, "[restore:n3-parity]")) !== null, "[restore:n3] expected N1 catalogue parity to catch pre-existing target CREATE grant mismatch");
+    assert(captureError(() => assertCatalogueParity(n3CleanCat, n3DirtyCat, "[restore:n3-parity]")) !== null, "[restore:n3] expected N1 catalogue parity to catch pre-existing target CREATE grant mismatch");
 
     n3Db.exec({ user: "postgres", password: dstAdminPassword, input: TEMP_RESTORE_CREATE_REVOKE_SQL });
     const n3FailErr = captureError(() => withTempRestoreGrants(n3Db, dstAdminPassword, () => { throw new Error("planted-n3-failure"); }, { sourceHadCreate: true }));
@@ -1257,6 +1361,17 @@ CREATE TABLE storage.objects (id integer PRIMARY KEY); ALTER TABLE storage.objec
   } finally {
     dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `DROP DATABASE IF EXISTS witness_n3_n4_dst;${NL}` });
   }
+
+  // P1/Q1 source database & role-global mutations on main postgres database (after sub-database witnesses).
+  srcDb.exec({
+    user: "postgres",
+    password: srcAdminPassword,
+    input: `ALTER DATABASE postgres SET statement_timeout = '30s';
+ALTER ROLE anon IN DATABASE postgres SET statement_timeout = '5s';
+REVOKE TEMPORARY ON DATABASE postgres FROM PUBLIC;
+ALTER ROLE authenticator SET statement_timeout = '2s';
+`,
+  });
 
   // H1/J2 preflight-refusal witness: unmanaged roles (including non-lowercase/punctuated identifiers),
   // extra membership edges (including predefined pg_monitor endpoint), and missing expected membership edges
@@ -1311,8 +1426,9 @@ REVOKE anon FROM authenticator GRANTED BY postgres;
   assert(pgMonRevErr instanceof Error && pgMonRevErr.message.includes("extra_membership: pg_monitor -> openlup_mcp_reader"), `[restore:j2] expected refusal on pg_monitor -> openlup_mcp_reader: ${pgMonRevErr}`);
   srcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, input: `REVOKE pg_monitor FROM openlup_mcp_reader;${NL}` });
 
-  // H1/J2/L2/M1 preflight on clean managed-shape source (with excluded storage schema) must succeed before dump.
+  // H1/J2/L2/M1/Q1 preflight on clean managed-shape source (with excluded storage schema) and matching DB creation properties must succeed before dump.
   preflightRestoreManagedShape(srcDb, blocks, srcBootstrapPassword);
+  preflightRestoreDatabaseCreationProperties(srcDb, dstDb, blocks, { srcPassword: srcBootstrapPassword, dstPassword: dstAdminPassword });
 
   const sourceHadCreate = hasGuardedRolePublicCreate(srcDb, "ci_bootstrap", srcBootstrapPassword);
   assert(!sourceHadCreate, "[restore:n3] expected source guarded role not to hold CREATE on public");
@@ -1338,6 +1454,7 @@ REVOKE anon FROM authenticator GRANTED BY postgres;
   });
   assert(sourceCatalogue.includes("extensions audit|postgres") && sourceCatalogue.includes("extensions audit|anon=U/postgres,postgres=UC/postgres"), `[restore:n1] source catalogue missing "extensions audit" schema owner/ACL:${NL}${sourceCatalogue}`);
   assert(sourceCatalogue.includes("<all>|statement_timeout=30s") && sourceCatalogue.includes("anon|statement_timeout=5s") && sourceCatalogue.includes("=c/postgres") && !sourceCatalogue.includes("=Tc/postgres"), `[restore:p1] source catalogue missing DB settings or revoked PUBLIC TEMPORARY:${NL}${sourceCatalogue}`);
+  assert(sourceCatalogue.includes("authenticator|<all>|statement_timeout=2s") && sourceCatalogue.includes("anon|<current>|statement_timeout=5s") && sourceCatalogue.includes("DATABASE_CREATION"), `[restore:q1] source catalogue missing role settings or DATABASE_CREATION:${NL}${sourceCatalogue}`);
   assert(sourceCatalogue.includes("pg_trgm|public|postgres|"), `[restore:p3] source catalogue missing pg_trgm extension owner row:${NL}${sourceCatalogue}`);
   assert(sourceRowCounts.includes('"extensions audit".entries=2') && sourceRowCounts.includes('"extensions audit".entries_mv=2'), `[restore:n1/p2] source row counts missing "extensions audit" table or refreshed matview:${NL}${sourceRowCounts}`);
   assert(sourceRowCounts.includes(`supabase_migrations.schema_migrations=${migrations.length}`), "[restore] missing supabase_migrations row count");
@@ -1374,25 +1491,53 @@ REVOKE anon FROM authenticator GRANTED BY postgres;
   assert(dstDb.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: `SELECT count(*) FROM pg_catalog.pg_event_trigger;${NL}` }).trim() === "0", "[restore:h4] expected zero event triggers on restored target");
   console.log(`[restore] Single-pass non-superuser pg_restore complete, temp grants revoked, and role-safety block passed (${elapsed()})`);
 
-  // P1 witness: skipping step 5 (database settings and privileges) makes catalogue parity differ; applying
-  // step 5 as non-superuser postgres restores parity; a superuser-only setting fails loudly (N2).
+  // P1/Q1 witness: skipping step 5 (database privileges, database settings, and per-role settings) makes catalogue
+  // parity differ (including authenticator statement_timeout 8s vs 2s); applying step 5 as non-superuser postgres
+  // makes ALTER ROLE authenticator SET statement_timeout = '2s' survive and restores parity; forbidden settings fail loudly.
   dstDb.exec({ user: "supabase_auth_admin", password: dstAuthAdminPassword, input: blocks["auth-host-grants"] });
   const preDbPropsCatalogue = runCatalogueSnapshot(dstDb, blocks, { user: "postgres", password: dstAdminPassword });
-  const p1SkippedErr = captureError(() => assertEqualSnapshots(sourceCatalogue, preDbPropsCatalogue, "[restore:p1-skipped]"));
-  assert(p1SkippedErr instanceof Error && !preDbPropsCatalogue.includes("statement_timeout=30s") && preDbPropsCatalogue.includes("=Tc/postgres"), `[restore:p1] expected catalogue parity to differ when step 5 (database properties) is skipped: ${p1SkippedErr}`);
+  const p1SkippedErr = captureError(() => assertCatalogueParity(sourceCatalogue, preDbPropsCatalogue, "[restore:p1/q1-skipped]"));
+  assert(
+    p1SkippedErr instanceof Error
+      && !preDbPropsCatalogue.includes("statement_timeout=30s")
+      && preDbPropsCatalogue.includes("=Tc/postgres")
+      && preDbPropsCatalogue.includes("authenticator|<all>|statement_timeout=8s")
+      && !preDbPropsCatalogue.includes("authenticator|<all>|statement_timeout=2s"),
+    `[restore:p1/q1] expected catalogue parity to differ when step 5 is skipped: ${p1SkippedErr}`,
+  );
   applySourceDatabaseProperties(srcDb, dstDb, blocks, { srcUser: "ci_bootstrap", srcPassword: srcBootstrapPassword, dstPassword: dstAdminPassword });
-  const superSettingErr = dstDb.execExpectFail({ user: "postgres", password: dstAdminPassword, input: `ALTER DATABASE postgres SET log_statement TO 'all';${NL}` });
-  assert(superSettingErr.includes('permission denied to set parameter "log_statement"'), `[restore:p1/n2] expected superuser-only setting to fail loudly: ${superSettingErr}`);
+  const superDbSettingErr = dstDb.execExpectFail({ user: "postgres", password: dstAdminPassword, input: `ALTER DATABASE postgres SET log_statement TO 'all';${NL}` });
+  assert(superDbSettingErr.includes('permission denied to set parameter "log_statement"'), `[restore:p1/n2] expected superuser-only database setting to fail loudly: ${superDbSettingErr}`);
+  const superRoleGeneratedSql = srcDb.exec({
+    user: "ci_bootstrap",
+    password: srcBootstrapPassword,
+    tuplesOnly: true,
+    input: `BEGIN;${NL}ALTER ROLE authenticator SET log_statement = 'all';${NL}${blocks[RESTORE_DB_PROPERTIES_BLOCK]}ROLLBACK;${NL}`,
+  });
+  assert(superRoleGeneratedSql.includes("ALTER ROLE authenticator SET log_statement TO 'all';"), `[restore:q1] restore-db-properties did not emit superuser role setting:${NL}${superRoleGeneratedSql}`);
+  const superRoleSettingErr = dstDb.execExpectFail({ user: "postgres", password: dstAdminPassword, input: `BEGIN;${NL}${superRoleGeneratedSql}${NL}ROLLBACK;${NL}` });
+  assert(superRoleSettingErr.includes('permission denied to set parameter "log_statement"'), `[restore:q1] expected superuser-only role setting from restore-db-properties to fail loudly: ${superRoleSettingErr}`);
 
   const targetCatalogue = runCatalogueSnapshot(dstDb, blocks, { user: "postgres", password: dstAdminPassword });
-  assertEqualSnapshots(sourceCatalogue, targetCatalogue, "[restore] catalogue");
+  const { sourceBypassRls, targetBypassRls } = assertCatalogueParity(sourceCatalogue, targetCatalogue, "[restore] catalogue");
+  assert(
+    sourceBypassRls.includes("postgres|t") && sourceBypassRls.includes("service_role|t")
+      && targetBypassRls.includes("postgres|f") && targetBypassRls.includes("service_role|f"),
+    `[restore:q1] expected ROLE_BYPASSRLS to report t on source and f on target: src=${sourceBypassRls.join(",")} dst=${targetBypassRls.join(",")}`,
+  );
+  assert(targetCatalogue.includes("authenticator|<all>|statement_timeout=2s"), "[restore:q1] authenticator statement_timeout=2s did not survive in target catalogue");
+  assert(
+    dstDb.exec({ user: "authenticator", password: dstAuthenticatorPassword, tuplesOnly: true, input: `SHOW statement_timeout;${NL}` }).trim() === "2s",
+    "[restore:q1] authenticator live session did not observe statement_timeout = 2s after restore",
+  );
 
   const targetRowCounts = runRowCounts(dstDb, blocks, { user: "ci_bootstrap", password: dstBootstrapPassword });
   assertEqualSnapshots(sourceRowCounts, targetRowCounts, "[restore] row counts");
   assert(captureError(() => assertEqualSnapshots(staleSourceRowCounts, targetRowCounts, "[restore:p2-main-stale]")) !== null, "[restore:p2] expected pre-refresh stale source row counts to differ from restored target");
 
-  // G4/S9/J2/N1 witnesses: FORCE RLS, global default ACL, typacl, literal pg_ prefix, pg_ predefined endpoints,
-  // and N1 "extensions audit" anon grants (schema and table) + row count drift.
+  // G4/S9/J2/N1/Q1 witnesses: FORCE RLS, global default ACL, typacl, literal pg_ prefix, pg_ predefined endpoints,
+  // N1 "extensions audit" anon grants, and Q1 role globals (rolinherit, rolcanlogin, rolconnlimit, rolvaliduntil,
+  // target rolbypassrls, cluster-wide and other-database pg_db_role_setting).
   for (const [caseName, mutationSql, expectedToken] of [
     ["force-rls", "ALTER TABLE public.notification_recipients NO FORCE ROW LEVEL SECURITY;", null],
     ["global-default-acl", "ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT SELECT ON TABLES TO openlup_mcp_reader;", null],
@@ -1401,6 +1546,14 @@ REVOKE anon FROM authenticator GRANTED BY postgres;
     ["pg-predefined-endpoint", "GRANT openlup_mcp_reader TO pg_monitor;", "pg_monitor"],
     ["extensions-audit-schema-grant", 'REVOKE USAGE ON SCHEMA "extensions audit" FROM anon;', null],
     ["extensions-audit-table-grant", 'REVOKE SELECT ON TABLE "extensions audit".entries FROM anon;', null],
+    ["role-inherit", "ALTER ROLE authenticator INHERIT;", null],
+    ["role-canlogin", "ALTER ROLE openlup_mcp_reader LOGIN;", null],
+    ["role-connlimit", "ALTER ROLE authenticator CONNECTION LIMIT 10;", null],
+    ["role-validuntil", "ALTER ROLE authenticator VALID UNTIL '2030-01-01 00:00:00+00';", "2030-01-01T00:00:00.000000Z"],
+    ["role-validuntil-neg-inf", "ALTER ROLE authenticator VALID UNTIL '-infinity';", "authenticator|f|t|-1|-infinity"],
+    ["role-bypassrls", "ALTER ROLE service_role BYPASSRLS;", "service_role|t"],
+    ["role-setting-global", "ALTER ROLE authenticator SET statement_timeout = '8s';", null],
+    ["role-setting-other-db", "ALTER ROLE authenticator IN DATABASE template1 SET work_mem = '16MB';", "authenticator|template1|work_mem=16MB"],
   ]) {
     const mutatedSnapshot = dstDb.exec({
       user: "ci_bootstrap",
@@ -1410,9 +1563,9 @@ REVOKE anon FROM authenticator GRANTED BY postgres;
       input: `BEGIN;${NL}${mutationSql}${NL}${blocks[RESTORE_CATALOGUE_SNAPSHOT_BLOCK]}ROLLBACK;${NL}`,
     }).trim();
     if (expectedToken) {
-      assert(mutatedSnapshot.includes(expectedToken), `[restore] catalogue snapshot wrongly filtered ${expectedToken}`);
+      assert(mutatedSnapshot.includes(expectedToken), `[restore] catalogue snapshot missing expected token ${expectedToken} for ${caseName}`);
     }
-    assert(captureError(() => assertEqualSnapshots(sourceCatalogue, mutatedSnapshot, `[restore:${caseName}]`)) !== null, `[restore] expected catalogue snapshot to detect ${caseName} difference`);
+    assert(captureError(() => assertCatalogueParity(sourceCatalogue, mutatedSnapshot, `[restore:${caseName}]`)) !== null, `[restore] expected catalogue parity to detect ${caseName} difference`);
   }
   const mutatedRowCounts = dstDb.exec({
     user: "ci_bootstrap",
@@ -1422,7 +1575,7 @@ REVOKE anon FROM authenticator GRANTED BY postgres;
     input: `BEGIN;${NL}DELETE FROM "extensions audit".entries;${NL}${blocks[RESTORE_ROW_COUNTS_BLOCK]}ROLLBACK;${NL}`,
   }).trim();
   assert(captureError(() => assertEqualSnapshots(sourceRowCounts, mutatedRowCounts, "[restore:extensions-audit-row-count]")) !== null, '[restore:n1] expected row counts to detect "extensions audit" row change');
-  console.log(`[restore] N1 full-user-schema catalogue (including "extensions audit", RLS flags, global default ACLs, typacl, pg_ endpoints) and row-count parity verified (${elapsed()})`);
+  console.log(`[restore] N1/Q1 full-user-schema, role-global, and DB-creation catalogue parity plus row-count parity verified (${elapsed()})`);
 
   dstDb.exec({
     user: "postgres",

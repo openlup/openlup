@@ -478,8 +478,16 @@ installed extension (in any schema, including excluded schemas — remove such
 extensions from the source first or treat the dump as outside this recipe), any
 other `pg_trgm` schema or owner, or dumps taken with any other `pg_dump`
 options or schema selection are outside this recipe and must be reduced or
-handled by the operator. The restore preserves object owners, privileges,
-row-security policies, database settings and database privileges, `auth`, and
+handled by the operator. Because a logical dump carries neither cluster globals
+nor database creation properties, the restore preflight verifies matching
+database creation properties (`encoding`, `datcollate`, `datctype`,
+`datlocprovider`, `datlocale`/`daticulocale`, and `datcollversion`), step 5
+re-applies database privileges, database settings, and managed-role
+`pg_db_role_setting` entries, and step 7 verifies parity across object owners,
+privileges, row-security policies, database creation properties, managed-role
+globals (`rolinherit`, `rolcanlogin`, `rolconnlimit`, `rolvaliduntil`,
+`rolbypassrls` reported and expected `false` on the target, and every
+`pg_db_role_setting` row across any database including `0`), `auth`, and
 `supabase_migrations` without granting `SUPERUSER`, `REPLICATION`, or
 `BYPASSRLS` on the target. Run the restore before the target serves traffic.
 
@@ -796,12 +804,46 @@ non-superuser `postgres` administrator). Every remaining step runs as the
 non-superuser administrator `postgres` (or `supabase_auth_admin` in step 6),
 before the target serves traffic:
 
-1. **Prepare host prerequisites and `pg_trgm`:** On the source, record which
-   schema hosts `pg_trgm` (`SELECT n.nspname FROM pg_extension e JOIN
-   pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm';`) and
-   whether `openlup_channel_purchase_writer` already holds `CREATE` on `public`
-   (`SELECT pg_catalog.has_schema_privilege('openlup_channel_purchase_writer',
-   'public', 'CREATE');`, `f` for the standard managed chain — pass this as
+1. **Preflight database creation properties, host prerequisites, and
+   `pg_trgm`:** First verify that the target database was created with the
+   source's exact database creation properties (`encoding`, `datcollate`,
+   `datctype`, `datlocprovider`, `datlocale`/`daticulocale`, and
+   `datcollversion`). Run `restore-db-creation-properties.sql` (below) against
+   both the source and the target and compare the output **before any restore
+   statement**; if they differ, **refuse** to restore and recreate the target
+   database with the source's properties (`CREATE DATABASE ... TEMPLATE
+   template0 ENCODING ... LOCALE_PROVIDER ... LC_COLLATE ... LC_CTYPE ...
+   LOCALE ...`).
+
+```sh
+psql -X -q -t -A -v ON_ERROR_STOP=1 \
+  -h "$SOURCE_HOST" -U "$SOURCE_SUPERUSER" -d "$SOURCE_DB" \
+  -f restore-db-creation-properties.sql > source-db-creation.txt
+psql -X -q -t -A -v ON_ERROR_STOP=1 \
+  -U postgres -d postgres \
+  -f restore-db-creation-properties.sql > target-db-creation.txt
+diff -u source-db-creation.txt target-db-creation.txt
+```
+
+<!-- openlup-sql: restore-db-creation-properties -->
+```sql
+SELECT
+  pg_catalog.pg_encoding_to_char(d.encoding) AS encoding,
+  d.datcollate,
+  d.datctype,
+  d.datlocprovider,
+  COALESCE(pg_catalog.to_jsonb(d)->>'datlocale', pg_catalog.to_jsonb(d)->>'daticulocale', '') AS datlocale,
+  COALESCE(d.datcollversion, '') AS datcollversion
+FROM pg_catalog.pg_database d
+WHERE d.datname = current_database();
+```
+
+   On the source, record which schema hosts `pg_trgm` (`SELECT n.nspname FROM
+   pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname
+   = 'pg_trgm';`) and whether `openlup_channel_purchase_writer` already holds
+   `CREATE` on `public` (`SELECT
+   pg_catalog.has_schema_privilege('openlup_channel_purchase_writer', 'public',
+   'CREATE');`, `f` for the standard managed chain — pass this as
    `source_had_create` in step 4). `pg_trgm` must end up in the
    **same schema the source uses** (dumped index definitions are
    schema-qualified); never omit `pg_trgm` on the target. This recipe supports
@@ -960,12 +1002,16 @@ restore_with_temp_grants() (
    'CREATE')` matches `source_had_create` (`false` for the standard managed
    chain), and the migration's role-safety check for
    `openlup_channel_purchase_writer` passes as `postgres`.
-5. **Re-apply database settings and database privileges:** `pg_dump -Fc`
-   without `--create` does not emit database-level `ALTER DATABASE ... SET ...`,
-   `ALTER ROLE ... IN DATABASE ... SET ...`, or `GRANT ... ON DATABASE ...`
-   statements. Run `restore-db-properties.sql` (below) against the source
-   database to generate the target statements, then apply them on the target as
-   the non-superuser administrator `postgres`. Any setting the administrator
+5. **Re-apply database privileges, database settings, and per-role settings:**
+   `pg_dump -Fc` without `--create` emits neither database-level
+   `GRANT ... ON DATABASE ...` / `ALTER DATABASE ... SET ...` statements nor
+   cluster-global per-role settings (`ALTER ROLE ... SET ...` and
+   `ALTER ROLE ... IN DATABASE ... SET ...` for any database, including `0`).
+   Run `restore-db-properties.sql` (below) against the source database to reset
+   target database privileges, target database settings, and managed-role
+   settings, then re-apply every source database privilege, database setting,
+   and managed-role `pg_db_role_setting` entry on the target as the
+   non-superuser administrator `postgres`. Any setting the administrator
    may not set (for example a superuser-only parameter) fails loudly under
    `ON_ERROR_STOP=1` (N2).
 
@@ -981,6 +1027,7 @@ psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -f apply-db-properties.sql
 SELECT $$DO $db$
 DECLARE
   v_role oid;
+  v_managed text;
 BEGIN
   EXECUTE format('REVOKE ALL ON DATABASE %I FROM PUBLIC', current_database());
   FOR v_role IN
@@ -991,6 +1038,15 @@ BEGIN
       AND acl.grantee <> 0::oid
   LOOP
     EXECUTE format('REVOKE ALL ON DATABASE %I FROM %I', current_database(), pg_catalog.pg_get_userbyid(v_role));
+  END LOOP;
+  EXECUTE format('ALTER DATABASE %I RESET ALL', current_database());
+  FOREACH v_managed IN ARRAY ARRAY[
+    'postgres', 'anon', 'authenticated', 'service_role',
+    'authenticator', 'supabase_auth_admin', 'openlup_mcp_reader',
+    'openlup_channel_purchase_writer'
+  ] LOOP
+    EXECUTE format('ALTER ROLE %I RESET ALL', v_managed);
+    EXECUTE format('ALTER ROLE %I IN DATABASE %I RESET ALL', v_managed, current_database());
   END LOOP;
 END $db$;$$
 UNION ALL
@@ -1018,32 +1074,71 @@ UNION ALL
 SELECT statement
 FROM (
   SELECT
-    format(
-      'DO %L;',
-      format(
-        'BEGIN EXECUTE %L || pg_catalog.quote_ident(current_database()) || %L; END;',
-        CASE WHEN s.setrole = 0::oid
-          THEN 'ALTER DATABASE '
-          ELSE 'ALTER ROLE ' || pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(s.setrole)) || ' IN DATABASE '
-        END,
+    CASE
+      WHEN s.setdatabase = 0::oid THEN
         format(
-          ' SET %s TO %s',
-          pg_catalog.quote_ident(left(cfg, strpos(cfg, '=') - 1)),
-          CASE WHEN lower(left(cfg, strpos(cfg, '=') - 1)) IN (
-            'local_preload_libraries', 'search_path', 'session_preload_libraries',
-            'shared_preload_libraries', 'temp_tablespaces'
-          )
-            THEN substr(cfg, strpos(cfg, '=') + 1)
+          'ALTER ROLE %I SET %I TO %s;',
+          pg_catalog.pg_get_userbyid(s.setrole),
+          left(cfg, strpos(cfg, '=') - 1),
+          CASE
+            WHEN lower(left(cfg, strpos(cfg, '=') - 1)) IN (
+              'local_preload_libraries', 'search_path', 'session_preload_libraries',
+              'shared_preload_libraries', 'temp_tablespaces'
+            ) AND substr(cfg, strpos(cfg, '=') + 1) <> ''
+              THEN substr(cfg, strpos(cfg, '=') + 1)
             ELSE pg_catalog.quote_literal(substr(cfg, strpos(cfg, '=') + 1))
           END
         )
-      )
-    ) AS statement
+      WHEN d.datname = current_database() THEN
+        format(
+          'DO %L;',
+          format(
+            'BEGIN EXECUTE %L || pg_catalog.quote_ident(current_database()) || %L; END;',
+            CASE WHEN s.setrole = 0::oid
+              THEN 'ALTER DATABASE '
+              ELSE 'ALTER ROLE ' || pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(s.setrole)) || ' IN DATABASE '
+            END,
+            format(
+              ' SET %I TO %s',
+              left(cfg, strpos(cfg, '=') - 1),
+              CASE
+                WHEN lower(left(cfg, strpos(cfg, '=') - 1)) IN (
+                  'local_preload_libraries', 'search_path', 'session_preload_libraries',
+                  'shared_preload_libraries', 'temp_tablespaces'
+                ) AND substr(cfg, strpos(cfg, '=') + 1) <> ''
+                  THEN substr(cfg, strpos(cfg, '=') + 1)
+                ELSE pg_catalog.quote_literal(substr(cfg, strpos(cfg, '=') + 1))
+              END
+            )
+          )
+        )
+      ELSE
+        format(
+          'ALTER ROLE %I IN DATABASE %I SET %I TO %s;',
+          pg_catalog.pg_get_userbyid(s.setrole),
+          COALESCE(d.datname, '<missing-db-oid:' || s.setdatabase::text || '>'),
+          left(cfg, strpos(cfg, '=') - 1),
+          CASE
+            WHEN lower(left(cfg, strpos(cfg, '=') - 1)) IN (
+              'local_preload_libraries', 'search_path', 'session_preload_libraries',
+              'shared_preload_libraries', 'temp_tablespaces'
+            ) AND substr(cfg, strpos(cfg, '=') + 1) <> ''
+              THEN substr(cfg, strpos(cfg, '=') + 1)
+            ELSE pg_catalog.quote_literal(substr(cfg, strpos(cfg, '=') + 1))
+          END
+        )
+    END AS statement
   FROM pg_catalog.pg_db_role_setting s
-  JOIN pg_catalog.pg_database d ON d.oid = s.setdatabase,
-  LATERAL unnest(s.setconfig) AS cfg
+  LEFT JOIN pg_catalog.pg_database d ON d.oid = s.setdatabase
+  LEFT JOIN pg_catalog.pg_roles r ON r.oid = s.setrole
+  CROSS JOIN LATERAL unnest(s.setconfig) AS cfg
   WHERE d.datname = current_database()
-  ORDER BY s.setrole, cfg
+     OR r.rolname IN (
+       'postgres', 'anon', 'authenticated', 'service_role',
+       'authenticator', 'supabase_auth_admin', 'openlup_mcp_reader',
+       'openlup_channel_purchase_writer'
+     )
+  ORDER BY s.setdatabase, s.setrole, cfg
 ) settings;
 ```
 
@@ -1056,9 +1151,15 @@ FROM (
    (passing `-v excluded_schemas=""` so every schema on the target except
    `pg_catalog`, `information_schema`, `pg_toast`, and `pg_temp_*` /
    `pg_toast_temp_*` is covered, with no schema allowlist — including schema
-   owners and schema ACLs, database owner, `datacl`, `pg_db_role_setting`,
-   and `pg_extension` name, schema, owner, and version; row counts include
-   materialized views without refreshing them). Run
+   owners and schema ACLs, database creation properties (`encoding`,
+   `datcollate`, `datctype`, `datlocprovider`, `datlocale`/`daticulocale`, and
+   `datcollversion`), database owner, `datacl`, database `pg_db_role_setting`,
+   managed-role globals (`rolinherit`, `rolcanlogin`, `rolconnlimit`,
+   `rolvaliduntil`, every `pg_db_role_setting` row for each managed role across
+   any database including `0`, and `rolbypassrls` reported in `ROLE_BYPASSRLS`
+   and verified `false` for every managed role on the target rather than equal
+   to the source), and `pg_extension` name, schema, owner, and version; row
+   counts include materialized views without refreshing them). Run
    `restore-catalogue-snapshot.sql` on the target as `postgres` **before**
    step 8/9 (before adding target-only bypass policies). Run
    `restore-row-counts.sql` on the target before step 8 when a `BYPASSRLS`
@@ -1077,7 +1178,10 @@ psql -X -q -t -A -v ON_ERROR_STOP=1 \
   -v excluded_schemas="" \
   -U postgres -d postgres \
   -f restore-catalogue-snapshot.sql > target-catalogue.txt
-diff -u source-catalogue.txt target-catalogue.txt
+awk '/^ROLE_BYPASSRLS$/{exit} {print}' source-catalogue.txt > source-catalogue-eq.txt
+awk '/^ROLE_BYPASSRLS$/{exit} {print}' target-catalogue.txt > target-catalogue-eq.txt
+diff -u source-catalogue-eq.txt target-catalogue-eq.txt
+awk '/^ROLE_BYPASSRLS$/{in_sec=1;next} in_sec{count++; if($0 !~ /\|f$/){print; bad=1}} END{if(count != 8 || bad) exit 1}' target-catalogue.txt
 
 psql -X -q -t -A -v ON_ERROR_STOP=1 \
   -v excluded_schemas="storage realtime _realtime supabase_functions vault pgsodium cron net graphql graphql_public" \
@@ -1218,6 +1322,15 @@ JOIN pg_catalog.pg_roles m ON m.oid = am.member
 JOIN pg_catalog.pg_roles g ON g.oid = am.grantor
 WHERE NOT (left(r.rolname, 3) = 'pg_' AND left(m.rolname, 3) = 'pg_')
 ORDER BY 1, 2, 3;
+SELECT 'DATABASE_CREATION';
+SELECT pg_catalog.pg_encoding_to_char(d.encoding),
+       d.datcollate,
+       d.datctype,
+       d.datlocprovider,
+       COALESCE(pg_catalog.to_jsonb(d)->>'datlocale', pg_catalog.to_jsonb(d)->>'daticulocale', ''),
+       COALESCE(d.datcollversion, '')
+FROM pg_catalog.pg_database d
+WHERE d.datname = current_database();
 SELECT 'DATABASE';
 SELECT pg_get_userbyid(d.datdba),
        (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(COALESCE(d.datacl, acldefault('d', d.datdba))) a)
@@ -1231,10 +1344,54 @@ JOIN pg_catalog.pg_database d ON d.oid = s.setdatabase,
 LATERAL unnest(s.setconfig) AS cfg
 WHERE d.datname = current_database()
 ORDER BY 1, 2;
+SELECT 'ROLES';
+SELECT r.rolname,
+       r.rolinherit,
+       r.rolcanlogin,
+       r.rolconnlimit,
+       CASE
+         WHEN r.rolvaliduntil IS NULL THEN ''
+         WHEN r.rolvaliduntil IN ('infinity'::timestamptz, '-infinity'::timestamptz) THEN r.rolvaliduntil::text
+         ELSE to_char(r.rolvaliduntil AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+       END
+FROM pg_catalog.pg_roles r
+WHERE r.rolname IN (
+  'postgres', 'anon', 'authenticated', 'service_role',
+  'authenticator', 'supabase_auth_admin', 'openlup_mcp_reader',
+  'openlup_channel_purchase_writer'
+)
+ORDER BY 1;
+SELECT 'ROLE_SETTINGS';
+SELECT r.rolname,
+       CASE
+         WHEN s.setdatabase = 0 THEN '<all>'
+         WHEN d.datname = current_database() THEN '<current>'
+         ELSE COALESCE(d.datname, '<oid:' || s.setdatabase::text || '>')
+       END,
+       cfg
+FROM pg_catalog.pg_db_role_setting s
+JOIN pg_catalog.pg_roles r ON r.oid = s.setrole
+LEFT JOIN pg_catalog.pg_database d ON d.oid = s.setdatabase
+CROSS JOIN LATERAL unnest(s.setconfig) AS cfg
+WHERE r.rolname IN (
+  'postgres', 'anon', 'authenticated', 'service_role',
+  'authenticator', 'supabase_auth_admin', 'openlup_mcp_reader',
+  'openlup_channel_purchase_writer'
+)
+ORDER BY 1, 2, 3;
 SELECT 'EXTENSIONS';
 SELECT e.extname, n.nspname, pg_get_userbyid(e.extowner), e.extversion
 FROM pg_catalog.pg_extension e
 JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+ORDER BY 1;
+SELECT 'ROLE_BYPASSRLS';
+SELECT r.rolname, r.rolbypassrls
+FROM pg_catalog.pg_roles r
+WHERE r.rolname IN (
+  'postgres', 'anon', 'authenticated', 'service_role',
+  'authenticator', 'supabase_auth_admin', 'openlup_mcp_reader',
+  'openlup_channel_purchase_writer'
+)
 ORDER BY 1;
 ```
 
