@@ -5,6 +5,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { env as processEnvironment } from "node:process";
 import { fileURLToPath } from "node:url";
 
 import { pullWithRetry, readCiImage } from "./ci-image-pull.mjs";
@@ -76,7 +77,7 @@ export function readManagedMigrationChain(checkout = root) {
   const result = spawnSync(
     binary,
     ["--no-replace-objects", "-C", checkout, "ls-tree", "-r", "-z", "HEAD", "--", "supabase/migrations"],
-    { encoding: "utf8", env: { ...process.env, PATH: gitPath } },
+    { encoding: "utf8", env: { ...processEnvironment, PATH: gitPath } },
   );
   if (result.error || result.status !== 0) throw new Error("cannot read committed supabase/migrations");
   const files = result.stdout
@@ -96,7 +97,7 @@ export function readManagedMigrationChain(checkout = root) {
     const blob = spawnSync(binary, ["--no-replace-objects", "-C", checkout, "cat-file", "blob", oid], {
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
-      env: { ...process.env, PATH: gitPath },
+      env: { ...processEnvironment, PATH: gitPath },
     });
     if (blob.error || blob.status !== 0) throw new Error(`cannot read committed migration ${name}`);
     return { name, sql: blob.stdout };
