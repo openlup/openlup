@@ -8,6 +8,8 @@ import { promises as fs } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { BlobStoragePort } from "@openlup/core/platform-runtime";
 
+import { assertSafeBlobKey } from "./assertSafeBlobKey.js";
+
 export interface FilesystemBlobOptions {
   /** Absolute root directory blobs are written under. */
   root: string;
@@ -19,29 +21,38 @@ export function createFilesystemBlobStorage(options: FilesystemBlobOptions): Blo
   const root = resolve(options.root);
   const baseUrl = options.baseUrl.replace(/\/$/, "");
 
-  const pathFor = (key: string): string => {
-    const target = resolve(root, normalizeKey(key));
+  const resolveUnderRoot = (rawKey: string): string => {
+    const target = resolve(root, normalizeKey(rawKey));
     if (target !== root && !target.startsWith(root + sep)) {
-      throw new Error(`filesystem_blob_key_escapes_root:${key}`);
+      throw new Error(`filesystem_blob_key_escapes_root:${rawKey}`);
     }
+    return target;
+  };
+
+  const pathFor = (key: string): string => {
+    const target = resolveUnderRoot(key);
+    assertSafeBlobKey(key);
     return target;
   };
 
   return {
     urlFor(key: string): string {
-      return `${baseUrl}/${normalizeKey(key)}`;
+      const normalized = normalizeKey(key);
+      assertSafeBlobKey(normalized);
+      return `${baseUrl}/${normalized}`;
     },
 
     async upload(key, data, _opts) {
       const filePath = pathFor(key);
       await fs.mkdir(dirname(filePath), { recursive: true });
       await fs.writeFile(filePath, data);
-      return { url: this.urlFor(key), pathname: normalizeKey(key) };
+      return { url: this.urlFor(key), pathname: key };
     },
 
     async exists(key) {
+      const filePath = pathFor(key);
       try {
-        await fs.access(pathFor(key));
+        await fs.access(filePath);
         return true;
       } catch {
         return false;
@@ -77,7 +88,7 @@ export function createFilesystemBlobStorage(options: FilesystemBlobOptions): Blo
     },
 
     async list(prefix) {
-      const dir = prefix ? pathFor(prefix) : root;
+      const dir = prefix ? resolveUnderRoot(prefix) : root;
       const keys = await walk(dir).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return [];
         throw error;

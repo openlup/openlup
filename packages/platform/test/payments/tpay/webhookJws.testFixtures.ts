@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 /** Synthetic test-only chain; no provider material or persistent key fixture. */
-export function createTpayJwsFixture(rootDays = 1) {
+export function createTpayJwsFixture(rootDays = 1, leafDays = 1) {
   const directory = mkdtempSync(join(tmpdir(), "tpay-jws-test-"));
   const file = (name: string) => join(directory, name);
   const openssl = (...args: string[]) => execFileSync("openssl", args, { stdio: "ignore" });
@@ -14,7 +14,7 @@ export function createTpayJwsFixture(rootDays = 1) {
       "-subj", "/CN=Synthetic Tpay test root", "-keyout", file("root.key"), "-out", file("root.pem"));
     openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-sha256",
       "-subj", "/CN=Synthetic Tpay test signer", "-keyout", file("leaf.key"), "-out", file("leaf.csr"));
-    openssl("x509", "-req", "-sha256", "-days", "1", "-in", file("leaf.csr"),
+    openssl("x509", "-req", "-sha256", "-days", String(leafDays), "-in", file("leaf.csr"),
       "-CA", file("root.pem"), "-CAkey", file("root.key"), "-CAcreateserial", "-out", file("leaf.pem"));
     const rootCertificatePem = readFileSync(file("root.pem"), "utf8");
     const signingCertificatePem = readFileSync(file("leaf.pem"), "utf8");

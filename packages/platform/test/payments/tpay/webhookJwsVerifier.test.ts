@@ -38,6 +38,51 @@ describe("Tpay JWS default crypto", () => {
       rootCertificatePem: fixture.rootCertificatePem, resolveCertificate })).resolves.toBe(false);
     expect(resolveCertificate).not.toHaveBeenCalled();
   });
+
+  it("rejects expired or not-yet-valid signing and root certificates", async () => {
+    const expiredSigningFixture = createTpayJwsFixture(10, 1);
+    const expiredRootFixture = createTpayJwsFixture(1, 10);
+    const shortLeaf = parseX509Certificate(expiredSigningFixture.signingCertificatePem);
+    const shortRoot = parseX509Certificate(expiredRootFixture.rootCertificatePem);
+
+    const nowSpy = vi.spyOn(Date, "now");
+    try {
+      // Signing certificate expired while root certificate is still valid
+      nowSpy.mockReturnValue(shortLeaf.validToDate.getTime() + 1_000);
+      await expect(verifyTpayJwsSignature({
+        rawBody,
+        signatureHeader: expiredSigningFixture.signature(rawBody),
+        rootCertificatePem: expiredSigningFixture.rootCertificatePem,
+        resolveCertificate: async () => expiredSigningFixture.signingCertificatePem,
+      })).resolves.toBe(false);
+
+      // Root certificate expired while signing certificate is still valid
+      nowSpy.mockReturnValue(shortRoot.validToDate.getTime() + 1_000);
+      await expect(verifyTpayJwsSignature({
+        rawBody,
+        signatureHeader: expiredRootFixture.signature(rawBody),
+        rootCertificatePem: expiredRootFixture.rootCertificatePem,
+        resolveCertificate: async () => expiredRootFixture.signingCertificatePem,
+      })).resolves.toBe(false);
+
+      // Not-yet-valid certificates (clock before validFromDate)
+      nowSpy.mockReturnValue(Math.min(shortLeaf.validFromDate.getTime(), shortRoot.validFromDate.getTime()) - 1_000);
+      await expect(verifyTpayJwsSignature({
+        rawBody,
+        signatureHeader: expiredSigningFixture.signature(rawBody),
+        rootCertificatePem: expiredSigningFixture.rootCertificatePem,
+        resolveCertificate: async () => expiredSigningFixture.signingCertificatePem,
+      })).resolves.toBe(false);
+      await expect(verifyTpayJwsSignature({
+        rawBody,
+        signatureHeader: expiredRootFixture.signature(rawBody),
+        rootCertificatePem: expiredRootFixture.rootCertificatePem,
+        resolveCertificate: async () => expiredRootFixture.signingCertificatePem,
+      })).resolves.toBe(false);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });
 
 describe("Tpay JWS verifier", () => {

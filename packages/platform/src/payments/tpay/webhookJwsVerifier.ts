@@ -99,10 +99,21 @@ function parseJwsHeader(encoded: string): { x5u?: string } | null {
   }
 }
 
+function isCertificateValidAt(cert: X509Certificate, nowMs: number): boolean {
+  const validFromMs = cert.validFromDate.getTime();
+  const validToMs = cert.validToDate.getTime();
+  if (!Number.isFinite(validFromMs) || !Number.isFinite(validToMs)) return false;
+  return validFromMs <= nowMs && nowMs <= validToMs;
+}
+
 function verifyCertificateChain(signingCertificatePem: string, rootCertificatePem: string): boolean {
   try {
     const signing = parseX509Certificate(signingCertificatePem);
     const root = parseX509Certificate(rootCertificatePem);
+    const nowMs = Date.now();
+    if (!isCertificateValidAt(signing, nowMs) || !isCertificateValidAt(root, nowMs)) {
+      return false;
+    }
     return signing.verify(root.publicKey);
   } catch {
     return false;

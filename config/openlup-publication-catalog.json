@@ -4386,6 +4386,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/blob/assertSafeBlobKey.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/blob/binding.ts",
       "class": "public-output"
     },
