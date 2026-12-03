@@ -284,8 +284,11 @@ should stay under 15 minutes; above 20, simplify before adding cases.
 - [x] PR-1b landed, split in two: openlup/openlup#1449, 2026-12-03, runs the
   chain on a supplied disposable database. The dump restore moved to PR-1c,
   where parity is a diff of normalized dumps.
-- [ ] PR-1c landed (openlup/openlup#1450): dump restore with dump-diff parity;
-  regrouped after round 7 to structural checks and a frozen scope
+- [x] PR-1c landed: openlup/openlup#1450, 2026-12-03. Restores a managed dump,
+  checking parity as a diff of normalized dumps plus structural catalogue
+  checks. After round 7 the work was regrouped and the scope frozen: an input
+  outside the recipe is refused loudly or listed under "Supported inputs and
+  limits". 9 review rounds.
 - [x] PR-1d landed: openlup/openlup#1451, 2026-12-03 (C1 option 1, owner
   2026-12-03: stay on Cloud SQL and adapt OpenLup). On Cloud SQL, `CREATE ROLE`
   gives the creator no `ADMIN` row, so `GRANTED BY postgres` fails with 42501.
