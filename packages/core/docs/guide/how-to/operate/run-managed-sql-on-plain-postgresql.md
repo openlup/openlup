@@ -475,7 +475,7 @@ Stop before writing to the target if any refusal holds: PG major version on sour
 
 ### Capture, restore, and verify
 
-1. **Freeze and capture source.** Quiesce application writes, run `REFRESH MATERIALIZED VIEW <schema>.<mv>;` on every populated materialized view in the selected schemas, record source `pg_database` properties, and capture the transport archive plus schema and globals baselines with the same pinned PostgreSQL 17 client (a hosted source already carries the `auth-host-grants` privileges, so they come through in the dump):
+1. **Freeze and capture source.** Quiesce application writes, run `REFRESH MATERIALIZED VIEW <schema>.<mv>;` on every populated materialized view in the selected schemas, record source `pg_database` properties, query the source catalogues once (returning exact identifiers and `pg_namespace.oid` as JSON) to plan which listed roles own an object in a schema owned by another role and whether the source schema ACL grants that role `CREATE` directly, and capture the transport archive plus schema and globals baselines with the same pinned PostgreSQL 17 client (a hosted source already carries the `auth-host-grants` privileges, so they come through in the dump):
 
 ```bash
 pg_dump --format=custom --no-publications --no-subscriptions $SELECTION_FLAGS "$SOURCE_URL" > source.dump
@@ -486,12 +486,14 @@ pg_dumpall --globals-only --no-role-passwords -d "$SOURCE_URL" > source.globals.
    Before writing anything to the target, inspect `pg_restore --list source.dump` together with the SQL of every `ACL` and `DEFAULT ACL` entry (`pg_restore -L acl.list -f - source.dump`) across all archive entries including entries the filter drops, and refuse any unlisted owner or ACL grantee. Filter pre-existing `SCHEMA - auth`, `SCHEMA - public`, and host-provided `pg_trgm` into `restore.list`.
 
 2. **Prepare the empty target.** Verify zero catalogue rows with `oid >= 16384`, create the target database from `template0` matching source `ENCODING`, `LOCALE_PROVIDER`, `LC_COLLATE`/`LC_CTYPE` (or `LOCALE`), `ICU_LOCALE`, and `ICU_RULES`, and confirm `postgres` has `rolsuper = f, rolreplication = f, rolbypassrls = f`. Install `pg_trgm` in `public` owned by `postgres` (when in `public`), apply `bootstrap-roles` as `postgres`, create `openlup_channel_purchase_writer` and every role in `ADOPTER_ROLES` with their source attributes and `ALTER ROLE ... SET ...` settings from `source.globals.sql` (omitting `SUPERUSER`, `REPLICATION`, and `BYPASSRLS`), and replay the exact `ALTER DATABASE ... SET`, `ALTER ROLE ... IN DATABASE ... SET`, and `GRANT`/`REVOKE ... ON DATABASE` statements from `source.schema.sql` with only the database name token replaced (never re-quoted by hand).
-3. **Single-pass `pg_restore` with `try`/`finally` envelope.** As `postgres` on `$TARGET_ADMIN_URL`, grant temporary restore memberships:
+3. **Single-pass `pg_restore` with `try`/`finally` envelope.** As `postgres` on `$TARGET_ADMIN_URL`, run these setup steps in order: (a) grant temporary restore memberships (`WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres`) for `openlup_channel_purchase_writer`, every object-owning role in `ADOPTER_ROLES`, and any non-bootstrap schema owner in the source-catalogue plan; (b) for each schema in that plan that needs a temporary `CREATE` grant and is not created by bootstrap (`auth`) or host-provided (`public`), precreate it with its source owner (`CREATE SCHEMA ... AUTHORIZATION <source owner>`, using the envelope's `SET` membership), remove only that schema's `SCHEMA` entry from `restore.list` by its dump ID (the TOC first field, matching `2615 <schema_oid> SCHEMA`), and keep its `ACL` and `COMMENT` entries; (c) grant temporary `CREATE` on each planned schema to each planned role lacking `CREATE` on target (via `SET ROLE <source owner>` when owned by another role):
 
 ```sql
 GRANT openlup_channel_purchase_writer TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres;
 -- Repeat WITH ADMIN FALSE, SET TRUE, INHERIT TRUE for each object-owning role in ADOPTER_ROLES.
--- Grant temporary CREATE on each non-owned schema where a listed role owns an archived object and lacks CREATE on target:
+-- Precreate each planned non-bootstrap/non-host-provided schema needing temporary CREATE, removing only its SCHEMA dump ID from restore.list:
+-- CREATE SCHEMA "<schema>" AUTHORIZATION "<source_owner>";
+-- Then grant temporary CREATE on each planned schema where the role lacks CREATE on target:
 GRANT CREATE ON SCHEMA public TO openlup_channel_purchase_writer;
 ```
 
@@ -505,12 +507,12 @@ set -euo pipefail
 } | psql -v ON_ERROR_STOP=1 -X "$TARGET_ADMIN_URL"
 ```
 
-   In `finally`, unconditionally revoke every temporary membership and every temporary `CREATE` grant that the archive's own schema ACL does not grant (even on failure):
+   In `finally`, unconditionally revoke every temporary `CREATE` grant that the source schema ACL does not grant directly (and all of them on failure), then revoke every temporary membership from `postgres` (even on failure):
 
 ```sql
 REVOKE CREATE ON SCHEMA public FROM openlup_channel_purchase_writer;
 REVOKE openlup_channel_purchase_writer FROM postgres GRANTED BY postgres;
--- Revoke every temporary ADOPTER_ROLES membership and non-archived CREATE grant above.
+-- Revoke every non-source-granted temporary CREATE above, then every temporary ADOPTER_ROLES membership.
 ```
 
 4. **Post-restore setup.** Because the source already carries `auth-host-grants`, `pg_restore` restores those privileges directly without re-running `auth-host-grants`. As `postgres`, install `bypass-policies` if `openlup_admin` was absent on source, populate `openlup_admin.bypass_role` with `service_role` and `postgres`, run `SELECT openlup_admin.apply_bypass_policies(true);`, execute `NOTIFY pgrst, 'reload schema';`, and assert the role-safety block in `supabase/migrations/20261030122000_channel_purchased_source.sql` (lines 18–31) passes. On a target where the administrator can grant `BYPASSRLS`, the operator may grant it to `service_role` and `postgres` instead, and then the bypass-policy allowlist entries are absent.

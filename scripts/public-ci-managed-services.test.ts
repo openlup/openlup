@@ -31,6 +31,7 @@ import {
   buildPsqlArgs,
   buildSelectionFlags,
   buildStreamedRestoreArgs,
+  buildTemporarySchemaCreatePlanSql,
   captureDataDigests,
   diffNormalizedStatements,
   extractAclRoles,
@@ -38,7 +39,6 @@ import {
   extractBootstrapRoles,
   extractDbSettingsAndAclsFromDump,
   extractRoleSafetyBlock,
-  extractSchemaCreateGrants,
   extractSqlBlocks,
   filterRestoreToc,
   formatSuppliedSubprocessFailure,
@@ -48,10 +48,10 @@ import {
   normalizeSchemaDump,
   parseCliArgs,
   parseDatabaseUrl,
-  planTemporarySchemaCreates,
   readGuideSqlBlocks,
   readManagedMigrationChain,
   redactSensitiveText,
+  removeSchemaEntriesByDumpId,
   splitSqlStatements,
 } from "./public-ci-managed-services.mjs";
 
@@ -1494,8 +1494,8 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     expect(() => parseCliArgs(["--guarded-writer-role=custom_writer"])).toThrow("cli_invalid: unknown CLI option");
     expect(() => parseCliArgs(["--unknown"])).toThrow("cli_invalid: unknown CLI option");
     expect(buildManagedRoleSet({ adopterRoles: ["app_owner"] })).toEqual(expect.arrayContaining([DEFAULT_GUARDED_WRITER_ROLE, "app_owner"]));
-    expect(buildSelectionFlags({ schemas: [...BASE_SELECTED_SCHEMAS, "extensions"], includePgTrgm: true })).toEqual([
-      "--schema=public", "--schema=private", "--schema=auth", "--schema=supabase_migrations", "--schema=openlup_admin", "--schema=extensions", "--extension=pg_trgm",
+    expect(buildSelectionFlags({ schemas: [...BASE_SELECTED_SCHEMAS, "extensions", "adopter app"], includePgTrgm: true })).toEqual([
+      "--schema=public", "--schema=private", "--schema=auth", "--schema=supabase_migrations", "--schema=openlup_admin", "--schema=extensions", '--schema="adopter app"', "--extension=pg_trgm",
     ]);
     expect(EMPTY_DATABASE_CATALOGUES).toHaveLength(32);
     expect(EMPTY_DATABASE_CHECK_SQL).toContain("pg_user_mappings WHERE umid >= 16384");
@@ -1631,16 +1631,17 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     })).toThrow(/restore_archive_unlisted_roles: quoted,role, unlisted_def_owner, unlisted_grantee/u);
     expect(extractAclRoles('REVOKE ALL ON FUNCTION public.fn(a text, "FROM" int) FROM PUBLIC;')).toEqual([]);
 
-    const u5Toc = ["1; 1 1 SCHEMA - public pg_database_owner", "2; 2 2 SCHEMA - adopter_app adopter_owner", "3; 3 3 TABLE public adopter_rows adopter_with_create", "4; 4 4 TABLE public adopter_nocreate_rows adopter_no_create", "5; 5 5 TABLE adopter_app widgets adopter_owner", "6; 6 6 MATERIALIZED VIEW adopter_app shared_mv adopter_no_create"].join(NL);
-    const u5Acl = ["GRANT CREATE ON SCHEMA public TO adopter_with_create, PUBLIC;", "REVOKE GRANT OPTION FOR CREATE ON SCHEMA public FROM adopter_with_create;", "GRANT USAGE ON SCHEMA public TO adopter_no_create;", "GRANT ALL ON SCHEMA adopter_app TO adopter_no_create;", "REVOKE CREATE ON SCHEMA adopter_app FROM adopter_no_create;"].join(NL);
-    expect([...extractSchemaCreateGrants(u5Acl)]).toEqual(["public\0adopter_with_create"]);
-    expect(planTemporarySchemaCreates(u5Toc, u5Toc.split(NL).slice(1), u5Acl, ["adopter_owner", "adopter_with_create", "adopter_no_create"])).toEqual([
-      { schema: "public", role: "adopter_with_create", schemaOwner: "pg_database_owner", keepAfterRestore: true },
-      { schema: "public", role: "adopter_no_create", schemaOwner: "pg_database_owner", keepAfterRestore: false },
-      { schema: "adopter_app", role: "adopter_no_create", schemaOwner: "adopter_owner", keepAfterRestore: false },
-    ]);
+    const v1Sql = buildTemporarySchemaCreatePlanSql({ selectedSchemas: ["public", "private", "adopter app", "shared space"], allowedRoles: ["postgres", "adopter_owner"] });
+    for (const frag of ["'adopter app'", "'shared space'", "aclexplode(CASE WHEN cardinality(n.nspacl) > 0 THEN n.nspacl END)", "a.grantor = n.nspowner AND a.privilege_type = 'CREATE'", "json_agg(pairs ORDER BY schema, role)", "pg_catalog.pg_class", "pg_catalog.pg_proc", "pg_catalog.pg_type", "pg_catalog.pg_operator", "pg_catalog.pg_opclass", "pg_catalog.pg_opfamily", "pg_catalog.pg_collation", "pg_catalog.pg_conversion", "pg_catalog.pg_ts_config", "pg_catalog.pg_ts_dict", "pg_catalog.pg_statistic_ext"]) expect(v1Sql).toContain(frag);
+    expect(runnerSource).not.toContain("TOC_ENTRY_RE"); expect(runnerSource).not.toContain("extractSchemaCreateGrants");
+    const v2Toc = ["6; 2615 16387 SCHEMA - adopter app adopter_owner", '3439; 0 0 COMMENT - SCHEMA "adopter app" adopter_owner', "7; 2615 16391 SCHEMA - shared space postgres", '3442; 0 0 COMMENT - SCHEMA "shared space" postgres', '3443; 0 0 ACL - SCHEMA "shared space" postgres', "8; 2615 16395 SCHEMA - private postgres", "3441; 0 0 COMMENT - SCHEMA private postgres", "3445; 0 0 ACL - SCHEMA private postgres", "221; 1259 16392 TABLE shared space adopter_tbl adopter_owner"];
+    const keptV2 = removeSchemaEntriesByDumpId(v2Toc, new Set(["16391", "16395"]));
+    expect(keptV2).toEqual(["6; 2615 16387 SCHEMA - adopter app adopter_owner", '3439; 0 0 COMMENT - SCHEMA "adopter app" adopter_owner', '3442; 0 0 COMMENT - SCHEMA "shared space" postgres', '3443; 0 0 ACL - SCHEMA "shared space" postgres', "3441; 0 0 COMMENT - SCHEMA private postgres", "3445; 0 0 ACL - SCHEMA private postgres", "221; 1259 16392 TABLE shared space adopter_tbl adopter_owner"]);
+    expect(() => removeSchemaEntriesByDumpId(v2Toc, new Set(["99999"]))).toThrow(/restore_toc_missing_schema_entry/u);
 
     const restoreFn = runnerSource.slice(runnerSource.indexOf("function restoreAndVerifyDatabase"), runnerSource.indexOf("async function runRestoreLeg"));
+    expect(restoreFn.indexOf("buildTemporarySchemaCreatePlanSql(")).toBeGreaterThan(0);
+    expect(restoreFn.indexOf("buildTemporarySchemaCreatePlanSql(")).toBeLessThan(restoreFn.indexOf("runPgDump("));
     expect(restoreFn.indexOf("filterRestoreToc(")).toBeGreaterThan(0);
     expect(restoreFn.indexOf("filterRestoreToc(")).toBeLessThan(restoreFn.indexOf("buildCreateDatabaseSql("));
     expect(restoreFn.indexOf("filterRestoreToc(")).toBeLessThan(restoreFn.indexOf("applyManagedRolesFromGlobals("));
@@ -1656,6 +1657,8 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     expect(safety).toContain("channel_purchase_writer_role_unsafe");
     expect(guideMarkdown).toContain("substitutes that role name in place of `openlup_channel_purchase_writer`");
     expect(guideMarkdown).toContain("already carries the `auth-host-grants` privileges");
+    expect(guideMarkdown).toContain("query the source catalogues once (returning exact identifiers and `pg_namespace.oid` as JSON)");
+    expect(guideMarkdown).toContain("remove only that schema's `SCHEMA` entry from `restore.list` by its dump ID");
     expect(guideMarkdown).toContain("pg_restore --exit-on-error --no-publications --no-subscriptions -L restore.list -f - source.dump");
     expect(guideMarkdown).toContain('psql -v ON_ERROR_STOP=1 -X "$TARGET_ADMIN_URL"');
     expect(guideMarkdown).toContain("discard applies only after the first target write");
