@@ -553,22 +553,30 @@ under the [install support policy](https://github.com/openlup/openlup/blob/openl
   Against a fresh empty Cloud SQL database, skip `host-provided`; to verify
   with `node scripts/public-ci-managed-services.mjs --database-url <admin-url>`,
   run it before creating any user object or extension (the runner refuses any
-  user object or existing bootstrap roles before running another statement and
-  installs `pg_trgm` in `public` itself). For manual replay, run
-  `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;` as `postgres`
-  and assert `rolsuper`, `rolreplication`, and `rolbypassrls` are `false`
-  before applying `bootstrap-roles`.
-- **Connector:** Route runtime services (`authenticator`, `supabase_auth_admin`,
-  server runtime) and administrative sessions through the Cloud SQL Auth Proxy
-  or Private IP / Private Service Connect with TLS enforced.
+  user object, any existing managed cluster role, or unexpected administrator
+  attributes before resolving Auth/PostgREST images, installing `pg_trgm`, or
+  creating roles, and installs `pg_trgm` in `public` itself). For manual replay,
+  assert `rolsuper`, `rolreplication`, and `rolbypassrls` are `false` and
+  `rolcreaterole` and `rolcreatedb` are `true`, run
+  `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;` as `postgres`,
+  and then apply `bootstrap-roles`.
+- **Connector:** Use the Cloud SQL Auth Proxy on loopback (recommended for
+  runtime services — `authenticator`, `supabase_auth_admin`, server runtime —
+  and administrative sessions, including local `--database-url` verification
+  with `sslmode=disable`): the proxy handles IAM authentication and encrypts the
+  connection to Cloud SQL. Where a sidecar proxy is not used in runtime
+  deployments, Private IP or Private Service Connect with TLS enforced is an
+  alternative.
 - **XML endpoint:** Use Cloud Storage's S3-compatible XML API endpoint for the
   `@openlup/platform` `s3` blob adapter: set
   `BLOB_S3_ENDPOINT=https://storage.googleapis.com`, `BLOB_S3_BUCKET=<bucket>`,
   and `BLOB_S3_REGION=auto` (or the bucket's region); set
   `BLOB_S3_FORCE_PATH_STYLE=true` when path-style addressing is required.
-- **HMAC keys:** Create a dedicated service-account HMAC key pair scoped to the
-  target bucket and pass it via `BLOB_S3_ACCESS_KEY_ID` and
-  `BLOB_S3_SECRET_ACCESS_KEY` (avoid user-account HMAC keys).
+- **HMAC keys:** Create a dedicated service-account HMAC key pair and pass it
+  via `BLOB_S3_ACCESS_KEY_ID` and `BLOB_S3_SECRET_ACCESS_KEY` (avoid
+  user-account HMAC keys). The HMAC key inherits the service account's IAM
+  grants, so bucket scope comes from a bucket-level IAM binding on the target
+  bucket rather than a project-wide storage role.
 - **`BLOB_S3_CHECKSUMS`:** Set `BLOB_S3_CHECKSUMS=when_required` so direct S3
   client calls use `WHEN_REQUIRED` checksum calculation and validation
   compatible with the Cloud Storage XML API (presigned uploads already force

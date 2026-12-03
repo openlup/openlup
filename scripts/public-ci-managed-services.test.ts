@@ -1,18 +1,25 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  ADMIN_ROLE_ATTRIBUTES_CHECK_SQL,
   ALLOWED_DATABASE_URL_PARAMS,
+  ALLOWED_SSLMODES,
   BOOTSTRAP_MANAGED_ROLES,
   DATABASE_URL_PARAM_TO_PG_ENV,
   EMPTY_DATABASE_CATALOGUES,
   EMPTY_DATABASE_CHECK_SQL,
-  EXISTING_BOOTSTRAP_ROLES_CHECK_SQL,
+  EXISTING_MANAGED_ROLES_CHECK_SQL,
   GUARDED_FIX_CALL_BLOCK,
   GUIDE_PAGE_RELATIVE_PATH,
+  MANAGED_CLUSTER_ROLES,
   SQL_BLOCK_NAMES,
+  assertAuthGrantResponse,
+  assertSuppliedAdminRole,
   buildPostgresUri,
   buildPsqlArgs,
+  extractBootstrapRoles,
   extractSqlBlocks,
   isLoopbackHost,
   main,
@@ -265,6 +272,22 @@ describe("public-ci-managed-services supplied database mode and guide sections",
     expect(adminAttrsBullet).toMatch(/membership in\s+`cloudsqlsuperuser` is a separate fact/u);
     expect(adminAttrsBullet).not.toMatch(/inherits\s+`cloudsqlsuperuser`,\s+which provides/u);
 
+    // SM4: Connector recommends the Cloud SQL Auth Proxy on loopback.
+    const connectorBullet = cloudSqlSection.slice(
+      cloudSqlSection.indexOf("- **Connector:**"),
+      cloudSqlSection.indexOf("- **XML endpoint:**"),
+    );
+    expect(connectorBullet).toMatch(/Cloud SQL Auth Proxy on loopback/u);
+    expect(connectorBullet).toMatch(/recommended/u);
+
+    // SM8: HMAC key inherits the service account's IAM grants, so bucket scope comes from a bucket-level IAM binding.
+    const hmacBullet = cloudSqlSection.slice(
+      cloudSqlSection.indexOf("- **HMAC keys:**"),
+      cloudSqlSection.indexOf("- **`BLOB_S3_CHECKSUMS`:**"),
+    );
+    expect(hmacBullet).toMatch(/HMAC key inherits the service account's IAM\s+grants/u);
+    expect(hmacBullet).toMatch(/bucket scope comes from a bucket-level IAM binding/u);
+
     // S10: Bucket CORS lists GET, HEAD, PUT without OPTIONS and explains Cloud Storage handles preflight.
     const corsBullet = cloudSqlSection.slice(cloudSqlSection.indexOf("- **Bucket CORS:**"));
     expect(corsBullet).toContain("(`GET`, `HEAD`, `PUT`)");
@@ -272,7 +295,7 @@ describe("public-ci-managed-services supplied database mode and guide sections",
     expect(corsBullet).toMatch(/Cloud Storage answers the preflight itself and\s+matches the requested method/u);
   });
 
-  it("parses --database-url strictly and never echoes URLs or passwords in CLI errors (S4)", () => {
+  it("parses --database-url strictly with fixed parse-time diagnostics that never echo caller text (SM6, S4)", () => {
     expect(parseCliArgs([])).toEqual({ databaseUrl: null });
     expect(parseCliArgs(["--database-url", "postgresql://postgres:pw@127.0.0.1:5432/postgres"])).toEqual({
       databaseUrl: "postgresql://postgres:pw@127.0.0.1:5432/postgres",
@@ -280,51 +303,58 @@ describe("public-ci-managed-services supplied database mode and guide sections",
     expect(parseCliArgs(["--database-url=postgresql://postgres:pw@127.0.0.1:5432/postgres"])).toEqual({
       databaseUrl: "postgresql://postgres:pw@127.0.0.1:5432/postgres",
     });
-    expect(() => parseCliArgs(["--database-url"])).toThrow(/missing value for --database-url/u);
-    expect(() => parseCliArgs(["--database-url="])).toThrow(/missing value for --database-url/u);
-    expect(() => parseCliArgs(["--database-url", "a", "--database-url=b"])).toThrow(/duplicate --database-url/u);
-    expect(() => parseCliArgs(["--unknown"])).toThrow(/unknown option --unknown \(argument #1\)/u);
+    expect(() => parseCliArgs(["--database-url"])).toThrow("missing value for --database-url");
+    expect(() => parseCliArgs(["--database-url="])).toThrow("missing value for --database-url");
+    expect(() => parseCliArgs(["--database-url", "a", "--database-url=b"])).toThrow("duplicate --database-url option");
 
+    const canaryOpt = "--canary-secret-opt-99";
     const mistypedSecret = "MistypedS3cret!99";
-    const mistypedUrl = `postgresql://postgres:${mistypedSecret}@db.example.test:5432/postgres`;
-    expect(() => parseCliArgs([`--databse-url=${mistypedUrl}`])).toThrow(/unknown option --databse-url \(argument #1\)/u);
+    const mistypedHost = "secret-db-host.internal.test";
+    const mistypedUser = "secret_caller_user";
+    const mistypedUrl = `postgresql://${mistypedUser}:${mistypedSecret}@${mistypedHost}:5432/postgres`;
+    let unknownOptMsg = "";
     try {
-      parseCliArgs([`--databse-url=${mistypedUrl}`]);
+      parseCliArgs([`${canaryOpt}=${mistypedUrl}`]);
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      expect(msg).not.toContain(mistypedUrl);
-      expect(msg).not.toContain(mistypedSecret);
+      unknownOptMsg = error instanceof Error ? error.message : String(error);
     }
+    expect(unknownOptMsg).toBe("cli_invalid: unknown CLI option");
+    expect(unknownOptMsg).not.toContain(canaryOpt);
+    expect(unknownOptMsg).not.toContain(mistypedUrl);
+    expect(unknownOptMsg).not.toContain(mistypedSecret);
+    expect(unknownOptMsg).not.toContain(mistypedHost);
+    expect(unknownOptMsg).not.toContain(mistypedUser);
 
     const extraSecret = "ExtraPosS3cret!88";
     const extraUrl = `postgresql://postgres:${extraSecret}@db.example.test:5432/other`;
-    expect(() => parseCliArgs(["--database-url", mistypedUrl, extraUrl])).toThrow(/unknown argument #3/u);
+    let extraPosMsg = "";
     try {
       parseCliArgs(["--database-url", mistypedUrl, extraUrl]);
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      expect(msg).not.toContain(extraUrl);
-      expect(msg).not.toContain(extraSecret);
-      expect(msg).not.toContain(mistypedUrl);
-      expect(msg).not.toContain(mistypedSecret);
+      extraPosMsg = error instanceof Error ? error.message : String(error);
     }
+    expect(extraPosMsg).toBe("cli_invalid: unexpected CLI positional argument");
+    expect(extraPosMsg).not.toContain(extraUrl);
+    expect(extraPosMsg).not.toContain(extraSecret);
+    expect(extraPosMsg).not.toContain(mistypedUrl);
+    expect(extraPosMsg).not.toContain(mistypedSecret);
 
-    // Subprocess CLI checks for mistyped option and extra positional argument containing URL+password.
+    // Subprocess CLI checks for mistyped option, extra positional arg, and bad URL query key/value.
     for (const cliArgs of [
-      [`--databse-url=${mistypedUrl}`],
+      [`${canaryOpt}=${mistypedUrl}`],
       ["--database-url", mistypedUrl, extraUrl],
+      ["--database-url", `postgresql://${mistypedUser}:${mistypedSecret}@${mistypedHost}:5432/postgres?canaryKey=canaryVal`],
     ]) {
       const res = spawnSync(process.execPath, ["scripts/public-ci-managed-services.mjs", ...cliArgs], { encoding: "utf8" });
       const combined = `${res.stdout}${NL}${res.stderr}`;
       expect(res.status).not.toBe(0);
-      expect(combined).not.toContain(mistypedUrl);
-      expect(combined).not.toContain(mistypedSecret);
-      expect(combined).not.toContain(extraUrl);
-      expect(combined).not.toContain(extraSecret);
+      for (const leak of [canaryOpt, mistypedUrl, mistypedSecret, mistypedHost, mistypedUser, extraUrl, extraSecret, "canaryKey", "canaryVal"]) {
+        expect(combined, `CLI diagnostic leaked ${leak}`).not.toContain(leak);
+      }
     }
   });
 
-  it("strips brackets from IPv6 hosts for psql, treats ::1 as loopback, and re-brackets for URIs (S5)", () => {
+  it("strips brackets from IPv6 hosts for psql, treats ::1 as loopback, re-brackets for URIs, and passes database via PGDATABASE without -d (SM5, S5)", () => {
     const loopbackV6 = parseDatabaseUrl("postgresql://postgres:s3cr3t@[::1]:5432/postgres?sslmode=disable");
     expect(loopbackV6.host).toBe("::1");
     expect(loopbackV6.isLoopback).toBe(true);
@@ -349,6 +379,20 @@ describe("public-ci-managed-services supplied database mode and guide sections",
     expect(hostFlagIdx).toBeGreaterThan(-1);
     expect(psqlArgs[hostFlagIdx + 1]).toBe("2001:db8::1");
     expect(psqlArgs).toContain("PGSSLMODE=require");
+    expect(psqlArgs).toContain("PGDATABASE=appdb");
+    expect(psqlArgs).not.toContain("-d");
+
+    // SM5: conninfo-like or URI-like database names must stay literal via PGDATABASE, never bare -d.
+    for (const trickyDb of ["dbname=other host=evil.example", "postgresql://evil.example/other", "supplied_eq=literal"]) {
+      const trickyArgs = buildPsqlArgs({
+        container: "c1",
+        host: "127.0.0.1",
+        database: trickyDb,
+        user: "postgres",
+      });
+      expect(trickyArgs).toContain(`PGDATABASE=${trickyDb}`);
+      expect(trickyArgs).not.toContain("-d");
+    }
 
     const psqlArgsFromBracketed = buildPsqlArgs({ container: "c1", host: "[::1]", user: "postgres" });
     expect(psqlArgsFromBracketed[psqlArgsFromBracketed.indexOf("-h") + 1]).toBe("::1");
@@ -365,29 +409,26 @@ describe("public-ci-managed-services supplied database mode and guide sections",
     ).toBe("postgres://authenticator:pw@[2001:db8::1]:5433/appdb?sslmode=require");
   });
 
-  it("forwards every allowed TLS and connection parameter to psql and to Auth/PostgREST URIs (R11B-3)", () => {
-    const sampleValues: Record<string, string> = {
-      sslmode: "verify-full",
-      sslnegotiation: "direct",
-      sslcompression: "0",
-      sslcert: "/etc/ssl/client.crt",
-      sslkey: "/etc/ssl/client.key",
-      sslcertmode: "require",
-      sslrootcert: "/etc/ssl/certs/ca.pem",
-      sslcrl: "/etc/ssl/certs/revoked.crl",
-      sslcrldir: "/etc/ssl/crl.d",
-      sslsni: "1",
-      ssl_min_protocol_version: "TLSv1.3",
-      ssl_max_protocol_version: "TLSv1.3",
-      channel_binding: "require",
-      connect_timeout: "15",
-      application_name: "openlup_managed_services",
-    };
-    expect(Object.keys(sampleValues).sort()).toEqual([...ALLOWED_DATABASE_URL_PARAMS].sort());
-    expect(Object.keys(DATABASE_URL_PARAM_TO_PG_ENV).sort()).toEqual([...ALLOWED_DATABASE_URL_PARAMS].sort());
+  it("restricts URL params to sslmode=disable|require, connect_timeout, and application_name and RFC 3986 percent-encodes URI values for libpq and Go (SM4, SM6)", () => {
+    expect(ALLOWED_DATABASE_URL_PARAMS).toEqual(["sslmode", "connect_timeout", "application_name"]);
+    expect(ALLOWED_SSLMODES).toEqual(["disable", "require"]);
+    expect(DATABASE_URL_PARAM_TO_PG_ENV).toEqual({
+      sslmode: "PGSSLMODE",
+      connect_timeout: "PGCONNECT_TIMEOUT",
+      application_name: "PGAPPNAME",
+    });
 
-    const query = new URLSearchParams(sampleValues).toString();
-    const parsed = parseDatabaseUrl(`postgresql://postgres:s3cr3t@db.example.test:5432/appdb?${query}`);
+    const rawAppName = "openlup ci+v1's &x=y%20z";
+    const parsed = parseDatabaseUrl(
+      `postgresql://postgres:s3cr3t@db.example.test:5432/appdb?sslmode=require&connect_timeout=15&application_name=${encodeURIComponent(rawAppName)}`,
+    );
+    expect(parsed.sslmode).toBe("require");
+    expect(parsed.searchParams.get("connect_timeout")).toBe("15");
+    expect(parsed.searchParams.get("application_name")).toBe(rawAppName);
+
+    // Literal '+' in input query stays '+' (RFC 3986/libpq semantics, not form-urlencoded space).
+    const literalPlus = parseDatabaseUrl("postgresql://postgres:pw@127.0.0.1:5432/appdb?sslmode=disable&application_name=openlup+ci");
+    expect(literalPlus.searchParams.get("application_name")).toBe("openlup+ci");
 
     const psqlArgs = buildPsqlArgs({
       container: "c-supplied",
@@ -406,33 +447,109 @@ describe("public-ci-managed-services supplied database mode and guide sections",
         envPairs.set(entry.slice(0, eq), entry.slice(eq + 1));
       }
     }
-    expect(envPairs.get("PGSSLROOTCERT")).toBe("/etc/ssl/certs/ca.pem");
-    expect(envPairs.get("PGSSLCERT")).toBe("/etc/ssl/client.crt");
-    expect(envPairs.get("PGSSLKEY")).toBe("/etc/ssl/client.key");
-    expect(envPairs.get("PGSSLMODE")).toBe("verify-full");
-    for (const [param, value] of Object.entries(sampleValues)) {
-      const envVar = DATABASE_URL_PARAM_TO_PG_ENV[param as keyof typeof DATABASE_URL_PARAM_TO_PG_ENV];
-      expect(envPairs.get(envVar), `missing ${envVar} for ${param}`).toBe(value);
-    }
+    expect(envPairs.get("PGDATABASE")).toBe("appdb");
+    expect(envPairs.get("PGSSLMODE")).toBe("require");
+    expect(envPairs.get("PGCONNECT_TIMEOUT")).toBe("15");
+    expect(envPairs.get("PGAPPNAME")).toBe(rawAppName);
 
     const uriBase = { host: parsed.host, port: parsed.port, database: parsed.database, searchParams: parsed.searchParams };
-    const authUri = new URL(buildPostgresUri({ ...uriBase, user: "supabase_auth_admin", password: "authpw", extraParams: { search_path: "auth" } }));
-    const pgrstUri = new URL(buildPostgresUri({ ...uriBase, user: "authenticator", password: "restpw" }));
+    const authUriStr = buildPostgresUri({ ...uriBase, user: "supabase_auth_admin", password: "authpw", extraParams: { search_path: "auth" } });
+    const pgrstUriStr = buildPostgresUri({ ...uriBase, user: "authenticator", password: "restpw" });
 
-    expect(authUri.searchParams.get("search_path")).toBe("auth");
-    expect(authUri.searchParams.get("sslrootcert")).toBe("/etc/ssl/certs/ca.pem");
-    expect(pgrstUri.searchParams.get("sslrootcert")).toBe("/etc/ssl/certs/ca.pem");
-    for (const [param, value] of Object.entries(sampleValues)) {
-      expect(authUri.searchParams.get(param), `Auth URI missing ${param}`).toBe(value);
-      expect(pgrstUri.searchParams.get(param), `PostgREST URI missing ${param}`).toBe(value);
+    // SM4: query values are percent-encoded (%20 for space, %2B for '+', never form-urlencoded '+'),
+    // so both libpq (RFC 3986 percent-decoding) and Go net/url.QueryUnescape recover the exact bytes.
+    for (const uriStr of [authUriStr, pgrstUriStr]) {
+      const rawQuery = uriStr.slice(uriStr.indexOf("?") + 1);
+      const rawAppPair = rawQuery.split("&").find((segment) => segment.startsWith("application_name="));
+      expect(rawAppPair).toBeDefined();
+      const rawEncodedApp = rawAppPair!.slice("application_name=".length);
+      expect(rawEncodedApp).not.toContain("+");
+      expect(rawEncodedApp).toContain("%20");
+      expect(rawEncodedApp).toContain("%2B");
+      // Libpq RFC 3986 decode:
+      expect(decodeURIComponent(rawEncodedApp)).toBe(rawAppName);
+      // Go net/url.QueryUnescape decode ('+' -> space, then percent-decode):
+      expect(decodeURIComponent(rawEncodedApp.replaceAll("+", " "))).toBe(rawAppName);
+    }
+    expect(authUriStr).toContain("search_path=auth");
+
+    // Refuse every removed TLS key and forbidden libpq key with a fixed diagnostic that echoes no key/value.
+    const secretPw = "ConflictPw!42";
+    const secretUser = "caller_user_secret";
+    const secretHost = "caller-host.internal.test";
+    for (const forbidden of [
+      "sslrootcert", "sslcert", "sslkey", "sslcrl", "sslcrldir", "sslnegotiation",
+      "sslcompression", "sslcertmode", "sslsni", "ssl_min_protocol_version",
+      "ssl_max_protocol_version", "channel_binding", "dbname", "host", "hostaddr",
+      "port", "user", "password", "service", "options", "sslpassword", "search_path",
+      "passfile", "target_session_attrs", "DBNAME", "canaryQueryKey99",
+    ]) {
+      const secretVal = `SecretVal_${forbidden}_99`;
+      const badUrl = `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/postgres?sslmode=require&${forbidden}=${secretVal}`;
+      let errMsg = "";
+      try {
+        parseDatabaseUrl(badUrl);
+      } catch (error) {
+        errMsg = error instanceof Error ? error.message : String(error);
+      }
+      expect(errMsg, `expected fixed refusal for ${forbidden}`).toBe("database_url_invalid: unsupported URL query parameter");
+      for (const leak of [secretVal, secretPw, secretUser, secretHost, badUrl]) {
+        expect(errMsg).not.toContain(leak);
+      }
     }
 
-    // Fail closed if an unsupported parameter is passed directly to buildPsqlArgs.
+    // Refuse unsupported sslmode values without echoing the value.
+    for (const badSslmode of ["prefer", "allow", "verify-ca", "verify-full", "REQUIRE", "", "canarySslMode"]) {
+      let errMsg = "";
+      try {
+        parseDatabaseUrl(`postgresql://${secretUser}:${secretPw}@${secretHost}:5432/postgres?sslmode=${badSslmode}`);
+      } catch (error) {
+        errMsg = error instanceof Error ? error.message : String(error);
+      }
+      expect(errMsg, `expected refusal for sslmode=${badSslmode}`).toBe("database_url_invalid: unsupported sslmode value");
+      if (badSslmode) expect(errMsg).not.toContain(badSslmode);
+      expect(errMsg).not.toContain(secretPw);
+      expect(errMsg).not.toContain(secretHost);
+    }
+
+    // Refuse invalid connect_timeout, duplicate query keys, fragments, malformed percent-encoding, and bare query keys.
+    expect(() => parseDatabaseUrl("postgresql://postgres:pw@127.0.0.1:5432/db?connect_timeout=canary_bad")).toThrow(
+      "database_url_invalid: invalid connect_timeout value",
+    );
+    expect(() => parseDatabaseUrl("postgresql://postgres:pw@127.0.0.1:5432/db?sslmode=disable&sslmode=require")).toThrow(
+      "database_url_invalid: duplicate URL query parameter",
+    );
+    expect(() => parseDatabaseUrl("postgresql://postgres:pw@127.0.0.1:5432/db?sslmode=disable#canaryFrag")).toThrow(
+      "database_url_invalid: URL fragment is not allowed",
+    );
+    expect(() => parseDatabaseUrl("postgresql://postgres:pw@127.0.0.1:5432/db?application_name=%ZZ")).toThrow(
+      "database_url_invalid: malformed percent-encoding in URL",
+    );
+    expect(() => parseDatabaseUrl("postgresql://postgres:pw@127.0.0.1:5432/db?sslmode")).toThrow(
+      "database_url_invalid: malformed URL query parameter",
+    );
+
+    // Fail closed with fixed diagnostic if an unsupported parameter or sslmode is passed directly to buildPsqlArgs.
     expect(() => buildPsqlArgs({
       container: "c-supplied",
       user: "postgres",
       searchParams: new URLSearchParams({ dbname: "other_db" }),
-    })).toThrow(/database_url_invalid.*dbname/u);
+    })).toThrow("database_url_invalid: unsupported URL query parameter");
+    expect(() => buildPsqlArgs({
+      container: "c-supplied",
+      user: "postgres",
+      sslmode: "verify-full",
+    })).toThrow("database_url_invalid: unsupported sslmode value");
+
+    // Redaction still strips raw and decoded passwords and URLs from runtime error output.
+    const rawUrl = "postgresql://postgres:s3cr%40t!pw@db.example.test:5432/appdb?sslmode=require";
+    const parsedForRedact = parseDatabaseUrl(rawUrl);
+    const leaky = `failed connecting to ${rawUrl} with PGPASSWORD=s3cr@t!pw and raw s3cr%40t!pw`;
+    const redacted = redactSensitiveText(leaky, parsedForRedact.secrets);
+    expect(redacted).not.toContain("s3cr@t!pw");
+    expect(redacted).not.toContain("s3cr%40t!pw");
+    expect(redacted).not.toContain("db.example.test");
+    expect(redacted).toContain("<redacted>");
 
     // Structural check: supplied mode passes parsed.searchParams to createDockerPsqlClient and buildPostgresUri.
     const suppliedFn = runnerSource.slice(
@@ -444,73 +561,7 @@ describe("public-ci-managed-services supplied database mode and guide sections",
     expect(suppliedFn).not.toContain("sslmode: parsed.sslmode");
   });
 
-  it("validates database URLs and redacts URLs and passwords from all output (P4)", () => {
-    const rawUrl = "postgresql://postgres:s3cr%40t!pw@db.example.test:5432/appdb?sslmode=require";
-    const parsed = parseDatabaseUrl(rawUrl);
-    expect(parsed.host).toBe("db.example.test");
-    expect(parsed.port).toBe(5432);
-    expect(parsed.database).toBe("appdb");
-    expect(parsed.user).toBe("postgres");
-    expect(parsed.password).toBe("s3cr@t!pw");
-    expect(parsed.sslmode).toBe("require");
-
-    const leaky = `failed connecting to ${rawUrl} with PGPASSWORD=s3cr@t!pw and raw s3cr%40t!pw`;
-    const redacted = redactSensitiveText(leaky, parsed.secrets);
-    expect(redacted).not.toContain("s3cr@t!pw");
-    expect(redacted).not.toContain("s3cr%40t!pw");
-    expect(redacted).not.toContain("db.example.test");
-    expect(redacted).toContain("<redacted>");
-
-    expect(() => parseDatabaseUrl("http://postgres:pw@localhost:5432/postgres")).toThrow(/database_url_invalid/u);
-    expect(() => parseDatabaseUrl("not a url")).toThrow(/database_url_invalid/u);
-    expect(() => parseDatabaseUrl("postgresql://localhost:5432/postgres")).toThrow(/database_url_invalid/u);
-
-    // P4: refuse conflicting dbname and all other disallowed query parameters without leaking URL, password, or values.
-    const conflictSecret = "ConflictPw!42";
-    const conflictUrl = `postgresql://postgres:${conflictSecret}@127.0.0.1:5432/postgres?dbname=other_db`;
-    let conflictMsg = "";
-    try {
-      parseDatabaseUrl(conflictUrl);
-    } catch (error) {
-      conflictMsg = error instanceof Error ? error.message : String(error);
-    }
-    expect(conflictMsg).toMatch(/database_url_invalid.*dbname/u);
-    expect(conflictMsg).not.toContain(conflictSecret);
-    expect(conflictMsg).not.toContain("other_db");
-    expect(conflictMsg).not.toContain(conflictUrl);
-
-    for (const forbidden of [
-      "dbname", "host", "hostaddr", "port", "user", "password", "service", "options",
-      "sslpassword", "search_path", "passfile", "target_session_attrs", "DBNAME",
-    ]) {
-      const secretVal = `SecretVal_${forbidden}_99`;
-      const badUrl = `postgresql://postgres:${conflictSecret}@127.0.0.1:5432/postgres?sslmode=require&${forbidden}=${secretVal}`;
-      let errMsg = "";
-      try {
-        parseDatabaseUrl(badUrl);
-      } catch (error) {
-        errMsg = error instanceof Error ? error.message : String(error);
-      }
-      expect(errMsg, `expected refusal for query parameter ${forbidden}`).toMatch(/database_url_invalid/u);
-      expect(errMsg).not.toContain(conflictSecret);
-      expect(errMsg).not.toContain(secretVal);
-      expect(errMsg).not.toContain(badUrl);
-    }
-
-    const allowedQuery = ALLOWED_DATABASE_URL_PARAMS.map((param) => `${param}=value`).join("&");
-    const allowedParsed = parseDatabaseUrl(`postgresql://postgres:pw@db.example.test:5432/appdb?${allowedQuery}`);
-    expect(allowedParsed.database).toBe("appdb");
-    expect(allowedParsed.host).toBe("db.example.test");
-    expect(allowedParsed.port).toBe(5432);
-    expect(allowedParsed.user).toBe("postgres");
-    expect(ALLOWED_DATABASE_URL_PARAMS).toEqual(
-      expect.arrayContaining(["sslmode", "sslrootcert", "sslcert", "sslkey", "connect_timeout", "application_name"]),
-    );
-    expect(ALLOWED_DATABASE_URL_PARAMS).not.toContain("sslpassword");
-    expect(ALLOWED_DATABASE_URL_PARAMS).not.toContain("dbname");
-  });
-
-  it("checks all 32 catalogues by FirstNormalObjectId (oid >= 16384) in EMPTY_DATABASE_CHECK_SQL (J1) and checks all six bootstrap roles for supplied-mode isolation (S3)", () => {
+  it("checks all 32 catalogues (J1) and derives existing-role checks from one constant covering bootstrap and migration-created roles including openlup_channel_purchase_writer (SM3)", () => {
     const expectedCatalogues = [
       "pg_class", "pg_proc", "pg_type", "pg_namespace", "pg_collation",
       "pg_operator", "pg_opclass", "pg_opfamily", "pg_amop", "pg_amproc",
@@ -534,20 +585,63 @@ describe("public-ci-managed-services supplied database mode and guide sections",
       }
     }
 
-    expect(BOOTSTRAP_MANAGED_ROLES).toEqual([
-      "anon",
-      "authenticated",
-      "service_role",
-      "authenticator",
-      "supabase_auth_admin",
-      "openlup_mcp_reader",
+    const blocks = readGuideSqlBlocks();
+    expect(extractBootstrapRoles(blocks["bootstrap-roles"])).toEqual(BOOTSTRAP_MANAGED_ROLES);
+    expect(MANAGED_CLUSTER_ROLES).toEqual([
+      ...BOOTSTRAP_MANAGED_ROLES,
+      "openlup_channel_purchase_writer",
     ]);
-    for (const role of BOOTSTRAP_MANAGED_ROLES) {
-      expect(EXISTING_BOOTSTRAP_ROLES_CHECK_SQL).toContain(`'${role}'`);
+
+    // Every CREATE ROLE in supabase/migrations/*.sql must be covered by MANAGED_CLUSTER_ROLES.
+    const migrationRoles = new Set<string>();
+    for (const file of readdirSync("supabase/migrations").filter((name) => name.endsWith(".sql")).sort()) {
+      const sql = readFileSync(join("supabase/migrations", file), "utf8");
+      for (const match of sql.matchAll(/\bCREATE\s+ROLE\s+"?([a-z0-9_]+)"?/giu)) {
+        migrationRoles.add(match[1].toLowerCase());
+      }
+    }
+    expect(migrationRoles.has("openlup_channel_purchase_writer")).toBe(true);
+    for (const role of migrationRoles) {
+      expect(MANAGED_CLUSTER_ROLES, `migration role ${role} missing from MANAGED_CLUSTER_ROLES`).toContain(role);
+    }
+    for (const role of MANAGED_CLUSTER_ROLES) {
+      expect(EXISTING_MANAGED_ROLES_CHECK_SQL).toContain(`'${role}'`);
     }
   });
 
-  it("refuses invalid CLI args and --database-url before resolving or pulling any image (J4)", async () => {
+  it("asserts rolsuper/rolreplication/rolbypassrls false AND rolcreaterole/rolcreatedb true before any database change (SM2)", () => {
+    expect(ADMIN_ROLE_ATTRIBUTES_CHECK_SQL).toContain("rolsuper");
+    expect(ADMIN_ROLE_ATTRIBUTES_CHECK_SQL).toContain("rolreplication");
+    expect(ADMIN_ROLE_ATTRIBUTES_CHECK_SQL).toContain("rolbypassrls");
+    expect(ADMIN_ROLE_ATTRIBUTES_CHECK_SQL).toContain("rolcreaterole");
+    expect(ADMIN_ROLE_ATTRIBUTES_CHECK_SQL).toContain("rolcreatedb");
+
+    expect(() => assertSuppliedAdminRole("postgres|f|f|f|t|t")).not.toThrow();
+    expect(() => assertSuppliedAdminRole("postgres|t|f|f|t|t")).toThrow(/admin_role_invalid.*rolsuper=false/u);
+    expect(() => assertSuppliedAdminRole("postgres|f|t|f|t|t")).toThrow(/admin_role_invalid.*rolreplication=false/u);
+    expect(() => assertSuppliedAdminRole("postgres|f|f|t|t|t")).toThrow(/admin_role_invalid.*rolbypassrls=false/u);
+    expect(() => assertSuppliedAdminRole("postgres|f|f|f|f|t")).toThrow(/admin_role_invalid.*rolcreaterole=true/u);
+    expect(() => assertSuppliedAdminRole("postgres|f|f|f|t|f")).toThrow(/admin_role_invalid.*rolcreatedb=true/u);
+    expect(() => assertSuppliedAdminRole("other_admin|f|f|f|t|t")).toThrow(/admin_role_invalid.*must be postgres/u);
+    expect(() => assertSuppliedAdminRole("postgres|f|f|f")).toThrow(/admin_role_invalid/u);
+  });
+
+  it("restores exact base password-grant access_token and refresh-grant refresh_token assertions (SM7)", () => {
+    const uid = "11111111-2222-3333-4444-555555555555";
+    expect(() => assertAuthGrantResponse({ user: { id: uid }, access_token: "a", refresh_token: "r" }, uid, "password grant")).not.toThrow();
+    expect(() => assertAuthGrantResponse({ user: { id: uid }, refresh_token: "r" }, uid, "password grant")).toThrow(/password grant missing tokens/u);
+    expect(() => assertAuthGrantResponse({ user: { id: uid }, access_token: "a" }, uid, "refresh grant")).toThrow(/refresh grant missing tokens/u);
+    expect(() => assertAuthGrantResponse({ user: { id: "other" }, access_token: "a", refresh_token: "r" }, uid, "refresh grant")).toThrow(/refresh grant user mismatch/u);
+
+    const witnessFn = runnerSource.slice(
+      runnerSource.indexOf("async function runBypassAndServiceWitnesses"),
+      runnerSource.indexOf("async function replayChainAndVerify"),
+    );
+    expect(witnessFn).toContain("assertAuthGrantResponse(passwordGrant, ownerUser.id");
+    expect(witnessFn).toContain("assertAuthGrantResponse(refreshGrant, ownerUser.id");
+  });
+
+  it("refuses invalid CLI args and --database-url before any image, and resolves Auth/PostgREST only after emptiness, cluster-role, and admin-attribute checks pass (SM1)", async () => {
     const resolved: string[] = [];
     const pulled: string[] = [];
     const failDeps = {
@@ -560,23 +654,28 @@ describe("public-ci-managed-services supplied database mode and guide sections",
         throw new Error("unexpected pullWithRetry");
       },
     };
-    await expect(main(["--unknown"], failDeps)).rejects.toThrow(/unknown option --unknown/u);
-    await expect(main(["--database-url", "not-a-url"], failDeps)).rejects.toThrow(/database_url_invalid/u);
+    await expect(main(["--unknown"], failDeps)).rejects.toThrow("cli_invalid: unknown CLI option");
+    await expect(main(["--database-url", "not-a-url"], failDeps)).rejects.toThrow("database_url_invalid: invalid PostgreSQL URL");
     expect(resolved).toEqual([]);
     expect(pulled).toEqual([]);
 
-    // Structural check: supplied mode resolves Auth and PostgREST only after emptiness and cluster-role checks.
+    // Structural check: supplied mode resolves Auth and PostgREST only after emptiness, cluster-role, and admin checks,
+    // and only installs pg_trgm after all three checks pass.
     const suppliedFn = runnerSource.slice(
       runnerSource.indexOf("async function runSuppliedDatabaseMode"),
       runnerSource.indexOf("export async function main"),
     );
     const emptinessIdx = suppliedFn.indexOf("EMPTY_DATABASE_CHECK_SQL");
-    const clusterRolesIdx = suppliedFn.indexOf("EXISTING_BOOTSTRAP_ROLES_CHECK_SQL");
+    const clusterRolesIdx = suppliedFn.indexOf("EXISTING_MANAGED_ROLES_CHECK_SQL");
+    const adminCheckIdx = suppliedFn.indexOf("ADMIN_ROLE_ATTRIBUTES_CHECK_SQL");
     const authResolveIdx = suppliedFn.indexOf('readCiImage("managed-services-auth")');
     const postgrestResolveIdx = suppliedFn.indexOf('readCiImage("managed-services-postgrest")');
+    const createPgTrgmIdx = suppliedFn.indexOf("CREATE EXTENSION IF NOT EXISTS pg_trgm");
     expect(emptinessIdx).toBeGreaterThan(0);
     expect(clusterRolesIdx).toBeGreaterThan(emptinessIdx);
-    expect(authResolveIdx).toBeGreaterThan(clusterRolesIdx);
-    expect(postgrestResolveIdx).toBeGreaterThan(clusterRolesIdx);
+    expect(adminCheckIdx).toBeGreaterThan(clusterRolesIdx);
+    expect(authResolveIdx).toBeGreaterThan(adminCheckIdx);
+    expect(postgrestResolveIdx).toBeGreaterThan(adminCheckIdx);
+    expect(createPgTrgmIdx).toBeGreaterThan(adminCheckIdx);
   });
 });

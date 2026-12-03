@@ -297,11 +297,12 @@ with a lane-only HS256 secret (Auth health pin, confirmed user password and refr
 grants, anonymous public and authenticated owner-only REST reads, and schema
 cache reload). Locally it also accepts `--database-url <url>` to run the replay
 leg against a supplied empty non-superuser database on a fresh disposable instance
-(refusing any user object and any existing bootstrap roles before running another
-statement, forwarding allowed libpq TLS/connection query parameters, and redacting
-the URL and password). It needs Docker, requires no npm install or Supabase CLI,
-removes its disposable containers, volumes, and network on exit, and does not feed
-any required check aggregate.
+(refusing any user object, any existing managed cluster role, or unexpected
+administrator attributes before resolving Auth/PostgREST images or modifying the
+database; accepting only `sslmode=disable|require`, `connect_timeout`, and
+`application_name`; and redacting the URL and password). It needs Docker,
+requires no npm install or Supabase CLI, removes its disposable containers,
+volumes, and network on exit, and does not feed any required check aggregate.
 
 See [Test scope and diagnostics](testing.md#test-scope-and-diagnostics) for selection,
 sharding, discovery and test-author guidance.

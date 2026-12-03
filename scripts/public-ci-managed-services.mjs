@@ -21,25 +21,19 @@ export const GUARDED_FIX_CALL_BLOCK = "guarded-fix-call";
 export const BOOTSTRAP_MANAGED_ROLES = Object.freeze([
   "anon", "authenticated", "service_role", "authenticator", "supabase_auth_admin", "openlup_mcp_reader",
 ]);
+export const MANAGED_CLUSTER_ROLES = Object.freeze([
+  ...BOOTSTRAP_MANAGED_ROLES,
+  "openlup_channel_purchase_writer",
+]);
 export const DATABASE_URL_PARAM_TO_PG_ENV = Object.freeze({
   sslmode: "PGSSLMODE",
-  sslnegotiation: "PGSSLNEGOTIATION",
-  sslcompression: "PGSSLCOMPRESSION",
-  sslcert: "PGSSLCERT",
-  sslkey: "PGSSLKEY",
-  sslcertmode: "PGSSLCERTMODE",
-  sslrootcert: "PGSSLROOTCERT",
-  sslcrl: "PGSSLCRL",
-  sslcrldir: "PGSSLCRLDIR",
-  sslsni: "PGSSLSNI",
-  ssl_min_protocol_version: "PGSSLMINPROTOCOLVERSION",
-  ssl_max_protocol_version: "PGSSLMAXPROTOCOLVERSION",
-  channel_binding: "PGCHANNELBINDING",
   connect_timeout: "PGCONNECT_TIMEOUT",
   application_name: "PGAPPNAME",
 });
 export const ALLOWED_DATABASE_URL_PARAMS = Object.freeze(Object.keys(DATABASE_URL_PARAM_TO_PG_ENV));
+export const ALLOWED_SSLMODES = Object.freeze(["disable", "require"]);
 const ALLOWED_DATABASE_URL_PARAM_SET = new Set(ALLOWED_DATABASE_URL_PARAMS);
+const ALLOWED_SSLMODE_SET = new Set(ALLOWED_SSLMODES);
 
 const ALL_GUIDE_SQL_BLOCKS = Object.freeze([
   ...SQL_BLOCK_NAMES,
@@ -74,9 +68,17 @@ const emptyCatalogueBranch = (name) => {
 
 export const EMPTY_DATABASE_CHECK_SQL = `SELECT catalogue FROM (${NL}  ${EMPTY_DATABASE_CATALOGUES.map(emptyCatalogueBranch).join(`${NL}  UNION ALL${NL}  `)}${NL}) non_empty${NL}ORDER BY catalogue;${NL}`;
 
-export const EXISTING_BOOTSTRAP_ROLES_CHECK_SQL = `SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN (${BOOTSTRAP_MANAGED_ROLES.map((role) => `'${role}'`).join(", ")}) ORDER BY rolname;${NL}`;
+export const EXISTING_MANAGED_ROLES_CHECK_SQL = `SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN (${MANAGED_CLUSTER_ROLES.map((role) => `'${role}'`).join(", ")}) ORDER BY rolname;${NL}`;
+
+export const ADMIN_ROLE_ATTRIBUTES_CHECK_SQL = `SELECT current_user, rolsuper, rolreplication, rolbypassrls, rolcreaterole, rolcreatedb FROM pg_catalog.pg_roles WHERE rolname = current_user;${NL}`;
 
 const PG_TRGM_SCHEMA_SQL = `SELECT n.nspname FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm';${NL}`;
+
+export function extractBootstrapRoles(bootstrapSql) {
+  const match = /FOREACH\s+role_name\s+IN\s+ARRAY\s+ARRAY\[([\s\S]*?)\]\s+LOOP/u.exec(String(bootstrapSql ?? ""));
+  if (!match) throw new Error("cannot extract bootstrap role list from bootstrap-roles SQL block");
+  return [...match[1].matchAll(/'([a-z0-9_]+)'/gu)].map((entry) => entry[1]);
+}
 
 // Extract every `<!-- openlup-sql: <name> -->` fenced SQL block byte-for-byte.
 export function extractSqlBlocks(markdown, requiredNames = SQL_BLOCK_NAMES) {
@@ -173,12 +175,10 @@ export function parseCliArgs(argv) {
       databaseUrl = value;
       continue;
     }
-    const eqIndex = arg.indexOf("=");
-    const optName = eqIndex === -1 ? arg : arg.slice(0, eqIndex);
-    if (/^--?[a-z0-9][a-z0-9-]*$/iu.test(optName)) {
-      throw new Error(`unknown option ${optName} (argument #${i + 1})`);
+    if (arg.startsWith("-")) {
+      throw new Error("cli_invalid: unknown CLI option");
     }
-    throw new Error(`unknown argument #${i + 1}`);
+    throw new Error("cli_invalid: unexpected CLI positional argument");
   }
   return { databaseUrl };
 }
@@ -192,31 +192,78 @@ export function isLoopbackHost(host) {
   return normalized === "127.0.0.1" || normalized === "localhost" || normalized === "::1" || normalized === "0:0:0:0:0:0:0:1";
 }
 
+function validateDatabaseUrlParam(key, value) {
+  if (!ALLOWED_DATABASE_URL_PARAM_SET.has(key)) {
+    throw new Error("database_url_invalid: unsupported URL query parameter");
+  }
+  if (/[\0\r\n]/u.test(value)) {
+    throw new Error("database_url_invalid: invalid URL query parameter value");
+  }
+  if (key === "sslmode" && !ALLOWED_SSLMODE_SET.has(value)) {
+    throw new Error("database_url_invalid: unsupported sslmode value");
+  }
+  if (key === "connect_timeout" && !/^\d+$/u.test(value)) {
+    throw new Error("database_url_invalid: invalid connect_timeout value");
+  }
+}
+
 export function parseDatabaseUrl(rawUrl) {
   let parsed;
   try {
     parsed = new URL(rawUrl);
   } catch {
-    throw new Error("database_url_invalid: --database-url must be a valid postgres:// or postgresql:// URI");
+    throw new Error("database_url_invalid: invalid PostgreSQL URL");
   }
   if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
-    throw new Error("database_url_invalid: --database-url protocol must be postgres: or postgresql:");
+    throw new Error("database_url_invalid: unsupported URL protocol");
+  }
+  if (parsed.hash) {
+    throw new Error("database_url_invalid: URL fragment is not allowed");
   }
   const host = stripIpv6Brackets(parsed.hostname);
-  const database = decodeURIComponent(parsed.pathname.replace(/^\/+/u, ""));
-  const user = decodeURIComponent(parsed.username);
-  const password = decodeURIComponent(parsed.password);
+  let database;
+  let user;
+  let password;
+  try {
+    database = decodeURIComponent(parsed.pathname.replace(/^\/+/u, ""));
+    user = decodeURIComponent(parsed.username);
+    password = decodeURIComponent(parsed.password);
+  } catch {
+    throw new Error("database_url_invalid: malformed percent-encoding in URL");
+  }
   const port = parsed.port ? Number(parsed.port) : 5432;
   if (!host || !database || !user || !Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error("database_url_invalid: --database-url must include user, host, valid port, and database name");
+    throw new Error("database_url_invalid: URL must include user, host, valid port, and database name");
+  }
+  if (/[\0\r\n]/u.test(host) || /[\0\r\n]/u.test(database) || /[\0\r\n]/u.test(user) || /[\0\r\n]/u.test(password)) {
+    throw new Error("database_url_invalid: control characters are not allowed in URL");
   }
   const canonicalParams = new URLSearchParams();
-  for (const [key, value] of parsed.searchParams.entries()) {
-    if (!ALLOWED_DATABASE_URL_PARAM_SET.has(key)) {
-      const safeKey = /^[a-z0-9_-]{1,64}$/iu.test(key) ? key : "<invalid>";
-      throw new Error(`database_url_invalid: unsupported --database-url query parameter ${safeKey}`);
+  const seenKeys = new Set();
+  if (parsed.search.length > 1) {
+    for (const segment of parsed.search.slice(1).split("&")) {
+      const eqIdx = segment.indexOf("=");
+      if (!segment || eqIdx === -1) {
+        throw new Error("database_url_invalid: malformed URL query parameter");
+      }
+      let key;
+      let value;
+      try {
+        key = decodeURIComponent(segment.slice(0, eqIdx));
+        value = decodeURIComponent(segment.slice(eqIdx + 1));
+      } catch {
+        throw new Error("database_url_invalid: malformed percent-encoding in URL");
+      }
+      if (!ALLOWED_DATABASE_URL_PARAM_SET.has(key)) {
+        throw new Error("database_url_invalid: unsupported URL query parameter");
+      }
+      if (seenKeys.has(key)) {
+        throw new Error("database_url_invalid: duplicate URL query parameter");
+      }
+      seenKeys.add(key);
+      validateDatabaseUrlParam(key, value);
+      canonicalParams.set(key, value);
     }
-    canonicalParams.set(key, value);
   }
   const secrets = new Set([rawUrl]);
   if (parsed.password) secrets.add(parsed.password);
@@ -248,35 +295,47 @@ export function redactSensitiveText(text, secrets = []) {
 }
 
 const randomHex = (bytes = 24) => randomBytes(bytes).toString("hex");
+const encodeUriComponentRfc3986 = (value) =>
+  encodeURIComponent(value).replace(/[!'()*]/gu, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
 
 export function buildPostgresUri({ user, password, host, port, database, searchParams, extraParams = {} }) {
   const bareHost = stripIpv6Brackets(host);
   const formattedHost = bareHost.includes(":") ? `[${bareHost}]` : bareHost;
-  const params = new URLSearchParams(searchParams ?? []);
-  for (const [key, value] of Object.entries(extraParams)) params.set(key, value);
-  const query = params.toString();
-  const encodedPassword = password ? `:${encodeURIComponent(password)}` : "";
-  return `postgres://${encodeURIComponent(user)}${encodedPassword}@${formattedHost}:${port}/${encodeURIComponent(database)}${query ? `?${query}` : ""}`;
+  const merged = new Map();
+  if (searchParams) {
+    const entries = searchParams instanceof URLSearchParams || searchParams instanceof Map
+      ? searchParams.entries()
+      : Array.isArray(searchParams)
+        ? searchParams
+        : Object.entries(searchParams);
+    for (const [key, value] of entries) merged.set(key, String(value));
+  }
+  for (const [key, value] of Object.entries(extraParams)) merged.set(key, String(value));
+  const query = [...merged.entries()]
+    .map(([key, value]) => `${encodeUriComponentRfc3986(key)}=${encodeUriComponentRfc3986(value)}`)
+    .join("&");
+  const encodedPassword = password ? `:${encodeUriComponentRfc3986(password)}` : "";
+  return `postgres://${encodeUriComponentRfc3986(user)}${encodedPassword}@${formattedHost}:${port}/${encodeUriComponentRfc3986(database)}${query ? `?${query}` : ""}`;
 }
 
 export function buildPsqlArgs({ container, host = "127.0.0.1", port = 5432, database = "postgres", sslmode = "", searchParams = null, user, password, singleTransaction = false, tuplesOnly = false, quiet = true }) {
   const args = ["exec", "-i"];
   if (password) args.push("-e", `PGPASSWORD=${password}`);
-  const pgEnv = new Map();
-  if (sslmode) pgEnv.set("PGSSLMODE", sslmode);
+  const pgEnv = new Map([["PGDATABASE", database]]);
+  if (sslmode) {
+    validateDatabaseUrlParam("sslmode", sslmode);
+    pgEnv.set("PGSSLMODE", sslmode);
+  }
   if (searchParams) {
-    const entries = searchParams instanceof URLSearchParams
+    const entries = searchParams instanceof URLSearchParams || searchParams instanceof Map
       ? searchParams.entries()
       : Array.isArray(searchParams)
         ? searchParams
         : Object.entries(searchParams);
     for (const [key, value] of entries) {
-      const envVar = DATABASE_URL_PARAM_TO_PG_ENV[key];
-      if (!envVar) {
-        const safeKey = /^[a-z0-9_-]{1,64}$/iu.test(key) ? key : "<invalid>";
-        throw new Error(`database_url_invalid: unsupported psql connection parameter ${safeKey}`);
-      }
-      if (value !== "" && value !== null && value !== undefined) pgEnv.set(envVar, String(value));
+      const strValue = value === null || value === undefined ? "" : String(value);
+      validateDatabaseUrlParam(key, strValue);
+      pgEnv.set(DATABASE_URL_PARAM_TO_PG_ENV[key], strValue);
     }
   }
   for (const [envVar, value] of pgEnv) args.push("-e", `${envVar}=${value}`);
@@ -285,7 +344,7 @@ export function buildPsqlArgs({ container, host = "127.0.0.1", port = 5432, data
   args.push("-v", "ON_ERROR_STOP=1");
   if (tuplesOnly) args.push("-t", "-A");
   if (singleTransaction) args.push("-1");
-  args.push("-h", stripIpv6Brackets(host), "-p", String(port), "-U", user, "-d", database);
+  args.push("-h", stripIpv6Brackets(host), "-p", String(port), "-U", user);
   return args;
 }
 
@@ -460,9 +519,40 @@ VALUES ('svc-witness-1@example.test', 'Svc One'), ('svc-witness-2@example.test',
 }
 
 function applyBootstrapRoles(db, blocks, { adminUser = "postgres", adminPassword, authenticatorPassword, authAdminPassword, verifyIdempotency = false }) {
+  const guideRoles = extractBootstrapRoles(blocks["bootstrap-roles"]);
+  assert(
+    guideRoles.length === BOOTSTRAP_MANAGED_ROLES.length && guideRoles.every((role, i) => role === BOOTSTRAP_MANAGED_ROLES[i]),
+    `bootstrap-roles role list (${guideRoles.join(", ")}) does not match BOOTSTRAP_MANAGED_ROLES (${BOOTSTRAP_MANAGED_ROLES.join(", ")})`,
+  );
   db.exec({ user: adminUser, password: adminPassword, input: blocks["bootstrap-roles"] });
   if (verifyIdempotency) db.exec({ user: adminUser, password: adminPassword, input: blocks["bootstrap-roles"] });
   db.exec({ user: adminUser, password: adminPassword, input: `ALTER ROLE authenticator PASSWORD '${authenticatorPassword}';${NL}ALTER ROLE supabase_auth_admin PASSWORD '${authAdminPassword}';${NL}` });
+}
+
+export function assertSuppliedAdminRole(rawOutput) {
+  const fields = String(rawOutput ?? "").trim().split("|");
+  if (fields.length !== 6) {
+    throw new Error("admin_role_invalid: unexpected administrator role attribute query result");
+  }
+  const [currentUser, rolsuper, rolreplication, rolbypassrls, rolcreaterole, rolcreatedb] = fields;
+  if (rolsuper !== "f" || rolreplication !== "f" || rolbypassrls !== "f") {
+    throw new Error("admin_role_invalid: connecting role must have rolsuper=false, rolreplication=false, and rolbypassrls=false");
+  }
+  if (rolcreaterole !== "t" || rolcreatedb !== "t") {
+    throw new Error("admin_role_invalid: connecting role must have rolcreaterole=true and rolcreatedb=true");
+  }
+  if (currentUser !== "postgres") {
+    throw new Error("admin_role_invalid: connecting role must be postgres");
+  }
+}
+
+export function assertAuthGrantResponse(grant, expectedUserId, grantLabel, secrets = []) {
+  assert(grant?.user?.id === expectedUserId, `${grantLabel} user mismatch`, secrets);
+  assert(
+    typeof grant?.access_token === "string" && typeof grant?.refresh_token === "string",
+    `${grantLabel} missing tokens`,
+    secrets,
+  );
 }
 
 function evalAdminEmailPolicy(db, { adminUser, adminPassword, recipientId }) {
@@ -689,9 +779,9 @@ ROLLBACK;
   assert(typeof ownerUser.id === "string" && typeof otherUser.id === "string", `[${label}] Auth user creation missing IDs`, secrets);
 
   const passwordGrant = await readJsonOk(await postJson(`${authBaseUrl}/token?grant_type=password`, { email: "witness-owner@example.test", password: userPassword }), `[${label}] password grant`);
-  assert(passwordGrant.user?.id === ownerUser.id && typeof passwordGrant.refresh_token === "string", `[${label}] password grant invalid`, secrets);
+  assertAuthGrantResponse(passwordGrant, ownerUser.id, `[${label}] password grant`, secrets);
   const refreshGrant = await readJsonOk(await postJson(`${authBaseUrl}/token?grant_type=refresh_token`, { refresh_token: passwordGrant.refresh_token }), `[${label}] refresh grant`);
-  assert(refreshGrant.user?.id === ownerUser.id && typeof refreshGrant.access_token === "string", `[${label}] refresh grant invalid`, secrets);
+  assertAuthGrantResponse(refreshGrant, ownerUser.id, `[${label}] refresh grant`, secrets);
 
   db.exec({
     user: adminUser, password: adminPassword,
@@ -796,17 +886,19 @@ async function runReplayLeg(ctx) {
   verifyPostgresAdminFlags(db, bootstrapPassword, "replay");
   console.log(`[replay] host-provided applied; bootstrap refusals and postgres flags f|f|f|t|t|t verified (${elapsed()})`);
 
-  // J1/H5/J4 witnesses (before bootstrap-roles exists in cluster): supplied mode refuses as its first
-  // statement databases whose only object is a collation or a function, or pg_trgm outside public,
-  // without resolving or pulling Auth/PostgREST images.
+  // J1/SM1/SM2/SM3/SM5 witnesses (before bootstrap-roles exists in cluster): supplied mode refuses
+  // non-empty databases, existing managed cluster roles (including openlup_channel_purchase_writer),
+  // and unexpected administrator attributes before resolving/pulling Auth or PostgREST or changing state.
   const pgLoopbackPort = publishedPort(pgContainer, 5432);
-  const suppliedUrlFor = (database) => `postgresql://postgres:${encodeURIComponent(adminPassword)}@127.0.0.1:${pgLoopbackPort}/${database}?sslmode=disable`;
+  const suppliedUrlFor = (database, user = "postgres", password = adminPassword) =>
+    `postgresql://${encodeUriComponentRfc3986(user)}:${encodeUriComponentRfc3986(password)}@127.0.0.1:${pgLoopbackPort}/${encodeUriComponentRfc3986(database)}?sslmode=disable`;
+  const quoteIdent = (name) => `"${name.replaceAll('"', '""')}"`;
   const withRefusalDb = (name, fn, dropAfter = false) => {
-    db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `CREATE DATABASE ${name} OWNER postgres;${NL}` });
+    db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `CREATE DATABASE ${quoteIdent(name)} OWNER postgres;${NL}` });
     try {
       fn(createDockerPsqlClient({ container: pgContainer, database: name }));
     } finally {
-      if (dropAfter) db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `DROP DATABASE IF EXISTS ${name};${NL}` });
+      if (dropAfter) db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `DROP DATABASE IF EXISTS ${quoteIdent(name)};${NL}` });
     }
   };
   const assertNoServiceImagesOnRefusal = async (url, expectedFragments, label) => {
@@ -834,24 +926,73 @@ async function runReplayLeg(ctx) {
     tempDb.exec({ user: "postgres", password: adminPassword, input: `CREATE COLLATION public.witness_coll FROM "C";${NL}` });
     assert(tempDb.exec({ user: "postgres", password: adminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim() === "pg_collation", "[replay:collation-only] expected pg_collation as sole catalogue");
     assertSuppliedRefusal(suppliedUrlFor("supplied_collation_only"), adminPassword, ["database_not_empty", "pg_collation"], "replay:collation-only");
-    assert(db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: EXISTING_BOOTSTRAP_ROLES_CHECK_SQL }).trim() === "", "[replay:collation-only] supplied mode created bootstrap roles after refusal");
+    assert(db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: EXISTING_MANAGED_ROLES_CHECK_SQL }).trim() === "", "[replay:collation-only] supplied mode created roles after refusal");
   }, false);
-  await assertNoServiceImagesOnRefusal(suppliedUrlFor("supplied_collation_only"), ["database_not_empty", "pg_collation"], "replay:j4-emptiness");
+  await assertNoServiceImagesOnRefusal(suppliedUrlFor("supplied_collation_only"), ["database_not_empty", "pg_collation"], "replay:sm1-emptiness");
   db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `DROP DATABASE IF EXISTS supplied_collation_only;${NL}` });
 
   withRefusalDb("supplied_func_only", (tempDb) => {
     tempDb.exec({ user: "postgres", password: adminPassword, input: `CREATE FUNCTION public.witness_fn() RETURNS integer LANGUAGE sql AS 'SELECT 1';${NL}` });
     assert(tempDb.exec({ user: "postgres", password: adminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim() === "pg_proc", "[replay:func-only] expected pg_proc as sole catalogue");
     assertSuppliedRefusal(suppliedUrlFor("supplied_func_only"), adminPassword, ["database_not_empty", "pg_proc"], "replay:func-only");
-    assert(db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: EXISTING_BOOTSTRAP_ROLES_CHECK_SQL }).trim() === "", "[replay:func-only] supplied mode created bootstrap roles after refusal");
+    assert(db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: EXISTING_MANAGED_ROLES_CHECK_SQL }).trim() === "", "[replay:func-only] supplied mode created roles after refusal");
   }, true);
 
   withRefusalDb("supplied_wrong_pg_trgm", (tempDb) => {
     tempDb.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `CREATE SCHEMA ext_other; CREATE EXTENSION pg_trgm WITH SCHEMA ext_other;${NL}` });
     assertSuppliedRefusal(suppliedUrlFor("supplied_wrong_pg_trgm"), adminPassword, ["database_not_empty", "pg_extension", "pg_namespace"], "replay:pg_trgm");
-    assert(db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: EXISTING_BOOTSTRAP_ROLES_CHECK_SQL }).trim() === "", "[replay:pg_trgm] supplied mode created bootstrap roles after refusal");
+    assert(db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: EXISTING_MANAGED_ROLES_CHECK_SQL }).trim() === "", "[replay:pg_trgm] supplied mode created roles after refusal");
   }, true);
-  console.log(`[replay] --database-url J1 (collation/function/pg_trgm) and J4 (no Auth/PostgREST pull) refusals witnessed (${elapsed()})`);
+
+  // SM5 live witness: a database literally named "supplied_eq=literal" (containing '=') must be passed
+  // via PGDATABASE so psql connects literally instead of parsing it as a conninfo string.
+  withRefusalDb("supplied_eq=literal", (tempDb) => {
+    tempDb.exec({ user: "postgres", password: adminPassword, input: `CREATE COLLATION public.witness_eq_coll FROM "C";${NL}` });
+    assertSuppliedRefusal(suppliedUrlFor("supplied_eq=literal"), adminPassword, ["database_not_empty", "pg_collation"], "replay:sm5-db-literal");
+  }, true);
+
+  // SM3 + SM1 live witness: pre-existing openlup_channel_purchase_writer alone refuses before Auth/PostgREST resolution.
+  db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `CREATE DATABASE supplied_writer_role_only OWNER postgres; CREATE ROLE openlup_channel_purchase_writer NOLOGIN;${NL}` });
+  try {
+    await assertNoServiceImagesOnRefusal(
+      suppliedUrlFor("supplied_writer_role_only"),
+      ["cluster_roles_exist", "openlup_channel_purchase_writer"],
+      "replay:sm3-writer-role",
+    );
+  } finally {
+    db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `DROP DATABASE IF EXISTS supplied_writer_role_only; DROP ROLE IF EXISTS openlup_channel_purchase_writer;${NL}` });
+  }
+
+  // SM2 + SM1 live witnesses: administrator-attribute check refuses before pg_trgm, role creation, or Auth/PostgREST resolution.
+  db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `CREATE DATABASE supplied_admin_check OWNER postgres;${NL}` });
+  try {
+    const adminCheckDb = createDockerPsqlClient({ container: pgContainer, database: "supplied_admin_check" });
+    await assertNoServiceImagesOnRefusal(
+      suppliedUrlFor("supplied_admin_check", "ci_bootstrap", bootstrapPassword),
+      ["admin_role_invalid", "rolsuper=false"],
+      "replay:sm2-superuser",
+    );
+    const badAttrCases = [
+      { alter: "NOCREATEROLE", expected: "rolcreaterole=true", label: "replay:sm2-nocreaterole" },
+      { alter: "NOCREATEDB", expected: "rolcreatedb=true", label: "replay:sm2-nocreatedb" },
+      { alter: "BYPASSRLS", expected: "rolbypassrls=false", label: "replay:sm2-bypassrls" },
+      { alter: "REPLICATION", expected: "rolreplication=false", label: "replay:sm2-replication" },
+    ];
+    for (const { alter, expected, label } of badAttrCases) {
+      db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `ALTER ROLE postgres ${alter};${NL}` });
+      try {
+        await assertNoServiceImagesOnRefusal(suppliedUrlFor("supplied_admin_check"), ["admin_role_invalid", expected], label);
+        assert(adminCheckDb.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim() === "", `[${label}] modified database before admin refusal`);
+        assert(db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: EXISTING_MANAGED_ROLES_CHECK_SQL }).trim() === "", `[${label}] created roles before admin refusal`);
+      } finally {
+        db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `ALTER ROLE postgres NOSUPERUSER INHERIT CREATEROLE CREATEDB LOGIN NOREPLICATION NOBYPASSRLS;${NL}` });
+      }
+    }
+    verifyPostgresAdminFlags(db, bootstrapPassword, "replay:sm2-restored");
+  } finally {
+    db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `DROP DATABASE IF EXISTS supplied_admin_check;${NL}` });
+  }
+  console.log(`[replay] --database-url J1/SM1/SM2/SM3/SM5 refusals witnessed (${elapsed()})`);
 
   await replayChainAndVerify(ctx, {
     label: "replay",
@@ -870,7 +1011,20 @@ async function runReplayLeg(ctx) {
     networkArgs: ["--network", network],
   });
 
-  // J1/H5/J4 witnesses: non-empty DB, foreign-table DB, and empty DB in cluster with existing bootstrap roles.
+  // SM3 drift witness: every non-system role created by bootstrap + Auth + migrations matches MANAGED_CLUSTER_ROLES.
+  const createdRoles = db.exec({
+    user: "ci_bootstrap",
+    password: bootstrapPassword,
+    tuplesOnly: true,
+    input: `SELECT rolname FROM pg_catalog.pg_roles WHERE rolname NOT LIKE 'pg_%' AND rolname NOT IN ('ci_bootstrap', 'postgres') ORDER BY rolname;${NL}`,
+  }).trim().split(NL).filter(Boolean);
+  const expectedRoles = [...MANAGED_CLUSTER_ROLES].sort();
+  assert(
+    createdRoles.length === expectedRoles.length && createdRoles.every((role, i) => role === expectedRoles[i]),
+    `[replay:sm3] created cluster roles (${createdRoles.join(", ")}) != MANAGED_CLUSTER_ROLES (${expectedRoles.join(", ")})`,
+  );
+
+  // J1/SM1/SM3 witnesses: non-empty DB, foreign-table DB, and empty DB in cluster with existing managed roles.
   assertSuppliedRefusal(suppliedUrlFor("postgres"), adminPassword, ["database_not_empty"], "replay:non-empty");
   withRefusalDb("supplied_foreign_only", (tempDb) => {
     tempDb.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `CREATE EXTENSION postgres_fdw; CREATE SERVER witness_fdw_srv FOREIGN DATA WRAPPER postgres_fdw; CREATE FOREIGN TABLE public.witness_ft (id integer) SERVER witness_fdw_srv;${NL}` });
@@ -880,9 +1034,9 @@ async function runReplayLeg(ctx) {
   });
   withRefusalDb("supplied_empty_cluster_roles", (tempDb) => {
     assert(tempDb.exec({ user: "postgres", password: adminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim() === "", "[replay:cluster-roles] expected empty DB");
-    assertSuppliedRefusal(suppliedUrlFor("supplied_empty_cluster_roles"), adminPassword, ["cluster_roles_exist", "the mode needs a fresh, disposable instance"], "replay:cluster-roles");
+    assertSuppliedRefusal(suppliedUrlFor("supplied_empty_cluster_roles"), adminPassword, ["cluster_roles_exist", "openlup_channel_purchase_writer", "the mode needs a fresh, disposable instance"], "replay:cluster-roles");
   });
-  await assertNoServiceImagesOnRefusal(suppliedUrlFor("supplied_empty_cluster_roles"), ["cluster_roles_exist"], "replay:j4-cluster-roles");
+  await assertNoServiceImagesOnRefusal(suppliedUrlFor("supplied_empty_cluster_roles"), ["cluster_roles_exist", "openlup_channel_purchase_writer"], "replay:sm1-cluster-roles");
   console.log(`[replay] --database-url emptiness, foreign-table, and cluster-roles refusals witnessed (${elapsed()})`);
 }
 
@@ -918,19 +1072,17 @@ async function runSuppliedDatabaseMode(ctx, parsed, deps) {
     secrets,
   });
 
-  // J1/H5/J4: BEFORE ANY OTHER STATEMENT (and before resolving/pulling Auth or PostgREST) — refuse non-empty DB or existing bootstrap roles.
+  // SM1/SM2/SM3/J1: BEFORE resolving/pulling Auth or PostgREST and BEFORE installing pg_trgm or creating any role:
+  // 1) refuse non-empty DB, 2) refuse existing managed cluster roles, 3) verify administrator role attributes.
   const existingCatalogues = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim().split(NL).filter(Boolean);
   assert(existingCatalogues.length === 0, `database_not_empty: refused --database-url because database already contains user objects in catalogues (${existingCatalogues.join(", ")}); the mode needs a fresh, disposable instance`, secrets);
-  const existingRoles = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: EXISTING_BOOTSTRAP_ROLES_CHECK_SQL }).trim().split(NL).filter(Boolean);
-  assert(existingRoles.length === 0, `cluster_roles_exist: refused --database-url because bootstrap roles already exist in this cluster (${existingRoles.join(", ")}); the mode needs a fresh, disposable instance`, secrets);
-  console.log(`[supplied] Emptiness and fresh-cluster role checks passed before any other statement (${elapsed()})`);
+  const existingRoles = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: EXISTING_MANAGED_ROLES_CHECK_SQL }).trim().split(NL).filter(Boolean);
+  assert(existingRoles.length === 0, `cluster_roles_exist: refused --database-url because managed roles already exist in this cluster (${existingRoles.join(", ")}); the mode needs a fresh, disposable instance`, secrets);
+  const adminRoleCheck = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: ADMIN_ROLE_ATTRIBUTES_CHECK_SQL }).trim();
+  assertSuppliedAdminRole(adminRoleCheck);
+  console.log(`[supplied] Emptiness, fresh-cluster role, and administrator-attribute checks passed before any change (${elapsed()})`);
 
-  const adminRoleCheck = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: `SELECT current_user, rolsuper, rolreplication, rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user;${NL}` }).trim();
-  const [currentUser, rolsuper, rolreplication, rolbypassrls] = adminRoleCheck.split("|");
-  assert(rolsuper === "f" && rolreplication === "f" && rolbypassrls === "f", `[supplied] administrator ${currentUser} holds forbidden privilege (${adminRoleCheck})`, secrets);
-  assert(currentUser === "postgres", `[supplied] administrator role must be postgres (got ${currentUser})`, secrets);
-
-  // J4: Resolve and pull Auth + PostgREST only after emptiness and cluster-role checks pass.
+  // SM1: Resolve and pull Auth + PostgREST only after emptiness, cluster-role, and administrator checks pass.
   const [authPin, postgrestPin] = [deps.readCiImage("managed-services-auth"), deps.readCiImage("managed-services-postgrest")];
   const [authImage, postgrestImage] = await Promise.all([deps.pullWithRetry(authPin), deps.pullWithRetry(postgrestPin)]);
   const fullCtx = {
@@ -946,7 +1098,7 @@ async function runSuppliedDatabaseMode(ctx, parsed, deps) {
   db.exec({ user: parsed.user, password: parsed.password, input: `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;${NL}` });
   const installedPgTrgmSchema = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: PG_TRGM_SCHEMA_SQL }).trim();
   assert(installedPgTrgmSchema === "public", `pg_trgm_wrong_schema: expected pg_trgm extnamespace public after creation, got ${installedPgTrgmSchema || "<missing>"}`, secrets);
-  console.log(`[supplied] pg_trgm verified in public; postgres flags f|f|f verified (${elapsed()})`);
+  console.log(`[supplied] pg_trgm verified in public; postgres flags f|f|f|t|t verified (${elapsed()})`);
 
   const uriBase = { host: containerDbHost, port: parsed.port, database: parsed.database, searchParams: parsed.searchParams };
   await replayChainAndVerify(fullCtx, {
