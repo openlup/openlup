@@ -504,3 +504,125 @@ REVOKE openlup_channel_purchase_writer FROM postgres GRANTED BY postgres;
 
 4. **Post-restore setup.** Run `auth-host-grants` as `supabase_auth_admin`. As `postgres`, install `bypass-policies` if `openlup_admin` was absent on source, populate `openlup_admin.bypass_role` with `service_role` and `postgres`, run `SELECT openlup_admin.apply_bypass_policies(true);`, execute `NOTIFY pgrst, 'reload schema';`, and assert the role-safety block in `supabase/migrations/20261030122000_channel_purchased_source.sql` (lines 18–31) passes. On a target where the administrator can grant `BYPASSRLS`, the operator may grant it to `service_role` and `postgres` instead, and then the bypass-policy allowlist entries are absent.
 5. **Verify dump-diff parity and discard on failure.** Capture target `pg_dump --schema-only --create --format=plain --no-publications --no-subscriptions $SELECTION_FLAGS` and `pg_dumpall --globals-only --no-role-passwords` with the same pinned PG 17 client. After normalizing both schema dumps (stripping banners and `\restrict`/`\unrestrict`, substituting `__DB__` only in database statements, and sorting only ACL, `CREATE POLICY`, and `ALTER DEFAULT PRIVILEGES` blocks), source and target must be byte-identical outside the closed allowlist (expected `openlup_bypass_<role>` policies, `openlup_admin` DDL when absent on source, and `auth-host-grants` delta when source used superuser ownership; zero exemptions on `ON DATABASE` ACLs or `CREATE DATABASE`). Filtered managed+adopter globals must match outside `- BYPASSRLS`/`+ NOBYPASSRLS` on `postgres`/`service_role`, `- REPLICATION`/`+ NOREPLICATION` on `postgres`, and any PG 17 bootstrap `GRANTED BY` delta on `GUARDED_WRITER_ROLE` (zero exemptions on `ALTER ROLE ... SET ...`). Compare `pg_database` properties directly (including `datcollversion`), and compare relation inventory plus pinned-GUC (`search_path = ''`, `timezone = 'UTC'`, `extra_float_digits = 0`, `bytea_output = 'hex'`, `datestyle = 'ISO, MDY'`, `intervalstyle = 'postgres'`) `row_count` and order-independent `content_hash` across every populated table and materialized view (`relkind IN ('r', 'm')`, excluding `openlup_admin.bypass_role`), hashing target as restricted `postgres`. For very large adopter tables approaching ~33M rows (near PostgreSQL's 1 GB `text` cap on `string_agg`), use chunked/streaming per-key-range hashing instead. **Discard rule:** any failure in steps 2–5 or any diff outside the closed allowlist is fatal — drop and discard the target database rather than repairing it in place.
+
+## Parity checklist
+
+Before routing production traffic to standalone PostgreSQL, PostgREST, and
+Supabase Auth, verify parity across the gateway, services, and operational
+controls that a hosted project previously bundled:
+
+- **`apikey` enforcement:** Enforce any expected `apikey` header at the reverse
+  proxy or API gateway; standalone PostgREST and Auth do not require a gateway
+  API key on their own.
+- **CORS:** Configure allowed origins, methods, headers, credentials, and
+  preflight responses at the gateway (and Auth/PostgREST where exposed) to
+  match storefront and admin origins.
+- **PostgREST `max_rows`:** Set `PGRST_DB_MAX_ROWS` explicitly so unpaginated
+  queries match your hosted cap instead of returning unbounded result sets.
+- **Search path:** Align `PGRST_DB_EXTRA_SEARCH_PATH` and role `search_path`
+  settings (`postgres` with `public, extensions`, `supabase_auth_admin` with
+  `auth`).
+- **Pool:** Size `PGRST_DB_POOL`, `PGRST_DB_POOL_ACQUISITION_TIMEOUT`, and
+  Auth's database connection pool (`GOTRUE_DB_MAX_POOL_SIZE`) for your
+  workload.
+- **Schemas:** Restrict `PGRST_DB_SCHEMAS` to `public` (never expose
+  `openlup_admin`, `private`, `auth`, or `supabase_migrations`).
+- **Path prefixes:** Route `/rest/v1/*` to PostgREST and `/auth/v1/*` to
+  Supabase Auth at the reverse proxy if clients expect standard prefixed paths.
+- **Auth external URL:** Set `API_EXTERNAL_URL` to the public base URL used in
+  verification links, OAuth callbacks, and redirects.
+- **Rate limits including OTP:** Configure Auth rate limits for signup,
+  verification, token refresh, email, SMS, and OTP flows alongside edge rate
+  limits.
+- **Redirects:** Configure `GOTRUE_URI_ALLOW_LIST` with every allowed
+  post-auth redirect target.
+- **Site URL:** Set `GOTRUE_SITE_URL` to the canonical application origin.
+- **Send-email hook:** Configure `GOTRUE_HOOK_SEND_EMAIL_ENABLED`,
+  `GOTRUE_HOOK_SEND_EMAIL_URI`, and `GOTRUE_HOOK_SEND_EMAIL_SECRETS` if auth
+  emails route through your application hook.
+- **SMTP:** Configure SMTP host, port, credentials, and sender identity if Auth
+  delivers mail directly or falls back from the send-email hook.
+- **Issuer:** Align `GOTRUE_JWT_ISSUER` (the `iss` claim) with PostgREST and
+  server-side token verification.
+- **Signing keys:** Share the JWT signing secret or asymmetric JWKS key set
+  across Auth, PostgREST, and server runtime, with a documented rotation path.
+- **Token rotation:** Enable refresh token rotation and set the refresh token
+  reuse interval in Auth.
+- **MFA secrets:** Configure Auth MFA factor settings and encryption keys when
+  multi-factor authentication is enabled.
+- **Session storage key:** Confirm client session storage keys when changing
+  the auth base URL so browser sessions migrate or re-authenticate cleanly.
+- **Schema reload:** Keep `PGRST_DB_CHANNEL=pgrst` active and issue
+  `NOTIFY pgrst, 'reload schema';` after every schema or policy migration.
+- **Connection budget:** Partition PostgreSQL `max_connections` across
+  PostgREST, Auth, server runtime, background jobs, migrations, and emergency
+  admin headroom.
+- **Backups:** Enable automated provider snapshots / point-in-time recovery and
+  regularly test restores; back up with the provider's backups, because a
+  complete logical dump needs a role that bypasses row security, which the
+  target administrator is not.
+- **Logs:** Collect structured logs from PostgreSQL, PostgREST, Auth, and the
+  reverse proxy with retention controls and secret/PII redaction.
+- **Alerts:** Alert on connection exhaustion, backup failures, Auth/PostgREST
+  health or 5xx spikes, and `openlup_admin.apply_bypass_policies(false)`
+  failures.
+- **Dashboard workflows:** Replace hosted dashboard tasks (user lookup, SQL
+  inspection, role/secret rotation, log inspection) with audited CLI runbooks.
+- **CI tied to a project reference:** Replace CI jobs that depend on a hosted
+  project reference (linked migrations, type generation, remote deploys) with
+  direct PostgreSQL workflows and `--database-url` verification against
+  disposable empty databases.
+
+## First target: Cloud SQL and Cloud Storage
+
+This section records operational configuration notes for operators who choose
+Google Cloud SQL for PostgreSQL and Google Cloud Storage as a first
+plain-PostgreSQL deployment target. It is **not** a support claim and does not
+make Cloud SQL or Cloud Storage an officially supported installation profile
+under the [install support policy](https://github.com/openlup/openlup/blob/openlup-core-v1.5.1/.github/INSTALL_SUPPORT_POLICY.md).
+
+- **Edition:** Cloud SQL Enterprise or Enterprise Plus (standard PostgreSQL
+  wire protocol; neither edition grants `SUPERUSER`).
+- **Major version:** PostgreSQL 17, matching the managed chain verified by
+  `scripts/public-ci-managed-services.mjs`.
+- **Administrator attributes:** Cloud SQL's `postgres` user has the `LOGIN`,
+  `CREATEROLE`, and `CREATEDB` role attributes directly — without `SUPERUSER`,
+  `REPLICATION`, or `BYPASSRLS` (`f, f, f`). Its membership in
+  `cloudsqlsuperuser` is a separate fact (role attributes such as `LOGIN`,
+  `CREATEROLE`, and `CREATEDB` are not inherited through role membership).
+  Against a fresh empty Cloud SQL database, skip `host-provided`; to verify
+  with `node scripts/public-ci-managed-services.mjs --database-url <admin-url>`,
+  run it before creating any user object or extension (the runner refuses any
+  user object, any existing managed cluster role, or unexpected administrator
+  attributes before resolving Auth/PostgREST images, installing `pg_trgm`, or
+  creating roles, and installs `pg_trgm` in `public` itself). For manual replay,
+  assert `rolsuper`, `rolreplication`, and `rolbypassrls` are `false` and
+  `rolcreaterole` and `rolcreatedb` are `true`, run
+  `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;` as `postgres`,
+  and then apply `bootstrap-roles`.
+- **Connector:** Use the Cloud SQL Auth Proxy on loopback (recommended for
+  runtime services — `authenticator`, `supabase_auth_admin`, server runtime —
+  and administrative sessions, including local `--database-url` verification
+  with `sslmode=disable`): the proxy handles IAM authentication and encrypts the
+  connection to Cloud SQL. Where a sidecar proxy is not used in runtime
+  deployments, Private IP or Private Service Connect with TLS enforced is an
+  alternative.
+- **XML endpoint:** Use Cloud Storage's S3-compatible XML API endpoint for the
+  `@openlup/platform` `s3` blob adapter: set
+  `BLOB_S3_ENDPOINT=https://storage.googleapis.com`, `BLOB_S3_BUCKET=<bucket>`,
+  and `BLOB_S3_REGION=auto` (or the bucket's region); set
+  `BLOB_S3_FORCE_PATH_STYLE=true` when path-style addressing is required.
+- **HMAC keys:** Create a dedicated service-account HMAC key pair and pass it
+  via `BLOB_S3_ACCESS_KEY_ID` and `BLOB_S3_SECRET_ACCESS_KEY` (avoid
+  user-account HMAC keys). The HMAC key inherits the service account's IAM
+  grants, so bucket scope comes from a bucket-level IAM binding on the target
+  bucket rather than a project-wide storage role.
+- **`BLOB_S3_CHECKSUMS`:** Set `BLOB_S3_CHECKSUMS=when_required` so direct S3
+  client calls use `WHEN_REQUIRED` checksum calculation and validation
+  compatible with the Cloud Storage XML API (presigned uploads already force
+  `WHEN_REQUIRED`).
+- **Bucket CORS:** Configure a CORS policy on the Cloud Storage bucket for your
+  storefront and admin origins allowing the methods (`GET`, `HEAD`, `PUT`) and
+  headers (such as `Content-Type`) required by signed reads and signed browser
+  uploads. Do not list `OPTIONS`; Cloud Storage answers the preflight itself and
+  matches the requested method.
