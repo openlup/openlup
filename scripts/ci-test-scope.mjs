@@ -40,6 +40,7 @@ export const NON_BAILOUT_SCRIPTS = [
   'scripts/public-claims.mjs',
   'scripts/dco-signoff-check.ts',
   'scripts/affected-tests.mjs',
+  'scripts/affected-tests/',
   'scripts/verification-plan.mjs',
   'scripts/verify-local.mjs',
   'scripts/test-hosted.mjs',

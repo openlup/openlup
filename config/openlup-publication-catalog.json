@@ -7854,6 +7854,22 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/migrations/qualified-install/adminProfile.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/migrations/qualified-install/checkoutOwner.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/migrations/qualified-install/shared.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/migrations/qualified-install/v2Profile.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/migrations/qualifiedInstall.ts",
       "class": "public-output"
     },
@@ -9087,6 +9103,22 @@
     },
     {
       "path": "packages/platform/src/storefront/pendingResume.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/purchase-continuation/controller.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/purchase-continuation/state.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/purchase-continuation/transitions.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/purchase-continuation/types.ts",
       "class": "public-output"
     },
     {
@@ -12983,6 +13015,26 @@
     },
     {
       "path": "scripts/affected-tests.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/affected-tests/graph.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/affected-tests/matcher.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/affected-tests/resolver.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/affected-tests/runner.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/affected-tests/shared.mjs",
       "class": "public-output"
     },
     {
