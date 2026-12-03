@@ -224,10 +224,10 @@ function isSupabaseNotFoundError(error: {
     return true;
   }
 
-  // A provider code other than NoSuchKey decides on its own; the message is consulted only without
-  // one or with the legacy "not_found" envelope.
+  // A non-empty error.code or error.error other than NoSuchKey or the generic "not_found" decides
+  // on its own; otherwise the "Object not found" message prefix decides.
   const providerCode = typeof error.code === "string" ? error.code.trim() : "";
-  if (providerCode.length > 0) {
+  if (providerCode.length > 0 && providerCode !== "not_found") {
     return false;
   }
   const legacyError = typeof error.error === "string" ? error.error.trim() : "";

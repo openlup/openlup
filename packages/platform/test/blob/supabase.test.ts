@@ -204,7 +204,7 @@ describe("supabase blob storage", () => {
       }),
     ).toBeNull();
 
-    // Case 2: HTTP 404 without a conflicting provider code (or with legacy error "not_found")
+    // Case 2: HTTP 404 without a conflicting provider code (or with generic "not_found" in code/error)
     // whose message starts with "Object not found" -> null
     expect(await readWithError({ status: 404, message: "Object not found" })).toBeNull();
     expect(await readWithError({ statusCode: "404", message: "Object not found" })).toBeNull();
@@ -216,6 +216,21 @@ describe("supabase blob storage", () => {
         status: 400,
         statusCode: "404",
         error: "not_found",
+        message: "Object not found",
+      }),
+    ).toBeNull();
+    expect(
+      await readWithError({
+        status: 404,
+        code: "not_found",
+        message: "Object not found",
+      }),
+    ).toBeNull();
+    expect(
+      await readWithError({
+        status: 400,
+        statusCode: "404",
+        code: "not_found",
         message: "Object not found",
       }),
     ).toBeNull();
@@ -265,6 +280,7 @@ describe("supabase blob storage", () => {
       { label: "400/404 error not_found Bucket not found", error: { status: 400, statusCode: "404", error: "not_found", message: "Bucket not found" } },
       { label: "404 code not_found Bucket not found", error: { status: 404, code: "not_found", message: "Bucket not found" } },
       { label: "400/404 code not_found Bucket not found", error: { status: 400, statusCode: "404", code: "not_found", message: "Bucket not found" } },
+      { label: "code not_found Bucket not found", error: { code: "not_found", message: "Bucket not found" } },
       // Case 4: 404 "Bucket media does not exist" -> throw
       { label: "404 Bucket media does not exist", error: { status: 404, message: "Bucket media does not exist" } },
       // Case 5: 403 (and 401) any message -> throw
