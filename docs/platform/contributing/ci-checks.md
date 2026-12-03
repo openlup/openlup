@@ -295,15 +295,15 @@ restrictive-policy, and two-hop inheriting-role refusals), and exercises pinned
 Supabase Auth (`managed-services-auth`) and PostgREST (`managed-services-postgrest`)
 with a lane-only HS256 secret (Auth health pin, confirmed user password and refresh
 grants, anonymous public and authenticated owner-only REST reads, and schema
-cache reload). It also executes the managed-dump restore leg with single-pass
-`pg_restore`, dump-diff parity (schema, globals, `pg_database`, and table/view
-data digests against a closed allowlist), adopter-role coverage, and
-planted-fault and refusal witnesses. Locally it also accepts `--database-url <url>`
-to run the replay leg against a supplied empty non-superuser database on a fresh
-disposable instance (refusing any user object, any existing managed cluster role,
-or unexpected administrator attributes before resolving Auth/PostgREST images or
-modifying the database; accepting only `sslmode=disable|require`, `connect_timeout`,
-and `application_name`; and redacting the URL and password). It needs Docker,
+cache reload), plus the managed-dump restore leg (single-pass `pg_restore`,
+dump-diff parity on schema, globals, `pg_database`, and data digests against a
+closed allowlist, adopter-role coverage, and planted-fault/refusal witnesses).
+Locally it also accepts `--database-url <url>` to run the replay
+leg against a supplied empty non-superuser database on a fresh disposable instance
+(refusing any user object, any existing managed cluster role, or unexpected
+administrator attributes before resolving Auth/PostgREST images or modifying the
+database; accepting only `sslmode=disable|require`, `connect_timeout`, and
+`application_name`; and redacting the URL and password). It needs Docker,
 requires no npm install or Supabase CLI, removes its disposable containers,
 volumes, and network on exit, and does not feed any required check aggregate.
 
