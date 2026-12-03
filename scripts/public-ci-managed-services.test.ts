@@ -1020,4 +1020,361 @@ describe("public-ci-managed-services supplied database mode and guide sections",
     expect(cleanupOutput).toContain("supplied database: subprocess failed during network cleanup (exit 1)");
     assertNoLeaks(cleanupOutput);
   });
+
+  it("keeps fixed supplied-mode diagnostics intact when password is a single character or matches a step name, while still redacting non-fixed errors (SM11)", async () => {
+    const baseDeps = {
+      readCiImage: (name: string) => ({ name, tag: "v1.0.0", digest: "sha256:test" }),
+      pullWithRetry: async (pin: { name: string }) => `mirror/${pin.name}:v1.0.0`,
+      readManagedMigrationChain: () => [{ name: "0001_init.sql", sql: "SELECT 1;" }],
+    };
+
+    const makeSubprocessStub = (onExec: (args: string[], options: { input?: string }) => { status: number | null; stdout?: string; stderr?: string; signal?: string | null; error?: Error }) =>
+      (_command: string, args: string[], options: { input?: string } = {}) => {
+        if (args[0] === "network" && args[1] === "create") return { status: 0, stdout: "net-id\n", stderr: "" };
+        if (args[0] === "run" && args.includes("sleep")) return { status: 0, stdout: "cid\n", stderr: "" };
+        if (args[0] === "inspect") return { status: 0, stdout: "[]\n", stderr: "" };
+        if (args[0] === "rm" || (args[0] === "network" && args[1] === "rm")) return { status: 0, stdout: "", stderr: "" };
+        return onExec(args, options);
+      };
+
+    // One-character password "2" must not corrupt "(exit 2)" in fixed diagnostics.
+    await expect(
+      main(["--database-url", "postgresql://postgres:2@db.internal.test:5432/appdb?sslmode=require"], {
+        ...baseDeps,
+        runSubprocess: makeSubprocessStub(() => ({ status: 2, stdout: "", stderr: "FATAL: password auth failed" })),
+      }),
+    ).rejects.toThrow("supplied database: connection failed during emptiness check (exit 2)");
+
+    // Password equal to a step name ("emptiness check") must not corrupt the fixed diagnostic.
+    await expect(
+      main(["--database-url", "postgresql://postgres:emptiness%20check@db.internal.test:5432/appdb?sslmode=require"], {
+        ...baseDeps,
+        runSubprocess: makeSubprocessStub(() => ({ status: 2, stdout: "", stderr: "FATAL: password auth failed" })),
+      }),
+    ).rejects.toThrow("supplied database: connection failed during emptiness check (exit 2)");
+
+    // One-character password "1" and step-name password "container cleanup" must not corrupt cleanup diagnostics.
+    for (const encodedPassword of ["1", "container%20cleanup"]) {
+      const loggedErrors: string[] = [];
+      const origConsoleError = console.error;
+      const origExitCode = process.exitCode;
+      console.error = (...parts: unknown[]) => {
+        loggedErrors.push(parts.map(String).join(" "));
+      };
+      try {
+        await expect(
+          main(["--database-url", `postgresql://postgres:${encodedPassword}@db.internal.test:5432/appdb?sslmode=require`], {
+            ...baseDeps,
+            runSubprocess: (_command: string, args: string[]) => {
+              if (args[0] === "network" && args[1] === "create") return { status: 0, stdout: "net\n", stderr: "" };
+              if (args[0] === "run" && args.includes("sleep")) return { status: 0, stdout: "cid\n", stderr: "" };
+              if (args[0] === "inspect") return { status: 0, stdout: "[]\n", stderr: "" };
+              if (args[0] === "exec") return { status: 2, stdout: "", stderr: "STDERR_CANARY" };
+              if (args[0] === "rm") return { status: 1, stdout: "", stderr: "STDERR_CANARY" };
+              if (args[0] === "network" && args[1] === "rm") return { status: 1, stdout: "", stderr: "STDERR_CANARY" };
+              return { status: 0, stdout: "", stderr: "" };
+            },
+          }),
+        ).rejects.toThrow("supplied database: connection failed during emptiness check (exit 2)");
+      } finally {
+        console.error = origConsoleError;
+        process.exitCode = origExitCode;
+      }
+      const cleanupOutput = loggedErrors.join(NL);
+      expect(cleanupOutput).toContain("supplied database: subprocess failed during container cleanup (exit 1)");
+      expect(cleanupOutput).toContain("supplied database: subprocess failed during network cleanup (exit 1)");
+      expect(cleanupOutput).not.toContain("<redacted>");
+      expect(cleanupOutput).not.toContain("STDERR_CANARY");
+    }
+
+    // Constant refusal diagnostics (emptiness, cluster roles, admin role) stay intact when password matches a constant token.
+    await expect(
+      main(["--database-url", "postgresql://postgres:pg_collation@db.internal.test:5432/appdb?sslmode=require"], {
+        ...baseDeps,
+        runSubprocess: makeSubprocessStub((_args, options) => {
+          if (options.input === EMPTY_DATABASE_CHECK_SQL) return { status: 0, stdout: "pg_collation\n", stderr: "" };
+          return { status: 0, stdout: "", stderr: "" };
+        }),
+      }),
+    ).rejects.toThrow("database_not_empty: refused --database-url because database already contains user objects in catalogues (pg_collation); the mode needs a fresh, disposable instance");
+
+    await expect(
+      main(["--database-url", "postgresql://postgres:postgres@db.internal.test:5432/appdb?sslmode=require"], {
+        ...baseDeps,
+        runSubprocess: makeSubprocessStub((_args, options) => {
+          if (options.input === EMPTY_DATABASE_CHECK_SQL || options.input === EXISTING_MANAGED_ROLES_CHECK_SQL) {
+            return { status: 0, stdout: "", stderr: "" };
+          }
+          if (options.input === ADMIN_ROLE_ATTRIBUTES_CHECK_SQL) {
+            return { status: 0, stdout: "other_admin|f|f|f|t|t\n", stderr: "" };
+          }
+          return { status: 0, stdout: "", stderr: "" };
+        }),
+      }),
+    ).rejects.toThrow("admin_role_invalid: connecting role must be postgres");
+
+    // Non-fixed runtime errors still redact secrets.
+    const secretPw = "Sm11NonFixedSecret";
+    let nonFixedErr = "";
+    try {
+      await main(["--database-url", `postgresql://postgres:${secretPw}@db.internal.test:5432/appdb?sslmode=require`], {
+        ...baseDeps,
+        runSubprocess: makeSubprocessStub((_args, options) => {
+          if (options.input === EMPTY_DATABASE_CHECK_SQL || options.input === EXISTING_MANAGED_ROLES_CHECK_SQL) {
+            return { status: 0, stdout: "", stderr: "" };
+          }
+          if (options.input === ADMIN_ROLE_ATTRIBUTES_CHECK_SQL) {
+            return { status: 0, stdout: "postgres|f|f|f|t|t\n", stderr: "" };
+          }
+          if (options.input?.includes("pg_extension")) {
+            return { status: 0, stdout: `bad_schema_${secretPw}\n`, stderr: "" };
+          }
+          return { status: 0, stdout: "", stderr: "" };
+        }),
+      });
+    } catch (error) {
+      nonFixedErr = error instanceof Error ? error.message : String(error);
+    }
+    expect(nonFixedErr).toContain("pg_trgm_wrong_schema:");
+    expect(nonFixedErr).toContain("<redacted>");
+    expect(nonFixedErr).not.toContain(secretPw);
+  });
+
+  it("carries the last pull attempt exit status or signal when pullWithRetry exhausts all pull attempts (SM11)", async () => {
+    const testPin = (name: string) => ({
+      name,
+      repository: `openlup/${name}`,
+      tag: "17.6",
+      digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      sources: [`ghcr.io/openlup/${name}`, `docker.io/library/${name}`],
+    });
+
+    const makeExhaustedIo = (pullErrors: Array<Error & { code?: number | null; signal?: string | null; killed?: boolean }>) => {
+      let pullIndex = 0;
+      let tick = 0;
+      return {
+        exec: async (args: string[]) => {
+          if (args[0] === "image" && args[1] === "inspect") {
+            throw Object.assign(new Error("Error: No such image"), { code: 1, stderr: "No such image" });
+          }
+          if (args[0] === "pull") {
+            const next = pullErrors[Math.min(pullIndex, pullErrors.length - 1)];
+            pullIndex += 1;
+            throw next;
+          }
+          return "";
+        },
+        sleep: async () => {},
+        now: () => {
+          tick += 10;
+          return tick;
+        },
+      };
+    };
+
+    // Exhausted pull with exit 1 across all sources/attempts reports exit 1 even when password is "1" or the step name.
+    for (const encodedPassword of ["1", "postgres%20client%20image%20pull"]) {
+      let errMsg = "";
+      try {
+        await main(["--database-url", `postgresql://postgres:${encodedPassword}@db.internal.test:5432/appdb?sslmode=require`], {
+          readCiImage: testPin,
+          imageIo: makeExhaustedIo([
+            Object.assign(new Error("503 Service Unavailable PULL_CANARY"), { code: 1, stderr: "503 Service Unavailable PULL_CANARY" }),
+          ]),
+        });
+      } catch (error) {
+        errMsg = error instanceof Error ? error.message : String(error);
+      }
+      expect(errMsg).toBe("supplied database: subprocess failed during postgres client image pull (exit 1)");
+      expect(errMsg).not.toContain("PULL_CANARY");
+    }
+
+    // Multiple pull attempts with different exit statuses report the last attempt's exit status.
+    await expect(
+      main(["--database-url", "postgresql://postgres:125@db.internal.test:5432/appdb?sslmode=require"], {
+        readCiImage: testPin,
+        imageIo: makeExhaustedIo([
+          Object.assign(new Error("503 Service Unavailable"), { code: 1 }),
+          Object.assign(new Error("503 Service Unavailable"), { code: 1 }),
+          Object.assign(new Error("503 Service Unavailable"), { code: 1 }),
+          Object.assign(new Error("503 Service Unavailable"), { code: 1 }),
+          Object.assign(new Error("503 Service Unavailable"), { code: 1 }),
+          Object.assign(new Error("503 Service Unavailable"), { code: 125 }),
+        ]),
+      }),
+    ).rejects.toThrow("supplied database: subprocess failed during postgres client image pull (exit 125)");
+
+    // Last pull attempt terminated by timeout signal reports that signal.
+    await expect(
+      main(["--database-url", "postgresql://postgres:SIGTERM@db.internal.test:5432/appdb?sslmode=require"], {
+        readCiImage: testPin,
+        imageIo: makeExhaustedIo([
+          Object.assign(new Error("503 Service Unavailable"), { code: 1 }),
+          Object.assign(new Error("Command timed out"), { code: null, signal: "SIGTERM", killed: true }),
+        ]),
+      }),
+    ).rejects.toThrow("supplied database: subprocess failed during postgres client image pull (signal SIGTERM)");
+
+    // Auth image pull exhaustion after preflight checks also reports exit 1.
+    await expect(
+      main(["--database-url", "postgresql://postgres:auth%20image%20pull@db.internal.test:5432/appdb?sslmode=require"], {
+        readCiImage: testPin,
+        imageIo: {
+          exec: async (args: string[]) => {
+            if (args[0] === "image" && args[1] === "inspect") {
+              if (args[2]?.includes("install-proof-postgres")) {
+                return JSON.stringify([`ghcr.io/openlup/install-proof-postgres@${testPin("install-proof-postgres").digest}`]);
+              }
+              throw Object.assign(new Error("Error: No such image"), { code: 1, stderr: "No such image" });
+            }
+            if (args[0] === "pull") {
+              throw Object.assign(new Error("503 Service Unavailable AUTH_CANARY"), { code: 1, stderr: "503 Service Unavailable AUTH_CANARY" });
+            }
+            return "";
+          },
+          sleep: async () => {},
+          now: () => 10,
+        },
+        runSubprocess: (_command: string, args: string[], options: { input?: string } = {}) => {
+          if (args[0] === "network" && args[1] === "create") return { status: 0, stdout: "net-id\n", stderr: "" };
+          if (args[0] === "run" && args.includes("sleep")) return { status: 0, stdout: "cid\n", stderr: "" };
+          if (args[0] === "inspect") return { status: 0, stdout: "[]\n", stderr: "" };
+          if (args[0] === "rm" || (args[0] === "network" && args[1] === "rm")) return { status: 0, stdout: "", stderr: "" };
+          if (options.input === ADMIN_ROLE_ATTRIBUTES_CHECK_SQL) return { status: 0, stdout: "postgres|f|f|f|t|t\n", stderr: "" };
+          return { status: 0, stdout: "", stderr: "" };
+        },
+      }),
+    ).rejects.toThrow("supplied database: subprocess failed during auth image pull (exit 1)");
+  });
+
+  it("reports the psql exit status when a supplied-mode refusal witness fails for an unexpected reason (SM11)", async () => {
+    const baseDeps = {
+      readCiImage: (name: string) => ({ name, tag: "v1.0.0", digest: "sha256:test" }),
+      pullWithRetry: async (pin: { name: string }) => `mirror/${pin.name}:v1.0.0`,
+      readManagedMigrationChain: () => [{ name: "0001_init.sql", sql: "SELECT 1;" }],
+    };
+
+    const makeRefusalWitnessSubprocess = (
+      overrides: Partial<Record<"gap" | "malformed-false" | "malformed-true" | "restrictive" | "two-hop", { status: number | null; stdout?: string; stderr?: string; signal?: string | null; error?: Error }>>,
+    ) => {
+      let fixApplied = false;
+      return (_command: string, args: string[], options: { input?: string } = {}) => {
+        if (args[0] === "network" && args[1] === "create") return { status: 0, stdout: "net-id\n", stderr: "" };
+        if (args[0] === "run" && args.includes("sleep")) return { status: 0, stdout: "cid\n", stderr: "" };
+        if (args[0] === "run" && args.includes("migrate")) return { status: 0, stdout: "", stderr: "" };
+        if (args[0] === "inspect") return { status: 0, stdout: "[]\n", stderr: "" };
+        if (args[0] === "rm" || (args[0] === "network" && args[1] === "rm")) return { status: 0, stdout: "", stderr: "" };
+        const input = options.input ?? "";
+        if (input === EMPTY_DATABASE_CHECK_SQL || input === EXISTING_MANAGED_ROLES_CHECK_SQL) {
+          return { status: 0, stdout: "", stderr: "" };
+        }
+        if (input === ADMIN_ROLE_ATTRIBUTES_CHECK_SQL) return { status: 0, stdout: "postgres|f|f|f|t|t\n", stderr: "" };
+        if (input.includes("pg_extension")) return { status: 0, stdout: "public\n", stderr: "" };
+        if (input.includes("to_regnamespace('openlup_admin') IS NULL")) return { status: 0, stdout: "t\n", stderr: "" };
+        if (input.includes("DELETE FROM openlup_admin.bypass_role")) return { status: 0, stdout: "0\n0\n", stderr: "" };
+        if (input.includes("INSERT INTO public.notification_recipients")) {
+          return { status: 0, stdout: "00000000-0000-0000-0000-000000000001\n00000000-0000-0000-0000-000000000002\n", stderr: "" };
+        }
+        if (input.includes("SELECT count(*) FROM public.notification_recipients") || input.includes("SET LOCAL ROLE service_role; SELECT count(id) FROM public.clients")) {
+          return { status: 0, stdout: fixApplied ? "2\n" : "0\n", stderr: "" };
+        }
+        if (input.includes("communication_evaluate_email_policy")) {
+          return {
+            status: 0,
+            stdout: fixApplied ? '{"allowed":true,"reason":"allowed"}\n' : '{"allowed":false,"reason":"admin_recipient_inactive"}\n',
+            stderr: "",
+          };
+        }
+        if (input.trim() === "SELECT openlup_admin.apply_bypass_policies(true);") {
+          fixApplied = true;
+          return { status: 0, stdout: "", stderr: "" };
+        }
+        if (input.includes("witness_guarded_rls")) {
+          return { status: 0, stdout: "openlup_bypass_postgres,openlup_bypass_service_role\n", stderr: "" };
+        }
+        if (input.includes("DROP POLICY openlup_bypass_service_role") && !input.includes("CREATE POLICY openlup_bypass_service_role")) {
+          return overrides.gap ?? { status: 3, stdout: "", stderr: "ERROR: missing bypass policy openlup_bypass_service_role on public.notification_recipients" };
+        }
+        if (input.includes("CREATE POLICY openlup_bypass_service_role") && input.includes("apply_bypass_policies(false)")) {
+          return overrides["malformed-false"] ?? { status: 3, stdout: "", stderr: "ERROR: malformed bypass policy openlup_bypass_service_role on public.notification_recipients: USING is false, expected true" };
+        }
+        if (input.includes("CREATE POLICY openlup_bypass_service_role") && input.includes("apply_bypass_policies(true)")) {
+          return overrides["malformed-true"] ?? { status: 3, stdout: "", stderr: "ERROR: malformed bypass policy openlup_bypass_service_role on public.notification_recipients: USING is false, expected true" };
+        }
+        if (input.includes("witness_restrictive_auth")) {
+          return overrides.restrictive ?? { status: 3, stdout: "", stderr: "ERROR: restrictive policies witness_restrictive_auth, witness_restrictive_public" };
+        }
+        if (input.includes("witness_hop_one")) {
+          return overrides["two-hop"] ?? { status: 3, stdout: "", stderr: "ERROR: inheriting roles witness_hop_one, witness_hop_two" };
+        }
+        return { status: 0, stdout: "", stderr: "" };
+      };
+    };
+
+    // Unexpected SQL error (psql exit 3) during planted gap witness reports exit 3 even with password "3" or step name.
+    for (const encodedPassword of ["3", "planted%20gap%20witness"]) {
+      let errMsg = "";
+      try {
+        await main(["--database-url", `postgresql://postgres:${encodedPassword}@db.internal.test:5432/appdb?sslmode=require`], {
+          ...baseDeps,
+          runSubprocess: makeRefusalWitnessSubprocess({
+            gap: { status: 3, stdout: "", stderr: "ERROR: permission denied LEAK_CANARY_TOKEN" },
+          }),
+        });
+      } catch (error) {
+        errMsg = error instanceof Error ? error.message : String(error);
+      }
+      expect(errMsg).toBe("supplied database: planted gap witness did not report missing bypass policy (exit 3)");
+      expect(errMsg).not.toContain("LEAK_CANARY_TOKEN");
+    }
+
+    // Connection failure (psql exit 2) during planted malformed policy witness (fix=false) reports exit 2 with password "2".
+    await expect(
+      main(["--database-url", "postgresql://postgres:2@db.internal.test:5432/appdb?sslmode=require"], {
+        ...baseDeps,
+        runSubprocess: makeRefusalWitnessSubprocess({
+          "malformed-false": { status: 2, stdout: "", stderr: "psql: error: connection lost" },
+        }),
+      }),
+    ).rejects.toThrow("supplied database: connection failed during planted malformed policy witness (fix=false) (exit 2)");
+
+    // Unexpected SQL error (psql exit 3) during malformed (fix=true) reports exit 3, and password "false" does not corrupt fix=false matching.
+    await expect(
+      main(["--database-url", "postgresql://postgres:false@db.internal.test:5432/appdb?sslmode=require"], {
+        ...baseDeps,
+        runSubprocess: makeRefusalWitnessSubprocess({
+          "malformed-true": { status: 3, stdout: "", stderr: "ERROR: unrelated failure" },
+        }),
+      }),
+    ).rejects.toThrow("supplied database: planted malformed policy witness (fix=true) did not match expected diagnostic (exit 3)");
+
+    // Fatal psql error (exit 1) during planted restrictive policy witness reports exit 1.
+    await expect(
+      main(["--database-url", "postgresql://postgres:1@db.internal.test:5432/appdb?sslmode=require"], {
+        ...baseDeps,
+        runSubprocess: makeRefusalWitnessSubprocess({
+          restrictive: { status: 1, stdout: "", stderr: "psql: fatal error" },
+        }),
+      }),
+    ).rejects.toThrow("supplied database: subprocess failed during planted restrictive policy witness (exit 1)");
+
+    // Unexpected success (exit 0) and unexpected SQL error (exit 3) during planted two-hop role witness report their exit statuses.
+    await expect(
+      main(["--database-url", "postgresql://postgres:0@db.internal.test:5432/appdb?sslmode=require"], {
+        ...baseDeps,
+        runSubprocess: makeRefusalWitnessSubprocess({
+          "two-hop": { status: 0, stdout: "", stderr: "" },
+        }),
+      }),
+    ).rejects.toThrow("supplied database: expected psql statement to fail during planted two-hop role witness (exit 0)");
+
+    await expect(
+      main(["--database-url", "postgresql://postgres:3@db.internal.test:5432/appdb?sslmode=require"], {
+        ...baseDeps,
+        runSubprocess: makeRefusalWitnessSubprocess({
+          "two-hop": { status: 3, stdout: "", stderr: "ERROR: unrelated failure" },
+        }),
+      }),
+    ).rejects.toThrow("supplied database: planted two-hop role witness did not match expected diagnostic (exit 3)");
+  });
 });

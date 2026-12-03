@@ -10,7 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { env as processEnvironment, platform as processPlatform } from "node:process";
 import { fileURLToPath } from "node:url";
 
-import { pullWithRetry, readCiImage } from "./ci-image-pull.mjs";
+import { imageIo, pullWithRetry, readCiImage } from "./ci-image-pull.mjs";
 import { resolveGitExecutable } from "./ci-test-scope.mjs";
 import { disposableLabelArgs } from "./disposable-docker.mjs";
 
@@ -35,6 +35,7 @@ export const ALLOWED_SSLMODES = Object.freeze(["disable", "require"]);
 export const DATABASE_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_-]{0,62}$/u;
 const ALLOWED_DATABASE_URL_PARAM_SET = new Set(ALLOWED_DATABASE_URL_PARAMS);
 const ALLOWED_SSLMODE_SET = new Set(ALLOWED_SSLMODES);
+const MANAGED_CLUSTER_ROLE_SET = new Set(MANAGED_CLUSTER_ROLES);
 
 const ALL_GUIDE_SQL_BLOCKS = Object.freeze([
   ...SQL_BLOCK_NAMES,
@@ -56,6 +57,7 @@ export const EMPTY_DATABASE_CATALOGUES = Object.freeze([
   "pg_default_acl", "pg_policy", "pg_trigger", "pg_rewrite",
   "pg_constraint", "pg_statistic_ext", "pg_transform", "pg_largeobject_metadata",
 ]);
+const EMPTY_DATABASE_CATALOGUE_SET = new Set(EMPTY_DATABASE_CATALOGUES);
 
 const emptyCatalogueBranch = (name) => {
   if (name === "pg_user_mapping") {
@@ -133,11 +135,10 @@ export function readManagedMigrationChain(checkout = root, { suppliedMode = fals
     { encoding: "utf8", env },
   );
   if (result.error || result.status !== 0) {
-    throw new Error(
-      suppliedMode
-        ? formatSuppliedSubprocessFailure("migration chain listing", result)
-        : "cannot read committed supabase/migrations",
-    );
+    if (suppliedMode) {
+      throw new SuppliedFixedDiagnosticError(formatSuppliedSubprocessFailure("migration chain listing", result));
+    }
+    throw new Error("cannot read committed supabase/migrations");
   }
   const files = result.stdout
     .split(NUL)
@@ -159,11 +160,10 @@ export function readManagedMigrationChain(checkout = root, { suppliedMode = fals
       env,
     });
     if (blob.error || blob.status !== 0) {
-      throw new Error(
-        suppliedMode
-          ? formatSuppliedSubprocessFailure("migration blob read", blob)
-          : `cannot read committed migration ${name}`,
-      );
+      if (suppliedMode) {
+        throw new SuppliedFixedDiagnosticError(formatSuppliedSubprocessFailure("migration blob read", blob));
+      }
+      throw new Error(`cannot read committed migration ${name}`);
     }
     return { name, sql: blob.stdout };
   });
@@ -207,23 +207,23 @@ export function isLoopbackHost(host) {
 
 function validateDatabaseName(database) {
   if (typeof database !== "string" || !DATABASE_NAME_PATTERN.test(database)) {
-    throw new Error("database_url_invalid: invalid database name");
+    throw new SuppliedFixedDiagnosticError("database_url_invalid: invalid database name");
   }
   return database;
 }
 
 function validateDatabaseUrlParam(key, value) {
   if (!ALLOWED_DATABASE_URL_PARAM_SET.has(key)) {
-    throw new Error("database_url_invalid: unsupported URL query parameter");
+    throw new SuppliedFixedDiagnosticError("database_url_invalid: unsupported URL query parameter");
   }
   if (/[\0\r\n]/u.test(value)) {
-    throw new Error("database_url_invalid: invalid URL query parameter value");
+    throw new SuppliedFixedDiagnosticError("database_url_invalid: invalid URL query parameter value");
   }
   if (key === "sslmode" && !ALLOWED_SSLMODE_SET.has(value)) {
-    throw new Error("database_url_invalid: unsupported sslmode value");
+    throw new SuppliedFixedDiagnosticError("database_url_invalid: unsupported sslmode value");
   }
   if (key === "connect_timeout" && !/^\d+$/u.test(value)) {
-    throw new Error("database_url_invalid: invalid connect_timeout value");
+    throw new SuppliedFixedDiagnosticError("database_url_invalid: invalid connect_timeout value");
   }
 }
 
@@ -406,9 +406,16 @@ function run(command, args, options = {}) {
   return spawnSync(command, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...options });
 }
 
+class SuppliedFixedDiagnosticError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "SuppliedFixedDiagnosticError";
+  }
+}
+
 export function formatSuppliedSubprocessFailure(step, result, { isPsql = false } = {}) {
   const stepName = step || "subprocess execution";
-  const status = result && typeof result.status === "number" ? result.status : null;
+  const status = result && Number.isInteger(result.status) ? result.status : null;
   const signal = result && typeof result.signal === "string" && result.signal ? result.signal : null;
   if (isPsql && status === 2 && !result?.error) {
     return `supplied database: connection failed during ${stepName} (exit ${status})`;
@@ -422,13 +429,37 @@ export function formatSuppliedSubprocessFailure(step, result, { isPsql = false }
   return `supplied database: subprocess failed during ${stepName} (exit unknown)`;
 }
 
-async function pullImageForSuppliedMode(pullFn, pin, step) {
+async function pullImageForSuppliedMode(pullFn, pin, step, io = imageIo) {
+  let lastPullStatus = null;
+  let lastPullSignal = null;
+  const trackingIo = {
+    ...io,
+    async exec(args, timeout) {
+      const isPull = Array.isArray(args) && args[0] === "pull";
+      try {
+        const stdout = await io.exec(args, timeout);
+        if (isPull) {
+          lastPullStatus = null;
+          lastPullSignal = null;
+        }
+        return stdout;
+      } catch (error) {
+        if (isPull) {
+          lastPullStatus = Number.isInteger(error?.code) ? error.code : null;
+          lastPullSignal = typeof error?.signal === "string" && error.signal ? error.signal : null;
+        }
+        throw error;
+      }
+    },
+  };
   try {
-    return await pullFn(pin);
+    return await pullFn(pin, trackingIo);
   } catch (error) {
-    const status = typeof error?.code === "number" ? error.code : null;
-    const signal = typeof error?.signal === "string" && error.signal ? error.signal : null;
-    throw new Error(formatSuppliedSubprocessFailure(step, { status, signal, error }));
+    const directStatus = Number.isInteger(error?.code) ? error.code : null;
+    const directSignal = typeof error?.signal === "string" && error.signal ? error.signal : null;
+    const status = directStatus !== null ? directStatus : (directSignal === null ? lastPullStatus : null);
+    const signal = directSignal ?? (directStatus === null ? lastPullSignal : null);
+    throw new SuppliedFixedDiagnosticError(formatSuppliedSubprocessFailure(step, { status, signal }));
   }
 }
 
@@ -436,7 +467,7 @@ function must(command, args, options = {}, secrets = [], { suppliedMode = false,
   const result = runSubprocess(command, args, options);
   if (suppliedMode) {
     if (result.error || result.status !== 0) {
-      throw new Error(formatSuppliedSubprocessFailure(step, result, { isPsql }));
+      throw new SuppliedFixedDiagnosticError(formatSuppliedSubprocessFailure(step, result, { isPsql }));
     }
     return result.stdout;
   }
@@ -479,7 +510,7 @@ function publishedPort(container, internalPort, { suppliedMode = false, step = "
   const out = must("docker", ["port", container, `${internalPort}/tcp`], {}, [], { suppliedMode, step, runSubprocess }).trim();
   const match = /:(\d+)$/u.exec(out.split(NL)[0] ?? "");
   if (!match) {
-    if (suppliedMode) throw new Error(`supplied database: invalid port output during ${step}`);
+    if (suppliedMode) throw new SuppliedFixedDiagnosticError(`supplied database: invalid port output during ${step}`);
     throw new Error(`cannot parse published port for ${container}:${internalPort}: ${out}`);
   }
   return Number(match[1]);
@@ -501,14 +532,19 @@ function reserveLoopbackPort() {
 }
 
 function assertNoVolumeMounts(container, label, { suppliedMode = false, step = "container volume inspection", runSubprocess = run } = {}) {
-  const mounts = JSON.parse(must("docker", ["inspect", "-f", "{{json .Mounts}}", container], {}, [], { suppliedMode, step, runSubprocess }).trim() || "[]");
-  const volumes = mounts.filter((mount) => mount?.Type === "volume");
-  assert(
-    volumes.length === 0,
-    suppliedMode
-      ? `supplied database: unexpected Docker volume mount during ${step}`
-      : `expected zero Docker volumes on ${label} container ${container}, found: ${JSON.stringify(volumes)}`,
-  );
+  const raw = must("docker", ["inspect", "-f", "{{json .Mounts}}", container], {}, [], { suppliedMode, step, runSubprocess }).trim() || "[]";
+  let mounts;
+  try {
+    mounts = JSON.parse(raw);
+  } catch (error) {
+    if (suppliedMode) throw new SuppliedFixedDiagnosticError(`supplied database: invalid inspection output during ${step}`);
+    throw error;
+  }
+  const volumes = Array.isArray(mounts) ? mounts.filter((mount) => mount?.Type === "volume") : [];
+  if (volumes.length !== 0) {
+    if (suppliedMode) throw new SuppliedFixedDiagnosticError(`supplied database: unexpected Docker volume mount during ${step}`);
+    throw new Error(`expected zero Docker volumes on ${label} container ${container}, found: ${JSON.stringify(volumes)}`);
+  }
 }
 
 function createResourceTracker({ suppliedMode = false, runSubprocess = run } = {}) {
@@ -558,14 +594,14 @@ function createDockerPsqlClient({ container, host = "127.0.0.1", port = 5432, da
       const args = buildPsqlArgs({ ...base, user, password, quiet: false });
       const result = runSubprocess("docker", args, { input });
       if (suppliedMode) {
-        if (result.error) throw new Error(formatSuppliedSubprocessFailure(step, result, { isPsql: true }));
-        if (result.status === 0) throw new Error(`supplied database: expected psql statement to fail during ${step} (exit 0)`);
-        if (result.status !== 3) throw new Error(formatSuppliedSubprocessFailure(step, result, { isPsql: true }));
-        return redactSensitiveText(`${result.stderr}${NL}${result.stdout}`, secrets);
+        if (result.error) throw new SuppliedFixedDiagnosticError(formatSuppliedSubprocessFailure(step, result, { isPsql: true }));
+        if (result.status === 0) throw new SuppliedFixedDiagnosticError(`supplied database: expected psql statement to fail during ${step} (exit 0)`);
+        if (result.status !== 3) throw new SuppliedFixedDiagnosticError(formatSuppliedSubprocessFailure(step, result, { isPsql: true }));
+        return { output: `${result.stderr ?? ""}${NL}${result.stdout ?? ""}`, status: result.status };
       }
       if (result.error) throw new Error(redactSensitiveText(result.error.message, secrets));
       if (result.status === 0) throw new Error("expected psql statement to fail, but it succeeded");
-      return redactSensitiveText(`${result.stderr}${NL}${result.stdout}`, secrets);
+      return { output: redactSensitiveText(`${result.stderr}${NL}${result.stdout}`, secrets), status: result.status };
     },
   };
 }
@@ -634,17 +670,17 @@ function applyBootstrapRoles(db, blocks, { adminUser = "postgres", adminPassword
 export function assertSuppliedAdminRole(rawOutput) {
   const fields = String(rawOutput ?? "").trim().split("|");
   if (fields.length !== 6) {
-    throw new Error("admin_role_invalid: unexpected administrator role attribute query result");
+    throw new SuppliedFixedDiagnosticError("admin_role_invalid: unexpected administrator role attribute query result");
   }
   const [currentUser, rolsuper, rolreplication, rolbypassrls, rolcreaterole, rolcreatedb] = fields;
   if (rolsuper !== "f" || rolreplication !== "f" || rolbypassrls !== "f") {
-    throw new Error("admin_role_invalid: connecting role must have rolsuper=false, rolreplication=false, and rolbypassrls=false");
+    throw new SuppliedFixedDiagnosticError("admin_role_invalid: connecting role must have rolsuper=false, rolreplication=false, and rolbypassrls=false");
   }
   if (rolcreaterole !== "t" || rolcreatedb !== "t") {
-    throw new Error("admin_role_invalid: connecting role must have rolcreaterole=true and rolcreatedb=true");
+    throw new SuppliedFixedDiagnosticError("admin_role_invalid: connecting role must have rolcreaterole=true and rolcreatedb=true");
   }
   if (currentUser !== "postgres") {
-    throw new Error("admin_role_invalid: connecting role must be postgres");
+    throw new SuppliedFixedDiagnosticError("admin_role_invalid: connecting role must be postgres");
   }
 }
 
@@ -781,48 +817,48 @@ ROLLBACK;
   assert(postInstallGuarded === "openlup_bypass_postgres,openlup_bypass_service_role", `[${label}] unexpected guarded-fix-call result: ${postInstallGuarded}`, secrets);
 
   // Planted defects: gap, malformed policy (check + fix mode), restrictive policy, two-hop inheriting role.
-  const gapErr = db.execExpectFail({
-    user: adminUser,
-    password: adminPassword,
+  const assertRefusalWitness = ({ step, input, matches, suppliedMismatch, replayMismatch }) => {
+    const { output, status } = db.execExpectFail({ user: adminUser, password: adminPassword, step, input });
+    if (!matches(output)) {
+      if (suppliedMode) {
+        throw new SuppliedFixedDiagnosticError(`supplied database: ${suppliedMismatch} (exit ${status})`);
+      }
+      throw new Error(redactSensitiveText(`[${label}] ${replayMismatch}: ${output}`, secrets));
+    }
+  };
+
+  assertRefusalWitness({
     step: "planted gap witness",
     input: `BEGIN; DROP POLICY openlup_bypass_service_role ON public.notification_recipients; SELECT openlup_admin.apply_bypass_policies(false); ROLLBACK;${NL}`,
+    matches: (output) =>
+      output.includes("missing bypass policy")
+      && output.includes("openlup_bypass_service_role")
+      && output.includes("public.notification_recipients"),
+    suppliedMismatch: "planted gap witness did not report missing bypass policy",
+    replayMismatch: "planted gap error did not name missing policy/table",
   });
-  assert(
-    gapErr.includes("missing bypass policy") && gapErr.includes("openlup_bypass_service_role") && gapErr.includes("public.notification_recipients"),
-    suppliedMode
-      ? "supplied database: planted gap witness did not report missing bypass policy"
-      : `[${label}] planted gap error did not name missing policy/table: ${gapErr}`,
-    secrets,
-  );
 
   for (const fix of [false, true]) {
-    const malformedErr = db.execExpectFail({
-      user: adminUser,
-      password: adminPassword,
-      step: "planted malformed policy witness",
+    assertRefusalWitness({
+      step: `planted malformed policy witness (fix=${fix})`,
       input: `BEGIN;
 DROP POLICY openlup_bypass_service_role ON public.notification_recipients;
 CREATE POLICY openlup_bypass_service_role ON public.notification_recipients AS PERMISSIVE FOR ALL TO service_role USING (false) WITH CHECK (true);
 SELECT openlup_admin.apply_bypass_policies(${fix});
 ROLLBACK;
 `,
+      matches: (output) =>
+        output.includes("malformed bypass policy")
+        && !output.includes("missing bypass policy")
+        && output.includes("openlup_bypass_service_role")
+        && output.includes("public.notification_recipients")
+        && output.includes("USING is false, expected true"),
+      suppliedMismatch: `planted malformed policy witness (fix=${fix}) did not match expected diagnostic`,
+      replayMismatch: `planted malformed (fix=${fix}) error mismatch`,
     });
-    assert(
-      malformedErr.includes("malformed bypass policy")
-        && !malformedErr.includes("missing bypass policy")
-        && malformedErr.includes("openlup_bypass_service_role")
-        && malformedErr.includes("public.notification_recipients")
-        && malformedErr.includes("USING is false, expected true"),
-      suppliedMode
-        ? `supplied database: planted malformed policy witness (fix=${fix}) did not match expected diagnostic`
-        : `[${label}] planted malformed (fix=${fix}) error mismatch: ${malformedErr}`,
-      secrets,
-    );
   }
 
-  const restrictiveErr = db.execExpectFail({
-    user: adminUser,
-    password: adminPassword,
+  assertRefusalWitness({
     step: "planted restrictive policy witness",
     input: `BEGIN;
 CREATE POLICY witness_restrictive_auth ON public.notification_recipients AS RESTRICTIVE FOR SELECT TO authenticated USING (false);
@@ -830,18 +866,13 @@ CREATE POLICY witness_restrictive_public ON public.notification_recipients AS RE
 SELECT openlup_admin.apply_bypass_policies(false);
 ROLLBACK;
 `,
+    matches: (output) =>
+      output.includes("witness_restrictive_auth") && output.includes("witness_restrictive_public"),
+    suppliedMismatch: "planted restrictive policy witness did not match expected diagnostic",
+    replayMismatch: "restrictive policy error mismatch",
   });
-  assert(
-    restrictiveErr.includes("witness_restrictive_auth") && restrictiveErr.includes("witness_restrictive_public"),
-    suppliedMode
-      ? "supplied database: planted restrictive policy witness did not match expected diagnostic"
-      : `[${label}] restrictive policy error mismatch: ${restrictiveErr}`,
-    secrets,
-  );
 
-  const twoHopErr = db.execExpectFail({
-    user: adminUser,
-    password: adminPassword,
+  assertRefusalWitness({
     step: "planted two-hop role witness",
     input: `BEGIN;
 CREATE ROLE witness_hop_one NOLOGIN INHERIT;
@@ -851,14 +882,11 @@ GRANT witness_hop_one TO witness_hop_two WITH INHERIT TRUE;
 SELECT openlup_admin.apply_bypass_policies(false);
 ROLLBACK;
 `,
+    matches: (output) =>
+      output.includes("witness_hop_one") && output.includes("witness_hop_two"),
+    suppliedMismatch: "planted two-hop role witness did not match expected diagnostic",
+    replayMismatch: "two-hop inheriting role error mismatch",
   });
-  assert(
-    twoHopErr.includes("witness_hop_one") && twoHopErr.includes("witness_hop_two"),
-    suppliedMode
-      ? "supplied database: planted two-hop role witness did not match expected diagnostic"
-      : `[${label}] two-hop inheriting role error mismatch: ${twoHopErr}`,
-    secrets,
-  );
   console.log(`[${label}] Bypass-policy witnesses, guarded call, and planted-defect refusals passed (${elapsed()})`);
 
   // Witness 3: Start Auth and PostgREST with the lane-only HS256 secret.
@@ -987,7 +1015,7 @@ async function runReplayLeg(ctx) {
   const db = createDockerPsqlClient({ container: pgContainer });
 
   // 1a. Witness early refusal when postgres is the bootstrap superuser (oid 10).
-  const bootstrapOidRefusal = db.execExpectFail({
+  const { output: bootstrapOidRefusal } = db.execExpectFail({
     user: "ci_bootstrap",
     password: bootstrapPassword,
     input: `BEGIN; CREATE ROLE r1_other_super SUPERUSER; SET LOCAL SESSION AUTHORIZATION r1_other_super; ALTER ROLE ci_bootstrap RENAME TO postgres;${NL}${blocks["host-provided"]}ROLLBACK;${NL}`,
@@ -1002,7 +1030,7 @@ async function runReplayLeg(ctx) {
   db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `ALTER ROLE postgres PASSWORD '${adminPassword}';${NL}` });
 
   // 1b. Witness early refusal when host-provided is run as current_user = 'postgres'.
-  const postgresUserRefusal = db.execExpectFail({ user: "postgres", password: adminPassword, input: blocks["host-provided"] });
+  const { output: postgresUserRefusal } = db.execExpectFail({ user: "postgres", password: adminPassword, input: blocks["host-provided"] });
   assert(
     postgresUserRefusal.includes("host_provided_requires_distinct_bootstrap_superuser") && postgresUserRefusal.includes("not postgres"),
     `[replay] host-provided did not refuse early when run as postgres: ${postgresUserRefusal}`,
@@ -1216,9 +1244,21 @@ async function runSuppliedDatabaseMode(ctx, parsed, deps) {
   // SM1/SM2/SM3/J1: BEFORE resolving/pulling Auth or PostgREST and BEFORE installing pg_trgm or creating any role:
   // 1) refuse non-empty DB, 2) refuse existing managed cluster roles, 3) verify administrator role attributes.
   const existingCatalogues = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL, step: "emptiness check" }).trim().split(NL).filter(Boolean);
-  assert(existingCatalogues.length === 0, `database_not_empty: refused --database-url because database already contains user objects in catalogues (${existingCatalogues.join(", ")}); the mode needs a fresh, disposable instance`, secrets);
+  if (existingCatalogues.length > 0) {
+    const message = `database_not_empty: refused --database-url because database already contains user objects in catalogues (${existingCatalogues.join(", ")}); the mode needs a fresh, disposable instance`;
+    if (existingCatalogues.every((catalogue) => EMPTY_DATABASE_CATALOGUE_SET.has(catalogue))) {
+      throw new SuppliedFixedDiagnosticError(message);
+    }
+    throw new Error(redactSensitiveText(message, secrets));
+  }
   const existingRoles = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: EXISTING_MANAGED_ROLES_CHECK_SQL, step: "existing cluster roles check" }).trim().split(NL).filter(Boolean);
-  assert(existingRoles.length === 0, `cluster_roles_exist: refused --database-url because managed roles already exist in this cluster (${existingRoles.join(", ")}); the mode needs a fresh, disposable instance`, secrets);
+  if (existingRoles.length > 0) {
+    const message = `cluster_roles_exist: refused --database-url because managed roles already exist in this cluster (${existingRoles.join(", ")}); the mode needs a fresh, disposable instance`;
+    if (existingRoles.every((role) => MANAGED_CLUSTER_ROLE_SET.has(role))) {
+      throw new SuppliedFixedDiagnosticError(message);
+    }
+    throw new Error(redactSensitiveText(message, secrets));
+  }
   const adminRoleCheck = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: ADMIN_ROLE_ATTRIBUTES_CHECK_SQL, step: "administrator role attributes check" }).trim();
   assertSuppliedAdminRole(adminRoleCheck);
   console.log(`[supplied] Emptiness, fresh-cluster role, and administrator-attribute checks passed before any change (${elapsed()})`);
@@ -1226,8 +1266,8 @@ async function runSuppliedDatabaseMode(ctx, parsed, deps) {
   // SM1: Resolve and pull Auth + PostgREST only after emptiness, cluster-role, and administrator checks pass.
   const [authPin, postgrestPin] = [deps.readCiImage("managed-services-auth"), deps.readCiImage("managed-services-postgrest")];
   const [authImage, postgrestImage] = await Promise.all([
-    pullImageForSuppliedMode(deps.pullWithRetry, authPin, "auth image pull"),
-    pullImageForSuppliedMode(deps.pullWithRetry, postgrestPin, "postgrest image pull"),
+    pullImageForSuppliedMode(deps.pullWithRetry, authPin, "auth image pull", deps.imageIo),
+    pullImageForSuppliedMode(deps.pullWithRetry, postgrestPin, "postgrest image pull", deps.imageIo),
   ]);
   const fullCtx = {
     ...ctx,
@@ -1269,7 +1309,7 @@ export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
   const { databaseUrl } = parseCliArgs(argv);
   const parsedDb = databaseUrl ? parseDatabaseUrl(databaseUrl) : null;
   const secrets = parsedDb ? parsedDb.secrets : [];
-  const deps = { readCiImage, pullWithRetry, readGuideSqlBlocks, readManagedMigrationChain, runSubprocess: run, ...depsOverrides };
+  const deps = { readCiImage, pullWithRetry, imageIo, readGuideSqlBlocks, readManagedMigrationChain, runSubprocess: run, ...depsOverrides };
   const started = Date.now();
   const elapsed = () => `${((Date.now() - started) / 1000).toFixed(1)}s`;
   const suppliedMode = Boolean(parsedDb);
@@ -1277,7 +1317,10 @@ export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
 
   const onSignal = (signal) => {
     const errors = tracker.cleanup();
-    if (errors.length) console.error(`Owned resource cleanup failed on ${signal}:${NL}${redactSensitiveText(errors.join(NL), secrets)}`);
+    if (errors.length) {
+      const summary = suppliedMode ? errors.join(NL) : redactSensitiveText(errors.join(NL), secrets);
+      console.error(`Owned resource cleanup failed on ${signal}:${NL}${summary}`);
+    }
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
     process.exit(signal === "SIGINT" ? 130 : 143);
@@ -1299,6 +1342,7 @@ export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
         deps.pullWithRetry,
         deps.readCiImage("install-proof-postgres"),
         "postgres client image pull",
+        deps.imageIo,
       );
       await runSuppliedDatabaseMode({ ...baseCtx, postgresImage }, parsedDb, deps);
     } else {
@@ -1311,13 +1355,15 @@ export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
       await runReplayLeg(ctx);
     }
   } catch (error) {
+    if (error instanceof SuppliedFixedDiagnosticError) throw error;
     throw new Error(redactSensitiveText(error instanceof Error ? error.message : "managed-services lane failed", secrets));
   } finally {
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
     const cleanupErrors = tracker.cleanup();
     if (cleanupErrors.length) {
-      console.error(`Owned resource cleanup failed:${NL}${redactSensitiveText(cleanupErrors.join(NL), secrets)}`);
+      const summary = suppliedMode ? cleanupErrors.join(NL) : redactSensitiveText(cleanupErrors.join(NL), secrets);
+      console.error(`Owned resource cleanup failed:${NL}${summary}`);
       process.exitCode = 1;
     }
   }
