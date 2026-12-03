@@ -3,19 +3,22 @@ import { defineConfig } from 'vite';
 
 const paymentElementEntry = 'openlup-store-payment-element';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => mode === 'fixture' ? {
+  publicDir: false,
+  build: {
+    outDir: '.context/fixture-browser',
+    lib: {
+      entry: fileURLToPath(new URL('./fixture-browser/payment-element.ts', import.meta.url)),
+      formats: ['es'],
+      fileName: () => 'fixture-payment-element.js',
+    },
+  },
+} : {
   build: {
     rolldownOptions: {
-      input: {
-        store: fileURLToPath(new URL('./index.html', import.meta.url)),
-        'fixture-payment-element': fileURLToPath(new URL('./fixture-browser/payment-element.ts', import.meta.url)),
-      },
       external: [paymentElementEntry],
-      preserveEntrySignatures: 'strict',
       output: {
         paths: { [paymentElementEntry]: '/api/payment-element.js' },
-        entryFileNames: entry => entry.name === 'fixture-payment-element'
-          ? 'assets/fixture-payment-element.js' : 'assets/[name]-[hash].js',
       },
     },
   },

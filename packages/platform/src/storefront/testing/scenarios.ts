@@ -61,8 +61,9 @@ function deepFreeze<T>(value: T): T {
  *   shown. Requires the `activation_pending` outcome.
  * - `client_action_pending_reload_return`: the buyer reloads with an embedded
  *   payment action open, resumes the same action and submits the element. The
- *   control blocks status reads from confirmation on, after the remount, and
- *   must keep `paid` from being shown. Requires the fixture element outcome.
+ *   control blocks status reads and creates from confirmation on, after the
+ *   remount, and must keep `paid` from being shown. Requires the fixture element
+ *   outcome.
  *
  * @experimental
  */
@@ -237,7 +238,7 @@ export const storefrontScenarios: readonly StorefrontScenario[] = deepFreeze([
       stimulus: "The payment form is ready, the buyer reloads, resumes the payment and submits it through the form.",
       safety: "The buyer keeps one order and one attempt, with at most one capture.",
       progress: "The page shows the payment awaiting authority and then shows the order paid after the authority settles it.",
-      control: "With status reads blocked from element confirmation on, the page must not show the order paid.",
+      control: "With status reads and creates blocked from element confirmation on, the page must not show the order paid.",
     },
     steps: [
       { kind: "arrange" },

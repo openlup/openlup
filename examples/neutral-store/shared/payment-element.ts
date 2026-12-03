@@ -1,4 +1,4 @@
-import type { PaymentElementBinding } from '@openlup/platform/storefront';
+import { storefrontAnchor, type PaymentElementBinding } from '@openlup/platform/storefront';
 
 /** Browser assets and policy are declared together by the application. */
 export interface OwnedPaymentElement {
@@ -42,6 +42,7 @@ export function createCardPaymentElementBinding(load: () => CardElementClient | 
       confirm.type = 'button';
       confirm.textContent = document.documentElement.lang === 'pl' ? 'Zapłać kartą' : 'Pay with card';
       confirm.setAttribute('data-payment-element-confirm', '');
+      confirm.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.submit_payment);
       container.replaceChildren(target, confirm);
       element.mount(target);
       const submit = async () => {

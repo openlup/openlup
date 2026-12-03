@@ -352,7 +352,6 @@ export function proveStarterFixtureRefusals(app: string) {
   for (const [args, code] of [
     [["--database-url", "postgresql://starter_runtime@database/neutral_store"], "starter_fixture_credentials_forbidden"],
     [["--database-url-file", "unused"], "starter_fixture_credentials_forbidden"],
-    [["--static-root", "dist"], "starter_fixture_static_root_forbidden"],
     [["--listen", "0.0.0.0"], "starter_fixture_non_loopback_forbidden"],
     [["--fixture-default-state", "unknown"], "starter_fixture_state_unknown"],
   ] as const) {

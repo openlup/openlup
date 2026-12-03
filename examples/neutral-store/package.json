@@ -10,9 +10,11 @@
   "scripts": {
     "dev": "node --experimental-strip-types dev.mjs",
     "build": "vite build",
+    "build:fixture": "vite build --mode fixture",
     "start": "node --experimental-strip-types host/server.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test",
+    "pretest:browser": "npm run build:fixture",
     "test:browser": "playwright test",
     "proof:postgres": "./lifecycle proof postgres",
     "settings": "openlup settings --app ./owned/settings-host.ts",

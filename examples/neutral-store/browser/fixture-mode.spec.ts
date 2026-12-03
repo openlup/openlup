@@ -104,7 +104,7 @@ test('a declined card retry returns an element for the same attempt', async ({ p
 });
 
 test('the card binding retains card-only options and waits for authority', async ({ page }) => {
-  const { attribute, state } = storefrontAnchor;
+  const { action, attribute, state } = storefrontAnchor;
   await bindOfflineCardElement(page);
   await page.route('**/api/payment-element.js', route => route.fulfill({
     contentType: 'text/javascript',
@@ -116,7 +116,7 @@ test('the card binding retains card-only options and waits for authority', async
   expect(JSON.parse((await card.getAttribute('data-card-options'))!)).toEqual({
     paymentMethodOrder: ['card'], wallets: { applePay: 'never', googlePay: 'never' },
   });
-  await page.locator('[data-payment-element-confirm]').click();
+  await page.locator(`[${attribute.action}="${action.submit_payment}"]`).click();
   await expect(page.locator(`[${attribute.state}="${state.awaiting_authority}"]`)).toBeVisible();
   await expect(page.locator(`[${attribute.state}="${state.paid}"]`)).toHaveCount(0);
 });

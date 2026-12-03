@@ -1,6 +1,6 @@
 # Resume a checkout after a reload or lost response in the browser
 
-Requires starter 1.6.0 or later; check `.starter-origin.json`.
+Requires starter 1.5.0 or later; check `.starter-origin.json`.
 
 The binding sections need only the installed `@openlup/*` packages; the proof
 sections, from [The proof file](#the-proof-file) on, need that starter.
@@ -387,14 +387,15 @@ Classify a `failed` result for the buyer's recovery view. A `load_failed`
 view can remount against the same handoff without starting another attempt.
 Keep the handoff in memory and unmount when the buyer leaves the page.
 
-In the starter, declare `ownedPaymentElement` in `owned/payment-rail.ts`.
+The starter integration in this section requires starter 1.6.0 or later.
+Declare `ownedPaymentElement` in the store's owned payment rail.
 Set `modulePath` to a same-origin browser module under `public/` and
 `csp` to the required provider sources. The module exports `paymentElement`
 with your loader, provider options and confirmation control. For the starter's
-card-only flow, bundle `createCardPaymentElementBinding(load)` from
-`shared/payment-element.ts` with your provider loader. It disables wallets
-and lets confirmation redirect when the provider requires it. After a reload,
-the starter uses its resume action to request an eligible handoff.
+card-only flow, bundle its `createCardPaymentElementBinding(load)` with your
+provider loader. It disables wallets and lets confirmation redirect when the
+provider requires it. After a reload, the starter requests an eligible handoff
+through its resume action.
 
 ## Mark the page with anchors
 
@@ -696,9 +697,11 @@ the tier.
 ## A local verdict is a claim
 
 Each scenario with a control runs twice: a clean run, then a control run under
-a second buyer. The control blocks status reads, omits a buyer action, or
-forbids the progress of the changed-payload policy the proof file does not
-declare. The control run must not reach the state the control rules out. Without it, a page that shows "paid" from its own state would
+a second buyer. The control can block commands, omit a buyer action, or
+forbid progress under an undeclared changed-payload policy. In
+`client_action_pending_reload_return`, it blocks status reads and creates from
+element confirmation on. The control run must not reach the state the control
+rules out. Without it, a page that shows "paid" from its own state would
 pass. `vacuous` means the control run reached that state anyway, so the
 clean run proves nothing: it is not a pass. `not_run` is missing evidence.
 

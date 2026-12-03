@@ -17,6 +17,7 @@ import type { createFixtureHost } from './fixture-mode.ts';
 
 const paymentElementPath = '/api/payment-element.js';
 const fixturePaymentElement = '/assets/fixture-payment-element.js';
+const fixturePaymentFile = fileURLToPath(new URL('../.context/fixture-browser/fixture-payment-element.js', import.meta.url));
 type ApplicationMode = { dataMode: 'preview' | 'database' }
   | { dataMode: 'fixture'; fixture: Awaited<ReturnType<typeof createFixtureHost>> };
 const fixtureBanner = '<aside class="demo-banner" data-openlup-fixture-banner role="status">Fixture preview. Orders and payments are simulated.</aside>';
@@ -52,8 +53,9 @@ const contentTypes: Record<string, string> = {
 const defaultCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const allowedCspSource = /^https:\/\/(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::([1-9]\d{0,4}))?$/;
 
-function hostOptionRefusal(code: string, observed: string, cause: string, fix: string): Error {
-  return new Error(`${code}\nObserved: ${observed}\nCause: ${cause}\nFix: ${fix}\nRecheck: Start the host again with the corrected arguments.`);
+function hostOptionRefusal(code: string, observed: string, cause: string, fix: string,
+  recheck = 'Start the host again with the corrected arguments.'): Error {
+  return new Error(`${code}\nObserved: ${observed}\nCause: ${cause}\nFix: ${fix}\nRecheck: ${recheck}`);
 }
 
 async function resolveStaticRoot(directory: string): Promise<string> {
@@ -87,13 +89,12 @@ function validateCspSources(items: readonly string[] | undefined): string[] {
   if (!items) return [];
   const out: string[] = [];
   for (const entry of items) {
-    if (typeof entry !== 'string') throw new Error('starter_csp_source_invalid');
-    const match = allowedCspSource.exec(entry);
-    if (!match) throw new Error('starter_csp_source_invalid');
-    if (match[1] !== undefined) {
-      const port = Number(match[1]);
-      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('starter_csp_source_invalid');
-    }
+    const match = typeof entry === 'string' ? allowedCspSource.exec(entry) : null;
+    if (!match || Number(match[1] ?? 0) > 65535) throw hostOptionRefusal('starter_csp_source_invalid',
+      'A payment form CSP source is invalid.',
+      'The host accepts only HTTPS hosts with optional ports from 1 to 65535.',
+      'Set the required HTTPS hosts in owned/payment-rail.ts.',
+      'Start the host again and check the Content-Security-Policy header.');
     if (!out.includes(entry)) out.push(entry);
   }
   return out;
@@ -128,8 +129,13 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   const allowedFrame = mode.dataMode === 'fixture' ? mode.fixture.frameAncestor : undefined;
   const paymentElement = activeBindings.paymentElement;
   const modulePath = mode.dataMode === 'fixture' ? fixturePaymentElement : paymentElement?.modulePath;
-  if (paymentElement && (typeof modulePath !== 'string' || modulePath === paymentElementPath || !/^\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+\.(?:m?js)$/u.test(modulePath))) {
-    throw new TypeError('starter_payment_element_module_invalid');
+  if (paymentElement && (typeof modulePath !== 'string' || modulePath === paymentElementPath
+    || modulePath.toLowerCase() === fixturePaymentElement || !/^\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+\.(?:m?js)$/u.test(modulePath))) {
+    throw hostOptionRefusal('starter_payment_element_module_invalid',
+      'The payment form module path is invalid or reserved.',
+      'The host needs a same-origin JavaScript asset path for the store-owned module.',
+      'Set modulePath in owned/payment-rail.ts to the path of a JavaScript asset under public/.',
+      'Start the host again and load the payment form.');
   }
   const baseCsp = buildContentSecurityPolicy(paymentElement?.csp);
   const activeCsp = allowedFrame ? baseCsp.replace("frame-ancestors 'none'", `frame-ancestors ${allowedFrame}`) : baseCsp;
@@ -246,8 +252,13 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   if (!candidate.startsWith(staticRoot + sep) && candidate !== resolve(staticRoot)) {
     sendJson(response, 403, { ok: false, code: 'starter_path_invalid' }); return;
   }
-  const extension = extname(candidate);
-  const target = extension ? candidate : resolve(staticRoot, 'index.html');
+  const isFixtureAsset = candidate.toLowerCase() === resolve(staticRoot, `.${fixturePaymentElement}`).toLowerCase();
+  if (isFixtureAsset && mode.dataMode !== 'fixture') {
+    sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' });
+    return;
+  }
+  const staticTarget = extname(candidate) ? candidate : resolve(staticRoot, 'index.html');
+  const target = isFixtureAsset ? fixturePaymentFile : staticTarget;
   try {
     const bytes = mode.dataMode === 'fixture' && extname(target) === '.html'
       ? (await readFile(target, 'utf8')).replace(/<body>/iu, `<body>${fixtureBanner}`)

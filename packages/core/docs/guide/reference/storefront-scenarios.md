@@ -108,7 +108,7 @@ A reload and return from the payment form keep one attempt.
 | Stimulus | The payment form is ready, the buyer reloads, resumes the payment and submits it through the form. |
 | Safety | The buyer keeps one order and one attempt, with at most one capture. |
 | Progress | The page shows the payment awaiting authority and then shows the order paid after the authority settles it. |
-| Control | With status reads blocked from element confirmation on, the page must not show the order paid. |
+| Control | With status reads and creates blocked from element confirmation on, the page must not show the order paid. |
 
 Required outcomes, each of which the run's outcome driver must declare for the scenario to be admitted:
 

@@ -434,9 +434,6 @@ export function parseHostArguments(args: readonly string[], allowHostPreviewOpti
   if (fixture && credentialFlags.length) fixtureArgumentError('starter_fixture_credentials_forbidden',
     `Fixture mode was requested with ${credentialFlags.join(', ')}.`, 'Fixture sessions use synthetic data without credentials.',
     `Remove ${credentialFlags.join(', ')} to start a fixture host, or remove --data-mode fixture and its options.`);
-  if (fixture && staticRoot !== undefined) fixtureArgumentError('starter_fixture_static_root_forbidden',
-    'Fixture mode was requested with --static-root.', 'The fixture host uses the starter client to show its preview banner.',
-    'Omit --static-root and build the starter client in dist before starting fixture mode.');
   if (fixture && listen !== '127.0.0.1' && !allowNonLoopback) fixtureArgumentError('starter_fixture_non_loopback_forbidden',
     'Fixture mode was requested with --listen 0.0.0.0.', 'A non-loopback listener exposes synthetic checkout to other machines.',
     'Use --listen 127.0.0.1, or pass --allow-fixture-non-loopback to expose the preview explicitly.');

@@ -975,8 +975,9 @@ import type { StorefrontScenario } from "./contracts.js";
  *   shown. Requires the `activation_pending` outcome.
  * - `client_action_pending_reload_return`: the buyer reloads with an embedded
  *   payment action open, resumes the same action and submits the element. The
- *   control blocks status reads from confirmation on, after the remount, and
- *   must keep `paid` from being shown. Requires the fixture element outcome.
+ *   control blocks status reads and creates from confirmation on, after the
+ *   remount, and must keep `paid` from being shown. Requires the fixture element
+ *   outcome.
  *
  * @experimental
  */

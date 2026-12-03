@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { evaluatePromotionAdjustmentsV2 } from '@openlup/core/promo';
@@ -28,6 +30,7 @@ const requiresProof = { skip: !proof && 'Fixture journeys require the owned proo
 const subject = 'buyer@example.test';
 const ledger = { orders: 0, payableOrders: 0, holds: 0, attempts: 0, captures: 0 };
 const fixtureArgs = ['--data-mode', 'fixture'];
+const fixtureAsset = '/assets/fixture-payment-element.js';
 
 async function start(t: { after(fn: () => Promise<void>): void }, args: string[] = [], date?: number) {
   const probe = createServer().listen(0, '127.0.0.1');
@@ -370,13 +373,47 @@ test('CLI refuses incompatible origin and framing options before opening a liste
   assert.throws(() => parseHostArguments([...fixtureArgs, ...frame], true, true), /starter_fixture_credentials_forbidden/u);
 });
 
+test('production builds exclude fixture payment code and only fixture hosts serve its asset', async t => {
+  const dist = mkdtempSync(join(tmpdir(), 'openlup-starter-dist-'));
+  t.after(() => rmSync(dist, { recursive: true, force: true }));
+  const { build } = await import('vite');
+  await build({ root, logLevel: 'error', build: { outDir: dist, sourcemap: true } });
+  const files = readdirSync(dist, { recursive: true, encoding: 'utf8' });
+  assert.ok(!files.some(file => file.endsWith('fixture-payment-element.js')));
+  const maps = files.filter(file => file.endsWith('.js.map'));
+  assert.ok(maps.length > 0);
+  for (const map of maps) {
+    const { sources } = JSON.parse(readFileSync(join(dist, map), 'utf8')) as { sources: string[] };
+    for (const source of sources) assert.doesNotMatch(source, /storefront\/testing|fixture-browser/u);
+  }
+  // An old asset in a supplied client build must still stay behind the fixture route.
+  writeFileSync(join(dist, fixtureAsset), 'export const staleAsset = true;');
+  const preview = await start(t, ['--static-root', dist]);
+  assert.equal((await preview.get(fixtureAsset)).status, 404);
+  assert.equal((await preview.get('/assets/%66ixture-payment-element.js')).status, 404);
+  if (!proof) return;
+
+  await build({ root, logLevel: 'error', mode: 'fixture' });
+  const defaultFixture = await start(t, fixtureArgs);
+  const customFixture = await start(t, [...fixtureArgs, '--static-root', dist]);
+  const defaultAsset = await defaultFixture.get(fixtureAsset);
+  const customAsset = await customFixture.get(fixtureAsset);
+  assert.equal(defaultAsset.status, 200);
+  assert.equal(customAsset.status, 200);
+  assert.match(customAsset.headers.get('content-type') ?? '', /^text\/javascript/u);
+  const code = await defaultAsset.text();
+  assert.match(code, /fixture\.invalid/u);
+  assert.equal(await customAsset.text(), code);
+  assert.match(await (await customFixture.get('/checkout')).text(), /data-openlup-fixture-banner/u);
+});
+
 test('startup refuses credential options, ambiguous exposure and unsupported defaults', async t => {
   for (const [args, code] of [
     [['--database-url', 'postgresql://starter_runtime@database/neutral_store'], 'starter_fixture_credentials_forbidden'],
     [['--database-url-file', 'unused'], 'starter_fixture_credentials_forbidden'],
     [['--quote-acceptance-key-file', 'unused'], 'starter_fixture_credentials_forbidden'],
     [['--catalogue-publication-password-file', 'unused'], 'starter_fixture_credentials_forbidden'],
-    [['--static-root', 'dist'], 'starter_fixture_static_root_forbidden'],
+    [['--static-root', 'package.json'], 'starter_static_root_invalid'],
     [['--listen', '0.0.0.0'], 'starter_fixture_non_loopback_forbidden'],
     [['--fixture-default-state', 'unknown'], 'starter_fixture_state_unknown'],
     [['--fixture-default-state', 'checkout.tax_added'], 'starter_fixture_tax_adapter_required'],

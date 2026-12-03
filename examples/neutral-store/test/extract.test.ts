@@ -317,7 +317,7 @@ test('extract creates an independent repository and refuses to overwrite an exis
         assert.deepEqual(bytes.subarray(0, annotation.length), annotation, file);
         bytes = Buffer.concat([Buffer.from(prefix), bytes.subarray(annotation.length)]);
       } else assert.ok(!bytes.includes('Managed by OpenLup.'), file);
-      if (file === 'package.json') assert.equal(sha256(bytes), '14fffb1d86feb65cd5c87f806427d41c145b78546f90bdf43c3ba096b910781f');
+      if (file === 'package.json') assert.equal(sha256(bytes), '62e43636d5e745796561382630d1596875d50ae9c7cda1a1d1e80db7ba996b67');
       else if (file === 'ownership.json') {
         const { providerQualification: _profile, ...projected } = ownership;
         assert.deepEqual(JSON.parse(bytes.toString()), projected);

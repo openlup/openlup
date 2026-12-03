@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { connect, createServer } from 'node:net';
 import { test } from 'node:test';
 import { MAX_WEBHOOK_BODY_BYTES } from '@openlup/platform/http';
+import { storefrontAnchor } from '@openlup/platform/storefront';
 import { makeTaxQuoteRequest } from '@openlup/platform/tax';
 import { buildContentSecurityPolicy, createApplication } from '../host/server.ts';
 import { pendingBindings, type ApplicationBindings } from '../host/bindings.ts';
@@ -15,7 +16,7 @@ import {
   recordPendingTaxTransaction,
   type TaxTransactionRecord,
 } from '../host/tax-transactions.ts';
-import { cardOnlyPaymentElementOptions } from '../shared/payment-element.ts';
+import { cardOnlyPaymentElementOptions, createCardPaymentElementBinding } from '../shared/payment-element.ts';
 import { visiblePurchase } from '../client/purchase.ts';
 import { configurations } from '../owned/store.config.ts';
 import type { StoreConfig } from '../shared/config.ts';
@@ -278,6 +279,33 @@ test('cardOnlyPaymentElementOptions restricts to card-only and visiblePurchase s
   assert.equal('paymentHandoff' in sanitized, false);
 });
 
+test('the card binding marks its confirmation button with the submit payment action', async t => {
+  const children: { tag: string; attributes: Map<string, string> }[] = [];
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    documentElement: { lang: 'en' },
+    createElement(tag: string) {
+      const attributes = new Map<string, string>();
+      return Object.assign(new EventTarget(), {
+        tag, attributes,
+        setAttribute(name: string, value: string) { attributes.set(name, value); },
+      });
+    },
+  } });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'document'); });
+  const binding = createCardPaymentElementBinding(() => ({
+    elements: () => ({ create: () => ({ mount() {} }) }),
+    async confirmPayment() {},
+  }));
+  await binding.mount({
+    container: { replaceChildren: (...elements: typeof children) => children.push(...elements) } as unknown as HTMLElement,
+    payload: 'example-handoff',
+    onView: view => assert.equal(view, 'ready'),
+    onResult: () => assert.fail('Mounting the form must leave it ready for confirmation.'),
+  });
+  const button = children.find(child => child.tag === 'button');
+  assert.equal(button?.attributes.get(storefrontAnchor.attribute.action), storefrontAnchor.action.submit_payment);
+});
+
 test('tax transaction lifecycle: pending -> idempotent commit -> partial refund no-op -> idempotent full refund reversal; subscriptions untouched', async () => {
   const fixedNow = new Date('2026-12-01T15:00:00.000Z');
   const config = makeUsConfig();
@@ -480,16 +508,18 @@ test('buildContentSecurityPolicy and createApplication reject unsafe CSP tokens,
   for (const bad of invalidSources) {
     assert.throws(
       () => buildContentSecurityPolicy({ scriptSrc: [bad], frameSrc: [], connectSrc: [], imgSrc: [] }),
-      /starter_csp_source_invalid/,
+      /starter_csp_source_invalid\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u,
       `expected rejection for ${JSON.stringify(bad)}`,
     );
   }
   assert.throws(
     () => createApplication({ ...pendingBindings(), paymentElement: { modulePath: '/assets/card.js', csp: { scriptSrc: ["'unsafe-eval'"] } } }),
-    /starter_csp_source_invalid/,
+    /starter_csp_source_invalid\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u,
   );
-  for (const modulePath of ['//example.test/card.js', 'https://example.test/card.js', '/assets/../card.js', '/api/payment-element.js']) {
-    assert.throws(() => createApplication({ ...pendingBindings(), paymentElement: { modulePath } }), /starter_payment_element_module_invalid/u);
+  for (const modulePath of ['//example.test/card.js', 'https://example.test/card.js', '/assets/../card.js',
+    '/api/payment-element.js', '/assets/fixture-payment-element.js']) {
+    assert.throws(() => createApplication({ ...pendingBindings(), paymentElement: { modulePath } }),
+      /starter_payment_element_module_invalid\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u);
   }
   // Valid wildcard + single-char subdomain HTTPS sources remain accepted.
   const ok = buildContentSecurityPolicy({

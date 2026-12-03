@@ -35,8 +35,15 @@ purchase result to `host_binding_required` to pass a database-less run.
 
 ## Fixture preview
 
-After building the application, run `npm start -- --data-mode fixture`. Open
-`http://127.0.0.1:4319/` to start at `browse.default`, or pass
+Build the application and its fixture payment module, then start the preview.
+
+```sh
+npm run build
+npm run build:fixture
+npm start -- --data-mode fixture
+```
+
+Open `http://127.0.0.1:4319/` to start at `browse.default`, or pass
 `--fixture-default-state <state-id>` to choose another state. Use the config and
 routes in `owned/storefront-proof.json`. Fixture checkout quotes the owned
 catalogue and pricing configuration in both purchase modes. The response includes
@@ -67,10 +74,12 @@ offer estimate leaves the authoritative `offer.validate` binding unbound.
 
 Fixture mode refuses `--database-url`, `--database-url-file`,
 `--quote-acceptance-key-file` and `--catalogue-publication-password-file` with
-`starter_fixture_credentials_forbidden`. It serves the starter build in `dist`
-so the preview banner appears. Passing `--static-root` produces
-`starter_fixture_static_root_forbidden`. The host listens on loopback by
-default. To deliberately expose it, pass `--listen 0.0.0.0 --allow-fixture-non-loopback`. Without the second
+`starter_fixture_credentials_forbidden`. The host adds the preview banner to
+the HTML it serves from `dist` or from a built client directory supplied with
+`--static-root`. The fixture payment module builds into `.context/fixture-browser/`
+and the fixture host serves it at `/assets/fixture-payment-element.js`.
+The host listens on loopback by default. To expose it, pass
+`--listen 0.0.0.0 --allow-fixture-non-loopback`. Without the second
 flag, startup refuses with `starter_fixture_non_loopback_forbidden`. Use access
 controls appropriate to the preview if you expose it.
 

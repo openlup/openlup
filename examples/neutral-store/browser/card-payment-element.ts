@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import { storefrontAnchor } from '@openlup/platform/storefront';
 import { cardOnlyPaymentElementOptions, createCardPaymentElementBinding } from '../shared/payment-element.ts';
 
 export const offlineCardModule = '/assets/offline-card-payment.js';
@@ -35,7 +36,8 @@ export async function bindOfflineCardElement(page: Page): Promise<() => number> 
     requests += 1;
     return route.fulfill({
       contentType: 'text/javascript',
-      body: `const cardOnlyPaymentElementOptions = ${options};
+      body: `const storefrontAnchor = ${JSON.stringify(storefrontAnchor)};
+const cardOnlyPaymentElementOptions = ${options};
 const createBinding = (${createCardPaymentElementBinding.toString()});
 export const paymentElement = createBinding((${loadOfflineCard.toString()}));`,
     });
