@@ -155,6 +155,9 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
           const prepared = await options.prepare(values);
           if (!current() || !prepared) return;
           values = prepared;
+        } catch {
+          if (current()) output.replaceChildren(refusal(context, 'starter_transport_unavailable'));
+          return;
         } finally { busy(false); }
       }
       if (!current()) return;
@@ -189,11 +192,17 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
           for (const { spec, control } of controls) if (spec.type === 'password') control.value = '';
           options.onSuccess?.(result.value);
         } else options.onFailure?.(result.code);
+      } catch {
+        if (current()) output.replaceChildren(refusal(context, 'starter_transport_unavailable'));
       } finally {
         busy(false);
         form.removeAttribute('aria-busy');
       }
-    })();
+    })().catch(() => {
+      busy(false);
+      form.removeAttribute('aria-busy');
+      if (current()) output.replaceChildren(refusal(context, 'starter_transport_unavailable'));
+    });
   });
   return form;
 }
@@ -204,9 +213,14 @@ export function readPanel(context: PageContext, title: CopyKey, operation: Opera
   const reload = button(context.t('readStatus'), async () => {
     reload.disabled = true;
     output.replaceChildren(el('p', {}, context.t('loading')));
-    const result = await act(operation, input, crypto.randomUUID());
-    output.replaceChildren(result.ok ? renderValue(result.value) : refusal(context, result.code, operationLimits[operation]?.code === result.code ? operationLimits[operation]!.explanation[context.locale] : undefined));
-    reload.disabled = false;
+    try {
+      const result = await act(operation, input, crypto.randomUUID());
+      output.replaceChildren(result.ok ? renderValue(result.value) : refusal(context, result.code, operationLimits[operation]?.code === result.code ? operationLimits[operation]!.explanation[context.locale] : undefined));
+    } catch {
+      output.replaceChildren(refusal(context, 'starter_transport_unavailable'));
+    } finally {
+      reload.disabled = false;
+    }
   }, 'secondary');
   append(section, reload, output);
   return section;

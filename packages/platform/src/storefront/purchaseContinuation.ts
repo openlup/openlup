@@ -527,14 +527,14 @@ export function createPurchaseContinuation<TPayload, TRequest, TResult, TOptions
     },
     startOver: async () => {
       if (snapshot.busy) return done(false);
-      settled = false;
-      refusedSeen = false;
       const record = readRecord();
       const marker = pending?.storage.read() ?? null;
       const purchase = record || marker ? last : null;
       if (!purchase) {
         // Nothing addresses a purchase any more: a marker without any identity cannot be read or abandoned.
         if (marker) pending?.storage.clear();
+        settled = false;
+        refusedSeen = false;
         last = null;
         resultFor = null;
         publish(FIRST);
@@ -551,6 +551,8 @@ export function createPurchaseContinuation<TPayload, TRequest, TResult, TOptions
         if (reading.kind === "terminal") {
           clearRecordOf(purchase.continuationId);
           clearMarkerOf(purchase.continuationId);
+          settled = false;
+          refusedSeen = false;
           last = null;
           resultFor = null;
           Object.assign(patch, FIRST);

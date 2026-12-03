@@ -28,9 +28,23 @@ export function link(text: string, href: string, className?: string): HTMLAnchor
   return el('a', { href, class: className }, text);
 }
 
-export function button(text: string, run: () => void | Promise<void>, className?: string): HTMLButtonElement {
+export function button(
+  text: string,
+  run: () => void | Promise<void>,
+  className?: string,
+  onError?: (error: unknown) => void,
+): HTMLButtonElement {
   const node = el('button', { type: 'button', class: className }, text);
-  node.addEventListener('click', () => { void run(); });
+  node.addEventListener('click', () => {
+    try {
+      const result = run();
+      if (result && typeof result.then === 'function') {
+        void result.catch(error => { onError?.(error); });
+      }
+    } catch (error) {
+      onError?.(error);
+    }
+  });
   return node;
 }
 
