@@ -287,11 +287,9 @@ with GHCR login and no package cache when `scope-gate` sets `run_managed_service
 (changes to `supabase/migrations/`,
 `packages/core/docs/guide/how-to/operate/run-managed-sql-on-plain-postgresql.md`,
 `scripts/public-ci-managed-services.mjs`, or `config/ci-images.json`). It extracts
-the exact fenced SQL blocks from that reader guide, runs both the fresh replay leg
-and the restore leg (`pg_dump` as the bootstrap superuser and `pg_restore` as the
-non-superuser administrator `postgres`) on the digest-pinned
-stock PostgreSQL 17 image (`install-proof-postgres`), verifies the migration
-role-safety check, catalogue and row-count parity, `openlup_admin.apply_bypass_policies`
+the exact fenced SQL blocks from that reader guide, replays the committed
+managed chain without PostgreSQL superuser on the digest-pinned stock PostgreSQL
+17 image (`install-proof-postgres`), verifies the `openlup_admin.apply_bypass_policies`
 and `notification_recipients` witnesses (including planted gap, malformed-policy,
 restrictive-policy, and two-hop inheriting-role refusals), and exercises pinned
 Supabase Auth (`managed-services-auth`) and PostgREST (`managed-services-postgrest`)
@@ -300,10 +298,10 @@ grants, anonymous public and authenticated owner-only REST reads, and schema
 cache reload). Locally it also accepts `--database-url <url>` to run the replay
 leg against a supplied empty non-superuser database on a fresh disposable instance
 (refusing any user object and any existing bootstrap roles before running another
-statement, and redacting the URL and password). It needs
-Docker, requires no npm install or Supabase CLI, removes its disposable
-containers, volumes, and network on exit, and does not feed any required check
-aggregate.
+statement, forwarding allowed libpq TLS/connection query parameters, and redacting
+the URL and password). It needs Docker, requires no npm install or Supabase CLI,
+removes its disposable containers, volumes, and network on exit, and does not feed
+any required check aggregate.
 
 See [Test scope and diagnostics](testing.md#test-scope-and-diagnostics) for selection,
 sharding, discovery and test-author guidance.
