@@ -39,3 +39,6 @@ export {
   storefrontCapabilities,
   type StorefrontCapability,
 } from "./storefrontCapabilities.js";
+export { storefrontSellStatus, type StorefrontSellStatus, type StorefrontVerificationReport } from "./storefrontVerification.js";
+export { purchaseContinuationFlow } from "./purchaseContinuationFlow.js";
+export { evaluateStorefrontFlow, type StorefrontFlowDescriptor, type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";

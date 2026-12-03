@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { storefrontVerdictFields, storefrontVerdictProvenance, type StorefrontVerdictField, type StorefrontVerdictProvenance } from "./storefront-verdict-fields.ts";
 import { storefrontCapabilities } from "../dist/lifecycle/storefrontCapabilities.js";
+import { storefrontSellStatus } from "../dist/lifecycle/storefrontVerification.js";
 import { knownFindingCodes, knownResults, knownTiers, resultMeanings, tierMeanings } from "../dist/lifecycle/storefrontVerdictSchema.js";
 import { findingParts, findingText, findingTextKeys, partLabels, type FindingFacts } from "../dist/storefront/testing/findings.js";
 import { JUDGEMENT } from "../dist/storefront/testing/judgement.js";
@@ -104,6 +105,7 @@ function scenariosPage(outcomes: Readonly<Record<string, string>>): string {
     "A run whose outcome driver does not declare every outcome its scenario requires is not admitted: its verdict is `not_run` with the finding code [`tier_unreachable`](storefront-verdict.md#tier_unreachable), which is missing evidence, never a pass.",
     ...scenarios,
     "## Fixture states",
+    storefrontSellStatus().summary,
     "`storefrontFixtureStates` from `@openlup/platform/storefront/testing` declares permanent state ids and reusable obligations. `createFixtureBindings` supplies normalized, scripted transports with an injected clock and identifier seed. The host owns routes, selection entries, data and wire translation. These declarations do not establish host reachability or provider parity. State anchors and offered actions use the `storefrontAnchor` vocabulary. A `null` anchor means the host shows the surface without a state anchor for this fixture. A later addition to `storefrontAnchor.state` may replace `null` in a superseding entry. An empty scenario list means no runner journey visits the state yet. Each row has a fixed epoch-millisecond clock and identifier seed. Retain an incorrect id and mark it with `supersededBy`.",
     ...storefrontFixtureStates.map(state => [
       `### ${code(state.id)}`,
@@ -193,6 +195,7 @@ function capabilitiesPage(capabilities: typeof storefrontCapabilities): string {
       ...(capability.meanwhile === null ? [] : [["Meanwhile", capability.meanwhile]]),
       ["Closed by", code(capability.closedBy)],
       ["Level", code(capability.level)],
+      ...(capability.liveQualification ? [["Live qualification", `${capability.liveQualification.action} (${code(capability.liveQualification.closedBy)})`]] : []),
     ]),
   ].join("\n\n");
   const supported = capabilities.filter((capability) => capability.level === "supported").toSorted(byId);

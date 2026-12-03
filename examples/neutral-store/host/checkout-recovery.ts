@@ -3,7 +3,7 @@ import { createPrivateCapture, type PrivateCapture } from './private-capture.ts'
 import type { PostgresCheckoutRecoveryTokenPort } from '@openlup/platform/commerce/server';
 import type { ActionContext } from './bindings.ts';
 import type { ActionInput, ActionResult } from '../shared/api.ts';
-import { routes } from '../shared/routes.ts';
+import { checkoutCompletionUrl } from '../shared/routes.ts';
 
 export interface CheckoutRecoveryMessage {
   kind: 'checkout-recovery';
@@ -24,8 +24,7 @@ export function createCheckoutRecoveryDelivery(origin: string,
   capture: (message: CheckoutRecoveryMessage) => Promise<void> = captureRecoveryMessage): PurchaseRecovery['deliver'] {
   return async ({ email, rawToken, orderRef, expiresAt, context, locale: language }) => {
     const copy = context.config.purchase.recoveryMessage;
-    const completionUrl = new URL(routes.completion[language], origin);
-    completionUrl.searchParams.set('token', rawToken);
+    const completionUrl = checkoutCompletionUrl(origin, language, rawToken);
     await capture({ kind: 'checkout-recovery', email, subject: copy.subject[language],
       body: [copy.body[language], completionUrl.href, `${copy.expiryLabel[language]} ${expiresAt}`,
         `${copy.orderLabel[language]} ${orderRef}`].join('\n'),

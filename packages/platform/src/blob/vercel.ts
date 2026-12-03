@@ -8,6 +8,8 @@
 
 import type { BlobStoragePort } from "@openlup/core/platform-runtime";
 
+import { assertSafeBlobKey } from "./assertSafeBlobKey.js";
+
 /**
  * The `@vercel/blob` functions this adapter calls, supplied by the application (pass the module
  * itself). The SDK reads its own credentials from the environment, as before.
@@ -74,12 +76,14 @@ export function createVercelBlobStorage(
 
   return {
     urlFor(key: string): string {
+      const validKey = assertSafeBlobKey(key);
       const storeId = parseVercelStoreId(resolveToken());
-      return `https://${storeId}.public.blob.vercel-storage.com/${key}`;
+      return `https://${storeId}.public.blob.vercel-storage.com/${validKey}`;
     },
 
     async upload(key, data, opts) {
-      const result = await options.sdk.put(key, toUploadBody(data), {
+      const validKey = assertSafeBlobKey(key);
+      const result = await options.sdk.put(validKey, toUploadBody(data), {
         access: "public",
         contentType: opts?.contentType ?? defaultContentType,
         addRandomSuffix: false,
@@ -89,8 +93,9 @@ export function createVercelBlobStorage(
     },
 
     async exists(key) {
+      const validKey = assertSafeBlobKey(key);
       try {
-        const result = await options.sdk.head(this.urlFor(key));
+        const result = await options.sdk.head(this.urlFor(validKey));
         return Boolean(result?.url);
       } catch {
         return false;
@@ -98,8 +103,8 @@ export function createVercelBlobStorage(
     },
 
     async delete(keyOrUrl) {
-      // del() accepts a full blob URL or pathname; pass through unchanged.
-      await options.sdk.del(keyOrUrl);
+      const target = assertSafeVercelDeleteTarget(keyOrUrl, resolveToken());
+      await options.sdk.del(target);
     },
 
     async list(prefix) {
@@ -118,6 +123,46 @@ export function createVercelBlobStorage(
       };
     },
   };
+}
+
+const VERCEL_BLOB_PUBLIC_HOST_RE = /^[a-z0-9-]+\.public\.blob\.vercel-storage\.com$/i;
+
+function assertSafeVercelDeleteTarget(
+  keyOrUrl: string,
+  token: string | undefined,
+): string {
+  if (/^https?:\/\//i.test(keyOrUrl)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(keyOrUrl);
+    } catch {
+      throw new Error(`blob_url_invalid:${keyOrUrl}`);
+    }
+    if (
+      parsed.protocol !== "https:"
+      || parsed.port
+      || parsed.username
+      || parsed.password
+      || parsed.search
+      || parsed.hash
+    ) {
+      throw new Error(`blob_url_invalid:${keyOrUrl}`);
+    }
+    if (token) {
+      const expectedOrigin = `https://${parseVercelStoreId(token)}.public.blob.vercel-storage.com`;
+      if (parsed.origin !== expectedOrigin) {
+        throw new Error(`blob_url_origin_invalid:${keyOrUrl}`);
+      }
+    } else if (!VERCEL_BLOB_PUBLIC_HOST_RE.test(parsed.hostname)) {
+      throw new Error(`blob_url_origin_invalid:${keyOrUrl}`);
+    }
+    if (!keyOrUrl.startsWith(`${parsed.origin}/`)) {
+      throw new Error(`blob_url_invalid:${keyOrUrl}`);
+    }
+    assertSafeBlobKey(keyOrUrl.slice(parsed.origin.length + 1));
+    return keyOrUrl;
+  }
+  return assertSafeBlobKey(keyOrUrl);
 }
 
 // @vercel/blob's put() accepts string | Buffer | Blob | ReadableStream etc. Buffer is a

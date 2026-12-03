@@ -16,6 +16,7 @@
  * - `appliesTo` is the neutral condition under which the capability matters for
  *   selling: an open-set `id` and a `text` that starts "Stores that" or "Stores
  *   whose". A store that does not meet the condition is not affected.
+ * - `liveQualification` names the provider module's remaining live checks where applicable.
  *
  * @experimental
  */
@@ -26,13 +27,17 @@ export type StorefrontCapability = {
   readonly meanwhile: string | null;
   readonly closedBy: "platform" | "provider_module" | "store" | (string & {});
   readonly appliesTo: { readonly id: string; readonly text: string };
+  readonly liveQualification?: { readonly closedBy: "provider_module"; readonly action: string };
 };
 
 // The one "not supported" token. Delivering a capability changes one line of its entry: `level` and `meanwhile`
 // stay on the same line, and become `"supported", meanwhile: null` together.
 const UNSUPPORTED = "unsupported";
 
-const entry = (capability: StorefrontCapability): StorefrontCapability => Object.freeze({ ...capability, appliesTo: Object.freeze({ ...capability.appliesTo }) });
+const entry = (capability: StorefrontCapability): StorefrontCapability => Object.freeze({
+  ...capability, appliesTo: Object.freeze({ ...capability.appliesTo }),
+  ...(capability.liveQualification ? { liveQualification: Object.freeze({ ...capability.liveQualification }) } : {}),
+});
 
 /**
  * The capabilities a selling store may need, each with its level in this
@@ -69,6 +74,7 @@ export const storefrontCapabilities: readonly StorefrontCapability[] = Object.fr
     statement: "The package supplies the card entry element the checkout embeds",
     closedBy: "provider_module",
     appliesTo: { id: "takes_cards", text: "Stores that take cards" },
+    liveQualification: { closedBy: "provider_module", action: "Qualify card entry and confirmation against the live provider and store account." },
   }),
   entry({
     id: "storefront_payment_method_setup",
@@ -83,6 +89,7 @@ export const storefrontCapabilities: readonly StorefrontCapability[] = Object.fr
     statement: "Checkout issues orders with tax calculated for the buyer's destination on tax-exclusive prices",
     closedBy: "platform",
     appliesTo: { id: "adds_tax_at_checkout", text: "Stores that sell at tax-exclusive prices and add tax at checkout" },
+    liveQualification: { closedBy: "provider_module", action: "Qualify destination tax calculation and retained tax evidence against the live provider and store account." },
   }),
   entry({
     id: "address_region",
@@ -97,6 +104,7 @@ export const storefrontCapabilities: readonly StorefrontCapability[] = Object.fr
     statement: "The buyer's acceptance of recurring payment terms at checkout is stored as evidence",
     closedBy: "platform",
     appliesTo: { id: "subscriptions", text: "Stores that sell subscriptions" },
+    liveQualification: { closedBy: "provider_module", action: "Qualify receipt of recurring-payment consent evidence with the live provider and store account." },
   }),
   entry({
     id: "delegated_payment_credentials",

@@ -355,10 +355,31 @@ export function parseStarterPort(value = String(defaultStarterPort), localFetch 
   return port;
 }
 
-/** Non-secret host arguments; the owned registry supplies the absent configuration. */
-export function parseHostArguments(args: readonly string[]): {
+const fixtureCredentialFlags = ['--database-url', '--database-url-file', '--quote-acceptance-key-file', '--catalogue-publication-password-file'];
+const fixtureOptionFlags = ['--data-mode', '--fixture-default-state', '--allow-fixture-non-loopback', '--fixture-frame-ancestor'];
+export const hostArgumentFlags = new Set([
+  '--configuration', '--port', '--listen', '--static-root', '--public-origin', ...fixtureCredentialFlags, ...fixtureOptionFlags,
+]);
+
+export function fixtureRefusal(code: string, observed: string, cause: string, fix: string,
+  recheck = 'Restart the starter host with the corrected options.') {
+  return { code, observed, cause, fix, recheck };
+}
+
+export function fixtureStartupError({ code, observed, cause, fix, recheck }: ReturnType<typeof fixtureRefusal>): Error {
+  return starterDiagnostic(code, new Error(`${code}\nObserved: ${observed}\nCause: ${cause}\nFix: ${fix}\nRecheck: ${recheck}`));
+}
+
+function fixtureArgumentError(...args: Parameters<typeof fixtureRefusal>): never {
+  throw fixtureStartupError(fixtureRefusal(...args));
+}
+
+/** Host arguments; the owned registry supplies the absent configuration. */
+export function parseHostArguments(args: readonly string[], allowHostPreviewOptions = true, mountedDatabaseTarget = false): {
   configuration: string | undefined; port: number; listen: '127.0.0.1' | '0.0.0.0'; databaseUrl?: string; quoteAcceptanceKeyFile?: string;
-  cataloguePublicationPasswordFile?: string; databaseUrlFile?: string; staticRoot?: string;
+  databaseUrlFile?: string; staticRoot?: string;
+  cataloguePublicationPasswordFile?: string; dataMode?: 'fixture'; fixtureDefaultState?: string;
+  publicOrigins?: string[]; fixtureFrameAncestor?: string;
 } {
   let configuration: string | undefined;
   let databaseUrl: string | undefined;
@@ -368,26 +389,36 @@ export function parseHostArguments(args: readonly string[]): {
   let cataloguePublicationPasswordFile: string | undefined;
   let port = defaultStarterPort;
   let listen: '127.0.0.1' | '0.0.0.0' = '127.0.0.1';
+  let fixture = false;
+  let fixtureDefaultState: string | undefined;
+  let fixtureFrameAncestor: string | undefined;
+  const publicOrigins: string[] = [];
   const seen = new Set<string>();
-  for (let index = 0; index < args.length; index += 2) {
-    const flag = args[index]!;
-    if (!['--configuration', '--port', '--listen', '--database-url', '--database-url-file', '--static-root',
-      '--quote-acceptance-key-file', '--catalogue-publication-password-file'].includes(flag)) throw starterDiagnostic('starter_argument_unknown');
-    if (seen.has(flag)) throw starterDiagnostic('starter_argument_duplicate');
+  for (let index = 0; index < args.length;) {
+    const flag = args[index++]!;
+    if (!hostArgumentFlags.has(flag)) throw starterDiagnostic('starter_argument_unknown');
+    if (!allowHostPreviewOptions && (fixtureOptionFlags.includes(flag) || flag === '--public-origin')) {
+      throw starterDiagnostic('starter_argument_unknown');
+    }
+    if (seen.has(flag) && flag !== '--public-origin') throw starterDiagnostic('starter_argument_duplicate');
     seen.add(flag);
-    const value = args[index + 1];
+    if (flag === '--allow-fixture-non-loopback') continue;
+    const value = args[index++];
     if (!value || value.startsWith('--')) throw starterDiagnostic('starter_argument_value_required');
     if (flag === '--quote-acceptance-key-file') {
       quoteAcceptanceKeyFile = value;
     } else if (flag === '--catalogue-publication-password-file') {
       cataloguePublicationPasswordFile = value;
     } else if (flag === '--database-url') {
-      let url: URL;
-      try { url = new URL(value); } catch { throw starterDiagnostic('starter_runtime_connection_required'); }
-      if (url.protocol !== 'postgresql:' || url.username !== 'starter_runtime' || url.password
-        || url.search || url.hash || url.pathname !== '/neutral_store') throw starterDiagnostic('starter_runtime_connection_required');
       databaseUrl = value;
-    } else if (flag === '--database-url-file') databaseUrlFile = value;
+    } else if (flag === '--data-mode') {
+      if (value !== 'fixture') fixtureArgumentError('starter_data_mode_unknown', 'The data mode is unknown.',
+        'The only explicit data mode is fixture.', 'Pass --data-mode fixture, or omit --data-mode.');
+      fixture = true;
+    } else if (flag === '--fixture-default-state') fixtureDefaultState = value;
+    else if (flag === '--fixture-frame-ancestor') fixtureFrameAncestor = value;
+    else if (flag === '--public-origin') publicOrigins.push(value);
+    else if (flag === '--database-url-file') databaseUrlFile = value;
     else if (flag === '--static-root') staticRoot = value;
     else if (flag === '--configuration') configuration = value;
     else if (flag === '--port') port = parseStarterPort(value);
@@ -396,8 +427,39 @@ export function parseHostArguments(args: readonly string[]): {
       listen = value;
     }
   }
-  if (databaseUrl && databaseUrlFile) throw starterDiagnostic('starter_database_url_options_conflict');
+  const allowNonLoopback = seen.has('--allow-fixture-non-loopback');
+  // Every future option that supplies or points to credentials belongs in this refusal.
+  const credentialFlags = fixtureCredentialFlags.filter(flag => seen.has(flag));
+  if (mountedDatabaseTarget) credentialFlags.push('the mounted database target');
+  if (fixture && credentialFlags.length) fixtureArgumentError('starter_fixture_credentials_forbidden',
+    `Fixture mode was requested with ${credentialFlags.join(', ')}.`, 'Fixture sessions use synthetic data without credentials.',
+    `Remove ${credentialFlags.join(', ')} to start a fixture host, or remove --data-mode fixture and its options.`);
+  if (fixture && staticRoot !== undefined) fixtureArgumentError('starter_fixture_static_root_forbidden',
+    'Fixture mode was requested with --static-root.', 'The fixture host uses the starter client to show its preview banner.',
+    'Omit --static-root and build the starter client in dist before starting fixture mode.');
+  if (fixture && listen !== '127.0.0.1' && !allowNonLoopback) fixtureArgumentError('starter_fixture_non_loopback_forbidden',
+    'Fixture mode was requested with --listen 0.0.0.0.', 'A non-loopback listener exposes synthetic checkout to other machines.',
+    'Use --listen 127.0.0.1, or pass --allow-fixture-non-loopback to expose the preview explicitly.');
+  if ((databaseUrl !== undefined || databaseUrlFile !== undefined || mountedDatabaseTarget)
+    && (publicOrigins.length || fixtureFrameAncestor !== undefined)) {
+    fixtureArgumentError('starter_host_origin_options_database_forbidden',
+      'A database target and a preview origin or framing option were supplied.', 'Database hosts use their configured origin and forbid framing.',
+      'Remove --public-origin and --fixture-frame-ancestor from the database host command.');
+  }
+  if (!fixture && publicOrigins.length > 1) throw starterDiagnostic('starter_argument_duplicate');
+  if (!fixture && (fixtureDefaultState !== undefined || allowNonLoopback || fixtureFrameAncestor !== undefined)) fixtureArgumentError('starter_fixture_option_requires_mode',
+    'A fixture-only option was supplied.', 'Fixture options apply only to synthetic sessions.',
+    'Pass --data-mode fixture or remove the fixture-only options.');
+  if (databaseUrl !== undefined && databaseUrlFile !== undefined) throw starterDiagnostic('starter_database_url_options_conflict');
+  if (databaseUrl !== undefined) {
+    let url: URL;
+    try { url = new URL(databaseUrl); } catch { throw starterDiagnostic('starter_runtime_connection_required'); }
+    if (url.protocol !== 'postgresql:' || url.username !== 'starter_runtime' || url.password
+      || url.search || url.hash || url.pathname !== '/neutral_store') throw starterDiagnostic('starter_runtime_connection_required');
+  }
   return { configuration, port, listen, ...(databaseUrl === undefined ? {} : { databaseUrl }), ...(quoteAcceptanceKeyFile ? { quoteAcceptanceKeyFile } : {}),
-    ...(cataloguePublicationPasswordFile ? { cataloguePublicationPasswordFile } : {}),
+    ...(cataloguePublicationPasswordFile ? { cataloguePublicationPasswordFile } : {}), ...(fixture ? { dataMode: 'fixture' } : {}),
+    ...(fixtureDefaultState === undefined ? {} : { fixtureDefaultState }), ...(publicOrigins.length ? { publicOrigins } : {}),
+    ...(fixtureFrameAncestor === undefined ? {} : { fixtureFrameAncestor }),
     ...(databaseUrlFile ? { databaseUrlFile } : {}), ...(staticRoot ? { staticRoot } : {}) };
 }

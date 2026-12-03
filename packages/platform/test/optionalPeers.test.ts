@@ -5,7 +5,9 @@ import { createS3ClientFromEnv } from "../src/blob/s3Client.js";
 
 const paths = [
   { module: "blob/s3Client", capability: "the S3 blob capability", peer: "@aws-sdk/client-s3" },
+  { module: "blob/s3Presigner", capability: "the S3 blob capability", peer: "@aws-sdk/s3-request-presigner" },
   { module: "data/postgresGateway", capability: "the Postgres data gateway", peer: "pg" },
+  { module: "lifecycle/openlup", capability: "the OpenLup settings CLI", peer: "pg" },
   { module: "migrations/postgresRunner", capability: "the Postgres migration runner", peer: "pg" },
   { module: "scheduler/advisoryLock", capability: "the Postgres scheduler advisory lock", peer: "pg" },
 ];
@@ -15,6 +17,25 @@ async function run(module: string, failure: Error, expected?: string): Promise<v
     const operation = createS3ClientFromEnv({}, () => { throw failure; }).putObject({ Bucket: "synthetic", Key: "probe", Body: Buffer.from("probe") });
     if (expected) await expect(operation).rejects.toMatchObject({ message: expected, cause: failure });
     else await expect(operation).rejects.toBe(failure);
+    return;
+  }
+  if (module === "blob/s3Presigner") {
+    const stubSdk = () => ({
+      S3Client: class { async send() { return { Contents: [] }; } },
+      PutObjectCommand: class {},
+      HeadObjectCommand: class {},
+      DeleteObjectCommand: class {},
+      ListObjectsV2Command: class {},
+      GetObjectCommand: class {},
+    });
+    const client = createS3ClientFromEnv({}, stubSdk, () => { throw failure; });
+    for (const operation of [
+      client.presignGetObject!({ Bucket: "synthetic", Key: "probe" }, { expiresInSeconds: 900 }),
+      client.presignPutObject!({ Bucket: "synthetic", Key: "probe", ContentType: "text/plain" }, { expiresInSeconds: 900 }),
+    ]) {
+      if (expected) await expect(operation).rejects.toMatchObject({ message: expected, cause: failure });
+      else await expect(operation).rejects.toBe(failure);
+    }
     return;
   }
   // Vitest wraps errors thrown by mock factories. Native resolution hooks inject
@@ -29,9 +50,10 @@ registerHooks({ resolve(specifier, context, next) {
   if (context.parentURL?.startsWith(${JSON.stringify(sourceRoot)}) && specifier.endsWith(".js")) return next(specifier.slice(0, -3) + ".ts", context);
   return next(specifier, context);
 } });
-const adapter = await import(${JSON.stringify(new URL(`${module}.ts`, sourceRoot).href)});
+const adapter = await import(${JSON.stringify(new URL(`${module}${module === "lifecycle/openlup" ? ".mjs" : ".ts"}`, sourceRoot).href)});
 let operation;
 if (${JSON.stringify(module)} === "data/postgresGateway") operation = () => adapter.createPostgresDataGateway({ connectionString: "postgresql://unused.invalid/consumer" }).asService(async () => undefined);
+else if (${JSON.stringify(module)} === "lifecycle/openlup") operation = () => adapter.bindSettings({ database: { connectionString: "postgresql://unused.invalid/consumer" } });
 else if (${JSON.stringify(module)} === "scheduler/advisoryLock") operation = () => adapter.createEnvAdvisoryLock({ DATABASE_URL: "postgresql://unused.invalid/consumer" }).tryAcquire("probe");
 else operation = () => adapter.createPostgresMigrationRunner({ connectionString: "postgresql://unused.invalid/consumer" }, {
   root: "/synthetic", lockName: "consumer", catalogProjectionPayload: async () => "",

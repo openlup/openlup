@@ -383,7 +383,7 @@ if (command === 'refusals') {
   try {
     const { assertConfig, parseHostArguments } = await import('./shared/config.ts');
     const { selectConfiguration } = await import('./owned/store.config.ts');
-    const options = parseHostArguments(args);
+    const options = parseHostArguments(args, false);
     assertConfig(selectConfiguration(options.configuration));
     const { prepareDemonstrationQuoteKey } = await import('./installation/install.ts');
     const keyFile = await freshRuntimeRead(runtimeConnectionString(options.databaseUrl),
@@ -465,7 +465,7 @@ if (command === 'refusals') {
     } else {
       const { selectConfiguration } = await import('./owned/store.config.ts');
       const { parseHostArguments, assertConfig } = await import('./shared/config.ts');
-      const options = parseHostArguments(args), config = selectConfiguration(options.configuration);
+      const options = parseHostArguments(args, false), config = selectConfiguration(options.configuration);
       assertConfig(config);
       const connectionString = runtimeConnectionString(options.databaseUrl);
       if (!connectionString) throw new Error('starter_runtime_connection_required');
@@ -513,7 +513,8 @@ if (command === 'refusals') {
   const binary = resolve(root, 'node_modules/.bin/openlup');
   try { await access(binary); }
   catch { throw new Error('starter_installed_verify_unavailable'); }
-  delegate(binary, ['verify', ...args]);
+  const explicitApp = args.some(arg => arg === '--app' || arg.startsWith('--app='));
+  delegate(binary, ['verify', ...args, ...(explicitApp ? [] : ['--app', './verification-input.ts'])]);
 } else if (command === 'upgrade') {
   const binary = resolve(root, 'node_modules/.bin/openlup');
   try { await access(binary); }

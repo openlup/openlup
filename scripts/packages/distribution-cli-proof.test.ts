@@ -15,7 +15,9 @@ import { readToolchainPins } from "../local-toolchain.mjs";
 import { browserContainerArguments, starterBrowserFailure } from "../starter-browser-ci.mjs";
 import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
 import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimeProof, ProofFailures, site, previousPublishedSet, migrateStarterOwned,
-  includeSettingsHost, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort, proveStarterPortRefusals, proveStarterDisposableProofOptions, reconcileReminderInstallationTest, proveStarterCatalogueWrappers, retiresStarterCatalogue, proveStarterCatalogue130,
+  includeSettingsHost, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
+  proveStarterPortRefusals, proveStarterFixtureRefusals, proveStarterDisposableProofOptions,
+  reconcileReminderInstallationTest, proveStarterCatalogueWrappers, retiresStarterCatalogue, proveStarterCatalogue130,
   reminderInstallationTest, starterLifecycle, starterOptionalOwnedFiles, starterUpgradeSnapshot,
   starterDisplayFiles, reconcileDisplayCustomization, reconcileStarterAgentGuide,
   starterSubscriptionOffer, reconcileSubscriptionOfferCustomization, starterEditorPorts, starterDocumentFiles,
@@ -1529,6 +1531,7 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
   }
   symlinkSync(resolve("node_modules"), join(app, "node_modules"), "dir");
   proveStarterPortRefusals(app);
+  proveStarterFixtureRefusals(app);
   proveStarterDisposableProofOptions(app);
   if (localLifecycle) {
     const launch = spawnSync(process.execPath, [localLifecycle.path, "ownership"], { cwd: app, encoding: "utf8" });
@@ -1543,6 +1546,7 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
     "test/renewal.test.ts",
     "test/policy.test.ts",
     "test/subscription-creation.test.ts",
+    "test/fixture-host.test.ts",
     reminderInstallationTest,
   ];
   if (localTest) contracts.push(localTest.path);

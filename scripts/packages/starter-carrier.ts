@@ -1,11 +1,11 @@
-/** Builds and admits starter carriers under release-inputs/, and keeps every committed carrier file unchanged. */
+/** Builds and verifies starter carriers under release-inputs/ and preserves released carrier files. */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { documentationGit } from "../documentation-routing.ts";
+import { documentationGit, resolveDocumentationBase } from "../documentation-git.ts";
 import { isolatedConsumerEnv } from "./pack-manifest-input.ts";
 import { decodeStrictUtf8, encodeStarterSnapshot, isStarterSnapshotPath, readStarterCarrierSnapshot, STARTER_SET_VERSION,
   starterSnapshotPaths } from "./starter-snapshot.ts";
@@ -15,6 +15,15 @@ const SNAPSHOT = "snapshot.json", MANIFEST = "manifest.json", LOCK = "package-lo
 const PAIR = [MANIFEST, LOCK] as const;
 const CARRIER_NAME = /^openlup-core-v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/u;
 const COMMAND = "node --experimental-strip-types scripts/packages/starter-carrier.ts";
+const REFRESH = `${COMMAND} refresh-prepared`;
+const VERIFY = `${COMMAND} verify-committed`;
+const VERIFY_PREPARED = `${VERIFY} --if-prepared`;
+const CORE_MANIFEST = "packages/core/package.json";
+const EXTRACTION_INPUTS = [
+  "examples/neutral-store", ":(exclude)examples/neutral-store/release-inputs", "scripts/packages/pack-manifest-input.ts",
+  "scripts/packages/package-manifest-policy.ts", "config/openlup-packages.json", "package.json",
+  ":(glob)packages/*/package.json", ":(glob)**/.gitattributes",
+];
 const SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
 
 /** Every refusal names its code, what was observed, the cause, the fix and the recheck. */
@@ -40,7 +49,7 @@ export function checkStarterCarrier(root: string, name: string): void {
   if (!match) refuse("starter_carrier_name_invalid", relative, "a carrier directory is named openlup-core-v<MAJOR.MINOR.PATCH>",
     "rename the directory to the core tag it carries", recheck);
   const version = match[1]!;
-  const core = (JSON.parse(readFileSync(join(root, "packages/core/package.json"), "utf8")) as { version?: unknown }).version;
+  const core = (JSON.parse(readFileSync(join(root, CORE_MANIFEST), "utf8")) as { version?: unknown }).version;
   if (typeof core !== "string" || !STARTER_SET_VERSION.test(core) || compareVersions(version, core) > 0)
     refuse("starter_carrier_version_unreleased", `${relative} (core package version ${String(core)})`,
       "a carrier is added only for a version that the core package has reached", "remove the directory or prepare it with the release that sets this version", recheck);
@@ -114,7 +123,7 @@ export function checkStarterCarriers(root: string): string[] {
 
 type TreeEntry = { mode: string; type: string; oid: string };
 function carrierTree(root: string, revision: string): Map<string, TreeEntry> {
-  const rows = documentationGit(root, ["ls-tree", "-r", "-z", "--full-tree", revision, "--", `${STARTER_CARRIER_ROOT}/`]).toString("utf8").split("\0").filter(Boolean);
+  const rows = documentationGit(root, ["ls-tree", "-r", "-t", "-z", "--full-tree", revision, "--", STARTER_CARRIER_ROOT]).toString("utf8").split("\0").filter(Boolean);
   return new Map(rows.map((row) => {
     const match = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t(.+)$/su.exec(row);
     if (!match) throw new Error(`starter_carrier_tree_unreadable: ${row}`);
@@ -122,13 +131,63 @@ function carrierTree(root: string, revision: string): Map<string, TreeEntry> {
   }));
 }
 
-function preparedCarrierTagAtRevision(root: string, revision: string): string | undefined {
+function preparedCarrierTagAtRevision(root: string, revision: string): string {
+  const raw = documentationGit(root, ["show", `${revision}:${CORE_MANIFEST}`]).toString("utf8");
+  const version = (JSON.parse(raw) as { version?: unknown }).version;
+  if (typeof version !== "string" || !STARTER_SET_VERSION.test(version))
+    refuse("starter_snapshot_version_invalid", String(version), "the committed Core version selects the prepared carrier",
+      "commit a MAJOR.MINOR.PATCH Core version", REFRESH);
+  return `openlup-core-v${version}`;
+}
+
+const preparedPath = (tag: string) => `${STARTER_CARRIER_ROOT}/${tag}/${SNAPSHOT}`;
+const regularBlob = (entry: TreeEntry) => entry.mode === "100644" && entry.type === "blob";
+
+function preparedTagExists(root: string, tag: string): boolean {
+  const ref = `refs/tags/${tag}`;
   try {
-    const raw = documentationGit(root, ["show", `${revision}:packages/core/package.json`]).toString("utf8");
-    const version = (JSON.parse(raw) as { version?: unknown }).version;
-    return typeof version === "string" && STARTER_SET_VERSION.test(version) ? `openlup-core-v${version}` : undefined;
+    documentationGit(root, ["show-ref", "--exists", ref]);
+  } catch (error) {
+    if ((error as { status?: number }).status === 2) return false;
+    refuse("starter_carrier_tag_unreadable", ref, "Git could not check the local release tag", "repair the local tag view and retry", REFRESH);
+  }
+  try {
+    documentationGit(root, ["rev-parse", "--verify", `${ref}^{commit}`]);
   } catch {
-    return undefined;
+    refuse("starter_carrier_tag_unreadable", ref, "the release tag does not resolve to a commit", "repair the local tag view and retry", REFRESH);
+  }
+  return true;
+}
+
+type PreparedBlocker = { reason: string; unsafe?: true };
+
+/** The prepared exception applies to one existing HEAD snapshot, with safe modes on both sides. */
+function preparedBlocker(root: string, tag: string, after: Map<string, TreeEntry>, before?: Map<string, TreeEntry>): PreparedBlocker | undefined {
+  const directory = `${STARTER_CARRIER_ROOT}/${tag}`, path = preparedPath(tag);
+  const old = before?.get(path), next = after.get(path);
+  const unsafeParent = [STARTER_CARRIER_ROOT, directory].find((parent) => {
+    const entry = after.get(parent);
+    return entry !== undefined && entry.type !== "tree";
+  });
+  if (unsafeParent) return { reason: `${unsafeParent} is not a directory in HEAD`, unsafe: true };
+  if (!next) return { reason: "no current snapshot in HEAD" };
+  if (!regularBlob(next) || (old && !regularBlob(old))) return { reason: "existing snapshot entries must be 100644 blobs", unsafe: true };
+  if (PAIR.some((file) => before?.has(`${directory}/${file}`) || after.has(`${directory}/${file}`)))
+    return { reason: "a released pair member exists at the comparison base or HEAD" };
+  if (preparedTagExists(root, tag)) return { reason: "the release tag already exists" };
+  return undefined;
+}
+
+function resolveCarrierComparison(root: string, requestedBase: string | undefined, recheck: string): { base: string; head: string } {
+  try {
+    if (requestedBase === undefined) return resolveDocumentationBase(root, { env: {} });
+    const base = git(root, ["rev-parse", "--verify", "--end-of-options", `${requestedBase}^{commit}`]);
+    const head = git(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
+    return { base, head };
+  } catch {
+    return refuse("starter_carrier_base_unreadable", requestedBase ?? "local policy comparison",
+      "the prepared carrier requires a readable comparison base and current tags",
+      "run git fetch origin main --tags, then retry. Stacked branches pass --base <commit>", recheck);
   }
 }
 
@@ -150,28 +209,17 @@ export function assertStarterCarriersAppendOnly(root: string, base: string, head
   }
   const before = carrierTree(root, base), after = carrierTree(root, head);
   const split = (path: string) => path.slice(STARTER_CARRIER_ROOT.length + 1).split("/");
-  const preparedTag = preparedCarrierTagAtRevision(root, head);
-  const preparedPairPresent = preparedTag !== undefined && PAIR.some((file) => {
-    const pairPath = `${STARTER_CARRIER_ROOT}/${preparedTag}/${file}`;
-    return before.has(pairPath) || after.has(pairPath);
-  });
-  const canRefreshPreparedSnapshot = preparedTag !== undefined && !preparedPairPresent && !hasGitTag(root, preparedTag);
+  let preparedTag: string | undefined;
+  try { preparedTag = preparedCarrierTagAtRevision(root, head); } catch { /* No prepared exception without a Core version. */ }
   const observations: string[] = [];
   const fix = "restore the committed bytes and mode; a carrier file never changes once added";
   for (const [path, old] of before) {
-    const next = after.get(path);
+    if (old.type === "tree") continue;
+    const entry = after.get(path);
+    const next = entry?.type === "tree" ? undefined : entry;
     if (!next) refuse("starter_carrier_file_deleted", path, "committed carrier files are append-only (a rename is a deletion)", fix, recheck);
     if (next.mode !== old.mode || next.oid !== old.oid || next.type !== old.type) {
-      const parts = split(path);
-      const isAllowedPreparedRefresh = canRefreshPreparedSnapshot
-        && parts.length === 2
-        && parts[0] === preparedTag
-        && parts[1] === SNAPSHOT
-        && next.mode === old.mode
-        && next.type === old.type
-        && next.mode === "100644"
-        && next.type === "blob";
-      if (isAllowedPreparedRefresh) {
+      if (preparedTag && path === preparedPath(preparedTag) && preparedBlocker(root, preparedTag, after, before) === undefined) {
         observations.push(`refreshed prepared ${path}`);
         continue;
       }
@@ -180,12 +228,13 @@ export function assertStarterCarriersAppendOnly(root: string, base: string, head
     }
   }
   const held = new Map<string, Set<string>>(), added = new Map<string, string[]>();
-  for (const path of before.keys()) {
+  for (const [path, entry] of before) {
+    if (entry.type === "tree") continue;
     const parts = split(path);
     if (parts.length === 2) held.set(parts[0]!, (held.get(parts[0]!) ?? new Set()).add(parts[1]!));
   }
   for (const [path, entry] of after) {
-    if (before.has(path)) continue;
+    if (entry.type === "tree" || (before.has(path) && before.get(path)?.type !== "tree")) continue;
     const parts = split(path);
     if (parts.length !== 2 || ![SNAPSHOT, ...PAIR].includes(parts[1]!))
       refuse("starter_carrier_file_added", path, "only snapshot.json, or manifest.json with package-lock.json, may be added to a carrier directory",
@@ -230,19 +279,29 @@ export function snapshotBytesDifference(committed: Uint8Array, generated: string
   return firstSnapshotDifference(text, generated) ?? "encoding";
 }
 
-const git = (cwd: string, args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 }).trim();
+/** Git must discover the repository from the child's working directory. */
+function isolatedCarrierEnv(): NodeJS.ProcessEnv {
+  const env = isolatedConsumerEnv();
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE"]) delete env[name];
+  return env;
+}
+
+const git = (cwd: string, args: string[]) => execFileSync("git", ["--no-replace-objects", ...args], {
+  cwd, env: isolatedCarrierEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024,
+}).trim();
 
 /** Archives one revision with line-ending conversion pinned off, so the bytes do not depend on local Git settings. */
 function archiveRevision(repository: string, revision: string, destination: string): void {
   mkdirSync(destination, { recursive: true });
   const archive = `${destination}.tar`;
-  execFileSync("git", ["-c", "core.autocrlf=false", "archive", "--format=tar", "-o", archive, revision], { cwd: repository, stdio: "pipe" });
+  git(repository, ["-c", "core.autocrlf=false", "archive", "--format=tar", "-o", archive, revision]);
   execFileSync("tar", ["-xf", archive, "-C", destination], { stdio: "pipe" });
   rmSync(archive, { force: true });
 }
 
 function archivedCoreVersion(archive: string): string {
-  const version = (JSON.parse(readFileSync(join(archive, "packages/core/package.json"), "utf8")) as { version?: unknown }).version;
+  const version = (JSON.parse(readFileSync(join(archive, CORE_MANIFEST), "utf8")) as { version?: unknown }).version;
   if (typeof version !== "string" || !STARTER_SET_VERSION.test(version))
     refuse("starter_snapshot_version_invalid", String(version), "the source tree sets a MAJOR.MINOR.PATCH core version", "set the release version first", `${COMMAND} snapshot`);
   return version;
@@ -253,7 +312,7 @@ function extract(work: string, archive: string, mode: "released" | "candidate", 
   try {
     execFileSync(process.execPath, [join(archive, "examples/neutral-store/extract.mjs"), target, "--source", join(archive, "examples/neutral-store"),
       "--mode", mode, "--set-version", version, "--source-revision", revision, "--manifest", resolve(manifest), "--lockfile", resolve(lockfile)],
-    { cwd: work, env: isolatedConsumerEnv(), stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 });
+    { cwd: work, env: isolatedCarrierEnv(), stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 });
   } catch (error) {
     const detail = String((error as { stderr?: unknown }).stderr ?? error).trim().split("\n").filter(Boolean).slice(-3).join(" | ");
     refuse("starter_snapshot_extraction_failed", detail, `the tree's own extract.mjs refused the ${mode} inputs`,
@@ -357,11 +416,10 @@ const hasGitTag = (repository: string, tag: string): boolean => {
  * in candidate mode. Only valid for the exact core version currently prepared in HEAD when its
  * release tag does not exist yet and no released manifest/lock pair is committed.
  */
-function snapshotFromPreparedCandidate(repository: string, tag: string): string {
+function snapshotFromPreparedCandidate(repository: string, tag: string, revision = git(repository, ["rev-parse", "HEAD"])): string {
   const match = CARRIER_NAME.exec(tag);
   if (!match) refuse("starter_snapshot_tag_invalid", tag, "a starter tag is openlup-core-v<MAJOR.MINOR.PATCH>", "name an existing core release tag", `${COMMAND} verify-committed`);
   const version = match[1]!;
-  const revision = git(repository, ["rev-parse", "HEAD"]);
   const work = mkdtempSync(join(tmpdir(), "openlup-starter-carrier-"));
   try {
     const archive = join(work, "archive");
@@ -417,30 +475,132 @@ function snapshotFromPreparedCandidate(repository: string, tag: string): string 
   } finally { rmSync(work, { recursive: true, force: true }); }
 }
 
-/** H1: regenerates every committed snapshot from its tag (or prepared HEAD before tag publication) and compares the bytes; a one-byte edit must be refused. */
-export function verifyCommittedSnapshots(repository: string, log: (line: string) => void): void {
-  const names = checkStarterCarriers(repository);
-  if (names.length === 0) refuse("starter_carrier_snapshot_missing", STARTER_CARRIER_ROOT, "there is no committed carrier to verify", "restore the carriers", `${COMMAND} verify-committed`);
-  const core = (JSON.parse(readFileSync(join(repository, "packages/core/package.json"), "utf8")) as { version?: unknown }).version;
+function validateRefreshCheckout(root: string, tag: string, entry: TreeEntry, committed: Buffer) {
+  const path = preparedPath(tag), file = join(root, path);
+  const invalid = (observed: string, cause: string, fix: string): never =>
+    refuse("starter_carrier_refresh_refused", observed, cause, fix, REFRESH);
+  let parent = root;
+  for (const part of dirname(path).split("/")) {
+    parent = join(parent, part);
+    if (!lstatSync(parent, { throwIfNoEntry: false })?.isDirectory())
+      invalid(parent, "each snapshot ancestor must be a real directory", "restore the committed checkout");
+  }
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat || !stat.isFile() || (stat.mode & 0o111) !== 0)
+    return invalid(path, "the destination must be a non-executable regular file", "restore the committed snapshot and mode");
+  for (const member of PAIR) {
+    if (lstatSync(join(dirname(file), member), { throwIfNoEntry: false }))
+      invalid(member, "a released pair member exists in the checkout", "restore the committed carrier directory");
+  }
+  // With ls-files -v, lowercase marks assume-unchanged and S marks skip-worktree.
+  const hiddenIndexTag = /^[a-zS] /u;
+  const refuseHidden = (path: string) => invalid(path, "an index flag can hide pending edits", "clear assume-unchanged or skip-worktree and retry");
+  const staged = documentationGit(root, ["ls-files", "-v", "--stage", "-z", "--", path]).toString("utf8");
+  if (hiddenIndexTag.test(staged)) refuseHidden(path);
+  if (staged !== `H ${entry.mode} ${entry.oid} 0\t${path}\0` || !readFileSync(file).equals(committed))
+    invalid(path, "the snapshot has pending edits", "restore or commit the pending edits and retry");
+  const hiddenInput = documentationGit(root, ["ls-files", "-v", "-z", "--", ...EXTRACTION_INPUTS])
+    .toString("utf8").split("\0").find((row) => hiddenIndexTag.test(row));
+  if (hiddenInput) refuseHidden(hiddenInput.slice(2));
+  const changes = documentationGit(root, ["status", "--porcelain=v1", "--no-renames", "--untracked-files=all", "-z", "--", ...EXTRACTION_INPUTS]);
+  if (changes.length !== 0)
+    invalid(changes.toString("utf8").split("\0")[0]!, "the renderer reads committed inputs", "commit the pending edits and retry");
+  return stat;
+}
+
+function refreshPrepared(root: string, requestedBase?: string): string {
+  const comparison = () => resolveCarrierComparison(root, requestedBase, REFRESH);
+  const { base, head } = comparison();
+  const tag = preparedCarrierTagAtRevision(root, head), path = preparedPath(tag), file = join(root, path);
+  const eligible = () => {
+    const after = carrierTree(root, head);
+    const blocker = preparedBlocker(root, tag, after, carrierTree(root, base));
+    if (blocker) refuse("starter_carrier_refresh_refused", path, blocker.reason, "refresh only the current untagged and unpaired snapshot", REFRESH);
+    return after.get(path)!;
+  };
+  const entry = eligible(), committed = documentationGit(root, ["cat-file", "blob", entry.oid]);
+  const original = validateRefreshCheckout(root, tag, entry, committed);
+  const bytes = Buffer.from(snapshotFromPreparedCandidate(root, tag, head), "utf8");
+  const recheck = () => {
+    const current = comparison();
+    if (current.head !== head || current.base !== base)
+      refuse("starter_carrier_refresh_refused", path, "HEAD or the comparison base moved during extraction", "retry from the current committed checkout", REFRESH);
+    const destination = validateRefreshCheckout(root, tag, eligible(), committed);
+    if (destination.ino !== original.ino || destination.dev !== original.dev || destination.mode !== original.mode)
+      refuse("starter_carrier_refresh_refused", path, "the destination changed during extraction", "inspect the checkout and retry", REFRESH);
+  };
+  recheck();
+  if (bytes.equals(committed)) return `${path}: unchanged`;
+  const temporary = mkdtempSync(join(dirname(file), ".refresh-prepared-"));
+  try {
+    const output = join(temporary, SNAPSHOT);
+    writeFileSync(output, bytes, { flag: "wx" });
+    chmodSync(output, original.mode & 0o777);
+    recheck();
+    renameSync(output, file);
+  } finally { rmSync(temporary, { recursive: true, force: true }); }
+  return `${path}: refreshed; review and commit it with the starter change`;
+}
+
+type PreparedSelection = { tag: string; head: string; entry: TreeEntry };
+
+function selectPreparedSnapshot(root: string, requestedBase?: string): PreparedSelection | undefined {
+  const comparison = requestedBase === undefined ? undefined : resolveCarrierComparison(root, requestedBase, VERIFY_PREPARED);
+  const head = comparison?.head ?? git(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
+  const tag = preparedCarrierTagAtRevision(root, head), after = carrierTree(root, head);
+  const blocker = preparedBlocker(root, tag, after) ?? preparedBlocker(root, tag, after,
+    carrierTree(root, (comparison ?? resolveCarrierComparison(root, undefined, VERIFY_PREPARED)).base));
+  if (blocker?.unsafe)
+    refuse("starter_carrier_refresh_refused", preparedPath(tag), blocker.reason, "restore a regular committed carrier", VERIFY);
+  if (blocker) return;
+  return { tag, head, entry: after.get(preparedPath(tag))! };
+}
+
+const PREPARED_FIX = `run ${REFRESH} and commit the refreshed snapshot with the starter change. Stacked branches pass --base <commit>`;
+const TAGGED_FIX = "investigate the tag and the extractor; committed carriers never change";
+
+function preparedMismatchFix(root: string, name: string): string {
+  const head = documentationGit(root, ["rev-parse", "--verify", "HEAD^{commit}"]).toString("utf8").trim();
+  let before: Map<string, TreeEntry> | undefined;
+  try { before = carrierTree(root, resolveDocumentationBase(root, { env: {} }).base); } catch { /* Full verification can run without the policy base. */ }
+  if (preparedBlocker(root, name, carrierTree(root, head), before))
+    return "investigate the extractor or restore the committed snapshot";
+  return PREPARED_FIX;
+}
+
+/** H1: regenerates snapshots, compares their bytes and refuses a one-byte edit as a control. */
+export function verifyCommittedSnapshots(repository: string, log: (line: string) => void, prepared?: PreparedSelection): void {
+  const names = prepared ? [prepared.tag] : checkStarterCarriers(repository);
+  if (names.length === 0) refuse("starter_carrier_snapshot_missing", STARTER_CARRIER_ROOT, "there is no committed carrier to verify", "restore the carriers", VERIFY);
+  const core = prepared ? undefined : (JSON.parse(readFileSync(join(repository, CORE_MANIFEST), "utf8")) as { version?: unknown }).version;
   const preparedTag = typeof core === "string" && STARTER_SET_VERSION.test(core) ? `openlup-core-v${core}` : undefined;
-  const failures: string[] = [];
+  const failures: { name: string; observed: string; fix: string; prepared: boolean }[] = [];
   for (const name of names) {
     const carrierDir = join(repository, STARTER_CARRIER_ROOT, name);
-    const committed = readFileSync(join(carrierDir, SNAPSHOT));
-    const hasTag = hasGitTag(repository, name);
-    const isPreparedCandidate = !hasTag && name === preparedTag && PAIR.every((file) => !existsSync(join(carrierDir, file)));
-    const regenerated = isPreparedCandidate ? snapshotFromPreparedCandidate(repository, name) : snapshotFromTag(repository, name);
+    const committed = prepared ? documentationGit(repository, ["cat-file", "blob", prepared.entry.oid]) : readFileSync(join(carrierDir, SNAPSHOT));
+    const isPreparedCandidate = prepared !== undefined
+      || (name === preparedTag && !hasGitTag(repository, name) && PAIR.every((file) => !existsSync(join(carrierDir, file))));
+    const regenerated = isPreparedCandidate ? snapshotFromPreparedCandidate(repository, name, prepared?.head) : snapshotFromTag(repository, name);
     const difference = snapshotBytesDifference(committed, regenerated);
     const edited = Buffer.from(committed), middle = Math.floor(edited.length / 2);
     edited[middle] = edited[middle] === 0x61 ? 0x62 : 0x61;
     const control = snapshotBytesDifference(edited, decodeStrictUtf8(committed, SNAPSHOT));
-    if (difference !== undefined) failures.push(`${name}: differs at ${difference}`);
-    if (control === undefined) failures.push(`${name}: the one-byte control was not refused`);
+    if (difference !== undefined || control === undefined) {
+      const observed = [difference === undefined ? undefined : `${name}: differs at ${difference}`,
+        control === undefined ? `${name}: the one-byte control was not refused` : undefined].filter(Boolean).join("; ");
+      const fix = prepared ? PREPARED_FIX : isPreparedCandidate ? preparedMismatchFix(repository, name) : TAGGED_FIX;
+      failures.push({ name, observed, fix, prepared: isPreparedCandidate });
+    }
     const sourceLabel = isPreparedCandidate ? "prepared HEAD" : "its tag";
     log(`${name}: ${difference === undefined ? `matches ${sourceLabel}` : `differs at ${difference}`}; one-byte control refused at ${control ?? "nothing"}`);
   }
-  if (failures.length) refuse("starter_snapshot_differs", failures.join("; "), "a committed snapshot is not its tag's extraction",
-    "investigate the tag and the extractor; committed carriers never change", `${COMMAND} verify-committed`);
+  if (failures.length) {
+    const preparedFailure = failures.some((failure) => failure.prepared);
+    const mixed = preparedFailure && failures.some((failure) => !failure.prepared);
+    const fix = mixed ? failures.map((failure) => `${failure.name}: ${failure.fix}`).join("\n  fix: ") : failures[0]!.fix;
+    const cause = preparedFailure ? "a committed snapshot differs from its source extraction" : "a committed snapshot is not its tag's extraction";
+    refuse("starter_snapshot_differs", failures.map((failure) => failure.observed).join("; "), cause, fix, prepared ? VERIFY_PREPARED : VERIFY);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -449,7 +609,10 @@ const USAGE = `usage:
   starter-carrier.ts snapshot --tag openlup-core-v<version> (--out <file> | --check <file>)
   starter-carrier.ts snapshot --tree <dir> --manifest <file> --lockfile <file> [--candidate <packs-manifest>] (--out <file> | --check <file>)
   starter-carrier.ts check [<release-inputs directory>...]
-  starter-carrier.ts verify-committed
+  starter-carrier.ts verify-committed [--if-prepared [--base <commit>]]
+  starter-carrier.ts refresh-prepared [--base <commit>]
+
+Stacked branches pass --base <commit> when selecting a prepared carrier.
 `;
 
 function snapshotOptions(argv: string[]): Map<string, string> {
@@ -489,8 +652,19 @@ export function main(argv: string[], cwd: string): number {
     }
     return 0;
   }
-  if (command === "verify-committed" && rest.length === 0) {
-    verifyCommittedSnapshots(git(cwd, ["rev-parse", "--show-toplevel"]), (line) => process.stdout.write(`${line}\n`));
+  const ifPrepared = command === "verify-committed" && rest[0] === "--if-prepared";
+  const baseArgs = ifPrepared ? rest.slice(1) : rest;
+  const validBaseArgs = baseArgs.length === 0 || (baseArgs.length === 2 && baseArgs[0] === "--base");
+  if (command === "refresh-prepared" && validBaseArgs) {
+    const root = git(cwd, ["rev-parse", "--show-toplevel"]);
+    process.stdout.write(`${refreshPrepared(root, baseArgs[1])}\n`);
+    return 0;
+  }
+  if (command === "verify-committed" && (rest.length === 0 || (ifPrepared && validBaseArgs))) {
+    const root = git(cwd, ["rev-parse", "--show-toplevel"]);
+    const prepared = ifPrepared ? selectPreparedSnapshot(root, baseArgs[1]) : undefined;
+    if (ifPrepared && !prepared) process.stdout.write("No prepared starter carrier to verify.\n");
+    else verifyCommittedSnapshots(root, (line) => process.stdout.write(`${line}\n`), prepared);
     return 0;
   }
   process.stderr.write(USAGE);

@@ -2,7 +2,7 @@
 // Tool-only Node entry; importing platform engine entries never starts this CLI.
 import { spawn } from "node:child_process";
 import { Console } from "node:console";
-import { promises as fs } from "node:fs";
+import { promises as fs, realpathSync } from "node:fs";
 import { createRequire, findPackageJSON } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -23,7 +23,7 @@ openlup recipe list|show|add|scaffold|verify [--help] [--json] (experimental)
 
 Upgrade snapshots use the existing AppVersionSnapshot contract. All unlisted paths are application-owned; upstream-unchanged files preserve local edits. Apply requires an exclusive maintenance window. Rerun identical inputs to resume. No SQL, package installation or hooks run.
 Upgrade impact, doctor and agents sync delegate directly to the installed @openlup/core openlup-context tool offline.
-Verify loads no app implicitly. --app explicitly trusts and imports application code exporting createVerificationInput(); that module must only assemble observations and read-only probes, must not write stdout, and must close its own resources before returning/report completion. The CLI does not sandbox that module. Only the supplied schema observer is invoked by diagnosis; routes and jobs never run.
+Verify loads no app implicitly. --app explicitly trusts and imports application code exporting createVerificationInput(); that module must only assemble observations and read-only probes, must not write stdout, and must close its own resources before returning/report completion. The CLI does not sandbox that module. Only the supplied schema observer is invoked by diagnosis; routes and jobs never run. Supplied storefront verdicts are read, never produced.
 Catalogue check reads inert JSON. Catalogue project imports an explicitly trusted module exporting catalogueConformance with the operator’s process permissions and checks an external scratch subject. PASS grants no install, migration, publication or activation authority.
 Settings reads the catalogue offline by default. Connected show and preview use --database-url and explicit --app bindings where needed. Preview takes --value <json> or --value - for stdin. Settings JSON uses schemaVersion=1. A completed preview with an invalid policy exits 0, refusals exit 1, invalid syntax/input exits 64, and unavailable operations exit 74. For settings check, a missing app module or factory export exits 74, while a module that throws during loading or binding exits 1 with the cause.
 Recipe commands discover, inspect, scaffold, install into owned/adapters/<domain>/<provider>, and offline-verify (manifest parity, recipe-contract isolation, platform SemVer range, and Stages 1-3 Vitest suites) provider recipes. Passing offline Stages 1-3 never claims Stage 4 live account readiness.
@@ -169,10 +169,20 @@ function readSettingTimestamp(value, code, nullable = false) {
   return readSettingText(value, code);
 }
 
-async function bindSettings({ database, app, configuration }) {
+/** Translate only absence of this optional peer; preserve broken SDKs and other failures. */
+function peerMissing(cause) {
+  if (cause instanceof Error && "code" in cause
+    && (cause.code === "ERR_MODULE_NOT_FOUND" || cause.code === "MODULE_NOT_FOUND")
+    && /^Cannot find (?:package|module) ['"]pg['"]/.test(cause.message)) {
+    throw new Error("OPENLUP_E_PEER_MISSING: pg is required by the OpenLup settings CLI; install it alongside @openlup/platform", { cause });
+  }
+  throw cause;
+}
+
+export async function bindSettings({ database, app, configuration }) {
   let db;
   if (database) {
-    const { Pool, Client } = await import("pg");
+    const { Pool, Client } = await import("pg").catch(peerMissing);
     if (typeof Client.prototype.getStartupConf !== "function") throw new Error("NODE_PG_FORCE_NATIVE");
     db = new Pool(database);
   }
@@ -591,7 +601,14 @@ async function main(args) {
       const appArgument = "'" + values.app.replaceAll("'", "'\"'\"'") + "'";
       const findings = report.findings.map(finding => ({ ...finding, recheck: `openlup verify --app ${appArgument}${json ? " --json" : ""}` }));
       const exitCode = report.state === "ready" ? 0 : report.state === "unknown" ? 2 : 1;
-      emit({ command: "verify", exitCode, ...report, findings, boundary }, `verify: ${report.state}\n${boundary}\n${findings.map(renderFinding).join("\n")}`.trimEnd());
+      const storefront = report.storefront;
+      const flowLines = storefront?.flows.flatMap(flow => [
+        `${flow.id}: supported ${flow.supported.state}, bound ${flow.bound.state}, proven ${flow.proven.state}. ${flow.bound.scope}`,
+        ...[flow.supported, flow.bound, flow.proven].flatMap(level => level.findings.map(finding =>
+          `Observed: ${finding.observed}\nCause: ${finding.cause}\nFix: ${finding.fix}\nRecheck: ${finding.recheck}`)),
+      ]) ?? [];
+      emit({ command: "verify", exitCode, ...report, findings, boundary },
+        [`verify: ${report.state}`, boundary, ...findings.map(renderFinding), ...(storefront ? [storefront.sellStatus.summary, ...flowLines] : [])].join("\n"));
     }
   } else if (positionals.length === 2 && positionals[0] === "catalogue"
     && (positionals[1] === "check" ? values.packs : positionals[1] === "project" && values["trusted-packs"])
@@ -604,6 +621,15 @@ async function main(args) {
   }
 }
 
+const isDirectExecution = process.argv[1] !== undefined && (() => {
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+})();
+
+if (isDirectExecution) {
 try { await main(process.argv.slice(2)); } catch (error) {
   // Never print raw application errors, configured values, connection strings or file contents.
   if (appStage === 1) {
@@ -621,4 +647,5 @@ try { await main(process.argv.slice(2)); } catch (error) {
     const invalid = validatingInput && (error instanceof SyntaxError || error instanceof TypeError || (typeof error?.code === "string" && error.code.startsWith("ERR_PARSE_ARGS")));
     refuse(invalid ? 64 : 74, invalid ? "OPENLUP_E_CLI_INPUT" : "OPENLUP_E_CLI_FAILURE", "The operation could not complete; raw input and application errors are withheld.", "Check the command, readable JSON snapshots and schema ordinal, the catalogue JSON, or the trusted --app module and its documented export. After a partial upgrade, rerun the identical snapshots under exclusive access.");
   }
+}
 }

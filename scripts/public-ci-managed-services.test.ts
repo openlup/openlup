@@ -1,0 +1,1879 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  ADMIN_ROLE_ATTRIBUTES_CHECK_SQL,
+  ALLOWED_DATABASE_URL_PARAMS,
+  ALLOWED_PROVIDER_PROFILES,
+  ALLOWED_SSLMODES,
+  BOOTSTRAP_MANAGED_ROLES,
+  CLOUDSQL_ENVELOPE_ADAPTATION,
+  DATABASE_NAME_PATTERN,
+  DATABASE_URL_PARAM_TO_PG_ENV,
+  EMPTY_DATABASE_CATALOGUES,
+  EMPTY_DATABASE_CHECK_SQL,
+  EXISTING_MANAGED_ROLES_CHECK_SQL,
+  GUARDED_FIX_CALL_BLOCK,
+  GUIDE_PAGE_RELATIVE_PATH,
+  MANAGED_CLUSTER_ROLES,
+  SQL_BLOCK_NAMES,
+  adaptChannelPurchasedSourceForCloudSql,
+  applyProviderProfileToMigrations,
+  assertAuthGrantResponse,
+  assertNoVolumeMounts,
+  assertSuppliedAdminRole,
+  buildPostgresUri,
+  buildPsqlArgs,
+  extractBootstrapRoles,
+  extractSqlBlocks,
+  formatSuppliedSubprocessFailure,
+  isLoopbackHost,
+  main,
+  parseCliArgs,
+  parseDatabaseUrl,
+  readGuideSqlBlocks,
+  readManagedMigrationChain,
+  redactSensitiveText,
+  BASE_SELECTED_SCHEMAS, DEFAULT_GUARDED_WRITER_ROLE, assertMatchingDataDigests, assertMatchingDatabaseProperties,
+  assertMatchingExtensions, assertTargetExtensionVersionAvailable, buildClosedGlobalsAllowlist, buildClosedSchemaAllowlist,
+  buildCreateDatabaseSql, buildDatabaseAclSyncSql, buildEnvelopeRoleGrantsSql, buildExpectedBypassRoleSet,
+  buildManagedRoleSet, buildManagedRolesSql, buildOpenlupAdminAllowlistStatements, buildPreCreateSchemaSql,
+  buildRestoreEnvelopeRevokesSql, buildSelectionFlags, buildStreamedRestoreArgs, buildTemporarySchemaCreateGrantSql,
+  buildTemporarySchemaCreatePlanSql, captureDataDigests, diffNormalizedStatements, extractAclRoles, extractAclTocLines,
+  extractDbSettingsAndAclsFromDump, extractRoleSafetyBlock, filterGlobalsStatements, filterRestoreToc, normalizeGlobalsDump, normalizeSchemaDump,
+  quoteIdent, removeSchemaEntriesByDumpId, splitSqlStatements,
+} from "./public-ci-managed-services.mjs";
+
+const NL = String.fromCharCode(10);
+const FENCE = "```";
+const runnerSource = readFileSync("scripts/public-ci-managed-services.mjs", "utf8");
+const guideMarkdown = readFileSync(GUIDE_PAGE_RELATIVE_PATH, "utf8");
+const ciChecksMarkdown = readFileSync("docs/platform/contributing/ci-checks.md", "utf8");
+
+describe("public-ci-managed-services SQL block extraction and contracts", () => {
+  it("extracts every named SQL block from the reader guide byte-for-byte", () => {
+    const allBlockNames = [...SQL_BLOCK_NAMES, GUARDED_FIX_CALL_BLOCK];
+    const blocks = readGuideSqlBlocks();
+    expect(SQL_BLOCK_NAMES).toEqual([
+      "host-provided",
+      "bootstrap-roles",
+      "auth-host-grants",
+      "bypass-policies",
+    ]);
+    expect(Object.keys(blocks)).toEqual(allBlockNames);
+
+    for (const name of allBlockNames) {
+      const marker = `<!-- openlup-sql: ${name} -->${NL}${FENCE}sql${NL}`;
+      const start = guideMarkdown.indexOf(marker);
+      expect(start, `missing marker for ${name}`).toBeGreaterThanOrEqual(0);
+      const bodyStart = start + marker.length;
+      const bodyEnd = guideMarkdown.indexOf(`${NL}${FENCE}${NL}`, bodyStart);
+      expect(bodyEnd, `missing closing fence for ${name}`).toBeGreaterThan(bodyStart);
+      const exactBytes = `${guideMarkdown.slice(bodyStart, bodyEnd)}${NL}`;
+      expect(blocks[name]).toBe(exactBytes);
+      expect(Buffer.from(blocks[name], "utf8").equals(Buffer.from(exactBytes, "utf8"))).toBe(true);
+    }
+  });
+
+  it("preserves exact bytes including indentation, blank lines, comments, and dollar quoting", () => {
+    const sampleSql = [
+      "  -- leading spaces",
+      "",
+      "DO $$",
+      "BEGIN",
+      "  PERFORM 'a''b';",
+      "END $$;",
+      "",
+    ].join(NL);
+    const markdown = [
+      "# Sample",
+      "",
+      "<!-- openlup-sql: alpha -->",
+      `${FENCE}sql`,
+      sampleSql.slice(0, -1),
+      FENCE,
+      "",
+      "<!-- openlup-sql: beta -->",
+      `${FENCE}sql`,
+      "SELECT 1;",
+      FENCE,
+      "",
+    ].join(NL);
+
+    const extracted = extractSqlBlocks(markdown, ["alpha", "beta"]);
+    expect(extracted.alpha).toBe(sampleSql);
+    expect(extracted.beta).toBe(`SELECT 1;${NL}`);
+  });
+
+  it("refuses missing, duplicate, misplaced, or unterminated SQL blocks", () => {
+    expect(() => extractSqlBlocks(`# Empty${NL}`, ["host-provided"])).toThrow(/missing required openlup-sql block: host-provided/u);
+
+    const duplicate = [
+      "<!-- openlup-sql: a -->",
+      `${FENCE}sql`,
+      "SELECT 1;",
+      FENCE,
+      "<!-- openlup-sql: a -->",
+      `${FENCE}sql`,
+      "SELECT 2;",
+      FENCE,
+    ].join(NL);
+    expect(() => extractSqlBlocks(duplicate, ["a"])).toThrow(/duplicate openlup-sql block: a/u);
+
+    const misplaced = [
+      "<!-- openlup-sql: a -->",
+      "",
+      `${FENCE}sql`,
+      "SELECT 1;",
+      FENCE,
+    ].join(NL);
+    expect(() => extractSqlBlocks(misplaced, ["a"])).toThrow(/immediately followed by a ```sql fence/u);
+
+    const unterminated = [
+      "<!-- openlup-sql: a -->",
+      `${FENCE}sql`,
+      "SELECT 1;",
+    ].join(NL);
+    expect(() => extractSqlBlocks(unterminated, ["a"])).toThrow(/unterminated sql fence/u);
+  });
+
+  it("keeps bootstrap-roles free of superuser-only settings, predefined-role grants, parameter grants, and migration-created roles", () => {
+    const { "bootstrap-roles": bootstrapSql } = readGuideSqlBlocks();
+    expect(bootstrapSql).not.toMatch(/\b(?:NO)?(?:SUPERUSER|REPLICATION|BYPASSRLS)\b/iu);
+    expect(bootstrapSql).not.toMatch(/\blog_statement\b/iu);
+    expect(bootstrapSql).not.toMatch(/\bpg_(?:read|write|execute|monitor|stat|signal|checkpoint|create_subscription)/iu);
+    expect(bootstrapSql).not.toMatch(/\bGRANT\s+SET\s+ON\s+PARAMETER\b/iu);
+    expect(bootstrapSql).not.toMatch(/\bopenlup_channel_purchase_writer\b/iu);
+  });
+
+  it("reads all container pins from config/ci-images.json with no hardcoded digests or registries", () => {
+    expect(runnerSource).not.toMatch(/sha256:[a-f0-9]{64}/u);
+    expect(runnerSource).not.toMatch(/(?:ghcr\.io|docker\.io|public\.ecr\.aws)\//u);
+    expect(runnerSource).toContain('readCiImage("install-proof-postgres")');
+    expect(runnerSource).toContain('readCiImage("managed-services-auth")');
+    expect(runnerSource).toContain('readCiImage("managed-services-postgrest")');
+  });
+
+  it("states the distinct bootstrap superuser precondition before host-provided and refuses early on postgres or oid 10", () => {
+    const markerIndex = guideMarkdown.indexOf("<!-- openlup-sql: host-provided -->");
+    expect(markerIndex).toBeGreaterThan(0);
+    const beforeHostProvided = guideMarkdown.slice(0, markerIndex);
+    expect(beforeHostProvided).toMatch(/Precondition:/u);
+    expect(beforeHostProvided).toMatch(/distinct\s+bootstrap superuser/u);
+    expect(beforeHostProvided).toMatch(/POSTGRES_USER/u);
+    expect(beforeHostProvided).toMatch(/restricted administrator/u);
+    expect(beforeHostProvided).toMatch(/managed host/u);
+
+    const { "host-provided": hostSql } = readGuideSqlBlocks();
+    const refusalIdx = hostSql.indexOf("host_provided_requires_distinct_bootstrap_superuser");
+    const extIdx = hostSql.indexOf("CREATE EXTENSION");
+    expect(refusalIdx).toBeGreaterThanOrEqual(0);
+    expect(extIdx).toBeGreaterThan(refusalIdx);
+    expect(hostSql).toMatch(/current_user\s*=\s*'postgres'/u);
+    expect(hostSql).toMatch(/oid\s*=\s*10\b/u);
+  });
+
+  it("guards in-migration bypass fix calls with to_regprocedure and documents fresh-replay order", () => {
+    const blocks = readGuideSqlBlocks();
+    const guardedSql = blocks[GUARDED_FIX_CALL_BLOCK];
+    expect(guardedSql).toMatch(/to_regprocedure\('openlup_admin\.apply_bypass_policies\(boolean\)'\)\s+IS\s+NOT\s+NULL/iu);
+    expect(guardedSql).toContain("openlup_admin.apply_bypass_policies(true)");
+    expect(guideMarkdown).toMatch(/bypass-policies`\s+stays\s+after\s+the\s+migration\s+chain/u);
+  });
+
+  it("distinguishes malformed bypass policies from missing policies without dropping them in fix mode", () => {
+    const { "bypass-policies": bypassSql } = readGuideSqlBlocks();
+    expect(bypassSql).toContain("missing bypass policy");
+    expect(bypassSql).toContain("malformed bypass policy");
+    expect(bypassSql).not.toMatch(/\b(?:DROP|ALTER)\s+POLICY\b/iu);
+  });
+
+  it("mounts PostgreSQL data on tmpfs and removes owned containers with docker rm -f -v", () => {
+    expect(runnerSource).toContain('"--tmpfs", "/var/lib/postgresql/data"');
+    expect(runnerSource).toContain('["rm", "-f", "-v", container]');
+    expect(runnerSource).not.toMatch(/\["rm",\s*"-f",\s*container\]/u);
+    expect(runnerSource).not.toMatch(/\bprocess\.env\b/u);
+  });
+});
+
+describe("public-ci-managed-services supplied database mode and guide sections", () => {
+  it("deduplicates Auth migrate, migration replay, and witness seed fixture (S1) across replay and restore legs", () => {
+    expect(runnerSource.match(/"auth",\s*"migrate"/gu)?.length ?? 0).toBe(1);
+    expect(runnerSource.match(/for \(const migration of migrations\)/gu)?.length ?? 0).toBe(1);
+    expect(runnerSource.match(/'ops1@example\.test'/gu)?.length ?? 0).toBe(2); // 1 in seedWitnessRows, 1 in evalAdminEmailPolicy
+    expect(runnerSource.match(/'ops2@example\.test'/gu)?.length ?? 0).toBe(1);
+    expect(runnerSource.match(/'svc-witness-1@example\.test'/gu)?.length ?? 0).toBe(1);
+    expect(runnerSource).toContain("pg_dump");
+    expect(runnerSource).toContain("pg_restore");
+    expect(runnerSource).toContain("runRestoreLeg");
+  });
+
+  it("documents Restore a managed dump with dump-diff parity and documents blob-s3-versity, restore leg, and --database-url in ci-checks.md", () => {
+    const restoreStart = guideMarkdown.indexOf("## Restore a managed dump");
+    const parityStart = guideMarkdown.indexOf("## Parity checklist");
+    expect(restoreStart).toBeGreaterThan(0);
+    expect(parityStart).toBeGreaterThan(restoreStart);
+
+    const restoreSection = guideMarkdown.slice(restoreStart, parityStart).trim();
+    expect(restoreSection).toContain("### Variables and refusal preconditions");
+    expect(restoreSection).toContain("### Capture, restore, and verify");
+    expect(restoreSection).toContain("pg_dump");
+    expect(restoreSection).toContain("pg_restore");
+    expect(restoreSection).toContain("Discard rule:");
+
+    expect(ciChecksMarkdown).toContain("blob-s3-versity");
+    expect(ciChecksMarkdown).toContain("--database-url");
+    expect(ciChecksMarkdown).toContain("restore leg");
+  });
+
+  it("documents every required item in Parity checklist and Cloud SQL / Cloud Storage without support claim, OPTIONS in CORS (S10), or inherited-attribute wording (R11B-4)", () => {
+    const parityStart = guideMarkdown.indexOf("## Parity checklist");
+    const cloudSqlStart = guideMarkdown.indexOf("## First target: Cloud SQL and Cloud Storage");
+    expect(parityStart).toBeGreaterThan(0);
+    expect(cloudSqlStart).toBeGreaterThan(parityStart);
+
+    const paritySection = guideMarkdown.slice(parityStart, cloudSqlStart);
+    const requiredParityPatterns = [
+      /`apikey` enforcement/u,
+      /\*\*CORS:\*\*/u,
+      /PostgREST `max_rows`/u,
+      /\*\*Search path:\*\*/u,
+      /\*\*Pool:\*\*/u,
+      /\*\*Schemas:\*\*/u,
+      /\*\*Path prefixes:\*\*/u,
+      /\*\*Auth external URL:\*\*/u,
+      /Rate limits including OTP/u,
+      /\*\*Redirects:\*\*/u,
+      /\*\*Site URL:\*\*/u,
+      /\*\*Send-email hook:\*\*/u,
+      /\*\*SMTP:\*\*/u,
+      /\*\*Issuer:\*\*/u,
+      /\*\*Signing keys:\*\*/u,
+      /\*\*Token rotation:\*\*/u,
+      /\*\*MFA secrets:\*\*/u,
+      /\*\*Session storage key:\*\*/u,
+      /\*\*Schema reload:\*\*/u,
+      /\*\*Connection budget:\*\*/u,
+      /\*\*Backups:\*\*/u,
+      /\*\*Logs:\*\*/u,
+      /\*\*Alerts:\*\*/u,
+      /\*\*Dashboard workflows:\*\*/u,
+      /\*\*CI tied to a project reference:\*\*/u,
+    ];
+    for (const pattern of requiredParityPatterns) {
+      expect(paritySection).toMatch(pattern);
+    }
+    expect(paritySection).toMatch(
+      /back up with the provider's backups, because a\s+complete logical dump needs a role that bypasses row security, which the\s+target administrator is not\./u,
+    );
+
+    const cloudSqlSection = guideMarkdown.slice(cloudSqlStart);
+    expect(cloudSqlSection).toMatch(/is \*\*not\*\* a support claim/u);
+    expect(cloudSqlSection).toContain("Enterprise");
+    expect(cloudSqlSection).toContain("PostgreSQL 17");
+    expect(cloudSqlSection).toContain("cloudsqlsuperuser");
+    expect(cloudSqlSection).toContain("Cloud SQL Auth Proxy");
+    expect(cloudSqlSection).toContain("https://storage.googleapis.com");
+    expect(cloudSqlSection).toContain("HMAC");
+    expect(cloudSqlSection).toContain("BLOB_S3_CHECKSUMS=when_required");
+
+    // R11B-4: LOGIN, CREATEROLE, and CREATEDB are direct attributes of postgres; cloudsqlsuperuser membership is a separate fact.
+    const adminAttrsBullet = cloudSqlSection.slice(
+      cloudSqlSection.indexOf("- **Administrator attributes:**"),
+      cloudSqlSection.indexOf("- **Connector:**"),
+    );
+    expect(adminAttrsBullet).toMatch(/`postgres` user has the `LOGIN`,\s+`CREATEROLE`, and `CREATEDB` role attributes directly/u);
+    expect(adminAttrsBullet).toMatch(/membership in\s+`cloudsqlsuperuser` is a separate fact/u);
+    expect(adminAttrsBullet).not.toMatch(/inherits\s+`cloudsqlsuperuser`,\s+which provides/u);
+
+    // SM4: Connector recommends the Cloud SQL Auth Proxy on loopback.
+    const connectorBullet = cloudSqlSection.slice(
+      cloudSqlSection.indexOf("- **Connector:**"),
+      cloudSqlSection.indexOf("- **XML endpoint:**"),
+    );
+    expect(connectorBullet).toMatch(/Cloud SQL Auth Proxy on loopback/u);
+    expect(connectorBullet).toMatch(/recommended/u);
+
+    // SM8: HMAC key inherits the service account's IAM grants, so bucket scope comes from a bucket-level IAM binding.
+    const hmacBullet = cloudSqlSection.slice(
+      cloudSqlSection.indexOf("- **HMAC keys:**"),
+      cloudSqlSection.indexOf("- **`BLOB_S3_CHECKSUMS`:**"),
+    );
+    expect(hmacBullet).toMatch(/HMAC key inherits the service account's IAM\s+grants/u);
+    expect(hmacBullet).toMatch(/bucket scope comes from a bucket-level IAM binding/u);
+
+    // S10: Bucket CORS lists GET, HEAD, PUT without OPTIONS and explains Cloud Storage handles preflight.
+    const corsBullet = cloudSqlSection.slice(cloudSqlSection.indexOf("- **Bucket CORS:**"));
+    expect(corsBullet).toContain("(`GET`, `HEAD`, `PUT`)");
+    expect(corsBullet).not.toMatch(/`PUT`,\s*`OPTIONS`/u);
+    expect(corsBullet).toMatch(/Cloud Storage answers the preflight itself and\s+matches the requested method/u);
+  });
+
+  it("parses --database-url strictly with fixed parse-time diagnostics that never echo caller text (SM6, S4)", () => {
+    expect(ALLOWED_PROVIDER_PROFILES).toEqual(["stock", "cloudsql"]);
+    expect(parseCliArgs([])).toEqual({ databaseUrl: null, adopterRoles: [], providerProfile: "stock" });
+    expect(parseCliArgs(["--database-url", "postgresql://postgres:pw@127.0.0.1:5432/postgres"])).toEqual({
+      databaseUrl: "postgresql://postgres:pw@127.0.0.1:5432/postgres",
+      adopterRoles: [],
+      providerProfile: "stock",
+    });
+    expect(parseCliArgs(["--database-url=postgresql://postgres:pw@127.0.0.1:5432/postgres", "--provider-profile", "cloudsql"])).toEqual({
+      databaseUrl: "postgresql://postgres:pw@127.0.0.1:5432/postgres",
+      adopterRoles: [],
+      providerProfile: "cloudsql",
+    });
+    expect(parseCliArgs(["--provider-profile=cloudsql", "--database-url", "postgresql://postgres:pw@127.0.0.1:5432/postgres"])).toEqual({
+      databaseUrl: "postgresql://postgres:pw@127.0.0.1:5432/postgres",
+      adopterRoles: [],
+      providerProfile: "cloudsql",
+    });
+    expect(parseCliArgs(["--provider-profile=stock"])).toEqual({ databaseUrl: null, adopterRoles: [], providerProfile: "stock" });
+    expect(() => parseCliArgs(["--provider-profile", "cloudsql"])).toThrow("cli_invalid: cloudsql profile requires --database-url");
+    expect(() => parseCliArgs(["--provider-profile=cloudsql"])).toThrow("cli_invalid: cloudsql profile requires --database-url");
+    expect(() => parseCliArgs(["--database-url"])).toThrow("missing value for --database-url");
+    expect(() => parseCliArgs(["--database-url="])).toThrow("missing value for --database-url");
+    expect(() => parseCliArgs(["--database-url", "a", "--database-url=b"])).toThrow("duplicate --database-url option");
+    expect(() => parseCliArgs(["--provider-profile"])).toThrow("missing value for --provider-profile");
+    expect(() => parseCliArgs(["--provider-profile="])).toThrow("missing value for --provider-profile");
+    expect(() => parseCliArgs(["--provider-profile", "stock", "--provider-profile=cloudsql"])).toThrow("duplicate --provider-profile option");
+    const badProfileCanary = "fixture-bad-profile";
+    let badProfileMsg = "";
+    try { parseCliArgs(["--provider-profile", badProfileCanary]); } catch (error) { badProfileMsg = error instanceof Error ? error.message : String(error); }
+    expect(badProfileMsg).toBe("cli_invalid: unsupported --provider-profile value");
+    expect(badProfileMsg).not.toContain(badProfileCanary);
+
+    const canaryOpt = "--canary-secret-opt-99";
+    const mistypedSecret = "MistypedS3cret!99";
+    const mistypedHost = "secret-db-host.internal.test";
+    const mistypedUser = "secret_caller_user";
+    const mistypedUrl = `postgresql://${mistypedUser}:${mistypedSecret}@${mistypedHost}:5432/postgres`;
+    let unknownOptMsg = "";
+    try {
+      parseCliArgs([`${canaryOpt}=${mistypedUrl}`]);
+    } catch (error) {
+      unknownOptMsg = error instanceof Error ? error.message : String(error);
+    }
+    expect(unknownOptMsg).toBe("cli_invalid: unknown CLI option");
+    expect(unknownOptMsg).not.toContain(canaryOpt);
+    expect(unknownOptMsg).not.toContain(mistypedUrl);
+    expect(unknownOptMsg).not.toContain(mistypedSecret);
+    expect(unknownOptMsg).not.toContain(mistypedHost);
+    expect(unknownOptMsg).not.toContain(mistypedUser);
+
+    const extraSecret = "ExtraPosS3cret!88";
+    const extraUrl = `postgresql://postgres:${extraSecret}@db.example.test:5432/other`;
+    let extraPosMsg = "";
+    try {
+      parseCliArgs(["--database-url", mistypedUrl, extraUrl]);
+    } catch (error) {
+      extraPosMsg = error instanceof Error ? error.message : String(error);
+    }
+    expect(extraPosMsg).toBe("cli_invalid: unexpected CLI positional argument");
+    expect(extraPosMsg).not.toContain(extraUrl);
+    expect(extraPosMsg).not.toContain(extraSecret);
+    expect(extraPosMsg).not.toContain(mistypedUrl);
+    expect(extraPosMsg).not.toContain(mistypedSecret);
+
+    // Subprocess CLI checks for mistyped option, extra positional arg, and bad URL query key/value.
+    for (const cliArgs of [
+      [`${canaryOpt}=${mistypedUrl}`],
+      ["--database-url", mistypedUrl, extraUrl],
+      ["--provider-profile", mistypedSecret],
+      ["--database-url", `postgresql://${mistypedUser}:${mistypedSecret}@${mistypedHost}:5432/postgres?canaryKey=canaryVal`],
+    ]) {
+      const res = spawnSync(process.execPath, ["scripts/public-ci-managed-services.mjs", ...cliArgs], { encoding: "utf8" });
+      const combined = `${res.stdout}${NL}${res.stderr}`;
+      expect(res.status).not.toBe(0);
+      for (const leak of [canaryOpt, mistypedUrl, mistypedSecret, mistypedHost, mistypedUser, extraUrl, extraSecret, "canaryKey", "canaryVal"]) {
+        expect(combined, `CLI diagnostic leaked ${leak}`).not.toContain(leak);
+      }
+    }
+  });
+
+  it("strips brackets from IPv6 hosts for psql, treats ::1 as loopback, re-brackets for URIs, and passes database via PGDATABASE without -d (SM5, S5)", () => {
+    const loopbackV6 = parseDatabaseUrl("postgresql://postgres:s3cr3t@[::1]:5432/postgres?sslmode=disable");
+    expect(loopbackV6.host).toBe("::1");
+    expect(loopbackV6.isLoopback).toBe(true);
+    expect(isLoopbackHost("::1")).toBe(true);
+    expect(isLoopbackHost("[::1]")).toBe(true);
+
+    const remoteV6 = parseDatabaseUrl("postgresql://postgres:s3cr3t@[2001:db8::1]:5433/appdb?sslmode=require");
+    expect(remoteV6.host).toBe("2001:db8::1");
+    expect(remoteV6.isLoopback).toBe(false);
+    expect(isLoopbackHost("2001:db8::1")).toBe(false);
+
+    const psqlArgs = buildPsqlArgs({
+      container: "c1",
+      host: remoteV6.host,
+      port: remoteV6.port,
+      database: remoteV6.database,
+      searchParams: remoteV6.searchParams,
+      user: remoteV6.user,
+      password: remoteV6.password,
+    });
+    const hostFlagIdx = psqlArgs.indexOf("-h");
+    expect(hostFlagIdx).toBeGreaterThan(-1);
+    expect(psqlArgs[hostFlagIdx + 1]).toBe("2001:db8::1");
+    expect(psqlArgs).toContain("PGSSLMODE=require");
+    expect(psqlArgs).toContain("PGDATABASE=appdb");
+    expect(psqlArgs).not.toContain("-d");
+
+    // SM5 + SM9: valid database names pass via PGDATABASE (never bare -d); conninfo-like or URI-like names are refused fail-closed.
+    for (const validDb of ["a", "_", "_App_DB-09", "a".repeat(63)]) {
+      const validArgs = buildPsqlArgs({
+        container: "c1",
+        host: "127.0.0.1",
+        database: validDb,
+        user: "postgres",
+      });
+      expect(validArgs).toContain(`PGDATABASE=${validDb}`);
+      expect(validArgs).not.toContain("-d");
+    }
+    for (const trickyDb of ["dbname=other host=evil.example", "postgresql://evil.example/other", "supplied_eq=literal"]) {
+      expect(() => buildPsqlArgs({
+        container: "c1",
+        host: "127.0.0.1",
+        database: trickyDb,
+        user: "postgres",
+      })).toThrow("database_url_invalid: invalid database name");
+    }
+
+    const psqlArgsFromBracketed = buildPsqlArgs({ container: "c1", host: "[::1]", user: "postgres" });
+    expect(psqlArgsFromBracketed[psqlArgsFromBracketed.indexOf("-h") + 1]).toBe("::1");
+
+    expect(
+      buildPostgresUri({
+        user: "authenticator",
+        password: "pw",
+        host: remoteV6.host,
+        port: remoteV6.port,
+        database: remoteV6.database,
+        searchParams: remoteV6.searchParams,
+      }),
+    ).toBe("postgres://authenticator:pw@[2001:db8::1]:5433/appdb?sslmode=require");
+  });
+
+  it("restricts URL params to sslmode=disable|require, connect_timeout, and application_name and RFC 3986 percent-encodes URI values for libpq and Go (SM4, SM6)", () => {
+    expect(ALLOWED_DATABASE_URL_PARAMS).toEqual(["sslmode", "connect_timeout", "application_name"]);
+    expect(ALLOWED_SSLMODES).toEqual(["disable", "require"]);
+    expect(DATABASE_URL_PARAM_TO_PG_ENV).toEqual({
+      sslmode: "PGSSLMODE",
+      connect_timeout: "PGCONNECT_TIMEOUT",
+      application_name: "PGAPPNAME",
+    });
+
+    const rawAppName = "openlup ci+v1's &x=y%20z";
+    const parsed = parseDatabaseUrl(
+      `postgresql://postgres:s3cr3t@db.example.test:5432/appdb?sslmode=require&connect_timeout=15&application_name=${encodeURIComponent(rawAppName)}`,
+    );
+    expect(parsed.sslmode).toBe("require");
+    expect(parsed.searchParams.get("connect_timeout")).toBe("15");
+    expect(parsed.searchParams.get("application_name")).toBe(rawAppName);
+
+    // Literal '+' in input query stays '+' (RFC 3986/libpq semantics, not form-urlencoded space).
+    const literalPlus = parseDatabaseUrl("postgresql://postgres:pw@127.0.0.1:5432/appdb?sslmode=disable&application_name=openlup+ci");
+    expect(literalPlus.searchParams.get("application_name")).toBe("openlup+ci");
+
+    const psqlArgs = buildPsqlArgs({
+      container: "c-supplied",
+      host: parsed.host,
+      port: parsed.port,
+      database: parsed.database,
+      searchParams: parsed.searchParams,
+      user: parsed.user,
+      password: parsed.password,
+    });
+    const envPairs = new Map<string, string>();
+    for (let i = 0; i < psqlArgs.length - 1; i++) {
+      if (psqlArgs[i] === "-e") {
+        const entry = psqlArgs[i + 1];
+        const eq = entry.indexOf("=");
+        envPairs.set(entry.slice(0, eq), entry.slice(eq + 1));
+      }
+    }
+    expect(envPairs.get("PGDATABASE")).toBe("appdb");
+    expect(envPairs.get("PGSSLMODE")).toBe("require");
+    expect(envPairs.get("PGCONNECT_TIMEOUT")).toBe("15");
+    expect(envPairs.get("PGAPPNAME")).toBe(rawAppName);
+
+    const uriBase = { host: parsed.host, port: parsed.port, database: parsed.database, searchParams: parsed.searchParams };
+    const authUriStr = buildPostgresUri({ ...uriBase, user: "supabase_auth_admin", password: "authpw", extraParams: { search_path: "auth" } });
+    const pgrstUriStr = buildPostgresUri({ ...uriBase, user: "authenticator", password: "restpw" });
+
+    // SM4: query values are percent-encoded (%20 for space, %2B for '+', never form-urlencoded '+'),
+    // so both libpq (RFC 3986 percent-decoding) and Go net/url.QueryUnescape recover the exact bytes.
+    for (const uriStr of [authUriStr, pgrstUriStr]) {
+      const rawQuery = uriStr.slice(uriStr.indexOf("?") + 1);
+      const rawAppPair = rawQuery.split("&").find((segment) => segment.startsWith("application_name="));
+      expect(rawAppPair).toBeDefined();
+      const rawEncodedApp = rawAppPair!.slice("application_name=".length);
+      expect(rawEncodedApp).not.toContain("+");
+      expect(rawEncodedApp).toContain("%20");
+      expect(rawEncodedApp).toContain("%2B");
+      // Libpq RFC 3986 decode:
+      expect(decodeURIComponent(rawEncodedApp)).toBe(rawAppName);
+      // Go net/url.QueryUnescape decode ('+' -> space, then percent-decode):
+      expect(decodeURIComponent(rawEncodedApp.replaceAll("+", " "))).toBe(rawAppName);
+    }
+    expect(authUriStr).toContain("search_path=auth");
+
+    // Refuse every removed TLS key and forbidden libpq key with a fixed diagnostic that echoes no key/value.
+    const secretPw = "ConflictPw!42";
+    const secretUser = "caller_user_secret";
+    const secretHost = "caller-host.internal.test";
+    for (const forbidden of [
+      "sslrootcert", "sslcert", "sslkey", "sslcrl", "sslcrldir", "sslnegotiation",
+      "sslcompression", "sslcertmode", "sslsni", "ssl_min_protocol_version",
+      "ssl_max_protocol_version", "channel_binding", "dbname", "host", "hostaddr",
+      "port", "user", "password", "service", "options", "sslpassword", "search_path",
+      "passfile", "target_session_attrs", "DBNAME", "canaryQueryKey99",
+    ]) {
+      const secretVal = `SecretVal_${forbidden}_99`;
+      const badUrl = `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/postgres?sslmode=require&${forbidden}=${secretVal}`;
+      let errMsg = "";
+      try {
+        parseDatabaseUrl(badUrl);
+      } catch (error) {
+        errMsg = error instanceof Error ? error.message : String(error);
+      }
+      expect(errMsg, `expected fixed refusal for ${forbidden}`).toBe("database_url_invalid: unsupported URL query parameter");
+      for (const leak of [secretVal, secretPw, secretUser, secretHost, badUrl]) {
+        expect(errMsg).not.toContain(leak);
+      }
+    }
+
+    // Refuse unsupported sslmode values without echoing the value.
+    for (const badSslmode of ["prefer", "allow", "verify-ca", "verify-full", "REQUIRE", "", "canarySslMode"]) {
+      let errMsg = "";
+      try {
+        parseDatabaseUrl(`postgresql://${secretUser}:${secretPw}@${secretHost}:5432/postgres?sslmode=${badSslmode}`);
+      } catch (error) {
+        errMsg = error instanceof Error ? error.message : String(error);
+      }
+      expect(errMsg, `expected refusal for sslmode=${badSslmode}`).toBe("database_url_invalid: unsupported sslmode value");
+      if (badSslmode) expect(errMsg).not.toContain(badSslmode);
+      expect(errMsg).not.toContain(secretPw);
+      expect(errMsg).not.toContain(secretHost);
+    }
+
+    // Refuse invalid connect_timeout, duplicate query keys, fragments, malformed percent-encoding, and bare query keys.
+    expect(() => parseDatabaseUrl("postgresql://postgres:pw@127.0.0.1:5432/db?connect_timeout=canary_bad")).toThrow(
+      "database_url_invalid: invalid connect_timeout value",
+    );
+    expect(() => parseDatabaseUrl("postgresql://postgres:pw@127.0.0.1:5432/db?sslmode=disable&sslmode=require")).toThrow(
+      "database_url_invalid: duplicate URL query parameter",
+    );
+    expect(() => parseDatabaseUrl("postgresql://postgres:pw@127.0.0.1:5432/db?sslmode=disable#canaryFrag")).toThrow(
+      "database_url_invalid: URL fragment is not allowed",
+    );
+    expect(() => parseDatabaseUrl("postgresql://postgres:pw@127.0.0.1:5432/db?application_name=%ZZ")).toThrow(
+      "database_url_invalid: malformed percent-encoding in URL",
+    );
+    expect(() => parseDatabaseUrl("postgresql://postgres:pw@127.0.0.1:5432/db?sslmode")).toThrow(
+      "database_url_invalid: malformed URL query parameter",
+    );
+
+    // Fail closed with fixed diagnostic if an unsupported parameter or sslmode is passed directly to buildPsqlArgs.
+    expect(() => buildPsqlArgs({
+      container: "c-supplied",
+      user: "postgres",
+      searchParams: new URLSearchParams({ dbname: "other_db" }),
+    })).toThrow("database_url_invalid: unsupported URL query parameter");
+    expect(() => buildPsqlArgs({
+      container: "c-supplied",
+      user: "postgres",
+      sslmode: "verify-full",
+    })).toThrow("database_url_invalid: unsupported sslmode value");
+
+    // Redaction still strips raw and decoded passwords and URLs from runtime error output.
+    const rawUrl = "postgresql://postgres:s3cr%40t!pw@db.example.test:5432/appdb?sslmode=require";
+    const parsedForRedact = parseDatabaseUrl(rawUrl);
+    const leaky = `failed connecting to ${rawUrl} with PGPASSWORD=s3cr@t!pw and raw s3cr%40t!pw`;
+    const redacted = redactSensitiveText(leaky, parsedForRedact.secrets);
+    expect(redacted).not.toContain("s3cr@t!pw");
+    expect(redacted).not.toContain("s3cr%40t!pw");
+    expect(redacted).not.toContain("db.example.test");
+    expect(redacted).toContain("<redacted>");
+
+    // Structural check: supplied mode passes parsed.searchParams to createDockerPsqlClient and buildPostgresUri.
+    const suppliedFn = runnerSource.slice(
+      runnerSource.indexOf("async function runSuppliedDatabaseMode"),
+      runnerSource.indexOf("export async function main"),
+    );
+    expect(suppliedFn).toContain("createDockerPsqlClient({");
+    expect(suppliedFn).toContain("searchParams: parsed.searchParams");
+    expect(suppliedFn).not.toContain("sslmode: parsed.sslmode");
+  });
+
+  it("checks all 32 catalogues (J1) and derives existing-role checks from one constant covering bootstrap and migration-created roles including openlup_channel_purchase_writer (SM3)", () => {
+    const expectedCatalogues = [
+      "pg_class", "pg_proc", "pg_type", "pg_namespace", "pg_collation",
+      "pg_operator", "pg_opclass", "pg_opfamily", "pg_amop", "pg_amproc",
+      "pg_conversion", "pg_extension", "pg_language", "pg_cast",
+      "pg_ts_config", "pg_ts_dict", "pg_ts_parser", "pg_ts_template",
+      "pg_foreign_data_wrapper", "pg_foreign_server", "pg_user_mapping",
+      "pg_event_trigger", "pg_publication", "pg_subscription",
+      "pg_default_acl", "pg_policy", "pg_trigger", "pg_rewrite",
+      "pg_constraint", "pg_statistic_ext", "pg_transform", "pg_largeobject_metadata",
+    ];
+    expect(EMPTY_DATABASE_CATALOGUES).toEqual(expectedCatalogues);
+    expect(EMPTY_DATABASE_CATALOGUES).toHaveLength(32);
+    for (const name of expectedCatalogues) {
+      expect(EMPTY_DATABASE_CHECK_SQL).toContain(`SELECT '${name}' AS catalogue`);
+      if (name === "pg_user_mapping") {
+        expect(EMPTY_DATABASE_CHECK_SQL).toContain("pg_catalog.pg_user_mappings WHERE umid >= 16384");
+      } else if (name === "pg_subscription") {
+        expect(EMPTY_DATABASE_CHECK_SQL).toContain("pg_catalog.pg_subscription WHERE oid >= 16384 AND subdbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())");
+      } else {
+        expect(EMPTY_DATABASE_CHECK_SQL).toContain(`pg_catalog.${name} WHERE oid >= 16384`);
+      }
+    }
+
+    const blocks = readGuideSqlBlocks();
+    expect(extractBootstrapRoles(blocks["bootstrap-roles"])).toEqual(BOOTSTRAP_MANAGED_ROLES);
+    expect(MANAGED_CLUSTER_ROLES).toEqual([
+      ...BOOTSTRAP_MANAGED_ROLES,
+      "openlup_channel_purchase_writer",
+    ]);
+
+    // Every CREATE ROLE in supabase/migrations/*.sql must be covered by MANAGED_CLUSTER_ROLES.
+    const migrationRoles = new Set<string>();
+    for (const file of readdirSync("supabase/migrations").filter((name) => name.endsWith(".sql")).sort()) {
+      const sql = readFileSync(join("supabase/migrations", file), "utf8");
+      for (const match of sql.matchAll(/\bCREATE\s+ROLE\s+"?([a-z0-9_]+)"?/giu)) {
+        migrationRoles.add(match[1].toLowerCase());
+      }
+    }
+    expect(migrationRoles.has("openlup_channel_purchase_writer")).toBe(true);
+    for (const role of migrationRoles) {
+      expect(MANAGED_CLUSTER_ROLES, `migration role ${role} missing from MANAGED_CLUSTER_ROLES`).toContain(role);
+    }
+    for (const role of MANAGED_CLUSTER_ROLES) {
+      expect(EXISTING_MANAGED_ROLES_CHECK_SQL).toContain(`'${role}'`);
+    }
+  });
+
+  it("asserts rolsuper/rolreplication/rolbypassrls false AND rolcreaterole/rolcreatedb true before any database change (SM2)", () => {
+    expect(ADMIN_ROLE_ATTRIBUTES_CHECK_SQL).toContain("rolsuper");
+    expect(ADMIN_ROLE_ATTRIBUTES_CHECK_SQL).toContain("rolreplication");
+    expect(ADMIN_ROLE_ATTRIBUTES_CHECK_SQL).toContain("rolbypassrls");
+    expect(ADMIN_ROLE_ATTRIBUTES_CHECK_SQL).toContain("rolcreaterole");
+    expect(ADMIN_ROLE_ATTRIBUTES_CHECK_SQL).toContain("rolcreatedb");
+
+    expect(() => assertSuppliedAdminRole("postgres|f|f|f|t|t")).not.toThrow();
+    expect(() => assertSuppliedAdminRole("postgres|t|f|f|t|t")).toThrow(/admin_role_invalid.*rolsuper=false/u);
+    expect(() => assertSuppliedAdminRole("postgres|f|t|f|t|t")).toThrow(/admin_role_invalid.*rolreplication=false/u);
+    expect(() => assertSuppliedAdminRole("postgres|f|f|t|t|t")).toThrow(/admin_role_invalid.*rolbypassrls=false/u);
+    expect(() => assertSuppliedAdminRole("postgres|f|f|f|f|t")).toThrow(/admin_role_invalid.*rolcreaterole=true/u);
+    expect(() => assertSuppliedAdminRole("postgres|f|f|f|t|f")).toThrow(/admin_role_invalid.*rolcreatedb=true/u);
+    expect(() => assertSuppliedAdminRole("other_admin|f|f|f|t|t")).toThrow(/admin_role_invalid.*must be postgres/u);
+    expect(() => assertSuppliedAdminRole("postgres|f|f|f")).toThrow(/admin_role_invalid/u);
+  });
+
+  it("restores exact base password-grant access_token and refresh-grant refresh_token assertions (SM7)", () => {
+    const uid = "11111111-2222-3333-4444-555555555555";
+    expect(() => assertAuthGrantResponse({ user: { id: uid }, access_token: "a", refresh_token: "r" }, uid, "password grant")).not.toThrow();
+    expect(() => assertAuthGrantResponse({ user: { id: uid }, refresh_token: "r" }, uid, "password grant")).toThrow(/password grant missing tokens/u);
+    expect(() => assertAuthGrantResponse({ user: { id: uid }, access_token: "a" }, uid, "refresh grant")).toThrow(/refresh grant missing tokens/u);
+    expect(() => assertAuthGrantResponse({ user: { id: "other" }, access_token: "a", refresh_token: "r" }, uid, "refresh grant")).toThrow(/refresh grant user mismatch/u);
+
+    const witnessFn = runnerSource.slice(
+      runnerSource.indexOf("async function runBypassAndServiceWitnesses"),
+      runnerSource.indexOf("async function replayChainAndVerify"),
+    );
+    expect(witnessFn).toContain("assertAuthGrantResponse(passwordGrant, ownerUser.id");
+    expect(witnessFn).toContain("assertAuthGrantResponse(refreshGrant, ownerUser.id");
+  });
+
+  it("refuses invalid CLI args and --database-url before any image, and resolves Auth/PostgREST only after emptiness, cluster-role, and admin-attribute checks pass (SM1)", async () => {
+    const resolved: string[] = [];
+    const pulled: string[] = [];
+    const dockerCalls: string[][] = [];
+    const failDeps = {
+      readCiImage: (name: string) => {
+        resolved.push(name);
+        throw new Error(`unexpected readCiImage(${name})`);
+      },
+      pullWithRetry: async () => {
+        pulled.push("pulled");
+        throw new Error("unexpected pullWithRetry");
+      },
+      runSubprocess: (_command: string, args: string[]) => {
+        dockerCalls.push(args);
+        throw new Error("unexpected subprocess call");
+      },
+    };
+    await expect(main(["--unknown"], failDeps)).rejects.toThrow("cli_invalid: unknown CLI option");
+    await expect(main(["--database-url", "not-a-url"], failDeps)).rejects.toThrow("database_url_invalid: invalid PostgreSQL URL");
+    await expect(main(["--provider-profile", "cloudsql"], failDeps)).rejects.toThrow("cli_invalid: cloudsql profile requires --database-url");
+    await expect(main(["--provider-profile=cloudsql"], failDeps)).rejects.toThrow("cli_invalid: cloudsql profile requires --database-url");
+    expect(resolved).toEqual([]);
+    expect(pulled).toEqual([]);
+    expect(dockerCalls).toEqual([]);
+
+    // Structural check: supplied mode resolves Auth and PostgREST only after emptiness, cluster-role, and admin checks,
+    // and only installs pg_trgm after all three checks pass.
+    const suppliedFn = runnerSource.slice(
+      runnerSource.indexOf("async function runSuppliedDatabaseMode"),
+      runnerSource.indexOf("export async function main"),
+    );
+    const emptinessIdx = suppliedFn.indexOf("EMPTY_DATABASE_CHECK_SQL");
+    const clusterRolesIdx = suppliedFn.indexOf("EXISTING_MANAGED_ROLES_CHECK_SQL");
+    const adminCheckIdx = suppliedFn.indexOf("ADMIN_ROLE_ATTRIBUTES_CHECK_SQL");
+    const authResolveIdx = suppliedFn.indexOf('readCiImage("managed-services-auth")');
+    const postgrestResolveIdx = suppliedFn.indexOf('readCiImage("managed-services-postgrest")');
+    const createPgTrgmIdx = suppliedFn.indexOf("CREATE EXTENSION IF NOT EXISTS pg_trgm");
+    expect(emptinessIdx).toBeGreaterThan(0);
+    expect(clusterRolesIdx).toBeGreaterThan(emptinessIdx);
+    expect(adminCheckIdx).toBeGreaterThan(clusterRolesIdx);
+    expect(authResolveIdx).toBeGreaterThan(adminCheckIdx);
+    expect(postgrestResolveIdx).toBeGreaterThan(adminCheckIdx);
+    expect(createPgTrgmIdx).toBeGreaterThan(adminCheckIdx);
+  });
+
+  it("enforces single-segment URL path and ^[A-Za-z_][A-Za-z0-9_-]{0,62}$ database name shape after percent-decoding and feeds PGDATABASE and service URIs (SM9)", async () => {
+    expect(DATABASE_NAME_PATTERN.source).toBe("^[A-Za-z_][A-Za-z0-9_-]{0,62}$");
+
+    // Valid shapes at boundaries and after percent-decoding.
+    const maxLenDb = `A${"b0_-".repeat(15)}cd`;
+    expect(maxLenDb).toHaveLength(63);
+    for (const [rawSegment, expectedDb] of [
+      ["a", "a"],
+      ["_", "_"],
+      ["postgres", "postgres"],
+      ["_App_DB-09", "_App_DB-09"],
+      ["%5FApp_%44B%2D09", "_App_DB-09"],
+      [maxLenDb, maxLenDb],
+    ]) {
+      const parsed = parseDatabaseUrl(`postgresql://postgres:pw@127.0.0.1:5432/${rawSegment}?sslmode=disable`);
+      expect(parsed.database).toBe(expectedDb);
+
+      const psqlArgs = buildPsqlArgs({
+        container: "c-sm9",
+        host: parsed.host,
+        port: parsed.port,
+        database: parsed.database,
+        searchParams: parsed.searchParams,
+        user: parsed.user,
+        password: parsed.password,
+      });
+      expect(psqlArgs).toContain(`PGDATABASE=${expectedDb}`);
+      expect(psqlArgs).not.toContain("-d");
+
+      const uriBase = { host: parsed.host, port: parsed.port, database: parsed.database, searchParams: parsed.searchParams };
+      expect(buildPostgresUri({ ...uriBase, user: "supabase_auth_admin", password: "apw", extraParams: { search_path: "auth" } }))
+        .toBe(`postgres://supabase_auth_admin:apw@127.0.0.1:5432/${expectedDb}?sslmode=disable&search_path=auth`);
+      expect(buildPostgresUri({ ...uriBase, user: "authenticator", password: "rpw" }))
+        .toBe(`postgres://authenticator:rpw@127.0.0.1:5432/${expectedDb}?sslmode=disable`);
+    }
+
+    const secretUser = "sm9_secret_user";
+    const secretPw = "Sm9Secret!Pw";
+    const secretHost = "sm9-secret-host.internal.test";
+
+    // Reject missing, empty, multi-segment, trailing-slash, double-slash, and dot-segment URL paths with fixed diagnostic.
+    const badPathUrls = [
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432?sslmode=disable`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432//canary_db`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/canary_db/`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/canary_a/canary_b`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/canary_a/../canary_b`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/./canary_b`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/..`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/.`,
+      `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/%2e%2e`,
+    ];
+    for (const badUrl of badPathUrls) {
+      let errMsg = "";
+      try {
+        parseDatabaseUrl(badUrl);
+      } catch (error) {
+        errMsg = error instanceof Error ? error.message : String(error);
+      }
+      expect(errMsg, `expected single-segment refusal for ${badUrl}`).toBe("database_url_invalid: URL path must be a single segment");
+      for (const leak of [secretUser, secretPw, secretHost, "canary_db", "canary_a", "canary_b", badUrl]) {
+        expect(errMsg).not.toContain(leak);
+      }
+    }
+
+    // Reject disallowed decoded database names with fixed diagnostic and no caller text.
+    const overLenDb = `a${"b".repeat(63)}`;
+    expect(overLenDb).toHaveLength(64);
+    const badDbSegments = [
+      "1canary",
+      "-canary",
+      overLenDb,
+      "supplied_eq=literal",
+      "canary%3Dval",
+      "canary%2Fsub",
+      "canary%20space",
+      "canary.dot",
+      "canary;semi",
+      "canary'quote",
+      "canary%09tab",
+      "canary%C4%85",
+    ];
+    for (const badSegment of badDbSegments) {
+      const badUrl = `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/${badSegment}?sslmode=disable`;
+      let errMsg = "";
+      try {
+        parseDatabaseUrl(badUrl);
+      } catch (error) {
+        errMsg = error instanceof Error ? error.message : String(error);
+      }
+      expect(errMsg, `expected invalid database name refusal for ${badSegment}`).toBe("database_url_invalid: invalid database name");
+      for (const leak of [secretUser, secretPw, secretHost, badSegment, "canary", "supplied_eq", badUrl]) {
+        expect(errMsg).not.toContain(leak);
+      }
+    }
+
+    // Reject percent-encoded NUL in database name without leaking caller text.
+    expect(() => parseDatabaseUrl(`postgresql://${secretUser}:${secretPw}@${secretHost}:5432/canary%00db`)).toThrow(
+      "database_url_invalid: control characters are not allowed in URL",
+    );
+
+    // Fail-closed validation in buildPostgresUri and buildPsqlArgs.
+    for (const badDb of ["", "1bad", "-bad", overLenDb, "a/b", "supplied_eq=literal"]) {
+      expect(() => buildPostgresUri({ user: "authenticator", password: "pw", host: "127.0.0.1", port: 5432, database: badDb })).toThrow(
+        "database_url_invalid: invalid database name",
+      );
+      expect(() => buildPsqlArgs({ container: "c1", user: "postgres", database: badDb })).toThrow(
+        "database_url_invalid: invalid database name",
+      );
+    }
+
+    // Refuses before resolving or pulling any image when invoked via main().
+    const resolved: string[] = [];
+    await expect(
+      main(["--database-url", `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/a/b`], {
+        readCiImage: (name: string) => {
+          resolved.push(name);
+          throw new Error(`unexpected readCiImage(${name})`);
+        },
+        pullWithRetry: async () => {
+          throw new Error("unexpected pullWithRetry");
+        },
+      }),
+    ).rejects.toThrow("database_url_invalid: URL path must be a single segment");
+    expect(resolved).toEqual([]);
+  });
+
+  it("reports supplied-mode runtime subprocess failures with fixed step-named diagnostics and exit status, never command args, env, or captured output (SM10)", async () => {
+    expect(formatSuppliedSubprocessFailure("emptiness check", { status: 2, stderr: "leaky stderr" }, { isPsql: true }))
+      .toBe("supplied database: connection failed during emptiness check (exit 2)");
+    expect(formatSuppliedSubprocessFailure("emptiness check", { status: 3, stderr: "leaky stderr" }, { isPsql: true }))
+      .toBe("supplied database: subprocess failed during emptiness check (exit 3)");
+    expect(formatSuppliedSubprocessFailure("auth migrate", { status: 125, stdout: "leaky stdout" }))
+      .toBe("supplied database: subprocess failed during auth migrate (exit 125)");
+    expect(formatSuppliedSubprocessFailure("auth migrate", { status: null, signal: "SIGKILL" }))
+      .toBe("supplied database: subprocess failed during auth migrate (signal SIGKILL)");
+    expect(formatSuppliedSubprocessFailure("docker network creation", { status: null, error: new Error("spawn docker ENOENT secret-canary") }))
+      .toBe("supplied database: subprocess failed during docker network creation (exit unknown)");
+
+    const secretUser = "sm10_admin_user";
+    const secretPw = "Sm10S3cret!Pass";
+    const secretHost = "sm10-db-host.internal.test";
+    const secretApp = "sm10_canary_app_name";
+    const secretDb = "sm10_target_db";
+    const suppliedUrl = `postgresql://${secretUser}:${secretPw}@${secretHost}:5432/${secretDb}?sslmode=require&connect_timeout=12&application_name=${secretApp}`;
+    const leakyStderr = `FATAL: connection to ${secretHost} as ${secretUser} failed; PGAPPNAME=${secretApp} STDERR_CANARY_TOKEN`;
+    const leakyStdout = `STDOUT_CANARY_TOKEN ${secretDb} ${secretPw}`;
+    const canaries = [
+      secretUser,
+      secretPw,
+      secretHost,
+      secretApp,
+      secretDb,
+      suppliedUrl,
+      "STDERR_CANARY_TOKEN",
+      "STDOUT_CANARY_TOKEN",
+      "PGDATABASE",
+      "PGAPPNAME",
+      "PGSSLMODE",
+      "PGCONNECT_TIMEOUT",
+      "GOTRUE_DB_DATABASE_URL",
+      "GOTRUE_JWT_SECRET",
+      "docker exec",
+      "docker run",
+      "docker network create",
+      "openlup-managed-services-",
+    ];
+
+    const assertNoLeaks = (message: string) => {
+      for (const canary of canaries) {
+        expect(message, `diagnostic leaked ${canary}`).not.toContain(canary);
+      }
+    };
+
+    const baseDeps = {
+      readCiImage: (name: string) => ({ name, tag: "v1.0.0", digest: "sha256:test" }),
+      pullWithRetry: async (pin: { name: string }) => `mirror/${pin.name}:v1.0.0`,
+      readManagedMigrationChain: () => [{ name: "0001_init.sql", sql: "SELECT 1;" }],
+    };
+
+    // Helper that succeeds through container start/inspect and lets each case fail a chosen step.
+    const makeSubprocessStub = (onExec: (args: string[], options: { input?: string }) => { status: number | null; stdout?: string; stderr?: string; signal?: string | null; error?: Error }) =>
+      (_command: string, args: string[], options: { input?: string } = {}) => {
+        if (args[0] === "network" && args[1] === "create") return { status: 0, stdout: "net-id\n", stderr: "" };
+        if (args[0] === "run" && args.includes("sleep")) return { status: 0, stdout: "cid\n", stderr: "" };
+        if (args[0] === "inspect") return { status: 0, stdout: "[]\n", stderr: "" };
+        if (args[0] === "rm" || (args[0] === "network" && args[1] === "rm")) return { status: 0, stdout: "", stderr: "" };
+        return onExec(args, options);
+      };
+
+    // Case 1: psql connection failure (exit 2) during emptiness check.
+    let errMsg = "";
+    try {
+      await main(["--database-url", suppliedUrl], {
+        ...baseDeps,
+        runSubprocess: makeSubprocessStub(() => ({ status: 2, stdout: leakyStdout, stderr: leakyStderr })),
+      });
+    } catch (error) {
+      errMsg = error instanceof Error ? error.message : String(error);
+    }
+    expect(errMsg).toBe("supplied database: connection failed during emptiness check (exit 2)");
+    assertNoLeaks(errMsg);
+
+    // Case 2: psql SQL error (exit 3) during existing cluster roles check.
+    errMsg = "";
+    try {
+      await main(["--database-url", suppliedUrl], {
+        ...baseDeps,
+        runSubprocess: makeSubprocessStub((_args, options) => {
+          if (options.input === EMPTY_DATABASE_CHECK_SQL) return { status: 0, stdout: "", stderr: "" };
+          return { status: 3, stdout: leakyStdout, stderr: leakyStderr };
+        }),
+      });
+    } catch (error) {
+      errMsg = error instanceof Error ? error.message : String(error);
+    }
+    expect(errMsg).toBe("supplied database: subprocess failed during existing cluster roles check (exit 3)");
+    assertNoLeaks(errMsg);
+
+    // Case 3: psql failure (exit 3) during administrator role attributes check.
+    errMsg = "";
+    try {
+      await main(["--database-url", suppliedUrl], {
+        ...baseDeps,
+        runSubprocess: makeSubprocessStub((_args, options) => {
+          if (options.input === EMPTY_DATABASE_CHECK_SQL || options.input === EXISTING_MANAGED_ROLES_CHECK_SQL) {
+            return { status: 0, stdout: "", stderr: "" };
+          }
+          return { status: 3, stdout: leakyStdout, stderr: leakyStderr };
+        }),
+      });
+    } catch (error) {
+      errMsg = error instanceof Error ? error.message : String(error);
+    }
+    expect(errMsg).toBe("supplied database: subprocess failed during administrator role attributes check (exit 3)");
+    assertNoLeaks(errMsg);
+
+    // Case 4: auth migrate container fails (exit 125) with secret DB URL and JWT secret in docker run args.
+    errMsg = "";
+    try {
+      await main(["--database-url", suppliedUrl], {
+        ...baseDeps,
+        runSubprocess: makeSubprocessStub((args, options) => {
+          if (args[0] === "run" && args.includes("migrate")) {
+            return { status: 125, stdout: leakyStdout, stderr: leakyStderr };
+          }
+          if (options.input === EMPTY_DATABASE_CHECK_SQL || options.input === EXISTING_MANAGED_ROLES_CHECK_SQL) {
+            return { status: 0, stdout: "", stderr: "" };
+          }
+          if (options.input === ADMIN_ROLE_ATTRIBUTES_CHECK_SQL) {
+            return { status: 0, stdout: "postgres|f|f|f|t|t\n", stderr: "" };
+          }
+          if (options.input?.includes("pg_extension")) {
+            return { status: 0, stdout: "public\n", stderr: "" };
+          }
+          return { status: 0, stdout: "", stderr: "" };
+        }),
+      });
+    } catch (error) {
+      errMsg = error instanceof Error ? error.message : String(error);
+    }
+    expect(errMsg).toBe("supplied database: subprocess failed during auth migrate (exit 125)");
+    assertNoLeaks(errMsg);
+
+    // Case 5: docker network creation spawn error (status null, leaky error.message).
+    errMsg = "";
+    try {
+      await main(["--database-url", suppliedUrl], {
+        ...baseDeps,
+        runSubprocess: (_command: string, args: string[]) => {
+          if (args[0] === "network" && args[1] === "create") {
+            return { status: null, stdout: "", stderr: "", error: new Error(`spawn docker ENOENT ${leakyStderr}`) };
+          }
+          return { status: 0, stdout: "", stderr: "" };
+        },
+      });
+    } catch (error) {
+      errMsg = error instanceof Error ? error.message : String(error);
+    }
+    expect(errMsg).toBe("supplied database: subprocess failed during docker network creation (exit unknown)");
+    assertNoLeaks(errMsg);
+
+    // Case 6: image pull failure in supplied mode reports fixed step diagnostic + exit status, never pull args/stderr.
+    errMsg = "";
+    try {
+      await main(["--database-url", suppliedUrl], {
+        ...baseDeps,
+        pullWithRetry: async () => {
+          const pullErr = Object.assign(new Error(`Command failed: docker pull ${leakyStderr}`), { code: 1 });
+          throw pullErr;
+        },
+      });
+    } catch (error) {
+      errMsg = error instanceof Error ? error.message : String(error);
+    }
+    expect(errMsg).toBe("supplied database: subprocess failed during postgres client image pull (exit 1)");
+    assertNoLeaks(errMsg);
+
+    // Case 7: cleanup subprocess failure in supplied mode logs fixed diagnostic + exit status, never raw stderr.
+    const loggedErrors: string[] = [];
+    const origConsoleError = console.error;
+    const origExitCode = process.exitCode;
+    console.error = (...parts: unknown[]) => {
+      loggedErrors.push(parts.map(String).join(" "));
+    };
+    try {
+      await expect(
+        main(["--database-url", suppliedUrl], {
+          ...baseDeps,
+          runSubprocess: (_command: string, args: string[]) => {
+            if (args[0] === "network" && args[1] === "create") return { status: 0, stdout: "net\n", stderr: "" };
+            if (args[0] === "run" && args.includes("sleep")) return { status: 0, stdout: "cid\n", stderr: "" };
+            if (args[0] === "inspect") return { status: 0, stdout: "[]\n", stderr: "" };
+            if (args[0] === "exec") return { status: 2, stdout: leakyStdout, stderr: leakyStderr };
+            if (args[0] === "rm") return { status: 1, stdout: "", stderr: leakyStderr };
+            if (args[0] === "network" && args[1] === "rm") return { status: 1, stdout: "", stderr: leakyStderr };
+            return { status: 0, stdout: "", stderr: "" };
+          },
+        }),
+      ).rejects.toThrow("supplied database: connection failed during emptiness check (exit 2)");
+    } finally {
+      console.error = origConsoleError;
+      process.exitCode = origExitCode;
+    }
+    const cleanupOutput = loggedErrors.join(NL);
+    expect(cleanupOutput).toContain("supplied database: subprocess failed during container cleanup (exit 1)");
+    expect(cleanupOutput).toContain("supplied database: subprocess failed during network cleanup (exit 1)");
+    assertNoLeaks(cleanupOutput);
+  });
+
+  it("keeps fixed supplied-mode diagnostics intact when password is a single character or matches a step name, while still redacting non-fixed errors (SM11)", async () => {
+    const baseDeps = {
+      readCiImage: (name: string) => ({ name, tag: "v1.0.0", digest: "sha256:test" }),
+      pullWithRetry: async (pin: { name: string }) => `mirror/${pin.name}:v1.0.0`,
+      readManagedMigrationChain: () => [{ name: "0001_init.sql", sql: "SELECT 1;" }],
+    };
+
+    const makeSubprocessStub = (onExec: (args: string[], options: { input?: string }) => { status: number | null; stdout?: string; stderr?: string; signal?: string | null; error?: Error }) =>
+      (_command: string, args: string[], options: { input?: string } = {}) => {
+        if (args[0] === "network" && args[1] === "create") return { status: 0, stdout: "net-id\n", stderr: "" };
+        if (args[0] === "run" && args.includes("sleep")) return { status: 0, stdout: "cid\n", stderr: "" };
+        if (args[0] === "inspect") return { status: 0, stdout: "[]\n", stderr: "" };
+        if (args[0] === "rm" || (args[0] === "network" && args[1] === "rm")) return { status: 0, stdout: "", stderr: "" };
+        return onExec(args, options);
+      };
+
+    // One-character password "2" must not corrupt "(exit 2)" in fixed diagnostics.
+    await expect(
+      main(["--database-url", "postgresql://postgres:2@db.internal.test:5432/appdb?sslmode=require"], {
+        ...baseDeps,
+        runSubprocess: makeSubprocessStub(() => ({ status: 2, stdout: "", stderr: "FATAL: password auth failed" })),
+      }),
+    ).rejects.toThrow("supplied database: connection failed during emptiness check (exit 2)");
+
+    // Password equal to a step name ("emptiness check") must not corrupt the fixed diagnostic.
+    await expect(
+      main(["--database-url", "postgresql://postgres:emptiness%20check@db.internal.test:5432/appdb?sslmode=require"], {
+        ...baseDeps,
+        runSubprocess: makeSubprocessStub(() => ({ status: 2, stdout: "", stderr: "FATAL: password auth failed" })),
+      }),
+    ).rejects.toThrow("supplied database: connection failed during emptiness check (exit 2)");
+
+    // One-character password "1" and step-name password "container cleanup" must not corrupt cleanup diagnostics.
+    for (const encodedPassword of ["1", "container%20cleanup"]) {
+      const loggedErrors: string[] = [];
+      const origConsoleError = console.error;
+      const origExitCode = process.exitCode;
+      console.error = (...parts: unknown[]) => {
+        loggedErrors.push(parts.map(String).join(" "));
+      };
+      try {
+        await expect(
+          main(["--database-url", `postgresql://postgres:${encodedPassword}@db.internal.test:5432/appdb?sslmode=require`], {
+            ...baseDeps,
+            runSubprocess: (_command: string, args: string[]) => {
+              if (args[0] === "network" && args[1] === "create") return { status: 0, stdout: "net\n", stderr: "" };
+              if (args[0] === "run" && args.includes("sleep")) return { status: 0, stdout: "cid\n", stderr: "" };
+              if (args[0] === "inspect") return { status: 0, stdout: "[]\n", stderr: "" };
+              if (args[0] === "exec") return { status: 2, stdout: "", stderr: "STDERR_CANARY" };
+              if (args[0] === "rm") return { status: 1, stdout: "", stderr: "STDERR_CANARY" };
+              if (args[0] === "network" && args[1] === "rm") return { status: 1, stdout: "", stderr: "STDERR_CANARY" };
+              return { status: 0, stdout: "", stderr: "" };
+            },
+          }),
+        ).rejects.toThrow("supplied database: connection failed during emptiness check (exit 2)");
+      } finally {
+        console.error = origConsoleError;
+        process.exitCode = origExitCode;
+      }
+      const cleanupOutput = loggedErrors.join(NL);
+      expect(cleanupOutput).toContain("supplied database: subprocess failed during container cleanup (exit 1)");
+      expect(cleanupOutput).toContain("supplied database: subprocess failed during network cleanup (exit 1)");
+      expect(cleanupOutput).not.toContain("<redacted>");
+      expect(cleanupOutput).not.toContain("STDERR_CANARY");
+    }
+
+    // Constant refusal diagnostics (emptiness, cluster roles, admin role) stay intact when password matches a constant token.
+    await expect(
+      main(["--database-url", "postgresql://postgres:pg_collation@db.internal.test:5432/appdb?sslmode=require"], {
+        ...baseDeps,
+        runSubprocess: makeSubprocessStub((_args, options) => {
+          if (options.input === EMPTY_DATABASE_CHECK_SQL) return { status: 0, stdout: "pg_collation\n", stderr: "" };
+          return { status: 0, stdout: "", stderr: "" };
+        }),
+      }),
+    ).rejects.toThrow("database_not_empty: refused --database-url because database already contains user objects in catalogues (pg_collation); the mode needs a fresh, disposable instance");
+
+    await expect(
+      main(["--database-url", "postgresql://postgres:postgres@db.internal.test:5432/appdb?sslmode=require"], {
+        ...baseDeps,
+        runSubprocess: makeSubprocessStub((_args, options) => {
+          if (options.input === EMPTY_DATABASE_CHECK_SQL || options.input === EXISTING_MANAGED_ROLES_CHECK_SQL) {
+            return { status: 0, stdout: "", stderr: "" };
+          }
+          if (options.input === ADMIN_ROLE_ATTRIBUTES_CHECK_SQL) {
+            return { status: 0, stdout: "other_admin|f|f|f|t|t\n", stderr: "" };
+          }
+          return { status: 0, stdout: "", stderr: "" };
+        }),
+      }),
+    ).rejects.toThrow("admin_role_invalid: connecting role must be postgres");
+
+    // Non-fixed runtime errors still redact secrets.
+    const secretPw = "fixture-password";
+    let nonFixedErr = "";
+    try {
+      await main(["--database-url", `postgresql://postgres:${secretPw}@db.internal.test:5432/appdb?sslmode=require`], {
+        ...baseDeps,
+        runSubprocess: makeSubprocessStub((_args, options) => {
+          if (options.input === EMPTY_DATABASE_CHECK_SQL || options.input === EXISTING_MANAGED_ROLES_CHECK_SQL) {
+            return { status: 0, stdout: "", stderr: "" };
+          }
+          if (options.input === ADMIN_ROLE_ATTRIBUTES_CHECK_SQL) {
+            return { status: 0, stdout: "postgres|f|f|f|t|t\n", stderr: "" };
+          }
+          if (options.input?.includes("pg_extension")) {
+            return { status: 0, stdout: `bad_schema_${secretPw}\n`, stderr: "" };
+          }
+          return { status: 0, stdout: "", stderr: "" };
+        }),
+      });
+    } catch (error) {
+      nonFixedErr = error instanceof Error ? error.message : String(error);
+    }
+    expect(nonFixedErr).toContain("pg_trgm_wrong_schema:");
+    expect(nonFixedErr).toContain("<redacted>");
+    expect(nonFixedErr).not.toContain(secretPw);
+  });
+
+  it("carries the last pull attempt exit status or signal when pullWithRetry exhausts all pull attempts (SM11)", async () => {
+    const testPin = (name: string) => ({
+      name,
+      repository: `openlup/${name}`,
+      tag: "17.6",
+      digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      sources: [`ghcr.io/openlup/${name}`, `docker.io/library/${name}`],
+    });
+
+    const makeExhaustedIo = (pullErrors: Array<Error & { code?: number | null; signal?: string | null; killed?: boolean }>) => {
+      let pullIndex = 0;
+      let tick = 0;
+      return {
+        exec: async (args: string[]) => {
+          if (args[0] === "image" && args[1] === "inspect") {
+            throw Object.assign(new Error("Error: No such image"), { code: 1, stderr: "No such image" });
+          }
+          if (args[0] === "pull") {
+            const next = pullErrors[Math.min(pullIndex, pullErrors.length - 1)];
+            pullIndex += 1;
+            throw next;
+          }
+          return "";
+        },
+        sleep: async () => {},
+        now: () => {
+          tick += 10;
+          return tick;
+        },
+      };
+    };
+
+    // Exhausted pull with exit 1 across all sources/attempts reports exit 1 even when password is "1" or the step name.
+    for (const encodedPassword of ["1", "postgres%20client%20image%20pull"]) {
+      let errMsg = "";
+      try {
+        await main(["--database-url", `postgresql://postgres:${encodedPassword}@db.internal.test:5432/appdb?sslmode=require`], {
+          readCiImage: testPin,
+          imageIo: makeExhaustedIo([
+            Object.assign(new Error("503 Service Unavailable PULL_CANARY"), { code: 1, stderr: "503 Service Unavailable PULL_CANARY" }),
+          ]),
+        });
+      } catch (error) {
+        errMsg = error instanceof Error ? error.message : String(error);
+      }
+      expect(errMsg).toBe("supplied database: subprocess failed during postgres client image pull (exit 1)");
+      expect(errMsg).not.toContain("PULL_CANARY");
+    }
+
+    // Multiple pull attempts with different exit statuses report the last attempt's exit status.
+    await expect(
+      main(["--database-url", "postgresql://postgres:125@db.internal.test:5432/appdb?sslmode=require"], {
+        readCiImage: testPin,
+        imageIo: makeExhaustedIo([
+          Object.assign(new Error("503 Service Unavailable"), { code: 1 }),
+          Object.assign(new Error("503 Service Unavailable"), { code: 1 }),
+          Object.assign(new Error("503 Service Unavailable"), { code: 1 }),
+          Object.assign(new Error("503 Service Unavailable"), { code: 1 }),
+          Object.assign(new Error("503 Service Unavailable"), { code: 1 }),
+          Object.assign(new Error("503 Service Unavailable"), { code: 125 }),
+        ]),
+      }),
+    ).rejects.toThrow("supplied database: subprocess failed during postgres client image pull (exit 125)");
+
+    // Last pull attempt terminated by timeout signal reports that signal.
+    await expect(
+      main(["--database-url", "postgresql://postgres:SIGTERM@db.internal.test:5432/appdb?sslmode=require"], {
+        readCiImage: testPin,
+        imageIo: makeExhaustedIo([
+          Object.assign(new Error("503 Service Unavailable"), { code: 1 }),
+          Object.assign(new Error("Command timed out"), { code: null, signal: "SIGTERM", killed: true }),
+        ]),
+      }),
+    ).rejects.toThrow("supplied database: subprocess failed during postgres client image pull (signal SIGTERM)");
+
+    // Auth image pull exhaustion after preflight checks also reports exit 1.
+    await expect(
+      main(["--database-url", "postgresql://postgres:auth%20image%20pull@db.internal.test:5432/appdb?sslmode=require"], {
+        readCiImage: testPin,
+        imageIo: {
+          exec: async (args: string[]) => {
+            if (args[0] === "image" && args[1] === "inspect") {
+              if (args[2]?.includes("install-proof-postgres")) {
+                return JSON.stringify([`ghcr.io/openlup/install-proof-postgres@${testPin("install-proof-postgres").digest}`]);
+              }
+              throw Object.assign(new Error("Error: No such image"), { code: 1, stderr: "No such image" });
+            }
+            if (args[0] === "pull") {
+              throw Object.assign(new Error("503 Service Unavailable AUTH_CANARY"), { code: 1, stderr: "503 Service Unavailable AUTH_CANARY" });
+            }
+            return "";
+          },
+          sleep: async () => {},
+          now: () => 10,
+        },
+        runSubprocess: (_command: string, args: string[], options: { input?: string } = {}) => {
+          if (args[0] === "network" && args[1] === "create") return { status: 0, stdout: "net-id\n", stderr: "" };
+          if (args[0] === "run" && args.includes("sleep")) return { status: 0, stdout: "cid\n", stderr: "" };
+          if (args[0] === "inspect") return { status: 0, stdout: "[]\n", stderr: "" };
+          if (args[0] === "rm" || (args[0] === "network" && args[1] === "rm")) return { status: 0, stdout: "", stderr: "" };
+          if (options.input === ADMIN_ROLE_ATTRIBUTES_CHECK_SQL) return { status: 0, stdout: "postgres|f|f|f|t|t\n", stderr: "" };
+          return { status: 0, stdout: "", stderr: "" };
+        },
+      }),
+    ).rejects.toThrow("supplied database: subprocess failed during auth image pull (exit 1)");
+  });
+
+  it("reports the psql exit status when a supplied-mode refusal witness fails for an unexpected reason (SM11)", async () => {
+    const baseDeps = {
+      readCiImage: (name: string) => ({ name, tag: "v1.0.0", digest: "sha256:test" }),
+      pullWithRetry: async (pin: { name: string }) => `mirror/${pin.name}:v1.0.0`,
+      readManagedMigrationChain: () => [{ name: "0001_init.sql", sql: "SELECT 1;" }],
+    };
+
+    const makeRefusalWitnessSubprocess = (
+      overrides: Partial<Record<"gap" | "malformed-false" | "malformed-true" | "restrictive" | "two-hop", { status: number | null; stdout?: string; stderr?: string; signal?: string | null; error?: Error }>>,
+    ) => {
+      let fixApplied = false;
+      return (_command: string, args: string[], options: { input?: string } = {}) => {
+        if (args[0] === "network" && args[1] === "create") return { status: 0, stdout: "net-id\n", stderr: "" };
+        if (args[0] === "run" && args.includes("sleep")) return { status: 0, stdout: "cid\n", stderr: "" };
+        if (args[0] === "run" && args.includes("migrate")) return { status: 0, stdout: "", stderr: "" };
+        if (args[0] === "inspect") return { status: 0, stdout: "[]\n", stderr: "" };
+        if (args[0] === "rm" || (args[0] === "network" && args[1] === "rm")) return { status: 0, stdout: "", stderr: "" };
+        const input = options.input ?? "";
+        if (input === EMPTY_DATABASE_CHECK_SQL || input === EXISTING_MANAGED_ROLES_CHECK_SQL) {
+          return { status: 0, stdout: "", stderr: "" };
+        }
+        if (input === ADMIN_ROLE_ATTRIBUTES_CHECK_SQL) return { status: 0, stdout: "postgres|f|f|f|t|t\n", stderr: "" };
+        if (input.includes("pg_extension")) return { status: 0, stdout: "public\n", stderr: "" };
+        if (input.includes("to_regnamespace('openlup_admin') IS NULL")) return { status: 0, stdout: "t\n", stderr: "" };
+        if (input.includes("DELETE FROM openlup_admin.bypass_role")) return { status: 0, stdout: "0\n0\n", stderr: "" };
+        if (input.includes("INSERT INTO public.notification_recipients")) {
+          return { status: 0, stdout: "00000000-0000-0000-0000-000000000001\n00000000-0000-0000-0000-000000000002\n", stderr: "" };
+        }
+        if (input.includes("SELECT count(*) FROM public.notification_recipients") || input.includes("SET LOCAL ROLE service_role; SELECT count(id) FROM public.clients")) {
+          return { status: 0, stdout: fixApplied ? "2\n" : "0\n", stderr: "" };
+        }
+        if (input.includes("communication_evaluate_email_policy")) {
+          return {
+            status: 0,
+            stdout: fixApplied ? '{"allowed":true,"reason":"allowed"}\n' : '{"allowed":false,"reason":"admin_recipient_inactive"}\n',
+            stderr: "",
+          };
+        }
+        if (input.trim() === "SELECT openlup_admin.apply_bypass_policies(true);") {
+          fixApplied = true;
+          return { status: 0, stdout: "", stderr: "" };
+        }
+        if (input.includes("witness_guarded_rls")) {
+          return { status: 0, stdout: "openlup_bypass_postgres,openlup_bypass_service_role\n", stderr: "" };
+        }
+        if (input.includes("DROP POLICY openlup_bypass_service_role") && !input.includes("CREATE POLICY openlup_bypass_service_role")) {
+          return overrides.gap ?? { status: 3, stdout: "", stderr: "ERROR: missing bypass policy openlup_bypass_service_role on public.notification_recipients" };
+        }
+        if (input.includes("CREATE POLICY openlup_bypass_service_role") && input.includes("apply_bypass_policies(false)")) {
+          return overrides["malformed-false"] ?? { status: 3, stdout: "", stderr: "ERROR: malformed bypass policy openlup_bypass_service_role on public.notification_recipients: USING is false, expected true" };
+        }
+        if (input.includes("CREATE POLICY openlup_bypass_service_role") && input.includes("apply_bypass_policies(true)")) {
+          return overrides["malformed-true"] ?? { status: 3, stdout: "", stderr: "ERROR: malformed bypass policy openlup_bypass_service_role on public.notification_recipients: USING is false, expected true" };
+        }
+        if (input.includes("witness_restrictive_auth")) {
+          return overrides.restrictive ?? { status: 3, stdout: "", stderr: "ERROR: restrictive policies witness_restrictive_auth, witness_restrictive_public" };
+        }
+        if (input.includes("witness_hop_one")) {
+          return overrides["two-hop"] ?? { status: 3, stdout: "", stderr: "ERROR: inheriting roles witness_hop_one, witness_hop_two" };
+        }
+        return { status: 0, stdout: "", stderr: "" };
+      };
+    };
+
+    // Unexpected SQL error (psql exit 3) during planted gap witness reports exit 3 even with password "3" or step name.
+    for (const encodedPassword of ["3", "planted%20gap%20witness"]) {
+      let errMsg = "";
+      try {
+        await main(["--database-url", `postgresql://postgres:${encodedPassword}@db.internal.test:5432/appdb?sslmode=require`], {
+          ...baseDeps,
+          runSubprocess: makeRefusalWitnessSubprocess({
+            gap: { status: 3, stdout: "", stderr: "ERROR: permission denied LEAK_CANARY_TOKEN" },
+          }),
+        });
+      } catch (error) {
+        errMsg = error instanceof Error ? error.message : String(error);
+      }
+      expect(errMsg).toBe("supplied database: planted gap witness did not report missing bypass policy (exit 3)");
+      expect(errMsg).not.toContain("LEAK_CANARY_TOKEN");
+    }
+
+    // Connection failure (psql exit 2) during planted malformed policy witness (fix=false) reports exit 2 with password "2".
+    await expect(
+      main(["--database-url", "postgresql://postgres:2@db.internal.test:5432/appdb?sslmode=require"], {
+        ...baseDeps,
+        runSubprocess: makeRefusalWitnessSubprocess({
+          "malformed-false": { status: 2, stdout: "", stderr: "psql: error: connection lost" },
+        }),
+      }),
+    ).rejects.toThrow("supplied database: connection failed during planted malformed policy witness (fix=false) (exit 2)");
+
+    // Unexpected SQL error (psql exit 3) during malformed (fix=true) reports exit 3, and password "false" does not corrupt fix=false matching.
+    await expect(
+      main(["--database-url", "postgresql://postgres:false@db.internal.test:5432/appdb?sslmode=require"], {
+        ...baseDeps,
+        runSubprocess: makeRefusalWitnessSubprocess({
+          "malformed-true": { status: 3, stdout: "", stderr: "ERROR: unrelated failure" },
+        }),
+      }),
+    ).rejects.toThrow("supplied database: planted malformed policy witness (fix=true) did not match expected diagnostic (exit 3)");
+
+    // Fatal psql error (exit 1) during planted restrictive policy witness reports exit 1.
+    await expect(
+      main(["--database-url", "postgresql://postgres:1@db.internal.test:5432/appdb?sslmode=require"], {
+        ...baseDeps,
+        runSubprocess: makeRefusalWitnessSubprocess({
+          restrictive: { status: 1, stdout: "", stderr: "psql: fatal error" },
+        }),
+      }),
+    ).rejects.toThrow("supplied database: subprocess failed during planted restrictive policy witness (exit 1)");
+
+    // Unexpected success (exit 0) and unexpected SQL error (exit 3) during planted two-hop role witness report their exit statuses.
+    await expect(
+      main(["--database-url", "postgresql://postgres:0@db.internal.test:5432/appdb?sslmode=require"], {
+        ...baseDeps,
+        runSubprocess: makeRefusalWitnessSubprocess({
+          "two-hop": { status: 0, stdout: "", stderr: "" },
+        }),
+      }),
+    ).rejects.toThrow("supplied database: expected psql statement to fail during planted two-hop role witness (exit 0)");
+
+    await expect(
+      main(["--database-url", "postgresql://postgres:3@db.internal.test:5432/appdb?sslmode=require"], {
+        ...baseDeps,
+        runSubprocess: makeRefusalWitnessSubprocess({
+          "two-hop": { status: 3, stdout: "", stderr: "ERROR: unrelated failure" },
+        }),
+      }),
+    ).rejects.toThrow("supplied database: planted two-hop role witness did not match expected diagnostic (exit 3)");
+  });
+
+  it("stops with the fixed invalid-inspection diagnostic when docker inspect returns non-array JSON such as {\"Type\":\"volume\"} before any SQL runs (R4A-1/R4B-1)", async () => {
+    const inspectStub = (stdout: string) => (_command: string, args: string[]) => {
+      if (args[0] === "inspect") return { status: 0, stdout, stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+
+    // Non-supplied mode stops on non-array JSON (including {"Type":"volume"}) instead of treating it as [].
+    for (const nonArrayStdout of ['{"Type":"volume"}\n', "null\n", "123\n", '"[]"\n']) {
+      expect(() =>
+        assertNoVolumeMounts("c-non-supplied", "postgres (replay)", {
+          suppliedMode: false,
+          runSubprocess: inspectStub(nonArrayStdout),
+        }),
+      ).toThrow(TypeError);
+    }
+    expect(() =>
+      assertNoVolumeMounts("c-non-supplied", "postgres (replay)", {
+        suppliedMode: false,
+        runSubprocess: inspectStub('[{"Type":"volume"}]\n'),
+      }),
+    ).toThrow(/expected zero Docker volumes on postgres \(replay\) container c-non-supplied/u);
+    expect(() =>
+      assertNoVolumeMounts("c-non-supplied", "postgres (replay)", {
+        suppliedMode: false,
+        runSubprocess: inspectStub('[{"Type":"tmpfs"}]\n'),
+      }),
+    ).not.toThrow();
+
+    // Supplied mode stops with the exact fixed invalid-inspection diagnostic on {"Type":"volume"} and other non-array JSON,
+    // before any SQL (docker exec) runs, and preserves the fixed diagnostic even when password equals the step name.
+    for (const badStdout of ['{"Type":"volume"}\n', "null\n", "42\n", "not-json\n"]) {
+      let execCalls = 0;
+      let errMsg = "";
+      try {
+        await main(
+          ["--database-url", "postgresql://postgres:psql%20client%20container%20inspection@db.internal.test:5432/appdb?sslmode=require"],
+          {
+            readCiImage: (name: string) => ({ name, tag: "v1.0.0", digest: "sha256:test" }),
+            pullWithRetry: async (pin: { name: string }) => `mirror/${pin.name}:v1.0.0`,
+            runSubprocess: (_command: string, args: string[]) => {
+              if (args[0] === "exec") {
+                execCalls += 1;
+                return { status: 0, stdout: "", stderr: "" };
+              }
+              if (args[0] === "network" && args[1] === "create") return { status: 0, stdout: "net-id\n", stderr: "" };
+              if (args[0] === "run" && args.includes("sleep")) return { status: 0, stdout: "cid\n", stderr: "" };
+              if (args[0] === "inspect") return { status: 0, stdout: badStdout, stderr: "" };
+              if (args[0] === "rm" || (args[0] === "network" && args[1] === "rm")) return { status: 0, stdout: "", stderr: "" };
+              return { status: 0, stdout: "", stderr: "" };
+            },
+          },
+        );
+      } catch (error) {
+        errMsg = error instanceof Error ? error.message : String(error);
+      }
+      expect(errMsg).toBe("supplied database: invalid inspection output during psql client container inspection");
+      expect(errMsg).not.toContain('{"Type":"volume"}');
+      expect(execCalls).toBe(0);
+    }
+
+    // Valid array with a volume mount still stops with the unexpected-volume fixed diagnostic before any SQL runs.
+    let volumeExecCalls = 0;
+    await expect(
+      main(["--database-url", "postgresql://postgres:secret@db.internal.test:5432/appdb?sslmode=require"], {
+        readCiImage: (name: string) => ({ name, tag: "v1.0.0", digest: "sha256:test" }),
+        pullWithRetry: async (pin: { name: string }) => `mirror/${pin.name}:v1.0.0`,
+        runSubprocess: (_command: string, args: string[]) => {
+          if (args[0] === "exec") {
+            volumeExecCalls += 1;
+            return { status: 0, stdout: "", stderr: "" };
+          }
+          if (args[0] === "network" && args[1] === "create") return { status: 0, stdout: "net-id\n", stderr: "" };
+          if (args[0] === "run" && args.includes("sleep")) return { status: 0, stdout: "cid\n", stderr: "" };
+          if (args[0] === "inspect") return { status: 0, stdout: '[{"Type":"volume"}]\n', stderr: "" };
+          if (args[0] === "rm" || (args[0] === "network" && args[1] === "rm")) return { status: 0, stdout: "", stderr: "" };
+          return { status: 0, stdout: "", stderr: "" };
+        },
+      }),
+    ).rejects.toThrow("supplied database: unexpected Docker volume mount during psql client container inspection");
+    expect(volumeExecCalls).toBe(0);
+  });
+
+  it("pins Cloud SQL envelope digests and replacement count, keeps stock replay byte-identical, refuses drift before writes, and documents the profile (D1-D4)", async () => {
+    const committedSql = readFileSync(CLOUDSQL_ENVELOPE_ADAPTATION.migrationPath, "utf8");
+    const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+    expect(sha256(committedSql)).toBe(CLOUDSQL_ENVELOPE_ADAPTATION.sourceSha256);
+
+    const chain = [{ name: "0001_first.sql", sql: "SELECT 1;" }, { name: CLOUDSQL_ENVELOPE_ADAPTATION.migrationName, sql: committedSql }];
+    const stockResult = applyProviderProfileToMigrations(chain, "stock");
+    expect(stockResult).toEqual({ migrations: chain, adaptation: null });
+    expect(stockResult.migrations[1].sql).toBe(committedSql);
+
+    const cloudSqlResult = applyProviderProfileToMigrations(chain, "cloudsql");
+    expect(cloudSqlResult.adaptation).toEqual({
+      path: CLOUDSQL_ENVELOPE_ADAPTATION.migrationPath, ordinal: 2,
+      sourceSha256: CLOUDSQL_ENVELOPE_ADAPTATION.sourceSha256, derivedSha256: CLOUDSQL_ENVELOPE_ADAPTATION.derivedSha256,
+    });
+    expect(cloudSqlResult.migrations[0]).toBe(chain[0]);
+    const derivedSql = cloudSqlResult.migrations[1].sql;
+    expect(sha256(derivedSql)).toBe(CLOUDSQL_ENVELOPE_ADAPTATION.derivedSha256);
+    expect(derivedSql.split(NL).slice(17, 31)).toEqual(committedSql.split(NL).slice(17, 31));
+    expect(derivedSql).not.toContain("GRANTED BY %I");
+    for (const token of ["channel_purchase_writer_role_unsafe", "m.grantor=10::oid AND NOT m.admin_option AND m.set_option AND NOT m.inherit_option", "channel_purchase_writer_grant_edge_mismatch", "channel_purchase_writer_revoke_incomplete", "pg_catalog.pg_has_role(installer,'openlup_channel_purchase_writer','SET')"]) {
+      expect(derivedSql).toContain(token);
+    }
+
+    // Refusals: source drift, missing/duplicate target, replacement count mismatch, derived digest mismatch.
+    expect(() => adaptChannelPurchasedSourceForCloudSql(`${committedSql} `)).toThrow("provider_profile_adaptation_failed: source migration sha256 mismatch");
+    expect(() => applyProviderProfileToMigrations([chain[0]], "cloudsql")).toThrow("provider_profile_adaptation_failed: target migration missing or duplicated");
+    expect(() => applyProviderProfileToMigrations([chain[1], chain[1]], "cloudsql")).toThrow("provider_profile_adaptation_failed: target migration missing or duplicated");
+    expect(() => adaptChannelPurchasedSourceForCloudSql(committedSql, { ...CLOUDSQL_ENVELOPE_ADAPTATION, expectedReplacements: 3 })).toThrow("provider_profile_adaptation_failed: unexpected envelope replacement count");
+    expect(() => adaptChannelPurchasedSourceForCloudSql(committedSql, { ...CLOUDSQL_ENVELOPE_ADAPTATION, derivedSha256: "0".repeat(64) })).toThrow("provider_profile_adaptation_failed: derived migration sha256 mismatch");
+    const dupSource = `${committedSql}${NL}${CLOUDSQL_ENVELOPE_ADAPTATION.replacements[0].from}`;
+    expect(() => adaptChannelPurchasedSourceForCloudSql(dupSource, { ...CLOUDSQL_ENVELOPE_ADAPTATION, sourceSha256: sha256(dupSource) })).toThrow("provider_profile_adaptation_failed: unexpected envelope replacement count");
+
+    // Supplied-mode drift refuses before any DB write; stock sends committed bytes and cloudsql sends derived bytes.
+    const writeInputs: string[] = [];
+    const suppliedBaseDeps = {
+      readCiImage: (name: string) => ({ name, tag: "v1.0.0", digest: "sha256:test" }),
+      pullWithRetry: async (pin: { name: string }) => `mirror/${pin.name}:v1.0.0`,
+    };
+    const makeSuppliedStub = (stopAtReplay: boolean) => (_command: string, args: string[], options: { input?: string } = {}) => {
+      if (args[0] === "network" && args[1] === "create") return { status: 0, stdout: "net\n", stderr: "" };
+      if (args[0] === "run" && args.includes("sleep")) return { status: 0, stdout: "cid\n", stderr: "" };
+      if (args[0] === "inspect") return { status: 0, stdout: "[]\n", stderr: "" };
+      if (args[0] === "run" || args[0] === "rm" || args[0] === "network") return { status: 0, stdout: "", stderr: "" };
+      const input = options.input ?? "";
+      if (input === EMPTY_DATABASE_CHECK_SQL || input === EXISTING_MANAGED_ROLES_CHECK_SQL) return { status: 0, stdout: "", stderr: "" };
+      if (input === ADMIN_ROLE_ATTRIBUTES_CHECK_SQL) return { status: 0, stdout: "postgres|f|f|f|t|t\n", stderr: "" };
+      writeInputs.push(input);
+      if (input.includes("pg_extension")) return { status: 0, stdout: "public\n", stderr: "" };
+      if (stopAtReplay && input.includes("SELECT public.similarity")) return { status: 3, stdout: "", stderr: "stop-after-capture" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const suppliedUrl = "postgresql://postgres:fixture-pw@db.internal.test:5432/appdb?sslmode=require";
+    await expect(main(["--database-url", suppliedUrl, "--provider-profile", "cloudsql"], {
+      ...suppliedBaseDeps,
+      readManagedMigrationChain: () => [{ name: CLOUDSQL_ENVELOPE_ADAPTATION.migrationName, sql: `${committedSql} ` }],
+      runSubprocess: makeSuppliedStub(false),
+    })).rejects.toThrow("provider_profile_adaptation_failed: source migration sha256 mismatch");
+    expect(writeInputs).toEqual([]);
+
+    const modifiedSql = `${committedSql}${NL}-- fixture differs from pinned Cloud SQL digest`;
+    const modifiedChain = [{ name: "0001_first.sql", sql: "SELECT 1;" }, { name: CLOUDSQL_ENVELOPE_ADAPTATION.migrationName, sql: modifiedSql }];
+    const throwingSpec = new Proxy(CLOUDSQL_ENVELOPE_ADAPTATION, {
+      get() { throw new Error("stock path must not read Cloud SQL adaptation spec or digests"); },
+    });
+    expect(applyProviderProfileToMigrations(modifiedChain, "stock", throwingSpec)).toEqual({ migrations: modifiedChain, adaptation: null });
+
+    const noUrlRes = spawnSync(process.execPath, ["scripts/public-ci-managed-services.mjs", "--provider-profile", "cloudsql"], { encoding: "utf8" });
+    expect(noUrlRes.status).not.toBe(0);
+    expect(`${noUrlRes.stdout}${NL}${noUrlRes.stderr}`).toContain("cloudsql profile requires --database-url");
+
+    for (const [extraArgs, fixtureSql, expectedSql] of [
+      [[], committedSql, committedSql],
+      [[], modifiedSql, modifiedSql],
+      [["--provider-profile", "stock"], modifiedSql, modifiedSql],
+      [["--provider-profile", "cloudsql"], committedSql, derivedSql],
+    ] as const) {
+      writeInputs.length = 0;
+      await expect(main(["--database-url", suppliedUrl, ...extraArgs], {
+        ...suppliedBaseDeps,
+        readManagedMigrationChain: () => [{ name: CLOUDSQL_ENVELOPE_ADAPTATION.migrationName, sql: fixtureSql }],
+        runSubprocess: makeSuppliedStub(true),
+      })).rejects.toThrow("supplied database: subprocess failed during managed migration replay (exit 3)");
+      expect(writeInputs.at(-1)).toBe(`SELECT public.similarity('a', 'a');${NL}${expectedSql}${NL}`);
+    }
+
+    // D6 / R1A-2: non-supplied stock replay path performs no Cloud SQL digest computation and accepts modified fixture bytes.
+    await expect(main([], {
+      ...suppliedBaseDeps,
+      readGuideSqlBlocks: () => ({}),
+      readManagedMigrationChain: () => [{ name: CLOUDSQL_ENVELOPE_ADAPTATION.migrationName, sql: modifiedSql }],
+      pullWithRetry: async () => { throw new Error("stop-before-docker"); },
+    })).rejects.toThrow("stop-before-docker");
+    const replayLegFn = runnerSource.slice(
+      runnerSource.indexOf("async function runReplayLeg"),
+      runnerSource.indexOf("async function runSuppliedDatabaseMode"),
+    );
+    const replayVerifyFn = runnerSource.slice(
+      runnerSource.indexOf("async function replayChainAndVerify"),
+      runnerSource.indexOf("async function runReplayLeg"),
+    );
+    const mainStockStart = runnerSource.indexOf("await runSuppliedDatabaseMode(");
+    const mainStockBranch = runnerSource.slice(
+      mainStockStart,
+      runnerSource.indexOf("} catch (error)", mainStockStart),
+    );
+    expect(replayLegFn).toContain("replayChainAndVerify");
+    expect(replayVerifyFn).toContain("replayMigrations");
+    expect(mainStockBranch).toContain("runReplayLeg(ctx)");
+    for (const stockSection of [replayLegFn, replayVerifyFn, mainStockBranch]) {
+      for (const forbidden of ["adaptChannelPurchasedSourceForCloudSql", "applyProviderProfileToMigrations", "CLOUDSQL_ENVELOPE_ADAPTATION", "sha256Hex", "createHash"]) {
+        expect(stockSection).not.toContain(forbidden);
+      }
+    }
+
+    for (const token of [
+      "--provider-profile cloudsql",
+      "together with `--database-url <admin-url>`",
+      "refused without `--database-url`",
+      "`cloudsqladmin` is OID 10",
+      "no creator `ADMIN` row",
+      "plain `GRANT`/`REVOKE`",
+      "20261030122000_channel_purchased_source.sql",
+    ]) {
+      expect(guideMarkdown).toContain(token);
+    }
+    expect(ciChecksMarkdown).toContain("--provider-profile cloudsql");
+  });
+});
+
+describe("public-ci-managed-services dump-diff parity engine", () => {
+  it("parses CLI role flags without --guarded-writer-role (T5), builds selection flags, and defines J1 emptiness SQL", () => {
+    expect(parseCliArgs([])).toEqual({ databaseUrl: null, adopterRoles: [], providerProfile: "stock" });
+    expect(parseCliArgs(["--adopter-roles", "app_owner,app_ro"])).toEqual({ databaseUrl: null, adopterRoles: ["app_owner", "app_ro"], providerProfile: "stock" });
+    expect(() => parseCliArgs(["--adopter-roles", "bad;role"])).toThrow("cli_invalid: invalid role name in --adopter-roles");
+    expect(() => parseCliArgs(["--guarded-writer-role=custom_writer"])).toThrow("cli_invalid: unknown CLI option");
+    expect(() => parseCliArgs(["--unknown"])).toThrow("cli_invalid: unknown CLI option");
+    expect(buildManagedRoleSet({ adopterRoles: ["app_owner"] })).toEqual(expect.arrayContaining([DEFAULT_GUARDED_WRITER_ROLE, "app_owner"]));
+    expect(buildSelectionFlags({ schemas: [...BASE_SELECTED_SCHEMAS, "extensions", "adopter app", "order"], includePgTrgm: true })).toEqual([
+      '--schema="public"', '--schema="private"', '--schema="auth"', '--schema="supabase_migrations"', '--schema="openlup_admin"', '--schema="extensions"', '--schema="adopter app"', '--schema="order"', "--extension=pg_trgm",
+    ]);
+    expect(EMPTY_DATABASE_CATALOGUES).toHaveLength(32);
+    expect(EMPTY_DATABASE_CHECK_SQL).toContain("pg_user_mappings WHERE umid >= 16384");
+    expect(EMPTY_DATABASE_CHECK_SQL).toContain("pg_subscription WHERE oid >= 16384 AND subdbid");
+  });
+
+  it("lexes SQL statements respecting dollar quotes, escapes, nested comments, and \\restrict", () => {
+    const stmts = splitSqlStatements([
+      "-- Dumped from database version 17.5", "\\restrict abc123", "/* outer /* nested ; */ comment */",
+      "CREATE FUNCTION public.f() RETURNS text LANGUAGE plpgsql AS $fn$\nBEGIN\n  -- body; still one\n  RETURN 'a''b;c' || E'x\\';y';\nEND;\n$fn$;",
+      "COMMENT ON FUNCTION public.f() IS 'keep ; comment';", "\\unrestrict abc123",
+    ].join(NL));
+    expect(stmts).toHaveLength(2);
+    expect(stmts[0]).toContain("RETURN 'a''b;c'");
+    expect(stmts[1]).toBe("COMMENT ON FUNCTION public.f() IS 'keep ; comment';");
+  });
+
+  it("normalizes schema dumps and flattens PG 17 CHECK AND without ever touching string literals (T3/X5)", () => {
+    const dumpA = [
+      "-- Dumped by pg_dump version 17.5", "\\restrict tokA", "CREATE DATABASE src_db WITH TEMPLATE = template0 ENCODING = 'UTF8';", "\\connect src_db",
+      "COMMENT ON DATABASE src_db IS 'source db comment';",
+      "CREATE TABLE public.a (id int, note text DEFAULT 'x CHECK ((a) AND (b))', tag text DEFAULT $$y CHECK ((c) AND (d))$$, CONSTRAINT c CHECK ((((id >= 0) AND (id <= 9)) AND (note <> 'p AND q'))));",
+      "CREATE TABLE public.b (id int);", "COMMENT ON TABLE public.a IS 'mentions src_db literally';",
+      "CREATE POLICY p_z ON public.a TO anon USING (true);", "CREATE POLICY p_a ON public.a TO authenticated USING (true);",
+      "GRANT SELECT ON TABLE public.a TO authenticated;", "GRANT SELECT ON TABLE public.a TO anon;", "GRANT CONNECT ON DATABASE src_db TO anon;", "\\unrestrict tokA",
+    ].join(NL);
+    const dumpB = [
+      "-- Dumped by pg_dump version 17.6", "\\restrict tokB", "CREATE DATABASE dst_db WITH TEMPLATE = template0 ENCODING = 'UTF8';", "\\connect dst_db",
+      "COMMENT ON DATABASE dst_db IS 'source db comment';",
+      "CREATE TABLE public.a (id int, note text DEFAULT 'x CHECK ((a) AND (b))', tag text DEFAULT $$y CHECK ((c) AND (d))$$, CONSTRAINT c CHECK (((id >= 0) AND (id <= 9) AND (note <> 'p AND q'))));",
+      "CREATE TABLE public.b (id int);", "COMMENT ON TABLE public.a IS 'mentions src_db literally';",
+      "CREATE POLICY p_a ON public.a TO authenticated USING (true);", "CREATE POLICY p_z ON public.a TO anon USING (true);",
+      "GRANT CONNECT ON DATABASE dst_db TO anon;", "GRANT SELECT ON TABLE public.a TO anon;", "GRANT SELECT ON TABLE public.a TO authenticated;", "\\unrestrict tokB",
+    ].join(NL);
+    const normA = normalizeSchemaDump(dumpA, { databaseName: "src_db" });
+    expect(normA).toEqual(normalizeSchemaDump(dumpB, { databaseName: "dst_db" }));
+    for (const s of ["DEFAULT 'x CHECK ((a) AND (b))'", "DEFAULT $$y CHECK ((c) AND (d))$$", "note <> 'p AND q'"]) expect(normA.join(NL)).toContain(s);
+    for (const s of ["COMMENT ON TABLE public.a IS 'mentions src_db literally';", "COMMENT ON DATABASE __DB__ IS 'source db comment';", "GRANT CONNECT ON DATABASE __DB__ TO anon;"]) expect(normA).toContain(s);
+    expect(normA).not.toEqual(normalizeSchemaDump(dumpB.replace("id <= 9", "id <= 8"), { databaseName: "dst_db" }));
+  });
+
+  it("retains role comments (Y1) and memberships with either endpoint listed including pg_* predefined roles (T1)", () => {
+    const raw = [
+      "\\restrict x", "CREATE ROLE ci_bootstrap;", "ALTER ROLE ci_bootstrap WITH SUPERUSER LOGIN;", "COMMENT ON ROLE ci_bootstrap IS 'drop unlisted comment';",
+      "CREATE ROLE adopter_a;", "ALTER ROLE adopter_a WITH NOLOGIN CONNECTION LIMIT 5 NOINHERIT VALID UNTIL '2099-01-01';",
+      "ALTER ROLE adopter_a SET statement_timeout TO '12s';", "COMMENT ON ROLE adopter_a IS 'keep listed comment';",
+      "GRANT pg_read_all_data TO adopter_a GRANTED BY postgres;", "GRANT adopter_a TO rogue_member GRANTED BY postgres;", "GRANT rogue_a TO rogue_b GRANTED BY ci_bootstrap;", "\\unrestrict x",
+    ].join(NL);
+    const norm = normalizeGlobalsDump(raw, buildManagedRoleSet({ adopterRoles: ["adopter_a"] }));
+    for (const s of ["ALTER ROLE adopter_a WITH CONNECTION LIMIT 5 NOINHERIT NOLOGIN VALID UNTIL '2099-01-01';", "ALTER ROLE adopter_a SET statement_timeout TO '12s';", "COMMENT ON ROLE adopter_a IS 'keep listed comment';", "GRANT pg_read_all_data TO adopter_a GRANTED BY postgres;", "GRANT adopter_a TO rogue_member GRANTED BY postgres;"]) expect(norm).toContain(s);
+    for (const s of ["CREATE ROLE ci_bootstrap;", "COMMENT ON ROLE ci_bootstrap IS 'drop unlisted comment';", "GRANT rogue_a TO rogue_b GRANTED BY ci_bootstrap;"]) expect(norm).not.toContain(s);
+  });
+
+  it("enforces closed allowlists with zero auth-host-grants exemption (T6), envelope globals allowlist (Y7), and verbatim DB settings/ACLs/comments (T7/X5)", () => {
+    const allow = buildClosedSchemaAllowlist({ bypassRoles: ["postgres", "service_role"], rowSecuredTables: [{ schema: "public", table: "clients" }], openlupAdminStatements: buildOpenlupAdminAllowlistStatements(readGuideSqlBlocks()["bypass-policies"]) });
+    const src = ["CREATE TABLE public.clients (id uuid);"];
+    const dst = ["CREATE TABLE public.clients (id uuid);", "CREATE POLICY openlup_bypass_postgres ON public.clients TO postgres USING (true) WITH CHECK (true);", "CREATE POLICY openlup_bypass_service_role ON public.clients TO service_role USING (true) WITH CHECK (true);"];
+    expect(() => diffNormalizedStatements(src, dst, allow, "ok")).not.toThrow();
+    expect(() => diffNormalizedStatements(dst, src, allow, "flip")).toThrow(/parity_diff_failed/u);
+    expect(() => diffNormalizedStatements(src, [...dst, "GRANT ALL ON TABLE auth.users TO postgres;"], allow, "no-auth-host-allow")).toThrow(/auth\.users/u);
+    expect(() => diffNormalizedStatements(src, [...dst, "CREATE POLICY openlup_bypass_rogue ON public.clients TO anon USING (true);"], allow, "rogue")).toThrow(/openlup_bypass_rogue/u);
+    expect(() => diffNormalizedStatements(src, [...dst, "GRANT CREATE ON DATABASE __DB__ TO anon;"], allow, "dbacl")).toThrow(/ON DATABASE __DB__/u);
+    expect(() => diffNormalizedStatements(src, dst.slice(0, 2), allow, "missing")).toThrow(/missing expected target statement/u);
+
+    const srcG = ["ALTER ROLE authenticated SET statement_timeout TO '8s';", "ALTER ROLE postgres WITH BYPASSRLS CREATEDB CREATEROLE INHERIT LOGIN NOSUPERUSER REPLICATION;", "GRANT openlup_channel_purchase_writer TO postgres WITH ADMIN OPTION, INHERIT FALSE, SET FALSE GRANTED BY src_boot;"];
+    const dstG = ["ALTER ROLE authenticated SET statement_timeout TO '8s';", "ALTER ROLE postgres WITH CREATEDB CREATEROLE INHERIT LOGIN NOBYPASSRLS NOREPLICATION NOSUPERUSER;", "GRANT adopter_owner TO postgres WITH INHERIT TRUE GRANTED BY postgres;", "GRANT openlup_channel_purchase_writer TO postgres WITH ADMIN OPTION, INHERIT FALSE, SET FALSE GRANTED BY dst_boot;"];
+    const gAllow = buildClosedGlobalsAllowlist({ sourceGlobals: srcG, sourceGrantor: "src_boot", targetGrantor: "dst_boot", envelopeRoles: ["adopter_owner"] });
+    expect(() => diffNormalizedStatements(srcG, dstG, gAllow, "g-ok")).not.toThrow();
+    expect(() => diffNormalizedStatements(srcG, ["ALTER ROLE authenticated SET statement_timeout TO '9s';", ...dstG.slice(1)], gAllow, "g-set")).toThrow(/9s/u);
+    expect(() => diffNormalizedStatements(srcG, [...dstG, "GRANT pg_read_all_data TO postgres GRANTED BY ci_bootstrap;"], gAllow, "g-pg")).toThrow(/pg_read_all_data/u);
+    expect(() => diffNormalizedStatements(srcG, [...dstG, "GRANT rogue_role TO postgres WITH INHERIT TRUE GRANTED BY postgres;"], gAllow, "g-env")).toThrow(/rogue_role/u);
+
+    const crlfSet = "ALTER DATABASE src_db SET app.banner TO 'line1\r\nline2';", crlfRole = "ALTER ROLE adopter_a SET app.banner TO 'line1\r\nline2';";
+    const replayed = extractDbSettingsAndAclsFromDump([
+      "CREATE DATABASE src_db WITH TEMPLATE = template0;", "ALTER DATABASE src_db OWNER TO postgres;", `ALTER DATABASE src_db SET search_path TO '"$user"', 'public';`, crlfSet,
+      "ALTER ROLE adopter_a IN DATABASE src_db SET statement_timeout TO '11s';", "COMMENT ON DATABASE src_db IS 'db comment';", "COMMENT ON DATABASE other_db IS 'ignore me';",
+      "REVOKE CONNECT,TEMPORARY ON DATABASE src_db FROM PUBLIC;", "GRANT CONNECT ON DATABASE src_db TO adopter_a;", "ALTER DATABASE other_db SET statement_timeout TO '5s';", "GRANT CONNECT ON DATABASE other_db TO anon;",
+      'CREATE TABLE public."report ON DATABASE src_db" (id int);', 'GRANT SELECT ON TABLE public."report ON DATABASE src_db" TO anon;', 'GRANT ALL ON TABLE public."report ON DATABASE src_db" TO anon;',
+      `COMMENT ON TABLE public."report ON DATABASE src_db" IS 'COMMENT ON DATABASE src_db IS ''fake''; ALTER DATABASE src_db SET work_mem = ''1MB'';';`,
+    ].join(NL), { sourceDb: "src_db", targetDb: "dst_db" });
+    expect(replayed).toBe([`ALTER DATABASE "dst_db" SET search_path TO '"$user"', 'public';`, 'ALTER DATABASE "dst_db" SET app.banner TO \'line1\r\nline2\';', 'ALTER ROLE adopter_a IN DATABASE "dst_db" SET statement_timeout TO \'11s\';', 'COMMENT ON DATABASE "dst_db" IS \'db comment\';', 'REVOKE CONNECT,TEMPORARY ON DATABASE "dst_db" FROM PUBLIC;', 'GRANT CONNECT ON DATABASE "dst_db" TO adopter_a;'].join(NL));
+    expect(normalizeSchemaDump(['GRANT SELECT ON TABLE public."report ON DATABASE src_db" TO anon;', crlfSet].join(NL), { databaseName: "src_db" })).toEqual(['GRANT SELECT ON TABLE public."report ON DATABASE src_db" TO anon;', "ALTER DATABASE __DB__ SET app.banner TO 'line1\r\nline2';"]);
+    expect(normalizeSchemaDump(crlfSet, { databaseName: "src_db" })).not.toEqual(normalizeSchemaDump(crlfSet.replace("\r\n", NL), { databaseName: "src_db" }));
+    expect(normalizeGlobalsDump(crlfRole, ["adopter_a"])).toEqual([crlfRole]);
+    expect(normalizeGlobalsDump(crlfRole, ["adopter_a"])).not.toEqual(normalizeGlobalsDump(crlfRole.replace("\r\n", NL), ["adopter_a"]));
+  });
+
+  it("double-quotes SQL identifiers (W2), replays role comments (Y1) & memberships in pg_dumpall order (X3/Y5), reconciles DB ACL (Y9), and emits ICU_RULES '' (Y4)", () => {
+    expect([quoteIdent("public"), quoteIdent("order"), quoteIdent('a"b')]).toEqual(['"public"', '"order"', '"a""b"']);
+    expect(buildSelectionFlags({ schemas: ["order", 'my"schema'], includePgTrgm: false })).toEqual(['--schema="order"', '--schema="my""schema"']);
+    const propsNull = { encoding: "UTF8", datlocprovider: "i", datcollate: "en_US.utf8", datctype: "en_US.utf8", datlocale: "en-US", daticurules: null, datcollversion: "153.120" };
+    expect(buildCreateDatabaseSql("order", propsNull, "postgres")).toBe(`CREATE DATABASE "order" WITH OWNER "postgres" TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER 'icu' ICU_LOCALE 'en-US' LC_COLLATE 'en_US.utf8' LC_CTYPE 'en_US.utf8';`);
+    expect(buildCreateDatabaseSql("order", { ...propsNull, daticurules: "" }, "postgres")).toBe(`CREATE DATABASE "order" WITH OWNER "postgres" TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER 'icu' ICU_LOCALE 'en-US' ICU_RULES '' LC_COLLATE 'en_US.utf8' LC_CTYPE 'en_US.utf8';`);
+    expect(extractDbSettingsAndAclsFromDump("ALTER DATABASE src_db SET work_mem TO '4MB';\nGRANT CONNECT ON DATABASE src_db TO anon;", { sourceDb: "src_db", targetDb: "order" })).toBe(`ALTER DATABASE "order" SET work_mem TO '4MB';\nGRANT CONNECT ON DATABASE "order" TO anon;`);
+    expect(buildDatabaseAclSyncSql("order", [
+      { grantee: "postgres", privilege: "CONNECT", grantable: false }, { grantee: "adopter_owner", privilege: "CONNECT", grantable: true },
+    ], [
+      { grantee: "postgres", privilege: "CONNECT", grantable: false }, { grantee: "PUBLIC", privilege: "TEMPORARY", grantable: false },
+      { grantee: "supabase_auth_admin", privilege: "CREATE", grantable: false }, { grantee: "adopter_owner", privilege: "CONNECT", grantable: false },
+    ])).toBe([
+      'REVOKE TEMPORARY ON DATABASE "order" FROM PUBLIC;', 'REVOKE CREATE ON DATABASE "order" FROM "supabase_auth_admin";', 'GRANT CONNECT ON DATABASE "order" TO "adopter_owner" WITH GRANT OPTION;',
+    ].join(NL));
+    expect(buildDatabaseAclSyncSql("order", [{ grantee: "anon", privilege: "CONNECT", grantable: false }], [{ grantee: "anon", privilege: "CONNECT", grantable: true }])).toBe('REVOKE GRANT OPTION FOR CONNECT ON DATABASE "order" FROM "anon";');
+    expect(buildDatabaseAclSyncSql("order", [{ grantee: "anon", privilege: "CONNECT", grantable: false }], [{ grantee: "anon", privilege: "CONNECT", grantable: false }])).toBe("");
+
+    const rawGlobals = [
+      'CREATE ROLE "order";', 'ALTER ROLE "order" WITH NOLOGIN BYPASSRLS;', 'ALTER ROLE "order" SET statement_timeout TO \'5s\';', 'COMMENT ON ROLE "order" IS \'order role comment\';', 'COMMENT ON ROLE ci_bootstrap IS \'ignore unlisted\';',
+      "GRANT adopter_reader TO supabase_auth_admin WITH ADMIN OPTION, INHERIT FALSE, SET FALSE GRANTED BY postgres;",
+      "GRANT adopter_reader TO adopter_member WITH INHERIT FALSE, SET TRUE GRANTED BY supabase_auth_admin;",
+      "GRANT anon TO postgres WITH INHERIT TRUE, SET TRUE GRANTED BY postgres;", "GRANT anon TO authenticator WITH INHERIT FALSE, SET TRUE GRANTED BY postgres;",
+      "GRANT adopter_reader TO postgres WITH ADMIN OPTION, INHERIT FALSE, SET FALSE GRANTED BY ci_bootstrap;", "GRANT pg_read_all_data TO adopter_member GRANTED BY ci_bootstrap;", "GRANT adopter_reader TO unlisted_member GRANTED BY postgres;",
+    ].join(NL);
+    const y5Roles = ["postgres", "anon", "authenticator", "supabase_auth_admin", "order", "adopter_reader", "adopter_member"];
+    const sortedG = normalizeGlobalsDump(rawGlobals, y5Roles);
+    expect(sortedG.indexOf("GRANT adopter_reader TO adopter_member WITH INHERIT FALSE, SET TRUE GRANTED BY supabase_auth_admin;")).toBeLessThan(sortedG.indexOf("GRANT adopter_reader TO supabase_auth_admin WITH ADMIN OPTION, INHERIT FALSE, SET FALSE GRANTED BY postgres;"));
+    expect(buildManagedRolesSql(filterGlobalsStatements(rawGlobals, y5Roles), y5Roles)).toBe([
+      `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'order') THEN CREATE ROLE "order"; END IF; END $$;`,
+      'ALTER ROLE "order" WITH NOLOGIN;', 'ALTER ROLE "order" SET statement_timeout TO \'5s\';', 'COMMENT ON ROLE "order" IS \'order role comment\';',
+      "GRANT adopter_reader TO supabase_auth_admin WITH ADMIN OPTION, INHERIT FALSE, SET FALSE GRANTED BY postgres;",
+      "GRANT adopter_reader TO adopter_member WITH INHERIT FALSE, SET TRUE GRANTED BY supabase_auth_admin;",
+    ].join(NL));
+    expect(buildEnvelopeRoleGrantsSql(["order", 'role"x'])).toBe(['GRANT "order" TO "postgres" WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY "postgres";', 'GRANT "role""x" TO "postgres" WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY "postgres";'].join(NL));
+    expect([buildPreCreateSchemaSql("order", "postgres"), buildPreCreateSchemaSql('bad"schema', "order")]).toEqual(['CREATE SCHEMA "order" AUTHORIZATION "postgres";', 'CREATE SCHEMA "bad""schema" AUTHORIZATION "order";']);
+    expect(buildTemporarySchemaCreateGrantSql({ schema: "order", schemaOwner: "postgres", role: "adopter_owner" })).toBe('GRANT CREATE ON SCHEMA "order" TO "adopter_owner";');
+    expect(buildTemporarySchemaCreateGrantSql({ schema: "order", schemaOwner: "adopter_owner", role: "adopter_pub_nocreate" })).toBe('SET ROLE "adopter_owner"; GRANT CREATE ON SCHEMA "order" TO "adopter_pub_nocreate"; RESET ROLE;');
+    expect(buildRestoreEnvelopeRevokesSql({ tempCreates: [{ schema: "order", schemaOwner: "postgres", role: "adopter_owner", keepAfterRestore: false }, { schema: "order", schemaOwner: "adopter_owner", role: "adopter_pub_nocreate", keepAfterRestore: false }], envelopeRoles: ["adopter_owner", "order"], restoreSucceeded: true })).toBe([
+      'REVOKE CREATE ON SCHEMA "order" FROM "adopter_owner";', 'SET ROLE "adopter_owner"; REVOKE CREATE ON SCHEMA "order" FROM "adopter_pub_nocreate"; RESET ROLE;',
+      'REVOKE "adopter_owner" FROM "postgres" GRANTED BY "postgres";', 'REVOKE "order" FROM "postgres" GRANTED BY "postgres";',
+    ].join(NL));
+    expect(runnerSource).not.toMatch(/\bpgIdent\b/u);
+    const restoreGuideSection = guideMarkdown.slice(guideMarkdown.indexOf("## Restore a managed dump"), guideMarkdown.indexOf("## Parity checklist"));
+    const cloudSqlGuideSection = guideMarkdown.slice(guideMarkdown.indexOf("## First target: Cloud SQL and Cloud Storage"));
+    for (const s of ["The shell commands in this section are **Bash** commands.", "SELECTION=(--schema=public --schema=private --schema=auth --schema=supabase_migrations --schema=openlup_admin)", 'if [[ -n "$PG_TRGM_SCHEMA" ]]; then SELECTION+=(--extension=pg_trgm); fi', 'pg_dump --format=custom --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.dump', 'pg_dump --schema-only --create --format=plain --encoding=UTF8 --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.schema.sql', 'pg_dumpall --globals-only --no-role-passwords --encoding=UTF8 -d "$SOURCE_URL" > source.globals.sql', 'pg_dump --schema-only --create --format=plain --encoding=UTF8 --no-publications --no-subscriptions "${SELECTION[@]}" "$TARGET_ADMIN_URL"', 'pg_dumpall --globals-only --no-role-passwords --encoding=UTF8 -d "$TARGET_ADMIN_URL"', "extra_float_digits = 3", "COMMENT ON DATABASE", "COMMENT ON ROLE", "Before revoking the Step 3 envelope, capture target", "NO FORCE ROW LEVEL SECURITY", "FROM ONLY", "### Supported inputs and limits", "pg_shdepend", "row_to_json", "openlup_admin.bypass_role"]) expect(restoreGuideSection).toContain(s);
+    expect(restoreGuideSection).not.toContain("SELECTION_FLAGS"); expect(restoreGuideSection).not.toMatch(/(?<!")\$SELECTION\b/u);
+    expect(restoreGuideSection).not.toContain("SELECTION=(--schema=public --schema=private --schema=auth --schema=supabase_migrations --schema=openlup_admin --extension=pg_trgm)");
+    expect(restoreGuideSection).not.toContain("grant `BYPASSRLS`");
+    expect(cloudSqlGuideSection).toContain("can grant `BYPASSRLS` may grant it to `service_role` and");
+  });
+
+  it("handles JSON/FROM ONLY/forced-RLS digests (T2/X1/X4/Y3/Y6/Z5/AA1), preflight refusals (T4/X2/Y3/Y8/Y10/Z1), encoding/properties/extensions (Z2/Z3/Z4), extension comment TOC (Y2), envelope order (Y7), and guide contracts (Z6/AA2/AA3)", () => {
+    const queries: string[] = [];
+    const digests = captureDataDigests((sql: string) => {
+      queries.push(sql);
+      return queries.length === 1
+        ? JSON.stringify([
+          { qname: 'adopter_app."pipe|widget"', relkind: "r", populated: true, owner: "adopter_owner", forced: false, isOwner: false, canSetRole: true },
+          { qname: "private.pg_forced_rows", relkind: "r", populated: true, owner: "postgres", forced: true, isOwner: true, canSetRole: true },
+          { qname: "public.adopter_rows", relkind: "r", populated: true, owner: "adopter_pub_create", forced: true, isOwner: false, canSetRole: true },
+          { qname: "public.empty_mv", relkind: "m", populated: false, owner: "postgres", forced: false, isOwner: true, canSetRole: true },
+        ])
+        : [
+          JSON.stringify({ qname: 'adopter_app."pipe|widget"', rowCount: "1", contentHash: "abc123" }),
+          JSON.stringify({ qname: "private.pg_forced_rows", rowCount: "2", contentHash: "priv22" }),
+          JSON.stringify({ qname: "public.adopter_rows", rowCount: "1", contentHash: "def456" }),
+        ].join(NL);
+    }, ["adopter_app", "private", "public"]);
+    expect(queries[0]).toContain("json_agg"); expect(queries[0]).toContain("'owner', r.rolname"); expect(queries[0]).toContain("'forced', c.relforcerowsecurity"); expect(queries[0]).toContain("'isOwner', r.rolname = current_user"); expect(queries[0]).toContain("'canSetRole'");
+    expect(queries[0]).not.toContain("bypass_role");
+    expect(queries[1]).toContain("SET extra_float_digits = 3;");
+    expect(queries[1]).toContain('SET ROLE "adopter_owner"; SELECT json_build_object'); expect(queries[1]).toContain('md5(ROW(x.*)::text) AS h FROM ONLY adopter_app."pipe|widget" AS x) AS rows; RESET ROLE;');
+    expect(queries[1]).toContain("ALTER TABLE private.pg_forced_rows NO FORCE ROW LEVEL SECURITY; SELECT json_build_object");
+    expect(queries[1]).toContain("FROM ONLY private.pg_forced_rows AS x) AS rows; ALTER TABLE private.pg_forced_rows FORCE ROW LEVEL SECURITY;");
+    expect(queries[1]).not.toContain('SET ROLE "postgres";');
+    expect(queries[1]).toContain('SET ROLE "adopter_pub_create"; ALTER TABLE public.adopter_rows NO FORCE ROW LEVEL SECURITY; SELECT json_build_object');
+    expect(queries[1]).toContain("FROM ONLY public.adopter_rows AS x) AS rows; ALTER TABLE public.adopter_rows FORCE ROW LEVEL SECURITY; RESET ROLE;");
+    expect(digests.get('adopter_app."pipe|widget"')).toEqual({ relkind: "r", populated: true, rowCount: "1", contentHash: "abc123" });
+    expect(digests.get("private.pg_forced_rows")).toEqual({ relkind: "r", populated: true, rowCount: "2", contentHash: "priv22" });
+    expect(digests.get("public.adopter_rows")).toEqual({ relkind: "r", populated: true, rowCount: "1", contentHash: "def456" });
+    expect(() => captureDataDigests(() => JSON.stringify([{ qname: "public.unassumable", relkind: "r", populated: true, owner: "openlup_mcp_reader", forced: true, isOwner: false, canSetRole: false }]), ["public"])).toThrow(/restore_forced_rls_owner_unassumable: public\.unassumable \(owner: openlup_mcp_reader\)/u);
+    expect(() => captureDataDigests(() => JSON.stringify([{ qname: "public.unassumable", relkind: "r", populated: true, owner: "openlup_mcp_reader", forced: true, isOwner: false, canSetRole: true }]), ["public"], { assumableOwners: ["postgres"] })).toThrow(/restore_forced_rls_owner_unassumable: public\.unassumable \(owner: openlup_mcp_reader\)/u);
+    for (const s of ["unlisted_shdepend_role", "pg_catalog.pg_shdepend", "row_to_json(t)", "delegated_database_grant", "a.grantor <> d.datdba", "unlisted_database_acl_role", "cross_selection_inherit", "preexisting_admin_membership", "unlisted_membership_endpoint"]) expect(runnerSource).toContain(s);
+    const preflightFn = runnerSource.slice(runnerSource.indexOf("function preflightSourceDatabase"), runnerSource.indexOf("export function captureDataDigests"));
+    expect(preflightFn).not.toContain("c.relowner = r.oid"); expect(preflightFn).not.toContain("p.proowner = r.oid"); expect(preflightFn).not.toContain("n.nspowner = r.oid");
+
+    const props = { encoding: "UTF8", datlocprovider: "i", datcollate: "en_US.utf8", datctype: "en_US.utf8", datlocale: "en-US", daticurules: null, datcollversion: "153.120" };
+    expect(() => assertMatchingDatabaseProperties(props, { ...props })).not.toThrow();
+    expect(() => assertMatchingDatabaseProperties({ ...props, daticurules: "" }, { ...props, daticurules: "" })).not.toThrow();
+    expect(() => assertMatchingDatabaseProperties(props, { ...props, daticurules: "" })).toThrow(/daticurules: source=<null> vs target=/u);
+    expect(() => assertMatchingDatabaseProperties({ ...props, daticurules: "" }, props)).toThrow(/daticurules: source= vs target=<null>/u);
+    expect(() => assertMatchingDatabaseProperties({ ...props, datlocale: null }, { ...props, datlocale: "" })).toThrow(/datlocale: source=<null> vs target=/u);
+    expect(() => assertMatchingDatabaseProperties({ ...props, datcollversion: null }, { ...props, datcollversion: "" })).toThrow(/datcollversion: source=<null> vs target=/u);
+    expect(() => assertMatchingDatabaseProperties(props, { ...props, datcollversion: "153.121" })).toThrow(/datcollversion/u);
+    expect(() => assertMatchingDatabaseProperties(props, { ...props, daticurules: "&a < b" })).toThrow(/daticurules/u);
+    expect(buildCreateDatabaseSql("z3", { ...props, datlocale: "", daticurules: "", datcollate: "", datctype: "" }, "postgres")).toBe(`CREATE DATABASE "z3" WITH OWNER "postgres" TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER 'icu' ICU_LOCALE '' ICU_RULES '' LC_COLLATE '' LC_CTYPE '';`);
+    expect(() => assertMatchingExtensions([{ extname: "pg_trgm", extversion: "1.5", schema: "public" }, { extname: "plpgsql", extversion: "1.0", schema: "pg_catalog" }], [{ extname: "pg_trgm", extversion: "1.5", schema: "public" }, { extname: "plpgsql", extversion: "1.0", schema: "pg_catalog" }], "ok")).not.toThrow();
+    expect(() => assertMatchingExtensions([{ extname: "pg_trgm", extversion: "1.5", schema: "public" }], [{ extname: "pg_trgm", extversion: "1.6", schema: "public" }], "ver")).toThrow(/pg_trgm: source=1\.5@public vs target=1\.6@public/u);
+    expect(() => assertMatchingExtensions([{ extname: "pg_trgm", extversion: "1.5", schema: "public" }], [{ extname: "pg_trgm", extversion: "1.5", schema: "extensions" }], "sch")).toThrow(/pg_trgm: source=1\.5@public vs target=1\.5@extensions/u);
+    expect(() => assertTargetExtensionVersionAvailable(["1.5", "1.6"], { extname: "pg_trgm", extversion: "1.5" })).not.toThrow();
+    expect(() => assertTargetExtensionVersionAvailable(["1.6"], { extname: "pg_trgm", extversion: "1.5" })).toThrow(/restore_extension_version_unavailable: target cannot install pg_trgm version 1\.5/u);
+    expect(buildExpectedBypassRoleSet([])).toEqual(["postgres", "service_role"]);
+    expect(buildExpectedBypassRoleSet(["adopter_owner", "postgres"])).toEqual(["adopter_owner", "postgres", "service_role"]);
+    expect(() => assertMatchingDataDigests(new Map([["public.mv", { relkind: "m", populated: true, rowCount: "2", contentHash: "h1" }]]), new Map([["public.mv", { relkind: "m", populated: true, rowCount: "2", contentHash: "h2" }]]), "hash-only")).toThrow(/public\.mv \(contentHash\):/u);
+    const expBypass = { relkind: "r", populated: true, rowCount: "2", contentHash: "hb2" };
+    expect(() => assertMatchingDataDigests(new Map(), new Map([["openlup_admin.bypass_role", expBypass]]), "z5-ok", { expectedBypassRoleDigest: expBypass })).not.toThrow();
+    expect(() => assertMatchingDataDigests(new Map(), new Map([["openlup_admin.bypass_role", { ...expBypass, rowCount: "3", contentHash: "hb3" }]]), "z5-extra", { expectedBypassRoleDigest: expBypass })).toThrow(/openlup_admin\.bypass_role/u);
+    expect(() => assertMatchingDataDigests(new Map(), new Map(), "z5-missing", { expectedBypassRoleDigest: expBypass })).toThrow(/data_parity_inventory_mismatch/u);
+
+    const toc = ["; hdr", "1; 1 1 SCHEMA - auth supabase_auth_admin", "2; 2 2 SCHEMA - public pg_database_owner", "3; 3 3 EXTENSION - pg_trgm ", "31; 0 0 COMMENT - EXTENSION pg_trgm ", "4; 4 4 TABLE public clients postgres", "5; 0 0 ACL public TABLE clients postgres", "6; 0 0 DEFAULT ACL public DEFAULT PRIVILEGES FOR TABLES postgres"].join(NL);
+    expect(extractAclTocLines(toc)).toHaveLength(2);
+    expect(filterRestoreToc(toc, { allowedRoles: buildManagedRoleSet(), excludeHostProvidedPgTrgm: true })).toEqual(toc.split(NL).slice(4));
+    expect(() => filterRestoreToc("1; 1 1 SCHEMA - public dropped_rogue_owner", { allowedRoles: buildManagedRoleSet() })).toThrow(/restore_archive_unlisted_roles: dropped_rogue_owner/u);
+    expect(() => filterRestoreToc("9; 9 9 EVENT TRIGGER - my_evt evt_rogue", { allowedRoles: buildManagedRoleSet() })).toThrow(/restore_archive_unlisted_roles: evt_rogue/u);
+    expect(() => filterRestoreToc(toc, { allowedRoles: buildManagedRoleSet(), excludeHostProvidedPgTrgm: true, aclSql: ['GRANT SELECT ON TABLE public."tbl TO trap" TO unlisted_grantee, "quoted,role" GRANTED BY postgres;', "ALTER DEFAULT PRIVILEGES FOR ROLE unlisted_def_owner IN SCHEMA public GRANT SELECT ON TABLES TO PUBLIC;"].join(NL) })).toThrow(/restore_archive_unlisted_roles: quoted,role, unlisted_def_owner, unlisted_grantee/u);
+    expect(extractAclRoles('REVOKE ALL ON FUNCTION public.fn(a text, "FROM" int) FROM PUBLIC;')).toEqual([]);
+
+    const v1Sql = buildTemporarySchemaCreatePlanSql({ selectedSchemas: ["public", "private", "adopter app", "shared space"], allowedRoles: ["postgres", "adopter_owner"] });
+    for (const frag of ["'adopter app'", "'shared space'", "aclexplode(CASE WHEN cardinality(n.nspacl) > 0 THEN n.nspacl END)", "a.grantor = n.nspowner AND a.privilege_type = 'CREATE'", "json_agg(pairs ORDER BY schema, role)", "pg_catalog.pg_class", "pg_catalog.pg_proc", "pg_catalog.pg_type", "pg_catalog.pg_operator", "pg_catalog.pg_opclass", "pg_catalog.pg_opfamily", "pg_catalog.pg_collation", "pg_catalog.pg_conversion", "pg_catalog.pg_ts_config", "pg_catalog.pg_ts_dict", "pg_catalog.pg_statistic_ext"]) expect(v1Sql).toContain(frag);
+    expect(runnerSource).not.toContain("TOC_ENTRY_RE"); expect(runnerSource).not.toContain("extractSchemaCreateGrants");
+    const v2Toc = ["6; 2615 16387 SCHEMA - adopter app adopter_owner", '3439; 0 0 COMMENT - SCHEMA "adopter app" adopter_owner', "7; 2615 16391 SCHEMA - shared space postgres", '3442; 0 0 COMMENT - SCHEMA "shared space" postgres', '3443; 0 0 ACL - SCHEMA "shared space" postgres', "8; 2615 16395 SCHEMA - private postgres", "3441; 0 0 COMMENT - SCHEMA private postgres", "3445; 0 0 ACL - SCHEMA private postgres", "221; 1259 16392 TABLE shared space adopter_tbl adopter_owner"];
+    expect(removeSchemaEntriesByDumpId(v2Toc, new Set(["16391", "16395"]))).toEqual(["6; 2615 16387 SCHEMA - adopter app adopter_owner", '3439; 0 0 COMMENT - SCHEMA "adopter app" adopter_owner', '3442; 0 0 COMMENT - SCHEMA "shared space" postgres', '3443; 0 0 ACL - SCHEMA "shared space" postgres', "3441; 0 0 COMMENT - SCHEMA private postgres", "3445; 0 0 ACL - SCHEMA private postgres", "221; 1259 16392 TABLE shared space adopter_tbl adopter_owner"]);
+    expect(() => removeSchemaEntriesByDumpId(v2Toc, new Set(["99999"]))).toThrow(/restore_toc_missing_schema_entry/u);
+
+    const restoreFn = runnerSource.slice(runnerSource.indexOf("function restoreAndVerifyDatabase"), runnerSource.indexOf("async function runRestoreLeg"));
+    expect(restoreFn.indexOf("buildTemporarySchemaCreatePlanSql(")).toBeGreaterThan(0);
+    expect(restoreFn.indexOf("buildTemporarySchemaCreatePlanSql(")).toBeLessThan(restoreFn.indexOf("runPgDump("));
+    expect(restoreFn.indexOf("filterRestoreToc(")).toBeGreaterThan(0);
+    expect(restoreFn.indexOf("filterRestoreToc(")).toBeLessThan(restoreFn.indexOf("buildCreateDatabaseSql("));
+    expect(restoreFn.indexOf("filterRestoreToc(")).toBeLessThan(restoreFn.indexOf("applyManagedRolesFromGlobals("));
+    expect(restoreFn.match(/--encoding=UTF8/gu)).toHaveLength(4);
+    expect(restoreFn).toContain("sourceGlobals: srcGlobalsOrdered");
+    expect(restoreFn.indexOf("captureDataDigests(dstAdmin")).toBeLessThan(restoreFn.indexOf("} finally {"));
+    expect(restoreFn.indexOf("dstSchemaDump = runPgDump(dstContainer")).toBeLessThan(restoreFn.indexOf("} finally {"));
+    expect(restoreFn.indexOf("dstGlobals = normalizeGlobalsDump(")).toBeLessThan(restoreFn.indexOf("} finally {"));
+    expect(restoreFn).not.toContain('user: "ci_bootstrap", password: dstBootstrapPassword');
+    expect(restoreFn).not.toContain("const restoreSql");
+    const streamCmd = buildStreamedRestoreArgs({ container: "c1", database: "db1", password: "pw", listPath: "/tmp/a.list", dumpPath: "/tmp/a.dump", preloadPgTrgm: true }).join(" ");
+    for (const frag of ["set -euo pipefail", "SELECT public.similarity('a', 'a');", 'pg_restore --exit-on-error --no-publications --no-subscriptions -L "$1" -f - "$2"', "| psql -v ON_ERROR_STOP=1"]) expect(streamCmd).toContain(frag);
+
+    const safety = extractRoleSafetyBlock(readManagedMigrationChain());
+    expect(safety).toContain(DEFAULT_GUARDED_WRITER_ROLE); expect(safety).toContain("channel_purchase_writer_role_unsafe");
+    for (const frag of ["substitutes that role name in place of `openlup_channel_purchase_writer`", "already carries the `auth-host-grants` privileges", "query the source catalogues once (returning exact identifiers and `pg_namespace.oid` as JSON)", "remove only that schema's `SCHEMA` entry from `restore.list` by its dump ID", "pg_restore --exit-on-error --no-publications --no-subscriptions -L restore.list -f - source.dump", 'psql -v ON_ERROR_STOP=1 -X "$TARGET_ADMIN_URL"', "discard applies only after the first target write"]) expect(guideMarkdown).toContain(frag);
+  });
+});

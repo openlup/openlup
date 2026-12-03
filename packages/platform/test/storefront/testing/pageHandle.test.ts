@@ -265,6 +265,39 @@ describe("createPageHandle over a recording page (H1)", () => {
     expect(after.done).toBe(true);
   });
 
+  it("cancels the settled polling loop after timeout so later completions schedule no dangling quiet waits", async () => {
+    const fake = fakePage();
+    const handle = createPageHandle(fake.page);
+    await handle.intercept(() => "pass");
+    const slow = fake.send("GET", "https://shop.example.test/api/slow");
+    await slow.handled;
+    const settling = handle.settled({ quietMs: 10, timeoutMs: 1_500 });
+    const outcome = settling.then(() => "settled", (error: unknown) => error);
+    await flush();
+    fake.expire();
+    const error = await outcome;
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/^storefront_page_settle_timeout:/);
+    const waitsBeforeFinish = fake.log.filter((line) => line === "waitForTimeout 10").length;
+    fake.emit("requestfinished", slow.request);
+    await flush();
+    expect(fake.log.filter((line) => line === "waitForTimeout 10").length).toBe(waitsBeforeFinish);
+    expect(fake.waits).toHaveLength(0);
+  });
+
+  it("detaches request listeners when page.route rejects inside intercept", async () => {
+    const fake = fakePage();
+    const routeError = new Error("route registration failed");
+    const failingPage = {
+      ...fake.page,
+      route: async () => { throw routeError; },
+    };
+    const handle = createPageHandle(failingPage);
+    await expect(handle.intercept(() => "pass")).rejects.toBe(routeError);
+    expect([...fake.listeners.values()].every((set) => set.size === 0)).toBe(true);
+    expect(fake.log.filter((line) => line.startsWith("off "))).toEqual(["off request", "off requestfinished", "off requestfailed"]);
+  });
+
   it("navigates, reloads and reads the path without query or fragment and the width", async () => {
     const fake = fakePage();
     await createPageHandle(fake.page, { origin: "https://shop.example.test" }).navigate("/cart?mode=one_time");

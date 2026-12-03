@@ -9,7 +9,7 @@ import { configuration, storefrontCatalogue } from './api.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import { settleCatalogueRequest } from '../shared/selection-entry.ts';
 import { createBrowserCart } from './cart.ts';
-import { append, el, link } from './dom.ts';
+import { append, button, el, link } from './dom.ts';
 import type { PageContext } from './context.ts';
 import { homePage, catalogPage, productPage, builderPage, cartPage } from './pages/storefront.ts';
 import { checkoutPage, completionPage, repairPage } from './pages/checkout.ts';
@@ -99,7 +99,16 @@ async function start(): Promise<void> {
       onDispose: callback => { disposers.push(callback); },
     };
     document.documentElement.lang = locale;
-    const main = el('main', { id: 'content', tabindex: '-1' }, pages[route.key](context));
+    let content: HTMLElement;
+    try {
+      content = pages[route.key](context);
+    } catch {
+      for (const dispose of disposers.splice(0)) {
+        try { dispose(); } catch { /* ignore cleanup errors during error fallback */ }
+      }
+      content = renderErrorFallback(locale, 'starter_render_failed', routes.home[locale]);
+    }
+    const main = el('main', { id: 'content', tabindex: '-1' }, content);
     root!.replaceChildren(link(context.t('skip'), location.pathname + location.search + '#content', 'skip-link'),
       el('div', { class: 'demo-banner' }, context.t('demo')),
       shellHeader(context),
@@ -148,7 +157,16 @@ async function start(): Promise<void> {
     const routeKey = resolveRoute(location.pathname, config.market).key;
     if (['home', 'catalog', 'product', 'cart'].includes(routeKey)
       || (routeKey === 'checkout' && root?.querySelector('form') === null)) render(false);
-  });
+  }).catch(() => { /* Render boundary handles route failures; avoid unhandled rejection. */ });
+}
+
+function renderErrorFallback(locale: keyof typeof copy, code: string, homeHref?: string): HTMLElement {
+  const reload = button(copy[locale].reload, () => { location.reload(); });
+  return el('section', { class: 'panel', role: 'alert' },
+    el('h1', {}, copy[locale].applicationUnavailable),
+    el('p', {}, copy[locale].error),
+    el('code', {}, code),
+    el('div', { class: 'actions' }, reload, homeHref ? link(copy[locale].home, homeHref) : null));
 }
 
 function shellHeader(context: PageContext): HTMLElement {
@@ -190,6 +208,6 @@ void start().catch(() => {
   const locale = resolveRoute(location.pathname).locale;
   document.documentElement.lang = locale;
   document.title = copy[locale].applicationUnavailable;
-  root.replaceChildren(el('main', {}, el('h1', {}, copy[locale].applicationUnavailable),
-    el('code', {}, 'starter_configuration_unavailable')));
+  root.replaceChildren(el('main', { id: 'content', tabindex: '-1' },
+    renderErrorFallback(locale, 'starter_configuration_unavailable')));
 });

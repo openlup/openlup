@@ -18,12 +18,13 @@ export interface AdminMagicLinkHandlerOptions extends IdentityResponseOptions {
   redirectOrigins?: readonly string[];
   resolveOrigin?: (req: HttpRequest) => string | null;
   callbackPath: string;
+  missingConfigDetails?: Record<string, unknown>;
 }
 const ADMIN_MAGIC_LINK_RESPONSE_FLOOR_MS = 400;
 export function createAdminMagicLinkHandler(options: AdminMagicLinkHandlerOptions) {
 const { sendBffError, sendBffSuccess, sendMethodNotAllowed } = createIdentityResponder(options);
 const readRequestOrigin = options.resolveOrigin ?? createMagicLinkOriginResolver(options.redirectOrigins ?? []);
-const { requestSchema: adminMagicLinkRequestSchema, responseSchema: adminMagicLinkResponseSchema, readEnvironment: readSupabaseAdminServiceEnv, createRuntime: createAdminMagicLinkRuntime, checkAttempt: checkAndRecordAdminMagicLinkAttempt, extractClientIp, padResponseTime } = options;
+const { requestSchema: adminMagicLinkRequestSchema, responseSchema: adminMagicLinkResponseSchema, readEnvironment: readAdminServiceEnv, createRuntime: createAdminMagicLinkRuntime, checkAttempt: checkAndRecordAdminMagicLinkAttempt, extractClientIp, padResponseTime } = options;
 return async (req: HttpRequest, res: HttpResponse): Promise<void> => {
   if (req.method !== "POST") {
     sendMethodNotAllowed(res, ["POST"]);
@@ -48,10 +49,10 @@ return async (req: HttpRequest, res: HttpResponse): Promise<void> => {
     return;
   }
 
-  const env = readSupabaseAdminServiceEnv();
+  const env = readAdminServiceEnv();
   if (!env) {
     sendBffError(res, "UPSTREAM_UNAVAILABLE", "Admin auth is not configured", {
-      details: { feature: "admin_auth", requiredEnv: "SUPABASE_SERVICE_ROLE_KEY" },
+      details: options.missingConfigDetails ?? { feature: "admin_auth", reason: "admin_auth_not_configured" },
     });
     return;
   }

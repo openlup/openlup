@@ -62,6 +62,7 @@ Not yet: The package supplies the card entry element the checkout embeds.
 | Meanwhile | Mount the provider's card element in the store's own page and confirm the client-confirmed handoff with it. Complete the live provider qualification before accepting live payments. |
 | Closed by | `provider_module` |
 | Level | `unsupported` |
+| Live qualification | Qualify card entry and confirmation against the live provider and store account. (`provider_module`) |
 
 ### `mixed_purchase_modes_per_order`
 
@@ -117,6 +118,7 @@ Checkout issues orders with tax calculated for the buyer's destination on tax-ex
 | Applies to | Stores that sell at tax-exclusive prices and add tax at checkout (`adds_tax_at_checkout`). |
 | Closed by | `platform` |
 | Level | `supported` |
+| Live qualification | Qualify destination tax calculation and retained tax evidence against the live provider and store account. (`provider_module`) |
 
 ### `recurring_consent_evidence`
 
@@ -127,3 +129,4 @@ The buyer's acceptance of recurring payment terms at checkout is stored as evide
 | Applies to | Stores that sell subscriptions (`subscriptions`). |
 | Closed by | `platform` |
 | Level | `supported` |
+| Live qualification | Qualify receipt of recurring-payment consent evidence with the live provider and store account. (`provider_module`) |

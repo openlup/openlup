@@ -6,6 +6,7 @@ import * as storefront from "../../../src/storefront/index.js";
 import { renderStorefrontReference, storefrontReferencePages, storefrontReferencePath } from "../../../scripts/storefront-reference.js";
 import { storefrontVerdictFields } from "../../../scripts/storefront-verdict-fields.js";
 import { storefrontCapabilities } from "../../../src/lifecycle/storefrontCapabilities.js";
+import { storefrontSellStatus } from "../../../src/lifecycle/storefrontVerification.js";
 import { knownFindingCodes, knownResults, knownTiers, resultMeanings, tierMeanings } from "../../../src/lifecycle/storefrontVerdictSchema.js";
 import { findingTextKeys, partLabels } from "../../../src/storefront/testing/findings.js";
 import { knownOutcomes, outcomeMeanings } from "../../../src/storefront/testing/outcomes.js";
@@ -38,6 +39,7 @@ const firstColumn = (markdown: string) => rows(markdown).map(([first]) => first)
 describe("generated storefront reference pages", () => {
   it("R1 commits every page exactly as the package data renders it", () => {
     for (const name of storefrontReferencePages) expect(committed[name], `${name}: run the generator with --write`).toBe(rendered[name]);
+    expect(rendered["storefront-scenarios.md"]).toContain(`## Fixture states\n\n${storefrontSellStatus().summary}\n`);
     for (const name of storefrontReferencePages) {
       const lines = rendered[name].split("\n");
       expect(lines[0]).toMatch(/^# \S/u);

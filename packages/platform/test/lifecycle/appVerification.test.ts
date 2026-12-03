@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ReadinessInput } from "@openlup/core/readiness";
+import type { ReadinessInput, StorefrontReadinessObservation } from "@openlup/core/readiness";
 import { verifyApp } from "../../src/lifecycle/appVerification.js";
+import { storefrontCapabilities, storefrontSellStatus, type StorefrontVerdict } from "../../src/lifecycle/index.js";
+import { evaluateStorefrontFlow, purchaseContinuationFlow, storefrontScenarios } from "../../src/storefront/testing/index.js";
 
 function composition(): ReadinessInput {
   const neverRun = vi.fn(() => { throw new Error("diagnosis executed an effect"); });
@@ -92,5 +94,113 @@ describe("composed application diagnosis", () => {
     expect(schema.evidence.checked).toContain("Unknown");
     input.schemaProbe = { observe: async requirement => ({ database: "other-database", version: requirement.version, objects: requirement.objects.map(object => ({ object, present: true })) }) };
     expect((await verifyApp(input)).state).toBe("unknown");
+  });
+});
+
+const digest = `sha256:${"ab".repeat(32)}`;
+const build = { packages: [{ name: "@openlup/platform", version: "1.5.1" }], clients: [{ name: "web", digest }], proofFile: null };
+const storefront = {
+  configurations: ["local"], bindingFile: "host.ts", recheck: "npm run proof -- --scenario {scenario}",
+  declaredOperations: Object.fromEntries(purchaseContinuationFlow.operations.map(id => [id, "checkout.ts"])),
+  boundOperations: purchaseContinuationFlow.operations, build,
+} satisfies StorefrontReadinessObservation;
+
+function verdicts(): StorefrontVerdict[] {
+  return purchaseContinuationFlow.tiers.flatMap(tier => tier.scenarios.flatMap(scenario => [320, 1280].map(width => {
+    const control = storefrontScenarios.find(item => item.id === scenario.id)!.control;
+    return {
+      formatVersion: 1, runId: "run-0001", completedAt: "2026-01-01T00:00:00.000Z",
+      tier: tier.id, scenario: scenario.id, profile: "local", channel: "browser_ui", width, result: scenario.result,
+      control: { kind: control.kind, negates: control.negates, applied: control.kind !== "none",
+        ...(control.action ? { action: control.action } : {}) },
+      build: { source: "ci", ...structuredClone(build) }, stimulus: {}, steps: [], findings: [],
+      harness: { runnerVersion: "1.5.1", catalogueVersion: 1, adapter: { kind: "default", digest: null, fields: [] },
+        observer: tier.id === "fixture_preview" ? "fixture" : "package", autoProgress: [], declaredOutcomes: [] },
+      durations: { totalMs: 0, byPhase: {} },
+    };
+  })));
+}
+
+describe("storefront verification", () => {
+  it("reports a missing operation with its composition file and accepts a checked recipe receipt only as host evidence", () => {
+    const input = { ...storefront, boundOperations: storefront.boundOperations.slice(1) };
+    const report = evaluateStorefrontFlow(purchaseContinuationFlow, input);
+    expect(report.supported.state).toBe("met");
+    expect(report.bound).toMatchObject({ state: "unmet", findings: [{ file: "checkout.ts", observed: "checkout.create is declared but unbound.", fix: expect.stringContaining("checkout.ts") }] });
+    expect(report.proven.state).toBe("not_run");
+    const receipt = { binding: "checkout.create", mountProof: "recipes/mount-proof.test.ts", bindingRechecked: true };
+    expect(evaluateStorefrontFlow(purchaseContinuationFlow, { ...input, recipeReceipts: [{ ...receipt, bindingRechecked: false }] }).bound.state).toBe("unmet");
+    expect(evaluateStorefrontFlow(purchaseContinuationFlow, { ...input, recipeReceipts: [receipt] })).toMatchObject({
+      bound: { state: "met", scope: expect.stringContaining("Host bindings only") },
+      proven: { state: "not_run" },
+    });
+  });
+
+  it("requires the descriptor widths, channel and every host configuration", () => {
+    const evidence = verdicts();
+    const evaluate = (input: Partial<typeof storefront> = {}, supplied = evidence) =>
+      evaluateStorefrontFlow(purchaseContinuationFlow, { ...storefront, ...input, verdicts: supplied });
+    expect(evaluate().proven.state).toBe("met");
+    expect(evaluate().proven.tiers[0]?.present[0]).toMatchObject({
+      tier: "fixture_preview", profile: "local", channel: "browser_ui", width: 320,
+      source: "ci", workspaceClaim: true, freshness: "current", observer: "fixture", adapterDigest: null, autoProgress: [],
+    });
+    expect(evaluate({}, evidence.filter(item => item.width === 1280)).proven.findings[0]?.observed).toContain("at 320px: no verdict");
+    expect(evaluate({}, evidence.map(item => ({ ...item, channel: "agent_protocol" }))).proven.state).toBe("unmet");
+    expect(evaluate({ configurations: ["local", "other"] }).proven.findings[0]?.observed).toContain("for other via browser_ui");
+    expect(evaluate({ configurations: [] }).proven.state).toBe("unmet");
+  });
+
+  it.each(["packages", "clients", "proofFile"] as const)("marks a verdict for different %s stale and rechecks through the proof command", part => {
+    const evidence = verdicts();
+    const item = evidence[0]!;
+    if (part === "packages") item.build.packages[0]!.version = "1.0.0";
+    if (part === "clients") item.build.clients[0]!.digest = `sha256:${"cd".repeat(32)}`;
+    if (part === "proofFile") item.build.proofFile = digest;
+    const report = evaluateStorefrontFlow(purchaseContinuationFlow, { ...storefront, verdicts: evidence });
+    expect(report.proven.state).toBe("unmet");
+    expect(report.proven.tiers[0]?.present[0]?.freshness).toBe("stale");
+    expect(report.proven.findings[0]).toMatchObject({ observed: expect.stringContaining("stale"), recheck: "npm run proof -- --scenario lost_response_reload" });
+    expect(report.plantedDefects).not.toContainEqual(expect.objectContaining({ scenario: item.scenario, width: item.width, tier: item.tier }));
+  });
+
+  it("uses the newest result, distinguishing vacuity and an unapplied control from a caught defect", () => {
+    const evidence = verdicts();
+    const item = evidence[0]!;
+    const retry = evidence.find(row => row.control.kind === "omit_action")!;
+    retry.control.applied = false;
+    const newer = { ...item, completedAt: "2026-01-02T00:00:00.000Z", result: "vacuous" };
+    const report = evaluateStorefrontFlow(purchaseContinuationFlow, { ...storefront, verdicts: [newer, ...evidence] });
+    expect(report.proven.state).toBe("unmet");
+    expect(report.plantedDefects).toEqual(expect.arrayContaining([
+      expect.objectContaining({ width: item.width, result: "not_caught", control: expect.objectContaining({ kind: "block_read" }) }),
+      expect.objectContaining({ width: retry.width, result: "not_planted", control: expect.objectContaining({ kind: "omit_action", action: "retry_payment" }) }),
+      expect.objectContaining({ result: "caught", control: expect.objectContaining({ kind: "other_policy" }) }),
+    ]));
+    for (const result of ["failed", "not_run", "safety_only", "future_result"]) {
+      expect(evaluateStorefrontFlow(purchaseContinuationFlow, { ...storefront, verdicts: [{ ...newer, result }, ...evidence] }).proven.state).toBe("unmet");
+    }
+  });
+
+  it("adds a flow list and sell status only for opt-in consumers", async () => {
+    const input = composition();
+    expect(await verifyApp(input)).not.toHaveProperty("storefront");
+    const evidence = verdicts();
+    const report = await verifyApp({ ...input, storefront: { ...storefront, conditions: { subscriptions: true, takes_cards: false },
+      boundCapabilities: ["recurring_consent_evidence"], verdicts: evidence } });
+    const parsed = JSON.parse(JSON.stringify(report));
+    expect(parsed.storefront.flows).toMatchObject([{ id: "purchase_continuation", build, proven: { state: "met" } }]);
+    const another = { ...purchaseContinuationFlow, id: "another_flow" };
+    const flows = [purchaseContinuationFlow, another].map(descriptor => evaluateStorefrontFlow(descriptor, { ...storefront, verdicts: evidence }));
+    expect(flows[0]).toEqual(parsed.storefront.flows[0]);
+    expect(flows.map(flow => flow.id)).toEqual(["purchase_continuation", "another_flow"]);
+    expect(parsed.storefront.sellStatus.capabilities.map((row: { id: string }) => row.id)).toEqual(storefrontCapabilities.map(row => row.id));
+    expect(parsed.storefront.sellStatus.capabilities).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "recurring_consent_evidence", condition: "applies", closedBy: "platform", hostBinding: "bound", proof: "not_run" }),
+      expect.objectContaining({ id: "embedded_card_element", condition: "does_not_apply", level: "unsupported" }),
+      expect.objectContaining({ id: "address_region", condition: "undeclared", level: "supported", guide: expect.stringContaining("#address_region") }),
+    ]));
+    expect(storefrontSellStatus().summary).toContain("conditions undeclared");
+    expect(input.contributions[0]!.routes[0]!.handle).not.toHaveBeenCalled();
   });
 });

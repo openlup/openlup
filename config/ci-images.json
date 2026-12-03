@@ -48,6 +48,27 @@
       "tag": "v1.62.0-noble",
       "digest": "sha256:baed2032d533817f3dbe6425de795788430ba345e819a1201337009ba17c9d07",
       "sources": ["mcr.microsoft.com/playwright"]
+    },
+    {
+      "name": "managed-services-postgrest",
+      "repository": "postgrest/postgrest",
+      "tag": "v14.18",
+      "digest": "sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf",
+      "sources": ["docker.io/postgrest/postgrest"]
+    },
+    {
+      "name": "managed-services-auth",
+      "repository": "supabase/gotrue",
+      "tag": "v2.199.0",
+      "digest": "sha256:85c8323c05854ba911a8b2968c513e7e1b4cf7ebf75a30124ae923e7127cf01f",
+      "sources": ["docker.io/supabase/gotrue"]
+    },
+    {
+      "name": "blob-s3-versity",
+      "repository": "versity/versitygw",
+      "tag": "v1.0.10",
+      "digest": "sha256:9078144b88346d96467afd05f8573d05ae661bd41e11e079c3472b9678d6ad6d",
+      "sources": ["docker.io/versity/versitygw"]
     }
   ]
 }

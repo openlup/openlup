@@ -209,7 +209,7 @@ const STATIC_TOOLING_INPUTS = {
   'scripts/packages/release-workflow-authenticity.test.ts': [], // Workflow controls under .github/ (already global bailout) and scripted fixtures.
   'scripts/packages/required-package-gates.test.ts': ['packages/core/package.json', 'packages/core/scripts/build-if-missing.ts'], // Cold build/API/consumer fixtures copying core build helper.
   'scripts/packages/set-release.test.ts': ['packages/core/scripts/'], // Set-module mutations and synthetic release fixtures.
-  'scripts/packages/starter-carrier.test.ts': ['examples/neutral-store/', 'scripts/packages/', 'config/openlup-packages.json', 'packages/core/package.json'], // Extracts fixture trees with the current extractor; checks every committed carrier.
+  'scripts/packages/starter-carrier.test.ts': ['examples/neutral-store/', 'scripts/packages/', 'config/openlup-packages.json', ...PACKAGE_MANIFESTS], // Extracts fixture trees with the current extractor; checks every committed carrier.
   'tests/postgres/nativeStoreForwardCatalog.serviceRole.test.ts': ['tests/postgres/nativeStoreForwardCatalog.serviceRole.test.ts', ...NATIVE_STORE_CATALOG_SHARED_INPUTS], // Real PostgreSQL native-store catalog witness (with service_role).
   'tests/postgres/nativeStoreForwardCatalog.noServiceRole.test.ts': ['tests/postgres/nativeStoreForwardCatalog.noServiceRole.test.ts', ...NATIVE_STORE_CATALOG_SHARED_INPUTS], // Real PostgreSQL native-store catalog witness (without service_role).
   'tests/postgres/reviewedBatchForwards.test.ts': [
@@ -258,6 +258,12 @@ const WORKFLOW_PGTAP_INPUTS = [
   'config/ci-postgres-packages.json',
   'config/ci-images.json',
 ];
+const WORKFLOW_MANAGED_SERVICES_INPUTS = [
+  'supabase/migrations/',
+  'packages/core/docs/guide/how-to/operate/run-managed-sql-on-plain-postgresql.md',
+  'scripts/public-ci-managed-services.mjs',
+  'config/ci-images.json',
+];
 const WORKFLOW_REFERENCE_BUILD_INPUTS = [
   'src/',
   'server/',
@@ -296,6 +302,7 @@ const WORKFLOW_INSTALL_BROWSER_INPUTS = [
 ];
 export const ALL_WORKFLOW_SCOPES_TRUE = Object.freeze({
   run_pgtap: true,
+  run_managed_services: true,
   run_reference_build: true,
   run_package_gates: true,
   run_install_browser: true,
@@ -323,13 +330,14 @@ export function workflowScopeFromPaths(changedPaths, { hasDeletion = false } = {
   }
   const touched = inputs => changedPaths.some(path => inputs.some(input => coversInput(input, path)));
   const run_pgtap = touched(WORKFLOW_PGTAP_INPUTS);
+  const run_managed_services = touched(WORKFLOW_MANAGED_SERVICES_INPUTS);
   const run_reference_build = touched(WORKFLOW_REFERENCE_BUILD_INPUTS);
   // Deleting or renaming any tracked file (reported as D under --no-renames) can
   // break repository-link existence checks in packages/core docs:check.
   const run_package_gates = hasDeletion || touched(WORKFLOW_PACKAGE_GATES_INPUTS);
   const run_install_browser = touched(WORKFLOW_INSTALL_BROWSER_INPUTS);
   const run_install_pack = run_package_gates || run_install_browser;
-  return { run_pgtap, run_reference_build, run_package_gates, run_install_browser, run_install_pack };
+  return { run_pgtap, run_managed_services, run_reference_build, run_package_gates, run_install_browser, run_install_pack };
 }
 
 const isExecutableFile = candidate => {
@@ -464,6 +472,7 @@ export function writeWorkflowScope({ output, eventName, eventPath, cwd } = {}) {
   } catch { /* Fail closed to running every workflow lane on any read/selection error. */ }
   const lines = [
     `run_pgtap=${scope.run_pgtap}`,
+    `run_managed_services=${scope.run_managed_services}`,
     `run_reference_build=${scope.run_reference_build}`,
     `run_package_gates=${scope.run_package_gates}`,
     `run_install_browser=${scope.run_install_browser}`,

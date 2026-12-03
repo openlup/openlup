@@ -101,20 +101,19 @@ function fixture() {
   writeFileSync(join(consumer, "package.json"), '{"type":"module"}');
   packageFixture(consumer, "@openlup/core", {
     ".": "./index.js", "./payment": "./payment.js", "./pricing": { types: "./pricing.d.ts", default: "./index.js" },
-    "./readiness": { types: "./readiness.d.ts", default: "./readiness.js" },
+    "./readiness": { types: "./dist/readiness/index.d.ts", default: "./readiness.js" },
   });
   cpSync(join(root, "packages/core/dist/pricing/commerceMoneyV2.d.ts"), join(consumer, "node_modules/@openlup/core/pricing.d.ts"));
   writeFileSync(join(consumer, "node_modules/@openlup/core/payment.js"), "export {};\n");
   writeFileSync(join(consumer, "node_modules/@openlup/core/payment.d.ts"), "export type PaymentIntentStatus = 'paid';\n");
   writeFileSync(join(consumer, "node_modules/@openlup/core/readiness.js"), 'export async function checkReadiness() { throw new Error("synthetic readiness is import-only"); }\n');
-  writeFileSync(join(consumer, "node_modules/@openlup/core/readiness.d.ts"), [
-    'export type ReadinessInput = unknown;',
-    'export interface ReadinessIssue { code: string }',
-    'export interface ReadinessReport { state: "unknown"; candidate: unknown; loadedPackages: readonly unknown[]; issues: readonly ReadinessIssue[] }',
-    'export type RequiredSchema = unknown;',
-    'export type SchemaObservation = unknown;',
-    'export declare function checkReadiness(input: ReadinessInput): Promise<ReadinessReport>;',
-  ].join("\n") + "\n");
+  // The built lifecycle declarations depend on Core's readiness declaration graph.
+  for (const entry of ["readiness", "outbox"]) {
+    cpSync(join(root, "packages/core/dist", entry), join(consumer, "node_modules/@openlup/core/dist", entry), {
+      recursive: true,
+      filter: source => statSync(source).isDirectory() || source.endsWith(".d.ts"),
+    });
+  }
   packageFixture(consumer, "@openlup/platform", Object.fromEntries([...NON_ADAPTER_ENTRIES, ...ADAPTER_ENTRIES].map(name => [`./${name}`, { types: "./index.d.ts", default: "./index.js" }])));
   const platformManifest = join(consumer, "node_modules/@openlup/platform/package.json");
   const platformMetadata = JSON.parse(readFileSync(platformManifest, "utf8"));

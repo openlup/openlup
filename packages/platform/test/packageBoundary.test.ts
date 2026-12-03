@@ -122,7 +122,7 @@ function sourceImportAllowed(file: string, specifier: string, graph: ModuleGraph
     || specifier.startsWith("@openlup/core/")
     || specifier === "zod"
     || (specifier === "pg" && PG_ADAPTERS.has(file))
-    || (specifier === "@aws-sdk/client-s3" && file === "blob/s3Client.ts");
+    || ((specifier === "@aws-sdk/client-s3" || specifier === "@aws-sdk/s3-request-presigner") && file === "blob/s3Client.ts");
 }
 
 function assertModuleExports(modules: string[], graph: ModuleGraph, manifestExports: Record<string, unknown>, hasFile: (path: string) => boolean, nestedEntries: string[] = []): void {

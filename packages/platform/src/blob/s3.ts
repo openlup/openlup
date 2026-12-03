@@ -3,10 +3,14 @@
 // Targets any S3-compatible object store (AWS S3, MinIO, R2, Spaces) used by a self-hosted
 // node-postgres bundle. To stay credential-free in CI and avoid pulling a new SDK dependency
 // into this wave, it depends on a minimal STRUCTURAL client interface (PutObject/HeadObject/
-// DeleteObject/ListObjectsV2). A thin factory over `@aws-sdk/client-s3` satisfies this shape;
+// DeleteObject/ListObjectsV2, plus optional GetObject and presign members). A thin factory over
+// `@aws-sdk/client-s3` (and optionally `@aws-sdk/s3-request-presigner`) satisfies this shape;
 // tests inject a fake. URLs are derived from a configurable public base (CDN or path-style).
 
 import type { BlobStoragePort } from "@openlup/core/platform-runtime";
+
+import { assertSafeBlobKey } from "./assertSafeBlobKey.js";
+import { assertSignedUrlExpiry } from "./expiry.js";
 
 export interface S3ObjectClient {
   putObject(input: {
@@ -21,11 +25,25 @@ export interface S3ObjectClient {
     Bucket: string;
     Prefix?: string;
   }): Promise<{ Contents?: Array<{ Key?: string }> }>;
+  getObject?(input: { Bucket: string; Key: string }): Promise<{
+    Body?:
+      | Uint8Array
+      | { transformToByteArray(): Promise<Uint8Array> }
+      | AsyncIterable<Uint8Array | string>;
+  }>;
+  presignGetObject?(
+    input: { Bucket: string; Key: string },
+    options: { expiresInSeconds: number },
+  ): Promise<string>;
+  presignPutObject?(
+    input: { Bucket: string; Key: string; ContentType: string },
+    options: { expiresInSeconds: number },
+  ): Promise<string>;
 }
 
 export interface S3BlobOptions {
   bucket: string;
-  /** Public base URL for objects, e.g. https://cdn.example.com or https://s3.region.amazonaws.com/bucket. */
+  /** Base URL for objects, e.g. https://cdn.example.com or a path-style endpoint URL (not a public read grant). */
   baseUrl: string;
   defaultContentType?: string;
 }
@@ -35,13 +53,13 @@ export function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptio
   const baseUrl = options.baseUrl.replace(/\/$/, "");
   const defaultContentType = options.defaultContentType ?? "application/octet-stream";
 
-  return {
+  const port: BlobStoragePort = {
     urlFor(key: string): string {
-      return `${baseUrl}/${normalizeKey(key)}`;
+      return `${baseUrl}/${assertSafeBlobKey(key)}`;
     },
 
     async upload(key, data, opts) {
-      const objectKey = normalizeKey(key);
+      const objectKey = assertSafeBlobKey(key);
       await client.putObject({
         Bucket: bucket,
         Key: objectKey,
@@ -52,8 +70,9 @@ export function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptio
     },
 
     async exists(key) {
+      const objectKey = assertSafeBlobKey(key);
       try {
-        await client.headObject({ Bucket: bucket, Key: normalizeKey(key) });
+        await client.headObject({ Bucket: bucket, Key: objectKey });
         return true;
       } catch {
         return false;
@@ -61,13 +80,14 @@ export function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptio
     },
 
     async delete(keyOrUrl) {
-      await client.deleteObject({ Bucket: bucket, Key: stripBaseUrl(keyOrUrl, baseUrl) });
+      const objectKey = assertSafeBlobKey(stripBaseUrl(keyOrUrl, baseUrl));
+      await client.deleteObject({ Bucket: bucket, Key: objectKey });
     },
 
     async list(prefix) {
       const result = await client.listObjectsV2({
         Bucket: bucket,
-        Prefix: prefix ? normalizeKey(prefix) : undefined,
+        Prefix: prefix ? normalizePrefix(prefix) : undefined,
       });
       const keys = (result.Contents ?? [])
         .map((entry) => entry.Key)
@@ -76,12 +96,115 @@ export function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptio
       return { keys };
     },
   };
+
+  if (client.getObject) {
+    const getObject = client.getObject.bind(client);
+    port.read = async (key) => {
+      const objectKey = assertSafeBlobKey(key);
+      try {
+        const result = await getObject({ Bucket: bucket, Key: objectKey });
+        return await bodyToBytes(result.Body);
+      } catch (error) {
+        if (isS3NotFoundError(error)) return null;
+        throw error;
+      }
+    };
+  }
+
+  if (client.presignGetObject) {
+    const presignGetObject = client.presignGetObject.bind(client);
+    port.signedReadUrl = async (key, opts) => {
+      const objectKey = assertSafeBlobKey(key);
+      const expiresInSeconds = assertSignedUrlExpiry(opts.expiresInSeconds);
+      return presignGetObject(
+        { Bucket: bucket, Key: objectKey },
+        { expiresInSeconds },
+      );
+    };
+  }
+
+  if (client.presignPutObject) {
+    const presignPutObject = client.presignPutObject.bind(client);
+    port.signedUploadUrl = async (key, opts) => {
+      const objectKey = assertSafeBlobKey(key);
+      const expiresInSeconds = assertSignedUrlExpiry(opts.expiresInSeconds);
+      const url = await presignPutObject(
+        { Bucket: bucket, Key: objectKey, ContentType: opts.contentType },
+        { expiresInSeconds },
+      );
+      return {
+        url,
+        method: "PUT",
+        headers: { "Content-Type": opts.contentType },
+      };
+    };
+  }
+
+  return port;
 }
 
-function normalizeKey(key: string): string {
-  return key.replace(/^\/+/, "");
+function normalizePrefix(prefix: string): string {
+  return prefix.replace(/^\/+/, "");
 }
 
 function stripBaseUrl(keyOrUrl: string, baseUrl: string): string {
-  return keyOrUrl.startsWith(`${baseUrl}/`) ? normalizeKey(keyOrUrl.slice(baseUrl.length + 1)) : normalizeKey(keyOrUrl);
+  return keyOrUrl.startsWith(`${baseUrl}/`) ? keyOrUrl.slice(baseUrl.length + 1) : keyOrUrl;
+}
+
+function isS3NotFoundError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const candidate = error as {
+    name?: unknown;
+    code?: unknown;
+    Code?: unknown;
+    message?: unknown;
+    $metadata?: { httpStatusCode?: unknown };
+  };
+  const codes = [candidate.name, candidate.code, candidate.Code].filter(
+    (value): value is string => typeof value === "string" && value.length > 0,
+  );
+  if (codes.some((value) => value === "NoSuchBucket" || /bucket/i.test(value))) {
+    return false;
+  }
+  if (codes.some((value) => value === "NoSuchKey" || value === "NotFound")) {
+    return true;
+  }
+  if (candidate.$metadata?.httpStatusCode === 404) {
+    if (
+      typeof candidate.message === "string"
+      && /no\s*such\s*bucket|bucket\s+not\s+found|specified\s+bucket\s+does\s+not\s+exist/i.test(
+        candidate.message,
+      )
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+async function bodyToBytes(
+  body:
+    | Uint8Array
+    | { transformToByteArray(): Promise<Uint8Array> }
+    | AsyncIterable<Uint8Array | string>
+    | undefined,
+): Promise<Uint8Array> {
+  if (body === undefined) return new Uint8Array(0);
+  if (body instanceof Uint8Array) {
+    return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  }
+  if ("transformToByteArray" in body && typeof body.transformToByteArray === "function") {
+    const bytes = await body.transformToByteArray();
+    return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
+  if (Symbol.asyncIterator in body) {
+    const chunks: Buffer[] = [];
+    for await (const chunk of body) {
+      chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk));
+    }
+    const combined = Buffer.concat(chunks);
+    return new Uint8Array(combined.buffer, combined.byteOffset, combined.byteLength);
+  }
+  throw new Error("s3_blob_body_unreadable");
 }

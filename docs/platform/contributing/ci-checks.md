@@ -77,9 +77,11 @@ The separate [CI image mirror](../../../.github/workflows/mirror-ci-images.yml) 
 (the image inventory, the mirror script and the workflow), and on manual dispatch
 from `main`. Its single job reads only the committed
 [image inventory](../../../config/ci-images.json): four PostgreSQL images (the install-proof
-database, also used by pgTAP and managed-rail tests, the test harness default, and
+database, also used by pgTAP, managed-services and managed-rail tests, the test harness default, and
 two attribute-version witness pins), the starter Node base, the starter browser
-image and the qualification Syft scanner (`qualification-syft`).
+image, the qualification Syft scanner (`qualification-syft`), PostgREST
+(`managed-services-postgrest`), Supabase Auth (`managed-services-auth`), and
+VersityGW (`blob-s3-versity`).
 Every pin is validated before the first registry request. No Supabase CLI or
 derived image set takes part.
 The mirror runs `/usr/bin/docker` on its Ubuntu runner for inspect, login and
@@ -254,7 +256,7 @@ local listener; they never establish provider-account readiness.
 Required root `test` accepts only success from all ten `test-full-shard` jobs;
 failed, cancelled or skipped shard jobs refuse it. Main-push reuse requires a
 complete successful exact-commit merge-group run, including raw pgTAP.
-The `test-full-shard` and `pgtap` jobs authenticate ghcr.io pulls with the
+The `test-full-shard`, `pgtap` and `managed-services` jobs authenticate ghcr.io pulls with the
 job's `GITHUB_TOKEN` and `packages: read` before non-reused tests; login failure
 fails the job.
 `install-packages` and every `install-browser` shard also authenticate before
@@ -279,6 +281,35 @@ including a file present in one log only; `diff` compares two snapshots or
 fingerprints. The runner takes one of the five planned `--sabotage` switches,
 each of which must fail. It is not a required context of its own; the required
 `test` aggregate, which native review waits for, requires it.
+
+The non-required raw `managed-services` job runs `node scripts/public-ci-managed-services.mjs`
+with GHCR login and no package cache when `scope-gate` sets `run_managed_services=true`
+(changes to `supabase/migrations/`,
+`packages/core/docs/guide/how-to/operate/run-managed-sql-on-plain-postgresql.md`,
+`scripts/public-ci-managed-services.mjs`, or `config/ci-images.json`). It extracts
+the exact fenced SQL blocks from that reader guide, replays the committed
+managed chain without PostgreSQL superuser on the digest-pinned stock PostgreSQL
+17 image (`install-proof-postgres`), verifies the `openlup_admin.apply_bypass_policies`
+and `notification_recipients` witnesses (including planted gap, malformed-policy,
+restrictive-policy, and two-hop inheriting-role refusals), and exercises pinned
+Supabase Auth (`managed-services-auth`) and PostgREST (`managed-services-postgrest`)
+with a lane-only HS256 secret (Auth health pin, confirmed user password and refresh
+grants, anonymous public and authenticated owner-only REST reads, and schema
+cache reload), plus the managed-dump restore leg (single-pass `pg_restore`,
+dump-diff parity on schema, globals, `pg_database`, and data digests against a
+closed allowlist, adopter-role coverage, and planted-fault/refusal witnesses).
+Locally it also accepts `--database-url <url>` to run the replay
+leg against a supplied empty non-superuser database on a fresh disposable instance
+(refusing any user object, any existing managed cluster role, or unexpected
+administrator attributes before resolving Auth/PostgREST images or modifying the
+database; accepting only `sslmode=disable|require`, `connect_timeout`, and
+`application_name`; and redacting the URL and password) and
+`--provider-profile cloudsql` (default `stock`) to apply the digest-pinned
+Cloud SQL installer-envelope adaptation to
+`supabase/migrations/20261030122000_channel_purchased_source.sql` without
+modifying committed migration bytes. It needs Docker,
+requires no npm install or Supabase CLI, removes its disposable containers,
+volumes, and network on exit, and does not feed any required check aggregate.
 
 See [Test scope and diagnostics](testing.md#test-scope-and-diagnostics) for selection,
 sharding, discovery and test-author guidance.
