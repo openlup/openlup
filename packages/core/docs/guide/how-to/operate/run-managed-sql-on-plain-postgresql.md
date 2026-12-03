@@ -468,13 +468,16 @@ policy targets, and role membership endpoints) are all in the managed set —
 `postgres`, `anon`, `authenticated`, `service_role`, `authenticator`,
 `supabase_auth_admin`, `openlup_mcp_reader`, and
 `openlup_channel_purchase_writer` — whose role memberships match what
-`bootstrap-roles` grants, and whose `pg_trgm` extension lives only in `public`
-or in a schema named `extensions` owned by `postgres` (the managed default;
-`bootstrap-roles` does not create `extensions`). Dumps that reference any other
-role, any membership edge outside `bootstrap-roles`, any other `pg_trgm` schema
-or owner, or dumps taken with any other `pg_dump` options or schema selection
-are outside this recipe and must be reduced or handled by the operator. The
-restore preserves object owners, privileges, row-security policies, `auth`, and
+`bootstrap-roles` grants, and whose installed extensions are limited to
+`plpgsql` and `pg_trgm` (with `pg_trgm` living only in `public` or in a schema
+named `extensions` owned by `postgres`, the managed default; `bootstrap-roles`
+does not create `extensions`). Dumps that reference any other role, any
+membership edge outside `bootstrap-roles`, any other installed extension (in
+any schema, including excluded schemas — remove such extensions from the source
+first or treat the dump as outside this recipe), any other `pg_trgm` schema or
+owner, or dumps taken with any other `pg_dump` options or schema selection are
+outside this recipe and must be reduced or handled by the operator. The restore
+preserves object owners, privileges, row-security policies, `auth`, and
 `supabase_migrations` without granting `SUPERUSER`, `REPLICATION`, or
 `BYPASSRLS` on the target. Run the restore before the target serves traffic.
 
@@ -484,10 +487,12 @@ restore preserves object owners, privileges, row-security policies, `auth`, and
    `row_security = off` and fails on any row-secured table the dumping role
    cannot read in full. Take the custom-format archive (`pg_dump -Fc`) with a
    superuser or `BYPASSRLS` role on the source.
-2. **Use the exact schema selection and `pg_dump` command:** Define the
-   excluded hosted platform schemas (`EXCLUDED_SCHEMAS`) once and pass that
-   exact list to both the preflight query and `pg_dump` (`storage` is excluded
-   by both). Keep `public`, `auth`, `private`, `openlup_admin` (if present),
+2. **Use the exact schema selection and `pg_dump` command:** Pass the exact
+   same excluded hosted platform schema list to both the preflight query and
+   `pg_dump` (`storage` is excluded by both), spelling out every
+   `--exclude-schema` flag literally on `pg_dump` (no shell variable or word
+   splitting) so the command behaves the same in `sh`, `bash`, and `zsh`. Keep
+   `public`, `auth`, `private`, `openlup_admin` (if present),
    `supabase_migrations`, and `extensions` (when `pg_trgm` lives there), and
    never omit `pg_trgm` on the target. A dump taken with any other options or
    schema selection is outside this recipe. (Omit hosted platform event
@@ -495,40 +500,51 @@ restore preserves object owners, privileges, row-security policies, `auth`, and
    when filtering the `pg_restore` TOC in step 4.)
 
 ```sh
-EXCLUDED_SCHEMAS="storage realtime _realtime supabase_functions vault pgsodium cron net graphql graphql_public"
-
-# 1. Run restore-preflight.sql (the SQL block below) with the exact same selection.
+# 1. Run restore-preflight.sql (the SQL block below) with the exact same excluded schema list.
 #    It must return zero rows; refuse before dumping or restoring if it returns any row.
-psql -X -v ON_ERROR_STOP=1 -v excluded_schemas="$EXCLUDED_SCHEMAS" \
+psql -X -v ON_ERROR_STOP=1 \
+  -v excluded_schemas="storage realtime _realtime supabase_functions vault pgsodium cron net graphql graphql_public" \
   -h "$SOURCE_HOST" -U "$SOURCE_SUPERUSER" -d "$SOURCE_DB" \
   -f restore-preflight.sql
 
-# 2. Take the custom-format archive with the exact same schema selection.
-set --
-for s in $EXCLUDED_SCHEMAS; do
-  set -- "$@" "--exclude-schema=$s"
-done
-pg_dump -Fc "$@" -h "$SOURCE_HOST" -U "$SOURCE_SUPERUSER" -d "$SOURCE_DB" -f source.dump
+# 2. Take the custom-format archive with every --exclude-schema flag spelled out literally.
+pg_dump -Fc \
+  --exclude-schema=storage \
+  --exclude-schema=realtime \
+  --exclude-schema=_realtime \
+  --exclude-schema=supabase_functions \
+  --exclude-schema=vault \
+  --exclude-schema=pgsodium \
+  --exclude-schema=cron \
+  --exclude-schema=net \
+  --exclude-schema=graphql \
+  --exclude-schema=graphql_public \
+  -h "$SOURCE_HOST" -U "$SOURCE_SUPERUSER" -d "$SOURCE_DB" -f source.dump
 ```
 
-3. **Preflight managed shape before any restore statement:** Run the query
-   below (`restore-preflight.sql`) against the source database with
-   `-v excluded_schemas="$EXCLUDED_SCHEMAS"` before any restore statement. It
-   uses the exact same excluded schema selection as the `pg_dump` command above
-   (so `storage` and the other excluded schemas are treated identically by
-   both). It accepts `pg_trgm` only in `public`, or in `extensions` owned by
-   `postgres`, refusing and naming any other schema or owner (or missing
-   `pg_trgm`), and it treats `extensions` like any other included schema for
-   grants (its grantees must be in the managed set). It excludes predefined
-   `pg_` roles (`left(r.rolname, 3) <> 'pg_'`) from the unexpected role list
-   and lists every role outside the managed set referenced as an owner (schema,
-   relation, function, type, or default-privilege entry, excluding
-   extension-owned objects), ACL grantee (schema, relation, column, function,
-   type, or default ACL including global default ACLs), row-security policy
-   target, or membership endpoint on a managed-role edge. It also computes
-   every `pg_auth_members` edge (including edges to or from predefined `pg_`
-   roles) that has a managed role at either end and compares it against the
-   exact edge set created by `bootstrap-roles` and the managed chain
+3. **Preflight managed shape before any dump or restore statement:** Run the
+   query below (`restore-preflight.sql`) against the source database with the
+   exact `-v excluded_schemas="..."` list shown above before any dump or
+   restore statement. It uses the exact same excluded schema selection as the
+   `pg_dump` command above (so `storage` and the other excluded schemas are
+   treated identically by both). It refuses any installed extension other than
+   `plpgsql` and `pg_trgm` (in any schema, including excluded schemas, because
+   `pg_dump --exclude-schema` still dumps database-level extension definitions),
+   listing each unexpected extension's name and schema; remove such extensions
+   from the source first or treat the dump as outside this recipe. It accepts
+   `pg_trgm` only in `public`, or in `extensions` owned by `postgres`, refusing
+   and naming any other schema or owner (or missing `pg_trgm`), and it treats
+   `extensions` like any other included schema for grants (its grantees must be
+   in the managed set). It excludes predefined `pg_` roles
+   (`left(r.rolname, 3) <> 'pg_'`) from the unexpected role list and lists
+   every role outside the managed set referenced as an owner (schema, relation,
+   function, type, or default-privilege entry, excluding extension-owned
+   objects), ACL grantee (schema, relation, column, function, type, or default
+   ACL including global default ACLs), row-security policy target, or
+   membership endpoint on a managed-role edge. It also computes every
+   `pg_auth_members` edge (including edges to or from predefined `pg_` roles)
+   that has a managed role at either end and compares it against the exact edge
+   set created by `bootstrap-roles` and the managed chain
    `(role, member, admin_option, inherit_option, set_option)`, refusing and
    listing any extra or missing edge. If the query returns any row, **refuse**
    to proceed with this recipe: such dumps are outside this recipe and must be
@@ -730,6 +746,15 @@ invalid_pg_trgm AS (
     FROM pg_catalog.pg_extension e
     WHERE e.extname = 'pg_trgm'
   )
+),
+unexpected_extensions AS (
+  SELECT
+    'extension'::text AS kind,
+    'name=' || pg_catalog.quote_ident(e.extname)
+      || ', schema=' || pg_catalog.quote_ident(n.nspname) AS detail
+  FROM pg_catalog.pg_extension e
+  JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+  WHERE e.extname NOT IN ('plpgsql', 'pg_trgm')
 )
 SELECT kind, detail
 FROM (
@@ -740,6 +765,8 @@ FROM (
   SELECT kind, detail FROM missing_memberships
   UNION ALL
   SELECT kind, detail FROM invalid_pg_trgm
+  UNION ALL
+  SELECT kind, detail FROM unexpected_extensions
 ) findings
 ORDER BY kind, detail;
 ```

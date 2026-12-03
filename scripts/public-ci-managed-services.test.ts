@@ -230,6 +230,13 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(preflightQuery).toContain("n.nspname = 'public'");
     expect(preflightQuery).toContain("n.nspname = 'extensions' AND pg_catalog.pg_get_userbyid(n.nspowner) = 'postgres'");
     expect(preflightQuery).toContain("'pg_trgm'::text AS kind");
+    // M1: unexpected_extensions refuses any installed extension other than plpgsql and pg_trgm, listing name and schema.
+    expect(preflightQuery).toContain("unexpected_extensions AS");
+    expect(preflightQuery).toContain("'extension'::text AS kind");
+    expect(preflightQuery).toContain("e.extname NOT IN ('plpgsql', 'pg_trgm')");
+    expect(preflightQuery).toContain("'name=' || pg_catalog.quote_ident(e.extname)");
+    expect(preflightQuery).toContain("', schema=' || pg_catalog.quote_ident(n.nspname)");
+    expect(preflightQuery).toContain("SELECT kind, detail FROM unexpected_extensions");
     for (const role of ["postgres", ...BOOTSTRAP_MANAGED_ROLES, GUARDED_RESTORE_ROLE]) {
       expect(preflightQuery).toContain(`'${role}'`);
     }
@@ -249,14 +256,24 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(restoreSection).toContain("auth-host-grants");
     expect(restoreSection).toContain("openlup_admin.bypass_role");
 
-    // L2: one EXCLUDED_SCHEMAS definition in the guide matching RESTORE_EXCLUDED_SCHEMAS (including storage),
-    // passed identically to restore-preflight and pg_dump; other dump options are outside this recipe.
-    const excludedDefs = [...guideMarkdown.matchAll(/^EXCLUDED_SCHEMAS="([^"]+)"$/gmu)];
-    expect(excludedDefs).toHaveLength(1);
-    expect(excludedDefs[0][1].split(" ")).toEqual([...RESTORE_EXCLUDED_SCHEMAS]);
+    // M1: guide documents refusing any extension other than plpgsql and pg_trgm before any dump or restore statement.
+    expect(restoreSection).toMatch(/Preflight managed shape before any dump or restore statement/u);
+    expect(restoreSection).toMatch(/refuses any installed extension other than\s+`plpgsql` and `pg_trgm`/u);
+    expect(restoreSection).toMatch(/remove such extensions\s+from the source first or treat the dump as outside this recipe/u);
+
+    // L2/M2: documented psql preflight and pg_dump use the exact same RESTORE_EXCLUDED_SCHEMAS list (including storage),
+    // with every --exclude-schema flag spelled out literally on pg_dump (no shell variable or word splitting).
+    const psqlExcludedMatches = [...restoreSection.matchAll(/^\s*-v excluded_schemas="([^"]+)"/gmu)];
+    expect(psqlExcludedMatches).toHaveLength(1);
+    expect(psqlExcludedMatches[0][1].split(" ")).toEqual([...RESTORE_EXCLUDED_SCHEMAS]);
+    const pgDumpBlock = restoreSection.slice(restoreSection.indexOf("pg_dump -Fc \\"), restoreSection.indexOf("-f source.dump") + "-f source.dump".length);
+    const literalExcludeFlags = [...pgDumpBlock.matchAll(/--exclude-schema=([a-z0-9_]+)/gu)].map((m) => m[1]);
+    expect(literalExcludeFlags).toEqual([...RESTORE_EXCLUDED_SCHEMAS]);
     expect(RESTORE_EXCLUDED_SCHEMAS).toContain("storage");
-    expect(restoreSection).toContain('-v excluded_schemas="$EXCLUDED_SCHEMAS"');
-    expect(restoreSection).toContain('"--exclude-schema=$s"');
+    expect(restoreSection).not.toContain("EXCLUDED_SCHEMAS");
+    expect(restoreSection).not.toContain("--exclude-schema=$s");
+    expect(restoreSection).not.toMatch(/\bfor\s+\w+\s+in\b/u);
+    expect(restoreSection).toMatch(/behaves the same in `sh`, `bash`, and `zsh`/u);
     expect(restoreSection).toMatch(/A dump taken with any other options or\s+schema selection is outside this recipe\./u);
     expect(restoreSection).not.toContain("for example `--exclude-schema=");
 
@@ -303,7 +320,7 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(restoreSection).toMatch(/Do \*\*not\*\* precreate `extensions`/u);
     expect(restoreSection).toMatch(/trusted extension/u);
     expect(restoreSection).toMatch(/exact TOC\s+identity, never by name prefix/u);
-    expect(restoreSection).toMatch(/treats `extensions` like any other included schema/u);
+    expect(restoreSection).toMatch(/treats\s+`extensions`\s+like any other included schema/u);
     expect(restoreSection).toContain("public|extensions)");
 
     // H4: TOC filter notes dropping COMMENT, SECURITY LABEL, and ACL entries for excluded objects.
@@ -588,6 +605,7 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
       "3; 3079 16385 EXTENSION - pg_trgm_extra ",
       "8969; 0 0 COMMENT - EXTENSION pg_trgm_extra ",
       "4; 3079 16386 EXTENSION - pg_trgm extra ",
+      "5; 3079 16387 EXTENSION - hstore ",
       "11; 2615 23657 SCHEMA - pg_trgm postgres",
       "8998; 6104 99997 PUBLICATION - supabase_realtime postgres",
       "8998; 0 0 COMMENT - PUBLICATION supabase_realtime postgres",
@@ -615,6 +633,7 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
       "3; 3079 16385 EXTENSION - pg_trgm_extra ",
       "8969; 0 0 COMMENT - EXTENSION pg_trgm_extra ",
       "4; 3079 16386 EXTENSION - pg_trgm extra ",
+      "5; 3079 16387 EXTENSION - hstore ",
       "11; 2615 23657 SCHEMA - pg_trgm postgres",
       "8964; 0 0 ACL - SCHEMA auth supabase_auth_admin",
       "9100; 0 0 ACL - FUNCTION channel_ingest_capture_read(uuid, text, uuid) openlup_channel_purchase_writer",
@@ -634,6 +653,7 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
       "3; 3079 16385 EXTENSION - pg_trgm_extra ",
       "8969; 0 0 COMMENT - EXTENSION pg_trgm_extra ",
       "4; 3079 16386 EXTENSION - pg_trgm extra ",
+      "5; 3079 16387 EXTENSION - hstore ",
       "11; 2615 23657 SCHEMA - pg_trgm postgres",
       "8964; 0 0 ACL - SCHEMA auth supabase_auth_admin",
       "9100; 0 0 ACL - FUNCTION channel_ingest_capture_read(uuid, text, uuid) openlup_channel_purchase_writer",
@@ -649,6 +669,7 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
         "missing_membership|anon -> authenticator (admin=false, inherit=false, set=true)",
         "pg_trgm|schema=extensions, owner=openlup_mcp_reader",
         "pg_trgm|schema=auth, owner=supabase_auth_admin",
+        "extension|name=hstore, schema=storage",
       ].join(NL)),
     ).toEqual([
       { kind: "role", detail: '"Weird|Mixed;Role"' },
@@ -657,6 +678,7 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
       { kind: "missing_membership", detail: "anon -> authenticator (admin=false, inherit=false, set=true)" },
       { kind: "pg_trgm", detail: "schema=extensions, owner=openlup_mcp_reader" },
       { kind: "pg_trgm", detail: "schema=auth, owner=supabase_auth_admin" },
+      { kind: "extension", detail: "name=hstore, schema=storage" },
     ]);
 
     // L2: dump args and preflight psql variable both derive from RESTORE_EXCLUDED_SCHEMAS (including storage).
