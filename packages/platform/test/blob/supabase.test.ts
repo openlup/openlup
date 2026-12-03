@@ -111,7 +111,7 @@ describe("supabase blob storage", () => {
     expect(await blob.exists("folder/file.png")).toBe(false);
   });
 
-  it("resolves the bucket lazily per operation so construction succeeds when from() throws until initialized", async () => {
+  it("keeps storage.from(bucket) lazy on a plain object compatible with Object.freeze and Object.keys", async () => {
     let initialized = false;
     const fake = makeFakeClient("media");
     const from = vi.fn((bucket: string) => {
@@ -122,9 +122,21 @@ describe("supabase blob storage", () => {
 
     const blob = createSupabaseBlobStorage(client, "media");
     expect(from).not.toHaveBeenCalled();
-    expect("signedUploadUrl" in blob).toBe(false);
+
+    // D1: Object.keys works without calling from() even while from() throws.
+    const keys = Object.keys(blob);
+    expect(keys).toEqual(
+      expect.arrayContaining(["urlFor", "upload", "exists", "delete", "list", "read", "signedReadUrl"]),
+    );
+    expect(from).not.toHaveBeenCalled();
+
+    // D1: Object.freeze(port) works without throwing and urlFor works afterward.
+    Object.freeze(blob);
+    expect(Object.isFrozen(blob)).toBe(true);
+    expect(from).not.toHaveBeenCalled();
 
     initialized = true;
+    expect(blob.urlFor("private/lazy.txt")).toBe(`${PUBLIC_PREFIX}/media/private/lazy.txt`);
     await blob.upload("private/lazy.txt", Buffer.from("lazy-bytes"), { contentType: "text/plain" });
     expect(Buffer.from((await blob.read!("private/lazy.txt")) ?? []).toString("utf8")).toBe("lazy-bytes");
     expect(await blob.signedReadUrl!("private/lazy.txt", { expiresInSeconds: 900 })).toContain(
@@ -132,80 +144,29 @@ describe("supabase blob storage", () => {
     );
   });
 
-  it("exposes optional port members only when the injected bucket provides their provider methods", () => {
+  it("always exposes read and signedReadUrl and rejects at call time with *_unavailable when an injected bucket lacks them", async () => {
     const minimal = createSupabaseBlobStorage(makeMinimalClient(), "media");
-    expect(typeof minimal.read).toBe("undefined");
-    expect(typeof minimal.signedReadUrl).toBe("undefined");
-    expect(typeof minimal.signedUploadUrl).toBe("undefined");
-    expect("read" in minimal).toBe(false);
-    expect("signedReadUrl" in minimal).toBe(false);
-    expect("signedUploadUrl" in minimal).toBe(false);
+    expect(typeof minimal.read).toBe("function");
+    expect(typeof minimal.signedReadUrl).toBe("function");
+    expect("read" in minimal).toBe(true);
+    expect("signedReadUrl" in minimal).toBe(true);
 
-    const full = createSupabaseBlobStorage(makeFakeClient("media"), "media");
-    expect(typeof full.read).toBe("function");
-    expect(typeof full.signedReadUrl).toBe("function");
-    expect(typeof full.signedUploadUrl).toBe("undefined");
-    expect("read" in full).toBe(true);
-    expect("signedReadUrl" in full).toBe(true);
-    expect("signedUploadUrl" in full).toBe(false);
-
-    const onlyDownload = createSupabaseBlobStorage(
-      {
-        storage: {
-          from: () => ({
-            upload: () => Promise.resolve({ data: {}, error: null }),
-            remove: () => Promise.resolve({ data: {}, error: null }),
-            list: () => Promise.resolve({ data: [], error: null }),
-            getPublicUrl: (p: string) => ({ data: { publicUrl: p } }),
-            download: () => Promise.resolve({ data: new Uint8Array([1]), error: null }),
-          }),
-        },
-      },
-      "media",
+    await expect(minimal.read!("dir/file.txt")).rejects.toThrow(
+      "supabase_storage_read_failed:download_unavailable",
     );
-    expect(typeof onlyDownload.read).toBe("function");
-    expect(typeof onlyDownload.signedReadUrl).toBe("undefined");
-    expect(typeof onlyDownload.signedUploadUrl).toBe("undefined");
-
-    const onlySignedRead = createSupabaseBlobStorage(
-      {
-        storage: {
-          from: () => ({
-            upload: () => Promise.resolve({ data: {}, error: null }),
-            remove: () => Promise.resolve({ data: {}, error: null }),
-            list: () => Promise.resolve({ data: [], error: null }),
-            getPublicUrl: (p: string) => ({ data: { publicUrl: p } }),
-            createSignedUrl: () => Promise.resolve({ data: { signedUrl: "https://example.test/s" }, error: null }),
-          }),
-        },
-      },
-      "media",
-    );
-    expect(typeof onlySignedRead.read).toBe("undefined");
-    expect(typeof onlySignedRead.signedReadUrl).toBe("function");
-    expect(typeof onlySignedRead.signedUploadUrl).toBe("undefined");
+    await expect(
+      minimal.signedReadUrl!("dir/file.txt", { expiresInSeconds: 900 }),
+    ).rejects.toThrow("supabase_storage_signed_read_url_failed:createSignedUrl_unavailable");
   });
 
-  it("maps 404 object-absent codes to null even when message mentions bucket, while 401/403 and bucket-absent errors throw", async () => {
-    const throwCases: Array<{
-      label: string;
-      error: {
-        message?: string;
-        statusCode?: string | number;
-        status?: number;
-        code?: string;
-        error?: string;
-      };
-    }> = [
-      { label: "403 bucket not found or access denied", error: { status: 403, message: "Bucket not found or access denied" } },
-      { label: "403 authorization policy not found", error: { status: 403, message: "Authorization policy not found" } },
-      { label: "403 string statusCode with object-absent code", error: { statusCode: "403", code: "NoSuchKey", message: "Object not found" } },
-      { label: "401 object not found with code", error: { status: 401, code: "not_found", message: "Object not found" } },
-      { label: "404 NoSuchBucket code", error: { status: 404, code: "NoSuchBucket", message: "Bucket not found" } },
-      { label: "404 bucket_not_found error", error: { statusCode: "404", error: "bucket_not_found", message: "Bucket not found" } },
-      { label: "404 bucket not found message without code", error: { status: 404, message: "Bucket not found" } },
-    ];
-    for (const { error } of throwCases) {
+  it("maps read misses only for HTTP 404 with NoSuchKey or message starting with Object not found and throws for everything else", async () => {
+    const readWithError = (error: {
+      message?: string;
+      statusCode?: string | number;
+      status?: number;
+      code?: string;
+      error?: string;
+    }) => {
       const client: SupabaseStorageClient = {
         storage: {
           from: () => ({
@@ -217,34 +178,66 @@ describe("supabase blob storage", () => {
           }),
         },
       };
-      const blob = createSupabaseBlobStorage(client, "media");
-      await expect(blob.read!("private/doc.pdf")).rejects.toThrow(
+      return createSupabaseBlobStorage(client, "media").read!("private/doc.pdf");
+    };
+
+    // Case 1: HTTP 404 + code NoSuchKey with bucket mentioned in message -> null
+    expect(
+      await readWithError({
+        status: 404,
+        code: "NoSuchKey",
+        message: "The key does not exist in bucket media",
+      }),
+    ).toBeNull();
+    expect(
+      await readWithError({
+        statusCode: "404",
+        code: "NoSuchKey",
+        message: "Object not found in bucket media",
+      }),
+    ).toBeNull();
+
+    // Case 2: HTTP 404 whose message starts with "Object not found" -> null
+    expect(await readWithError({ status: 404, message: "Object not found" })).toBeNull();
+    expect(await readWithError({ statusCode: "404", message: "Object not found" })).toBeNull();
+    expect(
+      await readWithError({ status: 400, statusCode: "404", message: "Object not found" }),
+    ).toBeNull();
+    expect(
+      await readWithError({ status: 404, message: "Object not found in bucket media" }),
+    ).toBeNull();
+
+    // Cases 3, 4, 5 and other non-miss errors -> throw supabase_storage_read_failed
+    const throwCases: Array<{
+      label: string;
+      error: {
+        message?: string;
+        statusCode?: string | number;
+        status?: number;
+        code?: string;
+        error?: string;
+      };
+    }> = [
+      // Case 3: code not_found with "Bucket not found" -> throw
+      { label: "404 code not_found Bucket not found", error: { status: 404, code: "not_found", message: "Bucket not found" } },
+      { label: "400/404 code not_found Bucket not found", error: { status: 400, statusCode: "404", code: "not_found", message: "Bucket not found" } },
+      // Case 4: 404 "Bucket media does not exist" -> throw
+      { label: "404 Bucket media does not exist", error: { status: 404, message: "Bucket media does not exist" } },
+      // Case 5: 403 (and 401) any message -> throw
+      { label: "403 Object not found", error: { status: 403, message: "Object not found" } },
+      { label: "403 NoSuchKey Object not found", error: { statusCode: "403", code: "NoSuchKey", message: "Object not found" } },
+      { label: "403 bucket not found or access denied", error: { status: 403, message: "Bucket not found or access denied" } },
+      { label: "403 authorization policy not found", error: { status: 403, message: "Authorization policy not found" } },
+      { label: "401 NoSuchKey Object not found", error: { status: 401, code: "NoSuchKey", message: "Object not found" } },
+      // Non-404 status or unrecognized 404 message without NoSuchKey -> throw
+      { label: "500 NoSuchKey Object not found", error: { status: 500, code: "NoSuchKey", message: "Object not found" } },
+      { label: "404 other resource message without NoSuchKey", error: { status: 404, message: "The resource was not found" } },
+      { label: "no status Object not found", error: { message: "Object not found" } },
+    ];
+    for (const { error } of throwCases) {
+      await expect(readWithError(error)).rejects.toThrow(
         `supabase_storage_read_failed:${error.message}`,
       );
-    }
-
-    // Status 404 with object-absent code returns null even when message mentions the bucket.
-    for (const absentError of [
-      { status: 404, code: "NoSuchKey", message: "Object not found in bucket media" },
-      { statusCode: "404", error: "not_found", message: "Object not found in bucket media" },
-      { status: 400, statusCode: "404", code: "not_found", message: "Object not found in bucket media" },
-      { statusCode: "404", message: "Object not found" },
-      { status: 400, statusCode: "404", message: "Object not found" },
-      { status: 404, message: "The resource was not found" },
-    ]) {
-      const absentClient: SupabaseStorageClient = {
-        storage: {
-          from: () => ({
-            upload: () => Promise.resolve({ data: {}, error: null }),
-            remove: () => Promise.resolve({ data: {}, error: null }),
-            list: () => Promise.resolve({ data: [], error: null }),
-            getPublicUrl: (p: string) => ({ data: { publicUrl: p } }),
-            download: () => Promise.resolve({ data: null, error: absentError }),
-          }),
-        },
-      };
-      const blob = createSupabaseBlobStorage(absentClient, "media");
-      expect(await blob.read!("private/absent.pdf")).toBeNull();
     }
   });
 
@@ -265,25 +258,28 @@ describe("supabase blob storage", () => {
       createSignedUrl,
     }));
     const blob = createSupabaseBlobStorage({ storage: { from } }, "media");
-    expect(typeof blob.read).toBe("function");
-    expect(typeof blob.signedReadUrl).toBe("function");
-    from.mockClear();
 
     for (const badKey of [
       "",
       "/abs/path",
+      "/",
       "..",
       "a/../b",
+      ".",
+      "./a",
+      "a/./b",
+      "a//b",
+      "dir/",
+      "a\\..\\b",
+      "dir\\file.txt",
       "%2e%2e/x",
       "a/%2E%2E/b",
-      "a\\..\\b",
-      "./a",
-      "a//b",
       "dir/file.txt?download=1",
       "dir/file.txt#frag",
       "dir/\nfile.txt",
       "dir/\u0000file.txt",
       "dir/\u007ffile.txt",
+      "dir/\u0085file.txt",
     ]) {
       await expect(blob.read!(badKey)).rejects.toThrow("supabase_storage_key_invalid");
       await expect(blob.signedReadUrl!(badKey, { expiresInSeconds: 900 })).rejects.toThrow(

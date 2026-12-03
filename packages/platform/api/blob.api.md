@@ -213,6 +213,14 @@ export interface SupabaseStorageClient {
         from(bucket: string): SupabaseStorageBucket;
     };
 }
+/**
+ * Create a `BlobStoragePort` backed by a Supabase Storage bucket.
+ *
+ * Keeps `client.storage.from(bucket)` lazy and always exposes `read` and `signedReadUrl` on a
+ * plain object. Presence-based discovery of those members is not a contract on this adapter: an
+ * injected bucket lacking `download` or `createSignedUrl` rejects at call time with the
+ * corresponding `*_unavailable` error.
+ */
 export declare function createSupabaseBlobStorage(client: SupabaseStorageClient, bucket: string, options?: {
     defaultContentType?: string;
 }): BlobStoragePort;

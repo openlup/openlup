@@ -2,9 +2,14 @@
 //
 // Wraps `client.storage.from(bucket)` 1:1 with the existing application storage usage:
 // upsert uploads, public-URL resolution via getPublicUrl, bucket-scoped list/remove, and
-// optional private read/signedReadUrl when the bucket client supplies download/createSignedUrl.
-// Keys are bucket-relative paths. Behavior matches the current inline storage calls so the
-// default vercel-supabase bundle (which uses this for storage buckets) is byte-identical.
+// private read/signedReadUrl. Keys are bucket-relative paths. Behavior for existing operations
+// matches the current inline storage calls so the default vercel-supabase bundle is byte-identical.
+//
+// To keep `client.storage.from(bucket)` lazy at construction (and keep the port a plain object
+// compatible with Object.freeze and Object.keys), this adapter always exposes `read` and
+// `signedReadUrl`. Presence-based discovery on this adapter is not a contract: every maintained
+// supabase-js storage client provides `download` and `createSignedUrl`, and an injected bucket
+// lacking one rejects at call time with the corresponding `*_unavailable` error.
 
 import type { BlobStoragePort } from "@openlup/core/platform-runtime";
 
@@ -46,6 +51,14 @@ export interface SupabaseStorageClient {
   storage: { from(bucket: string): SupabaseStorageBucket };
 }
 
+/**
+ * Create a `BlobStoragePort` backed by a Supabase Storage bucket.
+ *
+ * Keeps `client.storage.from(bucket)` lazy and always exposes `read` and `signedReadUrl` on a
+ * plain object. Presence-based discovery of those members is not a contract on this adapter: an
+ * injected bucket lacking `download` or `createSignedUrl` rejects at call time with the
+ * corresponding `*_unavailable` error.
+ */
 export function createSupabaseBlobStorage(
   client: SupabaseStorageClient,
   bucket: string,
@@ -54,7 +67,7 @@ export function createSupabaseBlobStorage(
   const from = (): SupabaseStorageBucket => client.storage.from(bucket);
   const defaultContentType = options.defaultContentType ?? "application/octet-stream";
 
-  const basePort: BlobStoragePort = {
+  return {
     urlFor(key: string): string {
       return from().getPublicUrl(key).data.publicUrl;
     },
@@ -96,92 +109,41 @@ export function createSupabaseBlobStorage(
       const base = prefix ? `${prefix.replace(/\/$/, "")}/` : "";
       return { keys: (result.data ?? []).map((entry) => `${base}${entry.name}`) };
     },
-  };
 
-  const readImpl: NonNullable<BlobStoragePort["read"]> = async (key) => {
-    const validKey = assertSupabaseObjectKey(key);
-    const bucketApi = from();
-    if (typeof bucketApi.download !== "function") {
-      throw new Error("supabase_storage_read_failed:download_unavailable");
-    }
-    const result = await bucketApi.download(validKey);
-    if (result.error) {
-      if (isSupabaseNotFoundError(result.error)) return null;
-      throw new Error(`supabase_storage_read_failed:${result.error.message ?? "unknown"}`);
-    }
-    if (result.data === null) return null;
-    if (result.data instanceof Uint8Array) {
-      return new Uint8Array(result.data.buffer, result.data.byteOffset, result.data.byteLength);
-    }
-    return new Uint8Array(await result.data.arrayBuffer());
-  };
-
-  const signedReadUrlImpl: NonNullable<BlobStoragePort["signedReadUrl"]> = async (key, opts) => {
-    const validKey = assertSupabaseObjectKey(key);
-    const expiresInSeconds = assertSignedUrlExpiry(opts.expiresInSeconds);
-    const bucketApi = from();
-    if (typeof bucketApi.createSignedUrl !== "function") {
-      throw new Error("supabase_storage_signed_read_url_failed:createSignedUrl_unavailable");
-    }
-    const result = await bucketApi.createSignedUrl(validKey, expiresInSeconds);
-    if (result.error || !result.data?.signedUrl) {
-      throw new Error(
-        `supabase_storage_signed_read_url_failed:${result.error?.message ?? "unknown"}`,
-      );
-    }
-    return result.data.signedUrl;
-  };
-
-  // Keep storage.from(bucket) lazy at construction while still exposing optional port members
-  // only when the bucket actually implements download / createSignedUrl.
-  let cachedCapabilities: { download: boolean; createSignedUrl: boolean } | null = null;
-  const getCapabilities = (): { download: boolean; createSignedUrl: boolean } => {
-    if (cachedCapabilities === null) {
+    async read(key) {
+      const validKey = assertSupabaseObjectKey(key);
       const bucketApi = from();
-      cachedCapabilities = {
-        download: typeof bucketApi.download === "function",
-        createSignedUrl: typeof bucketApi.createSignedUrl === "function",
-      };
-    }
-    return cachedCapabilities;
-  };
+      if (typeof bucketApi.download !== "function") {
+        throw new Error("supabase_storage_read_failed:download_unavailable");
+      }
+      const result = await bucketApi.download(validKey);
+      if (result.error) {
+        if (isSupabaseNotFoundError(result.error)) return null;
+        throw new Error(`supabase_storage_read_failed:${result.error.message ?? "unknown"}`);
+      }
+      if (result.data === null) return null;
+      if (result.data instanceof Uint8Array) {
+        return new Uint8Array(result.data.buffer, result.data.byteOffset, result.data.byteLength);
+      }
+      return new Uint8Array(await result.data.arrayBuffer());
+    },
 
-  return new Proxy(basePort, {
-    get(target, prop, receiver) {
-      if (prop === "read") {
-        return getCapabilities().download ? readImpl : undefined;
+    async signedReadUrl(key, opts) {
+      const validKey = assertSupabaseObjectKey(key);
+      const expiresInSeconds = assertSignedUrlExpiry(opts.expiresInSeconds);
+      const bucketApi = from();
+      if (typeof bucketApi.createSignedUrl !== "function") {
+        throw new Error("supabase_storage_signed_read_url_failed:createSignedUrl_unavailable");
       }
-      if (prop === "signedReadUrl") {
-        return getCapabilities().createSignedUrl ? signedReadUrlImpl : undefined;
+      const result = await bucketApi.createSignedUrl(validKey, expiresInSeconds);
+      if (result.error || !result.data?.signedUrl) {
+        throw new Error(
+          `supabase_storage_signed_read_url_failed:${result.error?.message ?? "unknown"}`,
+        );
       }
-      return Reflect.get(target, prop, receiver);
+      return result.data.signedUrl;
     },
-    has(target, prop) {
-      if (prop === "read") return getCapabilities().download;
-      if (prop === "signedReadUrl") return getCapabilities().createSignedUrl;
-      return Reflect.has(target, prop);
-    },
-    getOwnPropertyDescriptor(target, prop) {
-      if (prop === "read") {
-        return getCapabilities().download
-          ? { configurable: true, enumerable: true, writable: true, value: readImpl }
-          : undefined;
-      }
-      if (prop === "signedReadUrl") {
-        return getCapabilities().createSignedUrl
-          ? { configurable: true, enumerable: true, writable: true, value: signedReadUrlImpl }
-          : undefined;
-      }
-      return Reflect.getOwnPropertyDescriptor(target, prop);
-    },
-    ownKeys(target) {
-      const keys = Reflect.ownKeys(target);
-      const capabilities = getCapabilities();
-      if (capabilities.download) keys.push("read");
-      if (capabilities.createSignedUrl) keys.push("signedReadUrl");
-      return keys;
-    },
-  });
+  };
 }
 
 // Accept either a bucket-relative key or a full public URL; strip everything up to and
@@ -201,6 +163,8 @@ function hasControlCharacter(value: string): boolean {
   return false;
 }
 
+// Private operations refuse traversal, encoding, control, and path-terminating characters ("?" and
+// "#" end the path because the Supabase Storage SDK interpolates keys unencoded into request URLs).
 function assertSupabaseObjectKey(key: string): string {
   if (
     typeof key !== "string"
@@ -221,22 +185,6 @@ function assertSupabaseObjectKey(key: string): string {
   return key;
 }
 
-const SUPABASE_OBJECT_ABSENT_CODE =
-  /^(?:no_?such_?key|not_?found|object_?not_?found|resource_?not_?found)$/i;
-const SUPABASE_BUCKET_ABSENT_CODE =
-  /^(?:no_?such_?bucket|bucket_?not_?found)$/i;
-const SUPABASE_BUCKET_ABSENT_MESSAGE =
-  /\bno\s*such\s*bucket\b|\bbucket\s+not\s+found\b|\bspecified\s+bucket\s+does\s+not\s+exist\b/i;
-const SUPABASE_OBJECT_ABSENT_MESSAGE =
-  /^(?:object\s+not\s+found(?:\s+in\s+bucket\b.*)?|the\s+resource\s+was\s+not\s+found|no\s*such\s*key)$/i;
-const GENERIC_ERROR_CODES = new Set([
-  "error",
-  "storageerror",
-  "storageapierror",
-  "storageunknownerror",
-  "not found",
-]);
-
 function parseHttpStatus(value: string | number | undefined): number | null {
   if (typeof value === "number" && Number.isInteger(value)) return value;
   if (typeof value === "string" && /^\d{3}$/.test(value.trim())) return Number(value.trim());
@@ -253,39 +201,28 @@ function isSupabaseNotFoundError(error: {
 }): boolean {
   const status = parseHttpStatus(error.status);
   const statusCode = parseHttpStatus(error.statusCode);
-  const message = (error.message ?? "").trim();
 
-  // Decide by HTTP status first: auth/permission failures always throw regardless of code or message.
   if (status === 401 || status === 403 || statusCode === 401 || statusCode === 403) {
+    return false;
+  }
+
+  // Match HTTP 404 (including Supabase's legacy HTTP 400 wrapper carrying statusCode "404").
+  const isHttp404 =
+    (statusCode === 404 && (status === null || status === 404 || status === 400))
+    || (status === 404 && (statusCode === null || statusCode === 404));
+  if (!isHttp404) {
     return false;
   }
 
   const rawStatusCode = typeof error.statusCode === "string" && statusCode === null
     ? error.statusCode
     : undefined;
-  const codes = [error.code, error.error, error.name, rawStatusCode]
-    .filter((value): value is string => typeof value === "string")
-    .map((value) => value.trim())
-    .filter((value) => value.length > 0 && !GENERIC_ERROR_CODES.has(value.toLowerCase()));
-
-  if (codes.some((code) => SUPABASE_BUCKET_ABSENT_CODE.test(code) || /bucket/i.test(code))) {
-    return false;
+  const hasNoSuchKeyCode = [error.code, error.error, rawStatusCode].some(
+    (value) => typeof value === "string" && value.trim() === "NoSuchKey",
+  );
+  if (hasNoSuchKeyCode) {
+    return true;
   }
 
-  const is404 = statusCode === 404 || status === 404;
-  const hasNonMissStatus =
-    (statusCode !== null && statusCode !== 404)
-    || (status !== null && status !== 404 && status !== 400);
-  if (hasNonMissStatus) {
-    return false;
-  }
-
-  if (codes.length > 0) {
-    return codes.some((code) => SUPABASE_OBJECT_ABSENT_CODE.test(code));
-  }
-
-  if (is404) {
-    return !SUPABASE_BUCKET_ABSENT_MESSAGE.test(message);
-  }
-  return SUPABASE_OBJECT_ABSENT_MESSAGE.test(message);
+  return (error.message ?? "").trim().startsWith("Object not found");
 }

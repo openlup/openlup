@@ -79,7 +79,58 @@ describe("bindBlobPort", () => {
     expect(putObject).toHaveBeenCalledWith(expect.objectContaining({ Bucket: "b", Key: "objects/b.txt" }));
   });
 
-  it("uses one trimmed S3 bucket name for both derived path-style URLs and every client call", async () => {
+  it("passes BLOB_S3_BUCKET verbatim on explicit-base bindings, refuses leading/trailing whitespace on bucket-only bindings, and uses verbatim bucket for derived URL and client", async () => {
+    // Explicit base URL: pass BLOB_S3_BUCKET verbatim (released parity).
+    const explicitBuckets: string[] = [];
+    const explicitClient: S3ObjectClient = {
+      putObject: vi.fn(async (input) => {
+        explicitBuckets.push(input.Bucket);
+        return {};
+      }),
+      headObject: vi.fn(async (input) => {
+        explicitBuckets.push(input.Bucket);
+        return {};
+      }),
+      deleteObject: vi.fn(async (input) => {
+        explicitBuckets.push(input.Bucket);
+        return {};
+      }),
+      listObjectsV2: vi.fn(async (input) => {
+        explicitBuckets.push(input.Bucket);
+        return { Contents: [] };
+      }),
+    };
+    const explicitPort = bindBlobPort(
+      "s3",
+      { BLOB_S3_BUCKET: " example-objects ", BLOB_S3_BASE_URL: "https://cdn.example.com" },
+      { s3ClientFactory: () => explicitClient },
+    );
+    expect(explicitPort).not.toBeNull();
+    await explicitPort!.upload("dir/file.txt", Buffer.from("hi"));
+    await explicitPort!.exists("dir/file.txt");
+    await explicitPort!.list("dir/");
+    await explicitPort!.delete("dir/file.txt");
+    expect(explicitBuckets).toEqual([
+      " example-objects ",
+      " example-objects ",
+      " example-objects ",
+      " example-objects ",
+    ]);
+
+    // Bucket-only (derived URL) path: refuse leading or trailing whitespace naming BLOB_S3_BUCKET.
+    const unusedFactory = vi.fn();
+    for (const badBucket of [" example-objects ", " example-objects", "example-objects ", "   "]) {
+      expect(() =>
+        bindBlobPort(
+          "s3",
+          { BLOB_S3_BUCKET: badBucket, BLOB_S3_ENDPOINT: "http://127.0.0.1:7070/" },
+          { s3ClientFactory: unusedFactory },
+        ),
+      ).toThrow(/BLOB_S3_BUCKET/);
+    }
+    expect(unusedFactory).not.toHaveBeenCalled();
+
+    // Bucket-only (derived URL) path with valid bucket: same verbatim value for URL and client.
     const receivedBuckets: string[] = [];
     const recordingClient: S3ObjectClient = {
       putObject: vi.fn(async (input) => {
@@ -114,7 +165,7 @@ describe("bindBlobPort", () => {
 
     const port = bindBlobPort(
       "s3",
-      { BLOB_S3_BUCKET: " example-objects ", BLOB_S3_ENDPOINT: "http://127.0.0.1:7070/" },
+      { BLOB_S3_BUCKET: "example-objects", BLOB_S3_ENDPOINT: "http://127.0.0.1:7070/" },
       { s3ClientFactory: () => recordingClient },
     );
     expect(port).not.toBeNull();

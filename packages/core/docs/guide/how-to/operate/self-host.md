@@ -123,7 +123,12 @@ To use the composer's `supabase` binding, inject `createSupabaseClient`; it
 uses data-gateway settings, the service-role key and disabled session
 persistence/refresh. A blank `SUPABASE_URL` falls back to `VITE_SUPABASE_URL`.
 Without that client the storage port remains unbound. A custom `blob` binder
-overrides the default. Jobs and the HTTP runtime receive the composed blob port.
+overrides the default. The Supabase blob adapter returns a plain object that
+keeps `storage.from(bucket)` lazy and always exposes `read` and
+`signedReadUrl`; presence-based discovery on this adapter is not a contract,
+and an injected bucket lacking `download` or `createSignedUrl` rejects at call
+time with `*_unavailable`. Jobs and the HTTP runtime receive the composed blob
+port.
 
 ## Select background work
 

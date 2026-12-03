@@ -18,7 +18,13 @@ its adapters while preserving existing default and unset paths:
   `BLOB_S3_CHECKSUMS=when_required` for direct S3 client operations.
 - `bindBlobPort` binds `s3` with `BLOB_S3_BUCKET` alone, deriving the
   endpoint's path-style address (not a public read grant) when
-  `BLOB_S3_BASE_URL` is omitted.
+  `BLOB_S3_BASE_URL` is omitted (refusing leading or trailing whitespace in
+  `BLOB_S3_BUCKET` on that derived-URL path while keeping explicit
+  `BLOB_S3_BASE_URL` bindings verbatim).
 - `SupabaseStorageBucket` gains optional `download` and `createSignedUrl`
-  members for `read` and `signedReadUrl`; `createFilesystemBlobStorage` adds
-  `read`.
+  members; `createSupabaseBlobStorage` returns a plain object that keeps
+  `storage.from(bucket)` lazy and always exposes `read` and `signedReadUrl`
+  (presence-based discovery is not a contract on the Supabase adapter; an
+  injected bucket lacking `download` or `createSignedUrl` rejects at call time
+  with the corresponding `*_unavailable` error). `createFilesystemBlobStorage`
+  adds `read`.

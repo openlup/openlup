@@ -47,15 +47,26 @@ export function bindBlobPort(
         ? createFilesystemBlobStorage({ root: env.BLOB_FS_ROOT, baseUrl: env.BLOB_FS_BASE_URL })
         : null;
     case "s3": {
-      const bucket = env.BLOB_S3_BUCKET?.trim();
+      const bucket = env.BLOB_S3_BUCKET;
       if (!bucket) return null;
+      if (env.BLOB_S3_BASE_URL) {
+        // Explicit base URL: preserve BLOB_S3_BUCKET and BLOB_S3_BASE_URL verbatim (released parity).
+        return createS3BlobStorage((deps.s3ClientFactory ?? createS3ClientFromEnv)(env), {
+          bucket,
+          baseUrl: env.BLOB_S3_BASE_URL,
+        });
+      }
+      // Bucket-only (derived URL) path: refuse leading/trailing whitespace rather than trimming.
+      if (/^\s|\s$/.test(bucket)) {
+        throw new Error(
+          "blob_s3_bucket_invalid: BLOB_S3_BUCKET must not have leading or trailing whitespace when deriving a URL",
+        );
+      }
       // Without BLOB_S3_BASE_URL, derive the endpoint's path-style address; this identifies
-      // the object location and is not a public read grant. Preserve an explicit BLOB_S3_BASE_URL
-      // byte-identically to the released adapter.
-      const baseUrl = env.BLOB_S3_BASE_URL || defaultS3BaseUrl(env, bucket);
+      // the object location and is not a public read grant.
       return createS3BlobStorage((deps.s3ClientFactory ?? createS3ClientFromEnv)(env), {
         bucket,
-        baseUrl,
+        baseUrl: defaultS3BaseUrl(env, bucket),
       });
     }
     case "supabase": {
