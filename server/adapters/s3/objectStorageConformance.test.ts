@@ -9,6 +9,7 @@
 
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { env as processEnvironment } from "node:process";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -17,6 +18,7 @@ import { dockerAvailable, reservePort } from "../../../tests/helpers/postgresCon
 
 import { STORAGE_SCRIPT as SCRIPT } from "./objectStorageConformanceScript.mjs";
 
+import { pullWithRetry, readCiImage } from "../../../scripts/ci-image-pull.mjs";
 import { disposableLabelArgs } from "../../../scripts/disposable-docker.mjs";
 
 const exec = promisify(execFile);
@@ -52,13 +54,14 @@ async function runStep(step: string): Promise<Record<string, unknown>> {
 beforeAll(async () => {
   infrastructureAvailable = await dockerAvailable();
   if (!infrastructureAvailable) return;
+  const image = await pullWithRetry(readCiImage("blob-s3-versity"));
   const port = await reservePort();
   endpoint = `http://127.0.0.1:${port}`;
   attempted = true;
   await exec("docker", [
     "run", ...disposableLabelArgs(), "-d", "--rm", "--name", CONTAINER, "-p", `127.0.0.1:${port}:7070`,
     "--read-only", "--tmpfs", "/data", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
-    composeStorageImage(), "--access", ACCESS_KEY, "--secret", SECRET_KEY, "posix", "/data",
+    image, "--access", ACCESS_KEY, "--secret", SECRET_KEY, "posix", "/data",
   ], { timeout: 30_000, killSignal: "SIGKILL" });
   ready = (await runStep("bucket")).created === true;
 }, 180_000);
@@ -68,19 +71,59 @@ afterAll(async () => {
   await exec("docker", ["rm", "-f", CONTAINER], { timeout: 30_000, killSignal: "SIGKILL" }).catch(() => {});
 });
 
-function requireStorage(ctx: { skip: (note?: string) => void }, available: boolean, initialized: boolean): void {
-  if (!available) return ctx.skip("Docker unavailable on this machine");
+function requireStorage(
+  ctx: { skip: (note?: string) => void },
+  available: boolean,
+  initialized: boolean,
+  requireDocker = processEnvironment.BLOB_S3_REQUIRE_DOCKER === "1",
+): void {
+  if (!available) {
+    if (requireDocker) {
+      throw new Error("Docker is required when BLOB_S3_REQUIRE_DOCKER=1");
+    }
+    return ctx.skip("Docker unavailable on this machine");
+  }
   if (!initialized) throw new Error("Object-storage bucket initialization exhausted its retries");
 }
 
+function requirePrivateOpsStorage(
+  ctx: { skip: (note?: string) => void },
+  available: boolean,
+  initialized: boolean,
+  requireDocker = processEnvironment.BLOB_S3_REQUIRE_DOCKER === "1",
+): void {
+  if (!requireDocker) {
+    return ctx.skip("Private-operation S3 conformance runs only when BLOB_S3_REQUIRE_DOCKER=1");
+  }
+  requireStorage(ctx, available, initialized, requireDocker);
+}
+
 describe("object storage setup outcome", () => {
-  it("skips only when infrastructure is unavailable", () => {
-    const skip = vi.fn();
-    requireStorage({ skip }, false, false);
-    expect(skip).toHaveBeenCalledExactlyOnceWith("Docker unavailable on this machine");
+  it("pins the same Versity image in config/ci-images.json and docker-compose.yml", () => {
+    const pin = readCiImage("blob-s3-versity");
+    expect(`${pin.repository}:${pin.tag}@${pin.digest}`).toBe(composeStorageImage());
   });
 
-  it("fails after initialization retries are exhausted with infrastructure available", () => {
+  it("skips only when infrastructure is unavailable and refuses when Docker is required", () => {
+    const skip = vi.fn();
+    requireStorage({ skip }, false, false, false);
+    expect(skip).toHaveBeenCalledExactlyOnceWith("Docker unavailable on this machine");
+    expect(() => requireStorage({ skip }, false, false, true)).toThrow(/BLOB_S3_REQUIRE_DOCKER=1/);
+  });
+
+  it("skips the private-operation conformance case unless BLOB_S3_REQUIRE_DOCKER=1", () => {
+    const skip = vi.fn();
+    requirePrivateOpsStorage({ skip }, true, true, false);
+    expect(skip).toHaveBeenCalledExactlyOnceWith(
+      "Private-operation S3 conformance runs only when BLOB_S3_REQUIRE_DOCKER=1",
+    );
+    expect(() => requirePrivateOpsStorage({ skip }, false, false, true)).toThrow(/BLOB_S3_REQUIRE_DOCKER=1/);
+    const activeSkip = vi.fn();
+    requirePrivateOpsStorage({ skip: activeSkip }, true, true, true);
+    expect(activeSkip).not.toHaveBeenCalled();
+  });
+
+  it("fails when bucket initialization exhausts retries", () => {
     const skip = vi.fn();
     expect(() => requireStorage({ skip }, true, false)).toThrow("Object-storage bucket initialization exhausted its retries");
     expect(skip).not.toHaveBeenCalled();
@@ -124,5 +167,29 @@ describe("s3 blob capability on the reference object storage", () => {
       contentVersionRefusal: "version_conflict", byteLimitRefusal: "invalid_input",
     });
     expect([400, 401, 403, 404]).toContain(result.anonymousStatus);
+  }, 120_000);
+
+  it("executes private read and presigned GET/PUT against Versity and refuses expired, tampered and other-content-type requests", async (ctx) => {
+    requirePrivateOpsStorage(ctx, infrastructureAvailable, ready);
+    const result = await runStep("private-ops");
+    expect(result).toMatchObject({
+      readiness: { ok: true },
+      urlFor: `${endpoint}/${BUCKET}/private/signed.pdf`,
+      absentRead: null,
+      authorizedPutStatus: 200,
+      readMatches: true,
+      authorizedGetStatus: 200,
+      authorizedGetMatches: true,
+    });
+    for (const status of [
+      result.anonymousDirectStatus,
+      result.wrongContentTypePutStatus,
+      result.tamperedPutStatus,
+      result.tamperedGetStatus,
+      result.expiredPutStatus,
+      result.expiredGetStatus,
+    ]) {
+      expect([400, 401, 403]).toContain(status);
+    }
   }, 120_000);
 });

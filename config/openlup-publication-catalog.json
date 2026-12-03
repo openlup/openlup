@@ -4386,6 +4386,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/blob/expiry.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/blob/filesystem.ts",
       "class": "public-output"
     },
