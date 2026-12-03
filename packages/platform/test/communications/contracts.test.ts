@@ -1,8 +1,8 @@
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { expect, it } from "vitest";
+import { expect, expectTypeOf, it } from "vitest";
 import * as contracts from "../../src/communications/contracts/index.js";
-import type { AuthEmailContentPort, EmailBrand, NewsletterSyncProviderPort, TransactionalDeliveryReceiptStore } from "../../src/communications/contracts/index.js";
+import type { AuthEmailContentPort, CommunicationRecipientRef, EmailBrand, NewsletterSyncProviderPort, TransactionalDeliveryReceiptStore } from "../../src/communications/contracts/index.js";
 
 it("exposes pure rendering values and type ports without loading a server runtime", () => {
   const types: [AuthEmailContentPort?, EmailBrand?, NewsletterSyncProviderPort?, TransactionalDeliveryReceiptStore?] = [];
@@ -41,4 +41,25 @@ it("keeps optional own properties in constructors and injected marketing footer 
   const result = factory.abandonedCartEmailContent("en", { firstName: null, brandName: "Example", reminderHours: 72, ctaUrl: "https://example.test", unsubscribeUrl: "https://example.test/unsubscribe" }, "Signoff");
   expect(result.subject).toBe("Subject Example");
   expect(result.blocks.slice(-3)).toEqual([contracts.paragraph("Signoff"), ...footer]);
+});
+
+it("parameterizes CommunicationRecipientRef while preserving 1.x defaults", () => {
+  const defaultRef: CommunicationRecipientRef = {
+    system: "supabase",
+    table: "testers",
+    id: "recipient-1",
+    email: "reader@example.com",
+  };
+  const customRef: CommunicationRecipientRef<"postgres", "contacts"> = {
+    system: "postgres",
+    table: "contacts",
+    id: "recipient-2",
+    email: null,
+  };
+  expectTypeOf(defaultRef.system).toEqualTypeOf<"supabase">();
+  expectTypeOf(defaultRef.table).toEqualTypeOf<"testers">();
+  expectTypeOf(customRef.system).toEqualTypeOf<"postgres">();
+  expectTypeOf(customRef.table).toEqualTypeOf<"contacts">();
+  expect(defaultRef.id).toBe("recipient-1");
+  expect(customRef.email).toBeNull();
 });

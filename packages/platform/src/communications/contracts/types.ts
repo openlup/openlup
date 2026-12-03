@@ -21,9 +21,12 @@ export type CommunicationPurpose = COMMUNICATION_PURPOSES;
 export type CommunicationPermissionState = COMMUNICATION_PERMISSION_STATES;
 export type CommunicationPolicyDecision = COMMUNICATION_POLICY_DECISIONS;
 
-export interface CommunicationRecipientRef {
-  system: "supabase";
-  table: "testers";
+export interface CommunicationRecipientRef<
+  System extends string = "supabase",
+  Table extends string = "testers",
+> {
+  system: System;
+  table: Table;
   id: string;
   email: string | null;
 }
