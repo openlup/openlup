@@ -213,11 +213,11 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
   it("normalizes globals dumps by role set and canonicalizes ALTER ROLE WITH option order", () => {
     const norm = normalizeGlobalsDump([
       "\\restrict x", "CREATE ROLE ci_bootstrap;", "ALTER ROLE ci_bootstrap WITH SUPERUSER LOGIN;",
-      "CREATE ROLE adopter_a;", "ALTER ROLE adopter_a WITH NOLOGIN CONNECTION LIMIT 5 NOINHERIT VALID UNTIL '2027-01-01';",
+      "CREATE ROLE adopter_a;", "ALTER ROLE adopter_a WITH NOLOGIN CONNECTION LIMIT 5 NOINHERIT VALID UNTIL '2099-01-01';",
       "ALTER ROLE adopter_a SET statement_timeout TO '12s';", "GRANT adopter_a TO postgres GRANTED BY ci_bootstrap;", "\\unrestrict x",
     ].join(NL), buildManagedRoleSet({ adopterRoles: ["adopter_a"] }));
     expect(norm).not.toContain("CREATE ROLE ci_bootstrap;");
-    expect(norm).toContain("ALTER ROLE adopter_a WITH CONNECTION LIMIT 5 NOINHERIT NOLOGIN VALID UNTIL '2027-01-01';");
+    expect(norm).toContain("ALTER ROLE adopter_a WITH CONNECTION LIMIT 5 NOINHERIT NOLOGIN VALID UNTIL '2099-01-01';");
     expect(norm).toContain("ALTER ROLE adopter_a SET statement_timeout TO '12s';");
   });
 
