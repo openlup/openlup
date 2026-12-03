@@ -10,6 +10,7 @@ import {
   GUARDED_FIX_CALL_BLOCK,
   GUARDED_RESTORE_ROLE,
   GUIDE_PAGE_RELATIVE_PATH,
+  RESTORE_EXCLUDED_SCHEMAS,
   RESTORE_PREFLIGHT_QUERY_BLOCK,
   SQL_BLOCK_NAMES,
   TEMP_RESTORE_GRANT_SQL,
@@ -17,6 +18,7 @@ import {
   assertEqualSnapshots,
   buildPostgresUri,
   buildPsqlArgs,
+  buildRestoreDumpArgs,
   extractRoleSafetyBlock,
   extractSqlBlocks,
   filterRestoreToc,
@@ -217,8 +219,17 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(preflightQuery).toContain("left(r.rolname, 3) <> 'pg_'");
     expect(preflightQuery).not.toContain("NOT LIKE 'pg_%'");
     expect(preflightQuery).not.toContain("left(m.rolname, 3) <> 'pg_'");
-    // K1: preflight treats the extension schema like any other schema (not excluded from dumped_schemas).
-    expect(preflightQuery).not.toContain("'extensions'");
+    // L2: dumped_schemas reads excluded_schemas from psql variable rather than duplicating the schema list.
+    const dumpedSchemasCte = preflightQuery.slice(preflightQuery.indexOf("dumped_schemas AS"), preflightQuery.indexOf("dumped_classes AS"));
+    expect(dumpedSchemasCte).toContain("pg_catalog.string_to_array(:'excluded_schemas', ' ')");
+    expect(dumpedSchemasCte).not.toContain("'extensions'");
+    expect(dumpedSchemasCte).not.toContain("'storage'");
+    expect(dumpedSchemasCte).not.toContain("'realtime'");
+    // L1: invalid_pg_trgm allows only public or postgres-owned extensions, naming any other schema/owner or missing.
+    expect(preflightQuery).toContain("invalid_pg_trgm AS");
+    expect(preflightQuery).toContain("n.nspname = 'public'");
+    expect(preflightQuery).toContain("n.nspname = 'extensions' AND pg_catalog.pg_get_userbyid(n.nspowner) = 'postgres'");
+    expect(preflightQuery).toContain("'pg_trgm'::text AS kind");
     for (const role of ["postgres", ...BOOTSTRAP_MANAGED_ROLES, GUARDED_RESTORE_ROLE]) {
       expect(preflightQuery).toContain(`'${role}'`);
     }
@@ -237,6 +248,17 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(restoreSection).toContain("supabase_migrations");
     expect(restoreSection).toContain("auth-host-grants");
     expect(restoreSection).toContain("openlup_admin.bypass_role");
+
+    // L2: one EXCLUDED_SCHEMAS definition in the guide matching RESTORE_EXCLUDED_SCHEMAS (including storage),
+    // passed identically to restore-preflight and pg_dump; other dump options are outside this recipe.
+    const excludedDefs = [...guideMarkdown.matchAll(/^EXCLUDED_SCHEMAS="([^"]+)"$/gmu)];
+    expect(excludedDefs).toHaveLength(1);
+    expect(excludedDefs[0][1].split(" ")).toEqual([...RESTORE_EXCLUDED_SCHEMAS]);
+    expect(RESTORE_EXCLUDED_SCHEMAS).toContain("storage");
+    expect(restoreSection).toContain('-v excluded_schemas="$EXCLUDED_SCHEMAS"');
+    expect(restoreSection).toContain('"--exclude-schema=$s"');
+    expect(restoreSection).toMatch(/A dump taken with any other options or\s+schema selection is outside this recipe\./u);
+    expect(restoreSection).not.toContain("for example `--exclude-schema=");
 
     // H1: managed-shape-only scope; no reader-prepared role procedure or role-creation builder.
     expect(restoreSection).toMatch(/managed-shape dumps only/u);
@@ -266,20 +288,23 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(restoreSection).toContain("pg_has_role");
     expect(restoreSection).toContain("has_schema_privilege");
 
-    // K1/G5: do not precreate a non-public extension schema or filter its TOC entries; pg_restore creates it
-    // and trusted pg_trgm as postgres. For public pg_trgm, filter only the exact public EXTENSION entry.
+    // L1/K1/G5: support pg_trgm only in public or postgres-owned extensions; no arbitrary-schema text or precreation.
     expect(restoreSection).not.toContain("ALTER EXTENSION pg_trgm SET SCHEMA");
     expect(restoreSection).not.toContain("SCHEMA - <source_schema>");
     expect(restoreSection).not.toContain("precreated");
+    expect(restoreSection).not.toContain("a schema other than `public`");
+    expect(restoreSection).not.toContain("non-public schema (such as");
+    expect(restoreSection).not.toContain("any non-public");
     expect(runnerSource).not.toContain("precreatedPgTrgmSchema");
     expect(runnerSource).not.toContain("escapeRegex");
     expect(restoreSection).toMatch(/same schema the source uses/u);
     expect(restoreSection).toMatch(/schema-qualified/u);
     expect(restoreSection).toMatch(/never omit `pg_trgm`/u);
-    expect(restoreSection).toMatch(/Do \*\*not\*\* precreate that schema/u);
+    expect(restoreSection).toMatch(/Do \*\*not\*\* precreate `extensions`/u);
     expect(restoreSection).toMatch(/trusted extension/u);
     expect(restoreSection).toMatch(/exact TOC\s+identity, never by name prefix/u);
-    expect(restoreSection).toMatch(/treats\s+any `pg_trgm` extension schema.*like any other schema/su);
+    expect(restoreSection).toMatch(/treats `extensions` like any other included schema/u);
+    expect(restoreSection).toContain("public|extensions)");
 
     // H4: TOC filter notes dropping COMMENT, SECURITY LABEL, and ACL entries for excluded objects.
     expect(restoreSection).toContain("COMMENT");
@@ -622,13 +647,37 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
         "role|witness_unexpected_owner",
         "extra_membership|openlup_mcp_reader -> pg_monitor (admin=false, inherit=true, set=true)",
         "missing_membership|anon -> authenticator (admin=false, inherit=false, set=true)",
+        "pg_trgm|schema=extensions, owner=openlup_mcp_reader",
+        "pg_trgm|schema=auth, owner=supabase_auth_admin",
       ].join(NL)),
     ).toEqual([
       { kind: "role", detail: '"Weird|Mixed;Role"' },
       { kind: "role", detail: "witness_unexpected_owner" },
       { kind: "extra_membership", detail: "openlup_mcp_reader -> pg_monitor (admin=false, inherit=true, set=true)" },
       { kind: "missing_membership", detail: "anon -> authenticator (admin=false, inherit=false, set=true)" },
+      { kind: "pg_trgm", detail: "schema=extensions, owner=openlup_mcp_reader" },
+      { kind: "pg_trgm", detail: "schema=auth, owner=supabase_auth_admin" },
     ]);
+
+    // L2: dump args and preflight psql variable both derive from RESTORE_EXCLUDED_SCHEMAS (including storage).
+    const dumpArgs = buildRestoreDumpArgs("postgres");
+    expect(dumpArgs.slice(0, 2)).toEqual(["pg_dump", "-Fc"]);
+    expect(dumpArgs.filter((a) => a.startsWith("--exclude-schema="))).toEqual(
+      RESTORE_EXCLUDED_SCHEMAS.map((s) => `--exclude-schema=${s}`),
+    );
+    expect(dumpArgs).toContain("--exclude-schema=storage");
+    const psqlWithVars = buildPsqlArgs({
+      container: "c1",
+      user: "ci_bootstrap",
+      variables: { excluded_schemas: RESTORE_EXCLUDED_SCHEMAS.join(" ") },
+    });
+    expect(psqlWithVars).toContain(`excluded_schemas=${RESTORE_EXCLUDED_SCHEMAS.join(" ")}`);
+    expect(runnerSource.match(/"pg_dump"/gu)?.length ?? 0).toBe(1);
+    const preflightFn = runnerSource.slice(
+      runnerSource.indexOf("function preflightRestoreManagedShape"),
+      runnerSource.indexOf("function withTempRestoreGrants"),
+    );
+    expect(preflightFn).toContain("RESTORE_EXCLUDED_SCHEMAS");
 
     expect(TEMP_RESTORE_GRANT_SQL).toBe([
       "GRANT openlup_channel_purchase_writer TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres;",

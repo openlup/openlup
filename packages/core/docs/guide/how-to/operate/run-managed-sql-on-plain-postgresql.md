@@ -467,13 +467,16 @@ roles (owners, ACL grantees including default and type ACLs, row-security
 policy targets, and role membership endpoints) are all in the managed set —
 `postgres`, `anon`, `authenticated`, `service_role`, `authenticator`,
 `supabase_auth_admin`, `openlup_mcp_reader`, and
-`openlup_channel_purchase_writer` — and whose role memberships match what
-`bootstrap-roles` grants. Dumps that reference any other role or any membership
-edge outside `bootstrap-roles` are outside this recipe and must be reduced or
-handled by the operator. The restore preserves object owners, privileges,
-row-security policies, `auth`, and `supabase_migrations` without granting
-`SUPERUSER`, `REPLICATION`, or `BYPASSRLS` on the target. Run the restore
-before the target serves traffic.
+`openlup_channel_purchase_writer` — whose role memberships match what
+`bootstrap-roles` grants, and whose `pg_trgm` extension lives only in `public`
+or in a schema named `extensions` owned by `postgres` (the managed default;
+`bootstrap-roles` does not create `extensions`). Dumps that reference any other
+role, any membership edge outside `bootstrap-roles`, any other `pg_trgm` schema
+or owner, or dumps taken with any other `pg_dump` options or schema selection
+are outside this recipe and must be reduced or handled by the operator. The
+restore preserves object owners, privileges, row-security policies, `auth`, and
+`supabase_migrations` without granting `SUPERUSER`, `REPLICATION`, or
+`BYPASSRLS` on the target. Run the restore before the target serves traffic.
 
 ### Dump the source database
 
@@ -481,36 +484,55 @@ before the target serves traffic.
    `row_security = off` and fails on any row-secured table the dumping role
    cannot read in full. Take the custom-format archive (`pg_dump -Fc`) with a
    superuser or `BYPASSRLS` role on the source.
-2. **Exclude platform event triggers and unsupported extension schemas:** Omit
-   hosted platform event triggers and any schemas belonging to extensions the
-   target lacks (for example `--exclude-schema=storage --exclude-schema=realtime
-   --exclude-schema=_realtime --exclude-schema=supabase_functions
-   --exclude-schema=vault --exclude-schema=pgsodium --exclude-schema=cron
-   --exclude-schema=net --exclude-schema=graphql
-   --exclude-schema=graphql_public`, or remove their TOC entries — along with
-   their `COMMENT`, `SECURITY LABEL`, and `ACL` entries — with
-   `pg_restore --list` / `-L`). Keep `public`, `auth`, `private`,
-   `openlup_admin` (if present), `supabase_migrations`, and any non-public
-   schema that hosts `pg_trgm` (such as `extensions`), and never omit `pg_trgm`
-   on the target.
+2. **Use the exact schema selection and `pg_dump` command:** Define the
+   excluded hosted platform schemas (`EXCLUDED_SCHEMAS`) once and pass that
+   exact list to both the preflight query and `pg_dump` (`storage` is excluded
+   by both). Keep `public`, `auth`, `private`, `openlup_admin` (if present),
+   `supabase_migrations`, and `extensions` (when `pg_trgm` lives there), and
+   never omit `pg_trgm` on the target. A dump taken with any other options or
+   schema selection is outside this recipe. (Omit hosted platform event
+   triggers — along with their `COMMENT`, `SECURITY LABEL`, and `ACL` entries —
+   when filtering the `pg_restore` TOC in step 4.)
+
+```sh
+EXCLUDED_SCHEMAS="storage realtime _realtime supabase_functions vault pgsodium cron net graphql graphql_public"
+
+# 1. Run restore-preflight.sql (the SQL block below) with the exact same selection.
+#    It must return zero rows; refuse before dumping or restoring if it returns any row.
+psql -X -v ON_ERROR_STOP=1 -v excluded_schemas="$EXCLUDED_SCHEMAS" \
+  -h "$SOURCE_HOST" -U "$SOURCE_SUPERUSER" -d "$SOURCE_DB" \
+  -f restore-preflight.sql
+
+# 2. Take the custom-format archive with the exact same schema selection.
+set --
+for s in $EXCLUDED_SCHEMAS; do
+  set -- "$@" "--exclude-schema=$s"
+done
+pg_dump -Fc "$@" -h "$SOURCE_HOST" -U "$SOURCE_SUPERUSER" -d "$SOURCE_DB" -f source.dump
+```
+
 3. **Preflight managed shape before any restore statement:** Run the query
-   below against the source database before any restore statement. It treats
-   any `pg_trgm` extension schema (such as `extensions`) like any other schema:
-   its owner and every grantee must be in the managed set. It excludes
-   predefined `pg_` roles (`left(r.rolname, 3) <> 'pg_'`) from the unexpected
-   role list and lists every role outside the managed set referenced as an
-   owner (schema, relation, function, type, or default-privilege entry,
-   excluding extension-owned objects), ACL grantee (schema, relation, column,
-   function, type, or default ACL including global default ACLs), row-security
-   policy target, or membership endpoint on a managed-role edge. It also
-   computes every `pg_auth_members` edge (including edges to or from predefined
-   `pg_` roles) that has a managed role at either end and compares it against
-   the exact edge set created by `bootstrap-roles` and the managed chain
+   below (`restore-preflight.sql`) against the source database with
+   `-v excluded_schemas="$EXCLUDED_SCHEMAS"` before any restore statement. It
+   uses the exact same excluded schema selection as the `pg_dump` command above
+   (so `storage` and the other excluded schemas are treated identically by
+   both). It accepts `pg_trgm` only in `public`, or in `extensions` owned by
+   `postgres`, refusing and naming any other schema or owner (or missing
+   `pg_trgm`), and it treats `extensions` like any other included schema for
+   grants (its grantees must be in the managed set). It excludes predefined
+   `pg_` roles (`left(r.rolname, 3) <> 'pg_'`) from the unexpected role list
+   and lists every role outside the managed set referenced as an owner (schema,
+   relation, function, type, or default-privilege entry, excluding
+   extension-owned objects), ACL grantee (schema, relation, column, function,
+   type, or default ACL including global default ACLs), row-security policy
+   target, or membership endpoint on a managed-role edge. It also computes
+   every `pg_auth_members` edge (including edges to or from predefined `pg_`
+   roles) that has a managed role at either end and compares it against the
+   exact edge set created by `bootstrap-roles` and the managed chain
    `(role, member, admin_option, inherit_option, set_option)`, refusing and
    listing any extra or missing edge. If the query returns any row, **refuse**
    to proceed with this recipe: such dumps are outside this recipe and must be
-   reduced (for example by excluding unmanaged schemas or objects) or handled
-   by the operator.
+   reduced or handled by the operator.
 
 <!-- openlup-sql: restore-preflight -->
 ```sql
@@ -546,12 +568,8 @@ expected_memberships(role_name, member_name, admin_option, inherit_option, set_o
 dumped_schemas AS (
   SELECT n.oid, n.nspowner, n.nspacl
   FROM pg_catalog.pg_namespace n
-  WHERE n.nspname NOT IN (
-    'pg_catalog', 'information_schema', 'pg_toast',
-    'storage', 'realtime', '_realtime',
-    'supabase_functions', 'vault', 'pgsodium', 'cron',
-    'net', 'graphql', 'graphql_public'
-  )
+  WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+    AND NOT (n.nspname = ANY(pg_catalog.string_to_array(:'excluded_schemas', ' ')))
     AND left(n.nspname, 8) <> 'pg_temp_'
     AND left(n.nspname, 14) <> 'pg_toast_temp_'
 ),
@@ -692,6 +710,26 @@ missing_memberships AS (
     SELECT role_name, member_name, admin_option, inherit_option, set_option
     FROM actual_memberships
   ) missing
+),
+invalid_pg_trgm AS (
+  SELECT
+    'pg_trgm'::text AS kind,
+    'schema=' || pg_catalog.quote_ident(n.nspname)
+      || ', owner=' || pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(n.nspowner)) AS detail
+  FROM pg_catalog.pg_extension e
+  JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+  WHERE e.extname = 'pg_trgm'
+    AND NOT (
+      n.nspname = 'public'
+      OR (n.nspname = 'extensions' AND pg_catalog.pg_get_userbyid(n.nspowner) = 'postgres')
+    )
+  UNION ALL
+  SELECT 'pg_trgm'::text AS kind, 'missing'::text AS detail
+  WHERE NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_extension e
+    WHERE e.extname = 'pg_trgm'
+  )
 )
 SELECT kind, detail
 FROM (
@@ -700,6 +738,8 @@ FROM (
   SELECT kind, detail FROM extra_memberships
   UNION ALL
   SELECT kind, detail FROM missing_memberships
+  UNION ALL
+  SELECT kind, detail FROM invalid_pg_trgm
 ) findings
 ORDER BY kind, detail;
 ```
@@ -717,18 +757,21 @@ before the target serves traffic:
    pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm';`),
    because `pg_trgm` must end up in the **same schema the source uses** (dumped
    index definitions are schema-qualified); never omit `pg_trgm` on the target.
+   This recipe supports only `public`, or `extensions` owned by `postgres`
+   (`bootstrap-roles` does not create `extensions`); any other schema or owner
+   is refused by the preflight above.
    - **When the source installs `pg_trgm` in `public`:** On a self-run cluster,
      connect as the host bootstrap superuser and apply `host-provided` (which
      installs `pg_trgm` in `public`, provisions the non-superuser `postgres`
      administrator, and transfers database ownership).
-   - **When the source installs `pg_trgm` in a schema other than `public` (such
-     as `extensions`):** Do **not** precreate that schema and do **not**
-     preinstall `pg_trgm` before `pg_restore`. On a self-run cluster, provision
-     the non-superuser `postgres` administrator and database ownership without
+   - **When the source installs `pg_trgm` in `extensions` (owned by
+     `postgres`):** Do **not** precreate `extensions` and do **not** preinstall
+     `pg_trgm` before `pg_restore`. On a self-run cluster, provision the
+     non-superuser `postgres` administrator and database ownership without
      installing `pg_trgm` in `public` (or create a fresh target database as
-     `postgres` with `CREATEDB`). In step 4, the archive's own `CREATE SCHEMA`
-     (with its owner, comment, and ACL) and `CREATE EXTENSION pg_trgm` entries
-     stay in the TOC and `pg_restore` creates them as the non-superuser
+     `postgres` with `CREATEDB`). In step 4, the archive's own `CREATE SCHEMA
+     extensions` (with its comment and ACL) and `CREATE EXTENSION pg_trgm`
+     entries stay in the TOC and `pg_restore` creates them as the non-superuser
      administrator `postgres` (`pg_trgm` is a trusted extension and needs no
      superuser).
 
@@ -767,6 +810,10 @@ CREATE ROLE openlup_channel_purchase_writer NOLOGIN NOINHERIT NOCREATEROLE NOCRE
 restore_with_temp_grants() (
   set -euo pipefail
   pg_trgm_schema="${1:-public}"
+  case "${pg_trgm_schema}" in
+    public|extensions) ;;
+    *) echo "unsupported pg_trgm schema: ${pg_trgm_schema}" >&2; exit 1 ;;
+  esac
 
   revoke_temp_grants() {
     psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c \
@@ -779,14 +826,14 @@ restore_with_temp_grants() (
 
   # Filter restore.list only for excluded items: SCHEMA - auth, publications,
   # subscriptions, platform event triggers (together with any COMMENT,
-  # SECURITY LABEL, and ACL entries belonging to those excluded objects),
-  # schemas of extensions the target lacks, and — only when pg_trgm lives in
-  # public and host-provided already created it — the exact public pg_trgm
-  # EXTENSION entry (plus its COMMENT and SECURITY LABEL, matched by exact TOC
-  # identity, never by name prefix). When pg_trgm lives in a schema other than
-  # public, do not filter its schema or EXTENSION entries: pg_restore creates
-  # both as postgres in archive dependency order. Keep supabase_migrations,
-  # owners, and ACLs in archive dependency order.
+  # SECURITY LABEL, and ACL entries belonging to those excluded objects), and —
+  # only when pg_trgm lives in public and host-provided already created it —
+  # the exact public pg_trgm EXTENSION entry (plus its COMMENT and SECURITY
+  # LABEL, matched by exact TOC identity, never by name prefix). When pg_trgm
+  # lives in extensions (owned by postgres), do not filter its SCHEMA or
+  # EXTENSION entries: pg_restore creates both as postgres in archive
+  # dependency order. Keep supabase_migrations, owners, and ACLs in archive
+  # dependency order.
   {
     if [ "${pg_trgm_schema}" = "public" ]; then
       printf "SELECT public.similarity('a', 'a');\n"
@@ -802,8 +849,8 @@ restore_with_temp_grants() (
    `SECURITY LABEL`, matched by exact TOC identity, never by name prefix) and
    preload `SELECT public.similarity('a', 'a');` in the restore session so
    `CREATE FUNCTION` statements setting `pg_trgm.similarity_threshold` succeed
-   without superuser. When `pg_trgm` lives in a non-public schema (such as
-   `extensions`), keep the archive's `CREATE SCHEMA` (with its owner, comment,
+   without superuser. When `pg_trgm` lives in `extensions` (owned by
+   `postgres`), keep the archive's `CREATE SCHEMA extensions` (with its comment
    and ACL) and `CREATE EXTENSION pg_trgm` entries in `restore.list`:
    `pg_restore` runs `CREATE EXTENSION` as `postgres` before creating
    functions, which registers `pg_trgm.similarity_threshold` in the restore
