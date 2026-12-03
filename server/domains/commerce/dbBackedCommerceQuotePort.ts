@@ -12,7 +12,7 @@ import { createQuotePromotionCodeAdjustments } from "@openlup/platform/promotion
 import { MINIMUM_PRODUCT_PAYABLE_MINOR } from "./promotionCodePreview.js";
 import { resolveAutomaticQuotePromotions } from "./quoteAutomaticPromotions.js";
 import { catalogEnergyPerUnit, roundCoverage } from "./dbBackedCommerceQuoteHelpers.js";
-import { createLegacyCommerceQuoteCatalogReadPort, type CommerceQuoteCatalogReadPort } from "./commerceQuoteCatalogReadPort.js";
+import { createLegacyCommerceQuoteCatalogReadPort, type CommerceQuoteCatalogItem, type CommerceQuoteCatalogReadPort } from "./commerceQuoteCatalogReadPort.js";
 export { assertSupportedCommerceTaxProfile } from "@openlup/platform/pricing";
 export const { applyPromotionCodesV2 } = createQuotePromotionCodeAdjustments({
   minimumProductPayableMinor: MINIMUM_PRODUCT_PAYABLE_MINOR,
@@ -36,6 +36,8 @@ interface DbBackedCommerceQuotePortBaseDeps {
   commerceSettingsPort?: CommerceSettingsPort;
   taxProfile?: CommerceTaxProfile;
   supportedTaxProfiles?: readonly CommerceTaxProfile[];
+  /** Resolve from catalog data so an order snapshot can be re-quoted by SKU. */
+  resolveLineTaxProfile?: (item: CommerceQuoteCatalogItem) => CommerceTaxProfile;
   /** What this deployment settles in; the two defaults below are read from it. */
   settlementProfile?: SettlementProfile;
   regionCode?: string;
@@ -55,11 +57,9 @@ export function createDbBackedCommerceQuotePort(deps: DbBackedCommerceQuotePortD
     promotionCodeQuotePort,
     commerceSettingsPort,
     settlementProfile = readSettlementProfile(process.env),
-    // The seam was already here; only the value behind it stopped being a constant.
-    // The supported set stays one member: it is plural so a per-jurisdiction
-    // catalogue can arrive without reshaping anything, not because one exists.
     taxProfile = settlementProfile.fiscalProfile,
     supportedTaxProfiles = [settlementProfile.fiscalProfile],
+    resolveLineTaxProfile,
     regionCode = settlementProfile.regionCode,
     currency = settlementProfile.defaultCurrency,
     now = () => new Date().toISOString(),
@@ -73,6 +73,7 @@ export function createDbBackedCommerceQuotePort(deps: DbBackedCommerceQuotePortD
     commercePriceAuthorityPort: deps.commercePriceAuthorityPort,
     pricingResolverPort: deps.pricingResolverPort,
     taxProfile, supportedTaxProfiles, regionCode, currency, now,
+    resolveLineTaxProfile: resolveLineTaxProfile ? (item) => resolveLineTaxProfile(item) : undefined,
     shippingFlatMinor: commerceSettingsPort ? () => commerceSettingsPort.getShippingFlatMinor() : undefined,
     hasPromotionCodePort: !!promotionCodeQuotePort,
     resolveAutomaticQuotePromotions: (input) => resolveAutomaticQuotePromotions({ ...input, promoDataPort }),

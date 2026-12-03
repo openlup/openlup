@@ -38,7 +38,85 @@ describe("order money reconciliation evidence adapter", () => {
     });
     expect(mutations).toEqual([]);
   });
+
+  it.each([
+    // A local invoice request keeps the paid order out of the provider invoice lookup.
+    { path: "status query", status: "paid", invoiceStatus: "issue_requested", providerInvoiceId: null },
+    { path: "provider invoice lookup", status: "cancelled", invoiceStatus: "issued", providerInvoiceId: "provider-invoice-1" },
+  ])("reconciles storefront delivery split across VAT rates via the $path", async ({
+    status, invoiceStatus, providerInvoiceId,
+  }) => {
+    const tables = mixedVatTables(status, invoiceStatus, providerInvoiceId);
+    const base = { collectSnapshot: async () => emptyBaseSnapshot() };
+    const snapshot = await withOrderMoneyReconciliationEvidence(base, fakeClient(tables, []) as never, { issueTrigger: "paid" })
+      .collectSnapshot(NOW);
+
+    expect(snapshot.orderMoneyReconciliation?.evidence).toMatchObject([{
+      orderId: "order-1",
+      mismatchCodes: [],
+      invoice: { id: "invoice-1", positionGrossCents: 7_490, positionNetCents: 6_513 },
+    }]);
+  });
 });
+
+function mixedVatTables(status: string, invoiceStatus: string, providerInvoiceId: string | null) {
+  const tables = healthyTables();
+  const total = 7_490;
+  const net = 6_513;
+  Object.assign(tables.commerce_orders[0], {
+    status,
+    source_kind: "storefront",
+    subtotal_cents: 6_000,
+    shipping_cents: 1_500,
+    shipping_discount_cents: 10,
+    total_cents: total,
+    tax_cents: total - net,
+  });
+  const items = [
+    { id: "item-1", allocation_ordinal: 1, effective_net_cents: 2_778, vat_rate_bps: 800 },
+    { id: "item-2", allocation_ordinal: 2, effective_net_cents: 2_439, vat_rate_bps: 2_300 },
+  ].map(item => ({
+    ...item, order_id: "order-1", quantity: 1, total_cents: 3_000, effective_total_cents: 3_000, discount_allocated_cents: 0,
+  }));
+  tables.commerce_order_items = items;
+  const itemPositions = items.map(item => ({
+    positionKind: "item",
+    orderItemId: item.id,
+    allocationOrdinal: item.allocation_ordinal,
+    catalogTotalGrossMinor: item.total_cents,
+    discountAllocatedMinor: item.discount_allocated_cents,
+    ...invoiceLineMoney(item.effective_total_cents, item.effective_net_cents, item.vat_rate_bps),
+  }));
+  const delivery = { positionKind: "delivery", orderItemId: null };
+  Object.assign(tables.accounting_invoices[0], {
+    status: invoiceStatus,
+    provider_invoice_id: providerInvoiceId,
+    total_gross_cents: total,
+    total_net_cents: net,
+    lines_snapshot: [
+      ...itemPositions,
+      { ...delivery, ...invoiceLineMoney(745, 690, 800), shippingGrossMinor: 755, shippingDiscountMinor: 10 },
+      { ...delivery, ...invoiceLineMoney(745, 606, 2_300), shippingGrossMinor: 745, shippingDiscountMinor: 0 },
+    ],
+  });
+  tables.commerce_payment_intents[0].amount_cents = total;
+  tables.commerce_payment_attempts[0].amount_cents = total;
+  tables.inbound_provider_events[0].amount_cents = total;
+  tables.payment_provider_settlement_items[0].gross_cents = total;
+  return tables;
+}
+
+function invoiceLineMoney(gross: number, net: number, vatRateBps: number) {
+  return {
+    quantity: 1,
+    unitGrossMinor: gross,
+    totalGrossMinor: gross,
+    unitNetMinor: net,
+    totalNetMinor: net,
+    vatRate: String(vatRateBps / 100),
+    vatRateBps,
+  };
+}
 
 function healthyTables(): Record<string, Array<Record<string, unknown>>> {
   return {
@@ -166,8 +244,12 @@ function fakeClient(
 function query(source: Array<Record<string, unknown>>, table: string, mutations: string[]) {
   let rows = [...source];
   let range: [number, number] | null = null;
+  let columns = new Set<string>();
   const builder = {
-    select: () => builder,
+    select: (selection: string) => {
+      columns = new Set(selection.split(",").map(column => column.trim()));
+      return builder;
+    },
     in: (column: string, values: unknown[]) => {
       rows = rows.filter((row) => values.includes(row[column]));
       return builder;
@@ -189,7 +271,10 @@ function query(source: Array<Record<string, unknown>>, table: string, mutations:
     upsert: () => recordMutation("upsert"),
     delete: () => recordMutation("delete"),
     then(resolve: (value: { data: typeof rows; error: null }) => void) {
-      resolve({ data: range ? rows.slice(range[0], range[1] + 1) : rows, error: null });
+      const page = range ? rows.slice(range[0], range[1] + 1) : rows;
+      const data = columns.has("*") ? page : page.map(row =>
+        Object.fromEntries(Object.entries(row).filter(([column]) => columns.has(column))));
+      resolve({ data, error: null });
     },
   };
   function recordMutation(operation: string) {

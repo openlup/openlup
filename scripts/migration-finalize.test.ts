@@ -42,6 +42,17 @@ describe("migration slots", () => {
     expect(migrationIdentity(main)).toMatchObject({ qualifier: "qa", version: "20270101010000" });
     expect(() => planMigrationSlots([create, managed + "20270101000000_insert.sql"], [main])).toThrow("ambiguous draft version");
   });
+
+  it.each([
+    [[], "00000000000000", "20261101000000"],
+    [[portable + "00000000000000_platform_baseline.sql", managed + "q2_00000000000000_baseline.sql"], "00000000000000", "20261101000000"],
+    [[portable + "q2_20261125310000_main.sql"], "20261125310000", "20261126000000"],
+    [[managed + "qa_20261125310000_main.sql"], "20261125310000", "20261126000000"],
+    [[managed + "qb_20261125310000_main.sql", managed + "99999999999999_notes.txt"], "20261125310000", "20261126000000"],
+  ])("uses inherited ordering tokens from %j", (paths, floor, targetVersion) => {
+    const plan = planMigrationSlots([portable + "20261101000000_probe.sql"], paths);
+    expect(plan).toMatchObject({ floor, moves: [{ targetVersion }] });
+  });
 });
 
 import { execFileSync } from "node:child_process";

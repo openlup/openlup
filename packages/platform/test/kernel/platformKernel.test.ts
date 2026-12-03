@@ -97,8 +97,12 @@ describe("platform bundle kernel", () => {
   it("checks the blob capability PLATFORM_BLOB selects instead of the bundle's own", () => {
     const base = READY["node-postgres"]!;
     expect(getBundleDescriptor("node-postgres").readReadiness({ ...base, PLATFORM_BLOB: "s3" })).toEqual({
-      ok: false, error: "OPENLUP_E_ENV_MISSING: BLOB_S3_BUCKET (blob: s3), BLOB_S3_BASE_URL (blob: s3)",
+      ok: false, error: "OPENLUP_E_ENV_MISSING: BLOB_S3_BUCKET (blob: s3)",
     });
+    expect(getBundleDescriptor("node-postgres").readReadiness({
+      ...base, BLOB_FS_ROOT: "", BLOB_FS_BASE_URL: "", PLATFORM_BLOB: "s3",
+      BLOB_S3_BUCKET: "objects",
+    })).toEqual({ ok: true });
     expect(getBundleDescriptor("node-postgres").readReadiness({
       ...base, BLOB_FS_ROOT: "", BLOB_FS_BASE_URL: "", PLATFORM_BLOB: "s3",
       BLOB_S3_BUCKET: "objects", BLOB_S3_BASE_URL: "https://objects.example.test",

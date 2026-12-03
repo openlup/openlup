@@ -5,6 +5,7 @@ import { createS3ClientFromEnv } from "../src/blob/s3Client.js";
 
 const paths = [
   { module: "blob/s3Client", capability: "the S3 blob capability", peer: "@aws-sdk/client-s3" },
+  { module: "blob/s3Presigner", capability: "the S3 blob capability", peer: "@aws-sdk/s3-request-presigner" },
   { module: "data/postgresGateway", capability: "the Postgres data gateway", peer: "pg" },
   { module: "migrations/postgresRunner", capability: "the Postgres migration runner", peer: "pg" },
   { module: "scheduler/advisoryLock", capability: "the Postgres scheduler advisory lock", peer: "pg" },
@@ -15,6 +16,25 @@ async function run(module: string, failure: Error, expected?: string): Promise<v
     const operation = createS3ClientFromEnv({}, () => { throw failure; }).putObject({ Bucket: "synthetic", Key: "probe", Body: Buffer.from("probe") });
     if (expected) await expect(operation).rejects.toMatchObject({ message: expected, cause: failure });
     else await expect(operation).rejects.toBe(failure);
+    return;
+  }
+  if (module === "blob/s3Presigner") {
+    const stubSdk = () => ({
+      S3Client: class { async send() { return { Contents: [] }; } },
+      PutObjectCommand: class {},
+      HeadObjectCommand: class {},
+      DeleteObjectCommand: class {},
+      ListObjectsV2Command: class {},
+      GetObjectCommand: class {},
+    });
+    const client = createS3ClientFromEnv({}, stubSdk, () => { throw failure; });
+    for (const operation of [
+      client.presignGetObject!({ Bucket: "synthetic", Key: "probe" }, { expiresInSeconds: 900 }),
+      client.presignPutObject!({ Bucket: "synthetic", Key: "probe", ContentType: "text/plain" }, { expiresInSeconds: 900 }),
+    ]) {
+      if (expected) await expect(operation).rejects.toMatchObject({ message: expected, cause: failure });
+      else await expect(operation).rejects.toBe(failure);
+    }
     return;
   }
   // Vitest wraps errors thrown by mock factories. Native resolution hooks inject

@@ -142,6 +142,7 @@ jobs:
       contents: read
     outputs:
       run_pgtap: ${{ steps.scope.outputs.run_pgtap }}
+      run_managed_services: ${{ steps.scope.outputs.run_managed_services }}
       run_reference_build: ${{ steps.scope.outputs.run_reference_build }}
       run_package_gates: ${{ steps.scope.outputs.run_package_gates }}
       run_install_browser: ${{ steps.scope.outputs.run_install_browser }}
@@ -595,18 +596,18 @@ jobs:
         env:
           NEUTRALITY_BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: node scripts/public-ci-neutrality.mjs --base-commit "$NEUTRALITY_BASE_COMMIT"
-      # Each committed starter snapshot is regenerated from its fetched tag by that tag's own extractor
-      # (its retained manifest and lock, otherwise a registry lock used once and discarded) and compared
-      # byte for byte, with a one-byte-edit control. It runs when the event changes a carrier or the
-      # carrier tooling, and whenever the event base cannot be compared.
+      # Carrier, owner or workflow changes verify every snapshot. Source-only changes
+      # verify the prepared snapshot while its release tag and released pair are absent.
       - name: Regenerate committed starter snapshots from their tags
         env:
           CARRIER_BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
-          if git diff --quiet "$CARRIER_BASE_COMMIT" HEAD -- examples/neutral-store/release-inputs scripts/packages/starter-carrier.ts scripts/packages/starter-snapshot.ts .github/workflows/published-tree-ci.yml; then
-            echo "No starter carrier input changed since $CARRIER_BASE_COMMIT."
-          else
+          if ! git diff --quiet "$CARRIER_BASE_COMMIT" HEAD -- examples/neutral-store/release-inputs scripts/packages/starter-carrier.ts scripts/packages/starter-snapshot.ts .github/workflows/published-tree-ci.yml; then
             node --experimental-strip-types scripts/packages/starter-carrier.ts verify-committed
+          elif ! git diff --quiet "$CARRIER_BASE_COMMIT" HEAD -- examples/neutral-store scripts/packages/pack-manifest-input.ts scripts/packages/package-manifest-policy.ts config/openlup-packages.json package.json ':(glob)packages/*/package.json' ':(glob)**/.gitattributes'; then
+            node --experimental-strip-types scripts/packages/starter-carrier.ts verify-committed --if-prepared --base "$CARRIER_BASE_COMMIT"
+          else
+            echo "No starter carrier input changed since $CARRIER_BASE_COMMIT."
           fi
 
   gitleaks:
@@ -721,6 +722,73 @@ jobs:
         env:
           OPENLUP_PGTAP_DEB_CACHE: ${{ github.workspace }}/.context/scratch/cache/pgtap-debs
         run: node scripts/public-ci-pgtap.mjs
+
+  managed-services:
+    name: managed-services
+    needs: [reuse-gate, scope-gate]
+    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.scope-gate.outputs.run_managed_services != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.21.0
+          package-manager-cache: false
+      - name: Assert Node and npm contract
+        run: |
+          test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
+          test "$(npm --version)" = "11.19.0"
+          test "$(node -p 'require("./package.json").engines.node')" = "24.x"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+      - name: Authenticate GitHub Container Registry pulls
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_ACTOR: ${{ github.actor }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
+      - name: Managed SQL replay without superuser on stock PostgreSQL with Auth and PostgREST
+        run: node scripts/public-ci-managed-services.mjs
+
+  blob-s3:
+    name: blob-s3
+    needs: [reuse-gate, scope-gate]
+    if: ${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.scope-gate.outputs.run_package_gates != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.21.0
+          cache: npm
+      - name: Assert Node and npm contract
+        run: |
+          test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
+          test "$(npm --version)" = "11.19.0"
+          test "$(node -p 'require("./package.json").engines.node')" = "24.x"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+      - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
+      - name: Authenticate GitHub Container Registry pulls
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_ACTOR: ${{ github.actor }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
+      - name: S3 blob conformance against pinned Versity
+        env:
+          BLOB_S3_REQUIRE_DOCKER: "1"
+        run: npm run test:hosted -- server/adapters/s3/objectStorageConformance.test.ts
 
   native-review:
     name: native-review

@@ -169,8 +169,8 @@ of the proof file, each with its control run. It writes one verdict per run to
 `.context/storefront-verdicts/`. The command reads only the verdicts named in
 its own run manifest. It prints the build, install, migrate, seed and run times
 in milliseconds, the proof and sell-status summaries, and one line per finding.
-It exits 0 only when every verdict is as expected. `not_run` counts as missing
-evidence. On the pristine starter:
+It exits 0 only when every verdict is as expected. `not_run` is missing evidence,
+never a pass. On the pristine starter:
 
 | Scenario | Result |
 | --- | --- |

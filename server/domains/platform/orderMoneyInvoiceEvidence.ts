@@ -46,7 +46,7 @@ export function reconcileOrderInvoice(input: {
     ? input.invoices.find((row) => row.id === history.current?.invoiceId) ?? null
     : null;
   const current = resolvedCurrent ?? fallbackLocalInvoice(input.invoices, roots);
-  const positionTotals = current ? sumCanonicalInvoicePositions(current.lines_snapshot) : null;
+  const positionTotals = current ? sumCanonicalInvoicePositions(current.lines_snapshot, input.order.source_kind) : null;
   if (current) compareCurrentInvoice(input.order, input.orderItems, current, positionTotals, input.mismatches);
 
   return {

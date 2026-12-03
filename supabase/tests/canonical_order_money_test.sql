@@ -7,7 +7,7 @@ INSERT INTO public.commerce_settings (key, value_text, value_minor) VALUES
   ('min_product_payable_minor', NULL, 1)
 ON CONFLICT (key) DO UPDATE SET value_text = EXCLUDED.value_text, value_minor = EXCLUDED.value_minor;
 
-SELECT plan(79);
+SELECT plan(120);
 INSERT INTO public.variant_formats (code,display_name) VALUES ('can','Synthetic can') ON CONFLICT (code) DO NOTHING;
 INSERT INTO public.variant_unit_forms (code,display_name) VALUES ('can','Synthetic can') ON CONFLICT (code) DO NOTHING;
 WITH fixture_provider AS (
@@ -1228,6 +1228,350 @@ SELECT is(
   ARRAY[0, 2300],
   'mixed per-line VAT remains valid when there is no delivery position requiring one shipping VAT rate'
 );
+
+-- Characterize channel delivery independently of the storefront invoice above.
+INSERT INTO public.sales_channel_connections (
+  id, slug, connector_provider_kind, connector_shape, display_name, status,
+  application_ref, environment_ref, seller_external_ref
+) VALUES (
+  'ca000000-0000-4000-8000-000000000050', 'canonical-marketplace',
+  'synthetic_source', 'direct', 'Synthetic source', 'disabled',
+  'fixture:app', 'fixture:region', 'fixture:seller'
+);
+INSERT INTO public.sales_channels (id, connection_id, slug, display_name, currency)
+VALUES (
+  'ca000000-0000-4000-8000-000000000051', 'ca000000-0000-4000-8000-000000000050',
+  'canonical-marketplace', 'Synthetic channel', 'XTS'
+);
+INSERT INTO public.commerce_orders (
+  id, order_number, status, currency, subtotal_cents, discount_cents,
+  shipping_cents, shipping_discount_cents, tax_cents, total_cents,
+  source_kind, source_channel_id, source_order_ref
+) VALUES (
+  'ca000000-0000-4000-8000-000000000052', 'CANON-CHANNEL-VAT', 'paid', 'XTS',
+  223, 0, 1491, 1, 23, 1713, 'marketplace',
+  'ca000000-0000-4000-8000-000000000051', 'fixture:order'
+);
+INSERT INTO public.commerce_order_items (
+  order_id, quantity, unit_price_cents, total_cents, discount_allocated_cents,
+  effective_total_cents, effective_net_cents, vat_rate_bps, allocation_ordinal, product_snapshot
+)
+SELECT 'ca000000-0000-4000-8000-000000000052', quantity, unit_price_cents, total_cents,
+  discount_allocated_cents, effective_total_cents, effective_net_cents,
+  vat_rate_bps, allocation_ordinal, product_snapshot
+FROM public.commerce_order_items WHERE order_id = 'ca000000-0000-4000-8000-000000000040';
+
+INSERT INTO public.commerce_payments (
+  id, order_id, provider, provider_payment_id, status, amount_cents, currency
+) VALUES (
+  'ca000000-0000-4000-8000-000000000053', 'ca000000-0000-4000-8000-000000000052',
+  'synthetic_payment', 'pi_channel_mixed_vat', 'succeeded', 1713, 'XTS'
+);
+INSERT INTO public.commerce_payment_intents (
+  target_kind, order_id, payment_id, status, amount_cents, currency, provider_payment_id
+) VALUES (
+  'one_time_order', 'ca000000-0000-4000-8000-000000000052',
+  'ca000000-0000-4000-8000-000000000053', 'succeeded', 1713, 'XTS', 'pi_channel_mixed_vat'
+);
+
+SELECT is(
+  public.accounting_build_canonical_invoice_lines('ca000000-0000-4000-8000-000000000052')->2,
+  '{
+    "positionKind":"delivery","orderItemId":null,"name":"Dostawa","quantity":1,
+    "unitGrossMinor":1490,"totalGrossMinor":1490,"unitNetMinor":1490,"totalNetMinor":1490,
+    "vatRate":"0","vatRateBps":0,"shippingGrossMinor":1491,"shippingDiscountMinor":1
+  }'::jsonb,
+  'marketplace builder keeps its original single delivery position');
+SELECT throws_ok(
+  $$INSERT INTO public.accounting_invoices (
+    order_id, order_ref, invoice_ref, status, currency, buyer_snapshot, order_snapshot,
+    tax_snapshot, lines_snapshot, total_net_cents, total_gross_cents, provider_kind
+  ) VALUES (
+    'ca000000-0000-4000-8000-000000000052', 'CANON-CHANNEL-VAT', 'CANON-CHANNEL-VAT:issue',
+    'issue_requested', 'XTS', '{}', '{}', '{}', '[]', 1690, 1713, 'fakturownia_test'
+  )$$,
+  '22023', 'accounting_invoice_canonical_vat_rates_mixed',
+  'marketplace invoice still refuses mixed VAT with paid delivery');
+
+-- The same delivery vectors are pinned against deriveOrderMoney in the TS reader suite.
+WITH vectors(label, effective, catalog, charged, expected) AS (
+  VALUES
+    ('zero delivery, 23% line zero', ARRAY[3000,0], ARRAY[3000,0], 0, '{}'),
+    ('one minor unit, 23% line zero', ARRAY[3000,0], ARRAY[3000,0], 1, '{{800,1,1}}'),
+    ('paid delivery, 23% line zero', ARRAY[3000,0], ARRAY[3000,0], 1490, '{{800,1490,1380}}'),
+    ('zero delivery, 23% line one', ARRAY[3000,1], ARRAY[3000,1], 0, '{}'),
+    ('one minor unit, 23% line one', ARRAY[3000,1], ARRAY[3000,1], 1, '{{800,1,1}}'),
+    ('paid delivery, 23% line one', ARRAY[3000,1], ARRAY[3000,1], 1490, '{{800,1490,1380}}'),
+    ('zero delivery, 23% line 2999', ARRAY[3000,2999], ARRAY[3000,2999], 0, '{}'),
+    ('one minor unit, 23% line 2999', ARRAY[3000,2999], ARRAY[3000,2999], 1, '{{800,1,1}}'),
+    ('paid delivery, 23% line 2999', ARRAY[3000,2999], ARRAY[3000,2999], 1490, '{{800,745,690},{2300,745,606}}'),
+    ('equal weights, lower VAT wins', ARRAY[3000,3000], ARRAY[3000,3000], 1, '{{800,1,1}}'),
+    ('zero effective gross uses catalog', ARRAY[0,0], ARRAY[3000,2999], 1490, '{{800,745,690},{2300,745,606}}'),
+    ('zero effective and catalog gross', ARRAY[0,0], ARRAY[0,0], 1490, '{}')
+)
+SELECT is(
+  ARRAY(SELECT ARRAY[rate, gross, net]
+    FROM public.commerce_split_vat_delivery(ARRAY[800,2300], effective, catalog, charged)
+    ORDER BY rate),
+  expected::integer[], label
+) FROM vectors;
+SELECT is(
+  ARRAY(SELECT ARRAY[rate, gross, net]
+    FROM public.commerce_split_vat_delivery(ARRAY[2300,2300], ARRAY[0,0], ARRAY[0,0], 1490)),
+  '{{2300,1490,1211}}'::integer[], 'the only rate gets all delivery even without any weight');
+
+SELECT ok(
+  NOT has_function_privilege(role_name, 'public.commerce_split_vat_delivery(integer[],integer[],integer[],integer)', 'EXECUTE'),
+  role_name || ' cannot execute the mixed VAT allocation helper'
+) FROM (VALUES ('anon'), ('authenticated')) AS roles(role_name);
+SELECT is(
+  (SELECT count(*)::integer FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public' AND p.proname IN (
+      'commerce_create_order_draft_with_outbox', 'subscription_create_cycle_order_with_outbox',
+      'accounting_build_canonical_invoice_lines', 'accounting_invoice_canonical_money_before_write'
+    ) AND p.prosecdef AND p.proconfig = ARRAY['search_path=public, pg_catalog, pg_temp']),
+  4, 'each replacement has an explicit SECURITY DEFINER search path ending in pg_temp');
+SELECT ok(NOT prosecdef AND provolatile = 'i' AND NOT EXISTS (
+    SELECT 1 FROM aclexplode(proacl) acl WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'
+  ), 'the helper is immutable, invoker-security and has no PUBLIC execute')
+FROM pg_proc WHERE oid = 'public.commerce_split_vat_delivery(integer[],integer[],integer[],integer)'::regprocedure;
+
+CREATE FUNCTION pg_temp.mixed_vat_money(amount integer) RETURNS jsonb
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT jsonb_build_object('amountMinor', amount, 'currency', 'XTS');
+$$;
+
+CREATE TEMP TABLE _mixed_vat_inputs AS
+WITH mixed_lines AS (
+  SELECT jsonb_agg(jsonb_build_object(
+    'sku', sku, 'productSlug', 'canonical-renewal', 'quantity', 1,
+    'unitPriceGross', pg_temp.mixed_vat_money(3000), 'lineSubtotalGross', pg_temp.mixed_vat_money(3000),
+    'tax', jsonb_build_object('vatRateBps', rate,
+      'netAmount', pg_temp.mixed_vat_money(net), 'vatAmount', pg_temp.mixed_vat_money(3000-net),
+      'grossAmount', pg_temp.mixed_vat_money(3000))
+  ) ORDER BY rate) AS lines
+  FROM (VALUES ('CANON-RENEWAL-A', 800, 2778), ('CANON-RENEWAL-B', 2300, 2439)) AS items(sku, rate, net)
+), cycle AS (
+  SELECT jsonb_build_object(
+    'contractVersion', 'commerce.v0', 'source', 'subscription.own_engine.v0',
+    'status', 'pending_payment', 'paymentStatus', 'pending', 'currency', 'XTS', 'taxIncluded', true,
+    'lines', lines, 'totals', jsonb_build_object(
+      'subtotalGross', pg_temp.mixed_vat_money(6000), 'discountTotalGross', pg_temp.mixed_vat_money(0),
+      'totalGross', pg_temp.mixed_vat_money(6000), 'netTotal', pg_temp.mixed_vat_money(5217),
+      'taxTotal', pg_temp.mixed_vat_money(783)
+    )
+  ) AS snapshot FROM mixed_lines
+), draft AS (
+  SELECT snapshot AS cycle_snapshot, snapshot || '{
+    "source":"commerce.order_draft.bff.v0","status":"draft","paymentStatus":"not_started"
+  }'::jsonb AS draft_snapshot FROM cycle
+)
+SELECT cycle_snapshot, draft_snapshot,
+  jsonb_set(draft_snapshot, '{totals}', (draft_snapshot->'totals') || jsonb_build_object(
+    'shippingGross', pg_temp.mixed_vat_money(1490), 'totalGross', pg_temp.mixed_vat_money(7490),
+    'netTotal', pg_temp.mixed_vat_money(6513), 'taxTotal', pg_temp.mixed_vat_money(977)
+  )) AS paid_snapshot
+FROM draft;
+
+CREATE TEMP TABLE _mixed_vat_drafts AS
+SELECT input.kind, input.snapshot, public.commerce_create_order_draft_with_outbox(
+  'canonical-mixed-draft-' || input.kind,
+  jsonb_build_object('contractVersion', 'commerce.v0', 'quote', input.snapshot),
+  input.snapshot
+) AS response
+FROM _mixed_vat_inputs
+CROSS JOIN LATERAL (VALUES
+  ('no-shipping', draft_snapshot),
+  ('paid-shipping', paid_snapshot),
+  ('discounted-shipping', jsonb_set(paid_snapshot, '{totals}', (paid_snapshot->'totals') || jsonb_build_object(
+    'shippingGross', pg_temp.mixed_vat_money(1500), 'shippingDiscountGross', pg_temp.mixed_vat_money(10)
+  )))
+) AS input(kind, snapshot);
+
+SELECT is(
+  ARRAY[orders.subtotal_cents, orders.discount_cents, orders.shipping_cents, orders.shipping_discount_cents,
+    orders.tax_cents, orders.total_cents],
+  CASE kind WHEN 'no-shipping' THEN ARRAY[6000,0,0,0,783,6000]
+    WHEN 'paid-shipping' THEN ARRAY[6000,0,1490,0,977,7490]
+    ELSE ARRAY[6000,0,1500,10,977,7490] END,
+  'mixed draft persists canonical money for ' || kind
+)
+FROM _mixed_vat_drafts
+JOIN public.commerce_orders orders ON response#>>'{orderDraft,orderId}' = 'order_' || orders.id;
+SELECT is(
+  (SELECT array_agg(ARRAY[vat_rate_bps, effective_net_cents] ORDER BY allocation_ordinal)
+    FROM public.commerce_order_items item WHERE item.order_id = orders.id),
+  ARRAY[[800,2778],[2300,2439]], 'mixed draft persists each line net at its VAT rate for ' || kind
+)
+FROM _mixed_vat_drafts
+JOIN public.commerce_orders orders ON response#>>'{orderDraft,orderId}' = 'order_' || orders.id;
+SELECT is(
+  public.commerce_create_order_draft_with_outbox(
+    'canonical-mixed-draft-' || kind, jsonb_build_object('contractVersion', 'commerce.v0', 'quote', snapshot), snapshot
+  ), jsonb_set(response, '{orderDraft,replayed}', 'true'),
+  'mixed draft replays its saved response'
+) FROM _mixed_vat_drafts WHERE kind = 'discounted-shipping';
+
+CREATE FUNCTION pg_temp.mixed_vat_cycle(key text, snapshot jsonb) RETURNS jsonb
+LANGUAGE sql AS $$
+  SELECT public.subscription_create_cycle_order_with_outbox(
+    key, 'ca000000-0000-4000-8000-000000000004',
+    3, '2000-10-01T10:00:00+00:00',
+    public.subscription_current_template_snapshot('ca000000-0000-4000-8000-000000000004'),
+    jsonb_build_object('contractVersion', 'commerce.v0', 'source', 'subscription.own_engine.v0',
+      'subscriptionId', 'ca000000-0000-4000-8000-000000000004', 'cycleNumber', 3,
+      'scheduledAt', '2000-10-01T10:00:00+00:00', 'totals', snapshot->'totals'),
+    snapshot
+  );
+$$;
+
+CREATE TEMP TABLE _mixed_vat_counts AS
+SELECT ARRAY[
+  (SELECT count(*) FROM public.commerce_orders),
+  (SELECT count(*) FROM public.commerce_order_items),
+  (SELECT count(*) FROM public.commerce_idempotency_keys),
+  (SELECT count(*) FROM public.subscription_cycles),
+  (SELECT count(*) FROM public.commerce_payments),
+  (SELECT count(*) FROM public.outbox_events)
+] AS counts;
+SELECT throws_ok(
+  $$SELECT public.commerce_create_order_draft_with_outbox(
+    'canonical-mixed-refused-net', '{"contractVersion":"commerce.v0"}',
+    jsonb_set(jsonb_set(paid_snapshot, '{totals,netTotal,amountMinor}', '6514'), '{totals,taxTotal,amountMinor}', '976')
+  ) FROM _mixed_vat_inputs$$,
+  '22023', 'commerce_order_draft_tax_totals_mismatch', 'mixed draft refuses wrong netTotal even when gross closes');
+SELECT throws_ok(
+  $$SELECT public.commerce_create_order_draft_with_outbox(
+    'canonical-mixed-refused-discount', '{"contractVersion":"commerce.v0"}',
+    jsonb_set(draft_snapshot, '{totals}', (draft_snapshot->'totals') || jsonb_build_object(
+      'discountTotalGross', pg_temp.mixed_vat_money(1), 'totalGross', pg_temp.mixed_vat_money(5999),
+      'taxTotal', pg_temp.mixed_vat_money(782)))
+  ) FROM _mixed_vat_inputs$$,
+  '22023', 'commerce_order_draft_mixed_vat_rates', 'mixed draft refuses an order discount');
+SELECT throws_ok(
+  $$SELECT public.commerce_create_order_draft_with_outbox(
+    'canonical-mixed-refused-no-weights', '{"contractVersion":"commerce.v0"}',
+    paid_snapshot || jsonb_build_object(
+      'lines', (SELECT jsonb_agg(line || jsonb_build_object(
+        'unitPriceGross', pg_temp.mixed_vat_money(0), 'lineSubtotalGross', pg_temp.mixed_vat_money(0),
+        'tax', (line->'tax') || jsonb_build_object('grossAmount', pg_temp.mixed_vat_money(0),
+          'vatAmount', pg_temp.mixed_vat_money(0), 'netAmount', pg_temp.mixed_vat_money(0))))
+        FROM jsonb_array_elements(paid_snapshot->'lines') line),
+      'totals', (paid_snapshot->'totals') || jsonb_build_object(
+        'subtotalGross', pg_temp.mixed_vat_money(0), 'totalGross', pg_temp.mixed_vat_money(1490),
+        'netTotal', pg_temp.mixed_vat_money(1490), 'taxTotal', pg_temp.mixed_vat_money(0))
+    )
+  ) FROM _mixed_vat_inputs$$,
+  '22023', 'commerce_order_draft_mixed_vat_rates', 'mixed draft refuses paid delivery without any allocation weight');
+
+SELECT throws_ok(
+  format('SELECT pg_temp.mixed_vat_cycle(%L, %L)', 'canonical-mixed-refused-' || node,
+    jsonb_set(cycle_snapshot, ARRAY['totals', node], pg_temp.mixed_vat_money(0))),
+  '22023', 'subscription_cycle_order_mixed_vat_rates', 'mixed renewal refuses even a zero ' || node || ' node'
+)
+FROM _mixed_vat_inputs CROSS JOIN unnest(ARRAY['shippingGross', 'shippingDiscountGross', 'deliveryTotal']) node;
+SELECT throws_ok(
+  $$SELECT pg_temp.mixed_vat_cycle('canonical-mixed-refused-cycle-discount',
+    jsonb_set(cycle_snapshot, '{totals}', (cycle_snapshot->'totals') || jsonb_build_object(
+      'discountTotalGross', pg_temp.mixed_vat_money(1), 'totalGross', pg_temp.mixed_vat_money(5999),
+      'taxTotal', pg_temp.mixed_vat_money(782)))
+  ) FROM _mixed_vat_inputs$$,
+  '22023', 'subscription_cycle_order_mixed_vat_rates', 'mixed renewal refuses an order discount');
+SELECT throws_ok(
+  $$SELECT pg_temp.mixed_vat_cycle('canonical-mixed-refused-cycle-net',
+    jsonb_set(jsonb_set(cycle_snapshot, '{totals,netTotal,amountMinor}', '5218'), '{totals,taxTotal,amountMinor}', '782')
+  ) FROM _mixed_vat_inputs$$,
+  '22023', 'subscription_cycle_order_tax_totals_mismatch', 'mixed renewal refuses wrong netTotal even when gross closes');
+SELECT is(
+  ARRAY[
+    (SELECT count(*) FROM public.commerce_orders),
+    (SELECT count(*) FROM public.commerce_order_items),
+    (SELECT count(*) FROM public.commerce_idempotency_keys),
+    (SELECT count(*) FROM public.subscription_cycles),
+    (SELECT count(*) FROM public.commerce_payments),
+    (SELECT count(*) FROM public.outbox_events)
+  ], counts, 'mixed refusals leave order, item, idempotency, cycle, payment and outbox counts unchanged'
+) FROM _mixed_vat_counts;
+
+CREATE TEMP TABLE _mixed_vat_cycle AS
+SELECT cycle_snapshot, pg_temp.mixed_vat_cycle('canonical-mixed-accepted-cycle', cycle_snapshot) AS response
+FROM _mixed_vat_inputs;
+SELECT is(
+  (SELECT array_agg(ARRAY[vat_rate_bps, effective_net_cents] ORDER BY allocation_ordinal)
+    FROM public.commerce_order_items item WHERE item.order_id = orders.id),
+  ARRAY[[800,2778],[2300,2439]], 'mixed renewal persists each line net at its VAT rate'
+)
+FROM _mixed_vat_cycle
+JOIN public.commerce_orders orders ON response#>>'{subscriptionCycleOrder,orderId}' = 'order_' || orders.id;
+SELECT ok(
+  orders.source_kind = 'storefront' AND orders.total_cents = 6000 AND orders.tax_cents = 783
+    AND orders.shipping_cents = 0 AND orders.shipping_discount_cents = 0
+    AND orders.metadata->'orderSnapshot' = cycle_snapshot,
+  'mixed renewal preserves the storefront order header and the supplied shipping-free snapshot'
+)
+FROM _mixed_vat_cycle
+JOIN public.commerce_orders orders ON response#>>'{subscriptionCycleOrder,orderId}' = 'order_' || orders.id;
+SELECT is(
+  pg_temp.mixed_vat_cycle('canonical-mixed-accepted-cycle', cycle_snapshot),
+  jsonb_set(response, '{subscriptionCycleOrder,replayed}', 'true'), 'mixed renewal replays its saved response'
+) FROM _mixed_vat_cycle;
+
+CREATE TEMP TABLE _mixed_vat_invoice_order AS
+SELECT orders.id AS order_id
+FROM _mixed_vat_drafts
+JOIN public.commerce_orders orders ON response#>>'{orderDraft,orderId}' = 'order_' || orders.id
+WHERE kind = 'discounted-shipping';
+UPDATE public.commerce_orders SET status = 'paid'
+WHERE id = (SELECT order_id FROM _mixed_vat_invoice_order);
+INSERT INTO public.commerce_payments (
+  id, order_id, provider, provider_payment_id, status, amount_cents, currency
+)
+SELECT 'ca000000-0000-4000-8000-000000000061', order_id, 'synthetic_payment', 'pi_storefront_mixed_vat', 'succeeded', 7490, 'XTS'
+FROM _mixed_vat_invoice_order;
+INSERT INTO public.commerce_payment_intents (
+  target_kind, order_id, payment_id, status, amount_cents, currency, provider_payment_id
+)
+SELECT 'one_time_order', order_id, 'ca000000-0000-4000-8000-000000000061', 'succeeded', 7490, 'XTS',
+  'pi_storefront_mixed_vat'
+FROM _mixed_vat_invoice_order;
+SELECT throws_ok(
+  $$INSERT INTO public.accounting_invoices (
+    order_id, order_ref, invoice_ref, status, currency, buyer_snapshot, order_snapshot,
+    tax_snapshot, lines_snapshot, total_net_cents, total_gross_cents, provider_kind
+  ) SELECT order_id, 'CANON-STOREFRONT-VAT', 'CANON-STOREFRONT-VAT:bad', 'issue_requested', 'XTS',
+    '{}', '{}', '{}', '[]', 6514, 7490, 'fakturownia_test' FROM _mixed_vat_invoice_order$$,
+  '22023', 'accounting_invoice_header_order_money_mismatch', 'mixed storefront invoice rejects tampered invoice tax');
+INSERT INTO public.accounting_invoices (
+  id, order_id, order_ref, invoice_ref, status, currency, buyer_snapshot, order_snapshot,
+  tax_snapshot, lines_snapshot, total_net_cents, total_gross_cents, provider_kind
+)
+SELECT 'ca000000-0000-4000-8000-000000000062', order_id, 'CANON-STOREFRONT-VAT', 'CANON-STOREFRONT-VAT:issue',
+  'issue_requested', 'XTS', '{}', '{}', '{}', '[]', 6513, 7490, 'fakturownia_test'
+FROM _mixed_vat_invoice_order;
+
+SELECT is(
+  (SELECT array_agg(ARRAY[(position->>'vatRateBps')::integer, (position->>'totalGrossMinor')::integer,
+      (position->>'totalNetMinor')::integer, (position->>'shippingGrossMinor')::integer,
+      (position->>'shippingDiscountMinor')::integer] ORDER BY ordinal)
+   FROM public.accounting_invoices invoice
+   CROSS JOIN LATERAL jsonb_array_elements(invoice.lines_snapshot) WITH ORDINALITY AS p(position, ordinal)
+   WHERE invoice.id = 'ca000000-0000-4000-8000-000000000062' AND position->>'positionKind' = 'delivery'),
+  ARRAY[[800,745,690,755,10],[2300,745,606,745,0]],
+  'mixed storefront invoice orders the delivery shares by VAT and attaches the discount to the first share'
+);
+INSERT INTO public.accounting_invoice_issue_outbox (invoice_id, provider_kind)
+VALUES ('ca000000-0000-4000-8000-000000000062', 'fakturownia_test');
+CREATE TEMP TABLE _mixed_vat_invoice_claim AS
+SELECT public.accounting_invoice_issue_outbox_claim(10, 300, NULL, 'accounting.issue.v2');
+SELECT is(
+  public.accounting_invoice_issue_payment_preflight(
+    invoice_id, 'succeeded', 7490, 'XTS',
+    '{"source":"provider_api","provider":"synthetic_payment","providerPaymentId":"pi_storefront_mixed_vat"}',
+    id, attempt_count
+  )->>'ok',
+  'true', 'the claimed mixed storefront invoice passes provider-bound preflight'
+)
+FROM public.accounting_invoice_issue_outbox WHERE invoice_id = 'ca000000-0000-4000-8000-000000000062';
 
 SELECT * FROM finish();
 ROLLBACK;
