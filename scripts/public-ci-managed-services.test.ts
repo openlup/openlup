@@ -32,7 +32,8 @@ import {
   readManagedMigrationChain,
   redactSensitiveText,
   BASE_SELECTED_SCHEMAS, DEFAULT_GUARDED_WRITER_ROLE, assertMatchingDataDigests, assertMatchingDatabaseProperties,
-  buildClosedGlobalsAllowlist, buildClosedSchemaAllowlist, buildCreateDatabaseSql, buildDatabaseAclSyncSql, buildEnvelopeRoleGrantsSql,
+  assertMatchingExtensions, assertTargetExtensionVersionAvailable, buildClosedGlobalsAllowlist, buildClosedSchemaAllowlist,
+  buildCreateDatabaseSql, buildDatabaseAclSyncSql, buildEnvelopeRoleGrantsSql, buildExpectedBypassRoleSet,
   buildManagedRoleSet, buildManagedRolesSql, buildOpenlupAdminAllowlistStatements, buildPreCreateSchemaSql,
   buildRestoreEnvelopeRevokesSql, buildSelectionFlags, buildStreamedRestoreArgs, buildTemporarySchemaCreateGrantSql,
   buildTemporarySchemaCreatePlanSql, captureDataDigests, diffNormalizedStatements, extractAclRoles, extractAclTocLines,
@@ -1612,11 +1613,11 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     ].join(NL));
     expect(runnerSource).not.toMatch(/\bpgIdent\b/u);
     const restoreGuideSection = guideMarkdown.slice(guideMarkdown.indexOf("## Restore a managed dump"), guideMarkdown.indexOf("## Parity checklist"));
-    for (const s of ["The shell commands in this section are **Bash** commands.", "SELECTION=(--schema=public", 'pg_dump --format=custom --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.dump', 'pg_dump --schema-only --create --format=plain --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.schema.sql', 'pg_dump --schema-only --create --format=plain --no-publications --no-subscriptions "${SELECTION[@]}" "$TARGET_ADMIN_URL"', "extra_float_digits = 3", "COMMENT ON DATABASE", "COMMENT ON ROLE", "Before revoking the Step 3 envelope, capture target", "NO FORCE ROW LEVEL SECURITY", "FROM ONLY"]) expect(restoreGuideSection).toContain(s);
+    for (const s of ["The shell commands in this section are **Bash** commands.", "SELECTION=(--schema=public", 'pg_dump --format=custom --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.dump', 'pg_dump --schema-only --create --format=plain --encoding=UTF8 --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.schema.sql', 'pg_dumpall --globals-only --no-role-passwords --encoding=UTF8 -d "$SOURCE_URL" > source.globals.sql', 'pg_dump --schema-only --create --format=plain --encoding=UTF8 --no-publications --no-subscriptions "${SELECTION[@]}" "$TARGET_ADMIN_URL"', 'pg_dumpall --globals-only --no-role-passwords --encoding=UTF8 -d "$TARGET_ADMIN_URL"', "extra_float_digits = 3", "COMMENT ON DATABASE", "COMMENT ON ROLE", "Before revoking the Step 3 envelope, capture target", "NO FORCE ROW LEVEL SECURITY", "FROM ONLY", "### Supported inputs and limits", "pg_shdepend", "row_to_json", "openlup_admin.bypass_role"]) expect(restoreGuideSection).toContain(s);
     expect(restoreGuideSection).not.toContain("SELECTION_FLAGS"); expect(restoreGuideSection).not.toMatch(/(?<!")\$SELECTION\b/u);
   });
 
-  it("handles JSON/FROM ONLY/forced-RLS digests (T2/X1/X4/Y3/Y6), preflight refusals (T4/X2/Y3/Y8/Y10), extension comment TOC (Y2), envelope order (Y7), and guide contracts", () => {
+  it("handles JSON/FROM ONLY/forced-RLS digests (T2/X1/X4/Y3/Y6/Z5), preflight refusals (T4/X2/Y3/Y8/Y10/Z1), encoding/properties/extensions (Z2/Z3/Z4), extension comment TOC (Y2), envelope order (Y7), and guide contracts (Z6)", () => {
     const queries: string[] = [];
     const digests = captureDataDigests((sql: string) => {
       queries.push(sql);
@@ -1625,22 +1626,39 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
         : [JSON.stringify({ qname: 'adopter_app."pipe|widget"', rowCount: "1", contentHash: "abc123" }), JSON.stringify({ qname: "public.adopter_rows", rowCount: "1", contentHash: "def456" })].join(NL);
     }, ["adopter_app", "public"], { ownerRoles: ["adopter_owner", "adopter_pub_create"] });
     expect(queries[0]).toContain("json_agg"); expect(queries[0]).toContain("'owner', r.rolname"); expect(queries[0]).toContain("'forced', c.relforcerowsecurity");
+    expect(queries[0]).not.toContain("bypass_role");
     expect(queries[1]).toContain("SET extra_float_digits = 3;");
     expect(queries[1]).toContain('SET ROLE "adopter_owner"; SELECT json_build_object'); expect(queries[1]).toContain('md5(ROW(x.*)::text) AS h FROM ONLY adopter_app."pipe|widget" AS x) AS rows; RESET ROLE;');
     expect(queries[1]).toContain('SET ROLE "adopter_pub_create"; ALTER TABLE public.adopter_rows NO FORCE ROW LEVEL SECURITY; SELECT json_build_object');
     expect(queries[1]).toContain("FROM ONLY public.adopter_rows AS x) AS rows; ALTER TABLE public.adopter_rows FORCE ROW LEVEL SECURITY; RESET ROLE;");
     expect(digests.get('adopter_app."pipe|widget"')).toEqual({ relkind: "r", populated: true, rowCount: "1", contentHash: "abc123" });
     expect(digests.get("public.adopter_rows")).toEqual({ relkind: "r", populated: true, rowCount: "1", contentHash: "def456" });
-    for (const s of ["delegated_database_grant", "a.grantor <> d.datdba", "unlisted_database_acl_role", "cross_selection_inherit", "preexisting_admin_membership", "unlisted_membership_endpoint"]) expect(runnerSource).toContain(s);
+    for (const s of ["unlisted_shdepend_role", "pg_catalog.pg_shdepend", "row_to_json(t)", "delegated_database_grant", "a.grantor <> d.datdba", "unlisted_database_acl_role", "cross_selection_inherit", "preexisting_admin_membership", "unlisted_membership_endpoint"]) expect(runnerSource).toContain(s);
+    const preflightFn = runnerSource.slice(runnerSource.indexOf("function preflightSourceDatabase"), runnerSource.indexOf("export function captureDataDigests"));
+    expect(preflightFn).not.toContain("c.relowner = r.oid"); expect(preflightFn).not.toContain("p.proowner = r.oid"); expect(preflightFn).not.toContain("n.nspowner = r.oid");
 
     const props = { encoding: "UTF8", datlocprovider: "i", datcollate: "en_US.utf8", datctype: "en_US.utf8", datlocale: "en-US", daticurules: null, datcollversion: "153.120" };
     expect(() => assertMatchingDatabaseProperties(props, { ...props })).not.toThrow();
     expect(() => assertMatchingDatabaseProperties({ ...props, daticurules: "" }, { ...props, daticurules: "" })).not.toThrow();
     expect(() => assertMatchingDatabaseProperties(props, { ...props, daticurules: "" })).toThrow(/daticurules: source=<null> vs target=/u);
     expect(() => assertMatchingDatabaseProperties({ ...props, daticurules: "" }, props)).toThrow(/daticurules: source= vs target=<null>/u);
+    expect(() => assertMatchingDatabaseProperties({ ...props, datlocale: null }, { ...props, datlocale: "" })).toThrow(/datlocale: source=<null> vs target=/u);
+    expect(() => assertMatchingDatabaseProperties({ ...props, datcollversion: null }, { ...props, datcollversion: "" })).toThrow(/datcollversion: source=<null> vs target=/u);
     expect(() => assertMatchingDatabaseProperties(props, { ...props, datcollversion: "153.121" })).toThrow(/datcollversion/u);
     expect(() => assertMatchingDatabaseProperties(props, { ...props, daticurules: "&a < b" })).toThrow(/daticurules/u);
+    expect(buildCreateDatabaseSql("z3", { ...props, datlocale: "", daticurules: "", datcollate: "", datctype: "" }, "postgres")).toBe(`CREATE DATABASE "z3" WITH OWNER "postgres" TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER 'icu' ICU_LOCALE '' ICU_RULES '' LC_COLLATE '' LC_CTYPE '';`);
+    expect(() => assertMatchingExtensions([{ extname: "pg_trgm", extversion: "1.5", schema: "public" }, { extname: "plpgsql", extversion: "1.0", schema: "pg_catalog" }], [{ extname: "pg_trgm", extversion: "1.5", schema: "public" }, { extname: "plpgsql", extversion: "1.0", schema: "pg_catalog" }], "ok")).not.toThrow();
+    expect(() => assertMatchingExtensions([{ extname: "pg_trgm", extversion: "1.5", schema: "public" }], [{ extname: "pg_trgm", extversion: "1.6", schema: "public" }], "ver")).toThrow(/pg_trgm: source=1\.5@public vs target=1\.6@public/u);
+    expect(() => assertMatchingExtensions([{ extname: "pg_trgm", extversion: "1.5", schema: "public" }], [{ extname: "pg_trgm", extversion: "1.5", schema: "extensions" }], "sch")).toThrow(/pg_trgm: source=1\.5@public vs target=1\.5@extensions/u);
+    expect(() => assertTargetExtensionVersionAvailable(["1.5", "1.6"], { extname: "pg_trgm", extversion: "1.5" })).not.toThrow();
+    expect(() => assertTargetExtensionVersionAvailable(["1.6"], { extname: "pg_trgm", extversion: "1.5" })).toThrow(/restore_extension_version_unavailable: target cannot install pg_trgm version 1\.5/u);
+    expect(buildExpectedBypassRoleSet([])).toEqual(["postgres", "service_role"]);
+    expect(buildExpectedBypassRoleSet(["adopter_owner", "postgres"])).toEqual(["adopter_owner", "postgres", "service_role"]);
     expect(() => assertMatchingDataDigests(new Map([["public.mv", { relkind: "m", populated: true, rowCount: "2", contentHash: "h1" }]]), new Map([["public.mv", { relkind: "m", populated: true, rowCount: "2", contentHash: "h2" }]]), "hash-only")).toThrow(/public\.mv \(contentHash\):/u);
+    const expBypass = { relkind: "r", populated: true, rowCount: "2", contentHash: "hb2" };
+    expect(() => assertMatchingDataDigests(new Map(), new Map([["openlup_admin.bypass_role", expBypass]]), "z5-ok", { expectedBypassRoleDigest: expBypass })).not.toThrow();
+    expect(() => assertMatchingDataDigests(new Map(), new Map([["openlup_admin.bypass_role", { ...expBypass, rowCount: "3", contentHash: "hb3" }]]), "z5-extra", { expectedBypassRoleDigest: expBypass })).toThrow(/openlup_admin\.bypass_role/u);
+    expect(() => assertMatchingDataDigests(new Map(), new Map(), "z5-missing", { expectedBypassRoleDigest: expBypass })).toThrow(/data_parity_inventory_mismatch/u);
 
     const toc = ["; hdr", "1; 1 1 SCHEMA - auth supabase_auth_admin", "2; 2 2 SCHEMA - public pg_database_owner", "3; 3 3 EXTENSION - pg_trgm ", "31; 0 0 COMMENT - EXTENSION pg_trgm ", "4; 4 4 TABLE public clients postgres", "5; 0 0 ACL public TABLE clients postgres", "6; 0 0 DEFAULT ACL public DEFAULT PRIVILEGES FOR TABLES postgres"].join(NL);
     expect(extractAclTocLines(toc)).toHaveLength(2);
@@ -1663,6 +1681,7 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     expect(restoreFn.indexOf("filterRestoreToc(")).toBeGreaterThan(0);
     expect(restoreFn.indexOf("filterRestoreToc(")).toBeLessThan(restoreFn.indexOf("buildCreateDatabaseSql("));
     expect(restoreFn.indexOf("filterRestoreToc(")).toBeLessThan(restoreFn.indexOf("applyManagedRolesFromGlobals("));
+    expect(restoreFn.match(/--encoding=UTF8/gu)).toHaveLength(4);
     expect(restoreFn).toContain("sourceGlobals: srcGlobalsOrdered");
     expect(restoreFn.indexOf("captureDataDigests(dstAdmin")).toBeLessThan(restoreFn.indexOf("} finally {"));
     expect(restoreFn.indexOf("dstSchemaDump = runPgDump(dstContainer")).toBeLessThan(restoreFn.indexOf("} finally {"));
