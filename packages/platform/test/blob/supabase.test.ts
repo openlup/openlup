@@ -191,17 +191,33 @@ describe("supabase blob storage", () => {
     ).toBeNull();
     expect(
       await readWithError({
+        status: 404,
+        code: "NoSuchKey",
+        message: "Object not found in bucket media",
+      }),
+    ).toBeNull();
+    expect(
+      await readWithError({
         statusCode: "404",
         code: "NoSuchKey",
         message: "Object not found in bucket media",
       }),
     ).toBeNull();
 
-    // Case 2: HTTP 404 whose message starts with "Object not found" -> null
+    // Case 2: HTTP 404 without a conflicting provider code (or with legacy error "not_found")
+    // whose message starts with "Object not found" -> null
     expect(await readWithError({ status: 404, message: "Object not found" })).toBeNull();
     expect(await readWithError({ statusCode: "404", message: "Object not found" })).toBeNull();
     expect(
       await readWithError({ status: 400, statusCode: "404", message: "Object not found" }),
+    ).toBeNull();
+    expect(
+      await readWithError({
+        status: 400,
+        statusCode: "404",
+        error: "not_found",
+        message: "Object not found",
+      }),
     ).toBeNull();
     expect(
       await readWithError({ status: 404, message: "Object not found in bucket media" }),
@@ -218,7 +234,35 @@ describe("supabase blob storage", () => {
         error?: string;
       };
     }> = [
-      // Case 3: code not_found with "Bucket not found" -> throw
+      // R4A-1: explicit provider code other than NoSuchKey wins over "Object not found" message
+      {
+        label: "404 code NoSuchBucket with Object not found message",
+        error: {
+          status: 404,
+          code: "NoSuchBucket",
+          message: "Object not found because bucket media does not exist",
+        },
+      },
+      {
+        label: "400/404 code InvalidRequest with Object not found message",
+        error: {
+          status: 400,
+          statusCode: "404",
+          code: "InvalidRequest",
+          message: "Object not found",
+        },
+      },
+      {
+        label: "404 error NoSuchBucket with Object not found message",
+        error: {
+          status: 404,
+          error: "NoSuchBucket",
+          message: "Object not found",
+        },
+      },
+      // Case 3: legacy error "not_found" or code "not_found" with "Bucket not found" -> throw
+      { label: "404 error not_found Bucket not found", error: { status: 404, error: "not_found", message: "Bucket not found" } },
+      { label: "400/404 error not_found Bucket not found", error: { status: 400, statusCode: "404", error: "not_found", message: "Bucket not found" } },
       { label: "404 code not_found Bucket not found", error: { status: 404, code: "not_found", message: "Bucket not found" } },
       { label: "400/404 code not_found Bucket not found", error: { status: 400, statusCode: "404", code: "not_found", message: "Bucket not found" } },
       // Case 4: 404 "Bucket media does not exist" -> throw
