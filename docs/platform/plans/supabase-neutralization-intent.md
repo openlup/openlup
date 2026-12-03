@@ -18,10 +18,11 @@ service, within the inputs the reader guide supports and with only the
 differences the guide lists:
 
 1. The database moves from PostgreSQL 17 to PostgreSQL 17: schema, roles, row
-   policies, functions, data and the `auth` schema. The only differences are
-   the expected ones the guide lists: role attributes the target cannot grant
-   and the added bypass policies. Inputs outside the guide's "Supported inputs
-   and limits" are refused.
+   policies, functions, data and the `auth` schema. The target may differ
+   from the source only where the guide's restore steps allow it. Those
+   differences include role attributes the target cannot grant, the
+   `openlup_admin` schema with its bypass-role rows, and the bypass policies.
+   Inputs outside the guide's "Supported inputs and limits" are refused.
 2. Open-source PostgREST and Supabase Auth (GoTrue), both MIT and pinned to the
    versions the source runs, serve `/rest/v1` and `/auth/v1` behind the
    adopter's own load balancer. The application keeps `supabase-js`, its SQL,
