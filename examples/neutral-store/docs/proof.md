@@ -48,7 +48,9 @@ prices, tax and durable purchase behavior.
 To preview a different client build, run
 `npm start -- --data-mode fixture --static-root <directory>`. The directory
 must contain `index.html`. Use a directory that contains only the files you
-intend to serve. The host refuses requests for paths outside the build.
+intend to serve. The host refuses requests for paths outside the build,
+including symlinks that lead out of it, and startup refuses a static root that
+contains a credential file (`starter_host_credential_file_exposed`).
 
 - Open `GET /api/fixtures/state/<state-id>` for a state listed in
   `storefrontFixtureStates`. A cart address uses the proof file's selection
@@ -67,7 +69,7 @@ intend to serve. The host refuses requests for paths outside the build.
 The host sets `X-OpenLup-Data-Mode: fixture` and `X-Robots-Tag: noindex, nofollow`
 on its HTTP responses. The host inserts the banner with
 `data-openlup-fixture-banner` immediately after the opening `<body>` tag.
-If the file omits that tag, the host returns HTTP 500 with
+If the host cannot find an opening body tag, it returns HTTP 500 with
 `starter_fixture_banner_unplaceable`. Include an explicit body tag in every
 HTML file you serve in fixture mode. The `application.status` action reports
 `dataMode` as `fixture`, `preview` or `database`. The ordinary preview's
@@ -75,8 +77,7 @@ offer estimate leaves the authoritative `offer.validate` binding unbound.
 
 Fixture mode refuses `--database-url`, `--database-url-file`,
 `--quote-acceptance-key-file` and `--catalogue-publication-password-file` with
-`starter_fixture_credentials_forbidden`. Add any future credential option to
-that refusal. The host listens on loopback by default. To deliberately expose
+`starter_fixture_credentials_forbidden`. The host listens on loopback by default. To deliberately expose
 it, pass `--listen 0.0.0.0 --allow-fixture-non-loopback`. Without the second
 flag, startup refuses with `starter_fixture_non_loopback_forbidden`. Use access
 controls appropriate to the preview if you expose it.
