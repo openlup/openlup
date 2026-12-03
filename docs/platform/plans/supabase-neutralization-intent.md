@@ -1,11 +1,13 @@
 # Intent: run the managed SQL contract on plain managed PostgreSQL
 
-Status: proposed intent, revised 2026-12-02 after two rounds of architecture
-review. It replaces the earlier rewrite route (direct SQL, own token issuer and
-account mapping). Awaiting the owner's decisions O1 to O4. It grants no
-implementation, merge, release, provider or production authority. The
-[execution plan](supabase-neutralization.md) holds waves, experiments, proofs
-and budget.
+Status: decided. The owner accepted O1 to O3 on 2026-12-02 and O4 on
+2026-12-03, and wave 1 landed on 2026-12-03. This intent replaces the earlier
+rewrite route (direct SQL, own token issuer and account mapping). It grants no
+release, provider or production authority. The
+[execution plan](supabase-neutralization.md) records what landed. For current
+behaviour, the
+[reader guide page](../../../packages/core/docs/guide/how-to/operate/run-managed-sql-on-plain-postgresql.md)
+is authoritative.
 Audience: the maintainer deciding the programme, and agents planning it.
 
 ## Outcome
@@ -14,8 +16,11 @@ An adopter that runs on the managed Supabase service can move the same store,
 unchanged, to a plain managed PostgreSQL service and stop depending on any
 Supabase vendor service:
 
-1. The database moves as-is: schema, roles, row policies, functions, data and
-   the `auth` schema, onto the same PostgreSQL major.
+1. The database moves from PostgreSQL 17 to PostgreSQL 17: schema, roles, row
+   policies, functions, data and the `auth` schema. The only differences are
+   the expected ones the guide lists: role attributes the target cannot grant
+   and the added bypass policies. Inputs outside the guide's "Supported inputs
+   and limits" are refused.
 2. Open-source PostgREST and Supabase Auth (GoTrue), both MIT and pinned to the
    versions the source runs, serve `/rest/v1` and `/auth/v1` behind the
    adopter's own load balancer. The application keeps `supabase-js`, its SQL,
@@ -26,8 +31,10 @@ Supabase vendor service:
    target does not offer.
 
 The first target is Cloud SQL for PostgreSQL with Cloud Storage through its
-S3-compatible XML API. The platform contains no code for either; they appear
-only in one reader page section and one synthetic receipt.
+S3-compatible XML API. No package contains code for either. Cloud SQL's role
+semantics need one pinned replay adaptation in the CI runner, behind
+`--provider-profile cloudsql` (openlup/openlup#1451). Both services are
+described in one reader page section and one synthetic receipt.
 
 ## Why this route
 
@@ -63,8 +70,10 @@ On the managed service, `service_role` and the database owner role hold
 grant it, and a managed target's administrator is neither, so the default is
 one permissive `FOR ALL ... USING (true) WITH CHECK (true)` policy per
 row-secured table for each role that holds `BYPASSRLS` on the source (source
-superusers included, as they are ordinary roles on the target), in every
-schema those roles reach, including `auth`. The roles are listed in a table
+superusers included, as they are ordinary roles on the target), in the
+`public` and `auth` schemas. The function and its check cover only those two
+schemas, so a row-secured table in another adopter schema needs the adopter's
+own policies. The roles are listed in a table
 that travels with the data (a database setting would not survive a dump), and
 an installed function creates the policies as the administrator, who is
 granted the roles that own row-secured tables. On the managed source the table stays empty and the

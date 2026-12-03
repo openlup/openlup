@@ -1,15 +1,31 @@
 # Run the managed SQL contract on plain managed PostgreSQL
 
-Status: proposed, revised 2026-12-02 after review round 3; waits for the
-[intent](supabase-neutralization-intent.md) decisions and grants no authority.
+Status: wave 1 landed on 2026-12-03, and the Cloud SQL receipt passed. C2
+(release) and C3 (adopter hand-over) are pending with the owner. This plan
+grants no release, provider or production authority.
 Audience: the coordinator, writer and reviewer agents, and the maintainer.
+
+The sections from "Task record" to "Budget and stop rules" are the design
+approved on 2026-12-02, kept as dated history. Notes marked *Landed* record
+where the merged work differs. For current behaviour, the
+[reader guide page](../../../packages/core/docs/guide/how-to/operate/run-managed-sql-on-plain-postgresql.md)
+is authoritative.
 
 ## Outcome
 
-Three generic PRs let a managed-Supabase adopter replay or restore its SQL
-contract on stock PostgreSQL with a restricted administrator, serve it through
-pinned PostgREST and Auth, and keep private objects on S3-compatible storage. A
-fourth records a synthetic Cloud SQL receipt. No adopter system changes.
+Five generic PRs landed:
+
+- PR-1a (openlup/openlup#1447): replay without superuser.
+- PR-1b (openlup/openlup#1449): a supplied disposable database.
+- PR-1c (openlup/openlup#1450): dump restore with dump-diff parity.
+- PR-1d (openlup/openlup#1451): a pinned Cloud SQL replay profile.
+- PR-2 (openlup/openlup#1448): private blob operations.
+
+Together they let a managed-Supabase adopter replay or restore its SQL contract
+on stock PostgreSQL 17 with a restricted administrator, serve it through pinned
+PostgREST and Auth, and keep private objects on S3-compatible storage. The
+Cloud SQL receipt is recorded under [Progress](#progress). No adopter system
+changed.
 
 ## Task record
 
@@ -173,11 +189,18 @@ Estimate 600 lines; same risk and floor.
   create them as ordinary roles or exclude their schema, never with superuser;
   the restore order above. Logical dumps taken later on the target as the
   administrator need `--enable-row-security` and rely on the bypass policies.
+  *Landed differently in PR-1c:* the restore refuses a source with any event
+  trigger, or with an extension other than `plpgsql` and `pg_trgm`, before
+  any target write. It does not exclude them. See the guide's "Supported
+  inputs and limits".
 - `--database-url <url>` (the administrator's): before any other statement,
   refuse any `pg_class` relation of kind `r`, `p`, `v`, `m` or `S` outside
   `pg_catalog`, `information_schema` and `pg_toast`; skip `host-provided`;
   create `pg_trgm` in `public`; assert the three attributes false; run the
-  replay leg with PostgREST and Auth as local containers.
+  replay leg with PostgREST and Auth as local containers. *Landed broader in
+  PR-1b:* the database must come from a fresh instance. Any user object in
+  the catalogues is refused, including a lone collation. The guide lists the
+  full refusal conditions.
 - "Parity checklist": `apikey` enforcement, CORS, PostgREST `max_rows`,
   search path, pool, schemas, path prefixes, Auth external URL, rate limits
   incl. OTP, redirects, site URL, send-email hook, SMTP, issuer, signing keys,
@@ -208,7 +231,10 @@ port and CI. Review floor two; specification challenged first.
   The signed upload signs `Content-Type`, which the returned headers carry.
   The same rule applies to `SupabaseStorageBucket` (`download`,
   `createSignedUrl` optional) for `read` and `signedReadUrl`. `filesystem.ts`:
-  `read`. Vercel unchanged.
+  `read`. Vercel unchanged. *Landed differently in PR-2:* the Supabase adapter
+  always declares `read` and `signedReadUrl`. Each one refuses at call time
+  when its bucket lacks `download` or `createSignedUrl`, so the presence of a
+  method is not proof that the operation is supported.
 - `bindBlobPort`: S3 binds with `BLOB_S3_BUCKET` alone; without
   `BLOB_S3_BASE_URL`, `urlFor` and upload return the endpoint's path-style
   address, documented as not a public read grant. With it, behaviour is
@@ -216,7 +242,10 @@ port and CI. Review floor two; specification challenged first.
 - Opt-in `BLOB_S3_CHECKSUMS=when_required` sets `requestChecksumCalculation`
   and `responseChecksumValidation` to `WHEN_REQUIRED` for client and
   presigner; unset keeps today's SDK default, because the default path must
-  stay byte-identical for existing S3 users. Declare it beside the other
+  stay byte-identical for existing S3 users. *Landed in PR-2:* with the
+  setting unset, direct calls keep the SDK defaults, but presigned PUT URLs
+  always come from a client set to `WHEN_REQUIRED`. The setting therefore
+  changes direct calls only. Declare it beside the other
   `BLOB_S3_*` settings (`config/environment-variables.json`,
   `packages/core/docs/guide/reference/configuration.md`) and evaluate it per
   [Add a setting](../../../CONTRIBUTING.md#add-a-setting).
@@ -279,8 +308,8 @@ should stay under 15 minutes; above 20, simplify before adding cases.
   delivery grant; O4 and PR-3 stay with the owner)
 - [x] PR-1a landed; E2 recorded: openlup/openlup#1447, 2026-12-03. The chain
   and Auth migrations replay with no superuser, `REPLICATION` or `BYPASSRLS`.
-  The run needs `pg_trgm` loaded once per session. 2.5x the line estimate
-  and 5 review rounds.
+  The run needs `pg_trgm` loaded once per session. 1,674 changed lines,
+  3.0x the estimate, and 5 review rounds.
 - [x] PR-1b landed, split in two: openlup/openlup#1449, 2026-12-03, runs the
   chain on a supplied disposable database. The dump restore moved to PR-1c,
   where parity is a diff of normalized dumps.
@@ -296,13 +325,17 @@ should stay under 15 minutes; above 20, simplify before adding cases.
   clause, pinned by the SHA-256 of the source and the derived text.
 - [x] PR-2 landed: openlup/openlup#1448, 2026-12-03. The Supabase adapter offers
   `read` and `signedReadUrl` only; its SDK cannot meet the upload expiry
-  and content-type contract. 2.1x the line estimate; 6 review rounds,
-  regrouped after round 3
+  and content-type contract. 1,926 changed lines, 3.5x the estimate; 6 review
+  rounds, regrouped after round 3
 - [ ] C2 release
 - [x] PR-3 receipt; E1, E4 recorded; resources deleted (2026-12-03, Cloud SQL
-  for PostgreSQL 17 Enterprise, europe-central2). From main after PR-1d, the
-  managed chain, Auth and PostgREST witnesses pass in 84 s with
-  `--provider-profile cloudsql`. E1 is falsified: the Cloud SQL administrator
+  for PostgreSQL 17.11 Enterprise, db-f1-micro, europe-central2). The run used
+  main at 534ee5ce7 with `--provider-profile cloudsql`. PostgREST v14.18 and
+  Supabase Auth v2.199.0 were pinned by digest in `config/ci-images.json` at
+  that revision. The installer-envelope adaptation had source SHA-256
+  `51b4606ff0ddf250…` and derived SHA-256 `aefe24d19a6121c2…`. In 84 s, all
+  37 managed migrations replayed without superuser, and the bypass-policy,
+  planted-defect, Auth and PostgREST witnesses passed. E1 is falsified: the Cloud SQL administrator
   can grant `BYPASSRLS`, which is an option there; the bypass policies stay
   the portable default. E4 passed: Cloud Storage's XML API with an HMAC key
   meets the blob S3 contract, including signed and expired URLs and refused
