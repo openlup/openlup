@@ -80,7 +80,8 @@ from `main`. Its single job reads only the committed
 database, also used by pgTAP, managed-services and managed-rail tests, the test harness default, and
 two attribute-version witness pins), the starter Node base, the starter browser
 image, the qualification Syft scanner (`qualification-syft`), PostgREST
-(`managed-services-postgrest`) and Supabase Auth (`managed-services-auth`).
+(`managed-services-postgrest`), Supabase Auth (`managed-services-auth`), and
+VersityGW (`blob-s3-versity`).
 Every pin is validated before the first registry request. No Supabase CLI or
 derived image set takes part.
 The mirror runs `/usr/bin/docker` on its Ubuntu runner for inspect, login and
@@ -289,14 +290,19 @@ with GHCR login and no package cache when `scope-gate` sets `run_managed_service
 the exact fenced SQL blocks from that reader guide, replays the committed
 managed chain without PostgreSQL superuser on the digest-pinned stock PostgreSQL
 17 image (`install-proof-postgres`), verifies the `openlup_admin.apply_bypass_policies`
-and `notification_recipients` witnesses (including planted gap, restrictive-policy,
-and two-hop inheriting-role refusals), and exercises pinned Supabase Auth
-(`managed-services-auth`) and PostgREST (`managed-services-postgrest`) with a
-lane-only HS256 secret (Auth health pin, confirmed user password and refresh
+and `notification_recipients` witnesses (including planted gap, malformed-policy,
+restrictive-policy, and two-hop inheriting-role refusals), and exercises pinned
+Supabase Auth (`managed-services-auth`) and PostgREST (`managed-services-postgrest`)
+with a lane-only HS256 secret (Auth health pin, confirmed user password and refresh
 grants, anonymous public and authenticated owner-only REST reads, and schema
-cache reload). It needs Docker, requires no npm install or Supabase CLI, removes
-its disposable containers and network on exit, and does not feed any required
-check aggregate.
+cache reload). Locally it also accepts `--database-url <url>` to run the replay
+leg against a supplied empty non-superuser database on a fresh disposable instance
+(refusing any user object, any existing managed cluster role, or unexpected
+administrator attributes before resolving Auth/PostgREST images or modifying the
+database; accepting only `sslmode=disable|require`, `connect_timeout`, and
+`application_name`; and redacting the URL and password). It needs Docker,
+requires no npm install or Supabase CLI, removes its disposable containers,
+volumes, and network on exit, and does not feed any required check aggregate.
 
 See [Test scope and diagnostics](testing.md#test-scope-and-diagnostics) for selection,
 sharding, discovery and test-author guidance.
