@@ -126,9 +126,10 @@ export function includeSettingsHost(app: string, target: string, to: ReturnType<
 export function migrateStarterOwned(app: string, target: string, from: ReturnType<typeof starterUpgradeSnapshot>, to: ReturnType<typeof starterUpgradeSnapshot>,
   pristine = false): void {
   if (!Object.hasOwn(from.files, starterPaymentElement) && Object.hasOwn(to.files, starterPaymentElement)) {
+    // The rail stays optional: replace only a pristine copy and never create a missing one.
     const previous = join(app, starterPaymentRail);
-    if (!existsSync(previous) || pristine) {
-      if (existsSync(previous)) from.files[starterPaymentRail] = readFileSync(previous, "utf8");
+    if (pristine && existsSync(previous)) {
+      from.files[starterPaymentRail] = readFileSync(previous, "utf8");
       to.files[starterPaymentRail] = readFileSync(join(target, starterPaymentRail), "utf8");
     }
   }

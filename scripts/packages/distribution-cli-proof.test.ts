@@ -1063,14 +1063,15 @@ it.each(["absent", "pristine", "customized"] as const)("upgrades the browser pay
   to.files[trigger] = "export {};\n";
   migrateStarterOwned(app, target, from, to, disposition === "pristine");
   expect(from.files[path]).toBe(disposition === "pristine" ? old : undefined);
-  expect(to.files[path]).toBe(disposition === "customized" ? undefined : next);
+  expect(to.files[path]).toBe(disposition === "pristine" ? next : undefined);
   if (disposition !== "absent") expect(readFileSync(join(app, path), "utf8")).toBe(old);
   write("from.json", from); write("to.json", to);
   const apply = () => spawnSync(process.execPath, [resolve("packages/platform/src/lifecycle/openlup.mjs"), "upgrade", "apply",
     "--root", app, "--from", join(app, "from.json"), "--to", join(app, "to.json"), "--schema-version", "0", "--json"], { encoding: "utf8" });
   const result = apply();
   expect(result.status, result.stderr).toBe(0);
-  expect(readFileSync(join(app, path), "utf8")).toBe(disposition === "customized" ? old : next);
+  if (disposition === "absent") expect(existsSync(join(app, path))).toBe(false);
+  else expect(readFileSync(join(app, path), "utf8")).toBe(disposition === "customized" ? old : next);
   expect(JSON.parse(apply().stdout).applied).toEqual([]);
 });
 
