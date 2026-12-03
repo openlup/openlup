@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { pullWithRetry, readCiImage } from "./ci-image-pull.mjs";
+import { resolveGitExecutable } from "./ci-test-scope.mjs";
 import { disposableLabelArgs } from "./disposable-docker.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -71,10 +72,11 @@ export function readManagedMigrationChain(checkout = root) {
   if (!lstatSync(folder).isDirectory() || lstatSync(folder).isSymbolicLink()) {
     throw new Error("invalid managed migration directory");
   }
+  const { binary, path: gitPath } = resolveGitExecutable();
   const result = spawnSync(
-    "git",
+    binary,
     ["--no-replace-objects", "-C", checkout, "ls-tree", "-r", "-z", "HEAD", "--", "supabase/migrations"],
-    { encoding: "utf8" },
+    { encoding: "utf8", env: { ...process.env, PATH: gitPath } },
   );
   if (result.error || result.status !== 0) throw new Error("cannot read committed supabase/migrations");
   const files = result.stdout
@@ -91,9 +93,10 @@ export function readManagedMigrationChain(checkout = root) {
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   if (!files.length) throw new Error("no managed migrations found in HEAD");
   return files.map(({ name, oid }) => {
-    const blob = spawnSync("git", ["--no-replace-objects", "-C", checkout, "cat-file", "blob", oid], {
+    const blob = spawnSync(binary, ["--no-replace-objects", "-C", checkout, "cat-file", "blob", oid], {
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
+      env: { ...process.env, PATH: gitPath },
     });
     if (blob.error || blob.status !== 0) throw new Error(`cannot read committed migration ${name}`);
     return { name, sql: blob.stdout };
