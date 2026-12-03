@@ -1,15 +1,23 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  BOOTSTRAP_MANAGED_ROLES,
+  CATALOGUE_SNAPSHOT_SQL,
   EMPTY_DATABASE_CHECK_SQL,
+  EXISTING_BOOTSTRAP_ROLES_CHECK_SQL,
   GUARDED_FIX_CALL_BLOCK,
   GUIDE_PAGE_RELATIVE_PATH,
   RESTORE_OWNER_QUERY_BLOCK,
   SQL_BLOCK_NAMES,
+  assertEqualSnapshots,
   buildNonSuperuserCreateRoleSql,
+  buildPostgresUri,
+  buildPsqlArgs,
   extractRoleSafetyBlock,
   extractSqlBlocks,
   filterRestoreToc,
+  isLoopbackHost,
   parseCliArgs,
   parseDatabaseUrl,
   readGuideSqlBlocks,
@@ -169,15 +177,31 @@ describe("public-ci-managed-services SQL block extraction and contracts", () => 
 });
 
 describe("public-ci-managed-services PR-1b restore leg, supplied database mode, and guide sections", () => {
-  it("documents Restore a managed dump with owner query, non-superuser order, and --enable-row-security", () => {
+  it("deduplicates Auth migrate, migration replay, and witness seed fixture (S1)", () => {
+    expect(runnerSource.match(/"auth",\s*"migrate"/gu)?.length ?? 0).toBe(1);
+    expect(runnerSource.match(/for \(const migration of migrations\)/gu)?.length ?? 0).toBe(1);
+    expect(runnerSource.match(/'ops1@example\.test'/gu)?.length ?? 0).toBe(2); // 1 in seedWitnessRows, 1 in evalAdminEmailPolicy
+    expect(runnerSource.match(/'ops2@example\.test'/gu)?.length ?? 0).toBe(1);
+    expect(runnerSource.match(/'svc-witness-1@example\.test'/gu)?.length ?? 0).toBe(1);
+  });
+
+  it("documents Restore a managed dump with owners+grantees query (S7), pg_trgm in source schema (S6), EXIT-trap revocation (S8), and no --enable-row-security full-backup claim (S2)", () => {
     const blocks = readGuideSqlBlocks();
     const ownerQuery = blocks[RESTORE_OWNER_QUERY_BLOCK];
     expect(ownerQuery).toContain("pg_catalog.pg_namespace");
     expect(ownerQuery).toContain("pg_catalog.pg_class");
     expect(ownerQuery).toContain("pg_catalog.pg_proc");
     expect(ownerQuery).toContain("pg_catalog.pg_type");
+    expect(ownerQuery).toContain("pg_catalog.pg_default_acl");
+    expect(ownerQuery).toContain("pg_catalog.aclexplode");
+    expect(ownerQuery).toContain("a.attacl");
+    expect(ownerQuery).toContain("LEFT JOIN dumped_schemas");
+    expect(ownerQuery).toContain("defaclnamespace = 0");
     expect(ownerQuery).toContain("dep.deptype = 'e'");
     expect(ownerQuery).toContain("r.rolsuper");
+    for (const role of ["postgres", ...BOOTSTRAP_MANAGED_ROLES]) {
+      expect(ownerQuery).toContain(`'${role}'`);
+    }
 
     const restoreSection = guideMarkdown.slice(
       guideMarkdown.indexOf("## Restore a managed dump"),
@@ -192,12 +216,31 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(restoreSection).toContain("--no-subscriptions");
     expect(restoreSection).toContain("supabase_migrations");
     expect(restoreSection).toContain("SET TRUE, INHERIT FALSE");
+    expect(restoreSection).toMatch(/PostgreSQL 16\+.*SET.*ALTER.*OWNER TO/su);
     expect(restoreSection).toContain("auth-host-grants");
     expect(restoreSection).toContain("openlup_admin.bypass_role");
-    expect(restoreSection).toContain("--enable-row-security");
+
+    // S6: do not tell readers to omit pg_trgm; create pg_trgm in the same schema the source uses before pg_restore.
+    expect(restoreSection).not.toContain("EXTENSION - pg_trgm");
+    expect(restoreSection).not.toContain("COMMENT - EXTENSION pg_trgm");
+    expect(restoreSection).toMatch(/same schema the source uses/u);
+    expect(restoreSection).toMatch(/schema-qualified/u);
+
+    // S8: procedure whose EXIT trap always revokes temporary grants on success and failure.
+    expect(restoreSection).toContain("trap revoke_temp_grants EXIT");
+    expect(restoreSection).toMatch(/always revokes.*including on failure/su);
+    expect(restoreSection).toContain("pg_has_role");
+    expect(restoreSection).toContain("has_schema_privilege");
+
+    // S2: no --enable-row-security full-backup claim in guide or runner; replacement sentence present.
+    expect(guideMarkdown).not.toContain("--enable-row-security");
+    expect(runnerSource).not.toContain("--enable-row-security");
+    expect(restoreSection).toMatch(
+      /A later logical dump by the administrator reads only rows its bypass policies\s+cover \(`public` and `auth`\); take full backups with the provider's physical\s+backups or as a role that bypasses row security\./u,
+    );
   });
 
-  it("documents every required item in Parity checklist and First target: Cloud SQL and Cloud Storage with no support claim", () => {
+  it("documents every required item in Parity checklist and Cloud SQL / Cloud Storage without support claim or OPTIONS in CORS (S10)", () => {
     const parityStart = guideMarkdown.indexOf("## Parity checklist");
     const cloudSqlStart = guideMarkdown.indexOf("## First target: Cloud SQL and Cloud Storage");
     expect(parityStart).toBeGreaterThan(0);
@@ -244,10 +287,15 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(cloudSqlSection).toContain("https://storage.googleapis.com");
     expect(cloudSqlSection).toContain("HMAC");
     expect(cloudSqlSection).toContain("BLOB_S3_CHECKSUMS=when_required");
-    expect(cloudSqlSection).toContain("Bucket CORS");
+
+    // S10: Bucket CORS lists GET, HEAD, PUT without OPTIONS and explains Cloud Storage handles preflight.
+    const corsBullet = cloudSqlSection.slice(cloudSqlSection.indexOf("- **Bucket CORS:**"));
+    expect(corsBullet).toContain("(`GET`, `HEAD`, `PUT`)");
+    expect(corsBullet).not.toMatch(/`PUT`,\s*`OPTIONS`/u);
+    expect(corsBullet).toMatch(/Cloud Storage answers the preflight itself and\s+matches the requested method/u);
   });
 
-  it("parses --database-url arguments strictly and refuses malformed or unknown flags", () => {
+  it("parses --database-url strictly and never echoes URLs or passwords in CLI errors (S4)", () => {
     expect(parseCliArgs([])).toEqual({ databaseUrl: null });
     expect(parseCliArgs(["--database-url", "postgresql://postgres:pw@127.0.0.1:5432/postgres"])).toEqual({
       databaseUrl: "postgresql://postgres:pw@127.0.0.1:5432/postgres",
@@ -258,7 +306,84 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(() => parseCliArgs(["--database-url"])).toThrow(/missing value for --database-url/u);
     expect(() => parseCliArgs(["--database-url="])).toThrow(/missing value for --database-url/u);
     expect(() => parseCliArgs(["--database-url", "a", "--database-url=b"])).toThrow(/duplicate --database-url/u);
-    expect(() => parseCliArgs(["--unknown"])).toThrow(/unknown argument/u);
+    expect(() => parseCliArgs(["--unknown"])).toThrow(/unknown option --unknown \(argument #1\)/u);
+
+    const mistypedSecret = "MistypedS3cret!99";
+    const mistypedUrl = `postgresql://postgres:${mistypedSecret}@db.example.test:5432/postgres`;
+    expect(() => parseCliArgs([`--databse-url=${mistypedUrl}`])).toThrow(/unknown option --databse-url \(argument #1\)/u);
+    try {
+      parseCliArgs([`--databse-url=${mistypedUrl}`]);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      expect(msg).not.toContain(mistypedUrl);
+      expect(msg).not.toContain(mistypedSecret);
+    }
+
+    const extraSecret = "ExtraPosS3cret!88";
+    const extraUrl = `postgresql://postgres:${extraSecret}@db.example.test:5432/other`;
+    expect(() => parseCliArgs(["--database-url", mistypedUrl, extraUrl])).toThrow(/unknown argument #3/u);
+    try {
+      parseCliArgs(["--database-url", mistypedUrl, extraUrl]);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      expect(msg).not.toContain(extraUrl);
+      expect(msg).not.toContain(extraSecret);
+      expect(msg).not.toContain(mistypedUrl);
+      expect(msg).not.toContain(mistypedSecret);
+    }
+
+    // Subprocess CLI checks for mistyped option and extra positional argument containing URL+password.
+    for (const cliArgs of [
+      [`--databse-url=${mistypedUrl}`],
+      ["--database-url", mistypedUrl, extraUrl],
+    ]) {
+      const res = spawnSync(process.execPath, ["scripts/public-ci-managed-services.mjs", ...cliArgs], { encoding: "utf8" });
+      const combined = `${res.stdout}${NL}${res.stderr}`;
+      expect(res.status).not.toBe(0);
+      expect(combined).not.toContain(mistypedUrl);
+      expect(combined).not.toContain(mistypedSecret);
+      expect(combined).not.toContain(extraUrl);
+      expect(combined).not.toContain(extraSecret);
+    }
+  });
+
+  it("strips brackets from IPv6 hosts for psql, treats ::1 as loopback, and re-brackets for URIs (S5)", () => {
+    const loopbackV6 = parseDatabaseUrl("postgresql://postgres:s3cr3t@[::1]:5432/postgres?sslmode=disable");
+    expect(loopbackV6.host).toBe("::1");
+    expect(loopbackV6.isLoopback).toBe(true);
+    expect(isLoopbackHost("::1")).toBe(true);
+    expect(isLoopbackHost("[::1]")).toBe(true);
+
+    const remoteV6 = parseDatabaseUrl("postgresql://postgres:s3cr3t@[2001:db8::1]:5433/appdb?sslmode=require");
+    expect(remoteV6.host).toBe("2001:db8::1");
+    expect(remoteV6.isLoopback).toBe(false);
+    expect(isLoopbackHost("2001:db8::1")).toBe(false);
+
+    const psqlArgs = buildPsqlArgs({
+      container: "c1",
+      host: remoteV6.host,
+      port: remoteV6.port,
+      database: remoteV6.database,
+      user: remoteV6.user,
+      password: remoteV6.password,
+    });
+    const hostFlagIdx = psqlArgs.indexOf("-h");
+    expect(hostFlagIdx).toBeGreaterThan(-1);
+    expect(psqlArgs[hostFlagIdx + 1]).toBe("2001:db8::1");
+
+    const psqlArgsFromBracketed = buildPsqlArgs({ container: "c1", host: "[::1]", user: "postgres" });
+    expect(psqlArgsFromBracketed[psqlArgsFromBracketed.indexOf("-h") + 1]).toBe("::1");
+
+    expect(
+      buildPostgresUri({
+        user: "authenticator",
+        password: "pw",
+        host: remoteV6.host,
+        port: remoteV6.port,
+        database: remoteV6.database,
+        searchParams: remoteV6.searchParams,
+      }),
+    ).toBe("postgres://authenticator:pw@[2001:db8::1]:5433/appdb?sslmode=require");
   });
 
   it("validates database URLs and redacts URLs and passwords from all output", () => {
@@ -283,10 +408,40 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(() => parseDatabaseUrl("postgresql://localhost:5432/postgres")).toThrow(/database_url_invalid/u);
   });
 
-  it("checks pg_class kinds r, p, v, m, S outside pg_catalog, information_schema, and pg_toast", () => {
+  it("checks pg_class kinds r, p, v, m, S, f and checks all six bootstrap roles for supplied-mode isolation (S3)", () => {
     expect(EMPTY_DATABASE_CHECK_SQL).toContain("pg_catalog.pg_class");
-    expect(EMPTY_DATABASE_CHECK_SQL).toContain("c.relkind IN ('r', 'p', 'v', 'm', 'S')");
+    expect(EMPTY_DATABASE_CHECK_SQL).toContain("c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')");
     expect(EMPTY_DATABASE_CHECK_SQL).toContain("n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')");
+
+    expect(BOOTSTRAP_MANAGED_ROLES).toEqual([
+      "anon",
+      "authenticated",
+      "service_role",
+      "authenticator",
+      "supabase_auth_admin",
+      "openlup_mcp_reader",
+    ]);
+    for (const role of BOOTSTRAP_MANAGED_ROLES) {
+      expect(EXISTING_BOOTSTRAP_ROLES_CHECK_SQL).toContain(`'${role}'`);
+    }
+  });
+
+  it("includes RLS/FORCE-RLS flags and global default ACLs (LEFT JOIN) in the parity snapshot (S9)", () => {
+    expect(CATALOGUE_SNAPSHOT_SQL).toContain("c.relrowsecurity, c.relforcerowsecurity");
+    expect(CATALOGUE_SNAPSHOT_SQL).toContain("LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace");
+    expect(CATALOGUE_SNAPSHOT_SQL).toContain("d.defaclnamespace = 0");
+
+    const base = [
+      "OWNERS_REL",
+      "public|r|notification_recipients|postgres|t|t",
+      "ACL_DEFAULT",
+      "<global>|postgres|r|witness_grantee_only=r/postgres",
+    ].join(NL);
+    const diffForceRls = base.replace("|t|t", "|t|f");
+    const diffGlobalDefaultAcl = base.replace("<global>|postgres|r|witness_grantee_only=r/postgres", "");
+
+    expect(() => assertEqualSnapshots(base, diffForceRls, "force-rls")).toThrow(/force-rls mismatch/u);
+    expect(() => assertEqualSnapshots(base, diffGlobalDefaultAcl, "global-default-acl")).toThrow(/global-default-acl mismatch/u);
   });
 
   it("extracts lines 18-31 role-safety block from the committed channel_purchased_source migration", () => {
@@ -345,14 +500,24 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
       "9000; 3466 99999 EVENT TRIGGER - pgrst_watch supabase_admin",
       "8964; 0 0 ACL - SCHEMA auth supabase_auth_admin",
       "9100; 0 0 ACL - FUNCTION channel_ingest_capture_read(uuid, text, uuid) openlup_channel_purchase_writer",
+      "9200; 0 16500 TABLE DATA public witness_owned_table witness_table_owner",
+      "9201; 2606 16505 CONSTRAINT public witness_owned_table witness_owned_table_pkey witness_table_owner",
+      "9202; 0 0 ACL - TABLE public witness_owned_table witness_table_owner",
     ].join(NL);
-    const { mainLines, guardedAclByRole } = filterRestoreToc(sampleToc);
+    const { mainLines, guardedAclByRole } = filterRestoreToc(sampleToc, {
+      guardedRoles: ["openlup_channel_purchase_writer", "witness_table_owner"],
+    });
     expect(mainLines).toEqual([
       "10; 2615 23656 SCHEMA - supabase_migrations postgres",
       "8964; 0 0 ACL - SCHEMA auth supabase_auth_admin",
     ]);
     expect(guardedAclByRole.get("openlup_channel_purchase_writer")).toEqual([
       "9100; 0 0 ACL - FUNCTION channel_ingest_capture_read(uuid, text, uuid) openlup_channel_purchase_writer",
+    ]);
+    expect(guardedAclByRole.get("witness_table_owner")).toEqual([
+      "9200; 0 16500 TABLE DATA public witness_owned_table witness_table_owner",
+      "9201; 2606 16505 CONSTRAINT public witness_owned_table witness_owned_table_pkey witness_table_owner",
+      "9202; 0 0 ACL - TABLE public witness_owned_table witness_table_owner",
     ]);
   });
 });

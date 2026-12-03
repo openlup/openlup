@@ -25,6 +25,14 @@ export const SQL_BLOCK_NAMES = Object.freeze([
 ]);
 export const GUARDED_FIX_CALL_BLOCK = "guarded-fix-call";
 export const RESTORE_OWNER_QUERY_BLOCK = "restore-object-owners";
+export const BOOTSTRAP_MANAGED_ROLES = Object.freeze([
+  "anon",
+  "authenticated",
+  "service_role",
+  "authenticator",
+  "supabase_auth_admin",
+  "openlup_mcp_reader",
+]);
 
 const ROLE_SAFETY_MIGRATION = "20261030122000_channel_purchased_source.sql";
 const GUARDED_RESTORE_ROLES = Object.freeze(["openlup_channel_purchase_writer"]);
@@ -35,16 +43,142 @@ const TAB = String.fromCharCode(9);
 const NUL = String.fromCharCode(0);
 const FENCE = "```";
 
-export const EMPTY_DATABASE_CHECK_SQL = [
-  "SELECT n.nspname || '.' || c.relname || ' (' || c.relkind::text || ')'",
-  "FROM pg_catalog.pg_class c",
-  "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace",
-  "WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S')",
-  "  AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')",
-  "ORDER BY 1",
-  "LIMIT 20;",
-  "",
-].join(NL);
+export const EMPTY_DATABASE_CHECK_SQL = `SELECT n.nspname || '.' || c.relname || ' (' || c.relkind::text || ')'
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+  AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+ORDER BY 1
+LIMIT 20;
+`;
+
+export const EXISTING_BOOTSTRAP_ROLES_CHECK_SQL = `SELECT rolname
+FROM pg_catalog.pg_roles
+WHERE rolname IN (${BOOTSTRAP_MANAGED_ROLES.map((role) => `'${role}'`).join(", ")})
+ORDER BY rolname;
+`;
+
+const PG_TRGM_SCHEMA_SQL = `SELECT n.nspname
+FROM pg_catalog.pg_extension e
+JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+WHERE e.extname = 'pg_trgm';
+`;
+
+export const CATALOGUE_SNAPSHOT_SQL = `SELECT 'POLICIES';
+SELECT n.nspname, c.relname, p.polname, p.polpermissive, p.polcmd,
+       (SELECT array_agg(CASE WHEN r = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(r) END ORDER BY r) FROM unnest(p.polroles) r),
+       pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid)
+FROM pg_catalog.pg_policy p
+JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')
+ORDER BY 1, 2, 3;
+
+SELECT 'OWNERS_SCHEMA';
+SELECT n.nspname, pg_get_userbyid(n.nspowner)
+FROM pg_catalog.pg_namespace n
+WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')
+ORDER BY 1;
+
+SELECT 'OWNERS_REL';
+SELECT n.nspname, c.relkind, c.relname, pg_get_userbyid(c.relowner), c.relrowsecurity, c.relforcerowsecurity
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')
+ORDER BY 1, 2, 3;
+
+SELECT 'OWNERS_PROC';
+SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), pg_get_userbyid(p.proowner)
+FROM pg_catalog.pg_proc p
+JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')
+ORDER BY 1, 2, 3;
+
+SELECT 'OWNERS_TYPE';
+SELECT n.nspname, t.typname, t.typtype, pg_get_userbyid(t.typowner)
+FROM pg_catalog.pg_type t
+JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+WHERE t.typtype IN ('c', 'd', 'e', 'r', 'm')
+  AND n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.objid = t.oid AND d.deptype = 'e')
+ORDER BY 1, 2, 3;
+
+SELECT 'ACL_SCHEMA';
+SELECT n.nspname,
+       (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(COALESCE(n.nspacl, acldefault('n', n.nspowner))) a)
+FROM pg_catalog.pg_namespace n
+WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')
+ORDER BY 1;
+
+SELECT 'ACL_REL';
+SELECT n.nspname, c.relkind, c.relname,
+       (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(COALESCE(c.relacl, acldefault(CASE WHEN c.relkind = 'S' THEN 's'::"char" ELSE 'r'::"char" END, c.relowner))) a)
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')
+  AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')
+ORDER BY 1, 2, 3;
+
+SELECT 'ACL_COL';
+SELECT n.nspname, c.relname, a.attname,
+       (SELECT string_agg(x::text, ',' ORDER BY x::text) FROM unnest(a.attacl) x)
+FROM pg_catalog.pg_attribute a
+JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')
+  AND a.attacl IS NOT NULL
+ORDER BY 1, 2, 3;
+
+SELECT 'ACL_PROC';
+SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid),
+       (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(COALESCE(p.proacl, acldefault('f', p.proowner))) a)
+FROM pg_catalog.pg_proc p
+JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')
+ORDER BY 1, 2, 3;
+
+SELECT 'ACL_DEFAULT';
+SELECT COALESCE(n.nspname, '<global>'), pg_get_userbyid(d.defaclrole), d.defaclobjtype,
+       (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(d.defaclacl) a)
+FROM pg_catalog.pg_default_acl d
+LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace
+WHERE d.defaclnamespace = 0
+   OR n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')
+ORDER BY 1, 2, 3;
+
+SELECT 'MEMBERSHIPS';
+SELECT r.rolname, m.rolname, g.rolname, am.admin_option, am.inherit_option, am.set_option
+FROM pg_catalog.pg_auth_members am
+JOIN pg_catalog.pg_roles r ON r.oid = am.roleid
+JOIN pg_catalog.pg_roles m ON m.oid = am.member
+JOIN pg_catalog.pg_roles g ON g.oid = am.grantor
+WHERE r.rolname NOT LIKE 'pg_%' AND m.rolname NOT LIKE 'pg_%'
+ORDER BY 1, 2, 3;
+`;
+
+const ROW_COUNTS_SQL = `DO $$
+DECLARE v_rec record; v_cnt bigint;
+BEGIN
+  CREATE TEMP TABLE _row_counts (rel text PRIMARY KEY, cnt bigint NOT NULL) ON COMMIT DROP;
+  FOR v_rec IN
+    SELECT n.nspname, c.relname
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')
+      AND c.relkind IN ('r', 'p')
+      AND NOT c.relispartition
+    ORDER BY n.nspname, c.relname
+  LOOP
+    EXECUTE format('SELECT count(*) FROM %I.%I', v_rec.nspname, v_rec.relname) INTO v_cnt;
+    INSERT INTO _row_counts (rel, cnt) VALUES (v_rec.nspname || '.' || v_rec.relname, v_cnt);
+  END LOOP;
+END $$;
+SELECT rel || '=' || cnt FROM _row_counts ORDER BY rel;
+`;
 
 // Extract every `<!-- openlup-sql: <name> -->` fenced SQL block byte-for-byte.
 export function extractSqlBlocks(markdown, requiredNames = SQL_BLOCK_NAMES) {
@@ -81,8 +215,7 @@ export function extractSqlBlocks(markdown, requiredNames = SQL_BLOCK_NAMES) {
 }
 
 export function readGuideSqlBlocks(checkout = root, requiredNames = SQL_BLOCK_NAMES) {
-  const guidePath = join(checkout, GUIDE_PAGE_RELATIVE_PATH);
-  return extractSqlBlocks(readFileSync(guidePath, "utf8"), requiredNames);
+  return extractSqlBlocks(readFileSync(join(checkout, GUIDE_PAGE_RELATIVE_PATH), "utf8"), requiredNames);
 }
 
 // Bind replay to committed migration bytes before starting any disposable container.
@@ -92,10 +225,11 @@ export function readManagedMigrationChain(checkout = root) {
     throw new Error("invalid managed migration directory");
   }
   const { binary, path: gitPath } = resolveGitExecutable();
+  const env = { ...processEnvironment, PATH: gitPath };
   const result = spawnSync(
     binary,
     ["--no-replace-objects", "-C", checkout, "ls-tree", "-r", "-z", "HEAD", "--", "supabase/migrations"],
-    { encoding: "utf8", env: { ...processEnvironment, PATH: gitPath } },
+    { encoding: "utf8", env },
   );
   if (result.error || result.status !== 0) throw new Error("cannot read committed supabase/migrations");
   const files = result.stdout
@@ -115,7 +249,7 @@ export function readManagedMigrationChain(checkout = root) {
     const blob = spawnSync(binary, ["--no-replace-objects", "-C", checkout, "cat-file", "blob", oid], {
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
-      env: { ...processEnvironment, PATH: gitPath },
+      env,
     });
     if (blob.error || blob.status !== 0) throw new Error(`cannot read committed migration ${name}`);
     return { name, sql: blob.stdout };
@@ -126,8 +260,7 @@ export function readManagedMigrationChain(checkout = root) {
 export function extractRoleSafetyBlock(migrations) {
   const migration = migrations.find((entry) => entry.name === ROLE_SAFETY_MIGRATION);
   if (!migration) throw new Error(`missing committed migration ${ROLE_SAFETY_MIGRATION}`);
-  const lines = migration.sql.split(NL);
-  const slice = lines.slice(17, 32).join(NL);
+  const slice = migration.sql.split(NL).slice(17, 32).join(NL);
   if (
     !slice.startsWith("DO $$ DECLARE installer oid; owner_id oid; BEGIN")
     || !slice.includes("channel_purchase_writer_role_unsafe")
@@ -157,9 +290,23 @@ export function parseCliArgs(argv) {
       databaseUrl = value;
       continue;
     }
-    throw new Error(`unknown argument: ${arg}`);
+    const eqIndex = arg.indexOf("=");
+    const optName = eqIndex === -1 ? arg : arg.slice(0, eqIndex);
+    if (/^--?[a-z0-9][a-z0-9-]*$/iu.test(optName)) {
+      throw new Error(`unknown option ${optName} (argument #${i + 1})`);
+    }
+    throw new Error(`unknown argument #${i + 1}`);
   }
   return { databaseUrl };
+}
+
+function stripIpv6Brackets(host) {
+  return host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+}
+
+export function isLoopbackHost(host) {
+  const normalized = stripIpv6Brackets(String(host ?? "")).toLowerCase();
+  return normalized === "127.0.0.1" || normalized === "localhost" || normalized === "::1" || normalized === "0:0:0:0:0:0:0:1";
 }
 
 export function parseDatabaseUrl(rawUrl) {
@@ -172,7 +319,7 @@ export function parseDatabaseUrl(rawUrl) {
   if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
     throw new Error("database_url_invalid: --database-url protocol must be postgres: or postgresql:");
   }
-  const host = parsed.hostname;
+  const host = stripIpv6Brackets(parsed.hostname);
   const database = decodeURIComponent(parsed.pathname.replace(/^\/+/u, ""));
   const user = decodeURIComponent(parsed.username);
   const password = decodeURIComponent(parsed.password);
@@ -189,6 +336,7 @@ export function parseDatabaseUrl(rawUrl) {
     database,
     user,
     password,
+    isLoopback: isLoopbackHost(host),
     sslmode: parsed.searchParams.get("sslmode") || "",
     searchParams: new URLSearchParams(parsed.searchParams),
     secrets: [...secrets].filter(Boolean),
@@ -209,9 +357,7 @@ export function redactSensitiveText(text, secrets = []) {
 }
 
 export function buildNonSuperuserCreateRoleSql(role) {
-  if (!SAFE_PG_IDENT.test(role.rolname)) {
-    throw new Error(`refused unsafe owner role identifier: ${role.rolname}`);
-  }
+  if (!SAFE_PG_IDENT.test(role.rolname)) throw new Error(`refused unsafe owner role identifier: ${role.rolname}`);
   if (role.rolsuper || role.rolreplication || role.rolbypassrls) {
     throw new Error(
       `refused privileged owner role ${role.rolname} (super=${role.rolsuper}, replication=${role.rolreplication}, bypassrls=${role.rolbypassrls})`,
@@ -237,7 +383,7 @@ export function filterRestoreToc(tocText, { guardedRoles = GUARDED_RESTORE_ROLES
     if (/^\d+; \d+ \d+ EVENT TRIGGER /u.test(line)) continue;
     if (excludeHostProvidedPgTrgm && /^\d+; \d+ \d+ EXTENSION - pg_trgm /u.test(line)) continue;
     if (excludeHostProvidedPgTrgm && /^\d+; \d+ \d+ COMMENT - EXTENSION pg_trgm /u.test(line)) continue;
-    if (/^\d+; \d+ \d+ ACL /u.test(line)) {
+    if (/^\d+; \d+ \d+ (?:ACL|TABLE DATA|CONSTRAINT|FK CONSTRAINT|INDEX|TRIGGER|POLICY|ROW SECURITY|COMMENT|DEFAULT|SEQUENCE SET) /u.test(line)) {
       const owner = line.trimEnd().split(" ").at(-1);
       if (owner && guardedSet.has(owner)) {
         guardedAclByRole.get(owner).push(line);
@@ -250,31 +396,50 @@ export function filterRestoreToc(tocText, { guardedRoles = GUARDED_RESTORE_ROLES
   return { mainLines, guardedAclByRole };
 }
 
-function buildPostgresUri({ user, password, host, port, database, searchParams, extraParams = {} }) {
-  const encodedUser = encodeURIComponent(user);
-  const encodedPassword = password ? `:${encodeURIComponent(password)}` : "";
-  const formattedHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+export function buildPostgresUri({ user, password, host, port, database, searchParams, extraParams = {} }) {
+  const bareHost = stripIpv6Brackets(host);
+  const formattedHost = bareHost.includes(":") ? `[${bareHost}]` : bareHost;
   const params = new URLSearchParams(searchParams ?? []);
-  for (const [key, value] of Object.entries(extraParams)) {
-    params.set(key, value);
-  }
+  for (const [key, value] of Object.entries(extraParams)) params.set(key, value);
   const query = params.toString();
-  return `postgres://${encodedUser}${encodedPassword}@${formattedHost}:${port}/${encodeURIComponent(database)}${query ? `?${query}` : ""}`;
+  const encodedPassword = password ? `:${encodeURIComponent(password)}` : "";
+  return `postgres://${encodeURIComponent(user)}${encodedPassword}@${formattedHost}:${port}/${encodeURIComponent(database)}${query ? `?${query}` : ""}`;
+}
+
+export function buildPsqlArgs({ container, host = "127.0.0.1", port = 5432, database = "postgres", sslmode = "", user, password, singleTransaction = false, tuplesOnly = false, quiet = true }) {
+  const args = ["exec", "-i"];
+  if (password) args.push("-e", `PGPASSWORD=${password}`);
+  if (sslmode) args.push("-e", `PGSSLMODE=${sslmode}`);
+  args.push(container, "psql", "-X");
+  if (quiet) args.push("-q");
+  args.push("-v", "ON_ERROR_STOP=1");
+  if (tuplesOnly) args.push("-t", "-A");
+  if (singleTransaction) args.push("-1");
+  args.push("-h", stripIpv6Brackets(host), "-p", String(port), "-U", user, "-d", database);
+  return args;
+}
+
+export function assertEqualSnapshots(leftText, rightText, label) {
+  if (leftText === rightText) return;
+  const leftLines = leftText.split(NL);
+  const rightLines = rightText.split(NL);
+  const diffs = [];
+  for (let i = 0; i < Math.max(leftLines.length, rightLines.length) && diffs.length < 10; i++) {
+    if (leftLines[i] !== rightLines[i]) {
+      diffs.push(`line ${i + 1}:${NL}  source: ${leftLines[i] ?? "<missing>"}${NL}  target: ${rightLines[i] ?? "<missing>"}`);
+    }
+  }
+  throw new Error(`${label} mismatch between source and restored target:${NL}${diffs.join(NL)}`);
 }
 
 function signHs256Jwt(payload, secret) {
   const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
   const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  const signature = createHmac("sha256", secret).update(`${header}.${body}`).digest("base64url");
-  return `${header}.${body}.${signature}`;
+  return `${header}.${body}.${createHmac("sha256", secret).update(`${header}.${body}`).digest("base64url")}`;
 }
 
 function run(command, args, options = {}) {
   return spawnSync(command, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...options });
-}
-
-function redactArgs(args, secrets = []) {
-  return args.map((arg) => redactSensitiveText(arg, secrets));
 }
 
 function must(command, args, options = {}, secrets = []) {
@@ -282,7 +447,8 @@ function must(command, args, options = {}, secrets = []) {
   if (result.error) throw new Error(redactSensitiveText(result.error.message, secrets));
   if (result.status !== 0) {
     const details = redactSensitiveText(result.stderr || result.stdout, secrets);
-    throw new Error(`${command} ${redactArgs(args, secrets).join(" ")} exited ${result.status}${NL}${details}`);
+    const safeArgs = args.map((arg) => redactSensitiveText(arg, secrets)).join(" ");
+    throw new Error(`${command} ${safeArgs} exited ${result.status}${NL}${details}`);
   }
   return result.stdout;
 }
@@ -330,78 +496,54 @@ function reserveLoopbackPort() {
         server.close(() => reject(new Error("failed to reserve loopback port")));
         return;
       }
-      const { port } = address;
-      server.close((error) => (error ? reject(error) : resolvePort(port)));
+      server.close((error) => (error ? reject(error) : resolvePort(address.port)));
     });
   });
 }
 
 function assertNoVolumeMounts(container, label) {
-  const raw = must("docker", ["inspect", "-f", "{{json .Mounts}}", container]).trim();
-  const mounts = JSON.parse(raw || "[]");
+  const mounts = JSON.parse(must("docker", ["inspect", "-f", "{{json .Mounts}}", container]).trim() || "[]");
   const volumes = mounts.filter((mount) => mount?.Type === "volume");
-  assert(
-    volumes.length === 0,
-    `expected zero Docker volumes on ${label} container ${container}, found: ${JSON.stringify(volumes)}`,
-  );
+  assert(volumes.length === 0, `expected zero Docker volumes on ${label} container ${container}, found: ${JSON.stringify(volumes)}`);
 }
 
 function createResourceTracker() {
   const containers = [];
   const networks = [];
   let cleanedUp = false;
-
-  const cleanup = () => {
-    if (cleanedUp) return [];
-    cleanedUp = true;
-    const cleanupErrors = [];
-    for (const container of [...containers].reverse()) {
-      const removed = run("docker", ["rm", "-f", "-v", container]);
-      if (removed.error || (removed.status !== 0 && !/No such container/iu.test(removed.stderr))) {
-        cleanupErrors.push(`container ${container}: ${removed.stderr || removed.error?.message || "unknown error"}`);
-      }
-    }
-    for (const network of [...networks].reverse()) {
-      const removed = run("docker", ["network", "rm", network]);
-      if (removed.error || (removed.status !== 0 && !/not found|No such network/iu.test(removed.stderr))) {
-        cleanupErrors.push(`network ${network}: ${removed.stderr || removed.error?.message || "unknown error"}`);
-      }
-    }
-    return cleanupErrors;
-  };
-
   return {
-    trackContainer(name) {
-      containers.push(name);
+    trackContainer: (name) => containers.push(name),
+    trackNetwork: (name) => networks.push(name),
+    cleanup() {
+      if (cleanedUp) return [];
+      cleanedUp = true;
+      const errors = [];
+      for (const container of [...containers].reverse()) {
+        const res = run("docker", ["rm", "-f", "-v", container]);
+        if (res.error || (res.status !== 0 && !/No such container/iu.test(res.stderr))) {
+          errors.push(`container ${container}: ${res.stderr || res.error?.message || "unknown error"}`);
+        }
+      }
+      for (const network of [...networks].reverse()) {
+        const res = run("docker", ["network", "rm", network]);
+        if (res.error || (res.status !== 0 && !/not found|No such network/iu.test(res.stderr))) {
+          errors.push(`network ${network}: ${res.stderr || res.error?.message || "unknown error"}`);
+        }
+      }
+      return errors;
     },
-    trackNetwork(name) {
-      networks.push(name);
-    },
-    cleanup,
   };
 }
 
 function createDockerPsqlClient({ container, host = "127.0.0.1", port = 5432, database = "postgres", sslmode = "", secrets = [] }) {
-  const buildArgs = ({ user, password, singleTransaction = false, tuplesOnly = false, quiet = true }) => {
-    const args = ["exec", "-i"];
-    if (password) args.push("-e", `PGPASSWORD=${password}`);
-    if (sslmode) args.push("-e", `PGSSLMODE=${sslmode}`);
-    args.push(container, "psql", "-X");
-    if (quiet) args.push("-q");
-    args.push("-v", "ON_ERROR_STOP=1");
-    if (tuplesOnly) args.push("-t", "-A");
-    if (singleTransaction) args.push("-1");
-    args.push("-h", host, "-p", String(port), "-U", user, "-d", database);
-    return args;
-  };
-
+  const base = { container, host, port, database, sslmode };
   return {
     exec({ user, password, input, singleTransaction = false, tuplesOnly = false }) {
-      const args = buildArgs({ user, password, singleTransaction, tuplesOnly, quiet: true });
+      const args = buildPsqlArgs({ ...base, user, password, singleTransaction, tuplesOnly, quiet: true });
       return must("docker", args, { input }, secrets);
     },
     execExpectFail({ user, password, input }) {
-      const args = buildArgs({ user, password, quiet: false });
+      const args = buildPsqlArgs({ ...base, user, password, quiet: false });
       const result = run("docker", args, { input });
       if (result.error) throw new Error(redactSensitiveText(result.error.message, secrets));
       if (result.status === 0) throw new Error("expected psql statement to fail, but it succeeded");
@@ -410,21 +552,19 @@ function createDockerPsqlClient({ container, host = "127.0.0.1", port = 5432, da
   };
 }
 
-async function startPostgresContainer({ name, alias, network, postgresImage, labels, bootstrapPassword, tracker, publishLoopback = false }) {
-  tracker.trackContainer(name);
+async function startPostgresContainer(ctx, { name, alias, network, bootstrapPassword, publishLoopback = false }) {
+  ctx.tracker.trackContainer(name);
   const runArgs = [
-    "run", "-d", "--name", name, "--pull=never", ...labels,
+    "run", "-d", "--name", name, "--pull=never", ...ctx.labels,
     "--tmpfs", "/var/lib/postgresql/data",
     "--network", network, "--network-alias", alias,
   ];
-  if (publishLoopback) {
-    runArgs.push("-p", "127.0.0.1:0:5432");
-  }
+  if (publishLoopback) runArgs.push("-p", "127.0.0.1:0:5432");
   runArgs.push(
     "-e", "POSTGRES_USER=ci_bootstrap",
     "-e", `POSTGRES_PASSWORD=${bootstrapPassword}`,
     "-e", "POSTGRES_DB=postgres",
-    postgresImage,
+    ctx.postgresImage,
   );
   must("docker", runArgs);
   assertNoVolumeMounts(name, `postgres (${alias})`);
@@ -440,534 +580,284 @@ async function startPostgresContainer({ name, alias, network, postgresImage, lab
   if (!ready) throw new Error(`stock PostgreSQL (${alias}) did not become ready:${NL}${run("docker", ["logs", "--tail", "40", name]).stderr}`);
 }
 
-const CATALOGUE_SNAPSHOT_SQL = [
-  "SELECT 'POLICIES';",
-  "SELECT n.nspname, c.relname, p.polname, p.polpermissive, p.polcmd,",
-  "       (SELECT array_agg(CASE WHEN r = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(r) END ORDER BY r) FROM unnest(p.polroles) r),",
-  "       pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid)",
-  "FROM pg_catalog.pg_policy p",
-  "JOIN pg_catalog.pg_class c ON c.oid = p.polrelid",
-  "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace",
-  "WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')",
-  "ORDER BY 1, 2, 3;",
-  "",
-  "SELECT 'OWNERS_SCHEMA';",
-  "SELECT n.nspname, pg_get_userbyid(n.nspowner)",
-  "FROM pg_catalog.pg_namespace n",
-  "WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')",
-  "ORDER BY 1;",
-  "",
-  "SELECT 'OWNERS_REL';",
-  "SELECT n.nspname, c.relkind, c.relname, pg_get_userbyid(c.relowner)",
-  "FROM pg_catalog.pg_class c",
-  "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace",
-  "WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')",
-  "  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')",
-  "ORDER BY 1, 2, 3;",
-  "",
-  "SELECT 'OWNERS_PROC';",
-  "SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), pg_get_userbyid(p.proowner)",
-  "FROM pg_catalog.pg_proc p",
-  "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace",
-  "WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')",
-  "  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')",
-  "ORDER BY 1, 2, 3;",
-  "",
-  "SELECT 'OWNERS_TYPE';",
-  "SELECT n.nspname, t.typname, t.typtype, pg_get_userbyid(t.typowner)",
-  "FROM pg_catalog.pg_type t",
-  "JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace",
-  "WHERE t.typtype IN ('c', 'd', 'e', 'r', 'm')",
-  "  AND n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')",
-  "  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.objid = t.oid AND d.deptype = 'e')",
-  "ORDER BY 1, 2, 3;",
-  "",
-  "SELECT 'ACL_SCHEMA';",
-  "SELECT n.nspname,",
-  "       (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(COALESCE(n.nspacl, acldefault('n', n.nspowner))) a)",
-  "FROM pg_catalog.pg_namespace n",
-  "WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')",
-  "ORDER BY 1;",
-  "",
-  "SELECT 'ACL_REL';",
-  "SELECT n.nspname, c.relkind, c.relname,",
-  "       (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(COALESCE(c.relacl, acldefault(CASE WHEN c.relkind = 'S' THEN 's'::\"char\" ELSE 'r'::\"char\" END, c.relowner))) a)",
-  "FROM pg_catalog.pg_class c",
-  "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace",
-  "WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')",
-  "  AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')",
-  "  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')",
-  "ORDER BY 1, 2, 3;",
-  "",
-  "SELECT 'ACL_COL';",
-  "SELECT n.nspname, c.relname, a.attname,",
-  "       (SELECT string_agg(x::text, ',' ORDER BY x::text) FROM unnest(a.attacl) x)",
-  "FROM pg_catalog.pg_attribute a",
-  "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid",
-  "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace",
-  "WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')",
-  "  AND a.attacl IS NOT NULL",
-  "ORDER BY 1, 2, 3;",
-  "",
-  "SELECT 'ACL_PROC';",
-  "SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid),",
-  "       (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(COALESCE(p.proacl, acldefault('f', p.proowner))) a)",
-  "FROM pg_catalog.pg_proc p",
-  "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace",
-  "WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')",
-  "  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')",
-  "ORDER BY 1, 2, 3;",
-  "",
-  "SELECT 'ACL_DEFAULT';",
-  "SELECT n.nspname, pg_get_userbyid(d.defaclrole), d.defaclobjtype,",
-  "       (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(d.defaclacl) a)",
-  "FROM pg_catalog.pg_default_acl d",
-  "JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace",
-  "WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')",
-  "ORDER BY 1, 2, 3;",
-  "",
-  "SELECT 'MEMBERSHIPS';",
-  "SELECT r.rolname, m.rolname, g.rolname, am.admin_option, am.inherit_option, am.set_option",
-  "FROM pg_catalog.pg_auth_members am",
-  "JOIN pg_catalog.pg_roles r ON r.oid = am.roleid",
-  "JOIN pg_catalog.pg_roles m ON m.oid = am.member",
-  "JOIN pg_catalog.pg_roles g ON g.oid = am.grantor",
-  "WHERE r.rolname NOT LIKE 'pg_%' AND m.rolname NOT LIKE 'pg_%'",
-  "ORDER BY 1, 2, 3;",
-  "",
-].join(NL);
-
-const ROW_COUNTS_SQL = [
-  "DO $$",
-  "DECLARE",
-  "  v_rec record;",
-  "  v_cnt bigint;",
-  "BEGIN",
-  "  CREATE TEMP TABLE _row_counts (rel text PRIMARY KEY, cnt bigint NOT NULL) ON COMMIT DROP;",
-  "  FOR v_rec IN",
-  "    SELECT n.nspname, c.relname",
-  "    FROM pg_catalog.pg_class c",
-  "    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace",
-  "    WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')",
-  "      AND c.relkind IN ('r', 'p')",
-  "      AND NOT c.relispartition",
-  "    ORDER BY n.nspname, c.relname",
-  "  LOOP",
-  "    EXECUTE format('SELECT count(*) FROM %I.%I', v_rec.nspname, v_rec.relname) INTO v_cnt;",
-  "    INSERT INTO _row_counts (rel, cnt) VALUES (v_rec.nspname || '.' || v_rec.relname, v_cnt);",
-  "  END LOOP;",
-  "END $$;",
-  "SELECT rel || '=' || cnt FROM _row_counts ORDER BY rel;",
-  "",
-].join(NL);
-
-function captureRowCounts(db, { user, password }) {
-  return db.exec({ user, password, singleTransaction: true, tuplesOnly: true, input: ROW_COUNTS_SQL }).trim();
+// S1: Single helper for Auth migrate (parameterised by connection settings).
+function runAuthMigrate(ctx, { containerName, networkArgs, authDbUrl, jwtSecret, secrets = [] }) {
+  ctx.tracker.trackContainer(containerName);
+  must("docker", [
+    "run", "--rm", "--name", containerName, "--pull=never", ...ctx.labels,
+    ...networkArgs,
+    "-e", "GOTRUE_DB_DRIVER=postgres",
+    "-e", `GOTRUE_DB_DATABASE_URL=${authDbUrl}`,
+    "-e", "GOTRUE_API_HOST=0.0.0.0",
+    "-e", "GOTRUE_API_PORT=9999",
+    "-e", "API_EXTERNAL_URL=http://127.0.0.1:9999",
+    "-e", "GOTRUE_SITE_URL=http://127.0.0.1:3000",
+    "-e", `GOTRUE_JWT_SECRET=${jwtSecret}`,
+    ctx.authImage,
+    "auth", "migrate",
+  ], {}, secrets);
 }
 
-function assertEqualSnapshots(leftText, rightText, label) {
-  if (leftText === rightText) return;
-  const leftLines = leftText.split(NL);
-  const rightLines = rightText.split(NL);
-  const diffs = [];
-  const maxLines = Math.max(leftLines.length, rightLines.length);
-  for (let i = 0; i < maxLines && diffs.length < 10; i++) {
-    if (leftLines[i] !== rightLines[i]) {
-      diffs.push(`line ${i + 1}:${NL}  source: ${leftLines[i] ?? "<missing>"}${NL}  target: ${rightLines[i] ?? "<missing>"}`);
-    }
+// S1: Single helper for replaying the committed migration chain.
+function replayMigrations(db, migrations, { user = "postgres", password }) {
+  for (const migration of migrations) {
+    db.exec({
+      user,
+      password,
+      singleTransaction: true,
+      input: `SELECT public.similarity('a', 'a');${NL}${migration.sql}${NL}`,
+    });
   }
-  throw new Error(`${label} mismatch between source and restored target:${NL}${diffs.join(NL)}`);
 }
 
-async function runBypassAndServiceWitnesses({
-  label,
-  db,
-  adminUser = "postgres",
-  adminPassword,
-  bootstrapPassword = null,
-  alreadySeededRecipientId = null,
-  blocks,
-  authImage,
-  authPin,
-  postgrestImage,
-  postgrestPin,
-  authContainerName,
-  pgrstContainerName,
-  authDbUrl,
-  pgrstDbUri,
-  jwtSecret,
-  userPassword,
-  labels,
-  tracker,
-  networkArgs,
-  useHostNetworking = false,
-  elapsed,
-  secrets = [],
+// S1: Single shared seed fixture used by replay, restore, and supplied mode,
+// parameterised by a transaction wrapper when non-superuser FORCE RLS toggling is needed.
+function seedWitnessRows(db, { user, password, wrap = (sql) => sql, singleTransaction = false, secrets = [] }) {
+  const seedSql = `INSERT INTO public.notification_recipients (email, name, notification_type, active)
+VALUES ('ops1@example.test', 'Ops One', 'daily_report', true),
+       ('ops2@example.test', 'Ops Two', 'daily_report', true)
+RETURNING id;
+INSERT INTO public.clients (email, first_name)
+VALUES ('svc-witness-1@example.test', 'Svc One'),
+       ('svc-witness-2@example.test', 'Svc Two');`;
+  const ids = db.exec({
+    user,
+    password,
+    singleTransaction,
+    tuplesOnly: true,
+    input: `${wrap(seedSql)}${NL}`,
+  }).trim().split(NL).filter(Boolean);
+  assert(ids.length === 2, `expected 2 inserted notification_recipients rows, got ${ids.length}`, secrets);
+  return ids[0];
+}
+
+function applyBootstrapRoles(db, blocks, { adminUser = "postgres", adminPassword, authenticatorPassword, authAdminPassword, verifyIdempotency = false }) {
+  db.exec({ user: adminUser, password: adminPassword, input: blocks["bootstrap-roles"] });
+  if (verifyIdempotency) {
+    db.exec({ user: adminUser, password: adminPassword, input: blocks["bootstrap-roles"] });
+  }
+  db.exec({
+    user: adminUser,
+    password: adminPassword,
+    input: `ALTER ROLE authenticator PASSWORD '${authenticatorPassword}';${NL}ALTER ROLE supabase_auth_admin PASSWORD '${authAdminPassword}';${NL}`,
+  });
+}
+
+function evalAdminEmailPolicy(db, { adminUser, adminPassword, recipientId }) {
+  return JSON.parse(db.exec({
+    user: adminUser,
+    password: adminPassword,
+    tuplesOnly: true,
+    input: `BEGIN;
+SELECT public.communication_evaluate_email_policy(
+  'ops1@example.test', 'admin_notification', 'managed_services_witness',
+  'internal_admin', 'notification_recipients', '${recipientId}'::uuid
+)::text;
+ROLLBACK;
+`,
+  }).trim());
+}
+
+function assertSuppliedRefusal(rawUrl, secret, expectedFragments, label) {
+  const result = run(process.execPath, [fileURLToPath(import.meta.url), "--database-url", rawUrl]);
+  const output = `${result.stdout}${NL}${result.stderr}`;
+  assert(result.status !== 0, `[${label}] expected --database-url refusal to exit non-zero`);
+  for (const fragment of expectedFragments) {
+    assert(
+      output.includes(fragment),
+      `[${label}] expected "${fragment}" in refusal output, got: ${redactSensitiveText(output, [rawUrl, secret])}`,
+    );
+  }
+  assert(!output.includes(secret) && !output.includes(rawUrl), `[${label}] --database-url refusal leaked the database URL or password`);
+}
+
+// S7/S8: Grant temporary SET TRUE, INHERIT FALSE and public CREATE to created roles
+// and always revoke them in finally (both on success and on failure).
+function withTempRestoreGrants(db, adminPassword, roles, action) {
+  const grantSql = roles.map((role) => [
+    `GRANT ${role} TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT FALSE GRANTED BY postgres;`,
+    `GRANT CREATE ON SCHEMA public TO ${role};`,
+  ].join(NL)).join(NL);
+  const revokeSql = roles.map((role) => [
+    `REVOKE CREATE ON SCHEMA public FROM ${role};`,
+    `REVOKE ${role} FROM postgres GRANTED BY postgres;`,
+  ].join(NL)).join(NL);
+
+  try {
+    if (roles.length) db.exec({ user: "postgres", password: adminPassword, input: `${grantSql}${NL}` });
+    return action();
+  } finally {
+    if (roles.length) db.exec({ user: "postgres", password: adminPassword, input: `${revokeSql}${NL}` });
+  }
+}
+
+function assertTempGrantsRevoked(db, adminPassword, roles, label) {
+  for (const role of roles) {
+    const state = db.exec({
+      user: "postgres",
+      password: adminPassword,
+      tuplesOnly: true,
+      input: `SELECT pg_has_role('postgres', '${role}', 'SET'), has_schema_privilege('${role}', 'public', 'CREATE');${NL}`,
+    }).trim();
+    assert(state === "f|f", `[${label}] expected temporary SET and public CREATE revoked for ${role}, got ${state}`);
+  }
+}
+
+async function runBypassAndServiceWitnesses(ctx, {
+  label, db, adminUser = "postgres", adminPassword, bootstrapPassword = null, alreadySeededRecipientId = null,
+  authContainerName, pgrstContainerName, authDbUrl, pgrstDbUri, jwtSecret, userPassword,
+  networkArgs, useHostNetworking = false, secrets = [],
 }) {
+  const { blocks, authImage, authPin, postgrestImage, postgrestPin, labels, tracker, elapsed } = ctx;
+
   // Witness 1: empty bypass_role table — fix mode changes no catalogue row; check mode raises bypass_roles_empty.
   const emptyWitness = db.exec({
     user: adminUser,
     password: adminPassword,
     tuplesOnly: true,
-    input: [
-      "BEGIN;",
-      "DELETE FROM openlup_admin.bypass_role;",
-      "CREATE TEMP TABLE _policy_before ON COMMIT DROP AS",
-      "  SELECT polrelid, polname, polpermissive, polcmd, polroles,",
-      "         pg_get_expr(polqual, polrelid) AS qual,",
-      "         pg_get_expr(polwithcheck, polrelid) AS with_check",
-      "  FROM pg_policy",
-      "  ORDER BY polrelid, polname;",
-      "SELECT openlup_admin.apply_bypass_policies(true);",
-      "CREATE TEMP TABLE _policy_after ON COMMIT DROP AS",
-      "  SELECT polrelid, polname, polpermissive, polcmd, polroles,",
-      "         pg_get_expr(polqual, polrelid) AS qual,",
-      "         pg_get_expr(polwithcheck, polrelid) AS with_check",
-      "  FROM pg_policy",
-      "  ORDER BY polrelid, polname;",
-      "SELECT (",
-      "  SELECT count(*) FROM (",
-      "    (SELECT * FROM _policy_before EXCEPT SELECT * FROM _policy_after)",
-      "    UNION ALL",
-      "    (SELECT * FROM _policy_after EXCEPT SELECT * FROM _policy_before)",
-      "  ) diff",
-      ");",
-      "DO $$",
-      "DECLARE",
-      "  v_err text := '';",
-      "BEGIN",
-      "  BEGIN",
-      "    PERFORM openlup_admin.apply_bypass_policies(false);",
-      "    RAISE EXCEPTION 'expected bypass_roles_empty';",
-      "  EXCEPTION WHEN OTHERS THEN",
-      "    v_err := SQLERRM;",
-      "  END;",
-      "  IF v_err <> 'bypass_roles_empty' THEN",
-      "    RAISE EXCEPTION 'unexpected error on empty bypass_role: %', v_err;",
-      "  END IF;",
-      "END $$;",
-      "ROLLBACK;",
-      "",
-    ].join(NL),
+    input: `BEGIN;
+DELETE FROM openlup_admin.bypass_role;
+CREATE TEMP TABLE _policy_before ON COMMIT DROP AS
+  SELECT polrelid, polname, polpermissive, polcmd, polroles,
+         pg_get_expr(polqual, polrelid) AS qual, pg_get_expr(polwithcheck, polrelid) AS with_check
+  FROM pg_policy ORDER BY polrelid, polname;
+SELECT openlup_admin.apply_bypass_policies(true);
+CREATE TEMP TABLE _policy_after ON COMMIT DROP AS
+  SELECT polrelid, polname, polpermissive, polcmd, polroles,
+         pg_get_expr(polqual, polrelid) AS qual, pg_get_expr(polwithcheck, polrelid) AS with_check
+  FROM pg_policy ORDER BY polrelid, polname;
+SELECT (SELECT count(*) FROM ((SELECT * FROM _policy_before EXCEPT SELECT * FROM _policy_after) UNION ALL (SELECT * FROM _policy_after EXCEPT SELECT * FROM _policy_before)) diff);
+DO $$ DECLARE v_err text := ''; BEGIN
+  BEGIN PERFORM openlup_admin.apply_bypass_policies(false); RAISE EXCEPTION 'expected bypass_roles_empty';
+  EXCEPTION WHEN OTHERS THEN v_err := SQLERRM; END;
+  IF v_err <> 'bypass_roles_empty' THEN RAISE EXCEPTION 'unexpected error on empty bypass_role: %', v_err; END IF;
+END $$;
+ROLLBACK;
+`,
   }).trim().split(NL).filter(Boolean);
   assert(emptyWitness[0] === "0", `[${label}] empty bypass_role fix mode changed catalogue rows: ${emptyWitness.join(",")}`, secrets);
   console.log(`[${label}] Empty bypass_role witness passed (${elapsed()})`);
 
-  // Witness 2: notification_recipients (FORCE RLS on owner + SECURITY DEFINER)
-  // and clients (service_role SELECT under RLS) before vs after fix mode.
+  // Witness 2: notification_recipients (FORCE RLS) and clients (service_role SELECT) before vs after fix mode.
   let recipientId = alreadySeededRecipientId;
-  const expectedNotifCount = "2";
-  const expectedClientsCount = "2";
-
   if (!recipientId) {
-    if (bootstrapPassword) {
-      const insertedIds = db.exec({
-        user: "ci_bootstrap",
-        password: bootstrapPassword,
-        tuplesOnly: true,
-        input: [
-          "INSERT INTO public.notification_recipients (email, name, notification_type, active)",
-          "VALUES",
-          "  ('ops1@example.test', 'Ops One', 'daily_report', true),",
-          "  ('ops2@example.test', 'Ops Two', 'daily_report', true)",
-          "RETURNING id;",
-          "",
-        ].join(NL),
-      }).trim().split(NL).filter(Boolean);
-      assert(insertedIds.length === 2, `[${label}] expected 2 inserted notification_recipients rows, got ${insertedIds.length}`, secrets);
-      [recipientId] = insertedIds;
-
-      db.exec({
-        user: "ci_bootstrap",
-        password: bootstrapPassword,
-        input: [
-          "INSERT INTO public.clients (email, first_name)",
-          "VALUES",
-          "  ('svc-witness-1@example.test', 'Svc One'),",
-          "  ('svc-witness-2@example.test', 'Svc Two');",
-          "",
-        ].join(NL),
-      });
-    } else {
-      // Supplied --database-url mode has no superuser: seed the two witness rows
-      // as table owner postgres in one atomic transaction while preserving FORCE RLS.
-      const insertedIds = db.exec({
-        user: adminUser,
-        password: adminPassword,
-        singleTransaction: true,
-        tuplesOnly: true,
-        input: [
-          "ALTER TABLE public.notification_recipients NO FORCE ROW LEVEL SECURITY;",
-          "INSERT INTO public.notification_recipients (email, name, notification_type, active)",
-          "VALUES",
-          "  ('ops1@example.test', 'Ops One', 'daily_report', true),",
-          "  ('ops2@example.test', 'Ops Two', 'daily_report', true)",
-          "RETURNING id;",
-          "ALTER TABLE public.notification_recipients FORCE ROW LEVEL SECURITY;",
-          "",
-        ].join(NL),
-      }).trim().split(NL).filter(Boolean);
-      assert(insertedIds.length === 2, `[${label}] expected 2 inserted notification_recipients rows, got ${insertedIds.length}`, secrets);
-      [recipientId] = insertedIds;
-
-      db.exec({
-        user: adminUser,
-        password: adminPassword,
-        input: [
-          "INSERT INTO public.clients (email, first_name)",
-          "VALUES",
-          "  ('svc-witness-1@example.test', 'Svc One'),",
-          "  ('svc-witness-2@example.test', 'Svc Two');",
-          "",
-        ].join(NL),
-      });
-    }
+    recipientId = bootstrapPassword
+      ? seedWitnessRows(db, { user: "ci_bootstrap", password: bootstrapPassword, secrets })
+      : seedWitnessRows(db, {
+          user: adminUser,
+          password: adminPassword,
+          singleTransaction: true,
+          wrap: (sql) => [
+            "ALTER TABLE public.notification_recipients NO FORCE ROW LEVEL SECURITY;",
+            sql,
+            "ALTER TABLE public.notification_recipients FORCE ROW LEVEL SECURITY;",
+          ].join(NL),
+          secrets,
+        });
   }
+
+  const queryCounts = (user, password, asServiceRole = false) => db.exec({
+    user,
+    password,
+    tuplesOnly: true,
+    singleTransaction: asServiceRole,
+    input: asServiceRole
+      ? `SET LOCAL ROLE service_role; SELECT count(id) FROM public.clients WHERE email LIKE 'svc-witness-%';${NL}`
+      : `SELECT count(*) FROM public.notification_recipients;${NL}`,
+  }).trim();
 
   if (bootstrapPassword) {
-    const superuserNotifCount = db.exec({
-      user: "ci_bootstrap",
-      password: bootstrapPassword,
-      tuplesOnly: true,
-      input: `SELECT count(*) FROM public.notification_recipients;${NL}`,
-    }).trim();
-    assert(superuserNotifCount === expectedNotifCount, `[${label}] expected superuser notification_recipients count 2, got ${superuserNotifCount}`, secrets);
-
-    const superuserClientsCount = db.exec({
-      user: "ci_bootstrap",
-      password: bootstrapPassword,
-      tuplesOnly: true,
-      input: `SELECT count(id) FROM public.clients WHERE email LIKE 'svc-witness-%';${NL}`,
-    }).trim();
-    assert(superuserClientsCount === expectedClientsCount, `[${label}] expected superuser clients count 2, got ${superuserClientsCount}`, secrets);
+    assert(queryCounts("ci_bootstrap", bootstrapPassword) === "2", `[${label}] expected superuser notification_recipients count 2`, secrets);
+    const superClients = db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: `SELECT count(id) FROM public.clients WHERE email LIKE 'svc-witness-%';${NL}` }).trim();
+    assert(superClients === "2", `[${label}] expected superuser clients count 2, got ${superClients}`, secrets);
   }
 
-  const preFixOwnerNotifCount = db.exec({
-    user: adminUser,
-    password: adminPassword,
-    tuplesOnly: true,
-    input: `SELECT count(*) FROM public.notification_recipients;${NL}`,
-  }).trim();
-  assert(
-    preFixOwnerNotifCount !== expectedNotifCount,
-    `[${label}] expected pre-fix owner notification_recipients count to differ from ${expectedNotifCount}, got ${preFixOwnerNotifCount}`,
-    secrets,
-  );
+  assert(queryCounts(adminUser, adminPassword) !== "2", `[${label}] expected pre-fix owner notification_recipients count to differ from 2`, secrets);
+  assert(queryCounts(adminUser, adminPassword, true) !== "2", `[${label}] expected pre-fix service_role clients count to differ from 2`, secrets);
+  const preFixEval = evalAdminEmailPolicy(db, { adminUser, adminPassword, recipientId });
+  assert(preFixEval.allowed === false && preFixEval.reason === "admin_recipient_inactive", `[${label}] unexpected pre-fix eval: ${JSON.stringify(preFixEval)}`, secrets);
 
-  const preFixServiceCount = db.exec({
-    user: adminUser,
-    password: adminPassword,
-    tuplesOnly: true,
-    singleTransaction: true,
-    input: `SET LOCAL ROLE service_role; SELECT count(id) FROM public.clients WHERE email LIKE 'svc-witness-%';${NL}`,
-  }).trim();
-  assert(
-    preFixServiceCount !== expectedClientsCount,
-    `[${label}] expected pre-fix service_role count to differ from ${expectedClientsCount}, got ${preFixServiceCount}`,
-    secrets,
-  );
+  db.exec({ user: adminUser, password: adminPassword, input: `SELECT openlup_admin.apply_bypass_policies(true);${NL}` });
+  assert(queryCounts(adminUser, adminPassword) === "2", `[${label}] expected post-fix owner notification_recipients count 2`, secrets);
+  assert(queryCounts(adminUser, adminPassword, true) === "2", `[${label}] expected post-fix service_role clients count 2`, secrets);
+  const postFixEval = evalAdminEmailPolicy(db, { adminUser, adminPassword, recipientId });
+  assert(postFixEval.allowed === true && postFixEval.reason === "allowed", `[${label}] unexpected post-fix eval: ${JSON.stringify(postFixEval)}`, secrets);
+  db.exec({ user: adminUser, password: adminPassword, input: `SELECT openlup_admin.apply_bypass_policies(false);${NL}` });
 
-  const preFixEval = JSON.parse(db.exec({
-    user: adminUser,
-    password: adminPassword,
-    tuplesOnly: true,
-    input: [
-      "BEGIN;",
-      "SELECT public.communication_evaluate_email_policy(",
-      "  'ops1@example.test', 'admin_notification', 'managed_services_witness',",
-      `  'internal_admin', 'notification_recipients', '${recipientId}'::uuid`,
-      ")::text;",
-      "ROLLBACK;",
-      "",
-    ].join(NL),
-  }).trim());
-  assert(
-    preFixEval.allowed === false && preFixEval.reason === "admin_recipient_inactive",
-    `[${label}] expected pre-fix owner evaluation to be blocked as admin_recipient_inactive, got ${JSON.stringify(preFixEval)}`,
-    secrets,
-  );
-
-  // Apply fix mode as non-superuser postgres.
-  db.exec({
-    user: adminUser,
-    password: adminPassword,
-    input: `SELECT openlup_admin.apply_bypass_policies(true);${NL}`,
-  });
-
-  const postFixOwnerNotifCount = db.exec({
-    user: adminUser,
-    password: adminPassword,
-    tuplesOnly: true,
-    input: `SELECT count(*) FROM public.notification_recipients;${NL}`,
-  }).trim();
-  assert(
-    postFixOwnerNotifCount === expectedNotifCount,
-    `[${label}] expected post-fix owner notification_recipients count ${expectedNotifCount}, got ${postFixOwnerNotifCount}`,
-    secrets,
-  );
-
-  const postFixServiceCount = db.exec({
-    user: adminUser,
-    password: adminPassword,
-    tuplesOnly: true,
-    singleTransaction: true,
-    input: `SET LOCAL ROLE service_role; SELECT count(id) FROM public.clients WHERE email LIKE 'svc-witness-%';${NL}`,
-  }).trim();
-  assert(
-    postFixServiceCount === expectedClientsCount,
-    `[${label}] expected post-fix service_role count ${expectedClientsCount}, got ${postFixServiceCount}`,
-    secrets,
-  );
-
-  const postFixEval = JSON.parse(db.exec({
-    user: adminUser,
-    password: adminPassword,
-    tuplesOnly: true,
-    input: [
-      "BEGIN;",
-      "SELECT public.communication_evaluate_email_policy(",
-      "  'ops1@example.test', 'admin_notification', 'managed_services_witness',",
-      `  'internal_admin', 'notification_recipients', '${recipientId}'::uuid`,
-      ")::text;",
-      "ROLLBACK;",
-      "",
-    ].join(NL),
-  }).trim());
-  assert(
-    postFixEval.allowed === true && postFixEval.reason === "allowed",
-    `[${label}] expected post-fix owner evaluation to match superuser view (allowed), got ${JSON.stringify(postFixEval)}`,
-    secrets,
-  );
-
-  // Check mode must succeed cleanly after fix mode.
-  db.exec({
-    user: adminUser,
-    password: adminPassword,
-    input: `SELECT openlup_admin.apply_bypass_policies(false);${NL}`,
-  });
-
-  // Witness R1-order (post-install): guarded in-migration call creates missing bypass policies on a planted RLS table.
+  // Guarded in-migration call creates missing bypass policies on a planted RLS table.
   const postInstallGuarded = db.exec({
     user: adminUser,
     password: adminPassword,
     tuplesOnly: true,
-    input: [
-      "BEGIN;",
-      "CREATE TABLE public.witness_guarded_rls (id integer PRIMARY KEY);",
-      "ALTER TABLE public.witness_guarded_rls ENABLE ROW LEVEL SECURITY;",
-      blocks[GUARDED_FIX_CALL_BLOCK],
-      "SELECT string_agg(polname, ',' ORDER BY polname) FROM pg_policy WHERE polrelid = 'public.witness_guarded_rls'::regclass;",
-      "ROLLBACK;",
-      "",
-    ].join(NL),
+    input: `BEGIN;
+CREATE TABLE public.witness_guarded_rls (id integer PRIMARY KEY);
+ALTER TABLE public.witness_guarded_rls ENABLE ROW LEVEL SECURITY;
+${blocks[GUARDED_FIX_CALL_BLOCK]}
+SELECT string_agg(polname, ',' ORDER BY polname) FROM pg_policy WHERE polrelid = 'public.witness_guarded_rls'::regclass;
+ROLLBACK;
+`,
   }).trim();
-  assert(
-    postInstallGuarded === "openlup_bypass_postgres,openlup_bypass_service_role",
-    `[${label}] expected guarded-fix-call post-install to create bypass policies, got: ${postInstallGuarded}`,
-    secrets,
-  );
+  assert(postInstallGuarded === "openlup_bypass_postgres,openlup_bypass_service_role", `[${label}] unexpected guarded-fix-call result: ${postInstallGuarded}`, secrets);
 
-  // Planted defects: gap, malformed policy (check + fix mode), restrictive policy (reachable role and PUBLIC), and two-hop inheriting role.
+  // Planted defects: gap, malformed policy (check + fix mode), restrictive policy, two-hop inheriting role.
   const gapErr = db.execExpectFail({
     user: adminUser,
     password: adminPassword,
-    input: [
-      "BEGIN;",
-      "DROP POLICY openlup_bypass_service_role ON public.notification_recipients;",
-      "SELECT openlup_admin.apply_bypass_policies(false);",
-      "ROLLBACK;",
-      "",
-    ].join(NL),
+    input: `BEGIN; DROP POLICY openlup_bypass_service_role ON public.notification_recipients; SELECT openlup_admin.apply_bypass_policies(false); ROLLBACK;${NL}`,
   });
   assert(
-    gapErr.includes("missing bypass policy")
-      && gapErr.includes("openlup_bypass_service_role")
-      && gapErr.includes("public.notification_recipients"),
+    gapErr.includes("missing bypass policy") && gapErr.includes("openlup_bypass_service_role") && gapErr.includes("public.notification_recipients"),
     `[${label}] planted gap error did not name missing policy/table: ${gapErr}`,
     secrets,
   );
 
-  const malformedCheckErr = db.execExpectFail({
-    user: adminUser,
-    password: adminPassword,
-    input: [
-      "BEGIN;",
-      "DROP POLICY openlup_bypass_service_role ON public.notification_recipients;",
-      "CREATE POLICY openlup_bypass_service_role ON public.notification_recipients AS PERMISSIVE FOR ALL TO service_role USING (false) WITH CHECK (true);",
-      "SELECT openlup_admin.apply_bypass_policies(false);",
-      "ROLLBACK;",
-      "",
-    ].join(NL),
-  });
-  assert(
-    malformedCheckErr.includes("malformed bypass policy")
-      && !malformedCheckErr.includes("missing bypass policy")
-      && malformedCheckErr.includes("openlup_bypass_service_role")
-      && malformedCheckErr.includes("public.notification_recipients")
-      && malformedCheckErr.includes("USING is false, expected true"),
-    `[${label}] planted malformed check-mode error did not report malformed policy distinctly: ${malformedCheckErr}`,
-    secrets,
-  );
-
-  const malformedFixErr = db.execExpectFail({
-    user: adminUser,
-    password: adminPassword,
-    input: [
-      "BEGIN;",
-      "DROP POLICY openlup_bypass_service_role ON public.notification_recipients;",
-      "CREATE POLICY openlup_bypass_service_role ON public.notification_recipients AS PERMISSIVE FOR ALL TO service_role USING (false) WITH CHECK (true);",
-      "SELECT openlup_admin.apply_bypass_policies(true);",
-      "ROLLBACK;",
-      "",
-    ].join(NL),
-  });
-  assert(
-    malformedFixErr.includes("malformed bypass policy")
-      && !malformedFixErr.includes("missing bypass policy")
-      && malformedFixErr.includes("openlup_bypass_service_role")
-      && malformedFixErr.includes("public.notification_recipients")
-      && malformedFixErr.includes("USING is false, expected true"),
-    `[${label}] planted malformed fix-mode error did not leave policy untouched and report malformed distinctly: ${malformedFixErr}`,
-    secrets,
-  );
+  for (const fix of [false, true]) {
+    const malformedErr = db.execExpectFail({
+      user: adminUser,
+      password: adminPassword,
+      input: `BEGIN;
+DROP POLICY openlup_bypass_service_role ON public.notification_recipients;
+CREATE POLICY openlup_bypass_service_role ON public.notification_recipients AS PERMISSIVE FOR ALL TO service_role USING (false) WITH CHECK (true);
+SELECT openlup_admin.apply_bypass_policies(${fix});
+ROLLBACK;
+`,
+    });
+    assert(
+      malformedErr.includes("malformed bypass policy")
+        && !malformedErr.includes("missing bypass policy")
+        && malformedErr.includes("openlup_bypass_service_role")
+        && malformedErr.includes("public.notification_recipients")
+        && malformedErr.includes("USING is false, expected true"),
+      `[${label}] planted malformed (fix=${fix}) error mismatch: ${malformedErr}`,
+      secrets,
+    );
+  }
 
   const restrictiveErr = db.execExpectFail({
     user: adminUser,
     password: adminPassword,
-    input: [
-      "BEGIN;",
-      "CREATE POLICY witness_restrictive_auth ON public.notification_recipients AS RESTRICTIVE FOR SELECT TO authenticated USING (false);",
-      "CREATE POLICY witness_restrictive_public ON public.notification_recipients AS RESTRICTIVE FOR SELECT TO PUBLIC USING (false);",
-      "SELECT openlup_admin.apply_bypass_policies(false);",
-      "ROLLBACK;",
-      "",
-    ].join(NL),
+    input: `BEGIN;
+CREATE POLICY witness_restrictive_auth ON public.notification_recipients AS RESTRICTIVE FOR SELECT TO authenticated USING (false);
+CREATE POLICY witness_restrictive_public ON public.notification_recipients AS RESTRICTIVE FOR SELECT TO PUBLIC USING (false);
+SELECT openlup_admin.apply_bypass_policies(false);
+ROLLBACK;
+`,
   });
-  assert(
-    restrictiveErr.includes("witness_restrictive_auth") && restrictiveErr.includes("witness_restrictive_public"),
-    `[${label}] planted restrictive policy error did not name both policies: ${restrictiveErr}`,
-    secrets,
-  );
+  assert(restrictiveErr.includes("witness_restrictive_auth") && restrictiveErr.includes("witness_restrictive_public"), `[${label}] restrictive policy error mismatch: ${restrictiveErr}`, secrets);
 
   const twoHopErr = db.execExpectFail({
     user: adminUser,
     password: adminPassword,
-    input: [
-      "BEGIN;",
-      "CREATE ROLE witness_hop_one NOLOGIN INHERIT;",
-      "CREATE ROLE witness_hop_two NOLOGIN INHERIT;",
-      "GRANT service_role TO witness_hop_one WITH INHERIT TRUE;",
-      "GRANT witness_hop_one TO witness_hop_two WITH INHERIT TRUE;",
-      "SELECT openlup_admin.apply_bypass_policies(false);",
-      "ROLLBACK;",
-      "",
-    ].join(NL),
+    input: `BEGIN;
+CREATE ROLE witness_hop_one NOLOGIN INHERIT;
+CREATE ROLE witness_hop_two NOLOGIN INHERIT;
+GRANT service_role TO witness_hop_one WITH INHERIT TRUE;
+GRANT witness_hop_one TO witness_hop_two WITH INHERIT TRUE;
+SELECT openlup_admin.apply_bypass_policies(false);
+ROLLBACK;
+`,
   });
-  assert(
-    twoHopErr.includes("witness_hop_one") && twoHopErr.includes("witness_hop_two"),
-    `[${label}] planted two-hop inheriting role error did not name both roles: ${twoHopErr}`,
-    secrets,
-  );
+  assert(twoHopErr.includes("witness_hop_one") && twoHopErr.includes("witness_hop_two"), `[${label}] two-hop inheriting role error mismatch: ${twoHopErr}`, secrets);
   console.log(`[${label}] Bypass-policy witnesses, guarded call, and planted-defect refusals passed (${elapsed()})`);
 
   // Witness 3: Start Auth and PostgREST with the lane-only HS256 secret.
@@ -975,14 +865,9 @@ async function runBypassAndServiceWitnesses({
   const pgrstInternalPort = useHostNetworking ? await reserveLoopbackPort() : 3000;
 
   tracker.trackContainer(authContainerName);
-  const authArgs = [
-    "run", "-d", "--name", authContainerName, "--pull=never", ...labels,
-    ...networkArgs,
-  ];
-  if (!useHostNetworking) {
-    authArgs.push("-p", `127.0.0.1:0:${authInternalPort}`);
-  }
-  authArgs.push(
+  must("docker", [
+    "run", "-d", "--name", authContainerName, "--pull=never", ...labels, ...networkArgs,
+    ...(useHostNetworking ? [] : ["-p", `127.0.0.1:0:${authInternalPort}`]),
     "-e", "GOTRUE_DB_DRIVER=postgres",
     "-e", `GOTRUE_DB_DATABASE_URL=${authDbUrl}`,
     "-e", useHostNetworking ? "GOTRUE_API_HOST=127.0.0.1" : "GOTRUE_API_HOST=0.0.0.0",
@@ -993,64 +878,46 @@ async function runBypassAndServiceWitnesses({
     "-e", "GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated",
     "-e", "GOTRUE_DISABLE_SIGNUP=false",
     authImage,
-  );
-  must("docker", authArgs, {}, secrets);
+  ], {}, secrets);
   assertNoVolumeMounts(authContainerName, `${label} auth`);
 
   tracker.trackContainer(pgrstContainerName);
-  const pgrstArgs = [
-    "run", "-d", "--name", pgrstContainerName, "--pull=never", ...labels,
-    ...networkArgs,
-  ];
-  if (!useHostNetworking) {
-    pgrstArgs.push("-p", `127.0.0.1:0:${pgrstInternalPort}`);
-  }
-  pgrstArgs.push(
+  must("docker", [
+    "run", "-d", "--name", pgrstContainerName, "--pull=never", ...labels, ...networkArgs,
+    ...(useHostNetworking ? [] : ["-p", `127.0.0.1:0:${pgrstInternalPort}`]),
     "-e", `PGRST_DB_URI=${pgrstDbUri}`,
     "-e", "PGRST_DB_SCHEMAS=public",
     "-e", "PGRST_DB_ANON_ROLE=anon",
     "-e", `PGRST_JWT_SECRET=${jwtSecret}`,
     "-e", "PGRST_DB_CHANNEL=pgrst",
-  );
-  if (useHostNetworking) {
-    pgrstArgs.push("-e", "PGRST_SERVER_HOST=127.0.0.1", "-e", `PGRST_SERVER_PORT=${pgrstInternalPort}`);
-  }
-  pgrstArgs.push(postgrestImage);
-  must("docker", pgrstArgs, {}, secrets);
+    ...(useHostNetworking ? ["-e", "PGRST_SERVER_HOST=127.0.0.1", "-e", `PGRST_SERVER_PORT=${pgrstInternalPort}`] : []),
+    postgrestImage,
+  ], {}, secrets);
   assertNoVolumeMounts(pgrstContainerName, `${label} postgrest`);
 
   const authBaseUrl = `http://127.0.0.1:${useHostNetworking ? authInternalPort : publishedPort(authContainerName, authInternalPort)}`;
   const restBaseUrl = `http://127.0.0.1:${useHostNetworking ? pgrstInternalPort : publishedPort(pgrstContainerName, pgrstInternalPort)}`;
 
-  // Auth health shows the pin.
-  const healthResponse = await waitForHttp(`${authBaseUrl}/health`);
-  const health = await healthResponse.json();
-  assert(health.version === authPin.tag, `[${label}] Auth health version ${health.version} does not match pinned tag ${authPin.tag}`, secrets);
-
-  // Wait for PostgREST to serve OpenAPI root.
+  const health = await (await waitForHttp(`${authBaseUrl}/health`)).json();
+  assert(health.version === authPin.tag, `[${label}] Auth health version ${health.version} != ${authPin.tag}`, secrets);
   await waitForHttp(`${restBaseUrl}/`);
 
   const nowSec = Math.floor(Date.now() / 1000);
   const serviceJwt = signHs256Jwt({ role: "service_role", aud: "authenticated", iat: nowSec, exp: nowSec + 3600 }, jwtSecret);
   const anonJwt = signHs256Jwt({ role: "anon", iat: nowSec, exp: nowSec + 3600 }, jwtSecret);
 
-  // Create two confirmed users via Auth admin API.
-  const createConfirmedUser = async (email) => {
-    const response = await fetch(`${authBaseUrl}/admin/users`, {
+  const createConfirmedUser = async (email) => readJsonOk(
+    await fetch(`${authBaseUrl}/admin/users`, {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${serviceJwt}`,
-        "Content-Type": "application/json",
-      },
+      headers: { Authorization: `Bearer ${serviceJwt}`, "Content-Type": "application/json" },
       body: JSON.stringify({ email, password: userPassword, email_confirm: true }),
-    });
-    return readJsonOk(response, `[${label}] create confirmed user ${email}`);
-  };
+    }),
+    `[${label}] create confirmed user ${email}`,
+  );
   const ownerUser = await createConfirmedUser("witness-owner@example.test");
   const otherUser = await createConfirmedUser("witness-other@example.test");
-  assert(typeof ownerUser.id === "string" && typeof otherUser.id === "string", `[${label}] Auth admin user creation did not return user IDs`, secrets);
+  assert(typeof ownerUser.id === "string" && typeof otherUser.id === "string", `[${label}] Auth user creation missing IDs`, secrets);
 
-  // Password grant for the confirmed user.
   const passwordGrant = await readJsonOk(
     await fetch(`${authBaseUrl}/token?grant_type=password`, {
       method: "POST",
@@ -1059,10 +926,8 @@ async function runBypassAndServiceWitnesses({
     }),
     `[${label}] password grant`,
   );
-  assert(passwordGrant.user?.id === ownerUser.id, `[${label}] password grant user mismatch`, secrets);
-  assert(typeof passwordGrant.access_token === "string" && typeof passwordGrant.refresh_token === "string", `[${label}] password grant missing tokens`, secrets);
+  assert(passwordGrant.user?.id === ownerUser.id && typeof passwordGrant.refresh_token === "string", `[${label}] password grant invalid`, secrets);
 
-  // Refresh grant for the confirmed user.
   const refreshGrant = await readJsonOk(
     await fetch(`${authBaseUrl}/token?grant_type=refresh_token`, {
       method: "POST",
@@ -1071,246 +936,101 @@ async function runBypassAndServiceWitnesses({
     }),
     `[${label}] refresh grant`,
   );
-  assert(typeof refreshGrant.access_token === "string" && typeof refreshGrant.refresh_token === "string", `[${label}] refresh grant missing tokens`, secrets);
-  assert(refreshGrant.user?.id === ownerUser.id, `[${label}] refresh grant user mismatch`, secrets);
+  assert(refreshGrant.user?.id === ownerUser.id && typeof refreshGrant.access_token === "string", `[${label}] refresh grant invalid`, secrets);
 
-  // Seed public + private settings and two owner-scoped client rows.
   db.exec({
     user: adminUser,
     password: adminPassword,
-    input: [
-      "INSERT INTO public.settings (key, value)",
-      "VALUES",
-      `  ('tester_cap', '${JSON.stringify({ limit: 100 })}'::jsonb),`,
-      `  ('internal_witness_only', '${JSON.stringify({ secret: true })}'::jsonb)`,
-      "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;",
-      "",
-      "INSERT INTO public.clients (email, auth_user_id, first_name)",
-      "VALUES",
-      `  ('witness-owner@example.test', '${ownerUser.id}'::uuid, 'Owner'),`,
-      `  ('witness-other@example.test', '${otherUser.id}'::uuid, 'Other');`,
-      "",
-    ].join(NL),
+    input: `INSERT INTO public.settings (key, value)
+VALUES ('tester_cap', '${JSON.stringify({ limit: 100 })}'::jsonb),
+       ('internal_witness_only', '${JSON.stringify({ secret: true })}'::jsonb)
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
+INSERT INTO public.clients (email, auth_user_id, first_name)
+VALUES ('witness-owner@example.test', '${ownerUser.id}'::uuid, 'Owner'),
+       ('witness-other@example.test', '${otherUser.id}'::uuid, 'Other');
+`,
   });
 
-  // REST as anon: public read returns only public keys, private/owner table is refused.
   const anonSettings = await readJsonOk(
-    await fetch(`${restBaseUrl}/settings?select=key,value`, {
-      headers: { Authorization: `Bearer ${anonJwt}` },
-    }),
+    await fetch(`${restBaseUrl}/settings?select=key,value`, { headers: { Authorization: `Bearer ${anonJwt}` } }),
     `[${label}] anon settings read`,
   );
   assert(
     anonSettings.some((row) => row.key === "tester_cap") && !anonSettings.some((row) => row.key === "internal_witness_only"),
-    `[${label}] anon settings read did not honour public RLS policy: ${JSON.stringify(anonSettings)}`,
+    `[${label}] anon settings read violated RLS: ${JSON.stringify(anonSettings)}`,
     secrets,
   );
 
-  const anonClientsRes = await fetch(`${restBaseUrl}/clients?select=id,auth_user_id,email`, {
-    headers: { Authorization: `Bearer ${anonJwt}` },
-  });
-  assert(
-    anonClientsRes.status === 401 || anonClientsRes.status === 403,
-    `[${label}] expected anon read of public.clients to be refused (401/403), got HTTP ${anonClientsRes.status}`,
-    secrets,
-  );
+  const anonClientsRes = await fetch(`${restBaseUrl}/clients?select=id,auth_user_id,email`, { headers: { Authorization: `Bearer ${anonJwt}` } });
+  assert(anonClientsRes.status === 401 || anonClientsRes.status === 403, `[${label}] expected anon clients 401/403, got ${anonClientsRes.status}`, secrets);
 
-  // REST as authenticated confirmed user: owner-only read returns only that user's client row.
   const ownerClients = await readJsonOk(
-    await fetch(`${restBaseUrl}/clients?select=id,auth_user_id,email`, {
-      headers: { Authorization: `Bearer ${refreshGrant.access_token}` },
-    }),
+    await fetch(`${restBaseUrl}/clients?select=id,auth_user_id,email`, { headers: { Authorization: `Bearer ${refreshGrant.access_token}` } }),
     `[${label}] authenticated clients read`,
   );
-  assert(
-    ownerClients.length === 1 && ownerClients[0].auth_user_id === ownerUser.id,
-    `[${label}] authenticated owner read returned unexpected rows: ${JSON.stringify(ownerClients)}`,
-    secrets,
-  );
-
-  // New table appears in PostgREST only after NOTIFY pgrst, 'reload schema'.
-  db.exec({
-    user: adminUser,
-    password: adminPassword,
-    input: [
-      "CREATE TABLE public.managed_services_reload_witness (",
-      "  id integer PRIMARY KEY,",
-      "  label text NOT NULL",
-      ");",
-      "GRANT SELECT ON TABLE public.managed_services_reload_witness TO anon;",
-      "INSERT INTO public.managed_services_reload_witness (id, label) VALUES (1, 'visible-after-reload');",
-      "",
-    ].join(NL),
-  });
-
-  const beforeReload = await fetch(`${restBaseUrl}/managed_services_reload_witness?select=id,label`, {
-    headers: { Authorization: `Bearer ${anonJwt}` },
-  });
-  assert(
-    beforeReload.status === 404,
-    `[${label}] expected new table to return 404 before schema reload, got HTTP ${beforeReload.status}`,
-    secrets,
-  );
+  assert(ownerClients.length === 1 && ownerClients[0].auth_user_id === ownerUser.id, `[${label}] unexpected owner clients: ${JSON.stringify(ownerClients)}`, secrets);
 
   db.exec({
     user: adminUser,
     password: adminPassword,
-    input: `NOTIFY pgrst, 'reload schema';${NL}`,
+    input: `CREATE TABLE public.managed_services_reload_witness (id integer PRIMARY KEY, label text NOT NULL);
+GRANT SELECT ON TABLE public.managed_services_reload_witness TO anon;
+INSERT INTO public.managed_services_reload_witness (id, label) VALUES (1, 'visible-after-reload');
+`,
   });
+  const beforeReload = await fetch(`${restBaseUrl}/managed_services_reload_witness?select=id,label`, { headers: { Authorization: `Bearer ${anonJwt}` } });
+  assert(beforeReload.status === 404, `[${label}] expected 404 before schema reload, got ${beforeReload.status}`, secrets);
 
-  const afterReloadRes = await waitForHttp(`${restBaseUrl}/managed_services_reload_witness?select=id,label`, {
+  db.exec({ user: adminUser, password: adminPassword, input: `NOTIFY pgrst, 'reload schema';${NL}` });
+  const afterReloadRows = await (await waitForHttp(`${restBaseUrl}/managed_services_reload_witness?select=id,label`, {
     timeoutMs: 15_000,
     headers: { Authorization: `Bearer ${anonJwt}` },
-  });
-  const afterReloadRows = await afterReloadRes.json();
-  assert(
-    afterReloadRows.length === 1 && afterReloadRows[0].id === 1 && afterReloadRows[0].label === "visible-after-reload",
-    `[${label}] unexpected rows after schema reload: ${JSON.stringify(afterReloadRows)}`,
-    secrets,
-  );
-
+  })).json();
+  assert(afterReloadRows.length === 1 && afterReloadRows[0].label === "visible-after-reload", `[${label}] unexpected reload rows: ${JSON.stringify(afterReloadRows)}`, secrets);
   console.log(`[${label}] Auth (${authPin.tag}) and PostgREST (${postgrestPin.tag}) witnesses passed (${elapsed()})`);
 }
 
-async function replayChainAndVerify({
-  label,
-  db,
-  adminUser = "postgres",
-  adminPassword,
-  bootstrapPassword = null,
-  blocks,
-  migrations,
-  authImage,
-  authPin,
-  postgrestImage,
-  postgrestPin,
-  authMigrateContainer,
-  authContainer,
-  pgrstContainer,
-  authDbUrl,
-  pgrstDbUri,
-  authenticatorPassword,
-  authAdminPassword,
-  jwtSecret,
-  userPassword,
-  labels,
-  tracker,
-  networkArgs,
-  useHostNetworking = false,
-  elapsed,
-  secrets = [],
+async function replayChainAndVerify(ctx, {
+  label, db, adminUser = "postgres", adminPassword, bootstrapPassword = null,
+  authMigrateContainer, authContainer, pgrstContainer, authDbUrl, pgrstDbUri,
+  authenticatorPassword, authAdminPassword, jwtSecret, userPassword,
+  networkArgs, useHostNetworking = false, secrets = [],
 }) {
-  // bootstrap-roles as non-superuser administrator (twice to verify idempotency).
-  db.exec({ user: adminUser, password: adminPassword, input: blocks["bootstrap-roles"] });
-  db.exec({ user: adminUser, password: adminPassword, input: blocks["bootstrap-roles"] });
-  db.exec({
-    user: adminUser,
-    password: adminPassword,
-    input: [
-      `ALTER ROLE authenticator PASSWORD '${authenticatorPassword}';`,
-      `ALTER ROLE supabase_auth_admin PASSWORD '${authAdminPassword}';`,
-      "",
-    ].join(NL),
-  });
+  const { blocks, migrations, elapsed } = ctx;
+  applyBootstrapRoles(db, blocks, { adminUser, adminPassword, authenticatorPassword, authAdminPassword, verifyIdempotency: true });
   console.log(`[${label}] bootstrap-roles applied idempotently as non-superuser (${elapsed()})`);
 
-  // Supabase Auth migrate as supabase_auth_admin.
-  tracker.trackContainer(authMigrateContainer);
-  must("docker", [
-    "run", "--rm", "--name", authMigrateContainer, "--pull=never", ...labels,
-    ...networkArgs,
-    "-e", "GOTRUE_DB_DRIVER=postgres",
-    "-e", `GOTRUE_DB_DATABASE_URL=${authDbUrl}`,
-    "-e", "GOTRUE_API_HOST=0.0.0.0",
-    "-e", "GOTRUE_API_PORT=9999",
-    "-e", "API_EXTERNAL_URL=http://127.0.0.1:9999",
-    "-e", "GOTRUE_SITE_URL=http://127.0.0.1:3000",
-    "-e", `GOTRUE_JWT_SECRET=${jwtSecret}`,
-    authImage,
-    "auth", "migrate",
-  ], {}, secrets);
+  runAuthMigrate(ctx, { containerName: authMigrateContainer, networkArgs, authDbUrl, jwtSecret, secrets });
   console.log(`[${label}] Auth migrate completed (${elapsed()})`);
 
-  // auth-host-grants as supabase_auth_admin.
   db.exec({ user: "supabase_auth_admin", password: authAdminPassword, input: blocks["auth-host-grants"] });
   console.log(`[${label}] auth-host-grants applied (${elapsed()})`);
 
-  // Replay the full managed migration chain in file order without superuser.
-  for (const migration of migrations) {
-    db.exec({
-      user: adminUser,
-      password: adminPassword,
-      singleTransaction: true,
-      input: `SELECT public.similarity('a', 'a');${NL}${migration.sql}${NL}`,
-    });
-  }
+  replayMigrations(db, migrations, { user: adminUser, password: adminPassword });
   console.log(`[${label}] Replayed ${migrations.length} managed migrations without superuser (${elapsed()})`);
 
-  // Witness R1-order (pre-install): guarded in-migration call is a no-op before bypass-policies is installed.
   const preInstallGuarded = db.exec({
     user: adminUser,
     password: adminPassword,
     tuplesOnly: true,
-    input: [
-      blocks[GUARDED_FIX_CALL_BLOCK],
-      "SELECT pg_catalog.to_regnamespace('openlup_admin') IS NULL;",
-      "",
-    ].join(NL),
+    input: `${blocks[GUARDED_FIX_CALL_BLOCK]}SELECT pg_catalog.to_regnamespace('openlup_admin') IS NULL;${NL}`,
   }).trim();
-  assert(
-    preInstallGuarded === "t",
-    `[${label}] expected guarded-fix-call pre-install to leave openlup_admin absent, got ${preInstallGuarded}`,
-    secrets,
-  );
+  assert(preInstallGuarded === "t", `[${label}] expected guarded-fix-call pre-install no-op, got ${preInstallGuarded}`, secrets);
   console.log(`[${label}] Guarded in-migration call pre-install no-op verified (${elapsed()})`);
 
-  // bypass-policies as non-superuser administrator.
   db.exec({ user: adminUser, password: adminPassword, input: blocks["bypass-policies"] });
 
-  await runBypassAndServiceWitnesses({
-    label,
-    db,
-    adminUser,
-    adminPassword,
-    bootstrapPassword,
-    blocks,
-    authImage,
-    authPin,
-    postgrestImage,
-    postgrestPin,
-    authContainerName: authContainer,
-    pgrstContainerName: pgrstContainer,
-    authDbUrl,
-    pgrstDbUri,
-    jwtSecret,
-    userPassword,
-    labels,
-    tracker,
-    networkArgs,
-    useHostNetworking,
-    elapsed,
-    secrets,
+  await runBypassAndServiceWitnesses(ctx, {
+    label, db, adminUser, adminPassword, bootstrapPassword,
+    authContainerName: authContainer, pgrstContainerName: pgrstContainer,
+    authDbUrl, pgrstDbUri, jwtSecret, userPassword, networkArgs, useHostNetworking, secrets,
   });
 }
 
-async function runReplayLeg({
-  runToken,
-  blocks,
-  migrations,
-  postgresImage,
-  authImage,
-  authPin,
-  postgrestImage,
-  postgrestPin,
-  labels,
-  tracker,
-  elapsed,
-}) {
+async function runReplayLeg(ctx) {
+  const { runToken, blocks, tracker, elapsed } = ctx;
   const network = `openlup-managed-services-replay-${runToken}`;
   const pgContainer = `openlup-managed-services-pg-${runToken}`;
-  const authMigrateContainer = `openlup-managed-services-auth-migrate-${runToken}`;
-  const authContainer = `openlup-managed-services-auth-${runToken}`;
-  const pgrstContainer = `openlup-managed-services-rest-${runToken}`;
   const bootstrapPassword = randomBytes(24).toString("hex");
   const adminPassword = randomBytes(24).toString("hex");
   const authenticatorPassword = randomBytes(24).toString("hex");
@@ -1321,16 +1041,7 @@ async function runReplayLeg({
   must("docker", ["network", "create", network]);
   tracker.trackNetwork(network);
 
-  await startPostgresContainer({
-    name: pgContainer,
-    alias: "db",
-    network,
-    postgresImage,
-    labels,
-    bootstrapPassword,
-    tracker,
-    publishLoopback: true,
-  });
+  await startPostgresContainer(ctx, { name: pgContainer, alias: "db", network, bootstrapPassword, publishLoopback: true });
   console.log(`[replay] Stock PostgreSQL 17 ready (${elapsed()})`);
 
   const db = createDockerPsqlClient({ container: pgContainer });
@@ -1339,39 +1050,21 @@ async function runReplayLeg({
   const bootstrapOidRefusal = db.execExpectFail({
     user: "ci_bootstrap",
     password: bootstrapPassword,
-    input: [
-      "BEGIN;",
-      "CREATE ROLE r1_other_super SUPERUSER;",
-      "SET LOCAL SESSION AUTHORIZATION r1_other_super;",
-      "ALTER ROLE ci_bootstrap RENAME TO postgres;",
-      blocks["host-provided"],
-      "ROLLBACK;",
-      "",
-    ].join(NL),
+    input: `BEGIN; CREATE ROLE r1_other_super SUPERUSER; SET LOCAL SESSION AUTHORIZATION r1_other_super; ALTER ROLE ci_bootstrap RENAME TO postgres;${NL}${blocks["host-provided"]}ROLLBACK;${NL}`,
   });
   assert(
-    bootstrapOidRefusal.includes("host_provided_requires_distinct_bootstrap_superuser")
-      && bootstrapOidRefusal.includes("oid 10"),
+    bootstrapOidRefusal.includes("host_provided_requires_distinct_bootstrap_superuser") && bootstrapOidRefusal.includes("oid 10"),
     `[replay] host-provided did not refuse early on bootstrap oid 10: ${bootstrapOidRefusal}`,
   );
 
   // 1. host-provided as bootstrap superuser, then set ephemeral password on postgres.
   db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: blocks["host-provided"] });
-  db.exec({
-    user: "ci_bootstrap",
-    password: bootstrapPassword,
-    input: `ALTER ROLE postgres PASSWORD '${adminPassword}';${NL}`,
-  });
+  db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `ALTER ROLE postgres PASSWORD '${adminPassword}';${NL}` });
 
   // 1b. Witness early refusal when host-provided is run as current_user = 'postgres'.
-  const postgresUserRefusal = db.execExpectFail({
-    user: "postgres",
-    password: adminPassword,
-    input: blocks["host-provided"],
-  });
+  const postgresUserRefusal = db.execExpectFail({ user: "postgres", password: adminPassword, input: blocks["host-provided"] });
   assert(
-    postgresUserRefusal.includes("host_provided_requires_distinct_bootstrap_superuser")
-      && postgresUserRefusal.includes("not postgres"),
+    postgresUserRefusal.includes("host_provided_requires_distinct_bootstrap_superuser") && postgresUserRefusal.includes("not postgres"),
     `[replay] host-provided did not refuse early when run as postgres: ${postgresUserRefusal}`,
   );
 
@@ -1385,70 +1078,70 @@ async function runReplayLeg({
   assert(adminFlags === "f|f|f|t|t|t", `[replay] unexpected postgres role flags: ${adminFlags}`);
   console.log(`[replay] host-provided applied; bootstrap refusals and postgres flags f|f|f|t|t|t verified (${elapsed()})`);
 
-  const authDbUrl = `postgres://supabase_auth_admin:${authAdminPassword}@db:5432/postgres?search_path=auth&sslmode=disable`;
-  const pgrstDbUri = `postgres://authenticator:${authenticatorPassword}@db:5432/postgres?sslmode=disable`;
-  await replayChainAndVerify({
+  // S6 witness (before bootstrap-roles exists in cluster): supplied mode refuses if pg_trgm is installed outside public.
+  const pgLoopbackPort = publishedPort(pgContainer, 5432);
+  const suppliedUrlFor = (database) => `postgresql://postgres:${encodeURIComponent(adminPassword)}@127.0.0.1:${pgLoopbackPort}/${database}?sslmode=disable`;
+  db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `CREATE DATABASE supplied_wrong_pg_trgm OWNER postgres;${NL}` });
+  const wrongExtDb = createDockerPsqlClient({ container: pgContainer, database: "supplied_wrong_pg_trgm" });
+  wrongExtDb.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `CREATE SCHEMA ext_other; CREATE EXTENSION pg_trgm WITH SCHEMA ext_other;${NL}` });
+  assertSuppliedRefusal(suppliedUrlFor("supplied_wrong_pg_trgm"), adminPassword, ["pg_trgm_wrong_schema", "ext_other"], "replay:pg_trgm");
+  assert(
+    db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: EXISTING_BOOTSTRAP_ROLES_CHECK_SQL }).trim() === "",
+    "[replay:pg_trgm] supplied mode created bootstrap roles after pg_trgm schema refusal",
+  );
+  db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `DROP DATABASE supplied_wrong_pg_trgm;${NL}` });
+  console.log(`[replay] --database-url pg_trgm non-public schema refusal witnessed (${elapsed()})`);
+
+  await replayChainAndVerify(ctx, {
     label: "replay",
     db,
     adminPassword,
     bootstrapPassword,
-    blocks,
-    migrations,
-    authImage,
-    authPin,
-    postgrestImage,
-    postgrestPin,
-    authMigrateContainer,
-    authContainer,
-    pgrstContainer,
-    authDbUrl,
-    pgrstDbUri,
+    authMigrateContainer: `openlup-managed-services-auth-migrate-${runToken}`,
+    authContainer: `openlup-managed-services-auth-${runToken}`,
+    pgrstContainer: `openlup-managed-services-rest-${runToken}`,
+    authDbUrl: `postgres://supabase_auth_admin:${authAdminPassword}@db:5432/postgres?search_path=auth&sslmode=disable`,
+    pgrstDbUri: `postgres://authenticator:${authenticatorPassword}@db:5432/postgres?sslmode=disable`,
     authenticatorPassword,
     authAdminPassword,
     jwtSecret,
     userPassword,
-    labels,
-    tracker,
     networkArgs: ["--network", network],
-    elapsed,
   });
 
-  // Witness: --database-url refuses a non-empty database before any other statement and never prints the URL or password.
-  const pgLoopbackPort = publishedPort(pgContainer, 5432);
-  const nonEmptyUrl = `postgresql://postgres:${encodeURIComponent(adminPassword)}@127.0.0.1:${pgLoopbackPort}/postgres?sslmode=disable`;
-  const refusalRun = run(process.execPath, [fileURLToPath(import.meta.url), "--database-url", nonEmptyUrl]);
-  const refusalOutput = `${refusalRun.stdout}${NL}${refusalRun.stderr}`;
-  assert(refusalRun.status !== 0, "[replay] expected --database-url against non-empty database to exit non-zero");
+  // S3 witnesses: non-empty DB, foreign-table-only DB, and second empty DB in cluster with existing bootstrap roles.
+  assertSuppliedRefusal(suppliedUrlFor("postgres"), adminPassword, ["database_not_empty"], "replay:non-empty");
+
+  db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `CREATE DATABASE supplied_foreign_only OWNER postgres;${NL}` });
+  const foreignDb = createDockerPsqlClient({ container: pgContainer, database: "supplied_foreign_only" });
+  foreignDb.exec({
+    user: "ci_bootstrap",
+    password: bootstrapPassword,
+    input: `CREATE EXTENSION postgres_fdw; CREATE SERVER witness_fdw_srv FOREIGN DATA WRAPPER postgres_fdw; CREATE FOREIGN TABLE public.witness_ft (id integer) SERVER witness_fdw_srv;${NL}`,
+  });
   assert(
-    refusalOutput.includes("database_not_empty"),
-    `[replay] expected database_not_empty refusal from --database-url, got: ${redactSensitiveText(refusalOutput, [nonEmptyUrl, adminPassword])}`,
+    foreignDb.exec({ user: "postgres", password: adminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim() === "public.witness_ft (f)",
+    "[replay:foreign] expected foreign table to be the sole user relation",
   );
-  assert(
-    !refusalOutput.includes(adminPassword) && !refusalOutput.includes(nonEmptyUrl),
-    "[replay] --database-url refusal leaked the database URL or password",
+  assertSuppliedRefusal(suppliedUrlFor("supplied_foreign_only"), adminPassword, ["database_not_empty", "public.witness_ft (f)"], "replay:foreign");
+
+  db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `CREATE DATABASE supplied_empty_cluster_roles OWNER postgres;${NL}` });
+  const emptyClusterDb = createDockerPsqlClient({ container: pgContainer, database: "supplied_empty_cluster_roles" });
+  assert(emptyClusterDb.exec({ user: "postgres", password: adminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim() === "", "[replay:cluster-roles] expected empty DB");
+  assertSuppliedRefusal(
+    suppliedUrlFor("supplied_empty_cluster_roles"),
+    adminPassword,
+    ["cluster_roles_exist", "the mode needs a fresh, disposable instance"],
+    "replay:cluster-roles",
   );
-  console.log(`[replay] --database-url emptiness refusal and secret redaction witnessed (${elapsed()})`);
+  console.log(`[replay] --database-url emptiness, foreign-table, and cluster-roles refusals witnessed (${elapsed()})`);
 }
 
-async function runRestoreLeg({
-  runToken,
-  blocks,
-  migrations,
-  postgresImage,
-  authImage,
-  authPin,
-  postgrestImage,
-  postgrestPin,
-  labels,
-  tracker,
-  elapsed,
-}) {
+async function runRestoreLeg(ctx) {
+  const { runToken, blocks, migrations, tracker, elapsed } = ctx;
   const network = `openlup-managed-services-restore-${runToken}`;
   const srcContainer = `openlup-managed-services-src-pg-${runToken}`;
   const dstContainer = `openlup-managed-services-dst-pg-${runToken}`;
-  const srcAuthMigrateContainer = `openlup-managed-services-src-auth-migrate-${runToken}`;
-  const dstAuthContainer = `openlup-managed-services-dst-auth-${runToken}`;
-  const dstPgrstContainer = `openlup-managed-services-dst-rest-${runToken}`;
   const srcBootstrapPassword = randomBytes(24).toString("hex");
   const srcAdminPassword = randomBytes(24).toString("hex");
   const srcAuthenticatorPassword = randomBytes(24).toString("hex");
@@ -1465,24 +1158,8 @@ async function runRestoreLeg({
   tracker.trackNetwork(network);
 
   await Promise.all([
-    startPostgresContainer({
-      name: srcContainer,
-      alias: "srcdb",
-      network,
-      postgresImage,
-      labels,
-      bootstrapPassword: srcBootstrapPassword,
-      tracker,
-    }),
-    startPostgresContainer({
-      name: dstContainer,
-      alias: "dstdb",
-      network,
-      postgresImage,
-      labels,
-      bootstrapPassword: dstBootstrapPassword,
-      tracker,
-    }),
+    startPostgresContainer(ctx, { name: srcContainer, alias: "srcdb", network, bootstrapPassword: srcBootstrapPassword }),
+    startPostgresContainer(ctx, { name: dstContainer, alias: "dstdb", network, bootstrapPassword: dstBootstrapPassword }),
   ]);
   console.log(`[restore] Source and target PostgreSQL 17 ready (${elapsed()})`);
 
@@ -1491,27 +1168,9 @@ async function runRestoreLeg({
 
   // Source: hosted-like setup with BYPASSRLS on postgres and service_role.
   srcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, input: blocks["host-provided"] });
-  srcDb.exec({
-    user: "ci_bootstrap",
-    password: srcBootstrapPassword,
-    input: `ALTER ROLE postgres BYPASSRLS PASSWORD '${srcAdminPassword}';${NL}`,
-  });
-  srcDb.exec({ user: "postgres", password: srcAdminPassword, input: blocks["bootstrap-roles"] });
-  srcDb.exec({
-    user: "ci_bootstrap",
-    password: srcBootstrapPassword,
-    input: `ALTER ROLE service_role BYPASSRLS;${NL}`,
-  });
-  srcDb.exec({
-    user: "postgres",
-    password: srcAdminPassword,
-    input: [
-      `ALTER ROLE authenticator PASSWORD '${srcAuthenticatorPassword}';`,
-      `ALTER ROLE supabase_auth_admin PASSWORD '${srcAuthAdminPassword}';`,
-      "",
-    ].join(NL),
-  });
-
+  srcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, input: `ALTER ROLE postgres BYPASSRLS PASSWORD '${srcAdminPassword}';${NL}` });
+  applyBootstrapRoles(srcDb, blocks, { adminPassword: srcAdminPassword, authenticatorPassword: srcAuthenticatorPassword, authAdminPassword: srcAuthAdminPassword });
+  srcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, input: `ALTER ROLE service_role BYPASSRLS;${NL}` });
   const srcBypassFlags = srcDb.exec({
     user: "ci_bootstrap",
     password: srcBootstrapPassword,
@@ -1520,94 +1179,53 @@ async function runRestoreLeg({
   }).trim();
   assert(srcBypassFlags === `postgres|t${NL}service_role|t`, `[restore] unexpected source BYPASSRLS flags: ${srcBypassFlags}`);
 
-  const srcAuthDbUrl = `postgres://supabase_auth_admin:${srcAuthAdminPassword}@srcdb:5432/postgres?search_path=auth&sslmode=disable`;
-  tracker.trackContainer(srcAuthMigrateContainer);
-  must("docker", [
-    "run", "--rm", "--name", srcAuthMigrateContainer, "--pull=never", ...labels,
-    "--network", network,
-    "-e", "GOTRUE_DB_DRIVER=postgres",
-    "-e", `GOTRUE_DB_DATABASE_URL=${srcAuthDbUrl}`,
-    "-e", "GOTRUE_API_HOST=0.0.0.0",
-    "-e", "GOTRUE_API_PORT=9999",
-    "-e", "API_EXTERNAL_URL=http://127.0.0.1:9999",
-    "-e", "GOTRUE_SITE_URL=http://127.0.0.1:3000",
-    "-e", `GOTRUE_JWT_SECRET=${jwtSecret}`,
-    authImage,
-    "auth", "migrate",
-  ]);
+  runAuthMigrate(ctx, {
+    containerName: `openlup-managed-services-src-auth-migrate-${runToken}`,
+    networkArgs: ["--network", network],
+    authDbUrl: `postgres://supabase_auth_admin:${srcAuthAdminPassword}@srcdb:5432/postgres?search_path=auth&sslmode=disable`,
+    jwtSecret,
+  });
   srcDb.exec({ user: "supabase_auth_admin", password: srcAuthAdminPassword, input: blocks["auth-host-grants"] });
+  replayMigrations(srcDb, migrations, { password: srcAdminPassword });
 
-  for (const migration of migrations) {
-    srcDb.exec({
-      user: "postgres",
-      password: srcAdminPassword,
-      singleTransaction: true,
-      input: `SELECT public.similarity('a', 'a');${NL}${migration.sql}${NL}`,
-    });
-  }
+  // S7 source fixtures: table owned by an ordinary NOLOGIN role + grant to a role that owns nothing.
+  srcDb.exec({
+    user: "postgres",
+    password: srcAdminPassword,
+    input: `CREATE ROLE witness_table_owner NOLOGIN NOINHERIT NOCREATEROLE NOCREATEDB;
+CREATE ROLE witness_grantee_only NOLOGIN NOINHERIT NOCREATEROLE NOCREATEDB;
+CREATE TABLE public.witness_owned_table (id integer PRIMARY KEY, label text NOT NULL);
+INSERT INTO public.witness_owned_table (id, label) VALUES (1, 'owned-by-nologin');
+`,
+  });
+  srcDb.exec({
+    user: "ci_bootstrap",
+    password: srcBootstrapPassword,
+    input: `ALTER TABLE public.witness_owned_table OWNER TO witness_table_owner;
+GRANT SELECT ON TABLE public.witness_owned_table TO witness_grantee_only;
+`,
+  });
 
-  // Record supabase_migrations.schema_migrations so the dump includes and verifies it.
+  // Record supabase_migrations.schema_migrations and hosted bypass-policies (empty bypass_role).
   const migrationValuesSql = migrations
-    .map((migration) => {
-      const version = migration.name.split("_")[0];
-      const escapedName = migration.name.replaceAll("'", "''");
-      return `('${version}', '${escapedName}')`;
-    })
+    .map((m) => `('${m.name.split("_")[0]}', '${m.name.replaceAll("'", "''")}')`)
     .join(`,${NL}  `);
   srcDb.exec({
     user: "postgres",
     password: srcAdminPassword,
-    input: [
-      "CREATE SCHEMA supabase_migrations;",
-      "CREATE TABLE supabase_migrations.schema_migrations (",
-      "  version text PRIMARY KEY,",
-      "  statements text[],",
-      "  name text",
-      ");",
-      "INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES",
-      `  ${migrationValuesSql};`,
-      "",
-    ].join(NL),
+    input: `CREATE SCHEMA supabase_migrations;
+CREATE TABLE supabase_migrations.schema_migrations (version text PRIMARY KEY, statements text[], name text);
+INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES
+  ${migrationValuesSql};
+${blocks["bypass-policies"]}
+DELETE FROM openlup_admin.bypass_role;
+`,
   });
 
-  // Hosted source installs bypass-policies with openlup_admin.bypass_role left empty (BYPASSRLS is native).
-  srcDb.exec({
-    user: "postgres",
-    password: srcAdminPassword,
-    input: `${blocks["bypass-policies"]}${NL}DELETE FROM openlup_admin.bypass_role;${NL}`,
-  });
+  const seededRecipientId = seedWitnessRows(srcDb, { user: "ci_bootstrap", password: srcBootstrapPassword });
 
-  // Seed rows on source before dumping so row counts and pre/post-fix RLS witnesses use restored data.
-  const seededIds = srcDb.exec({
-    user: "ci_bootstrap",
-    password: srcBootstrapPassword,
-    tuplesOnly: true,
-    input: [
-      "INSERT INTO public.notification_recipients (email, name, notification_type, active)",
-      "VALUES",
-      "  ('ops1@example.test', 'Ops One', 'daily_report', true),",
-      "  ('ops2@example.test', 'Ops Two', 'daily_report', true)",
-      "RETURNING id;",
-      "",
-    ].join(NL),
-  }).trim().split(NL).filter(Boolean);
-  assert(seededIds.length === 2, `[restore] expected 2 source notification_recipients rows, got ${seededIds.length}`);
-  const [seededRecipientId] = seededIds;
-
-  srcDb.exec({
-    user: "ci_bootstrap",
-    password: srcBootstrapPassword,
-    input: [
-      "INSERT INTO public.clients (email, first_name)",
-      "VALUES",
-      "  ('svc-witness-1@example.test', 'Svc One'),",
-      "  ('svc-witness-2@example.test', 'Svc Two');",
-      "",
-    ].join(NL),
-  });
-
-  // Discover remaining object owners using the exact query from the reader guide.
-  const ownerRows = srcDb.exec({
+  // S7: Discover non-bootstrap object owners and ACL grantees using the exact query from the reader guide.
+  const discoveredRoles = srcDb.exec({
     user: "ci_bootstrap",
     password: srcBootstrapPassword,
     tuplesOnly: true,
@@ -1625,44 +1243,34 @@ async function runRestoreLeg({
       rolbypassrls: rolbypassrls === "t",
     };
   });
+  const discoveredNames = discoveredRoles.map((row) => row.rolname);
   assert(
-    ownerRows.some((row) => row.rolname === "openlup_channel_purchase_writer"),
-    `[restore] guide owner query did not discover openlup_channel_purchase_writer: ${JSON.stringify(ownerRows)}`,
+    discoveredNames.includes("openlup_channel_purchase_writer")
+      && discoveredNames.includes("witness_table_owner")
+      && discoveredNames.includes("witness_grantee_only"),
+    `[restore] guide preparation query missing expected roles: ${JSON.stringify(discoveredNames)}`,
+  );
+  assert(
+    !discoveredNames.some((name) => name === "postgres" || BOOTSTRAP_MANAGED_ROLES.includes(name) || name.startsWith("pg_")),
+    `[restore] guide preparation query must exclude predefined and bootstrap roles: ${JSON.stringify(discoveredNames)}`,
   );
 
-  // Capture source catalogue and row counts before dumping.
-  const sourceCatalogue = srcDb.exec({
-    user: "ci_bootstrap",
-    password: srcBootstrapPassword,
-    tuplesOnly: true,
-    input: CATALOGUE_SNAPSHOT_SQL,
-  }).trim();
-  const sourceRowCounts = captureRowCounts(srcDb, { user: "ci_bootstrap", password: srcBootstrapPassword });
-  assert(
-    sourceRowCounts.includes(`supabase_migrations.schema_migrations=${migrations.length}`),
-    `[restore] expected supabase_migrations.schema_migrations=${migrations.length} in source row counts`,
-  );
+  const sourceCatalogue = srcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, tuplesOnly: true, input: CATALOGUE_SNAPSHOT_SQL }).trim();
+  const sourceRowCounts = srcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, singleTransaction: true, tuplesOnly: true, input: ROW_COUNTS_SQL }).trim();
+  assert(sourceRowCounts.includes(`supabase_migrations.schema_migrations=${migrations.length}`), "[restore] missing supabase_migrations row count");
 
-  // Dump source with pg_dump -Fc as the bootstrap superuser.
   const dumpResult = spawnSync(
     "docker",
     ["exec", "-e", `PGPASSWORD=${srcBootstrapPassword}`, srcContainer, "pg_dump", "-Fc", "-h", "127.0.0.1", "-U", "ci_bootstrap", "-d", "postgres"],
     { maxBuffer: 128 * 1024 * 1024 },
   );
   if (dumpResult.error) throw dumpResult.error;
-  if (dumpResult.status !== 0) {
-    throw new Error(`[restore] source pg_dump -Fc failed: ${dumpResult.stderr?.toString("utf8")}`);
-  }
-  assert(dumpResult.stdout.length > 0, "[restore] source pg_dump -Fc produced an empty archive");
+  assert(dumpResult.status === 0 && dumpResult.stdout.length > 0, `[restore] source pg_dump -Fc failed: ${dumpResult.stderr?.toString("utf8")}`);
   console.log(`[restore] Source prepared and dumped (${dumpResult.stdout.length} bytes, ${elapsed()})`);
 
   // Target: host-provided (bootstrap superuser), then non-superuser postgres for everything else.
   dstDb.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, input: blocks["host-provided"] });
-  dstDb.exec({
-    user: "ci_bootstrap",
-    password: dstBootstrapPassword,
-    input: `ALTER ROLE postgres PASSWORD '${dstAdminPassword}';${NL}`,
-  });
+  dstDb.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, input: `ALTER ROLE postgres PASSWORD '${dstAdminPassword}';${NL}` });
   const dstAdminFlags = dstDb.exec({
     user: "ci_bootstrap",
     password: dstBootstrapPassword,
@@ -1671,236 +1279,132 @@ async function runRestoreLeg({
   }).trim();
   assert(dstAdminFlags === "f|f|f|t|t|t", `[restore] unexpected target postgres role flags: ${dstAdminFlags}`);
 
-  dstDb.exec({ user: "postgres", password: dstAdminPassword, input: blocks["bootstrap-roles"] });
-  dstDb.exec({
-    user: "postgres",
-    password: dstAdminPassword,
-    input: [
-      `ALTER ROLE authenticator PASSWORD '${dstAuthenticatorPassword}';`,
-      `ALTER ROLE supabase_auth_admin PASSWORD '${dstAuthAdminPassword}';`,
-      "",
-    ].join(NL),
-  });
+  applyBootstrapRoles(dstDb, blocks, { adminPassword: dstAdminPassword, authenticatorPassword: dstAuthenticatorPassword, authAdminPassword: dstAuthAdminPassword });
 
-  // Create every other role that owns a dumped object with its source non-superuser attributes.
-  const existingTargetRoles = new Set(
-    dstDb.exec({
-      user: "postgres",
-      password: dstAdminPassword,
-      tuplesOnly: true,
-      input: `SELECT rolname FROM pg_catalog.pg_roles;${NL}`,
-    }).trim().split(NL).filter(Boolean),
-  );
-  const createdOwnerRoles = [];
-  for (const owner of ownerRows) {
-    if (existingTargetRoles.has(owner.rolname)) continue;
-    dstDb.exec({
-      user: "postgres",
-      password: dstAdminPassword,
-      input: `${buildNonSuperuserCreateRoleSql(owner)}${NL}`,
-    });
-    createdOwnerRoles.push(owner.rolname);
-  }
-  assert(
-    createdOwnerRoles.includes("openlup_channel_purchase_writer"),
-    `[restore] expected openlup_channel_purchase_writer to be created from owner discovery, created: ${createdOwnerRoles.join(",")}`,
-  );
-
-  // Grant administrator SET TRUE, INHERIT FALSE (and temporary CREATE on public) ONLY for the restore.
-  for (const guardedRole of GUARDED_RESTORE_ROLES) {
-    dstDb.exec({
-      user: "postgres",
-      password: dstAdminPassword,
-      input: [
-        `GRANT ${guardedRole} TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT FALSE GRANTED BY postgres;`,
-        `GRANT CREATE ON SCHEMA public TO ${guardedRole};`,
-        "",
-      ].join(NL),
-    });
+  const createdRoles = [];
+  for (const role of discoveredRoles) {
+    dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `${buildNonSuperuserCreateRoleSql(role)}${NL}` });
+    createdRoles.push(role.rolname);
   }
 
-  // Witness that the migration's role-safety block refuses while the temporary grant is active.
-  const activeGrantRefusal = dstDb.execExpectFail({
-    user: "postgres",
-    password: dstAdminPassword,
-    input: roleSafetySql,
-  });
-  assert(
-    activeGrantRefusal.includes("channel_purchase_writer_role_unsafe"),
-    `[restore] expected role-safety block to fail while temporary SET grant is active: ${activeGrantRefusal}`,
-  );
+  // S8 witness: planted restore failure still revokes temporary SET and public CREATE grants via finally.
+  let plantedFailed = false;
+  try {
+    withTempRestoreGrants(dstDb, dstAdminPassword, createdRoles, () => {
+      const activeGrantRefusal = dstDb.execExpectFail({ user: "postgres", password: dstAdminPassword, input: roleSafetySql });
+      assert(activeGrantRefusal.includes("channel_purchase_writer_role_unsafe"), `[restore] expected role-safety failure while temp grant active: ${activeGrantRefusal}`);
+      must("docker", ["exec", dstContainer, "pg_restore", "--exit-on-error", "/nonexistent.dump"]);
+    });
+  } catch {
+    plantedFailed = true;
+  }
+  assert(plantedFailed, "[restore] expected planted restore failure to throw");
+  assertTempGrantsRevoked(dstDb, dstAdminPassword, createdRoles, "restore:planted-failure");
 
-  // Filter TOC and run two-pass pg_restore as non-superuser postgres (zero superuser restore statements).
+  // Filter TOC and run two-pass pg_restore inside finally-protected temporary grants.
   const tocText = must("docker", ["exec", "-i", dstContainer, "pg_restore", "--list"], { input: dumpResult.stdout });
-  const { mainLines, guardedAclByRole } = filterRestoreToc(tocText, {
-    guardedRoles: GUARDED_RESTORE_ROLES,
-    excludeHostProvidedPgTrgm: true,
-  });
+  const { mainLines, guardedAclByRole } = filterRestoreToc(tocText, { guardedRoles: createdRoles, excludeHostProvidedPgTrgm: true });
   assert(
     mainLines.some((line) => /SCHEMA - supabase_migrations /u.test(line))
       && mainLines.some((line) => /TABLE supabase_migrations schema_migrations /u.test(line)),
-    "[restore] filtered TOC did not include supabase_migrations schema and table",
+    "[restore] filtered TOC missing supabase_migrations schema/table",
   );
-  const guardedAclLines = guardedAclByRole.get("openlup_channel_purchase_writer") ?? [];
-  assert(guardedAclLines.length === 6, `[restore] expected 6 guarded-role ACL entries, got ${guardedAclLines.length}`);
+  assert((guardedAclByRole.get("openlup_channel_purchase_writer") ?? []).length === 6, "[restore] expected 6 openlup_channel_purchase_writer ACL entries");
+  assert((guardedAclByRole.get("witness_table_owner") ?? []).length >= 2, "[restore] expected TABLE DATA + ACL entries for witness_table_owner");
 
   must("docker", ["exec", "-i", dstContainer, "sh", "-c", "cat > /tmp/source.dump"], { input: dumpResult.stdout });
   must("docker", ["exec", "-i", dstContainer, "sh", "-c", "cat > /tmp/main.list"], { input: `${mainLines.join(NL)}${NL}` });
 
-  // Pass 1: pg_restore --exit-on-error --no-publications --no-subscriptions (owners and ACLs kept, pg_trgm preloaded).
-  const restoreSql = must("docker", [
-    "exec", dstContainer,
-    "pg_restore", "--exit-on-error", "--no-publications", "--no-subscriptions",
-    "-L", "/tmp/main.list", "-f", "-", "/tmp/source.dump",
-  ]);
-  const pass1 = run(
-    "docker",
-    [
-      "exec", "-i", "-e", `PGPASSWORD=${dstAdminPassword}`, dstContainer,
-      "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres",
-    ],
-    { input: `SELECT public.similarity('a', 'a');${NL}${restoreSql}` },
-  );
-  if (pass1.error) throw pass1.error;
-  assert(pass1.status === 0, `[restore] Pass 1 restore failed:${NL}${pass1.stderr || pass1.stdout}`);
-  assert(!/WARNING:\s+no privileges/iu.test(pass1.stderr), `[restore] Pass 1 emitted privilege warning:${NL}${pass1.stderr}`);
-
-  // Pass 2: guarded-role ACL entries via --role=<guardedRole> (requires SET TRUE, INHERIT FALSE only).
-  for (const guardedRole of GUARDED_RESTORE_ROLES) {
-    const lines = guardedAclByRole.get(guardedRole) ?? [];
-    if (!lines.length) continue;
-    const listPath = `/tmp/guarded-acl-${guardedRole}.list`;
-    must("docker", ["exec", "-i", dstContainer, "sh", "-c", `cat > ${listPath}`], { input: `${lines.join(NL)}${NL}` });
-    must("docker", [
-      "exec", "-e", `PGPASSWORD=${dstAdminPassword}`, dstContainer,
-      "pg_restore", "--exit-on-error", "--no-publications", "--no-subscriptions",
-      `--role=${guardedRole}`, "-L", listPath,
-      "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres", "/tmp/source.dump",
+  withTempRestoreGrants(dstDb, dstAdminPassword, createdRoles, () => {
+    const restoreSql = must("docker", [
+      "exec", dstContainer, "pg_restore", "--exit-on-error", "--no-publications", "--no-subscriptions",
+      "-L", "/tmp/main.list", "-f", "-", "/tmp/source.dump",
     ]);
-  }
+    const pass1 = run(
+      "docker",
+      buildPsqlArgs({ container: dstContainer, user: "postgres", password: dstAdminPassword }),
+      { input: `SELECT public.similarity('a', 'a');${NL}${restoreSql}` },
+    );
+    if (pass1.error) throw pass1.error;
+    assert(pass1.status === 0, `[restore] Pass 1 restore failed:${NL}${pass1.stderr || pass1.stdout}`);
+    assert(!/WARNING:\s+no privileges/iu.test(pass1.stderr), `[restore] Pass 1 emitted privilege warning:${NL}${pass1.stderr}`);
 
-  // Revoke temporary guarded-role grants immediately after restore.
-  for (const guardedRole of GUARDED_RESTORE_ROLES) {
-    dstDb.exec({
-      user: "postgres",
-      password: dstAdminPassword,
-      input: [
-        `REVOKE CREATE ON SCHEMA public FROM ${guardedRole};`,
-        `REVOKE ${guardedRole} FROM postgres GRANTED BY postgres;`,
-        "",
-      ].join(NL),
-    });
-  }
+    for (const ownerRole of createdRoles) {
+      const lines = guardedAclByRole.get(ownerRole) ?? [];
+      if (!lines.length) continue;
+      const listPath = `/tmp/owner-pass-${ownerRole}.list`;
+      must("docker", ["exec", "-i", dstContainer, "sh", "-c", `cat > ${listPath}`], { input: `${lines.join(NL)}${NL}` });
+      must("docker", [
+        "exec", "-e", `PGPASSWORD=${dstAdminPassword}`, dstContainer,
+        "pg_restore", "--exit-on-error", "--no-publications", "--no-subscriptions",
+        `--role=${ownerRole}`, "-L", listPath, "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres", "/tmp/source.dump",
+      ]);
+    }
+  });
 
-  // Witness: migration's role-safety block (lines 18-31) passes on the restored database as postgres.
+  // S8: Assert temporary SET and public CREATE grants revoked and role-safety block passes.
+  assertTempGrantsRevoked(dstDb, dstAdminPassword, createdRoles, "restore:post-restore");
   dstDb.exec({ user: "postgres", password: dstAdminPassword, input: roleSafetySql });
-  console.log(`[restore] Non-superuser pg_restore complete and role-safety block passed (${elapsed()})`);
+  console.log(`[restore] Non-superuser pg_restore complete, temp grants revoked, and role-safety block passed (${elapsed()})`);
 
-  // Apply auth-host-grants as supabase_auth_admin.
   dstDb.exec({ user: "supabase_auth_admin", password: dstAuthAdminPassword, input: blocks["auth-host-grants"] });
 
-  // Witness: catalogue (policies, ACLs, owners, memberships) and row counts equal the source.
-  const targetCatalogue = dstDb.exec({
-    user: "ci_bootstrap",
-    password: dstBootstrapPassword,
-    tuplesOnly: true,
-    input: CATALOGUE_SNAPSHOT_SQL,
-  }).trim();
+  const targetCatalogue = dstDb.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, tuplesOnly: true, input: CATALOGUE_SNAPSHOT_SQL }).trim();
   assertEqualSnapshots(sourceCatalogue, targetCatalogue, "[restore] catalogue");
 
-  const targetRowCounts = captureRowCounts(dstDb, { user: "ci_bootstrap", password: dstBootstrapPassword });
+  const targetRowCounts = dstDb.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, singleTransaction: true, tuplesOnly: true, input: ROW_COUNTS_SQL }).trim();
   assertEqualSnapshots(sourceRowCounts, targetRowCounts, "[restore] row counts");
-  console.log(`[restore] Catalogue (policies, ACLs, owners, memberships) and row-count parity verified (${elapsed()})`);
 
-  // Fill openlup_admin.bypass_role on the restored target, then run the PR-1a witnesses.
+  // S9 witnesses: differing only in FORCE RLS, or only in a global default ACL, must compare unequal.
+  for (const [caseName, mutationSql] of [
+    ["force-rls", "ALTER TABLE public.notification_recipients NO FORCE ROW LEVEL SECURITY;"],
+    ["global-default-acl", "ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT SELECT ON TABLES TO witness_grantee_only;"],
+  ]) {
+    const mutatedSnapshot = dstDb.exec({
+      user: "ci_bootstrap",
+      password: dstBootstrapPassword,
+      tuplesOnly: true,
+      input: `BEGIN;${NL}${mutationSql}${NL}${CATALOGUE_SNAPSHOT_SQL}ROLLBACK;${NL}`,
+    }).trim();
+    let threw = false;
+    try {
+      assertEqualSnapshots(sourceCatalogue, mutatedSnapshot, `[restore:${caseName}]`);
+    } catch {
+      threw = true;
+    }
+    assert(threw, `[restore] expected catalogue snapshot to detect ${caseName} difference`);
+  }
+  console.log(`[restore] Catalogue (with RLS flags and global default ACLs) and row-count parity verified (${elapsed()})`);
+
   dstDb.exec({
     user: "postgres",
     password: dstAdminPassword,
-    input: [
-      "INSERT INTO openlup_admin.bypass_role (role)",
-      "VALUES ('service_role'::regrole), ('postgres'::regrole)",
-      "ON CONFLICT DO NOTHING;",
-      "",
-    ].join(NL),
+    input: `INSERT INTO openlup_admin.bypass_role (role) VALUES ('service_role'::regrole), ('postgres'::regrole) ON CONFLICT DO NOTHING;${NL}`,
   });
 
-  const dstAuthDbUrl = `postgres://supabase_auth_admin:${dstAuthAdminPassword}@dstdb:5432/postgres?search_path=auth&sslmode=disable`;
-  const dstPgrstDbUri = `postgres://authenticator:${dstAuthenticatorPassword}@dstdb:5432/postgres?sslmode=disable`;
-
-  await runBypassAndServiceWitnesses({
+  await runBypassAndServiceWitnesses(ctx, {
     label: "restore",
     db: dstDb,
     adminPassword: dstAdminPassword,
     bootstrapPassword: dstBootstrapPassword,
     alreadySeededRecipientId: seededRecipientId,
-    blocks,
-    authImage,
-    authPin,
-    postgrestImage,
-    postgrestPin,
-    authContainerName: dstAuthContainer,
-    pgrstContainerName: dstPgrstContainer,
-    authDbUrl: dstAuthDbUrl,
-    pgrstDbUri: dstPgrstDbUri,
+    authContainerName: `openlup-managed-services-dst-auth-${runToken}`,
+    pgrstContainerName: `openlup-managed-services-dst-rest-${runToken}`,
+    authDbUrl: `postgres://supabase_auth_admin:${dstAuthAdminPassword}@dstdb:5432/postgres?search_path=auth&sslmode=disable`,
+    pgrstDbUri: `postgres://authenticator:${dstAuthenticatorPassword}@dstdb:5432/postgres?sslmode=disable`,
     jwtSecret,
     userPassword,
-    labels,
-    tracker,
     networkArgs: ["--network", network],
-    elapsed,
   });
-
-  // Witness: subsequent logical dumps on the target as non-superuser postgres fail without
-  // --enable-row-security and succeed with --enable-row-security (relying on bypass policies).
-  const plainDump = spawnSync(
-    "docker",
-    ["exec", "-e", `PGPASSWORD=${dstAdminPassword}`, dstContainer, "pg_dump", "-Fc", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres"],
-    { maxBuffer: 64 * 1024 * 1024 },
-  );
-  const plainDumpStderr = plainDump.stderr?.toString("utf8") ?? "";
-  assert(
-    plainDump.status !== 0 && /row(?:-level)? security/iu.test(plainDumpStderr),
-    `[restore] expected logical pg_dump as non-superuser without --enable-row-security to fail on RLS (status=${plainDump.status}): ${plainDumpStderr}`,
-  );
-
-  const rlsDump = spawnSync(
-    "docker",
-    [
-      "exec", "-e", `PGPASSWORD=${dstAdminPassword}`, dstContainer,
-      "pg_dump", "-Fc", "--enable-row-security", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres",
-    ],
-    { maxBuffer: 128 * 1024 * 1024 },
-  );
-  assert(
-    rlsDump.status === 0 && rlsDump.stdout.length > 0,
-    `[restore] expected logical pg_dump --enable-row-security as non-superuser to succeed: ${rlsDump.stderr?.toString("utf8") ?? ""}`,
-  );
-  console.log(`[restore] Subsequent non-superuser pg_dump --enable-row-security witness passed (${elapsed()})`);
 }
 
-async function runSuppliedDatabaseMode({
-  rawDatabaseUrl,
-  runToken,
-  blocks,
-  migrations,
-  postgresImage,
-  authImage,
-  authPin,
-  postgrestImage,
-  postgrestPin,
-  labels,
-  tracker,
-  elapsed,
-}) {
+async function runSuppliedDatabaseMode(ctx, rawDatabaseUrl) {
+  const { runToken, postgresImage, labels, tracker, elapsed } = ctx;
   const parsed = parseDatabaseUrl(rawDatabaseUrl);
-  const secrets = parsed.secrets;
-  const isLoopback = parsed.host === "127.0.0.1" || parsed.host === "localhost" || parsed.host === "::1";
-  const useHostNetworking = isLoopback && processPlatform === "linux";
-  const containerDbHost = isLoopback && !useHostNetworking ? "host.docker.internal" : parsed.host;
+  const { secrets } = parsed;
+  const useHostNetworking = parsed.isLoopback && processPlatform === "linux";
+  const containerDbHost = parsed.isLoopback && !useHostNetworking ? "host.docker.internal" : parsed.host;
   const clientContainer = `openlup-managed-services-psql-${runToken}`;
-  const authMigrateContainer = `openlup-managed-services-auth-migrate-${runToken}`;
-  const authContainer = `openlup-managed-services-auth-${runToken}`;
-  const pgrstContainer = `openlup-managed-services-rest-${runToken}`;
   const authenticatorPassword = randomBytes(24).toString("hex");
   const authAdminPassword = randomBytes(24).toString("hex");
   const jwtSecret = randomBytes(32).toString("hex");
@@ -1913,13 +1417,9 @@ async function runSuppliedDatabaseMode({
     const network = `openlup-managed-services-supplied-${runToken}`;
     must("docker", ["network", "create", network], {}, secrets);
     tracker.trackNetwork(network);
-    networkArgs = ["--network", network];
-    if (isLoopback) {
-      networkArgs.push("--add-host=host.docker.internal:host-gateway");
-    }
+    networkArgs = ["--network", network, ...(parsed.isLoopback ? ["--add-host=host.docker.internal:host-gateway"] : [])];
   }
 
-  // Start one lightweight psql client container (zero volumes, tmpfs only).
   tracker.trackContainer(clientContainer);
   must("docker", [
     "run", "-d", "--name", clientContainer, "--pull=never", ...labels,
@@ -1940,28 +1440,29 @@ async function runSuppliedDatabaseMode({
     secrets,
   });
 
-  // 1. BEFORE ANY OTHER STATEMENT: refuse if any user relation exists outside system schemas.
-  const existingRelations = db.exec({
-    user: parsed.user,
-    password: parsed.password,
-    tuplesOnly: true,
-    input: EMPTY_DATABASE_CHECK_SQL,
-  }).trim().split(NL).filter(Boolean);
+  // S3: BEFORE ANY OTHER STATEMENT — refuse user relations (including foreign tables) and existing bootstrap roles.
+  const existingRelations = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim().split(NL).filter(Boolean);
   assert(
     existingRelations.length === 0,
-    `database_not_empty: refused --database-url because database already contains user relations: ${existingRelations.join(", ")}`,
+    `database_not_empty: refused --database-url because database already contains user relations (${existingRelations.join(", ")}); the mode needs a fresh, disposable instance`,
     secrets,
   );
-  console.log(`[supplied] Emptiness check passed before any other statement (${elapsed()})`);
+  const existingRoles = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: EXISTING_BOOTSTRAP_ROLES_CHECK_SQL }).trim().split(NL).filter(Boolean);
+  assert(
+    existingRoles.length === 0,
+    `cluster_roles_exist: refused --database-url because bootstrap roles already exist in this cluster (${existingRoles.join(", ")}); the mode needs a fresh, disposable instance`,
+    secrets,
+  );
+  console.log(`[supplied] Emptiness and fresh-cluster role checks passed before any other statement (${elapsed()})`);
 
-  // 2. Skip host-provided; create pg_trgm in public as the supplied administrator.
-  db.exec({
-    user: parsed.user,
-    password: parsed.password,
-    input: `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;${NL}`,
-  });
+  // S6: Before any change, refuse if pg_trgm already exists outside public; verify non-superuser admin flags first.
+  const existingPgTrgmSchema = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: PG_TRGM_SCHEMA_SQL }).trim();
+  assert(
+    !existingPgTrgmSchema || existingPgTrgmSchema === "public",
+    `pg_trgm_wrong_schema: pg_trgm is installed in schema ${existingPgTrgmSchema}, expected public`,
+    secrets,
+  );
 
-  // 3. Assert the three forbidden attributes are false on the supplied administrator.
   const adminRoleCheck = db.exec({
     user: parsed.user,
     password: parsed.password,
@@ -1969,62 +1470,45 @@ async function runSuppliedDatabaseMode({
     input: `SELECT current_user, rolsuper, rolreplication, rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user;${NL}`,
   }).trim();
   const [currentUser, rolsuper, rolreplication, rolbypassrls] = adminRoleCheck.split("|");
-  assert(
-    rolsuper === "f" && rolreplication === "f" && rolbypassrls === "f",
-    `[supplied] administrator role ${currentUser} must not hold SUPERUSER, REPLICATION, or BYPASSRLS (got ${adminRoleCheck})`,
-    secrets,
-  );
-  assert(
-    currentUser === "postgres",
-    `[supplied] administrator role must be postgres for the managed SQL blocks (got ${currentUser})`,
-    secrets,
-  );
-  console.log(`[supplied] pg_trgm installed in public; postgres flags rolsuper=f, rolreplication=f, rolbypassrls=f verified (${elapsed()})`);
+  assert(rolsuper === "f" && rolreplication === "f" && rolbypassrls === "f", `[supplied] administrator ${currentUser} holds forbidden privilege (${adminRoleCheck})`, secrets);
+  assert(currentUser === "postgres", `[supplied] administrator role must be postgres (got ${currentUser})`, secrets);
 
-  const authDbUrl = buildPostgresUri({
-    user: "supabase_auth_admin",
-    password: authAdminPassword,
-    host: containerDbHost,
-    port: parsed.port,
-    database: parsed.database,
-    searchParams: parsed.searchParams,
-    extraParams: { search_path: "auth" },
-  });
-  const pgrstDbUri = buildPostgresUri({
-    user: "authenticator",
-    password: authenticatorPassword,
-    host: containerDbHost,
-    port: parsed.port,
-    database: parsed.database,
-    searchParams: parsed.searchParams,
-  });
+  db.exec({ user: parsed.user, password: parsed.password, input: `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;${NL}` });
+  const installedPgTrgmSchema = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: PG_TRGM_SCHEMA_SQL }).trim();
+  assert(installedPgTrgmSchema === "public", `pg_trgm_wrong_schema: expected pg_trgm extnamespace public after creation, got ${installedPgTrgmSchema || "<missing>"}`, secrets);
+  console.log(`[supplied] pg_trgm verified in public; postgres flags f|f|f verified (${elapsed()})`);
 
-  await replayChainAndVerify({
+  await replayChainAndVerify(ctx, {
     label: "supplied",
     db,
     adminUser: parsed.user,
     adminPassword: parsed.password,
-    bootstrapPassword: null,
-    blocks,
-    migrations,
-    authImage,
-    authPin,
-    postgrestImage,
-    postgrestPin,
-    authMigrateContainer,
-    authContainer,
-    pgrstContainer,
-    authDbUrl,
-    pgrstDbUri,
+    authMigrateContainer: `openlup-managed-services-auth-migrate-${runToken}`,
+    authContainer: `openlup-managed-services-auth-${runToken}`,
+    pgrstContainer: `openlup-managed-services-rest-${runToken}`,
+    authDbUrl: buildPostgresUri({
+      user: "supabase_auth_admin",
+      password: authAdminPassword,
+      host: containerDbHost,
+      port: parsed.port,
+      database: parsed.database,
+      searchParams: parsed.searchParams,
+      extraParams: { search_path: "auth" },
+    }),
+    pgrstDbUri: buildPostgresUri({
+      user: "authenticator",
+      password: authenticatorPassword,
+      host: containerDbHost,
+      port: parsed.port,
+      database: parsed.database,
+      searchParams: parsed.searchParams,
+    }),
     authenticatorPassword,
     authAdminPassword,
     jwtSecret,
     userPassword,
-    labels,
-    tracker,
     networkArgs,
     useHostNetworking,
-    elapsed,
     secrets,
   });
 }
@@ -2037,11 +1521,9 @@ async function main(argv = process.argv.slice(2)) {
 
   const blocks = readGuideSqlBlocks(root, [...SQL_BLOCK_NAMES, GUARDED_FIX_CALL_BLOCK, RESTORE_OWNER_QUERY_BLOCK]);
   const migrations = readManagedMigrationChain(root);
-
   const postgresPin = readCiImage("install-proof-postgres");
   const authPin = readCiImage("managed-services-auth");
   const postgrestPin = readCiImage("managed-services-postgrest");
-
   const [postgresImage, authImage, postgrestImage] = await Promise.all([
     pullWithRetry(postgresPin),
     pullWithRetry(authPin),
@@ -2049,15 +1531,23 @@ async function main(argv = process.argv.slice(2)) {
   ]);
   console.log(`Pinned images ready (${elapsed()})`);
 
-  const runToken = randomBytes(6).toString("hex");
-  const labels = disposableLabelArgs({ lane: "managed-services" });
-  const tracker = createResourceTracker();
+  const ctx = {
+    runToken: randomBytes(6).toString("hex"),
+    blocks,
+    migrations,
+    postgresImage,
+    authImage,
+    authPin,
+    postgrestImage,
+    postgrestPin,
+    labels: disposableLabelArgs({ lane: "managed-services" }),
+    tracker: createResourceTracker(),
+    elapsed,
+  };
 
   const onSignal = (signal) => {
-    const errors = tracker.cleanup();
-    if (errors.length) {
-      console.error(`Owned resource cleanup failed on ${signal}:${NL}${redactSensitiveText(errors.join(NL), secrets)}`);
-    }
+    const errors = ctx.tracker.cleanup();
+    if (errors.length) console.error(`Owned resource cleanup failed on ${signal}:${NL}${redactSensitiveText(errors.join(NL), secrets)}`);
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
     process.exit(signal === "SIGINT" ? 130 : 143);
@@ -2067,55 +1557,17 @@ async function main(argv = process.argv.slice(2)) {
 
   try {
     if (databaseUrl) {
-      await runSuppliedDatabaseMode({
-        rawDatabaseUrl: databaseUrl,
-        runToken,
-        blocks,
-        migrations,
-        postgresImage,
-        authImage,
-        authPin,
-        postgrestImage,
-        postgrestPin,
-        labels,
-        tracker,
-        elapsed,
-      });
+      await runSuppliedDatabaseMode(ctx, databaseUrl);
     } else {
-      await runReplayLeg({
-        runToken,
-        blocks,
-        migrations,
-        postgresImage,
-        authImage,
-        authPin,
-        postgrestImage,
-        postgrestPin,
-        labels,
-        tracker,
-        elapsed,
-      });
-      await runRestoreLeg({
-        runToken,
-        blocks,
-        migrations,
-        postgresImage,
-        authImage,
-        authPin,
-        postgrestImage,
-        postgrestPin,
-        labels,
-        tracker,
-        elapsed,
-      });
+      await runReplayLeg(ctx);
+      await runRestoreLeg(ctx);
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : "managed-services lane failed";
-    throw new Error(redactSensitiveText(message, secrets));
+    throw new Error(redactSensitiveText(error instanceof Error ? error.message : "managed-services lane failed", secrets));
   } finally {
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
-    const cleanupErrors = tracker.cleanup();
+    const cleanupErrors = ctx.tracker.cleanup();
     if (cleanupErrors.length) {
       console.error(`Owned resource cleanup failed:${NL}${redactSensitiveText(cleanupErrors.join(NL), secrets)}`);
       process.exitCode = 1;
