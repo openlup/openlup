@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_CATALOG_PRICING_REGION } from "../../domains/catalog/catalogPricingJoin.js";
-import { digestSubscriptionPricePolicy } from "../../../src/domains/pricing/subscriptionPricePolicy.js";
+import { digestSubscriptionPricePolicy } from "@openlup/platform/pricing";
 import { createPostgresCommercePriceAuthorityPort, createPostgresPricingResolverPort } from "./pricingResolver.js";
 import type { PgQueryExecutor } from "./queryBuilder.js";
 

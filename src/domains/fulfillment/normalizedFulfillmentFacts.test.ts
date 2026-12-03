@@ -7,11 +7,11 @@ import {
   InvalidFulfillmentFactError,
   canonicalizeFulfillmentFacts,
   isCanonicalLocalFulfillmentStatus,
-  parseAppNormalizedFulfillmentFact,
-  parseAppTransitionConflict,
-  type NormalizedFulfillmentFact,
-  type TransitionConflict,
-} from "./normalizedFulfillmentFacts";
+  parseFulfillmentFact as parseAppNormalizedFulfillmentFact,
+  parseFulfillmentTransitionConflict as parseAppTransitionConflict,
+  type CanonicalNormalizedFulfillmentFact as NormalizedFulfillmentFact,
+  type CanonicalTransitionConflict as TransitionConflict,
+} from "@openlup/core/fulfillment";
 
 const receivedInput = {
   schemaVersion: 1,

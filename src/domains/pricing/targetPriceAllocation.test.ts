@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import * as app from "./targetPriceAllocation.js";
 import * as core from "@openlup/core/pricing";
 import { quoteLineSchema } from "../commerce/contracts.js";
 import { COMMERCE_CURRENCIES } from "../commerce/types.js";
@@ -52,16 +51,10 @@ const compositions = [
   },
 ];
 
-describe("target price allocation app shim", () => {
-  it("re-exports package-owned allocation behavior", () => {
-    expect(app.allocateBundleTargetPrice).toBe(core.allocateBundleTargetPrice);
-    expect(app.BUNDLE_ALLOCATION_FAILURE_CODES).toBe(core.BUNDLE_ALLOCATION_FAILURE_CODES);
-    expect(app.DEFAULT_MINIMUM_UNIT_PAYABLE_MINOR).toBe(core.DEFAULT_MINIMUM_UNIT_PAYABLE_MINOR);
-  });
-
+describe("target price allocation", () => {
   it("emits lines that the real quote line schema accepts and that still sum to the target", () => {
     for (const composition of compositions) {
-      const result = app.allocateBundleTargetPrice(composition);
+      const result = core.allocateBundleTargetPrice(composition);
       expect(result.ok).toBe(true);
       if (!result.ok) continue;
 
@@ -80,7 +73,7 @@ describe("target price allocation app shim", () => {
   });
 
   it("proves the replay would catch a rounded unit price instead of a split", () => {
-    const result = app.allocateBundleTargetPrice({
+    const result = core.allocateBundleTargetPrice({
       components: [{ sku: "UNIT-A", unitPriceMinor: 1_000, quantity: 3 }],
       targetPriceMinor: 2_500,
     });

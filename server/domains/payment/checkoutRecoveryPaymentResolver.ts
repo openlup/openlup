@@ -1,3 +1,11 @@
+import {
+  brandTransientSecret,
+  createCheckoutRecoveryPaymentResolver as createPlatformCheckoutRecoveryPaymentResolver,
+} from "@openlup/platform/payments";
+import type {
+  PaymentRecoveryAction,
+  PaymentVerifyReadPort,
+} from "@openlup/platform/payments/contracts";
 import type {
   ClaimedPaymentAttempt,
   PaymentProviderReconciliationPort,
@@ -5,15 +13,6 @@ import type {
   ProviderReadPurpose,
   ProviderReconciliationStatus,
 } from "./paymentProviderReconciliationContracts.js";
-import { terminalAmountMismatch } from "@openlup/platform/payments";
-import {
-  toClaimedAttemptShape,
-  verifyPaymentAttemptNow,
-} from "@openlup/platform/payments";
-import type {
-  PaymentVerifyReadPort,
-  VerifiableAttemptSnapshot,
-} from "@openlup/platform/payments/contracts";
 
 export type CheckoutRecoveryPaymentResolution =
   | { kind: "paid" }
@@ -31,6 +30,8 @@ export interface ProviderPaymentReferenceInput {
 export type ProviderRecoveryAction =
   | { kind: "redirect"; url: string }
   | { kind: "provider_embedded"; provider: "stripe"; clientSecret: string };
+
+type EmbeddedProviderKind = Extract<ProviderRecoveryAction, { kind: "provider_embedded" }>["provider"];
 
 export interface ProviderRecoveryRead {
   status: ProviderReconciliationStatus;
@@ -62,109 +63,66 @@ export interface CheckoutRecoveryPaymentResolver {
   }): Promise<CheckoutRecoveryPaymentResolution>;
 }
 
-const LIVE_ATTEMPT_STATUSES = new Set(["sent_to_provider", "requires_action", "processing", "created"]);
+type PlatformRecoveryProvider = NonNullable<
+  Parameters<typeof createPlatformCheckoutRecoveryPaymentResolver>[0]["providers"][string]
+>;
+
+export function toPlatformRecoveryAction(
+  provider: string,
+  action: ProviderRecoveryAction,
+): PaymentRecoveryAction {
+  return action.kind === "provider_embedded"
+    ? { kind: "client-confirmed", provider: action.provider, payload: brandTransientSecret(action.clientSecret) }
+    : { kind: "redirect", provider, url: action.url };
+}
+
+export function fromPlatformRecoveryAction(action: PaymentRecoveryAction): ProviderRecoveryAction {
+  return action.kind === "client-confirmed"
+    ? { kind: "provider_embedded", provider: action.provider as EmbeddedProviderKind, clientSecret: action.payload }
+    : { kind: "redirect", url: action.url };
+}
 
 export function createCheckoutRecoveryPaymentResolver(deps: {
   readPort: PaymentVerifyReadPort;
-  applyPort: Pick<PaymentProviderReconciliationPort, "applyTerminalResult">;
+  applyPort: Pick<PaymentProviderReconciliationPort, "applyTerminalResult">
+    & Partial<Pick<PaymentProviderReconciliationPort, "readCaptureReview">>;
   providers: Partial<Record<string, PaymentProviderRecoveryProvider>>;
   now?: () => Date;
 }): CheckoutRecoveryPaymentResolver {
-  const now = deps.now ?? (() => new Date());
+  const providers: Partial<Record<string, PlatformRecoveryProvider>> = Object.fromEntries(
+    Object.entries(deps.providers).flatMap(([rail, provider]) =>
+      provider
+        ? [[rail, {
+            ...provider,
+            readPayment: (input) => provider.readPayment(input),
+            resolvePaymentReference: (input) => provider.resolvePaymentReference(input),
+            readRecoveryPayment: async (input) => {
+              const read = await provider.readRecoveryPayment(input);
+              return {
+                ...read,
+                clientAction: read.clientAction ? toPlatformRecoveryAction(rail, read.clientAction) : null,
+              };
+            },
+          } satisfies PlatformRecoveryProvider]]
+        : [],
+    ),
+  );
+  const platformResolver = createPlatformCheckoutRecoveryPaymentResolver({
+    readPort: deps.readPort,
+    applyPort: {
+      applyTerminalResult: (input) => deps.applyPort.applyTerminalResult(input),
+      readCaptureReview: (input) =>
+        deps.applyPort.readCaptureReview ? deps.applyPort.readCaptureReview(input) : Promise.resolve(false),
+    },
+    providers,
+    now: deps.now,
+  });
   return {
     async resolve(input) {
-      if (!input.paymentIntentId) return { kind: "retry_new" };
-      const snapshot = await deps.readPort.readVerifiableAttempt({
-        orderId: input.orderId,
-        paymentIntentId: input.paymentIntentId,
-      });
-      if (!snapshot) {
-        return input.intentStatus === "created" || input.intentStatus === "failed"
-          ? { kind: "retry_new" }
-          : { kind: "awaiting_provider" };
-      }
-      return resolveSnapshot(snapshot, deps, now);
+      const resolution = await platformResolver.resolve(input);
+      return resolution.kind === "resume_existing"
+        ? { kind: "resume_existing", clientAction: fromPlatformRecoveryAction(resolution.clientAction) }
+        : resolution;
     },
   };
-}
-
-async function resolveSnapshot(
-  snapshot: VerifiableAttemptSnapshot,
-  deps: {
-    readPort: PaymentVerifyReadPort;
-    applyPort: Pick<PaymentProviderReconciliationPort, "applyTerminalResult">;
-    providers: Partial<Record<string, PaymentProviderRecoveryProvider>>;
-  },
-  now: () => Date,
-): Promise<CheckoutRecoveryPaymentResolution> {
-  if (snapshot.attemptStatus === "succeeded" || snapshot.intentStatus === "succeeded") {
-    return { kind: "paid" };
-  }
-  if (snapshot.attemptStatus === "failed" || snapshot.intentStatus === "failed") {
-    return { kind: "retry_new" };
-  }
-  if (!LIVE_ATTEMPT_STATUSES.has(snapshot.attemptStatus)) {
-    return { kind: "awaiting_provider" };
-  }
-
-  const provider = deps.providers[snapshot.provider];
-  const providerPaymentId = provider?.resolvePaymentReference(snapshot) ?? null;
-  if (!provider || !providerPaymentId) return { kind: "awaiting_provider" };
-  const attempt = toClaimedAttemptShape(snapshot, providerPaymentId);
-
-  try {
-    // Every caller of this resolver is a buyer holding a recovery link open, so
-    // an intent still waiting for its first payment method is one they can be
-    // handed back — not one to close under them and replace.
-    const recovery = await provider.readRecoveryPayment({
-      providerPaymentId,
-      attempt,
-      purpose: "active_checkout",
-    });
-    if (
-      recovery.manualReviewRequired
-      || !recovery.identityMatches
-      || !recovery.configuredMoneyMatches
-    ) {
-      return { kind: "manual_review" };
-    }
-    if (recovery.clientAction) {
-      return { kind: "resume_existing", clientAction: recovery.clientAction };
-    }
-    if (recovery.status.status === "pending" || recovery.status.status === "unknown") {
-      return { kind: "awaiting_provider" };
-    }
-    if (terminalAmountMismatch(attempt, recovery.status)) {
-      return { kind: "manual_review" };
-    }
-
-    const verified = await verifyPaymentAttemptNow({
-      snapshot,
-      applyPort: deps.applyPort,
-      providers: deps.providers,
-      providerPaymentId,
-      providerStatus: recovery.status,
-      now,
-    });
-    if (verified.status === "manual_review") {
-      return { kind: "manual_review" };
-    }
-    if (verified.status !== "succeeded" && verified.status !== "failed") {
-      return { kind: "awaiting_provider" };
-    }
-
-    const current = await deps.readPort.readVerifiableAttempt({
-      orderId: snapshot.orderId,
-      paymentIntentId: snapshot.paymentIntentId,
-    });
-    if (current?.attemptStatus === "succeeded" || current?.intentStatus === "succeeded") {
-      return { kind: "paid" };
-    }
-    if (current?.attemptStatus === "failed" || current?.intentStatus === "failed") {
-      return { kind: "retry_new" };
-    }
-    return verified.status === "succeeded" ? { kind: "paid" } : { kind: "retry_new" };
-  } catch {
-    return { kind: "awaiting_provider" };
-  }
 }

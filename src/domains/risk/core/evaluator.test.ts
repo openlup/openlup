@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluateRisk } from "./evaluator";
-import type { RiskEvaluationInput } from "./types";
+import { evaluateRisk, type RiskEvaluationInput } from "@openlup/core/risk";
 
 const baseInput = {
   source: "paid_order",

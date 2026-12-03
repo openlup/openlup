@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { DEFAULT_CATALOG_PRICING_REGION } from "../../domains/catalog/catalogPricingJoin.js";
-import { digestSubscriptionPricePolicy } from "../../../src/domains/pricing/subscriptionPricePolicy.js";
+import { digestSubscriptionPricePolicy } from "@openlup/platform/pricing";
 import { createSupabaseCommercePriceAuthorityPort, createSupabasePricingResolverPort } from "./pricingResolver.js";
 
 interface PriceListRow {

@@ -5,9 +5,11 @@ import { describe, expect, it } from "vitest";
 describe("admin fulfillment detail route boundary", () => {
   it("uses the fulfillment gateway instead of direct service-role port construction", () => {
     const source = read("server/bff/admin/fulfillment/commerce-orders/detail.ts");
+    const compose = read("server/bff/admin/fulfillment/commerce-orders/_compose.ts");
 
-    expect(source).toContain("createSupabaseAdminCommerceFulfillmentGateway");
+    expect(source).toContain("composeAdminCommerceFulfillmentRoute");
     expect(source).toContain("gateway.readPort");
+    expect(compose).toContain("createSupabaseAdminCommerceFulfillmentGateway");
     expect(source).not.toContain("createServiceRoleClient");
     expect(source).not.toContain("createSupabaseCommerceFulfillmentPort");
   });
