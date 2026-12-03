@@ -1115,7 +1115,7 @@ describe("public-ci-managed-services supplied database mode and guide sections",
     ).rejects.toThrow("admin_role_invalid: connecting role must be postgres");
 
     // Non-fixed runtime errors still redact secrets.
-    const secretPw = "Sm11NonFixedSecret";
+    const secretPw = "fixture-password";
     let nonFixedErr = "";
     try {
       await main(["--database-url", `postgresql://postgres:${secretPw}@db.internal.test:5432/appdb?sslmode=require`], {

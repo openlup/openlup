@@ -28,3 +28,5 @@ bca9f16ced27bfeb5d7be2d6e0179f59b246c90f:server/adapters/postgres/checkoutRecove
 # Saved-address package README prose matched by the generic heuristic. It is
 # documentation, not a credential; this exact finding covers only that commit.
 9e1874cfb7a4d2bde57523892ec15dfa8b0cc4bc:packages/platform/README.md:generic-api-key:2328
+# SM11 synthetic redaction-test fixture replaced with a low-entropy value on HEAD; not a credential.
+ca771afd0ff4178c379f2562208100e2bc9d9f3b:scripts/public-ci-managed-services.test.ts:generic-api-key:1117
