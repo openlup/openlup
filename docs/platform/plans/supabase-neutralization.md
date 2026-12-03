@@ -275,10 +275,17 @@ should stay under 15 minutes; above 20, simplify before adding cases.
 
 ## Progress
 
-- [ ] C0 decisions recorded
-- [ ] PR-1a landed; E2 recorded
+- [x] C0 decisions recorded (2026-12-02: O1 to O3 as recommended, wave-1
+  delivery grant; O4 and PR-3 stay with the owner)
+- [x] PR-1a landed; E2 recorded: openlup/openlup#1447, 2026-12-03. The chain
+  and Auth migrations replay with no superuser, `REPLICATION` or `BYPASSRLS`.
+  The run needs `pg_trgm` loaded once per session. 2.5x the line estimate
+  and 5 review rounds.
 - [ ] PR-1b landed
-- [ ] PR-2 landed
+- [x] PR-2 landed: openlup/openlup#1448, 2026-12-03. The Supabase adapter offers
+  `read` and `signedReadUrl` only; its SDK cannot meet the upload expiry
+  and content-type contract. 2.1x the line estimate; 6 review rounds,
+  regrouped after round 3
 - [ ] C2 release
 - [ ] PR-3 landed; E1, E4 recorded; resources deleted
 - [ ] C3 accepted; private plan handed over
