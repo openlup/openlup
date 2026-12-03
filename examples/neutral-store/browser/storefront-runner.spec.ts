@@ -83,7 +83,7 @@ for (const mode of fixtureProject ? [] : ['one_time', 'subscription'] as const) 
     if (parsed.kind !== 'read') return;
     const cart = parsed.candidate;
     const key = randomUUID();
-    // Omit buyer identity so the comparison uses catalogue policy before any buyer-specific promotion.
+    // Both quotes use the fresh buyer's pricing without a customer history.
     const input = { cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };
     const state = storefrontFixtureStates.find(({ id }) => id === 'browse.default')!;
     const script = createFixtureBindings({ state: state.id, clock: { now: () => state.clock }, identifierSeed: state.seed });
@@ -105,7 +105,7 @@ for (const mode of fixtureProject ? [] : ['one_time', 'subscription'] as const) 
       const expected = nativeQuote.lines.find(line => line.sku === sku);
       expect(expected, `${mode} ${sku}: PostgreSQL line`).toBeDefined();
       expect(actual, `${mode} ${sku}: fixture amount differs from PostgreSQL`).toMatchObject({
-        quantity, unitBasisMinor: expected!.unitMinor, lineTotalMinor: expected!.lineMinor,
+        quantity, unitBasisMinor: expected!.unitMinor, preDiscountMinor: expected!.lineMinor,
       });
     }
     const deliveryMinor = fixtureQuote.deliveryBuckets.filter(bucket => bucket.kind === 'shipping')

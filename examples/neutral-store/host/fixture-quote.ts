@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { evaluatePromotionAdjustmentsV2 } from '@openlup/core/promo';
 import { composeCommerceQuoteMoneyV2, planCommerceQuoteMoneyV2, quoteDigest,
   type PlanCommerceQuoteMoneyV2Input } from '@openlup/platform/pricing';
 import type { StoreConfig } from '../shared/config.ts';
@@ -13,10 +14,27 @@ function fixtureId(value: unknown) {
 export function fixtureQuote(config: StoreConfig, cart: unknown, clock: number, shippingAdjustment = 0) {
   const result = evaluateOffer(config, cart);
   if (!result.ok) return { ok: false as const, code: result.issues[0]!.code };
-  const { currency, mode, cadenceDays } = result.quote;
+  const { currency, mode, cadenceDays, subtotalMinor, modeDiscountMinor } = result.quote;
   const { vatRateBps, category: taxClassKey, legalBasis } = config.purchase.tax;
   const jurisdictionRef = config.market.country;
-  const shippingMinor = result.quote.shippingMinor + shippingAdjustment;
+  const acquisition = config.quote.acquisition;
+  const acquisitionRef = 'fixture:acquisition';
+  const referenceProductMinor = subtotalMinor + modeDiscountMinor;
+  if (!Number.isSafeInteger(referenceProductMinor)) return { ok: false as const, code: 'starter_quote_unavailable' };
+  // Fixture sessions start with no paid subscription history.
+  const productPayableMinor = mode === 'subscription' && acquisition.enabled && clock >= Date.parse(acquisition.effectiveFrom)
+    && (acquisition.effectiveTo === null || clock < Date.parse(acquisition.effectiveTo))
+    && subtotalMinor > acquisition.minimumProductPayableMinor
+    ? evaluatePromotionAdjustmentsV2({ purchaseScope: 'subscription_initial', referenceProductMinor,
+      currentProductMinor: subtotalMinor, shippingMinor: config.offer.shippingMinor,
+      minimumProductPayableMinor: acquisition.minimumProductPayableMinor }, [{
+      promotionId: acquisitionRef, name: acquisition.label, source: 'automatic', scopes: ['subscription_initial'],
+      kind: 'target_percentage', lane: 'product', valueBps: acquisition.initialDiscountBps,
+    }]).productPayableMinor
+    : subtotalMinor;
+  const discountMinor = subtotalMinor - productPayableMinor;
+  const { freeShippingFromMinor, shippingMinor: flatShippingMinor } = config.offer;
+  const shippingMinor = (productPayableMinor >= freeShippingFromMinor ? 0 : flatShippingMinor) + shippingAdjustment;
   const assignmentRef = 'fixture:fiscal-profile';
   const deliverySelectionRef = 'fixture:delivery';
   const policyRevision = `fixture:${config.quote.policy.revisionNo}`;
@@ -27,21 +45,28 @@ export function fixtureQuote(config: StoreConfig, cart: unknown, clock: number, 
     lineKey: sku, sourceOrdinal: index + 1, sku, quantity, unitBasisMinor: unitMinor,
     mode, amountKind: 'gross' as const, taxClassKey, assignmentRef,
   }));
-  const planInput: PlanCommerceQuoteMoneyV2Input = {
-    currency, listBasis: 'inclusive', engine: 'promotion-engine.v2', lines,
-    price: { priceListRef: policyRevision, priceContextDigest: digest([config.id, mode, cadenceDays, lines]),
-      priceEvidenceRef: 'fixture:owned-prices', classMapRevision: assignmentRef },
-    baseline: { amountBasis: 'inclusive', deliverySelectionRef, feeLines: [], delivery: shippingMinor === 0 ? [] : [{
+  const baseline: PlanCommerceQuoteMoneyV2Input['baseline'] = {
+    amountBasis: 'inclusive', deliverySelectionRef, feeLines: [], delivery: shippingMinor === 0 ? [] : [{
       bucketKey: 'shipping', kind: 'shipping', amountMinor: shippingMinor, taxClassKey, assignmentRef,
       carrierRef: 'fixture:carrier', serviceRef: deliverySelectionRef, separatelyStated: true,
       cost: { ref: 'fixture:shipping', currency, amountMinor: shippingMinor },
-    }] },
+    }],
+  };
+  const planInput: PlanCommerceQuoteMoneyV2Input = {
+    currency, listBasis: 'inclusive', engine: 'promotion-engine.v2', lines, baseline,
+    price: { priceListRef: policyRevision, priceContextDigest: digest([config.id, mode, cadenceDays, lines]),
+      priceEvidenceRef: 'fixture:owned-prices', classMapRevision: assignmentRef },
+    ...(discountMinor === 0 ? {} : { selected: { ...baseline, adjustments: [{
+      appliesTo: 'order_total', amountOffMinor: discountMinor, adjustmentRef: acquisitionRef, evidenceRef: acquisitionRef,
+      target: { lineKeys: lines.map(line => line.lineKey) },
+    }] } }),
   };
   const planned = planCommerceQuoteMoneyV2(planInput);
   if (planned.kind === 'refused') return { ok: false as const, code: 'starter_quote_unavailable' };
   const resolution = { assignmentRef, policyRevision, sourceRef: legalBasis, effective: { from: taxDate } };
   const composed = composeCommerceQuoteMoneyV2({
-    planInput, allocationIds: [],
+    planInput, allocationIds: planned.plan.components.flatMap(({ ref, allocations }) =>
+      allocations.map(({ sequence }) => ({ ref, sequence, allocationId: fixtureId([ref, sequence]) }))),
     facts: { catalogueEvidenceRef: 'fixture:owned-catalogue', mode,
       ...(cadenceDays === null ? {} : { cadence: { schemaVersion: 1, kind: 'fixed_days', days: cadenceDays } }),
       destination: { snapshotRef: fixtureId(destinationDigest), schemaVersion: 2, destinationDigest, policyRevision },
@@ -61,7 +86,7 @@ export function fixtureQuote(config: StoreConfig, cart: unknown, clock: number, 
   const unsigned = { ...composed.money, contractVersion: 'commerce.v1', schemaVersion: 2,
     quoteId: fixtureId(composed.moneyDigest), status: 'estimate', moneyDigest: composed.moneyDigest } as const;
   const { payableMinor: totalMinor, taxTotal: taxMinor } = composed.money;
-  return { ok: true as const, value: { ...result.quote, shippingMinor, totalMinor, taxMinor, taxIncluded: true,
+  return { ok: true as const, value: { ...result.quote, discountMinor, shippingMinor, totalMinor, taxMinor, taxIncluded: true,
     quote: { ...unsigned, quoteDigest: quoteDigest('commerce.quote.v2', unsigned) },
     expectedTotal: { amountMinor: totalMinor, currency }, quoteAcceptance: null } };
 }
