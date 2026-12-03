@@ -12,9 +12,10 @@ Audience: the maintainer deciding the programme, and agents planning it.
 
 ## Outcome
 
-An adopter that runs on the managed Supabase service can move the same store,
-unchanged, to a plain managed PostgreSQL service and stop depending on any
-Supabase vendor service:
+An adopter that runs on the managed Supabase service can move its store to a
+plain managed PostgreSQL service and stop depending on any Supabase vendor
+service, within the inputs the reader guide supports and with only the
+differences the guide lists:
 
 1. The database moves from PostgreSQL 17 to PostgreSQL 17: schema, roles, row
    policies, functions, data and the `auth` schema. The only differences are
