@@ -7,6 +7,7 @@ const paths = [
   { module: "blob/s3Client", capability: "the S3 blob capability", peer: "@aws-sdk/client-s3" },
   { module: "blob/s3Presigner", capability: "the S3 blob capability", peer: "@aws-sdk/s3-request-presigner" },
   { module: "data/postgresGateway", capability: "the Postgres data gateway", peer: "pg" },
+  { module: "lifecycle/openlup", capability: "the OpenLup settings CLI", peer: "pg" },
   { module: "migrations/postgresRunner", capability: "the Postgres migration runner", peer: "pg" },
   { module: "scheduler/advisoryLock", capability: "the Postgres scheduler advisory lock", peer: "pg" },
 ];
@@ -49,9 +50,10 @@ registerHooks({ resolve(specifier, context, next) {
   if (context.parentURL?.startsWith(${JSON.stringify(sourceRoot)}) && specifier.endsWith(".js")) return next(specifier.slice(0, -3) + ".ts", context);
   return next(specifier, context);
 } });
-const adapter = await import(${JSON.stringify(new URL(`${module}.ts`, sourceRoot).href)});
+const adapter = await import(${JSON.stringify(new URL(`${module}${module === "lifecycle/openlup" ? ".mjs" : ".ts"}`, sourceRoot).href)});
 let operation;
 if (${JSON.stringify(module)} === "data/postgresGateway") operation = () => adapter.createPostgresDataGateway({ connectionString: "postgresql://unused.invalid/consumer" }).asService(async () => undefined);
+else if (${JSON.stringify(module)} === "lifecycle/openlup") operation = () => adapter.bindSettings({ database: { connectionString: "postgresql://unused.invalid/consumer" } });
 else if (${JSON.stringify(module)} === "scheduler/advisoryLock") operation = () => adapter.createEnvAdvisoryLock({ DATABASE_URL: "postgresql://unused.invalid/consumer" }).tryAcquire("probe");
 else operation = () => adapter.createPostgresMigrationRunner({ connectionString: "postgresql://unused.invalid/consumer" }, {
   root: "/synthetic", lockName: "consumer", catalogProjectionPayload: async () => "",
