@@ -1284,7 +1284,6 @@
     "server/domains/commerce/adminCatalogLifecycleHandler.test.ts": 11,
     "server/domains/commerce/adminCatalogPriceHandler.test.ts": 9,
     "server/domains/commerce/adminCatalogReadHandler.test.ts": 16,
-    "server/domains/commerce/adminCheckoutPaymentLinkHandler.test.ts": 25,
     "server/domains/commerce/adminPromotionCodesHandler.test.ts": 16,
     "server/domains/commerce/adminPromotionSemantic.test.ts": 6,
     "server/domains/commerce/adminShippingRateHandler.test.ts": 16,
