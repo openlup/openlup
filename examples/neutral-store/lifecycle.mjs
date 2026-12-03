@@ -1017,6 +1017,7 @@ function fixtureProofRefusal(code, observed, causeText, fix, recheck = fix) {
 
 async function storefrontProofFixture(argv) {
   const command = 'Run `npm run proof:fixture`.';
+  const tier = 'fixture_preview';
   const runPhase = (name, executable, args, environment = env) => {
     const start = performance.now();
     const result = spawnSync(executable, args, { cwd: root, env: environment, stdio: 'inherit' });
@@ -1040,7 +1041,7 @@ async function storefrontProofFixture(argv) {
       if (!scenarios.length) throw fixtureProofRefusal('starter_storefront_scenario_unknown', 'The scenario id is absent from the installed catalogue.',
         'The fixture proof uses the installed storefront scenario catalogue.', 'Choose a scenario available in the installed storefront testing entry.', command);
     }
-    proof = await kit.readStorefrontProof(root);
+    proof = await kit.readStorefrontProof(root, tier);
     widths = kit.fixtureWidths(proof.proofFile.widths);
     if (width !== undefined) {
       if (!widths.includes(Number(width))) throw fixtureProofRefusal('starter_fixture_proof_width_unknown', 'The width is absent from the fixture proof.',
@@ -1058,14 +1059,21 @@ async function storefrontProofFixture(argv) {
   }
   const tag = randomUUID();
   const select = scenario ? ['--grep', `storefront proof ${scenario} at ${width ?? '[0-9]+'}$`, '--workers', '1', 'browser/storefront-runner.spec.ts'] : [];
-  const playwrightExit = runPhase('browser', process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--project', 'fixture_preview',
-    '--output', `.context/storefront-verdicts/browser-${tag}`, ...select],
+  const reporters = env.PLAYWRIGHT_JSON_OUTPUT_FILE ? ['--reporter', 'dot,json'] : [];
+  const playwrightExit = runPhase('browser', process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--project', tier,
+    '--output', `.context/storefront-verdicts/browser-${tag}`, ...reporters, ...select],
   { ...env, OPENLUP_STOREFRONT_FIXTURE_ONLY: '1', OPENLUP_STOREFRONT_PROOF_RUN: tag });
   const started = performance.now();
-  const identity = await kit.storefrontBuildIdentity(root, proof);
-  const report = await kit.storefrontProofReport(root, tag, { proof, identity, scenarios, playwrightExit, widths, tier: 'fixture_preview' });
-  process.stdout.write(`storefront proof phase verdict: ${Math.round(performance.now() - started)} ms\n${report.text}\n`);
-  process.exitCode = report.exitCode;
+  try {
+    const identity = await kit.storefrontBuildIdentity(root, proof, undefined, tier);
+    const report = await kit.storefrontProofReport(root, tag, { proof, identity, scenarios, playwrightExit, widths, tier });
+    process.stdout.write(`storefront proof phase verdict: ${Math.round(performance.now() - started)} ms\n${report.text}\n`);
+    process.exitCode = report.exitCode;
+  } catch (error) {
+    process.stdout.write(`storefront proof: Playwright exited with status ${playwrightExit}.\n`);
+    writeProofRefusal(error);
+    process.exitCode = 2;
+  }
 }
 
 function proofOptions(argv, usage, flags) {

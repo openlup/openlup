@@ -352,9 +352,8 @@ before installing, then checks installed-package confinement. The zero-based
 Group 2 first extracts a separate copy of the starter from the same verified
 candidate set and runs `proof:fixture` without PostgreSQL. That step installs the
 Chromium headless shell and records install, browser download, type-check,
-build, host start, browser and verdict times. Its seven-minute cap fits inside
-the 12-minute job limit with at least one minute reserved based on the observed
-group 2 wall time before the fixture step was added.
+build, host start, browser and verdict times in the contributor CI log. Its
+seven-minute step cap counts toward the 12-minute browser job limit.
 Each shard acquires an isolated disposable
 PostgreSQL 16 per configuration through the shared test helper and `test-postgres`
 inventory pin. The package job's PostgreSQL 17 service retains its package proofs. The runner
@@ -388,11 +387,14 @@ hosted run.
 Playwright retries nothing. In hosted CI only, a group whose journeys fail
 reruns once, with fresh databases, hosts and state, in the same shard, after the
 first attempt's cleanup completed. A setup or cleanup failure is never rerun, nor
-is a rerun that would not fit `OPENLUP_STARTER_BROWSER_RETRY_BUDGET_MS` (default 300000;
-the workflow sets the job deadline less setup): the time already used, one more attempt
-as long as the failed one, an equal estimate per later group and a reserve for the
-catalogue upgrade or cleanup must fit, otherwise it prints `retry skipped: budget`. A group that passed only on the rerun is reported the same
-way as a flaky Vitest file (`flaky-retry-passed: starter browser group <n>`). See the
+is a rerun that would not fit `OPENLUP_STARTER_BROWSER_RETRY_BUDGET_MS` (default 300000).
+The workflow reserves one minute of the job deadline and measures elapsed time
+from the first job step, including the fixture proof and database setup before
+the groups start. The time already used, one more attempt as long as the failed
+one, an equal estimate per later group and a reserve for the catalogue upgrade
+or cleanup must fit, otherwise it prints `retry skipped: budget`. A group that
+passed only on the rerun is reported the same way as a flaky Vitest file
+(`flaky-retry-passed: starter browser group <n>`). See the
 [starter proof recipe](../../../examples/neutral-store/docs/proof.md#database-backed-purchase-acceptance-recipe)
 for the selected journeys and the separate local proofs.
 

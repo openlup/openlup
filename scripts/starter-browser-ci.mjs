@@ -304,6 +304,14 @@ export async function reportFailedTests(reportPath, privateValues = [], log = co
   for (const line of formatFailedTests(failures, privateValues)) log(line);
 }
 
+export async function reportFixtureProof(output, privateValues, failedReport, log = console.log) {
+  if (failedReport) await reportFailedTests(failedReport, privateValues, log);
+  const lines = output.replace(/\x1b\[[0-9;]*m/gu, '').split(/\r?\n/u).filter(line =>
+    /^(?:(?:\[WebServer\] )?storefront proof(?: phase |:)|Readiness: fixture_preview;|Sell status: | {2}\S.*(?:UNEXPECTED|observed .* cause .* fix .* recheck ))/u.test(line));
+  scanPrivateOutput(lines.join('\n'), privateValues);
+  for (const line of lines) log(line);
+}
+
 /** Every test in the report with its final attempt's duration and status; the dot reporter prints no durations. */
 export function testDurationSummaries(report) {
   const tests = [];
@@ -448,10 +456,13 @@ export async function readSelectedStorefrontProof(app, groups, read, log = conso
 export const catalogueUpgradeReserveMs = 210_000;
 export const groupCleanupReserveMs = 30_000;
 
-/** The job budget against which a group's first attempt is measured before a rerun. */
-export function starterBrowserRetryBudgetMs(env = processEnvironment) {
+/** Time left for the groups and their tail when the groups start. */
+export function starterBrowserRetryBudgetMs(env = processEnvironment, now = Date.now()) {
   const value = Number(env.OPENLUP_STARTER_BROWSER_RETRY_BUDGET_MS);
-  return Number.isSafeInteger(value) && value > 0 ? value : defaultRetryBudgetMs;
+  const budgetMs = Number.isSafeInteger(value) && value > 0 ? value : defaultRetryBudgetMs;
+  const jobStarted = Number(env.OPENLUP_STARTER_BROWSER_JOB_STARTED_MS);
+  const elapsedMs = Number.isSafeInteger(jobStarted) && jobStarted > 0 ? Math.max(0, now - jobStarted) : 0;
+  return Math.max(0, budgetMs - elapsedMs);
 }
 
 /**
@@ -500,8 +511,8 @@ export async function runBrowserGroups(runGroup, currentPhase, groups = browserJ
 
 export const catalogueUpgradeGroupIndex = 1;
 
-export async function runCatalogueUpgrade({ groups, manifest, commit, localImage }, reference, prove) {
-  if (groups && !groups.includes(catalogueUpgradeGroupIndex)) return;
+export async function runCatalogueUpgrade({ tier, groups, manifest, commit, localImage }, reference, prove) {
+  if (tier === 'fixture' || (groups && !groups.includes(catalogueUpgradeGroupIndex))) return;
   await prove(manifest, commit, { reference, localImage, containerArguments: browserContainerArguments });
 }
 
@@ -599,14 +610,15 @@ export async function runStarterBrowser(options) {
         await command(process.execPath, ['node_modules/@playwright/test/cli.js', 'install', 'chromium', '--only-shell'], app, env);
         console.log(`Starter fixture browser download: ${Math.round(performance.now() - downloadStarted)} ms`);
         phase = 'fixture_proof';
+        const report = join(app, '.context', browserReportName);
+        let failedReport;
         try {
-          await command('npm', ['run', 'proof:fixture'], app, env, 360_000);
+          await command('npm', ['run', 'proof:fixture'], app, { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: report }, 360_000);
+        } catch (error) {
+          failedReport = report;
+          throw error;
         } finally {
-          const output = outputs.slice(-2).join('\n').replace(/\x1b\[[0-9;]*m/gu, '');
-          const publicLines = output.split(/\r?\n/u).filter(line =>
-            /^(?:(?:\[WebServer\] )?storefront proof(?: phase |:)|Readiness: fixture_preview;|Sell status: | {2}\S.*(?:UNEXPECTED|observed .* cause .* fix .* recheck ))/u.test(line));
-          scanPrivateOutput(publicLines.join('\n'));
-          for (const line of publicLines) console.log(line);
+          await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, failedReport);
         }
         return;
       }

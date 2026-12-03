@@ -14,7 +14,7 @@ import pg from 'pg';
 import { assertCanaryImage, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
 import { imageReference, readCiImage } from './ci-image-pull.mjs';
 import { decideBrowserGroupRetry, defaultRetryBudgetMs, runBrowserGroups as runBrowserGroupsWithRetry, starterBrowserRetryBudgetMs, withCleanup as withGroupCleanup } from './starter-browser-ci.mjs';
-import { browserCommandTimeoutMs, groupCommandTimeoutMs, readSelectedStorefrontProof, storefrontProofCommandTimeoutMs, storefrontVerdictDirectory } from './starter-browser-ci.mjs';
+import { browserCommandTimeoutMs, groupCommandTimeoutMs, readSelectedStorefrontProof, reportFixtureProof, storefrontProofCommandTimeoutMs, storefrontVerdictDirectory } from './starter-browser-ci.mjs';
 import { browserGroupNeedsCatalogueTemplate, browserJourneyGroups, catalogueProductsGroupIndex, remainderGroupIndex, storefrontProofGroupIndex } from '../examples/neutral-store/browser-groups.mjs';
 import { configurations } from '../examples/neutral-store/owned/store.config.ts';
 
@@ -159,6 +159,11 @@ describe('installed starter browser CI', () => {
     expect(parseArguments([...args, '--tier', 'fixture']).tier).toBe('fixture');
     for (const option of [['--groups', '2'], ['--local-image', 'image']])
       expect(() => parseArguments([...args, '--tier', 'fixture', ...option])).toThrow('starter_browser_arguments_invalid');
+  });
+  it('skips the database catalogue upgrade after fixture proof', async () => {
+    const prove = vi.fn();
+    await runCatalogueUpgrade(parseArguments([...args, '--tier', 'fixture']), undefined, prove);
+    expect(prove).not.toHaveBeenCalled();
   });
   it('selects only the requested groups, preserving original selections and group numbers', async () => {
     const options = parseArguments([...args, '--groups', '3,0']);
@@ -352,8 +357,10 @@ describe('installed starter browser CI', () => {
     const install = workflow.split('  install-browser:')[1]!.split('  install-proof:')[0]!;
     expect(install).toContain('packages: read');
     expect(install).toContain('timeout-minutes: 12');
-    // The retry budget is the 12-minute job deadline less about a minute for the steps before the groups start.
+    // Reserve a minute and charge all elapsed time from the first job step, including fixture proof.
     expect(install).toContain("OPENLUP_STARTER_BROWSER_RETRY_BUDGET_MS: '660000'");
+    expect(install.indexOf('OPENLUP_STARTER_BROWSER_JOB_STARTED_MS=')).toBeGreaterThan(0);
+    expect(install.indexOf('OPENLUP_STARTER_BROWSER_JOB_STARTED_MS=')).toBeLessThan(install.indexOf('actions/checkout'));
     expect(install).toContain('docker login ghcr.io');
     const registryLogin = install.indexOf('docker login');
     const fixture = install.indexOf(' --tier fixture');
@@ -612,6 +619,29 @@ describe('starter browser failure reporting', () => {
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 
+  it('prints the fixture exit and scanned failure details without raw Playwright output', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'starter-fixture-report-'));
+    try {
+      const path = join(directory, browserReportName);
+      const spec = { title: 'storefront proof at 320', file: 'browser/storefront-runner.spec.ts', line: 42,
+        tests: [{ projectName: 'fixture_preview', status: 'unexpected', results: [{ status: 'failed', duration: 123,
+          errors: [{ message: 'Error: expect(locator).toBeVisible() failed\nReceived: private@example.test' }] }] }] };
+      await writeFile(path, JSON.stringify({ suites: [{ specs: [spec] }] }));
+      const status = 'storefront proof: Playwright exited with status 1. Run `npm run proof:fixture` again.';
+      const output = `Received: private@example.test\n${status}\n`;
+      const log = vi.fn();
+      await reportFixtureProof(output, [], path, log);
+      expect(log.mock.calls.flat()).toEqual([
+        'Starter browser failed test: [fixture_preview] storefront proof at 320 (browser/storefront-runner.spec.ts:42, 123 ms): expect.toBeVisible',
+        status,
+      ]);
+      await writeFile(path, JSON.stringify({ suites: [{ specs: [{ ...spec, title: 'uses private@example.test' }] }] }));
+      log.mockClear();
+      await reportFixtureProof(output, [], path, log);
+      expect(log.mock.calls.flat()).toEqual(['Starter browser failed tests: 1; details withheld because they matched private output', status]);
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
   it('writes the JSON report into the fixture mount alongside the dot reporter', () => {
     const reference = imageReference(readCiImage('starter-browser'));
     const command = browserArguments('/tmp/starter', reference, 'proof');
@@ -774,6 +804,11 @@ describe('starter browser single journeys retry', () => {
     expect(starterBrowserRetryBudgetMs({})).toBe(300000);
     expect(starterBrowserRetryBudgetMs({ OPENLUP_STARTER_BROWSER_RETRY_BUDGET_MS: '600000' })).toBe(600000);
     expect(starterBrowserRetryBudgetMs({ OPENLUP_STARTER_BROWSER_RETRY_BUDGET_MS: 'soon' })).toBe(300000);
+    const job = { OPENLUP_STARTER_BROWSER_RETRY_BUDGET_MS: '660000', OPENLUP_STARTER_BROWSER_JOB_STARTED_MS: '1000' };
+    const budgetMs = starterBrowserRetryBudgetMs(job, 361_000);
+    expect(budgetMs).toBe(300_000);
+    expect(decideBrowserGroupRetry('journeys', 1, true, { usedMs: 140_000, attemptMs: 140_000, reserveMs: 30_000, budgetMs })).toBe('budget');
+    expect(starterBrowserRetryBudgetMs(job, 721_000)).toBe(0);
     // A single 280 s group plus a 100 s tail fits 660 s by exactly the reserve; 1 ms more does not.
     expect(decideBrowserGroupRetry('journeys', 1, true, { usedMs: 280000, attemptMs: 280000, reserveMs: 100000, budgetMs: 660000 })).toBe('retry');
     expect(decideBrowserGroupRetry('journeys', 1, true, { usedMs: 280000, attemptMs: 280000, reserveMs: 100001, budgetMs: 660000 })).toBe('budget');

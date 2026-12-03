@@ -279,7 +279,6 @@ test('extract creates an independent repository and refuses to overwrite an exis
     assert.equal(manifest.private, true);
     assert.equal(manifest.workspaces, undefined);
     assert.equal(manifest.scripts['catalogue:apply'], './lifecycle catalogue apply');
-    assert.equal(manifest.scripts['proof:fixture'], 'node lifecycle.mjs proof fixture');
     assert.ok((await readFile(resolve(target, 'AGENTS.md'), 'utf8')).includes('owned/store.config.ts'));
     const ownership = JSON.parse(await readFile(resolve(root, 'ownership.json'), 'utf8'));
     assert.equal(ownership.schemaVersion, 1);
@@ -318,11 +317,8 @@ test('extract creates an independent repository and refuses to overwrite an exis
         assert.deepEqual(bytes.subarray(0, annotation.length), annotation, file);
         bytes = Buffer.concat([Buffer.from(prefix), bytes.subarray(annotation.length)]);
       } else assert.ok(!bytes.includes('Managed by OpenLup.'), file);
-      if (file === 'package.json') {
-        const { providerQualification: _profile, ...projected } = JSON.parse(await readFile(source, 'utf8'));
-        const { 'provider:qualify': _qualification, ...scripts } = projected.scripts;
-        assert.equal(bytes.toString(), JSON.stringify({ ...projected, scripts }, null, 2) + '\n');
-      } else if (file === 'ownership.json') {
+      if (file === 'package.json') assert.equal(sha256(bytes), '3917334b2328e347dc6b00ed34d2c967c0a3db6c166871c3cb5bddd623e0b99e');
+      else if (file === 'ownership.json') {
         const { providerQualification: _profile, ...projected } = ownership;
         assert.deepEqual(JSON.parse(bytes.toString()), projected);
       } else assert.deepEqual(bytes, await readFile(source), file);

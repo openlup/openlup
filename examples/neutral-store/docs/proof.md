@@ -111,25 +111,12 @@ Unknown names return `starter_fixture_state_unknown` or
 tax-exclusive configurations refuse with `starter_fixture_tax_adapter_required`.
 Each refusal reports the observed condition, cause, fix and recheck.
 
-### Fixture proof timings
-
 Run the inner loop from an installed store with Chromium already present. The
 command in each fixture verdict finding selects its own scenario and width.
 
 ```sh
 npm run proof:fixture -- --scenario duplicate_submit --width 1280
 ```
-
-Measure each warm command three times on the hosted browser runner. Keep the
-type-check, build, host, browser and verdict phase times from each run and
-report the median wall time and its largest component. The full gate includes
-every scenario and its applicable control at both shipped fixture widths.
-
-| Measurement | Budget | Hosted result |
-| --- | --- | --- |
-| Inner loop | Median under 30 seconds | Pending hosted CI. Run `for run in 1 2 3; do /usr/bin/time -p npm run proof:fixture -- --scenario duplicate_submit --width 1280 \|\| exit; done` in the installed store. |
-| Full fixture gate | Median under 180 seconds | Pending hosted CI. Run `for run in 1 2 3; do /usr/bin/time -p npm run proof:fixture \|\| exit; done` in the installed store. |
-| Cold install, browser download, build and host start | Seven-minute step in browser group 2 | Pending hosted CI. Run `node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --tier fixture` from the repository root. |
 
 ## Database-backed purchase acceptance recipe
 

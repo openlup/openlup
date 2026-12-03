@@ -37,6 +37,8 @@ const clientRoot = 'dist';
 export type ProofTier = Extract<StorefrontVerdict['tier'], 'postgres_sandbox' | 'fixture_preview'>;
 const defaultTier: ProofTier = 'postgres_sandbox';
 const proofRecheck = 'Run `npm run proof:postgres` again; it reads the proof file before any database or host starts.';
+const fixtureProofRecheck = 'Run `npm run proof:fixture` again.';
+const tierRecheck = (tier: ProofTier) => tier === 'fixture_preview' ? fixtureProofRecheck : proofRecheck;
 const packageNames = ['@openlup/core', '@openlup/outbox', '@openlup/platform'] as const;
 /** The outcome kinds the storefront runner knows; a scenario needing any other kind is never admitted. */
 const runnerOutcomes: ReadonlySet<string> = new Set(['declined', 'pending', 'settled', 'settled_after_pending', 'activation_pending']);
@@ -95,7 +97,7 @@ export const fixtureRecheck = (scenario: string, width: number) => `npm run proo
  * the file's shape; this tier adds three rules: one configuration, which must exist, and no adapter module (the
  * managed pages are proven on their anchors, and a module is never imported). Every refusal has four parts.
  */
-export async function readStorefrontProof(root: string): Promise<StorefrontProof> {
+export async function readStorefrontProof(root: string, tier: ProofTier = defaultTier): Promise<StorefrontProof> {
   const path = join(root, proofPath);
   let bytes: Buffer;
   try {
@@ -107,32 +109,32 @@ export async function readStorefrontProof(root: string): Promise<StorefrontProof
     }
     throw refusal('starter_storefront_proof_file_unreadable', proofPath, `${proofPath} exists but cannot be read as a file (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
       'The storefront proof reads its configuration, widths and routes from this file.',
-      `Make ${proofPath} a readable regular file, or remove it to prove the shipped values.`, proofRecheck);
+      `Make ${proofPath} a readable regular file, or remove it to prove the shipped values.`, tierRecheck(tier));
   }
   const parsed = parseStorefrontProofFile(bytes.toString('utf8'));
   if (!parsed.ok) {
     const { code, observed, cause, fix, recheck } = parsed.refusal;
-    throw refusal(code, proofPath, observed, cause, fix, recheck);
+    throw refusal(code, proofPath, observed, cause, fix, tier === 'fixture_preview' ? fixtureProofRecheck : recheck);
   }
   const proofFile = parsed.proofFile;
   if (proofFile.adapterModule !== undefined) {
     throw refusal('starter_storefront_adapter_unsupported', `${proofPath}#adapterModule`, `${proofPath} names the adapter module ${JSON.stringify(proofFile.adapterModule)}.`,
       'At this tier the starter proves its managed pages on their storefront anchors; an adapter module would run store code before any container starts, so it is never imported.',
-      'Remove adapterModule from the proof file.', proofRecheck);
+      'Remove adapterModule from the proof file.', tierRecheck(tier));
   }
   const known = Object.keys(configurations);
   if (proofFile.configurations.length !== 1) {
     throw refusal('starter_storefront_proof_configuration_count', `${proofPath}#configurations`,
       `${proofPath} lists ${proofFile.configurations.length} configurations: ${proofFile.configurations.map(item => JSON.stringify(item)).join(', ')}.`,
       'This tier installs and proves one configuration, and never picks one of several for you.',
-      'List exactly one configuration id in configurations.', proofRecheck);
+      'List exactly one configuration id in configurations.', tierRecheck(tier));
   }
   const configuration = proofFile.configurations[0]!;
   if (!known.includes(configuration)) {
     throw refusal('starter_storefront_proof_configuration_unknown', `${proofPath}#configurations`,
       `${proofPath} names the configuration ${JSON.stringify(configuration)}, which owned/store.config.ts does not define.`,
       'The proof installs the configuration it names, so it must be one of the store configurations.',
-      `Name one of ${known.join(', ')}.`, proofRecheck);
+      `Name one of ${known.join(', ')}.`, tierRecheck(tier));
   }
   return { source: 'file', proofFile, digest: await digestStorefrontFiles([{ path: proofPath, bytes }]), configuration };
 }
@@ -354,28 +356,28 @@ async function regularFiles(root: string, directory: string, requireRegular: boo
  * the digest of every regular file under the static root (paths relative to it), the proof file's digest, and the installed
  * platform version as the runner version. The source is always `claimed`: the store's own harness runs the runner.
  */
-export async function storefrontBuildIdentity(root: string, proof: StorefrontProof, staticRoot?: string): Promise<BuildIdentity> {
-  const identity = await observeStorefrontBuild(root, proof.digest, staticRoot);
+export async function storefrontBuildIdentity(root: string, proof: StorefrontProof, staticRoot?: string, tier: ProofTier = defaultTier): Promise<BuildIdentity> {
+  const identity = await observeStorefrontBuild(root, proof.digest, staticRoot, tier);
   if (!identity.build.clients.length) {
-    throw unavailableBuild(`The client build ${clientRoot} is missing.`, 'Run `npm run build` in the application.');
+    throw unavailableBuild(`The client build ${clientRoot} is missing.`, 'Run `npm run build` in the application.', tier);
   }
   return identity;
 }
 
-function unavailableBuild(observed: string, fix: string) {
+function unavailableBuild(observed: string, fix: string, tier: ProofTier) {
   return refusal('starter_storefront_build_identity_unavailable', observed, observed,
-    'A verdict names the exact build it proved: the installed packages and the served client.', fix, proofRecheck);
+    'A verdict names the exact build it proved: the installed packages and the served client.', fix, tierRecheck(tier));
 }
 
 /** An unbuilt default client is an absent observation. A supplied static root must be a readable build. */
-export async function observeStorefrontBuild(root: string, proofFile: string | null, staticRoot?: string): Promise<BuildIdentity> {
+export async function observeStorefrontBuild(root: string, proofFile: string | null, staticRoot?: string, tier: ProofTier = defaultTier): Promise<BuildIdentity> {
   let lock: { packages?: Record<string, { integrity?: unknown }> } = {};
   try { lock = JSON.parse(await readFile(join(root, 'package-lock.json'), 'utf8')); } catch { /* No lock: no integrity. */ }
   const packages: BuildIdentity['build']['packages'] = [];
   for (const name of packageNames) {
     let version: unknown;
     try { version = JSON.parse(await readFile(join(root, 'node_modules', name, 'package.json'), 'utf8')).version; } catch { version = undefined; }
-    if (typeof version !== 'string' || version.length === 0) throw unavailableBuild(`${name} is not installed.`, 'Run `npm ci` in the application.');
+    if (typeof version !== 'string' || version.length === 0) throw unavailableBuild(`${name} is not installed.`, 'Run `npm ci` in the application.', tier);
     const integrity = lock.packages?.[`node_modules/${name}`]?.integrity;
     packages.push({ name, version, ...(typeof integrity === 'string' ? { integrity } : {}) });
   }
@@ -388,7 +390,7 @@ export async function observeStorefrontBuild(root: string, proofFile: string | n
     if (client.length) clients.push({ name: 'managed', digest: await digestStorefrontFiles(client) });
   } catch {
     if (staticRoot !== undefined) throw unavailableBuild('The supplied static root is not a readable client build.',
-      'Pass a built client directory with an index.html entry and regular assets to --static-root.');
+      'Pass a built client directory with an index.html entry and regular assets to --static-root.', tier);
     // Verification leaves an unavailable default client unobserved.
   }
   return {
@@ -505,17 +507,17 @@ export function storefrontTestTimeoutMs(scenario: Pick<StorefrontScenario, 'step
 /** One run of the spec: the verdict file it wrote is `<scenario>.<width>.<runId>.json`. */
 export type StorefrontRunEntry = { runId: string; scenario: string; width: number };
 const runTagPattern = /^[A-Za-z0-9-]{8,64}$/;
-function manifestPath(root: string, tag: string): string {
+function manifestPath(root: string, tag: string, tier: ProofTier = defaultTier): string {
   if (!runTagPattern.test(tag)) {
     throw refusal('starter_storefront_run_tag_invalid', 'OPENLUP_STOREFRONT_PROOF_RUN', `The proof run tag is ${JSON.stringify(tag).slice(0, 80)}.`,
-      'The tag names the run manifest file, so it is 8 to 64 letters, digits and hyphens.', 'Start the proof through `npm run proof:postgres`, which sets a fresh tag.', proofRecheck);
+      'The tag names the run manifest file, so it is 8 to 64 letters, digits and hyphens.', 'Start the proof through its npm script to set a fresh tag.', tierRecheck(tier));
   }
   return join(root, verdictDirectory, `run-${tag}.json`);
 }
 
 /** The runs a proof run's manifest names, in the order they were recorded; an absent manifest names none. */
-export async function readStorefrontRunManifest(root: string, tag: string): Promise<StorefrontRunEntry[]> {
-  const path = manifestPath(root, tag);
+export async function readStorefrontRunManifest(root: string, tag: string, tier: ProofTier = defaultTier): Promise<StorefrontRunEntry[]> {
+  const path = manifestPath(root, tag, tier);
   let text: string;
   try { text = await readFile(path, 'utf8'); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
@@ -526,7 +528,7 @@ export async function readStorefrontRunManifest(root: string, tag: string): Prom
     if (entries.every(entry => typeof entry?.runId === 'string' && typeof entry?.scenario === 'string' && Number.isSafeInteger(entry?.width))) return entries;
   } catch { /* The same refusal covers malformed JSON and entries. */ }
   throw refusal('starter_storefront_run_manifest_invalid', `${verdictDirectory}/run-${tag}.json`, 'The run manifest does not contain one { runId, scenario, width } per line.',
-    'Only the runner spec writes the manifest; a verdict is selected by the run ids it names.', 'Delete the manifest and run the proof again.', proofRecheck);
+    'Only the runner spec writes the manifest; a verdict is selected by the run ids it names.', 'Delete the manifest and run the proof again.', tierRecheck(tier));
 }
 
 /** Appends one small record in a single write so parallel workers do not overwrite each other's runs. */
@@ -547,7 +549,7 @@ export async function storefrontProofReport(root: string, tag: string, options: 
   tier?: ProofTier; widths?: readonly number[]; suppliedClient?: boolean;
 }): Promise<{ exitCode: 0 | 1; text: string }> {
   const { proof, identity, tier = defaultTier, widths = proof.proofFile.widths } = options;
-  const manifest = await readStorefrontRunManifest(root, tag);
+  const manifest = await readStorefrontRunManifest(root, tag, tier);
   const declared = tier === 'fixture_preview' ? fixtureOutcomes : Object.keys(starterSandboxOutcomes);
   const entries: Array<{ verdict: StorefrontVerdict; judgement: StorefrontJudgement }> = [];
   const problems: string[] = [];
@@ -560,7 +562,7 @@ export async function storefrontProofReport(root: string, tag: string, options: 
       const text = name === null ? null : await readFile(join(root, verdictDirectory, name), 'utf8').catch(() => null);
       if (run === undefined || text === null) {
         problems.push(redact(`  ${scenario.id} at ${String(width)}: starter_storefront_verdict_missing (whole scenario): observed No verdict of run ${tag} names `
-          + `${scenario.id} at ${String(width)}. cause Every expected scenario and width writes one verdict, even when it fails. fix Read the Playwright output above for the test `
+          + `${scenario.id} at ${String(width)}. cause Every expected scenario and width writes one verdict, even when it fails. fix Check the browser diagnostics for the test `
           + `"storefront proof ${scenario.id} at ${String(width)}". recheck ${recheck}`));
         continue;
       }
@@ -573,9 +575,12 @@ export async function storefrontProofReport(root: string, tag: string, options: 
       entries.push({ verdict: parsed.verdict, judgement: judgeStorefrontVerdict(expectedStorefrontResult(scenario, declared), parsed.verdict, { runId: run.runId, scenario: scenario.id, width, proof, identity, tier }) });
     }
   }
+  const { playwrightExit } = options;
+  const green = playwrightExit === 0 && problems.length === 0 && entries.every(entry => entry.judgement.ok);
+  if (playwrightExit !== 0 || (tier === 'fixture_preview' && !green))
+    problems.unshift(`storefront proof: Playwright exited with status ${playwrightExit}. ${tierRecheck(tier)}`);
   const summary = formatStorefrontProofSummary(entries, { configuration: proof.configuration,
     clientDigest: identity.build.clients[0]?.digest ?? 'none', tier, suppliedClient: options.suppliedClient ?? false }, problems);
-  const green = options.playwrightExit === 0 && problems.length === 0 && entries.every(entry => entry.judgement.ok);
   return { exitCode: green ? 0 : 1, text: summary };
 }
 
@@ -608,6 +613,7 @@ export function formatStorefrontProofSummary(entries: ReadonlyArray<{ verdict: S
   }
   const head = `storefront proof: tier ${tier}; configuration ${configuration}; client root ${suppliedClient ? 'supplied' : clientRoot}; client digest ${clientDigest}; `
     + `verdicts ${verdictDirectory}; ${counts.passed} passed, ${counts.safety_only} safety_only, ${counts.not_run} not_run (declared), ${counts.other} other`;
+  const evidence = tier === 'fixture_preview' ? 'scripted fixture evidence' : 'sandbox evidence';
   return [redact(head), storefrontSellStatus({ conditions: starterSellingConditions() }).summary,
-    ...lines, ...problems, `Readiness: ${tier}; sandbox evidence; whether this store can sell: see verify`].join('\n');
+    ...lines, ...problems, `Readiness: ${tier}; ${evidence}; whether this store can sell: see verify`].join('\n');
 }
