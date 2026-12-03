@@ -288,7 +288,8 @@ with GHCR login and no package cache when `scope-gate` sets `run_managed_service
 `packages/core/docs/guide/how-to/operate/run-managed-sql-on-plain-postgresql.md`,
 `scripts/public-ci-managed-services.mjs`, or `config/ci-images.json`). It extracts
 the exact fenced SQL blocks from that reader guide, runs both the fresh replay leg
-and the non-superuser `pg_dump`/`pg_restore` restore leg on the digest-pinned
+and the restore leg (`pg_dump` as the bootstrap superuser and `pg_restore` as the
+non-superuser administrator `postgres`) on the digest-pinned
 stock PostgreSQL 17 image (`install-proof-postgres`), verifies the migration
 role-safety check, catalogue and row-count parity, `openlup_admin.apply_bypass_policies`
 and `notification_recipients` witnesses (including planted gap, malformed-policy,
@@ -298,8 +299,8 @@ with a lane-only HS256 secret (Auth health pin, confirmed user password and refr
 grants, anonymous public and authenticated owner-only REST reads, and schema
 cache reload). Locally it also accepts `--database-url <url>` to run the replay
 leg against a supplied empty non-superuser database on a fresh disposable instance
-(refusing any user relation including foreign tables and any existing bootstrap
-roles before running another statement, and redacting the URL and password). It needs
+(refusing any user object and any existing bootstrap roles before running another
+statement, and redacting the URL and password). It needs
 Docker, requires no npm install or Supabase CLI, removes its disposable
 containers, volumes, and network on exit, and does not feed any required check
 aggregate.

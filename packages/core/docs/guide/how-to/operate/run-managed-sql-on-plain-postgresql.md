@@ -462,9 +462,15 @@ NOTIFY pgrst, 'reload schema';
 ## Restore a managed dump
 
 Migrating an existing database from a hosted PostgreSQL provider onto plain
-PostgreSQL 17 covers a managed dump whose object owners are `postgres`,
-`supabase_auth_admin`, and the roles the managed chain creates
-(`openlup_channel_purchase_writer`), preserving object owners, privileges,
+PostgreSQL 17 supports **managed-shape dumps only**: archives whose referenced
+roles (owners, ACL grantees including default and type ACLs, row-security
+policy targets, and role membership endpoints) are all in the managed set —
+`postgres`, `anon`, `authenticated`, `service_role`, `authenticator`,
+`supabase_auth_admin`, `openlup_mcp_reader`, and
+`openlup_channel_purchase_writer` — and whose role memberships match what
+`bootstrap-roles` grants. Dumps that reference any other role or any membership
+edge outside `bootstrap-roles` are outside this recipe and must be reduced or
+handled by the operator. The restore preserves object owners, privileges,
 row-security policies, `auth`, and `supabase_migrations` without granting
 `SUPERUSER`, `REPLICATION`, or `BYPASSRLS` on the target. Run the restore
 before the target serves traffic.
@@ -481,28 +487,37 @@ before the target serves traffic.
    --exclude-schema=_realtime --exclude-schema=supabase_functions
    --exclude-schema=vault --exclude-schema=pgsodium --exclude-schema=cron
    --exclude-schema=net --exclude-schema=graphql
-   --exclude-schema=graphql_public`, or remove their TOC entries with
+   --exclude-schema=graphql_public`, or remove their TOC entries — along with
+   their `COMMENT`, `SECURITY LABEL`, and `ACL` entries — with
    `pg_restore --list` / `-L`). Keep `public`, `auth`, `private`,
    `openlup_admin` (if present), and `supabase_migrations`, and never omit
    `pg_trgm` on the target.
-3. **Preflight every referenced role and source schema `CREATE` ACL:** Run the
-   query below against the source database before any restore statement to list
-   every role — excluding predefined `pg_` roles (`left(r.rolname, 3) <> 'pg_'`)
-   and the roles `host-provided` and `bootstrap-roles` create — that the archive
-   references as an owner (schema, relation, function, type, or
-   default-privilege entry, excluding objects owned by installed extensions),
-   ACL grantee (schema, relation, column, function, type, or default ACL
-   including global default ACLs), row-security policy target, or role
-   membership. Also record each owner role's source schema `CREATE` privileges
-   before restoring so post-restore revocation never removes a `CREATE`
-   privilege that the archive's own ACL grants. Create every role the target
-   lacks first as an ordinary non-superuser role with its non-superuser source
-   attributes, or exclude its schema from the dump. **Never** create any role
-   with `SUPERUSER`, `REPLICATION`, or `BYPASSRLS`.
+3. **Preflight managed shape before any restore statement:** Run the query
+   below against the source database before any restore statement. It excludes
+   predefined `pg_` roles (`left(r.rolname, 3) <> 'pg_'`) and lists every role
+   outside the managed set referenced as an owner (schema, relation, function,
+   type, or default-privilege entry, excluding extension-owned objects), ACL
+   grantee (schema, relation, column, function, type, or default ACL including
+   global default ACLs), row-security policy target, or membership endpoint, as
+   well as every role membership edge outside what `bootstrap-roles` grants. If
+   the query returns any row, **refuse** to proceed with this recipe: such
+   dumps are outside this recipe and must be reduced (for example by excluding
+   unmanaged schemas or objects) or handled by the operator.
 
-<!-- openlup-sql: restore-object-owners -->
+<!-- openlup-sql: restore-preflight -->
 ```sql
-WITH dumped_schemas AS (
+WITH managed_roles(rolname) AS (
+  VALUES
+    ('postgres'),
+    ('anon'),
+    ('authenticated'),
+    ('service_role'),
+    ('authenticator'),
+    ('supabase_auth_admin'),
+    ('openlup_mcp_reader'),
+    ('openlup_channel_purchase_writer')
+),
+dumped_schemas AS (
   SELECT n.oid, n.nspowner, n.nspacl
   FROM pg_catalog.pg_namespace n
   WHERE n.nspname NOT IN (
@@ -540,7 +555,7 @@ dumped_types AS (
   SELECT t.oid, t.typowner, t.typacl
   FROM pg_catalog.pg_type t
   JOIN dumped_schemas ds ON ds.oid = t.typnamespace
-  WHERE t.typtype IN ('c', 'd', 'e', 'r', 'm')
+  WHERE t.typtype IN ('b', 'c', 'd', 'e', 'r', 'm')
     AND NOT EXISTS (
       SELECT 1
       FROM pg_catalog.pg_depend dep
@@ -555,7 +570,7 @@ dumped_default_acls AS (
   WHERE d.defaclnamespace = 0
      OR ds.oid IS NOT NULL
 ),
-required_roles AS (
+referenced_roles AS (
   SELECT nspowner AS role_oid FROM dumped_schemas
   UNION
   SELECT acl.grantee
@@ -597,131 +612,154 @@ required_roles AS (
   UNION
   SELECT am.member
   FROM pg_catalog.pg_auth_members am
+),
+unexpected_roles AS (
+  SELECT 'role'::text AS kind, pg_catalog.quote_ident(r.rolname) AS detail
+  FROM referenced_roles rr
+  JOIN pg_catalog.pg_roles r ON r.oid = rr.role_oid
+  WHERE left(r.rolname, 3) <> 'pg_'
+    AND NOT EXISTS (
+      SELECT 1
+      FROM managed_roles mr
+      WHERE mr.rolname = r.rolname
+    )
+),
+unexpected_memberships AS (
+  SELECT
+    'membership'::text AS kind,
+    pg_catalog.quote_ident(r.rolname) || ' -> ' || pg_catalog.quote_ident(m.rolname)
+      || ' (admin=' || am.admin_option::text
+      || ', inherit=' || am.inherit_option::text
+      || ', set=' || am.set_option::text || ')' AS detail
+  FROM pg_catalog.pg_auth_members am
+  JOIN pg_catalog.pg_roles r ON r.oid = am.roleid
+  JOIN pg_catalog.pg_roles m ON m.oid = am.member
+  WHERE left(r.rolname, 3) <> 'pg_'
+    AND left(m.rolname, 3) <> 'pg_'
+    AND NOT (
+      (
+        m.rolname = 'postgres'
+        AND r.rolname IN ('anon', 'authenticated', 'service_role', 'authenticator', 'supabase_auth_admin')
+        AND NOT am.admin_option AND am.inherit_option AND am.set_option
+      )
+      OR (
+        m.rolname = 'authenticator'
+        AND r.rolname IN ('anon', 'authenticated', 'service_role')
+        AND NOT am.admin_option AND NOT am.inherit_option AND am.set_option
+      )
+      OR (
+        m.rolname = 'postgres'
+        AND r.rolname IN (
+          'anon', 'authenticated', 'service_role', 'authenticator',
+          'supabase_auth_admin', 'openlup_mcp_reader', 'openlup_channel_purchase_writer'
+        )
+        AND am.grantor = 10::oid AND am.admin_option AND NOT am.inherit_option AND NOT am.set_option
+      )
+    )
 )
-SELECT
-  r.rolname,
-  r.rolcanlogin,
-  r.rolinherit,
-  r.rolcreaterole,
-  r.rolcreatedb,
-  r.rolsuper,
-  r.rolreplication,
-  r.rolbypassrls
-FROM required_roles rr
-JOIN pg_catalog.pg_roles r ON r.oid = rr.role_oid
-WHERE left(r.rolname, 3) <> 'pg_'
-  AND r.rolname NOT IN (
-    'postgres', 'anon', 'authenticated', 'service_role',
-    'authenticator', 'supabase_auth_admin', 'openlup_mcp_reader'
-  )
-ORDER BY r.rolname;
+SELECT kind, detail
+FROM (
+  SELECT kind, detail FROM unexpected_roles
+  UNION ALL
+  SELECT kind, detail FROM unexpected_memberships
+) findings
+ORDER BY kind, detail;
 ```
 
 ### Restore order on the target
 
-Run step 1 once on a self-run cluster (skip `host-provided` on a managed
-PostgreSQL host that already provisions the non-superuser `postgres`
-administrator). Every step from step 2 onward runs as the non-superuser
-administrator `postgres` (or `supabase_auth_admin` in step 5), before the
-target serves traffic:
+Run step 1's bootstrap-superuser preparation once on a self-run cluster (skip
+`host-provided` on a managed PostgreSQL host that already provisions the
+non-superuser `postgres` administrator). Every remaining step runs as the
+non-superuser administrator `postgres` (or `supabase_auth_admin` in step 5),
+before the target serves traffic:
 
 1. **Prepare host prerequisites and `pg_trgm`:** Before running `pg_restore`,
-   create `pg_trgm` on the target in the **same schema the source uses**
+   install `pg_trgm` on the target in the **same schema the source uses**
    (check `SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid =
    e.extnamespace WHERE e.extname = 'pg_trgm';` on the source), because dumped
    index definitions are schema-qualified; never omit `pg_trgm` on the target.
-   On a self-run cluster, connect as the host bootstrap superuser, apply
-   `host-provided`, if the source uses a schema other than `public` (such as
-   `extensions`) create that schema and move `pg_trgm` with `ALTER EXTENSION
-   pg_trgm SET SCHEMA <source_schema>;`, verify `rolsuper`, `rolreplication`,
-   and `rolbypassrls` are `false` on `postgres`, and disconnect the bootstrap
-   superuser. On a managed host where `host-provided` is skipped, create
-   `<source_schema>` if needed and run `CREATE EXTENSION IF NOT EXISTS pg_trgm
-   WITH SCHEMA <source_schema>;` as `postgres`.
+   On a self-run cluster, connect as the host bootstrap superuser to provision
+   the non-superuser `postgres` administrator and database ownership (apply
+   `host-provided` when the source installs `pg_trgm` in `public`; if the
+   source installs `pg_trgm` in a schema other than `public`, create a fresh
+   target database as `postgres` with `CREATEDB` or omit `CREATE EXTENSION ...
+   pg_trgm` from the superuser step), verify `rolsuper`, `rolreplication`, and
+   `rolbypassrls` are `false` on `postgres`, and disconnect the bootstrap
+   superuser. Then, **as the non-superuser administrator `postgres`** (not the
+   bootstrap superuser), if the source uses a schema other than `public` (such
+   as `extensions`), create that schema (`CREATE SCHEMA IF NOT EXISTS
+   <source_schema>;`) so `postgres` owns it and has `USAGE`, and create
+   `pg_trgm` there (`CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA
+   <source_schema>;` — `pg_trgm` is a trusted extension and needs no
+   superuser).
 2. **Bootstrap service roles:** Connect as `postgres` and apply
    `bootstrap-roles`, then set strong passwords for `authenticator` and
    `supabase_auth_admin`.
-3. **Create missing roles before any restore statement:** Before running any
-   restore statement, create every role listed by the preflight query above
-   that the target lacks — the guarded `openlup_channel_purchase_writer`
-   (`NOLOGIN NOCREATEDB NOCREATEROLE NOINHERIT`) and any reader-prepared
-   ordinary role — as `postgres` with its non-superuser source attributes.
-   Never grant `SUPERUSER`, `REPLICATION`, or `BYPASSRLS`.
-4. **Run one `pg_restore` pass inside a procedure that always revokes temporary
-   grants:** Run this step before the target serves traffic. For the single
-   restore pass, the administrator (`postgres`) holds each owner role (the
-   guarded `openlup_channel_purchase_writer` and any reader-prepared owner
-   role) `WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres`,
-   because PostgreSQL 17 applies `GRANT`/`REVOKE` and `COPY` through inherited
-   privileges and `pg_dump` emits the ACL entries after ownership moves. Also
-   grant each owner role the schema `CREATE` privileges it holds on the source
-   plus any temporary schema `CREATE` privilege needed for ownership assignment
-   (such as `CREATE ON SCHEMA public`). Wrap the temporary grants,
-   the single `pg_restore` pass, and the revocations in a single procedure whose
-   final step (`trap ... EXIT`, or a `finally` block) **always revokes every
-   temporary role grant and every temporary schema `CREATE` grant, including on
-   failure**, while re-checking the source ACL captured before restore so a
-   revoke **never removes a schema `CREATE` privilege that the archive's own
-   ACL grants**:
+3. **Create the managed-chain guarded role before any restore statement:**
+   Connect as `postgres` and create `openlup_channel_purchase_writer` with its
+   non-superuser attributes:
+
+```sql
+CREATE ROLE openlup_channel_purchase_writer NOLOGIN NOINHERIT NOCREATEROLE NOCREATEDB;
+```
+
+4. **Run one `pg_restore` pass inside a procedure that always revokes the
+   guarded role's temporary grants:** Run this step before the target serves
+   traffic. Only the guarded role `openlup_channel_purchase_writer` receives
+   temporary grants for the duration of the single `pg_restore` pass:
+   - `GRANT openlup_channel_purchase_writer TO postgres WITH ADMIN FALSE, SET
+     TRUE, INHERIT TRUE GRANTED BY postgres;` — because PostgreSQL 17 applies
+     `GRANT`/`REVOKE` and `COPY` through inherited privileges and `pg_dump`
+     emits ACL entries after ownership moves.
+   - `GRANT CREATE ON SCHEMA public TO openlup_channel_purchase_writer;` — the
+     single temporary schema grant, matching the migration around its `ALTER
+     FUNCTION ... OWNER TO`. No other temporary schema grant exists.
+
+   Wrap both grants, the single `pg_restore` pass, and both revocations in a
+   single procedure whose final step (`trap ... EXIT`, or a `finally` block)
+   **always revokes both temporary grants, including on failure**. A failed
+   restore means the target database must be discarded and recreated; do not
+   try to repair a half-restored target.
 
 ```sh
 restore_with_temp_grants() (
   set -euo pipefail
-  pg_trgm_schema="${1:?source pg_trgm schema}"
-  # Space-separated owner roles that already hold CREATE ON SCHEMA public in the
-  # source ACL captured before restore (empty if none).
-  source_public_create_roles="${2-}"
-  shift 2
-  owner_roles=("$@")
-
-  has_source_public_create() {
-    case " ${source_public_create_roles} " in
-      *" $1 "*) return 0 ;;
-      *) return 1 ;;
-    esac
-  }
+  pg_trgm_schema="${1:-public}"
 
   revoke_temp_grants() {
-    for role in "${owner_roles[@]}"; do
-      if ! has_source_public_create "${role}"; then
-        psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c \
-          "REVOKE CREATE ON SCHEMA public FROM \"${role}\";"
-      fi
-      psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c \
-        "REVOKE \"${role}\" FROM postgres GRANTED BY postgres;"
-    done
+    psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c \
+      "REVOKE CREATE ON SCHEMA public FROM openlup_channel_purchase_writer; REVOKE openlup_channel_purchase_writer FROM postgres GRANTED BY postgres;"
   }
   trap revoke_temp_grants EXIT
 
-  for role in "${owner_roles[@]}"; do
-    psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c \
-      "GRANT \"${role}\" TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres; GRANT CREATE ON SCHEMA public TO \"${role}\";"
-  done
+  psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c \
+    "GRANT openlup_channel_purchase_writer TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres; GRANT CREATE ON SCHEMA public TO openlup_channel_purchase_writer;"
 
   # Filter restore.list only for excluded items: SCHEMA - auth, publications,
-  # subscriptions, platform event triggers, and extension objects the target
-  # already provides (plus schemas of extensions the target lacks). Keep
-  # supabase_migrations, owners, and ACLs in archive dependency order.
+  # subscriptions, platform event triggers (together with any COMMENT,
+  # SECURITY LABEL, and ACL entries belonging to those excluded objects), and
+  # extension objects the target already provides (plus schemas of extensions
+  # the target lacks). Keep supabase_migrations, owners, and ACLs in archive
+  # dependency order.
   {
-    printf 'SELECT %s.similarity(%s, %s);\n' "${pg_trgm_schema}" "'a'" "'a'"
+    printf 'SELECT "%s".similarity(%s, %s);\n' "${pg_trgm_schema//\"/\"\"}" "'a'" "'a'"
     pg_restore --exit-on-error --no-publications --no-subscriptions \
       -L restore.list -f - source.dump
   } | psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres
 )
 ```
 
-   Preloading `<pg_trgm_schema>.similarity('a', 'a')` in the single restore
+   Preloading `"<pg_trgm_schema>".similarity('a', 'a')` in the single restore
    session allows `CREATE FUNCTION` statements setting
-   `pg_trgm.similarity_threshold` to succeed without superuser. The temporary
-   `WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres` grant exists
-   only for the duration of `pg_restore` and is revoked in the `EXIT` /
-   `finally` block before the target serves traffic. Afterwards (whether the
-   procedure succeeded or failed), verify `pg_has_role('postgres', '<role>',
-   'SET')` and `pg_has_role('postgres', '<role>', 'USAGE')` are both `false`
-   for every owner role, verify `has_schema_privilege('<role>', 'public',
-   'CREATE')` is `false` for every role whose source ACL did not grant it, and
-   confirm the migration's role-safety check for
-   `openlup_channel_purchase_writer` passes as `postgres`.
+   `pg_trgm.similarity_threshold` to succeed without superuser. Both temporary
+   grants exist only for the duration of `pg_restore` and are revoked in the
+   `EXIT` / `finally` block before the target serves traffic. Afterwards,
+   verify `pg_has_role('postgres', 'openlup_channel_purchase_writer', 'SET')`,
+   `pg_has_role('postgres', 'openlup_channel_purchase_writer', 'USAGE')`, and
+   `has_schema_privilege('openlup_channel_purchase_writer', 'public',
+   'CREATE')` are all `false`, and confirm the migration's role-safety check
+   for `openlup_channel_purchase_writer` passes as `postgres`.
 5. **Apply Auth host grants:** Connect as `supabase_auth_admin` and apply
    `auth-host-grants`.
 6. **Populate `openlup_admin.bypass_role`:** Connect as `postgres`. If the
@@ -746,9 +784,8 @@ NOTIFY pgrst, 'reload schema';
 
 ### Subsequent logical dumps on the target
 
-A later logical dump by the administrator reads only rows its bypass policies
-cover (`public` and `auth`); take full backups with the provider's physical
-backups or as a role that bypasses row security.
+Back up with the provider's backups; a complete logical dump needs a role that
+bypasses row security, which the target administrator is not.
 
 ## Parity checklist
 
@@ -803,9 +840,9 @@ controls that a hosted project previously bundled:
   PostgREST, Auth, server runtime, background jobs, migrations, and emergency
   admin headroom.
 - **Backups:** Enable automated provider snapshots / point-in-time recovery and
-  regularly test restores; a logical dump by a non-`BYPASSRLS` administrator
-  only covers schemas with bypass policies (`public` and `auth`), so take full
-  backups with physical backups or as a role that bypasses row security.
+  regularly test restores; back up with the provider's backups, because a
+  complete logical dump needs a role that bypasses row security, which the
+  target administrator is not.
 - **Logs:** Collect structured logs from PostgreSQL, PostgREST, Auth, and the
   reverse proxy with retention controls and secret/PII redaction.
 - **Alerts:** Alert on connection exhaustion, backup failures, Auth/PostgREST
@@ -833,12 +870,14 @@ under the [install support policy](https://github.com/openlup/openlup/blob/openl
 - **Administrator attributes:** Cloud SQL's `postgres` role inherits
   `cloudsqlsuperuser`, which provides `LOGIN`, `CREATEROLE`, and `CREATEDB`
   without `SUPERUSER`, `REPLICATION`, or `BYPASSRLS` (`f, f, f`). Against a
-  fresh empty Cloud SQL database, skip `host-provided`, run
-  `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;` as `postgres`,
-  assert `rolsuper`, `rolreplication`, and `rolbypassrls` are `false`, and
-  verify with `node scripts/public-ci-managed-services.mjs --database-url
-  <admin-url>` (which refuses any non-empty database or instance with existing
-  bootstrap roles before running another statement).
+  fresh empty Cloud SQL database, skip `host-provided`; to verify with
+  `node scripts/public-ci-managed-services.mjs --database-url <admin-url>`, run
+  it before creating any user object or extension (the runner refuses any user
+  object or existing bootstrap roles before running another statement and
+  installs `pg_trgm` in `public` itself). For manual replay, run
+  `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;` as `postgres`
+  and assert `rolsuper`, `rolreplication`, and `rolbypassrls` are `false`
+  before applying `bootstrap-roles`.
 - **Connector:** Route runtime services (`authenticator`, `supabase_auth_admin`,
   server runtime) and administrative sessions through the Cloud SQL Auth Proxy
   or Private IP / Private Service Connect with TLS enforced.

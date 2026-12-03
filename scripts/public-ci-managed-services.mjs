@@ -24,7 +24,8 @@ export const SQL_BLOCK_NAMES = Object.freeze([
   "bypass-policies",
 ]);
 export const GUARDED_FIX_CALL_BLOCK = "guarded-fix-call";
-export const RESTORE_OWNER_QUERY_BLOCK = "restore-object-owners";
+export const RESTORE_PREFLIGHT_QUERY_BLOCK = "restore-preflight";
+export const GUARDED_RESTORE_ROLE = "openlup_channel_purchase_writer";
 export const BOOTSTRAP_MANAGED_ROLES = Object.freeze([
   "anon",
   "authenticated",
@@ -35,20 +36,50 @@ export const BOOTSTRAP_MANAGED_ROLES = Object.freeze([
 ]);
 
 const ROLE_SAFETY_MIGRATION = "20261030122000_channel_purchased_source.sql";
-const GUARDED_RESTORE_ROLES = Object.freeze(["openlup_channel_purchase_writer"]);
-const SAFE_PG_IDENT = /^[a-z_][a-z0-9_]*$/u;
 const MARKER_PATTERN = /^<!-- openlup-sql: ([a-z0-9-]+) -->$/u;
 const NL = String.fromCharCode(10);
 const TAB = String.fromCharCode(9);
 const NUL = String.fromCharCode(0);
 const FENCE = "```";
 
-export const EMPTY_DATABASE_CHECK_SQL = `SELECT n.nspname || '.' || c.relname || ' (' || c.relkind::text || ')'
-FROM pg_catalog.pg_class c
-JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
-  AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
-ORDER BY 1
+export const TEMP_RESTORE_GRANT_SQL = [
+  `GRANT ${GUARDED_RESTORE_ROLE} TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres;`,
+  `GRANT CREATE ON SCHEMA public TO ${GUARDED_RESTORE_ROLE};`,
+  "",
+].join(NL);
+
+export const TEMP_RESTORE_REVOKE_SQL = [
+  `REVOKE CREATE ON SCHEMA public FROM ${GUARDED_RESTORE_ROLE};`,
+  `REVOKE ${GUARDED_RESTORE_ROLE} FROM postgres GRANTED BY postgres;`,
+  "",
+].join(NL);
+
+const NON_SYS_SCHEMA = "n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND left(n.nspname, 8) <> 'pg_temp_' AND left(n.nspname, 14) <> 'pg_toast_temp_'";
+
+export const EMPTY_DATABASE_CHECK_SQL = `SELECT kind || ': ' || name
+FROM (
+  SELECT 1 AS ord, 'schema' AS kind, n.nspname AS name
+  FROM pg_catalog.pg_namespace n WHERE n.nspname <> 'public' AND ${NON_SYS_SCHEMA}
+  UNION ALL
+  SELECT 2, 'extension', e.extname FROM pg_catalog.pg_extension e WHERE e.extname <> 'plpgsql'
+  UNION ALL
+  SELECT 3, 'relation', n.nspname || '.' || c.relname || ' (' || c.relkind::text || ')'
+  FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE ${NON_SYS_SCHEMA}
+  UNION ALL
+  SELECT 4, 'event_trigger', et.evtname FROM pg_catalog.pg_event_trigger et
+  UNION ALL
+  SELECT 5, 'publication', pub.pubname FROM pg_catalog.pg_publication pub
+  UNION ALL
+  SELECT 6, 'type', n.nspname || '.' || t.typname
+  FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+  WHERE ${NON_SYS_SCHEMA}
+    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type elem WHERE elem.typarray = t.oid)
+    AND NOT (t.typrelid <> 0 AND EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.oid = t.typrelid AND c.relkind <> 'c'))
+  UNION ALL
+  SELECT 7, 'function', n.nspname || '.' || p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')'
+  FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE ${NON_SYS_SCHEMA}
+) user_objects
+ORDER BY ord, name
 LIMIT 20;
 `;
 
@@ -334,73 +365,23 @@ export function redactSensitiveText(text, secrets = []) {
 }
 
 const randomHex = (bytes = 24) => randomBytes(bytes).toString("hex");
-const assertSafePgIdent = (ident, kind) => {
-  if (!SAFE_PG_IDENT.test(ident)) throw new Error(`refused unsafe ${kind} identifier: ${ident}`);
-};
 const captureError = (fn) => {
   try { fn(); return null; } catch (error) { return error; }
 };
 
-export function buildNonSuperuserCreateRoleSql(role) {
-  assertSafePgIdent(role.rolname, "owner role");
-  if (role.rolsuper || role.rolreplication || role.rolbypassrls) {
-    throw new Error(
-      `refused privileged owner role ${role.rolname} (super=${role.rolsuper}, replication=${role.rolreplication}, bypassrls=${role.rolbypassrls})`,
-    );
-  }
-  const attrs = [
-    role.rolcanlogin ? "LOGIN" : "NOLOGIN",
-    role.rolinherit ? "INHERIT" : "NOINHERIT",
-    role.rolcreaterole ? "CREATEROLE" : "NOCREATEROLE",
-    role.rolcreatedb ? "CREATEDB" : "NOCREATEDB",
-  ];
-  return `CREATE ROLE ${role.rolname} ${attrs.join(" ")};`;
-}
-
 export function filterRestoreToc(tocText, { excludeHostProvidedPgTrgm = true } = {}) {
   return tocText.split(NL).filter((line) => line
     && !/^\d+; \d+ \d+ SCHEMA - auth /u.test(line)
-    && !/^\d+; \d+ \d+ (?:PUBLICATION|SUBSCRIPTION)\b/u.test(line)
-    && !/^\d+; \d+ \d+ EVENT TRIGGER /u.test(line)
-    && !(excludeHostProvidedPgTrgm && /^\d+; \d+ \d+ (?:COMMENT - )?EXTENSION (?:- )?pg_trgm /u.test(line)));
+    && !/^\d+; \d+ \d+ (?:(?:COMMENT|SECURITY LABEL|ACL) - )?(?:EVENT TRIGGER|PUBLICATION|SUBSCRIPTION)\b/u.test(line)
+    && !(excludeHostProvidedPgTrgm && /^\d+; \d+ \d+ (?:(?:COMMENT|SECURITY LABEL) - )?EXTENSION (?:- )?pg_trgm(?:\s|$)/u.test(line)));
 }
 
-export function parseReferencedRoleRows(output) {
+export function parseRestorePreflightFindings(output) {
   return String(output ?? "").trim().split(NL).filter(Boolean).map((line) => {
-    const [rolname, canLogin, inherit, createRole, createDb, isSuper, replication, bypassRls] = line.split("|");
-    return {
-      rolname,
-      rolcanlogin: canLogin === "t",
-      rolinherit: inherit === "t",
-      rolcreaterole: createRole === "t",
-      rolcreatedb: createDb === "t",
-      rolsuper: isSuper === "t",
-      rolreplication: replication === "t",
-      rolbypassrls: bypassRls === "t",
-    };
+    const sep = line.indexOf("|");
+    if (sep === -1) return { kind: "unknown", detail: line };
+    return { kind: line.slice(0, sep), detail: line.slice(sep + 1) };
   });
-}
-
-export function findMissingRestoreRoles(referencedRoles, targetRoleNames) {
-  const targetSet = new Set(targetRoleNames);
-  return referencedRoles.filter((role) => !targetSet.has(role.rolname));
-}
-
-export function buildTempRestoreGrantSql(roles, { schema = "public" } = {}) {
-  assertSafePgIdent(schema, "schema");
-  return roles.map((role) => {
-    assertSafePgIdent(role, "owner role");
-    return `GRANT ${role} TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres;${NL}GRANT CREATE ON SCHEMA ${schema} TO ${role};`;
-  }).join(NL);
-}
-
-export function buildTempRestoreRevokeSql(roles, sourceSchemaCreateGrants = new Set(), { schema = "public" } = {}) {
-  assertSafePgIdent(schema, "schema");
-  return roles.map((role) => {
-    assertSafePgIdent(role, "owner role");
-    const revokeCreate = sourceSchemaCreateGrants.has(`${schema}.${role}`) ? "" : `REVOKE CREATE ON SCHEMA ${schema} FROM ${role};${NL}`;
-    return `${revokeCreate}REVOKE ${role} FROM postgres GRANTED BY postgres;`;
-  }).join(NL);
 }
 
 export function buildPostgresUri({ user, password, host, port, database, searchParams, extraParams = {} }) {
@@ -688,55 +669,36 @@ function verifyPostgresAdminFlags(db, bootstrapPassword, label) {
   assert(flags === "f|f|f|t|t|t", `[${label}] unexpected postgres role flags: ${flags}`);
 }
 
-function captureSourceSchemaCreateGrants(db, password, roles, schema = "public") {
-  if (!roles.length) return new Set();
-  assertSafePgIdent(schema, "schema");
-  for (const role of roles) assertSafePgIdent(role, "owner role");
-  const roleList = roles.map((role) => `'${role}'`).join(", ");
-  const out = db.exec({
-    user: "ci_bootstrap",
-    password,
-    tuplesOnly: true,
-    input: `SELECT n.nspname || '.' || r.rolname FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_roles r ON r.rolname IN (${roleList}) WHERE n.nspname = '${schema}' AND EXISTS (SELECT 1 FROM pg_catalog.aclexplode(n.nspacl) acl WHERE acl.grantee = r.oid AND acl.privilege_type = 'CREATE');${NL}`,
-  }).trim();
-  return new Set(out ? out.split(NL).filter(Boolean) : []);
-}
-
-function preflightRestoreRoles(srcDb, dstDb, blocks, { srcBootstrapPassword, dstAdminPassword }) {
-  const referencedRoles = parseReferencedRoleRows(srcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, tuplesOnly: true, input: blocks[RESTORE_OWNER_QUERY_BLOCK] }));
-  for (const role of referencedRoles) buildNonSuperuserCreateRoleSql(role);
-  const targetRoles = dstDb.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: `SELECT rolname FROM pg_catalog.pg_roles;${NL}` }).trim().split(NL).filter(Boolean);
-  const missing = findMissingRestoreRoles(referencedRoles, targetRoles);
-  if (missing.length) {
-    throw new Error(`restore_missing_target_roles: target lacks roles referenced by the source archive (${missing.map((role) => role.rolname).join(", ")})`);
+function preflightRestoreManagedShape(srcDb, blocks, srcBootstrapPassword) {
+  const findings = parseRestorePreflightFindings(
+    srcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, tuplesOnly: true, input: blocks[RESTORE_PREFLIGHT_QUERY_BLOCK] }),
+  );
+  if (findings.length) {
+    throw new Error(
+      `restore_unmanaged_shape: source references roles or memberships outside the managed set (${findings.map((finding) => `${finding.kind}: ${finding.detail}`).join("; ")})`,
+    );
   }
-  return referencedRoles;
 }
 
-// G3/G7: Grant temporary SET TRUE, INHERIT TRUE and schema CREATE during pg_restore;
-// revoke in finally without removing schema CREATE privileges granted by the source ACL.
-function withTempRestoreGrants(db, adminPassword, roles, sourceSchemaCreateGrants, action, { schema = "public" } = {}) {
-  const grantSql = buildTempRestoreGrantSql(roles, { schema });
-  const revokeSql = buildTempRestoreRevokeSql(roles, sourceSchemaCreateGrants, { schema });
+// G7/H2a: Grant temporary SET TRUE, INHERIT TRUE and CREATE ON SCHEMA public only to
+// openlup_channel_purchase_writer for the single pg_restore pass; revoke both in finally.
+function withTempRestoreGrants(db, adminPassword, action) {
   try {
-    if (roles.length) db.exec({ user: "postgres", password: adminPassword, input: `${grantSql}${NL}` });
+    db.exec({ user: "postgres", password: adminPassword, input: TEMP_RESTORE_GRANT_SQL });
     return action();
   } finally {
-    if (roles.length) db.exec({ user: "postgres", password: adminPassword, input: `${revokeSql}${NL}` });
+    db.exec({ user: "postgres", password: adminPassword, input: TEMP_RESTORE_REVOKE_SQL });
   }
 }
 
-function assertTempGrantsRevoked(db, adminPassword, roles, sourceSchemaCreateGrants, label, { schema = "public" } = {}) {
-  for (const role of roles) {
-    const expectedCreate = sourceSchemaCreateGrants.has(`${schema}.${role}`) ? "t" : "f";
-    const state = db.exec({
-      user: "postgres",
-      password: adminPassword,
-      tuplesOnly: true,
-      input: `SELECT pg_has_role('postgres', '${role}', 'SET'), pg_has_role('postgres', '${role}', 'USAGE'), has_schema_privilege('${role}', '${schema}', 'CREATE');${NL}`,
-    }).trim();
-    assert(state === `f|f|${expectedCreate}`, `[${label}] expected SET=f, USAGE=f, ${schema} CREATE=${expectedCreate} for ${role}, got ${state}`);
-  }
+function assertTempGrantsRevoked(db, adminPassword, label) {
+  const state = db.exec({
+    user: "postgres",
+    password: adminPassword,
+    tuplesOnly: true,
+    input: `SELECT pg_has_role('postgres', '${GUARDED_RESTORE_ROLE}', 'SET'), pg_has_role('postgres', '${GUARDED_RESTORE_ROLE}', 'USAGE'), has_schema_privilege('${GUARDED_RESTORE_ROLE}', 'public', 'CREATE');${NL}`,
+  }).trim();
+  assert(state === "f|f|f", `[${label}] expected SET=f, USAGE=f, public CREATE=f for ${GUARDED_RESTORE_ROLE}, got ${state}`);
 }
 
 async function runBypassAndServiceWitnesses(ctx, {
@@ -1104,19 +1066,32 @@ async function runReplayLeg(ctx) {
   verifyPostgresAdminFlags(db, bootstrapPassword, "replay");
   console.log(`[replay] host-provided applied; bootstrap refusals and postgres flags f|f|f|t|t|t verified (${elapsed()})`);
 
-  // S6 witness (before bootstrap-roles exists in cluster): supplied mode refuses if pg_trgm is installed outside public.
+  // H5 witnesses (before bootstrap-roles exists in cluster): supplied mode refuses as its first
+  // statement a database whose only object is a function, or a database with pg_trgm outside public.
   const pgLoopbackPort = publishedPort(pgContainer, 5432);
   const suppliedUrlFor = (database) => `postgresql://postgres:${encodeURIComponent(adminPassword)}@127.0.0.1:${pgLoopbackPort}/${database}?sslmode=disable`;
-  db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `CREATE DATABASE supplied_wrong_pg_trgm OWNER postgres;${NL}` });
-  const wrongExtDb = createDockerPsqlClient({ container: pgContainer, database: "supplied_wrong_pg_trgm" });
-  wrongExtDb.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `CREATE SCHEMA ext_other; CREATE EXTENSION pg_trgm WITH SCHEMA ext_other;${NL}` });
-  assertSuppliedRefusal(suppliedUrlFor("supplied_wrong_pg_trgm"), adminPassword, ["pg_trgm_wrong_schema", "ext_other"], "replay:pg_trgm");
-  assert(
-    db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: EXISTING_BOOTSTRAP_ROLES_CHECK_SQL }).trim() === "",
-    "[replay:pg_trgm] supplied mode created bootstrap roles after pg_trgm schema refusal",
-  );
-  db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `DROP DATABASE supplied_wrong_pg_trgm;${NL}` });
-  console.log(`[replay] --database-url pg_trgm non-public schema refusal witnessed (${elapsed()})`);
+  const withRefusalDb = (name, fn, dropAfter = false) => {
+    db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `CREATE DATABASE ${name} OWNER postgres;${NL}` });
+    try {
+      fn(createDockerPsqlClient({ container: pgContainer, database: name }));
+    } finally {
+      if (dropAfter) db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `DROP DATABASE IF EXISTS ${name};${NL}` });
+    }
+  };
+
+  withRefusalDb("supplied_func_only", (tempDb) => {
+    tempDb.exec({ user: "postgres", password: adminPassword, input: `CREATE FUNCTION public.witness_fn() RETURNS integer LANGUAGE sql AS 'SELECT 1';${NL}` });
+    assert(tempDb.exec({ user: "postgres", password: adminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim() === "function: public.witness_fn()", "[replay:func-only] expected function to be the sole user object");
+    assertSuppliedRefusal(suppliedUrlFor("supplied_func_only"), adminPassword, ["database_not_empty", "function: public.witness_fn()"], "replay:func-only");
+    assert(db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: EXISTING_BOOTSTRAP_ROLES_CHECK_SQL }).trim() === "", "[replay:func-only] supplied mode created bootstrap roles after function-only refusal");
+  }, true);
+
+  withRefusalDb("supplied_wrong_pg_trgm", (tempDb) => {
+    tempDb.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `CREATE SCHEMA ext_other; CREATE EXTENSION pg_trgm WITH SCHEMA ext_other;${NL}` });
+    assertSuppliedRefusal(suppliedUrlFor("supplied_wrong_pg_trgm"), adminPassword, ["database_not_empty", "schema: ext_other", "extension: pg_trgm"], "replay:pg_trgm");
+    assert(db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: EXISTING_BOOTSTRAP_ROLES_CHECK_SQL }).trim() === "", "[replay:pg_trgm] supplied mode created bootstrap roles after non-empty refusal");
+  }, true);
+  console.log(`[replay] --database-url function-only and non-public pg_trgm refusals witnessed (${elapsed()})`);
 
   await replayChainAndVerify(ctx, {
     label: "replay",
@@ -1135,23 +1110,17 @@ async function runReplayLeg(ctx) {
     networkArgs: ["--network", network],
   });
 
-  // S3 witnesses: non-empty DB, foreign-table-only DB, and second empty DB in cluster with existing bootstrap roles.
+  // H5/S3 witnesses: non-empty DB, foreign-table DB, and second empty DB in cluster with existing bootstrap roles.
   assertSuppliedRefusal(suppliedUrlFor("postgres"), adminPassword, ["database_not_empty"], "replay:non-empty");
-
-  db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `CREATE DATABASE supplied_foreign_only OWNER postgres;${NL}` });
-  const foreignDb = createDockerPsqlClient({ container: pgContainer, database: "supplied_foreign_only" });
-  foreignDb.exec({
-    user: "ci_bootstrap",
-    password: bootstrapPassword,
-    input: `CREATE EXTENSION postgres_fdw; CREATE SERVER witness_fdw_srv FOREIGN DATA WRAPPER postgres_fdw; CREATE FOREIGN TABLE public.witness_ft (id integer) SERVER witness_fdw_srv;${NL}`,
+  withRefusalDb("supplied_foreign_only", (tempDb) => {
+    tempDb.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `CREATE EXTENSION postgres_fdw; CREATE SERVER witness_fdw_srv FOREIGN DATA WRAPPER postgres_fdw; CREATE FOREIGN TABLE public.witness_ft (id integer) SERVER witness_fdw_srv;${NL}` });
+    assert(tempDb.exec({ user: "postgres", password: adminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).includes("relation: public.witness_ft (f)"), "[replay:foreign] expected foreign table in emptiness check");
+    assertSuppliedRefusal(suppliedUrlFor("supplied_foreign_only"), adminPassword, ["database_not_empty", "relation: public.witness_ft (f)"], "replay:foreign");
   });
-  assert(foreignDb.exec({ user: "postgres", password: adminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim() === "public.witness_ft (f)", "[replay:foreign] expected foreign table to be the sole user relation");
-  assertSuppliedRefusal(suppliedUrlFor("supplied_foreign_only"), adminPassword, ["database_not_empty", "public.witness_ft (f)"], "replay:foreign");
-
-  db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `CREATE DATABASE supplied_empty_cluster_roles OWNER postgres;${NL}` });
-  const emptyClusterDb = createDockerPsqlClient({ container: pgContainer, database: "supplied_empty_cluster_roles" });
-  assert(emptyClusterDb.exec({ user: "postgres", password: adminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim() === "", "[replay:cluster-roles] expected empty DB");
-  assertSuppliedRefusal(suppliedUrlFor("supplied_empty_cluster_roles"), adminPassword, ["cluster_roles_exist", "the mode needs a fresh, disposable instance"], "replay:cluster-roles");
+  withRefusalDb("supplied_empty_cluster_roles", (tempDb) => {
+    assert(tempDb.exec({ user: "postgres", password: adminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim() === "", "[replay:cluster-roles] expected empty DB");
+    assertSuppliedRefusal(suppliedUrlFor("supplied_empty_cluster_roles"), adminPassword, ["cluster_roles_exist", "the mode needs a fresh, disposable instance"], "replay:cluster-roles");
+  });
   console.log(`[replay] --database-url emptiness, foreign-table, and cluster-roles refusals witnessed (${elapsed()})`);
 }
 
@@ -1209,8 +1178,16 @@ DELETE FROM openlup_admin.bypass_role;
   });
 
   const seededRecipientId = seedWitnessRows(srcDb, { user: "ci_bootstrap", password: srcBootstrapPassword });
-  const sourceSchemaCreateGrants = captureSourceSchemaCreateGrants(srcDb, srcBootstrapPassword, GUARDED_RESTORE_ROLES, "public");
-  assert(!sourceSchemaCreateGrants.has("public.openlup_channel_purchase_writer"), "[restore] unexpected source public CREATE grant on openlup_channel_purchase_writer");
+
+  // H4 witness: commented platform event trigger on source must be dropped along with its COMMENT entry.
+  srcDb.exec({ user: "postgres", password: srcAdminPassword, input: `CREATE FUNCTION public.witness_evt_fn() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END; $$;${NL}` });
+  srcDb.exec({
+    user: "ci_bootstrap",
+    password: srcBootstrapPassword,
+    input: `CREATE EVENT TRIGGER witness_evt ON ddl_command_end EXECUTE FUNCTION public.witness_evt_fn();
+COMMENT ON EVENT TRIGGER witness_evt IS 'platform event trigger witness';
+`,
+  });
 
   const sourceCatalogue = srcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, tuplesOnly: true, input: CATALOGUE_SNAPSHOT_SQL }).trim();
   const sourceRowCounts = srcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, singleTransaction: true, tuplesOnly: true, input: ROW_COUNTS_SQL }).trim();
@@ -1230,67 +1207,108 @@ DELETE FROM openlup_admin.bypass_role;
   dstDb.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, input: `ALTER ROLE postgres PASSWORD '${dstAdminPassword}';${NL}` });
   verifyPostgresAdminFlags(dstDb, dstBootstrapPassword, "restore");
 
-  applyBootstrapRoles(dstDb, blocks, { adminPassword: dstAdminPassword, authenticatorPassword: dstAuthenticatorPassword, authAdminPassword: dstAuthAdminPassword });
-  // G2: create only the role the managed chain creates; no other automatic role creation.
-  dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE ROLE openlup_channel_purchase_writer NOLOGIN NOINHERIT NOCREATEROLE NOCREATEDB;${NL}` });
+  // H3 witness: non-superuser administrator creates a non-public schema and trusted pg_trgm there with USAGE.
+  dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE DATABASE witness_pg_trgm_schema;${NL}` });
+  try {
+    const trgmDb = createDockerPsqlClient({ container: dstContainer, database: "witness_pg_trgm_schema" });
+    trgmDb.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE SCHEMA extensions; CREATE EXTENSION pg_trgm WITH SCHEMA extensions;${NL}` });
+    const trgmCheck = trgmDb.exec({
+      user: "postgres",
+      password: dstAdminPassword,
+      tuplesOnly: true,
+      input: `SELECT n.nspname, has_schema_privilege('postgres', 'extensions', 'USAGE'), extensions.similarity('a', 'a') FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm';${NL}`,
+    }).trim();
+    assert(trgmCheck === "extensions|t|1", `[restore:h3] unexpected non-superuser pg_trgm schema check: ${trgmCheck}`);
+  } finally {
+    dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `DROP DATABASE IF EXISTS witness_pg_trgm_schema;${NL}` });
+  }
 
-  // G2 preflight-refusal witness: unexpected owner, policy-only, and grantee-only roles are refused before any restore statement.
+  applyBootstrapRoles(dstDb, blocks, { adminPassword: dstAdminPassword, authenticatorPassword: dstAuthenticatorPassword, authAdminPassword: dstAuthAdminPassword });
+  dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE ROLE ${GUARDED_RESTORE_ROLE} NOLOGIN NOINHERIT NOCREATEROLE NOCREATEDB;${NL}` });
+
+  // H1 preflight-refusal witness: unmanaged roles (including valid non-lowercase/punctuated identifiers) and
+  // membership edges outside bootstrap-roles are listed and refused; unreferenced roles are ignored.
   srcDb.exec({
     user: "ci_bootstrap",
     password: srcBootstrapPassword,
     input: `CREATE ROLE witness_unexpected_owner NOLOGIN NOINHERIT NOCREATEROLE NOCREATEDB;
 CREATE ROLE witness_policy_only NOLOGIN NOINHERIT NOCREATEROLE NOCREATEDB;
 CREATE ROLE witness_grantee_only NOLOGIN NOINHERIT NOCREATEROLE NOCREATEDB;
+CREATE ROLE "Witness-Mixed;Role" NOLOGIN NOINHERIT NOCREATEROLE NOCREATEDB;
 CREATE ROLE witness_unused_role NOLOGIN NOINHERIT NOCREATEROLE NOCREATEDB;
 CREATE TABLE public.witness_unexpected_table (id integer PRIMARY KEY);
 ALTER TABLE public.witness_unexpected_table OWNER TO witness_unexpected_owner;
 CREATE POLICY witness_policy_only_pol ON public.notification_recipients FOR SELECT TO witness_policy_only USING (false);
-GRANT SELECT ON TABLE public.settings TO witness_grantee_only;
+GRANT SELECT ON TABLE public.settings TO witness_grantee_only, "Witness-Mixed;Role";
+GRANT service_role TO anon;
 `,
   });
-  const preflightErr = captureError(() => preflightRestoreRoles(srcDb, dstDb, blocks, { srcBootstrapPassword, dstAdminPassword }));
+  const preflightErr = captureError(() => preflightRestoreManagedShape(srcDb, blocks, srcBootstrapPassword));
   assert(
     preflightErr instanceof Error
-      && preflightErr.message.includes("restore_missing_target_roles")
-      && preflightErr.message.includes("witness_unexpected_owner")
-      && preflightErr.message.includes("witness_policy_only")
-      && preflightErr.message.includes("witness_grantee_only")
+      && preflightErr.message.includes("restore_unmanaged_shape")
+      && preflightErr.message.includes("role: witness_unexpected_owner")
+      && preflightErr.message.includes("role: witness_policy_only")
+      && preflightErr.message.includes("role: witness_grantee_only")
+      && preflightErr.message.includes('role: "Witness-Mixed;Role"')
+      && preflightErr.message.includes("membership: service_role -> anon")
       && !preflightErr.message.includes("witness_unused_role"),
-    `[restore] preflight refusal did not list all three unexpected roles: ${preflightErr}`,
+    `[restore:h1] preflight refusal did not list expected unmanaged roles and membership: ${preflightErr}`,
   );
-  assert(dstDb.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim() === "", "[restore] target database was modified despite preflight refusal");
   assert(
-    dstDb.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: `SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('witness_unexpected_owner', 'witness_policy_only', 'witness_grantee_only');${NL}` }).trim() === "",
-    "[restore] target unexpectedly auto-created roles refused by preflight",
+    dstDb.exec({
+      user: "postgres",
+      password: dstAdminPassword,
+      tuplesOnly: true,
+      input: `SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN (${SNAPSHOT_SCHEMAS});${NL}`,
+    }).trim() === "0",
+    "[restore:h1] target database was modified despite preflight refusal",
   );
   srcDb.exec({
     user: "ci_bootstrap",
     password: srcBootstrapPassword,
-    input: `REVOKE SELECT ON TABLE public.settings FROM witness_grantee_only; DROP POLICY witness_policy_only_pol ON public.notification_recipients; DROP TABLE public.witness_unexpected_table; DROP ROLE witness_unexpected_owner, witness_policy_only, witness_grantee_only, witness_unused_role;${NL}`,
+    input: `REVOKE service_role FROM anon; REVOKE SELECT ON TABLE public.settings FROM witness_grantee_only, "Witness-Mixed;Role"; DROP POLICY witness_policy_only_pol ON public.notification_recipients; DROP TABLE public.witness_unexpected_table; DROP ROLE witness_unexpected_owner, witness_policy_only, witness_grantee_only, "Witness-Mixed;Role", witness_unused_role;${NL}`,
   });
 
-  // G2 preflight on clean source before any restore statement.
-  const referencedRoles = preflightRestoreRoles(srcDb, dstDb, blocks, { srcBootstrapPassword, dstAdminPassword });
-  assert(referencedRoles.length === 1 && referencedRoles[0].rolname === "openlup_channel_purchase_writer", `[restore] unexpected clean-source referenced roles: ${JSON.stringify(referencedRoles.map((r) => r.rolname))}`);
+  // H1 preflight on clean managed-shape source must succeed with zero findings.
+  preflightRestoreManagedShape(srcDb, blocks, srcBootstrapPassword);
 
-  // G6/G7 witness: planted restore failure asserts preconditions outside catch and revokes temp grants via finally.
+  // H2a/G7/H7 witness: planted restore failure passes -d, matches pg_restore's missing-archive diagnostic only,
+  // asserts active temp grants outside catch, and revokes both temporary grants via finally.
   let activeGrantState = "";
   let activeGrantRefusal = "";
   const plantedError = captureError(() => {
-    withTempRestoreGrants(dstDb, dstAdminPassword, GUARDED_RESTORE_ROLES, sourceSchemaCreateGrants, () => {
-      activeGrantState = dstDb.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: `SELECT pg_has_role('postgres', 'openlup_channel_purchase_writer', 'SET'), pg_has_role('postgres', 'openlup_channel_purchase_writer', 'USAGE');${NL}` }).trim();
+    withTempRestoreGrants(dstDb, dstAdminPassword, () => {
+      activeGrantState = dstDb.exec({
+        user: "postgres",
+        password: dstAdminPassword,
+        tuplesOnly: true,
+        input: `SELECT pg_has_role('postgres', '${GUARDED_RESTORE_ROLE}', 'SET'), pg_has_role('postgres', '${GUARDED_RESTORE_ROLE}', 'USAGE'), has_schema_privilege('${GUARDED_RESTORE_ROLE}', 'public', 'CREATE');${NL}`,
+      }).trim();
       activeGrantRefusal = dstDb.execExpectFail({ user: "postgres", password: dstAdminPassword, input: roleSafetySql });
-      must("docker", ["exec", dstContainer, "pg_restore", "--exit-on-error", "/nonexistent.dump"]);
+      must("docker", ["exec", "-e", `PGPASSWORD=${dstAdminPassword}`, dstContainer, "pg_restore", "--exit-on-error", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres", "/nonexistent.dump"], {}, [dstAdminPassword]);
     });
   });
-  assert(activeGrantState === "t|t", `[restore] expected active temp SET and USAGE grants, got ${activeGrantState}`);
+  assert(activeGrantState === "t|t|t", `[restore] expected active temp SET, USAGE, and public CREATE grants, got ${activeGrantState}`);
   assert(activeGrantRefusal.includes("channel_purchase_writer_role_unsafe"), `[restore] expected role-safety failure while temp grant active: ${activeGrantRefusal}`);
-  assert(plantedError instanceof Error && /pg_restore.*\/nonexistent\.dump/su.test(plantedError.message), `[restore] expected planted pg_restore failure for /nonexistent.dump, got: ${plantedError}`);
-  assertTempGrantsRevoked(dstDb, dstAdminPassword, GUARDED_RESTORE_ROLES, sourceSchemaCreateGrants, "restore:planted-failure");
+  assert(
+    plantedError instanceof Error
+      && /pg_restore:\s+error:\s+could not open input file "\/nonexistent\.dump":\s+No such file or directory/u.test(plantedError.message),
+    `[restore:h7] expected pg_restore missing-archive diagnostic, got: ${plantedError}`,
+  );
+  assertTempGrantsRevoked(dstDb, dstAdminPassword, "restore:planted-failure");
 
-  // G1/G7: Filter TOC only for excluded items and run one pg_restore pass inside finally-protected temporary grants.
+  // G1/H4/G7/H2a: Filter TOC for excluded items (including COMMENT on excluded event trigger) and run one pg_restore pass.
   const tocText = must("docker", ["exec", "-i", dstContainer, "pg_restore", "--list"], { input: dumpResult.stdout });
+  assert(
+    /EVENT TRIGGER - witness_evt /u.test(tocText) && /COMMENT - EVENT TRIGGER witness_evt /u.test(tocText),
+    "[restore:h4] raw archive TOC missing commented event trigger witness",
+  );
   const restoreTocLines = filterRestoreToc(tocText, { excludeHostProvidedPgTrgm: true });
+  assert(
+    !restoreTocLines.some((line) => /witness_evt\b/u.test(line) && !/witness_evt_fn/u.test(line)),
+    "[restore:h4] filtered TOC retained excluded event trigger or its COMMENT entry",
+  );
   assert(
     restoreTocLines.some((line) => /SCHEMA - supabase_migrations /u.test(line))
       && restoreTocLines.some((line) => /TABLE supabase_migrations schema_migrations /u.test(line)),
@@ -1299,7 +1317,7 @@ GRANT SELECT ON TABLE public.settings TO witness_grantee_only;
   must("docker", ["exec", "-i", dstContainer, "sh", "-c", "cat > /tmp/source.dump"], { input: dumpResult.stdout });
   must("docker", ["exec", "-i", dstContainer, "sh", "-c", "cat > /tmp/restore.list"], { input: `${restoreTocLines.join(NL)}${NL}` });
 
-  withTempRestoreGrants(dstDb, dstAdminPassword, GUARDED_RESTORE_ROLES, sourceSchemaCreateGrants, () => {
+  withTempRestoreGrants(dstDb, dstAdminPassword, () => {
     const restoreSql = must("docker", ["exec", dstContainer, "pg_restore", "--exit-on-error", "--no-publications", "--no-subscriptions", "-L", "/tmp/restore.list", "-f", "-", "/tmp/source.dump"]);
     const restoreRun = run("docker", buildPsqlArgs({ container: dstContainer, user: "postgres", password: dstAdminPassword }), { input: `SELECT public.similarity('a', 'a');${NL}${restoreSql}` });
     if (restoreRun.error) throw restoreRun.error;
@@ -1307,9 +1325,13 @@ GRANT SELECT ON TABLE public.settings TO witness_grantee_only;
     assert(!/WARNING:\s+no privileges/iu.test(restoreRun.stderr), `[restore] Single-pass restore emitted privilege warning:${NL}${restoreRun.stderr}`);
   });
 
-  // G3/G7: Assert temporary SET, USAGE, and public CREATE grants revoked and role-safety block passes.
-  assertTempGrantsRevoked(dstDb, dstAdminPassword, GUARDED_RESTORE_ROLES, sourceSchemaCreateGrants, "restore:post-restore");
+  // H2a/G7/H4: Assert temporary grants revoked, role-safety block passes, and zero event triggers restored.
+  assertTempGrantsRevoked(dstDb, dstAdminPassword, "restore:post-restore");
   dstDb.exec({ user: "postgres", password: dstAdminPassword, input: roleSafetySql });
+  assert(
+    dstDb.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: `SELECT count(*) FROM pg_catalog.pg_event_trigger;${NL}` }).trim() === "0",
+    "[restore:h4] expected zero event triggers on restored target",
+  );
   console.log(`[restore] Single-pass non-superuser pg_restore complete, temp grants revoked, and role-safety block passed (${elapsed()})`);
 
   dstDb.exec({ user: "supabase_auth_admin", password: dstAuthAdminPassword, input: blocks["auth-host-grants"] });
@@ -1333,19 +1355,7 @@ GRANT SELECT ON TABLE public.settings TO witness_grantee_only;
     }
     assert(captureError(() => assertEqualSnapshots(sourceCatalogue, mutatedSnapshot, `[restore:${caseName}]`)) !== null, `[restore] expected catalogue snapshot to detect ${caseName} difference`);
   }
-
-  // G3 preservation witness: revoking temporary grants never removes a schema CREATE privilege granted by the source ACL.
-  dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE SCHEMA witness_g3_preserve; GRANT CREATE ON SCHEMA witness_g3_preserve TO openlup_channel_purchase_writer;${NL}` });
-  try {
-    const preservedCreateGrants = captureSourceSchemaCreateGrants(dstDb, dstBootstrapPassword, GUARDED_RESTORE_ROLES, "witness_g3_preserve");
-    assert(preservedCreateGrants.has("witness_g3_preserve.openlup_channel_purchase_writer"), "[restore:g3] expected captured source schema CREATE grant on witness_g3_preserve");
-    withTempRestoreGrants(dstDb, dstAdminPassword, GUARDED_RESTORE_ROLES, preservedCreateGrants, () => {}, { schema: "witness_g3_preserve" });
-    assertTempGrantsRevoked(dstDb, dstAdminPassword, GUARDED_RESTORE_ROLES, preservedCreateGrants, "restore:g3-preserve", { schema: "witness_g3_preserve" });
-    dstDb.exec({ user: "postgres", password: dstAdminPassword, input: roleSafetySql });
-  } finally {
-    dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `DROP SCHEMA IF EXISTS witness_g3_preserve;${NL}` });
-  }
-  console.log(`[restore] Catalogue (with RLS flags, global default ACLs, typacl, pg_ prefix), row-count parity, and G3 preservation verified (${elapsed()})`);
+  console.log(`[restore] Catalogue (with RLS flags, global default ACLs, typacl, pg_ prefix) and row-count parity verified (${elapsed()})`);
 
   dstDb.exec({
     user: "postgres",
@@ -1376,10 +1386,8 @@ async function runSuppliedDatabaseMode(ctx, rawDatabaseUrl) {
   const useHostNetworking = parsed.isLoopback && processPlatform === "linux";
   const containerDbHost = parsed.isLoopback && !useHostNetworking ? "host.docker.internal" : parsed.host;
   const clientContainer = `openlup-managed-services-psql-${runToken}`;
-  const authenticatorPassword = randomBytes(24).toString("hex");
-  const authAdminPassword = randomBytes(24).toString("hex");
-  const jwtSecret = randomBytes(32).toString("hex");
-  const userPassword = `Witness-${randomBytes(12).toString("hex")}!1`;
+  const [authenticatorPassword, authAdminPassword, jwtSecret] = [randomHex(), randomHex(), randomHex(32)];
+  const userPassword = `Witness-${randomHex(12)}!1`;
 
   let networkArgs;
   if (useHostNetworking) {
@@ -1392,54 +1400,19 @@ async function runSuppliedDatabaseMode(ctx, rawDatabaseUrl) {
   }
 
   tracker.trackContainer(clientContainer);
-  must("docker", [
-    "run", "-d", "--name", clientContainer, "--pull=never", ...labels,
-    "--tmpfs", "/var/lib/postgresql/data",
-    ...networkArgs,
-    "--entrypoint", "sleep",
-    postgresImage,
-    "infinity",
-  ], {}, secrets);
+  must("docker", ["run", "-d", "--name", clientContainer, "--pull=never", ...labels, "--tmpfs", "/var/lib/postgresql/data", ...networkArgs, "--entrypoint", "sleep", postgresImage, "infinity"], {}, secrets);
   assertNoVolumeMounts(clientContainer, "supplied psql client");
 
-  const db = createDockerPsqlClient({
-    container: clientContainer,
-    host: containerDbHost,
-    port: parsed.port,
-    database: parsed.database,
-    sslmode: parsed.sslmode,
-    secrets,
-  });
+  const db = createDockerPsqlClient({ container: clientContainer, host: containerDbHost, port: parsed.port, database: parsed.database, sslmode: parsed.sslmode, secrets });
 
-  // S3: BEFORE ANY OTHER STATEMENT — refuse user relations (including foreign tables) and existing bootstrap roles.
-  const existingRelations = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim().split(NL).filter(Boolean);
-  assert(
-    existingRelations.length === 0,
-    `database_not_empty: refused --database-url because database already contains user relations (${existingRelations.join(", ")}); the mode needs a fresh, disposable instance`,
-    secrets,
-  );
+  // H5: BEFORE ANY OTHER STATEMENT — refuse any user object and any existing bootstrap roles.
+  const existingObjects = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim().split(NL).filter(Boolean);
+  assert(existingObjects.length === 0, `database_not_empty: refused --database-url because database already contains user objects (${existingObjects.join(", ")}); the mode needs a fresh, disposable instance`, secrets);
   const existingRoles = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: EXISTING_BOOTSTRAP_ROLES_CHECK_SQL }).trim().split(NL).filter(Boolean);
-  assert(
-    existingRoles.length === 0,
-    `cluster_roles_exist: refused --database-url because bootstrap roles already exist in this cluster (${existingRoles.join(", ")}); the mode needs a fresh, disposable instance`,
-    secrets,
-  );
+  assert(existingRoles.length === 0, `cluster_roles_exist: refused --database-url because bootstrap roles already exist in this cluster (${existingRoles.join(", ")}); the mode needs a fresh, disposable instance`, secrets);
   console.log(`[supplied] Emptiness and fresh-cluster role checks passed before any other statement (${elapsed()})`);
 
-  // S6: Before any change, refuse if pg_trgm already exists outside public; verify non-superuser admin flags first.
-  const existingPgTrgmSchema = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: PG_TRGM_SCHEMA_SQL }).trim();
-  assert(
-    !existingPgTrgmSchema || existingPgTrgmSchema === "public",
-    `pg_trgm_wrong_schema: pg_trgm is installed in schema ${existingPgTrgmSchema}, expected public`,
-    secrets,
-  );
-
-  const adminRoleCheck = db.exec({
-    user: parsed.user,
-    password: parsed.password,
-    tuplesOnly: true,
-    input: `SELECT current_user, rolsuper, rolreplication, rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user;${NL}`,
-  }).trim();
+  const adminRoleCheck = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: `SELECT current_user, rolsuper, rolreplication, rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user;${NL}` }).trim();
   const [currentUser, rolsuper, rolreplication, rolbypassrls] = adminRoleCheck.split("|");
   assert(rolsuper === "f" && rolreplication === "f" && rolbypassrls === "f", `[supplied] administrator ${currentUser} holds forbidden privilege (${adminRoleCheck})`, secrets);
   assert(currentUser === "postgres", `[supplied] administrator role must be postgres (got ${currentUser})`, secrets);
@@ -1449,6 +1422,7 @@ async function runSuppliedDatabaseMode(ctx, rawDatabaseUrl) {
   assert(installedPgTrgmSchema === "public", `pg_trgm_wrong_schema: expected pg_trgm extnamespace public after creation, got ${installedPgTrgmSchema || "<missing>"}`, secrets);
   console.log(`[supplied] pg_trgm verified in public; postgres flags f|f|f verified (${elapsed()})`);
 
+  const uriBase = { host: containerDbHost, port: parsed.port, database: parsed.database, searchParams: parsed.searchParams };
   await replayChainAndVerify(ctx, {
     label: "supplied",
     db,
@@ -1457,23 +1431,8 @@ async function runSuppliedDatabaseMode(ctx, rawDatabaseUrl) {
     authMigrateContainer: `openlup-managed-services-auth-migrate-${runToken}`,
     authContainer: `openlup-managed-services-auth-${runToken}`,
     pgrstContainer: `openlup-managed-services-rest-${runToken}`,
-    authDbUrl: buildPostgresUri({
-      user: "supabase_auth_admin",
-      password: authAdminPassword,
-      host: containerDbHost,
-      port: parsed.port,
-      database: parsed.database,
-      searchParams: parsed.searchParams,
-      extraParams: { search_path: "auth" },
-    }),
-    pgrstDbUri: buildPostgresUri({
-      user: "authenticator",
-      password: authenticatorPassword,
-      host: containerDbHost,
-      port: parsed.port,
-      database: parsed.database,
-      searchParams: parsed.searchParams,
-    }),
+    authDbUrl: buildPostgresUri({ ...uriBase, user: "supabase_auth_admin", password: authAdminPassword, extraParams: { search_path: "auth" } }),
+    pgrstDbUri: buildPostgresUri({ ...uriBase, user: "authenticator", password: authenticatorPassword }),
     authenticatorPassword,
     authAdminPassword,
     jwtSecret,
@@ -1490,31 +1449,13 @@ async function main(argv = process.argv.slice(2)) {
   const started = Date.now();
   const elapsed = () => `${((Date.now() - started) / 1000).toFixed(1)}s`;
 
-  const blocks = readGuideSqlBlocks(root, [...SQL_BLOCK_NAMES, GUARDED_FIX_CALL_BLOCK, RESTORE_OWNER_QUERY_BLOCK]);
+  const blocks = readGuideSqlBlocks(root, [...SQL_BLOCK_NAMES, GUARDED_FIX_CALL_BLOCK, RESTORE_PREFLIGHT_QUERY_BLOCK]);
   const migrations = readManagedMigrationChain(root);
-  const postgresPin = readCiImage("install-proof-postgres");
-  const authPin = readCiImage("managed-services-auth");
-  const postgrestPin = readCiImage("managed-services-postgrest");
-  const [postgresImage, authImage, postgrestImage] = await Promise.all([
-    pullWithRetry(postgresPin),
-    pullWithRetry(authPin),
-    pullWithRetry(postgrestPin),
-  ]);
+  const [postgresPin, authPin, postgrestPin] = [readCiImage("install-proof-postgres"), readCiImage("managed-services-auth"), readCiImage("managed-services-postgrest")];
+  const [postgresImage, authImage, postgrestImage] = await Promise.all([pullWithRetry(postgresPin), pullWithRetry(authPin), pullWithRetry(postgrestPin)]);
   console.log(`Pinned images ready (${elapsed()})`);
 
-  const ctx = {
-    runToken: randomBytes(6).toString("hex"),
-    blocks,
-    migrations,
-    postgresImage,
-    authImage,
-    authPin,
-    postgrestImage,
-    postgrestPin,
-    labels: disposableLabelArgs({ lane: "managed-services" }),
-    tracker: createResourceTracker(),
-    elapsed,
-  };
+  const ctx = { runToken: randomHex(6), blocks, migrations, postgresImage, authImage, authPin, postgrestImage, postgrestPin, labels: disposableLabelArgs({ lane: "managed-services" }), tracker: createResourceTracker(), elapsed };
 
   const onSignal = (signal) => {
     const errors = ctx.tracker.cleanup();
