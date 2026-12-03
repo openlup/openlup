@@ -6210,7 +6210,15 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/communications/klaviyo/circuitState.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/communications/klaviyo/consentPush.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/communications/klaviyo/eventExport.ts",
       "class": "public-output"
     },
     {
@@ -6218,7 +6226,27 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/communications/klaviyo/httpTransport.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/communications/klaviyo/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/communications/klaviyo/operations.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/communications/klaviyo/primitives.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/communications/klaviyo/profiles.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/communications/klaviyo/types.ts",
       "class": "public-output"
     },
     {
@@ -9183,6 +9211,34 @@
     },
     {
       "path": "packages/platform/src/storefront/testing/runner.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/runnerExecute.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/runnerInteraction.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/runnerInterceptor.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/runnerJudgement.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/runnerPass.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/runnerTypes.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/runnerValidation.ts",
       "class": "public-output"
     },
     {
