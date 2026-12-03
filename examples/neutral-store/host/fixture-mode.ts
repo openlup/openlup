@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { parseStorefrontProofFile } from '@openlup/platform/lifecycle';
@@ -7,6 +7,8 @@ import { createFixtureBindings, storefrontFixtureStates, storefrontScenarios,
 import { fixtureRefusal, fixtureStartupError, type StoreConfig } from '../shared/config.ts';
 import { checkoutCompletionUrl, resolveRoute } from '../shared/routes.ts';
 import { fixtureActions } from './fixture-actions.ts';
+import { fixtureQuote } from './fixture-quote.ts';
+import { pendingBindings } from './bindings.ts';
 
 const prefix = '/api/fixtures/';
 const sessionCookie = 'openlup_fixture';
@@ -21,9 +23,9 @@ const member = (kind: 'state' | 'scenario', id: string) =>
 const expiredSession = () => fixtureRefusal('starter_fixture_session_required', 'No active fixture session matched the cookie.',
   'Fixture sessions belong to one browser session and host origin.', 'Open a fixture state or scenario address first.', openRecheck);
 
-function cookieFrom(request: IncomingMessage) {
-  const values = request.headers.cookie?.split(';').map(value => value.trim()).filter(value => value.startsWith(sessionCookie + '='));
-  return values?.length === 1 ? values[0]!.slice(sessionCookie.length + 1) : undefined;
+function cookieFrom(request: IncomingMessage, name: string) {
+  const values = request.headers.cookie?.split(';').map(value => value.trim()).filter(value => value.startsWith(name + '='));
+  return values?.length === 1 ? values[0]!.slice(name.length + 1) : undefined;
 }
 
 export async function readFixtureProof(proofFile = new URL(`../${proofPath}`, import.meta.url)) {
@@ -37,7 +39,8 @@ export async function readFixtureProof(proofFile = new URL(`../${proofPath}`, im
 }
 
 export async function createFixtureHost(config: StoreConfig, defaultState = 'browse.default',
-  proofFile?: URL) {
+  proofFile?: URL,
+  { frameAncestor, separateOriginCookies = false }: { frameAncestor?: string; separateOriginCookies?: boolean } = {}) {
   const initial = storefrontFixtureStates.find(({ id }) => id === defaultState);
   const stateRefusal = (state: StorefrontFixtureState) => {
     if (state.id === 'checkout.declined_retry_same_attempt') return fixtureRefusal('starter_fixture_card_element_required',
@@ -64,8 +67,11 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
 
   type Session = { origin: string; script: ReturnType<typeof createFixtureBindings>; actions: ReturnType<typeof fixtureActions> };
   const sessions = new Map<string, Session>();
+  // Browsers share host cookies across ports. With multiple previews, give each origin a distinct name.
+  const cookieName = (origin: string) => separateOriginCookies
+    ? `${sessionCookie}_${createHash('sha256').update(origin).digest('hex').slice(0, 24)}` : sessionCookie;
   const readSession = (request: IncomingMessage, origin: string) => {
-    const id = cookieFrom(request);
+    const id = cookieFrom(request, cookieName(origin));
     const session = id === undefined ? undefined : sessions.get(id);
     return session?.origin === origin ? session : undefined;
   };
@@ -88,7 +94,7 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
       clock: { now: () => state.clock }, identifierSeed: scenario?.id ?? state.seed,
       changedPayloadPolicy: proof.changedPayloadPolicy === 'update_in_place' ? 'update_in_place' : 'refuse_changed',
     });
-    const actions = fixtureActions(script, sessionId, config, state.id === 'checkout.handoff_resumed');
+    const actions = fixtureActions(script, sessionId, config, state.clock, state.id === 'checkout.handoff_resumed');
     let target = new URL(surfaces![state.surface]!, url.origin);
     if (state.reach === 'selection') {
       target = new URL(entry!, url.origin);
@@ -100,17 +106,22 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
         target = checkoutCompletionUrl(url.origin, locale, await actions.stage(state.id));
       }
     }
-    const prior = cookieFrom(request);
+    const name = cookieName(url.origin);
+    const prior = cookieFrom(request, name);
     if (prior !== undefined && readSession(request, url.origin)) sessions.delete(prior);
     if (sessions.size >= sessionLimit) sessions.delete(sessions.keys().next().value!);
     sessions.set(sessionId, { origin: url.origin, script, actions });
     const secure = url.protocol === 'https:' ? '; Secure' : '';
-    response.writeHead(303, { Location: target.href, 'Set-Cookie': `${sessionCookie}=${sessionId}; Path=/; HttpOnly; SameSite=Lax${secure}` });
+    const cookiePolicy = frameAncestor ? 'SameSite=None; Secure; Partitioned' : `SameSite=Lax${secure}`;
+    response.writeHead(303, { Location: target.href, 'Set-Cookie': `${name}=${sessionId}; Path=/; HttpOnly; ${cookiePolicy}` });
     response.end();
   }
 
+  const defaultBindings = pendingBindings();
+  defaultBindings.actions['offer.validate'] = async input => fixtureQuote(config, input.cart, initial!.clock);
   return {
-    bindings(request: IncomingMessage, origin: string) { return readSession(request, origin)?.actions.bindings; },
+    frameAncestor,
+    bindings(request: IncomingMessage, origin: string) { return readSession(request, origin)?.actions.bindings ?? defaultBindings; },
     async route(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
       if (request.method === 'GET' && url.pathname === '/' && !readSession(request, url.origin)) {
         await open(request, response, url, initial!);

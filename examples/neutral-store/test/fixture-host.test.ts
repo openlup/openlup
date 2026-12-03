@@ -3,11 +3,19 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { storefrontFixtureStates, storefrontScenarios } from '@openlup/platform/storefront/testing';
+import { evaluatePromotionAdjustmentsV2 } from '@openlup/core/promo';
+import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/platform/pricing';
+import { resolveThresholdShipping } from '@openlup/platform/shipping';
+import { createFixtureBindings, storefrontFixtureStates, storefrontScenarios } from '@openlup/platform/storefront/testing';
+import { dispatchAction } from '../host/bindings.ts';
+import { fixtureActions } from '../host/fixture-actions.ts';
 import { createFixtureHost, readFixtureProof } from '../host/fixture-mode.ts';
+import { fixtureQuote } from '../host/fixture-quote.ts';
+import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { parseHostArguments } from '../shared/config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
@@ -34,21 +42,34 @@ async function start(t: { after(fn: () => Promise<void>): void }, args: string[]
       static now() { return ${date}; }
     };
   `)];
-  const child = spawn(process.execPath, [...clock, 'host/server.ts', '--port', String(address.port), ...args], { cwd: root });
+  const child = spawn(process.execPath,
+    [...clock, 'host/server.ts', '--configuration', config.id, '--port', String(address.port), ...args], { cwd: root });
   const closed = once(child, 'close');
   t.after(async () => { child.kill(); await closed; });
   let stderr = '';
   child.stderr.on('data', chunk => { stderr += String(chunk); });
   await Promise.race([once(child.stdout, 'data'), closed.then(() => assert.fail(stderr))]);
 
-  const get = (path: string, cookie?: string) => fetch(new URL(path, origin), {
-    redirect: 'manual', headers: cookie ? { cookie } : {},
-  });
-  const action = async (operation: string, input: unknown, cookie?: string, key = randomUUID()) => {
-    const response = await fetch(`${origin}/api/actions/${operation}`, {
-      method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-starter-request': '1',
-        'idempotency-key': key, ...(cookie ? { cookie } : {}) }, body: JSON.stringify(input),
+  // Send an explicit Host through the same loopback socket a local proxy uses.
+  const request = (path: string, headers: Record<string, string>, body?: string) => new Promise<Response>((resolve, reject) => {
+    const client = httpRequest(new URL(path, origin), { method: body === undefined ? 'GET' : 'POST', headers }, message => {
+      const receivedHeaders = new Headers();
+      for (let index = 0; index < message.rawHeaders.length; index += 2) {
+        receivedHeaders.append(message.rawHeaders[index]!, message.rawHeaders[index + 1]!);
+      }
+      let text = '';
+      message.setEncoding('utf8').on('data', chunk => { text += String(chunk); });
+      message.on('error', reject);
+      message.on('end', () => resolve(new Response(text || null, { status: message.statusCode!, headers: receivedHeaders })));
     });
+    client.on('error', reject);
+    client.end(body);
+  });
+  const get = (path: string, cookie?: string, headers: Record<string, string> = {}) =>
+    request(path, { ...headers, ...(cookie ? { cookie } : {}) });
+  const action = async (operation: string, input: unknown, cookie?: string, key = randomUUID()) => {
+    const response = await request(`/api/actions/${operation}`, { origin, 'content-type': 'application/json', 'x-starter-request': '1',
+      'idempotency-key': key, ...(cookie ? { cookie } : {}) }, JSON.stringify(input));
     return response.json();
   };
   const open = async (path: string, prior?: string) => {
@@ -60,7 +81,7 @@ async function start(t: { after(fn: () => Promise<void>): void }, args: string[]
     assert.match(cookie, /^openlup_fixture=[0-9a-f-]+; Path=\/; HttpOnly; SameSite=Lax$/u);
     return { cookie: cookie.split(';')[0]!, target: new URL(response.headers.get('location')!, origin) };
   };
-  return { origin, get, action, open, async observe(cookie: string, email = subject) {
+  return { origin, request, get, action, open, async observe(cookie: string, email = subject) {
     const response = await get(`/api/fixtures/observer?subject=${encodeURIComponent(email)}`, cookie);
     assert.equal(response.status, 200);
     return (await response.json()).value;
@@ -179,6 +200,170 @@ test('selection refusals are named and ordinary preview leaves the native quote 
   const response = await preview.get('/api/fixtures/state/browse.default');
   assert.equal(response.status, 404);
   assert.equal(response.headers.has('x-openlup-data-mode'), false);
+});
+
+test('fixture returns Quote V2 money for both modes with and without a session', requiresProof, async t => {
+  const host = await start(t, fixtureArgs);
+  const { cookie } = await host.open('/');
+  for (const mode of ['one_time', 'subscription'] as const) {
+    const input = { ...purchase(mode), acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };
+    const result = await host.action('offer.validate', input, cookie);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(await host.action('offer.validate', input), result);
+    const quote = commerceQuoteV2Schema.parse(result.value.quote);
+    assert.equal(quote.status, 'estimate');
+    assert.equal(quote.destination.schemaVersion, 2);
+    assert.equal(quote.mode, mode);
+    assert.deepEqual(result.value.expectedTotal, { amountMinor: quote.payableMinor, currency: quote.currency });
+    const original = quote.lines[0]!;
+    const owned = structuredClone(config);
+    const { unitPrice } = owned.offer.products.find(item => item.sku === original.sku)!;
+    unitPrice.amountMinor += 123;
+    owned.purchase.tax.vatRateBps = 2300;
+    owned.offer.freeShippingFromMinor = 2_147_483_647;
+    const changed = fixtureQuote(owned, input.cart, Date.parse(quote.taxEvidence.taxDate));
+    assert.equal(changed.ok, true);
+    if (!changed.ok) continue;
+    const revised = commerceQuoteV2Schema.parse(changed.value.quote);
+    assert.equal(changed.value.lines[0]!.baseUnitMinor, unitPrice.amountMinor);
+    assert.ok(revised.lines[0]!.unitBasisMinor > original.unitBasisMinor);
+    assert.ok(revised.lines[0]!.taxPositions[0]!.taxMinor > 0);
+    assert.equal(revised.deliveryBuckets[0]!.parts.reduce((sum, part) => sum + part.lineTotalMinor, 0), owned.offer.shippingMinor);
+    assert.equal(revised.payableMinor, revised.netTotal + revised.taxTotal);
+  }
+});
+
+test('fixture subscription selection matches seeded prices and acquisition pricing', requiresProof, async () => {
+  const { cart } = purchase('subscription');
+  assert.equal(cart.mode, 'subscription');
+  const { skus, prices } = buildDemoSeed(config);
+  const seededPrice = (sku: string, mode: 'one_time' | 'subscription') => {
+    const variant = skus.find(item => item.sku === sku);
+    const price = prices.find(item => item.variant_id === variant?.id && item.mode === mode);
+    assert.ok(price, `The selection requires a seeded ${mode} price for ${sku}`);
+    return price.unit_price_minor;
+  };
+  const expectedLines = cart.lines.map(({ sku, quantity }) => {
+    const unitBasisMinor = seededPrice(sku, 'subscription');
+    return { sku, quantity, unitBasisMinor, preDiscountMinor: unitBasisMinor * quantity };
+  });
+  const subtotal = expectedLines.reduce((sum, line) => sum + line.preDiscountMinor, 0);
+  const reference = cart.lines.reduce((sum, { sku, quantity }) => sum + seededPrice(sku, 'one_time') * quantity, 0);
+  const { initialDiscountBps, minimumProductPayableMinor } = config.quote.acquisition;
+  const { productPayableMinor } = evaluatePromotionAdjustmentsV2({ purchaseScope: 'subscription_initial',
+    referenceProductMinor: reference, currentProductMinor: subtotal, shippingMinor: config.offer.shippingMinor,
+    minimumProductPayableMinor }, [{ promotionId: 'initial-selection', name: 'Initial selection', source: 'automatic',
+    scopes: ['subscription_initial'], kind: 'target_percentage', lane: 'product', valueBps: initialDiscountBps }]);
+  assert.ok(productPayableMinor < subtotal, 'The selection must exercise the first-subscription discount');
+
+  const state = storefrontFixtureStates.find(({ id }) => id === 'browse.default')!;
+  for (const freeThresholdMinor of [config.offer.freeShippingFromMinor, subtotal]) {
+    const owned = { ...config, offer: { ...config.offer, freeShippingFromMinor: freeThresholdMinor } };
+    const script = createFixtureBindings({ state: state.id, clock: { now: () => state.clock }, identifierSeed: state.seed });
+    const key = randomUUID();
+    const { bindings } = fixtureActions(script, key, owned, state.clock, false);
+    const result = await dispatchAction(bindings, 'offer.validate', { cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY },
+      { config: owned, commandKey: key, actor: { customerRef: null, operatorRef: null } });
+    assert.ok(result.ok, JSON.stringify(result));
+    const value = result.value as { quote: unknown; expectedTotal: unknown; discountMinor: number };
+    const quote = commerceQuoteV2Schema.parse(value.quote);
+    const currency = config.market.currency;
+    const { grossMinor } = resolveThresholdShipping({ version: 'shipping-threshold.v1', currency,
+      flatMinor: config.offer.shippingMinor, freeThresholdMinor }, productPayableMinor);
+    assert.deepEqual(value.expectedTotal, { amountMinor: productPayableMinor + grossMinor, currency });
+    assert.equal(quote.payableMinor, productPayableMinor + grossMinor);
+    assert.equal(value.discountMinor, subtotal - productPayableMinor);
+    assert.deepEqual(quote.lines.map(({ sku, quantity, unitBasisMinor, preDiscountMinor }) =>
+      ({ sku, quantity, unitBasisMinor, preDiscountMinor })), expectedLines);
+    assert.equal(quote.lines.reduce((sum, line) => sum + line.lineTotalMinor, 0), productPayableMinor);
+    assert.equal(quote.deliveryBuckets.filter(bucket => bucket.kind === 'shipping').flatMap(bucket => bucket.parts)
+      .reduce((sum, part) => sum + part.lineTotalMinor, 0), grossMinor);
+  }
+});
+
+test('fixture price review updates both the Quote V2 estimate and the accepted total', requiresProof, async t => {
+  const host = await start(t, fixtureArgs);
+  const { cookie } = await host.open('/api/fixtures/state/checkout.price_changed');
+  const input = purchase();
+  const before = (await host.action('offer.validate', input, cookie)).value;
+  const submit = (expectedTotal: unknown) => host.action('checkout.create', { ...input, expectedTotal }, cookie);
+  assert.equal((await submit(before.expectedTotal)).code, 'starter_quote_price_changed');
+  const after = (await host.action('offer.validate', input, cookie)).value;
+  const quote = commerceQuoteV2Schema.parse(after.quote);
+  assert.deepEqual(after.lines, before.lines);
+  assert.equal(after.shippingMinor, before.shippingMinor + 1);
+  assert.equal(quote.payableMinor, before.expectedTotal.amountMinor + 1);
+  assert.equal(after.expectedTotal.amountMinor, quote.payableMinor);
+  assert.equal((await submit(after.expectedTotal)).ok, true);
+});
+
+test('CLI origins admit their own requests and keep sessions on different ports separate', requiresProof, async t => {
+  const first = 'https://preview.example.test';
+  const second = `${first}:8443`;
+  const host = await start(t, [...fixtureArgs, '--public-origin', `${first}:443/`, '--public-origin', second]);
+  const at = (origin: string) => ({ host: new URL(origin).host });
+  const path = '/api/fixtures/state/checkout.declined';
+  const a = await host.get(path, undefined, at(first));
+  assert.equal(a.status, 303);
+  assert.equal(new URL(a.headers.get('location')!).origin, first);
+  const firstCookie = a.headers.get('set-cookie')!.split(';')[0]!;
+  const b = await host.get(path, firstCookie, at(second));
+  assert.equal(b.status, 303);
+  assert.equal(new URL(b.headers.get('location')!).origin, second);
+  const secondCookie = b.headers.get('set-cookie')!.split(';')[0]!;
+  assert.notEqual(firstCookie.split('=')[0], secondCookie.split('=')[0]);
+  const observer = '/api/fixtures/observer?subject=address';
+  assert.equal((await host.get(observer, firstCookie, at(second))).status, 404);
+  for (const origin of [first, second]) assert.equal((await host.get(observer, `${firstCookie}; ${secondCookie}`, at(origin))).status, 200);
+  assert.equal((await host.get(path, undefined, { ...at(first), 'x-forwarded-host': 'unlisted.example.test' })).status, 303);
+  assert.equal((await host.get(path, undefined, { host: 'unlisted.example.test', 'x-forwarded-host': at(first).host })).status, 403);
+  const action = await host.request('/api/actions/application.status', {
+    ...at(first), origin: second, 'x-forwarded-host': at(second).host, 'x-forwarded-proto': 'https',
+    'content-type': 'application/json', 'x-starter-request': '1', 'idempotency-key': randomUUID(),
+  }, '{}');
+  assert.equal(action.status, 403);
+  assert.equal((await action.json()).code, 'starter_same_origin_required');
+});
+
+test('framed fixture permits one ancestor and issues a partitioned session cookie', requiresProof, async t => {
+  const preview = 'https://preview.example.test', frame = 'https://editor.example.test:8443';
+  const host = await start(t, [...fixtureArgs, '--public-origin', preview, '--fixture-frame-ancestor', `${frame}/`]);
+  const response = await host.get('/', undefined, { host: new URL(preview).host });
+  assert.equal(response.status, 303);
+  assert.equal(response.headers.get('content-security-policy')?.split('; ').find(directive => directive.startsWith('frame-ancestors ')),
+    `frame-ancestors ${frame}`);
+  assert.equal(response.headers.has('x-frame-options'), false);
+  assert.match(response.headers.get('set-cookie')!, /^openlup_fixture=[0-9a-f-]+; Path=\/; HttpOnly; SameSite=None; Secure; Partitioned$/u);
+});
+
+test('CLI refuses incompatible origin and framing options before opening a listener', () => {
+  const db = ['--database-url', 'postgresql://starter_runtime@database/neutral_store'];
+  const dbFile = ['--database-url-file', 'unused'];
+  const origin = ['--public-origin', 'https://preview.example.test'];
+  const frame = ['--fixture-frame-ancestor', 'https://editor.example.test'];
+  for (const [args, code] of [
+    [[...db, ...origin], 'starter_host_origin_options_database_forbidden'],
+    [[...frame, ...db], 'starter_host_origin_options_database_forbidden'],
+    [[...dbFile, ...origin], 'starter_host_origin_options_database_forbidden'],
+    [[...frame, ...dbFile], 'starter_host_origin_options_database_forbidden'],
+    [[...fixtureArgs, ...db, ...origin, ...frame], 'starter_fixture_credentials_forbidden'],
+    [[...fixtureArgs, ...dbFile, ...origin, ...frame], 'starter_fixture_credentials_forbidden'],
+    [[...frame], 'starter_fixture_option_requires_mode'],
+    [[...fixtureArgs, ...frame], 'starter_fixture_frame_https_required'],
+    [[...fixtureArgs, ...origin, '--public-origin', 'http://localhost:4321', ...frame], 'starter_fixture_frame_https_required'],
+    [[...fixtureArgs, ...origin, '--fixture-frame-ancestor', 'https://editor.example.test/other'], 'starter_fixture_frame_ancestor_invalid'],
+    [[...fixtureArgs, ...origin, '--fixture-frame-ancestor', 'https://editor.example.test;policy'], 'starter_fixture_frame_ancestor_invalid'],
+    [[...fixtureArgs, ...origin, '--public-origin', 'https://preview.example.test:443/'], 'starter_public_origin_authority_duplicate'],
+    [['--public-origin', 'http://preview.example.test'], 'starter_public_origin_tls_required'],
+    [[...origin, ...origin], 'starter_argument_duplicate'],
+  ] as const) {
+    const result = spawnSync(process.execPath, ['host/server.ts', ...args], { cwd: root, encoding: 'utf8', timeout: 10_000 });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, new RegExp(code, 'u'));
+    assert.equal(result.stdout, '');
+  }
+  assert.throws(() => parseHostArguments(origin, true, true), /starter_host_origin_options_database_forbidden/u);
+  assert.throws(() => parseHostArguments([...fixtureArgs, ...frame], true, true), /starter_fixture_credentials_forbidden/u);
 });
 
 test('startup refuses credential options, ambiguous exposure and unsupported defaults', async t => {

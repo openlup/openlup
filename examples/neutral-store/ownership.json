@@ -97,6 +97,7 @@
     "host/e-composition.ts",
     "host/fixture-actions.ts",
     "host/fixture-mode.ts",
+    "host/fixture-quote.ts",
     "host/healthcheck.ts",
     "host/runtime-database.ts",
     "host/native-composition.ts",

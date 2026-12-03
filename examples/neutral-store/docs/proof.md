@@ -38,10 +38,12 @@ purchase result to `host_binding_required` to pass a database-less run.
 After building the application, run `npm start -- --data-mode fixture`. Open
 `http://127.0.0.1:4319/` to start at `browse.default`, or pass
 `--fixture-default-state <state-id>` to choose another state. Use the config and
-routes in `owned/storefront-proof.json`. Fixture checkout uses the starter's
-local estimate. The price-change script changes the shipping amount by one
-minor unit after the first submit so the buyer can review a different total.
-Use the PostgreSQL proof to verify prices, tax and durable purchase behavior.
+routes in `owned/storefront-proof.json`. Fixture checkout quotes the owned
+catalogue and pricing configuration in both purchase modes. The response includes
+a Quote V2 estimate with fixture destination and included-tax evidence. The
+price-change script adds one minor unit to shipping after the first submit so
+the buyer can review a different total. Use the PostgreSQL proof to verify
+prices, tax and durable purchase behavior.
 
 - Open `GET /api/fixtures/state/<state-id>` for a state listed in
   `storefrontFixtureStates`. A cart address uses the proof file's selection
@@ -67,10 +69,24 @@ Fixture mode refuses `--database-url`, `--database-url-file`,
 `--quote-acceptance-key-file` and `--catalogue-publication-password-file` with
 `starter_fixture_credentials_forbidden`. It serves the starter build in `dist`
 so the preview banner appears. Passing `--static-root` produces
-`starter_fixture_static_root_forbidden`. The host listens on loopback by default. To deliberately expose
-it, pass `--listen 0.0.0.0 --allow-fixture-non-loopback`. Without the second
+`starter_fixture_static_root_forbidden`. The host listens on loopback by
+default. To deliberately expose it, pass `--listen 0.0.0.0 --allow-fixture-non-loopback`. Without the second
 flag, startup refuses with `starter_fixture_non_loopback_forbidden`. Use access
 controls appropriate to the preview if you expose it.
+
+Pass `--public-origin https://preview.example.test` to admit that origin in
+place of the configured origin or loopback defaults. In fixture mode, repeat
+the option once per preview origin. Each origin keeps its own session. The
+host uses `Host` for admission and ignores forwarded headers. A database host
+uses the store's configured origin. Targets supplied through `--database-url`,
+`--database-url-file` or a mounted runtime credential refuse preview origin
+and framing options with `starter_host_origin_options_database_forbidden`.
+
+For an embedded fixture preview, pass `--fixture-frame-ancestor
+https://editor.example.test`. Every admitted preview origin must use HTTPS.
+The host sets a secure, partitioned session cookie and uses that one ancestor
+in `frame-ancestors`. Without the option, fixture and database hosts forbid
+framing.
 
 Unknown names return `starter_fixture_state_unknown` or
 `starter_fixture_scenario_unknown`. The card retry state refuses with
@@ -105,6 +121,18 @@ installs, migrates and seeds one disposable PostgreSQL database for the
 configuration that `owned/storefront-proof.json` names. It then runs
 `browser/storefront-runner.spec.ts` and any specs under `owned/browser/`.
 Without the file, the proof uses the shipped values.
+
+The full proof compares fixture and PostgreSQL line amounts, delivery amounts,
+and totals with currency for the one-time and subscription selection entries.
+Both hosts quote the same cart before buyer-specific promotions. A mismatch
+names the purchase mode and the affected SKU or field. The runner skips both
+comparisons with a `needs_provider` reason for tax-exclusive configurations
+because fixture startup requires inclusive pricing.
+
+Fixture previews omit buyer-specific promotions. For example, when a buyer
+enters an email and qualifies for a first-subscription discount, the fixture
+subscription total can be higher than the database-backed store's total for
+that buyer.
 
 To run the proof without Docker, provision a fresh PostgreSQL 16 cluster
 dedicated to this proof, with an empty database owned by the bootstrap login.
