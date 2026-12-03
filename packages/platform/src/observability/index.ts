@@ -291,7 +291,11 @@ export function emitDeprecationNoticeOnce(
   }
 }
 
-/** Resets the process-wide deprecation notice deduplication registry. For tests only. */
+/**
+ * Resets the process-wide deprecation notice deduplication registry. For tests only.
+ *
+ * @deprecated Import `__resetDeprecationNoticeRegistryForTests` from `@openlup/platform/observability/testing` instead. Scheduled for removal from `@openlup/platform/observability` in 2.0.0.
+ */
 export function __resetDeprecationNoticeRegistryForTests(): void {
   defaultDeprecationNoticeRegistry.clear();
 }

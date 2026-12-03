@@ -6,6 +6,7 @@ import {
   rejectProxy as rejectProxyValue,
 } from "../../_internal/conformanceGuards.js";
 import {
+  __resetDeprecationNoticeRegistryForTests as resetDeprecationNoticeRegistry,
   projectTelemetryStaticCapabilities,
   TELEMETRY_CONTRACT_VERSION,
   telemetryCapabilitiesSchema,
@@ -348,4 +349,11 @@ export async function runTelemetryAdapterConformance(
   }
 
   return { contractVersion: TELEMETRY_CONTRACT_VERSION, mode, qualifications };
+}
+
+/**
+ * Resets the process-wide deprecation notice deduplication registry. For tests only.
+ */
+export function __resetDeprecationNoticeRegistryForTests(): void {
+  resetDeprecationNoticeRegistry();
 }

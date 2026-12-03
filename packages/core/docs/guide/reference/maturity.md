@@ -513,6 +513,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./inventory` | `readRenewalStockProtectionOverride` | experimental | no |
 | `./kernel` | `DEFAULT_PLATFORM_BUNDLE` | stable | yes |
 | `./migrations` | `applyPlatformCheckoutOwnerGrant` | experimental | no |
+| `./observability` | `__resetDeprecationNoticeRegistryForTests` | experimental | yes |
 | `./observability/testing` | `ScriptedTelemetryOutcome` | experimental | no |
 | `./operations` | `SettingDescriptor` | experimental | no |
 | `./operations` | `SettingRefusal` | experimental | no |

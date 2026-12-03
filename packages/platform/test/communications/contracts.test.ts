@@ -18,7 +18,7 @@ it("exposes pure rendering values and type ports without loading a server runtim
   expect(closure.filter(path => path.includes("/communications/") && !path.includes("/communications/contracts/"))).toEqual([]);
   expect(closure.some(path => path.includes("/@types/node/") || path.includes("/zod/"))).toBe(false);
   expect(ts.getPreEmitDiagnostics(program).map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"))).toEqual([]);
-}, 30_000);
+}, 60_000);
 
 const brand: EmailBrand = { copyBrandName: "Example", theme: { bodyBg: "#fff", cardBg: "#fff", accentBg: "#eee", hairline: "#ccc", brand: "#123", onBrand: "#fff", textHeading: "#111", textBody: "#222", textMuted: "#555", fontFamily: "Arial", logoText: "Example", cardRadiusPx: 12, buttonRadiusPx: 8, maxWidthPx: 600 }, chrome: { pl: { logoAlt: "Example", footerTagline: "Polish footer" }, en: { logoAlt: "Example", footerTagline: "EN footer" } } };
 

@@ -370,6 +370,51 @@ describe("package source boundary", () => {
     expect(result.outputFiles[0]!.text).toContain("offerAvailabilityRequestItems");
   });
 
+  it("bundles accounting and accounting/contracts for a browser without Node built-ins, pg or testing harnesses", async () => {
+    for (const entry of ["accounting/index.ts", "accounting/contracts/index.ts"] as const) {
+      const result = await build({
+        entryPoints: [join(SOURCE_ROOT, entry)],
+        bundle: true, platform: "browser", format: "esm", write: false,
+        treeShaking: false, metafile: true, logLevel: "silent",
+      });
+      const inputs = Object.keys(result.metafile!.inputs).map(path => path.replaceAll("\\", "/"));
+      const imports = Object.values(result.metafile!.outputs).flatMap(output => output.imports.map(imp => imp.path));
+      expect(inputs.some(path => path.endsWith(entry))).toBe(true);
+      expect(inputs.filter(path => path.includes("accounting/testing/") || path.startsWith("node:") || /(?:^|\/)pg(?:\/|$)/.test(path))).toEqual([]);
+      expect(imports.filter(path => path.startsWith("node:") || /^(?:pg|pg-pool|pg-protocol)(?:\/|$)/.test(path))).toEqual([]);
+      if (entry === "accounting/index.ts") {
+        expect(result.outputFiles[0]!.text).toContain("validateAccountingExportRecord");
+      }
+    }
+  });
+
+  it("bundles observability and observability/contracts for a browser without Node built-ins, pg or testing harnesses", async () => {
+    for (const entry of ["observability/index.ts", "observability/contracts/index.ts"] as const) {
+      const result = await build({
+        entryPoints: [join(SOURCE_ROOT, entry)],
+        bundle: true, platform: "browser", format: "esm", write: false,
+        treeShaking: false, metafile: true, logLevel: "silent",
+      });
+      const inputs = Object.keys(result.metafile!.inputs).map(path => path.replaceAll("\\", "/"));
+      const imports = Object.values(result.metafile!.outputs).flatMap(output => output.imports.map(imp => imp.path));
+      expect(inputs.some(path => path.endsWith(entry))).toBe(true);
+      expect(inputs.filter(path => path.includes("observability/testing/") || path.startsWith("node:") || /(?:^|\/)pg(?:\/|$)/.test(path))).toEqual([]);
+      expect(imports.filter(path => path.startsWith("node:") || /^(?:pg|pg-pool|pg-protocol)(?:\/|$)/.test(path))).toEqual([]);
+      if (entry === "observability/index.ts") {
+        expect(result.outputFiles[0]!.text).toContain("createSafeTelemetryPort");
+        expect(result.outputFiles[0]!.text).toContain("emitDeprecationNoticeOnce");
+      }
+    }
+  });
+
+  it.each(["accounting/testing/index.ts", "observability/testing/index.ts"])("refuses to bundle %s test support for a browser", async (entry) => {
+    await expect(build({
+      entryPoints: [join(SOURCE_ROOT, entry)],
+      bundle: true, platform: "browser", format: "esm", write: false,
+      treeShaking: false, logLevel: "silent",
+    })).rejects.toThrow(/node:crypto|node:util/);
+  });
+
   it("loads the destination port without commerce, payment or subscription entry graphs", async () => {
     const { metafile } = await build({
       entryPoints: [join(SOURCE_ROOT, "commerce/server/destinations/index.ts")],

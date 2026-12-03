@@ -4,6 +4,9 @@ import {
   emitDeprecationNoticeOnce,
   type DeprecationNoticeEvent,
 } from "../../src/observability/index.js";
+import {
+  __resetDeprecationNoticeRegistryForTests as resetDeprecationNoticeRegistryFromTesting,
+} from "../../src/observability/testing/index.js";
 
 afterEach(() => {
   __resetDeprecationNoticeRegistryForTests();
@@ -86,7 +89,10 @@ describe("emitDeprecationNoticeOnce", () => {
     expect(emitDeprecationNoticeOnce(notice, emit)).toBe(false);
     __resetDeprecationNoticeRegistryForTests();
     expect(emitDeprecationNoticeOnce(notice, emit)).toBe(true);
-    expect(emit).toHaveBeenCalledTimes(2);
+    expect(emitDeprecationNoticeOnce(notice, emit)).toBe(false);
+    resetDeprecationNoticeRegistryFromTesting();
+    expect(emitDeprecationNoticeOnce(notice, emit)).toBe(true);
+    expect(emit).toHaveBeenCalledTimes(3);
   });
 
   it("is 100% fail-open when the emitter throws synchronously or rejects asynchronously", async () => {
