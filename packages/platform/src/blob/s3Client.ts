@@ -6,9 +6,10 @@
 // Settings: BLOB_S3_REGION (default us-east-1), BLOB_S3_ENDPOINT (an S3-compatible service;
 // path-style addressing follows from BLOB_S3_FORCE_PATH_STYLE=true), BLOB_S3_CHECKSUMS
 // (`when_required` sets requestChecksumCalculation and responseChecksumValidation to
-// WHEN_REQUIRED for both client and presigner; unset keeps the SDK default), and
-// BLOB_S3_ACCESS_KEY_ID with BLOB_S3_SECRET_ACCESS_KEY (both, or neither to use the SDK's
-// default credential chain).
+// WHEN_REQUIRED on the S3 client; unset keeps the SDK default for direct operations, while
+// presigning always uses requestChecksumCalculation: WHEN_REQUIRED so signed upload URLs never
+// embed an empty-body checksum), and BLOB_S3_ACCESS_KEY_ID with BLOB_S3_SECRET_ACCESS_KEY (both,
+// or neither to use the SDK's default credential chain).
 
 import { createRequire } from "node:module";
 
@@ -81,27 +82,45 @@ export function createS3ClientFromEnv(
   if (checksums !== undefined && checksums !== "when_required") {
     throw new Error("blob_s3_checksums_invalid");
   }
-  let loaded: { sdk: S3Sdk; client: InstanceType<S3Sdk["S3Client"]> } | null = null;
+  let loadedSdk: S3Sdk | null = null;
+  let loadedClient: InstanceType<S3Sdk["S3Client"]> | null = null;
+  let loadedPresignClient: InstanceType<S3Sdk["S3Client"]> | null = null;
   let loadedPresigner: S3PresignerSdk | null = null;
+  const baseConfig = (): ConstructorParameters<S3Sdk["S3Client"]>[0] => ({
+    region: setting(env, "BLOB_S3_REGION") ?? "us-east-1",
+    endpoint: setting(env, "BLOB_S3_ENDPOINT"),
+    forcePathStyle: setting(env, "BLOB_S3_FORCE_PATH_STYLE") === "true",
+    credentials: accessKeyId && secretAccessKey ? { accessKeyId, secretAccessKey } : undefined,
+  });
+  const connectSdk = async (): Promise<S3Sdk> => {
+    if (loadedSdk) return loadedSdk;
+    try { loadedSdk = loadSdk(); } catch (cause) { peerMissing("@aws-sdk/client-s3", cause); }
+    return loadedSdk;
+  };
   const connect = async () => {
-    if (loaded) return loaded;
-    let sdk: S3Sdk;
-    try { sdk = loadSdk(); } catch (cause) { peerMissing("@aws-sdk/client-s3", cause); }
-    const config: ConstructorParameters<S3Sdk["S3Client"]>[0] = {
-      region: setting(env, "BLOB_S3_REGION") ?? "us-east-1",
-      endpoint: setting(env, "BLOB_S3_ENDPOINT"),
-      forcePathStyle: setting(env, "BLOB_S3_FORCE_PATH_STYLE") === "true",
-      credentials: accessKeyId && secretAccessKey ? { accessKeyId, secretAccessKey } : undefined,
-    };
-    if (checksums === "when_required") {
-      config.requestChecksumCalculation = "WHEN_REQUIRED";
-      config.responseChecksumValidation = "WHEN_REQUIRED";
+    const sdk = await connectSdk();
+    if (!loadedClient) {
+      const config = baseConfig();
+      if (checksums === "when_required") {
+        config.requestChecksumCalculation = "WHEN_REQUIRED";
+        config.responseChecksumValidation = "WHEN_REQUIRED";
+      }
+      loadedClient = new sdk.S3Client(config);
     }
-    loaded = {
-      sdk,
-      client: new sdk.S3Client(config),
-    };
-    return loaded;
+    return { sdk, client: loadedClient };
+  };
+  const connectPresignClient = async () => {
+    if (checksums === "when_required") return connect();
+    const sdk = await connectSdk();
+    if (!loadedPresignClient) {
+      // Presigned uploads sign without a known body; WHEN_REQUIRED prevents the SDK from
+      // embedding an empty-body checksum query parameter or header requirement.
+      loadedPresignClient = new sdk.S3Client({
+        ...baseConfig(),
+        requestChecksumCalculation: "WHEN_REQUIRED",
+      });
+    }
+    return { sdk, client: loadedPresignClient };
   };
   const connectPresigner = async (): Promise<S3PresignerSdk> => {
     if (loadedPresigner) return loadedPresigner;
@@ -131,7 +150,7 @@ export function createS3ClientFromEnv(
       return client.send(new sdk.GetObjectCommand(input));
     },
     async presignGetObject(input, options) {
-      const { sdk, client } = await connect();
+      const { sdk, client } = await connectPresignClient();
       if (!sdk.GetObjectCommand) throw new Error("blob_s3_get_object_command_missing");
       const presigner = await connectPresigner();
       return presigner.getSignedUrl(client, new sdk.GetObjectCommand(input), {
@@ -139,7 +158,7 @@ export function createS3ClientFromEnv(
       });
     },
     async presignPutObject(input, options) {
-      const { sdk, client } = await connect();
+      const { sdk, client } = await connectPresignClient();
       const presigner = await connectPresigner();
       // Presigned PUT requests omit Body and explicitly sign Content-Type so the storage server
       // refuses uploads with any other Content-Type header.

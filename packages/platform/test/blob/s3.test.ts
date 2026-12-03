@@ -178,5 +178,26 @@ describe("s3 blob storage", () => {
       { bucket: "openlup-blobs", baseUrl: BASE },
     );
     await expect(deniedBlob.read!("secret.txt")).rejects.toBe(denied);
+
+    const noSuchBucket = Object.assign(new Error("The specified bucket does not exist"), {
+      name: "NoSuchBucket",
+      Code: "NoSuchBucket",
+      $metadata: { httpStatusCode: 404 },
+    });
+    const missingBucketBlob = createS3BlobStorage(
+      { ...makeMinimalFakeS3(), getObject: async () => { throw noSuchBucket; } },
+      { bucket: "missing-bucket", baseUrl: BASE },
+    );
+    await expect(missingBucketBlob.read!("any.txt")).rejects.toBe(noSuchBucket);
+
+    const noSuchBucketCodeOnly = Object.assign(new Error("Bucket missing"), {
+      Code: "NoSuchBucket",
+      $metadata: { httpStatusCode: 404 },
+    });
+    const missingBucketCodeOnlyBlob = createS3BlobStorage(
+      { ...makeMinimalFakeS3(), getObject: async () => { throw noSuchBucketCodeOnly; } },
+      { bucket: "missing-bucket", baseUrl: BASE },
+    );
+    await expect(missingBucketCodeOnlyBlob.read!("any.txt")).rejects.toBe(noSuchBucketCodeOnly);
   });
 });

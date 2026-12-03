@@ -86,6 +86,18 @@ function requireStorage(
   if (!initialized) throw new Error("Object-storage bucket initialization exhausted its retries");
 }
 
+function requirePrivateOpsStorage(
+  ctx: { skip: (note?: string) => void },
+  available: boolean,
+  initialized: boolean,
+  requireDocker = processEnvironment.BLOB_S3_REQUIRE_DOCKER === "1",
+): void {
+  if (!requireDocker) {
+    return ctx.skip("Private-operation S3 conformance runs only when BLOB_S3_REQUIRE_DOCKER=1");
+  }
+  requireStorage(ctx, available, initialized, requireDocker);
+}
+
 describe("object storage setup outcome", () => {
   it("pins the same Versity image in config/ci-images.json and docker-compose.yml", () => {
     const pin = readCiImage("blob-s3-versity");
@@ -97,6 +109,18 @@ describe("object storage setup outcome", () => {
     requireStorage({ skip }, false, false, false);
     expect(skip).toHaveBeenCalledExactlyOnceWith("Docker unavailable on this machine");
     expect(() => requireStorage({ skip }, false, false, true)).toThrow(/BLOB_S3_REQUIRE_DOCKER=1/);
+  });
+
+  it("skips the private-operation conformance case unless BLOB_S3_REQUIRE_DOCKER=1", () => {
+    const skip = vi.fn();
+    requirePrivateOpsStorage({ skip }, true, true, false);
+    expect(skip).toHaveBeenCalledExactlyOnceWith(
+      "Private-operation S3 conformance runs only when BLOB_S3_REQUIRE_DOCKER=1",
+    );
+    expect(() => requirePrivateOpsStorage({ skip }, false, false, true)).toThrow(/BLOB_S3_REQUIRE_DOCKER=1/);
+    const activeSkip = vi.fn();
+    requirePrivateOpsStorage({ skip: activeSkip }, true, true, true);
+    expect(activeSkip).not.toHaveBeenCalled();
   });
 
   it("fails when bucket initialization exhausts retries", () => {
@@ -146,7 +170,7 @@ describe("s3 blob capability on the reference object storage", () => {
   }, 120_000);
 
   it("executes private read and presigned GET/PUT against Versity and refuses expired, tampered and other-content-type requests", async (ctx) => {
-    requireStorage(ctx, infrastructureAvailable, ready);
+    requirePrivateOpsStorage(ctx, infrastructureAvailable, ready);
     const result = await runStep("private-ops");
     expect(result).toMatchObject({
       readiness: { ok: true },

@@ -125,6 +125,35 @@ describe("default S3 client", () => {
     expect(() => createS3ClientFromEnv({ BLOB_S3_CHECKSUMS: "invalid" })).toThrow("blob_s3_checksums_invalid");
   });
 
+  it("uses a presign-only WHEN_REQUIRED client when BLOB_S3_CHECKSUMS is unset while keeping direct calls on SDK defaults", async () => {
+    sdk.loads = 0;
+    sdk.presignerLoads = 0;
+    sdk.configs.length = 0;
+    sdk.sent.length = 0;
+    sdk.signed.length = 0;
+    const client = createS3ClientFromEnv(
+      { BLOB_S3_REGION: "eu-central-1", BLOB_S3_ENDPOINT: "http://127.0.0.1:9000", BLOB_S3_FORCE_PATH_STYLE: "true" },
+      () => fakeSdk(),
+      fakePresigner,
+    );
+    await client.putObject({ Bucket: "b", Key: "direct.bin", Body: Buffer.from("x") });
+    await client.presignPutObject!({ Bucket: "b", Key: "upload.pdf", ContentType: "application/pdf" }, { expiresInSeconds: 900 });
+    await client.presignGetObject!({ Bucket: "b", Key: "upload.pdf" }, { expiresInSeconds: 900 });
+    expect(sdk.loads).toBe(1);
+    expect(sdk.presignerLoads).toBe(1);
+    expect(sdk.configs).toEqual([
+      { region: "eu-central-1", endpoint: "http://127.0.0.1:9000", forcePathStyle: true, credentials: undefined },
+      {
+        region: "eu-central-1",
+        endpoint: "http://127.0.0.1:9000",
+        forcePathStyle: true,
+        credentials: undefined,
+        requestChecksumCalculation: "WHEN_REQUIRED",
+      },
+    ]);
+    expect(sdk.signed[0]!.client).toBe(sdk.signed[1]!.client);
+  });
+
   it("refuses getObject and presignGetObject when an injected S3Sdk omits GetObjectCommand", async () => {
     const client = createS3ClientFromEnv({}, () => fakeSdk({ includeGetObject: false }), fakePresigner);
     await expect(client.getObject!({ Bucket: "b", Key: "k" })).rejects.toThrow("blob_s3_get_object_command_missing");
@@ -132,7 +161,7 @@ describe("default S3 client", () => {
       .rejects.toThrow("blob_s3_get_object_command_missing");
   });
 
-  it("signs deterministic offline S3 GET and PUT URLs with a fixed clock and strips checksums when BLOB_S3_CHECKSUMS=when_required", () => {
+  it("signs deterministic offline S3 GET and PUT URLs with a fixed clock and omits empty-body checksums regardless of BLOB_S3_CHECKSUMS", () => {
     // Run in a plain Node child process so Node resolves `@aws-sdk/client-s3` and
     // `@aws-sdk/s3-request-presigner` with production conditions rather than Vitest's bundler build.
     const s3Module = new URL("../../src/blob/s3.ts", import.meta.url).href;
@@ -196,21 +225,18 @@ describe("default S3 client", () => {
     expect(result.uploadGrant.method).toBe("PUT");
     expect(result.uploadGrant.headers).toEqual({ "Content-Type": "application/pdf" });
 
-    const putUrl = new URL(result.uploadGrant.url);
-    expect(putUrl.origin).toBe("http://127.0.0.1:7070");
-    expect(putUrl.pathname).toBe("/objects/private/doc.pdf");
-    expect(putUrl.searchParams.get("X-Amz-Algorithm")).toBe("AWS4-HMAC-SHA256");
-    expect(putUrl.searchParams.get("X-Amz-Date")).toBe("20350601T120000Z");
-    expect(putUrl.searchParams.get("X-Amz-Expires")).toBe("1200");
-    expect(putUrl.searchParams.get("X-Amz-SignedHeaders")?.split(";")).toEqual(["content-type", "host"]);
-    expect(putUrl.searchParams.get("X-Amz-Signature")).toMatch(/^[a-f0-9]{64}$/);
-    const putParamNames = [...putUrl.searchParams.keys()].map((name) => name.toLowerCase());
-    expect(putParamNames.some((name) => name.startsWith("x-amz-checksum-"))).toBe(false);
-    expect(putParamNames).not.toContain("x-amz-sdk-checksum-algorithm");
-
-    // Unset BLOB_S3_CHECKSUMS preserves the SDK default behavior (different from when_required).
-    const defaultPutUrl = new URL(result.defaultUploadGrant.url);
-    expect(defaultPutUrl.searchParams.get("X-Amz-SignedHeaders")?.split(";")).toEqual(["content-type", "host"]);
-    expect(defaultPutUrl.searchParams.has("x-amz-sdk-checksum-algorithm")).toBe(true);
+    for (const grant of [result.uploadGrant, result.defaultUploadGrant]) {
+      const putUrl = new URL(grant.url);
+      expect(putUrl.origin).toBe("http://127.0.0.1:7070");
+      expect(putUrl.pathname).toBe("/objects/private/doc.pdf");
+      expect(putUrl.searchParams.get("X-Amz-Algorithm")).toBe("AWS4-HMAC-SHA256");
+      expect(putUrl.searchParams.get("X-Amz-Date")).toBe("20350601T120000Z");
+      expect(putUrl.searchParams.get("X-Amz-Expires")).toBe("1200");
+      expect(putUrl.searchParams.get("X-Amz-SignedHeaders")?.split(";")).toEqual(["content-type", "host"]);
+      expect(putUrl.searchParams.get("X-Amz-Signature")).toMatch(/^[a-f0-9]{64}$/);
+      const putParamNames = [...putUrl.searchParams.keys()].map((name) => name.toLowerCase());
+      expect(putParamNames.some((name) => name.startsWith("x-amz-checksum-"))).toBe(false);
+      expect(putParamNames).not.toContain("x-amz-sdk-checksum-algorithm");
+    }
   });
 });

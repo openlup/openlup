@@ -100,10 +100,11 @@ and is not a public read grant. Use `read`, `signedReadUrl` and
 The default `s3` client reads `BLOB_S3_REGION`, `BLOB_S3_ENDPOINT`,
 `BLOB_S3_FORCE_PATH_STYLE`, `BLOB_S3_CHECKSUMS` and the paired
 `BLOB_S3_ACCESS_KEY_ID` / `BLOB_S3_SECRET_ACCESS_KEY`. A single credential
-refuses with `blob_s3_credentials_incomplete`. Setting
-`BLOB_S3_CHECKSUMS=when_required` sets `requestChecksumCalculation` and
-`responseChecksumValidation` to `WHEN_REQUIRED` for both the client and
-presigner; leaving it unset preserves the SDK default. The default client loads
+refuses with `blob_s3_credentials_incomplete`. Setting `BLOB_S3_CHECKSUMS=when_required` sets `requestChecksumCalculation` and
+`responseChecksumValidation` to `WHEN_REQUIRED` for direct S3 client operations
+(leaving it unset preserves the SDK default for direct operations; presigning
+always uses `requestChecksumCalculation: "WHEN_REQUIRED"` so signed uploads
+never embed an empty-body checksum). The default client loads
 the optional `@aws-sdk/client-s3` peer on first storage use and
 `@aws-sdk/s3-request-presigner` on first presign use. Install each peer only
 when selecting those capabilities. Blob declarations use structural types and

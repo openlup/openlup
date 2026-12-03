@@ -40,6 +40,8 @@ describe("bindBlobPort", () => {
     expect(bindBlobPort("s3", { BLOB_S3_BUCKET: "b" })?.urlFor("k")).toBe("https://s3.us-east-1.amazonaws.com/b/k");
     expect(bindBlobPort("s3", { BLOB_S3_BUCKET: "b", BLOB_S3_REGION: "eu-central-1" })?.urlFor("k"))
       .toBe("https://s3.eu-central-1.amazonaws.com/b/k");
+    expect(bindBlobPort("s3", { BLOB_S3_BUCKET: "b", BLOB_S3_REGION: "cn-north-1" })?.urlFor("k"))
+      .toBe("https://s3.cn-north-1.amazonaws.com.cn/b/k");
     const privateEnv = { BLOB_S3_BUCKET: "b", BLOB_S3_ENDPOINT: "http://127.0.0.1:7070/" };
     const privatePort = bindBlobPort("s3", privateEnv, { s3ClientFactory: factory });
     expect(privatePort?.urlFor("objects/a.txt")).toBe("http://127.0.0.1:7070/b/objects/a.txt");
@@ -47,7 +49,27 @@ describe("bindBlobPort", () => {
       url: "http://127.0.0.1:7070/b/objects/a.txt",
       pathname: "objects/a.txt",
     });
-    // With BLOB_S3_BASE_URL, behavior is unchanged.
+    // With BLOB_S3_BASE_URL, explicit bytes are preserved without trimming (released parity).
+    const deleteObject = vi.fn(() => Promise.resolve({}));
+    const releasedFactory = vi.fn((): S3ObjectClient => ({
+      putObject,
+      headObject: () => Promise.resolve({}),
+      deleteObject,
+      listObjectsV2: () => Promise.resolve({ Contents: [] }),
+    }));
+    const releasedBaseUrl = " https://cdn.example.com/prefix ";
+    const releasedPort = bindBlobPort(
+      "s3",
+      { BLOB_S3_BUCKET: "b", BLOB_S3_BASE_URL: releasedBaseUrl },
+      { s3ClientFactory: releasedFactory },
+    );
+    const expectedUrl = `${releasedBaseUrl}/objects/item.bin`;
+    expect(releasedPort?.urlFor("objects/item.bin")).toBe(expectedUrl);
+    const uploaded = await releasedPort!.upload("objects/item.bin", Buffer.from("x"));
+    expect(uploaded.url).toBe(expectedUrl);
+    await releasedPort!.delete(uploaded.url);
+    expect(deleteObject).toHaveBeenCalledWith({ Bucket: "b", Key: "objects/item.bin" });
+
     expect(bindBlobPort("s3", { BLOB_S3_BUCKET: "b", BLOB_S3_BASE_URL: "https://cdn" })?.urlFor("k")).toBe("https://cdn/k");
     const env = { BLOB_S3_BUCKET: "b", BLOB_S3_BASE_URL: "https://cdn" };
     const port = bindBlobPort("s3", env, { s3ClientFactory: factory });

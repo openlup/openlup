@@ -356,7 +356,7 @@
       "requiredIn": [],
       "secret": false,
       "source": "packages/platform/src/blob/s3Client.ts",
-      "blastRadius": "Opt-in when_required sets requestChecksumCalculation and responseChecksumValidation to WHEN_REQUIRED for both S3 client and presigner; unset preserves the SDK default, and unknown values refuse client creation."
+      "blastRadius": "Opt-in when_required sets requestChecksumCalculation and responseChecksumValidation to WHEN_REQUIRED for direct S3 client operations (presigning always uses requestChecksumCalculation WHEN_REQUIRED); unset preserves the SDK default for direct operations, and unknown values refuse client creation."
     },
     {
       "name": "BLOB_S3_ACCESS_KEY_ID",

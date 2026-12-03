@@ -151,15 +151,30 @@ function isS3NotFoundError(error: unknown): boolean {
     name?: unknown;
     code?: unknown;
     Code?: unknown;
+    message?: unknown;
     $metadata?: { httpStatusCode?: unknown };
   };
-  return (
-    candidate.name === "NoSuchKey"
-    || candidate.name === "NotFound"
-    || candidate.code === "NoSuchKey"
-    || candidate.Code === "NoSuchKey"
-    || candidate.$metadata?.httpStatusCode === 404
+  const codes = [candidate.name, candidate.code, candidate.Code].filter(
+    (value): value is string => typeof value === "string" && value.length > 0,
   );
+  if (codes.some((value) => value === "NoSuchBucket" || /bucket/i.test(value))) {
+    return false;
+  }
+  if (codes.some((value) => value === "NoSuchKey" || value === "NotFound")) {
+    return true;
+  }
+  if (candidate.$metadata?.httpStatusCode === 404) {
+    if (
+      typeof candidate.message === "string"
+      && /no\s*such\s*bucket|bucket\s+not\s+found|specified\s+bucket\s+does\s+not\s+exist/i.test(
+        candidate.message,
+      )
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return false;
 }
 
 async function bodyToBytes(

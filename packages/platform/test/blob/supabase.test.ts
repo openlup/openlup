@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createSupabaseBlobStorage,
   type SupabaseStorageClient,
@@ -111,15 +111,113 @@ describe("supabase blob storage", () => {
     expect(await blob.exists("folder/file.png")).toBe(false);
   });
 
-  it("declares none of read, signedReadUrl or signedUploadUrl when the bucket omits optional members", () => {
-    const blob = createSupabaseBlobStorage(makeMinimalClient(), "media");
-    expect("read" in blob).toBe(false);
-    expect("signedReadUrl" in blob).toBe(false);
+  it("resolves the bucket lazily per operation so construction succeeds when from() throws until initialized", async () => {
+    let initialized = false;
+    const fake = makeFakeClient("media");
+    const from = vi.fn((bucket: string) => {
+      if (!initialized) throw new Error("client_not_initialized");
+      return fake.storage.from(bucket);
+    });
+    const client: SupabaseStorageClient = { storage: { from } };
+
+    const blob = createSupabaseBlobStorage(client, "media");
+    expect(from).not.toHaveBeenCalled();
     expect("signedUploadUrl" in blob).toBe(false);
+
+    initialized = true;
+    await blob.upload("private/lazy.txt", Buffer.from("lazy-bytes"), { contentType: "text/plain" });
+    expect(Buffer.from((await blob.read!("private/lazy.txt")) ?? []).toString("utf8")).toBe("lazy-bytes");
+    expect(await blob.signedReadUrl!("private/lazy.txt", { expiresInSeconds: 900 })).toContain(
+      "/media/private/lazy.txt?expires=900",
+    );
   });
 
-  it("declares read and signedReadUrl independently based on bucket capabilities and surfaces provider errors", async () => {
-    const readOnlyClient: SupabaseStorageClient = {
+  it("refuses read and signedReadUrl when the lazily resolved bucket omits download or createSignedUrl", async () => {
+    const blob = createSupabaseBlobStorage(makeMinimalClient(), "media");
+    expect("signedUploadUrl" in blob).toBe(false);
+    await expect(blob.read!("doc.pdf")).rejects.toThrow("supabase_storage_read_failed:download_unavailable");
+    await expect(blob.signedReadUrl!("doc.pdf", { expiresInSeconds: 900 })).rejects.toThrow(
+      "supabase_storage_signed_read_url_failed:createSignedUrl_unavailable",
+    );
+  });
+
+  it("decides read errors by HTTP status first so 401 and 403 throw even when the message says not found", async () => {
+    const cases: Array<{
+      label: string;
+      error: { message?: string; statusCode?: string | number; status?: number };
+    }> = [
+      { label: "403 bucket not found or access denied", error: { status: 403, message: "Bucket not found or access denied" } },
+      { label: "403 authorization policy not found", error: { status: 403, message: "Authorization policy not found" } },
+      { label: "403 string statusCode", error: { statusCode: "403", message: "Bucket not found or access denied" } },
+      { label: "401 object not found", error: { status: 401, message: "Object not found" } },
+      { label: "404 bucket not found", error: { status: 404, message: "Bucket not found" } },
+    ];
+    for (const { error } of cases) {
+      const client: SupabaseStorageClient = {
+        storage: {
+          from: () => ({
+            upload: () => Promise.resolve({ data: {}, error: null }),
+            remove: () => Promise.resolve({ data: {}, error: null }),
+            list: () => Promise.resolve({ data: [], error: null }),
+            getPublicUrl: (p: string) => ({ data: { publicUrl: p } }),
+            download: () => Promise.resolve({ data: null, error }),
+          }),
+        },
+      };
+      const blob = createSupabaseBlobStorage(client, "media");
+      await expect(blob.read!("private/doc.pdf")).rejects.toThrow(
+        `supabase_storage_read_failed:${error.message}`,
+      );
+    }
+
+    // Provider object-absent responses (404 or HTTP 400 carrying statusCode "404") still return null.
+    for (const absentError of [
+      { statusCode: "404", message: "Object not found" },
+      { status: 400, statusCode: "404", message: "Object not found" },
+      { status: 404, message: "The resource was not found" },
+    ]) {
+      const absentClient: SupabaseStorageClient = {
+        storage: {
+          from: () => ({
+            upload: () => Promise.resolve({ data: {}, error: null }),
+            remove: () => Promise.resolve({ data: {}, error: null }),
+            list: () => Promise.resolve({ data: [], error: null }),
+            getPublicUrl: (p: string) => ({ data: { publicUrl: p } }),
+            download: () => Promise.resolve({ data: null, error: absentError }),
+          }),
+        },
+      };
+      const blob = createSupabaseBlobStorage(absentClient, "media");
+      expect(await blob.read!("private/absent.pdf")).toBeNull();
+    }
+  });
+
+  it("validates keys in read and signedReadUrl before calling the provider", async () => {
+    const download = vi.fn();
+    const createSignedUrl = vi.fn();
+    const from = vi.fn(() => ({
+      upload: () => Promise.resolve({ data: {}, error: null }),
+      remove: () => Promise.resolve({ data: {}, error: null }),
+      list: () => Promise.resolve({ data: [], error: null }),
+      getPublicUrl: (p: string) => ({ data: { publicUrl: p } }),
+      download,
+      createSignedUrl,
+    }));
+    const blob = createSupabaseBlobStorage({ storage: { from } }, "media");
+
+    for (const badKey of ["..", "a/../b", "", "/abs/path"]) {
+      await expect(blob.read!(badKey)).rejects.toThrow("supabase_storage_key_invalid");
+      await expect(blob.signedReadUrl!(badKey, { expiresInSeconds: 900 })).rejects.toThrow(
+        "supabase_storage_key_invalid",
+      );
+    }
+    expect(from).not.toHaveBeenCalled();
+    expect(download).not.toHaveBeenCalled();
+    expect(createSignedUrl).not.toHaveBeenCalled();
+  });
+
+  it("surfaces provider errors on read and signedReadUrl", async () => {
+    const readClient: SupabaseStorageClient = {
       storage: {
         from: () => ({
           upload: () => Promise.resolve({ data: {}, error: null }),
@@ -130,30 +228,14 @@ describe("supabase blob storage", () => {
             path === "err"
               ? Promise.resolve({ data: null, error: { message: "forbidden", statusCode: "403" } })
               : Promise.resolve({ data: new Uint8Array([4, 5]), error: null }),
-        }),
-      },
-    };
-    const readOnlyBlob = createSupabaseBlobStorage(readOnlyClient, "media");
-    expect(typeof readOnlyBlob.read).toBe("function");
-    expect("signedReadUrl" in readOnlyBlob).toBe(false);
-    expect(Array.from((await readOnlyBlob.read!("ok")) ?? [])).toEqual([4, 5]);
-    await expect(readOnlyBlob.read!("err")).rejects.toThrow("supabase_storage_read_failed:forbidden");
-
-    const signedOnlyClient: SupabaseStorageClient = {
-      storage: {
-        from: () => ({
-          upload: () => Promise.resolve({ data: {}, error: null }),
-          remove: () => Promise.resolve({ data: {}, error: null }),
-          list: () => Promise.resolve({ data: [], error: null }),
-          getPublicUrl: (p: string) => ({ data: { publicUrl: p } }),
           createSignedUrl: () => Promise.resolve({ data: null, error: { message: "denied" } }),
         }),
       },
     };
-    const signedOnlyBlob = createSupabaseBlobStorage(signedOnlyClient, "media");
-    expect("read" in signedOnlyBlob).toBe(false);
-    expect(typeof signedOnlyBlob.signedReadUrl).toBe("function");
-    await expect(signedOnlyBlob.signedReadUrl!("doc.pdf", { expiresInSeconds: 900 }))
+    const blob = createSupabaseBlobStorage(readClient, "media");
+    expect(Array.from((await blob.read!("ok")) ?? [])).toEqual([4, 5]);
+    await expect(blob.read!("err")).rejects.toThrow("supabase_storage_read_failed:forbidden");
+    await expect(blob.signedReadUrl!("doc.pdf", { expiresInSeconds: 900 }))
       .rejects.toThrow("supabase_storage_signed_read_url_failed:denied");
   });
 });
