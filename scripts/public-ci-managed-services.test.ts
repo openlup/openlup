@@ -14,12 +14,16 @@ import {
   buildNonSuperuserCreateRoleSql,
   buildPostgresUri,
   buildPsqlArgs,
+  buildTempRestoreGrantSql,
+  buildTempRestoreRevokeSql,
   extractRoleSafetyBlock,
   extractSqlBlocks,
   filterRestoreToc,
+  findMissingRestoreRoles,
   isLoopbackHost,
   parseCliArgs,
   parseDatabaseUrl,
+  parseReferencedRoleRows,
   readGuideSqlBlocks,
   readManagedMigrationChain,
   redactSensitiveText,
@@ -185,19 +189,24 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(runnerSource.match(/'svc-witness-1@example\.test'/gu)?.length ?? 0).toBe(1);
   });
 
-  it("documents Restore a managed dump with owners+grantees query (S7), pg_trgm in source schema (S6), EXIT-trap revocation (S8), and no --enable-row-security full-backup claim (S2)", () => {
+  it("documents Restore a managed dump with single-pass restore (G1), full preflight query (G2), source-ACL-preserving EXIT revoke (G3), pg_trgm in source schema (G5), Option A INHERIT TRUE grant (G7), and no --enable-row-security full-backup claim (S2)", () => {
     const blocks = readGuideSqlBlocks();
     const ownerQuery = blocks[RESTORE_OWNER_QUERY_BLOCK];
     expect(ownerQuery).toContain("pg_catalog.pg_namespace");
     expect(ownerQuery).toContain("pg_catalog.pg_class");
     expect(ownerQuery).toContain("pg_catalog.pg_proc");
     expect(ownerQuery).toContain("pg_catalog.pg_type");
+    expect(ownerQuery).toContain("dt.typacl");
     expect(ownerQuery).toContain("pg_catalog.pg_default_acl");
     expect(ownerQuery).toContain("pg_catalog.aclexplode");
     expect(ownerQuery).toContain("a.attacl");
+    expect(ownerQuery).toContain("pg_catalog.pg_policy");
+    expect(ownerQuery).toContain("pg_catalog.pg_auth_members");
     expect(ownerQuery).toContain("LEFT JOIN dumped_schemas");
     expect(ownerQuery).toContain("defaclnamespace = 0");
     expect(ownerQuery).toContain("dep.deptype = 'e'");
+    expect(ownerQuery).toContain("left(r.rolname, 3) <> 'pg_'");
+    expect(ownerQuery).not.toContain("NOT LIKE 'pg_%'");
     expect(ownerQuery).toContain("r.rolsuper");
     for (const role of ["postgres", ...BOOTSTRAP_MANAGED_ROLES]) {
       expect(ownerQuery).toContain(`'${role}'`);
@@ -215,20 +224,35 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(restoreSection).toContain("--no-publications");
     expect(restoreSection).toContain("--no-subscriptions");
     expect(restoreSection).toContain("supabase_migrations");
-    expect(restoreSection).toContain("SET TRUE, INHERIT FALSE");
-    expect(restoreSection).toMatch(/PostgreSQL 16\+.*SET.*ALTER.*OWNER TO/su);
     expect(restoreSection).toContain("auth-host-grants");
     expect(restoreSection).toContain("openlup_admin.bypass_role");
 
-    // S6: do not tell readers to omit pg_trgm; create pg_trgm in the same schema the source uses before pg_restore.
+    // G1: single restore pass — no per-owner passes or TOC splitting by owner in guide or runner.
+    expect(restoreSection).not.toContain("owner-pass-");
+    expect(restoreSection).not.toContain("--role=");
+    expect(runnerSource).not.toContain("owner-pass-");
+    expect(runnerSource).not.toContain("--role=");
+
+    // G7: Option A temporary INHERIT TRUE grant during pg_restore, revoked in EXIT/finally, before serving traffic.
+    expect(restoreSection).toContain("WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres");
+    expect(restoreSection).toMatch(/PostgreSQL 17 applies `GRANT`\/`REVOKE` and `COPY` through inherited\s+privileges/u);
+    expect(restoreSection).toMatch(/before the\s+target serves traffic/u);
+    expect(restoreSection).toContain("'SET'");
+    expect(restoreSection).toContain("'USAGE'");
+
+    // G5: never tell readers to omit pg_trgm; create pg_trgm in the same schema the source uses before pg_restore.
     expect(restoreSection).not.toContain("EXTENSION - pg_trgm");
     expect(restoreSection).not.toContain("COMMENT - EXTENSION pg_trgm");
     expect(restoreSection).toMatch(/same schema the source uses/u);
     expect(restoreSection).toMatch(/schema-qualified/u);
+    expect(restoreSection).toMatch(/never omit\s+`pg_trgm`/u);
+    expect(restoreSection).toContain("ALTER EXTENSION");
 
-    // S8: procedure whose EXIT trap always revokes temporary grants on success and failure.
+    // G3/S8: procedure whose EXIT trap always revokes temporary grants on success and failure while preserving source-ACL CREATE.
     expect(restoreSection).toContain("trap revoke_temp_grants EXIT");
-    expect(restoreSection).toMatch(/always revokes.*including on failure/su);
+    expect(restoreSection).toMatch(/always revokes.*including on\s+failure/su);
+    expect(restoreSection).toContain("has_source_public_create");
+    expect(restoreSection).toMatch(/never removes a schema `CREATE` privilege that the archive's own\s+ACL grants/u);
     expect(restoreSection).toContain("pg_has_role");
     expect(restoreSection).toContain("has_schema_privilege");
 
@@ -426,21 +450,29 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     }
   });
 
-  it("includes RLS/FORCE-RLS flags and global default ACLs (LEFT JOIN) in the parity snapshot (S9)", () => {
+  it("includes RLS/FORCE-RLS flags, global default ACLs, type ACLs (typacl), and literal pg_ prefix filter in the parity snapshot (G4/S9)", () => {
     expect(CATALOGUE_SNAPSHOT_SQL).toContain("c.relrowsecurity, c.relforcerowsecurity");
     expect(CATALOGUE_SNAPSHOT_SQL).toContain("LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace");
     expect(CATALOGUE_SNAPSHOT_SQL).toContain("d.defaclnamespace = 0");
+    expect(CATALOGUE_SNAPSHOT_SQL).toContain("SELECT 'ACL_TYPE';");
+    expect(CATALOGUE_SNAPSHOT_SQL).toContain("COALESCE(t.typacl, acldefault('T', t.typowner))");
+    expect(CATALOGUE_SNAPSHOT_SQL).toContain("left(r.rolname, 3) <> 'pg_' AND left(m.rolname, 3) <> 'pg_'");
+    expect(CATALOGUE_SNAPSHOT_SQL).not.toContain("NOT LIKE 'pg_%'");
 
     const base = [
       "OWNERS_REL",
       "public|r|notification_recipients|postgres|t|t",
+      "ACL_TYPE",
+      "public|notification_recipients|c|=U/postgres,postgres=U/postgres",
       "ACL_DEFAULT",
-      "<global>|postgres|r|witness_grantee_only=r/postgres",
+      "<global>|postgres|r|openlup_mcp_reader=r/postgres",
     ].join(NL);
     const diffForceRls = base.replace("|t|t", "|t|f");
-    const diffGlobalDefaultAcl = base.replace("<global>|postgres|r|witness_grantee_only=r/postgres", "");
+    const diffTypeAcl = base.replace("=U/postgres,postgres=U/postgres", "=U/postgres,openlup_mcp_reader=U/postgres,postgres=U/postgres");
+    const diffGlobalDefaultAcl = base.replace("<global>|postgres|r|openlup_mcp_reader=r/postgres", "");
 
     expect(() => assertEqualSnapshots(base, diffForceRls, "force-rls")).toThrow(/force-rls mismatch/u);
+    expect(() => assertEqualSnapshots(base, diffTypeAcl, "type-acl")).toThrow(/type-acl mismatch/u);
     expect(() => assertEqualSnapshots(base, diffGlobalDefaultAcl, "global-default-acl")).toThrow(/global-default-acl mismatch/u);
   });
 
@@ -452,7 +484,7 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(roleSafetySql).toContain("m.grantor=10 AND m.admin_option AND NOT m.set_option AND NOT m.inherit_option");
   });
 
-  it("refuses privileged owner roles and filters restore TOC entries cleanly", () => {
+  it("refuses privileged owner roles, filters restore TOC only for excluded items (G1), detects missing roles (G2), and builds Option A source-ACL-preserving temp grants (G3/G7)", () => {
     expect(
       buildNonSuperuserCreateRoleSql({
         rolname: "openlup_channel_purchase_writer",
@@ -492,32 +524,52 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
       }),
     ).toThrow(/refused unsafe owner role identifier/u);
 
+    // G1: single-pass TOC filtering excludes only SCHEMA - auth, publications, subscriptions, event triggers, and target-provided pg_trgm entries.
     const sampleToc = [
       "6; 2615 16486 SCHEMA - auth supabase_auth_admin",
       "10; 2615 23656 SCHEMA - supabase_migrations postgres",
       "2; 3079 16384 EXTENSION - pg_trgm ",
       "8967; 0 0 COMMENT - EXTENSION pg_trgm ",
+      "8998; 6104 99997 PUBLICATION - supabase_realtime postgres",
+      "8999; 6100 99998 SUBSCRIPTION - remote_sub postgres",
       "9000; 3466 99999 EVENT TRIGGER - pgrst_watch supabase_admin",
       "8964; 0 0 ACL - SCHEMA auth supabase_auth_admin",
       "9100; 0 0 ACL - FUNCTION channel_ingest_capture_read(uuid, text, uuid) openlup_channel_purchase_writer",
-      "9200; 0 16500 TABLE DATA public witness_owned_table witness_table_owner",
-      "9201; 2606 16505 CONSTRAINT public witness_owned_table witness_owned_table_pkey witness_table_owner",
-      "9202; 0 0 ACL - TABLE public witness_owned_table witness_table_owner",
+      "9200; 0 16500 TABLE DATA public settings postgres",
     ].join(NL);
-    const { mainLines, guardedAclByRole } = filterRestoreToc(sampleToc, {
-      guardedRoles: ["openlup_channel_purchase_writer", "witness_table_owner"],
-    });
-    expect(mainLines).toEqual([
+    expect(filterRestoreToc(sampleToc)).toEqual([
       "10; 2615 23656 SCHEMA - supabase_migrations postgres",
       "8964; 0 0 ACL - SCHEMA auth supabase_auth_admin",
-    ]);
-    expect(guardedAclByRole.get("openlup_channel_purchase_writer")).toEqual([
       "9100; 0 0 ACL - FUNCTION channel_ingest_capture_read(uuid, text, uuid) openlup_channel_purchase_writer",
+      "9200; 0 16500 TABLE DATA public settings postgres",
     ]);
-    expect(guardedAclByRole.get("witness_table_owner")).toEqual([
-      "9200; 0 16500 TABLE DATA public witness_owned_table witness_table_owner",
-      "9201; 2606 16505 CONSTRAINT public witness_owned_table witness_owned_table_pkey witness_table_owner",
-      "9202; 0 0 ACL - TABLE public witness_owned_table witness_table_owner",
-    ]);
+
+    // G2: preflight role row parsing and missing-role detection.
+    const parsedRoles = parseReferencedRoleRows([
+      "openlup_channel_purchase_writer|f|f|f|f|f|f|f",
+      "witness_unexpected_owner|f|f|f|f|f|f|f",
+      "witness_policy_only|f|f|f|f|f|f|f",
+      "witness_grantee_only|f|f|f|f|f|f|f",
+    ].join(NL));
+    expect(
+      findMissingRestoreRoles(parsedRoles, ["postgres", "openlup_channel_purchase_writer"]).map((role) => role.rolname),
+    ).toEqual(["witness_unexpected_owner", "witness_policy_only", "witness_grantee_only"]);
+
+    // G3/G7: Option A grant SQL uses SET TRUE, INHERIT TRUE; revoke SQL preserves source-ACL schema CREATE.
+    expect(buildTempRestoreGrantSql(["openlup_channel_purchase_writer"])).toBe(
+      [
+        "GRANT openlup_channel_purchase_writer TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres;",
+        "GRANT CREATE ON SCHEMA public TO openlup_channel_purchase_writer;",
+      ].join(NL),
+    );
+    expect(buildTempRestoreRevokeSql(["openlup_channel_purchase_writer"], new Set())).toBe(
+      [
+        "REVOKE CREATE ON SCHEMA public FROM openlup_channel_purchase_writer;",
+        "REVOKE openlup_channel_purchase_writer FROM postgres GRANTED BY postgres;",
+      ].join(NL),
+    );
+    expect(
+      buildTempRestoreRevokeSql(["openlup_channel_purchase_writer"], new Set(["public.openlup_channel_purchase_writer"])),
+    ).toBe("REVOKE openlup_channel_purchase_writer FROM postgres GRANTED BY postgres;");
   });
 });
