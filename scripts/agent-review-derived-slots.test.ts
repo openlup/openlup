@@ -221,7 +221,7 @@ describe('integration proof on a compact Git history', () => {
 it('refuses inverted or duplicate migration slots before starting merge or Docker', async () => {
   const mainPaths = [
     'db/platform/migrations/20990101020000_main.sql',
-    'supabase/migrations/20990101020000_main.sql',
+    'supabase/migrations/20990101005959_main.sql',
   ];
   expect(() => assertAppendOnlyLandingSlots(['db/platform/migrations/20990101030000_pr.sql'], mainPaths)).not.toThrow();
   expect(() => assertAppendOnlyLandingSlots(['db/platform/migrations/20990101010000_pr.sql'], mainPaths))
@@ -232,8 +232,14 @@ it('refuses inverted or duplicate migration slots before starting merge or Docke
     'db/platform/migrations/20990101030000_first.sql',
     'db/platform/migrations/20990101030000_second.sql',
   ], mainPaths)).toThrow('migration slots: ambiguous draft version');
-  expect(() => assertAppendOnlyLandingSlots(['supabase/migrations/20990101010000_pr.sql'], mainPaths))
-    .toThrow('landing: migration slot is not strictly later than origin/main');
+  for (const version of ['20990101010000', '20990101020000']) {
+    const path = `supabase/migrations/${version}_pr.sql`;
+    expect(() => assertAppendOnlyLandingSlots([path], mainPaths))
+      .toThrow(`landing: migration slot is not strictly later than origin/main: ${path}; maxMainSlot 20990101020000; nextFreeSlot 20990101020001`);
+    const { changes } = landingSlotPlan([path], mainPaths);
+    expect(changes).toEqual([{ path, target: 'supabase/migrations/20990101020001_pr.sql' }]);
+    expect(() => assertAppendOnlyLandingSlots([changes[0].target], mainPaths)).not.toThrow();
+  }
 
   try {
     f.git('checkout', '-q', '--detach', f.base);

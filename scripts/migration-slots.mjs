@@ -13,6 +13,14 @@ export function migrationIdentity(path) {
   return { rail: root === MIGRATION_RAILS[0] ? 'portable' : 'managed', root, qualifier, version, name };
 }
 
+export function migrationSlotFloor(paths, bounds = []) {
+  return [BASELINE, ...Array.from(paths, path => migrationIdentity(path)?.version ?? BASELINE), ...bounds].sort().at(-1);
+}
+
+export function isMigrationSlotAfter(version, floor) {
+  return version > floor;
+}
+
 function formatUtcSecond(second) {
   return new Date(second * 1000).toISOString().slice(0, 19).replace(/[-:T]/gu, '');
 }
@@ -41,7 +49,7 @@ export function nextFreeMigrationSlot(bound) {
 
 export function planMigrationSlots(paths, mainPaths, { bounds = [], unavailable = () => false } = {}) {
   const mainSlots = mainPaths.flatMap(path => migrationIdentity(path)?.version ?? []);
-  const floor = [BASELINE, ...mainSlots, ...bounds].sort().at(-1);
+  const floor = migrationSlotFloor(mainPaths, bounds);
   const used = new Set(mainSlots);
   const occupiedPaths = new Set(mainPaths.map(path => path.toLowerCase()));
   const additions = paths.flatMap(path => {
@@ -62,7 +70,7 @@ export function planMigrationSlots(paths, mainPaths, { bounds = [], unavailable 
   let bound = floor;
   const moves = additions.map(({ path, version, root, name }) => {
     const pathForSlot = slot => `${root}${slot}_${name}`;
-    const keep = isUtcMigrationSlot(version) && version > bound && !occupiedPaths.has(path.toLowerCase()) && !unavailable(path, path);
+    const keep = isUtcMigrationSlot(version) && isMigrationSlotAfter(version, bound) && !occupiedPaths.has(path.toLowerCase()) && !unavailable(path, path);
     const targetVersion = keep ? version : freeAbove(bound, pathForSlot);
     bound = targetVersion;
     used.add(targetVersion);

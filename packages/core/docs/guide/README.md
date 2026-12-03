@@ -60,6 +60,7 @@ Pin exact versions and upgrade all `@openlup/*` packages together.
 - [Customer diagnostic history and retention](how-to/operate/diagnostics-and-retention.md)
 - [Production checklist](how-to/operate/production-checklist.md)
 - [Harden a deployment](how-to/operate/security-hardening.md)
+- [Run managed SQL on plain PostgreSQL](how-to/operate/run-managed-sql-on-plain-postgresql.md)
 - [Run OpenLup on your own host](how-to/operate/self-host.md)
 - [Shut down a host cleanly](how-to/operate/shutdown.md)
 - [Verify the published packages](how-to/operate/verify-published-packages.md)

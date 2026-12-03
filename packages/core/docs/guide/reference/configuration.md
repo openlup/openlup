@@ -11,6 +11,7 @@ Find configuration keys read by package source: names from the configuration inv
 | `BLOB_S3_ACCESS_KEY_ID` | platform | server-runtime | none | no |
 | `BLOB_S3_BASE_URL` | platform | server-runtime | none | no |
 | `BLOB_S3_BUCKET` | platform | server-runtime | none | no |
+| `BLOB_S3_CHECKSUMS` | platform | server-runtime | none | no |
 | `BLOB_S3_ENDPOINT` | platform | server-runtime | none | no |
 | `BLOB_S3_FORCE_PATH_STYLE` | platform | server-runtime | none | no |
 | `BLOB_S3_REGION` | platform | server-runtime | none | no |

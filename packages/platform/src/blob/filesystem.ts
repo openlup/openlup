@@ -48,6 +48,29 @@ export function createFilesystemBlobStorage(options: FilesystemBlobOptions): Blo
       }
     },
 
+    async read(key) {
+      const target = pathFor(key);
+      let realRoot: string;
+      let realTarget: string;
+      try {
+        [realRoot, realTarget] = await Promise.all([fs.realpath(root), fs.realpath(target)]);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      }
+      const rootPrefix = realRoot.endsWith(sep) ? realRoot : realRoot + sep;
+      if (realTarget !== realRoot && !realTarget.startsWith(rootPrefix)) {
+        throw new Error(`filesystem_blob_key_escapes_root:${key}`);
+      }
+      try {
+        const bytes = await fs.readFile(realTarget);
+        return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      }
+    },
+
     async delete(keyOrUrl) {
       const key = stripBaseUrl(keyOrUrl, baseUrl);
       await fs.rm(pathFor(key), { force: true });

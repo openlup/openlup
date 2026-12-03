@@ -75,10 +75,31 @@ export interface S3ObjectClient {
             Key?: string;
         }>;
     }>;
+    getObject?(input: {
+        Bucket: string;
+        Key: string;
+    }): Promise<{
+        Body?: Uint8Array | {
+            transformToByteArray(): Promise<Uint8Array>;
+        } | AsyncIterable<Uint8Array | string>;
+    }>;
+    presignGetObject?(input: {
+        Bucket: string;
+        Key: string;
+    }, options: {
+        expiresInSeconds: number;
+    }): Promise<string>;
+    presignPutObject?(input: {
+        Bucket: string;
+        Key: string;
+        ContentType: string;
+    }, options: {
+        expiresInSeconds: number;
+    }): Promise<string>;
 }
 export interface S3BlobOptions {
     bucket: string;
-    /** Public base URL for objects, e.g. https://cdn.example.com or https://s3.region.amazonaws.com/bucket. */
+    /** Base URL for objects, e.g. https://cdn.example.com or a path-style endpoint URL (not a public read grant). */
     baseUrl: string;
     defaultContentType?: string;
 }
@@ -89,6 +110,11 @@ export declare function createS3BlobStorage(client: S3ObjectClient, options: S3B
 ```ts
 import type { S3ObjectClient } from "./s3.js";
 type Env = Record<string, string | undefined>;
+type S3SendResult = Awaited<ReturnType<S3ObjectClient["listObjectsV2"]>> & {
+    Body?: Uint8Array | {
+        transformToByteArray(): Promise<Uint8Array>;
+    } | AsyncIterable<Uint8Array | string>;
+};
 export interface S3Sdk {
     S3Client: new (config: {
         region: string;
@@ -98,19 +124,32 @@ export interface S3Sdk {
             accessKeyId: string;
             secretAccessKey: string;
         };
+        requestChecksumCalculation?: "WHEN_REQUIRED";
+        responseChecksumValidation?: "WHEN_REQUIRED";
     }) => {
-        send(command: unknown): ReturnType<S3ObjectClient["listObjectsV2"]>;
+        send(command: unknown): Promise<S3SendResult>;
     };
     PutObjectCommand: new (input: Parameters<S3ObjectClient["putObject"]>[0]) => unknown;
     HeadObjectCommand: new (input: Parameters<S3ObjectClient["headObject"]>[0]) => unknown;
     DeleteObjectCommand: new (input: Parameters<S3ObjectClient["deleteObject"]>[0]) => unknown;
     ListObjectsV2Command: new (input: Parameters<S3ObjectClient["listObjectsV2"]>[0]) => unknown;
+    GetObjectCommand?: new (input: {
+        Bucket: string;
+        Key: string;
+    }) => unknown;
+}
+export interface S3PresignerSdk {
+    getSignedUrl(client: InstanceType<S3Sdk["S3Client"]>, command: unknown, options?: {
+        expiresIn?: number;
+        signableHeaders?: Set<string>;
+        signingDate?: Date;
+    }): Promise<string>;
 }
 /**
- * Build an `S3ObjectClient` whose SDK client is created lazily from the given environment.
- * `loadSdk` replaces the SDK loader (tests).
+ * Build an `S3ObjectClient` whose SDK client (and optional presigner) are created lazily from the
+ * given environment. `loadSdk` and `loadPresigner` replace the peer loaders (tests).
  */
-export declare function createS3ClientFromEnv(env: Env, loadSdk?: () => S3Sdk): S3ObjectClient;
+export declare function createS3ClientFromEnv(env: Env, loadSdk?: () => S3Sdk, loadPresigner?: () => S3PresignerSdk): S3ObjectClient;
 export {};
 ```
 ## dist/blob/supabase.d.ts
@@ -147,12 +186,41 @@ export interface SupabaseStorageBucket {
             publicUrl: string;
         };
     };
+    download?(path: string): PromiseLike<{
+        data: Uint8Array | {
+            arrayBuffer(): Promise<ArrayBuffer>;
+        } | null;
+        error: {
+            message?: string;
+            statusCode?: string | number;
+            status?: number;
+            code?: string;
+            error?: string;
+            name?: string;
+        } | null;
+    }>;
+    createSignedUrl?(path: string, expiresIn: number): PromiseLike<{
+        data: {
+            signedUrl: string;
+        } | null;
+        error: {
+            message?: string;
+        } | null;
+    }>;
 }
 export interface SupabaseStorageClient {
     storage: {
         from(bucket: string): SupabaseStorageBucket;
     };
 }
+/**
+ * Create a `BlobStoragePort` backed by a Supabase Storage bucket.
+ *
+ * Keeps `client.storage.from(bucket)` lazy and always exposes `read` and `signedReadUrl` on a
+ * plain object. Presence-based discovery of those members is not a contract on this adapter: an
+ * injected bucket lacking `download` or `createSignedUrl` rejects at call time with the
+ * corresponding `*_unavailable` error.
+ */
 export declare function createSupabaseBlobStorage(client: SupabaseStorageClient, bucket: string, options?: {
     defaultContentType?: string;
 }): BlobStoragePort;

@@ -65,6 +65,7 @@
     "@openlup/core": "1.5.1",
     "pg": "^8.22.0",
     "@aws-sdk/client-s3": "^3.1144.0",
+    "@aws-sdk/s3-request-presigner": "^3.1144.0",
     "@types/pg": "^8.20.0"
   },
   "peerDependenciesMeta": {
@@ -72,6 +73,9 @@
       "optional": true
     },
     "@aws-sdk/client-s3": {
+      "optional": true
+    },
+    "@aws-sdk/s3-request-presigner": {
       "optional": true
     },
     "@types/pg": {

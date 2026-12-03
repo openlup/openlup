@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
+import { deriveOrderMoney } from "@openlup/platform/commerce";
 import { sumCanonicalInvoicePositions } from "./invoicePositionSnapshot.js";
 
 const moneyGoldenFixture: { rows: { id: string; operation: string; input: unknown; expected: unknown }[] } =
@@ -80,7 +81,7 @@ describe("canonical invoice position snapshot", () => {
     });
   });
 
-  it("accepts mixed item VAT rates only when there is no effective delivery", () => {
+  it("accepts mixed item VAT rates with no effective delivery on either source", () => {
     const rows = [
       canonicalItem({
         orderItemId: "item-1", allocationOrdinal: 1, totalGrossMinor: 1080,
@@ -94,7 +95,35 @@ describe("canonical invoice position snapshot", () => {
       }),
     ];
 
-    expect(sumCanonicalInvoicePositions(rows)).toMatchObject({ valid: true, grossCents: 2310, netCents: 2000 });
+    for (const source of ["storefront", "marketplace"]) {
+      expect(sumCanonicalInvoicePositions(rows, source)).toMatchObject({ valid: true, grossCents: 2310, netCents: 2000 });
+    }
+  });
+
+  it("requires the complete, ordered storefront split and puts the discount on its first position", () => {
+    const items = [mixedItem(1, 3000, 2778, 800), mixedItem(2, 3000, 2439, 2300)];
+    const low = mixedDelivery(745, 690, 800, 10);
+    const high = mixedDelivery(745, 606, 2300);
+    expect(sumCanonicalInvoicePositions([...items, low, high], "storefront")).toMatchObject({
+      valid: true, deliveryGrossCents: 1490, deliveryNetCents: 1296,
+      shippingGrossCents: 1500, shippingDiscountCents: 10,
+    });
+    for (const deliveries of [
+      [mixedDelivery(744, 689, 800, 10), mixedDelivery(746, 607, 2300)],
+      [high, low],
+      [mixedDelivery(745, 690, 800), mixedDelivery(745, 606, 2300, 10)],
+    ]) {
+      expect(sumCanonicalInvoicePositions([...items, ...deliveries], "storefront")).toMatchObject({ valid: false });
+    }
+    expect(sumCanonicalInvoicePositions([...items, mixedDelivery(1, 1, 800, 10)], "storefront")).toMatchObject({ valid: true });
+    expect(sumCanonicalInvoicePositions([...items, mixedDelivery(1, 1, 2300, 10)], "storefront")).toMatchObject({ valid: false });
+    expect(sumCanonicalInvoicePositions([...items, mixedDelivery(1490, 1380, 800, 10)], "marketplace")).toMatchObject({ valid: false });
+  });
+
+  it("attaches the shipping discount to the first nonzero share", () => {
+    const items = [mixedItem(1, 1, 1, 800), mixedItem(2, 3000, 2439, 2300)];
+    expect(sumCanonicalInvoicePositions([...items, mixedDelivery(1, 1, 2300, 10)], "storefront"))
+      .toMatchObject({ valid: true, deliveryGrossCents: 1, shippingDiscountCents: 10 });
   });
 
   it.each([
@@ -164,7 +193,67 @@ describe("canonical invoice position snapshot", () => {
   });
 });
 
+// Mirrors the pgTAP vectors for commerce_split_vat_delivery. The expected
+// delivery net is pinned independently of the TypeScript implementation.
+it.each<[number[], number[], number, number | null, number[]?]>([
+  [[3000, 0], [3000, 0], 0, 0],
+  [[3000, 0], [3000, 0], 1, 1],
+  [[3000, 0], [3000, 0], 1490, 1380],
+  [[3000, 1], [3000, 1], 0, 0],
+  [[3000, 1], [3000, 1], 1, 1],
+  [[3000, 1], [3000, 1], 1490, 1380],
+  [[3000, 2999], [3000, 2999], 0, 0],
+  [[3000, 2999], [3000, 2999], 1, 1],
+  [[3000, 2999], [3000, 2999], 1490, 1296],
+  [[3000, 3000], [3000, 3000], 1, 1],
+  [[0, 0], [3000, 2999], 1490, 1296],
+  [[0, 0], [0, 0], 1490, null],
+  [[0, 0], [0, 0], 1490, 1211, [2300, 2300]],
+])("reconciles platform shipping with effective %j, catalog %j and charged %i", (effective, catalog, charged, deliveryNet, rates = [800, 2300]) => {
+  const items = rates.map((rate, index) => ({
+    quantity: 1,
+    unit_price_cents: catalog[index],
+    total_cents: catalog[index],
+    discount_allocated_cents: catalog[index] - effective[index],
+    effective_total_cents: effective[index],
+    effective_net_cents: Math.round(effective[index] * 10_000 / (10_000 + rate)),
+    vat_rate_bps: rate,
+  }));
+  const total = effective[0] + effective[1] + charged;
+  const tax = total - items[0].effective_net_cents - items[1].effective_net_cents - (deliveryNet ?? 0);
+  const order = {
+    currency: "XTS",
+    subtotal_cents: catalog[0] + catalog[1],
+    discount_cents: catalog[0] + catalog[1] - effective[0] - effective[1],
+    shipping_cents: charged,
+    shipping_discount_cents: 0,
+    tax_cents: tax,
+    total_cents: total,
+  };
+  expect(deriveOrderMoney(order, items, () => {}).issueCodes).toEqual(deliveryNet === null ? ["mixed_vat_rates"] : []);
+  if (deliveryNet !== null) {
+    expect(deriveOrderMoney({ ...order, tax_cents: tax + 1 }, items, () => {}).issueCodes).toEqual(["tax_total_mismatch"]);
+  }
+});
+
 type CanonicalRow = Record<string, unknown>;
+
+function mixedItem(ordinal: number, gross: number, net: number, rate: number): CanonicalRow {
+  return canonicalItem({
+    orderItemId: `item-${ordinal}`, allocationOrdinal: ordinal, catalogTotalGrossMinor: gross,
+    unitGrossMinor: gross, totalGrossMinor: gross, unitNetMinor: net, totalNetMinor: net,
+    vatRateBps: rate, vatRate: String(rate / 100),
+  });
+}
+
+function mixedDelivery(gross: number, net: number, rate: number, discount = 0): CanonicalRow {
+  return {
+    ...canonicalDelivery(),
+    unitGrossMinor: gross, totalGrossMinor: gross, unitNetMinor: net, totalNetMinor: net,
+    vatRateBps: rate, vatRate: String(rate / 100),
+    shippingGrossMinor: gross + discount, shippingDiscountMinor: discount,
+  };
+}
 
 function canonicalPositions(): CanonicalRow[] {
   return [

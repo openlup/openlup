@@ -175,6 +175,63 @@ if (step === "bucket") {
     }
     await selected.send(new sdk.DeleteBucketCommand({ Bucket: versionsBucket }));
   } finally { selected.destroy(); }
+} else if (step === "private-ops") {
+  const privateEnv = {
+    PLATFORM_BUNDLE: "node-postgres", PLATFORM_BLOB: "s3", BLOB_S3_BUCKET: bucket,
+    BLOB_S3_ENDPOINT: endpoint, BLOB_S3_FORCE_PATH_STYLE: "true", BLOB_S3_CHECKSUMS: "when_required",
+    BLOB_S3_ACCESS_KEY_ID: access, BLOB_S3_SECRET_ACCESS_KEY: secret,
+  };
+  const privateBlob = createBundleComposer()(privateEnv).ports.blob;
+  const key = "private/signed.pdf";
+  const payload = Buffer.from("%PDF-1.4\nprivate-ops-conformance\n");
+  const tamperSignature = (rawUrl) => {
+    const u = new URL(rawUrl);
+    const sig = u.searchParams.get("X-Amz-Signature") ?? "";
+    const flipped = (sig.startsWith("0") ? "1" : "0") + sig.slice(1);
+    u.searchParams.set("X-Amz-Signature", flipped);
+    return u.toString();
+  };
+  try {
+    out.readiness = getBundleDescriptor("node-postgres").readReadiness({ ...privateEnv, APP_BASE_URL: "https://example.test", CRON_SECRET: "cron-secret", DATABASE_URL: "postgres://localhost/lock" });
+    out.urlFor = privateBlob.urlFor(key);
+    out.absentRead = await privateBlob.read("private/does-not-exist.pdf");
+
+    const uploadGrant = await privateBlob.signedUploadUrl(key, { expiresInSeconds: 60, contentType: "application/pdf" });
+    const shortPutGrant = await privateBlob.signedUploadUrl("private/expired-put.pdf", { expiresInSeconds: 1, contentType: "application/pdf" });
+    const shortGetUrl = await privateBlob.signedReadUrl(key, { expiresInSeconds: 1 });
+
+    const authorizedPut = await fetch(uploadGrant.url, { method: uploadGrant.method, headers: uploadGrant.headers, body: payload });
+    out.authorizedPutStatus = authorizedPut.status;
+
+    const readBytes = await privateBlob.read(key);
+    out.readMatches = readBytes !== null && Buffer.from(readBytes).equals(payload);
+
+    const anonymousDirect = await fetch(out.urlFor);
+    out.anonymousDirectStatus = anonymousDirect.status;
+
+    const wrongContentTypePut = await fetch(uploadGrant.url, { method: "PUT", headers: { "Content-Type": "text/plain" }, body: payload });
+    out.wrongContentTypePutStatus = wrongContentTypePut.status;
+
+    const tamperedPut = await fetch(tamperSignature(uploadGrant.url), { method: "PUT", headers: uploadGrant.headers, body: payload });
+    out.tamperedPutStatus = tamperedPut.status;
+
+    const readUrl = await privateBlob.signedReadUrl(key, { expiresInSeconds: 60 });
+    const authorizedGet = await fetch(readUrl);
+    out.authorizedGetStatus = authorizedGet.status;
+    out.authorizedGetMatches = Buffer.from(await authorizedGet.arrayBuffer()).equals(payload);
+
+    const tamperedGet = await fetch(tamperSignature(readUrl));
+    out.tamperedGetStatus = tamperedGet.status;
+
+    await new Promise((r) => setTimeout(r, 2_200));
+    const expiredPut = await fetch(shortPutGrant.url, { method: "PUT", headers: shortPutGrant.headers, body: payload });
+    out.expiredPutStatus = expiredPut.status;
+    const expiredGet = await fetch(shortGetUrl);
+    out.expiredGetStatus = expiredGet.status;
+  } finally {
+    await privateBlob.delete(key).catch(() => {});
+    await privateBlob.delete("private/expired-put.pdf").catch(() => {});
+  }
 }
 process.stdout.write(JSON.stringify(out));
 `;

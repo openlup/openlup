@@ -1004,6 +1004,7 @@ describe('PostgreSQL AST closure soundness', () => {
 describe('workflow scope gate (--workflow-outputs)', () => {
   const allFalse = {
     run_pgtap: false,
+    run_managed_services: false,
     run_reference_build: false,
     run_package_gates: false,
     run_install_browser: false,
@@ -1025,13 +1026,23 @@ describe('workflow scope gate (--workflow-outputs)', () => {
   });
 
   it('triggers exact workflow lanes per dependency axis', () => {
+    expect(workflowScopeFromPaths(['supabase/migrations/20990101000000_example.sql'])).toEqual({
+      ...allFalse,
+      run_pgtap: true,
+      run_managed_services: true,
+    });
     for (const path of [
-      'supabase/migrations/20990101000000_example.sql',
       'supabase/tests/example.sql',
       'tests/postgres/managed-compat/supabase.sql',
     ]) {
       expect(workflowScopeFromPaths([path]), path).toEqual({ ...allFalse, run_pgtap: true });
     }
+    expect(workflowScopeFromPaths(['packages/core/docs/guide/how-to/operate/run-managed-sql-on-plain-postgresql.md'])).toEqual({
+      ...allFalse,
+      run_managed_services: true,
+      run_package_gates: true,
+      run_install_pack: true,
+    });
     expect(workflowScopeFromPaths(['config/ci-postgres-packages.json'])).toEqual({
       ...allFalse,
       run_pgtap: true,
@@ -1071,6 +1082,7 @@ describe('workflow scope gate (--workflow-outputs)', () => {
 
     expect(workflowScopeFromPaths(['packages/core/src/index.ts'])).toEqual({
       run_pgtap: false,
+      run_managed_services: false,
       run_reference_build: true,
       run_package_gates: true,
       run_install_browser: true,
@@ -1078,6 +1090,7 @@ describe('workflow scope gate (--workflow-outputs)', () => {
     });
     expect(workflowScopeFromPaths(['packages/core/docs/guide/concepts/personal-data.md'])).toEqual({
       run_pgtap: false,
+      run_managed_services: false,
       run_reference_build: false,
       run_package_gates: true,
       run_install_browser: false,
@@ -1085,6 +1098,7 @@ describe('workflow scope gate (--workflow-outputs)', () => {
     });
     expect(workflowScopeFromPaths(['packages/core/docs/guide/how-to/build/customize-the-starter.md'])).toEqual({
       run_pgtap: false,
+      run_managed_services: false,
       run_reference_build: false,
       run_package_gates: true,
       run_install_browser: true,
@@ -1092,6 +1106,7 @@ describe('workflow scope gate (--workflow-outputs)', () => {
     });
     expect(workflowScopeFromPaths(['packages/core/docs/guide/how-to/extend/catalogue-pack-skeleton/pack.ts'])).toEqual({
       run_pgtap: false,
+      run_managed_services: false,
       run_reference_build: true,
       run_package_gates: true,
       run_install_browser: true,
@@ -1100,6 +1115,7 @@ describe('workflow scope gate (--workflow-outputs)', () => {
     for (const path of ['examples/neutral-store/host/server.ts', 'tests/helpers/postgresContainer.ts']) {
       expect(workflowScopeFromPaths([path]), path).toEqual({
         run_pgtap: false,
+        run_managed_services: false,
         run_reference_build: false,
         run_package_gates: true,
         run_install_browser: true,
@@ -1131,6 +1147,7 @@ describe('workflow scope gate (--workflow-outputs)', () => {
       'src/.env',
       'tests/setup/vitest.setup.ts',
       'scripts/public-ci-pgtap.mjs',
+      'scripts/public-ci-managed-services.mjs',
       'scripts/starter-browser-ci.mjs',
       'scripts/packages/required-package-gates.ts',
       'scripts/ci-test-scope.mjs',
@@ -1216,6 +1233,7 @@ describe('workflow scope gate (--workflow-outputs)', () => {
     expect(readFileSync(outputPath, 'utf8')).toBe([
       'existing=1',
       'run_pgtap=false',
+      'run_managed_services=false',
       'run_reference_build=false',
       'run_package_gates=false',
       'run_install_browser=false',
@@ -1237,6 +1255,7 @@ describe('workflow scope gate (--workflow-outputs)', () => {
     });
     expect(readFileSync(renameOutputPath, 'utf8')).toBe([
       'run_pgtap=false',
+      'run_managed_services=false',
       'run_reference_build=false',
       'run_package_gates=true',
       'run_install_browser=false',
@@ -1248,6 +1267,7 @@ describe('workflow scope gate (--workflow-outputs)', () => {
     writeWorkflowScope({ output: fallbackOutput, eventName: 'pull_request', eventPath: join(cwd, 'missing.json'), cwd });
     expect(readFileSync(fallbackOutput, 'utf8')).toBe([
       'run_pgtap=true',
+      'run_managed_services=true',
       'run_reference_build=true',
       'run_package_gates=true',
       'run_install_browser=true',
