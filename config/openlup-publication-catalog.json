@@ -19306,14 +19306,6 @@
       "class": "public-output"
     },
     {
-      "path": "server/domains/commerce/adminCheckoutPaymentLinkHandler.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/commerce/adminCheckoutPaymentLinkHandler.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/domains/commerce/adminPromotionCodesHandler.test.ts",
       "class": "public-output"
     },
