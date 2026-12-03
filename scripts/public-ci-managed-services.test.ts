@@ -25,12 +25,18 @@ import {
   assertSuppliedAdminRole,
   buildClosedGlobalsAllowlist,
   buildClosedSchemaAllowlist,
+  buildCreateDatabaseSql,
+  buildEnvelopeRoleGrantsSql,
   buildManagedRoleSet,
+  buildManagedRolesSql,
   buildOpenlupAdminAllowlistStatements,
   buildPostgresUri,
+  buildPreCreateSchemaSql,
   buildPsqlArgs,
+  buildRestoreEnvelopeRevokesSql,
   buildSelectionFlags,
   buildStreamedRestoreArgs,
+  buildTemporarySchemaCreateGrantSql,
   buildTemporarySchemaCreatePlanSql,
   captureDataDigests,
   diffNormalizedStatements,
@@ -48,6 +54,7 @@ import {
   normalizeSchemaDump,
   parseCliArgs,
   parseDatabaseUrl,
+  quoteIdent,
   readGuideSqlBlocks,
   readManagedMigrationChain,
   redactSensitiveText,
@@ -1494,8 +1501,8 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
     expect(() => parseCliArgs(["--guarded-writer-role=custom_writer"])).toThrow("cli_invalid: unknown CLI option");
     expect(() => parseCliArgs(["--unknown"])).toThrow("cli_invalid: unknown CLI option");
     expect(buildManagedRoleSet({ adopterRoles: ["app_owner"] })).toEqual(expect.arrayContaining([DEFAULT_GUARDED_WRITER_ROLE, "app_owner"]));
-    expect(buildSelectionFlags({ schemas: [...BASE_SELECTED_SCHEMAS, "extensions", "adopter app"], includePgTrgm: true })).toEqual([
-      "--schema=public", "--schema=private", "--schema=auth", "--schema=supabase_migrations", "--schema=openlup_admin", "--schema=extensions", '--schema="adopter app"', "--extension=pg_trgm",
+    expect(buildSelectionFlags({ schemas: [...BASE_SELECTED_SCHEMAS, "extensions", "adopter app", "order"], includePgTrgm: true })).toEqual([
+      '--schema="public"', '--schema="private"', '--schema="auth"', '--schema="supabase_migrations"', '--schema="openlup_admin"', '--schema="extensions"', '--schema="adopter app"', '--schema="order"', "--extension=pg_trgm",
     ]);
     expect(EMPTY_DATABASE_CATALOGUES).toHaveLength(32);
     expect(EMPTY_DATABASE_CHECK_SQL).toContain("pg_user_mappings WHERE umid >= 16384");
@@ -1594,11 +1601,68 @@ describe("public-ci-managed-services dump-diff parity engine", () => {
       'GRANT ALL ON TABLE public."report ON DATABASE src_db" TO anon;',
       `COMMENT ON TABLE public."report ON DATABASE src_db" IS 'ALTER DATABASE src_db SET work_mem = ''1MB''; GRANT CONNECT ON DATABASE src_db TO anon;';`,
     ].join(NL), { sourceDb: "src_db", targetDb: "dst_db" });
-    expect(replayed).toBe([`ALTER DATABASE dst_db SET search_path TO '"$user"', 'public';`, "ALTER DATABASE dst_db SET app.banner TO 'line1\r\nline2';", "ALTER ROLE adopter_a IN DATABASE dst_db SET statement_timeout TO '11s';", "REVOKE CONNECT,TEMPORARY ON DATABASE dst_db FROM PUBLIC;", "GRANT CONNECT ON DATABASE dst_db TO adopter_a;"].join(NL));
+    expect(replayed).toBe([`ALTER DATABASE "dst_db" SET search_path TO '"$user"', 'public';`, 'ALTER DATABASE "dst_db" SET app.banner TO \'line1\r\nline2\';', 'ALTER ROLE adopter_a IN DATABASE "dst_db" SET statement_timeout TO \'11s\';', 'REVOKE CONNECT,TEMPORARY ON DATABASE "dst_db" FROM PUBLIC;', 'GRANT CONNECT ON DATABASE "dst_db" TO adopter_a;'].join(NL));
     expect(normalizeSchemaDump(['GRANT SELECT ON TABLE public."report ON DATABASE src_db" TO anon;', crlfSet].join(NL), { databaseName: "src_db" })).toEqual(['GRANT SELECT ON TABLE public."report ON DATABASE src_db" TO anon;', "ALTER DATABASE __DB__ SET app.banner TO 'line1\r\nline2';"]);
     expect(normalizeSchemaDump(crlfSet, { databaseName: "src_db" })).not.toEqual(normalizeSchemaDump(crlfSet.replace("\r\n", NL), { databaseName: "src_db" }));
     expect(normalizeGlobalsDump(crlfRole, ["adopter_a"])).toEqual([crlfRole]);
     expect(normalizeGlobalsDump(crlfRole, ["adopter_a"])).not.toEqual(normalizeGlobalsDump(crlfRole.replace("\r\n", NL), ["adopter_a"]));
+  });
+
+  it("always double-quotes identifiers rendered into SQL (W2, including schema named order) and documents Bash array selection in the guide (W1)", () => {
+    expect(quoteIdent("public")).toBe('"public"');
+    expect(quoteIdent("order")).toBe('"order"');
+    expect(quoteIdent('a"b')).toBe('"a""b"');
+    expect(buildSelectionFlags({ schemas: ["order", 'my"schema'], includePgTrgm: false })).toEqual([
+      '--schema="order"',
+      '--schema="my""schema"',
+    ]);
+    const props = { encoding: "UTF8", datlocprovider: "i", datcollate: "en_US.utf8", datctype: "en_US.utf8", datlocale: "en-US", daticurules: "", datcollversion: "153.120" };
+    expect(buildCreateDatabaseSql("order", props, "postgres")).toBe(
+      `CREATE DATABASE "order" WITH OWNER "postgres" TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER 'icu' ICU_LOCALE 'en-US' LC_COLLATE 'en_US.utf8' LC_CTYPE 'en_US.utf8';`,
+    );
+    expect(extractDbSettingsAndAclsFromDump("ALTER DATABASE src_db SET work_mem TO '4MB';\nGRANT CONNECT ON DATABASE src_db TO anon;", { sourceDb: "src_db", targetDb: "order" })).toBe(
+      `ALTER DATABASE "order" SET work_mem TO '4MB';\nGRANT CONNECT ON DATABASE "order" TO anon;`,
+    );
+    expect(buildManagedRolesSql(['CREATE ROLE "order";', 'ALTER ROLE "order" WITH NOLOGIN BYPASSRLS;', 'ALTER ROLE "order" SET statement_timeout TO \'5s\';'], ["order"])).toBe([
+      `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'order') THEN CREATE ROLE "order"; END IF; END $$;`,
+      'ALTER ROLE "order" WITH NOLOGIN;',
+      'ALTER ROLE "order" SET statement_timeout TO \'5s\';',
+    ].join(NL));
+    expect(buildEnvelopeRoleGrantsSql(["order", 'role"x'])).toBe([
+      'GRANT "order" TO "postgres" WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY "postgres";',
+      'GRANT "role""x" TO "postgres" WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY "postgres";',
+    ].join(NL));
+    expect(buildPreCreateSchemaSql("order", "postgres")).toBe('CREATE SCHEMA "order" AUTHORIZATION "postgres";');
+    expect(buildPreCreateSchemaSql('bad"schema', "order")).toBe('CREATE SCHEMA "bad""schema" AUTHORIZATION "order";');
+    expect(buildTemporarySchemaCreateGrantSql({ schema: "order", schemaOwner: "postgres", role: "adopter_owner" })).toBe(
+      'GRANT CREATE ON SCHEMA "order" TO "adopter_owner";',
+    );
+    expect(buildTemporarySchemaCreateGrantSql({ schema: "order", schemaOwner: "adopter_owner", role: "adopter_pub_nocreate" })).toBe(
+      'SET ROLE "adopter_owner"; GRANT CREATE ON SCHEMA "order" TO "adopter_pub_nocreate"; RESET ROLE;',
+    );
+    expect(buildRestoreEnvelopeRevokesSql({
+      tempCreates: [
+        { schema: "order", schemaOwner: "postgres", role: "adopter_owner", keepAfterRestore: false },
+        { schema: "order", schemaOwner: "adopter_owner", role: "adopter_pub_nocreate", keepAfterRestore: false },
+      ],
+      envelopeRoles: ["adopter_owner", "order"],
+      restoreSucceeded: true,
+    })).toBe([
+      'REVOKE CREATE ON SCHEMA "order" FROM "adopter_owner";',
+      'SET ROLE "adopter_owner"; REVOKE CREATE ON SCHEMA "order" FROM "adopter_pub_nocreate"; RESET ROLE;',
+      'REVOKE "adopter_owner" FROM "postgres" GRANTED BY "postgres";',
+      'REVOKE "order" FROM "postgres" GRANTED BY "postgres";',
+    ].join(NL));
+    expect(runnerSource).not.toMatch(/\bpgIdent\b/u);
+
+    const restoreGuideSection = guideMarkdown.slice(guideMarkdown.indexOf("## Restore a managed dump"), guideMarkdown.indexOf("## Parity checklist"));
+    expect(restoreGuideSection).toContain("The shell commands in this section are **Bash** commands.");
+    expect(restoreGuideSection).toContain("SELECTION=(--schema=public");
+    expect(restoreGuideSection).toContain('pg_dump --format=custom --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.dump');
+    expect(restoreGuideSection).toContain('pg_dump --schema-only --create --format=plain --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.schema.sql');
+    expect(restoreGuideSection).toContain('pg_dump --schema-only --create --format=plain --no-publications --no-subscriptions "${SELECTION[@]}" "$TARGET_ADMIN_URL"');
+    expect(restoreGuideSection).not.toContain("SELECTION_FLAGS");
+    expect(restoreGuideSection).not.toMatch(/(?<!")\$SELECTION\b/u);
   });
 
   it("handles JSON inventory (T2), archive-wide owner/ACL refusal (T4), streamed restore (T8), hash-only MV diffs (T9), U2/U4/U5, and guide contracts (T5/T6/T10)", () => {
