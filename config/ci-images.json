@@ -62,6 +62,13 @@
       "tag": "v2.199.0",
       "digest": "sha256:85c8323c05854ba911a8b2968c513e7e1b4cf7ebf75a30124ae923e7127cf01f",
       "sources": ["docker.io/supabase/gotrue"]
+    },
+    {
+      "name": "blob-s3-versity",
+      "repository": "versity/versitygw",
+      "tag": "v1.0.10",
+      "digest": "sha256:9078144b88346d96467afd05f8573d05ae661bd41e11e079c3472b9678d6ad6d",
+      "sources": ["docker.io/versity/versitygw"]
     }
   ]
 }

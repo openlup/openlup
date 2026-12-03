@@ -146,6 +146,21 @@ export interface BlobStoragePort {
         keys: string[];
     }>;
     urlFor(key: string): string;
+    /** Read raw object bytes for a key, or null when absent. */
+    read?(key: string): Promise<Uint8Array | null>;
+    /** Mint a time-limited signed read URL. Refuses expiresInSeconds outside 1..604800 with `blob_signed_url_expiry_invalid`. */
+    signedReadUrl?(key: string, options: {
+        expiresInSeconds: number;
+    }): Promise<string>;
+    /** Mint a time-limited signed PUT upload URL and required signed headers. Refuses expiresInSeconds outside 1..604800 with `blob_signed_url_expiry_invalid`. */
+    signedUploadUrl?(key: string, options: {
+        expiresInSeconds: number;
+        contentType: string;
+    }): Promise<{
+        url: string;
+        method: "PUT";
+        headers: Record<string, string>;
+    }>;
 }
 /** Persistence gateway: run reads/writes as a given actor. */
 /** @beta */

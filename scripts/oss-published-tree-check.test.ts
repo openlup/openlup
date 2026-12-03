@@ -93,7 +93,7 @@ it("syncs only safe tracked public outputs and removes deleted rows", () => {
 const WORKFLOW = ".github/workflows/published-tree-ci.yml";
 const workflow = readFileSync(join(ROOT, WORKFLOW), "utf8");
 const sourcePreviewWorkflow = readFileSync(join(ROOT, ".github/workflows/publish-source-preview.yml"), "utf8");
-const workflowJob = (name: string, source = workflow) => source.split(`\n  ${name}:\n`)[1]?.split(/^ {2}[a-z][a-z-]*:\n/mu)[0] ?? "";
+const workflowJob = (name: string, source = workflow) => source.split(`\n  ${name}:\n`)[1]?.split(/^ {2}[a-z][a-z0-9-]*:\n/mu)[0] ?? "";
 const workflowCommands = (job: string) => [...job.matchAll(/^ {6}(?:- | {2})run: (?!\|)(.+)$/gmu)].map((match) => match[1]);
 // Fixture repositories ignore the runner's global and system Git configuration.
 const gitFixtureEnvironment = { ...process.env, GIT_CONFIG_GLOBAL: "", GIT_CONFIG_SYSTEM: "", GIT_CONFIG_NOSYSTEM: "1" };
@@ -168,7 +168,7 @@ describe("CI image mirror workflow controls", () => {
       }
       permissionIndent = undefined;
       if (indent === 0 || (root === "jobs" && indent <= 4)) {
-        const field = /^( *)([a-z][a-z-]*):(?: (.*))?$/u.exec(line);
+        const field = /^( *)([a-z][a-z0-9-]*):(?: (.*))?$/u.exec(line);
         expect(field, "workflow/job keys must be plain block mappings at canonical indentation").not.toBeNull();
         const [, , key, value = ""] = field!;
         const scope = indent === 0 ? "workflow" : indent === 2 ? "jobs" : `job:${job}`;
@@ -565,9 +565,9 @@ describe("complete public CI", () => {
   });
   it("limits registry authentication to non-reused image-pull jobs with read permissions", () => {
     expect(workflow.split("\njobs:\n")[0]).toContain("permissions:\n  contents: read\n  actions: read\n");
-    expect(workflow.match(/packages: read/gu)).toHaveLength(5);
-    expect(workflow.match(/docker login/gu)).toHaveLength(5);
-    for (const [name, command] of [["test-full-shard", "node scripts/ci-vitest-shard.mjs"], ["pgtap", "node scripts/public-ci-pgtap.mjs"], ["managed-services", "node scripts/public-ci-managed-services.mjs"], ["install-packages", "node --experimental-strip-types scripts/packages/required-package-gates.ts"], ["install-browser", "node --experimental-strip-types scripts/starter-browser-ci.mjs"]]) {
+    expect(workflow.match(/packages: read/gu)).toHaveLength(6);
+    expect(workflow.match(/docker login/gu)).toHaveLength(6);
+    for (const [name, command] of [["test-full-shard", "node scripts/ci-vitest-shard.mjs"], ["pgtap", "node scripts/public-ci-pgtap.mjs"], ["managed-services", "node scripts/public-ci-managed-services.mjs"], ["blob-s3", "npm run test:hosted -- server/adapters/s3/objectStorageConformance.test.ts"], ["install-packages", "node --experimental-strip-types scripts/packages/required-package-gates.ts"], ["install-browser", "node --experimental-strip-types scripts/starter-browser-ci.mjs"]]) {
       const job = workflowJob(name);
       expect(job).toContain("    permissions:\n      contents: read\n      actions: read\n      packages: read\n");
       const login = job.split("      - name: Authenticate GitHub Container Registry pulls\n")[1]?.split(/(?=^ {6}- )/mu)[0];
@@ -952,7 +952,7 @@ describe("the workflow stays in step with what it claims to run", () => {
       if (contractSeen) expect(step).toContain("if: needs.reuse-gate.outputs.reuse != 'true'");
     }
     expect(contractSeen).toBe(true);
-    for (const name of ["install-pack", "test-prep", "test-full-shard", "pgtap"]) {
+    for (const name of ["install-pack", "test-prep", "test-full-shard", "pgtap", "managed-services", "blob-s3"]) {
       const job = workflowJob(name);
       expect(job).not.toContain("scripts/public-ci-reuse.mjs");
       expect(job.split("\n").find(line => line.startsWith("    if:"))).toContain("needs.reuse-gate.outputs.reuse != 'true'");
@@ -980,15 +980,16 @@ describe("the workflow stays in step with what it claims to run", () => {
     expect(selfCheck).toContain("run: npm run oss:published-tree -- --policy");
     expect(selfCheck).toContain("run: npm run oss:published-tree -- --inventory");
   });
-  it("exposes six required contexts, two raw diagnostics and optional native admission with trusted event fences", () => {
-    const jobs = [...(workflow.split("\njobs:\n")[1] ?? "").matchAll(/^ {2}([a-z][a-z-]*):$/gm)].map((match) => match[1]);
-    expect(jobs).toEqual(["dco", "reuse-gate", "scope-gate", "typecheck", "install-pack", "install-packages", "install-browser", "lookup-matrix", "install-proof", "test-prep", "test-full-shard", "test", "self-check", "gitleaks", "pgtap", "managed-services", "native-review"]);
+  it("exposes six required contexts, three raw diagnostics and optional native admission with trusted event fences", () => {
+    const jobs = [...(workflow.split("\njobs:\n")[1] ?? "").matchAll(/^ {2}([a-z][a-z0-9-]*):$/gm)].map((match) => match[1]);
+    expect(jobs).toEqual(["dco", "reuse-gate", "scope-gate", "typecheck", "install-pack", "install-packages", "install-browser", "lookup-matrix", "install-proof", "test-prep", "test-full-shard", "test", "self-check", "gitleaks", "pgtap", "managed-services", "blob-s3", "native-review"]);
     expect(workflow).not.toContain("needs: applies");
     const predicate = "    if: ${{ github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}";
     const reusePredicate = predicate.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && ");
     const packPredicate = predicate.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && ");
     const pgtapPredicate = predicate.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.scope-gate.outputs.run_pgtap != 'false' && ");
     const managedServicesPredicate = predicate.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.scope-gate.outputs.run_managed_services != 'false' && ");
+    const blobS3Predicate = predicate.replace("${{ ", "${{ !cancelled() && (needs.reuse-gate.result == 'success' || needs.reuse-gate.result == 'skipped') && needs.scope-gate.result == 'success' && needs.reuse-gate.outputs.reuse != 'true' && needs.scope-gate.outputs.run_package_gates != 'false' && ");
     const packConsumerPredicate = predicate.replace("${{ ", "${{ !cancelled() && needs.install-pack.result == 'success' && ");
     const browserConsumerPredicate = predicate.replace("${{ ", "${{ !cancelled() && needs.install-pack.result == 'success' && needs.install-pack.outputs.run_browser != 'false' && ");
     expect(workflow.split("\n").filter((line) => line === predicate)).toHaveLength(4);
@@ -998,11 +999,13 @@ describe("the workflow stays in step with what it claims to run", () => {
     expect(workflow.split("\n").filter((line) => line === packPredicate)).toHaveLength(1);
     expect(workflow.split("\n").filter((line) => line === pgtapPredicate)).toHaveLength(1);
     expect(workflow.split("\n").filter((line) => line === managedServicesPredicate)).toHaveLength(1);
+    expect(workflow.split("\n").filter((line) => line === blobS3Predicate)).toHaveLength(1);
     for (const job of ["dco", "scope-gate", "self-check", "gitleaks"]) expect(workflow).toContain(`  ${job}:\n    name: ${job}\n${predicate}\n`);
     expect(workflow).toContain(`  typecheck:\n    name: typecheck\n    needs: [reuse-gate]\n${reusePredicate}\n`);
     expect(workflow).toContain(`  install-pack:\n    name: install-pack\n    needs: [reuse-gate, scope-gate]\n${packPredicate}\n`);
     expect(workflow).toContain(`  pgtap:\n    name: pgtap\n    needs: [reuse-gate, scope-gate]\n${pgtapPredicate}\n`);
     expect(workflow).toContain(`  managed-services:\n    name: managed-services\n    needs: [reuse-gate, scope-gate]\n${managedServicesPredicate}\n`);
+    expect(workflow).toContain(`  blob-s3:\n    name: blob-s3\n    needs: [reuse-gate, scope-gate]\n${blobS3Predicate}\n`);
     expect(workflow).toContain("  reuse-gate:\n    name: reuse-gate\n    if: ${{ github.event.repository.private == false && (github.event_name == 'push' || github.event_name == 'merge_group') }}\n");
     expect(workflow.replace("    name: dco", "    name: dco-renamed")).not.toContain(`  dco:\n    name: dco\n${predicate}\n`);
     expect(workflow.replace(predicate, `${predicate.slice(0, -3)} && false }}`)).not.toContain(`  dco:\n    name: dco\n${predicate}\n`);
@@ -1154,7 +1157,7 @@ describe("the workflow stays in step with what it claims to run", () => {
     expect(uses.length).toBeGreaterThan(0);
     expect(uses.every((sha) => /^[a-f0-9]{40}$/u.test(sha))).toBe(true);
     expect(readFileSync(join(ROOT, ".nvmrc"), "utf8").trim()).toBe("24.21.0");
-    for (const name of ["typecheck", "install-pack", "install-packages", "install-browser", "lookup-matrix", "test-prep", "test-full-shard", "pgtap"]) {
+    for (const name of ["typecheck", "install-pack", "install-packages", "install-browser", "lookup-matrix", "test-prep", "test-full-shard", "pgtap", "managed-services", "blob-s3"]) {
       const job = workflowJob(name);
       expect(job).toContain('test "$(node -p \'process.versions.node.split(".")[0]\')" = "24"');
       expect(job).toContain('test "$(npm --version)" = "11.19.0"');

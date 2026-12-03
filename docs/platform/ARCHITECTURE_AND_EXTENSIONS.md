@@ -72,8 +72,9 @@ Commerce detail composition reuses the shipping runtime.
 
 Reference review runtime retains database resources, auth, private files, lease
 fencing and reconciliation. Raw upload and transactional promotion remain the
-storage seams; the generic blob port lacks private read/inspection/temp/promotion.
-Native `db/platform` has no hosted-feedback binding or added route.
+storage seams; while the generic blob port now provides optional private read
+and signed URLs, it still lacks inspection, temp staging and transactional
+promotion. Native `db/platform` has no hosted-feedback binding or added route.
 
 Reference commerce effect consumers inject the existing fulfillment payload
 parser, transactional scaffold and outcome mapper. The parser also serves frozen

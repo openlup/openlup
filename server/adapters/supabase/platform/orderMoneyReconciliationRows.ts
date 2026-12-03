@@ -34,6 +34,7 @@ export type {
 
 const ORDER_BATCH_SIZE = 100;
 const RECONCILABLE_ORDER_STATUSES = ["paid", "fulfillment_pending", "fulfilled", "refunded"];
+const ORDER_MONEY_SELECT = "id,order_number,mode,source_kind,status,subtotal_cents,discount_cents,shipping_cents,shipping_discount_cents,tax_cents,total_cents,currency,subscription_cycle_id,updated_at";
 
 export async function readOrderMoneyReconciliationRows(
   client: SupabaseObservabilityClient,
@@ -41,7 +42,7 @@ export async function readOrderMoneyReconciliationRows(
   const [statusOrders, providerInvoices] = await Promise.all([
     selectAllRows<PaidOrderMoneyRow>(
       (from, to) => client.from<PaidOrderMoneyRow>("commerce_orders")
-        .select("id,order_number,mode,status,subtotal_cents,discount_cents,shipping_cents,shipping_discount_cents,tax_cents,total_cents,currency,subscription_cycle_id,updated_at")
+        .select(ORDER_MONEY_SELECT)
         .in("status", RECONCILABLE_ORDER_STATUSES)
         .order("id", { ascending: true })
         .range(from, to),
@@ -62,7 +63,7 @@ export async function readOrderMoneyReconciliationRows(
     "commerce_orders",
     "id",
     providerBaseInvoices.map((row) => row.order_id),
-    "id,order_number,mode,status,subtotal_cents,discount_cents,shipping_cents,shipping_discount_cents,tax_cents,total_cents,currency,subscription_cycle_id,updated_at",
+    ORDER_MONEY_SELECT,
     "commerce_invoiced_orders_money_reconciliation",
   );
   const orders = uniqueById([...statusOrders, ...invoicedOrders]);

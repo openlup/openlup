@@ -375,6 +375,6 @@ See [Agent context lookup](https://github.com/openlup/openlup/blob/openlup-core-
 ## Upgrading & Compatibility
 
 - **Release channel & provenance:** Published to npm on the `latest` dist-tag with OIDC provenance from annotated release tags (`openlup-platform-v<version>`).
-- **Optional peers:** Install `pg` (and `@types/pg`) only when using PostgreSQL adapters or migrations, and `@aws-sdk/client-s3` only when using S3-compatible blob storage.
+- **Optional peers:** Install `pg` (and `@types/pg`) only when using PostgreSQL adapters or migrations, `@aws-sdk/client-s3` only when using S3-compatible blob storage, and `@aws-sdk/s3-request-presigner` only when minting presigned S3 read or upload URLs.
 - **SemVer & open unions:** Stable subpaths follow the [stable API contract](https://github.com/openlup/openlup/blob/openlup-core-v1.5.1/packages/core/docs/guide/reference/stability.md#public-api). Unions and literal sets are open — additions are minor, so consumers must keep a default branch for unknown values.
 - **Upgrade the set together:** Pin exact versions and read [CHANGELOG.md](https://github.com/openlup/openlup/blob/openlup-core-v1.5.1/packages/platform/CHANGELOG.md), the [Upgrade Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.5.1/packages/core/docs/guide/upgrade/README.md), and [Application-file upgrades](https://github.com/openlup/openlup/blob/openlup-core-v1.5.1/packages/core/docs/guide/upgrade/application-files.md) before upgrading.

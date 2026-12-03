@@ -88,16 +88,27 @@ Other `bindBlobPort` selections take these server inputs:
 
 | Capability identifier | Settings and injected dependency |
 | --- | --- |
-| `s3` | `BLOB_S3_BUCKET`, `BLOB_S3_BASE_URL`; optional custom `s3ClientFactory` |
+| `s3` | `BLOB_S3_BUCKET`, optional `BLOB_S3_BASE_URL`; optional custom `s3ClientFactory` |
 | `supabase` | `BLOB_SUPABASE_BUCKET` and a structural `supabaseStorageClient` factory |
 | `vercel-blob` | `BLOB_READ_WRITE_TOKEN` and the injected `vercelBlob` module |
 
+Without `BLOB_S3_BASE_URL`, `bindBlobPort` derives the endpoint's path-style
+address for `urlFor` and `upload`; that address identifies the object location
+and is not a public read grant. Use `read`, `signedReadUrl` and
+`signedUploadUrl` for private bucket access.
+
 The default `s3` client reads `BLOB_S3_REGION`, `BLOB_S3_ENDPOINT`,
-`BLOB_S3_FORCE_PATH_STYLE` and the paired `BLOB_S3_ACCESS_KEY_ID` /
-`BLOB_S3_SECRET_ACCESS_KEY`. A single credential refuses with
-`blob_s3_credentials_incomplete`. It loads the optional `@aws-sdk/client-s3`
-peer on first storage use. Install that peer only when selecting this client.
-Blob declarations use structural types and need no storage SDK types.
+`BLOB_S3_FORCE_PATH_STYLE`, `BLOB_S3_CHECKSUMS` and the paired
+`BLOB_S3_ACCESS_KEY_ID` / `BLOB_S3_SECRET_ACCESS_KEY`. A single credential
+refuses with `blob_s3_credentials_incomplete`. Setting `BLOB_S3_CHECKSUMS=when_required` sets `requestChecksumCalculation` and
+`responseChecksumValidation` to `WHEN_REQUIRED` for direct S3 client operations
+(leaving it unset preserves the SDK default for direct operations; presigning
+always uses `requestChecksumCalculation: "WHEN_REQUIRED"` so signed uploads
+never embed an empty-body checksum). The default client loads
+the optional `@aws-sdk/client-s3` peer on first storage use and
+`@aws-sdk/s3-request-presigner` on first presign use. Install each peer only
+when selecting those capabilities. Blob declarations use structural types and
+need no storage SDK types.
 
 PostgreSQL adapters require the optional `pg` runtime peer and `@types/pg`
 declarations. The scheduler lock also loads its driver on first operation.
@@ -112,7 +123,12 @@ To use the composer's `supabase` binding, inject `createSupabaseClient`; it
 uses data-gateway settings, the service-role key and disabled session
 persistence/refresh. A blank `SUPABASE_URL` falls back to `VITE_SUPABASE_URL`.
 Without that client the storage port remains unbound. A custom `blob` binder
-overrides the default. Jobs and the HTTP runtime receive the composed blob port.
+overrides the default. The Supabase blob adapter returns a plain object that
+keeps `storage.from(bucket)` lazy and always exposes `read` and
+`signedReadUrl`; presence-based discovery on this adapter is not a contract,
+and an injected bucket lacking `download` or `createSignedUrl` rejects at call
+time with `*_unavailable`. Jobs and the HTTP runtime receive the composed blob
+port.
 
 ## Select background work
 

@@ -4386,6 +4386,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/blob/expiry.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/blob/filesystem.ts",
       "class": "public-output"
     },
@@ -29595,6 +29599,10 @@
     },
     {
       "path": "supabase/migrations/20261124200000_checkout_attempt_ledger.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/migrations/20261202180000_managed_mixed_vat_orders.sql",
       "class": "public-output"
     },
     {
