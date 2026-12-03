@@ -3110,6 +3110,26 @@
       "class": "public-output"
     },
     {
+      "path": "packages/core/src/agent-context-cli/args.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/agent-context-cli/declarations.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/agent-context-cli/help.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/agent-context-cli/packages.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/agent-context-cli/search.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/core/src/agent-context-mcp.ts",
       "class": "public-output"
     },
@@ -3431,6 +3451,42 @@
     },
     {
       "path": "packages/core/src/upgrade-impact.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/upgrade-impact/agentsSync.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/upgrade-impact/doctor.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/upgrade-impact/formatter.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/upgrade-impact/impactAnalyzer.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/upgrade-impact/importLexer.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/upgrade-impact/importScanner.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/upgrade-impact/releaseIndex.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/upgrade-impact/semver.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/upgrade-impact/types.ts",
       "class": "public-output"
     },
     {
