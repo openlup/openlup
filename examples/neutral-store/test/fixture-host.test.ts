@@ -7,10 +7,15 @@ import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { evaluatePromotionAdjustmentsV2 } from '@openlup/core/promo';
 import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/platform/pricing';
-import { storefrontFixtureStates, storefrontScenarios } from '@openlup/platform/storefront/testing';
+import { resolveThresholdShipping } from '@openlup/platform/shipping';
+import { createFixtureBindings, storefrontFixtureStates, storefrontScenarios } from '@openlup/platform/storefront/testing';
+import { dispatchAction } from '../host/bindings.ts';
+import { fixtureActions } from '../host/fixture-actions.ts';
 import { createFixtureHost, readFixtureProof } from '../host/fixture-mode.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
+import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { parseHostArguments } from '../shared/config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
@@ -225,6 +230,54 @@ test('fixture returns Quote V2 money for both modes with and without a session',
     assert.ok(revised.lines[0]!.taxPositions[0]!.taxMinor > 0);
     assert.equal(revised.deliveryBuckets[0]!.parts.reduce((sum, part) => sum + part.lineTotalMinor, 0), owned.offer.shippingMinor);
     assert.equal(revised.payableMinor, revised.netTotal + revised.taxTotal);
+  }
+});
+
+test('fixture subscription selection matches seeded prices and acquisition pricing', requiresProof, async () => {
+  const { cart } = purchase('subscription');
+  assert.equal(cart.mode, 'subscription');
+  const { skus, prices } = buildDemoSeed(config);
+  const seededPrice = (sku: string, mode: 'one_time' | 'subscription') => {
+    const variant = skus.find(item => item.sku === sku);
+    const price = prices.find(item => item.variant_id === variant?.id && item.mode === mode);
+    assert.ok(price, `The selection requires a seeded ${mode} price for ${sku}`);
+    return price.unit_price_minor;
+  };
+  const expectedLines = cart.lines.map(({ sku, quantity }) => {
+    const unitBasisMinor = seededPrice(sku, 'subscription');
+    return { sku, quantity, unitBasisMinor, preDiscountMinor: unitBasisMinor * quantity };
+  });
+  const subtotal = expectedLines.reduce((sum, line) => sum + line.preDiscountMinor, 0);
+  const reference = cart.lines.reduce((sum, { sku, quantity }) => sum + seededPrice(sku, 'one_time') * quantity, 0);
+  const { initialDiscountBps, minimumProductPayableMinor } = config.quote.acquisition;
+  const { productPayableMinor } = evaluatePromotionAdjustmentsV2({ purchaseScope: 'subscription_initial',
+    referenceProductMinor: reference, currentProductMinor: subtotal, shippingMinor: config.offer.shippingMinor,
+    minimumProductPayableMinor }, [{ promotionId: 'initial-selection', name: 'Initial selection', source: 'automatic',
+    scopes: ['subscription_initial'], kind: 'target_percentage', lane: 'product', valueBps: initialDiscountBps }]);
+  assert.ok(productPayableMinor < subtotal, 'The selection must exercise the first-subscription discount');
+
+  const state = storefrontFixtureStates.find(({ id }) => id === 'browse.default')!;
+  for (const freeThresholdMinor of [config.offer.freeShippingFromMinor, subtotal]) {
+    const owned = { ...config, offer: { ...config.offer, freeShippingFromMinor: freeThresholdMinor } };
+    const script = createFixtureBindings({ state: state.id, clock: { now: () => state.clock }, identifierSeed: state.seed });
+    const key = randomUUID();
+    const { bindings } = fixtureActions(script, key, owned, state.clock, false);
+    const result = await dispatchAction(bindings, 'offer.validate', { cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY },
+      { config: owned, commandKey: key, actor: { customerRef: null, operatorRef: null } });
+    assert.ok(result.ok, JSON.stringify(result));
+    const value = result.value as { quote: unknown; expectedTotal: unknown; discountMinor: number };
+    const quote = commerceQuoteV2Schema.parse(value.quote);
+    const currency = config.market.currency;
+    const { grossMinor } = resolveThresholdShipping({ version: 'shipping-threshold.v1', currency,
+      flatMinor: config.offer.shippingMinor, freeThresholdMinor }, productPayableMinor);
+    assert.deepEqual(value.expectedTotal, { amountMinor: productPayableMinor + grossMinor, currency });
+    assert.equal(quote.payableMinor, productPayableMinor + grossMinor);
+    assert.equal(value.discountMinor, subtotal - productPayableMinor);
+    assert.deepEqual(quote.lines.map(({ sku, quantity, unitBasisMinor, preDiscountMinor }) =>
+      ({ sku, quantity, unitBasisMinor, preDiscountMinor })), expectedLines);
+    assert.equal(quote.lines.reduce((sum, line) => sum + line.lineTotalMinor, 0), productPayableMinor);
+    assert.equal(quote.deliveryBuckets.filter(bucket => bucket.kind === 'shipping').flatMap(bucket => bucket.parts)
+      .reduce((sum, part) => sum + part.lineTotalMinor, 0), grossMinor);
   }
 });
 
