@@ -531,7 +531,7 @@ function reserveLoopbackPort() {
   });
 }
 
-function assertNoVolumeMounts(container, label, { suppliedMode = false, step = "container volume inspection", runSubprocess = run } = {}) {
+export function assertNoVolumeMounts(container, label, { suppliedMode = false, step = "container volume inspection", runSubprocess = run } = {}) {
   const raw = must("docker", ["inspect", "-f", "{{json .Mounts}}", container], {}, [], { suppliedMode, step, runSubprocess }).trim() || "[]";
   let mounts;
   try {
@@ -540,7 +540,11 @@ function assertNoVolumeMounts(container, label, { suppliedMode = false, step = "
     if (suppliedMode) throw new SuppliedFixedDiagnosticError(`supplied database: invalid inspection output during ${step}`);
     throw error;
   }
-  const volumes = Array.isArray(mounts) ? mounts.filter((mount) => mount?.Type === "volume") : [];
+  if (!Array.isArray(mounts)) {
+    if (suppliedMode) throw new SuppliedFixedDiagnosticError(`supplied database: invalid inspection output during ${step}`);
+    throw new TypeError(`expected JSON array of Docker mounts on ${label} container ${container}, found: ${raw}`);
+  }
+  const volumes = mounts.filter((mount) => mount?.Type === "volume");
   if (volumes.length !== 0) {
     if (suppliedMode) throw new SuppliedFixedDiagnosticError(`supplied database: unexpected Docker volume mount during ${step}`);
     throw new Error(`expected zero Docker volumes on ${label} container ${container}, found: ${JSON.stringify(volumes)}`);

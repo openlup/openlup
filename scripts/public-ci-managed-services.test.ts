@@ -17,6 +17,7 @@ import {
   MANAGED_CLUSTER_ROLES,
   SQL_BLOCK_NAMES,
   assertAuthGrantResponse,
+  assertNoVolumeMounts,
   assertSuppliedAdminRole,
   buildPostgresUri,
   buildPsqlArgs,
@@ -1376,5 +1377,87 @@ describe("public-ci-managed-services supplied database mode and guide sections",
         }),
       }),
     ).rejects.toThrow("supplied database: planted two-hop role witness did not match expected diagnostic (exit 3)");
+  });
+
+  it("stops with the fixed invalid-inspection diagnostic when docker inspect returns non-array JSON such as {\"Type\":\"volume\"} before any SQL runs (R4A-1/R4B-1)", async () => {
+    const inspectStub = (stdout: string) => (_command: string, args: string[]) => {
+      if (args[0] === "inspect") return { status: 0, stdout, stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+
+    // Non-supplied mode stops on non-array JSON (including {"Type":"volume"}) instead of treating it as [].
+    for (const nonArrayStdout of ['{"Type":"volume"}\n', "null\n", "123\n", '"[]"\n']) {
+      expect(() =>
+        assertNoVolumeMounts("c-non-supplied", "postgres (replay)", {
+          suppliedMode: false,
+          runSubprocess: inspectStub(nonArrayStdout),
+        }),
+      ).toThrow(TypeError);
+    }
+    expect(() =>
+      assertNoVolumeMounts("c-non-supplied", "postgres (replay)", {
+        suppliedMode: false,
+        runSubprocess: inspectStub('[{"Type":"volume"}]\n'),
+      }),
+    ).toThrow(/expected zero Docker volumes on postgres \(replay\) container c-non-supplied/u);
+    expect(() =>
+      assertNoVolumeMounts("c-non-supplied", "postgres (replay)", {
+        suppliedMode: false,
+        runSubprocess: inspectStub('[{"Type":"tmpfs"}]\n'),
+      }),
+    ).not.toThrow();
+
+    // Supplied mode stops with the exact fixed invalid-inspection diagnostic on {"Type":"volume"} and other non-array JSON,
+    // before any SQL (docker exec) runs, and preserves the fixed diagnostic even when password equals the step name.
+    for (const badStdout of ['{"Type":"volume"}\n', "null\n", "42\n", "not-json\n"]) {
+      let execCalls = 0;
+      let errMsg = "";
+      try {
+        await main(
+          ["--database-url", "postgresql://postgres:psql%20client%20container%20inspection@db.internal.test:5432/appdb?sslmode=require"],
+          {
+            readCiImage: (name: string) => ({ name, tag: "v1.0.0", digest: "sha256:test" }),
+            pullWithRetry: async (pin: { name: string }) => `mirror/${pin.name}:v1.0.0`,
+            runSubprocess: (_command: string, args: string[]) => {
+              if (args[0] === "exec") {
+                execCalls += 1;
+                return { status: 0, stdout: "", stderr: "" };
+              }
+              if (args[0] === "network" && args[1] === "create") return { status: 0, stdout: "net-id\n", stderr: "" };
+              if (args[0] === "run" && args.includes("sleep")) return { status: 0, stdout: "cid\n", stderr: "" };
+              if (args[0] === "inspect") return { status: 0, stdout: badStdout, stderr: "" };
+              if (args[0] === "rm" || (args[0] === "network" && args[1] === "rm")) return { status: 0, stdout: "", stderr: "" };
+              return { status: 0, stdout: "", stderr: "" };
+            },
+          },
+        );
+      } catch (error) {
+        errMsg = error instanceof Error ? error.message : String(error);
+      }
+      expect(errMsg).toBe("supplied database: invalid inspection output during psql client container inspection");
+      expect(errMsg).not.toContain('{"Type":"volume"}');
+      expect(execCalls).toBe(0);
+    }
+
+    // Valid array with a volume mount still stops with the unexpected-volume fixed diagnostic before any SQL runs.
+    let volumeExecCalls = 0;
+    await expect(
+      main(["--database-url", "postgresql://postgres:secret@db.internal.test:5432/appdb?sslmode=require"], {
+        readCiImage: (name: string) => ({ name, tag: "v1.0.0", digest: "sha256:test" }),
+        pullWithRetry: async (pin: { name: string }) => `mirror/${pin.name}:v1.0.0`,
+        runSubprocess: (_command: string, args: string[]) => {
+          if (args[0] === "exec") {
+            volumeExecCalls += 1;
+            return { status: 0, stdout: "", stderr: "" };
+          }
+          if (args[0] === "network" && args[1] === "create") return { status: 0, stdout: "net-id\n", stderr: "" };
+          if (args[0] === "run" && args.includes("sleep")) return { status: 0, stdout: "cid\n", stderr: "" };
+          if (args[0] === "inspect") return { status: 0, stdout: '[{"Type":"volume"}]\n', stderr: "" };
+          if (args[0] === "rm" || (args[0] === "network" && args[1] === "rm")) return { status: 0, stdout: "", stderr: "" };
+          return { status: 0, stdout: "", stderr: "" };
+        },
+      }),
+    ).rejects.toThrow("supplied database: unexpected Docker volume mount during psql client container inspection");
+    expect(volumeExecCalls).toBe(0);
   });
 });
