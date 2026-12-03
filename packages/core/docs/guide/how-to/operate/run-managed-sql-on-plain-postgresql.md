@@ -548,7 +548,10 @@ pg_dump -Fc \
    `(role, member, admin_option, inherit_option, set_option)`, refusing and
    listing any extra or missing edge. If the query returns any row, **refuse**
    to proceed with this recipe: such dumps are outside this recipe and must be
-   reduced or handled by the operator.
+   reduced or handled by the operator. This preflight is a fast, advisory early
+   refusal; correctness rests on `pg_restore --exit-on-error` plus the
+   catalogue and row-count parity check in step 6, so a case that makes the
+   restore or the parity check fail loudly is not a defect of this recipe.
 
 <!-- openlup-sql: restore-preflight -->
 ```sql
@@ -779,18 +782,31 @@ non-superuser `postgres` administrator). Every remaining step runs as the
 non-superuser administrator `postgres` (or `supabase_auth_admin` in step 5),
 before the target serves traffic:
 
-1. **Prepare host prerequisites and `pg_trgm`:** Check which schema hosts
-   `pg_trgm` on the source (`SELECT n.nspname FROM pg_extension e JOIN
-   pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm';`),
-   because `pg_trgm` must end up in the **same schema the source uses** (dumped
-   index definitions are schema-qualified); never omit `pg_trgm` on the target.
-   This recipe supports only `public`, or `extensions` owned by `postgres`
-   (`bootstrap-roles` does not create `extensions`); any other schema or owner
-   is refused by the preflight above.
+1. **Prepare host prerequisites and `pg_trgm`:** On the source, record which
+   schema hosts `pg_trgm` (`SELECT n.nspname FROM pg_extension e JOIN
+   pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm';`) and
+   whether `openlup_channel_purchase_writer` already holds `CREATE` on `public`
+   (`SELECT pg_catalog.has_schema_privilege('openlup_channel_purchase_writer',
+   'public', 'CREATE');`, `f` for the standard managed chain — pass this as
+   `source_had_create` in step 4). `pg_trgm` must end up in the
+   **same schema the source uses** (dumped index definitions are
+   schema-qualified); never omit `pg_trgm` on the target. This recipe supports
+   only `public`, or `extensions` owned by `postgres` (`bootstrap-roles` does
+   not create `extensions`); any other schema or owner is refused by the
+   preflight above.
    - **When the source installs `pg_trgm` in `public`:** On a self-run cluster,
      connect as the host bootstrap superuser and apply `host-provided` (which
      installs `pg_trgm` in `public`, provisions the non-superuser `postgres`
-     administrator, and transfers database ownership).
+     administrator, and transfers database ownership). On a managed PostgreSQL
+     host that skips `host-provided` (or any target that does not already
+     provide `pg_trgm`), connect as the non-superuser `postgres` administrator
+     and install `pg_trgm` in `public` before step 4's preload call (`pg_trgm`
+     is a trusted extension and needs no superuser):
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
+```
+
    - **When the source installs `pg_trgm` in `extensions` (owned by
      `postgres`):** Do **not** precreate `extensions` and do **not** preinstall
      `pg_trgm` before `pg_restore`. On a self-run cluster, provision the
@@ -825,11 +841,18 @@ CREATE ROLE openlup_channel_purchase_writer NOLOGIN NOINHERIT NOCREATEROLE NOCRE
      emits ACL entries after ownership moves.
    - `GRANT CREATE ON SCHEMA public TO openlup_channel_purchase_writer;` — the
      single temporary schema grant, matching the migration around its `ALTER
-     FUNCTION ... OWNER TO`. No other temporary schema grant exists.
+     FUNCTION ... OWNER TO`. No other temporary schema grant exists. Before
+     granting it, record whether `openlup_channel_purchase_writer` already
+     holds `CREATE` on `public` on the target (`target_had_create`); after
+     `pg_restore`, revoke `CREATE ON SCHEMA public` only if it did not hold it
+     before on the target AND (when `pg_restore` succeeds) the source did not
+     hold it (`source_had_create`).
 
    Wrap both grants, the single `pg_restore` pass, and both revocations in a
    single procedure whose final step (`trap ... EXIT`, or a `finally` block)
-   **always revokes both temporary grants, including on failure**. A failed
+   **always revokes both temporary grants, including on failure** (subject to
+   preserving pre-existing target or source `CREATE ON SCHEMA public` above;
+   parity in step 6 catches any remaining difference). A failed
    restore means the target database must be discarded and recreated; do not
    try to repair a half-restored target.
 
@@ -837,24 +860,48 @@ CREATE ROLE openlup_channel_purchase_writer NOLOGIN NOINHERIT NOCREATEROLE NOCRE
 restore_with_temp_grants() (
   set -euo pipefail
   pg_trgm_schema="${1:-public}"
+  source_had_create="${2:-f}"
   case "${pg_trgm_schema}" in
     public|extensions) ;;
     *) echo "unsupported pg_trgm schema: ${pg_trgm_schema}" >&2; exit 1 ;;
   esac
+  case "${source_had_create}" in
+    t|f) ;;
+    *) echo "expected source_had_create t or f, got: ${source_had_create}" >&2; exit 1 ;;
+  esac
+
+  target_had_create="$(psql -X -q -t -A -v ON_ERROR_STOP=1 -U postgres -d postgres -c \
+    "SELECT pg_catalog.has_schema_privilege('openlup_channel_purchase_writer', 'public', 'CREATE');")"
+  restore_ok=0
 
   revoke_temp_grants() {
+    if [ "${target_had_create}" != "t" ] && { [ "${source_had_create}" != "t" ] || [ "${restore_ok}" -ne 1 ]; }; then
+      psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c \
+        "REVOKE CREATE ON SCHEMA public FROM openlup_channel_purchase_writer;"
+    fi
     psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c \
-      "REVOKE CREATE ON SCHEMA public FROM openlup_channel_purchase_writer; REVOKE openlup_channel_purchase_writer FROM postgres GRANTED BY postgres;"
+      "REVOKE openlup_channel_purchase_writer FROM postgres GRANTED BY postgres;"
   }
   trap revoke_temp_grants EXIT
 
   psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c \
-    "GRANT openlup_channel_purchase_writer TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres; GRANT CREATE ON SCHEMA public TO openlup_channel_purchase_writer;"
+    "GRANT openlup_channel_purchase_writer TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres;"
+  if [ "${target_had_create}" != "t" ]; then
+    psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c \
+      "GRANT CREATE ON SCHEMA public TO openlup_channel_purchase_writer;"
+  fi
+
+  # When pg_trgm lives in public on a managed target that skipped host-provided,
+  # ensure pg_trgm exists in public as postgres before the preload call below.
+  if [ "${pg_trgm_schema}" = "public" ]; then
+    psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c \
+      "CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;"
+  fi
 
   # Filter restore.list only for excluded items: SCHEMA - auth, publications,
   # subscriptions, platform event triggers (together with any COMMENT,
   # SECURITY LABEL, and ACL entries belonging to those excluded objects), and —
-  # only when pg_trgm lives in public and host-provided already created it —
+  # only when pg_trgm lives in public and step 1/above already created it —
   # the exact public pg_trgm EXTENSION entry (plus its COMMENT and SECURITY
   # LABEL, matched by exact TOC identity, never by name prefix). When pg_trgm
   # lives in extensions (owned by postgres), do not filter its SCHEMA or
@@ -868,30 +915,233 @@ restore_with_temp_grants() (
     pg_restore --exit-on-error --no-publications --no-subscriptions \
       -L restore.list -f - source.dump
   } | psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres
+  restore_ok=1
 )
 ```
 
-   When `pg_trgm` lives in `public` (`host-provided` already installed it),
-   filter only the public `pg_trgm` `EXTENSION` entry (and its `COMMENT` /
-   `SECURITY LABEL`, matched by exact TOC identity, never by name prefix) and
-   preload `SELECT public.similarity('a', 'a');` in the restore session so
-   `CREATE FUNCTION` statements setting `pg_trgm.similarity_threshold` succeed
-   without superuser. When `pg_trgm` lives in `extensions` (owned by
+   When `pg_trgm` lives in `public` (installed by `host-provided` or by
+   `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;` as `postgres`
+   above), filter only the public `pg_trgm` `EXTENSION` entry (and its
+   `COMMENT` / `SECURITY LABEL`, matched by exact TOC identity, never by name
+   prefix) and preload `SELECT public.similarity('a', 'a');` in the restore
+   session so `CREATE FUNCTION` statements setting `pg_trgm.similarity_threshold`
+   succeed without superuser. When `pg_trgm` lives in `extensions` (owned by
    `postgres`), keep the archive's `CREATE SCHEMA extensions` (with its comment
    and ACL) and `CREATE EXTENSION pg_trgm` entries in `restore.list`:
    `pg_restore` runs `CREATE EXTENSION` as `postgres` before creating
    functions, which registers `pg_trgm.similarity_threshold` in the restore
-   session with no preload required. Both temporary
-   grants exist only for the duration of `pg_restore` and are revoked in the
-   `EXIT` / `finally` block before the target serves traffic. Afterwards,
-   verify `pg_has_role('postgres', 'openlup_channel_purchase_writer', 'SET')`,
-   `pg_has_role('postgres', 'openlup_channel_purchase_writer', 'USAGE')`, and
-   `has_schema_privilege('openlup_channel_purchase_writer', 'public',
-   'CREATE')` are all `false`, and confirm the migration's role-safety check
-   for `openlup_channel_purchase_writer` passes as `postgres`.
+   session with no preload required. Both temporary grants exist only for the
+   duration of `pg_restore` and are revoked in the `EXIT` / `finally` block
+   before the target serves traffic. Afterwards, verify
+   `pg_has_role('postgres', 'openlup_channel_purchase_writer', 'SET')` and
+   `pg_has_role('postgres', 'openlup_channel_purchase_writer', 'USAGE')` are
+   `false`, `has_schema_privilege('openlup_channel_purchase_writer', 'public',
+   'CREATE')` matches `source_had_create` (`false` for the standard managed
+   chain), and the migration's role-safety check for
+   `openlup_channel_purchase_writer` passes as `postgres`.
 5. **Apply Auth host grants:** Connect as `supabase_auth_admin` and apply
    `auth-host-grants`.
-6. **Populate `openlup_admin.bypass_role`:** Connect as `postgres`. If the
+6. **Verify catalogue and row-count parity across every user schema:** Run the
+   two exact parity queries below (`restore-catalogue-snapshot.sql` and
+   `restore-row-counts.sql`) against the source (passing the same
+   `-v excluded_schemas="..."` list as `pg_dump`) and against the target
+   (passing `-v excluded_schemas=""` so every schema on the target except
+   `pg_catalog`, `information_schema`, `pg_toast`, and `pg_temp_*` /
+   `pg_toast_temp_*` is covered, with no schema allowlist — including schema
+   owners and schema ACLs). Run `restore-catalogue-snapshot.sql` on the target
+   as `postgres` **before** step 7/8 (before adding target-only bypass
+   policies). Run `restore-row-counts.sql` on the target before step 7 when a
+   `BYPASSRLS` role is available, or as `postgres` after step 8
+   (`apply_bypass_policies(true)`) on a managed target without `BYPASSRLS`
+   (accounting only for `openlup_admin.bypass_role`). **A restore whose parity
+   differs from the source is a failed restore: discard and recreate the
+   target.**
+
+```sh
+psql -X -q -t -A -v ON_ERROR_STOP=1 \
+  -v excluded_schemas="storage realtime _realtime supabase_functions vault pgsodium cron net graphql graphql_public" \
+  -h "$SOURCE_HOST" -U "$SOURCE_SUPERUSER" -d "$SOURCE_DB" \
+  -f restore-catalogue-snapshot.sql > source-catalogue.txt
+psql -X -q -t -A -v ON_ERROR_STOP=1 \
+  -v excluded_schemas="" \
+  -U postgres -d postgres \
+  -f restore-catalogue-snapshot.sql > target-catalogue.txt
+diff -u source-catalogue.txt target-catalogue.txt
+
+psql -X -q -t -A -v ON_ERROR_STOP=1 \
+  -v excluded_schemas="storage realtime _realtime supabase_functions vault pgsodium cron net graphql graphql_public" \
+  -h "$SOURCE_HOST" -U "$SOURCE_SUPERUSER" -d "$SOURCE_DB" \
+  -f restore-row-counts.sql > source-row-counts.txt
+psql -X -q -t -A -v ON_ERROR_STOP=1 \
+  -v excluded_schemas="" \
+  -U postgres -d postgres \
+  -f restore-row-counts.sql > target-row-counts.txt
+diff -u source-row-counts.txt target-row-counts.txt
+```
+
+<!-- openlup-sql: restore-catalogue-snapshot -->
+```sql
+SELECT 'POLICIES';
+SELECT n.nspname, c.relname, p.polname, p.polpermissive, p.polcmd,
+       (SELECT array_agg(CASE WHEN r = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(r) END ORDER BY r) FROM unnest(p.polroles) r),
+       pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid)
+FROM pg_catalog.pg_policy p
+JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+  AND NOT (n.nspname = ANY(pg_catalog.string_to_array(:'excluded_schemas', ' ')))
+  AND left(n.nspname, 8) <> 'pg_temp_'
+  AND left(n.nspname, 14) <> 'pg_toast_temp_'
+ORDER BY 1, 2, 3;
+SELECT 'OWNERS_SCHEMA';
+SELECT n.nspname, pg_get_userbyid(n.nspowner)
+FROM pg_catalog.pg_namespace n
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+  AND NOT (n.nspname = ANY(pg_catalog.string_to_array(:'excluded_schemas', ' ')))
+  AND left(n.nspname, 8) <> 'pg_temp_'
+  AND left(n.nspname, 14) <> 'pg_toast_temp_'
+ORDER BY 1;
+SELECT 'OWNERS_REL';
+SELECT n.nspname, c.relkind, c.relname, pg_get_userbyid(c.relowner), c.relrowsecurity, c.relforcerowsecurity
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+  AND NOT (n.nspname = ANY(pg_catalog.string_to_array(:'excluded_schemas', ' ')))
+  AND left(n.nspname, 8) <> 'pg_temp_'
+  AND left(n.nspname, 14) <> 'pg_toast_temp_'
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')
+ORDER BY 1, 2, 3;
+SELECT 'OWNERS_PROC';
+SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), pg_get_userbyid(p.proowner)
+FROM pg_catalog.pg_proc p
+JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+  AND NOT (n.nspname = ANY(pg_catalog.string_to_array(:'excluded_schemas', ' ')))
+  AND left(n.nspname, 8) <> 'pg_temp_'
+  AND left(n.nspname, 14) <> 'pg_toast_temp_'
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')
+ORDER BY 1, 2, 3;
+SELECT 'OWNERS_TYPE';
+SELECT n.nspname, t.typname, t.typtype, pg_get_userbyid(t.typowner)
+FROM pg_catalog.pg_type t
+JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+WHERE t.typtype IN ('c', 'd', 'e', 'r', 'm')
+  AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+  AND NOT (n.nspname = ANY(pg_catalog.string_to_array(:'excluded_schemas', ' ')))
+  AND left(n.nspname, 8) <> 'pg_temp_'
+  AND left(n.nspname, 14) <> 'pg_toast_temp_'
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.objid = t.oid AND d.deptype = 'e')
+ORDER BY 1, 2, 3;
+SELECT 'ACL_SCHEMA';
+SELECT n.nspname, (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(COALESCE(n.nspacl, acldefault('n', n.nspowner))) a)
+FROM pg_catalog.pg_namespace n
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+  AND NOT (n.nspname = ANY(pg_catalog.string_to_array(:'excluded_schemas', ' ')))
+  AND left(n.nspname, 8) <> 'pg_temp_'
+  AND left(n.nspname, 14) <> 'pg_toast_temp_'
+ORDER BY 1;
+SELECT 'ACL_REL';
+SELECT n.nspname, c.relkind, c.relname,
+       (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(COALESCE(c.relacl, acldefault(CASE WHEN c.relkind = 'S' THEN 's'::"char" ELSE 'r'::"char" END, c.relowner))) a)
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+  AND NOT (n.nspname = ANY(pg_catalog.string_to_array(:'excluded_schemas', ' ')))
+  AND left(n.nspname, 8) <> 'pg_temp_'
+  AND left(n.nspname, 14) <> 'pg_toast_temp_'
+  AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')
+ORDER BY 1, 2, 3;
+SELECT 'ACL_COL';
+SELECT n.nspname, c.relname, a.attname, (SELECT string_agg(x::text, ',' ORDER BY x::text) FROM unnest(a.attacl) x)
+FROM pg_catalog.pg_attribute a
+JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+  AND NOT (n.nspname = ANY(pg_catalog.string_to_array(:'excluded_schemas', ' ')))
+  AND left(n.nspname, 8) <> 'pg_temp_'
+  AND left(n.nspname, 14) <> 'pg_toast_temp_'
+  AND a.attacl IS NOT NULL
+ORDER BY 1, 2, 3;
+SELECT 'ACL_PROC';
+SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid),
+       (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(COALESCE(p.proacl, acldefault('f', p.proowner))) a)
+FROM pg_catalog.pg_proc p
+JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+  AND NOT (n.nspname = ANY(pg_catalog.string_to_array(:'excluded_schemas', ' ')))
+  AND left(n.nspname, 8) <> 'pg_temp_'
+  AND left(n.nspname, 14) <> 'pg_toast_temp_'
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')
+ORDER BY 1, 2, 3;
+SELECT 'ACL_TYPE';
+SELECT n.nspname, t.typname, t.typtype,
+       (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(COALESCE(t.typacl, acldefault('T', t.typowner))) a)
+FROM pg_catalog.pg_type t
+JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+WHERE t.typtype IN ('c', 'd', 'e', 'r', 'm')
+  AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+  AND NOT (n.nspname = ANY(pg_catalog.string_to_array(:'excluded_schemas', ' ')))
+  AND left(n.nspname, 8) <> 'pg_temp_'
+  AND left(n.nspname, 14) <> 'pg_toast_temp_'
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.objid = t.oid AND d.deptype = 'e')
+ORDER BY 1, 2, 3;
+SELECT 'ACL_DEFAULT';
+SELECT COALESCE(n.nspname, '<global>'), pg_get_userbyid(d.defaclrole), d.defaclobjtype,
+       (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(d.defaclacl) a)
+FROM pg_catalog.pg_default_acl d
+LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace
+WHERE d.defaclnamespace = 0
+   OR (
+     n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+     AND NOT (n.nspname = ANY(pg_catalog.string_to_array(:'excluded_schemas', ' ')))
+     AND left(n.nspname, 8) <> 'pg_temp_'
+     AND left(n.nspname, 14) <> 'pg_toast_temp_'
+   )
+ORDER BY 1, 2, 3;
+SELECT 'MEMBERSHIPS';
+SELECT r.rolname, m.rolname, g.rolname, am.admin_option, am.inherit_option, am.set_option
+FROM pg_catalog.pg_auth_members am
+JOIN pg_catalog.pg_roles r ON r.oid = am.roleid
+JOIN pg_catalog.pg_roles m ON m.oid = am.member
+JOIN pg_catalog.pg_roles g ON g.oid = am.grantor
+WHERE NOT (left(r.rolname, 3) = 'pg_' AND left(m.rolname, 3) = 'pg_')
+ORDER BY 1, 2, 3;
+```
+
+<!-- openlup-sql: restore-row-counts -->
+```sql
+CREATE TEMP TABLE _parity_excluded (nspname text);
+INSERT INTO _parity_excluded (nspname)
+SELECT unnest(pg_catalog.string_to_array(:'excluded_schemas', ' '));
+
+CREATE TEMP TABLE _row_counts (rel text PRIMARY KEY, cnt bigint NOT NULL);
+DO $$
+DECLARE
+  v_rec record;
+  v_cnt bigint;
+BEGIN
+  FOR v_rec IN
+    SELECT n.nspname, c.relname
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+      AND NOT EXISTS (SELECT 1 FROM _parity_excluded e WHERE e.nspname = n.nspname)
+      AND left(n.nspname, 8) <> 'pg_temp_'
+      AND left(n.nspname, 14) <> 'pg_toast_temp_'
+      AND c.relkind IN ('r', 'p')
+      AND NOT c.relispartition
+    ORDER BY n.nspname, c.relname
+  LOOP
+    EXECUTE format('SELECT count(*) FROM %I.%I', v_rec.nspname, v_rec.relname) INTO v_cnt;
+    INSERT INTO _row_counts (rel, cnt)
+    VALUES (format('%I.%I', v_rec.nspname, v_rec.relname), v_cnt);
+  END LOOP;
+END $$;
+SELECT rel || '=' || cnt FROM _row_counts ORDER BY rel;
+```
+
+7. **Populate `openlup_admin.bypass_role`:** Connect as `postgres`. If the
    source database did not already include `openlup_admin`, apply
    `bypass-policies` now; otherwise insert the administrative roles into the
    restored empty `openlup_admin.bypass_role` table:
@@ -902,7 +1152,7 @@ VALUES ('service_role'::regrole), ('postgres'::regrole)
 ON CONFLICT DO NOTHING;
 ```
 
-7. **Apply and verify bypass policies, then reload PostgREST:** Connect as
+8. **Apply and verify bypass policies, then reload PostgREST:** Connect as
    `postgres` and run:
 
 ```sql

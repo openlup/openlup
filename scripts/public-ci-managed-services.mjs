@@ -20,6 +20,8 @@ export const GUIDE_PAGE_RELATIVE_PATH = "packages/core/docs/guide/how-to/operate
 export const SQL_BLOCK_NAMES = Object.freeze(["host-provided", "bootstrap-roles", "auth-host-grants", "bypass-policies"]);
 export const GUARDED_FIX_CALL_BLOCK = "guarded-fix-call";
 export const RESTORE_PREFLIGHT_QUERY_BLOCK = "restore-preflight";
+export const RESTORE_CATALOGUE_SNAPSHOT_BLOCK = "restore-catalogue-snapshot";
+export const RESTORE_ROW_COUNTS_BLOCK = "restore-row-counts";
 export const GUARDED_RESTORE_ROLE = "openlup_channel_purchase_writer";
 export const BOOTSTRAP_MANAGED_ROLES = Object.freeze([
   "anon", "authenticated", "service_role", "authenticator", "supabase_auth_admin", "openlup_mcp_reader",
@@ -29,6 +31,13 @@ export const RESTORE_EXCLUDED_SCHEMAS = Object.freeze([
   "vault", "pgsodium", "cron", "net", "graphql", "graphql_public",
 ]);
 
+const ALL_GUIDE_SQL_BLOCKS = Object.freeze([
+  ...SQL_BLOCK_NAMES,
+  GUARDED_FIX_CALL_BLOCK,
+  RESTORE_PREFLIGHT_QUERY_BLOCK,
+  RESTORE_CATALOGUE_SNAPSHOT_BLOCK,
+  RESTORE_ROW_COUNTS_BLOCK,
+]);
 const ROLE_SAFETY_MIGRATION = "20261030122000_channel_purchased_source.sql";
 const MARKER_PATTERN = /^<!-- openlup-sql: ([a-z0-9-]+) -->$/u;
 const NL = String.fromCharCode(10);
@@ -36,17 +45,13 @@ const TAB = String.fromCharCode(9);
 const NUL = String.fromCharCode(0);
 const FENCE = "```";
 
-export const TEMP_RESTORE_GRANT_SQL = [
-  `GRANT ${GUARDED_RESTORE_ROLE} TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres;`,
-  `GRANT CREATE ON SCHEMA public TO ${GUARDED_RESTORE_ROLE};`,
-  "",
-].join(NL);
-
-export const TEMP_RESTORE_REVOKE_SQL = [
-  `REVOKE CREATE ON SCHEMA public FROM ${GUARDED_RESTORE_ROLE};`,
-  `REVOKE ${GUARDED_RESTORE_ROLE} FROM postgres GRANTED BY postgres;`,
-  "",
-].join(NL);
+const TEMP_RESTORE_MEMBERSHIP_GRANT_SQL = `GRANT ${GUARDED_RESTORE_ROLE} TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres;${NL}`;
+const TEMP_RESTORE_CREATE_GRANT_SQL = `GRANT CREATE ON SCHEMA public TO ${GUARDED_RESTORE_ROLE};${NL}`;
+const TEMP_RESTORE_CREATE_REVOKE_SQL = `REVOKE CREATE ON SCHEMA public FROM ${GUARDED_RESTORE_ROLE};${NL}`;
+const TEMP_RESTORE_MEMBERSHIP_REVOKE_SQL = `REVOKE ${GUARDED_RESTORE_ROLE} FROM postgres GRANTED BY postgres;${NL}`;
+export const TEMP_RESTORE_GRANT_SQL = `${TEMP_RESTORE_MEMBERSHIP_GRANT_SQL}${TEMP_RESTORE_CREATE_GRANT_SQL}`;
+export const TEMP_RESTORE_REVOKE_SQL = `${TEMP_RESTORE_CREATE_REVOKE_SQL}${TEMP_RESTORE_MEMBERSHIP_REVOKE_SQL}`;
+const GUARDED_ROLE_PUBLIC_CREATE_SQL = `SELECT pg_catalog.has_schema_privilege('${GUARDED_RESTORE_ROLE}', 'public', 'CREATE');${NL}`;
 
 export const EMPTY_DATABASE_CATALOGUES = Object.freeze([
   "pg_class", "pg_proc", "pg_type", "pg_namespace", "pg_collation",
@@ -74,65 +79,7 @@ export const EMPTY_DATABASE_CHECK_SQL = `SELECT catalogue FROM (${NL}  ${EMPTY_D
 export const EXISTING_BOOTSTRAP_ROLES_CHECK_SQL = `SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN (${BOOTSTRAP_MANAGED_ROLES.map((role) => `'${role}'`).join(", ")}) ORDER BY rolname;${NL}`;
 
 const PG_TRGM_SCHEMA_SQL = `SELECT n.nspname FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm';${NL}`;
-
-const SNAPSHOT_SCHEMAS = "'public', 'auth', 'private', 'openlup_admin', 'supabase_migrations'";
-const NOT_EXT = (col) => `NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.objid = ${col} AND d.deptype = 'e')`;
 const AGG_ACL = (expr) => `(SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(${expr}) a)`;
-
-export const CATALOGUE_SNAPSHOT_SQL = `SELECT 'POLICIES';
-SELECT n.nspname, c.relname, p.polname, p.polpermissive, p.polcmd,
-       (SELECT array_agg(CASE WHEN r = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(r) END ORDER BY r) FROM unnest(p.polroles) r),
-       pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid)
-FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid = p.polrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) ORDER BY 1, 2, 3;
-SELECT 'OWNERS_SCHEMA';
-SELECT n.nspname, pg_get_userbyid(n.nspowner) FROM pg_catalog.pg_namespace n WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) ORDER BY 1;
-SELECT 'OWNERS_REL';
-SELECT n.nspname, c.relkind, c.relname, pg_get_userbyid(c.relowner), c.relrowsecurity, c.relforcerowsecurity
-FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) AND ${NOT_EXT("c.oid")} ORDER BY 1, 2, 3;
-SELECT 'OWNERS_PROC';
-SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), pg_get_userbyid(p.proowner)
-FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) AND ${NOT_EXT("p.oid")} ORDER BY 1, 2, 3;
-SELECT 'OWNERS_TYPE';
-SELECT n.nspname, t.typname, t.typtype, pg_get_userbyid(t.typowner)
-FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace WHERE t.typtype IN ('c', 'd', 'e', 'r', 'm') AND n.nspname IN (${SNAPSHOT_SCHEMAS}) AND ${NOT_EXT("t.oid")} ORDER BY 1, 2, 3;
-SELECT 'ACL_SCHEMA';
-SELECT n.nspname, ${AGG_ACL("COALESCE(n.nspacl, acldefault('n', n.nspowner))")} FROM pg_catalog.pg_namespace n WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) ORDER BY 1;
-SELECT 'ACL_REL';
-SELECT n.nspname, c.relkind, c.relname, ${AGG_ACL("COALESCE(c.relacl, acldefault(CASE WHEN c.relkind = 'S' THEN 's'::\"char\" ELSE 'r'::\"char\" END, c.relowner))")}
-FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f') AND ${NOT_EXT("c.oid")} ORDER BY 1, 2, 3;
-SELECT 'ACL_COL';
-SELECT n.nspname, c.relname, a.attname, ${AGG_ACL("a.attacl")}
-FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) AND a.attacl IS NOT NULL ORDER BY 1, 2, 3;
-SELECT 'ACL_PROC';
-SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), ${AGG_ACL("COALESCE(p.proacl, acldefault('f', p.proowner))")}
-FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) AND ${NOT_EXT("p.oid")} ORDER BY 1, 2, 3;
-SELECT 'ACL_TYPE';
-SELECT n.nspname, t.typname, t.typtype, ${AGG_ACL("COALESCE(t.typacl, acldefault('T', t.typowner))")}
-FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace WHERE t.typtype IN ('c', 'd', 'e', 'r', 'm') AND n.nspname IN (${SNAPSHOT_SCHEMAS}) AND ${NOT_EXT("t.oid")} ORDER BY 1, 2, 3;
-SELECT 'ACL_DEFAULT';
-SELECT COALESCE(n.nspname, '<global>'), pg_get_userbyid(d.defaclrole), d.defaclobjtype, ${AGG_ACL("d.defaclacl")}
-FROM pg_catalog.pg_default_acl d LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace WHERE d.defaclnamespace = 0 OR n.nspname IN (${SNAPSHOT_SCHEMAS}) ORDER BY 1, 2, 3;
-SELECT 'MEMBERSHIPS';
-SELECT r.rolname, m.rolname, g.rolname, am.admin_option, am.inherit_option, am.set_option
-FROM pg_catalog.pg_auth_members am JOIN pg_catalog.pg_roles r ON r.oid = am.roleid JOIN pg_catalog.pg_roles m ON m.oid = am.member JOIN pg_catalog.pg_roles g ON g.oid = am.grantor
-WHERE NOT (left(r.rolname, 3) = 'pg_' AND left(m.rolname, 3) = 'pg_') ORDER BY 1, 2, 3;
-`;
-
-const ROW_COUNTS_SQL = `DO $$
-DECLARE v_rec record; v_cnt bigint;
-BEGIN
-  CREATE TEMP TABLE _row_counts (rel text PRIMARY KEY, cnt bigint NOT NULL) ON COMMIT DROP;
-  FOR v_rec IN
-    SELECT n.nspname, c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) AND c.relkind IN ('r', 'p') AND NOT c.relispartition ORDER BY n.nspname, c.relname
-  LOOP
-    EXECUTE format('SELECT count(*) FROM %I.%I', v_rec.nspname, v_rec.relname) INTO v_cnt;
-    INSERT INTO _row_counts (rel, cnt) VALUES (v_rec.nspname || '.' || v_rec.relname, v_cnt);
-  END LOOP;
-END $$;
-SELECT rel || '=' || cnt FROM _row_counts ORDER BY rel;
-`;
 
 // Extract every `<!-- openlup-sql: <name> -->` fenced SQL block byte-for-byte.
 export function extractSqlBlocks(markdown, requiredNames = SQL_BLOCK_NAMES) {
@@ -603,25 +550,60 @@ function preflightRestoreManagedShape(srcDb, blocks, srcBootstrapPassword) {
   }
 }
 
-// G7/H2a: Grant temporary SET TRUE, INHERIT TRUE and CREATE ON SCHEMA public only to
-// openlup_channel_purchase_writer for the single pg_restore pass; revoke both in finally.
-function withTempRestoreGrants(db, adminPassword, action) {
+function hasGuardedRolePublicCreate(db, user, password) {
+  return db.exec({ user, password, tuplesOnly: true, input: GUARDED_ROLE_PUBLIC_CREATE_SQL }).trim() === "t";
+}
+
+function runCatalogueSnapshot(db, blocks, { user, password, excludedSchemas = [] }) {
+  return db.exec({
+    user, password, tuplesOnly: true,
+    variables: { excluded_schemas: excludedSchemas.join(" ") },
+    input: blocks[RESTORE_CATALOGUE_SNAPSHOT_BLOCK],
+  }).trim();
+}
+
+function runRowCounts(db, blocks, { user, password, excludedSchemas = [] }) {
+  return db.exec({
+    user, password, singleTransaction: true, tuplesOnly: true,
+    variables: { excluded_schemas: excludedSchemas.join(" ") },
+    input: blocks[RESTORE_ROW_COUNTS_BLOCK],
+  }).trim();
+}
+
+// G7/H2a/N3: Record whether openlup_channel_purchase_writer already holds CREATE on public
+// on the target before temporary grants; revoke CREATE after pg_restore only if target did
+// not hold it before AND (on success) source did not hold it; always revoke membership.
+function withTempRestoreGrants(db, adminPassword, action, { sourceHadCreate = false } = {}) {
+  const targetHadCreate = hasGuardedRolePublicCreate(db, "postgres", adminPassword);
+  let restoreSucceeded = false;
   try {
-    db.exec({ user: "postgres", password: adminPassword, input: TEMP_RESTORE_GRANT_SQL });
-    return action();
+    db.exec({
+      user: "postgres",
+      password: adminPassword,
+      input: targetHadCreate ? TEMP_RESTORE_MEMBERSHIP_GRANT_SQL : TEMP_RESTORE_GRANT_SQL,
+    });
+    const result = action();
+    restoreSucceeded = true;
+    return result;
   } finally {
-    db.exec({ user: "postgres", password: adminPassword, input: TEMP_RESTORE_REVOKE_SQL });
+    const revokeCreate = !targetHadCreate && (!sourceHadCreate || !restoreSucceeded);
+    db.exec({
+      user: "postgres",
+      password: adminPassword,
+      input: revokeCreate ? TEMP_RESTORE_REVOKE_SQL : TEMP_RESTORE_MEMBERSHIP_REVOKE_SQL,
+    });
   }
 }
 
-function assertTempGrantsRevoked(db, adminPassword, label) {
+function assertTempGrantsRevoked(db, adminPassword, label, { expectedPublicCreate = false } = {}) {
+  const expected = `f|f|${expectedPublicCreate ? "t" : "f"}`;
   const state = db.exec({
     user: "postgres",
     password: adminPassword,
     tuplesOnly: true,
     input: `SELECT pg_has_role('postgres', '${GUARDED_RESTORE_ROLE}', 'SET'), pg_has_role('postgres', '${GUARDED_RESTORE_ROLE}', 'USAGE'), has_schema_privilege('${GUARDED_RESTORE_ROLE}', 'public', 'CREATE');${NL}`,
   }).trim();
-  assert(state === "f|f|f", `[${label}] expected SET=f, USAGE=f, public CREATE=f for ${GUARDED_RESTORE_ROLE}, got ${state}`);
+  assert(state === expected, `[${label}] expected SET=f, USAGE=f, public CREATE=${expectedPublicCreate ? "t" : "f"} for ${GUARDED_RESTORE_ROLE}, got ${state}`);
 }
 
 async function runBypassAndServiceWitnesses(ctx, {
@@ -1076,9 +1058,20 @@ DELETE FROM openlup_admin.bypass_role;
 
   const seededRecipientId = seedWitnessRows(srcDb, { user: "ci_bootstrap", password: srcBootstrapPassword });
 
-  // H4/L2 witnesses: commented platform event trigger (dropped in TOC) and storage schema owned by an
-  // unmanaged role (excluded identically by RESTORE_EXCLUDED_SCHEMAS in preflight and pg_dump).
-  srcDb.exec({ user: "postgres", password: srcAdminPassword, input: `CREATE FUNCTION public.witness_evt_fn() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END; $$;${NL}` });
+  // H4/L2/N1 witnesses: commented platform event trigger (dropped in TOC), storage schema owned by an
+  // unmanaged role (excluded identically by RESTORE_EXCLUDED_SCHEMAS in preflight, pg_dump, and source parity),
+  // and a managed-owned "extensions audit" schema with a table and anon grants (covered by N1 parity).
+  srcDb.exec({
+    user: "postgres",
+    password: srcAdminPassword,
+    input: `CREATE FUNCTION public.witness_evt_fn() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END; $$;
+CREATE SCHEMA "extensions audit";
+GRANT USAGE ON SCHEMA "extensions audit" TO anon;
+CREATE TABLE "extensions audit".entries (id integer PRIMARY KEY, label text NOT NULL);
+GRANT SELECT ON TABLE "extensions audit".entries TO anon;
+INSERT INTO "extensions audit".entries (id, label) VALUES (1, 'n1-witness');
+`,
+  });
   srcDb.exec({
     user: "ci_bootstrap",
     password: srcBootstrapPassword,
@@ -1147,7 +1140,8 @@ CREATE TABLE storage.objects (id integer PRIMARY KEY); ALTER TABLE storage.objec
       "SELECT id, title FROM public.ext_trgm_docs ORDER BY id;",
       "",
     ].join(NL);
-    const extSrcCat = extSrcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, tuplesOnly: true, input: CATALOGUE_SNAPSHOT_SQL }).trim();
+    const extSrcCat = runCatalogueSnapshot(extSrcDb, blocks, { user: "ci_bootstrap", password: srcBootstrapPassword });
+    assert(extSrcCat.includes("extensions|postgres") && extSrcCat.includes("extensions|anon=U/postgres,postgres=UC/postgres"), `[restore:l1/n1] catalogue snapshot missing extensions schema owner/ACL:${NL}${extSrcCat}`);
     const extSrcMeta = extSrcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, tuplesOnly: true, input: extMetaSql }).trim();
     const extDump = dumpSourceDatabase(srcContainer, srcBootstrapPassword, "witness_ext_trgm_src", "restore:l1");
     const extFilteredToc = filterRestoreToc(must("docker", ["exec", "-i", dstContainer, "pg_restore", "--list"], { input: extDump }), { excludeHostProvidedPgTrgm: false });
@@ -1155,7 +1149,7 @@ CREATE TABLE storage.objects (id integer PRIMARY KEY); ALTER TABLE storage.objec
     const extFnIdx = extFilteredToc.findIndex((line) => /FUNCTION public ext_trgm_search\(text\)/u.test(line));
     assert(extCreateIdx >= 0 && extFnIdx > extCreateIdx && extFilteredToc.some((line) => /^\d+; \d+ \d+ SCHEMA - extensions postgres$/u.test(line)), "[restore:l1] filtered TOC missing extensions schema or pg_trgm ordering");
     runPgRestoreToPsql({ container: dstContainer, database: "witness_ext_trgm_dst", password: dstAdminPassword, dumpBytes: extDump, tocLines: extFilteredToc, label: "restore:l1" });
-    assertEqualSnapshots(extSrcCat, extDstDb.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, tuplesOnly: true, input: CATALOGUE_SNAPSHOT_SQL }).trim(), "[restore:l1] catalogue");
+    assertEqualSnapshots(extSrcCat, runCatalogueSnapshot(extDstDb, blocks, { user: "postgres", password: dstAdminPassword }), "[restore:l1] catalogue");
     const extDstMeta = extDstDb.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, tuplesOnly: true, input: extMetaSql }).trim();
     assertEqualSnapshots(extSrcMeta, extDstMeta, "[restore:l1] extensions parity");
     assert(extDstMeta.includes("extensions|postgres|anon=U/postgres,postgres=UC/postgres|extension schema witness") && extDstMeta.includes("extensions.gin_trgm_ops") && extDstMeta.includes("pg_trgm.similarity_threshold=0.28"), `[restore:l1] missing expected metadata:${NL}${extDstMeta}`);
@@ -1164,6 +1158,36 @@ CREATE TABLE storage.objects (id integer PRIMARY KEY); ALTER TABLE storage.objec
   } finally {
     srcDb.exec({ user: "postgres", password: srcAdminPassword, input: `DROP DATABASE IF EXISTS witness_ext_trgm_src;${NL}` });
     dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `DROP DATABASE IF EXISTS witness_ext_trgm_dst;${NL}` });
+  }
+
+  // N3/N4 witnesses on a fresh target database without host-provided:
+  // - N4: non-superuser postgres creates pg_trgm in public before preload call (and re-run is idempotent).
+  // - N3: conditional CREATE on public revocation respects both target pre-existing grant and source grant,
+  //   cleans up on failure, and N1 parity catches any remaining public schema ACL mismatch.
+  dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE DATABASE witness_n3_n4_dst;${NL}` });
+  try {
+    const n3Db = createDockerPsqlClient({ container: dstContainer, database: "witness_n3_n4_dst" });
+    assert(n3Db.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: `SELECT to_regprocedure('public.similarity(text,text)') IS NULL;${NL}` }).trim() === "t", "[restore:n4] expected fresh database without pg_trgm");
+    n3Db.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;${NL}` });
+    assert(n3Db.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: `SELECT public.similarity('a', 'a');${NL}` }).trim() === "1", "[restore:n4] preload call failed after non-superuser pg_trgm creation");
+    n3Db.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;${NL}` });
+
+    const n3CleanCat = runCatalogueSnapshot(n3Db, blocks, { user: "postgres", password: dstAdminPassword });
+    withTempRestoreGrants(n3Db, dstAdminPassword, () => {}, { sourceHadCreate: true });
+    assertTempGrantsRevoked(n3Db, dstAdminPassword, "restore:n3-source-had-create", { expectedPublicCreate: true });
+
+    withTempRestoreGrants(n3Db, dstAdminPassword, () => {}, { sourceHadCreate: false });
+    assertTempGrantsRevoked(n3Db, dstAdminPassword, "restore:n3-target-had-create", { expectedPublicCreate: true });
+    const n3DirtyCat = runCatalogueSnapshot(n3Db, blocks, { user: "postgres", password: dstAdminPassword });
+    assert(captureError(() => assertEqualSnapshots(n3CleanCat, n3DirtyCat, "[restore:n3-parity]")) !== null, "[restore:n3] expected N1 catalogue parity to catch pre-existing target CREATE grant mismatch");
+
+    n3Db.exec({ user: "postgres", password: dstAdminPassword, input: TEMP_RESTORE_CREATE_REVOKE_SQL });
+    const n3FailErr = captureError(() => withTempRestoreGrants(n3Db, dstAdminPassword, () => { throw new Error("planted-n3-failure"); }, { sourceHadCreate: true }));
+    assert(n3FailErr instanceof Error && n3FailErr.message === "planted-n3-failure", `[restore:n3] expected planted failure, got ${n3FailErr}`);
+    assertTempGrantsRevoked(n3Db, dstAdminPassword, "restore:n3-source-had-create-failure", { expectedPublicCreate: false });
+    console.log(`[restore] N3 conditional CREATE revocation and N4 managed-target pg_trgm creation verified (${elapsed()})`);
+  } finally {
+    dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `DROP DATABASE IF EXISTS witness_n3_n4_dst;${NL}` });
   }
 
   // H1/J2 preflight-refusal witness: unmanaged roles (including non-lowercase/punctuated identifiers),
@@ -1202,7 +1226,12 @@ REVOKE anon FROM authenticator GRANTED BY postgres;
     `[restore:h1/j2] preflight refusal did not list expected roles and membership diffs: ${preflightErr}`,
   );
   assert(
-    dstDb.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: `SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN (${SNAPSHOT_SCHEMAS});${NL}` }).trim() === "0",
+    dstDb.exec({
+      user: "postgres",
+      password: dstAdminPassword,
+      tuplesOnly: true,
+      input: `SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND left(n.nspname, 8) <> 'pg_temp_' AND left(n.nspname, 14) <> 'pg_toast_temp_';${NL}`,
+    }).trim() === "0",
     "[restore:h1] target database was modified despite preflight refusal",
   );
   srcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, input: `REVOKE openlup_mcp_reader FROM pg_monitor; REVOKE service_role FROM anon; REVOKE SELECT ON TABLE public.settings FROM witness_grantee_only, "Witness-Mixed;Role"; DROP POLICY witness_policy_only_pol ON public.notification_recipients; DROP TABLE public.witness_unexpected_table; DROP ROLE witness_unexpected_owner, witness_policy_only, witness_grantee_only, "Witness-Mixed;Role", witness_unused_role;${NL}` });
@@ -1217,8 +1246,21 @@ REVOKE anon FROM authenticator GRANTED BY postgres;
   // H1/J2/L2/M1 preflight on clean managed-shape source (with excluded storage schema) must succeed before dump.
   preflightRestoreManagedShape(srcDb, blocks, srcBootstrapPassword);
 
-  const sourceCatalogue = srcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, tuplesOnly: true, input: CATALOGUE_SNAPSHOT_SQL }).trim();
-  const sourceRowCounts = srcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, singleTransaction: true, tuplesOnly: true, input: ROW_COUNTS_SQL }).trim();
+  const sourceHadCreate = hasGuardedRolePublicCreate(srcDb, "ci_bootstrap", srcBootstrapPassword);
+  assert(!sourceHadCreate, "[restore:n3] expected source guarded role not to hold CREATE on public");
+
+  const sourceCatalogue = runCatalogueSnapshot(srcDb, blocks, {
+    user: "ci_bootstrap",
+    password: srcBootstrapPassword,
+    excludedSchemas: RESTORE_EXCLUDED_SCHEMAS,
+  });
+  const sourceRowCounts = runRowCounts(srcDb, blocks, {
+    user: "ci_bootstrap",
+    password: srcBootstrapPassword,
+    excludedSchemas: RESTORE_EXCLUDED_SCHEMAS,
+  });
+  assert(sourceCatalogue.includes("extensions audit|postgres") && sourceCatalogue.includes("extensions audit|anon=U/postgres,postgres=UC/postgres"), `[restore:n1] source catalogue missing "extensions audit" schema owner/ACL:${NL}${sourceCatalogue}`);
+  assert(sourceRowCounts.includes('"extensions audit".entries=1'), `[restore:n1] source row counts missing "extensions audit".entries:${NL}${sourceRowCounts}`);
   assert(sourceRowCounts.includes(`supabase_migrations.schema_migrations=${migrations.length}`), "[restore] missing supabase_migrations row count");
 
   const dumpBytes = dumpSourceDatabase(srcContainer, srcBootstrapPassword, "postgres", "restore");
@@ -1232,22 +1274,22 @@ REVOKE anon FROM authenticator GRANTED BY postgres;
     activeGrantState = dstDb.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: `SELECT pg_has_role('postgres', '${GUARDED_RESTORE_ROLE}', 'SET'), pg_has_role('postgres', '${GUARDED_RESTORE_ROLE}', 'USAGE'), has_schema_privilege('${GUARDED_RESTORE_ROLE}', 'public', 'CREATE');${NL}` }).trim();
     activeGrantRefusal = dstDb.execExpectFail({ user: "postgres", password: dstAdminPassword, input: roleSafetySql });
     must("docker", ["exec", "-e", `PGPASSWORD=${dstAdminPassword}`, dstContainer, "pg_restore", "--exit-on-error", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres", "/nonexistent.dump"], {}, [dstAdminPassword]);
-  }));
+  }, { sourceHadCreate }));
   assert(activeGrantState === "t|t|t", `[restore] expected active temp SET, USAGE, and public CREATE grants, got ${activeGrantState}`);
   assert(activeGrantRefusal.includes("channel_purchase_writer_role_unsafe"), `[restore] expected role-safety failure while temp grant active: ${activeGrantRefusal}`);
   assert(plantedError instanceof Error && /pg_restore:\s+error:\s+could not open input file "\/nonexistent\.dump":\s+No such file or directory/u.test(plantedError.message), `[restore:h7] expected pg_restore missing-archive diagnostic, got: ${plantedError}`);
   assertTempGrantsRevoked(dstDb, dstAdminPassword, "restore:planted-failure");
 
-  // G1/H4/G7/H2a/L2: Filter TOC for excluded items (including COMMENT on excluded event trigger) and run one pg_restore pass.
+  // G1/H4/G7/H2a/L2/N3: Filter TOC for excluded items (including COMMENT on excluded event trigger) and run one pg_restore pass.
   const tocText = must("docker", ["exec", "-i", dstContainer, "pg_restore", "--list"], { input: dumpBytes });
   assert(/EVENT TRIGGER - witness_evt /u.test(tocText) && /COMMENT - EVENT TRIGGER witness_evt /u.test(tocText) && !/SCHEMA - storage\b/u.test(tocText), "[restore:h4/l2] raw archive TOC missing event trigger witness or failed to exclude storage");
   const restoreTocLines = filterRestoreToc(tocText, { excludeHostProvidedPgTrgm: true });
   assert(!restoreTocLines.some((line) => /witness_evt\b/u.test(line) && !/witness_evt_fn/u.test(line)), "[restore:h4] filtered TOC retained excluded event trigger or its COMMENT entry");
   assert(restoreTocLines.some((line) => /SCHEMA - supabase_migrations /u.test(line)) && restoreTocLines.some((line) => /TABLE supabase_migrations schema_migrations /u.test(line)), "[restore] filtered TOC missing supabase_migrations schema/table");
-  withTempRestoreGrants(dstDb, dstAdminPassword, () => runPgRestoreToPsql({ container: dstContainer, password: dstAdminPassword, dumpBytes, tocLines: restoreTocLines, prefixSql: `SELECT public.similarity('a', 'a');${NL}`, label: "restore" }));
+  withTempRestoreGrants(dstDb, dstAdminPassword, () => runPgRestoreToPsql({ container: dstContainer, password: dstAdminPassword, dumpBytes, tocLines: restoreTocLines, prefixSql: `SELECT public.similarity('a', 'a');${NL}`, label: "restore" }), { sourceHadCreate });
 
-  // H2a/G7/H4/L2: Assert temporary grants revoked, role-safety block passes, zero event triggers, and no storage schema on target.
-  assertTempGrantsRevoked(dstDb, dstAdminPassword, "restore:post-restore");
+  // H2a/G7/H4/L2/N3: Assert temporary grants revoked, role-safety block passes, zero event triggers, and no storage schema on target.
+  assertTempGrantsRevoked(dstDb, dstAdminPassword, "restore:post-restore", { expectedPublicCreate: sourceHadCreate });
   assert(dstDb.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: `SELECT to_regnamespace('storage') IS NULL;${NL}` }).trim() === "t", "[restore:l2] expected storage schema absent on target");
   dstDb.exec({ user: "postgres", password: dstAdminPassword, input: roleSafetySql });
   assert(dstDb.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: `SELECT count(*) FROM pg_catalog.pg_event_trigger;${NL}` }).trim() === "0", "[restore:h4] expected zero event triggers on restored target");
@@ -1255,27 +1297,44 @@ REVOKE anon FROM authenticator GRANTED BY postgres;
 
   dstDb.exec({ user: "supabase_auth_admin", password: dstAuthAdminPassword, input: blocks["auth-host-grants"] });
 
-  const targetCatalogue = dstDb.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, tuplesOnly: true, input: CATALOGUE_SNAPSHOT_SQL }).trim();
+  const targetCatalogue = runCatalogueSnapshot(dstDb, blocks, { user: "postgres", password: dstAdminPassword });
   assertEqualSnapshots(sourceCatalogue, targetCatalogue, "[restore] catalogue");
 
-  const targetRowCounts = dstDb.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, singleTransaction: true, tuplesOnly: true, input: ROW_COUNTS_SQL }).trim();
+  const targetRowCounts = runRowCounts(dstDb, blocks, { user: "ci_bootstrap", password: dstBootstrapPassword });
   assertEqualSnapshots(sourceRowCounts, targetRowCounts, "[restore] row counts");
 
-  // G4/S9/J2 witnesses: FORCE RLS, global default ACL, typacl, literal pg_ prefix, and pg_ predefined endpoints.
+  // G4/S9/J2/N1 witnesses: FORCE RLS, global default ACL, typacl, literal pg_ prefix, pg_ predefined endpoints,
+  // and N1 "extensions audit" anon grants (schema and table) + row count drift.
   for (const [caseName, mutationSql, expectedToken] of [
     ["force-rls", "ALTER TABLE public.notification_recipients NO FORCE ROW LEVEL SECURITY;", null],
     ["global-default-acl", "ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT SELECT ON TABLES TO openlup_mcp_reader;", null],
     ["type-acl", "GRANT USAGE ON TYPE public.notification_recipients TO openlup_mcp_reader;", null],
     ["pg-prefix-escape", "CREATE ROLE pgx_prefix_witness NOLOGIN; GRANT openlup_mcp_reader TO pgx_prefix_witness;", "pgx_prefix_witness"],
     ["pg-predefined-endpoint", "GRANT openlup_mcp_reader TO pg_monitor;", "pg_monitor"],
+    ["extensions-audit-schema-grant", 'REVOKE USAGE ON SCHEMA "extensions audit" FROM anon;', null],
+    ["extensions-audit-table-grant", 'REVOKE SELECT ON TABLE "extensions audit".entries FROM anon;', null],
   ]) {
-    const mutatedSnapshot = dstDb.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, tuplesOnly: true, input: `BEGIN;${NL}${mutationSql}${NL}${CATALOGUE_SNAPSHOT_SQL}ROLLBACK;${NL}` }).trim();
+    const mutatedSnapshot = dstDb.exec({
+      user: "ci_bootstrap",
+      password: dstBootstrapPassword,
+      tuplesOnly: true,
+      variables: { excluded_schemas: "" },
+      input: `BEGIN;${NL}${mutationSql}${NL}${blocks[RESTORE_CATALOGUE_SNAPSHOT_BLOCK]}ROLLBACK;${NL}`,
+    }).trim();
     if (expectedToken) {
       assert(mutatedSnapshot.includes(expectedToken), `[restore] catalogue snapshot wrongly filtered ${expectedToken}`);
     }
     assert(captureError(() => assertEqualSnapshots(sourceCatalogue, mutatedSnapshot, `[restore:${caseName}]`)) !== null, `[restore] expected catalogue snapshot to detect ${caseName} difference`);
   }
-  console.log(`[restore] Catalogue (with RLS flags, global default ACLs, typacl, pg_ endpoints) and row-count parity verified (${elapsed()})`);
+  const mutatedRowCounts = dstDb.exec({
+    user: "ci_bootstrap",
+    password: dstBootstrapPassword,
+    tuplesOnly: true,
+    variables: { excluded_schemas: "" },
+    input: `BEGIN;${NL}DELETE FROM "extensions audit".entries;${NL}${blocks[RESTORE_ROW_COUNTS_BLOCK]}ROLLBACK;${NL}`,
+  }).trim();
+  assert(captureError(() => assertEqualSnapshots(sourceRowCounts, mutatedRowCounts, "[restore:extensions-audit-row-count]")) !== null, '[restore:n1] expected row counts to detect "extensions audit" row change');
+  console.log(`[restore] N1 full-user-schema catalogue (including "extensions audit", RLS flags, global default ACLs, typacl, pg_ endpoints) and row-count parity verified (${elapsed()})`);
 
   dstDb.exec({
     user: "postgres",
@@ -1341,7 +1400,7 @@ async function runSuppliedDatabaseMode(ctx, parsed, deps) {
   const [authImage, postgrestImage] = await Promise.all([deps.pullWithRetry(authPin), deps.pullWithRetry(postgrestPin)]);
   const fullCtx = {
     ...ctx,
-    blocks: deps.readGuideSqlBlocks(root, [...SQL_BLOCK_NAMES, GUARDED_FIX_CALL_BLOCK, RESTORE_PREFLIGHT_QUERY_BLOCK]),
+    blocks: deps.readGuideSqlBlocks(root, ALL_GUIDE_SQL_BLOCKS),
     migrations: deps.readManagedMigrationChain(root),
     authPin,
     authImage,
@@ -1400,7 +1459,7 @@ export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
       const postgresImage = await deps.pullWithRetry(deps.readCiImage("install-proof-postgres"));
       await runSuppliedDatabaseMode({ ...baseCtx, postgresImage }, parsedDb, deps);
     } else {
-      const blocks = deps.readGuideSqlBlocks(root, [...SQL_BLOCK_NAMES, GUARDED_FIX_CALL_BLOCK, RESTORE_PREFLIGHT_QUERY_BLOCK]);
+      const blocks = deps.readGuideSqlBlocks(root, ALL_GUIDE_SQL_BLOCKS);
       const migrations = deps.readManagedMigrationChain(root);
       const [postgresPin, authPin, postgrestPin] = [deps.readCiImage("install-proof-postgres"), deps.readCiImage("managed-services-auth"), deps.readCiImage("managed-services-postgrest")];
       const [postgresImage, authImage, postgrestImage] = await Promise.all([deps.pullWithRetry(postgresPin), deps.pullWithRetry(authPin), deps.pullWithRetry(postgrestPin)]);

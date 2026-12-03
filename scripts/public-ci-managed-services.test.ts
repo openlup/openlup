@@ -3,15 +3,16 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   BOOTSTRAP_MANAGED_ROLES,
-  CATALOGUE_SNAPSHOT_SQL,
   EMPTY_DATABASE_CATALOGUES,
   EMPTY_DATABASE_CHECK_SQL,
   EXISTING_BOOTSTRAP_ROLES_CHECK_SQL,
   GUARDED_FIX_CALL_BLOCK,
   GUARDED_RESTORE_ROLE,
   GUIDE_PAGE_RELATIVE_PATH,
+  RESTORE_CATALOGUE_SNAPSHOT_BLOCK,
   RESTORE_EXCLUDED_SCHEMAS,
   RESTORE_PREFLIGHT_QUERY_BLOCK,
+  RESTORE_ROW_COUNTS_BLOCK,
   SQL_BLOCK_NAMES,
   TEMP_RESTORE_GRANT_SQL,
   TEMP_RESTORE_REVOKE_SQL,
@@ -40,7 +41,13 @@ const ciChecksMarkdown = readFileSync("docs/platform/contributing/ci-checks.md",
 
 describe("public-ci-managed-services SQL block extraction and contracts", () => {
   it("extracts every named SQL block from the reader guide byte-for-byte", () => {
-    const allBlockNames = [...SQL_BLOCK_NAMES, GUARDED_FIX_CALL_BLOCK, RESTORE_PREFLIGHT_QUERY_BLOCK];
+    const allBlockNames = [
+      ...SQL_BLOCK_NAMES,
+      GUARDED_FIX_CALL_BLOCK,
+      RESTORE_PREFLIGHT_QUERY_BLOCK,
+      RESTORE_CATALOGUE_SNAPSHOT_BLOCK,
+      RESTORE_ROW_COUNTS_BLOCK,
+    ];
     const blocks = readGuideSqlBlocks();
     expect(SQL_BLOCK_NAMES).toEqual([
       "host-provided",
@@ -261,11 +268,16 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(restoreSection).toMatch(/refuses any installed extension other than\s+`plpgsql` and `pg_trgm`/u);
     expect(restoreSection).toMatch(/remove such extensions\s+from the source first or treat the dump as outside this recipe/u);
 
-    // L2/M2: documented psql preflight and pg_dump use the exact same RESTORE_EXCLUDED_SCHEMAS list (including storage),
-    // with every --exclude-schema flag spelled out literally on pg_dump (no shell variable or word splitting).
+    // L2/M2/N1: documented psql preflight, source parity queries, and pg_dump use the exact same
+    // RESTORE_EXCLUDED_SCHEMAS list (including storage), with every --exclude-schema flag spelled out
+    // literally on pg_dump (no shell variable or word splitting); target parity passes excluded_schemas="".
     const psqlExcludedMatches = [...restoreSection.matchAll(/^\s*-v excluded_schemas="([^"]+)"/gmu)];
-    expect(psqlExcludedMatches).toHaveLength(1);
-    expect(psqlExcludedMatches[0][1].split(" ")).toEqual([...RESTORE_EXCLUDED_SCHEMAS]);
+    expect(psqlExcludedMatches).toHaveLength(3);
+    for (const match of psqlExcludedMatches) {
+      expect(match[1].split(" ")).toEqual([...RESTORE_EXCLUDED_SCHEMAS]);
+    }
+    const targetEmptyExcludedMatches = [...restoreSection.matchAll(/^\s*-v excluded_schemas=""/gmu)];
+    expect(targetEmptyExcludedMatches).toHaveLength(2);
     const pgDumpBlock = restoreSection.slice(restoreSection.indexOf("pg_dump -Fc \\"), restoreSection.indexOf("-f source.dump") + "-f source.dump".length);
     const literalExcludeFlags = [...pgDumpBlock.matchAll(/--exclude-schema=([a-z0-9_]+)/gu)].map((m) => m[1]);
     expect(literalExcludeFlags).toEqual([...RESTORE_EXCLUDED_SCHEMAS]);
@@ -276,6 +288,36 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(restoreSection).toMatch(/behaves the same in `sh`, `bash`, and `zsh`/u);
     expect(restoreSection).toMatch(/A dump taken with any other options or\s+schema selection is outside this recipe\./u);
     expect(restoreSection).not.toContain("for example `--exclude-schema=");
+
+    // N1: parity step uses exact guide SQL blocks covering every user schema (no allowlist) and discards on mismatch.
+    expect(restoreSection).toMatch(/A restore whose parity\s+differs from the source is a failed restore: discard and recreate the\s+target\./u);
+    expect(restoreSection).toContain("restore-catalogue-snapshot.sql");
+    expect(restoreSection).toContain("restore-row-counts.sql");
+    expect(runnerSource).not.toContain("SNAPSHOT_SCHEMAS");
+    expect(runnerSource).toContain("blocks[RESTORE_CATALOGUE_SNAPSHOT_BLOCK]");
+    expect(runnerSource).toContain("blocks[RESTORE_ROW_COUNTS_BLOCK]");
+
+    // N2: one sentence stating preflight is a fast, advisory early refusal and correctness rests on pg_restore + parity.
+    expect(restoreSection).toMatch(
+      /This preflight is a fast, advisory early\s+refusal; correctness rests on `pg_restore --exit-on-error` plus the\s+catalogue and row-count parity check in step 6, so a case that makes the\s+restore or the parity check fail loudly is not a defect of this recipe\./u,
+    );
+
+    // N3: record target and source CREATE on public for openlup_channel_purchase_writer; revoke only if neither held it.
+    expect(restoreSection).toContain("source_had_create");
+    expect(restoreSection).toContain("target_had_create");
+    expect(restoreSection).toContain('if [ "${target_had_create}" != "t" ] && { [ "${source_had_create}" != "t" ] || [ "${restore_ok}" -ne 1 ]; }; then');
+    expect(runnerSource).toContain("const revokeCreate = !targetHadCreate && (!sourceHadCreate || !restoreSucceeded);");
+
+    // N4: managed target without host-provided creates pg_trgm in public as postgres before the preload call.
+    const createTrgmIdx = restoreSection.indexOf("CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;");
+    const preloadIdx = restoreSection.indexOf("SELECT public.similarity('a', 'a');");
+    expect(createTrgmIdx).toBeGreaterThan(0);
+    expect(preloadIdx).toBeGreaterThan(createTrgmIdx);
+    const step4Script = restoreSection.slice(restoreSection.indexOf("restore_with_temp_grants()"), restoreSection.indexOf("restore_ok=1"));
+    const step4CreateTrgmIdx = step4Script.indexOf("CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;");
+    const step4PreloadIdx = step4Script.indexOf("SELECT public.similarity('a', 'a');");
+    expect(step4CreateTrgmIdx).toBeGreaterThan(0);
+    expect(step4PreloadIdx).toBeGreaterThan(step4CreateTrgmIdx);
 
     // H1: managed-shape-only scope; no reader-prepared role procedure or role-creation builder.
     expect(restoreSection).toMatch(/managed-shape dumps only/u);
@@ -556,14 +598,27 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     }
   });
 
-  it("includes RLS/FORCE-RLS flags, global default ACLs, type ACLs (typacl), and pg_ endpoints (excluding pg_-to-pg_) in the parity snapshot (G4/S9/J2)", () => {
-    expect(CATALOGUE_SNAPSHOT_SQL).toContain("c.relrowsecurity, c.relforcerowsecurity");
-    expect(CATALOGUE_SNAPSHOT_SQL).toContain("LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace");
-    expect(CATALOGUE_SNAPSHOT_SQL).toContain("d.defaclnamespace = 0");
-    expect(CATALOGUE_SNAPSHOT_SQL).toContain("SELECT 'ACL_TYPE';");
-    expect(CATALOGUE_SNAPSHOT_SQL).toContain("COALESCE(t.typacl, acldefault('T', t.typowner))");
-    expect(CATALOGUE_SNAPSHOT_SQL).toContain("WHERE NOT (left(r.rolname, 3) = 'pg_' AND left(m.rolname, 3) = 'pg_')");
-    expect(CATALOGUE_SNAPSHOT_SQL).not.toContain("NOT LIKE 'pg_%'");
+  it("covers every non-system user schema without an allowlist, including schema owners/ACLs, RLS/FORCE-RLS flags, global default ACLs, type ACLs, and pg_ endpoints in the guide parity blocks (G4/S9/J2/N1)", () => {
+    const blocks = readGuideSqlBlocks();
+    const catalogueSql = blocks[RESTORE_CATALOGUE_SNAPSHOT_BLOCK];
+    const rowCountsSql = blocks[RESTORE_ROW_COUNTS_BLOCK];
+
+    for (const sql of [catalogueSql, rowCountsSql]) {
+      expect(sql).toContain("n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')");
+      expect(sql).toContain("left(n.nspname, 8) <> 'pg_temp_'");
+      expect(sql).toContain("left(n.nspname, 14) <> 'pg_toast_temp_'");
+      expect(sql).toContain("pg_catalog.string_to_array(:'excluded_schemas', ' ')");
+      expect(sql).not.toMatch(/nspname\s+IN\s*\(/iu);
+    }
+    expect(catalogueSql).toContain("SELECT 'OWNERS_SCHEMA';");
+    expect(catalogueSql).toContain("SELECT 'ACL_SCHEMA';");
+    expect(catalogueSql).toContain("c.relrowsecurity, c.relforcerowsecurity");
+    expect(catalogueSql).toContain("LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace");
+    expect(catalogueSql).toContain("d.defaclnamespace = 0");
+    expect(catalogueSql).toContain("SELECT 'ACL_TYPE';");
+    expect(catalogueSql).toContain("COALESCE(t.typacl, acldefault('T', t.typowner))");
+    expect(catalogueSql).toContain("WHERE NOT (left(r.rolname, 3) = 'pg_' AND left(m.rolname, 3) = 'pg_')");
+    expect(catalogueSql).not.toContain("NOT LIKE 'pg_%'");
 
     const base = [
       "OWNERS_REL",
