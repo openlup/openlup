@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   BOOTSTRAP_MANAGED_ROLES,
   CATALOGUE_SNAPSHOT_SQL,
+  EMPTY_DATABASE_CATALOGUES,
   EMPTY_DATABASE_CHECK_SQL,
   EXISTING_BOOTSTRAP_ROLES_CHECK_SQL,
   GUARDED_FIX_CALL_BLOCK,
@@ -20,6 +21,7 @@ import {
   extractSqlBlocks,
   filterRestoreToc,
   isLoopbackHost,
+  main,
   parseCliArgs,
   parseDatabaseUrl,
   parseRestorePreflightFindings,
@@ -203,13 +205,18 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(preflightQuery).toContain("pg_catalog.pg_policy");
     expect(preflightQuery).toContain("pg_catalog.pg_auth_members");
     expect(preflightQuery).toContain("unexpected_roles");
-    expect(preflightQuery).toContain("unexpected_memberships");
+    expect(preflightQuery).toContain("expected_memberships");
+    expect(preflightQuery).toContain("actual_memberships");
+    expect(preflightQuery).toContain("extra_memberships");
+    expect(preflightQuery).toContain("missing_memberships");
+    expect(preflightQuery).toContain("EXCEPT ALL");
     expect(preflightQuery).toContain("pg_catalog.quote_ident");
     expect(preflightQuery).toContain("LEFT JOIN dumped_schemas");
     expect(preflightQuery).toContain("defaclnamespace = 0");
     expect(preflightQuery).toContain("dep.deptype = 'e'");
     expect(preflightQuery).toContain("left(r.rolname, 3) <> 'pg_'");
     expect(preflightQuery).not.toContain("NOT LIKE 'pg_%'");
+    expect(preflightQuery).not.toContain("left(m.rolname, 3) <> 'pg_'");
     for (const role of ["postgres", ...BOOTSTRAP_MANAGED_ROLES, GUARDED_RESTORE_ROLE]) {
       expect(preflightQuery).toContain(`'${role}'`);
     }
@@ -218,6 +225,9 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
       guideMarkdown.indexOf("## Restore a managed dump"),
       guideMarkdown.indexOf("## Parity checklist"),
     );
+    expect(restoreSection).toContain("SCHEMA - <source_schema>");
+    expect(restoreSection).toContain("ACL - SCHEMA <source_schema>");
+    expect(restoreSection).toContain("COMMENT - SCHEMA <source_schema>");
     expect(restoreSection).toContain("pg_dump -Fc");
     expect(restoreSection).toContain("BYPASSRLS");
     expect(restoreSection).toContain("platform event triggers");
@@ -464,19 +474,29 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(() => parseDatabaseUrl("postgresql://localhost:5432/postgres")).toThrow(/database_url_invalid/u);
   });
 
-  it("checks all seven user-object categories in EMPTY_DATABASE_CHECK_SQL (H5) and checks all six bootstrap roles for supplied-mode isolation", () => {
-    expect(EMPTY_DATABASE_CHECK_SQL).toContain("pg_catalog.pg_namespace");
-    expect(EMPTY_DATABASE_CHECK_SQL).toContain("n.nspname <> 'public'");
-    expect(EMPTY_DATABASE_CHECK_SQL).toContain("pg_catalog.pg_extension");
-    expect(EMPTY_DATABASE_CHECK_SQL).toContain("e.extname <> 'plpgsql'");
-    expect(EMPTY_DATABASE_CHECK_SQL).toContain("pg_catalog.pg_class");
-    expect(EMPTY_DATABASE_CHECK_SQL).toContain("pg_catalog.pg_event_trigger");
-    expect(EMPTY_DATABASE_CHECK_SQL).toContain("pg_catalog.pg_publication");
-    expect(EMPTY_DATABASE_CHECK_SQL).toContain("pg_catalog.pg_type");
-    expect(EMPTY_DATABASE_CHECK_SQL).toContain("elem.typarray = t.oid");
-    expect(EMPTY_DATABASE_CHECK_SQL).toContain("c.relkind <> 'c'");
-    expect(EMPTY_DATABASE_CHECK_SQL).toContain("pg_catalog.pg_proc");
-    expect(EMPTY_DATABASE_CHECK_SQL).toContain("n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')");
+  it("checks all 32 catalogues by FirstNormalObjectId (oid >= 16384) in EMPTY_DATABASE_CHECK_SQL (J1) and checks all six bootstrap roles for supplied-mode isolation", () => {
+    const expectedCatalogues = [
+      "pg_class", "pg_proc", "pg_type", "pg_namespace", "pg_collation",
+      "pg_operator", "pg_opclass", "pg_opfamily", "pg_amop", "pg_amproc",
+      "pg_conversion", "pg_extension", "pg_language", "pg_cast",
+      "pg_ts_config", "pg_ts_dict", "pg_ts_parser", "pg_ts_template",
+      "pg_foreign_data_wrapper", "pg_foreign_server", "pg_user_mapping",
+      "pg_event_trigger", "pg_publication", "pg_subscription",
+      "pg_default_acl", "pg_policy", "pg_trigger", "pg_rewrite",
+      "pg_constraint", "pg_statistic_ext", "pg_transform", "pg_largeobject_metadata",
+    ];
+    expect(EMPTY_DATABASE_CATALOGUES).toEqual(expectedCatalogues);
+    expect(EMPTY_DATABASE_CATALOGUES).toHaveLength(32);
+    for (const name of expectedCatalogues) {
+      expect(EMPTY_DATABASE_CHECK_SQL).toContain(`SELECT '${name}' AS catalogue`);
+      if (name === "pg_user_mapping") {
+        expect(EMPTY_DATABASE_CHECK_SQL).toContain("pg_catalog.pg_user_mappings WHERE umid >= 16384");
+      } else if (name === "pg_subscription") {
+        expect(EMPTY_DATABASE_CHECK_SQL).toContain("pg_catalog.pg_subscription WHERE oid >= 16384 AND subdbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())");
+      } else {
+        expect(EMPTY_DATABASE_CHECK_SQL).toContain(`pg_catalog.${name} WHERE oid >= 16384`);
+      }
+    }
 
     expect(BOOTSTRAP_MANAGED_ROLES).toEqual([
       "anon",
@@ -491,13 +511,13 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     }
   });
 
-  it("includes RLS/FORCE-RLS flags, global default ACLs, type ACLs (typacl), and literal pg_ prefix filter in the parity snapshot (G4/S9)", () => {
+  it("includes RLS/FORCE-RLS flags, global default ACLs, type ACLs (typacl), and pg_ endpoints (excluding pg_-to-pg_) in the parity snapshot (G4/S9/J2)", () => {
     expect(CATALOGUE_SNAPSHOT_SQL).toContain("c.relrowsecurity, c.relforcerowsecurity");
     expect(CATALOGUE_SNAPSHOT_SQL).toContain("LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace");
     expect(CATALOGUE_SNAPSHOT_SQL).toContain("d.defaclnamespace = 0");
     expect(CATALOGUE_SNAPSHOT_SQL).toContain("SELECT 'ACL_TYPE';");
     expect(CATALOGUE_SNAPSHOT_SQL).toContain("COALESCE(t.typacl, acldefault('T', t.typowner))");
-    expect(CATALOGUE_SNAPSHOT_SQL).toContain("left(r.rolname, 3) <> 'pg_' AND left(m.rolname, 3) <> 'pg_'");
+    expect(CATALOGUE_SNAPSHOT_SQL).toContain("WHERE NOT (left(r.rolname, 3) = 'pg_' AND left(m.rolname, 3) = 'pg_')");
     expect(CATALOGUE_SNAPSHOT_SQL).not.toContain("NOT LIKE 'pg_%'");
 
     const base = [
@@ -525,11 +545,12 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(roleSafetySql).toContain("m.grantor=10 AND m.admin_option AND NOT m.set_option AND NOT m.inherit_option");
   });
 
-  it("filters TOC including COMMENT, SECURITY LABEL, and ACL of excluded objects (H4), parses managed-shape preflight findings without rejecting valid identifiers (H1), and fixes guarded-role temp grants (H2a/G7)", () => {
-    // H4/G1: TOC filtering excludes SCHEMA - auth, excluded objects and their COMMENT/SECURITY LABEL/ACL entries,
-    // and target-provided pg_trgm entries while retaining supabase_migrations, schema/object ACLs, and table data.
+  it("filters TOC including dependent entries (H4) and precreated extension schema CREATE SCHEMA while keeping its ACL and COMMENT (J3), parses findings (H1/J2), and fixes guarded-role temp grants (H2a/G7)", () => {
     const sampleToc = [
       "6; 2615 16486 SCHEMA - auth supabase_auth_admin",
+      "7; 2615 16386 SCHEMA - extensions postgres",
+      "3478; 0 0 COMMENT - SCHEMA extensions postgres",
+      "3479; 0 0 ACL - SCHEMA extensions postgres",
       "10; 2615 23656 SCHEMA - supabase_migrations postgres",
       "2; 3079 16384 EXTENSION - pg_trgm ",
       "8967; 0 0 COMMENT - EXTENSION pg_trgm ",
@@ -551,27 +572,39 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
       "9200; 0 16500 TABLE DATA public settings postgres",
     ].join(NL);
     expect(filterRestoreToc(sampleToc)).toEqual([
+      "7; 2615 16386 SCHEMA - extensions postgres",
+      "3478; 0 0 COMMENT - SCHEMA extensions postgres",
+      "3479; 0 0 ACL - SCHEMA extensions postgres",
+      "10; 2615 23656 SCHEMA - supabase_migrations postgres",
+      "8964; 0 0 ACL - SCHEMA auth supabase_auth_admin",
+      "9100; 0 0 ACL - FUNCTION channel_ingest_capture_read(uuid, text, uuid) openlup_channel_purchase_writer",
+      "9200; 0 16500 TABLE DATA public settings postgres",
+    ]);
+    // J3: when pg_trgm schema is precreated (non-public), drop its SCHEMA entry while keeping ACL and COMMENT.
+    expect(filterRestoreToc(sampleToc, { precreatedPgTrgmSchema: "extensions" })).toEqual([
+      "3478; 0 0 COMMENT - SCHEMA extensions postgres",
+      "3479; 0 0 ACL - SCHEMA extensions postgres",
       "10; 2615 23656 SCHEMA - supabase_migrations postgres",
       "8964; 0 0 ACL - SCHEMA auth supabase_auth_admin",
       "9100; 0 0 ACL - FUNCTION channel_ingest_capture_read(uuid, text, uuid) openlup_channel_purchase_writer",
       "9200; 0 16500 TABLE DATA public settings postgres",
     ]);
 
-    // H1: preflight finding parser splits on the first pipe and handles any valid quoted PostgreSQL identifier.
     expect(parseRestorePreflightFindings("")).toEqual([]);
     expect(
       parseRestorePreflightFindings([
         'role|"Weird|Mixed;Role"',
         "role|witness_unexpected_owner",
-        "membership|service_role -> anon (admin=false, inherit=true, set=true)",
+        "extra_membership|openlup_mcp_reader -> pg_monitor (admin=false, inherit=true, set=true)",
+        "missing_membership|anon -> authenticator (admin=false, inherit=false, set=true)",
       ].join(NL)),
     ).toEqual([
       { kind: "role", detail: '"Weird|Mixed;Role"' },
       { kind: "role", detail: "witness_unexpected_owner" },
-      { kind: "membership", detail: "service_role -> anon (admin=false, inherit=true, set=true)" },
+      { kind: "extra_membership", detail: "openlup_mcp_reader -> pg_monitor (admin=false, inherit=true, set=true)" },
+      { kind: "missing_membership", detail: "anon -> authenticator (admin=false, inherit=false, set=true)" },
     ]);
 
-    // H2a/G7: fixed temporary grants only for openlup_channel_purchase_writer and public.
     expect(TEMP_RESTORE_GRANT_SQL).toBe([
       "GRANT openlup_channel_purchase_writer TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres;",
       "GRANT CREATE ON SCHEMA public TO openlup_channel_purchase_writer;",
@@ -582,5 +615,38 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
       "REVOKE openlup_channel_purchase_writer FROM postgres GRANTED BY postgres;",
       "",
     ].join(NL));
+  });
+
+  it("refuses invalid CLI args and --database-url before resolving or pulling any image (J4)", async () => {
+    const resolved: string[] = [];
+    const pulled: string[] = [];
+    const failDeps = {
+      readCiImage: (name: string) => {
+        resolved.push(name);
+        throw new Error(`unexpected readCiImage(${name})`);
+      },
+      pullWithRetry: async () => {
+        pulled.push("pulled");
+        throw new Error("unexpected pullWithRetry");
+      },
+    };
+    await expect(main(["--unknown"], failDeps)).rejects.toThrow(/unknown option --unknown/u);
+    await expect(main(["--database-url", "not-a-url"], failDeps)).rejects.toThrow(/database_url_invalid/u);
+    expect(resolved).toEqual([]);
+    expect(pulled).toEqual([]);
+
+    // Structural check: supplied mode resolves Auth and PostgREST only after emptiness and cluster-role checks.
+    const suppliedFn = runnerSource.slice(
+      runnerSource.indexOf("async function runSuppliedDatabaseMode"),
+      runnerSource.indexOf("export async function main"),
+    );
+    const emptinessIdx = suppliedFn.indexOf("EMPTY_DATABASE_CHECK_SQL");
+    const clusterRolesIdx = suppliedFn.indexOf("EXISTING_BOOTSTRAP_ROLES_CHECK_SQL");
+    const authResolveIdx = suppliedFn.indexOf('readCiImage("managed-services-auth")');
+    const postgrestResolveIdx = suppliedFn.indexOf('readCiImage("managed-services-postgrest")');
+    expect(emptinessIdx).toBeGreaterThan(0);
+    expect(clusterRolesIdx).toBeGreaterThan(emptinessIdx);
+    expect(authResolveIdx).toBeGreaterThan(clusterRolesIdx);
+    expect(postgrestResolveIdx).toBeGreaterThan(clusterRolesIdx);
   });
 });

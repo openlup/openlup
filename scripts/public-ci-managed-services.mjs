@@ -54,34 +54,28 @@ export const TEMP_RESTORE_REVOKE_SQL = [
   "",
 ].join(NL);
 
-const NON_SYS_SCHEMA = "n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND left(n.nspname, 8) <> 'pg_temp_' AND left(n.nspname, 14) <> 'pg_toast_temp_'";
+export const EMPTY_DATABASE_CATALOGUES = Object.freeze([
+  "pg_class", "pg_proc", "pg_type", "pg_namespace", "pg_collation",
+  "pg_operator", "pg_opclass", "pg_opfamily", "pg_amop", "pg_amproc",
+  "pg_conversion", "pg_extension", "pg_language", "pg_cast",
+  "pg_ts_config", "pg_ts_dict", "pg_ts_parser", "pg_ts_template",
+  "pg_foreign_data_wrapper", "pg_foreign_server", "pg_user_mapping",
+  "pg_event_trigger", "pg_publication", "pg_subscription",
+  "pg_default_acl", "pg_policy", "pg_trigger", "pg_rewrite",
+  "pg_constraint", "pg_statistic_ext", "pg_transform", "pg_largeobject_metadata",
+]);
 
-export const EMPTY_DATABASE_CHECK_SQL = `SELECT kind || ': ' || name
-FROM (
-  SELECT 1 AS ord, 'schema' AS kind, n.nspname AS name
-  FROM pg_catalog.pg_namespace n WHERE n.nspname <> 'public' AND ${NON_SYS_SCHEMA}
-  UNION ALL
-  SELECT 2, 'extension', e.extname FROM pg_catalog.pg_extension e WHERE e.extname <> 'plpgsql'
-  UNION ALL
-  SELECT 3, 'relation', n.nspname || '.' || c.relname || ' (' || c.relkind::text || ')'
-  FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE ${NON_SYS_SCHEMA}
-  UNION ALL
-  SELECT 4, 'event_trigger', et.evtname FROM pg_catalog.pg_event_trigger et
-  UNION ALL
-  SELECT 5, 'publication', pub.pubname FROM pg_catalog.pg_publication pub
-  UNION ALL
-  SELECT 6, 'type', n.nspname || '.' || t.typname
-  FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
-  WHERE ${NON_SYS_SCHEMA}
-    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type elem WHERE elem.typarray = t.oid)
-    AND NOT (t.typrelid <> 0 AND EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.oid = t.typrelid AND c.relkind <> 'c'))
-  UNION ALL
-  SELECT 7, 'function', n.nspname || '.' || p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')'
-  FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE ${NON_SYS_SCHEMA}
-) user_objects
-ORDER BY ord, name
-LIMIT 20;
-`;
+const emptyCatalogueBranch = (name) => {
+  if (name === "pg_user_mapping") {
+    return `SELECT '${name}' AS catalogue WHERE EXISTS (SELECT 1 FROM pg_catalog.pg_user_mappings WHERE umid >= 16384)`;
+  }
+  if (name === "pg_subscription") {
+    return `SELECT '${name}' AS catalogue WHERE EXISTS (SELECT 1 FROM pg_catalog.pg_subscription WHERE oid >= 16384 AND subdbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()))`;
+  }
+  return `SELECT '${name}' AS catalogue WHERE EXISTS (SELECT 1 FROM pg_catalog.${name} WHERE oid >= 16384)`;
+};
+
+export const EMPTY_DATABASE_CHECK_SQL = `SELECT catalogue FROM (${NL}  ${EMPTY_DATABASE_CATALOGUES.map(emptyCatalogueBranch).join(`${NL}  UNION ALL${NL}  `)}${NL}) non_empty${NL}ORDER BY catalogue;${NL}`;
 
 export const EXISTING_BOOTSTRAP_ROLES_CHECK_SQL = `SELECT rolname
 FROM pg_catalog.pg_roles
@@ -103,69 +97,40 @@ export const CATALOGUE_SNAPSHOT_SQL = `SELECT 'POLICIES';
 SELECT n.nspname, c.relname, p.polname, p.polpermissive, p.polcmd,
        (SELECT array_agg(CASE WHEN r = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(r) END ORDER BY r) FROM unnest(p.polroles) r),
        pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid)
-FROM pg_catalog.pg_policy p
-JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
-JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname IN (${SNAPSHOT_SCHEMAS})
-ORDER BY 1, 2, 3;
-
+FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid = p.polrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) ORDER BY 1, 2, 3;
 SELECT 'OWNERS_SCHEMA';
-SELECT n.nspname, pg_get_userbyid(n.nspowner)
-FROM pg_catalog.pg_namespace n WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) ORDER BY 1;
-
+SELECT n.nspname, pg_get_userbyid(n.nspowner) FROM pg_catalog.pg_namespace n WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) ORDER BY 1;
 SELECT 'OWNERS_REL';
 SELECT n.nspname, c.relkind, c.relname, pg_get_userbyid(c.relowner), c.relrowsecurity, c.relforcerowsecurity
-FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) AND ${NOT_EXT("c.oid")} ORDER BY 1, 2, 3;
-
+FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) AND ${NOT_EXT("c.oid")} ORDER BY 1, 2, 3;
 SELECT 'OWNERS_PROC';
 SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), pg_get_userbyid(p.proowner)
-FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) AND ${NOT_EXT("p.oid")} ORDER BY 1, 2, 3;
-
+FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) AND ${NOT_EXT("p.oid")} ORDER BY 1, 2, 3;
 SELECT 'OWNERS_TYPE';
 SELECT n.nspname, t.typname, t.typtype, pg_get_userbyid(t.typowner)
-FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
-WHERE t.typtype IN ('c', 'd', 'e', 'r', 'm') AND n.nspname IN (${SNAPSHOT_SCHEMAS}) AND ${NOT_EXT("t.oid")} ORDER BY 1, 2, 3;
-
+FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace WHERE t.typtype IN ('c', 'd', 'e', 'r', 'm') AND n.nspname IN (${SNAPSHOT_SCHEMAS}) AND ${NOT_EXT("t.oid")} ORDER BY 1, 2, 3;
 SELECT 'ACL_SCHEMA';
-SELECT n.nspname, ${AGG_ACL("COALESCE(n.nspacl, acldefault('n', n.nspowner))")}
-FROM pg_catalog.pg_namespace n WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) ORDER BY 1;
-
+SELECT n.nspname, ${AGG_ACL("COALESCE(n.nspacl, acldefault('n', n.nspowner))")} FROM pg_catalog.pg_namespace n WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) ORDER BY 1;
 SELECT 'ACL_REL';
-SELECT n.nspname, c.relkind, c.relname,
-       ${AGG_ACL("COALESCE(c.relacl, acldefault(CASE WHEN c.relkind = 'S' THEN 's'::\"char\" ELSE 'r'::\"char\" END, c.relowner))")}
-FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f') AND ${NOT_EXT("c.oid")} ORDER BY 1, 2, 3;
-
+SELECT n.nspname, c.relkind, c.relname, ${AGG_ACL("COALESCE(c.relacl, acldefault(CASE WHEN c.relkind = 'S' THEN 's'::\"char\" ELSE 'r'::\"char\" END, c.relowner))")}
+FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f') AND ${NOT_EXT("c.oid")} ORDER BY 1, 2, 3;
 SELECT 'ACL_COL';
 SELECT n.nspname, c.relname, a.attname, ${AGG_ACL("a.attacl")}
-FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) AND a.attacl IS NOT NULL ORDER BY 1, 2, 3;
-
+FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) AND a.attacl IS NOT NULL ORDER BY 1, 2, 3;
 SELECT 'ACL_PROC';
 SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), ${AGG_ACL("COALESCE(p.proacl, acldefault('f', p.proowner))")}
-FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) AND ${NOT_EXT("p.oid")} ORDER BY 1, 2, 3;
-
+FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) AND ${NOT_EXT("p.oid")} ORDER BY 1, 2, 3;
 SELECT 'ACL_TYPE';
 SELECT n.nspname, t.typname, t.typtype, ${AGG_ACL("COALESCE(t.typacl, acldefault('T', t.typowner))")}
-FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
-WHERE t.typtype IN ('c', 'd', 'e', 'r', 'm') AND n.nspname IN (${SNAPSHOT_SCHEMAS}) AND ${NOT_EXT("t.oid")} ORDER BY 1, 2, 3;
-
+FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace WHERE t.typtype IN ('c', 'd', 'e', 'r', 'm') AND n.nspname IN (${SNAPSHOT_SCHEMAS}) AND ${NOT_EXT("t.oid")} ORDER BY 1, 2, 3;
 SELECT 'ACL_DEFAULT';
 SELECT COALESCE(n.nspname, '<global>'), pg_get_userbyid(d.defaclrole), d.defaclobjtype, ${AGG_ACL("d.defaclacl")}
-FROM pg_catalog.pg_default_acl d LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace
-WHERE d.defaclnamespace = 0 OR n.nspname IN (${SNAPSHOT_SCHEMAS}) ORDER BY 1, 2, 3;
-
+FROM pg_catalog.pg_default_acl d LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace WHERE d.defaclnamespace = 0 OR n.nspname IN (${SNAPSHOT_SCHEMAS}) ORDER BY 1, 2, 3;
 SELECT 'MEMBERSHIPS';
 SELECT r.rolname, m.rolname, g.rolname, am.admin_option, am.inherit_option, am.set_option
-FROM pg_catalog.pg_auth_members am
-JOIN pg_catalog.pg_roles r ON r.oid = am.roleid
-JOIN pg_catalog.pg_roles m ON m.oid = am.member
-JOIN pg_catalog.pg_roles g ON g.oid = am.grantor
-WHERE left(r.rolname, 3) <> 'pg_' AND left(m.rolname, 3) <> 'pg_'
-ORDER BY 1, 2, 3;
+FROM pg_catalog.pg_auth_members am JOIN pg_catalog.pg_roles r ON r.oid = am.roleid JOIN pg_catalog.pg_roles m ON m.oid = am.member JOIN pg_catalog.pg_roles g ON g.oid = am.grantor
+WHERE NOT (left(r.rolname, 3) = 'pg_' AND left(m.rolname, 3) = 'pg_') ORDER BY 1, 2, 3;
 `;
 
 const ROW_COUNTS_SQL = `DO $$
@@ -173,13 +138,8 @@ DECLARE v_rec record; v_cnt bigint;
 BEGIN
   CREATE TEMP TABLE _row_counts (rel text PRIMARY KEY, cnt bigint NOT NULL) ON COMMIT DROP;
   FOR v_rec IN
-    SELECT n.nspname, c.relname
-    FROM pg_catalog.pg_class c
-    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname IN ('public', 'auth', 'private', 'openlup_admin', 'supabase_migrations')
-      AND c.relkind IN ('r', 'p')
-      AND NOT c.relispartition
-    ORDER BY n.nspname, c.relname
+    SELECT n.nspname, c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname IN (${SNAPSHOT_SCHEMAS}) AND c.relkind IN ('r', 'p') AND NOT c.relispartition ORDER BY n.nspname, c.relname
   LOOP
     EXECUTE format('SELECT count(*) FROM %I.%I', v_rec.nspname, v_rec.relname) INTO v_cnt;
     INSERT INTO _row_counts (rel, cnt) VALUES (v_rec.nspname || '.' || v_rec.relname, v_cnt);
@@ -369,9 +329,15 @@ const captureError = (fn) => {
   try { fn(); return null; } catch (error) { return error; }
 };
 
-export function filterRestoreToc(tocText, { excludeHostProvidedPgTrgm = true } = {}) {
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+export function filterRestoreToc(tocText, { excludeHostProvidedPgTrgm = true, precreatedPgTrgmSchema = null } = {}) {
+  const precreatedSchemaPattern = precreatedPgTrgmSchema && precreatedPgTrgmSchema !== "public"
+    ? new RegExp(`^\\d+; \\d+ \\d+ SCHEMA - (?:${escapeRegex(precreatedPgTrgmSchema)}|${escapeRegex(`"${precreatedPgTrgmSchema.replaceAll('"', '""')}"`)}) `, "u")
+    : null;
   return tocText.split(NL).filter((line) => line
     && !/^\d+; \d+ \d+ SCHEMA - auth /u.test(line)
+    && !(precreatedSchemaPattern && precreatedSchemaPattern.test(line))
     && !/^\d+; \d+ \d+ (?:(?:COMMENT|SECURITY LABEL|ACL) - )?(?:EVENT TRIGGER|PUBLICATION|SUBSCRIPTION)\b/u.test(line)
     && !(excludeHostProvidedPgTrgm && /^\d+; \d+ \d+ (?:(?:COMMENT|SECURITY LABEL) - )?EXTENSION (?:- )?pg_trgm(?:\s|$)/u.test(line)));
 }
@@ -544,16 +510,11 @@ async function startPostgresContainer(ctx, { name, alias, network, bootstrapPass
   ctx.tracker.trackContainer(name);
   const runArgs = [
     "run", "-d", "--name", name, "--pull=never", ...ctx.labels,
-    "--tmpfs", "/var/lib/postgresql/data",
-    "--network", network, "--network-alias", alias,
-  ];
-  if (publishLoopback) runArgs.push("-p", "127.0.0.1:0:5432");
-  runArgs.push(
-    "-e", "POSTGRES_USER=ci_bootstrap",
-    "-e", `POSTGRES_PASSWORD=${bootstrapPassword}`,
-    "-e", "POSTGRES_DB=postgres",
+    "--tmpfs", "/var/lib/postgresql/data", "--network", network, "--network-alias", alias,
+    ...(publishLoopback ? ["-p", "127.0.0.1:0:5432"] : []),
+    "-e", "POSTGRES_USER=ci_bootstrap", "-e", `POSTGRES_PASSWORD=${bootstrapPassword}`, "-e", "POSTGRES_DB=postgres",
     ctx.postgresImage,
-  );
+  ];
   must("docker", runArgs);
   assertNoVolumeMounts(name, `postgres (${alias})`);
 
@@ -568,81 +529,43 @@ async function startPostgresContainer(ctx, { name, alias, network, bootstrapPass
   if (!ready) throw new Error(`stock PostgreSQL (${alias}) did not become ready:${NL}${run("docker", ["logs", "--tail", "40", name]).stderr}`);
 }
 
-// S1: Single helper for Auth migrate (parameterised by connection settings).
 function runAuthMigrate(ctx, { containerName, networkArgs, authDbUrl, jwtSecret, secrets = [] }) {
   ctx.tracker.trackContainer(containerName);
   must("docker", [
-    "run", "--rm", "--name", containerName, "--pull=never", ...ctx.labels,
-    ...networkArgs,
-    "-e", "GOTRUE_DB_DRIVER=postgres",
-    "-e", `GOTRUE_DB_DATABASE_URL=${authDbUrl}`,
-    "-e", "GOTRUE_API_HOST=0.0.0.0",
-    "-e", "GOTRUE_API_PORT=9999",
-    "-e", "API_EXTERNAL_URL=http://127.0.0.1:9999",
-    "-e", "GOTRUE_SITE_URL=http://127.0.0.1:3000",
-    "-e", `GOTRUE_JWT_SECRET=${jwtSecret}`,
-    ctx.authImage,
-    "auth", "migrate",
+    "run", "--rm", "--name", containerName, "--pull=never", ...ctx.labels, ...networkArgs,
+    "-e", "GOTRUE_DB_DRIVER=postgres", "-e", `GOTRUE_DB_DATABASE_URL=${authDbUrl}`,
+    "-e", "GOTRUE_API_HOST=0.0.0.0", "-e", "GOTRUE_API_PORT=9999",
+    "-e", "API_EXTERNAL_URL=http://127.0.0.1:9999", "-e", "GOTRUE_SITE_URL=http://127.0.0.1:3000",
+    "-e", `GOTRUE_JWT_SECRET=${jwtSecret}`, ctx.authImage, "auth", "migrate",
   ], {}, secrets);
 }
 
-// S1: Single helper for replaying the committed migration chain.
 function replayMigrations(db, migrations, { user = "postgres", password }) {
   for (const migration of migrations) {
-    db.exec({
-      user,
-      password,
-      singleTransaction: true,
-      input: `SELECT public.similarity('a', 'a');${NL}${migration.sql}${NL}`,
-    });
+    db.exec({ user, password, singleTransaction: true, input: `SELECT public.similarity('a', 'a');${NL}${migration.sql}${NL}` });
   }
 }
 
-// S1: Single shared seed fixture used by replay, restore, and supplied mode,
-// parameterised by a transaction wrapper when non-superuser FORCE RLS toggling is needed.
 function seedWitnessRows(db, { user, password, wrap = (sql) => sql, singleTransaction = false, secrets = [] }) {
   const seedSql = `INSERT INTO public.notification_recipients (email, name, notification_type, active)
-VALUES ('ops1@example.test', 'Ops One', 'daily_report', true),
-       ('ops2@example.test', 'Ops Two', 'daily_report', true)
-RETURNING id;
+VALUES ('ops1@example.test', 'Ops One', 'daily_report', true), ('ops2@example.test', 'Ops Two', 'daily_report', true) RETURNING id;
 INSERT INTO public.clients (email, first_name)
-VALUES ('svc-witness-1@example.test', 'Svc One'),
-       ('svc-witness-2@example.test', 'Svc Two');`;
-  const ids = db.exec({
-    user,
-    password,
-    singleTransaction,
-    tuplesOnly: true,
-    input: `${wrap(seedSql)}${NL}`,
-  }).trim().split(NL).filter(Boolean);
+VALUES ('svc-witness-1@example.test', 'Svc One'), ('svc-witness-2@example.test', 'Svc Two');`;
+  const ids = db.exec({ user, password, singleTransaction, tuplesOnly: true, input: `${wrap(seedSql)}${NL}` }).trim().split(NL).filter(Boolean);
   assert(ids.length === 2, `expected 2 inserted notification_recipients rows, got ${ids.length}`, secrets);
   return ids[0];
 }
 
 function applyBootstrapRoles(db, blocks, { adminUser = "postgres", adminPassword, authenticatorPassword, authAdminPassword, verifyIdempotency = false }) {
   db.exec({ user: adminUser, password: adminPassword, input: blocks["bootstrap-roles"] });
-  if (verifyIdempotency) {
-    db.exec({ user: adminUser, password: adminPassword, input: blocks["bootstrap-roles"] });
-  }
-  db.exec({
-    user: adminUser,
-    password: adminPassword,
-    input: `ALTER ROLE authenticator PASSWORD '${authenticatorPassword}';${NL}ALTER ROLE supabase_auth_admin PASSWORD '${authAdminPassword}';${NL}`,
-  });
+  if (verifyIdempotency) db.exec({ user: adminUser, password: adminPassword, input: blocks["bootstrap-roles"] });
+  db.exec({ user: adminUser, password: adminPassword, input: `ALTER ROLE authenticator PASSWORD '${authenticatorPassword}';${NL}ALTER ROLE supabase_auth_admin PASSWORD '${authAdminPassword}';${NL}` });
 }
 
 function evalAdminEmailPolicy(db, { adminUser, adminPassword, recipientId }) {
   return JSON.parse(db.exec({
-    user: adminUser,
-    password: adminPassword,
-    tuplesOnly: true,
-    input: `BEGIN;
-SELECT public.communication_evaluate_email_policy(
-  'ops1@example.test', 'admin_notification', 'managed_services_witness',
-  'internal_admin', 'notification_recipients', '${recipientId}'::uuid
-)::text;
-ROLLBACK;
-`,
+    user: adminUser, password: adminPassword, tuplesOnly: true,
+    input: `BEGIN; SELECT public.communication_evaluate_email_policy('ops1@example.test', 'admin_notification', 'managed_services_witness', 'internal_admin', 'notification_recipients', '${recipientId}'::uuid)::text; ROLLBACK;${NL}`,
   }).trim());
 }
 
@@ -651,10 +574,7 @@ function assertSuppliedRefusal(rawUrl, secret, expectedFragments, label) {
   const output = `${result.stdout}${NL}${result.stderr}`;
   assert(result.status !== 0, `[${label}] expected --database-url refusal to exit non-zero`);
   for (const fragment of expectedFragments) {
-    assert(
-      output.includes(fragment),
-      `[${label}] expected "${fragment}" in refusal output, got: ${redactSensitiveText(output, [rawUrl, secret])}`,
-    );
+    assert(output.includes(fragment), `[${label}] expected "${fragment}" in refusal output, got: ${redactSensitiveText(output, [rawUrl, secret])}`);
   }
   assert(!output.includes(secret) && !output.includes(rawUrl), `[${label}] --database-url refusal leaked the database URL or password`);
 }
@@ -866,16 +786,11 @@ ROLLBACK;
   must("docker", [
     "run", "-d", "--name", authContainerName, "--pull=never", ...labels, ...networkArgs,
     ...(useHostNetworking ? [] : ["-p", `127.0.0.1:0:${authInternalPort}`]),
-    "-e", "GOTRUE_DB_DRIVER=postgres",
-    "-e", `GOTRUE_DB_DATABASE_URL=${authDbUrl}`,
+    "-e", "GOTRUE_DB_DRIVER=postgres", "-e", `GOTRUE_DB_DATABASE_URL=${authDbUrl}`,
     "-e", useHostNetworking ? "GOTRUE_API_HOST=127.0.0.1" : "GOTRUE_API_HOST=0.0.0.0",
-    "-e", `GOTRUE_API_PORT=${authInternalPort}`,
-    "-e", `API_EXTERNAL_URL=http://127.0.0.1:${authInternalPort}`,
-    "-e", "GOTRUE_SITE_URL=http://127.0.0.1:3000",
-    "-e", `GOTRUE_JWT_SECRET=${jwtSecret}`,
-    "-e", "GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated",
-    "-e", "GOTRUE_DISABLE_SIGNUP=false",
-    authImage,
+    "-e", `GOTRUE_API_PORT=${authInternalPort}`, "-e", `API_EXTERNAL_URL=http://127.0.0.1:${authInternalPort}`,
+    "-e", "GOTRUE_SITE_URL=http://127.0.0.1:3000", "-e", `GOTRUE_JWT_SECRET=${jwtSecret}`,
+    "-e", "GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated", "-e", "GOTRUE_DISABLE_SIGNUP=false", authImage,
   ], {}, secrets);
   assertNoVolumeMounts(authContainerName, `${label} auth`);
 
@@ -883,11 +798,8 @@ ROLLBACK;
   must("docker", [
     "run", "-d", "--name", pgrstContainerName, "--pull=never", ...labels, ...networkArgs,
     ...(useHostNetworking ? [] : ["-p", `127.0.0.1:0:${pgrstInternalPort}`]),
-    "-e", `PGRST_DB_URI=${pgrstDbUri}`,
-    "-e", "PGRST_DB_SCHEMAS=public",
-    "-e", "PGRST_DB_ANON_ROLE=anon",
-    "-e", `PGRST_JWT_SECRET=${jwtSecret}`,
-    "-e", "PGRST_DB_CHANNEL=pgrst",
+    "-e", `PGRST_DB_URI=${pgrstDbUri}`, "-e", "PGRST_DB_SCHEMAS=public", "-e", "PGRST_DB_ANON_ROLE=anon",
+    "-e", `PGRST_JWT_SECRET=${jwtSecret}`, "-e", "PGRST_DB_CHANNEL=pgrst",
     ...(useHostNetworking ? ["-e", "PGRST_SERVER_HOST=127.0.0.1", "-e", `PGRST_SERVER_PORT=${pgrstInternalPort}`] : []),
     postgrestImage,
   ], {}, secrets);
@@ -895,7 +807,6 @@ ROLLBACK;
 
   const authBaseUrl = `http://127.0.0.1:${useHostNetworking ? authInternalPort : publishedPort(authContainerName, authInternalPort)}`;
   const restBaseUrl = `http://127.0.0.1:${useHostNetworking ? pgrstInternalPort : publishedPort(pgrstContainerName, pgrstInternalPort)}`;
-
   const health = await (await waitForHttp(`${authBaseUrl}/health`)).json();
   assert(health.version === authPin.tag, `[${label}] Auth health version ${health.version} != ${authPin.tag}`, secrets);
   await waitForHttp(`${restBaseUrl}/`);
@@ -903,87 +814,38 @@ ROLLBACK;
   const nowSec = Math.floor(Date.now() / 1000);
   const serviceJwt = signHs256Jwt({ role: "service_role", aud: "authenticated", iat: nowSec, exp: nowSec + 3600 }, jwtSecret);
   const anonJwt = signHs256Jwt({ role: "anon", iat: nowSec, exp: nowSec + 3600 }, jwtSecret);
+  const postJson = (url, body, headers = {}) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
 
-  const createConfirmedUser = async (email) => readJsonOk(
-    await fetch(`${authBaseUrl}/admin/users`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${serviceJwt}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password: userPassword, email_confirm: true }),
-    }),
-    `[${label}] create confirmed user ${email}`,
-  );
-  const ownerUser = await createConfirmedUser("witness-owner@example.test");
-  const otherUser = await createConfirmedUser("witness-other@example.test");
+  const ownerUser = await readJsonOk(await postJson(`${authBaseUrl}/admin/users`, { email: "witness-owner@example.test", password: userPassword, email_confirm: true }, { Authorization: `Bearer ${serviceJwt}` }), `[${label}] create owner`);
+  const otherUser = await readJsonOk(await postJson(`${authBaseUrl}/admin/users`, { email: "witness-other@example.test", password: userPassword, email_confirm: true }, { Authorization: `Bearer ${serviceJwt}` }), `[${label}] create other`);
   assert(typeof ownerUser.id === "string" && typeof otherUser.id === "string", `[${label}] Auth user creation missing IDs`, secrets);
 
-  const passwordGrant = await readJsonOk(
-    await fetch(`${authBaseUrl}/token?grant_type=password`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: "witness-owner@example.test", password: userPassword }),
-    }),
-    `[${label}] password grant`,
-  );
+  const passwordGrant = await readJsonOk(await postJson(`${authBaseUrl}/token?grant_type=password`, { email: "witness-owner@example.test", password: userPassword }), `[${label}] password grant`);
   assert(passwordGrant.user?.id === ownerUser.id && typeof passwordGrant.refresh_token === "string", `[${label}] password grant invalid`, secrets);
-
-  const refreshGrant = await readJsonOk(
-    await fetch(`${authBaseUrl}/token?grant_type=refresh_token`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refresh_token: passwordGrant.refresh_token }),
-    }),
-    `[${label}] refresh grant`,
-  );
+  const refreshGrant = await readJsonOk(await postJson(`${authBaseUrl}/token?grant_type=refresh_token`, { refresh_token: passwordGrant.refresh_token }), `[${label}] refresh grant`);
   assert(refreshGrant.user?.id === ownerUser.id && typeof refreshGrant.access_token === "string", `[${label}] refresh grant invalid`, secrets);
 
   db.exec({
-    user: adminUser,
-    password: adminPassword,
-    input: `INSERT INTO public.settings (key, value)
-VALUES ('tester_cap', '${JSON.stringify({ limit: 100 })}'::jsonb),
-       ('internal_witness_only', '${JSON.stringify({ secret: true })}'::jsonb)
-ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
-INSERT INTO public.clients (email, auth_user_id, first_name)
-VALUES ('witness-owner@example.test', '${ownerUser.id}'::uuid, 'Owner'),
-       ('witness-other@example.test', '${otherUser.id}'::uuid, 'Other');
-`,
+    user: adminUser, password: adminPassword,
+    input: `INSERT INTO public.settings (key, value) VALUES ('tester_cap', '${JSON.stringify({ limit: 100 })}'::jsonb), ('internal_witness_only', '${JSON.stringify({ secret: true })}'::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
+INSERT INTO public.clients (email, auth_user_id, first_name) VALUES ('witness-owner@example.test', '${ownerUser.id}'::uuid, 'Owner'), ('witness-other@example.test', '${otherUser.id}'::uuid, 'Other');${NL}`,
   });
 
-  const anonSettings = await readJsonOk(
-    await fetch(`${restBaseUrl}/settings?select=key,value`, { headers: { Authorization: `Bearer ${anonJwt}` } }),
-    `[${label}] anon settings read`,
-  );
-  assert(
-    anonSettings.some((row) => row.key === "tester_cap") && !anonSettings.some((row) => row.key === "internal_witness_only"),
-    `[${label}] anon settings read violated RLS: ${JSON.stringify(anonSettings)}`,
-    secrets,
-  );
+  const anonSettings = await readJsonOk(await fetch(`${restBaseUrl}/settings?select=key,value`, { headers: { Authorization: `Bearer ${anonJwt}` } }), `[${label}] anon settings read`);
+  assert(anonSettings.some((row) => row.key === "tester_cap") && !anonSettings.some((row) => row.key === "internal_witness_only"), `[${label}] anon settings read violated RLS: ${JSON.stringify(anonSettings)}`, secrets);
 
   const anonClientsRes = await fetch(`${restBaseUrl}/clients?select=id,auth_user_id,email`, { headers: { Authorization: `Bearer ${anonJwt}` } });
   assert(anonClientsRes.status === 401 || anonClientsRes.status === 403, `[${label}] expected anon clients 401/403, got ${anonClientsRes.status}`, secrets);
 
-  const ownerClients = await readJsonOk(
-    await fetch(`${restBaseUrl}/clients?select=id,auth_user_id,email`, { headers: { Authorization: `Bearer ${refreshGrant.access_token}` } }),
-    `[${label}] authenticated clients read`,
-  );
+  const ownerClients = await readJsonOk(await fetch(`${restBaseUrl}/clients?select=id,auth_user_id,email`, { headers: { Authorization: `Bearer ${refreshGrant.access_token}` } }), `[${label}] authenticated clients read`);
   assert(ownerClients.length === 1 && ownerClients[0].auth_user_id === ownerUser.id, `[${label}] unexpected owner clients: ${JSON.stringify(ownerClients)}`, secrets);
 
-  db.exec({
-    user: adminUser,
-    password: adminPassword,
-    input: `CREATE TABLE public.managed_services_reload_witness (id integer PRIMARY KEY, label text NOT NULL);
-GRANT SELECT ON TABLE public.managed_services_reload_witness TO anon;
-INSERT INTO public.managed_services_reload_witness (id, label) VALUES (1, 'visible-after-reload');
-`,
-  });
+  db.exec({ user: adminUser, password: adminPassword, input: `CREATE TABLE public.managed_services_reload_witness (id integer PRIMARY KEY, label text NOT NULL); GRANT SELECT ON TABLE public.managed_services_reload_witness TO anon; INSERT INTO public.managed_services_reload_witness (id, label) VALUES (1, 'visible-after-reload');${NL}` });
   const beforeReload = await fetch(`${restBaseUrl}/managed_services_reload_witness?select=id,label`, { headers: { Authorization: `Bearer ${anonJwt}` } });
   assert(beforeReload.status === 404, `[${label}] expected 404 before schema reload, got ${beforeReload.status}`, secrets);
 
   db.exec({ user: adminUser, password: adminPassword, input: `NOTIFY pgrst, 'reload schema';${NL}` });
-  const afterReloadRows = await (await waitForHttp(`${restBaseUrl}/managed_services_reload_witness?select=id,label`, {
-    timeoutMs: 15_000,
-    headers: { Authorization: `Bearer ${anonJwt}` },
-  })).json();
+  const afterReloadRows = await (await waitForHttp(`${restBaseUrl}/managed_services_reload_witness?select=id,label`, { timeoutMs: 15_000, headers: { Authorization: `Bearer ${anonJwt}` } })).json();
   assert(afterReloadRows.length === 1 && afterReloadRows[0].label === "visible-after-reload", `[${label}] unexpected reload rows: ${JSON.stringify(afterReloadRows)}`, secrets);
   console.log(`[${label}] Auth (${authPin.tag}) and PostgREST (${postgrestPin.tag}) witnesses passed (${elapsed()})`);
 }
@@ -1066,8 +928,9 @@ async function runReplayLeg(ctx) {
   verifyPostgresAdminFlags(db, bootstrapPassword, "replay");
   console.log(`[replay] host-provided applied; bootstrap refusals and postgres flags f|f|f|t|t|t verified (${elapsed()})`);
 
-  // H5 witnesses (before bootstrap-roles exists in cluster): supplied mode refuses as its first
-  // statement a database whose only object is a function, or a database with pg_trgm outside public.
+  // J1/H5/J4 witnesses (before bootstrap-roles exists in cluster): supplied mode refuses as its first
+  // statement databases whose only object is a collation or a function, or pg_trgm outside public,
+  // without resolving or pulling Auth/PostgREST images.
   const pgLoopbackPort = publishedPort(pgContainer, 5432);
   const suppliedUrlFor = (database) => `postgresql://postgres:${encodeURIComponent(adminPassword)}@127.0.0.1:${pgLoopbackPort}/${database}?sslmode=disable`;
   const withRefusalDb = (name, fn, dropAfter = false) => {
@@ -1078,20 +941,49 @@ async function runReplayLeg(ctx) {
       if (dropAfter) db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `DROP DATABASE IF EXISTS ${name};${NL}` });
     }
   };
+  const assertNoServiceImagesOnRefusal = async (url, expectedFragments, label) => {
+    const resolved = [];
+    let err = null;
+    try {
+      await main(["--database-url", url], {
+        readCiImage: (name) => {
+          resolved.push(name);
+          assert(name === "install-proof-postgres", `[${label}] resolved ${name} before refusal`);
+          return readCiImage(name);
+        },
+      });
+    } catch (caught) {
+      err = caught;
+    }
+    assert(err instanceof Error, `[${label}] expected supplied refusal error`);
+    for (const fragment of expectedFragments) {
+      assert(err.message.includes(fragment), `[${label}] expected "${fragment}" in ${err.message}`);
+    }
+    assert(resolved.every((name) => name === "install-proof-postgres"), `[${label}] unexpected image resolutions: ${resolved.join(",")}`);
+  };
+
+  withRefusalDb("supplied_collation_only", (tempDb) => {
+    tempDb.exec({ user: "postgres", password: adminPassword, input: `CREATE COLLATION public.witness_coll FROM "C";${NL}` });
+    assert(tempDb.exec({ user: "postgres", password: adminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim() === "pg_collation", "[replay:collation-only] expected pg_collation as sole catalogue");
+    assertSuppliedRefusal(suppliedUrlFor("supplied_collation_only"), adminPassword, ["database_not_empty", "pg_collation"], "replay:collation-only");
+    assert(db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: EXISTING_BOOTSTRAP_ROLES_CHECK_SQL }).trim() === "", "[replay:collation-only] supplied mode created bootstrap roles after refusal");
+  }, false);
+  await assertNoServiceImagesOnRefusal(suppliedUrlFor("supplied_collation_only"), ["database_not_empty", "pg_collation"], "replay:j4-emptiness");
+  db.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `DROP DATABASE IF EXISTS supplied_collation_only;${NL}` });
 
   withRefusalDb("supplied_func_only", (tempDb) => {
     tempDb.exec({ user: "postgres", password: adminPassword, input: `CREATE FUNCTION public.witness_fn() RETURNS integer LANGUAGE sql AS 'SELECT 1';${NL}` });
-    assert(tempDb.exec({ user: "postgres", password: adminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim() === "function: public.witness_fn()", "[replay:func-only] expected function to be the sole user object");
-    assertSuppliedRefusal(suppliedUrlFor("supplied_func_only"), adminPassword, ["database_not_empty", "function: public.witness_fn()"], "replay:func-only");
-    assert(db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: EXISTING_BOOTSTRAP_ROLES_CHECK_SQL }).trim() === "", "[replay:func-only] supplied mode created bootstrap roles after function-only refusal");
+    assert(tempDb.exec({ user: "postgres", password: adminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim() === "pg_proc", "[replay:func-only] expected pg_proc as sole catalogue");
+    assertSuppliedRefusal(suppliedUrlFor("supplied_func_only"), adminPassword, ["database_not_empty", "pg_proc"], "replay:func-only");
+    assert(db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: EXISTING_BOOTSTRAP_ROLES_CHECK_SQL }).trim() === "", "[replay:func-only] supplied mode created bootstrap roles after refusal");
   }, true);
 
   withRefusalDb("supplied_wrong_pg_trgm", (tempDb) => {
     tempDb.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `CREATE SCHEMA ext_other; CREATE EXTENSION pg_trgm WITH SCHEMA ext_other;${NL}` });
-    assertSuppliedRefusal(suppliedUrlFor("supplied_wrong_pg_trgm"), adminPassword, ["database_not_empty", "schema: ext_other", "extension: pg_trgm"], "replay:pg_trgm");
-    assert(db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: EXISTING_BOOTSTRAP_ROLES_CHECK_SQL }).trim() === "", "[replay:pg_trgm] supplied mode created bootstrap roles after non-empty refusal");
+    assertSuppliedRefusal(suppliedUrlFor("supplied_wrong_pg_trgm"), adminPassword, ["database_not_empty", "pg_extension", "pg_namespace"], "replay:pg_trgm");
+    assert(db.exec({ user: "ci_bootstrap", password: bootstrapPassword, tuplesOnly: true, input: EXISTING_BOOTSTRAP_ROLES_CHECK_SQL }).trim() === "", "[replay:pg_trgm] supplied mode created bootstrap roles after refusal");
   }, true);
-  console.log(`[replay] --database-url function-only and non-public pg_trgm refusals witnessed (${elapsed()})`);
+  console.log(`[replay] --database-url J1 (collation/function/pg_trgm) and J4 (no Auth/PostgREST pull) refusals witnessed (${elapsed()})`);
 
   await replayChainAndVerify(ctx, {
     label: "replay",
@@ -1110,17 +1002,19 @@ async function runReplayLeg(ctx) {
     networkArgs: ["--network", network],
   });
 
-  // H5/S3 witnesses: non-empty DB, foreign-table DB, and second empty DB in cluster with existing bootstrap roles.
+  // J1/H5/J4 witnesses: non-empty DB, foreign-table DB, and empty DB in cluster with existing bootstrap roles.
   assertSuppliedRefusal(suppliedUrlFor("postgres"), adminPassword, ["database_not_empty"], "replay:non-empty");
   withRefusalDb("supplied_foreign_only", (tempDb) => {
     tempDb.exec({ user: "ci_bootstrap", password: bootstrapPassword, input: `CREATE EXTENSION postgres_fdw; CREATE SERVER witness_fdw_srv FOREIGN DATA WRAPPER postgres_fdw; CREATE FOREIGN TABLE public.witness_ft (id integer) SERVER witness_fdw_srv;${NL}` });
-    assert(tempDb.exec({ user: "postgres", password: adminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).includes("relation: public.witness_ft (f)"), "[replay:foreign] expected foreign table in emptiness check");
-    assertSuppliedRefusal(suppliedUrlFor("supplied_foreign_only"), adminPassword, ["database_not_empty", "relation: public.witness_ft (f)"], "replay:foreign");
+    const foreignCats = tempDb.exec({ user: "postgres", password: adminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL });
+    assert(foreignCats.includes("pg_class") && foreignCats.includes("pg_foreign_server"), "[replay:foreign] expected pg_class and pg_foreign_server in emptiness check");
+    assertSuppliedRefusal(suppliedUrlFor("supplied_foreign_only"), adminPassword, ["database_not_empty", "pg_class", "pg_foreign_server"], "replay:foreign");
   });
   withRefusalDb("supplied_empty_cluster_roles", (tempDb) => {
     assert(tempDb.exec({ user: "postgres", password: adminPassword, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim() === "", "[replay:cluster-roles] expected empty DB");
     assertSuppliedRefusal(suppliedUrlFor("supplied_empty_cluster_roles"), adminPassword, ["cluster_roles_exist", "the mode needs a fresh, disposable instance"], "replay:cluster-roles");
   });
+  await assertNoServiceImagesOnRefusal(suppliedUrlFor("supplied_empty_cluster_roles"), ["cluster_roles_exist"], "replay:j4-cluster-roles");
   console.log(`[replay] --database-url emptiness, foreign-table, and cluster-roles refusals witnessed (${elapsed()})`);
 }
 
@@ -1207,27 +1101,78 @@ COMMENT ON EVENT TRIGGER witness_evt IS 'platform event trigger witness';
   dstDb.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, input: `ALTER ROLE postgres PASSWORD '${dstAdminPassword}';${NL}` });
   verifyPostgresAdminFlags(dstDb, dstBootstrapPassword, "restore");
 
-  // H3 witness: non-superuser administrator creates a non-public schema and trusted pg_trgm there with USAGE.
-  dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE DATABASE witness_pg_trgm_schema;${NL}` });
+  applyBootstrapRoles(dstDb, blocks, { adminPassword: dstAdminPassword, authenticatorPassword: dstAuthenticatorPassword, authAdminPassword: dstAuthAdminPassword });
+  dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE ROLE ${GUARDED_RESTORE_ROLE} NOLOGIN NOINHERIT NOCREATEROLE NOCREATEDB;${NL}` });
+
+  // H3/J3 witness: managed-shape source with pg_trgm in extensions schema (plus comment, ACL, and GIN index on extensions.gin_trgm_ops)
+  // restores onto a non-superuser target after dropping the precreated schema's CREATE SCHEMA TOC entry, and parity holds.
+  srcDb.exec({ user: "postgres", password: srcAdminPassword, input: `CREATE DATABASE witness_ext_trgm_src;${NL}` });
+  dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE DATABASE witness_ext_trgm_dst;${NL}` });
   try {
-    const trgmDb = createDockerPsqlClient({ container: dstContainer, database: "witness_pg_trgm_schema" });
-    trgmDb.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE SCHEMA extensions; CREATE EXTENSION pg_trgm WITH SCHEMA extensions;${NL}` });
-    const trgmCheck = trgmDb.exec({
+    const extSrcDb = createDockerPsqlClient({ container: srcContainer, database: "witness_ext_trgm_src" });
+    const extDstDb = createDockerPsqlClient({ container: dstContainer, database: "witness_ext_trgm_dst" });
+    extSrcDb.exec({
+      user: "postgres",
+      password: srcAdminPassword,
+      input: `CREATE SCHEMA extensions;
+COMMENT ON SCHEMA extensions IS 'precreated extension schema witness';
+GRANT USAGE ON SCHEMA extensions TO anon, authenticated, service_role;
+CREATE EXTENSION pg_trgm WITH SCHEMA extensions;
+CREATE TABLE public.ext_trgm_docs (id integer PRIMARY KEY, title text NOT NULL);
+ALTER TABLE public.ext_trgm_docs ENABLE ROW LEVEL SECURITY;
+CREATE POLICY ext_trgm_docs_anon_read ON public.ext_trgm_docs FOR SELECT TO anon USING (true);
+GRANT SELECT ON TABLE public.ext_trgm_docs TO anon;
+CREATE INDEX ext_trgm_docs_title_trgm_idx ON public.ext_trgm_docs USING gin (title extensions.gin_trgm_ops);
+CREATE FUNCTION public.ext_trgm_search(q text) RETURNS SETOF public.ext_trgm_docs
+  LANGUAGE sql STABLE SET "pg_trgm.similarity_threshold" = '0.28'
+  AS $$ SELECT * FROM public.ext_trgm_docs WHERE extensions.similarity(title, q) > 0.1; $$;
+INSERT INTO public.ext_trgm_docs (id, title) VALUES (1, 'alpha'), (2, 'beta');
+`,
+    });
+    preflightRestoreManagedShape(extSrcDb, blocks, srcBootstrapPassword);
+    const extSchema = extSrcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, tuplesOnly: true, input: PG_TRGM_SCHEMA_SQL }).trim();
+    assert(extSchema === "extensions", `[restore:j3] expected source pg_trgm schema extensions, got ${extSchema}`);
+    const extMetaSql = `SELECT pg_get_userbyid(n.nspowner), ${AGG_ACL("COALESCE(n.nspacl, acldefault('n', n.nspowner))")}, COALESCE(obj_description(n.oid, 'pg_namespace'), '') FROM pg_catalog.pg_namespace n WHERE n.nspname = 'extensions';
+SELECT pg_get_indexdef('public.ext_trgm_docs_title_trgm_idx'::regclass);
+SELECT id, title FROM public.ext_trgm_docs ORDER BY id;
+`;
+    const extSrcCat = extSrcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, tuplesOnly: true, input: CATALOGUE_SNAPSHOT_SQL }).trim();
+    const extSrcMeta = extSrcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, tuplesOnly: true, input: extMetaSql }).trim();
+    const extDump = spawnSync("docker", ["exec", "-e", `PGPASSWORD=${srcBootstrapPassword}`, srcContainer, "pg_dump", "-Fc", "-h", "127.0.0.1", "-U", "ci_bootstrap", "-d", "witness_ext_trgm_src"], { maxBuffer: 32 * 1024 * 1024 });
+    assert(!extDump.error && extDump.status === 0 && extDump.stdout.length > 0, "[restore:j3] extensions source pg_dump failed");
+
+    extDstDb.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE SCHEMA extensions; CREATE EXTENSION pg_trgm WITH SCHEMA extensions;${NL}` });
+    const trgmCheck = extDstDb.exec({
       user: "postgres",
       password: dstAdminPassword,
       tuplesOnly: true,
       input: `SELECT n.nspname, has_schema_privilege('postgres', 'extensions', 'USAGE'), extensions.similarity('a', 'a') FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm';${NL}`,
     }).trim();
     assert(trgmCheck === "extensions|t|1", `[restore:h3] unexpected non-superuser pg_trgm schema check: ${trgmCheck}`);
+    const extRawToc = must("docker", ["exec", "-i", dstContainer, "pg_restore", "--list"], { input: extDump.stdout });
+    assert(/SCHEMA - extensions /u.test(extRawToc) && /COMMENT - SCHEMA extensions /u.test(extRawToc) && /ACL - SCHEMA extensions /u.test(extRawToc), "[restore:j3] raw TOC missing extensions schema/comment/acl");
+    const extFilteredToc = filterRestoreToc(extRawToc, { excludeHostProvidedPgTrgm: true, precreatedPgTrgmSchema: extSchema });
+    assert(!extFilteredToc.some((line) => /^\d+; \d+ \d+ SCHEMA - extensions /u.test(line)), "[restore:j3] filtered TOC retained precreated CREATE SCHEMA extensions");
+    assert(extFilteredToc.some((line) => /COMMENT - SCHEMA extensions /u.test(line)) && extFilteredToc.some((line) => /ACL - SCHEMA extensions /u.test(line)), "[restore:j3] filtered TOC dropped extensions COMMENT or ACL");
+    must("docker", ["exec", "-i", dstContainer, "sh", "-c", "cat > /tmp/ext.dump"], { input: extDump.stdout });
+    must("docker", ["exec", "-i", dstContainer, "sh", "-c", "cat > /tmp/ext.list"], { input: `${extFilteredToc.join(NL)}${NL}` });
+    const extRestoreSql = must("docker", ["exec", dstContainer, "pg_restore", "--exit-on-error", "--no-publications", "--no-subscriptions", "-L", "/tmp/ext.list", "-f", "-", "/tmp/ext.dump"]);
+    const extRestoreRun = run("docker", buildPsqlArgs({ container: dstContainer, database: "witness_ext_trgm_dst", user: "postgres", password: dstAdminPassword }), { input: `SELECT "extensions".similarity('a', 'a');${NL}${extRestoreSql}` });
+    assert(!extRestoreRun.error && extRestoreRun.status === 0, `[restore:j3] extensions restore failed: ${extRestoreRun.stderr || extRestoreRun.stdout}`);
+    assertEqualSnapshots(extSrcCat, extDstDb.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, tuplesOnly: true, input: CATALOGUE_SNAPSHOT_SQL }).trim(), "[restore:j3] catalogue");
+    const extDstMeta = extDstDb.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, tuplesOnly: true, input: extMetaSql }).trim();
+    assertEqualSnapshots(extSrcMeta, extDstMeta, "[restore:j3] extensions metadata and GIN index");
+    assert(extDstMeta.includes("extensions.gin_trgm_ops") && extDstMeta.includes("precreated extension schema witness"), "[restore:j3] missing GIN index or schema comment after restore");
+    assert(extDstDb.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: `SELECT count(*) FROM public.ext_trgm_search('alpha');${NL}` }).trim() === "1", "[restore:j3] ext_trgm_search failed");
+    console.log(`[restore] H3/J3 precreated extensions schema + GIN index restore and parity verified (${elapsed()})`);
   } finally {
-    dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `DROP DATABASE IF EXISTS witness_pg_trgm_schema;${NL}` });
+    srcDb.exec({ user: "postgres", password: srcAdminPassword, input: `DROP DATABASE IF EXISTS witness_ext_trgm_src;${NL}` });
+    dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `DROP DATABASE IF EXISTS witness_ext_trgm_dst;${NL}` });
   }
 
-  applyBootstrapRoles(dstDb, blocks, { adminPassword: dstAdminPassword, authenticatorPassword: dstAuthenticatorPassword, authAdminPassword: dstAuthAdminPassword });
-  dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE ROLE ${GUARDED_RESTORE_ROLE} NOLOGIN NOINHERIT NOCREATEROLE NOCREATEDB;${NL}` });
-
-  // H1 preflight-refusal witness: unmanaged roles (including valid non-lowercase/punctuated identifiers) and
-  // membership edges outside bootstrap-roles are listed and refused; unreferenced roles are ignored.
+  // H1/J2 preflight-refusal witness: unmanaged roles (including non-lowercase/punctuated identifiers),
+  // extra membership edges (including predefined pg_monitor endpoint), and missing expected membership edges
+  // are listed and refused; unreferenced roles are ignored.
   srcDb.exec({
     user: "ci_bootstrap",
     password: srcBootstrapPassword,
@@ -1241,6 +1186,8 @@ ALTER TABLE public.witness_unexpected_table OWNER TO witness_unexpected_owner;
 CREATE POLICY witness_policy_only_pol ON public.notification_recipients FOR SELECT TO witness_policy_only USING (false);
 GRANT SELECT ON TABLE public.settings TO witness_grantee_only, "Witness-Mixed;Role";
 GRANT service_role TO anon;
+GRANT openlup_mcp_reader TO pg_monitor;
+REVOKE anon FROM authenticator GRANTED BY postgres;
 `,
   });
   const preflightErr = captureError(() => preflightRestoreManagedShape(srcDb, blocks, srcBootstrapPassword));
@@ -1251,9 +1198,11 @@ GRANT service_role TO anon;
       && preflightErr.message.includes("role: witness_policy_only")
       && preflightErr.message.includes("role: witness_grantee_only")
       && preflightErr.message.includes('role: "Witness-Mixed;Role"')
-      && preflightErr.message.includes("membership: service_role -> anon")
+      && preflightErr.message.includes("extra_membership: service_role -> anon")
+      && preflightErr.message.includes("extra_membership: openlup_mcp_reader -> pg_monitor")
+      && preflightErr.message.includes("missing_membership: anon -> authenticator (admin=false, inherit=false, set=true)")
       && !preflightErr.message.includes("witness_unused_role"),
-    `[restore:h1] preflight refusal did not list expected unmanaged roles and membership: ${preflightErr}`,
+    `[restore:h1/j2] preflight refusal did not list expected roles and membership diffs: ${preflightErr}`,
   );
   assert(
     dstDb.exec({
@@ -1267,10 +1216,17 @@ GRANT service_role TO anon;
   srcDb.exec({
     user: "ci_bootstrap",
     password: srcBootstrapPassword,
-    input: `REVOKE service_role FROM anon; REVOKE SELECT ON TABLE public.settings FROM witness_grantee_only, "Witness-Mixed;Role"; DROP POLICY witness_policy_only_pol ON public.notification_recipients; DROP TABLE public.witness_unexpected_table; DROP ROLE witness_unexpected_owner, witness_policy_only, witness_grantee_only, "Witness-Mixed;Role", witness_unused_role;${NL}`,
+    input: `REVOKE openlup_mcp_reader FROM pg_monitor; REVOKE service_role FROM anon; REVOKE SELECT ON TABLE public.settings FROM witness_grantee_only, "Witness-Mixed;Role"; DROP POLICY witness_policy_only_pol ON public.notification_recipients; DROP TABLE public.witness_unexpected_table; DROP ROLE witness_unexpected_owner, witness_policy_only, witness_grantee_only, "Witness-Mixed;Role", witness_unused_role;${NL}`,
   });
+  srcDb.exec({ user: "postgres", password: srcAdminPassword, input: `GRANT anon TO authenticator WITH INHERIT FALSE, SET TRUE;${NL}` });
 
-  // H1 preflight on clean managed-shape source must succeed with zero findings.
+  // J2 reverse direction witness: predefined pg_monitor granted to openlup_mcp_reader must also refuse.
+  srcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, input: `GRANT pg_monitor TO openlup_mcp_reader;${NL}` });
+  const pgMonRevErr = captureError(() => preflightRestoreManagedShape(srcDb, blocks, srcBootstrapPassword));
+  assert(pgMonRevErr instanceof Error && pgMonRevErr.message.includes("extra_membership: pg_monitor -> openlup_mcp_reader"), `[restore:j2] expected refusal on pg_monitor -> openlup_mcp_reader: ${pgMonRevErr}`);
+  srcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, input: `REVOKE pg_monitor FROM openlup_mcp_reader;${NL}` });
+
+  // H1/J2 preflight on clean managed-shape source must succeed with zero findings.
   preflightRestoreManagedShape(srcDb, blocks, srcBootstrapPassword);
 
   // H2a/G7/H7 witness: planted restore failure passes -d, matches pg_restore's missing-archive diagnostic only,
@@ -1342,20 +1298,21 @@ GRANT service_role TO anon;
   const targetRowCounts = dstDb.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, singleTransaction: true, tuplesOnly: true, input: ROW_COUNTS_SQL }).trim();
   assertEqualSnapshots(sourceRowCounts, targetRowCounts, "[restore] row counts");
 
-  // G4/S9 witnesses: FORCE RLS, global default ACL, typacl, and literal pg_ prefix filter must each detect differences.
-  for (const [caseName, mutationSql] of [
-    ["force-rls", "ALTER TABLE public.notification_recipients NO FORCE ROW LEVEL SECURITY;"],
-    ["global-default-acl", "ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT SELECT ON TABLES TO openlup_mcp_reader;"],
-    ["type-acl", "GRANT USAGE ON TYPE public.notification_recipients TO openlup_mcp_reader;"],
-    ["pg-prefix-escape", "CREATE ROLE pgx_prefix_witness NOLOGIN; GRANT openlup_mcp_reader TO pgx_prefix_witness;"],
+  // G4/S9/J2 witnesses: FORCE RLS, global default ACL, typacl, literal pg_ prefix, and pg_ predefined endpoints.
+  for (const [caseName, mutationSql, expectedToken] of [
+    ["force-rls", "ALTER TABLE public.notification_recipients NO FORCE ROW LEVEL SECURITY;", null],
+    ["global-default-acl", "ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT SELECT ON TABLES TO openlup_mcp_reader;", null],
+    ["type-acl", "GRANT USAGE ON TYPE public.notification_recipients TO openlup_mcp_reader;", null],
+    ["pg-prefix-escape", "CREATE ROLE pgx_prefix_witness NOLOGIN; GRANT openlup_mcp_reader TO pgx_prefix_witness;", "pgx_prefix_witness"],
+    ["pg-predefined-endpoint", "GRANT openlup_mcp_reader TO pg_monitor;", "pg_monitor"],
   ]) {
     const mutatedSnapshot = dstDb.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, tuplesOnly: true, input: `BEGIN;${NL}${mutationSql}${NL}${CATALOGUE_SNAPSHOT_SQL}ROLLBACK;${NL}` }).trim();
-    if (caseName === "pg-prefix-escape") {
-      assert(mutatedSnapshot.includes("pgx_prefix_witness"), "[restore] catalogue snapshot wrongly filtered pgx_prefix_witness");
+    if (expectedToken) {
+      assert(mutatedSnapshot.includes(expectedToken), `[restore] catalogue snapshot wrongly filtered ${expectedToken}`);
     }
     assert(captureError(() => assertEqualSnapshots(sourceCatalogue, mutatedSnapshot, `[restore:${caseName}]`)) !== null, `[restore] expected catalogue snapshot to detect ${caseName} difference`);
   }
-  console.log(`[restore] Catalogue (with RLS flags, global default ACLs, typacl, pg_ prefix) and row-count parity verified (${elapsed()})`);
+  console.log(`[restore] Catalogue (with RLS flags, global default ACLs, typacl, pg_ endpoints) and row-count parity verified (${elapsed()})`);
 
   dstDb.exec({
     user: "postgres",
@@ -1379,9 +1336,8 @@ GRANT service_role TO anon;
   });
 }
 
-async function runSuppliedDatabaseMode(ctx, rawDatabaseUrl) {
+async function runSuppliedDatabaseMode(ctx, parsed, deps) {
   const { runToken, postgresImage, labels, tracker, elapsed } = ctx;
-  const parsed = parseDatabaseUrl(rawDatabaseUrl);
   const { secrets } = parsed;
   const useHostNetworking = parsed.isLoopback && processPlatform === "linux";
   const containerDbHost = parsed.isLoopback && !useHostNetworking ? "host.docker.internal" : parsed.host;
@@ -1405,9 +1361,9 @@ async function runSuppliedDatabaseMode(ctx, rawDatabaseUrl) {
 
   const db = createDockerPsqlClient({ container: clientContainer, host: containerDbHost, port: parsed.port, database: parsed.database, sslmode: parsed.sslmode, secrets });
 
-  // H5: BEFORE ANY OTHER STATEMENT — refuse any user object and any existing bootstrap roles.
-  const existingObjects = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim().split(NL).filter(Boolean);
-  assert(existingObjects.length === 0, `database_not_empty: refused --database-url because database already contains user objects (${existingObjects.join(", ")}); the mode needs a fresh, disposable instance`, secrets);
+  // J1/H5/J4: BEFORE ANY OTHER STATEMENT (and before resolving/pulling Auth or PostgREST) — refuse non-empty DB or existing bootstrap roles.
+  const existingCatalogues = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: EMPTY_DATABASE_CHECK_SQL }).trim().split(NL).filter(Boolean);
+  assert(existingCatalogues.length === 0, `database_not_empty: refused --database-url because database already contains user objects in catalogues (${existingCatalogues.join(", ")}); the mode needs a fresh, disposable instance`, secrets);
   const existingRoles = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: EXISTING_BOOTSTRAP_ROLES_CHECK_SQL }).trim().split(NL).filter(Boolean);
   assert(existingRoles.length === 0, `cluster_roles_exist: refused --database-url because bootstrap roles already exist in this cluster (${existingRoles.join(", ")}); the mode needs a fresh, disposable instance`, secrets);
   console.log(`[supplied] Emptiness and fresh-cluster role checks passed before any other statement (${elapsed()})`);
@@ -1417,13 +1373,26 @@ async function runSuppliedDatabaseMode(ctx, rawDatabaseUrl) {
   assert(rolsuper === "f" && rolreplication === "f" && rolbypassrls === "f", `[supplied] administrator ${currentUser} holds forbidden privilege (${adminRoleCheck})`, secrets);
   assert(currentUser === "postgres", `[supplied] administrator role must be postgres (got ${currentUser})`, secrets);
 
+  // J4: Resolve and pull Auth + PostgREST only after emptiness and cluster-role checks pass.
+  const [authPin, postgrestPin] = [deps.readCiImage("managed-services-auth"), deps.readCiImage("managed-services-postgrest")];
+  const [authImage, postgrestImage] = await Promise.all([deps.pullWithRetry(authPin), deps.pullWithRetry(postgrestPin)]);
+  const fullCtx = {
+    ...ctx,
+    blocks: deps.readGuideSqlBlocks(root, [...SQL_BLOCK_NAMES, GUARDED_FIX_CALL_BLOCK, RESTORE_PREFLIGHT_QUERY_BLOCK]),
+    migrations: deps.readManagedMigrationChain(root),
+    authPin,
+    authImage,
+    postgrestPin,
+    postgrestImage,
+  };
+
   db.exec({ user: parsed.user, password: parsed.password, input: `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;${NL}` });
   const installedPgTrgmSchema = db.exec({ user: parsed.user, password: parsed.password, tuplesOnly: true, input: PG_TRGM_SCHEMA_SQL }).trim();
   assert(installedPgTrgmSchema === "public", `pg_trgm_wrong_schema: expected pg_trgm extnamespace public after creation, got ${installedPgTrgmSchema || "<missing>"}`, secrets);
   console.log(`[supplied] pg_trgm verified in public; postgres flags f|f|f verified (${elapsed()})`);
 
   const uriBase = { host: containerDbHost, port: parsed.port, database: parsed.database, searchParams: parsed.searchParams };
-  await replayChainAndVerify(ctx, {
+  await replayChainAndVerify(fullCtx, {
     label: "supplied",
     db,
     adminUser: parsed.user,
@@ -1443,22 +1412,17 @@ async function runSuppliedDatabaseMode(ctx, rawDatabaseUrl) {
   });
 }
 
-async function main(argv = process.argv.slice(2)) {
+export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
   const { databaseUrl } = parseCliArgs(argv);
-  const secrets = databaseUrl ? parseDatabaseUrl(databaseUrl).secrets : [];
+  const parsedDb = databaseUrl ? parseDatabaseUrl(databaseUrl) : null;
+  const secrets = parsedDb ? parsedDb.secrets : [];
+  const deps = { readCiImage, pullWithRetry, readGuideSqlBlocks, readManagedMigrationChain, ...depsOverrides };
   const started = Date.now();
   const elapsed = () => `${((Date.now() - started) / 1000).toFixed(1)}s`;
-
-  const blocks = readGuideSqlBlocks(root, [...SQL_BLOCK_NAMES, GUARDED_FIX_CALL_BLOCK, RESTORE_PREFLIGHT_QUERY_BLOCK]);
-  const migrations = readManagedMigrationChain(root);
-  const [postgresPin, authPin, postgrestPin] = [readCiImage("install-proof-postgres"), readCiImage("managed-services-auth"), readCiImage("managed-services-postgrest")];
-  const [postgresImage, authImage, postgrestImage] = await Promise.all([pullWithRetry(postgresPin), pullWithRetry(authPin), pullWithRetry(postgrestPin)]);
-  console.log(`Pinned images ready (${elapsed()})`);
-
-  const ctx = { runToken: randomHex(6), blocks, migrations, postgresImage, authImage, authPin, postgrestImage, postgrestPin, labels: disposableLabelArgs({ lane: "managed-services" }), tracker: createResourceTracker(), elapsed };
+  const tracker = createResourceTracker();
 
   const onSignal = (signal) => {
-    const errors = ctx.tracker.cleanup();
+    const errors = tracker.cleanup();
     if (errors.length) console.error(`Owned resource cleanup failed on ${signal}:${NL}${redactSensitiveText(errors.join(NL), secrets)}`);
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
@@ -1468,9 +1432,17 @@ async function main(argv = process.argv.slice(2)) {
   process.once("SIGTERM", onSignal);
 
   try {
-    if (databaseUrl) {
-      await runSuppliedDatabaseMode(ctx, databaseUrl);
+    const baseCtx = { runToken: randomHex(6), labels: disposableLabelArgs({ lane: "managed-services" }), tracker, elapsed };
+    if (parsedDb) {
+      const postgresImage = await deps.pullWithRetry(deps.readCiImage("install-proof-postgres"));
+      await runSuppliedDatabaseMode({ ...baseCtx, postgresImage }, parsedDb, deps);
     } else {
+      const blocks = deps.readGuideSqlBlocks(root, [...SQL_BLOCK_NAMES, GUARDED_FIX_CALL_BLOCK, RESTORE_PREFLIGHT_QUERY_BLOCK]);
+      const migrations = deps.readManagedMigrationChain(root);
+      const [postgresPin, authPin, postgrestPin] = [deps.readCiImage("install-proof-postgres"), deps.readCiImage("managed-services-auth"), deps.readCiImage("managed-services-postgrest")];
+      const [postgresImage, authImage, postgrestImage] = await Promise.all([deps.pullWithRetry(postgresPin), deps.pullWithRetry(authPin), deps.pullWithRetry(postgrestPin)]);
+      console.log(`Pinned images ready (${elapsed()})`);
+      const ctx = { ...baseCtx, blocks, migrations, postgresImage, authImage, authPin, postgrestImage, postgrestPin };
       await runReplayLeg(ctx);
       await runRestoreLeg(ctx);
     }
@@ -1479,7 +1451,7 @@ async function main(argv = process.argv.slice(2)) {
   } finally {
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
-    const cleanupErrors = ctx.tracker.cleanup();
+    const cleanupErrors = tracker.cleanup();
     if (cleanupErrors.length) {
       console.error(`Owned resource cleanup failed:${NL}${redactSensitiveText(cleanupErrors.join(NL), secrets)}`);
       process.exitCode = 1;

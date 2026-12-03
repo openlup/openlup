@@ -494,15 +494,20 @@ before the target serves traffic.
    `pg_trgm` on the target.
 3. **Preflight managed shape before any restore statement:** Run the query
    below against the source database before any restore statement. It excludes
-   predefined `pg_` roles (`left(r.rolname, 3) <> 'pg_'`) and lists every role
-   outside the managed set referenced as an owner (schema, relation, function,
-   type, or default-privilege entry, excluding extension-owned objects), ACL
-   grantee (schema, relation, column, function, type, or default ACL including
-   global default ACLs), row-security policy target, or membership endpoint, as
-   well as every role membership edge outside what `bootstrap-roles` grants. If
-   the query returns any row, **refuse** to proceed with this recipe: such
-   dumps are outside this recipe and must be reduced (for example by excluding
-   unmanaged schemas or objects) or handled by the operator.
+   predefined `pg_` roles (`left(r.rolname, 3) <> 'pg_'`) from the unexpected
+   role list and lists every role outside the managed set referenced as an
+   owner (schema, relation, function, type, or default-privilege entry,
+   excluding extension-owned objects), ACL grantee (schema, relation, column,
+   function, type, or default ACL including global default ACLs), row-security
+   policy target, or membership endpoint on a managed-role edge. It also
+   computes every `pg_auth_members` edge (including edges to or from predefined
+   `pg_` roles) that has a managed role at either end and compares it against
+   the exact edge set created by `bootstrap-roles` and the managed chain
+   `(role, member, admin_option, inherit_option, set_option)`, refusing and
+   listing any extra or missing edge. If the query returns any row, **refuse**
+   to proceed with this recipe: such dumps are outside this recipe and must be
+   reduced (for example by excluding unmanaged schemas or objects) or handled
+   by the operator.
 
 <!-- openlup-sql: restore-preflight -->
 ```sql
@@ -516,6 +521,24 @@ WITH managed_roles(rolname) AS (
     ('supabase_auth_admin'),
     ('openlup_mcp_reader'),
     ('openlup_channel_purchase_writer')
+),
+expected_memberships(role_name, member_name, admin_option, inherit_option, set_option) AS (
+  VALUES
+    ('anon', 'postgres', false, true, true),
+    ('authenticated', 'postgres', false, true, true),
+    ('service_role', 'postgres', false, true, true),
+    ('authenticator', 'postgres', false, true, true),
+    ('supabase_auth_admin', 'postgres', false, true, true),
+    ('anon', 'authenticator', false, false, true),
+    ('authenticated', 'authenticator', false, false, true),
+    ('service_role', 'authenticator', false, false, true),
+    ('anon', 'postgres', true, false, false),
+    ('authenticated', 'postgres', true, false, false),
+    ('service_role', 'postgres', true, false, false),
+    ('authenticator', 'postgres', true, false, false),
+    ('supabase_auth_admin', 'postgres', true, false, false),
+    ('openlup_mcp_reader', 'postgres', true, false, false),
+    ('openlup_channel_purchase_writer', 'postgres', true, false, false)
 ),
 dumped_schemas AS (
   SELECT n.oid, n.nspowner, n.nspacl
@@ -570,6 +593,21 @@ dumped_default_acls AS (
   WHERE d.defaclnamespace = 0
      OR ds.oid IS NOT NULL
 ),
+actual_memberships AS (
+  SELECT
+    r.oid AS role_oid,
+    m.oid AS member_oid,
+    r.rolname AS role_name,
+    m.rolname AS member_name,
+    am.admin_option,
+    am.inherit_option,
+    am.set_option
+  FROM pg_catalog.pg_auth_members am
+  JOIN pg_catalog.pg_roles r ON r.oid = am.roleid
+  JOIN pg_catalog.pg_roles m ON m.oid = am.member
+  WHERE EXISTS (SELECT 1 FROM managed_roles mr WHERE mr.rolname = r.rolname)
+     OR EXISTS (SELECT 1 FROM managed_roles mr WHERE mr.rolname = m.rolname)
+),
 referenced_roles AS (
   SELECT nspowner AS role_oid FROM dumped_schemas
   UNION
@@ -607,11 +645,9 @@ referenced_roles AS (
   LATERAL pg_catalog.unnest(p.polroles) AS pr(role_oid)
   WHERE pr.role_oid <> 0::oid
   UNION
-  SELECT am.roleid
-  FROM pg_catalog.pg_auth_members am
+  SELECT role_oid FROM actual_memberships
   UNION
-  SELECT am.member
-  FROM pg_catalog.pg_auth_members am
+  SELECT member_oid FROM actual_memberships
 ),
 unexpected_roles AS (
   SELECT 'role'::text AS kind, pg_catalog.quote_ident(r.rolname) AS detail
@@ -624,44 +660,43 @@ unexpected_roles AS (
       WHERE mr.rolname = r.rolname
     )
 ),
-unexpected_memberships AS (
+extra_memberships AS (
   SELECT
-    'membership'::text AS kind,
-    pg_catalog.quote_ident(r.rolname) || ' -> ' || pg_catalog.quote_ident(m.rolname)
-      || ' (admin=' || am.admin_option::text
-      || ', inherit=' || am.inherit_option::text
-      || ', set=' || am.set_option::text || ')' AS detail
-  FROM pg_catalog.pg_auth_members am
-  JOIN pg_catalog.pg_roles r ON r.oid = am.roleid
-  JOIN pg_catalog.pg_roles m ON m.oid = am.member
-  WHERE left(r.rolname, 3) <> 'pg_'
-    AND left(m.rolname, 3) <> 'pg_'
-    AND NOT (
-      (
-        m.rolname = 'postgres'
-        AND r.rolname IN ('anon', 'authenticated', 'service_role', 'authenticator', 'supabase_auth_admin')
-        AND NOT am.admin_option AND am.inherit_option AND am.set_option
-      )
-      OR (
-        m.rolname = 'authenticator'
-        AND r.rolname IN ('anon', 'authenticated', 'service_role')
-        AND NOT am.admin_option AND NOT am.inherit_option AND am.set_option
-      )
-      OR (
-        m.rolname = 'postgres'
-        AND r.rolname IN (
-          'anon', 'authenticated', 'service_role', 'authenticator',
-          'supabase_auth_admin', 'openlup_mcp_reader', 'openlup_channel_purchase_writer'
-        )
-        AND am.grantor = 10::oid AND am.admin_option AND NOT am.inherit_option AND NOT am.set_option
-      )
-    )
+    'extra_membership'::text AS kind,
+    pg_catalog.quote_ident(role_name) || ' -> ' || pg_catalog.quote_ident(member_name)
+      || ' (admin=' || admin_option::text
+      || ', inherit=' || inherit_option::text
+      || ', set=' || set_option::text || ')' AS detail
+  FROM (
+    SELECT role_name, member_name, admin_option, inherit_option, set_option
+    FROM actual_memberships
+    EXCEPT ALL
+    SELECT role_name, member_name, admin_option, inherit_option, set_option
+    FROM expected_memberships
+  ) extra
+),
+missing_memberships AS (
+  SELECT
+    'missing_membership'::text AS kind,
+    pg_catalog.quote_ident(role_name) || ' -> ' || pg_catalog.quote_ident(member_name)
+      || ' (admin=' || admin_option::text
+      || ', inherit=' || inherit_option::text
+      || ', set=' || set_option::text || ')' AS detail
+  FROM (
+    SELECT role_name, member_name, admin_option, inherit_option, set_option
+    FROM expected_memberships
+    EXCEPT ALL
+    SELECT role_name, member_name, admin_option, inherit_option, set_option
+    FROM actual_memberships
+  ) missing
 )
 SELECT kind, detail
 FROM (
   SELECT kind, detail FROM unexpected_roles
   UNION ALL
-  SELECT kind, detail FROM unexpected_memberships
+  SELECT kind, detail FROM extra_memberships
+  UNION ALL
+  SELECT kind, detail FROM missing_memberships
 ) findings
 ORDER BY kind, detail;
 ```
@@ -738,10 +773,13 @@ restore_with_temp_grants() (
 
   # Filter restore.list only for excluded items: SCHEMA - auth, publications,
   # subscriptions, platform event triggers (together with any COMMENT,
-  # SECURITY LABEL, and ACL entries belonging to those excluded objects), and
+  # SECURITY LABEL, and ACL entries belonging to those excluded objects),
   # extension objects the target already provides (plus schemas of extensions
-  # the target lacks). Keep supabase_migrations, owners, and ACLs in archive
-  # dependency order.
+  # the target lacks), and — when pg_trgm_schema is not public and was
+  # precreated in step 1 — the precreated schema's SCHEMA - <pg_trgm_schema>
+  # (CREATE SCHEMA) entry while keeping its ACL - SCHEMA and COMMENT - SCHEMA
+  # entries so the source schema's grants and comment are restored. Keep
+  # supabase_migrations, owners, and ACLs in archive dependency order.
   {
     printf 'SELECT "%s".similarity(%s, %s);\n' "${pg_trgm_schema//\"/\"\"}" "'a'" "'a'"
     pg_restore --exit-on-error --no-publications --no-subscriptions \
@@ -750,9 +788,15 @@ restore_with_temp_grants() (
 )
 ```
 
-   Preloading `"<pg_trgm_schema>".similarity('a', 'a')` in the single restore
-   session allows `CREATE FUNCTION` statements setting
-   `pg_trgm.similarity_threshold` to succeed without superuser. Both temporary
+   When step 1 precreates a non-public `pg_trgm` schema (such as `extensions`)
+   as `postgres`, drop that schema's `SCHEMA - <source_schema>` (`CREATE
+   SCHEMA`) TOC entry so `pg_restore --exit-on-error` does not fail on the
+   existing schema, and keep its `ACL - SCHEMA <source_schema>` and
+   `COMMENT - SCHEMA <source_schema>` entries so the source schema's grants and
+   comment are restored onto the administrator-owned schema. Preloading
+   `"<pg_trgm_schema>".similarity('a', 'a')` in the single restore session
+   allows `CREATE FUNCTION` statements setting `pg_trgm.similarity_threshold`
+   to succeed without superuser. Both temporary
    grants exist only for the duration of `pg_restore` and are revoked in the
    `EXIT` / `finally` block before the target serves traffic. Afterwards,
    verify `pg_has_role('postgres', 'openlup_channel_purchase_writer', 'SET')`,
