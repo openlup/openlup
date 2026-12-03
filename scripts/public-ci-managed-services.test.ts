@@ -191,7 +191,7 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(runnerSource.match(/'svc-witness-1@example\.test'/gu)?.length ?? 0).toBe(1);
   });
 
-  it("documents Restore a managed dump for H1 managed-shape-only preflight, H2/H2a guarded-role-only temp grants, H3 admin pg_trgm, H4 TOC exclusion of dependent entries, H6 backups, and H7 ci-checks", () => {
+  it("documents Restore a managed dump for H1 managed-shape-only preflight, H2/H2a guarded-role-only temp grants, K1 non-precreated extension schema, H4 TOC exclusion of dependent entries, H6 backups, and H7 ci-checks", () => {
     const blocks = readGuideSqlBlocks();
     const preflightQuery = blocks[RESTORE_PREFLIGHT_QUERY_BLOCK];
     expect(preflightQuery).toContain("pg_catalog.pg_namespace");
@@ -217,6 +217,8 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(preflightQuery).toContain("left(r.rolname, 3) <> 'pg_'");
     expect(preflightQuery).not.toContain("NOT LIKE 'pg_%'");
     expect(preflightQuery).not.toContain("left(m.rolname, 3) <> 'pg_'");
+    // K1: preflight treats the extension schema like any other schema (not excluded from dumped_schemas).
+    expect(preflightQuery).not.toContain("'extensions'");
     for (const role of ["postgres", ...BOOTSTRAP_MANAGED_ROLES, GUARDED_RESTORE_ROLE]) {
       expect(preflightQuery).toContain(`'${role}'`);
     }
@@ -225,9 +227,6 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
       guideMarkdown.indexOf("## Restore a managed dump"),
       guideMarkdown.indexOf("## Parity checklist"),
     );
-    expect(restoreSection).toContain("SCHEMA - <source_schema>");
-    expect(restoreSection).toContain("ACL - SCHEMA <source_schema>");
-    expect(restoreSection).toContain("COMMENT - SCHEMA <source_schema>");
     expect(restoreSection).toContain("pg_dump -Fc");
     expect(restoreSection).toContain("BYPASSRLS");
     expect(restoreSection).toContain("platform event triggers");
@@ -267,16 +266,20 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(restoreSection).toContain("pg_has_role");
     expect(restoreSection).toContain("has_schema_privilege");
 
-    // H3/G5: administrator (not bootstrap superuser) creates non-public schema and trusted pg_trgm there so it has USAGE.
-    expect(restoreSection).not.toContain("EXTENSION - pg_trgm");
-    expect(restoreSection).not.toContain("COMMENT - EXTENSION pg_trgm");
+    // K1/G5: do not precreate a non-public extension schema or filter its TOC entries; pg_restore creates it
+    // and trusted pg_trgm as postgres. For public pg_trgm, filter only the exact public EXTENSION entry.
     expect(restoreSection).not.toContain("ALTER EXTENSION pg_trgm SET SCHEMA");
+    expect(restoreSection).not.toContain("SCHEMA - <source_schema>");
+    expect(restoreSection).not.toContain("precreated");
+    expect(runnerSource).not.toContain("precreatedPgTrgmSchema");
+    expect(runnerSource).not.toContain("escapeRegex");
     expect(restoreSection).toMatch(/same schema the source uses/u);
     expect(restoreSection).toMatch(/schema-qualified/u);
     expect(restoreSection).toMatch(/never omit `pg_trgm`/u);
-    expect(restoreSection).toMatch(/as the non-superuser administrator `postgres`.*not the\s+bootstrap superuser/su);
+    expect(restoreSection).toMatch(/Do \*\*not\*\* precreate that schema/u);
     expect(restoreSection).toMatch(/trusted extension/u);
-    expect(restoreSection).toMatch(/has `USAGE`/u);
+    expect(restoreSection).toMatch(/exact TOC\s+identity, never by name prefix/u);
+    expect(restoreSection).toMatch(/treats\s+any `pg_trgm` extension schema.*like any other schema/su);
 
     // H4: TOC filter notes dropping COMMENT, SECURITY LABEL, and ACL entries for excluded objects.
     expect(restoreSection).toContain("COMMENT");
@@ -545,16 +548,22 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
     expect(roleSafetySql).toContain("m.grantor=10 AND m.admin_option AND NOT m.set_option AND NOT m.inherit_option");
   });
 
-  it("filters TOC including dependent entries (H4) and precreated extension schema CREATE SCHEMA while keeping its ACL and COMMENT (J3), parses findings (H1/J2), and fixes guarded-role temp grants (H2a/G7)", () => {
+  it("filters TOC including dependent entries (H4) and exact public pg_trgm identity without prefix matching (K1), parses findings (H1/J2), and fixes guarded-role temp grants (H2a/G7)", () => {
     const sampleToc = [
       "6; 2615 16486 SCHEMA - auth supabase_auth_admin",
-      "7; 2615 16386 SCHEMA - extensions postgres",
-      "3478; 0 0 COMMENT - SCHEMA extensions postgres",
-      "3479; 0 0 ACL - SCHEMA extensions postgres",
+      "7; 2615 16386 SCHEMA - extensions supabase_auth_admin",
+      "3478; 0 0 COMMENT - SCHEMA extensions supabase_auth_admin",
+      "3479; 0 0 ACL - SCHEMA extensions supabase_auth_admin",
+      "8; 2615 16387 SCHEMA - extensions audit postgres",
+      "9; 2615 16388 SCHEMA - auth audit postgres",
       "10; 2615 23656 SCHEMA - supabase_migrations postgres",
       "2; 3079 16384 EXTENSION - pg_trgm ",
       "8967; 0 0 COMMENT - EXTENSION pg_trgm ",
       "8968; 0 0 SECURITY LABEL - EXTENSION pg_trgm ",
+      "3; 3079 16385 EXTENSION - pg_trgm_extra ",
+      "8969; 0 0 COMMENT - EXTENSION pg_trgm_extra ",
+      "4; 3079 16386 EXTENSION - pg_trgm extra ",
+      "11; 2615 23657 SCHEMA - pg_trgm postgres",
       "8998; 6104 99997 PUBLICATION - supabase_realtime postgres",
       "8998; 0 0 COMMENT - PUBLICATION supabase_realtime postgres",
       "8998; 0 0 SECURITY LABEL - PUBLICATION supabase_realtime postgres",
@@ -572,19 +581,35 @@ describe("public-ci-managed-services PR-1b restore leg, supplied database mode, 
       "9200; 0 16500 TABLE DATA public settings postgres",
     ].join(NL);
     expect(filterRestoreToc(sampleToc)).toEqual([
-      "7; 2615 16386 SCHEMA - extensions postgres",
-      "3478; 0 0 COMMENT - SCHEMA extensions postgres",
-      "3479; 0 0 ACL - SCHEMA extensions postgres",
+      "7; 2615 16386 SCHEMA - extensions supabase_auth_admin",
+      "3478; 0 0 COMMENT - SCHEMA extensions supabase_auth_admin",
+      "3479; 0 0 ACL - SCHEMA extensions supabase_auth_admin",
+      "8; 2615 16387 SCHEMA - extensions audit postgres",
+      "9; 2615 16388 SCHEMA - auth audit postgres",
       "10; 2615 23656 SCHEMA - supabase_migrations postgres",
+      "3; 3079 16385 EXTENSION - pg_trgm_extra ",
+      "8969; 0 0 COMMENT - EXTENSION pg_trgm_extra ",
+      "4; 3079 16386 EXTENSION - pg_trgm extra ",
+      "11; 2615 23657 SCHEMA - pg_trgm postgres",
       "8964; 0 0 ACL - SCHEMA auth supabase_auth_admin",
       "9100; 0 0 ACL - FUNCTION channel_ingest_capture_read(uuid, text, uuid) openlup_channel_purchase_writer",
       "9200; 0 16500 TABLE DATA public settings postgres",
     ]);
-    // J3: when pg_trgm schema is precreated (non-public), drop its SCHEMA entry while keeping ACL and COMMENT.
-    expect(filterRestoreToc(sampleToc, { precreatedPgTrgmSchema: "extensions" })).toEqual([
-      "3478; 0 0 COMMENT - SCHEMA extensions postgres",
-      "3479; 0 0 ACL - SCHEMA extensions postgres",
+    // K1: when pg_trgm is in a non-public schema, keep its schema and EXTENSION entries untouched.
+    expect(filterRestoreToc(sampleToc, { excludeHostProvidedPgTrgm: false })).toEqual([
+      "7; 2615 16386 SCHEMA - extensions supabase_auth_admin",
+      "3478; 0 0 COMMENT - SCHEMA extensions supabase_auth_admin",
+      "3479; 0 0 ACL - SCHEMA extensions supabase_auth_admin",
+      "8; 2615 16387 SCHEMA - extensions audit postgres",
+      "9; 2615 16388 SCHEMA - auth audit postgres",
       "10; 2615 23656 SCHEMA - supabase_migrations postgres",
+      "2; 3079 16384 EXTENSION - pg_trgm ",
+      "8967; 0 0 COMMENT - EXTENSION pg_trgm ",
+      "8968; 0 0 SECURITY LABEL - EXTENSION pg_trgm ",
+      "3; 3079 16385 EXTENSION - pg_trgm_extra ",
+      "8969; 0 0 COMMENT - EXTENSION pg_trgm_extra ",
+      "4; 3079 16386 EXTENSION - pg_trgm extra ",
+      "11; 2615 23657 SCHEMA - pg_trgm postgres",
       "8964; 0 0 ACL - SCHEMA auth supabase_auth_admin",
       "9100; 0 0 ACL - FUNCTION channel_ingest_capture_read(uuid, text, uuid) openlup_channel_purchase_writer",
       "9200; 0 16500 TABLE DATA public settings postgres",

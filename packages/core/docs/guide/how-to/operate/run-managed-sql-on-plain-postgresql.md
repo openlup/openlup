@@ -490,10 +490,13 @@ before the target serves traffic.
    --exclude-schema=graphql_public`, or remove their TOC entries — along with
    their `COMMENT`, `SECURITY LABEL`, and `ACL` entries — with
    `pg_restore --list` / `-L`). Keep `public`, `auth`, `private`,
-   `openlup_admin` (if present), and `supabase_migrations`, and never omit
-   `pg_trgm` on the target.
+   `openlup_admin` (if present), `supabase_migrations`, and any non-public
+   schema that hosts `pg_trgm` (such as `extensions`), and never omit `pg_trgm`
+   on the target.
 3. **Preflight managed shape before any restore statement:** Run the query
-   below against the source database before any restore statement. It excludes
+   below against the source database before any restore statement. It treats
+   any `pg_trgm` extension schema (such as `extensions`) like any other schema:
+   its owner and every grantee must be in the managed set. It excludes
    predefined `pg_` roles (`left(r.rolname, 3) <> 'pg_'`) from the unexpected
    role list and lists every role outside the managed set referenced as an
    owner (schema, relation, function, type, or default-privilege entry,
@@ -545,7 +548,7 @@ dumped_schemas AS (
   FROM pg_catalog.pg_namespace n
   WHERE n.nspname NOT IN (
     'pg_catalog', 'information_schema', 'pg_toast',
-    'extensions', 'storage', 'realtime', '_realtime',
+    'storage', 'realtime', '_realtime',
     'supabase_functions', 'vault', 'pgsodium', 'cron',
     'net', 'graphql', 'graphql_public'
   )
@@ -709,25 +712,28 @@ non-superuser `postgres` administrator). Every remaining step runs as the
 non-superuser administrator `postgres` (or `supabase_auth_admin` in step 5),
 before the target serves traffic:
 
-1. **Prepare host prerequisites and `pg_trgm`:** Before running `pg_restore`,
-   install `pg_trgm` on the target in the **same schema the source uses**
-   (check `SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid =
-   e.extnamespace WHERE e.extname = 'pg_trgm';` on the source), because dumped
-   index definitions are schema-qualified; never omit `pg_trgm` on the target.
-   On a self-run cluster, connect as the host bootstrap superuser to provision
-   the non-superuser `postgres` administrator and database ownership (apply
-   `host-provided` when the source installs `pg_trgm` in `public`; if the
-   source installs `pg_trgm` in a schema other than `public`, create a fresh
-   target database as `postgres` with `CREATEDB` or omit `CREATE EXTENSION ...
-   pg_trgm` from the superuser step), verify `rolsuper`, `rolreplication`, and
-   `rolbypassrls` are `false` on `postgres`, and disconnect the bootstrap
-   superuser. Then, **as the non-superuser administrator `postgres`** (not the
-   bootstrap superuser), if the source uses a schema other than `public` (such
-   as `extensions`), create that schema (`CREATE SCHEMA IF NOT EXISTS
-   <source_schema>;`) so `postgres` owns it and has `USAGE`, and create
-   `pg_trgm` there (`CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA
-   <source_schema>;` — `pg_trgm` is a trusted extension and needs no
-   superuser).
+1. **Prepare host prerequisites and `pg_trgm`:** Check which schema hosts
+   `pg_trgm` on the source (`SELECT n.nspname FROM pg_extension e JOIN
+   pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm';`),
+   because `pg_trgm` must end up in the **same schema the source uses** (dumped
+   index definitions are schema-qualified); never omit `pg_trgm` on the target.
+   - **When the source installs `pg_trgm` in `public`:** On a self-run cluster,
+     connect as the host bootstrap superuser and apply `host-provided` (which
+     installs `pg_trgm` in `public`, provisions the non-superuser `postgres`
+     administrator, and transfers database ownership).
+   - **When the source installs `pg_trgm` in a schema other than `public` (such
+     as `extensions`):** Do **not** precreate that schema and do **not**
+     preinstall `pg_trgm` before `pg_restore`. On a self-run cluster, provision
+     the non-superuser `postgres` administrator and database ownership without
+     installing `pg_trgm` in `public` (or create a fresh target database as
+     `postgres` with `CREATEDB`). In step 4, the archive's own `CREATE SCHEMA`
+     (with its owner, comment, and ACL) and `CREATE EXTENSION pg_trgm` entries
+     stay in the TOC and `pg_restore` creates them as the non-superuser
+     administrator `postgres` (`pg_trgm` is a trusted extension and needs no
+     superuser).
+
+   Verify `rolsuper`, `rolreplication`, and `rolbypassrls` are `false` on
+   `postgres`, and disconnect the bootstrap superuser.
 2. **Bootstrap service roles:** Connect as `postgres` and apply
    `bootstrap-roles`, then set strong passwords for `authenticator` and
    `supabase_auth_admin`.
@@ -774,29 +780,34 @@ restore_with_temp_grants() (
   # Filter restore.list only for excluded items: SCHEMA - auth, publications,
   # subscriptions, platform event triggers (together with any COMMENT,
   # SECURITY LABEL, and ACL entries belonging to those excluded objects),
-  # extension objects the target already provides (plus schemas of extensions
-  # the target lacks), and — when pg_trgm_schema is not public and was
-  # precreated in step 1 — the precreated schema's SCHEMA - <pg_trgm_schema>
-  # (CREATE SCHEMA) entry while keeping its ACL - SCHEMA and COMMENT - SCHEMA
-  # entries so the source schema's grants and comment are restored. Keep
-  # supabase_migrations, owners, and ACLs in archive dependency order.
+  # schemas of extensions the target lacks, and — only when pg_trgm lives in
+  # public and host-provided already created it — the exact public pg_trgm
+  # EXTENSION entry (plus its COMMENT and SECURITY LABEL, matched by exact TOC
+  # identity, never by name prefix). When pg_trgm lives in a schema other than
+  # public, do not filter its schema or EXTENSION entries: pg_restore creates
+  # both as postgres in archive dependency order. Keep supabase_migrations,
+  # owners, and ACLs in archive dependency order.
   {
-    printf 'SELECT "%s".similarity(%s, %s);\n' "${pg_trgm_schema//\"/\"\"}" "'a'" "'a'"
+    if [ "${pg_trgm_schema}" = "public" ]; then
+      printf "SELECT public.similarity('a', 'a');\n"
+    fi
     pg_restore --exit-on-error --no-publications --no-subscriptions \
       -L restore.list -f - source.dump
   } | psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres
 )
 ```
 
-   When step 1 precreates a non-public `pg_trgm` schema (such as `extensions`)
-   as `postgres`, drop that schema's `SCHEMA - <source_schema>` (`CREATE
-   SCHEMA`) TOC entry so `pg_restore --exit-on-error` does not fail on the
-   existing schema, and keep its `ACL - SCHEMA <source_schema>` and
-   `COMMENT - SCHEMA <source_schema>` entries so the source schema's grants and
-   comment are restored onto the administrator-owned schema. Preloading
-   `"<pg_trgm_schema>".similarity('a', 'a')` in the single restore session
-   allows `CREATE FUNCTION` statements setting `pg_trgm.similarity_threshold`
-   to succeed without superuser. Both temporary
+   When `pg_trgm` lives in `public` (`host-provided` already installed it),
+   filter only the public `pg_trgm` `EXTENSION` entry (and its `COMMENT` /
+   `SECURITY LABEL`, matched by exact TOC identity, never by name prefix) and
+   preload `SELECT public.similarity('a', 'a');` in the restore session so
+   `CREATE FUNCTION` statements setting `pg_trgm.similarity_threshold` succeed
+   without superuser. When `pg_trgm` lives in a non-public schema (such as
+   `extensions`), keep the archive's `CREATE SCHEMA` (with its owner, comment,
+   and ACL) and `CREATE EXTENSION pg_trgm` entries in `restore.list`:
+   `pg_restore` runs `CREATE EXTENSION` as `postgres` before creating
+   functions, which registers `pg_trgm.similarity_threshold` in the restore
+   session with no preload required. Both temporary
    grants exist only for the duration of `pg_restore` and are revoked in the
    `EXIT` / `finally` block before the target serves traffic. Afterwards,
    verify `pg_has_role('postgres', 'openlup_channel_purchase_writer', 'SET')`,

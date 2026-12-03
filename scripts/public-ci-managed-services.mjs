@@ -329,17 +329,11 @@ const captureError = (fn) => {
   try { fn(); return null; } catch (error) { return error; }
 };
 
-const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-
-export function filterRestoreToc(tocText, { excludeHostProvidedPgTrgm = true, precreatedPgTrgmSchema = null } = {}) {
-  const precreatedSchemaPattern = precreatedPgTrgmSchema && precreatedPgTrgmSchema !== "public"
-    ? new RegExp(`^\\d+; \\d+ \\d+ SCHEMA - (?:${escapeRegex(precreatedPgTrgmSchema)}|${escapeRegex(`"${precreatedPgTrgmSchema.replaceAll('"', '""')}"`)}) `, "u")
-    : null;
+export function filterRestoreToc(tocText, { excludeHostProvidedPgTrgm = true } = {}) {
   return tocText.split(NL).filter((line) => line
-    && !/^\d+; \d+ \d+ SCHEMA - auth /u.test(line)
-    && !(precreatedSchemaPattern && precreatedSchemaPattern.test(line))
+    && !/^\d+; \d+ \d+ SCHEMA - auth \S+$/u.test(line)
     && !/^\d+; \d+ \d+ (?:(?:COMMENT|SECURITY LABEL|ACL) - )?(?:EVENT TRIGGER|PUBLICATION|SUBSCRIPTION)\b/u.test(line)
-    && !(excludeHostProvidedPgTrgm && /^\d+; \d+ \d+ (?:(?:COMMENT|SECURITY LABEL) - )?EXTENSION (?:- )?pg_trgm(?:\s|$)/u.test(line)));
+    && !(excludeHostProvidedPgTrgm && /^\d+; \d+ \d+ (?:EXTENSION - |(?:COMMENT|SECURITY LABEL) - EXTENSION )pg_trgm ?$/u.test(line)));
 }
 
 export function parseRestorePreflightFindings(output) {
@@ -1104,8 +1098,8 @@ COMMENT ON EVENT TRIGGER witness_evt IS 'platform event trigger witness';
   applyBootstrapRoles(dstDb, blocks, { adminPassword: dstAdminPassword, authenticatorPassword: dstAuthenticatorPassword, authAdminPassword: dstAuthAdminPassword });
   dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE ROLE ${GUARDED_RESTORE_ROLE} NOLOGIN NOINHERIT NOCREATEROLE NOCREATEDB;${NL}` });
 
-  // H3/J3 witness: managed-shape source with pg_trgm in extensions schema (plus comment, ACL, and GIN index on extensions.gin_trgm_ops)
-  // restores onto a non-superuser target after dropping the precreated schema's CREATE SCHEMA TOC entry, and parity holds.
+  // K1 witness: non-public pg_trgm in "extensions" (owner supabase_auth_admin, USAGE to anon) + unrelated
+  // "extensions audit" schema restores without precreation/filtering, preserving owner, grantor, function SET, and parity.
   srcDb.exec({ user: "postgres", password: srcAdminPassword, input: `CREATE DATABASE witness_ext_trgm_src;${NL}` });
   dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE DATABASE witness_ext_trgm_dst;${NL}` });
   try {
@@ -1114,57 +1108,58 @@ COMMENT ON EVENT TRIGGER witness_evt IS 'platform event trigger witness';
     extSrcDb.exec({
       user: "postgres",
       password: srcAdminPassword,
-      input: `CREATE SCHEMA extensions;
-COMMENT ON SCHEMA extensions IS 'precreated extension schema witness';
-GRANT USAGE ON SCHEMA extensions TO anon, authenticated, service_role;
-CREATE EXTENSION pg_trgm WITH SCHEMA extensions;
-CREATE TABLE public.ext_trgm_docs (id integer PRIMARY KEY, title text NOT NULL);
-ALTER TABLE public.ext_trgm_docs ENABLE ROW LEVEL SECURITY;
-CREATE POLICY ext_trgm_docs_anon_read ON public.ext_trgm_docs FOR SELECT TO anon USING (true);
-GRANT SELECT ON TABLE public.ext_trgm_docs TO anon;
-CREATE INDEX ext_trgm_docs_title_trgm_idx ON public.ext_trgm_docs USING gin (title extensions.gin_trgm_ops);
-CREATE FUNCTION public.ext_trgm_search(q text) RETURNS SETOF public.ext_trgm_docs
-  LANGUAGE sql STABLE SET "pg_trgm.similarity_threshold" = '0.28'
-  AS $$ SELECT * FROM public.ext_trgm_docs WHERE extensions.similarity(title, q) > 0.1; $$;
-INSERT INTO public.ext_trgm_docs (id, title) VALUES (1, 'alpha'), (2, 'beta');
-`,
+      input: [
+        "CREATE SCHEMA extensions AUTHORIZATION supabase_auth_admin;",
+        "COMMENT ON SCHEMA extensions IS 'extension schema witness'; GRANT USAGE ON SCHEMA extensions TO anon;",
+        "CREATE EXTENSION pg_trgm WITH SCHEMA extensions;",
+        'CREATE SCHEMA "extensions audit"; CREATE TABLE "extensions audit".audit_entries (id integer PRIMARY KEY, note text NOT NULL);',
+        `INSERT INTO "extensions audit".audit_entries VALUES (1, 'unrelated-schema-ok');`,
+        "CREATE TABLE public.ext_trgm_docs (id integer PRIMARY KEY, title text NOT NULL); ALTER TABLE public.ext_trgm_docs ENABLE ROW LEVEL SECURITY;",
+        "CREATE POLICY ext_trgm_docs_anon_read ON public.ext_trgm_docs FOR SELECT TO anon USING (true); GRANT SELECT ON TABLE public.ext_trgm_docs TO anon;",
+        "CREATE INDEX ext_trgm_docs_title_trgm_idx ON public.ext_trgm_docs USING gin (title extensions.gin_trgm_ops);",
+        `CREATE FUNCTION public.ext_trgm_search(q text) RETURNS SETOF public.ext_trgm_docs LANGUAGE sql STABLE SET "pg_trgm.similarity_threshold" = '0.28' AS $$ SELECT * FROM public.ext_trgm_docs WHERE extensions.similarity(title, q) > 0.1; $$;`,
+        "INSERT INTO public.ext_trgm_docs VALUES (1, 'alpha'), (2, 'beta');",
+        "",
+      ].join(NL),
     });
+    extSrcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, input: `CREATE ROLE witness_ext_grantee NOLOGIN NOINHERIT NOCREATEROLE NOCREATEDB; GRANT USAGE ON SCHEMA extensions TO witness_ext_grantee;${NL}` });
+    const extGrantErr = captureError(() => preflightRestoreManagedShape(extSrcDb, blocks, srcBootstrapPassword));
+    assert(extGrantErr instanceof Error && extGrantErr.message.includes("restore_unmanaged_shape") && extGrantErr.message.includes("role: witness_ext_grantee"), `[restore:k1] preflight did not refuse non-managed grant on extensions: ${extGrantErr}`);
+    extSrcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, input: `REVOKE USAGE ON SCHEMA extensions FROM witness_ext_grantee; DROP ROLE witness_ext_grantee;${NL}` });
+
     preflightRestoreManagedShape(extSrcDb, blocks, srcBootstrapPassword);
     const extSchema = extSrcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, tuplesOnly: true, input: PG_TRGM_SCHEMA_SQL }).trim();
-    assert(extSchema === "extensions", `[restore:j3] expected source pg_trgm schema extensions, got ${extSchema}`);
-    const extMetaSql = `SELECT pg_get_userbyid(n.nspowner), ${AGG_ACL("COALESCE(n.nspacl, acldefault('n', n.nspowner))")}, COALESCE(obj_description(n.oid, 'pg_namespace'), '') FROM pg_catalog.pg_namespace n WHERE n.nspname = 'extensions';
-SELECT pg_get_indexdef('public.ext_trgm_docs_title_trgm_idx'::regclass);
-SELECT id, title FROM public.ext_trgm_docs ORDER BY id;
-`;
+    assert(extSchema === "extensions", `[restore:k1] expected source pg_trgm schema extensions, got ${extSchema}`);
+    const extMetaSql = [
+      `SELECT n.nspname, pg_get_userbyid(n.nspowner), ${AGG_ACL("COALESCE(n.nspacl, acldefault('n', n.nspowner))")}, COALESCE(obj_description(n.oid, 'pg_namespace'), '') FROM pg_catalog.pg_namespace n WHERE n.nspname IN ('extensions', 'extensions audit') ORDER BY 1;`,
+      "SELECT n.nspname, e.extname FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm';",
+      "SELECT pg_get_indexdef('public.ext_trgm_docs_title_trgm_idx'::regclass);",
+      "SELECT proconfig::text FROM pg_catalog.pg_proc WHERE oid = 'public.ext_trgm_search(text)'::regprocedure;",
+      `SELECT pg_get_userbyid(c.relowner), ${AGG_ACL("COALESCE(c.relacl, acldefault('r', c.relowner))")} FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'extensions audit' AND c.relname = 'audit_entries';`,
+      `SELECT id, title FROM public.ext_trgm_docs ORDER BY id; SELECT id, note FROM "extensions audit".audit_entries ORDER BY id;`,
+      "",
+    ].join(NL);
     const extSrcCat = extSrcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, tuplesOnly: true, input: CATALOGUE_SNAPSHOT_SQL }).trim();
     const extSrcMeta = extSrcDb.exec({ user: "ci_bootstrap", password: srcBootstrapPassword, tuplesOnly: true, input: extMetaSql }).trim();
     const extDump = spawnSync("docker", ["exec", "-e", `PGPASSWORD=${srcBootstrapPassword}`, srcContainer, "pg_dump", "-Fc", "-h", "127.0.0.1", "-U", "ci_bootstrap", "-d", "witness_ext_trgm_src"], { maxBuffer: 32 * 1024 * 1024 });
-    assert(!extDump.error && extDump.status === 0 && extDump.stdout.length > 0, "[restore:j3] extensions source pg_dump failed");
+    assert(!extDump.error && extDump.status === 0 && extDump.stdout.length > 0, "[restore:k1] extensions source pg_dump failed");
 
-    extDstDb.exec({ user: "postgres", password: dstAdminPassword, input: `CREATE SCHEMA extensions; CREATE EXTENSION pg_trgm WITH SCHEMA extensions;${NL}` });
-    const trgmCheck = extDstDb.exec({
-      user: "postgres",
-      password: dstAdminPassword,
-      tuplesOnly: true,
-      input: `SELECT n.nspname, has_schema_privilege('postgres', 'extensions', 'USAGE'), extensions.similarity('a', 'a') FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm';${NL}`,
-    }).trim();
-    assert(trgmCheck === "extensions|t|1", `[restore:h3] unexpected non-superuser pg_trgm schema check: ${trgmCheck}`);
-    const extRawToc = must("docker", ["exec", "-i", dstContainer, "pg_restore", "--list"], { input: extDump.stdout });
-    assert(/SCHEMA - extensions /u.test(extRawToc) && /COMMENT - SCHEMA extensions /u.test(extRawToc) && /ACL - SCHEMA extensions /u.test(extRawToc), "[restore:j3] raw TOC missing extensions schema/comment/acl");
-    const extFilteredToc = filterRestoreToc(extRawToc, { excludeHostProvidedPgTrgm: true, precreatedPgTrgmSchema: extSchema });
-    assert(!extFilteredToc.some((line) => /^\d+; \d+ \d+ SCHEMA - extensions /u.test(line)), "[restore:j3] filtered TOC retained precreated CREATE SCHEMA extensions");
-    assert(extFilteredToc.some((line) => /COMMENT - SCHEMA extensions /u.test(line)) && extFilteredToc.some((line) => /ACL - SCHEMA extensions /u.test(line)), "[restore:j3] filtered TOC dropped extensions COMMENT or ACL");
+    const extFilteredToc = filterRestoreToc(must("docker", ["exec", "-i", dstContainer, "pg_restore", "--list"], { input: extDump.stdout }), { excludeHostProvidedPgTrgm: extSchema === "public" });
+    const extCreateIdx = extFilteredToc.findIndex((line) => /^\d+; \d+ \d+ EXTENSION - pg_trgm ?$/u.test(line));
+    const extFnIdx = extFilteredToc.findIndex((line) => /FUNCTION public ext_trgm_search\(text\)/u.test(line));
+    assert(extCreateIdx >= 0 && extFnIdx > extCreateIdx, "[restore:k1] expected EXTENSION pg_trgm before ext_trgm_search in filtered TOC");
+    assert(extFilteredToc.some((line) => /^\d+; \d+ \d+ SCHEMA - extensions supabase_auth_admin$/u.test(line)) && extFilteredToc.some((line) => /^\d+; \d+ \d+ SCHEMA - extensions audit postgres$/u.test(line)), "[restore:k1] filtered TOC dropped extensions or extensions audit schema");
     must("docker", ["exec", "-i", dstContainer, "sh", "-c", "cat > /tmp/ext.dump"], { input: extDump.stdout });
     must("docker", ["exec", "-i", dstContainer, "sh", "-c", "cat > /tmp/ext.list"], { input: `${extFilteredToc.join(NL)}${NL}` });
     const extRestoreSql = must("docker", ["exec", dstContainer, "pg_restore", "--exit-on-error", "--no-publications", "--no-subscriptions", "-L", "/tmp/ext.list", "-f", "-", "/tmp/ext.dump"]);
-    const extRestoreRun = run("docker", buildPsqlArgs({ container: dstContainer, database: "witness_ext_trgm_dst", user: "postgres", password: dstAdminPassword }), { input: `SELECT "extensions".similarity('a', 'a');${NL}${extRestoreSql}` });
-    assert(!extRestoreRun.error && extRestoreRun.status === 0, `[restore:j3] extensions restore failed: ${extRestoreRun.stderr || extRestoreRun.stdout}`);
-    assertEqualSnapshots(extSrcCat, extDstDb.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, tuplesOnly: true, input: CATALOGUE_SNAPSHOT_SQL }).trim(), "[restore:j3] catalogue");
+    const extRestoreRun = run("docker", buildPsqlArgs({ container: dstContainer, database: "witness_ext_trgm_dst", user: "postgres", password: dstAdminPassword }), { input: extRestoreSql });
+    assert(!extRestoreRun.error && extRestoreRun.status === 0 && !/WARNING:\s+no privileges/iu.test(extRestoreRun.stderr), `[restore:k1] extensions restore failed: ${extRestoreRun.stderr || extRestoreRun.stdout}`);
+    assertEqualSnapshots(extSrcCat, extDstDb.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, tuplesOnly: true, input: CATALOGUE_SNAPSHOT_SQL }).trim(), "[restore:k1] catalogue");
     const extDstMeta = extDstDb.exec({ user: "ci_bootstrap", password: dstBootstrapPassword, tuplesOnly: true, input: extMetaSql }).trim();
-    assertEqualSnapshots(extSrcMeta, extDstMeta, "[restore:j3] extensions metadata and GIN index");
-    assert(extDstMeta.includes("extensions.gin_trgm_ops") && extDstMeta.includes("precreated extension schema witness"), "[restore:j3] missing GIN index or schema comment after restore");
-    assert(extDstDb.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: `SELECT count(*) FROM public.ext_trgm_search('alpha');${NL}` }).trim() === "1", "[restore:j3] ext_trgm_search failed");
-    console.log(`[restore] H3/J3 precreated extensions schema + GIN index restore and parity verified (${elapsed()})`);
+    assertEqualSnapshots(extSrcMeta, extDstMeta, "[restore:k1] extensions and unrelated schema parity");
+    assert(extDstMeta.includes("extensions|supabase_auth_admin|anon=U/supabase_auth_admin,supabase_auth_admin=UC/supabase_auth_admin|extension schema witness") && extDstMeta.includes("extensions audit|postgres|") && extDstMeta.includes("extensions.gin_trgm_ops") && extDstMeta.includes("pg_trgm.similarity_threshold=0.28") && extDstMeta.includes("1|unrelated-schema-ok"), `[restore:k1] missing expected metadata after restore:${NL}${extDstMeta}`);
+    assert(extDstDb.exec({ user: "postgres", password: dstAdminPassword, tuplesOnly: true, input: `SELECT count(*) FROM public.ext_trgm_search('alpha');${NL}` }).trim() === "1", "[restore:k1] ext_trgm_search failed");
+    console.log(`[restore] K1 non-public extensions + unrelated schema restore, owner/grantor parity, and preflight refusal verified (${elapsed()})`);
   } finally {
     srcDb.exec({ user: "postgres", password: srcAdminPassword, input: `DROP DATABASE IF EXISTS witness_ext_trgm_src;${NL}` });
     dstDb.exec({ user: "postgres", password: dstAdminPassword, input: `DROP DATABASE IF EXISTS witness_ext_trgm_dst;${NL}` });
