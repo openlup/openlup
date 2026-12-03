@@ -176,7 +176,6 @@
           ],
           "publicContracts": [
             "src/domains/commerce/omsContracts.ts",
-            "src/domains/commerce/omsControlPlane.ts",
             "src/domains/commerce/referenceJourneyReadbackContracts.ts"
           ],
           "nextPhysicalBoundary": "server/domains/commerce/oms"

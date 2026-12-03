@@ -18026,6 +18026,10 @@
       "class": "public-output"
     },
     {
+      "path": "server/bff/admin/fulfillment/commerce-orders/_compose.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/bff/admin/fulfillment/commerce-orders/cancel.test.ts",
       "class": "public-output"
     },
@@ -24678,10 +24682,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/catalog/catalogProductTypeContracts.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/catalog/contentModel.ts",
       "class": "public-output"
     },
@@ -25286,10 +25286,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/commerce/omsBillingInvoiceBuyer.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/commerce/omsClient.fixtures.ts",
       "class": "public-output"
     },
@@ -25326,14 +25322,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/commerce/omsControlPlane.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/commerce/omsControlPlane.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/commerce/omsFirstSubscriptionPricePresentation.ts",
       "class": "public-output"
     },
@@ -25358,10 +25346,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/commerce/omsFulfillmentHealthSchemas.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/commerce/omsFulfillmentSummary.test.ts",
       "class": "public-output"
     },
@@ -25379,10 +25363,6 @@
     },
     {
       "path": "src/domains/commerce/omsOperationalLadder.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/commerce/omsOperationalLadder.ts",
       "class": "public-output"
     },
     {
@@ -25415,10 +25395,6 @@
     },
     {
       "path": "src/domains/commerce/omsReadModelListSummary.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/commerce/omsReadModelPricing.ts",
       "class": "public-output"
     },
     {
@@ -25574,14 +25550,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/commerce/pricingBreakdown.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/commerce/pricingBreakdown.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/commerce/productCompatibility.test.ts",
       "class": "public-output"
     },
@@ -25639,10 +25607,6 @@
     },
     {
       "path": "src/domains/commerce/recoveryDestinationPolicy.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/commerce/recoveryDestinationPolicy.ts",
       "class": "public-output"
     },
     {
@@ -26246,10 +26210,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/fulfillment/normalizedFulfillmentFacts.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/fulfillment/omnipackOperationalProofContracts.ts",
       "class": "public-output"
     },
@@ -26514,14 +26474,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/payment/paymentStateMachine.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/payment/paymentStateMachine.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/payment/ports.ts",
       "class": "public-output"
     },
@@ -26655,14 +26607,6 @@
     },
     {
       "path": "src/domains/platform/alertPagingPolicy.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/platform/alertThrottlePolicy.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/platform/alertThrottlePolicy.ts",
       "class": "public-output"
     },
     {
@@ -26822,15 +26766,7 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/pricing/subscriptionPricePolicy.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/pricing/targetPriceAllocation.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/pricing/targetPriceAllocation.ts",
       "class": "public-output"
     },
     {
@@ -26850,10 +26786,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/promo/promoEvaluator.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/promo/types.ts",
       "class": "public-output"
     },
@@ -26867,14 +26799,6 @@
     },
     {
       "path": "src/domains/risk/core/evaluator.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/risk/core/evaluator.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/risk/core/types.ts",
       "class": "public-output"
     },
     {
@@ -26974,14 +26898,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/shipping/shippingResolver.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/shipping/types.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/shipping/useDeliverySelection.ts",
       "class": "public-output"
     },
@@ -27023,14 +26939,6 @@
     },
     {
       "path": "src/domains/subscription/contracts.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/subscription/cycleHardening.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/subscription/cycleHardening.ts",
       "class": "public-output"
     },
     {

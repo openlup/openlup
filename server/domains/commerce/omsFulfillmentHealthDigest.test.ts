@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildOmsFulfillmentHealth } from "./omsFulfillmentHealth.js";
 import { buildOmsFulfillmentHealthDigests } from "./omsFulfillmentHealthDigest.js";
-import { omsFulfillmentHealthDigestSchema } from "../../../src/domains/commerce/omsFulfillmentHealthSchemas.js";
+import { omsFulfillmentHealthDigestSchema } from "@openlup/platform/commerce";
 
 // Row shapes read off the digest builder's own input, so this suite cannot drift
 // from the contract it exercises and needs no second copy of the row types.

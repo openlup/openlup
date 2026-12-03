@@ -36,7 +36,7 @@ Moved to [Subscriptions](../../packages/core/docs/guide/concepts/subscriptions.m
 | Cycle and edit-window calculation | [subscriptionEngineCore.ts](../../packages/core/src/subscription/subscriptionEngineCore.ts) | [subscriptionEngine.test.ts](../../packages/core/test/subscriptionEngine.test.ts) |
 | Lifecycle transition, pause or resume | [subscriptionEngineLifecycle.ts](../../packages/core/src/subscription/subscriptionEngineLifecycle.ts) | [subscriptionStatusTransitions.test.ts](../../packages/core/test/subscriptionStatusTransitions.test.ts), [subscriptionDunningPause.test.ts](../../packages/core/test/subscriptionDunningPause.test.ts) |
 | Record payment without compressing the paid cycle | [subscriptionEnginePayment.ts](../../packages/core/src/subscription/subscriptionEnginePayment.ts) | [subscriptionPayment.test.ts](../../packages/core/test/subscriptionPayment.test.ts) |
-| Retry time and terminating failure class | [cycleHardening.ts](../../packages/core/src/subscription/cycleHardening.ts) | [shared retry tests](../../src/domains/subscription/cycleHardening.test.ts) |
+| Retry time and terminating failure class | [cycleHardening.ts](../../packages/core/src/subscription/cycleHardening.ts) | [shared retry tests](../../packages/core/test/cycleHardening.test.ts) |
 
 [Purity tests](../../packages/core/test/subscriptionPurity.test.ts) challenge the
 package boundary. See [evidence and limits](#evidence-and-limits) before choosing

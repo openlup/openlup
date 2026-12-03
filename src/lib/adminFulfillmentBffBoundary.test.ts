@@ -15,11 +15,16 @@ const adminCommerceFulfillmentRoutes = [
 
 describe("admin fulfillment BFF DB boundary", () => {
   it("keeps commerce fulfillment routes off direct service-role DB client construction", () => {
+    const compose = read("server/bff/admin/fulfillment/commerce-orders/_compose.ts");
+    expect(compose).not.toContain("createServiceRoleClient");
+    expect(compose).not.toContain("createSupabaseCommerceFulfillmentPort");
+    expect(compose).toContain("createSupabaseAdminCommerceFulfillmentGateway");
+
     for (const route of adminCommerceFulfillmentRoutes) {
       const source = read(route);
       expect(source, route).not.toContain("createServiceRoleClient");
       expect(source, route).not.toContain("createSupabaseCommerceFulfillmentPort");
-      expect(source, route).toContain("createSupabaseAdminCommerceFulfillmentGateway");
+      expect(source, route).toContain("composeAdminCommerceFulfillmentRoute");
     }
   });
 
