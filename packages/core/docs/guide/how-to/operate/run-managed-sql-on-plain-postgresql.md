@@ -550,8 +550,10 @@ under the [install support policy](https://github.com/openlup/openlup/blob/openl
   by `postgres` leaves no creator `ADMIN` row in `pg_auth_members`, explicit
   `GRANT ... GRANTED BY postgres` fails (`42501`), and plain `GRANT`/`REVOKE`
   without `GRANTED BY` succeed with `cloudsqladmin` (OID 10) as grantor. Pass
-  `--provider-profile cloudsql` to `scripts/public-ci-managed-services.mjs`
-  (default `stock` sends committed SQL unchanged). The adaptation exists only
+  `--provider-profile cloudsql` together with `--database-url <admin-url>` to
+  `scripts/public-ci-managed-services.mjs` (refused without `--database-url`;
+  default `stock` sends committed SQL unchanged without Cloud SQL digest
+  checks). The adaptation exists only
   for the single installer envelope in
   `supabase/migrations/20261030122000_channel_purchased_source.sql` (leaving its
   entry guard untouched, verifying exact source/derived SHA-256 digests and

@@ -261,7 +261,11 @@ export function parseCliArgs(argv) {
     }
     throw new Error("cli_invalid: unexpected CLI positional argument");
   }
-  return { databaseUrl, providerProfile: providerProfile ?? "stock" };
+  const resolvedProfile = providerProfile ?? "stock";
+  if (resolvedProfile === "cloudsql" && databaseUrl === null) {
+    throw new Error("cli_invalid: cloudsql profile requires --database-url");
+  }
+  return { databaseUrl, providerProfile: resolvedProfile };
 }
 
 function stripIpv6Brackets(host) {
@@ -1249,43 +1253,6 @@ async function runReplayLeg(ctx) {
     networkArgs: ["--network", network],
   });
 
-  if (ctx.providerProfile === "stock") {
-    const channelEntry = ctx.migrations.find((entry) => entry.name === CLOUDSQL_ENVELOPE_ADAPTATION.migrationName);
-    assert(channelEntry, "[replay:cloudsql-witness] target migration missing from chain");
-    const extractEnvelope = (sql) => {
-      const start = sql.indexOf("DO $$ DECLARE fn record; installer");
-      const end = sql.indexOf("END; $$;", start);
-      assert(start >= 0 && end > start, "[replay:cloudsql-witness] missing channel installer envelope");
-      return sql.slice(start, end + 8);
-    };
-    const stockEnvelope = extractEnvelope(channelEntry.sql);
-    const derivedEnvelope = extractEnvelope(adaptChannelPurchasedSourceForCloudSql(channelEntry.sql));
-    const { output: stockAdminRefusal } = db.execExpectFail({ user: "postgres", password: adminPassword, input: `BEGIN;${NL}${derivedEnvelope}${NL}ROLLBACK;${NL}` });
-    assert(stockAdminRefusal.includes("channel_purchase_writer_role_unsafe"), `[replay:cloudsql-witness] derived envelope did not refuse stock creator ADMIN: ${stockAdminRefusal}`);
-    const { output: revokedAdminRefusal } = db.execExpectFail({
-      user: "ci_bootstrap", password: bootstrapPassword, input: `BEGIN; REVOKE openlup_channel_purchase_writer FROM postgres; SET LOCAL ROLE postgres;${NL}${stockEnvelope}${NL}ROLLBACK;${NL}`,
-    });
-    assert(revokedAdminRefusal.includes("permission denied to grant role"), `[replay:cloudsql-witness] stock envelope did not fail without creator ADMIN: ${revokedAdminRefusal}`);
-    db.exec({
-      user: "ci_bootstrap", password: bootstrapPassword,
-      input: [
-        "BEGIN; REVOKE openlup_channel_purchase_writer FROM postgres;",
-        `DO $$ DECLARE installer name:='postgres'; BEGIN ${CLOUDSQL_ENVELOPE_PRE_GRANT_CHECK} END; $$;`,
-        "GRANT openlup_channel_purchase_writer TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT FALSE;",
-        `DO $$ DECLARE installer name:='postgres'; v_err text:=''; BEGIN ${CLOUDSQL_ENVELOPE_POST_GRANT_CHECK}`,
-        `  BEGIN ${CLOUDSQL_ENVELOPE_POST_REVOKE_CHECK} RAISE EXCEPTION 'expected_revoke_refusal'; EXCEPTION WHEN OTHERS THEN v_err:=SQLERRM; END;`,
-        "  IF v_err<>'channel_purchase_writer_revoke_incomplete' THEN RAISE EXCEPTION 'unexpected revoke check error: %', v_err; END IF;",
-        "  GRANT openlup_channel_purchase_writer TO authenticated WITH ADMIN FALSE, SET FALSE, INHERIT TRUE;",
-        `  BEGIN ${CLOUDSQL_ENVELOPE_POST_GRANT_CHECK} RAISE EXCEPTION 'expected_grant_mismatch'; EXCEPTION WHEN OTHERS THEN v_err:=SQLERRM; END;`,
-        "  IF v_err<>'channel_purchase_writer_grant_edge_mismatch' THEN RAISE EXCEPTION 'unexpected grant check error: %', v_err; END IF;",
-        "  REVOKE openlup_channel_purchase_writer FROM authenticated; END; $$;",
-        "REVOKE openlup_channel_purchase_writer FROM postgres;",
-        `DO $$ DECLARE installer name:='postgres'; BEGIN ${CLOUDSQL_ENVELOPE_POST_REVOKE_CHECK} END; $$; ROLLBACK;`,
-      ].join(NL) + NL,
-    });
-    console.log(`[replay] Cloud SQL envelope compile and OID-10 edge witnesses passed (${elapsed()})`);
-  }
-
   // SM3 drift witness: every non-system role created by bootstrap + Auth + migrations matches MANAGED_CLUSTER_ROLES.
   const createdRoles = db.exec({
     user: "ci_bootstrap",
@@ -1384,7 +1351,9 @@ async function runSuppliedDatabaseMode(ctx, parsed, deps) {
     pullImageForSuppliedMode(deps.pullWithRetry, postgrestPin, "postgrest image pull", deps.imageIo),
   ]);
   const rawMigrations = deps.readManagedMigrationChain(root, { suppliedMode: true, runSubprocess });
-  const { migrations, adaptation } = applyProviderProfileToMigrations(rawMigrations, ctx.providerProfile);
+  const { migrations, adaptation } = ctx.providerProfile === "cloudsql"
+    ? applyProviderProfileToMigrations(rawMigrations, ctx.providerProfile)
+    : { migrations: rawMigrations, adaptation: null };
   const fullCtx = {
     ...ctx,
     blocks: deps.readGuideSqlBlocks(root, ALL_GUIDE_SQL_BLOCKS),
@@ -1465,11 +1434,11 @@ export async function main(argv = process.argv.slice(2), depsOverrides = {}) {
       await runSuppliedDatabaseMode({ ...baseCtx, postgresImage }, parsedDb, deps);
     } else {
       const blocks = deps.readGuideSqlBlocks(root, ALL_GUIDE_SQL_BLOCKS);
-      const { migrations, adaptation } = applyProviderProfileToMigrations(deps.readManagedMigrationChain(root), providerProfile);
+      const migrations = deps.readManagedMigrationChain(root);
       const [postgresPin, authPin, postgrestPin] = [deps.readCiImage("install-proof-postgres"), deps.readCiImage("managed-services-auth"), deps.readCiImage("managed-services-postgrest")];
       const [postgresImage, authImage, postgrestImage] = await Promise.all([deps.pullWithRetry(postgresPin), deps.pullWithRetry(authPin), deps.pullWithRetry(postgrestPin)]);
       console.log(`Pinned images ready (${elapsed()})`);
-      const ctx = { ...baseCtx, blocks, migrations, adaptation, postgresImage, authImage, authPin, postgrestImage, postgrestPin };
+      const ctx = { ...baseCtx, blocks, migrations, adaptation: null, postgresImage, authImage, authPin, postgrestImage, postgrestPin };
       await runReplayLeg(ctx);
     }
   } catch (error) {

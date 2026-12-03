@@ -314,7 +314,13 @@ describe("public-ci-managed-services supplied database mode and guide sections",
       databaseUrl: "postgresql://postgres:pw@127.0.0.1:5432/postgres",
       providerProfile: "cloudsql",
     });
+    expect(parseCliArgs(["--provider-profile=cloudsql", "--database-url", "postgresql://postgres:pw@127.0.0.1:5432/postgres"])).toEqual({
+      databaseUrl: "postgresql://postgres:pw@127.0.0.1:5432/postgres",
+      providerProfile: "cloudsql",
+    });
     expect(parseCliArgs(["--provider-profile=stock"])).toEqual({ databaseUrl: null, providerProfile: "stock" });
+    expect(() => parseCliArgs(["--provider-profile", "cloudsql"])).toThrow("cli_invalid: cloudsql profile requires --database-url");
+    expect(() => parseCliArgs(["--provider-profile=cloudsql"])).toThrow("cli_invalid: cloudsql profile requires --database-url");
     expect(() => parseCliArgs(["--database-url"])).toThrow("missing value for --database-url");
     expect(() => parseCliArgs(["--database-url="])).toThrow("missing value for --database-url");
     expect(() => parseCliArgs(["--database-url", "a", "--database-url=b"])).toThrow("duplicate --database-url option");
@@ -673,6 +679,7 @@ describe("public-ci-managed-services supplied database mode and guide sections",
   it("refuses invalid CLI args and --database-url before any image, and resolves Auth/PostgREST only after emptiness, cluster-role, and admin-attribute checks pass (SM1)", async () => {
     const resolved: string[] = [];
     const pulled: string[] = [];
+    const dockerCalls: string[][] = [];
     const failDeps = {
       readCiImage: (name: string) => {
         resolved.push(name);
@@ -682,11 +689,18 @@ describe("public-ci-managed-services supplied database mode and guide sections",
         pulled.push("pulled");
         throw new Error("unexpected pullWithRetry");
       },
+      runSubprocess: (_command: string, args: string[]) => {
+        dockerCalls.push(args);
+        throw new Error("unexpected subprocess call");
+      },
     };
     await expect(main(["--unknown"], failDeps)).rejects.toThrow("cli_invalid: unknown CLI option");
     await expect(main(["--database-url", "not-a-url"], failDeps)).rejects.toThrow("database_url_invalid: invalid PostgreSQL URL");
+    await expect(main(["--provider-profile", "cloudsql"], failDeps)).rejects.toThrow("cli_invalid: cloudsql profile requires --database-url");
+    await expect(main(["--provider-profile=cloudsql"], failDeps)).rejects.toThrow("cli_invalid: cloudsql profile requires --database-url");
     expect(resolved).toEqual([]);
     expect(pulled).toEqual([]);
+    expect(dockerCalls).toEqual([]);
 
     // Structural check: supplied mode resolves Auth and PostgREST only after emptiness, cluster-role, and admin checks,
     // and only installs pg_trgm after all three checks pass.
@@ -1539,18 +1553,70 @@ describe("public-ci-managed-services supplied database mode and guide sections",
     })).rejects.toThrow("provider_profile_adaptation_failed: source migration sha256 mismatch");
     expect(writeInputs).toEqual([]);
 
-    for (const [profile, expectedSql] of [["stock", committedSql], ["cloudsql", derivedSql]] as const) {
+    const modifiedSql = `${committedSql}${NL}-- fixture differs from pinned Cloud SQL digest`;
+    const modifiedChain = [{ name: "0001_first.sql", sql: "SELECT 1;" }, { name: CLOUDSQL_ENVELOPE_ADAPTATION.migrationName, sql: modifiedSql }];
+    const throwingSpec = new Proxy(CLOUDSQL_ENVELOPE_ADAPTATION, {
+      get() { throw new Error("stock path must not read Cloud SQL adaptation spec or digests"); },
+    });
+    expect(applyProviderProfileToMigrations(modifiedChain, "stock", throwingSpec)).toEqual({ migrations: modifiedChain, adaptation: null });
+
+    const noUrlRes = spawnSync(process.execPath, ["scripts/public-ci-managed-services.mjs", "--provider-profile", "cloudsql"], { encoding: "utf8" });
+    expect(noUrlRes.status).not.toBe(0);
+    expect(`${noUrlRes.stdout}${NL}${noUrlRes.stderr}`).toContain("cloudsql profile requires --database-url");
+
+    for (const [extraArgs, fixtureSql, expectedSql] of [
+      [[], committedSql, committedSql],
+      [[], modifiedSql, modifiedSql],
+      [["--provider-profile", "stock"], modifiedSql, modifiedSql],
+      [["--provider-profile", "cloudsql"], committedSql, derivedSql],
+    ] as const) {
       writeInputs.length = 0;
-      const args = ["--database-url", suppliedUrl, ...(profile === "cloudsql" ? ["--provider-profile", "cloudsql"] : [])];
-      await expect(main(args, {
+      await expect(main(["--database-url", suppliedUrl, ...extraArgs], {
         ...suppliedBaseDeps,
-        readManagedMigrationChain: () => [{ name: CLOUDSQL_ENVELOPE_ADAPTATION.migrationName, sql: committedSql }],
+        readManagedMigrationChain: () => [{ name: CLOUDSQL_ENVELOPE_ADAPTATION.migrationName, sql: fixtureSql }],
         runSubprocess: makeSuppliedStub(true),
       })).rejects.toThrow("supplied database: subprocess failed during managed migration replay (exit 3)");
       expect(writeInputs.at(-1)).toBe(`SELECT public.similarity('a', 'a');${NL}${expectedSql}${NL}`);
     }
 
-    for (const token of ["--provider-profile cloudsql", "`cloudsqladmin` is OID 10", "no creator `ADMIN` row", "plain `GRANT`/`REVOKE`", "20261030122000_channel_purchased_source.sql"]) {
+    // D6 / R1A-2: non-supplied stock replay path performs no Cloud SQL digest computation and accepts modified fixture bytes.
+    await expect(main([], {
+      ...suppliedBaseDeps,
+      readGuideSqlBlocks: () => ({}),
+      readManagedMigrationChain: () => [{ name: CLOUDSQL_ENVELOPE_ADAPTATION.migrationName, sql: modifiedSql }],
+      pullWithRetry: async () => { throw new Error("stop-before-docker"); },
+    })).rejects.toThrow("stop-before-docker");
+    const replayLegFn = runnerSource.slice(
+      runnerSource.indexOf("async function runReplayLeg"),
+      runnerSource.indexOf("async function runSuppliedDatabaseMode"),
+    );
+    const replayVerifyFn = runnerSource.slice(
+      runnerSource.indexOf("async function replayChainAndVerify"),
+      runnerSource.indexOf("async function runReplayLeg"),
+    );
+    const mainStockStart = runnerSource.indexOf("await runSuppliedDatabaseMode(");
+    const mainStockBranch = runnerSource.slice(
+      mainStockStart,
+      runnerSource.indexOf("} catch (error)", mainStockStart),
+    );
+    expect(replayLegFn).toContain("replayChainAndVerify");
+    expect(replayVerifyFn).toContain("replayMigrations");
+    expect(mainStockBranch).toContain("runReplayLeg(ctx)");
+    for (const stockSection of [replayLegFn, replayVerifyFn, mainStockBranch]) {
+      for (const forbidden of ["adaptChannelPurchasedSourceForCloudSql", "applyProviderProfileToMigrations", "CLOUDSQL_ENVELOPE_ADAPTATION", "sha256Hex", "createHash"]) {
+        expect(stockSection).not.toContain(forbidden);
+      }
+    }
+
+    for (const token of [
+      "--provider-profile cloudsql",
+      "together with `--database-url <admin-url>`",
+      "refused without `--database-url`",
+      "`cloudsqladmin` is OID 10",
+      "no creator `ADMIN` row",
+      "plain `GRANT`/`REVOKE`",
+      "20261030122000_channel_purchased_source.sql",
+    ]) {
       expect(guideMarkdown).toContain(token);
     }
     expect(ciChecksMarkdown).toContain("--provider-profile cloudsql");
