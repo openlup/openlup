@@ -328,22 +328,23 @@ type BuildIdentity = {
   harness: { runnerVersion: string };
 };
 
-async function regularFiles(root: string, directory: string): Promise<Array<{ path: string; bytes: Uint8Array }>> {
+async function regularFiles(root: string, directory: string, requireRegular: boolean): Promise<Array<{ path: string; bytes: Uint8Array }>> {
   const files: Array<{ path: string; bytes: Uint8Array }> = [];
   for (const entry of await readdir(join(root, directory), { withFileTypes: true })) {
     const path = directory === '' ? entry.name : `${directory}/${entry.name}`;
-    if (entry.isDirectory()) files.push(...await regularFiles(root, path));
+    if (entry.isDirectory()) files.push(...await regularFiles(root, path, requireRegular));
     else if (entry.isFile()) files.push({ path, bytes: await readFile(join(root, path)) });
+    else if (requireRegular) throw new Error('expected a regular client file');
   }
   return files;
 }
 
 /**
  * The build this proof exercises: the installed package versions with their lock integrity when the lock has one,
- * the digest of every regular file under `dist/` (paths relative to it), the proof file's digest, and the installed
+ * the digest of every regular file under the static root (paths relative to it), the proof file's digest, and the installed
  * platform version as the runner version. The source is always `claimed`: the store's own harness runs the runner.
  */
-export async function storefrontBuildIdentity(root: string, proof: StorefrontProof): Promise<BuildIdentity> {
+export async function storefrontBuildIdentity(root: string, proof: StorefrontProof, staticRoot?: string): Promise<BuildIdentity> {
   const unavailable = (observed: string, fix: string) => refusal('starter_storefront_build_identity_unavailable', observed, observed,
     'A verdict names the exact build it proved: the installed packages and the served client.', fix, proofRecheck);
   let lock: { packages?: Record<string, { integrity?: unknown }> } = {};
@@ -359,9 +360,13 @@ export async function storefrontBuildIdentity(root: string, proof: StorefrontPro
   }
   let client: Array<{ path: string; bytes: Uint8Array }>;
   try {
-    if (!(await lstat(join(root, clientRoot))).isDirectory()) throw new Error('not a directory');
-    client = await regularFiles(join(root, clientRoot), '');
+    const directory = staticRoot ?? join(root, clientRoot);
+    if (!(await lstat(directory)).isDirectory()) throw new Error('not a directory');
+    client = await regularFiles(directory, '', staticRoot !== undefined);
+    if (staticRoot !== undefined && !client.some(file => file.path === 'index.html')) throw new Error('missing entry page');
   } catch {
+    if (staticRoot !== undefined) throw unavailable('The supplied static root is not a readable client build.',
+      'Pass a built client directory with an index.html entry and regular assets to --static-root.');
     throw unavailable(`The client build ${clientRoot} is missing.`, 'Run `npm run build` in the application.');
   }
   return {
@@ -513,7 +518,7 @@ export async function recordStorefrontRun(root: string, tag: string, entry: Stor
  * verdict is present and green.
  */
 export async function storefrontProofReport(root: string, tag: string, options: {
-  proof: StorefrontProof; identity: BuildIdentity; scenarios: readonly StorefrontScenario[]; playwrightExit: number;
+  proof: StorefrontProof; identity: BuildIdentity; scenarios: readonly StorefrontScenario[]; playwrightExit: number; suppliedClient?: boolean;
 }): Promise<{ exitCode: 0 | 1; text: string }> {
   const { proof, identity } = options;
   const manifest = await readStorefrontRunManifest(root, tag);
@@ -541,7 +546,8 @@ export async function storefrontProofReport(root: string, tag: string, options: 
       entries.push({ verdict: parsed.verdict, judgement: judgeStorefrontVerdict(expectedStorefrontResult(scenario, declared), parsed.verdict, { runId: run.runId, scenario: scenario.id, width, proof, identity }) });
     }
   }
-  const summary = formatStorefrontProofSummary(entries, { configuration: proof.configuration, clientDigest: identity.build.clients[0]?.digest ?? 'none' });
+  const summary = formatStorefrontProofSummary(entries, { configuration: proof.configuration, clientDigest: identity.build.clients[0]?.digest ?? 'none',
+    suppliedClient: options.suppliedClient ?? false });
   const green = options.playwrightExit === 0 && problems.length === 0 && entries.every(entry => entry.judgement.ok);
   return { exitCode: green ? 0 : 1, text: [summary, ...problems].join('\n') };
 }
@@ -555,7 +561,7 @@ const redact = (text: string) => text.replace(runSubject, '<subject>');
  * verdict whose judgement is red first gets a line `UNEXPECTED <result>`. Run subjects are replaced by `<subject>`.
  */
 export function formatStorefrontProofSummary(entries: ReadonlyArray<{ verdict: StorefrontVerdict; judgement: StorefrontJudgement }>,
-  context: { configuration: string; clientDigest: string }): string {
+  context: { configuration: string; clientDigest: string; suppliedClient?: boolean }): string {
   const counts = { passed: 0, safety_only: 0, not_run: 0, other: 0 };
   const lines: string[] = [];
   for (const { verdict, judgement } of entries) {
@@ -571,7 +577,7 @@ export function formatStorefrontProofSummary(entries: ReadonlyArray<{ verdict: S
       lines.push(redact(`${at} ${item.code} (${place}): observed ${item.observed} cause ${item.cause} fix ${item.fix} recheck ${item.recheck}`));
     }
   }
-  const head = `storefront proof: tier ${tier}; configuration ${context.configuration}; client root ${clientRoot}; client digest ${context.clientDigest}; `
+  const head = `storefront proof: tier ${tier}; configuration ${context.configuration}; client root ${context.suppliedClient ? 'supplied' : clientRoot}; client digest ${context.clientDigest}; `
     + `verdicts ${verdictDirectory}; ${counts.passed} passed, ${counts.safety_only} safety_only, ${counts.not_run} not_run (declared), ${counts.other} other`;
   return [redact(head), ...lines].join('\n');
 }

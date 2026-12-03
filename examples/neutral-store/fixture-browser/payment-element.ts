@@ -13,7 +13,7 @@ export const paymentElement: PaymentElementBinding = {
     const confirm = document.createElement('button');
     confirm.type = 'button';
     confirm.textContent = document.documentElement.lang === 'pl' ? 'Zapłać kartą' : 'Pay with card';
-    confirm.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.confirm_payment_element);
+    confirm.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.submit_payment);
     confirm.setAttribute('data-payment-element-confirm', '');
     confirm.addEventListener('click', () => {
       confirm.remove();
@@ -27,7 +27,7 @@ export const paymentElement: PaymentElementBinding = {
       },
     });
     const mountPoint = input.container.parentElement;
-    if (mountPoint && id === 'checkout.payment_element_load_failed') {
+    if (mountPoint && id === 'checkout.payment_form_failed') {
       if (failedMounts.has(mountPoint)) paymentElement.show('ready');
       else failedMounts.add(mountPoint);
     }

@@ -109,10 +109,10 @@ export function createFixtureBindings(options: FixtureOptions) {
   const updateChanged = options.changedPayloadPolicy === "update_in_place";
   const reuseDeclinedAttempt = state?.id === "checkout.declined_retry_same_attempt";
   const views = new Map<string, PaymentElementView>([
-    ["checkout.payment_element_unavailable", "unavailable"],
-    ["checkout.payment_element_loading", "loading"],
-    ["checkout.payment_element_ready", "ready"],
-    ["checkout.payment_element_load_failed", "load_failed"],
+    ["checkout.payment_form_unavailable", "unavailable"],
+    ["checkout.payment_form_loading", "loading"],
+    ["checkout.payment_form_ready", "ready"],
+    ["checkout.payment_form_failed", "load_failed"],
   ]);
   const initialView = views.get(state?.id ?? "");
   const embedded = initialView !== undefined || scenario?.id === "client_action_pending_reload_return";

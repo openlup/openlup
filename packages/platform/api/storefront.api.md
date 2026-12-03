@@ -103,8 +103,8 @@ export declare const storefrontAnchor: Readonly<{
         readonly continue_payment: "continue_payment";
         readonly retry_payment: "retry_payment";
         readonly start_over: "start_over";
-        readonly confirm_payment_element: "confirm_payment_element";
-        readonly remount_payment_element: "remount_payment_element";
+        readonly submit_payment: "submit_payment";
+        readonly reload_payment_form: "reload_payment_form";
     }>;
     readonly state: Readonly<{
         readonly awaiting_payment: "awaiting_payment";
@@ -113,10 +113,10 @@ export declare const storefrontAnchor: Readonly<{
         readonly declined: "declined";
         readonly paid: "paid";
         readonly paid_pending_activation: "paid_pending_activation";
-        readonly payment_element_unavailable: "payment_element_unavailable";
-        readonly payment_element_loading: "payment_element_loading";
-        readonly payment_element_ready: "payment_element_ready";
-        readonly payment_element_load_failed: "payment_element_load_failed";
+        readonly payment_form_unavailable: "payment_form_unavailable";
+        readonly payment_form_loading: "payment_form_loading";
+        readonly payment_form_ready: "payment_form_ready";
+        readonly payment_form_failed: "payment_form_failed";
     }>;
     readonly field: Readonly<{
         readonly email: "email";

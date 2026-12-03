@@ -396,10 +396,10 @@ function extractCardHandoff(value: Record<string, unknown> | undefined): Embedde
 }
 
 export const paymentElementAnchors = {
-  unavailable: storefrontAnchor.state.payment_element_unavailable,
-  loading: storefrontAnchor.state.payment_element_loading,
-  ready: storefrontAnchor.state.payment_element_ready,
-  load_failed: storefrontAnchor.state.payment_element_load_failed,
+  unavailable: storefrontAnchor.state.payment_form_unavailable,
+  loading: storefrontAnchor.state.payment_form_loading,
+  ready: storefrontAnchor.state.payment_form_ready,
+  load_failed: storefrontAnchor.state.payment_form_failed,
 } as const satisfies Record<PaymentElementView, StateAnchor>;
 
 function mountManagedPaymentElement(
@@ -423,7 +423,7 @@ function mountManagedPaymentElement(
   const mountPoint = el('div', {});
   const status = el('p', { role: 'status', 'data-payment-element-status': '' });
   const remount = button(context.locale === 'pl' ? 'Wczytaj płatność ponownie' : 'Reload payment form', mount);
-  remount.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.remount_payment_element);
+  remount.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.reload_payment_form);
   const section = el('section', { class: 'panel', 'data-card-payment-element': '' },
     el('h2', {}, context.t('payment')), mountPoint, status, remount);
   target.replaceChildren(section);

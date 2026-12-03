@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { createPageHandle, runStorefrontScenario, storefrontFixtureStates, storefrontScenarios } from '@openlup/platform/storefront/testing';
@@ -8,15 +9,16 @@ import { purchaseRecordKey } from '../client/purchase.ts';
 import { readStorefrontProof, starterStorefrontCommands, storefrontBuildIdentity, storefrontTestTimeoutMs } from './storefront-proof-kit.ts';
 import { bindOfflineCardElement, offlineCardModule } from './card-payment-element.ts';
 import { createApplication } from '../host/server.ts';
-import { createFixtureHost } from '../host/fixture-mode.ts';
-import { configurations } from '../owned/store.config.ts';
-import proof from '../owned/storefront-proof.json' with { type: 'json' };
+import { createFixtureHost, readFixtureProof } from '../host/fixture-mode.ts';
+import { selectConfiguration } from '../owned/store.config.ts';
 
-const config = configurations[proof.configurations[0]!]!;
+test.skip(!existsSync(new URL('../owned/storefront-proof.json', import.meta.url)), 'Fixture journeys require the owned proof file.');
 let host: ReturnType<typeof createApplication>;
 let origin: string;
+let config: ReturnType<typeof selectConfiguration>;
 
 test.beforeAll(async () => {
+  config = selectConfiguration((await readFixtureProof()).configurations[0]);
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const address = probe.address();
@@ -79,15 +81,15 @@ test('fixture price change requires a second review before creating an order', a
 
 test('a failed element load remounts without sending a payment command', async ({ page }) => {
   const { action, attribute, state } = storefrontAnchor;
-  await page.goto(`${origin}/api/fixtures/state/checkout.payment_element_load_failed`);
-  const remount = page.locator(`[${attribute.action}="${action.remount_payment_element}"]`);
+  await page.goto(`${origin}/api/fixtures/state/checkout.payment_form_failed`);
+  const remount = page.locator(`[${attribute.action}="${action.reload_payment_form}"]`);
   await expect(remount).toBeVisible();
   const paymentCommands: string[] = [];
   page.on('request', request => {
     if (request.method() === 'POST' && request.url().includes('/api/actions/checkout.')) paymentCommands.push(request.url());
   });
   await remount.click();
-  await expect(page.locator(`[${attribute.state}="${state.payment_element_ready}"]`)).toBeVisible();
+  await expect(page.locator(`[${attribute.state}="${state.payment_form_ready}"]`)).toBeVisible();
   expect(paymentCommands).toEqual([]);
 });
 
@@ -97,7 +99,7 @@ test('a declined card retry returns an element for the same attempt', async ({ p
   const observed = async () => (await (await page.request.get(`${origin}/api/fixtures/observer?subject=address`)).json()).value;
   const before = await observed();
   await page.locator(`[${attribute.action}="${action.retry_payment}"]`).click();
-  await expect(page.locator(`[${attribute.state}="${state.payment_element_ready}"]`)).toBeVisible();
+  await expect(page.locator(`[${attribute.state}="${state.payment_form_ready}"]`)).toBeVisible();
   expect(await observed()).toEqual(before);
 });
 
@@ -108,7 +110,7 @@ test('the card binding retains card-only options and waits for authority', async
     contentType: 'text/javascript',
     body: `export { paymentElement } from ${JSON.stringify(offlineCardModule)};`,
   }));
-  await page.goto(`${origin}/api/fixtures/state/checkout.payment_element_ready`);
+  await page.goto(`${origin}/api/fixtures/state/checkout.payment_form_ready`);
   const card = page.locator('[data-stub-card-element="mounted"]');
   await expect(card).toBeVisible();
   expect(JSON.parse((await card.getAttribute('data-card-options'))!)).toEqual({

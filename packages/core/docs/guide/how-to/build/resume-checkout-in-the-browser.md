@@ -405,8 +405,8 @@ In each group every value equals its name, and a name is never renamed.
 
 | Attribute | Group | Names |
 | --- | --- | --- |
-| `data-openlup-action` | Buyer actions (`storefrontAnchor.action`) | `proceed_to_checkout`, `place_order`, `continue_payment`, `retry_payment`, `start_over`, `confirm_payment_element`, `remount_payment_element` |
-| `data-openlup-state` | States a buyer sees (`storefrontAnchor.state`) | `awaiting_payment`, `details_changed`, `awaiting_authority`, `declined`, `paid`, `paid_pending_activation`, `payment_element_unavailable`, `payment_element_loading`, `payment_element_ready`, `payment_element_load_failed` |
+| `data-openlup-action` | Buyer actions (`storefrontAnchor.action`) | `proceed_to_checkout`, `place_order`, `continue_payment`, `retry_payment`, `start_over`, `submit_payment`, `reload_payment_form` |
+| `data-openlup-state` | States a buyer sees (`storefrontAnchor.state`) | `awaiting_payment`, `details_changed`, `awaiting_authority`, `declined`, `paid`, `paid_pending_activation`, `payment_form_unavailable`, `payment_form_loading`, `payment_form_ready`, `payment_form_failed` |
 | `data-openlup-field` | Buyer-detail fields (`storefrontAnchor.field`) | `email`, `first_name`, `last_name`, `phone`, `address_line1`, `address_line2`, `city`, `postal_code`, `address_region`, `terms_accepted` |
 | `data-openlup-value` | No named members | A value of your own that a test addresses |
 
@@ -425,8 +425,8 @@ export const actionLabels = {
   continue_payment: "Continue payment",
   retry_payment: "Try again",
   start_over: "Start over",
-  confirm_payment_element: "Confirm payment",
-  remount_payment_element: "Reload payment form",
+  submit_payment: "Confirm payment",
+  reload_payment_form: "Reload payment form",
 } satisfies Labels<typeof storefrontAnchor.action>;
 
 export const stateLabels = {
@@ -436,10 +436,10 @@ export const stateLabels = {
   declined: "Payment declined",
   paid: "Paid",
   paid_pending_activation: "Paid; your subscription is starting",
-  payment_element_unavailable: "The payment form is unavailable",
-  payment_element_loading: "Loading the payment form",
-  payment_element_ready: "The payment form is ready",
-  payment_element_load_failed: "The payment form could not load",
+  payment_form_unavailable: "The payment form is unavailable",
+  payment_form_loading: "Loading the payment form",
+  payment_form_ready: "The payment form is ready",
+  payment_form_failed: "The payment form could not load",
 } satisfies Labels<typeof storefrontAnchor.state>;
 
 export const fieldLabels = {
@@ -651,7 +651,30 @@ one disposable PostgreSQL database for the proof file's configuration, and
 runs every scenario of the installed catalogue at every width, each with its
 control run. `--scenario` runs one scenario.
 
-It prints the time of each phase, one summary line and one line per finding,
+For a proof without Docker, supply a fresh PostgreSQL 16 cluster dedicated to
+one proof. Use the PostgreSQL version pinned in the starter's Compose file.
+Give the cluster an empty database owned by its bootstrap login
+and pass that login's URL with the database named explicitly. The qualified
+installation creates cluster-wide roles, so give the proof exclusive use and
+discard the cluster after the run, including after a failed installation.
+
+```sh
+./lifecycle mark-disposable --database-url "$PROOF_DATABASE_URL"
+./lifecycle proof postgres --database-url "$PROOF_DATABASE_URL" --static-root dist
+```
+
+The marking command requires an empty database. The proof's first SQL
+statement reads the starter demonstration marker. It refuses an absent or
+different marker and checks that the marked database is still empty before
+installing. The provisioner owns the supplied cluster's cleanup.
+
+Pass `--static-root` with either database setup to serve a built client
+directory containing `index.html` and regular assets. The verdict digests
+the files in that directory and the build phase reports zero. The proof builds
+the client locally when this option is omitted.
+
+It prints the build, install, migrate, seed and run times in milliseconds,
+one summary line and one line per finding,
 then exits 0 only when every verdict is as expected. The summary counts the
 verdicts that are as expected by result; a `not_run` counts there only when
 the sandbox cannot produce an outcome the scenario needs. Every other verdict
@@ -712,7 +735,13 @@ codes. Each prints what it observed, its cause, its fix and how to recheck.
 
 | Code | Cause | Fix |
 | --- | --- | --- |
-| `starter_argument_unknown` | `proof postgres` received arguments other than an optional `--scenario <id>`. | Use `./lifecycle proof postgres [--scenario <id>]`. |
+| `starter_argument_unknown` | A supplied option is unknown, repeated or missing its value. | Use the options shown by the refusal. |
+| `starter_proof_database_url_invalid` | The database URL is absent or invalid. | Specify a PostgreSQL login and database in the URL itself and omit startup options. |
+| `starter_proof_database_marker_required` | The supplied database lacks the starter demonstration marker. | Mark an empty database in a fresh disposable cluster with `./lifecycle mark-disposable`. |
+| `starter_proof_database_marker_unreadable` | The proof could not read the marker. | Check the disposable database connection and login. |
+| `starter_proof_database_occupied` | A marking or proof target already contains user relations. | Provision a fresh disposable cluster with an empty database. |
+| `starter_proof_database_mark_failed` | The marking command could not read or comment on the database. | Check the connection and use the database owner login. |
+| `starter_proof_database_failed` | Installation or startup on the supplied cluster failed. | Check the phase and the cluster's PostgreSQL version, ownership and freshness. |
 | `starter_storefront_scenario_unknown` | `--scenario` names an id the installed scenario catalogue does not have. | Name one of the ids it lists, or leave `--scenario` out. |
 | `starter_storefront_proof_file_unreadable` | The proof file exists but cannot be read as a file. | Make it a readable regular file, or remove it to prove the shipped values. |
 | `storefront_proof_file_invalid` | The proof file is not a JSON object, or does not match format version 1 at the path it names. | Write it as format version 1 and correct that path. |
@@ -721,7 +750,7 @@ codes. Each prints what it observed, its cause, its fix and how to recheck.
 | `starter_storefront_proof_configuration_count` | The proof file lists more or fewer than one configuration. | List exactly one configuration id. |
 | `starter_storefront_proof_configuration_unknown` | The configuration it names is not one of the store's configurations. | Name one of the ids it lists. |
 | `starter_storefront_runner_unisolated` | The installed page handle cannot clear the browser's state between the clean and the control buyer. | Install an `@openlup/platform` release whose `createPageHandle` provides `clearClientState`. |
-| `starter_storefront_build_identity_unavailable` | A package is not installed, or the client build is missing. | Run `npm ci`, or `npm run build`, in the application. |
+| `starter_storefront_build_identity_unavailable` | A package or build is missing, or the supplied static root is invalid. | Install the packages, build the client, or pass a readable built client directory. |
 | `starter_storefront_outcome_undeclared` | The runner asked for an outcome the sandbox driver does not declare. | Run the scenario with a driver that declares that outcome. |
 | `starter_storefront_outcome_control_missing` | No enabled sandbox simulate button for the outcome appeared, or it could not be clicked. | Show one enabled sandbox simulate button with the outcome's marker value while the payment is awaited. |
 | `starter_storefront_outcome_control_ambiguous` | Several elements carry the outcome's marker value. | Render one sandbox simulate group at a time. |

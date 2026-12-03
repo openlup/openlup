@@ -2366,11 +2366,11 @@
       "class": "public-output"
     },
     {
-      "path": "examples/neutral-store/shared/policy.ts",
+      "path": "examples/neutral-store/shared/payment-element.ts",
       "class": "public-output"
     },
     {
-      "path": "examples/neutral-store/shared/payment-element.ts",
+      "path": "examples/neutral-store/shared/policy.ts",
       "class": "public-output"
     },
     {

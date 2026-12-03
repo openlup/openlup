@@ -100,12 +100,12 @@ Required outcomes, each of which the run's outcome driver must declare for the s
 
 ## `client_action_pending_reload_return`
 
-A reload and return from the payment element keep one attempt.
+A reload and return from the payment form keep one attempt.
 
 | Part | Text |
 | --- | --- |
 | Purchase mode | `one_time` |
-| Stimulus | The payment element is ready, the buyer reloads, resumes the payment and confirms it in the element. |
+| Stimulus | The payment form is ready, the buyer reloads, resumes the payment and submits it through the form. |
 | Safety | The buyer keeps one order and one attempt, with at most one capture. |
 | Progress | The page shows the payment awaiting authority and then shows the order paid after the authority settles it. |
 | Control | With status reads blocked from element confirmation on, the page must not show the order paid. |
@@ -313,62 +313,62 @@ Required outcomes, each of which the run's outcome driver must declare for the s
 | --- | --- | --- |
 | The provider already issued an action; resuming it reuses that action and attempt. | `continue_payment` | `payment` |
 
-### `checkout.payment_element_unavailable`
+### `checkout.payment_form_unavailable`
 
 | Part | Value |
 | --- | --- |
 | Surface | `checkout` |
-| Expected state anchor | `payment_element_unavailable` |
+| Expected state anchor | `payment_form_unavailable` |
 | Reach | `address` |
 | Clock (epoch milliseconds) | `1800000000000` |
-| Identifier seed | `checkout-payment_element_unavailable` |
+| Identifier seed | `checkout-payment_form_unavailable` |
 | Scenarios | None yet |
 
 | Fact to show | Actions to offer | Authority |
 | --- | --- | --- |
-| The payment element is unavailable for this handoff. | None | `payment` |
+| The payment form is unavailable for this handoff. | None | `payment` |
 
-### `checkout.payment_element_loading`
+### `checkout.payment_form_loading`
 
 | Part | Value |
 | --- | --- |
 | Surface | `checkout` |
-| Expected state anchor | `payment_element_loading` |
+| Expected state anchor | `payment_form_loading` |
 | Reach | `address` |
 | Clock (epoch milliseconds) | `1800000000000` |
-| Identifier seed | `checkout-payment_element_loading` |
+| Identifier seed | `checkout-payment_form_loading` |
 | Scenarios | None yet |
 
 | Fact to show | Actions to offer | Authority |
 | --- | --- | --- |
-| The payment element is loading. | None | `payment` |
+| The payment form is loading. | None | `payment` |
 
-### `checkout.payment_element_ready`
+### `checkout.payment_form_ready`
 
 | Part | Value |
 | --- | --- |
 | Surface | `checkout` |
-| Expected state anchor | `payment_element_ready` |
+| Expected state anchor | `payment_form_ready` |
 | Reach | `address` |
 | Clock (epoch milliseconds) | `1800000000000` |
-| Identifier seed | `checkout-payment_element_ready` |
+| Identifier seed | `checkout-payment_form_ready` |
 | Scenarios | `client_action_pending_reload_return` |
 
 | Fact to show | Actions to offer | Authority |
 | --- | --- | --- |
-| The payment element is ready for the buyer's confirmation. | `confirm_payment_element` | `payment` |
+| The buyer can submit payment through the form. | `submit_payment` | `payment` |
 
-### `checkout.payment_element_load_failed`
+### `checkout.payment_form_failed`
 
 | Part | Value |
 | --- | --- |
 | Surface | `checkout` |
-| Expected state anchor | `payment_element_load_failed` |
+| Expected state anchor | `payment_form_failed` |
 | Reach | `address` |
 | Clock (epoch milliseconds) | `1800000000000` |
-| Identifier seed | `checkout-payment_element_load_failed` |
+| Identifier seed | `checkout-payment_form_failed` |
 | Scenarios | None yet |
 
 | Fact to show | Actions to offer | Authority |
 | --- | --- | --- |
-| The buyer can remount the element after a load failure. | `remount_payment_element` | `payment` |
+| The buyer can reload the payment form after a load failure. | `reload_payment_form` | `payment` |
