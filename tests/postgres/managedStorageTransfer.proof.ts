@@ -169,14 +169,15 @@ async function main() {
       await managed.query("INSERT INTO storage.buckets(id,name,public) VALUES($1,$1,false)", [bucket]);
     }
     const first = Buffer.from("managed original bytes"), second = Buffer.from("managed second bytes");
+    const cacheControl = "private, max-age=60";
     const put = async (key: string, body: Buffer) => {
       await sourceS3!.send(new sdk.PutObjectCommand({ Bucket: bucket, Key: key,
-        Body: body, ContentType: "application/octet-stream", CacheControl: "private, max-age=60", Metadata: { witness: "managed" } }));
+        Body: body, ContentType: "application/octet-stream", CacheControl: cacheControl, Metadata: { witness: "managed" } }));
       if (!supplied) {
         await managed!.query("DELETE FROM storage.objects WHERE bucket_id=$1 AND name=$2", [bucket, key]);
         await managed!.query(`INSERT INTO storage.objects(bucket_id,name,owner_id,metadata,user_metadata,path_tokens)
           VALUES($1,$2,NULL,$3::jsonb,'{"witness":"managed"}',$4::text[])`,
-        [bucket, key, JSON.stringify({ size: body.length, mimetype: "application/octet-stream" }), key.split("/")]);
+        [bucket, key, JSON.stringify({ size: body.length, mimetype: "application/octet-stream", cacheControl }), key.split("/")]);
       }
     };
     const remove = async (key: string) => {
@@ -198,6 +199,15 @@ async function main() {
     };
     const preliminary = await project();
     expect(preliminary.mapped.storageObjects[0]!.inventory.objects).toHaveLength(2);
+    if (!supplied) {
+      expect(preliminary.mapped.storageObjects[0]!.inventory.objects.find(object => object.key === "first.txt")?.metadata["s3.cache-control"])
+        .toBe(cacheControl);
+      await managed.query(`UPDATE storage.objects SET metadata=metadata || '{"cacheControl":"private, max-age=120"}'::jsonb
+        WHERE bucket_id=$1 AND name='first.txt'`, [bucket]);
+      await expect(project()).rejects.toMatchObject({ code: "target_conflict", table: "storage.objects" });
+      await managed.query("UPDATE storage.objects SET metadata=metadata || jsonb_build_object('cacheControl',$1::text) WHERE bucket_id=$2 AND name='first.txt'",
+        [cacheControl, bucket]);
+    }
     const stage = async (generation: string, mapped: Awaited<ReturnType<typeof project>>["mapped"], targetName: string,
       interrupt = false) => {
       const projected = mapped.storageObjects[0]!;
