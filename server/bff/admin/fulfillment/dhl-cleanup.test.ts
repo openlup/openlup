@@ -16,7 +16,7 @@ vi.mock("#deployment-route-policy", async (importOriginal) => {
 describe("admin DHL cleanup BFF route adapters", () => {
   it("retires remote cleanup before constructing a standalone DHL port", async () => {
     const source = await readFile(new URL("./dhl-cleanup.ts", import.meta.url), "utf8");
-    expect(source).toContain("refuseRetiredDirectDhlAction");
+    expect(source).toContain("createRetiredDhlRoute");
     expect(source).not.toContain("createDhlCleanupPort");
   });
 

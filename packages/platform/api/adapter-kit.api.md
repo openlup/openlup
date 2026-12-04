@@ -318,6 +318,20 @@ export interface NodeHttpRuntimeOptions {
         bffRouter?: number;
         scheduled?: (jobId: string) => number;
     };
+    /**
+     * Node `http.Server` socket/header timeouts applied when `listen()` creates the server.
+     * Defaults: `headersTimeoutMs = 15_000`, `keepAliveTimeoutMs = 5_000`, and `requestTimeoutMs`
+     * derived from static route deadlines (`durations.{bff,cspReport,bffRouter}` and
+     * `maxDurationMs` on `extraEntrypoints`/`pathEntrypoints`/`fallbackPathEntrypoints`) plus
+     * headroom with a `70_000` ms floor. Hosts using `durations.scheduled(jobId) > 60_000` must
+     * supply `serverTimeouts.requestTimeoutMs` explicitly. Non-negative finite values (including `0`)
+     * are accepted; negative or non-finite values throw `invalid_node_http_server_timeout`.
+     */
+    serverTimeouts?: {
+        headersTimeoutMs?: number;
+        keepAliveTimeoutMs?: number;
+        requestTimeoutMs?: number;
+    };
     /** Static SPA reader; without one, unmatched non-API paths answer 404. */
     staticReader?: StaticAssetReader;
     /** Structured error sink (defaults to console.error). */

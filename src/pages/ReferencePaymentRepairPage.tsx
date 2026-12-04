@@ -17,8 +17,14 @@ export default function ReferencePaymentRepairPage({ identity, journeyId, setupM
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [action, setAction] = useState<PaymentRecoveryAction | null>(null);
-  const fetchStatus = useCallback(async (input: PaymentVerifyRequest): Promise<PollerStatusSnapshot> => {
-    const stored = await getCommercePaymentStatus({ ...input, ...(journeyId ? { journeyId } : {}) });
+  const fetchStatus = useCallback(async (
+    input: PaymentVerifyRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<PollerStatusSnapshot> => {
+    const stored = await getCommercePaymentStatus(
+      { ...input, ...(journeyId ? { journeyId } : {}) },
+      options,
+    );
     const next = stored.nextAction;
     setAction(next?.kind === "redirect" ? { ...next, provider: stored.payment.provider ?? "" } : null);
     return { status: stored.status, intentStatus: stored.payment.intentStatus };

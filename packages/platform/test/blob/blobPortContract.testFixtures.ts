@@ -41,6 +41,18 @@ export function runBlobPortContract(name: string, make: () => BlobStoragePort): 
       expect(objects.keys).toEqual(["objects/one.png", "objects/two.png"]);
     });
 
+    it("lists 1,001 keys and finds a key beyond the first page", async () => {
+      const blob = make();
+      const keys = Array.from({ length: 1_001 }, (_, i) => `objects/${String(i).padStart(4, "0")}.bin`);
+      const bytes = new Uint8Array([1]);
+      for (let i = 0; i < keys.length; i += 32) {
+        await Promise.all(keys.slice(i, i + 32).map((key) => blob.upload(key, bytes)));
+      }
+      expect(await blob.list("objects/")).toEqual({ keys });
+      expect(await blob.exists(keys[1_000]!)).toBe(true);
+      expect(await blob.exists("objects/absent.bin")).toBe(false);
+    });
+
     it("urlFor is deterministic for a key", () => {
       const blob = make();
       expect(blob.urlFor("objects/x.png")).toBe(blob.urlFor("objects/x.png"));

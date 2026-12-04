@@ -98,8 +98,11 @@ export function AccountOrderStatusTerminal({
   }, [onPaymentTerminal, params.orderId, params.paymentIntentId]);
 
   const fetchStatus = useCallback(
-    async (input: { orderId: string; paymentIntentId: string; clientId: string }): Promise<PollerStatusSnapshot> => {
-      const response = await getCommercePaymentStatus(input);
+    async (
+      input: { orderId: string; paymentIntentId: string; clientId: string },
+      options?: { signal?: AbortSignal },
+    ): Promise<PollerStatusSnapshot> => {
+      const response = await getCommercePaymentStatus(input, options);
       const paymentTerminal = response.status === "paid" || response.status === "failed" || response.status === "expired"
         ? response.status
         : undefined;

@@ -1,0 +1,119 @@
+import type { PromotionRow } from "@openlup/core/promo";
+import {
+  selectAcquisitionTerms,
+  assertAcquisitionTermsCapability,
+  AcquisitionTermsError,
+  resolvedAcquisitionTermsSchema,
+  OFFER_POLICY_V2,
+} from "../../../pricing/index.js";
+import { createPostgresQuoteCustomerEligibility } from "../../../promotions/index.js";
+import { commerceIdempotencyKeySchema } from "../../contractPrimitives.js";
+import type { nativeCheckoutPersistence } from "./_checkoutPersistence.js";
+import type {
+  NativeAcquisitionCheckoutOptions,
+  NativeAcquisitionCheckoutPool,
+  NativeCheckoutDraftRequest,
+  NativeCheckoutDraftResponse,
+  NativeCheckoutExclusiveDraftRequest,
+  NativeCheckoutExclusiveDraftResponse,
+} from "./index.js";
+
+export function acquisitionCheckoutPersistence(
+  pool: NativeAcquisitionCheckoutPool,
+  options: NativeAcquisitionCheckoutOptions,
+  createPersistence: typeof nativeCheckoutPersistence,
+): {
+  createOrderDraft(
+    request: NativeCheckoutDraftRequest,
+    identity?: { clientId?: string | null },
+  ): Promise<NativeCheckoutDraftResponse>;
+  createExclusiveOrderDraft(
+    request: NativeCheckoutExclusiveDraftRequest,
+    identity?: { clientId?: string | null },
+  ): Promise<NativeCheckoutExclusiveDraftResponse>;
+} {
+  const runInTransaction = async <T>(
+    idempotencyKey: string,
+    execute: (persistence: ReturnType<typeof nativeCheckoutPersistence>) => Promise<T>,
+  ): Promise<T> => {
+    const db = await pool.connect();
+    let discard = false;
+    try {
+      await db.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+      const key = commerceIdempotencyKeySchema.parse(idempotencyKey);
+      await db.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1::text, 0))", [key]);
+      const persistence = createPersistence(db, async (input, clientId) => {
+        const context = input.quoteSnapshot.quote.context;
+        if (context?.mode !== "subscription") return;
+        const policy = options.financialPolicy;
+        const read = async () => (await db.query('SELECT promotion_id,definition,active FROM public.commerce_promotion_definitions ORDER BY promotion_id COLLATE "C"')).rows;
+        const scoped = (row: Record<string, unknown>) => {
+          const definition = row.definition as PromotionRow;
+          return policy.facts(definition).regionCodes.includes(options.regionCode)
+            && (policy.facts(definition).metadataPresent || policy.classify(definition).canonicalRow);
+        };
+        const before = (await read()).filter(scoped);
+        if (before.length > 0) {
+          await db.query(
+            'WITH ordered AS MATERIALIZED (SELECT promotion_id FROM unnest($1::text[]) AS ids(promotion_id) ORDER BY promotion_id COLLATE "C") SELECT locked.* FROM ordered CROSS JOIN LATERAL public.commerce_promotion_lock_definition(ordered.promotion_id) AS locked',
+            [before.map(row => row.promotion_id)],
+          );
+        }
+        const current = (await read()).filter(scoped);
+        const changed = () => { throw new Error("acquisition_terms_changed"); };
+        if (JSON.stringify(current.map(row => row.promotion_id)) !== JSON.stringify(before.map(row => row.promotion_id))) changed();
+        const { discounts } = input.quoteSnapshot.quote;
+        const candidate = context.acquisitionTerms;
+        type StarterMarker = { delivery2?: { discountBps?: unknown } };
+        const renewalTerms = context.starterRenewalTerms as { starterPack?: unknown } | null | undefined;
+        const starterMarkers = ([context.starterPack, renewalTerms?.starterPack] as (StarterMarker | null | undefined)[])
+          .filter(marker => marker != null);
+        const hasStarterMarker = starterMarkers.length > 0;
+        const hasGrant = discounts.some(discount => options.isAcquisitionDiscount(discount)
+          || current.some(row => row.promotion_id === discount.promotionId));
+        const paid = await createPostgresQuoteCustomerEligibility(db).hasPaidSubscription(clientId);
+        const configured = current.some(row => policy.facts(row.definition as PromotionRow).metadataPresent);
+        if (!(candidate === undefined && (!hasStarterMarker && !hasGrant && paid || !configured))) {
+          const now = (await db.query("SELECT clock_timestamp()::text AS instant")).rows[0]!.instant;
+          const rows = current.map(row => ({ ...(row.definition as PromotionRow),
+            status: row.active ? (row.definition as PromotionRow).status : "paused" }));
+          const selected = selectAcquisitionTerms(rows, String(now), options.regionCode, policy);
+          if (!selected && configured) {
+            throw new AcquisitionTermsError("acquisition_terms_not_effective");
+          }
+          if (selected) {
+            const pricing = context.pricingPolicy as { offerPolicyVersion?: unknown; promotionEngineVersion?: unknown } | undefined;
+            assertAcquisitionTermsCapability(selected, context.acquisitionCapability, pricing?.promotionEngineVersion);
+            if (selected.kind === "v2_standalone" && pricing?.offerPolicyVersion !== OFFER_POLICY_V2) changed();
+            if (!(candidate === undefined && selected.kind === "legacy_pair")) {
+              const parsed = resolvedAcquisitionTermsSchema.safeParse(candidate);
+              if (!parsed.success) changed();
+              else if (Object.entries(selected.terms).some(([entryKey, value]) => parsed.data[entryKey as keyof typeof parsed.data] !== value)) changed();
+            }
+            if (starterMarkers.some(marker => marker.delivery2?.discountBps !== selected.terms.delivery2DiscountBps)) changed();
+          } else if (candidate !== undefined || hasStarterMarker || hasGrant) changed();
+        }
+      });
+      const result = await execute(persistence);
+      await db.query("COMMIT");
+      return result;
+    } catch (error) {
+      try {
+        await db.query("ROLLBACK");
+      } catch {
+        discard = true;
+      }
+      throw error;
+    } finally {
+      (db.release as (err?: Error | boolean) => void)(discard);
+    }
+  };
+  return {
+    createOrderDraft(request, identity) {
+      return runInTransaction(request.idempotencyKey, (persistence) => persistence.createOrderDraft(request, identity));
+    },
+    createExclusiveOrderDraft(request, identity) {
+      return runInTransaction(request.idempotencyKey, (persistence) => persistence.createExclusiveOrderDraft(request, identity));
+    },
+  };
+}

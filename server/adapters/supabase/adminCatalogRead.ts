@@ -71,6 +71,9 @@ interface AuditRow {
   occurred_at: string;
 }
 
+const CATALOG_READ_BATCH_SIZE = 150;
+const CATALOG_READ_CONCURRENCY = 4;
+
 /**
  * @agent-domain-reference
  * REFERENCE IMPLEMENTATION — the canonical agent-operable domain READ adapter.
@@ -95,11 +98,14 @@ export function createSupabaseAdminCatalogReadDataPort(
             (skusByProduct.get(p.id) ?? []).some((s) => s.pet_type === input.petType),
           )
         : allProducts;
-      const productIds = products.map((p) => p.id);
-      const activePriceVariantIds = await fetchActivePriceVariantIds(client, productIds, skusByProduct);
 
       const total = products.length;
       const page = products.slice(input.offset, input.offset + input.limit);
+      const activePriceVariantIds = await fetchActivePriceVariantIds(
+        client,
+        page.map((p) => p.id),
+        skusByProduct,
+      );
       const summaries: CatalogProductSummary[] = page.map((product) => {
         const skus = skusByProduct.get(product.id) ?? [];
         const hasActivePrice = skus.some((s) => activePriceVariantIds.has(s.id));
@@ -123,12 +129,17 @@ export function createSupabaseAdminCatalogReadDataPort(
       if (error) throw new CatalogRpcError(undefined, error.message ?? "catalog_products read failed");
       const product = ((data ?? []) as unknown as CatalogProductRow[])[0];
       if (!product) throw new CatalogRpcError("P0002", "catalog_product_not_found");
-      const skus = (await fetchSkusByProductId(client, [product.id])).get(product.id) ?? [];
-      const priceEntriesByVariant = await fetchPriceEntriesByVariant(client, skus.map((s) => s.id));
-      // Per-unit energy comes from the published document, never from the stale
-      // per-unit column this projection stopped selecting (catalogRead.ts, BACKEND.md):
-      // a number MCP `catalog__get` shows that the storefront denies is worse than null.
-      const energyPer100g = await readProductEnergyPer100g(client as never, product);
+      const [{ skus, priceEntriesByVariant }, energyPer100g] = await Promise.all([
+        fetchSkusByProductId(client, [product.id]).then(async (byProduct) => {
+          const productSkus = byProduct.get(product.id) ?? [];
+          const prices = await fetchPriceEntriesByVariant(client, productSkus.map((s) => s.id));
+          return { skus: productSkus, priceEntriesByVariant: prices };
+        }),
+        // Per-unit energy comes from the published document, never from the stale
+        // per-unit column this projection stopped selecting (catalogRead.ts, BACKEND.md):
+        // a number MCP `catalog__get` shows that the storefront denies is worse than null.
+        readProductEnergyPer100g(client as never, product),
+      ]);
       const skuDetails: CatalogSkuDetail[] = skus.map((sku) => ({
         sku: sku.sku,
         status: sku.status,
@@ -225,18 +236,20 @@ async function fetchSkusByProductId(
   productIds: string[],
 ): Promise<Map<string, CatalogSkuRow[]>> {
   const byProduct = new Map<string, CatalogSkuRow[]>();
-  if (productIds.length === 0) return byProduct;
-  const { data, error } = await client
-    .from("catalog_skus")
-    .select(
-      "id, product_id, sku, status, pet_type, title, net_weight_g, format_code, unit_form_code, gtin",
-    )
-    .in("product_id", productIds);
-  if (error) throw new CatalogRpcError(undefined, error.message ?? "catalog_skus read failed");
-  for (const row of (data ?? []) as unknown as CatalogSkuRow[]) {
-    const bucket = byProduct.get(row.product_id) ?? [];
-    bucket.push(row);
-    byProduct.set(row.product_id, bucket);
+  const rows = await readInChunks(
+    productIds,
+    (chunk) => client
+      .from("catalog_skus")
+      .select(
+        "id, product_id, sku, status, pet_type, title, net_weight_g, format_code, unit_form_code, gtin",
+      )
+      .in("product_id", chunk),
+    "catalog_skus read failed",
+  );
+  for (const row of rows as unknown as CatalogSkuRow[]) {
+    const bucket = byProduct.get(row.product_id);
+    if (bucket) bucket.push(row);
+    else byProduct.set(row.product_id, [row]);
   }
   return byProduct;
 }
@@ -264,14 +277,16 @@ async function fetchActivePriceVariantIds(
 ): Promise<Set<string>> {
   const variantIds = productIds.flatMap((id) => (skusByProduct.get(id) ?? []).map((s) => s.id));
   const result = new Set<string>();
-  if (variantIds.length === 0) return result;
-  const { data, error } = await client
-    .from("price_entries")
-    .select("variant_id")
-    .eq("active", true)
-    .in("variant_id", variantIds);
-  if (error) throw new CatalogRpcError(undefined, error.message ?? "price_entries read failed");
-  for (const row of (data ?? []) as { variant_id: string }[]) result.add(row.variant_id);
+  const rows = await readInChunks(
+    variantIds,
+    (chunk) => client
+      .from("price_entries")
+      .select("variant_id")
+      .eq("active", true)
+      .in("variant_id", chunk),
+    "price_entries read failed",
+  );
+  for (const row of rows as { variant_id: string }[]) result.add(row.variant_id);
   return result;
 }
 
@@ -280,26 +295,57 @@ async function fetchPriceEntriesByVariant(
   variantIds: string[],
 ): Promise<Map<string, CatalogPriceEntry[]>> {
   const byVariant = new Map<string, CatalogPriceEntry[]>();
-  if (variantIds.length === 0) return byVariant;
-  const { data, error } = await client
-    .from("price_entries")
-    .select("variant_id, mode, unit_price_minor, active, valid_from, valid_to, price_lists!price_entries_price_list_id_fkey(currency)")
-    .in("variant_id", variantIds)
-    .order("valid_from", { ascending: false });
-  if (error) throw new CatalogRpcError(undefined, error.message ?? "price_entries read failed");
-  for (const row of (data ?? []) as unknown as PriceEntryRow[]) {
-    const bucket = byVariant.get(row.variant_id) ?? [];
-    bucket.push({
+  const rows = await readInChunks(
+    variantIds,
+    (chunk) => client
+      .from("price_entries")
+      .select("variant_id, mode, unit_price_minor, active, valid_from, valid_to, price_lists!price_entries_price_list_id_fkey(currency)")
+      .in("variant_id", chunk)
+      .order("valid_from", { ascending: false }),
+    "price_entries read failed",
+  );
+  for (const row of rows as unknown as PriceEntryRow[]) {
+    const entry: CatalogPriceEntry = {
       mode: row.mode,
       unitPriceMinor: row.unit_price_minor,
       currency: readCurrency(row.price_lists),
       active: row.active,
       validFrom: row.valid_from,
       validTo: row.valid_to,
-    });
-    byVariant.set(row.variant_id, bucket);
+    };
+    const bucket = byVariant.get(row.variant_id);
+    if (bucket) bucket.push(entry);
+    else byVariant.set(row.variant_id, [entry]);
   }
   return byVariant;
+}
+
+async function readInChunks<T>(
+  ids: readonly string[],
+  queryChunk: (chunk: string[]) => PromiseLike<{ data: T[] | null; error: { message?: string } | null }>,
+  fallbackError: string,
+): Promise<T[]> {
+  const uniqueIds = [...new Set(ids)];
+  if (uniqueIds.length === 0) return [];
+  const chunks: string[][] = [];
+  for (let offset = 0; offset < uniqueIds.length; offset += CATALOG_READ_BATCH_SIZE) {
+    chunks.push(uniqueIds.slice(offset, offset + CATALOG_READ_BATCH_SIZE));
+  }
+  const results = new Array<T[]>(chunks.length);
+  let nextIndex = 0;
+  const workers = Math.min(CATALOG_READ_CONCURRENCY, chunks.length);
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (nextIndex < chunks.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        const { data, error } = await queryChunk(chunks[index]!);
+        if (error) throw new CatalogRpcError(undefined, error.message ?? fallbackError);
+        results[index] = data ?? [];
+      }
+    }),
+  );
+  return results.flat();
 }
 
 function readCurrency(joined: PriceEntryRow["price_lists"]): string | null {

@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import { loadPg } from "../../../_internal/pgLoader.js";
-import { attachPgErrorListener } from "./pgErrorListener.js";
+import { attachPgErrorListener } from "../../../_internal/pgErrorListener.js";
 import {
   PARTNER_ACQUISITION_CONTRACT_VERSION,
   partnerAcquisitionCaseSchema,

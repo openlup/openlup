@@ -177,6 +177,127 @@ function pickGlobalCount(data: unknown): number | null {
 }
 
 /**
+ * Creates a process-local bounded sliding-window rate limiter for direct
+ * PostgreSQL (`node-postgres`) magic-link requests where no RPC limiter exists.
+ * Must be instantiated at module scope so quota state persists across requests.
+ */
+export function createBoundedCustomerMagicLinkRateLimiter(options: {
+  windowMinutes?: number;
+  maxPerIp?: number;
+  maxPerEmail?: number;
+  maxGlobal?: number;
+  maxEntries?: number;
+  now?: () => number;
+} = {}) {
+  const windowMs = (options.windowMinutes ?? DEFAULT_WINDOW_MINUTES) * 60_000;
+  const maxPerIp = options.maxPerIp ?? DEFAULT_MAX_PER_IP;
+  const maxPerEmail = options.maxPerEmail ?? DEFAULT_MAX_PER_EMAIL;
+  const maxGlobal = options.maxGlobal ?? DEFAULT_MAX_GLOBAL;
+  const maxEntries = Math.max(1, options.maxEntries ?? 2_000);
+  const nowFn = options.now ?? Date.now;
+
+  const ipBuckets = new Map<string, number[]>();
+  const emailBuckets = new Map<string, number[]>();
+  let globalTimestamps: number[] = [];
+
+  function pruneAndTouch(buckets: Map<string, number[]>, key: string, cutoff: number): number[] {
+    const existing = buckets.get(key);
+    if (!existing) return [];
+    const active = existing.filter((ts) => ts > cutoff);
+    buckets.delete(key);
+    if (active.length === 0) return [];
+    buckets.set(key, active);
+    return active;
+  }
+
+  function recordKey(
+    buckets: Map<string, number[]>,
+    key: string,
+    timestamp: number,
+    cutoff: number,
+  ): number {
+    const current = pruneAndTouch(buckets, key, cutoff);
+    if (!buckets.has(key) && buckets.size >= maxEntries) {
+      for (const [entryKey, entryTimestamps] of buckets) {
+        const active = entryTimestamps.filter((ts) => ts > cutoff);
+        if (active.length === 0) buckets.delete(entryKey);
+        else if (active.length !== entryTimestamps.length) buckets.set(entryKey, active);
+      }
+      while (buckets.size >= maxEntries) {
+        const oldestKey = buckets.keys().next().value;
+        if (oldestKey === undefined) break;
+        buckets.delete(oldestKey);
+      }
+    }
+    const updated = [...current, timestamp];
+    buckets.delete(key);
+    buckets.set(key, updated);
+    return updated.length;
+  }
+
+  async function checkAndRecord(input: {
+    ip: string;
+    email: string;
+  }): Promise<CustomerMagicLinkRateLimitResult> {
+    const timestamp = nowFn();
+    const cutoff = timestamp - windowMs;
+    globalTimestamps = globalTimestamps.filter((ts) => ts > cutoff);
+
+    const ipHash = hashCustomerMagicLinkRateLimitKey(input.ip);
+    const emailHash = hashCustomerMagicLinkRateLimitKey(input.email);
+    const ipHits = pruneAndTouch(ipBuckets, ipHash, cutoff);
+    const emailHits = pruneAndTouch(emailBuckets, emailHash, cutoff);
+
+    if (ipHits.length >= maxPerIp) {
+      return {
+        allowed: false,
+        reason: "ip_quota",
+        attemptsByIp: ipHits.length,
+        attemptsByEmail: emailHits.length,
+      };
+    }
+
+    if (emailHits.length >= maxPerEmail) {
+      return {
+        allowed: false,
+        reason: "email_quota",
+        attemptsByIp: ipHits.length,
+        attemptsByEmail: emailHits.length,
+      };
+    }
+
+    if (globalTimestamps.length >= maxGlobal) {
+      return {
+        allowed: false,
+        reason: "global_quota",
+        attemptsByIp: ipHits.length,
+        attemptsByEmail: emailHits.length,
+        attemptsGlobal: globalTimestamps.length,
+      };
+    }
+
+    const attemptsByIp = recordKey(ipBuckets, ipHash, timestamp, cutoff);
+    const attemptsByEmail = recordKey(emailBuckets, emailHash, timestamp, cutoff);
+    globalTimestamps.push(timestamp);
+
+    return {
+      allowed: true,
+      attemptsByIp,
+      attemptsByEmail,
+      attemptsGlobal: globalTimestamps.length,
+    };
+  }
+
+  function reset(): void {
+    ipBuckets.clear();
+    emailBuckets.clear();
+    globalTimestamps = [];
+  }
+
+  return { checkAndRecord, reset };
+}
+
+/**
  * Returned when the RPC fails technically (throws, errors, or yields no row) —
  * distinct from a genuine quota denial. The caller fails closed on this reason
  * (returns 503) rather than masking it as a quota hit, so a downed limiter does

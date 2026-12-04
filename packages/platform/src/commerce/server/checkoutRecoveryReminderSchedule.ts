@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { installedPolicy } from "./installedPolicy.js";
+import { installedPolicy } from "../../_internal/installedPolicy.js";
 import type { CheckoutRecoveryWavePolicy } from "./checkoutRecoveryWaves.js";
 import type { CheckoutRecoveryReminderSchedule } from "../contracts/index.js";
 

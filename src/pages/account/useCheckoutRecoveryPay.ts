@@ -190,7 +190,7 @@ export function useCheckoutRecoveryPay(token: string, resumeStripe = false, from
   }, []);
   const markVerificationDelayed = useCallback(() => setStatus("verification_delayed"), []);
   const startPolling = useCheckoutRecoveryPolling({
-    readStatus: (target) => readCheckoutRecoveryPaymentStatus(target, token),
+    readStatus: (target, options) => readCheckoutRecoveryPaymentStatus(target, token, options),
     onPaid: () => {
       const activeOrder = activeOrderRef.current;
       if (!activeOrder) return;

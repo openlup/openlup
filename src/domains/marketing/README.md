@@ -45,8 +45,8 @@ creates or links a customer.
   type names; the evidence port is type-only in the package contracts entry, and
   the BFF, adapters and runtime binding import it directly.
   The core research compatibility owner remains independent of these schemas.
-  Its reference contracts/ports and the kiosk submit client keep their core
-  imports; the admin response client remains application-owned. The base-captured
+  Its reference contracts/ports keep their core imports; the admin response
+  client remains application-owned. The base-captured
   `marketingSchemaEquivalence.test.ts` transcript preserves parsed outputs,
   defaults, unknown-key handling and complete ordered issues across extraction.
 - Portable prelaunch acquisition: the package owns the strict list/detail

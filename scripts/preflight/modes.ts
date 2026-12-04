@@ -300,6 +300,7 @@ export async function defaultPreflight(
         ["sql admit", () => sqlAdmit(changes)],
       ],
     },
+    // Wave 2a: package build mutates packages/*/dist/.
     {
       parallel: false,
       checks: [
@@ -308,6 +309,12 @@ export async function defaultPreflight(
           built = result.status === "PASS";
           return result;
         }],
+      ],
+    },
+    // Wave 2b: read-only non-Docker typechecks run concurrently once dist/ is built.
+    {
+      parallel: true,
+      checks: [
         ["typecheck", async () => {
           if (!built) return { check: "typecheck", status: "SKIP", detail: "package build (npm run prelint) failed" };
           const result = await typecheck();
@@ -315,8 +322,26 @@ export async function defaultPreflight(
           return result;
         }],
         ["core smoke typecheck", () => coreSmokeTypecheck(changes, built)],
+      ],
+    },
+    // Wave 2c: gated on typecheckPassed.
+    {
+      parallel: false,
+      checks: [
         ["release-gates headroom", () => releaseGatesHeadroom(changes, typecheckPassed)],
+      ],
+    },
+    // Wave 2d: SQL inventory check (may run Docker).
+    {
+      parallel: false,
+      checks: [
         ["inventory", () => inventory(changes)],
+      ],
+    },
+    // Wave 2e: changed root Vitest suites.
+    {
+      parallel: false,
+      checks: [
         ["hosted tests", () => hostedTests(selection, built)],
       ],
     },

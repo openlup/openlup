@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 
 import {
   catalogDocumentRefusalOf,
@@ -92,6 +92,13 @@ function describeError(t: Translate, error: unknown): string {
   return t("admin:catalogDocument.error.unexpected", { message, defaultValue: message });
 }
 
+function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof DOMException && error.name === "AbortError") ||
+    (error instanceof Error && error.name === "AbortError")
+  );
+}
+
 /** One labelled control; `rows` chooses the textarea, so the two shapes share one layout. */
 function LabelledField(props: { id: string; label: string; value: string; rows?: number; onChange: (value: string) => void }): JSX.Element {
   const shared = {
@@ -119,17 +126,58 @@ export function CatalogDocumentPanel({ accessToken, t }: CatalogDocumentPanelPro
   const [publication, setPublication] = useState<CatalogDocumentPublicationResult | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const readAbortRef = useRef<AbortController | null>(null);
+  const readGenRef = useRef(0);
+  const actionGenRef = useRef(0);
+  const mountedRef = useRef(true);
 
-  const loadAuthority = useCallback(async (): Promise<void> => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      readGenRef.current += 1;
+      readAbortRef.current?.abort();
+      readAbortRef.current = null;
+      actionGenRef.current += 1;
+    };
+  }, []);
+
+  const loadAuthority = useCallback(async (externalSignal?: AbortSignal): Promise<void> => {
+    const readGen = ++readGenRef.current;
+    readAbortRef.current?.abort();
+    const controller = new AbortController();
+    readAbortRef.current = controller;
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+    }
     try {
-      setAuthority(await readCatalogDocumentAuthority(accessToken));
+      const result = await readCatalogDocumentAuthority(accessToken, undefined, { signal: controller.signal });
+      if (!mountedRef.current || controller.signal.aborted || readGen !== readGenRef.current) return;
+      setAuthority(result);
     } catch (error) {
+      if (!mountedRef.current || controller.signal.aborted || isAbortError(error) || readGen !== readGenRef.current) return;
       setAuthority(null);
       setMessage(describeError(t, error));
+    } finally {
+      externalSignal?.removeEventListener("abort", onExternalAbort);
     }
   }, [accessToken, t]);
 
-  useEffect(() => { void loadAuthority(); }, [loadAuthority]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadAuthority(controller.signal);
+    return () => {
+      controller.abort();
+      readGenRef.current += 1;
+      readAbortRef.current?.abort();
+      readAbortRef.current = null;
+    };
+  }, [loadAuthority]);
 
   const documents = parseCandidateDocuments(documentsText);
   const candidateReady = canonicalText.trim().length > 0 && documents !== null && authority !== null;
@@ -144,6 +192,7 @@ export function CatalogDocumentPanel({ accessToken, t }: CatalogDocumentPanelPro
 
   async function runProposal(mode: "commit" | "dry_run"): Promise<void> {
     if (authority === null || documents === null) return;
+    const actionGen = ++actionGenRef.current;
     setBusy(true);
     setMessage(null);
     try {
@@ -157,21 +206,27 @@ export function CatalogDocumentPanel({ accessToken, t }: CatalogDocumentPanelPro
         if (!documentDigest) throw new CatalogDocumentAuthorityError("catalog_document_scope_unknown");
         return { productSlug: entry.productSlug, documentDigest };
       });
-      setDiff(await submitCatalogDocumentProposal(accessToken, {
+      const envelopeSha256 = await digestUtf8(canonicalText);
+      if (!mountedRef.current || actionGen !== actionGenRef.current) return;
+      const proposal = await submitCatalogDocumentProposal(accessToken, {
         mode,
         baseDocumentDigests,
-        candidate: { canonicalText, envelopeSha256: await digestUtf8(canonicalText), documents },
-      }));
+        candidate: { canonicalText, envelopeSha256, documents },
+      });
+      if (!mountedRef.current || actionGen !== actionGenRef.current) return;
+      setDiff(proposal);
     } catch (error) {
+      if (!mountedRef.current || actionGen !== actionGenRef.current) return;
       setDiff(null);
       setMessage(describeError(t, error));
     } finally {
-      setBusy(false);
+      if (mountedRef.current && actionGen === actionGenRef.current) setBusy(false);
     }
   }
 
   async function runPublish(): Promise<void> {
     if (diff === null || !publishReady) return;
+    const actionGen = ++actionGenRef.current;
     setBusy(true);
     setMessage(null);
     try {
@@ -182,12 +237,14 @@ export function CatalogDocumentPanel({ accessToken, t }: CatalogDocumentPanelPro
         candidateDigest: candidateDigest.trim(),
         expectedCurrentDigest: expectedCurrentDigest.trim(),
       });
+      if (!mountedRef.current || actionGen !== actionGenRef.current) return;
       setPublication(result);
       await loadAuthority();
     } catch (error) {
+      if (!mountedRef.current || actionGen !== actionGenRef.current) return;
       setMessage(describeError(t, error));
     } finally {
-      setBusy(false);
+      if (mountedRef.current && actionGen === actionGenRef.current) setBusy(false);
     }
   }
 

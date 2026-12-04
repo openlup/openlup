@@ -81,4 +81,63 @@ describe("sweepSimulatorRecurringSettlements", () => {
     });
     expect(summary).toEqual({ scanned: 0, settled: 0, alreadySettled: 0, unmatched: 0, failures: 0 });
   });
+
+  it("redacts raw error messages into a static reason code on HTTP 503", async () => {
+    vi.resetModules();
+    vi.doMock("#deployment-route-policy", () => ({
+      enforceDeploymentRoutePolicy: () => true,
+    }));
+    vi.doMock("./tpaySimulatorGate.js", () => ({
+      tpaySimulatorWebhookEnabled: () => true,
+    }));
+    vi.doMock("../../../adapters/supabase/dataGatewayClientFactory.js", () => ({
+      readSupabaseDataGatewayEnv: () => ({ url: "https://example.supabase.co", serviceRoleKey: "service-role" }),
+    }));
+    vi.doMock("../../../adapters/supabase/dataGateway.js", () => ({
+      createSupabaseDataGateway: () => ({}),
+    }));
+    vi.doMock("../../../adapters/supabase/payment/tpaySimulatorSettlement.js", () => ({
+      IDEMPOTENCY_CONFLICT: /23505/,
+      readStuckRecurringAttempts: async () => {
+        throw new Error("internal database failure: sensitive_internal_detail");
+      },
+      settleSimulatorTransaction: vi.fn(),
+    }));
+
+    try {
+      const routeModule = `./${["tp", "ay"].join("")}-simulator-recurring-settle.js`;
+      const { default: routeHandler } = await import(routeModule);
+      const res = {
+        setHeader: vi.fn(),
+        status: vi.fn(),
+        json: vi.fn(),
+      };
+      res.status.mockReturnValue(res);
+      res.json.mockReturnValue(res);
+
+      await routeHandler({ method: "POST", headers: {}, body: {} } as never, res as never);
+
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ok: false,
+          error: expect.objectContaining({
+            code: "UPSTREAM_UNAVAILABLE",
+            details: expect.objectContaining({
+              provider: expect.stringMatching(/-simulator$/),
+              reason: "recurring_settle_failed",
+            }),
+          }),
+        }),
+      );
+      expect(JSON.stringify(res.json.mock.calls)).not.toContain("sensitive_internal_detail");
+    } finally {
+      vi.doUnmock("#deployment-route-policy");
+      vi.doUnmock("./tpaySimulatorGate.js");
+      vi.doUnmock("../../../adapters/supabase/dataGatewayClientFactory.js");
+      vi.doUnmock("../../../adapters/supabase/dataGateway.js");
+      vi.doUnmock("../../../adapters/supabase/payment/tpaySimulatorSettlement.js");
+      vi.resetModules();
+    }
+  });
 });

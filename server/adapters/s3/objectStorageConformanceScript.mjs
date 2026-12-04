@@ -36,6 +36,12 @@ if (step === "bucket") {
   await blob.delete(blob.urlFor("docs/report.txt"));
   out.existsAfterDelete = await blob.exists("docs/report.txt");
   out.listAfterDelete = (await blob.list("docs/")).keys;
+} else if (step === "pagination") {
+  const keys = Array.from({ length: 1001 }, (_, index) => "pages/" + String(index).padStart(4, "0"));
+  for (let i = 0; i < keys.length; i += 32) {
+    await Promise.all(keys.slice(i, i + 32).map((key) => blob.upload(key, Buffer.from("x"))));
+  }
+  out.keys = (await blob.list("pages/")).keys;
 } else if (step === "refusal") {
   await blob.upload("private/secret.txt", Buffer.from("not public"));
   const anonymous = await fetch(blob.urlFor("private/secret.txt"));
@@ -43,6 +49,9 @@ if (step === "bucket") {
   out.anonymousLeaks = (await anonymous.text()).includes("not public");
   try { await client("wrongsecret00000000").send(new sdk.PutObjectCommand({ Bucket: bucket, Key: "intruder.txt", Body: Buffer.from("x") })); out.wrongSecretStatus = 200; }
   catch (error) { out.wrongSecretStatus = error.$metadata?.httpStatusCode; }
+  const deniedBlob = createBundleComposer()({ ...env, BLOB_S3_SECRET_ACCESS_KEY: "wrongsecret00000000" }).ports.blob;
+  try { out.deniedExists = await deniedBlob.exists("private/secret.txt"); }
+  catch (error) { out.deniedExists = { message: error.message, status: error.cause?.$metadata?.httpStatusCode }; }
   out.intruderExists = await blob.exists("intruder.txt");
   await client(secret).send(new sdk.DeleteObjectCommand({ Bucket: bucket, Key: "private/secret.txt" }));
 } else if (step === "transfer") {

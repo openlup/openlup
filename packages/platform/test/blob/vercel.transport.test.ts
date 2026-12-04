@@ -252,6 +252,22 @@ describe("blob adapter over the real @vercel/blob transport", () => {
     expect(blobs[0]!.uploadedAt).toBeInstanceOf(Date);
   });
 
+  it("sorts keys after following the cursor across out-of-order pages", async () => {
+    interceptOnce("GET", 200, { blobs: [blobApiJson({ pathname: "z.txt" })], hasMore: true, cursor: "next" });
+    interceptOnce("GET", 200, { blobs: [blobApiJson({ pathname: "a.txt" })], hasMore: false });
+    const blob = createVercelBlobStorage({ sdk: vercelBlob, env: {} });
+    await expect(blob.list()).resolves.toEqual({ keys: ["a.txt", "z.txt"] });
+    expect(captured.map(({ path }) => path)).toEqual([BLOB_API_BASE_PATH, `${BLOB_API_BASE_PATH}?cursor=next`]);
+  });
+
+  it("rejects a numeric continuation cursor without sending another request", async () => {
+    interceptOnce("GET", 200, { blobs: [blobApiJson()], hasMore: true, cursor: 17 });
+    interceptOnce("GET", 200, { blobs: [], hasMore: false });
+    const blob = createVercelBlobStorage({ sdk: vercelBlob, env: {} });
+    await expect(blob.list()).rejects.toMatchObject({ message: "blob_list_pagination_invalid" });
+    expect(captured).toHaveLength(1);
+  });
+
   it("exists issues a url GET and returns true for a found blob", async () => {
     interceptOnce("GET", 200, blobApiJson());
 

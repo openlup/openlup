@@ -240,4 +240,53 @@ describe("useCheckoutPaymentWait", () => {
     expect(mockGetCommercePaymentStatus).not.toHaveBeenCalled();
   });
 
+  it("aborts the in-flight signal on unmount and does not reschedule or settle", async () => {
+    vi.useFakeTimers();
+    const signals: AbortSignal[] = [];
+    mockGetCommercePaymentStatus.mockImplementation((_request, options?: { signal?: AbortSignal }) => {
+      if (options?.signal) signals.push(options.signal);
+      return new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("Aborted", "AbortError"));
+        }, { once: true });
+      });
+    });
+
+    const { unmount, onPaid, onTerminal } = mount();
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(false);
+
+    unmount();
+    expect(signals[0]!.aborted).toBe(true);
+
+    await advance(10_000);
+    expect(mockGetCommercePaymentStatus).toHaveBeenCalledTimes(1);
+    expect(onPaid).not.toHaveBeenCalled();
+    expect(onTerminal).not.toHaveBeenCalled();
+  });
+
+  it("aborts the previous signal when checkAgain restarts the wait", async () => {
+    const signals: AbortSignal[] = [];
+    mockGetCommercePaymentStatus.mockImplementation((_request, options?: { signal?: AbortSignal }) => {
+      if (options?.signal) signals.push(options.signal);
+      if (signals.length === 1) {
+        return new Promise(() => {});
+      }
+      return Promise.resolve({ ...stillProcessing, status: "paid" });
+    });
+
+    const { result, onPaid } = mount();
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(false);
+
+    await act(async () => {
+      result.current.checkAgain();
+    });
+
+    expect(signals[0]!.aborted).toBe(true);
+    expect(signals).toHaveLength(2);
+    expect(signals[1]!.aborted).toBe(false);
+    await waitFor(() => expect(onPaid).toHaveBeenCalledTimes(1));
+  });
+
 });

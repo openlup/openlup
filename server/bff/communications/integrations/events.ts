@@ -32,13 +32,14 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   try {
     rawBody = await readRawBody(req);
   } catch (error) {
-    sendBffError(
-      res,
-      "BAD_REQUEST",
-      error instanceof WebhookBodyTooLargeError
-        ? "Communication integration event body is too large"
-        : "Communication integration event body is invalid",
-    );
+    if (error instanceof WebhookBodyTooLargeError) {
+      sendBffError(res, "BAD_REQUEST", "Communication integration event body is too large", {
+        status: 413,
+        details: { code: "PAYLOAD_TOO_LARGE" },
+      });
+      return;
+    }
+    sendBffError(res, "BAD_REQUEST", "Communication integration event body is invalid");
     return;
   }
 

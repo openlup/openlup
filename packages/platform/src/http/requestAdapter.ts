@@ -45,18 +45,18 @@ export function pathnameOf(req: IncomingMessage): string {
   return new URL(req.url ?? "/", "http://node.local").pathname;
 }
 
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function parseQuery(req: IncomingMessage): Record<string, string | string[] | undefined> {
   const url = new URL(req.url ?? "/", "http://node.local");
-  const query: Record<string, string | string[] | undefined> = {};
+  const query: Record<string, string | string[] | undefined> = Object.create(null);
   for (const key of url.searchParams.keys()) {
-    if (key in query) continue;
+    if (FORBIDDEN_KEYS.has(key) || key in query) continue;
     const all = url.searchParams.getAll(key);
     query[key] = all.length > 1 ? all : all[0];
   }
   return query;
 }
-
-const FORBIDDEN_COOKIE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function safeDecodeCookieValue(value: string): string {
   try {
@@ -74,7 +74,7 @@ function parseCookies(req: IncomingMessage): Record<string, string> {
     const idx = part.indexOf("=");
     if (idx < 0) continue;
     const key = part.slice(0, idx).trim();
-    if (!key || FORBIDDEN_COOKIE_KEYS.has(key)) continue;
+    if (!key || FORBIDDEN_KEYS.has(key)) continue;
     const value = part.slice(idx + 1).trim();
     out[key] = safeDecodeCookieValue(value);
   }
@@ -222,6 +222,6 @@ export async function adaptRequest(
 /** Narrow a raw IncomingMessage to HttpRequest at the server boundary (query/cookies set in adapt). */
 export function decorateRequest(req: IncomingMessage): HttpRequest {
   const vreq = req as HttpRequest;
-  if (!vreq.query) vreq.query = {};
+  if (!vreq.query) vreq.query = Object.create(null);
   return vreq;
 }

@@ -89,9 +89,17 @@ export function OrderDetailReplacementSection({
   const [state, setState] = useState<SubmitState>({ status: "idle" });
   const keysRef = useRef(new Map<string, string>());
   const counterRef = useRef(0);
+  const activeOrderIdRef = useRef(detail.orderId);
+  activeOrderIdRef.current = detail.orderId;
+  const requestGenRef = useRef(0);
   useEffect(() => {
+    activeOrderIdRef.current = detail.orderId;
+    requestGenRef.current += 1;
     setState({ status: "idle" });
     keysRef.current.clear();
+    return () => {
+      requestGenRef.current += 1;
+    };
   }, [detail.orderId]);
 
   // Nothing to replace before a first parcel exists: the command replaces a fulfilment row,
@@ -106,26 +114,33 @@ export function OrderDetailReplacementSection({
   const busy = isPending || state.status === "submitting";
   const orderRef = formatOperatorOrderRef(detail.orderNumber, detail.orderId);
 
+  const isCurrentRequest = (orderId: string, requestGen: number): boolean =>
+    activeOrderIdRef.current === orderId && requestGenRef.current === requestGen;
+
   const submit = async () => {
     if (!accessToken) return;
+    const orderId = detail.orderId;
+    const requestGen = ++requestGenRef.current;
     // ⛔ Keyed on the ORDER, never on the order and the reason. Keying on the reason gave an
     // operator who picked `damaged`, reconsidered and picked `lost` a brand-new key - and a
     // second real parcel. This is the ergonomic half of that fix only: the invariant itself
     // lives in the command, which refuses while an undispatched replacement exists, because a
     // second browser tab mints a key this ref has never seen.
-    const slot = detail.orderId;
+    const slot = orderId;
     let idempotencyKey = keysRef.current.get(slot);
     if (!idempotencyKey) {
       counterRef.current += 1;
-      idempotencyKey = ["admin-oms-replacement", detail.orderId.slice(0, 8), Date.now().toString(36), counterRef.current.toString(36)].join(":");
+      idempotencyKey = ["admin-oms-replacement", orderId.slice(0, 8), Date.now().toString(36), counterRef.current.toString(36)].join(":");
       keysRef.current.set(slot, idempotencyKey);
     }
     setState({ status: "submitting" });
     try {
-      const result = await requestReplacement(accessToken, { idempotencyKey, orderId: detail.orderId, reason, metadata: { source: "admin_oms_ui" } });
+      const result = await requestReplacement(accessToken, { idempotencyKey, orderId, reason, metadata: { source: "admin_oms_ui" } });
+      if (!isCurrentRequest(orderId, requestGen)) return;
       setState({ status: "done", result });
       await onRequested();
     } catch (error) {
+      if (!isCurrentRequest(orderId, requestGen)) return;
       setState({ status: "refused", reason: replacementRefusalReason(error), detail: bffErrorMessage(error) });
     }
   };

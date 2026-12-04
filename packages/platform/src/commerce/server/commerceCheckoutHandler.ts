@@ -22,6 +22,7 @@ interface CheckoutHandlerDependencies {
   starterPackEnabled?: () => boolean; isFirstOrderEligible?: (clientId: string | null) => Promise<boolean>;
   offerPolicy?: unknown; starterTermsPort?: unknown;
   mintPaymentContinuationCookie?: unknown;
+  resolveClientIp?: (req: HttpRequest) => string | null;
 }
 type RecordOperation = <T>(operation: () => Promise<T>) => Promise<T>;
 interface CheckoutHandlerData<Intent> {
@@ -45,6 +46,8 @@ export function createCommerceCheckoutHandler<Deps extends CheckoutHandlerDepend
   orchestratePaidOrder(input: { intent: Intent; provisioned: Provisioned; checkoutKind: CheckoutKind; quotePort: Deps["quotePort"]; orderDraftPort: Deps["orderDraftPort"]; runtimePort: Deps["runtimePort"]; customerDefaultsSnapshot: Defaults | null; paymentProvider: Data["paymentProvider"]; paymentAttemptSequence: Data["paymentAttemptSequence"]; returnContext: Data["returnContext"]; paymentExecution: Data["paymentExecution"]; declaredBankId: Data["declaredBankId"]; paymentMethodRef?: string; paymentMethodAliasType?: MethodKind; paymentMethodRecurringModel?: RecurringModel; invoicePreference: Data["invoicePreference"]; quoteSnapshot: Snapshot; providerPayer: ReturnType<typeof providerPayerFromRequest>; onPaymentStarted?: (event: { email: string }) => Promise<void>; recordStage: CheckoutStageRecorder; now: () => Date }): Promise<Result>;
   buildCheckoutSuccessResponse(input: { orchestrated: Result; paymentProvider: Data["paymentProvider"]; checkoutKind: CheckoutKind; intent: Intent; clientId: string }): Response;
   respondToCheckoutFailure(input: { error: unknown; compensationPort: Deps["compensationPort"]; intent: Intent; res: HttpResponse; quotePort: Deps["quotePort"]; provisioned: Provisioned; checkoutKind: CheckoutKind; acceptedQuoteSnapshot: Snapshot | null; expectedQuote: Data["expectedQuote"]; resolvePricingPolicy: Deps["resolvePricingPolicy"]; recordQuote: RecordOperation }): Promise<CheckoutTimingOutcome>;
+  /** Optional payer IP resolver; adopters wiring `rateLimitClientAddress` should map `"unknown"` to `null`. */
+  resolveClientIp?: (req: HttpRequest) => string | null;
 }) {
   const { sendBffError, sendBffSuccess } = bindings.responder;
 function createHandler(deps: Deps) {
@@ -69,6 +72,7 @@ const {
   starterTermsPort,
   isFirstOrderEligible,
   mintPaymentContinuationCookie,
+  resolveClientIp,
 } = deps;
   resolveResumeWindowMinutes(resumeWindowMinutes);
   return async function handler(req: HttpRequest, res: HttpResponse): Promise<void> {
@@ -221,7 +225,7 @@ const {
           paymentMethodRef, paymentMethodAliasType, paymentMethodRecurringModel,
           invoicePreference: data.invoicePreference,
           quoteSnapshot: quoteGuard.quoteSnapshot,
-          providerPayer: providerPayerFromRequest(req, intent),
+          providerPayer: providerPayerFromRequest(req, intent, resolveClientIp ?? bindings.resolveClientIp),
           onPaymentStarted: linkCustomerAccount
             ? async ({ email }) => {
                 await runBestEffortAccountLink(linkCustomerAccount, email);

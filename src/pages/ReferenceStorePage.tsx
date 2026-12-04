@@ -49,6 +49,14 @@ export default function ReferenceStorePage() {
   const [discovery, setDiscovery] = useState<LoadState>("loading");
   const [listing, setListing] = useState<CatalogProductContract[]>([]);
   const [detail, setDetail] = useState<CatalogProductContract | null>(null);
+  const detailRequestIdRef = useRef(0);
+  const detailAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => {
+    detailRequestIdRef.current += 1;
+    detailAbortRef.current?.abort();
+    detailAbortRef.current = null;
+  }, []);
 
   useEffect(() => {
     let current = true;
@@ -65,10 +73,17 @@ export default function ReferenceStorePage() {
   }, []);
 
   async function openDetail(slug: string): Promise<void> {
+    const requestId = ++detailRequestIdRef.current;
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
     setDetail(null);
     try {
-      setDetail((await getCatalogProduct(slug)).product);
+      const response = await getCatalogProduct(slug, { signal: controller.signal });
+      if (controller.signal.aborted || requestId !== detailRequestIdRef.current) return;
+      setDetail(response.product);
     } catch {
+      if (controller.signal.aborted || requestId !== detailRequestIdRef.current) return;
       setDetail(null);
     }
   }

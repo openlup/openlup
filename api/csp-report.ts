@@ -52,7 +52,30 @@ function pruneDedupe(now: number): void {
 }
 
 async function readBody(req: VercelRequest): Promise<unknown> {
-  if (req.body !== undefined) return req.body;
+  if (req.body !== undefined) {
+    if (typeof req.body === "string") {
+      if (Buffer.byteLength(req.body, "utf8") > MAX_BODY_BYTES) {
+        throw new Error("body too large");
+      }
+      return req.body;
+    }
+    if (Buffer.isBuffer(req.body)) {
+      if (req.body.byteLength > MAX_BODY_BYTES) {
+        throw new Error("body too large");
+      }
+      return req.body;
+    }
+    let serialized: string | undefined;
+    try {
+      serialized = JSON.stringify(req.body);
+    } catch {
+      throw new Error("invalid body");
+    }
+    if (serialized !== undefined && Buffer.byteLength(serialized, "utf8") > MAX_BODY_BYTES) {
+      throw new Error("body too large");
+    }
+    return req.body;
+  }
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let bytes = 0;
