@@ -48,14 +48,18 @@ export const starterOptionalOwnedFiles: ReadonlySet<string> = new Set([
 export const starterSettingsHost = "owned/settings-host.ts";
 export const starterStoreConfig = "owned/store.config.ts";
 
-const carePauseSetting = /(^ {4}'renewal\.subscriptionCare\.(?:pausePresets|retention)': \{\n)(?:(?!^ {4}\},).)*^ {4}\},/gmsu;
+const carePauseSetting = /^ {4}'renewal\.subscriptionCare\.(pausePresets|retention)': \{\r?\n(?:(?!^ {4}\},).)*^ {4}\},/gmsu;
+const carePauseSchema = /^ {8}schema: [\s\S]*?^ {8}\),$/mu;
 
 export function managedPauseSettingsTarget(previous: string, candidate: string): string | undefined {
-  const prior = [...previous.matchAll(carePauseSetting)];
-  const next = new Map([...candidate.matchAll(carePauseSetting)].map(match => [match[1], match[0]]));
-  if (prior.length !== 2 || prior.some(match => match[0].includes("'2_months'"))
-    || prior.some(match => !next.get(match[1])?.includes("'2_months'"))) return undefined;
-  return previous.replace(carePauseSetting, (section, heading) => next.get(heading) ?? section);
+  const prior = new Map([...previous.matchAll(carePauseSetting)].map(match => [match[1], carePauseSchema.exec(match[0].replaceAll("\r\n", "\n"))?.[0]]));
+  const next = new Map([...candidate.matchAll(carePauseSetting)].map(match => [match[1], carePauseSchema.exec(match[0].replaceAll("\r\n", "\n"))?.[0]]));
+  const keys = ["pausePresets", "retention"];
+  if (keys.some(key => !prior.get(key) || prior.get(key)!.includes("'2_months'") || !next.get(key)?.includes("'2_months'"))) return undefined;
+  return previous.replace(carePauseSetting, (section: string, key: string) => {
+    const eol = section.includes("\r\n") ? "\r\n" : "\n";
+    return section.replace(prior.get(key)!.replaceAll("\n", eol), () => next.get(key)!.replaceAll("\n", eol));
+  });
 }
 
 const legacyStarterPhysical = /\{ netWeightG: (\d+), unitGtin: '([0-9]+)', issuer: '([^'\r\n]+)' \}/gu;

@@ -5,6 +5,7 @@ import { Pool, type PoolClient } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { PLATFORM_BASELINE_FILE, type PlatformMigrationManifest } from "../../scripts/platform-migration-manifest.js";
 import { qualifiedCatalogueStorageSelectSql, renderNativeStoreSettingsOwnerWindow, NATIVE_SUCCESSOR_TABLE_SQL, assertNativeStoreForward, checkConstraintSha256, expectedReplacedFunctionAttrs, matchesBoundedFormatPattern, parseBoundedFormatPattern, previewNoopAcceptanceSql, readReviewedForwardRegistry, renderNativeDeferredTrigger, renderQualifiedSecurityDefiner, nativeStoreFunctionDefinitions, nativeStoreAddedForeignKeys, nativeStoreCreatedTable, nativeStoreTriggerDefinition, sqlSha256, sqlStatements, type NativeDeferredTrigger, type NativeStoreSlot, type ReviewedForwardRegistry } from "../../scripts/reviewed-platform-forward.js";
+import { nativeRetentionPath, nativeRetentionPresetCheck } from "../../scripts/migrations/native-store-admission.js";
 import { nativeStoreRevokePublicMessages } from "../../scripts/reviewed-platform-forward.js";
 import { definitionPath, definitionSql, grantPath, grantSql, NATIVE_STORE_GUARD_CATALOGS } from "../helpers/issuedPlatformCatalog.js";
 import { readSelectedCatalogProjection } from "../../server/adapters/postgres/selectedCatalogProjection.js";
@@ -549,7 +550,8 @@ async function assertSlotCatalog(db: PoolClient, slot: CatalogSlot, before: Snap
   // New entries compare the installed definitions, independently of historical SQL text.
   const constraintKey = (row: { rel: string; name: string }) => `${row.rel}.${row.name}`;
   const nowConstraints = new Map(after.constraints.map(row => [constraintKey(row), row.def]));
-  const checks = slot.checkSupersets ?? [], guardedChecks = slot.checkToFunctionGuard ?? [], uniques = slot.uniqueSupersets ?? [];
+  const checks = [...slot.checkSupersets ?? [], ...(slot.path === nativeRetentionPath ? [nativeRetentionPresetCheck] : [])];
+  const guardedChecks = slot.checkToFunctionGuard ?? [], uniques = slot.uniqueSupersets ?? [];
   const sorted = (values: string[]) => JSON.stringify([...new Set(values)].sort());
   for (const entry of checks) {
     const old = before.constraints.find(old => old.rel === entry.table && old.name === entry.constraint);
@@ -740,13 +742,30 @@ async function assertSlotCatalog(db: PoolClient, slot: CatalogSlot, before: Snap
 
   for (const row of after.guards.triggers!) if (row.tgisinternal === false && !before.relationOids.includes(Number(row.tgrelid)) && !admittedTriggers.has(JSON.stringify(row))) fail("unlisted trigger on a new relation");
 
+  const replacedView = slot.path === nativeRetentionPath
+    ? before.relations.find(row => row.name === "public.subscription_retention_outcomes" && row.kind === "v")
+    : undefined;
+  const isReturnRule = (row: Record<string, unknown>) => replacedView !== undefined
+    && Number(row.ev_class) === replacedView.oid && row.rulename === "_RETURN" && row.ev_type === "1" && row.is_instead === true;
+  if (slot.path === nativeRetentionPath) {
+    if (!replacedView) fail("retention outcomes view must exist before replacement");
+    const viewColumns = (snap: Snapshot) => snap.columns.filter(row => row.rel === replacedView!.name);
+    if (JSON.stringify(viewColumns(before)) !== JSON.stringify(viewColumns(after))) fail("retention outcomes replacement changed its columns");
+    const original = before.guards.rules!.filter(isReturnRule), replacement = after.guards.rules!.filter(isReturnRule);
+    if (original.length !== 1 || replacement.length !== 1 || original[0]!.ev_action === replacement[0]!.ev_action) {
+      fail("retention outcomes replacement must only redefine its existing SELECT rule");
+    }
+  }
+
   // 6. Guard catalogs: every row that existed stays as it was, and nothing attaches behaviour (a trigger, a policy, a
   // rewrite rule, a view's own included) to an existing relation. A new row is a change unless the guard admits it.
   const existing = new Set(before.relationOids), knownConstraints = new Set(before.constraintOids);
   const newConstraints = new Set(after.constraintOids.filter(oid => !knownConstraints.has(oid)));
   for (const guard of GUARDS) {
     if (guard.id === "rules" && before.systemRules !== after.systemRules) fail("rules on existing relations changed");
-    const rows = (snap: Snapshot) => snap.guards[guard.id]!.filter(row => !guard.relation || existing.has(Number(row[guard.relation])));
+    const rows = (snap: Snapshot) => snap.guards[guard.id]!
+      .filter(row => !guard.relation || existing.has(Number(row[guard.relation])))
+      .map(row => guard.id === "rules" && isReturnRule(row) ? { ...row, ev_action: null } : row);
     const was = new Set(rows(before).map(row => JSON.stringify(row))), now = rows(after);
     const kept = new Set(now.map(row => JSON.stringify(row)));
     if ([...was].some(row => !kept.has(row)) || now.some(row => !was.has(JSON.stringify(row)) && !guard.added?.(row, newConstraints) && !(guard.id === "triggers" && admittedTriggers.has(JSON.stringify(row))))) fail(`${guard.id} ${guard.relation ? "on existing relations " : ""}changed`);
@@ -1429,6 +1448,8 @@ const REFUSALS: [string, string, RegExp, boolean, CatalogSlot][] = [
 const registry = readReviewedForwardRegistry(readFileSync("config/reviewed-platform-forwards.json"));
 const manifest: PlatformMigrationManifest = JSON.parse(readFileSync("config/platform-migration-manifest.json", "utf8"));
 const bound = (registry.nativeStoreForwards ?? []).map(pin => ({ pin, slot: registry.nativeStoreForwardClass!.slots.find(slot => slot.path === pin.path)! }))
+  // The separately approved retention pin may precede the feature's manifest unit.
+  .filter(({ pin }) => pin.path !== nativeRetentionPath || manifest.forward.some(unit => unit.file === pin.path))
   .sort((x, y) => x.pin.path.localeCompare(y.pin.path));
 export const previewAcceptanceForwardPath = bound.find(({ slot }) => slot.previewNoopAcceptance)?.pin.path;
 const reminderSignature = "public.dunning_lifecycle_pause_reminder_dispatch(integer,integer)";

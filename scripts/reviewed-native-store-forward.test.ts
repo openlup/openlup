@@ -78,6 +78,31 @@ function check(text = sql(), mutate?: (value: ReviewedForwardRegistry) => void) 
 }
 const encode = (value: ReviewedForwardRegistry) => Buffer.from(JSON.stringify(value));
 
+describe("retention outcomes view admission", () => {
+  const path = "db/platform/migrations/20261202180002_subscription_retention.sql";
+  const predecessor = sqlStatements(readFileSync("db/platform/migrations/20261106100000_subscription_lifecycle_closure.sql", "utf8"), false, false, true)
+    .find(statement => statement.startsWith("CREATE VIEW public.subscription_retention_outcomes"))!;
+  const replacement = predecessor.replace("CREATE VIEW", "CREATE OR REPLACE VIEW");
+  const check = "ALTER TABLE public.subscription_pause_windows DROP CONSTRAINT subscription_pause_windows_pause_preset_check;\n"
+    + "ALTER TABLE public.subscription_pause_windows ADD CONSTRAINT subscription_pause_windows_pause_preset_check CHECK (pause_preset IN ('2_weeks', '1_month', 'indefinite', '2_months'));\n";
+  function admit(sql: string, before = predecessor) {
+    const value = registry();
+    value.nativeStoreForwardClass!.slots = [{ row: "subscription-retention", path, createdFunctions: [], replacedFunctions: [], grantOnlyFunctions: [], dataStatements: [] }];
+    bind(value, 0, check + replacement);
+    return assertNativeStoreForward(value, path, Buffer.from(check + sql), [{ path: PLATFORM_BASELINE_FILE, bytes: Buffer.from(before) }]);
+  }
+  it("admits the exact forward with the pinned predecessor", () => {
+    expect(admit(replacement).slot.path).toBe(path);
+  });
+  it("refuses an older view with different bytes", () => {
+    expect(() => admit(replacement, predecessor.replace("e.occurred_at", "NULL AS occurred_at"))).toThrow(/predecessor hash drifted/u);
+  });
+  it("refuses an extra grant beside the exact view replacement", () => {
+    expect(() => admit(replacement + "\nGRANT SELECT ON public.subscription_retention_outcomes TO authenticated;"))
+      .toThrow(/path or file hash drifted/u);
+  });
+});
+
 describe("adapter money activation admission", () => {
   const manifest = readPlatformMigrationManifest(process.cwd()) as PlatformMigrationManifest;
   const index = production.nativeStoreForwardClass!.slots.findIndex(slot => slot.row === "tax-calculation-adapter-money-activation");
