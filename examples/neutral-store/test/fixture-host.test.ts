@@ -377,6 +377,20 @@ test('supplied static roots require a client entry and keep credential files pri
     '--database-url-file', linkedUrl]), /starter_database_url_options_conflict/u);
 });
 
+test('host exits with its listen error when the requested port is occupied', async t => {
+  const occupied = createServer().listen(0, '127.0.0.1');
+  t.after(() => new Promise<void>(resolve => occupied.close(() => resolve())));
+  await once(occupied, 'listening');
+  const address = occupied.address();
+  assert.ok(address && typeof address !== 'string');
+  const result = spawnSync(process.execPath, ['host/server.ts', '--port', String(address.port)],
+    { cwd: root, encoding: 'utf8', timeout: 10_000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stderr, `listen EADDRINUSE: address already in use 127.0.0.1:${address.port}\n`);
+  assert.equal(result.stdout, '');
+});
+
 test('fixture returns Quote V2 money for both modes with and without a session', requiresProof, async t => {
   const host = await start(t, fixtureArgs);
   const { cookie } = await host.open('/');
