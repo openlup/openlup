@@ -17,15 +17,20 @@ const survey = z.object({ reasonCode: z.string().min(1).max(120).optional(),
   comment: z.string().trim().min(1).max(500).nullable().optional(),
   acceptedSaveOfferId: z.string().trim().min(1).max(120).nullable().optional() }).strict();
 const offer = z.object({ offerId: z.string().trim().min(1).max(120),
-  kind: z.enum(["pause", "skip", "reschedule", "plan_length", "recipe_mix", "support_callback"]),
+  kind: z.enum(["pause", "skip", "reschedule", "plan_length", "recipe_mix", "support_callback",
+    "slide", "package_edit", "address", "support_contact", "retention_discount"]),
   accepted: z.boolean(), externalOfferRef: z.string().trim().min(1).max(180).nullable().optional() }).strict();
 
 /** Legacy strings stay strings; arbitrary legacy text never becomes structured evidence. */
-export function retentionFields(command: Extract<SubscriptionCommand, { action: "pause" | "cancel" }>) {
+export function retentionFields(command: Extract<SubscriptionCommand, { action: "pause" | "cancel" | "skip" | "slide" }>) {
   const output: Record<string, unknown> = {};
   for (const key of ["survey", "saveOffer"] as const) {
     const value = command[key];
-    if (value === undefined || value === null || typeof value === "string") { output[key] = value; continue; }
+    if (value === undefined) continue;
+    if ((command.action === "pause" || command.action === "cancel") && (value === null || typeof value === "string")) {
+      output[key] = value;
+      continue;
+    }
     const parsed = (key === "survey" ? survey : offer).safeParse(value);
     if (!parsed.success) return null;
     output[key] = parsed.data;

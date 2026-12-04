@@ -38,6 +38,84 @@ describe.each(lifecycleProfiles)("pause duration on %s", profile => {
     expect(Date.parse(expected)).toBeGreaterThanOrEqual(Date.parse(f.next));
     expect(await run(now)).toMatchObject({ resumed: 0, failed: 0 });
   }
+  function dateEdit(f: { actor: string; client: string; subscription: string }, payload: Record<string, unknown>, now: string, key = randomUUID()) {
+    return call(env.runtime, "subscription_command_apply", [f.actor, f.client, key, f.subscription,
+      "set_pause_resume_date", { actorKind: "customer", ...payload }, now]);
+  }
+  it("sets and extends the same window and replays its actor receipt after timed resume", async () => {
+    const request = "2030-01-31T00:00:00.125Z", next = "2030-02-20T00:00:00.125Z";
+    const f = await paused("2030-01-30T00:00:00.125Z", next);
+    const row = () => env.owner.query(`SELECT w.id,w.event_id,w.starts_at,w.ends_at,w.pause_preset,s.next_cycle_at,s.status
+      FROM public.subscription_pause_windows w JOIN public.subscriptions s ON s.id=w.subscription_id WHERE w.id=$1`, [f.window]).then(result => result.rows[0]);
+    await env.owner.query("UPDATE public.subscription_pause_windows SET pause_preset='indefinite',ends_at=NULL WHERE id=$1", [f.window]);
+    const before = await row(), body = { mode: "set", pausePreset: "2_months" }, key = randomUUID();
+    expect(await dateEdit(f, { mode: "extend" }, request)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_requires_dated" });
+    expect(await dateEdit(f, { ...body, actorKind: "operator" }, request)).toMatchObject({ status: "refused", reason: "subscription_command_pause_date_forbidden" });
+    expect(await dateEdit({ ...f, actor: randomUUID() }, body, request)).toMatchObject({ status: "refused", reason: "subscription_command_pause_date_forbidden" });
+    expect(await dateEdit(f, body, "2030-01-29T00:00:00.125Z")).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_window" });
+    expect(await dateEdit(f, { mode: "unknown" }, request)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_mode" });
+    expect(await dateEdit(f, { mode: "set", pausePreset: "indefinite" }, request)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_preset" });
+    const applied = await dateEdit(f, body, request, key);
+    expect(applied).toMatchObject({ status: "applied", eventId: expect.any(String) });
+    expect(await row()).toEqual({ ...before, pause_preset: "2_months", ends_at: new Date("2030-04-02T00:00:00.125Z") });
+    expect(await dateEdit(f, body, request)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_requires_indefinite" });
+    expect(await dateEdit(f, { mode: "extend", pausePreset: null }, request)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_preset" });
+    expect(await dateEdit(f, { mode: "extend" }, request)).toMatchObject({ status: "applied" });
+    expect((await row()).ends_at).toEqual(new Date("2030-04-16T00:00:00.125Z"));
+    const overdue = "2030-04-18T00:00:00.125Z", end = days(overdue, 14);
+    expect(await dateEdit(f, { mode: "extend" }, overdue)).toMatchObject({ status: "applied" });
+    expect((await row()).ends_at).toEqual(new Date(end));
+    await resumed(f, end, days(next, 92));
+    expect(await dateEdit(f, body, end, key)).toMatchObject({ status: "replayed", eventId: applied.eventId });
+    expect(await dateEdit(f, { mode: "extend" }, end, key)).toMatchObject({ status: "refused", reason: "subscription_command_idempotency_conflict" });
+    const sameOwner = randomUUID();
+    await env.owner.query("INSERT INTO public.subscriptions(id,client_id,status,cadence_days) VALUES($1,$2,'paused',14)", [sameOwner, f.client]);
+    expect(await dateEdit({ ...f, subscription: sameOwner }, body, end, key)).toMatchObject({ status: "refused", reason: "subscription_command_idempotency_conflict" });
+    expect(await dateEdit({ ...f, subscription: sameOwner }, body, end)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_window" });
+    expect(await dateEdit(f, { mode: "extend" }, end)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_status" });
+    expect((await env.owner.query(`SELECT event_id FROM public.subscription_retention_outcomes
+      WHERE subscription_id=$1 AND event_type='subscription.customer_self_service.set_pause_resume_date'`, [f.subscription])).rows).toHaveLength(3);
+  });
+  it("takes the subscription lock before the window and serializes edit, replay and auto-resume", async () => {
+    const f = await paused(), body = { mode: "extend" }, key = randomUUID();
+    const holder = await env.owner.connect();
+    let edit: ReturnType<typeof dateEdit> | undefined;
+    let replay: ReturnType<typeof dateEdit> | undefined;
+    try {
+      await holder.query("BEGIN");
+      const pid = (await holder.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      await holder.query("SELECT id FROM public.subscriptions WHERE id=$1 FOR UPDATE", [f.subscription]);
+      edit = dateEdit(f, body, f.end, key);
+      void edit.catch(() => undefined);
+      await expect.poll(async () => (await env.owner.query(`SELECT EXISTS (
+        SELECT 1 FROM pg_stat_activity WHERE $1::integer=ANY(pg_blocking_pids(pid))
+      ) AS blocked`, [pid])).rows[0].blocked, { timeout: 5000 }).toBe(true);
+      replay = dateEdit(f, body, f.end, key);
+      void replay.catch(() => undefined);
+      await holder.query("SELECT id FROM public.subscription_pause_windows WHERE id=$1 FOR UPDATE NOWAIT", [f.window]);
+      expect(await run(f.end)).toMatchObject({ scanned: 0, resumed: 0 });
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+    }
+    const receipts = await Promise.all([edit, replay]);
+    expect(receipts.map(result => result?.status).sort()).toEqual(["applied", "replayed"]);
+    expect(receipts[0]?.eventId).toBe(receipts[1]?.eventId);
+    expect(await run(f.end)).toMatchObject({ scanned: 0, resumed: 0 });
+    await resumed(f, days(f.end, 14), days(f.next, 21));
+  });
+  it("ignores superseded windows and later suspension transitions for both timed paths and date edits", async () => {
+    const f = await paused();
+    await env.owner.query(`INSERT INTO public.subscription_pause_windows(subscription_id,pause_preset,starts_at,resumed_at,idempotency_key)
+      VALUES($1,'indefinite',$2,$2,'later-window')`, [f.subscription, days(f.start, 1)]);
+    expect(await dateEdit(f, { mode: "extend" }, f.end)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_window" });
+    expect(await run(f.end)).toMatchObject({ scanned: 0 });
+    await env.owner.query("DELETE FROM public.subscription_pause_windows WHERE subscription_id=$1 AND idempotency_key='later-window'", [f.subscription]);
+    await env.owner.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload,occurred_at)
+      VALUES($1,'dunning_ladder_exhausted','later-suspension','{}',$2)`, [f.subscription, days(f.start, 2)]);
+    expect(await dateEdit(f, { mode: "extend" }, f.end)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_window" });
+    expect(await run(f.end)).toMatchObject({ scanned: 0 });
+  });
   it.each([-1, -30, 14])("matches the mid-pause reminder and punctual resume for stored day %i", async storedDay => {
     // The producer owns a wall clock: capture it once, then bind explicit UTC instants.
     const clock = (await env.owner.query("SELECT now() AS instant")).rows[0].instant.toISOString() as string;

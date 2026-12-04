@@ -99,14 +99,13 @@ export type ReferenceEquality = [
       Omit<CustomerAccountV2Response["subscriptions"][number]["lines"][number], "recipeName" | "flavourSlug">
     >
   >,
-  // Managed retention and its 61-day preset are outside the portable reference projection.
+  // Managed retention nudges and forecasts are outside the portable reference projection.
   Assert<
     Equal<
       Local.AccountSubscription,
       Shape<
-        Omit<CustomerAccountV2Response["subscriptions"][number], "petId" | "lines" | "retention" | "pauseResumePreview" | "pausePreset"> & {
+        Omit<CustomerAccountV2Response["subscriptions"][number], "petId" | "lines" | "retention" | "pauseResumePreview"> & {
           lines: Local.AccountSubscriptionLine[];
-          pausePreset: Exclude<CustomerAccountV2Response["subscriptions"][number]["pausePreset"], "2_months">;
         }
       >
     >

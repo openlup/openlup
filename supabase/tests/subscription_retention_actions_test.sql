@@ -148,6 +148,12 @@ SELECT is(pg_temp.action('retention-indefinite', 'pause', '{}', '2030-05-01Z', '
 SELECT is(pg_temp.action('retention-manual', 'resume', '{}', '2030-05-02Z', '1')->>'status',
   'applied', 'indefinite pause still resumes manually');
 
+SELECT throws_ok($$ SELECT pg_temp.action('retention-manual', 'set_pause_resume_date', '{}', '2030-05-03Z') $$,
+  'P0001', 'customer_self_service_conflict', 'identical legacy resume payload cannot replay as a date edit');
+SELECT throws_ok($$ SELECT pg_temp.action('retention-set-date', 'set_pause_resume_date',
+  '{"mode":"set","pausePreset":"1_month"}', '2030-05-03Z', '3') $$,
+  'P0001', 'customer_self_service_conflict', 'same date-edit key and body conflict on a different owned subscription');
+
 SELECT is(pg_temp.action('retention-attributed-skip', 'skip_next_cycle',
   '{"survey":{"reasonCode":"example_timing"}}', '2030-05-03Z')->>'status',
   'applied', 'customer skip can carry survey attribution');

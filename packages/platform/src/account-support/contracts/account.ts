@@ -117,7 +117,7 @@ export interface AccountSubscription {
   subscriptionId: string;
   shippingAddressId: string | null;
   status: "pending_activation" | "active" | "paused" | "cancelled" | "activation_failed" | "completed";
-  pausePreset: "2_weeks" | "1_month" | "indefinite" | null;
+  pausePreset: "2_weeks" | "1_month" | "2_months" | "indefinite" | null;
   pauseStartedAt: string | null;
   pauseEndsAt: string | null;
   cadenceDays: number;

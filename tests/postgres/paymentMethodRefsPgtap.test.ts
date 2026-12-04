@@ -573,7 +573,11 @@ async function sandboxCompatibilityOutcomes() {
       const f = await sandboxCompatibilityFixture(channel);
       await call(db, "dunning_lifecycle_renewal_reminder_enqueue", [500, 3 * 86400, 5 * 86400, 86400, 86400]);
       const reminder = (await db.query("SELECT 1 FROM public.subscription_reminder_ledger WHERE subscription_id=$1 AND reminder_kind='renewal_due_soon'", [f.subscription])).rowCount === 1;
-      const command = (action: string, payload: unknown = {}) => call(db, "subscription_command_apply", [f.actor, f.client, `${action}:${f.subscription}`, f.subscription, action, payload]);
+      // These simulate separate requests inside one rollback-only transaction.
+      // Give them distinct request times so the current-window check can order them.
+      let requestTime = (await db.query("SELECT now() AS at")).rows[0].at.getTime();
+      const command = (action: string, payload: unknown = {}) => call(db, "subscription_command_apply",
+        [f.actor, f.client, `${action}:${f.subscription}`, f.subscription, action, payload, new Date(requestTime++).toISOString()]);
       await command("cancel");
       const reactivated = await command("reactivate", { confirmedChargeTiming: true });
       await command("pause", { pausePreset: "2_weeks" });

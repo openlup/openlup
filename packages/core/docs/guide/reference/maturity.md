@@ -735,6 +735,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./subscriptions/contracts` | `StockWaitReadNotice` | experimental | no |
 | `./subscriptions/contracts` | `StockWaitReadProjection` | experimental | no |
 | `./subscriptions/contracts` | `StockWaitReadState` | experimental | no |
+| `./subscriptions/contracts` | `SubscriptionPauseResumeDate` | experimental | no |
 | `./subscriptions/contracts` | `SubscriptionSaveOfferPresentation` | experimental | no |
 
 68 symbols are not listed because their declarations are not in this package's API reports.
