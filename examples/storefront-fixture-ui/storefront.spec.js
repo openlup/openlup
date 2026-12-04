@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
+import { env } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { digestStorefrontFiles, parseStorefrontProofFile } from '@openlup/platform/lifecycle';
 import { storefrontAnchor } from '@openlup/platform/storefront';
@@ -12,7 +13,7 @@ const scenario = 'reload_pending_attempt';
 const address = `/api/fixtures/scenario/${scenario}`;
 const proofURL = new URL('./storefront-proof.json', import.meta.url);
 const dist = fileURLToPath(new URL('./dist/', import.meta.url));
-const origin = () => process.env.FIXTURE_ORIGIN;
+const origin = () => env.FIXTURE_ORIGIN;
 
 async function buildIdentity(proofText) {
   const files = await readdir(dist, { recursive: true, withFileTypes: true });

@@ -2,9 +2,10 @@ import { defineConfig } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { env } from 'node:process';
 
 const defaultStarter = fileURLToPath(new URL('../../../storefront-fixture-host/', import.meta.url));
-const starter = resolve(process.env.OPENLUP_FIXTURE_STARTER || defaultStarter);
+const starter = resolve(env.OPENLUP_FIXTURE_STARTER || defaultStarter);
 const dist = fileURLToPath(new URL('./dist/', import.meta.url));
 const { configurations: [configuration], widths: [width] } = JSON.parse(
   readFileSync(new URL('./storefront-proof.json', import.meta.url), 'utf8'),
