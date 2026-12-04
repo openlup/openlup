@@ -231,6 +231,7 @@ test('CSP header keeps strict sandbox defaults when payment rail is inactive and
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   );
   assert.equal(strict.includes('frame-src'), false);
+  assert.equal(buildContentSecurityPolicy({}), strict);
 
   const activeDirectives = {
     scriptSrc: ['https://js.gateway.example'],
@@ -534,6 +535,16 @@ test('buildContentSecurityPolicy and createApplication reject unsafe CSP tokens,
     imgSrc: ['https://*.gateway.example'],
   });
   assert.ok(ok.includes("frame-ancestors 'none'; base-uri 'none'; form-action 'self'"));
+});
+
+test('a supplied payment rail CSP requires a directives object', () => {
+  for (const bad of ['https://js.example.test', null, false, 0, '', []]) {
+    assert.throws(
+      () => createApplication({ ...pendingBindings(), paymentElement: { modulePath: '/assets/card.js', csp: bad as never } }),
+      /starter_csp_source_invalid\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u,
+      `expected rejection for ${JSON.stringify(bad)}`,
+    );
+  }
 });
 
 test('checkout.read TOCTOU recheck refuses concurrently revoked or expired tokens while admitting concurrent paid settlement', async () => {
