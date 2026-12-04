@@ -23,7 +23,6 @@ import type {
 
 export const REVISION = "2026-07-15";
 export const ORIGIN = "https://a.klaviyo.com";
-// settings-candidate: excluded (transport limit on the provider's HTTP retry delay)
 export const MAX_RETRY_AFTER_SECONDS = 86_400;
 
 export type QuarantineCause = { kind: "grants"; grants: Map<string, string> } | { kind: "non-grant" };
