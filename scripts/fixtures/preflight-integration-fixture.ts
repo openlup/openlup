@@ -47,7 +47,8 @@ export function createPreflightIntegrationFixture() {
       "scripts/local-toolchain.mjs",
       "scripts/settings-candidate-guard.ts",
       "scripts/agent-review-landing.mjs",
-      ...["core", "outbox", "platform"].map(pkg => `packages/${pkg}/scripts/api-contract.ts`),
+      "packages/core/scripts/api-contract.ts",
+      "packages/core/scripts/public-api-config.ts",
     ]) {
       cpSync(join(source, file), path(file), { recursive: true });
     }
@@ -156,7 +157,7 @@ export function verifyStaleApiReportRefusal(fixture: PreflightIntegrationFixture
 export function verifyStaleApiReportRepair(fixture: PreflightIntegrationFixture, cache: "warm-seeded" | "cold", warm: boolean) {
   stageStaleApiReport(fixture, warm);
   verifyStaleApiReportRefusal(fixture, cache, warm);
-  fixture.run(process.execPath, "packages/platform/scripts/api-contract.ts", "--update");
+  fixture.run(process.execPath, "packages/core/scripts/api-contract.ts", "--package", "packages/platform", "--update");
   fixture.commit("Regenerate the API report");
   fixture.fast(`API repaired (${cache})`, []);
 }
