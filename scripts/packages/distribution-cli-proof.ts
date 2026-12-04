@@ -284,6 +284,10 @@ export const starterCheckoutFiles = [
   "test/checkout-attempts.test.ts", "test/locales.test.ts", "browser/journey.spec.ts",
 ] as const;
 
+export const starterFixtureQuoteFiles = [
+  "host/fixture-quote.ts", "installation/quote-seed.ts", "shared/quote-config.ts",
+] as const;
+
 const starterCheckoutCopy = "owned/copy.ts";
 const checkoutQuotaJourney = "browser/journey.spec.ts";
 const checkoutQuotaWitness = "limits page explains checkout quotas across restarts";
@@ -805,6 +809,8 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   const checkoutChanges = starterCheckoutFiles.filter(path =>
     changed.some((file: { path: string }) => file.path === path));
   const checkoutHostReplacement = checkoutChanges.find(path => path.startsWith("host/") && Object.hasOwn(from.files, path));
+  const fixtureQuoteChanges = starterFixtureQuoteFiles.filter(path => changed.some((file: { path: string }) => file.path === path));
+  const fixtureQuoteReplacement = fixtureQuoteChanges.find(path => Object.hasOwn(from.files, path));
   const offerReplaced = changed.some((file: { path: string; action: string }) =>
     file.path === starterSubscriptionOffer && file.action === "replace");
   const { path: conflict, action } = editorReplacement ?? changed.findLast((file: { action: string }) => file.action === "create") ?? changed.at(-1);
@@ -834,6 +840,13 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
       "host/server.ts", "owned/upgrade-notes/host-startup.ts", "\n// Local host startup composition.\n");
     owned[local.path] = local.bytes;
     pair.evidence.customizations![local.path] = hash(local.bytes);
+  });
+  if (!pair.pristine && fixtureQuoteReplacement) phase("fixture-quote-reconciliation", () => {
+    const local = reconcileManagedCustomization(app, from.files[fixtureQuoteReplacement]!, applyRefused,
+      fixtureQuoteReplacement, "owned/upgrade-notes/fixture-quote.ts", "\n// Local quote customization.\n");
+    owned[local.path] = local.bytes;
+    pair.evidence.customizations![local.path] = hash(local.bytes);
+    assert.deepEqual(run("plan"), plan);
   });
   let migratedPort: string | undefined;
   if (localPortUpgrade && !pair.pristine) phase("local-port-reconciliation", () => {
@@ -954,6 +967,8 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     for (const path of displayReplacements)
       assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);
     for (const path of checkoutChanges)
+      assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);
+    for (const path of fixtureQuoteChanges)
       assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);
     for (const path of documentReplacements)
       assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);
@@ -1474,7 +1489,7 @@ export class StarterRuntimeProofError extends Error {
   constructor(records: readonly ProofDiagnostic[]) {
     super(records.map(({ step, exit, reason }) => `${step} exit=${exit ?? "none"} reason=${reason}`).join("\n"));
     this.records = records;
-    this.stack = undefined;
+    delete this.stack;
   }
 }
 
@@ -1622,7 +1637,7 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
       email: `buyer-${buyer}@example.test`, firstName: "Example", lastName: "Buyer", phone: "000000000",
       line1: "1 Example Lane", city: "Example City", postalCode: "00000", termsAccepted: true, termsRevision: config.legal.revision,
       cart: { schemaVersion: 1, configuration: config.id, mode: "one_time", cadenceDays: null,
-        lines: [{ sku: config.offer.products[0].sku, quantity: config.offer.minUnits }] },
+        lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] },
     }), { labels });
     const quote = await checkoutAction([step, "quote"], "offer.validate", order);
     const accepted = site("quote_validation", "quote_validation", () => {
