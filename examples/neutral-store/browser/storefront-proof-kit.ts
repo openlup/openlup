@@ -579,9 +579,15 @@ export async function writeStorefrontVerdict(root: string, verdict: StorefrontVe
   return path;
 }
 
-/** The runner's quiet window and wait per step, in ms; the spec passes neither, so these defaults apply. */
+/** The runner's default quiet window and wait per step, in ms, used for a conservative test limit in both tiers. */
 const runnerQuietMs = 3_000;
 const runnerTimeoutMs = 10_000;
+
+// Let each step settle before the 250 ms embedded-payment poll can repeat while the script still owes an outcome.
+// The positive state waits cover both that poll and the 4 s status reread after a late capture.
+export function storefrontRunnerOptions(tier: ProofTier): { readonly quietMs?: number } {
+  return tier === 'fixture_preview' ? { quietMs: 200 } : {};
+}
 
 /**
  * The time limit of one storefront proof test: every step, and one more, may take a full wait and quiet window, once
