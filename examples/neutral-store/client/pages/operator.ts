@@ -1,4 +1,4 @@
-import { act } from '../api.ts';
+import { actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier } from '../api.ts';
 import type { PageContext } from '../context.ts';
 import type { Operation } from '../../shared/api.ts';
 import type { CopyKey } from '../../owned/copy.ts';
@@ -100,7 +100,7 @@ function operatorShipmentPortal(context: PageContext): HTMLElement {
       if (current !== generation) return;
       outcome.replaceChildren(renderValue(result));
       void (async () => {
-        const fresh = await act('operator.shipment', target, crypto.randomUUID());
+        const fresh = await actWithNewKey('operator.shipment', target);
         if (current === generation) { if (fresh.ok) await show(fresh.value); else { ++generation; controls.replaceChildren(refusal(context, fresh.code)); } }
       })();
     };
@@ -196,13 +196,15 @@ function bundleActions(context: PageContext): HTMLElement {
 }
 
 function catalogDraftActions(context: PageContext): HTMLElement {
-  const productId = crypto.randomUUID();
+  const productId = createBrowserIdentifier();
+  const draftId = createBrowserIdentifier();
+  if (productId === undefined || draftId === undefined) return refusal(context, browserIdentifierUnavailable);
   const draftEditor = actionForm(context, { operation: 'operator.catalogDrafts', title: 'catalogDraftCommand', submit: 'save',
       fields: [
         { name: 'action', label: 'catalogDraftAction', type: 'select', options:
           ([['create', 'catalogDraftCreate'], ['revise', 'catalogDraftRevise'], ['abandon', 'catalogDraftAbandon']] as const)
             .map(([value, label]) => ({ value, text: context.t(label) })) },
-        { name: 'draftId', label: 'catalogDraftId', value: crypto.randomUUID() },
+        { name: 'draftId', label: 'catalogDraftId', value: draftId },
         { name: 'expectedRevision', label: 'catalogDraftRevision', type: 'number', min: 0, value: '0' },
         { name: 'payload', label: 'catalogDraftPayload', type: 'textarea', maxLength: 20000,
           value: JSON.stringify({ schemaVersion: 1, product: { id: productId,
@@ -298,7 +300,7 @@ function operatorOrderPortal(context: PageContext): HTMLElement {
       if (current !== generation) return;
       outcome.replaceChildren(renderValue(result));
       void (async () => {
-        const fresh = await act('operator.order', { orderRef: orderId }, crypto.randomUUID());
+        const fresh = await actWithNewKey('operator.order', { orderRef: orderId });
         if (current === generation && fresh.ok) await show(fresh.value);
       })();
     };
@@ -329,7 +331,7 @@ function operatorOrderPortal(context: PageContext): HTMLElement {
           { name: 'confirmed', label: confirmation, type: 'checkbox' }],
         input: () => ({ orderRef: orderId }), onSuccess: mutationCompleted }));
     }
-    const shipment = await act('operator.shipment', { orderRef: orderId }, crypto.randomUUID());
+    const shipment = await actWithNewKey('operator.shipment', { orderRef: orderId });
     if (current !== generation) return;
     if (!shipment.ok || !isRecord(shipment.value) || !isRecord(shipment.value.order)) return;
     const parcel = shipment.value.order;

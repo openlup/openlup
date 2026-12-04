@@ -1,13 +1,17 @@
 import type { PackageEditMoney } from '@openlup/platform/subscriptions/contracts';
 import type { PageContext } from '../context.ts';
-import { act } from '../api.ts';
+import { act, browserIdentifierUnavailable, createBrowserIdentifier } from '../api.ts';
 import { el, button } from '../dom.ts';
 import { isRecord } from '../../shared/offer.ts';
 import type { EditorSubscription } from '../../shared/subscription-edit.ts';
 import { editorText, type EditorCopyKey } from '../../owned/editor-copy.ts';
 
-export const key = (scope: string) => `${scope}-${crypto.randomUUID()}`;
 export class EditorFailure extends Error {}
+export function key(scope: string): string {
+  const id = createBrowserIdentifier();
+  if (id === undefined) throw new EditorFailure(browserIdentifierUnavailable);
+  return `${scope}-${id}`;
+}
 export async function editorAction(operation: Parameters<typeof act>[0],input: Record<string,unknown>,identity = key('editor')): Promise<unknown> {
   const result = await act(operation,input,identity);
   if (!result.ok) throw new EditorFailure(result.code);

@@ -212,7 +212,7 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
       email: `buyer-${buyer}@example.test`, firstName: "Example", lastName: "Buyer", phone: "000000000",
       line1: "1 Example Lane", city: "Example City", postalCode: "00000", termsAccepted: true, termsRevision: config.legal.revision,
       cart: { schemaVersion: 1, configuration: config.id, mode: "one_time", cadenceDays: null,
-        lines: [{ sku: config.offer.products[0].sku, quantity: config.offer.minUnits }] },
+        lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] },
     }), { labels });
     const quote = await checkoutAction([step, "quote"], "offer.validate", order);
     const accepted = site("quote_validation", "quote_validation", () => {
