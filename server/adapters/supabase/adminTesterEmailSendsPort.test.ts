@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  attachTesterEmailEvents,
   createSupabaseAdminTesterEmailSendsPort,
   type AdminTesterEmailSendsSupabaseClient,
 } from "./adminTesterEmailSendsPort.js";
@@ -101,6 +102,72 @@ describe("createSupabaseAdminTesterEmailSendsPort", () => {
     ).resolves.toEqual({
       sends: [{ id: "send-1", template_slug: "welcome", status: "sent", sent_at: null, events: [] }],
     });
+  });
+
+  it("chunks email_events .in() queries by 100 in parallel and degrades on chunk error", async () => {
+    const sends = Array.from({ length: 250 }, (_, i) => ({
+      id: `send-${i}`,
+      template_slug: "welcome",
+      status: "sent",
+      sent_at: "2026-05-01",
+    }));
+    const { client, calls } = createClient({
+      email_sends: [{ data: sends, error: null }],
+      email_events: [
+        { data: [{ send_id: "send-0", event_type: "open", link_url: null, timestamp: "2026-05-01T01:00:00Z" }], error: null },
+        { data: [{ send_id: "send-100", event_type: "click", link_url: "https://example.test", timestamp: "2026-05-01T02:00:00Z" }], error: null },
+        { data: [{ send_id: "send-249", event_type: "delivered", link_url: null, timestamp: "2026-05-01T03:00:00Z" }], error: null },
+      ],
+    });
+
+    const result = await createSupabaseAdminTesterEmailSendsPort(client).getTesterEmailSends({ testerId: "tester-many" });
+    expect(result.sends).toHaveLength(250);
+    expect(result.sends[0]?.events).toHaveLength(1);
+    expect(result.sends[100]?.events).toHaveLength(1);
+    expect(result.sends[249]?.events).toHaveLength(1);
+    expect(result.sends[1]?.events).toEqual([]);
+
+    const eventInCalls = calls
+      .filter((c) => c.table === "email_events")
+      .map((c) => c.operations.find((op) => op[0] === "in")?.[2] as string[]);
+    expect(eventInCalls.map((chunk) => chunk.length)).toEqual([100, 100, 50]);
+
+    const partialFail = createClient({
+      email_sends: [{ data: sends.slice(0, 120), error: null }],
+      email_events: [
+        { data: [{ send_id: "send-0", event_type: "open", link_url: null, timestamp: "2026-05-01T01:00:00Z" }], error: null },
+        { data: null, error: { message: "chunk 2 failed" } },
+      ],
+    });
+    const degraded = await createSupabaseAdminTesterEmailSendsPort(partialFail.client).getTesterEmailSends({ testerId: "tester-many" });
+    expect(degraded.sends.every((send) => send.events.length === 0)).toBe(true);
+  });
+
+  it("ignores events with null/empty send_id and preserves per-send event order in attachTesterEmailEvents", () => {
+    const sends = [
+      { id: "send-a", template_slug: "a", status: "sent", sent_at: "2026-05-01" },
+      { id: "send-b", template_slug: "b", status: "sent", sent_at: "2026-05-02" },
+    ];
+    const events = [
+      { send_id: null as unknown as string, event_type: "orphan-null", link_url: null, timestamp: "2026-05-01T00:00:00Z" },
+      { send_id: "", event_type: "orphan-empty", link_url: null, timestamp: "2026-05-01T00:00:01Z" },
+      { send_id: "send-a", event_type: "open", link_url: null, timestamp: "2026-05-01T00:01:00Z" },
+      { send_id: "send-a", event_type: "click", link_url: "https://example.test", timestamp: "2026-05-01T00:02:00Z" },
+    ];
+
+    expect(attachTesterEmailEvents(sends, events)).toEqual([
+      {
+        ...sends[0],
+        events: [
+          { send_id: "send-a", event_type: "open", link_url: null, timestamp: "2026-05-01T00:01:00Z" },
+          { send_id: "send-a", event_type: "click", link_url: "https://example.test", timestamp: "2026-05-01T00:02:00Z" },
+        ],
+      },
+      {
+        ...sends[1],
+        events: [],
+      },
+    ]);
   });
 });
 
