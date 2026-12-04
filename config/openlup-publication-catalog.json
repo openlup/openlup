@@ -258,6 +258,10 @@
       "class": "public-output"
     },
     {
+      "path": "api/_cron/managedSweepCron.ts",
+      "class": "public-output"
+    },
+    {
       "path": "api/_cron/omnipackDispatchJob.test.ts",
       "class": "public-output"
     },
@@ -17962,6 +17966,10 @@
       "class": "public-output"
     },
     {
+      "path": "server/bff/admin/accounting/_compose.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/bff/admin/accounting/invoices/issue-request.test.ts",
       "class": "public-output"
     },
@@ -18262,6 +18270,10 @@
       "class": "public-output"
     },
     {
+      "path": "server/bff/admin/communications/_compose.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/bff/admin/communications/delivery-operations.test.ts",
       "class": "public-output"
     },
@@ -18538,6 +18550,10 @@
       "class": "public-output"
     },
     {
+      "path": "server/bff/admin/inventory/_compose.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/bff/admin/inventory/atp-check.test.ts",
       "class": "public-output"
     },
@@ -18655,6 +18671,10 @@
     },
     {
       "path": "server/bff/admin/partners/shared.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "server/bff/admin/platform/_compose.ts",
       "class": "public-output"
     },
     {
