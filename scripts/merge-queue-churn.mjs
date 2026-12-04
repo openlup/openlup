@@ -13,7 +13,7 @@ const workflowId = 361484090;
 const execute = promisify(execFile);
 const observedGaps = new WeakMap();
 const queueStates = new Set(['QUEUED', 'AWAITING_CHECKS', 'MERGEABLE', 'LOCKED', 'UNMERGEABLE']);
-const workflowJobs = new Set(['dco', 'reuse-gate', 'scope-gate', 'typecheck', 'install-pack', 'install-packages', 'install-proof', 'test-prep',
+const workflowJobs = new Set(['dco', 'reuse-gate', 'scope-gate', 'typecheck', 'install-pack', 'install-packages', 'install-fixture', 'install-proof', 'test-prep',
   'test', 'self-check', 'gitleaks', 'pgtap', 'native-review']);
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/u.test(value) ? value : null;
 const outcomeByReason = new Map([
@@ -24,7 +24,7 @@ const outcomeByReason = new Map([
 ]);
 const aggregateGuards = new Map([
   ['test', ['Require all full-root shards and pgTAP to succeed', 'Require all eight full-root shards and pgTAP to succeed']],
-  ['install-proof', ['Require package proof and every browser shard to succeed']],
+  ['install-proof', ['Require package proof, fixture proof and every browser shard to succeed', 'Require package proof and every browser shard to succeed']],
   ['native-review', ['Require six actual mechanical successes']],
 ]);
 const numericId = value => Number.isSafeInteger(value) && value > 0;

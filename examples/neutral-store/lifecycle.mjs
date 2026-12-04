@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { copyFile, mkdir, readFile, writeFile, access, lstat, mkdtemp, readdir, rename, rm, rmdir, stat, unlink } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -443,6 +443,17 @@ if (command === 'refusals') {
   process.exit(process.exitCode ?? 0);
 } else if (command === 'browser') {
   await databaseBrowserRecipe(args);
+} else if (command === 'preview') {
+  if (args.length === 2 && args.includes('--states') && json) {
+    const { fixtureStateList } = await import('./host/fixture-mode.ts');
+    process.stdout.write(JSON.stringify(fixtureStateList()) + '\n');
+  } else {
+    writeProofRefusal(fixtureProofRefusal('starter_argument_unknown', 'Expected --states and --json.',
+      'The preview command lists the fixture state catalogue as JSON.', 'Run `./lifecycle preview --states --json`.'));
+    process.exitCode = 2;
+  }
+} else if (command === 'proof' && args[0] === 'fixture') {
+  await storefrontProofFixture(args.slice(1));
 } else if (command === 'proof' && args[0] === 'postgres') {
   await storefrontProofPostgres(args.slice(1));
 } else if (command === 'mark-disposable') {
@@ -532,7 +543,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | ${proofUsage} | ${markDisposableUsage} | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify | upgrade <args> | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify | upgrade <args> | ownership | origin\n`);
   process.exitCode = 2;
 }
 
@@ -998,6 +1009,71 @@ async function starterOrigin() {
 function writeProofRefusal(error) {
   if (typeof error?.observed !== 'string') throw error;
   process.stderr.write(`${error.code}\nPath: ${error.path}\nObserved: ${error.observed}\nCause: ${error.causeText}\nFix: ${error.fix}\nRecheck: ${error.recheck}\n`);
+}
+
+function fixtureProofRefusal(code, observed, causeText, fix, recheck = fix) {
+  return { code, path: 'argv', observed, causeText, fix, recheck };
+}
+
+async function storefrontProofFixture(argv) {
+  const command = 'Run `npm run proof:fixture`.';
+  const tier = 'fixture_preview';
+  const runPhase = (name, executable, args, environment = env) => {
+    const start = performance.now();
+    const result = spawnSync(executable, args, { cwd: root, env: environment, stdio: 'inherit' });
+    process.stdout.write(`storefront proof phase ${name}: ${Math.round(performance.now() - start)} ms\n`);
+    return result.status ?? 1;
+  };
+  let kit, scenarios, proof, widths;
+  const [, scenario, , width] = argv;
+  try {
+    if (!['darwin', 'linux'].includes(process.platform))
+      throw fixtureProofRefusal('starter_fixture_proof_platform_unsupported', `The fixture proof received platform ${process.platform}.`,
+        'The starter fixture proof supports macOS and Linux.', 'Use a macOS or Linux store checkout.', command);
+    if (argv.length && (![2, 4].includes(argv.length) || argv[0] !== '--scenario' || !scenario || scenario.startsWith('--')
+      || (argv.length === 4 && (argv[2] !== '--width' || !/^[1-9][0-9]*$/u.test(width)))))
+      throw fixtureProofRefusal('starter_argument_unknown', 'The fixture proof received invalid options.',
+        'The inner loop selects one catalogue scenario and one proof width.', 'Use `npm run proof:fixture -- --scenario <id> --width <pixels>`.', command);
+    kit = await import('./browser/storefront-proof-kit.ts');
+    ({ storefrontScenarios: scenarios } = await import('@openlup/platform/storefront/testing'));
+    if (scenario) {
+      scenarios = scenarios.filter(value => value.id === scenario);
+      if (!scenarios.length) throw fixtureProofRefusal('starter_storefront_scenario_unknown', 'The scenario id is absent from the installed catalogue.',
+        'The fixture proof uses the installed storefront scenario catalogue.', 'Choose a scenario available in the installed storefront testing entry.', command);
+    }
+    proof = await kit.readStorefrontProof(root, tier);
+    widths = kit.fixtureWidths(proof.proofFile.widths);
+    if (width !== undefined) {
+      if (!widths.includes(Number(width))) throw fixtureProofRefusal('starter_fixture_proof_width_unknown', 'The width is absent from the fixture proof.',
+        'The fixture proof uses 320 pixels and the widths declared in the owned proof file.', `Choose one of ${widths.join(', ')} pixels.`, command);
+      widths = [Number(width)];
+    }
+  } catch (error) {
+    writeProofRefusal(error);
+    process.exitCode = 2;
+    return;
+  }
+  for (const phase of ['typecheck', 'build', 'build:fixture']) {
+    process.exitCode = runPhase(phase, 'npm', ['run', phase]);
+    if (process.exitCode !== 0) return;
+  }
+  const tag = randomUUID();
+  const select = scenario ? ['--grep', `storefront proof ${scenario} at ${width ?? '[0-9]+'}$`, '--workers', '1', 'browser/storefront-runner.spec.ts'] : [];
+  const reporters = env.PLAYWRIGHT_JSON_OUTPUT_FILE ? ['--reporter', 'dot,json'] : [];
+  const playwrightExit = runPhase('browser', process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--project', tier,
+    '--output', `.context/storefront-verdicts/browser-${tag}`, ...reporters, ...select],
+  { ...env, OPENLUP_STOREFRONT_FIXTURE_ONLY: '1', OPENLUP_STOREFRONT_PROOF_RUN: tag });
+  const started = performance.now();
+  try {
+    const identity = await kit.storefrontBuildIdentity(root, proof, undefined, tier);
+    const report = await kit.storefrontProofReport(root, tag, { proof, identity, scenarios, playwrightExit, widths, tier });
+    process.stdout.write(`storefront proof phase verdict: ${Math.round(performance.now() - started)} ms\n${report.text}\n`);
+    process.exitCode = report.exitCode;
+  } catch (error) {
+    process.stdout.write(`storefront proof: Playwright exited with status ${playwrightExit}.\n`);
+    writeProofRefusal(error);
+    process.exitCode = 2;
+  }
 }
 
 function proofOptions(argv, usage, flags) {

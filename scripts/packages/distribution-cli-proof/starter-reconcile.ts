@@ -322,6 +322,19 @@ export function proveStarterFixtureRefusals(app: string) {
   }
 }
 
+export function proveStarterFixtureCommands(app: string) {
+  const options = { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8" as const, timeout: 10_000 };
+  const states = spawnSync(process.execPath, [starterLifecycle, "preview", "--states", "--json"], options);
+  assert.ifError(states.error);
+  assert.equal(states.status, 0, states.stderr);
+  const catalogue = JSON.parse(states.stdout);
+  assert(catalogue.length > 0 && catalogue.every(({ id, address }: { id: string; address: string }) => address === `/api/fixtures/state/${id}`));
+  const refused = spawnSync(process.execPath, [starterLifecycle, "proof", "fixture", "--width", "320"], options);
+  assert.ifError(refused.error);
+  assert.equal(refused.status, 2, refused.stderr);
+  assert.match(refused.stderr, /starter_argument_unknown\nPath: argv\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u);
+}
+
 export function proveStarterPortRefusals(app: string) {
   const options = { cwd: app, env: { ...isolatedConsumerEnv(), PATH: "", OPENLUP_STARTER_PORT: "6000" }, encoding: "utf8" as const };
   const host = spawnSync(process.execPath, ["host/server.ts", "--port", "1023"], options);

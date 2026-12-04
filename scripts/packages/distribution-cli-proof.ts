@@ -21,6 +21,7 @@ export {
   migrateStarterOwned,
   migrateStarterPhysical,
   proveStarterDisposableProofOptions,
+  proveStarterFixtureCommands,
   proveStarterFixtureRefusals,
   proveStarterPortRefusals,
   reconcileDisplayCustomization,

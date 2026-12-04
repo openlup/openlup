@@ -17,7 +17,7 @@ import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } f
 import { migrateStarterOwned } from "./distribution-cli-proof/starter-reconcile.ts";
 import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimeProof, ProofFailures, site, previousPublishedSet,
   includeSettingsHost, managedPauseSettingsTarget, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
-  proveStarterPortRefusals, proveStarterFixtureRefusals, proveStarterDisposableProofOptions,
+  proveStarterPortRefusals, proveStarterFixtureCommands, proveStarterFixtureRefusals, proveStarterDisposableProofOptions,
   reconcileReminderInstallationTest, proveStarterCatalogueWrappers, retiresStarterCatalogue, proveStarterCatalogue130,
   reminderInstallationTest, starterLifecycle, starterOptionalOwnedFiles, starterUpgradeSnapshot,
   starterDisplayFiles, reconcileDisplayCustomization, reconcileStarterAgentGuide,
@@ -1557,6 +1557,7 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
   symlinkSync(resolve("node_modules"), join(app, "node_modules"), "dir");
   proveStarterPortRefusals(app);
   proveStarterFixtureRefusals(app);
+  proveStarterFixtureCommands(app);
   proveStarterDisposableProofOptions(app);
   if (localLifecycle) {
     const launch = spawnSync(process.execPath, [localLifecycle.path, "ownership"], { cwd: app, encoding: "utf8" });

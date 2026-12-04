@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { createFixtureBindings } from '@openlup/platform/storefront/testing';
 import type { ActionBinding, ApplicationBindings } from './bindings.ts';
 import { pendingBindings } from './bindings.ts';
-import type { ActionResult } from '../shared/api.ts';
+import type { ActionInput, ActionResult } from '../shared/api.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { isRecord } from '../shared/offer.ts';
 import { fixtureQuote } from './fixture-quote.ts';
@@ -46,11 +46,17 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     };
   }
 
-  async function read(input: Record<string, unknown>) {
+  async function readOrder(orderRef: string) {
+    const order = orders.get(orderRef);
+    if (!order) return null;
+    const result = await script.status(order);
+    return result.ok ? result.value : null;
+  }
+
+  async function read(input: ActionInput) {
     const orderRef = typeof input.token === 'string' ? byToken.get(input.token) : undefined;
     if (orderRef === undefined || (input.orderRef !== undefined && orderRef !== input.orderRef)) return null;
-    const result = await script.status(orders.get(orderRef)!);
-    return result.ok ? result.value : null;
+    return readOrder(orderRef);
   }
 
   // The price-change script changes one shipping unit so the buyer can review the new total.
@@ -98,8 +104,10 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     return snapshot.state === 'recovery_link_expired' ? expired() : success(present(snapshot, false, true));
   };
   actions['checkout.recovery'] = async input => {
-    const snapshot = await read(input);
-    return snapshot?.state === 'recovery_link_expired' ? expired() : unavailable();
+    const snapshot = input.action === 'inspect' ? await read(input) : null;
+    if (!snapshot) return unavailable();
+    // Let the status reader continue to the order and attempt reads. A refusal stops its polling loop.
+    return snapshot.state === 'recovery_link_expired' ? expired() : success({ recoverable: false });
   };
   actions['checkout.payment'] = async input => {
     const snapshot = input.action === 'inspect' ? await read(input) : null;
@@ -114,8 +122,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       ...(action ? { action } : {}) });
   };
 
-  const pay: ActionBinding = async (input, { commandKey }) => {
-    const snapshot = await read(input);
+  async function pay(snapshot: Snapshot | null, input: ActionInput, commandKey: string, inlineRetry = false): Promise<ActionResult> {
     if (!snapshot) return unavailable();
     const key = JSON.stringify([snapshot.orderId, commandKey]);
     const fingerprint = JSON.stringify([input.expectedAttemptRef, input.executionRail, input.methodKey, input.retryRequestId]);
@@ -123,17 +130,26 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     if (prior !== undefined && prior !== fingerprint) return refused('starter_checkout_changed');
     if (prior === undefined) {
       if (present(snapshot).status !== 'pending_payment') return refused('starter_checkout_not_payable');
-      if (input.expectedAttemptRef !== undefined && (!snapshot.attemptId || digest(snapshot.attemptId) !== input.expectedAttemptRef)) {
+      if (input.expectedAttemptRef !== undefined && (!snapshot.attemptId || digest(snapshot.attemptId) !== input.expectedAttemptRef
+        || (inlineRetry && snapshot.attemptStatus !== 'failed'))) {
         return refused('starter_checkout_changed');
       }
       paymentCommands.set(key, fingerprint);
     }
     const result = await script.pay({ subject: snapshot.subject, orderId: snapshot.orderId, commandKey,
       ...(cardRetry ? { actionKind: 'embedded' } : {}) });
-    return result.ok ? success({ ...present(result.value), ...(cardRetry ? {} : { action: result.value.action }) }, result.replayed) : refused(result.code);
+    if (!result.ok) return refused(result.code);
+    const { value, replayed } = result;
+    const attempt = inlineRetry && value.attemptId ? { attemptRef: digest(value.attemptId), state: attemptState(value) } : {};
+    return success({ ...present(value), ...(cardRetry ? {} : { action: value.action }), ...attempt }, replayed);
+  }
+  actions['checkout.tokenPay'] = async (input, { commandKey }) => pay(await read(input), input, commandKey);
+  actions['checkout.inlineRetry'] = async (input, { commandKey }) => {
+    if (typeof input.orderRef !== 'string' || typeof input.expectedAttemptRef !== 'string'
+      || typeof input.retryRequestId !== 'string' || !input.retryRequestId.trim()) return refused('starter_input_invalid');
+    // The active fixture session owns the order referenced by the inline form.
+    return pay(await readOrder(input.orderRef), input, commandKey, true);
   };
-  actions['checkout.tokenPay'] = pay;
-  actions['checkout.inlineRetry'] = pay;
 
   const simulate: ActionBinding = async (input, { commandKey }) => {
     const snapshot = await read(input);

@@ -11,11 +11,18 @@ import { fixtureQuote } from './fixture-quote.ts';
 import { pendingBindings } from './bindings.ts';
 
 const prefix = '/api/fixtures/';
+export const fixtureObserverAddress = `${prefix}observer`;
+export const fixtureScenarioAddress = (id: string) => `${prefix}scenario/${id}`;
 const sessionCookie = 'openlup_fixture';
 const sessionLimit = 256;
 const proofPath = 'owned/storefront-proof.json';
 const proofRecheck = 'Correct the proof file and restart the fixture host.';
 const openRecheck = 'Open the corrected fixture address.';
+export function fixtureStateList() {
+  return storefrontFixtureStates.map(({ id, surface, anchor, reach, scenarios, obligations, supersededBy }) => ({
+    id, address: `${prefix}state/${id}`, surface, anchor, reach, scenarios, obligations, ...(supersededBy ? { supersededBy } : {}),
+  }));
+}
 const member = (kind: 'state' | 'scenario', id: string) =>
   fixtureRefusal(kind === 'state' ? 'starter_fixture_state_unknown' : 'starter_fixture_scenario_unknown',
   `No fixture ${kind} has id ${JSON.stringify(id.slice(0, 100))}.`, 'The fixture host accepts published fixture names.',
@@ -131,7 +138,7 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
         return true;
       }
       const path = url.pathname.slice(prefix.length);
-      if (path === 'observer') {
+      if (url.pathname === fixtureObserverAddress) {
         const session = readSession(request, url.origin);
         const subjects = url.searchParams.getAll('subject');
         if (!session) reply(response, 404, expiredSession());
