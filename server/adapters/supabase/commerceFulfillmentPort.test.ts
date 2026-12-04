@@ -35,6 +35,63 @@ describe("supabase commerce fulfillment port", () => {
     expect(selected.inventory_locations).toBe("id, code");
   });
 
+  it("strips private shipping snapshot fields and blocks fulfillment on active holds without inventing payment state", async () => {
+    const rows = baseRows();
+    rows.commerce_order_holds = [{ order_id: ORDER_ID, status: "active" }];
+    rows.commerce_payment_intents = [{
+      id: "a2222222-2222-4222-8222-222222222221",
+      order_id: ORDER_ID,
+      status: "paid",
+      provider_payment_id: "pay_1",
+    }];
+    const port = createSupabaseCommerceFulfillmentPort(fakeClient({ rows }));
+
+    const detail = await port.getCommerceFulfillmentOrderDetail({ orderId: ORDER_ID });
+
+    const snapshot = rows.commerce_fulfillment_orders[0].shipping_address_snapshot as Record<string, unknown>;
+    expect(detail?.order.omsEligibility).toEqual({ allowed: false, reason: "active_hold" });
+    expect(detail?.order.payment.paymentStatus).toBe("succeeded");
+    expect(detail?.order.shippingAddress).toEqual({
+      addressId: snapshot.addressId,
+      clientId: snapshot.clientId,
+      label: snapshot.label,
+      line1: snapshot.line1,
+      line2: snapshot.line2,
+      city: snapshot.city,
+      postalCode: snapshot.postalCode,
+      country: snapshot.country,
+    });
+    expect(detail?.order.shippingAddress).not.toHaveProperty("contactPhone");
+    expect(detail?.order.shippingAddress).not.toHaveProperty("deliveryNotes");
+  });
+
+  it("builds paginated list responses and maps legacy pending payment status", async () => {
+    const rows = baseRows();
+    rows.commerce_payment_intents = [{
+      id: "a2222222-2222-4222-8222-222222222221",
+      order_id: ORDER_ID,
+      status: "pending",
+      provider_payment_id: "pay_1",
+    }];
+    rows.shipment_external_refs = [{
+      order_id: ORDER_ID,
+      provider_tracking_id: "NOOP-TRACK-1",
+      active: true,
+      created_at: "2026-06-05T10:02:00+00:00",
+    }];
+    const port = createSupabaseCommerceFulfillmentPort(fakeClient({ rows }));
+
+    const list = await port.listCommerceFulfillmentOrders({ page: 1, pageSize: 25 });
+
+    expect(list.orders).toHaveLength(1);
+    expect(list.orders[0]).toMatchObject({
+      orderId: ORDER_ID,
+      providerTrackingId: "NOOP-TRACK-1",
+      payment: { paymentStatus: "processing" },
+      latestOperation: { type: "created" },
+    });
+  });
+
   it("keeps fulfillment detail readable when optional inventory location lookup fails", async () => {
     const port = createSupabaseCommerceFulfillmentPort(
       fakeClient({
