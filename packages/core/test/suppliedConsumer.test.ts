@@ -22,6 +22,10 @@ let manifestPath: string;
 let coreFilename: string;
 const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8", env: environment }).trim();
 
+// The full smoke (audit, both typechecks, Vite) runs in seconds locally but needs far longer on a
+// loaded merge-queue runner; a spawn timeout reports status null instead of the real failure.
+const fullSmokeTimeoutMs = 150_000;
+
 function invoke(manifest = manifestPath, candidate = commit, overrides: NodeJS.ProcessEnv = {}, poisonChildOptions = false, timeout = 30_000) {
   const script = `import { env as processEnvironment } from "node:process"; const { runCorePackageConsumerSmoke } = await import(${JSON.stringify(runner)}); processEnvironment.NODE_OPTIONS = "--require ./unavailable-preload.cjs"; processEnvironment.npm_config_node_options = processEnvironment.NODE_OPTIONS; runCorePackageConsumerSmoke();`;
   const args = poisonChildOptions
@@ -71,17 +75,16 @@ it("runs audit, runtime, both typechecks and Vite using the supplied artifact wi
   const npm = execFileSync("which", ["npm"], { encoding: "utf8", env: environment }).trim();
   // Actual accidental own-package build/pack exits nonzero; Zod packing is allowed.
   writeFileSync(join(tools, "npm"), '#!/bin/sh\nif [ "$PWD" = "$SUPPLIED_TEST_CORE_ROOT" ]; then exit 93; fi\nexec "$SUPPLIED_TEST_REAL_NPM" "$@"\n', { mode: 0o755 });
-  // The packed consumer's install and build can exceed 30 seconds on hosted runners.
   const result = invoke(manifestPath, commit, {
     PATH: `${tools}:${environment.PATH}`,
     SUPPLIED_TEST_CORE_ROOT: packageRoot,
     SUPPLIED_TEST_REAL_NPM: npm,
     NODE_PATH: tools,
-  }, true, 120_000);
+  }, true, fullSmokeTimeoutMs);
   expect(result.status, result.stdout + result.stderr).toBe(0);
   expect(result.stdout).toContain("core consumer artifact sha256=");
   expect(result.stdout).toContain("core package tarball consumer smoke ok");
-}, 130_000);
+}, fullSmokeTimeoutMs + 30_000);
 
 it.each(["manifest", "commit"])("refuses a missing supplied %s instead of falling back", (missing) => {
   const result = invoke(manifestPath, commit, missing === "manifest" ? { OPENLUP_PACK_MANIFEST: undefined } : { OPENLUP_PACK_COMMIT: undefined });

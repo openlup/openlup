@@ -15530,6 +15530,11 @@
       "path": "supabase/migrations/20261202180000_managed_mixed_vat_orders.sql",
       "sha256": "a4e14978a0a819004384298a696bc0259c37fd30fff0460492b0fa9dcde0a962",
       "prefixSha256": "8fe9700ea51700658502758941c18c261b2cfa5aa68a39f6fc733834b77290a7"
+    },
+    {
+      "path": "supabase/migrations/20261202180001_subscription_retention.sql",
+      "sha256": "d9f647a6a5422394b035b53887db6ed278b9e6b0e27d9b5b6766e859dbf13f17",
+      "prefixSha256": "c087c196a92110647946e39e40b364799424eb95da8a5158dc44d014e38d3d6b"
     }
   ]
 }
