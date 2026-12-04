@@ -706,8 +706,8 @@ The state list needs no running host. Each row gives the state address, surface,
 expected anchor, how it is reached, and the facts and actions it must show.
 
 Run the starter's `states:sheet` npm script to capture its fixture states at 320
-and 1280 pixels. Open `.context/storefront-states/index.html` for
-the screenshots and obligations, or read `index.json` in the same directory.
+and 1280 pixels. Open the `index.html` file at the path the command prints for
+the screenshots and obligations, or read `index.json` beside it.
 An unavailable state, missing anchor or hidden anchor appears as a warning.
 Use `openlup verify` for sell status.
 
