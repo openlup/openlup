@@ -28,11 +28,14 @@ Show offline: `show account_support_operator_slide_max_days --json`.
 
 ## blob.signedUploadConstraints
 
-Require create-only or exact-length signed object uploads.
-Search terms include signed upload, object storage, create-only, exact content length.
+Set BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS to permit callers to request verified create-only or exact-length signed object uploads per grant.
+Search terms include BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS, verified signed upload, create-only, exact content length.
 
-- Owner **blob** · kind **cap** · runtime **read-only**
-- Constrained grants require endpoint conformance and explicit server-side enablement. Unset allows legacy grants only.
+- Owner **blob** · kind **code** · runtime **read-only**
+- Default is `""`.
+- Basis `neutral`.
+- The empty set preserves legacy signed upload grants until an endpoint, bucket, signer and service configuration pass conformance.
+- When absent, no constraints can be requested; legacy grants remain available.
 
 Show offline: `show blob.signedUploadConstraints --json`.
 

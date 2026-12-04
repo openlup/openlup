@@ -150,7 +150,15 @@ export function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptio
         input.ContentLength = length;
         headers["Content-Length"] = String(length);
       }
-      const url = await presignPutObject(input, { expiresInSeconds });
+      let url: string;
+      try {
+        url = await presignPutObject(input, { expiresInSeconds });
+      } catch (cause) {
+        if (!noOverwrite && length === undefined) throw cause;
+        const requested = [noOverwrite && "no_overwrite", length !== undefined && "content_length"]
+          .filter(Boolean).join(", ");
+        throw new Error(`blob_signed_upload_constraint_unsupported: the S3 signer could not sign ${requested}`, { cause });
+      }
       if (noOverwrite || length !== undefined) {
         const signed = URL.parse(url)?.searchParams.get("X-Amz-SignedHeaders")?.split(";");
         for (const header of ["Host", ...Object.keys(headers)]) {

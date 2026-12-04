@@ -76,6 +76,7 @@ const searchTerms: Record<string, string> = {
   promotion_claim_hold_hours: "promotion claim hold, promo reservation expiry, initialPaymentWindow, stale promotion claims",
   "payments.declineNoticeTiming": "decline notice delay, recovery token expiry, failed payment notice, checkout recovery link lifetime",
   "subscriptions.retrySchedule": "renewal retry policy, payment failure backoff, 3-rung retry ladder, dunning schedule",
+  "blob.signedUploadConstraints": "BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS, verified signed upload, create-only, exact content length",
   account_support_operator_slide_max_days: "operator slide max days, support reschedule window, slide_next_cycle limit",
   subscription_edit_quote_ttl_minutes: "subscription edit quote TTL, quote expiry minutes, edit preview validity window",
   "commerce.returnReasons": "return reasons, return request reason codes, return vocabulary, commerce_return_reasons",

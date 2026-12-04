@@ -142,6 +142,8 @@ list of `no_overwrite` and `content_length` for the constraints you verified.
 Both explicit and derived base URLs use this setting, including bindings with
 an injected S3 client. If you call `createS3BlobStorage` directly, pass the
 same set as `verifiedSignedUploadConstraints`. The default is empty.
+This setting permits callers to request those constraints per grant; it does
+not add them to grants whose call omits `noOverwrite` and `contentLengthBytes`.
 
 Before enabling a constraint, keep passing conformance evidence for the
 endpoint, bucket, signer and service configuration. Confirm successful PUT

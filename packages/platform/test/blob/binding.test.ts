@@ -22,6 +22,12 @@ describe("bindBlobPort", () => {
     expect((await verified!.signedUploadUrl!("file.txt", request)).headers).toEqual({
       "Content-Type": "text/plain", "If-None-Match": "*", "Content-Length": "1",
     });
+    expect((await verified!.signedUploadUrl!("file.txt", {
+      expiresInSeconds: 900, contentType: "text/plain",
+    })).headers).toEqual({ "Content-Type": "text/plain" });
+    expect(presignPutObject).toHaveBeenLastCalledWith(
+      { Bucket: "objects", Key: "file.txt", ContentType: "text/plain" }, { expiresInSeconds: 900 },
+    );
     expect(() => bindBlobPort("s3", { ...env, BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS: "content-length" }, { s3ClientFactory }))
       .toThrow(/blob_s3_signed_upload_constraints_invalid/);
     expect(s3ClientFactory).toHaveBeenCalledTimes(2);
