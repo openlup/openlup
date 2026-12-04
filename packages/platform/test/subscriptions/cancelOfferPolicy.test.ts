@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import {
   resolveCancelOffers,
@@ -7,11 +8,12 @@ import {
   type CancelOfferSlideWindow,
 } from "@openlup/platform/subscriptions";
 
-type Reason = "first" | "second" | "third" | "fourth" | "fifth";
+type Reason = "" | "first" | "second" | "third" | "fourth" | "fifth";
 type Category = "adjustment" | "assistance" | "empty" | "suppressed";
 const policy: CancelOfferPolicy<Reason, Category, { duration: number }, { units: number }> = {
   reasons: ["second", "first", "third", "fourth"],
   categoryByReason: {
+    "": "assistance",
     first: "adjustment", second: "assistance", third: "suppressed", fourth: "empty", fifth: "assistance",
   },
   unansweredCategory: "adjustment",
@@ -59,7 +61,19 @@ describe("cancellation offer policy", () => {
       ["support-a", "move-2"], ["move-2", "pause-a", "move-3", "edit-a", "address-a"], [], [],
     ]);
     expect(resolve(null)).toEqual(resolve("first"));
+    expect(resolve("")).toEqual(resolve(null));
     expect(resolve("fifth")).toEqual([]);
+  });
+
+  it.each([
+    { category: "assistance", expected: ["support-a", "move-2"] },
+    { category: "suppressed", expected: [] },
+  ] as const)("uses the displayed empty reason's $category category", ({ category, expected }) => {
+    const displayed: typeof policy = {
+      ...policy, reasons: [""], categoryByReason: { ...policy.categoryByReason, "": category },
+    };
+    expect(ids(resolveCancelOffers(displayed, "", context()))).toEqual(expected);
+    expect(resolveCancelOffers(displayed, null, context())).toEqual(resolve("first"));
   });
 
   it("suppresses a category even when it has offers and leaves an empty ladder empty", () => {
@@ -94,6 +108,25 @@ describe("cancellation offer policy", () => {
     expect(offers.find(({ id }) => id === "edit-a")).toMatchObject(availability);
   });
 
+  it("reads package availability from class getters", () => {
+    class Availability {
+      get disabledKey() { return "locked"; }
+      get disabledReasonKey() { return "cycle-locked"; }
+    }
+    const offers = resolve("first", context({ packageAvailability: () => new Availability() }));
+    expect(offers.find(({ id }) => id === "edit-a")).toMatchObject({
+      disabledKey: "locked", disabledReasonKey: "cycle-locked",
+    });
+  });
+
+  it("keeps the host's package fields when availability supplies extra fields", () => {
+    const packageAvailability = () => ({ ...available, id: "foreign", preset: { units: 99 }, targetIso: "foreign" });
+    const offers = resolve("first", context({ packageAvailability }));
+    expect(offers.find(({ kind }) => kind === "package")).toEqual({
+      id: "edit-a", kind: "package", preset: { units: 3 }, targetIso: null, ...available,
+    });
+  });
+
   it("keeps dated slides and pauses disabled on inactive subscriptions", () => {
     const reschedule = { enabled: false, reasonKey: "window-closed" };
     const offers = resolve("first", context({ active: false, reschedule }));
@@ -119,6 +152,20 @@ describe("cancellation offer policy", () => {
     expect(ids(offers)).toEqual(["pause-a", "edit-a", "address-a"]);
   });
 
+  it("omits an unrepresentable slide target and keeps the following offer", () => {
+    const slideWindow = { nextCycleAt: null, lower: new Date(0), upper: new Date(86_400_000) };
+    const weeks = 1_000_000_000;
+    expect(slideTarget(slideWindow, weeks)).toBeNull();
+    const offers = resolveCancelOffers({
+      ...policy,
+      offersByCategory: {
+        ...policy.offersByCategory,
+        assistance: [{ id: "move-overflow", kind: "slide", weeks }, { id: "support-a", kind: "support" }],
+      },
+    }, "second", context({ slideWindow }));
+    expect(ids(offers)).toEqual(["support-a"]);
+  });
+
   it("keeps the first ID when two shifts clamp to the same noon", () => {
     const slideWindow = windowFor(date(-20).toISOString());
     const target = { iso: date(5).toISOString(), clamped: true };
@@ -136,6 +183,32 @@ describe("slide targets", () => {
   it("starts from the current renewal and submits local noon", () => {
     const slideWindow = windowFor(date(28, 9).toISOString());
     expect(slideTarget(slideWindow, 2)).toEqual({ iso: date(42).toISOString(), clamped: false });
+  });
+
+  it.each([
+    {
+      nextCycleAt: "2026-03-21T22:30:00.000Z",
+      lower: "2026-03-01T09:00:00+01:00",
+      upper: "2026-04-10T09:00:00+02:00",
+      iso: "2026-04-05T10:00:00.000Z",
+    },
+    {
+      nextCycleAt: "2026-03-15T23:30:00+01:00",
+      lower: "2026-03-14T09:00:00+01:00",
+      upper: "2026-04-30T09:00:00+02:00",
+      iso: "2026-03-30T10:00:00.000Z",
+    },
+  ])("adds elapsed weeks across Warsaw's spring clock change from $nextCycleAt", ({ nextCycleAt, lower, upper, iso }) => {
+    // The hosted runner uses UTC. Pin the timezone before Node starts.
+    const output = execFileSync(process.execPath, ["--input-type=module", "--eval", `
+      import { slideTarget } from "@openlup/platform/subscriptions";
+      const [nextCycleAt, lower, upper] = process.argv.slice(1);
+      const target = slideTarget({ nextCycleAt, lower: new Date(lower), upper: new Date(upper) }, 2);
+      process.stdout.write(JSON.stringify(target));
+    `, nextCycleAt, lower, upper], {
+      env: { ...process.env, TZ: "Europe/Warsaw" }, encoding: "utf8", timeout: 10_000,
+    });
+    expect(JSON.parse(output)).toEqual({ iso, clamped: false });
   });
 
   it.each([null, "invalid"])("starts at the lower bound for a missing or invalid cycle (%s)", (current) => {

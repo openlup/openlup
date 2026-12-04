@@ -84,9 +84,10 @@ export function slideTarget(window: CancelOfferSlideWindow, weeks: number): { is
     if (target.getTime() < lower.getTime()) target = noon(lower.getTime() + DAY_MS);
     clamped = true;
   }
-  if (target.getTime() > upper.getTime()) return null;
+  const targetMs = target.getTime();
+  if (Number.isNaN(targetMs) || targetMs > upper.getTime()) return null;
   if (validCurrent &&
-      (calendarDay(target) === calendarDay(validCurrent) || target.getTime() < validCurrent.getTime())) return null;
+      (calendarDay(target) === calendarDay(validCurrent) || targetMs < validCurrent.getTime())) return null;
   return { iso: target.toISOString(), clamped };
 }
 
@@ -98,8 +99,9 @@ export function resolveCancelOffers<Reason extends string, Category extends stri
   reason: Reason | null,
   context: CancelOfferContext<PackagePreset>,
 ): ResolvedCancelOffer<PausePreset, PackagePreset>[] {
-  if (reason && !policy.reasons.includes(reason)) return [];
-  const category = reason ? policy.categoryByReason[reason] : policy.unansweredCategory;
+  const displayed = reason !== null && policy.reasons.includes(reason);
+  if (!displayed && reason) return [];
+  const category = displayed ? policy.categoryByReason[reason] : policy.unansweredCategory;
   if (policy.suppressedCategories.includes(category)) return [];
 
   const { active, scheduled, reschedule, slideWindow, packageAvailability } = context;
@@ -121,7 +123,8 @@ export function resolveCancelOffers<Reason extends string, Category extends stri
         ...offer, targetIso: null, disabledKey: active ? null : "offers.disabled.notActive", disabledReasonKey: null,
       });
     } else if (offer.kind === "package") {
-      resolved.push({ ...offer, targetIso: null, ...packageAvailability(offer.preset) });
+      const { disabledKey, disabledReasonKey } = packageAvailability(offer.preset);
+      resolved.push({ ...offer, targetIso: null, disabledKey, disabledReasonKey });
     } else {
       resolved.push({ ...offer, targetIso: null, disabledKey: null, disabledReasonKey: null });
     }
