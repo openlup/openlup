@@ -233,4 +233,8 @@ export const checkoutStateCopy = Object.freeze({
   declined: { en: 'Payment declined', pl: 'Płatność odrzucona' },
   paid: { en: 'Paid', pl: 'Opłacone' },
   paid_pending_activation: { en: 'Paid; activation pending', pl: 'Opłacone; aktywacja w toku' },
+  payment_form_unavailable: { en: 'The payment form is unavailable', pl: 'Formularz płatności jest niedostępny' },
+  payment_form_loading: { en: 'Loading the payment form', pl: 'Wczytywanie formularza płatności' },
+  payment_form_ready: { en: 'The payment form is ready', pl: 'Formularz płatności jest gotowy' },
+  payment_form_failed: { en: 'The payment form could not load', pl: 'Nie udało się wczytać formularza płatności' },
 } satisfies Record<string, Localized>);

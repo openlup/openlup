@@ -1,5 +1,4 @@
 export {
-  cardOnlyPaymentElementOptions,
   changedDetailsView,
   checkoutFieldAnchors,
   checkoutStateAnchors,
@@ -8,6 +7,7 @@ export {
   isEmbeddedCheckoutBrowser,
   orderStateFor,
   orderStateOf,
+  paymentElementAnchors,
   paymentAttemptAnchor,
   paymentStatusView,
 } from './checkout-continuation-view.ts';

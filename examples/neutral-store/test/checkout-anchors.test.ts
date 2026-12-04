@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { storefrontAnchor } from '@openlup/platform/storefront';
-import { checkoutFieldAnchors, checkoutStateAnchors, paymentAttemptAnchor, paymentStatusView } from '../client/pages/checkout.ts';
+import { checkoutFieldAnchors, checkoutStateAnchors, paymentElementAnchors, paymentAttemptAnchor, paymentStatusView } from '../client/pages/checkout.ts';
 
 const root = new URL('..', import.meta.url).pathname;
 const files = (directory: string): string[] => readdirSync(directory).flatMap(name => {
@@ -96,8 +96,8 @@ test('only the checkout bindings name checkout.create as a request', () => {
 
 // K5: the status map is typed `satisfies Record<PurchaseContinuationSnapshot['status'], …>`, so `npm run typecheck`
 // proves it covers every status; at run time every state anchor is the value of some status.
-test('the checkout status map names every storefront state anchor', () => {
-  const values = Object.values(checkoutStateAnchors).filter(value => value !== null);
+test('the checkout and element status maps name every storefront state anchor', () => {
+  const values = [...Object.values(checkoutStateAnchors), ...Object.values(paymentElementAnchors)].filter(value => value !== null);
   assert.deepEqual([...new Set(values)].sort(), Object.values(storefrontAnchor.state).sort());
   assert.equal(checkoutStateAnchors.idle, null);
   assert.equal(checkoutStateAnchors.unknown, null);

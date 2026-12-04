@@ -123,6 +123,7 @@ The outcomes an outcome driver can declare and produce. Each implies a payment a
 | `settled` | The payment attempt settles and captures the payment. |
 | `settled_after_pending` | The attempt an earlier outcome left pending settles and captures the payment. |
 | `activation_pending` | The payment settles and is captured, and the purchase still awaits activation. |
+| `settled_after_element_return` | The payment authority settles the existing attempt after the buyer submits the scripted element. |
 
 ## Finding codes
 
@@ -272,7 +273,7 @@ Each finding code names the part at fault. A code with several cases gives the c
 | Case | Observed | Cause | Fix | Part at fault | Result when first |
 | --- | --- | --- | --- | --- | --- |
 | `rejected` | ‹step›: the outcome driver rejected ‹name› (‹detail›). | The outcome driver could not produce the outcome, so the steps after it observe nothing about the store. | Make the outcome driver's sandbox reachable for the harness, or declare only the outcomes it can produce. | The outcome driver | `not_run` |
-| `no_attempt` | ‹step›: the outcome driver produced ‹name›, but the ledger shows ‹count› payment attempts against ‹limit› at the previous outcome. | The outcome resolved but the ledger shows no payment attempt for it to act on (a new one, except for settled_after_pending), so it did not act on this run's payment. | Make the page start a payment attempt before the outcome, and the driver act on the run subject's attempt. | The outcome driver | `not_run` |
+| `no_attempt` | ‹step›: the outcome driver produced ‹name›, but the ledger shows ‹count› payment attempts against ‹limit› at the previous outcome. | The outcome resolved but the ledger shows no payment attempt eligible for this outcome, so it did not act on this run's payment. | Make the page start a payment attempt before the outcome, and the driver act on the run subject's attempt. | The outcome driver | `not_run` |
 | `no_effect` | ‹step›: the outcome driver produced ‹name›, but the ledger shows ‹count› captures; the outcome needs ‹detail› the ‹limit› at the previous outcome. | The outcome resolved but the ledger does not show its effect (a settling outcome captures the payment, a decline or a pending attempt captures nothing), so the driver did not produce what it answered. | Make the outcome driver produce exactly the outcome asked for on the run subject's attempt, or declare only the outcomes it can produce. | The outcome driver | `not_run` |
 
 ### `observer_failed`

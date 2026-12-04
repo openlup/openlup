@@ -35,8 +35,15 @@ purchase result to `host_binding_required` to pass a database-less run.
 
 ## Fixture preview
 
-After building the application, run `npm start -- --data-mode fixture`. Open
-`http://127.0.0.1:4319/` to start at `browse.default`, or pass
+Build the application and its fixture payment module, then start the preview.
+
+```sh
+npm run build
+npm run build:fixture
+npm start -- --data-mode fixture
+```
+
+Open `http://127.0.0.1:4319/` to start at `browse.default`, or pass
 `--fixture-default-state <state-id>` to choose another state. Use the config and
 routes in `owned/storefront-proof.json`. Fixture checkout quotes the owned
 catalogue and pricing configuration in both purchase modes. The response includes
@@ -59,7 +66,7 @@ contains a credential file (`starter_host_credential_file_exposed`).
 - Open `GET /api/fixtures/scenario/<scenario-id>` for a scenario listed in
   `storefrontScenarios`. The selection entry uses the scenario's purchase
   mode. Fill the buyer email with the run's subject and drive the normal
-  checkout and sandbox actions.
+  checkout and scripted payment actions.
 - Read `GET /api/fixtures/observer?subject=<encoded-email>` with the session
   cookie to fetch the ledger in `value`. A staged address uses the subject
   `address`. Use a separate cookie jar or browser context per run. Opening an
@@ -77,10 +84,13 @@ offer estimate leaves the authoritative `offer.validate` binding unbound.
 
 Fixture mode refuses `--database-url`, `--database-url-file`,
 `--quote-acceptance-key-file` and `--catalogue-publication-password-file` with
-`starter_fixture_credentials_forbidden`. The host listens on loopback by default. To deliberately expose
-it, pass `--listen 0.0.0.0 --allow-fixture-non-loopback`. Without the second
+`starter_fixture_credentials_forbidden`. The host listens on loopback by
+default. To expose it, pass `--listen 0.0.0.0 --allow-fixture-non-loopback`. Without the second
 flag, startup refuses with `starter_fixture_non_loopback_forbidden`. Use access
 controls appropriate to the preview if you expose it.
+
+The fixture payment module builds into `.context/fixture-browser/`. Only the
+fixture host serves it at `/assets/fixture-payment-element.js`.
 
 Pass `--public-origin https://preview.example.test` to admit that origin in
 place of the configured origin or loopback defaults. In fixture mode, repeat
@@ -97,9 +107,10 @@ in `frame-ancestors`. Without the option, fixture and database hosts forbid
 framing.
 
 Unknown names return `starter_fixture_state_unknown` or
-`starter_fixture_scenario_unknown`. The card retry state refuses with
-`starter_fixture_card_element_required`. The tax-added state and
-tax-exclusive configurations refuse with `starter_fixture_tax_adapter_required`.
+`starter_fixture_scenario_unknown`. The card retry state mounts a scripted
+element on the existing attempt after the buyer retries. Element fixture
+addresses cover loading, ready, unavailable and load failure. The tax-added
+state and tax-exclusive configurations refuse with `starter_fixture_tax_adapter_required`.
 Each refusal reports the observed condition, cause, fix and recheck.
 
 ## Database-backed purchase acceptance recipe
@@ -181,6 +192,7 @@ never a pass. On the pristine starter:
 | `duplicate_submit` | `safety_only` |
 | `reload_pending_attempt` | `passed`: the sandbox driver settles the pending attempt through `checkout.paymentSimulate` after the reload |
 | `paid_pending_activation` | `not_run`: the driver declares no `activation_pending` |
+| `client_action_pending_reload_return` | `not_run`: the driver declares no `settled_after_element_return` |
 
 To prove one scenario again, run
 `npm run proof:postgres -- --scenario <id>`; it runs only that scenario's

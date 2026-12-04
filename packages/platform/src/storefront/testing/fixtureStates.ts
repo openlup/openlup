@@ -54,7 +54,7 @@ const entry = (id: StorefrontFixtureState["id"], surface: StorefrontFixtureState
  * The frozen fixture state catalogue. Obligations are facts plus offered
  * actions, reusable by a screen or a structured response. A row declares a
  * fixture contract; it does not claim that a host or a live provider implements
- * it. Account, quote-session and interactive card-element views are excluded.
+ * it. Account and quote-session views are excluded.
  *
  * @experimental
  */
@@ -85,4 +85,12 @@ export const storefrontFixtureStates: readonly StorefrontFixtureState[] = freeze
     "After a definitive card decline, retrying issues a fresh action on the same provider attempt. Replaying the retry returns the saved answer.", ["retry_payment"], "payment"),
   entry("checkout.handoff_resumed", "checkout", "awaiting_payment", "driven", [],
     "The provider already issued an action; resuming it reuses that action and attempt.", ["continue_payment"], "payment"),
+  entry("checkout.payment_form_unavailable", "checkout", "payment_form_unavailable", "address", [],
+    "The payment form is unavailable for this handoff.", [], "payment"),
+  entry("checkout.payment_form_loading", "checkout", "payment_form_loading", "address", [],
+    "The payment form is loading.", [], "payment"),
+  entry("checkout.payment_form_ready", "checkout", "payment_form_ready", "address", ["client_action_pending_reload_return"],
+    "The buyer can submit payment through the form.", ["submit_payment"], "payment"),
+  entry("checkout.payment_form_failed", "checkout", "payment_form_failed", "address", [],
+    "The buyer can reload the payment form after a load failure.", ["reload_payment_form"], "payment"),
 ]);

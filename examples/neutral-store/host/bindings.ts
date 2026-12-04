@@ -10,6 +10,7 @@ import type { PgQueryExecutor } from '@openlup/platform/data';
 import type { installationFinding } from '../shared/refusals.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 import type { composeCatalogueStorefront } from './catalogue-storefront.ts';
+import type { OwnedPaymentElement } from '../shared/payment-element.ts';
 
 export interface VerifiedActor {
   customerRef: string | null;
@@ -39,13 +40,6 @@ export interface ActionContext {
 
 export type ActionBinding = (input: ActionInput, context: ActionContext) => Promise<ActionResult>;
 
-export interface PaymentElementCspDirectives {
-  readonly scriptSrc?: readonly string[];
-  readonly frameSrc?: readonly string[];
-  readonly connectSrc?: readonly string[];
-  readonly imgSrc?: readonly string[];
-}
-
 export interface PaymentWebhookBinding {
   /** Exact webhook path derived from the mounted payment rail (e.g. `/api/webhooks/<provider>`). */
   readonly path: string;
@@ -62,7 +56,7 @@ export interface ApplicationBindings {
   /** Optional provider webhook ingress routed before same-origin browser admission. */
   paymentWebhook?: PaymentWebhookBinding;
   /** Optional Payment Element CSP directive additions when an interactive card rail is mounted. */
-  paymentCsp?: PaymentElementCspDirectives;
+  paymentElement?: OwnedPaymentElement;
   actions: Partial<Record<Operation, ActionBinding>>;
   resolveCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveCatalogue'];
   authenticate(request: IncomingMessage): Promise<VerifiedActor>;

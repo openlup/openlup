@@ -39,6 +39,8 @@ import {
   starterDocumentFiles,
   starterEditorPorts,
   starterLifecycle,
+  starterPaymentElement,
+  starterPaymentRail,
   starterSettingsHost,
   starterStoreConfig,
   starterSubscriptionOffer,
@@ -110,7 +112,11 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   const previousQuotaCopy = reconcileQuotaCopy ? readFileSync(copyPath, "utf8") : undefined;
   const predecessorSettings = careUpgrade ? owned[starterSettingsHost] : undefined;
   const predecessorCopy = careUpgrade ? readFileSync(join(app, careCopy)) : undefined;
-  phase("migrate-owned-contracts", () => { migrateStarterOwned(app, pair.to, from, to); });
+  phase("migrate-owned-contracts", () => { migrateStarterOwned(app, pair.to, from, to, pair.pristine); });
+  if (!pair.pristine && Object.hasOwn(to.files, starterPaymentElement) && !Object.hasOwn(to.files, starterPaymentRail)
+    && existsSync(join(app, starterPaymentRail))) {
+    owned[starterPaymentRail] = readFileSync(join(app, starterPaymentRail));
+  }
   const physicalUpgrade = !Object.hasOwn(from.files, "shared/seed-physical.ts") && Object.hasOwn(to.files, "shared/seed-physical.ts")
     && /\bnetWeightG:/u.test(readFileSync(join(app, starterStoreConfig), "utf8"));
   if (!pair.pristine) phase("customize-owned", () => {
