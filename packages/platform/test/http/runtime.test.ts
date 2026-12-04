@@ -314,6 +314,37 @@ describe("HTTP request precedence", () => {
     expect(later).not.toHaveBeenCalled();
     expect(reader.read).not.toHaveBeenCalled();
   });
+
+  it("rejects open-redirect schemes and backslashes in legacy redirect targets while normalizing leading slashes", async () => {
+    const config = options({
+      routing: {
+        legacyRedirects: [
+          { source: "/go/:rest*", destination: ":rest*", permanent: false },
+          { source: "/slash/:rest*", destination: "/:rest*", permanent: true },
+          { source: "/backslash/:rest*", destination: "/safe\\:rest*", permanent: true },
+        ],
+        ssgPaths: [],
+        csrFallback: { exactPaths: [], routeFamilies: [] },
+      },
+    });
+
+    for (const unsafePath of [
+      "/go/https://evil.example",
+      "/go/https://evil.example?next=1",
+      "/go/http://evil.example/path",
+      "/go/javascript:alert(1)",
+      "/slash/https://evil.example",
+      "/backslash/evil.example",
+    ]) {
+      const res = await get(config, unsafePath);
+      expect(res.statusCode).toBe(404);
+      expect(res.getHeader("location")).toBeUndefined();
+    }
+
+    const collapsed = await get(config, "/go/\\evil.example?via=test");
+    expect(collapsed.statusCode).toBe(308);
+    expect(collapsed.getHeader("location")).toBe("/evil.example?via=test");
+  });
 });
 
 describe("runtime static documents", () => {
