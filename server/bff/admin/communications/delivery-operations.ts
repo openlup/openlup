@@ -5,9 +5,6 @@ import {
   sendBffSuccess,
   sendMethodNotAllowed,
 } from "../../../_lib/bff/response.js";
-import { readBearerToken } from "../../../_lib/admin-domain/auth.js";
-import { resolveAdminAuthBinding } from "../../../runtime/auth/adminAuthBinding.js";
-import { resolveCommunicationsControlPlaneBinding } from "../../../runtime/communications/controlPlaneBinding.js";
 import {
   communicationsDeliveryControlMutationResponseSchema,
   communicationsDeliveryControlMutationSchema,
@@ -23,6 +20,7 @@ import {
   CommunicationValidationError,
   type CommunicationControlPlanePort,
 } from "../../../../src/domains/communications/ports.js";
+import { withCommunicationsControlPlane } from "./_compose.js";
 
 export function createCommunicationsControlPlaneHandler(deps: {
   port: CommunicationControlPlanePort;
@@ -109,35 +107,15 @@ function body(value: unknown): unknown {
 }
 
 async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
-  const env = process.env;
-  const accessToken = readBearerToken(req);
-  const auth = resolveAdminAuthBinding(env);
-  if (!auth.binding) {
-    sendBffError(res, "UPSTREAM_UNAVAILABLE", "Admin authorization failed");
-    return;
-  }
-  try {
-    await auth.binding.run(accessToken, async (port) => {
-      const authorization = await port.authorize(accessToken, { allowedRoles: ["admin"] });
-      if (authorization.ok === false) {
-        sendBffError(res, authorization.code, authorization.message);
-        return;
-      }
-      const resolved = resolveCommunicationsControlPlaneBinding(env, {
-        operatorId: authorization.principalId,
-      });
-      if (!resolved.binding) {
-        sendBffError(res, "UPSTREAM_UNAVAILABLE", "Communications control plane unavailable");
-        return;
-      }
-      await resolved.binding.run((controlPlane) => createCommunicationsControlPlaneHandler({
-        port: controlPlane,
-        authorizeAdmin: async () => true,
-      })(req, res));
-    });
-  } catch {
-    sendBffError(res, "UPSTREAM_UNAVAILABLE", "Communications control plane unavailable");
-  }
+  await withCommunicationsControlPlane(
+    req,
+    res,
+    "Communications control plane unavailable",
+    (controlPlane) => createCommunicationsControlPlaneHandler({
+      port: controlPlane,
+      authorizeAdmin: async () => true,
+    })(req, res),
+  );
 }
 
 export default withObservedRoute({
