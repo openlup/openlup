@@ -71,22 +71,33 @@ export function createOidcIdentityVerifier(config: OidcIdentityVerifierConfig, d
       controller.abort(); void reader?.cancel().catch(() => {});
       reject(new Refusal(`OIDC_${kind}_UNAVAILABLE`));
     }, 3000); });
+    const cancelBody = async (response: Response) => {
+      await Promise.resolve(response.body?.cancel()).catch(() => {});
+    };
     try {
       return await Promise.race([deadline, (async () => {
         const response = await transport(url, { redirect: "error", signal: controller.signal, headers: { accept: "application/json" } });
+        if (controller.signal.aborted) { await cancelBody(response); return refuse(`OIDC_${kind}_UNAVAILABLE`); }
         if (kind === "DISCOVERY") reachable = true;
-        if (!response.ok) return refuse(`OIDC_${kind}_UNAVAILABLE`);
-        if (response.redirected || (response.url && response.url !== url)) return refuse(`OIDC_${kind}_INVALID`);
+        if (!response.ok) { await cancelBody(response); return refuse(`OIDC_${kind}_UNAVAILABLE`); }
+        if (response.redirected || (response.url && response.url !== url)) { await cancelBody(response); return refuse(`OIDC_${kind}_INVALID`); }
         const length = response.headers.get("content-length");
-        if (length && (!/^\d+$/.test(length) || Number(length) > 65536)) return refuse(`OIDC_${kind}_INVALID`);
+        if (length && (!/^\d+$/.test(length) || Number(length) > 65536)) { await cancelBody(response); return refuse(`OIDC_${kind}_INVALID`); }
         if (!response.body) return refuse(`OIDC_${kind}_INVALID`);
         reader = response.body.getReader();
         const chunks: Uint8Array[] = []; let size = 0;
-        for (;;) {
-          const part = await reader.read(); if (part.done) break;
-          size += part.value.byteLength;
-          if (size > 65536) { void reader.cancel().catch(() => {}); return refuse(`OIDC_${kind}_INVALID`); }
-          chunks.push(part.value);
+        try {
+          for (;;) {
+            const part = await reader.read();
+            if (controller.signal.aborted) return refuse(`OIDC_${kind}_UNAVAILABLE`);
+            if (part.done) break;
+            if (!part.value) continue;
+            size += part.value.byteLength;
+            if (size > 65536) { await Promise.resolve(reader.cancel()).catch(() => {}); return refuse(`OIDC_${kind}_INVALID`); }
+            chunks.push(part.value);
+          }
+        } finally {
+          try { reader.releaseLock(); } catch { /* stream already cancelled or closed */ }
         }
         let value: unknown;
         try { value = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return refuse(`OIDC_${kind}_INVALID`); }

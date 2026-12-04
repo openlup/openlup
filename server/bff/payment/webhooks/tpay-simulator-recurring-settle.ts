@@ -107,9 +107,9 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
       ),
     });
     sendBffSuccess(res, { provider: "tpay", simulator: true, ...summary });
-  } catch (error) {
+  } catch {
     sendBffError(res, "UPSTREAM_UNAVAILABLE", "Tpay simulator recurring settle failed", {
-      details: { provider: "tpay-simulator", reason: (error instanceof Error ? error.message : String(error)).slice(0, 240) },
+      details: { provider: "tpay-simulator", reason: "recurring_settle_failed" },
     });
   }
 }

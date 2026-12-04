@@ -104,7 +104,7 @@ describe("ReferenceStorePage", () => {
     await waitFor(() => expect(mocks.getCommercePaymentStatus).toHaveBeenCalledWith({
       orderId: "11111111-1111-4111-8111-111111111111", clientId: "22222222-2222-4222-8222-222222222222",
       paymentIntentId: "33333333-3333-4333-8333-333333333333",
-    }));
+    }, { signal: expect.any(AbortSignal) }));
     expect(screen.getByText("Method setup is unsupported by this installation.")).toBeInTheDocument();
   });
 

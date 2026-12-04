@@ -2,8 +2,10 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { CommunicationAdminEmailSendsReadPort } from "../../../src/domains/communications/ports.js";
 import type { Database } from "../../../src/integrations/supabase/types.js";
 import {
+  chunkValues,
   enrichEmailSendsWithDeliveryEvidence,
   findMatchingEmailSendIds,
+  IN_QUERY_CHUNK_SIZE,
 } from "./adminEmailSendsDeliveryEvidence.js";
 
 export type Client = SupabaseClient<Database>;
@@ -65,14 +67,17 @@ export function createAdminEmailSendsReadPort(
         readSends(client, request, sendIds),
         readTotalCount(client, request, sendIds),
       ]);
-      const enrichedSends = await enrichEmailSendsWithDeliveryEvidence(client, sends);
+      const [enrichedSends, eventsSummary] = await Promise.all([
+        enrichEmailSendsWithDeliveryEvidence(client, sends),
+        readEventsSummary(client, sends.map((send) => send.id)),
+      ]);
 
       return {
         stats,
         templateSlugs,
         sends: enrichedSends,
         totalCount,
-        eventsSummary: await readEventsSummary(client, enrichedSends.map((send) => send.id)),
+        eventsSummary,
       };
     },
 
@@ -158,19 +163,26 @@ async function readTotalCount(
 }
 
 async function readEventsSummary(client: Client, sendIds: string[]) {
-  if (sendIds.length === 0) return {};
+  const uniqueSendIds = [...new Set(sendIds)];
+  if (uniqueSendIds.length === 0) return {};
 
-  const { data, error } = await client
-    .from("email_events")
-    .select("send_id, event_type")
-    .in("send_id", sendIds);
-  if (error) throw error;
+  const results = await Promise.all(
+    chunkValues(uniqueSendIds, IN_QUERY_CHUNK_SIZE).map((chunk) =>
+      client
+        .from("email_events")
+        .select("send_id, event_type")
+        .in("send_id", chunk),
+    ),
+  );
 
   const map: Record<string, Set<string>> = {};
-  for (const event of data ?? []) {
-    if (!event.send_id) continue;
-    if (!map[event.send_id]) map[event.send_id] = new Set();
-    if (event.event_type) map[event.send_id].add(event.event_type);
+  for (const { data, error } of results) {
+    if (error) throw error;
+    for (const event of data ?? []) {
+      if (!event.send_id) continue;
+      if (!map[event.send_id]) map[event.send_id] = new Set();
+      if (event.event_type) map[event.send_id].add(event.event_type);
+    }
   }
 
   return Object.fromEntries(Object.entries(map).map(([id, types]) => [id, [...types]]));

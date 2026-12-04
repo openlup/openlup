@@ -153,4 +153,80 @@ describe("useCheckoutRecoveryPolling", () => {
         action: "checkout_recovery_readback", phase: "attempted", code: "observed", clientActionKey: diagnosticActionKey,
       })]);
   });
+
+  it("aborts the in-flight signal on unmount without scheduling retries", async () => {
+    vi.useFakeTimers();
+    const signals: AbortSignal[] = [];
+    const readStatus = vi.fn((_target, options?: { signal?: AbortSignal }) => {
+      if (options?.signal) signals.push(options.signal);
+      return new Promise<{ status: string; orderStatus: string }>((_resolve, reject) => {
+        options?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("Aborted", "AbortError"));
+        }, { once: true });
+      });
+    });
+
+    const { result, unmount } = renderHook(() => useCheckoutRecoveryPolling({
+      readStatus,
+      onPaid: vi.fn(),
+      onProviderPaymentId: vi.fn(),
+      onRecoverableDecline: vi.fn(),
+      onTerminalFailure: vi.fn(),
+      onVerificationDelayed: vi.fn(),
+      onRestorableAttempt: vi.fn(() => false),
+    }));
+
+    await act(async () => {
+      result.current(TARGET);
+      await Promise.resolve();
+    });
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(false);
+
+    unmount();
+    expect(signals[0]!.aborted).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(readStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts the previous poll signal when start is called again", async () => {
+    const signals: AbortSignal[] = [];
+    const readStatus = vi.fn((_target, options?: { signal?: AbortSignal }) => {
+      if (options?.signal) signals.push(options.signal);
+      if (signals.length === 1) {
+        return new Promise<{ status: string; orderStatus: string }>(() => {});
+      }
+      return Promise.resolve({ status: "paid", orderStatus: "paid" });
+    });
+    const onPaid = vi.fn();
+
+    const { result } = renderHook(() => useCheckoutRecoveryPolling({
+      readStatus,
+      onPaid,
+      onProviderPaymentId: vi.fn(),
+      onRecoverableDecline: vi.fn(),
+      onTerminalFailure: vi.fn(),
+      onVerificationDelayed: vi.fn(),
+      onRestorableAttempt: vi.fn(() => false),
+    }));
+
+    await act(async () => {
+      result.current(TARGET);
+      await Promise.resolve();
+    });
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(false);
+
+    await act(async () => {
+      result.current(TARGET);
+      await Promise.resolve();
+    });
+    expect(signals[0]!.aborted).toBe(true);
+    expect(signals).toHaveLength(2);
+    expect(signals[1]!.aborted).toBe(false);
+    expect(onPaid).toHaveBeenCalledTimes(1);
+  });
 });

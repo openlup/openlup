@@ -258,6 +258,10 @@
       "class": "public-output"
     },
     {
+      "path": "api/_cron/managedSweepCron.ts",
+      "class": "public-output"
+    },
+    {
       "path": "api/_cron/omnipackDispatchJob.test.ts",
       "class": "public-output"
     },
@@ -2966,11 +2970,27 @@
       "class": "public-output"
     },
     {
+      "path": "packages/core/scripts/documentation-ast-scan.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/core/scripts/documentation-contract.ts",
       "class": "public-output"
     },
     {
       "path": "packages/core/scripts/documentation-guide-content.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/scripts/documentation-hygiene.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/scripts/documentation-maturity.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/scripts/documentation-regions.ts",
       "class": "public-output"
     },
     {
@@ -4222,6 +4242,14 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/_internal/installedPolicy.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/_internal/pgErrorListener.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/_internal/pgLoader.ts",
       "class": "public-output"
     },
@@ -4495,6 +4523,10 @@
     },
     {
       "path": "packages/platform/src/blob/vercel.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/catalog/_bundleStoreShared.ts",
       "class": "public-output"
     },
     {
@@ -5718,10 +5750,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/src/commerce/server/installedPolicy.ts",
-      "class": "public-output"
-    },
-    {
       "path": "packages/platform/src/commerce/server/native-checkout/index.ts",
       "class": "public-output"
     },
@@ -6451,10 +6479,6 @@
     },
     {
       "path": "packages/platform/src/data/index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/data/pgErrorListener.ts",
       "class": "public-output"
     },
     {
@@ -7294,10 +7318,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/src/inventory/installedPolicy.ts",
-      "class": "public-output"
-    },
-    {
       "path": "packages/platform/src/inventory/inventoryHandlers.ts",
       "class": "public-output"
     },
@@ -7838,10 +7858,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/src/marketing/server/postgres/pgErrorListener.ts",
-      "class": "public-output"
-    },
-    {
       "path": "packages/platform/src/marketing/server/prelaunchAcquisitionDirect.ts",
       "class": "public-output"
     },
@@ -7875,10 +7891,6 @@
     },
     {
       "path": "packages/platform/src/migrations/packagedCatalog.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/migrations/pgErrorListener.ts",
       "class": "public-output"
     },
     {
@@ -11802,6 +11814,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/portability/postgresRows.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/pricing/acquisition.test.ts",
       "class": "public-output"
     },
@@ -15082,14 +15098,6 @@
       "class": "public-output"
     },
     {
-      "path": "server/_lib/tpaySandboxPreviewGuard.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/_lib/tpaySandboxPreviewGuard.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/_lib/types/http.ts",
       "class": "public-output"
     },
@@ -17978,6 +17986,10 @@
       "class": "public-output"
     },
     {
+      "path": "server/bff/admin/accounting/_compose.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/bff/admin/accounting/invoices/issue-request.test.ts",
       "class": "public-output"
     },
@@ -18278,6 +18290,10 @@
       "class": "public-output"
     },
     {
+      "path": "server/bff/admin/communications/_compose.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/bff/admin/communications/delivery-operations.test.ts",
       "class": "public-output"
     },
@@ -18554,6 +18570,10 @@
       "class": "public-output"
     },
     {
+      "path": "server/bff/admin/inventory/_compose.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/bff/admin/inventory/atp-check.test.ts",
       "class": "public-output"
     },
@@ -18671,6 +18691,10 @@
     },
     {
       "path": "server/bff/admin/partners/shared.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "server/bff/admin/platform/_compose.ts",
       "class": "public-output"
     },
     {
@@ -19779,10 +19803,6 @@
     },
     {
       "path": "server/domains/commerce/checkoutPaymentContinuationCredential.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/commerce/checkoutPaymentLinkTokenStorePort.ts",
       "class": "public-output"
     },
     {
@@ -21094,10 +21114,6 @@
       "class": "public-output"
     },
     {
-      "path": "server/domains/customers/customerSubscriptionControlHandler.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/domains/customers/customerSubscriptionDeliveryAlignmentReadModel.test.ts",
       "class": "public-output"
     },
@@ -21998,10 +22014,6 @@
       "class": "public-output"
     },
     {
-      "path": "server/domains/subscription/dunningCaseLifecyclePort.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/domains/subscription/dunningConsentGate.test.ts",
       "class": "public-output"
     },
@@ -22115,10 +22127,6 @@
     },
     {
       "path": "server/domains/subscription/subscriptionDunningDispatchPorts.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/subscription/subscriptionRenewalDedupe.ts",
       "class": "public-output"
     },
     {
@@ -22331,10 +22339,6 @@
     },
     {
       "path": "server/infra/omnipack/merchantDictionary.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/infra/omnipack/merchantDictionaryRuntime.ts",
       "class": "public-output"
     },
     {
@@ -23018,15 +23022,7 @@
       "class": "public-output"
     },
     {
-      "path": "server/runtime/public-reference/m10RetryDriver.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/runtime/public-reference/m10SubscriptionBinding.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/runtime/public-reference/m10SubscriptionSchema.ts",
       "class": "public-output"
     },
     {
@@ -23327,14 +23323,6 @@
     },
     {
       "path": "server/shared/transactionalEmailHandler.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/shared/wallClockTime.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/shared/wallClockTime.ts",
       "class": "public-output"
     },
     {
@@ -24266,26 +24254,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/breed/BreedClosingCta.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/breed/BreedFaq.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/breed/BreedSummary.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/breed/NeedIconGlyph.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/breed/breedTints.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/forms/fields/BaseTextField.tsx",
       "class": "public-output"
     },
@@ -24363,46 +24331,6 @@
     },
     {
       "path": "src/components/forms/fields/fields.test.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/ChoiceTile.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/KioskButton.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/KioskLayout.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/KioskProgressBar.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/KioskScreen.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/RankedChoiceTile.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/SurveyScreens.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/surveyScreenUtils.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/useKioskIdle.test.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/useKioskIdle.ts",
       "class": "public-output"
     },
     {
@@ -24590,23 +24518,11 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/accordion.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/alert-dialog.tsx",
       "class": "public-output"
     },
     {
       "path": "src/components/ui/alert.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/aspect-ratio.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/avatar.tsx",
       "class": "public-output"
     },
     {
@@ -24618,10 +24534,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/breadcrumb.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/button.tsx",
       "class": "public-output"
     },
@@ -24630,23 +24542,7 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/calendar.test.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/calendar.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/card.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/carousel.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/chart.tsx",
       "class": "public-output"
     },
     {
@@ -24658,19 +24554,7 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/command.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/context-menu.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/dialog.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/drawer.tsx",
       "class": "public-output"
     },
     {
@@ -24686,14 +24570,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/hover-card.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/input-otp.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/input.tsx",
       "class": "public-output"
     },
@@ -24702,19 +24578,7 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/menubar.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/navigation-menu.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/navigationMenuStyles.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/pagination.tsx",
       "class": "public-output"
     },
     {
@@ -24722,19 +24586,7 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/progress.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/radio-group.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/resizable.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/scroll-area.tsx",
       "class": "public-output"
     },
     {
@@ -24750,15 +24602,7 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/sidebar.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/skeleton.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/slider.tsx",
       "class": "public-output"
     },
     {
@@ -24774,10 +24618,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/tabs.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/textarea.tsx",
       "class": "public-output"
     },
@@ -24790,10 +24630,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/toggle-group.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/toggle.tsx",
       "class": "public-output"
     },
@@ -24803,10 +24639,6 @@
     },
     {
       "path": "src/components/ui/tooltip.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/use-toast.ts",
       "class": "public-output"
     },
     {
@@ -24875,10 +24707,6 @@
     },
     {
       "path": "src/domains/accounting/referenceInvoicingClient.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/accounting/stripeAccountingE2EProof.ts",
       "class": "public-output"
     },
     {
@@ -25902,10 +25730,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/commerce/priceBookModel.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/commerce/productCompatibility.test.ts",
       "class": "public-output"
     },
@@ -26278,10 +26102,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/communications/prodEmailEnablement.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/communications/shipmentNotifications.test.ts",
       "class": "public-output"
     },
@@ -26319,10 +26139,6 @@
     },
     {
       "path": "src/domains/company-identity/README.md",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/company-identity/companyIdentityClient.ts",
       "class": "public-output"
     },
     {
@@ -26530,14 +26346,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/fulfillment/commerceFulfillmentReadModel.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/fulfillment/commerceFulfillmentReadModel.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/fulfillment/commerceFulfillmentReadiness.test.ts",
       "class": "public-output"
     },
@@ -26571,10 +26379,6 @@
     },
     {
       "path": "src/domains/fulfillment/ports.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/fulfillment/previewHandoffProof.ts",
       "class": "public-output"
     },
     {
@@ -26866,14 +26670,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/payment/stripePreviewPaymentProof.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/payment/stripePreviewPaymentProof.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/payment/types.ts",
       "class": "public-output"
     },
@@ -27091,10 +26887,6 @@
     },
     {
       "path": "src/domains/platform/promotionObservabilityEvaluator.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/platform/reliabilitySignals.ts",
       "class": "public-output"
     },
     {
@@ -27434,10 +27226,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/subscription/planLengths.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/subscription/ports.ts",
       "class": "public-output"
     },
@@ -27471,10 +27259,6 @@
     },
     {
       "path": "src/domains/subscription/subscriptionCatalogContracts.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/subscription/subscriptionE2ESignoff.ts",
       "class": "public-output"
     },
     {
@@ -28042,14 +27826,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/lib/edgeFunctions.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/lib/enRouteAliases.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/lib/exampleApplicationDomains.ts",
       "class": "public-output"
     },
@@ -28135,14 +27911,6 @@
     },
     {
       "path": "src/lib/inventoryPaidReservationHoldBoundary.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/lib/kioskSubmit.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/lib/kioskSubmit.ts",
       "class": "public-output"
     },
     {
@@ -28642,15 +28410,7 @@
       "class": "public-output"
     },
     {
-      "path": "src/lib/testSupport/outboxDispatchJobTestSupport.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/lib/testSupport/recommendationPolicyTestSupport.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/lib/testSupport/stagingBridgeInvokerRequest.ts",
       "class": "public-output"
     },
     {
@@ -29487,14 +29247,6 @@
     },
     {
       "path": "src/pages/admin/useOrderActionDrafts.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/pages/kiosk/producerContactValidation.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/pages/kiosk/producerContactValidation.ts",
       "class": "public-output"
     },
     {
