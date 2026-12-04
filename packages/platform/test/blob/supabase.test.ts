@@ -24,8 +24,7 @@ function makeFakeClient(bucket: string): SupabaseStorageClient {
             for (const p of paths) files.delete(p);
             return Promise.resolve({ data: {}, error: null });
           },
-          list(prefix, options) {
-            const { limit = 100, offset = 0 } = options ?? {};
+          list(prefix, { limit = 100, offset = 0 } = {}) {
             const base = prefix ? `${prefix.replace(/\/$/, "")}/` : "";
             const names = [...files.keys()]
               .filter((key) => key.startsWith(base))
@@ -92,16 +91,26 @@ describe("supabase blob storage", () => {
     },
   );
 
-  it.each(["repeated", "overlapping"])("refuses %s pages at later offsets", async (kind) => {
+  it.each(["repeated non-first", "partially overlapping", "reordered first"])("refuses %s pages", async (kind) => {
     const bucket = makeMinimalClient().storage.from("media");
-    const page = { data: Array.from({ length: 100 }, (_, i) => ({ name: `${i}.bin` })), error: null };
-    const next = kind === "repeated" ? page : { data: [page.data[1]!, page.data[0]!], error: null };
-    const list = vi.fn<SupabaseStorageBucket["list"]>((_prefix, _options) => Promise.reject(new Error("unexpected third page")));
+    const first = Array.from({ length: 100 }, (_, i) => ({ name: `${i}.bin` }));
+    const second = Array.from({ length: 100 }, (_, i) => ({ name: `${i + 100}.bin` }));
+    const list = vi.fn<SupabaseStorageBucket["list"]>(() => Promise.reject(new Error("unexpected page")));
     bucket.list = list;
     const blob = createSupabaseBlobStorage({ storage: { from: () => bucket } }, "media");
-    list.mockResolvedValueOnce(page).mockResolvedValueOnce(next);
+    const mockPages = () => {
+      list.mockResolvedValueOnce({ data: first, error: null });
+      if (kind === "repeated non-first") {
+        list.mockResolvedValueOnce({ data: second, error: null });
+        list.mockResolvedValueOnce({ data: second, error: null });
+      } else {
+        const data = kind === "partially overlapping" ? [first[0]!, second[0]!] : [...first].reverse();
+        list.mockResolvedValueOnce({ data, error: null });
+      }
+    };
+    mockPages();
     await expect(blob.list()).rejects.toMatchObject({ message: "blob_list_pagination_invalid" });
-    list.mockResolvedValueOnce(page).mockResolvedValueOnce(next);
+    mockPages();
     await expect(blob.exists("absent.bin")).rejects.toMatchObject({
       message: "blob_exists_unavailable", cause: { message: "blob_list_pagination_invalid" },
     });
@@ -110,13 +119,28 @@ describe("supabase blob storage", () => {
   it("keeps one-argument list clients and their structurally typed entries compatible", async () => {
     const bucket = makeMinimalClient().storage.from("media");
     const data = Array.from({ length: 100 }, (_, id) => ({ name: `${id}.bin`, id }));
-    const list = vi.fn(async (_prefix?: string) => ({ data, error: null }));
+    const list = vi.fn(async (_prefix?: string) => ({ data: data.map((entry) => ({ ...entry })), error: null }));
     const compatibleList: SupabaseStorageBucket["list"] = list;
     bucket.list = compatibleList;
     const blob = createSupabaseBlobStorage({ storage: { from: () => bucket } }, "media");
     await expect(blob.list("objects")).resolves.toEqual({ keys: data.map(({ name }) => `objects/${name}`).sort() });
     await expect(blob.exists("objects/absent.bin")).resolves.toBe(false);
-    expect(list.mock.calls).toEqual([["objects"], ["objects"]]);
+    const calls = [["objects", { limit: 100, offset: 0 }], ["objects", { limit: 100, offset: 100 }]];
+    expect(list.mock.calls).toEqual([...calls, ...calls]);
+  });
+
+  it("returns only the first page when it repeats after a disjoint page", async () => {
+    const bucket = makeMinimalClient().storage.from("media");
+    const first = Array.from({ length: 100 }, (_, i) => ({ name: `${i}.bin` }));
+    const second = Array.from({ length: 100 }, (_, i) => ({ name: `${i + 100}.bin` }));
+    const list = vi.fn<SupabaseStorageBucket["list"]>()
+      .mockResolvedValueOnce({ data: first, error: null })
+      .mockResolvedValueOnce({ data: second, error: null })
+      .mockResolvedValueOnce({ data: first, error: null });
+    bucket.list = list;
+    const blob = createSupabaseBlobStorage({ storage: { from: () => bucket } }, "media");
+    await expect(blob.list()).resolves.toEqual({ keys: first.map(({ name }) => name).sort() });
+    expect(list).toHaveBeenCalledTimes(3);
   });
 
   it("typechecks legacy list clients against the public declaration", () => {

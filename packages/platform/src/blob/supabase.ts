@@ -95,10 +95,7 @@ export function createSupabaseBlobStorage(
       const folder = slash >= 0 ? validKey.slice(0, slash) : "";
       const leaf = slash >= 0 ? validKey.slice(slash + 1) : validKey;
       try {
-        for await (const entry of listFolder(from(), folder || undefined)) {
-          if (entry.name === leaf && !isFolder(entry)) return true;
-        }
-        return false;
+        return (await listFolder(from(), folder || undefined, leaf)).length > 0;
       } catch (error) {
         throw new Error("blob_exists_unavailable", { cause: error });
       }
@@ -117,7 +114,7 @@ export function createSupabaseBlobStorage(
       const keys: string[] = [];
       const appendFolder = async (folder?: string): Promise<void> => {
         const base = folder ? `${folder.replace(/\/$/, "")}/` : "";
-        for await (const entry of listFolder(bucketApi, folder)) {
+        for (const entry of await listFolder(bucketApi, folder)) {
           const key = `${base}${entry.name}`;
           if (isFolder(entry)) await appendFolder(key);
           else keys.push(key);
@@ -179,21 +176,30 @@ function isFolder(entry: object): boolean {
   return "id" in entry && entry.id === null;
 }
 
-async function* listFolder(bucket: SupabaseStorageBucket, prefix: string | undefined) {
+async function listFolder(bucket: SupabaseStorageBucket, prefix: string | undefined, findName?: string) {
   const limit = 100;
-  const paged = bucket.list.length >= 2;
+  const entries: Array<{ name: string }> = [];
   const seen = new Set<string>();
+  let firstNames: string[] | undefined;
   for (let offset = 0; ; offset += limit) {
-    const { data, error } = await (paged ? bucket.list(prefix, { limit, offset }) : bucket.list(prefix));
+    const { data, error } = await bucket.list(prefix, { limit, offset });
     if (error) throw error;
     if (!data) throw new Error("blob_list_result_invalid");
-    if (paged) {
-      const identities = data.map((entry) => JSON.stringify([entry.name, isFolder(entry)]));
-      if (identities.some((identity) => seen.has(identity))) throw new BlobListPaginationError();
-      for (const identity of identities) seen.add(identity);
+    if (firstNames && data.length === firstNames.length && firstNames.every((name, i) => name === data[i]?.name)) {
+      // Clients that ignore paging options return the first page again.
+      return entries.slice(0, firstNames.length);
     }
-    yield* data;
-    if (!paged || data.length !== limit) return;
+    firstNames ??= data.map(({ name }) => name);
+    const identities = data.map((entry) => JSON.stringify([entry.name, isFolder(entry)]));
+    if (identities.some((identity) => seen.has(identity))) throw new BlobListPaginationError();
+    for (const identity of identities) seen.add(identity);
+    if (findName === undefined) {
+      for (const entry of data) entries.push(entry);
+    } else {
+      const match = data.find((entry) => entry.name === findName && !isFolder(entry));
+      if (match) return [match];
+    }
+    if (data.length < limit) return entries;
   }
 }
 

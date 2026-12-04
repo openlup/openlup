@@ -120,10 +120,9 @@ Blob `exists` returns false when storage confirms the key is absent. Other
 failures reject with `blob_exists_unavailable` and retain the original error as
 the cause. Blob `list` sorts keys after collecting all pages. Invalid
 continuation is reported with `blob_list_pagination_invalid`. The Supabase
-adapter detects paging when the bucket's `list` has a function length of at
-least two.
-For `list(prefix)` clients it makes one call per folder, so it only sees the
-entries that call returns.
+adapter passes `limit` and `offset` to the bucket's `list` and stops on a short
+page. If a later page repeats the first page's names in the same order, the
+adapter uses the first page as the complete result for that folder.
 
 To use the composer's `supabase` binding, inject `createSupabaseClient`; it
 uses data-gateway settings, the service-role key and disabled session
