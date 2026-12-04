@@ -129,7 +129,7 @@ describe("supabase blob storage", () => {
     expect(list.mock.calls).toEqual([...calls, ...calls]);
   });
 
-  it("returns only the first page when it repeats after a disjoint page", async () => {
+  it("refuses a first page repeated after a disjoint page", async () => {
     const bucket = makeMinimalClient().storage.from("media");
     const first = Array.from({ length: 100 }, (_, i) => ({ name: `${i}.bin` }));
     const second = Array.from({ length: 100 }, (_, i) => ({ name: `${i + 100}.bin` }));
@@ -139,8 +139,23 @@ describe("supabase blob storage", () => {
       .mockResolvedValueOnce({ data: first, error: null });
     bucket.list = list;
     const blob = createSupabaseBlobStorage({ storage: { from: () => bucket } }, "media");
-    await expect(blob.list()).resolves.toEqual({ keys: first.map(({ name }) => name).sort() });
+    await expect(blob.list()).rejects.toMatchObject({ message: "blob_list_pagination_invalid" });
     expect(list).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not mistake a file page for a repeat of a same-named folder page", async () => {
+    const bucket = makeMinimalClient().storage.from("media");
+    const folders = Array.from({ length: 100 }, (_, i) => ({ name: `${i}`, id: null }));
+    const files = Array.from({ length: 100 }, (_, i) => ({ name: `${i}`, id: `f${i}` }));
+    // Folder recursion and any later page are empty.
+    const list = vi.fn<SupabaseStorageBucket["list"]>(async () => ({ data: [], error: null }))
+      .mockResolvedValueOnce({ data: folders, error: null })
+      .mockResolvedValueOnce({ data: files, error: null })
+      .mockResolvedValueOnce({ data: [], error: null });
+    bucket.list = list;
+    const blob = createSupabaseBlobStorage({ storage: { from: () => bucket } }, "media");
+    const { keys } = await blob.list();
+    expect(keys).toEqual(expect.arrayContaining(files.map(({ name }) => name)));
   });
 
   it("typechecks legacy list clients against the public declaration", () => {

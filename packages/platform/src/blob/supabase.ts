@@ -180,17 +180,21 @@ async function listFolder(bucket: SupabaseStorageBucket, prefix: string | undefi
   const limit = 100;
   const entries: Array<{ name: string }> = [];
   const seen = new Set<string>();
-  let firstNames: string[] | undefined;
+  let firstIdentities: string[] | undefined;
   for (let offset = 0; ; offset += limit) {
     const { data, error } = await bucket.list(prefix, { limit, offset });
     if (error) throw error;
     if (!data) throw new Error("blob_list_result_invalid");
-    if (firstNames && data.length === firstNames.length && firstNames.every((name, i) => name === data[i]?.name)) {
-      // Clients that ignore paging options return the first page again.
-      return entries.slice(0, firstNames.length);
-    }
-    firstNames ??= data.map(({ name }) => name);
     const identities = data.map((entry) => JSON.stringify([entry.name, isFolder(entry)]));
+    if (
+      offset === limit && firstIdentities && identities.length === firstIdentities.length &&
+      identities.every((identity, i) => identity === firstIdentities?.[i])
+    ) {
+      // A client that ignores paging options returns its complete first page again on the
+      // second request only; any later or partial repeat is refused below.
+      return entries;
+    }
+    firstIdentities ??= identities;
     if (identities.some((identity) => seen.has(identity))) throw new BlobListPaginationError();
     for (const identity of identities) seen.add(identity);
     if (findName === undefined) {
