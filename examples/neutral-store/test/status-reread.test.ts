@@ -751,18 +751,18 @@ test('the payment-status page starts every status read through the machine, each
   assert.equal(page.match(/reread\.start\(\);/g)?.length, 1);
   assert.doesNotMatch(page, /void inspect|\binspectOnce\b/);
   // One status request site; it reads the budget once and never passes no timeout.
-  assert.equal(page.match(/\bact\(/g)?.length, 1);
-  assert.match(page, /const timeoutMs = reading\.remaining\(\);\s*if \(timeoutMs === null\) return null;\s*const result = await act\(operation, input, crypto\.randomUUID\(\), timeoutMs\);/);
+  assert.deepEqual(page.match(/\b(?:act|actWithNewKey)\(/g), ['actWithNewKey(']);
+  assert.match(page, /const timeoutMs = reading\.remaining\(\);\s*if \(timeoutMs === null\) return null;\s*const result = await actWithNewKey\(operation, input, timeoutMs\);/);
   // The inspection returns before any request when the machine invalidated the read.
   const inspect = page.slice(page.indexOf('const inspect = async'));
   assert.ok(inspect.indexOf('if (!reading.current()) return noAnswer;') < inspect.indexOf("ask({ operation: 'checkout."));
   // A loop reading of a shown pending attempt ends at a definite refusal of the payment read, before any view of it;
   // elsewhere the refusal keeps the payment form.
   const paymentRead = inspect.slice(inspect.indexOf("const execution = await ask({ operation: 'checkout.payment'"));
-  const stop = 'if (!execution.ok && loop && shownAttempt !== null) return refusal(execution.code);';
+  const stop = 'if (!execution.ok && loop && shownAttempt !== null) return refuseRead(execution.code);';
   assert.ok(paymentRead.length > 0 && paymentRead.indexOf(stop) > 0 && paymentRead.indexOf(stop) < paymentRead.indexOf('renderExecution('),
     'a loop reading returns the refusal before any view of the payment read');
-  assert.equal(paymentRead.match(/return refusal\(/g)?.length, 1, 'no other refusal of the payment read');
+  assert.equal(paymentRead.match(/return refuseRead\(/g)?.length, 1, 'no other refusal of the payment read');
   assert.match(paymentRead, /const value = execution\.ok && isRecord\(execution\.value\) \? execution\.value : null;/);
   // A new payment refused while an earlier attempt has no known outcome shows the wait and re-enters through the machine.
   const unresolved = page.slice(page.indexOf('if (!paymentOutcomePending.has(code)) return;'));

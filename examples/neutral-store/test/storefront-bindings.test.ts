@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createPurchaseContinuation, toAttemptNumber, toCommandKey, toContinuationId } from '@openlup/platform/storefront';
 import { actionRequestTimeoutMs, type ActionResult } from '../shared/api.ts';
-import { act } from '../shared/transport.ts';
+import { actWithNewKey } from '../client/api.ts';
+import { act, browserIdentifierUnavailable, createBrowserIdentifier } from '../shared/transport.ts';
 
 type Bindings = typeof import('../shared/storefront-bindings.ts');
 type Call = { operation: string; key: string | null; body: Record<string, unknown> };
@@ -39,7 +40,8 @@ const refusedWith = (code: string, status = 409) => json({ ok: false, code }, st
 const lost = (): Response => { throw new TypeError('network'); };
 const pending = (orderRef: string, token?: string) => ({ orderRef, status: 'pending_payment', total, ...(token ? { token } : {}) });
 
-function setup(module: Bindings, options: { data?: Map<string, string>; start?: number; token?: () => string | null } = {}) {
+function setup(module: Bindings, options: { data?: Map<string, string>; start?: number; token?: () => string | null;
+  nextId?: () => string | undefined } = {}) {
   const configuration = `bindings-${++configurations}`;
   const data = options.data ?? new Map<string, string>();
   const faults = { get: false, set: false, remove: false, drop: false };
@@ -50,7 +52,7 @@ function setup(module: Bindings, options: { data?: Map<string, string>; start?: 
   };
   const time = { now: options.start ?? 1_000_000 };
   const answers: Array<{ answer: ActionResult; reading: unknown }> = [];
-  const checkout = module.createCheckoutBindings({ configuration, storage, act, now: () => time.now, nextId: () => randomUUID(),
+  const checkout = module.createCheckoutBindings({ configuration, storage, act, now: () => time.now, nextId: options.nextId ?? randomUUID,
     token: options.token ?? (() => null), locale: () => 'en', onContinuationAnswer: (answer, reading) => { answers.push({ answer, reading }); } });
   const name = module.checkoutRecordKey(configuration);
   const raw = () => data.get(name);
@@ -70,6 +72,39 @@ async function deadlines<T>(run: () => Promise<T>): Promise<{ result: T; deadlin
   AbortSignal.timeout = (ms: number) => { seen.push(ms); return original.call(AbortSignal, ms); };
   try { return { result: await run(), deadlines: seen }; } finally { AbortSignal.timeout = original; }
 }
+
+test('browser identifiers use getRandomValues for v4 action and checkout keys', async (t) => {
+  const entropy = { getRandomValues(bytes: Uint8Array) { assert.equal(this, entropy); return bytes.fill(0xff); } };
+  t.mock.getter(globalThis, 'crypto', () => entropy as Crypto);
+  const id = 'ffffffff-ffff-4fff-bfff-ffffffffffff';
+  assert.equal(createBrowserIdentifier(), id);
+  const page = setup(await freshDocument(), { nextId: createBrowserIdentifier });
+  const calls = wire(() => succeeded(pending(orderA)));
+  assert.equal((await actWithNewKey('checkout.paymentLink', {})).ok, true);
+  assert.equal((await page.controller().submit({ payload: payload() })).snapshot.status, 'awaiting_payment');
+  assert.equal(page.stored().id, id);
+  assert.deepEqual(calls.map(call => [call.operation, call.key]), [['checkout.paymentLink', id], ['checkout.create', id]]);
+});
+
+test('unavailable browser entropy refuses new keys and checkout still reuses its stored key', async (t) => {
+  let entropy: unknown;
+  t.mock.getter(globalThis, 'crypto', () => entropy as Crypto);
+  const page = setup(await freshDocument(), { nextId: createBrowserIdentifier });
+  const calls = wire(() => succeeded(pending(orderA)));
+  for (const crypto of [undefined, {}, { getRandomValues() { throw new Error('Entropy unavailable'); } }]) {
+    entropy = crypto;
+    assert.equal(createBrowserIdentifier(), undefined);
+    const refusal = await actWithNewKey('checkout.paymentLink', {});
+    assert.deepEqual(refusal, { ok: false, code: browserIdentifierUnavailable });
+    await assert.rejects(page.controller().submit({ payload: payload() }), { message: browserIdentifierUnavailable });
+    assert.equal(page.stored(), null);
+    assert.equal(calls.length, 0);
+  }
+  page.seed({ v: 1, id: idA, fingerprint: payload().reviewed });
+  assert.equal((await page.controller().submit({ payload: payload() })).snapshot.status, 'awaiting_payment');
+  assert.equal(page.stored().id, idA);
+  assert.deepEqual(calls.map(call => [call.operation, call.key]), [['checkout.create', idA]]);
+});
 
 test('U1 records written before the bindings read as their identity and adopt the reviewed details', async () => {
   const module = await freshDocument();

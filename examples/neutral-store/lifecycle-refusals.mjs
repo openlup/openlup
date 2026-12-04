@@ -152,6 +152,11 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_argument_unknown: argumentsForUp,
   starter_argument_value_required: argumentsForUp,
   starter_billing_installation_required: { fix: 'Install the qualified billing migrations for the demonstration database.', recheck: up },
+  starter_browser_identifier_unavailable: {
+    cause: 'This page needs secure browser randomness to create a new identifier.',
+    fix: 'Open the page in a browser context that allows Web Crypto.',
+    recheck: 'Repeat the action and check that it returns a response.',
+  },
   starter_candidate_identity_mismatch: candidate,
   starter_candidate_requires_three_tarballs: candidate,
   starter_candidate_set_mismatch: candidate,

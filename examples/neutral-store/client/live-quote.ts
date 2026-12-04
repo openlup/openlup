@@ -3,7 +3,7 @@ import type { Cart, OfferQuote } from '../shared/offer.ts';
 import { isRecord } from '../shared/offer.ts';
 import { quoteCopy, quoteRefusalCopy, isQuoteRefusalCode } from '../owned/quote-copy.ts';
 import type { PageContext } from './context.ts';
-import { act } from './api.ts';
+import { actWithNewKey } from './api.ts';
 import { el } from './dom.ts';
 
 /** Failed evidence never becomes a displayed zero or free delivery. */
@@ -31,7 +31,7 @@ export async function refreshLiveQuote(context: PageContext, cart: Cart, target:
   render: (quote: OfferQuote) => void): Promise<void> {
   clearLiveQuote(target); const own = generations.get(target);
   target.replaceChildren(el('p', {},quoteCopy[context.locale].loading));
-  const result = await act('offer.validate',{ cart,acquisitionCapability: 'subscription-acquisition.v1' },crypto.randomUUID());
+  const result = await actWithNewKey('offer.validate',{ cart,acquisitionCapability: 'subscription-acquisition.v1' });
   if (generations.get(target) !== own || !target.isConnected) return;
   const quote = result.ok && isOfferQuoteView(result.value) ? result.value : null;
   if (!quote || quote.currency !== context.config.market.currency || quote.mode !== cart.mode

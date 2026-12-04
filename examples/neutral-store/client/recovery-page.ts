@@ -4,7 +4,7 @@ import { demoRecoveryConfiguration, type RecoveryState } from '../shared/recover
 import { isRecord } from '../shared/offer.ts';
 import { el, link, button } from './dom.ts';
 import { nativeActions } from './forms.ts';
-import { act } from './api.ts';
+import { actWithNewKey } from './api.ts';
 import { currentRecoveryToken } from './recovery-session.ts';
 
 export function authenticatedRepairPage(context: PageContext): HTMLElement {
@@ -17,7 +17,7 @@ export function authenticatedRepairPage(context: PageContext): HTMLElement {
   const request = async (action: 'read' | 'authorize') => {
     const token = currentRecoveryToken();
     if (!token) { render('unavailable'); return; }
-    const result = await act('payment.recover', { token, action, locale: context.locale }, crypto.randomUUID());
+    const result = await actWithNewKey('payment.recover', { token, action, locale: context.locale });
     if (!page.isConnected) return;
     if (!result.ok) { render(result.code === 'customer_session_required' ? 'login_required' : 'unavailable'); return; }
     const value = isRecord(result.value) ? result.value.state : null;
