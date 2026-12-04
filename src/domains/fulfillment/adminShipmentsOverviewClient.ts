@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   adminShipmentsOverviewResponseSchema,
   type AdminShipmentsOverviewRequest,
@@ -12,13 +12,9 @@ export function getAdminShipmentsOverview(
   request: AdminShipmentsOverviewRequest,
   options: BffRequestOptions = {},
 ): Promise<AdminShipmentsOverviewResponse> {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-
   return requestBff(`${PATH}?${queryString(request)}`, adminShipmentsOverviewResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers,
   });
 }
 

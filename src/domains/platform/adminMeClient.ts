@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   adminPlatformMeResponseSchema,
   type AdminPlatformMeResponse,
@@ -10,12 +10,8 @@ export function getAdminPlatformMe(
   accessToken: string,
   options: BffRequestOptions = {},
 ): Promise<AdminPlatformMeResponse> {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-
   return requestBff(PATH, adminPlatformMeResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers,
   });
 }

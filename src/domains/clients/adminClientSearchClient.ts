@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   adminClientsPortableSearchResponseSchema,
   type AdminClientsPortableSearchRequest,
@@ -16,13 +16,10 @@ export function searchAdminClients(
   request: AdminClientsPortableSearchRequest,
   options: BffRequestOptions = {},
 ): Promise<AdminClientsPortableSearchResponse> {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-
   return requestBff(
     `/api/bff/admin/clients/search?${queryString(request)}`,
     adminClientsPortableSearchResponseSchema,
-    { ...options, method: "GET", headers },
+    { ...withBearerAuth(accessToken, options), method: "GET" },
   );
 }
 

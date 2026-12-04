@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import type { z } from "zod";
 
 import {
@@ -18,12 +18,6 @@ import {
 
 const basePath = "/api/bff/admin/commerce/promotion-codes";
 
-function authHeaders(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
-}
-
 export function getAdminPromotionCodes(
   accessToken: string,
   request: PromotionCodesListRequest,
@@ -37,9 +31,8 @@ export function getAdminPromotionCodes(
   query.set("limit", String(request.limit));
 
   return requestBff(`${basePath}/list?${query}`, promotionCodesListResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers: authHeaders(accessToken, options),
   });
 }
 
@@ -75,9 +68,8 @@ function post<T>(
   options: BffRequestOptions,
 ): Promise<T> {
   return requestBff(`${basePath}/${action}`, schema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body,
   });
 }

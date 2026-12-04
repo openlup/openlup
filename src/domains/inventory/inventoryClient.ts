@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   adminInventoryStockAdjustmentRequestSchema,
   inventorySubscriptionForecastResponseSchema,
@@ -26,7 +26,7 @@ export function getAdminInventoryStock(
   return requestBff(
     `/api/bff/admin/inventory/stock?${new URLSearchParams(toQuery(request))}`,
     inventoryStockListResponseSchema,
-    { ...options, method: "GET", headers: authHeaders(accessToken, options) },
+    { ...withBearerAuth(accessToken, options), method: "GET" },
   );
 }
 
@@ -38,7 +38,7 @@ export function getAdminInventoryReservations(
   return requestBff(
     `/api/bff/admin/inventory/reservations?${new URLSearchParams(toQuery(request))}`,
     inventoryReservationsListResponseSchema,
-    { ...options, method: "GET", headers: authHeaders(accessToken, options) },
+    { ...withBearerAuth(accessToken, options), method: "GET" },
   );
 }
 
@@ -48,9 +48,8 @@ export function checkAdminInventoryAtp(
   options: BffRequestOptions = {},
 ): Promise<InventoryAtpResult> {
   return requestBff("/api/bff/admin/inventory/atp-check", inventoryAtpResultSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body: request,
   });
 }
@@ -63,7 +62,7 @@ export function getAdminInventorySubscriptionForecast(
   return requestBff(
     `/api/bff/admin/inventory/subscription-forecast?${new URLSearchParams(toQuery(request))}`,
     inventorySubscriptionForecastResponseSchema,
-    { ...options, method: "GET", headers: authHeaders(accessToken, options) },
+    { ...withBearerAuth(accessToken, options), method: "GET" },
   );
 }
 
@@ -74,17 +73,10 @@ export function createAdminInventoryStockAdjustment(
 ): Promise<InventoryStockAdjustmentResponse> {
   const body = adminInventoryStockAdjustmentRequestSchema.parse(request);
   return requestBff("/api/bff/admin/inventory/stock-adjustment", inventoryStockAdjustmentResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body,
   });
-}
-
-function authHeaders(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
 }
 
 function toQuery(request: Record<string, unknown>): Record<string, string> {

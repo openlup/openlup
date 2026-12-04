@@ -11,7 +11,10 @@ import {
   upsertCustomerAddress,
 } from "./customerSelfServiceClient";
 
-vi.mock("@/lib/bff/client", () => ({ requestBff: vi.fn() }));
+vi.mock("@/lib/bff/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/bff/client")>()),
+  requestBff: vi.fn(),
+}));
 
 describe("customer self-service client", () => {
   beforeEach(() => {

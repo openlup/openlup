@@ -21,7 +21,10 @@ import {
   updateBundleDraft,
 } from "./adminBundleClient";
 
-vi.mock("@/lib/bff/client", () => ({ requestBff: vi.fn().mockResolvedValue({}) }));
+vi.mock("@/lib/bff/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/bff/client")>()),
+  requestBff: vi.fn().mockResolvedValue({}),
+}));
 
 const mockedRequestBff = vi.mocked(requestBff);
 
