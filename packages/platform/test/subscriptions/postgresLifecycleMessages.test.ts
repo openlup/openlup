@@ -134,4 +134,188 @@ describe("createPostgresLifecycleMessages dispatch policy and error visibility",
     expect(smallDisabled.result.skipped).toBe(3);
     expect(largeDisabled.result.skipped).toBe(10);
   });
+
+  it("caches recipient, notification control, and consent lookups within a single run without merging SQL queries", async () => {
+    const queries: Array<{ text: string; values?: unknown[] }> = [];
+    const db: SubscriptionQueryExecutor = {
+      async query(text, values) {
+        queries.push({ text, values });
+        if (text.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
+        if (text.includes("subscription_dunning_claim_batch")) {
+          return {
+            rows: [{
+              id: "dun-1",
+              subscription_id: "sub-3",
+              recipient_ref: "cli-1",
+              recipient_kind: "customer",
+              notification_kind: "payment_failed",
+              retry_attempt: 1,
+              claim_token: "claim-1",
+              payload: {},
+            }],
+          };
+        }
+        if (text.includes("FROM public.subscription_dunning_notifications")) {
+          return { rows: [{ id: "dun-1" }] };
+        }
+        if (text.includes("subscription_dunning_mark_sent")) {
+          return { rows: [{ ok: true }] };
+        }
+        if (text.includes("WITH sources AS")) {
+          return {
+            rows: [
+              {
+                id: "evt-1",
+                source: "event",
+                subscription_id: "sub-1",
+                client_id: "cli-1",
+                kind: "subscription.activated",
+                payload: {},
+                outbox: false,
+              },
+              {
+                id: "evt-2",
+                source: "event",
+                subscription_id: "sub-1",
+                client_id: "cli-1",
+                kind: "subscription.activated",
+                payload: {},
+                outbox: false,
+              },
+              {
+                id: "evt-3",
+                source: "event",
+                subscription_id: "sub-2",
+                client_id: "cli-2",
+                kind: "subscription.activated",
+                payload: {},
+                outbox: false,
+              },
+              {
+                id: "evt-4",
+                source: "event",
+                subscription_id: "sub-1",
+                client_id: "cli-1",
+                kind: "subscription.customer_self_service.pause",
+                payload: {},
+                outbox: false,
+              },
+            ],
+          };
+        }
+        if (text.includes("dunning_lifecycle_recipient")) {
+          const clientId = String(values?.[0]);
+          if (clientId === "cli-1") {
+            return { rows: [{ recipient: { email: "one@example.test", firstName: "One", country: null } }] };
+          }
+          if (clientId === "cli-2") {
+            return { rows: [{ recipient: { email: "two@example.test", firstName: "Two", country: null } }] };
+          }
+          return { rows: [{ recipient: null }] };
+        }
+        if (text.includes("communications_notification_control_enabled")) {
+          return { rows: [{ enabled: true }] };
+        }
+        if (text.includes("communications_recipient_consent_state")) {
+          return { rows: [{ state: "unknown" }] };
+        }
+        return { rows: [] };
+      },
+    };
+
+    const runner = createPostgresLifecycleMessages({
+      withSession: (work) => work(db),
+      delivery: {
+        readReceipt: vi.fn().mockResolvedValue(null),
+        send: vi.fn().mockResolvedValue({ state: "accepted" as const, deliveryReference: "ref-1" }),
+      },
+      bind: vi.fn().mockResolvedValue({
+        recipientReference: "cli",
+        templateReference: "tpl",
+      }),
+    });
+
+    const firstRun = await runner.run(25);
+    expect(firstRun.sent).toBe(5);
+
+    const recipientCalls = queries.filter((q) => q.text.includes("dunning_lifecycle_recipient"));
+    const controlCalls = queries.filter((q) => q.text.includes("communications_notification_control_enabled"));
+    const consentCalls = queries.filter((q) => q.text.includes("communications_recipient_consent_state"));
+
+    expect(recipientCalls.map((q) => q.values?.[0])).toEqual(["cli-1", "cli-2"]);
+    expect(controlCalls.map((q) => (q.values?.[0] as string[])[1])).toEqual([
+      "subscription-payment-failed-1",
+      "subscription-welcome",
+      "subscription-paused",
+    ]);
+    expect(consentCalls.map((q) => (q.values?.[1] as string[])[0])).toEqual([
+      "subscription_dunning",
+      "transactional",
+      "transactional",
+    ]);
+
+    // Caches must be run-scoped and not persist across separate run() calls.
+    queries.length = 0;
+    const secondRun = await runner.run(25);
+    expect(secondRun.sent).toBe(5);
+    expect(queries.filter((q) => q.text.includes("dunning_lifecycle_recipient"))).toHaveLength(2);
+    expect(queries.filter((q) => q.text.includes("communications_notification_control_enabled"))).toHaveLength(3);
+    expect(queries.filter((q) => q.text.includes("communications_recipient_consent_state"))).toHaveLength(3);
+  });
+
+  it("caches null recipients and disabled template slugs within a run", async () => {
+    const queries: Array<{ text: string; values?: unknown[] }> = [];
+    const db: SubscriptionQueryExecutor = {
+      async query(text, values) {
+        queries.push({ text, values });
+        if (text.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
+        if (text.includes("WITH sources AS")) {
+          return {
+            rows: [
+              {
+                id: "evt-1",
+                source: "event",
+                subscription_id: "sub-1",
+                client_id: "cli-missing",
+                kind: "subscription.activated",
+                payload: {},
+                outbox: false,
+              },
+              {
+                id: "evt-2",
+                source: "event",
+                subscription_id: "sub-2",
+                client_id: "cli-missing",
+                kind: "subscription.activated",
+                payload: {},
+                outbox: false,
+              },
+            ],
+          };
+        }
+        if (text.includes("dunning_lifecycle_recipient")) {
+          return { rows: [{ recipient: null }] };
+        }
+        if (text.includes("communications_notification_control_enabled")) {
+          return { rows: [{ enabled: false }] };
+        }
+        return { rows: [] };
+      },
+    };
+
+    const runner = createPostgresLifecycleMessages({
+      withSession: (work) => work(db),
+      delivery: {
+        readReceipt: vi.fn().mockResolvedValue(null),
+        send: vi.fn(),
+      },
+      bind: vi.fn(),
+    });
+
+    const summary = await runner.run(10);
+    expect(summary.skipped).toBe(2);
+    expect(queries.filter((q) => q.text.includes("dunning_lifecycle_recipient"))).toHaveLength(1);
+    expect(queries.filter((q) => q.text.includes("communications_notification_control_enabled"))).toHaveLength(1);
+    expect(queries.filter((q) => q.text.includes("communications_recipient_consent_state"))).toHaveLength(0);
+  });
 });
