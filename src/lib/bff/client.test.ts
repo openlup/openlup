@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "../validation/zod.js";
-import { BffClientError, requestBff } from "./client";
+import { BffClientError, requestBff, withBearerAuth } from "./client";
 import { bffErrorMessage } from "./errorMessage";
 import { installObservedRequestContext } from "../../../server/_lib/observability/requestContext.js";
 import { sendBffError } from "../../../server/_lib/bff/response.js";
@@ -171,6 +171,154 @@ describe("requestBff", () => {
     });
     await vi.advanceTimersByTimeAsync(25_000);
     await rejection;
+  });
+
+  it("throws INVALID_RESPONSE for 204 empty responses and preserves x-request-id", async () => {
+    const response = new Response(null, {
+      status: 204,
+      headers: { "x-request-id": "node:empty-204" },
+    });
+
+    await expect(
+      requestBff("/api/bff/example", z.object({ id: z.string() }), {
+        fetcher: vi.fn().mockResolvedValue(response),
+      }),
+    ).rejects.toMatchObject({
+      name: "BffClientError",
+      code: "INVALID_RESPONSE",
+      status: 204,
+      requestId: "node:empty-204",
+    });
+  });
+
+  it("throws INVALID_RESPONSE for non-JSON 502 HTML responses", async () => {
+    const response = new Response("<html>Bad Gateway</html>", {
+      status: 502,
+      headers: { "content-type": "text/html", "x-request-id": "node:html-502" },
+    });
+
+    await expect(
+      requestBff("/api/bff/example", z.object({ id: z.string() }), {
+        fetcher: vi.fn().mockResolvedValue(response),
+      }),
+    ).rejects.toMatchObject({
+      name: "BffClientError",
+      code: "INVALID_RESPONSE",
+      status: 502,
+      requestId: "node:html-502",
+    });
+  });
+
+  it("propagates caller AbortError when aborted during fetch or response body read", async () => {
+    const fetchController = new AbortController();
+    const fetchAbortError = new DOMException("aborted during fetch", "AbortError");
+    const fetchAbortFetcher = vi.fn().mockImplementation((_path, init?: RequestInit) => {
+      expect(init?.signal).toBe(fetchController.signal);
+      fetchController.abort();
+      return Promise.reject(fetchAbortError);
+    });
+
+    const caughtFetch = await requestBff("/api/bff/example", z.object({ id: z.string() }), {
+      fetcher: fetchAbortFetcher,
+      signal: fetchController.signal,
+    }).catch((error) => error);
+    expect(caughtFetch).toBe(fetchAbortError);
+    expect(caughtFetch).not.toBeInstanceOf(BffClientError);
+
+    const bodyController = new AbortController();
+    const bodyAbortError = new DOMException("aborted during body read", "AbortError");
+    const bodyAbortFetcher = vi.fn().mockResolvedValue({
+      status: 200,
+      headers: new Headers(),
+      json: () => {
+        bodyController.abort();
+        return Promise.reject(bodyAbortError);
+      },
+    } as Response);
+
+    const caughtBody = await requestBff("/api/bff/example", z.object({ id: z.string() }), {
+      fetcher: bodyAbortFetcher,
+      signal: bodyController.signal,
+    }).catch((error) => error);
+    expect(caughtBody).toBe(bodyAbortError);
+    expect(caughtBody).not.toBeInstanceOf(BffClientError);
+  });
+});
+
+describe("withBearerAuth", () => {
+  it("sets Authorization Bearer header when options are omitted", () => {
+    const token = ["bearer", "token", "1"].join("-");
+    const result = withBearerAuth(token);
+
+    expect(result.headers).toBeInstanceOf(Headers);
+    expect(new Headers(result.headers).get("Authorization")).toBe(`Bearer ${token}`);
+  });
+
+  it.each([
+    ["plain object", { "x-trace": "trace-1", authorization: "Bearer stale" } as HeadersInit],
+    ["Headers instance", new Headers({ "x-trace": "trace-1", Authorization: "Bearer stale" })],
+    ["tuple array", [["x-trace", "trace-1"], ["authorization", "Bearer stale"]] as HeadersInit],
+  ])("merges %s headers without mutating caller inputs", (_label, inputHeaders) => {
+    const token = ["bearer", "token", "2"].join("-");
+    const controller = new AbortController();
+    const fetcher = vi.fn();
+    const options = {
+      method: "POST",
+      body: { ok: true },
+      headers: inputHeaders,
+      signal: controller.signal,
+      fetcher,
+      timeoutMs: 5000,
+    };
+
+    const result = withBearerAuth(token, options);
+    const merged = new Headers(result.headers);
+
+    expect(merged.get("Authorization")).toBe(`Bearer ${token}`);
+    expect(merged.get("x-trace")).toBe("trace-1");
+    expect(result.method).toBe("POST");
+    expect(result.body).toEqual({ ok: true });
+    expect(result.signal).toBe(controller.signal);
+    expect(result.fetcher).toBe(fetcher);
+    expect(result.timeoutMs).toBe(5000);
+
+    if (inputHeaders instanceof Headers) {
+      expect(inputHeaders.get("Authorization")).toBe("Bearer stale");
+    } else if (Array.isArray(inputHeaders)) {
+      expect(inputHeaders[1]?.[1]).toBe("Bearer stale");
+    } else {
+      expect((inputHeaders as Record<string, string>).authorization).toBe("Bearer stale");
+    }
+  });
+
+  it("integrates with requestBff preserving custom headers, content-type, and signal", async () => {
+    const token = ["bearer", "token", "3"].join("-");
+    const controller = new AbortController();
+    const fetcher = vi.fn().mockResolvedValue(
+      jsonResponse(200, { ok: true, data: { saved: true } }),
+    );
+
+    await expect(
+      requestBff(
+        "/api/bff/example",
+        z.object({ saved: z.boolean() }),
+        withBearerAuth(token, {
+          method: "POST",
+          headers: { "x-custom": "yes", "Content-Type": "application/vnd.openlup+json" },
+          body: { hello: "world" },
+          signal: controller.signal,
+          fetcher,
+        }),
+      ),
+    ).resolves.toEqual({ saved: true });
+
+    const [, init] = fetcher.mock.calls[0] as [string, RequestInit];
+    const sentHeaders = new Headers(init.headers);
+    expect(sentHeaders.get("Authorization")).toBe(`Bearer ${token}`);
+    expect(sentHeaders.get("x-custom")).toBe("yes");
+    expect(sentHeaders.get("Content-Type")).toBe("application/vnd.openlup+json");
+    expect(init.signal).toBe(controller.signal);
+    expect(init.method).toBe("POST");
   });
 });
 

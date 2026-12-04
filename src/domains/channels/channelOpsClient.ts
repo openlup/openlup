@@ -2,6 +2,12 @@ import {
   channelOrderOpsResponseSchema,
   type ChannelOrderOpsResponse,
 } from "@openlup/platform/channels";
+import {
+  BffClientError,
+  type BffRequestOptions,
+  requestBff,
+  withBearerAuth,
+} from "@/lib/bff/client";
 
 export {
   CHANNEL_INGEST_ATTENTION_STATUSES,
@@ -28,29 +34,33 @@ export type ChannelOrderOpsResult =
  */
 const CHANNEL_OPS_DISABLED_REASON = "feature_flag_disabled";
 
+/**
+ * Fetches channel operations status for a single order via the admin BFF endpoint.
+ */
 export async function getAdminChannelOrderOps(
   accessToken: string,
   orderId: string,
+  options: BffRequestOptions = {},
 ): Promise<ChannelOrderOpsResult> {
-  const response = await fetch(
-    `/api/bff/admin/channels/order-ops?orderId=${encodeURIComponent(orderId)}`,
-    { headers: { Authorization: `Bearer ${accessToken}` } },
-  );
-  const body = (await response.json()) as {
-    ok?: boolean;
-    data?: unknown;
-    error?: { details?: unknown };
-  };
-  if (!response.ok || body.ok !== true) {
+  try {
+    const data = await requestBff(
+      `/api/bff/admin/channels/order-ops?orderId=${encodeURIComponent(orderId)}`,
+      channelOrderOpsResponseSchema,
+      withBearerAuth(accessToken, options),
+    );
+    return { kind: "ok", data };
+  } catch (error) {
     // Deliberately the narrowest possible match: an exact reason on a refused envelope. Nothing
     // about the status or the error code widens it, so a genuinely broken upstream — which answers
     // 503 too — still reaches the caller as a throw and is still said out loud.
-    if (readRefusalReason(body.error?.details) === CHANNEL_OPS_DISABLED_REASON) {
+    if (
+      error instanceof BffClientError &&
+      readRefusalReason(error.details) === CHANNEL_OPS_DISABLED_REASON
+    ) {
       return { kind: "disabled" };
     }
-    throw new Error(`channel_order_ops_failed_${response.status}`);
+    throw error;
   }
-  return { kind: "ok", data: channelOrderOpsResponseSchema.parse(body.data) };
 }
 
 function readRefusalReason(details: unknown): string | null {
