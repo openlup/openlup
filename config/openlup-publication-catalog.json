@@ -14934,35 +14934,11 @@
       "class": "public-output"
     },
     {
-      "path": "server/_lib/omnipackInboundPayload.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/_lib/omnipackInboundPayload.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/_lib/omnipackOutboundOrderPayload.test.ts",
       "class": "public-output"
     },
     {
       "path": "server/_lib/omnipackOutboundOrderPayload.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/_lib/omnipackProductPackPayload.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/_lib/omnipackProductPackPayload.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/_lib/omnipackProductPayload.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/_lib/omnipackProductPayload.ts",
       "class": "public-output"
     },
     {
@@ -21174,14 +21150,6 @@
       "class": "public-output"
     },
     {
-      "path": "server/domains/fulfillment/dhlCleanupHandler.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/fulfillment/dhlCleanupHandler.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/domains/fulfillment/dhlShipmentHandler.test.ts",
       "class": "public-output"
     },
@@ -21407,14 +21375,6 @@
     },
     {
       "path": "server/domains/fulfillment/shipmentsOverviewHandler.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/fulfillment/statusReadHandler.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/fulfillment/statusReadHandler.ts",
       "class": "public-output"
     },
     {
@@ -26483,22 +26443,6 @@
     },
     {
       "path": "src/domains/fulfillment/README.md",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/fulfillment/adminDhlCleanupClient.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/fulfillment/adminDhlCleanupClient.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/fulfillment/adminDhlShipmentClient.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/fulfillment/adminDhlShipmentClient.ts",
       "class": "public-output"
     },
     {
