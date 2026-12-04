@@ -166,9 +166,10 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       + 'Recheck: Rerun the same readiness check or startup after correcting the call.');
   }
   let paymentElement = options?.paymentElement;
-  if (!paymentElement && (options?.paymentRail || options?.paymentAdapter)
-    && existsSync(new URL('../owned/payment-rail.ts', import.meta.url))) {
-    const owned: { ownedPaymentElement?: OwnedPaymentElement | undefined } = await import('../owned/payment-rail.ts');
+  // The computed specifier lets stores typecheck without the optional owned rail.
+  const ownedRail = new URL('../owned/payment-rail.ts', import.meta.url);
+  if (!paymentElement && (options?.paymentRail || options?.paymentAdapter) && existsSync(ownedRail)) {
+    const owned = await import(ownedRail.href) as { ownedPaymentElement?: OwnedPaymentElement | undefined };
     paymentElement = owned.ownedPaymentElement;
   }
   const pool = new pg.Pool({ connectionString, max: 4 });

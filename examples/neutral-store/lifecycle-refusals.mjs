@@ -239,8 +239,8 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_demo_start_failed: infrastructure,
   starter_document_seed_conflict: verifySeed,
   starter_csp_source_invalid: {
-    cause: 'The host accepts only HTTPS hosts with optional ports from 1 to 65535.',
-    fix: 'Set the required HTTPS hosts in owned/payment-rail.ts.',
+    cause: 'The host accepts only lists of HTTPS hosts with optional ports from 1 to 65535.',
+    fix: 'Set the required HTTPS hosts as arrays in owned/payment-rail.ts.',
     recheck: 'Start the host again and check the Content-Security-Policy header.',
   },
   starter_payment_element_module_invalid: {

@@ -130,15 +130,17 @@ function addFixtureBanner(html: string): string | undefined {
 }
 
 function validateCspSources(items: readonly string[] | undefined): string[] {
-  if (!items) return [];
+  if (items === undefined) return [];
+  const invalidSources = () => hostOptionRefusal('starter_csp_source_invalid',
+    'A payment form CSP source list is invalid.',
+    'The host accepts only lists of HTTPS hosts with optional ports from 1 to 65535.',
+    'Set the required HTTPS hosts as arrays in owned/payment-rail.ts.',
+    'Start the host again and check the Content-Security-Policy header.');
+  if (!Array.isArray(items)) throw invalidSources();
   const out: string[] = [];
   for (const entry of items) {
     const match = typeof entry === 'string' ? allowedCspSource.exec(entry) : null;
-    if (!match || Number(match[1] ?? 0) > 65535) throw hostOptionRefusal('starter_csp_source_invalid',
-      'A payment form CSP source is invalid.',
-      'The host accepts only HTTPS hosts with optional ports from 1 to 65535.',
-      'Set the required HTTPS hosts in owned/payment-rail.ts.',
-      'Start the host again and check the Content-Security-Policy header.');
+    if (!match || Number(match[1] ?? 0) > 65535) throw invalidSources();
     if (!out.includes(entry)) out.push(entry);
   }
   return out;

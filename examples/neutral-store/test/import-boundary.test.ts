@@ -8,10 +8,12 @@ import { dirname, join, resolve, sep, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('../', import.meta.url)));
+const nativeComposition = resolve(root, 'host/native-composition.ts');
+const ownedRail = '../owned/payment-rail.ts';
 
 // A small lexical scan keeps this boundary test dependency-free in materialized copies.
-// Strings/comments are single tokens; computed dynamic imports fail closed.
-function imports(source: string): string[] {
+// Strings/comments are single tokens. The optional rail URL is the only computed import resolved here.
+function imports(source: string, fromNativeComposition = false): string[] {
   const tokens = source.match(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[\w$]+|[^\s]/g)
     ?.filter(token => !token.startsWith('//') && !token.startsWith('/*')) ?? [];
   const result: string[] = [];
@@ -27,6 +29,12 @@ function imports(source: string): string[] {
     const next = tokens[index + 1];
     if (token === 'import' && next === '.') continue; // import.meta
     if (token === 'import' && next === '(') {
+      if (fromNativeComposition && tokens.slice(index + 2, index + 6).join(' ') === 'ownedRail . href )'
+        && tokens.some((part, start) => part === 'const' && tokens.slice(start, start + 15).join(' ')
+          === `const ownedRail = new URL ( '${ownedRail}' , import . meta . url ) ;`)) {
+        result.push(ownedRail);
+        continue;
+      }
       const specifier = literal(tokens[index + 2]);
       if (![',', ')'].includes(tokens[index + 3] ?? '')) throw new Error('starter_import_dynamic_unresolved');
       result.push(specifier);
@@ -60,7 +68,7 @@ function assertRuntimeBoundary(files: ReadonlyMap<string, string>, entries: read
     if (!sourceExtensions.includes(extname(path))) return;
     const source = files.get(path);
     if (source === undefined) throw new Error(`starter_import_unresolved: ${path}`);
-    for (const specifier of imports(source)) {
+    for (const specifier of imports(source, path === nativeComposition)) {
       const imported = specifier.split(/[?#]/, 1)[0]!;
       if (runtime === 'client') assert.notEqual(imported, '@openlup/platform/storefront/testing', `Client import reaches fixture package: ${path}`);
       if (!imported.startsWith('.') && !imported.startsWith('/')) continue;
@@ -69,6 +77,7 @@ function assertRuntimeBoundary(files: ReadonlyMap<string, string>, entries: read
       const resolved = [target, ...sourceExtensions.map(extension => target + extension),
         ...sourceExtensions.map(extension => resolve(target, 'index' + extension))]
         .find(candidate => files.has(candidate));
+      if (resolved === undefined && path === nativeComposition && specifier === ownedRail) continue;
       visit(resolved ?? target);
     }
   }
@@ -132,6 +141,15 @@ test('computed dynamic imports cannot conceal an installation edge', () => {
   assert.throws(() => imports('import(`../installation/${name}.ts`)'), /starter_import_dynamic_unresolved/);
   assert.throws(() => imports("import('../' + name)"), /starter_import_dynamic_unresolved/);
   assert.deepEqual(imports("// import('../installation/install.ts')\nconst text = \"export * from '../owned/demo-seed.ts'\";"), []);
+});
+
+test('the optional rail remains subject to the runtime import boundary when present', () => {
+  const rail = resolve(root, 'owned/payment-rail.ts');
+  const files = new Map([[nativeComposition,
+    `const ownedRail = new URL('${ownedRail}', import.meta.url);\nconst load = () => import(ownedRail.href);`]]);
+  assert.doesNotThrow(() => assertRuntimeBoundary(files, [nativeComposition], 'host'));
+  files.set(rail, "import '../installation/install.ts';");
+  assert.throws(() => assertRuntimeBoundary(files, [nativeComposition], 'host'), /starter_runtime_install_import_forbidden/);
 });
 
 // `./lifecycle` runs before `npm ci` (`./lifecycle candidate` writes the lock the install reads, and `ownership` and

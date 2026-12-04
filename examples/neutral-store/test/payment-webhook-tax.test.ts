@@ -516,6 +516,11 @@ test('buildContentSecurityPolicy and createApplication reject unsafe CSP tokens,
     () => createApplication({ ...pendingBindings(), paymentElement: { modulePath: '/assets/card.js', csp: { scriptSrc: ["'unsafe-eval'"] } } }),
     /starter_csp_source_invalid\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u,
   );
+  const malformedSources = { host: 'https://js.gateway.example' } as unknown as string[];
+  assert.throws(
+    () => createApplication({ ...pendingBindings(), paymentElement: { modulePath: '/assets/card.js', csp: { scriptSrc: malformedSources } } }),
+    /starter_csp_source_invalid\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u,
+  );
   for (const modulePath of ['//example.test/card.js', 'https://example.test/card.js', '/assets/../card.js',
     '/api/payment-element.js', '/assets/fixture-payment-element.js']) {
     assert.throws(() => createApplication({ ...pendingBindings(), paymentElement: { modulePath } }),
