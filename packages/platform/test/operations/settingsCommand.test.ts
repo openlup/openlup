@@ -818,6 +818,7 @@ it("checks every packaged schema against its default and valid examples", async 
     (entry.kind === "code" || entry.kind === "installed") && entry.schema);
   expect(entries.map(entry => entry.key)).toEqual([
     "account_support_operator_slide_max_days",
+    "blob.signedUploadConstraints",
     "catalog.bundleAvailabilityPolicy",
     "checkout.resumeWindowMinutes",
     "commerce.money_limits.v2",
@@ -1172,7 +1173,7 @@ async function settingsParity() {
   }
   // Current package output includes the internal number recipe and the installed payment limits entry.
   expect(createHash("sha256").update(JSON.stringify(liveBytes)).digest("hex"))
-    .toBe("4afcfb1ff736e11516f77b785e0b6a68b27324dddc9d56a9500891c22c61d122");
+    .toBe("068e8baf6017ea4bfd1b7c0b39d9774d6a27fa2d3d8f7be9850d88ed9ce8d9f1");
   const checkKeys = liveData.entries.filter(({ kind }) => kind === "code" || kind === "installed").map(({ key }) => key);
   const representatives = bound.filter(({ args, fixture }) => fixture !== undefined &&
     (args[0] === "check" || args[1] === key || args[1] === "checkout_recovery_reminders" && args[0] === "show" ||
