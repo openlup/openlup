@@ -1,7 +1,7 @@
 import { z } from "../../validation.js";
 import { channelControlIdSchema as id, channelScopeSchema } from "../../channelRegistryContracts.js";
 import { channelPurchaseCaptureSchema, type ChannelPurchaseCapture } from "../../channelPurchaseSourceContracts.js";
-import { channelBundleBindingSchema, channelListingDetailSchema, type ChannelBundleBinding } from "../../channelListingContracts.js";
+import { channelBundleBindingSchema, channelListingDetailSchema, type ChannelBundleBinding, type ChannelListingDetail } from "../../channelListingContracts.js";
 import type { ChannelRetainedPurchaseContext } from "../channelPurchaseResolver.js";
 import { ChannelControlError } from "../channelPurchasedIngestStep.js";
 import type { ChannelRailsRpc } from "../channelIngestRails.js";
@@ -15,6 +15,7 @@ export interface PurchasedReadQuery extends PromiseLike<{ data: unknown; error: 
 export interface PurchasedReadClient extends ChannelRailsRpc { from(table: string): PurchasedReadQuery }
 export interface ChannelHistoricalBundleReadPort { read(bundleId: string): Promise<ChannelBundleBinding | null> }
 const OFFER_REF_BATCH_SIZE = 200;
+const CONTEXT_READ_CONCURRENCY = 5;
 const READ_ORDER_LINE_ITEMS_BY_REF = Symbol.for("@openlup/platform.channels.readOrderLineItemsByRef");
 const rows = (value: unknown) => z.array(z.record(z.string(), z.unknown())).parse(value);
 /** Historical context only: catalogue qualification, approval and exposure authoring are absent. */
@@ -27,12 +28,35 @@ export function createManagedChannelPurchasedContextRead(input: {
     if (result.error) throw new ChannelControlError("store_unavailable");
     return result.data;
   }
+  const inFlightListingReads = new Map<string, Promise<ChannelListingDetail>>();
+  function readListingDetail(connectionId: string, channelId: string, listingId: string): Promise<ChannelListingDetail> {
+    const key = JSON.stringify([connectionId, channelId, actorId, listingId]);
+    const existing = inFlightListingReads.get(key);
+    if (existing) return existing;
+    const pending = (async () => channelListingDetailSchema.parse(
+      await read(input.client.rpc("channel_listing_read", {
+        p_listing_id: listingId, p_actor_id: actorId,
+      })),
+    ))().finally(() => {
+      if (inFlightListingReads.get(key) === pending) {
+        inFlightListingReads.delete(key);
+      }
+    });
+    // Prevent UnhandledPromiseRejection if another worker aborts the pool before this RPC settles.
+    pending.catch(() => {});
+    inFlightListingReads.set(key, pending);
+    return pending;
+  }
   const readApi = {
     async contexts(capture: ChannelPurchaseCapture): Promise<ChannelRetainedPurchaseContext[]> {
-      const connection = z.object({ application_ref: z.string().min(1) }).parse(await read(input.client.from("sales_channel_connections")
-        .select("application_ref").eq("id", capture.scope.connectionId).maybeSingle()));
-      const channel = z.object({ connection_id: id, channel_external_ref: z.string().nullable(), slug: z.string() }).parse(await read(input.client.from("sales_channels")
-        .select("connection_id,channel_external_ref,slug").eq("id", capture.scope.channelId).maybeSingle()));
+      const [connectionRaw, channelRaw] = await Promise.all([
+        read(input.client.from("sales_channel_connections")
+          .select("application_ref").eq("id", capture.scope.connectionId).maybeSingle()),
+        read(input.client.from("sales_channels")
+          .select("connection_id,channel_external_ref,slug").eq("id", capture.scope.channelId).maybeSingle()),
+      ]);
+      const connection = z.object({ application_ref: z.string().min(1) }).parse(connectionRaw);
+      const channel = z.object({ connection_id: id, channel_external_ref: z.string().nullable(), slug: z.string() }).parse(channelRaw);
       if (channel.connection_id !== capture.scope.connectionId) throw new ChannelControlError("input_conflict");
       const namespace = { applicationRef: connection.application_ref, channelExternalRef: channel.channel_external_ref };
       const uniqueOfferRefs: string[] = [];
@@ -57,26 +81,59 @@ export function createManagedChannelPurchasedContextRead(input: {
           else listingIdsByOfferRef.set(offerRef, [listingId]);
         }
       }
-      const bundleCache = new Map<string, ChannelBundleBinding>();
-      const result: ChannelRetainedPurchaseContext[] = [];
-      for (const offerRef of uniqueOfferRefs) {
+      const listingIds = uniqueOfferRefs.map((offerRef) => {
         const matched = listingIdsByOfferRef.get(offerRef);
         if (!matched || matched.length !== 1) throw new ChannelControlError("input_conflict");
-        const detail = channelListingDetailSchema.parse(await read(input.client.rpc("channel_listing_read", {
-          p_listing_id: matched[0], p_actor_id: actorId,
-        })));
-        if (!detail.firstApproval || !detail.firstQualification) throw new ChannelControlError("input_conflict");
-        let bundle = bundleCache.get(detail.listing.bundleId);
-        if (!bundle) {
-          const value = await input.bundles.read(detail.listing.bundleId);
+        return matched[0];
+      });
+      if (listingIds.length === 0) return [];
+      const bundleCache = new Map<string, Promise<ChannelBundleBinding>>();
+      function loadBundle(bundleId: string): Promise<ChannelBundleBinding> {
+        const existing = bundleCache.get(bundleId);
+        if (existing) return existing;
+        const pending = (async () => {
+          const value = await input.bundles.read(bundleId);
           if (!value) throw new ChannelControlError("input_conflict");
-          bundle = channelBundleBindingSchema.parse(value);
-          bundleCache.set(detail.listing.bundleId, bundle);
-        }
-        result.push({ scope: channelScopeSchema.parse(detail.listing.scope), namespace, channelSlug: channel.slug,
-          listing: detail.listing, firstApproval: detail.firstApproval, firstQualification: detail.firstQualification,
-          bundle: structuredClone(bundle) });
+          return channelBundleBindingSchema.parse(value);
+        })().catch((error) => {
+          if (bundleCache.get(bundleId) === pending) {
+            bundleCache.delete(bundleId);
+          }
+          throw error;
+        });
+        pending.catch(() => {});
+        bundleCache.set(bundleId, pending);
+        return pending;
       }
+      const result = new Array<ChannelRetainedPurchaseContext>(listingIds.length);
+      let nextIndex = 0;
+      let failed = false;
+      const workerCount = Math.min(CONTEXT_READ_CONCURRENCY, listingIds.length);
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (!failed && nextIndex < listingIds.length) {
+            const index = nextIndex;
+            nextIndex += 1;
+            try {
+              const detail = await readListingDetail(capture.scope.connectionId, capture.scope.channelId, listingIds[index]);
+              if (!detail.firstApproval || !detail.firstQualification) throw new ChannelControlError("input_conflict");
+              const bundle = await loadBundle(detail.listing.bundleId);
+              result[index] = {
+                scope: channelScopeSchema.parse(detail.listing.scope),
+                namespace,
+                channelSlug: channel.slug,
+                listing: structuredClone(detail.listing),
+                firstApproval: structuredClone(detail.firstApproval),
+                firstQualification: structuredClone(detail.firstQualification),
+                bundle: structuredClone(bundle),
+              };
+            } catch (error) {
+              failed = true;
+              throw error;
+            }
+          }
+        }),
+      );
       return result;
     },
     async pageDigest(pagePacketId: string) {
