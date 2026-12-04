@@ -69,7 +69,7 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
       'List the active configuration, the product, cart and checkout surfaces, and a one-time selection entry in the proof file.', proofRecheck));
   }
 
-  type Session = { origin: string; script: ReturnType<typeof createFixtureBindings>; actions: ReturnType<typeof fixtureActions> };
+  type Session = { origin: string; state: string; script: ReturnType<typeof createFixtureBindings>; actions: ReturnType<typeof fixtureActions> };
   const sessions = new Map<string, Session>();
   // Browsers share host cookies across ports. With multiple previews, give each origin a distinct name.
   const cookieName = (origin: string) => separateOriginCookies
@@ -115,7 +115,7 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
     const prior = cookieFrom(request, name);
     if (prior !== undefined && readSession(request, url.origin)) sessions.delete(prior);
     if (sessions.size >= sessionLimit) sessions.delete(sessions.keys().next().value!);
-    sessions.set(sessionId, { origin: url.origin, script, actions });
+    sessions.set(sessionId, { origin: url.origin, state: state.id, script, actions });
     const secure = url.protocol === 'https:' ? '; Secure' : '';
     const cookiePolicy = frameAncestor ? 'SameSite=None; Secure; Partitioned' : `SameSite=Lax${secure}`;
     response.writeHead(303, { Location: target.href, 'Set-Cookie': `${name}=${sessionId}; Path=/; HttpOnly; ${cookiePolicy}` });
@@ -126,7 +126,10 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
   defaultBindings.actions['offer.validate'] = async input => fixtureQuote(config, input.cart, initial!.clock);
   return {
     frameAncestor,
-    bindings(request: IncomingMessage, origin: string) { return readSession(request, origin)?.actions.bindings ?? defaultBindings; },
+    selection(request: IncomingMessage, origin: string) {
+      const session = readSession(request, origin);
+      return { bindings: session?.actions.bindings ?? defaultBindings, state: session?.state ?? initial!.id };
+    },
     async route(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
       if (request.method === 'GET' && url.pathname === '/' && !readSession(request, url.origin)) {
         await open(request, response, url, initial!);

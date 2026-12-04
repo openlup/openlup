@@ -43,6 +43,8 @@ export const starterOptionalOwnedFiles: ReadonlySet<string> = new Set([
   "owned/invoice-provider.test.ts",
   // The storefront proof file: an upgraded store without it is proven with the kit's shipped values.
   "owned/storefront-proof.json",
+  "owned/host-mount.ts",
+  "owned/operation-types.ts",
 ]);
 
 export const starterSettingsHost = "owned/settings-host.ts";

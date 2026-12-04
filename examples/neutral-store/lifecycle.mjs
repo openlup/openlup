@@ -395,7 +395,10 @@ if (command === 'refusals') {
     const code = (runtimeMounted() ? runtimeFinding(error) : undefined) ??
       (error instanceof Error && starterGuidance(error.message) ? error.message : 'starter_demo_start_failed');
     const finding = physicalFinding(error);
-    process.stderr.write(finding ? physicalReport(finding) : `${code}\n`);
+    const mount = readStarterDiagnostic(error);
+    if (mount?.guidance?.path === 'owned/host-mount.ts') {
+      process.stderr.write(`${mount.code}\nPath: ${mount.guidance.path}\nFix: ${mount.guidance.fix}\n`);
+    } else process.stderr.write(finding ? physicalReport(finding) : `${code}\n`);
     process.exitCode = 2;
   }
 } else if (command === 'install') {

@@ -2110,6 +2110,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/host/store-operations.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/host/subscription-editors.ts",
       "class": "public-output"
     },
@@ -2202,6 +2206,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/owned/host-mount.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/owned/invoice-provider.test.ts",
       "class": "public-output"
     },
@@ -2211,6 +2219,10 @@
     },
     {
       "path": "examples/neutral-store/owned/market.config.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/owned/operation-types.ts",
       "class": "public-output"
     },
     {
@@ -2651,6 +2663,10 @@
     },
     {
       "path": "examples/neutral-store/test/status-reread.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/store-operations.test.ts",
       "class": "public-output"
     },
     {

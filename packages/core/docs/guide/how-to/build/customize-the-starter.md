@@ -1,6 +1,6 @@
 # Customize the starter store
 
-Requires starter 1.4.0 or later; check `.starter-origin.json`.
+Requires starter 1.6.0 or later; check `.starter-origin.json`.
 
 Change the starter's identity, presentation and offer rules in your application.
 Start with owned configuration and fragments. Own the client when the change
@@ -999,8 +999,8 @@ listed type or to the shared transport.
 
 The owned-client surface supports `offer.validate`, `checkout.create`,
 `checkout.read`, `checkout.payment`, `checkout.recovery`, `auth.request`,
-`auth.verify`, `auth.callback`, `auth.signOut` and `account.read`. Other
-operations are outside the supported owned-client surface for now.
+`auth.verify`, `auth.callback`, `auth.signOut`, `account.read` and the store's
+own `store.*` operations.
 
 Start with `offer.validate` and pass `{ cart }` with a parsed selection.
 For a listed operation, declare the payload with
@@ -1024,6 +1024,80 @@ Fixture mode supplies the session when you open this address.
 The host owns the paths and parameters in its e-mailed recovery and payment
 status links. A replacement client serves `/account/complete-payment` and its
 localized equivalents from `shared/routes.ts` and preserves their query parameters.
+
+### Propose an order bump
+
+Mount the proposal in `owned/host-mount.ts` and give its browser call a type in
+`owned/operation-types.ts`. Use the shared quote input schema so the proposal
+retains the buyer's destination and purchase terms.
+
+```ts
+// owned/operation-types.ts
+import { operationTypes, type OperationInput, type OperationValue } from '../shared/operation-types.ts';
+import type { StoreOperation } from '../host/store-operations.ts';
+
+export const quoteInput = operationTypes['offer.validate'].input;
+type Input = OperationInput<'offer.validate'> & { bumpSku: string };
+type Proposal = { cart: Input['cart']; quote: OperationValue<'offer.validate'> };
+export type ProposalOperation = StoreOperation<Input, Proposal>;
+
+declare module '../shared/operation-types.ts' {
+  interface StoreOperationTypes {
+    'store.orderBump': { input: Input; result: Proposal };
+  }
+}
+```
+
+```ts
+// owned/host-mount.ts
+import { quoteInput, type ProposalOperation } from './operation-types.ts';
+
+export const storeOperations = [{
+  name: 'store.orderBump',
+  admission: 'public',
+  quotes: true,
+  parseInput({ bumpSku, ...input }) {
+    const parsed = quoteInput.safeParse(input, { jitless: true });
+    if (typeof bumpSku === 'string' && bumpSku.length && parsed.success) return { ...parsed.data, bumpSku };
+  },
+  async handler({ bumpSku, cart, ...details }, _actor, context) {
+    const lines = cart.lines.some(line => line.sku === bumpSku)
+      ? cart.lines.map(line => line.sku === bumpSku ? { ...line, quantity: line.quantity + 1 } : line)
+      : [...cart.lines, { sku: bumpSku, quantity: 1 }];
+    const proposed = { ...cart, lines };
+    const quote = await context.quote({ ...details, cart: proposed });
+    return quote.ok ? { ok: true, value: { cart: proposed, quote: quote.value } } : quote;
+  },
+}] satisfies ProposalOperation[];
+```
+
+Call `act('store.orderBump', { cart, bumpSku }, crypto.randomUUID())`. Show the
+returned quote. When the buyer applies the proposal, save the returned cart
+and clear the previous quote acceptance and consent. The buyer reviews the new
+quote and confirms terms before sending the existing create action.
+
+Choose `customer` or `operator` admission when the operation needs that
+session. The host checks origin and command key for every operation and
+supplies verified actor references. Action handlers reserve the delegate
+principal kind and refuse it by default. If an agent-protocol endpoint needs
+to call a managed composition, revisit how that composition is exposed.
+A handler can read the configuration,
+catalogue and availability. Availability can be `null` for a SKU without a
+reported quantity. Quote-declared public actions share 10 requests per
+requester per minute. Each action request can call `context.quote` once.
+
+Fixture mode returns the `fixtures` answer declared for the active state,
+after admission and input validation. Add an answer keyed by the fixture
+state ID to preview this proposal without a database. `application.status`
+lists the operation as bound and points to the mount file. Upgrades keep
+both owned files. Older stores can copy the empty templates from the target
+starter before adding their own operation.
+
+If your client sends create through a store action, declare its exact path in
+`owned/storefront-proof.json`, for example
+`"host": { "commands": { "create": { "method": "POST", "path": "/api/actions/store.create" } } }`.
+If the matcher misses the create request, the runner reports
+`adapter_matcher_unmatched`.
 
 ## Check preservation when upgrading
 

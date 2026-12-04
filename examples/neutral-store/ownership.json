@@ -41,7 +41,9 @@
     "owned/invoice-provider.test.ts",
     "owned/renewal-policy.ts",
     "owned/market.config.ts",
-    "owned/storefront-proof.json"
+    "owned/storefront-proof.json",
+    "owned/host-mount.ts",
+    "owned/operation-types.ts"
   ],
   "managed": [
     "browser/card-payment-element.ts",
@@ -116,6 +118,7 @@
     "host/operator-composition.ts",
     "host/origin-policy.ts",
     "host/server.ts",
+    "host/store-operations.ts",
     "host/sessions.ts",
     "index.html",
     "installation/install.ts",
@@ -170,6 +173,7 @@
     "test/checkout-continuation-host.test.ts",
     "test/checkout-continuation.test.ts",
     "test/storefront-bindings.test.ts",
+    "test/store-operations.test.ts",
     "shared/transport.ts",
     "shared/storefront-bindings.ts",
     "shared/selling-conditions.ts",

@@ -203,7 +203,8 @@ for (const scenario of storefrontScenarios) {
       } : sandbox;
       const result = await runStorefrontScenario({
         scenario, profile: proof.configuration, width, page: session.handle, observer: session.observer, tier,
-        commands: starterStorefrontCommands, proofFile: fixture ? { ...proof.proofFile, recheck: fixtureRecheck(scenario.id, width) } : proof.proofFile,
+        commands: { ...starterStorefrontCommands, create: proof.createCommand ?? starterStorefrontCommands.create },
+        proofFile: fixture ? { ...proof.proofFile, recheck: fixtureRecheck(scenario.id, width) } : proof.proofFile,
         build: identity.build, harness: identity.harness,
         runId, clock: { now: () => Date.now() },
         outcomes,
