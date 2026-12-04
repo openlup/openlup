@@ -4222,6 +4222,14 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/_internal/installedPolicy.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/_internal/pgErrorListener.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/_internal/pgLoader.ts",
       "class": "public-output"
     },
@@ -4495,6 +4503,10 @@
     },
     {
       "path": "packages/platform/src/blob/vercel.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/catalog/_bundleStoreShared.ts",
       "class": "public-output"
     },
     {
@@ -5718,10 +5730,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/src/commerce/server/installedPolicy.ts",
-      "class": "public-output"
-    },
-    {
       "path": "packages/platform/src/commerce/server/native-checkout/index.ts",
       "class": "public-output"
     },
@@ -6451,10 +6459,6 @@
     },
     {
       "path": "packages/platform/src/data/index.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/data/pgErrorListener.ts",
       "class": "public-output"
     },
     {
@@ -7294,10 +7298,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/src/inventory/installedPolicy.ts",
-      "class": "public-output"
-    },
-    {
       "path": "packages/platform/src/inventory/inventoryHandlers.ts",
       "class": "public-output"
     },
@@ -7838,10 +7838,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/platform/src/marketing/server/postgres/pgErrorListener.ts",
-      "class": "public-output"
-    },
-    {
       "path": "packages/platform/src/marketing/server/prelaunchAcquisitionDirect.ts",
       "class": "public-output"
     },
@@ -7875,10 +7871,6 @@
     },
     {
       "path": "packages/platform/src/migrations/packagedCatalog.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/src/migrations/pgErrorListener.ts",
       "class": "public-output"
     },
     {
