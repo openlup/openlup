@@ -355,6 +355,7 @@ const SYNTHETIC_TREE: Record<string, string> = {
       "test:browser": "playwright test",
       "proof:postgres": "./lifecycle proof postgres",
       "proof:fixture": "node lifecycle.mjs proof fixture",
+      "states:sheet": "node --experimental-strip-types browser/states-sheet.ts",
       settings: "openlup settings --app ./owned/settings-host.ts",
       "catalogue:check:source": "openlup catalogue project --trusted-packs ./owned/catalogue.ts --json",
       "catalogue:apply": "./lifecycle catalogue apply",

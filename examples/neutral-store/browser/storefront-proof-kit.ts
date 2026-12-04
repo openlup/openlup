@@ -661,6 +661,14 @@ export async function storefrontProofReport(root: string, tag: string, options: 
 const runSubject = /storefront-[A-Za-z0-9-]+@example\.test/g;
 const redact = (text: string) => text.replace(runSubject, '<subject>');
 
+export function storefrontProofReadiness(tier: ProofTier): { sellStatus: string; readiness: string } {
+  const evidence = tier === 'fixture_preview' ? 'scripted fixture evidence' : 'sandbox evidence';
+  return {
+    sellStatus: storefrontSellStatus({ conditions: starterSellingConditions() }).summary,
+    readiness: `Readiness: ${tier}; ${evidence}; whether this store can sell: see verify`,
+  };
+}
+
 /**
  * One summary line, then per verdict its findings, each on one line with its code, run, step and four parts. A
  * verdict whose judgement is red first gets a line `UNEXPECTED <result>`. Run subjects are replaced by `<subject>`.
@@ -686,7 +694,6 @@ export function formatStorefrontProofSummary(entries: ReadonlyArray<{ verdict: S
   }
   const head = `storefront proof: tier ${tier}; configuration ${configuration}; client root ${suppliedClient ? 'supplied' : clientRoot}; client digest ${clientDigest}; `
     + `verdicts ${verdictDirectory}; ${counts.passed} passed, ${counts.safety_only} safety_only, ${counts.not_run} not_run (declared), ${counts.other} other`;
-  const evidence = tier === 'fixture_preview' ? 'scripted fixture evidence' : 'sandbox evidence';
-  return [redact(head), storefrontSellStatus({ conditions: starterSellingConditions() }).summary,
-    ...lines, ...problems, `Readiness: ${tier}; ${evidence}; whether this store can sell: see verify`].join('\n');
+  const { sellStatus, readiness } = storefrontProofReadiness(tier);
+  return [redact(head), sellStatus, ...lines, ...problems, readiness].join('\n');
 }

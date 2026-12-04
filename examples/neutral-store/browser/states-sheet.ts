@@ -7,11 +7,11 @@ import { storefrontAnchor } from '@openlup/platform/storefront';
 import { errors, type Browser } from '@playwright/test';
 import { fixtureStateList } from '../host/fixture-mode.ts';
 import { isInstallationRefusal, refusal } from '../shared/refusals.ts';
-import { fixtureScenarioSession, readStorefrontProof, startFixtureHost, starterStorefrontCommands, storefrontBuildIdentity } from './storefront-proof-kit.ts';
+import { fixtureScenarioSession, readStorefrontProof, startFixtureHost, starterStorefrontCommands, storefrontBuildIdentity,
+  storefrontProofReadiness } from './storefront-proof-kit.ts';
 
 const directory = '.context/storefront-states';
 const tier = 'fixture_preview';
-const sellStatus = 'sandbox evidence; sellable: see verify';
 const fixtureMarker = 'x-openlup-data-mode';
 const widths = [320, 1280];
 type State = ReturnType<typeof fixtureStateList>[number];
@@ -43,10 +43,10 @@ export async function writeStatesSheet(root: string, clientDigest: string,
         ? { screenshot: null, anchors: [], warning: 'No runner scenario reaches this state.' }
         : await capture(state, width, scenario);
       const warnings = warning ? [warning] : [];
-      const factVisible = state.anchor !== null && anchors.includes(`state:${state.anchor}`);
-      if (state.anchor && !factVisible) warnings.push(`Expected state anchor is missing or hidden (${state.anchor}).`);
+      const missingStateAnchor = state.anchor !== null && !anchors.includes(`state:${state.anchor}`);
+      if (missingStateAnchor) warnings.push(`Expected state anchor is missing or hidden (${state.anchor}).`);
       for (const { fact, offers } of obligations) {
-        if (!factVisible) warnings.push(`No visible anchor for the required fact. ${fact}`);
+        if (missingStateAnchor) warnings.push(`No visible anchor for the required fact. ${fact}`);
         for (const action of offers) {
           if (!anchors.includes(`action:${action}`)) warnings.push(`Required action anchor is missing or hidden (${action}).`);
         }
@@ -66,12 +66,14 @@ ${captures.map(({ width, screenshot, warnings }) => `<h4>${width} px</h4>
 ${warnings.length ? `<ul>${warnings.map(warning => `<li>${html(warning)}</li>`).join('')}</ul>` : ''}
 ${screenshot ? `<a href="${html(screenshot)}"><img loading="lazy" src="${html(screenshot)}" alt="${html(id)} at ${width} px"></a>` : '<p>Screenshot unavailable.</p>'}`).join('')}
 </article>`).join('')}</section>`);
+  const { sellStatus, readiness } = storefrontProofReadiness(tier);
   await writeFile(join(output, 'index.html'), `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Storefront fixture states</title><style>body{font-family:system-ui;margin:1.5rem}img{max-width:100%;height:auto}article{margin-block:2rem}</style>
-<header><h1>Storefront fixture states</h1><p>${tier} · Client digest <code>${html(clientDigest)}</code> · ${sellStatus}</p></header>
+<header><h1>Storefront fixture states</h1><p>Client digest <code>${html(clientDigest)}</code></p>
+<p>${html(sellStatus)}</p><p>${html(readiness)}</p></header>
 ${sections.join('\n')}</html>\n`);
-  await writeFile(join(output, 'index.json'), JSON.stringify({ tier, clientDigest, sellStatus, states }, null, 2) + '\n');
+  await writeFile(join(output, 'index.json'), JSON.stringify({ tier, clientDigest, sellStatus, readiness, states }, null, 2) + '\n');
   return 0;
 }
 
@@ -130,6 +132,7 @@ async function main(root: string): Promise<number> {
       const status = await writeStatesSheet(root, identity.build.clients[0]!.digest, (state, width, scenario) =>
         captureState(browser, host.origin, proof, identity, state, width, scenario));
       console.log(`Storefront state sheet written to ${directory}/index.html.`);
+      console.log('Run openlup verify for sell status.');
       return status;
     } finally { await browser.close(); }
   } finally { await host.close(); }
