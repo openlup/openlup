@@ -1107,14 +1107,16 @@ test('fixture verdicts require an explicit tier and fixture observer', () => {
   assert.match(JSON.stringify(judgeStorefrontVerdict(expected, verdict, run)), /control_not_applied/u);
 });
 
-test('fixture proof accepts declared omissions and rejects missing verdicts, page failures, and non-zero Playwright exits', async () => {
+test('fixture proof requires the card element scenario to pass at every width', async () => {
   const tier = 'fixture_preview';
   const widths = fixtureWidths(proof.proofFile.widths);
   const reload = storefrontScenarios.find(item => item.id === 'client_action_pending_reload_return')!;
-  assert.deepEqual([...fixtureOutcomes].sort(), ['activation_pending', 'declined', 'pending', 'settled', 'settled_after_pending']);
+  assert.deepEqual([...fixtureOutcomes].sort(), ['activation_pending', 'declined', 'pending', 'settled', 'settled_after_element_return', 'settled_after_pending']);
+  assert.equal(expectedStorefrontResult(reload, fixtureOutcomes).result, 'passed');
+  assert.equal(expectedStorefrontResult(reload, Object.keys(starterSandboxOutcomes)).result, 'not_run');
   const verdicts = widths.flatMap(width => [
     verdictFor(admitted, 'passed'),
-    verdictFor(reload, 'not_run', notAdmittedFindings()),
+    verdictFor(reload, 'passed'),
   ].map(value => ({
     ...value, width, tier,
     harness: { ...value.harness, observer: 'fixture' as const, declaredOutcomes: [...fixtureOutcomes].sort() },
@@ -1122,17 +1124,19 @@ test('fixture proof accepts declared omissions and rejects missing verdicts, pag
   const selection = { tier, widths, scenarios: [admitted, reload] } as const;
   const complete = await proofRun(verdicts, selection);
   assert.equal(complete.report.exitCode, 0, complete.report.text);
-  assert.match(complete.report.text, /2 not_run \(declared\), 0 other/u);
-  for (const width of widths) assert.ok(complete.report.text.includes(`${reload.id} at ${width}: tier_unreachable (whole scenario)`));
+  assert.ok(complete.report.text.includes(`${2 * widths.length} passed, 0 safety_only, 0 not_run (declared), 0 other`));
   assert.match(complete.report.text, /^Readiness: fixture_preview; scripted fixture evidence;/mu);
   const missing = await proofRun(verdicts.filter(verdict => verdict.width !== 320), selection);
   assert.equal(missing.report.exitCode, 1);
   assert.match(missing.report.text, /^storefront proof: Playwright exited with status 0\./mu);
   assert.match(missing.report.text, /admitted at 320: starter_storefront_verdict_missing .* recheck npm run proof:fixture -- --scenario admitted --width 320/u);
-  const pageFailure = await proofRun(verdicts.map(verdict => verdict.scenario === reload.id
-    ? { ...verdict, findings: [finding('page_failed', 'clean', 6)] } : verdict), selection);
-  assert.equal(pageFailure.report.exitCode, 1);
-  assert.match(pageFailure.report.text, /UNEXPECTED not_run \(result_unexpected: not_run is expected only as tier_unreachable/u);
+  for (const findings of [notAdmittedFindings(), [finding('page_failed', 'clean', 6)]]) {
+    const notRun = await proofRun(verdicts.map(verdict => verdict.scenario === reload.id
+      ? { ...verdictFor(reload, 'not_run', findings), width: verdict.width, tier, harness: verdict.harness }
+      : verdict), selection);
+    assert.equal(notRun.report.exitCode, 1);
+    assert.match(notRun.report.text, /UNEXPECTED not_run \(result_unexpected: result not_run, expected passed\)/u);
+  }
   const failed = await proofRun(verdicts, { ...selection, playwrightExit: 7 });
   assert.equal(failed.report.exitCode, 1);
   assert.match(failed.report.text, /^storefront proof: Playwright exited with status 7\. Run `npm run proof:fixture` again\.$/mu);

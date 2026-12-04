@@ -140,15 +140,18 @@ export function fixtureScenarioSession(page: Page, origin: string, scenario: str
     await handle.clearClientState!();
     await page.context().addCookies(cookies);
   } };
-  const sandbox = createStarterOutcomeDriver(sessionHandle, { timeoutMs: 10_000, counter: page, async lateAnswer() {
+  const fixtureCapture = async () => {
     const record = await page.evaluate(key => JSON.parse(sessionStorage.getItem(key) ?? 'null') as { orderRef: string; token: string } | null,
       purchaseRecordKey(configuration));
     if (!record) throw new Error('The active fixture checkout has no purchase record.');
     await postSandboxCapture(page.request, origin, { orderRef: record.orderRef, token: record.token });
-  } });
+  };
+  const sandbox = createStarterOutcomeDriver(sessionHandle, { timeoutMs: 10_000, counter: page, lateAnswer: fixtureCapture });
   return { handle: sessionHandle, observer, outcomes: {
     capabilities: fixtureOutcomes,
-    produce: (outcome: string, context: { subject: string }) => sandbox.produce(outcome === 'activation_pending' ? 'settled' : outcome, context),
+    produce: (outcome: string, context: { subject: string }) => outcome === 'settled_after_element_return'
+      ? fixtureCapture()
+      : sandbox.produce(outcome === 'activation_pending' ? 'settled' : outcome, context),
   } };
 }
 
@@ -240,8 +243,8 @@ export const starterSandboxOutcomes: Readonly<Record<string, 'captured' | 'refus
   settled: 'captured',
   settled_after_pending: 'captured',
 });
-// After submit, the page polls and the runner's quiet window never closes. fixture-mode.spec.ts proves the card element.
-export const fixtureOutcomes = [...Object.keys(starterSandboxOutcomes), 'activation_pending'];
+// The fixture runner settles between payment-form polls and captures the existing attempt after the card element returns.
+export const fixtureOutcomes = [...Object.keys(starterSandboxOutcomes), 'activation_pending', 'settled_after_element_return'];
 /** The outcome the driver produces through its late answer, never by a page click. */
 const lateOutcome = 'settled_after_pending';
 
