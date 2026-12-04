@@ -29226,7 +29226,15 @@
       "class": "public-output"
     },
     {
+      "path": "src/pages/admin/OrderDetailFulfillmentRecoverySection.test.tsx",
+      "class": "public-output"
+    },
+    {
       "path": "src/pages/admin/OrderDetailFulfillmentRecoverySection.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "src/pages/admin/OrderDetailPaymentLinkSection.test.tsx",
       "class": "public-output"
     },
     {
@@ -29251,6 +29259,10 @@
     },
     {
       "path": "src/pages/admin/OrderDetailProviderOpsSla.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "src/pages/admin/OrderDetailReplacementSection.test.tsx",
       "class": "public-output"
     },
     {
