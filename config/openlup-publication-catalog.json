@@ -24582,23 +24582,11 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/accordion.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/alert-dialog.tsx",
       "class": "public-output"
     },
     {
       "path": "src/components/ui/alert.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/aspect-ratio.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/avatar.tsx",
       "class": "public-output"
     },
     {
@@ -24610,10 +24598,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/breadcrumb.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/button.tsx",
       "class": "public-output"
     },
@@ -24622,23 +24606,7 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/calendar.test.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/calendar.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/card.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/carousel.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/chart.tsx",
       "class": "public-output"
     },
     {
@@ -24650,19 +24618,7 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/command.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/context-menu.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/dialog.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/drawer.tsx",
       "class": "public-output"
     },
     {
@@ -24678,14 +24634,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/hover-card.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/input-otp.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/input.tsx",
       "class": "public-output"
     },
@@ -24694,19 +24642,7 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/menubar.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/navigation-menu.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/navigationMenuStyles.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/pagination.tsx",
       "class": "public-output"
     },
     {
@@ -24714,19 +24650,7 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/progress.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/radio-group.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/resizable.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/scroll-area.tsx",
       "class": "public-output"
     },
     {
@@ -24742,15 +24666,7 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/sidebar.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/skeleton.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/slider.tsx",
       "class": "public-output"
     },
     {
@@ -24766,10 +24682,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/tabs.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/textarea.tsx",
       "class": "public-output"
     },
@@ -24782,10 +24694,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/ui/toggle-group.tsx",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/ui/toggle.tsx",
       "class": "public-output"
     },
@@ -24795,10 +24703,6 @@
     },
     {
       "path": "src/components/ui/tooltip.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/ui/use-toast.ts",
       "class": "public-output"
     },
     {
