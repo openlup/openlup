@@ -43,8 +43,8 @@ function composeStorageImage(): string {
 }
 
 
-async function runStep(step: string): Promise<Record<string, unknown>> {
-  const { stdout } = await exec(process.execPath, ["--import", "tsx", "--input-type=module", "-e", SCRIPT, endpoint, BUCKET, ACCESS_KEY, SECRET_KEY, step], {
+async function runStep(step: string, bucket = BUCKET): Promise<Record<string, unknown>> {
+  const { stdout } = await exec(process.execPath, ["--import", "tsx", "--input-type=module", "-e", SCRIPT, endpoint, bucket, ACCESS_KEY, SECRET_KEY, step], {
     // An empty environment: no ambient credentials or loader options reach the storage steps.
     cwd: ROOT, env: {}, timeout: 60_000,
   });
@@ -151,10 +151,19 @@ describe("s3 blob capability on the reference object storage", () => {
     });
   }, 120_000);
 
+  it("lists all keys beyond the first 1,000 objects", async (ctx) => {
+    requireStorage(ctx, infrastructureAvailable, ready);
+    expect(await runStep("bucket", "pagination")).toEqual({ created: true });
+    expect(await runStep("pagination", "pagination")).toEqual({
+      keys: Array.from({ length: 1001 }, (_, index) => `pages/${String(index).padStart(4, "0")}`),
+    });
+  }, 120_000);
+
   it("refuses an anonymous read and a wrong secret", async (ctx) => {
     requireStorage(ctx, infrastructureAvailable, ready);
     expect(await runStep("refusal")).toEqual({
       anonymousOk: false, anonymousLeaks: false, wrongSecretStatus: 403, intruderExists: false,
+      deniedExists: { message: "blob_exists_unavailable", status: 403 },
     });
   }, 120_000);
 
