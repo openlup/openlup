@@ -42,6 +42,18 @@ function safeRelativeRedirectPath(pathname: string): string {
   return stripped.startsWith("/") ? stripped : `/${stripped}`;
 }
 
+const URL_SCHEME_PREFIX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+
+function safeLegacyRedirectLocation(location: string): string | null {
+  if (location.length === 0) return null;
+  const collapsed = location.replace(/^[/\\]+/, "/");
+  if (collapsed.includes("\\")) return null;
+  if (URL_SCHEME_PREFIX.test(collapsed) || URL_SCHEME_PREFIX.test(collapsed.replace(/^\//, ""))) {
+    return null;
+  }
+  return collapsed.startsWith("/") ? collapsed : `/${collapsed}`;
+}
+
 function capturesFor(source: string, pathname: string): Record<string, string> | null {
   const sourceParts = source.split("/").slice(1);
   const pathParts = pathname.split("/").slice(1);
@@ -262,12 +274,12 @@ export function createRequestHandler(options: NodeHttpRuntimeOptions): HttpRunti
 
       const legacyLocation = legacyRedirect(pathname, routing.legacyRedirects);
       if (legacyLocation) {
-        const safeLocation = legacyLocation.startsWith("//")
-          ? legacyLocation.replace(/^\/+/, "/")
-          : legacyLocation;
-        res.statusCode = 308;
-        res.setHeader("location", `${safeLocation}${url.search}`);
-        return finalize(res);
+        const safeLocation = safeLegacyRedirectLocation(legacyLocation);
+        if (safeLocation) {
+          res.statusCode = 308;
+          res.setHeader("location", `${safeLocation}${url.search}`);
+          return finalize(res);
+        }
       }
       const fallback = matchPathEntrypoint(options.fallbackPathEntrypoints, pathname);
       if (fallback) {

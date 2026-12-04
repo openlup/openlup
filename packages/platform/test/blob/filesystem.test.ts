@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFilesystemBlobStorage } from "../../src/blob/filesystem.js";
@@ -105,5 +105,79 @@ describe("filesystem blob storage", () => {
     expect(Buffer.from((await blob.read!(nestedKey)) ?? []).toString("utf8")).toBe("%PDF");
     await blob.delete(nestedKey);
     expect(await blob.exists(nestedKey)).toBe(false);
+  });
+
+  it("refuses symlinks outside root across upload, exists, delete, and list while validating prefixes", async () => {
+    const outsideDir = mkdtempSync(join(tmpdir(), "blob-fs-outside-"));
+    try {
+      const outsideFile = join(outsideDir, "inert.txt");
+      writeFileSync(outsideFile, "outside-inert-bytes");
+      symlinkSync(outsideFile, join(root, "escape-link.txt"));
+      symlinkSync(outsideDir, join(root, "escape-dir"));
+      symlinkSync(join(outsideDir, "missing.txt"), join(root, "dangling-link.txt"));
+      symlinkSync(join(outsideDir, "missing-dir"), join(root, "dangling-dir"));
+
+      const blob = createFilesystemBlobStorage({ root, baseUrl: "https://files.example" });
+
+      await expect(blob.upload("escape-dir/new.txt", Buffer.from("x"))).rejects.toThrow(
+        "filesystem_blob_key_escapes_root:escape-dir/new.txt",
+      );
+      await expect(blob.upload("escape-dir/nested/new.txt", Buffer.from("x"))).rejects.toThrow(
+        "filesystem_blob_key_escapes_root:escape-dir/nested/new.txt",
+      );
+      await expect(blob.upload("dangling-dir/new.txt", Buffer.from("x"))).rejects.toThrow(
+        "filesystem_blob_key_escapes_root:dangling-dir/new.txt",
+      );
+      await expect(blob.upload("escape-link.txt", Buffer.from("overwrite"))).rejects.toThrow(
+        "filesystem_blob_key_escapes_root:escape-link.txt",
+      );
+      await expect(blob.upload("dangling-link.txt", Buffer.from("overwrite"))).rejects.toThrow(
+        "filesystem_blob_key_escapes_root:dangling-link.txt",
+      );
+      expect(existsSync(join(outsideDir, "new.txt"))).toBe(false);
+      expect(existsSync(join(outsideDir, "nested"))).toBe(false);
+      expect(existsSync(join(outsideDir, "missing.txt"))).toBe(false);
+      expect(readFileSync(outsideFile, "utf8")).toBe("outside-inert-bytes");
+
+      await expect(blob.exists("escape-link.txt")).rejects.toThrow(
+        "filesystem_blob_key_escapes_root:escape-link.txt",
+      );
+      await expect(blob.exists("escape-dir/inert.txt")).rejects.toThrow(
+        "filesystem_blob_key_escapes_root:escape-dir/inert.txt",
+      );
+      await expect(blob.exists("escape-dir/missing.txt")).rejects.toThrow(
+        "filesystem_blob_key_escapes_root:escape-dir/missing.txt",
+      );
+
+      await expect(blob.delete("escape-link.txt")).rejects.toThrow(
+        "filesystem_blob_key_escapes_root:escape-link.txt",
+      );
+      await expect(blob.delete("escape-dir/inert.txt")).rejects.toThrow(
+        "filesystem_blob_key_escapes_root:escape-dir/inert.txt",
+      );
+      await expect(blob.delete("dangling-link.txt")).rejects.toThrow(
+        "filesystem_blob_key_escapes_root:dangling-link.txt",
+      );
+      expect(existsSync(outsideFile)).toBe(true);
+
+      await expect(blob.list("escape-dir")).rejects.toThrow(
+        "filesystem_blob_key_escapes_root:escape-dir",
+      );
+      await expect(blob.list("escape-dir/")).rejects.toThrow(
+        "filesystem_blob_key_escapes_root:escape-dir/",
+      );
+      await expect(blob.list("escape-dir/sub/")).rejects.toThrow(
+        "filesystem_blob_key_escapes_root:escape-dir/sub/",
+      );
+      await expect(blob.list("../outside")).rejects.toThrow(/blob_key_invalid/);
+      await expect(blob.list("/objects/")).rejects.toThrow(/blob_key_invalid/);
+      await expect(blob.list("objects//")).rejects.toThrow(/blob_key_invalid/);
+
+      await blob.upload("objects/valid.txt", Buffer.from("ok"));
+      expect(await blob.list("objects/")).toEqual({ keys: ["objects/valid.txt"] });
+      expect(await blob.list()).toEqual({ keys: ["objects/valid.txt"] });
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
   });
 });
