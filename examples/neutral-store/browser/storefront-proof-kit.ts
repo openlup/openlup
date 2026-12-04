@@ -9,6 +9,7 @@
  */
 import { appendFile, lstat, mkdir, chmod, readFile, readdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import pg from 'pg';
 import {
@@ -41,7 +42,7 @@ const fixtureProofRecheck = 'Run `npm run proof:fixture` again.';
 const tierRecheck = (tier: ProofTier) => tier === 'fixture_preview' ? fixtureProofRecheck : proofRecheck;
 const packageNames = ['@openlup/core', '@openlup/outbox', '@openlup/platform'] as const;
 /** The outcome kinds the storefront runner knows; a scenario needing any other kind is never admitted. */
-const runnerOutcomes: ReadonlySet<string> = new Set(['declined', 'pending', 'settled', 'settled_after_pending', 'activation_pending']);
+const runnerOutcomes: ReadonlySet<string> = new Set(['declined', 'pending', 'settled', 'settled_after_pending', 'activation_pending', 'settled_after_element_return']);
 
 function deepFreeze<T>(value: T): T {
   if (value !== null && typeof value === 'object') {
@@ -180,7 +181,7 @@ export const starterSandboxOutcomes: Readonly<Record<string, 'captured' | 'refus
   settled: 'captured',
   settled_after_pending: 'captured',
 });
-export const fixtureOutcomes = [...Object.keys(starterSandboxOutcomes), 'activation_pending'];
+export const fixtureOutcomes = [...Object.keys(starterSandboxOutcomes), 'activation_pending', 'settled_after_element_return'];
 /** The outcome the driver produces through its late answer, never by a page click. */
 const lateOutcome = 'settled_after_pending';
 
@@ -374,9 +375,10 @@ export async function observeStorefrontBuild(root: string, proofFile: string | n
   let lock: { packages?: Record<string, { integrity?: unknown }> } = {};
   try { lock = JSON.parse(await readFile(join(root, 'package-lock.json'), 'utf8')); } catch { /* No lock: no integrity. */ }
   const packages: BuildIdentity['build']['packages'] = [];
+  const resolveFromStore = createRequire(join(root, 'package.json')).resolve;
   for (const name of packageNames) {
     let version: unknown;
-    try { version = JSON.parse(await readFile(join(root, 'node_modules', name, 'package.json'), 'utf8')).version; } catch { version = undefined; }
+    try { version = JSON.parse(await readFile(resolveFromStore(`${name}/package.json`), 'utf8')).version; } catch { version = undefined; }
     if (typeof version !== 'string' || version.length === 0) throw unavailableBuild(`${name} is not installed.`, 'Run `npm ci` in the application.', tier);
     const integrity = lock.packages?.[`node_modules/${name}`]?.integrity;
     packages.push({ name, version, ...(typeof integrity === 'string' ? { integrity } : {}) });

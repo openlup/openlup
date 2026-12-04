@@ -27,10 +27,13 @@ export const starterOptionalCatalogueFiles: ReadonlySet<string> = new Set([
   "owned/catalogue-rules.cjs", "owned/catalogue-rules.test.cjs",
 ]);
 
+export const starterPaymentRail = "owned/payment-rail.ts";
+export const starterPaymentElement = "shared/payment-element.ts";
+
 /** Optional application-owned composition templates introduced after 1.1.0; existing upgraded stores keep their current wiring. */
 export const starterOptionalOwnedFiles: ReadonlySet<string> = new Set([
   ...starterOptionalCatalogueFiles,
-  "owned/payment-rail.ts",
+  starterPaymentRail,
   "owned/payment-rail.test.ts",
   "owned/email-transport.ts",
   "owned/email-transport.test.ts",
@@ -66,7 +69,16 @@ export function includeSettingsHost(app: string, target: string, to: ReturnType<
 }
 
 /** Packaged pristine-file migrations, before the proof adds its owned customizations. */
-export function migrateStarterOwned(app: string, target: string, from: ReturnType<typeof starterUpgradeSnapshot>, to: ReturnType<typeof starterUpgradeSnapshot>): void {
+export function migrateStarterOwned(app: string, target: string, from: ReturnType<typeof starterUpgradeSnapshot>, to: ReturnType<typeof starterUpgradeSnapshot>,
+  pristine = false): void {
+  if (!Object.hasOwn(from.files, starterPaymentElement) && Object.hasOwn(to.files, starterPaymentElement)) {
+    // The rail stays optional: replace only a pristine copy and never create a missing one.
+    const previous = join(app, starterPaymentRail);
+    if (pristine && existsSync(previous)) {
+      from.files[starterPaymentRail] = readFileSync(previous, "utf8");
+      to.files[starterPaymentRail] = readFileSync(join(target, starterPaymentRail), "utf8");
+    }
+  }
   if (from.version === "1.3.0" && to.version !== from.version && existsSync(join(target, starterSettingsHost))) {
     const previous = readFileSync(join(app, starterAgentGuide), "utf8");
     const candidate = readFileSync(join(target, starterAgentGuide), "utf8");

@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   customerCommunicationPreferencesResponseSchema,
   updateCustomerCommunicationPreferencesRequestSchema,
@@ -13,9 +13,8 @@ export function getCustomerCommunicationPreferences(
   options: BffRequestOptions = {},
 ): Promise<CustomerCommunicationPreferencesResponse> {
   return requestBff(PATH, customerCommunicationPreferencesResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers: withBearer(options.headers, accessToken),
   });
 }
 
@@ -25,15 +24,8 @@ export function updateCustomerCommunicationPreferences(
   options: BffRequestOptions = {},
 ): Promise<CustomerCommunicationPreferencesResponse> {
   return requestBff(PATH, customerCommunicationPreferencesResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "PATCH",
-    headers: withBearer(options.headers, accessToken),
     body: updateCustomerCommunicationPreferencesRequestSchema.parse(body),
   });
-}
-
-function withBearer(init: HeadersInit | undefined, accessToken: string): Headers {
-  const headers = new Headers(init);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
 }

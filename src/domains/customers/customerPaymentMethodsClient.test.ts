@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { requestBff } = vi.hoisted(() => ({ requestBff: vi.fn() }));
-vi.mock("@/lib/bff/client", () => ({ requestBff }));
+vi.mock("@/lib/bff/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/bff/client")>()),
+  requestBff,
+}));
 
 import { getCustomerPaymentMethods } from "./customerPaymentMethodsClient";
 

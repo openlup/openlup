@@ -360,7 +360,7 @@ export {};
 ## dist/storefront/testing/fixtureBindings.d.ts
 
 ```ts
-import type { ChangedPayloadPolicy } from "../index.js";
+import type { ChangedPayloadPolicy, PaymentElementBinding, PaymentElementResult, PaymentElementView } from "../index.js";
 import type { StorefrontObserver } from "./contracts.js";
 type FixtureAction = {
     readonly kind: "redirect";
@@ -400,7 +400,7 @@ type PaymentCommand = {
     readonly subject: string;
     readonly orderId: string;
     readonly commandKey: string;
-    /** Scripted provider action only; no SDK or interactive element is mounted. */
+    /** The kind of scripted provider action. */
     readonly actionKind?: "redirect" | "embedded";
 };
 type FixtureOptions = {
@@ -435,6 +435,8 @@ type FixtureOptions = {
  * each new order, never in another subject's ledger. Consent and
  * price refusals create nothing until their corresponding acceptance is true.
  * Expired recovery links refuse payment without closing the payment authority.
+ * `paymentElement` supplies a browser binding with `show` and `report` controls
+ * for each mount. These callbacks change no order, attempt or capture.
  *
  * All timestamps come from the injected epoch-millisecond clock; identifiers
  * come from the seed and per-subject counter. Reopening/resetting a session is
@@ -457,6 +459,11 @@ export declare function createFixtureBindings(options: FixtureOptions): Readonly
         produce(outcome: string, context: {
             readonly subject: string;
         }): Promise<void>;
+    }>;
+    paymentElement: Readonly<{
+        binding: PaymentElementBinding;
+        show(next: PaymentElementView): void;
+        report(result: PaymentElementResult): void;
     }>;
 }>;
 export {};
@@ -501,7 +508,7 @@ export type StorefrontFixtureState = {
  * The frozen fixture state catalogue. Obligations are facts plus offered
  * actions, reusable by a screen or a structured response. A row declares a
  * fixture contract; it does not claim that a host or a live provider implements
- * it. Account, quote-session and interactive card-element views are excluded.
+ * it. Account and quote-session views are excluded.
  *
  * @experimental
  */
@@ -830,17 +837,17 @@ type StorefrontRunResult = {
  * observer or driver call; a `safety_only` scenario runs as before.
  *
  * Outcomes: an `outcome` step asks the `outcomes` driver for one outcome
- * (`declined`, `pending`, `settled`, `settled_after_pending`,
+ * (`declined`, `pending`, `settled`, `settled_after_pending`, `settled_after_element_return`,
  * `activation_pending`). A scenario runs only when every outcome in its
  * `requires.outcomes` is one this runner knows and the driver declares; else
  * it ends `not_run` with `tier_unreachable` naming each missing outcome before
  * any page, observer or driver call. Tier names do not decide admission.
  * Every capability must be a name; one the runner does not know is ignored.
- * Each outcome has a ledger effect, compared with the ledger at the end of the
- * previous outcome step (zero before the first): every outcome but
- * `settled_after_pending` acts on a new attempt (more attempts), a settling
- * outcome (`settled`, `settled_after_pending`, `activation_pending`) adds a
- * capture, and `declined` or `pending` adds none. A rejected `produce`, or an
+ * `settled_after_pending` and `settled_after_element_return` need at least one
+ * attempt in the ledger. Other outcomes need the attempt count to grow since
+ * the end of the previous outcome step. The capture count uses the same
+ * baseline, zero before the first outcome. It must grow for settling outcomes
+ * and stay the same for `declined` and `pending`. A rejected `produce`, or an
  * outcome whose effect the ledger does not show, is `outcome_failed` and stops
  * the run.
  *
@@ -966,6 +973,11 @@ import type { StorefrontScenario } from "./contracts.js";
  *   is `paid_pending_activation`; the control blocks status reads and creates
  *   from the outcome on, keeps the outcomes and must keep that state from being
  *   shown. Requires the `activation_pending` outcome.
+ * - `client_action_pending_reload_return`: the buyer reloads with an embedded
+ *   payment action open, resumes the same action and submits the element. The
+ *   control blocks status reads and creates from confirmation on, after the
+ *   remount, and must keep `paid` from being shown. Requires the fixture element
+ *   outcome.
  *
  * @experimental
  */

@@ -1,5 +1,5 @@
 import { createOperationsClients } from "@openlup/platform/operations";
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   adminUserInviteResponseSchema,
   adminUserRemoveResponseSchema,
@@ -26,9 +26,8 @@ export function updateAdminUserRole(
   options: BffRequestOptions = {},
 ): Promise<AdminUserRoleUpdateResponse> {
   return requestBff(ROLE_UPDATE_PATH, adminUserRoleUpdateResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body: request,
   });
 }
@@ -39,9 +38,8 @@ export function inviteAdminUser(
   options: BffRequestOptions = {},
 ): Promise<AdminUserInviteResponse> {
   return requestBff(INVITE_PATH, adminUserInviteResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body: request,
   });
 }
@@ -52,15 +50,8 @@ export function removeAdminUser(
   options: BffRequestOptions = {},
 ): Promise<AdminUserRemoveResponse> {
   return requestBff(REMOVE_PATH, adminUserRemoveResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body: request,
   });
-}
-
-function authHeaders(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
 }

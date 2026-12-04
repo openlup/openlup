@@ -1662,6 +1662,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/card-payment-element.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/card-payment-webhook-tax.spec.ts",
       "class": "public-output"
     },
@@ -1822,7 +1826,23 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/pages/account-views.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/pages/account.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client/pages/checkout-completion-page.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client/pages/checkout-continuation-view.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client/pages/checkout-form-page.ts",
       "class": "public-output"
     },
     {
@@ -1907,6 +1927,10 @@
     },
     {
       "path": "examples/neutral-store/extract.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/fixture-browser/payment-element.ts",
       "class": "public-output"
     },
     {
@@ -2370,6 +2394,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/payment-element.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/policy.ts",
       "class": "public-output"
     },
@@ -2655,6 +2683,10 @@
     },
     {
       "path": "examples/neutral-store/verification-input.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/vite.config.ts",
       "class": "public-output"
     },
     {
@@ -9175,6 +9207,10 @@
     },
     {
       "path": "packages/platform/src/storefront/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/paymentElement.ts",
       "class": "public-output"
     },
     {
@@ -32829,7 +32865,7 @@
   "packageExecutionSurfaces": [
     {
       "path": "examples/neutral-store/package.json",
-      "digest": "sha256-98885c40d3771cdb40187ed8dc9672023f21cec955955ca059234eab7fd3f074"
+      "digest": "sha256-c08fd0112b321b079b84573f2e0bc9af4f6ebeddc52fd2f1cda5b7570be08482"
     },
     {
       "path": "package.json",

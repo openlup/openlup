@@ -1053,7 +1053,7 @@ async function storefrontProofFixture(argv) {
     process.exitCode = 2;
     return;
   }
-  for (const phase of ['typecheck', 'build']) {
+  for (const phase of ['typecheck', 'build', 'build:fixture']) {
     process.exitCode = runPhase(phase, 'npm', ['run', phase]);
     if (process.exitCode !== 0) return;
   }

@@ -50,9 +50,6 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
   { frameAncestor, separateOriginCookies = false }: { frameAncestor?: string; separateOriginCookies?: boolean } = {}) {
   const initial = storefrontFixtureStates.find(({ id }) => id === defaultState);
   const stateRefusal = (state: StorefrontFixtureState) => {
-    if (state.id === 'checkout.declined_retry_same_attempt') return fixtureRefusal('starter_fixture_card_element_required',
-      `${state.id} requires an interactive card element.`, 'Fixture mode mounts no card adapter.',
-      'Choose a sandbox state, or run the card-provider proof.', openRecheck);
     if (state.id === 'checkout.tax_added') return fixtureRefusal('starter_fixture_tax_adapter_required',
       `${state.id} requires a tax quote.`, 'This fixture host has no tax adapter or scripted tax quote.',
       'Choose a state that does not require a tax quote, or run the tax proof.', openRecheck);
@@ -101,7 +98,8 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
       clock: { now: () => state.clock }, identifierSeed: scenario?.id ?? state.seed,
       changedPayloadPolicy: proof.changedPayloadPolicy === 'update_in_place' ? 'update_in_place' : 'refuse_changed',
     });
-    const actions = fixtureActions(script, sessionId, config, state.clock, state.id === 'checkout.handoff_resumed');
+    const selection = scenario ? `scenario:${scenario.id}` : `state:${state.id}`;
+    const actions = fixtureActions(script, sessionId, config, state.clock, state.id === 'checkout.handoff_resumed', selection);
     let target = new URL(surfaces![state.surface]!, url.origin);
     if (state.reach === 'selection') {
       target = new URL(entry!, url.origin);

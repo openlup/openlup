@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 
 import {
   createBundleDraftResponseSchema,
@@ -57,21 +57,14 @@ import {
  */
 const BUNDLE_BFF_BASE = "/api/bff/admin/commerce/bundles";
 
-function authHeaders(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
-}
-
 function post<TRequest, TResponse>(
   path: string,
   schema: { parse: (value: unknown) => TResponse },
 ): (accessToken: string, request: TRequest, options?: BffRequestOptions) => Promise<TResponse> {
   return (accessToken, request, options: BffRequestOptions = {}) =>
     requestBff(`${BUNDLE_BFF_BASE}/${path}`, schema as never, {
-      ...options,
+      ...withBearerAuth(accessToken, options),
       method: "POST",
-      headers: authHeaders(accessToken, options),
       body: request,
     }) as Promise<TResponse>;
 }
@@ -150,7 +143,7 @@ function get<TRequest extends Record<string, unknown>, TResponse>(
     return requestBff(
       `${BUNDLE_BFF_BASE}/${path}${query ? `?${query}` : ""}`,
       schema as never,
-      { ...options, method: "GET", headers: authHeaders(accessToken, options) },
+      { ...withBearerAuth(accessToken, options), method: "GET" },
     ) as Promise<TResponse>;
   };
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  attachPaymentElement,
   createPurchaseContinuation,
   toCommandKey,
   toContinuationId,
@@ -10,6 +11,8 @@ import {
   type ContinuationRecord,
   type PaymentProviderFacts,
   type PendingAction,
+  type PaymentElementBinding,
+  type PaymentElementView,
   type PurchaseContinuationSnapshot,
   type StatusReading,
   type SubmitFailureClass,
@@ -237,6 +240,65 @@ function world(options: {
 }
 
 const attemptOf = (store: Shelf) => store.record?.attempt ?? 0;
+
+describe("embedded payment element", () => {
+  it("reports a return while an authoritative read is withheld and keeps the payload in memory", async () => {
+    const w = world({ report: true });
+    await w.c.submit({ payload: A });
+    const response = deferred<Answer>();
+    w.server.reads.push(response.promise);
+    const payload = "opaque-element-payload";
+    let callbacks!: Parameters<PaymentElementBinding["mount"]>[0];
+    let read: ReturnType<typeof w.c.resume> | undefined;
+    const handle = attachPaymentElement(w.c, {
+      mount(input) { callbacks = input; return { unmount() {} }; },
+    }, { container: {} as HTMLElement, payload, onView() {}, onSubmitted() { read = w.c.resume(); }, classifyFailure() {} });
+    expect(callbacks.payload).toBe(payload);
+    callbacks.onResult({ kind: "submitted" });
+    callbacks.onResult({ kind: "submitted" });
+    expect(w.c.getSnapshot()).toMatchObject({ status: "awaiting_authority", source: "return" });
+    expect(w.count("read")).toBe(1);
+    expect(w.count("submit")).toBe(1);
+    expect(JSON.stringify({ calls: w.calls, snapshots: w.seen })).not.toContain(payload);
+    response.resolve(answer("settled"));
+    await read;
+    expect(w.c.getSnapshot().status).toBe("paid");
+    handle.unmount();
+  });
+
+  it("leaves the attempt intact on load failure and cancellation and releases a late handle", async () => {
+    const w = world({ shelf: shelf(storedRecord("cid-existing")) });
+    await w.c.begin();
+    const before = w.c.getSnapshot();
+    const views: PaymentElementView[] = [];
+    const classifyFailure = vi.fn();
+    const input = {
+      container: {} as HTMLElement, payload: "opaque",
+      onView: (view: PaymentElementView) => { views.push(view); }, onSubmitted: vi.fn(), classifyFailure,
+    };
+    attachPaymentElement(w.c, { mount() { throw new Error("load failed"); } }, input).unmount();
+    expect(views).toEqual(["loading", "load_failed"]);
+    const unmount = vi.fn();
+    const pending = deferred<{ unmount(): void }>();
+    let callbacks!: Parameters<PaymentElementBinding["mount"]>[0];
+    const handle = attachPaymentElement(w.c, { mount(mounted) { callbacks = mounted; return pending.promise; } }, input);
+    callbacks.onView("future" as PaymentElementView);
+    callbacks.onResult({ kind: "cancelled" });
+    callbacks.onResult({ kind: "failed", code: "declined" });
+    callbacks.onResult({ kind: "future" } as never);
+    expect(views.at(-1)).toBe("unavailable");
+    expect(classifyFailure.mock.calls).toEqual([["declined"], ["unknown"]]);
+    handle.unmount();
+    callbacks.onResult({ kind: "submitted" });
+    pending.resolve({ unmount });
+    await pending.promise;
+    expect(unmount).toHaveBeenCalledOnce();
+    expect(input.onSubmitted).not.toHaveBeenCalled();
+    expect(w.c.getSnapshot()).toBe(before);
+    expect(w.count("submit")).toBe(0);
+    expect(w.count("read")).toBe(0);
+  });
+});
 
 describe.each(POLICIES)("W1 same intent, same key (%s)", policy => {
   it("presents the same command key after a lost response and a reload", async () => {

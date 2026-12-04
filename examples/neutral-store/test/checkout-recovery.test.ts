@@ -494,7 +494,7 @@ test('checkout.payment inspect answers the signed-in owner only where no token o
 });
 
 test('the payment-status view reads the signed-in owner answer first and offers it no control', async () => {
-  const source = await readFile(new URL('../client/pages/checkout.ts', import.meta.url), 'utf8');
+  const source = await readFile(new URL('../client/pages/checkout-completion-page.ts', import.meta.url), 'utf8');
   const view = source.slice(source.indexOf('const renderExecution ='), source.indexOf('const refusal ='));
   const start = view.indexOf("if (value?.readerAuthority === 'customer') {"), blocked = view.indexOf('if (value?.paymentBlocked === true)');
   // First statement: a blocked owner answer is no payment answer (the form), never the blocked view of a continuation.

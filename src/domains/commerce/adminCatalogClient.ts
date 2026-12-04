@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 
 import {
   activateCatalogProductResponseSchema,
@@ -28,11 +28,6 @@ import {
  * MCP agent head uses (the multi-head pattern: one contract, two heads). Bearer-authed
  * admin only; `activate` (publish) is human-only — agents are draft-only.
  */
-function authHeaders(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
-}
 
 export function createCatalogDraft(
   accessToken: string,
@@ -40,9 +35,8 @@ export function createCatalogDraft(
   options: BffRequestOptions = {},
 ): Promise<CreateCatalogDraftResponse> {
   return requestBff("/api/bff/admin/commerce/catalog/create", createCatalogDraftResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body: request,
   });
 }
@@ -53,9 +47,8 @@ export function setCatalogPrice(
   options: BffRequestOptions = {},
 ): Promise<SetCatalogPriceResponse> {
   return requestBff("/api/bff/admin/commerce/catalog/set-price", setCatalogPriceResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body: request,
   });
 }
@@ -66,9 +59,8 @@ export function archiveCatalogSku(
   options: BffRequestOptions = {},
 ): Promise<ArchiveCatalogSkuResponse> {
   return requestBff("/api/bff/admin/commerce/catalog/archive", archiveCatalogSkuResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body: request,
   });
 }
@@ -84,9 +76,8 @@ export function activateCatalogProduct(
   options: BffRequestOptions = {},
 ): Promise<ActivateCatalogProductResponse> {
   return requestBff("/api/bff/admin/commerce/catalog/activate", activateCatalogProductResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body: request,
   });
 }
@@ -116,7 +107,7 @@ export function listCatalogProducts(
   return requestBff(
     `/api/bff/admin/commerce/catalog/list${query ? `?${query}` : ""}`,
     listCatalogProductsResponseSchema,
-    { ...options, method: "GET", headers: authHeaders(accessToken, options) },
+    { ...withBearerAuth(accessToken, options), method: "GET" },
   );
 }
 
@@ -128,6 +119,6 @@ export function getCatalogProduct(
   return requestBff(
     `/api/bff/admin/commerce/catalog/get?slug=${encodeURIComponent(slug)}`,
     getCatalogProductResponseSchema,
-    { ...options, method: "GET", headers: authHeaders(accessToken, options) },
+    { ...withBearerAuth(accessToken, options), method: "GET" },
   );
 }

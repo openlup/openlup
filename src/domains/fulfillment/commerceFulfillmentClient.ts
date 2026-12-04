@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   adminCommerceFulfillmentMutationResponseSchema,
   adminCommerceFulfillmentOrderDetailResponseSchema,
@@ -23,7 +23,7 @@ export function getAdminCommerceFulfillmentOrders(
   return requestBff(
     `/api/bff/admin/fulfillment/commerce-orders?${new URLSearchParams(toQuery(request))}`,
     adminCommerceFulfillmentOrdersListResponseSchema,
-    { ...options, method: "GET", headers: authHeaders(accessToken, options) },
+    { ...withBearerAuth(accessToken, options), method: "GET" },
   );
 }
 
@@ -35,7 +35,7 @@ export function getAdminCommerceFulfillmentOrderDetail(
   return requestBff(
     `/api/bff/admin/fulfillment/commerce-orders/detail?${new URLSearchParams(toQuery(request))}`,
     adminCommerceFulfillmentOrderDetailResponseSchema,
-    { ...options, method: "GET", headers: authHeaders(accessToken, options) },
+    { ...withBearerAuth(accessToken, options), method: "GET" },
   );
 }
 
@@ -104,17 +104,10 @@ function postMutation(
   options: BffRequestOptions,
 ): Promise<AdminCommerceFulfillmentMutationResponse> {
   return requestBff(path, adminCommerceFulfillmentMutationResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body: request,
   });
-}
-
-function authHeaders(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
 }
 
 function toQuery(request: Record<string, unknown>): Record<string, string> {

@@ -17,7 +17,9 @@ const expired = () => refused('starter_recovery_expired');
 const attemptState = (snapshot: Snapshot) =>
   snapshot.attemptStatus === 'failed' ? 'refused' : snapshot.attemptStatus === 'processing' ? 'indeterminate' : 'dispatched';
 
-export function fixtureActions(script: Script, sessionId: string, config: StoreConfig, clock: number, resumesHandoff: boolean) {
+export function fixtureActions(script: Script, sessionId: string, config: StoreConfig, clock: number, resumesHandoff: boolean,
+  elementSelection?: string) {
+  const cardRetry = elementSelection === 'state:checkout.declined_retry_same_attempt';
   const subjects = new Map<string, string>();
   const orders = new Map<string, { subject: string; orderId: string }>();
   const byToken = new Map<string, string>();
@@ -26,7 +28,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   const outcomes = new Map<string, { fingerprint: string; answer: Promise<ActionResult> }>();
   const actions: ApplicationBindings['actions'] = {};
 
-  function present(snapshot: Snapshot, includeToken = false) {
+  function present(snapshot: Snapshot, includeToken = false, includeElement = false) {
     const orderRef = digest(snapshot.orderId);
     const token = 'rcv_' + createHash('sha256').update(JSON.stringify([sessionId, snapshot.orderId])).digest('base64url');
     orders.set(orderRef, { subject: snapshot.subject, orderId: snapshot.orderId });
@@ -37,6 +39,10 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
         : snapshot.state === 'expired' ? 'expired' : 'pending_payment',
       ...(snapshot.state === 'paid_pending_activation' ? { activationPending: true } : {}),
       ...(snapshot.state === 'awaiting_authority' || snapshot.state === 'declined' ? { attemptState: attemptState(snapshot) } : {}),
+      ...(includeElement && snapshot.action?.kind === 'embedded' && snapshot.attemptId && elementSelection ? {
+        paymentHandoff: { kind: 'client-confirmed', clientSecret: `${elementSelection}:${snapshot.action.actionToken}`,
+          attemptRef: digest(snapshot.attemptId) },
+      } : {}),
     };
   }
 
@@ -76,7 +82,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       return refused(result.code === 'storefront_fixture_payload_changed' ? 'starter_checkout_changed' : result.code);
     }
     subjects.set(commandKey, subject);
-    return success(present(result.value, true), result.replayed);
+    return success(present(result.value, true, true), result.replayed);
   };
 
   actions['checkout.continuation'] = async (input, { commandKey }) => {
@@ -84,7 +90,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     const subject = subjects.get(commandKey);
     const order = subject === undefined ? null : await script.status({ subject, commandKey });
     if (!order?.ok) return input.action === 'resume' ? refused('starter_checkout_not_found') : success({ abandoned: false });
-    const view = present(order.value, input.action === 'resume');
+    const view = present(order.value, input.action === 'resume', input.action === 'resume');
     if (input.action === 'resume') return view.status === 'expired'
       ? refused('starter_checkout_not_payable') : success(view, true);
     if (view.status === 'paid') return refused('starter_checkout_paid');
@@ -95,7 +101,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   actions['checkout.read'] = async input => {
     const snapshot = await read(input);
     if (!snapshot) return unavailable();
-    return snapshot.state === 'recovery_link_expired' ? expired() : success(present(snapshot));
+    return snapshot.state === 'recovery_link_expired' ? expired() : success(present(snapshot, false, true));
   };
   actions['checkout.recovery'] = async input => {
     const snapshot = input.action === 'inspect' ? await read(input) : null;
@@ -111,7 +117,8 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     const canRetry = snapshot.attemptStatus === 'failed';
     const action = resumesHandoff && snapshot.attemptStatus === 'requires_action' ? snapshot.action : null;
     return success({ orderRef: digest(snapshot.orderId), attemptRef: digest(snapshot.attemptId),
-      state: attemptState(snapshot), methodKey: 'primary', canInlineRetry: canRetry,
+      state: attemptState(snapshot), methodKey: 'primary', canInlineRetry: canRetry && !cardRetry,
+      ...(canRetry && cardRetry ? { canCardRetry: true } : {}),
       ...(action ? { action } : {}) });
   };
 
@@ -129,11 +136,12 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       }
       paymentCommands.set(key, fingerprint);
     }
-    const result = await script.pay({ subject: snapshot.subject, orderId: snapshot.orderId, commandKey });
+    const result = await script.pay({ subject: snapshot.subject, orderId: snapshot.orderId, commandKey,
+      ...(cardRetry ? { actionKind: 'embedded' } : {}) });
     if (!result.ok) return refused(result.code);
     const { value, replayed } = result;
     const attempt = inlineRetry && value.attemptId ? { attemptRef: digest(value.attemptId), state: attemptState(value) } : {};
-    return success({ ...present(value), action: value.action, ...attempt }, replayed);
+    return success({ ...present(value), ...(cardRetry ? {} : { action: value.action }), ...attempt }, replayed);
   }
   actions['checkout.tokenPay'] = async (input, { commandKey }) => pay(await read(input), input, commandKey);
   actions['checkout.inlineRetry'] = async (input, { commandKey }) => {
@@ -148,7 +156,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     if (!snapshot) return unavailable();
     const supported = script.outcomes.capabilities;
     const outcome = input.outcome === 'refused' ? 'declined' : input.outcome === 'indeterminate' ? 'pending'
-      : input.outcome === 'captured' ? supported.find(value => value === 'activation_pending'
+      : input.outcome === 'captured' ? supported.find(value => value === 'activation_pending' || value === 'settled_after_element_return'
         || value === (snapshot.attemptStatus === 'processing' ? 'settled_after_pending' : 'settled')) : undefined;
     const key = JSON.stringify([snapshot.orderId, commandKey]);
     const fingerprint = JSON.stringify([input.outcome, input.attemptRef]);
