@@ -239,6 +239,39 @@ describe("tracking refresh action", () => {
       error: "Error: db error token: [redacted] [redacted-email]",
     });
   });
+
+  it("rejects oversized request bodies pre-auth with 413 without swallowing or calling auth RPCs", async () => {
+    const fixture = trackingFixture();
+    const oversizedPayload = JSON.stringify({ cron_secret: "x".repeat(70_000) });
+
+    const directRes = await fixture.action(new Request("https://example.test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: oversizedPayload,
+    }));
+    expect(directRes.status).toBe(413);
+    await expect(directRes.json()).resolves.toEqual({ error: "Payload too large" });
+    expect(fixture.rpc).not.toHaveBeenCalled();
+
+    const encoder = new TextEncoder();
+    const chunkedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('{"cron_secret":"'));
+        controller.enqueue(encoder.encode("a".repeat(70_000)));
+        controller.enqueue(encoder.encode('"}'));
+        controller.close();
+      },
+    });
+    const streamRes = await fixture.action(new Request("https://example.test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: chunkedStream,
+      duplex: "half",
+    } as RequestInit));
+    expect(streamRes.status).toBe(413);
+    await expect(streamRes.json()).resolves.toEqual({ error: "Payload too large" });
+    expect(fixture.rpc).not.toHaveBeenCalled();
+  });
 });
 
 function trackingFixture(input: {

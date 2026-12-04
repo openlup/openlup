@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { WebhookBodyTooLargeError } from "../../_lib/payment/webhookSignature.js";
 import type { VercelRequest, VercelResponse } from "../../_lib/types/vercel.js";
 import {
   ChannelIngestUnavailableError,
@@ -233,5 +234,24 @@ describe("channel webhook handler", () => {
 
     expect(res.status).toHaveBeenCalledWith(400);
     expect(body(res)).toMatchObject({ error: { details: { reason: "body_unreadable" } } });
+  });
+
+  it("answers 413 PAYLOAD_TOO_LARGE when WebhookBodyTooLargeError is thrown", async () => {
+    const res = response();
+
+    await handler({
+      readRawBody: async () => {
+        throw new WebhookBodyTooLargeError();
+      },
+    })(request(), res);
+
+    expect(res.status).toHaveBeenCalledWith(413);
+    expect(body(res)).toMatchObject({
+      ok: false,
+      error: {
+        code: "BAD_REQUEST",
+        details: { code: "PAYLOAD_TOO_LARGE" },
+      },
+    });
   });
 });
