@@ -1,3 +1,4 @@
+import type { ManagedDatedPausePreset, ManagedRetentionOfferKind } from "@openlup/platform/subscriptions/contracts";
 import { z } from "../../lib/validation/zod.js";
 
 // Cancel-survey contract, split out of `selfServiceContracts.ts` so the generic
@@ -43,3 +44,32 @@ export const subscriptionCancelSurveySchema = z
   .strict();
 
 export type SubscriptionCancelSurvey = z.infer<typeof subscriptionCancelSurveySchema>;
+
+/** @experimental Dated presets shared by managed pause commands and forecasts. */
+export const MANAGED_DATED_PAUSE_PRESETS = ["2_weeks", "1_month", "2_months"] as const satisfies readonly ManagedDatedPausePreset[];
+
+/** @experimental Attribution vocabulary for managed retention outcomes. */
+export const MANAGED_RETENTION_OFFER_KINDS = [
+  "pause", "skip", "reschedule", "plan_length", "recipe_mix", "support_callback",
+  "slide", "package_edit", "address", "support_contact", "retention_discount",
+] as const satisfies readonly ManagedRetentionOfferKind[];
+
+/** @experimental Host reason order, survey membership and optional categories for managed retention. */
+export function createManagedRetentionTaxonomy<const Reasons extends readonly [string, ...string[]]>(
+  reasonCodes: Reasons,
+  options: { categories?: Readonly<Partial<Record<Reasons[number], string>>>; fallback?: string } = {},
+) {
+  const configured = options.categories;
+  const categories = new Map<string, string | undefined>(
+    reasonCodes
+      .filter(code => configured && Object.prototype.hasOwnProperty.call(configured, code))
+      .map((code: Reasons[number]) => [code, configured?.[code]]),
+  );
+  return {
+    reasonCodes: [...reasonCodes] as readonly [...Reasons],
+    survey: createCancelSurveySchema(reasonCodes),
+    categoryFor(code: string | null | undefined): string | undefined {
+      return (code == null ? undefined : categories.get(code)) ?? options.fallback;
+    },
+  };
+}

@@ -107,7 +107,10 @@ export type CustomerPaymentRecoveryStartResponse =
 
 export const customerSubscriptionPreviewRequestSchema = z
   .object({
-    subscriptionAction: z.union([customerSubscriptionActionSchema, subscriptionSelfServiceActionSchema]),
+    subscriptionAction: z.union([customerSubscriptionActionSchema, subscriptionSelfServiceActionSchema])
+      .refine(action => action.action !== "set_pause_resume_date", {
+        message: "Use the managed account pause forecast for date edits",
+      }),
   })
   .strict() as unknown as z.ZodType<CustomerSubscriptionPreviewRequest>;
 

@@ -9382,6 +9382,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/subscriptions/contracts/retention.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/subscriptions/contracts/sizedEdit.ts",
       "class": "public-output"
     },
@@ -12431,6 +12435,10 @@
     },
     {
       "path": "packages/platform/test/subscriptions/rescheduleTimeZonePolicy.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/subscriptions/retention.test.ts",
       "class": "public-output"
     },
     {
@@ -17119,6 +17127,14 @@
     },
     {
       "path": "server/adapters/supabase/customerAccountReadStore.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "server/adapters/supabase/customerAccountRetention.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "server/adapters/supabase/customerAccountRetention.ts",
       "class": "public-output"
     },
     {
@@ -26310,6 +26326,10 @@
       "class": "public-output"
     },
     {
+      "path": "src/domains/customers/retentionContracts.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "src/domains/customers/selfServiceContracts.test.ts",
       "class": "public-output"
     },
@@ -28874,6 +28894,10 @@
       "class": "public-output"
     },
     {
+      "path": "src/pages/account/v2/subscriptions/modals/PauseModal.test.tsx",
+      "class": "public-output"
+    },
+    {
       "path": "src/pages/account/v2/subscriptions/modals/PauseModal.tsx",
       "class": "public-output"
     },
@@ -29659,6 +29683,10 @@
     },
     {
       "path": "supabase/migrations/20261202180000_managed_mixed_vat_orders.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/migrations/20261202180001_subscription_retention.sql",
       "class": "public-output"
     },
     {
@@ -30486,7 +30514,19 @@
       "class": "public-output"
     },
     {
+      "path": "supabase/tests/subscription_retention_account_outcomes_test.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/tests/subscription_retention_actions_test.sql",
+      "class": "public-output"
+    },
+    {
       "path": "supabase/tests/subscription_retention_analytics_views_test.sql",
+      "class": "public-output"
+    },
+    {
+      "path": "supabase/tests/subscription_retention_lock_order_test.sql",
       "class": "public-output"
     },
     {

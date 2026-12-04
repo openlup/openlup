@@ -10,6 +10,7 @@ export const customerSubscriptionActionNameSchema = z.enum([
   "skip_next_cycle",
   "order_now",
   "pause",
+  "set_pause_resume_date",
   "resume",
   "reactivate",
   "cancel",

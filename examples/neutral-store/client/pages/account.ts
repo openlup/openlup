@@ -1,5 +1,5 @@
 import { act, uncertainAction } from '../api.ts';
-import { careAvailability, type CareAction, type PausePreset, type PortalSubscription } from '../../shared/renewal-config.ts';
+import { careAvailability, nativePauseChoices, type CareAction, type PortalSubscription } from '../../shared/renewal-config.ts';
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
 import { isRecord } from '../../shared/offer.ts';
@@ -259,11 +259,12 @@ export function subscriptionPortal(context: PageContext): HTMLElement {
     if (card.message) append(slot, card.message);
   }
 
-  function duration(value: PausePreset = care.pausePresets.default): FieldSpec {
+  function duration(): FieldSpec {
+    const presets = nativePauseChoices(care);
     const text = { '2_weeks': `${context.t('careTwoWeeks')} (${care.terms.pauseDays})`,
       '1_month': `${context.t('careMonth')} (${care.terms.pauseMonths})`, indefinite: context.t('careIndefinite') };
-    return { name: 'pausePreset', label: 'careDuration', type: 'select', value,
-      options: care.pausePresets.allowed.map(value => ({ value, text: text[value] })) };
+    return { name: 'pausePreset', label: 'careDuration', type: 'select', ...(presets.default && { value: presets.default }),
+      options: presets.allowed.map(value => ({ value, text: text[value] })) };
   }
   function openAction(row: PortalSubscription, action: CareAction) {
     const dialog = el('dialog', { 'aria-label': context.t(labels[action]) }, el('h2', {}, context.t(labels[action])));

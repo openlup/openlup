@@ -416,6 +416,7 @@ export type { SubscriptionRenewalOutcome, HostedRenewalDue, SubscriptionRenewalC
 export type { SubscriptionEditTerms, SubscriptionTermsAdmission, PackageEditMoney, PackageEditLine, PackageEditQuoteLine, PackageEditPricedLine, PackageEditRequest, PackageEditQuote, PackageEditBlockedReason, PackageEditPreview, PackageEditApplyResult } from "./packageEdit.js";
 export type { ExactSubscriptionEditAction, ExactSubscriptionEditRequest, SubscriptionEditRequest, ExactSubscriptionEditPreview, ExactSubscriptionEditApplyResult, ExactSubscriptionEditPricedLine, ExactSubscriptionEditQuote, SubscriptionPortionModes } from "./exactEdit.js";
 export type { SizedParcelLeverKind, SizedEditAction, SizedEditRequest, SizedEditPhase, SizedAgreedLine, SizedEditContext, SizedEditPolicy, SizedPricedLine, SizedEditQuote, SizedEditPreview, SizedEditApplyResult, SizedQuoteLine, SizedRecurringQuote, SizedQuoteRequest } from "./sizedEdit.js";
+export type { ManagedDatedPausePreset, ManagedPauseResumeDateAction, ManagedRetentionOfferKind } from "./retention.js";
 ```
 ## dist/subscriptions/contracts/messages.d.ts
 
@@ -1231,6 +1232,26 @@ export type RenewalResult = {
     dunningPropagationFailed?: boolean;
     reason?: string;
 };
+```
+## dist/subscriptions/contracts/retention.d.ts
+
+```ts
+/** @experimental Dated presets supported by the managed customer command. */
+export type ManagedDatedPausePreset = "2_weeks" | "1_month" | "2_months";
+/** @experimental Attribution vocabulary for managed retention outcomes. */
+export type ManagedRetentionOfferKind = "pause" | "skip" | "reschedule" | "plan_length" | "recipe_mix" | "support_callback" | "slide" | "package_edit" | "address" | "support_contact" | "retention_discount";
+/** @experimental Customer date edits on the current managed pause window. */
+export type ManagedPauseResumeDateAction = {
+    action: "set_pause_resume_date";
+    idempotencyKey: string;
+    subscriptionId: string;
+} & ({
+    mode: "set";
+    pausePreset: ManagedDatedPausePreset;
+} | {
+    mode: "extend";
+    pausePreset?: never;
+});
 ```
 ## dist/subscriptions/contracts/sizedEdit.d.ts
 
