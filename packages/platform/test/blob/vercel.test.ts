@@ -6,6 +6,7 @@ const putSpy = vi.fn();
 const delSpy = vi.fn();
 const headSpy = vi.fn();
 const listSpy = vi.fn();
+class BlobNotFoundError extends Error {}
 
 vi.mock("@vercel/blob", () => ({
   put: (pathname: string, _body: unknown, opts: Record<string, unknown>) => {
@@ -23,15 +24,17 @@ vi.mock("@vercel/blob", () => ({
   head: (url: string) => {
     headSpy(url);
     const found = [...store.values()].find((entry) => entry.url === url);
-    if (!found) return Promise.reject(new Error("not found"));
+    if (!found) return Promise.reject(new BlobNotFoundError());
     return Promise.resolve({ url: found.url });
   },
-  list: (opts: { prefix?: string } = {}) => {
+  list: (opts: { prefix?: string; cursor?: string } = {}) => {
     listSpy(opts);
     const blobs = [...store.values()].filter(
       (entry) => !opts.prefix || entry.pathname.startsWith(opts.prefix),
     );
-    return Promise.resolve({ blobs });
+    const offset = Number(opts.cursor ?? 0);
+    const next = offset + 1_000;
+    return Promise.resolve({ blobs: blobs.slice(offset, next), hasMore: next < blobs.length, cursor: String(next) });
   },
 }));
 
@@ -87,9 +90,23 @@ describe("vercel blob storage", () => {
     expect(blobs[0]!.uploadedAt).toBeInstanceOf(Date);
   });
 
-  it("exists swallows head() rejection as false", async () => {
-    const blob = createVercelBlobStorage({ sdk: vercelBlob, env: {}, token: TOKEN });
-    expect(await blob.exists("objects/missing.png")).toBe(false);
+  it.each([{ status: 403 }, new Error("timeout"), { status: 429 }, new Error("not found")])(
+    "exists preserves provider failures (%j)", async (error) => {
+      const sdk = { ...vercelBlob, head: () => Promise.reject(error) };
+      const blob = createVercelBlobStorage({ sdk, env: {}, token: TOKEN });
+      await expect(blob.exists("objects/missing.png")).rejects.toMatchObject({
+        message: "blob_exists_unavailable", cause: error,
+      });
+    },
+  );
+
+  it.each([undefined, "same"])("list refuses invalid cursor %s", async (cursor) => {
+    const page = { blobs: [], hasMore: true, cursor };
+    const list = vi.fn().mockResolvedValueOnce(page).mockResolvedValueOnce(page)
+      .mockRejectedValue(new Error("unexpected third page"));
+    const sdk = { ...vercelBlob, list };
+    const blob = createVercelBlobStorage({ sdk, env: {}, token: TOKEN });
+    await expect(blob.list()).rejects.toThrow("blob_list_pagination_invalid");
   });
 
   it("rejects unsafe blob keys across upload, exists, delete, and urlFor while allowing nested keys", async () => {

@@ -26,7 +26,8 @@ export interface SupabaseStorageBucket {
   remove(paths: string[]): PromiseLike<{ data: unknown; error: { message?: string } | null }>;
   list(
     prefix?: string,
-  ): PromiseLike<{ data: Array<{ name: string }> | null; error: { message?: string } | null }>;
+    options?: { limit?: number; offset?: number },
+  ): PromiseLike<{ data: Array<{ name: string; id?: string | null }> | null; error: { message?: string } | null }>;
   getPublicUrl(path: string): { data: { publicUrl: string } };
   download?(path: string): PromiseLike<{
     data: Uint8Array | { arrayBuffer(): Promise<ArrayBuffer> } | null;
@@ -89,13 +90,18 @@ export function createSupabaseBlobStorage(
 
     async exists(key) {
       const validKey = assertSafeBlobKey(key);
-      // Supabase has no head(); list the parent folder and match the leaf name.
+      // List the parent folder to keep supporting clients with only the structural bucket API.
       const slash = validKey.lastIndexOf("/");
       const folder = slash >= 0 ? validKey.slice(0, slash) : "";
       const leaf = slash >= 0 ? validKey.slice(slash + 1) : validKey;
-      const result = await from().list(folder || undefined);
-      if (result.error) return false;
-      return (result.data ?? []).some((entry) => entry.name === leaf);
+      try {
+        for await (const entry of listFolder(from(), folder || undefined)) {
+          if (entry.name === leaf && entry.id !== null) return true;
+        }
+        return false;
+      } catch (error) {
+        throw new Error("blob_exists_unavailable", { cause: error });
+      }
     },
 
     async delete(keyOrUrl) {
@@ -107,12 +113,23 @@ export function createSupabaseBlobStorage(
     },
 
     async list(prefix) {
-      const result = await from().list(prefix);
-      if (result.error) {
-        throw new Error(`supabase_storage_list_failed:${result.error.message ?? "unknown"}`);
+      const bucketApi = from();
+      const keys: string[] = [];
+      const appendFolder = async (folder?: string): Promise<void> => {
+        const base = folder ? `${folder.replace(/\/$/, "")}/` : "";
+        for await (const entry of listFolder(bucketApi, folder)) {
+          const key = `${base}${entry.name}`;
+          if (entry.id === null) await appendFolder(key);
+          else keys.push(key);
+        }
+      };
+      try {
+        await appendFolder(prefix);
+      } catch (error) {
+        const message = (error as { message?: string } | null)?.message ?? "unknown";
+        throw new Error(`supabase_storage_list_failed:${message}`, { cause: error });
       }
-      const base = prefix ? `${prefix.replace(/\/$/, "")}/` : "";
-      return { keys: (result.data ?? []).map((entry) => `${base}${entry.name}`) };
+      return { keys };
     },
 
     async read(key) {
@@ -149,6 +166,25 @@ export function createSupabaseBlobStorage(
       return result.data.signedUrl;
     },
   };
+}
+
+async function* listFolder(bucket: SupabaseStorageBucket, prefix: string | undefined) {
+  const limit = 100;
+  const seen = new Set<string>();
+  for (let offset = 0; ; offset += limit) {
+    const { data, error } = await bucket.list(prefix, { limit, offset });
+    if (error) throw error;
+    if (!data) throw new Error("blob_list_result_invalid");
+    const first = data[0];
+    if (!first) return;
+    // Entries within a folder identify distinct objects or folders. A repeated first entry
+    // means the provider returned an already visited page instead of advancing the offset.
+    const marker = JSON.stringify([first.name, first.id]);
+    if (seen.has(marker)) throw new Error("blob_list_pagination_invalid");
+    seen.add(marker);
+    yield* data;
+    if (data.length !== limit) return;
+  }
 }
 
 // Accept either a bucket-relative key or a full public URL; strip everything up to and

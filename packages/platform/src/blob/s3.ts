@@ -24,7 +24,12 @@ export interface S3ObjectClient {
   listObjectsV2(input: {
     Bucket: string;
     Prefix?: string;
-  }): Promise<{ Contents?: Array<{ Key?: string }> }>;
+    ContinuationToken?: string;
+  }): Promise<{
+    Contents?: Array<{ Key?: string }>;
+    IsTruncated?: boolean;
+    NextContinuationToken?: string;
+  }>;
   getObject?(input: { Bucket: string; Key: string }): Promise<{
     Body?:
       | Uint8Array
@@ -74,8 +79,9 @@ export function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptio
       try {
         await client.headObject({ Bucket: bucket, Key: objectKey });
         return true;
-      } catch {
-        return false;
+      } catch (error) {
+        if (isS3NotFoundError(error)) return false;
+        throw new Error("blob_exists_unavailable", { cause: error });
       }
     },
 
@@ -85,15 +91,22 @@ export function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptio
     },
 
     async list(prefix) {
-      const result = await client.listObjectsV2({
-        Bucket: bucket,
-        Prefix: prefix ? normalizePrefix(prefix) : undefined,
-      });
-      const keys = (result.Contents ?? [])
-        .map((entry) => entry.Key)
-        .filter((key): key is string => typeof key === "string")
-        .sort();
-      return { keys };
+      const input: Parameters<S3ObjectClient["listObjectsV2"]>[0] = {
+        Bucket: bucket, Prefix: prefix ? normalizePrefix(prefix) : undefined,
+      };
+      const keys: string[] = [];
+      const seen = new Set<string>();
+      for (;;) {
+        const page = await client.listObjectsV2({ ...input });
+        for (const { Key } of page.Contents ?? []) {
+          if (typeof Key === "string") keys.push(Key);
+        }
+        if (!page.IsTruncated) return { keys: keys.sort() };
+        const token = page.NextContinuationToken;
+        if (!token || seen.has(token)) throw new Error("blob_list_pagination_invalid");
+        seen.add(token);
+        input.ContinuationToken = token;
+      }
     },
   };
 
@@ -163,13 +176,15 @@ function isS3NotFoundError(error: unknown): boolean {
   const codes = [candidate.name, candidate.code, candidate.Code].filter(
     (value): value is string => typeof value === "string" && value.length > 0,
   );
+  const status = candidate.$metadata?.httpStatusCode;
+  if (typeof status === "number" && status !== 404) return false;
   if (codes.some((value) => value === "NoSuchBucket" || /bucket/i.test(value))) {
     return false;
   }
   if (codes.some((value) => value === "NoSuchKey" || value === "NotFound")) {
     return true;
   }
-  if (candidate.$metadata?.httpStatusCode === 404) {
+  if (status === 404) {
     if (
       typeof candidate.message === "string"
       && /no\s*such\s*bucket|bucket\s+not\s+found|specified\s+bucket\s+does\s+not\s+exist/i.test(

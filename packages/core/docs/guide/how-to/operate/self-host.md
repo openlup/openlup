@@ -116,8 +116,10 @@ Missing selected peers generally report `OPENLUP_E_PEER_MISSING` with the
 package/capability and an install instruction; broken SDKs, missing transitive
 dependencies and provider failures propagate unchanged. The qualified migration
 runner has its [own module-loading boundary](../../upgrade/database-migrations.md#select-the-complete-catalogue).
-Blob `exists` returns false for a failed HEAD, including a loading error; use
-upload or list to observe a missing storage peer directly.
+Blob `exists` returns false when storage confirms the key is absent. Other
+failures reject with `blob_exists_unavailable` and retain the original error as
+the cause. Blob `list` follows every page. Invalid continuation is reported
+with `blob_list_pagination_invalid`.
 
 To use the composer's `supabase` binding, inject `createSupabaseClient`; it
 uses data-gateway settings, the service-role key and disabled session
