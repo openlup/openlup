@@ -80,6 +80,25 @@ describe("POST /api/bff/marketing/research/newsletter-consent", () => {
     }
   });
 
+  it("returns 413 PAYLOAD_TOO_LARGE when the body exceeds the webhook size cap", async () => {
+    vi.stubEnv("COMMUNICATION_INTEGRATIONS_EVENTS_SECRET", "integration-secret");
+    handleConsent.mockClear();
+    const { default: handler } = await import("./newsletter-consent.js");
+    const res = response();
+
+    await handler(request("x".repeat(1_048_577)), res);
+
+    expect(res.status).toHaveBeenCalledWith(413);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+      ok: false,
+      error: expect.objectContaining({
+        code: "BAD_REQUEST",
+        details: { code: "PAYLOAD_TOO_LARGE" },
+      }),
+    }));
+    expect(handleConsent).not.toHaveBeenCalled();
+  });
+
 });
 
 function request(rawBody: string, signatureOverride?: string): HttpRequest {

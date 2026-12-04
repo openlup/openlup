@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { HttpRequest, HttpResponse } from "../../src/http/index.js";
+import { WebhookBodyTooLargeError, type HttpRequest, type HttpResponse } from "../../src/http/index.js";
 import { createChannelWebhookHandler, emptyChannelWebhookPort, ChannelIngestUnavailableError } from "../../src/channels/server/index.js";
 import type { ChannelWebhookHandlerDeps, ChannelIngestOutcome } from "../../src/channels/server/index.js";
 import type { NormalizedWebhookResult } from "../../src/channels/index.js";
@@ -102,6 +102,11 @@ describe("R1 webhook C1 — 17 preserved cases", () => {
     const h = harness(); vi.mocked(h.deps.readRawBody).mockRejectedValue(new Error("too large")); await h.run();
     expect(h.deps.connector.normalizeWebhook).not.toHaveBeenCalled(); expect(h.res.status).toHaveBeenCalledWith(400);
     expect(h.envelope()).toEqual(h.error("BAD_REQUEST", "Channel webhook body could not be read", { connectorKind: "synthetic_source", reason: "body_unreadable" }));
+  });
+  it("14b oversized raw body returns 413 PAYLOAD_TOO_LARGE before normalization", async () => {
+    const h = harness(); vi.mocked(h.deps.readRawBody).mockRejectedValue(new WebhookBodyTooLargeError()); await h.run();
+    expect(h.deps.connector.normalizeWebhook).not.toHaveBeenCalled(); expect(h.res.status).toHaveBeenCalledWith(413);
+    expect(h.envelope()).toEqual(h.error("BAD_REQUEST", "Channel webhook body is too large", { connectorKind: "synthetic_source", code: "PAYLOAD_TOO_LARGE", reason: "body_too_large" }));
   });
   it.each([
     { number: 15, outcome: { kind: "replayed", ledgerId: "ledger:359", orderId: "order:367" } },

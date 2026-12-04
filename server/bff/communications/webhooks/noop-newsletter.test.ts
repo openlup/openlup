@@ -127,6 +127,24 @@ describe("POST /api/bff/communications/webhooks/noop-newsletter", () => {
     }
   });
 
+  it("returns 413 PAYLOAD_TOO_LARGE when the body exceeds the webhook size cap", async () => {
+    setEnv();
+    const { default: handler } = await import("./noop-newsletter.js");
+    const res = createResponse();
+
+    await handler(request("x".repeat(1_048_577)), res);
+
+    expect(mockCreateClient).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(413);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+      ok: false,
+      error: expect.objectContaining({
+        code: "BAD_REQUEST",
+        details: { code: "PAYLOAD_TOO_LARGE" },
+      }),
+    }));
+  });
+
 });
 
 function setEnv() {

@@ -191,7 +191,7 @@ export const PLATFORM_MODULE_GRAPH = {
   "adapter-kit": { values: ["http"], types: [] },
   channels: { contracts: true, values: [], types: [] },
   observability: { contracts: true, values: [], types: [] },
-  "channels/server": { values: ["channels", "bff", "inventory"], types: ["http"] },
+  "channels/server": { values: ["channels", "bff", "inventory", "http"], types: [] },
   "company-identity": { contracts: true, values: [], types: [] },
   "company-identity/server": { values: ["company-identity"], types: ["company-identity/contracts", "http", "bff"] },
   tax: { contracts: true, values: ["catalog/contracts"], types: [] },
