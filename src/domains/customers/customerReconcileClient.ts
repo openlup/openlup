@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   authReconcileResponseSchema,
   type AuthReconcileResponse,
@@ -17,13 +17,9 @@ export function reconcileCustomerAccount(
   accessToken: string,
   options: BffRequestOptions = {},
 ): Promise<AuthReconcileResponse> {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-
   return requestBff(PATH, authReconcileResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
     body: {},
-    headers,
   });
 }

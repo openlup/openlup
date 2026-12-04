@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   adminCommerceOrderDetailResponseSchema,
   adminCommerceOrdersListResponseSchema,
@@ -45,7 +45,7 @@ export function getAdminCommerceOrders(
   return requestBff(
     "/api/bff/admin/commerce/orders",
     adminCommerceOrdersListResponseSchema,
-    { ...options, method: "POST", headers: authHeaders(accessToken, options), body: request },
+    { ...withBearerAuth(accessToken, options), method: "POST", body: request },
   );
 }
 
@@ -57,7 +57,7 @@ export function getAdminCommerceOrderDetail(
   return requestBff(
     `/api/bff/admin/commerce/orders/detail?${new URLSearchParams({ orderId })}`,
     adminCommerceOrderDetailResponseSchema,
-    { ...options, method: "GET", headers: authHeaders(accessToken, options) },
+    { ...withBearerAuth(accessToken, options), method: "GET" },
   );
 }
 
@@ -69,7 +69,7 @@ export function getAdminCommerceRenewalExceptions(
   return requestBff(
     "/api/bff/admin/commerce/renewal-exceptions",
     adminCommerceRenewalExceptionsResponseSchema,
-    { ...options, method: "POST", headers: authHeaders(accessToken, options), body: request },
+    { ...withBearerAuth(accessToken, options), method: "POST", body: request },
   );
 }
 
@@ -81,7 +81,7 @@ export function previewAdminPaidFulfillmentRecovery(
   return requestBff(
     "/api/bff/admin/commerce/paid-fulfillment-recovery",
     adminPaidFulfillmentRecoveryPreviewResponseSchema,
-    { ...options, method: "POST", headers: authHeaders(accessToken, options), body: request },
+    { ...withBearerAuth(accessToken, options), method: "POST", body: request },
   );
 }
 
@@ -93,7 +93,7 @@ export function executeAdminPaidFulfillmentRecovery(
   return requestBff(
     "/api/bff/admin/commerce/paid-fulfillment-recovery",
     adminPaidFulfillmentRecoveryExecuteResponseSchema,
-    { ...options, method: "POST", headers: authHeaders(accessToken, options), body: request },
+    { ...withBearerAuth(accessToken, options), method: "POST", body: request },
   );
 }
 
@@ -103,9 +103,8 @@ export function createAdminCommerceOrderHold(
   options: BffRequestOptions = {},
 ): Promise<AdminCommerceOrderHoldResponse> {
   return requestBff("/api/bff/admin/commerce/orders/hold", adminCommerceOrderHoldResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body: request,
   });
 }
@@ -119,9 +118,8 @@ export function releaseAdminCommerceOrderHold(
     "/api/bff/admin/commerce/orders/release-hold",
     adminCommerceOrderHoldResponseSchema,
     {
-      ...options,
+      ...withBearerAuth(accessToken, options),
       method: "POST",
-      headers: authHeaders(accessToken, options),
       body: request,
     },
   );
@@ -133,9 +131,8 @@ export function addAdminCommerceOrderNote(
   options: BffRequestOptions = {},
 ): Promise<AdminCommerceOrderNoteResponse> {
   return requestBff("/api/bff/admin/commerce/orders/note", adminCommerceOrderNoteResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body: request,
   });
 }
@@ -146,9 +143,8 @@ export function markAdminCommerceOrderRefundedManual(
   options: BffRequestOptions = {},
 ): Promise<AdminCommerceOrderMarkRefundedResponse> {
   return requestBff("/api/bff/admin/commerce/orders/mark-refunded", adminCommerceOrderMarkRefundedResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body: request,
   });
 }
@@ -159,9 +155,8 @@ export function cancelAdminCommerceUnpaidOrder(
   options: BffRequestOptions = {},
 ): Promise<AdminCommerceOrderMarkRefundedResponse> {
   return requestBff("/api/bff/admin/commerce/orders/cancel", adminCommerceOrderMarkRefundedResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body: request,
   });
 }
@@ -175,9 +170,8 @@ export function requestAdminCommerceOrderReplacementShipment(
     "/api/bff/admin/commerce/orders/request-replacement-shipment",
     adminCommerceOrderRequestReplacementShipmentResponseSchema,
     {
-      ...options,
+      ...withBearerAuth(accessToken, options),
       method: "POST",
-      headers: authHeaders(accessToken, options),
       body: request,
     },
   );
@@ -201,9 +195,8 @@ export function generateAdminCommerceOrderPaymentLink(
     "/api/bff/admin/commerce/orders/payment-link",
     adminCommerceOrderPaymentLinkResponseSchema,
     {
-      ...options,
+      ...withBearerAuth(accessToken, options),
       method: "POST",
-      headers: authHeaders(accessToken, options),
       body: request,
     },
   );
@@ -218,16 +211,9 @@ export function updateAdminCommerceOrderShippingAddress(
     "/api/bff/admin/commerce/orders/update-shipping-address",
     adminCommerceOrderUpdateShippingAddressResponseSchema,
     {
-      ...options,
+      ...withBearerAuth(accessToken, options),
       method: "POST",
-      headers: authHeaders(accessToken, options),
       body: request,
     },
   );
-}
-
-function authHeaders(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
 }

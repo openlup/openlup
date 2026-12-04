@@ -20,13 +20,13 @@ test('the checkout field map names every storefront field anchor exactly once', 
   assert.equal(new Set(values).size, values.length, 'one control per field anchor');
   assert.deepEqual([...values].sort(), [...members].sort());
   // Each mapped field of the form renders its anchor.
-  const page = readFileSync(join(root, 'client/pages/checkout.ts'), 'utf8');
+  const page = readFileSync(join(root, 'client/pages/checkout-form-page.ts'), 'utf8');
   for (const name of Object.keys(checkoutFieldAnchors))
     assert.ok(page.includes(`{ name: '${name}', anchor: checkoutFieldAnchors.${name},`), `${name} control carries its anchor`);
 });
 
 test('the account region control carries the shared address region anchor', () => {
-  const page = readFileSync(join(root, 'client/pages/account.ts'), 'utf8');
+  const page = readFileSync(join(root, 'client/pages/account-views.ts'), 'utf8');
   assert.ok(page.includes("{ name: 'subdivisionCode', anchor: storefrontAnchor.field.address_region,"));
 });
 
@@ -75,9 +75,13 @@ test('anchor values are read from storefrontAnchor, never written as literals', 
   const found = files(join(root, 'client'))
     .filter(path => literal.test(readFileSync(path, 'utf8')));
   assert.deepEqual(found, []);
-  const page = readFileSync(join(root, 'client/pages/checkout.ts'), 'utf8');
+  const checkoutPages = [
+    'client/pages/checkout-continuation-view.ts',
+    'client/pages/checkout-form-page.ts',
+    'client/pages/checkout-completion-page.ts',
+  ].map(file => readFileSync(join(root, file), 'utf8')).join('\n');
   for (const read of ['storefrontAnchor.action.place_order', 'storefrontAnchor.action.retry_payment', 'storefrontAnchor.attribute.state'])
-    assert.ok(page.includes(read), read);
+    assert.ok(checkoutPages.includes(read), read);
 });
 
 // K2: one create path. Only the bindings module sends `checkout.create`; `shared/api.ts` lists the operation.

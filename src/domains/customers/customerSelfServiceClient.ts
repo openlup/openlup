@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   customerAddressesResponseSchema,
   type CustomerAddressesResponse,
@@ -75,9 +75,8 @@ export function getCustomerAccount(
   options: BffRequestOptions = {},
 ): Promise<CustomerAccountV2Response> {
   return requestBff(ACCOUNT_PATH, customerAccountV2ResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers: withBearer(options.headers, accessToken),
   });
 }
 
@@ -87,9 +86,8 @@ export function upsertCustomerBillingProfile(
   options: BffRequestOptions = {},
 ): Promise<CustomerBillingProfilesResponse> {
   return requestBff(BILLING_PROFILES_PATH, customerBillingProfilesResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: body.profileId ? "PATCH" : "POST",
-    headers: withBearer(options.headers, accessToken),
     body: customerBillingProfileUpsertRequestSchema.parse(body),
   });
 }
@@ -100,9 +98,8 @@ export function deleteCustomerBillingProfile(
   options: BffRequestOptions = {},
 ): Promise<CustomerBillingProfilesResponse> {
   return requestBff(BILLING_PROFILES_PATH, customerBillingProfilesResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "DELETE",
-    headers: withBearer(options.headers, accessToken),
     body: customerBillingProfileDeleteRequestSchema.parse(body),
   });
 }
@@ -114,9 +111,8 @@ export function listCustomerOrders(
   const { limit, ...requestOptions } = options;
   const url = limit ? `${ORDERS_PATH}?limit=${encodeURIComponent(limit)}` : ORDERS_PATH;
   return requestBff(url, customerOrdersListResponseSchema, {
-    ...requestOptions,
+    ...withBearerAuth(accessToken, requestOptions),
     method: "GET",
-    headers: withBearer(requestOptions.headers, accessToken),
   });
 }
 
@@ -126,9 +122,8 @@ export function getCustomerOrderDetail(
   options: BffRequestOptions = {},
 ): Promise<CustomerOrderDetailResponse> {
   return requestBff(`${ORDER_DETAIL_PATH}?orderId=${encodeURIComponent(orderId)}`, customerOrderDetailResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers: withBearer(options.headers, accessToken),
   });
 }
 
@@ -138,9 +133,8 @@ export function requestCustomerInvoiceCorrection(
   options: BffRequestOptions = {},
 ): Promise<CustomerInvoiceCorrectionResponse> {
   return requestBff(INVOICE_CORRECTION_PATH, customerInvoiceCorrectionResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: withBearer(options.headers, accessToken),
     body: customerInvoiceCorrectionRequestSchema.parse(body),
   });
 }
@@ -151,13 +145,12 @@ export async function downloadCustomerInvoicePdf(
   options: BffRequestOptions = {},
   artifact: CustomerInvoiceDownloadArtifact = "invoice",
 ): Promise<Blob> {
-  const { fetcher = fetch, headers: initHeaders, body: _body, ...init } = options;
+  const { fetcher = fetch, body: _body, ...init } = withBearerAuth(accessToken, options);
   const params = new URLSearchParams({ invoiceId });
   if (artifact === "correction") params.set("artifact", artifact);
   const response = await fetcher(`${INVOICE_DOWNLOAD_PATH}?${params.toString()}`, {
     ...init,
     method: "GET",
-    headers: withBearer(initHeaders, accessToken),
   });
   if (!response.ok) throw new Error("customer_invoice_download_failed");
   return response.blob();
@@ -169,9 +162,8 @@ export function updateCustomerProfile(
   options: BffRequestOptions = {},
 ): Promise<CustomerProfileUpdateResponse> {
   return requestBff(PROFILE_PATH, customerProfileUpdateResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "PATCH",
-    headers: withBearer(options.headers, accessToken),
     body: customerProfileUpdateRequestSchema.parse(body),
   });
 }
@@ -181,9 +173,8 @@ export function listCustomerPets(
   options: BffRequestOptions = {},
 ): Promise<CustomerPetsResponse> {
   return requestBff(PETS_PATH, customerPetsResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers: withBearer(options.headers, accessToken),
   });
 }
 
@@ -193,9 +184,8 @@ export function createCustomerPet(
   options: BffRequestOptions = {},
 ): Promise<CustomerPetMutationResponse> {
   return requestBff(PETS_PATH, customerPetMutationResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: withBearer(options.headers, accessToken),
     body: customerPetCreateRequestSchema.parse(body),
   });
 }
@@ -206,9 +196,8 @@ export function updateCustomerPet(
   options: BffRequestOptions = {},
 ): Promise<CustomerPetMutationResponse> {
   return requestBff(PETS_PATH, customerPetMutationResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "PATCH",
-    headers: withBearer(options.headers, accessToken),
     body: customerPetUpdateRequestSchema.parse(body),
   });
 }
@@ -219,9 +208,8 @@ export function removeCustomerPet(
   options: BffRequestOptions = {},
 ): Promise<CustomerPetMutationResponse> {
   return requestBff(PETS_PATH, customerPetMutationResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "DELETE",
-    headers: withBearer(options.headers, accessToken),
     body: customerPetDeleteRequestSchema.parse(body),
   });
 }
@@ -232,9 +220,8 @@ export function upsertCustomerAddress(
   options: BffRequestOptions = {},
 ): Promise<CustomerAddressesResponse> {
   return requestBff(ADDRESSES_PATH, customerAddressesResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: body.addressId ? "PATCH" : "POST",
-    headers: withBearer(options.headers, accessToken),
     body: customerAddressUpsertRequestSchema.parse(body),
   });
 }
@@ -245,9 +232,8 @@ export function deleteCustomerAddress(
   options: BffRequestOptions = {},
 ): Promise<CustomerAddressesResponse> {
   return requestBff(ADDRESSES_PATH, customerAddressesResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "DELETE",
-    headers: withBearer(options.headers, accessToken),
     body: customerAddressDeleteRequestSchema.parse(body),
   });
 }
@@ -258,9 +244,8 @@ export function applyCustomerSubscriptionAction(
   options: BffRequestOptions = {},
 ): Promise<CustomerSubscriptionActionResponse> {
   return requestBff(SUBSCRIPTION_ACTION_PATH, customerSubscriptionActionResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: withBearer(options.headers, accessToken),
     body: customerSubscriptionActionSchema.parse(body),
   });
 }
@@ -271,9 +256,8 @@ export function previewCustomerSubscriptionAction(
   options: BffRequestOptions = {},
 ): Promise<CustomerSubscriptionPreviewResponse> {
   return requestBff(SUBSCRIPTION_PREVIEW_PATH, customerSubscriptionPreviewResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: withBearer(options.headers, accessToken),
     body: customerSubscriptionPreviewRequestSchema.parse(body),
   });
 }
@@ -284,15 +268,8 @@ export function startCustomerPaymentRecovery(
   options: BffRequestOptions = {},
 ): Promise<CustomerPaymentRecoveryStartResponse> {
   return requestBff(PAYMENT_RECOVERY_START_PATH, customerPaymentRecoveryStartResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: withBearer(options.headers, accessToken),
     body: customerPaymentRecoveryStartRequestSchema.parse(body),
   });
-}
-
-function withBearer(init: HeadersInit | undefined, accessToken: string): Headers {
-  const headers = new Headers(init);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
 }

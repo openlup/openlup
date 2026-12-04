@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   partnersB2BInquiryListResponseSchema,
   partnersB2BInquiryStatusUpdateResponseSchema,
@@ -17,9 +17,8 @@ export function getAdminB2BInquiries(
   options: BffRequestOptions = {},
 ): Promise<PartnersB2BInquiryListResponse> {
   return requestBff(`${LIST_PATH}?${listParams(request)}`, partnersB2BInquiryListResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers: authHeaders(accessToken, options),
   });
 }
 
@@ -29,9 +28,8 @@ export function updateAdminB2BInquiryStatus(
   options: BffRequestOptions = {},
 ): Promise<PartnersB2BInquiryStatusUpdateResponse> {
   return requestBff(STATUS_PATH, partnersB2BInquiryStatusUpdateResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body: request,
   });
 }
@@ -43,10 +41,4 @@ function listParams(request: PartnersB2BInquiryListRequest): URLSearchParams {
   params.set("page", String(request.page));
   params.set("pageSize", String(request.pageSize));
   return params;
-}
-
-function authHeaders(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
 }

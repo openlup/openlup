@@ -1826,7 +1826,23 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client/pages/account-views.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/pages/account.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client/pages/checkout-completion-page.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client/pages/checkout-continuation-view.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client/pages/checkout-form-page.ts",
       "class": "public-output"
     },
     {
