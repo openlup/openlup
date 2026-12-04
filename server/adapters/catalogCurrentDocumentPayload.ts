@@ -7,6 +7,8 @@ export { catalogEnergyPerUnit } from "../domains/commerce/dbBackedCommerceQuoteH
 
 const PRODUCT_COLUMNS = "id, slug, status, current_document_revision_id";
 const REVISION_COLUMNS = "id, product_id, revision_no, schema_id, document_payload, digest";
+const DOCUMENT_PAYLOAD_BATCH_SIZE = 150;
+const DOCUMENT_PAYLOAD_CONCURRENCY = 4;
 const CURRENT_DOCUMENTS_SQL = `SELECT product.id AS product_id, product.slug AS product_slug,
     product.status AS product_status, product.current_document_revision_id,
     revision.id AS revision_id, revision.product_id AS revision_product_id,
@@ -79,18 +81,22 @@ export function createSupabaseCurrentDocumentPayloadReadPort(
     const productIds = [...new Set(conditions.map((condition) => condition.productId))];
     const revisionIds = [...new Set(conditions.map((condition) => condition.currentDocumentRevisionId))];
     const [revisions, products] = await Promise.all([
-      readSupabaseRows(
-        payloadClient.from("catalog_product_document_revisions")
+      readSupabaseChunks(
+        revisionIds,
+        (chunk) => payloadClient.from("catalog_product_document_revisions")
           .select(REVISION_COLUMNS)
-          .in("id", revisionIds),
+          .in("id", chunk),
       ),
-      readSupabaseRows(
-        payloadClient.from("catalog_products")
+      readSupabaseChunks(
+        productIds,
+        (chunk) => payloadClient.from("catalog_products")
           .select(PRODUCT_COLUMNS)
-          .in("id", productIds),
+          .in("id", chunk),
       ),
     ]);
-    return conditions.map((condition) => authorityForSupabase(condition, products, revisions));
+    const productsById = groupRowsByKey(products, (row) => row.id);
+    const revisionsById = groupRowsByKey(revisions, (row) => row.id);
+    return conditions.map((condition) => authorityForSupabase(condition, productsById, revisionsById));
   };
   return {
     async readCurrentDocument(condition: CurrentDocumentCondition): Promise<CurrentDocumentAuthority> {
@@ -112,10 +118,11 @@ export function createPostgresCurrentDocumentPayloadReadPort(
     if (conditions.length === 0) return [];
     const productIds = [...new Set(conditions.map((condition) => condition.productId))];
     const { rows } = await executor.query(CURRENT_DOCUMENTS_SQL, [productIds]);
-    return conditions.map((condition) => authorityForPostgres(
-      condition,
+    const rowsByProductId = groupRowsByKey(
       rows as unknown as readonly CurrentDocumentRow[],
-    ));
+      (row) => row.product_id,
+    );
+    return conditions.map((condition) => authorityForPostgres(condition, rowsByProductId));
   };
   return {
     async readCurrentDocument(condition: CurrentDocumentCondition): Promise<CurrentDocumentAuthority> {
@@ -143,10 +150,10 @@ interface CurrentDocumentRow {
 
 function authorityForSupabase(
   condition: CurrentDocumentCondition,
-  productRows: readonly SupabaseProductRow[],
-  revisionRows: readonly SupabaseRevisionRow[],
+  productsById: ReadonlyMap<string, readonly SupabaseProductRow[]>,
+  revisionsById: ReadonlyMap<string, readonly SupabaseRevisionRow[]>,
 ): CurrentDocumentAuthority {
-  const products = productRows.filter((row) => row.id === condition.productId);
+  const products = productsById.get(condition.productId) ?? [];
   if (products.length === 0) throw new CurrentDocumentPayloadReadError("catalog_authority_changed");
   if (products.length !== 1) throw new CurrentDocumentPayloadReadError("catalog_revision_invalid");
   const product = products[0]!;
@@ -156,7 +163,7 @@ function authorityForSupabase(
   ) {
     throw new CurrentDocumentPayloadReadError("catalog_authority_changed");
   }
-  const revision = uniqueRevision(revisionRows, condition);
+  const revision = uniqueRevision(revisionsById, condition);
   return {
     product: {
       id: requiredString(product.id),
@@ -170,9 +177,9 @@ function authorityForSupabase(
 
 function authorityForPostgres(
   condition: CurrentDocumentCondition,
-  rows: readonly CurrentDocumentRow[],
+  rowsByProductId: ReadonlyMap<string, readonly CurrentDocumentRow[]>,
 ): CurrentDocumentAuthority {
-  const products = rows.filter((row) => row.product_id === condition.productId);
+  const products = rowsByProductId.get(condition.productId) ?? [];
   if (products.length === 0) throw new CurrentDocumentPayloadReadError("catalog_authority_changed");
   if (products.length !== 1) throw new CurrentDocumentPayloadReadError("catalog_revision_invalid");
   const product = products[0]!;
@@ -194,13 +201,12 @@ function authorityForPostgres(
 }
 
 function uniqueRevision(
-  revisions: readonly SupabaseRevisionRow[],
+  revisionsById: ReadonlyMap<string, readonly SupabaseRevisionRow[]>,
   condition: CurrentDocumentCondition,
 ): CurrentDocumentAuthority["revision"] {
-  const matched = revisions.filter((revision) => (
-    revision.id === condition.currentDocumentRevisionId
-    && revision.product_id === condition.productId
-  ));
+  const matched = (revisionsById.get(condition.currentDocumentRevisionId) ?? []).filter(
+    (revision) => revision.product_id === condition.productId,
+  );
   if (matched.length !== 1) throw new CurrentDocumentPayloadReadError("catalog_revision_invalid");
   return revisionAuthority(matched[0]!);
 }
@@ -283,6 +289,46 @@ export async function readProductEnergyPer100g(
     if (error instanceof CurrentDocumentPayloadReadError) return null;
     throw error;
   }
+}
+
+/**
+ * Groups rows into buckets (`Map<string, Row[]>`) rather than a single row per key
+ * so callers preserve duplicate-row detection (`rows.length !== 1` -> `catalog_revision_invalid`).
+ */
+function groupRowsByKey<Row>(rows: readonly Row[], keyOf: (row: Row) => unknown): Map<string, Row[]> {
+  const grouped = new Map<string, Row[]>();
+  for (const row of rows) {
+    const key = keyOf(row);
+    if (typeof key !== "string") continue;
+    const bucket = grouped.get(key);
+    if (bucket) bucket.push(row);
+    else grouped.set(key, [row]);
+  }
+  return grouped;
+}
+
+async function readSupabaseChunks<T>(
+  ids: readonly string[],
+  queryChunk: (chunk: readonly string[]) => PromiseLike<QueryResult<T>>,
+): Promise<T[]> {
+  if (ids.length === 0) return [];
+  const chunks: string[][] = [];
+  for (let offset = 0; offset < ids.length; offset += DOCUMENT_PAYLOAD_BATCH_SIZE) {
+    chunks.push(ids.slice(offset, offset + DOCUMENT_PAYLOAD_BATCH_SIZE));
+  }
+  const results = new Array<T[]>(chunks.length);
+  let nextIndex = 0;
+  const workers = Math.min(DOCUMENT_PAYLOAD_CONCURRENCY, chunks.length);
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (nextIndex < chunks.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        results[index] = await readSupabaseRows(queryChunk(chunks[index]!));
+      }
+    }),
+  );
+  return results.flat();
 }
 
 async function readSupabaseRows<T>(request: PromiseLike<QueryResult<T>>): Promise<T[]> {
