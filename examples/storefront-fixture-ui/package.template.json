@@ -3,15 +3,18 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": "24.x" },
+  "engines": {
+    "node": "24.x"
+  },
   "packageManager": "npm@11.19.0",
   "scripts": {
     "build": "vite build",
-    "proof": "playwright test"
+    "proof": "playwright test",
+    "test": "node --test storefront-adapter.test.js"
   },
   "dependencies": {
-    "@openlup/core": "file:../../.context/blind/packages/openlup-core-1.5.1.tgz",
-    "@openlup/platform": "file:../../.context/blind/packages/openlup-platform-1.5.1.tgz",
+    "@openlup/core": "1.5.1",
+    "@openlup/platform": "1.5.1",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "react-router": "7.18.7"

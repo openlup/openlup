@@ -2718,10 +2718,6 @@
       "class": "public-output"
     },
     {
-      "path": "examples/storefront-fixture-ui/ADOPTION.md",
-      "class": "public-output"
-    },
-    {
       "path": "examples/storefront-fixture-ui/README.md",
       "class": "public-output"
     },
@@ -2738,11 +2734,7 @@
       "class": "public-output"
     },
     {
-      "path": "examples/storefront-fixture-ui/package-lock.json",
-      "class": "public-output"
-    },
-    {
-      "path": "examples/storefront-fixture-ui/package.json",
+      "path": "examples/storefront-fixture-ui/package.template.json",
       "class": "public-output"
     },
     {
@@ -2751,6 +2743,10 @@
     },
     {
       "path": "examples/storefront-fixture-ui/storefront-adapter.js",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/storefront-adapter.test.js",
       "class": "public-output"
     },
     {

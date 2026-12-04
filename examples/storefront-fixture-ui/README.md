@@ -1,34 +1,73 @@
 # React checkout on the OpenLup fixture host
 
-Follow the fixture cart through buyer details, order review and payment status. The review uses the host’s quote. The payment status comes from the host, including after a reload or when opening a recovery link. The example uses the `supplements` configuration’s one-time purchase flow.
+This example uses React and the OpenLup checkout controller to take a cart
+through buyer details, order review and scripted payment. The starter host
+supplies the quote and payment status. You can reload a pending payment or
+open a recovery link to see how the client restores the checkout.
 
-## Run from the repository root
+## Set up the starter host
 
-This example uses Node 24, the extracted starter at `.context/blind/store`, the two OpenLup 1.5.1 tarballs at `.context/blind/packages`, and the cached dependencies in `package-lock.json`. The browser proof requires Playwright’s Chromium headless shell to be present in its cache.
+Use macOS or Linux with Node 24, npm 11.19.0, Git and tar. You need access to
+the npm registry and Playwright's Chromium download. The fixture uses no
+database or payment account.
 
-```sh
-gated() {
-  ai-resource-gate run --wait --queue-timeout 5400 --pool-size 1 openlup:local-tests -- \
-    npm run safe:run -- exec --skip-gh -- "$@"
-}
-gated npm --prefix examples/storefront-fixture-ui install --prefer-offline --offline
-gated npm --prefix examples/storefront-fixture-ui run build
-gated npm --prefix examples/storefront-fixture-ui run proof
-```
-
-The proof starts the extracted starter on a free loopback port using `--data-mode fixture --static-root` and serves the example’s `dist` directory. It drives `reload_pending_attempt` at 320 pixels. The runner compares a normal reload with a control that blocks checkout reads and creates after reload. The fixture ledger supplies the attempt and capture counts. A second browser test opens fixture recovery links and checks the refusal announcement for an expired link.
-
-To browse the example by hand, start the same host and visit `/api/fixtures/state/cart.with_selection` on the origin it prints. Visit `/api/fixtures/state/checkout.declined` for a staged recovery link.
+From the repository root, extract the starter into `../storefront-fixture-host`,
+an empty directory next to the repository. To use a different directory, set
+`OPENLUP_FIXTURE_STARTER` to its absolute path before running these commands.
+The [starter extraction instructions](../neutral-store/README.md#contributor-candidate-workflow)
+explain how the local archive import prepares the starter's lockfile. Here the
+archives come from the public 1.5.1 npm packages.
 
 ```sh
-gated npm --prefix .context/blind/store start -- --data-mode fixture --configuration supplements \
-  --port 0 --static-root "$PWD/examples/storefront-fixture-ui/dist"
+starter="${OPENLUP_FIXTURE_STARTER:-$PWD/../storefront-fixture-host}"
+archives="$(mktemp -d)"
+node examples/neutral-store/extract.mjs "$starter"
+npm pack --pack-destination "$archives" \
+  @openlup/core@1.5.1 @openlup/outbox@1.5.1 @openlup/platform@1.5.1
+(
+  cd "$starter" &&
+  ./lifecycle candidate "$archives/openlup-core-1.5.1.tgz" \
+    "$archives/openlup-outbox-1.5.1.tgz" "$archives/openlup-platform-1.5.1.tgz" &&
+  npm ci
+)
 ```
 
-## Source boundaries
+## Build and preview the storefront
 
-- `main.jsx` owns the React routes, checkout steps, live regions and `useSyncExternalStore` hook.
-- `checkout.js` binds the installed controller to the starter’s actions. It keeps the continuation UUID and purchase fingerprint in tab storage. A token recovery link has its own in-memory continuation. The fixture authority owns payment settlement.
-- `storefront-adapter.js` arranges details and review with the field anchors and two local selectors. The runner finds **Place order** by anchor and **Continue to payment** by selector.
+From the repository root, save the build path and enter the example directory.
+Copy the package template to install its exact registry versions.
 
-The fixture tier exercises scripted payment and reload behavior. A database-backed checkout and provider payment element require their own bindings and proof.
+```sh
+static_root="$PWD/examples/storefront-fixture-ui/dist"
+cd examples/storefront-fixture-ui
+cp package.template.json package.json
+npm install
+npm run build
+```
+
+To browse by hand, start the host using the `starter` and `static_root` values
+above. Open `/api/fixtures/state/cart.with_selection` on the printed loopback
+origin to start at a prepared cart, or `/api/fixtures/state/checkout.declined`
+to open a staged recovery link.
+
+```sh
+(
+  cd "$starter" &&
+  node --experimental-strip-types host/server.ts --data-mode fixture \
+    --configuration supplements --port 0 --static-root "$static_root"
+)
+```
+
+## Run the local proof
+
+From the example directory, run the adapter unit test and the browser proof.
+Playwright starts its own fixture host and checks payment status after reload,
+the fixture ledger, and recovery links at a 320-pixel viewport.
+
+```sh
+npm test
+npx --no -- playwright install chromium --only-shell
+npx --no -- playwright test
+```
+
+This proof runs locally. Hosted CI does not run it.
