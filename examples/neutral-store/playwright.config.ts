@@ -1,7 +1,7 @@
 import { defineConfig } from '@playwright/test';
 import { existsSync } from 'node:fs';
 import { env } from 'node:process';
-import { readStorefrontProof } from './browser/storefront-proof-kit.ts';
+import { readStorefrontProof, storefrontHostAddress, storefrontHostArgs } from './browser/storefront-proof-kit.ts';
 
 const standaloneProof = env.OPENLUP_STOREFRONT_FIXTURE_ONLY === '1';
 const fixtureProof = standaloneProof || existsSync('owned/storefront-proof.json') ? await readStorefrontProof(process.cwd(), 'fixture_preview') : null;
@@ -37,8 +37,8 @@ export default defineConfig({
     };
   }),
   webServer: hosts.map(({ id, key, fixture }) => ({
-    command: `node --experimental-strip-types host/server.ts --configuration ${id} --port 0 --listen 127.0.0.1${fixture ? ' --data-mode fixture' : ''}`,
-    wait: { stdout: new RegExp(`(?<OPENLUP_BROWSER_${key.toUpperCase()}_URL>http://127\\.0\\.0\\.1:[0-9]+)\\n`) },
+    command: `node ${storefrontHostArgs(id, fixture).join(' ')}`,
+    wait: { stdout: new RegExp(`(?<OPENLUP_BROWSER_${key.toUpperCase()}_URL>${storefrontHostAddress})\\n`) },
     stdout: fixture ? 'pipe' : 'ignore',
     timeout: 30_000,
   })),

@@ -313,6 +313,7 @@ test('extract creates an independent repository and refuses to overwrite an exis
     assert.equal(manifest.private, true);
     assert.equal(manifest.workspaces, undefined);
     assert.equal(manifest.scripts['catalogue:apply'], './lifecycle catalogue apply');
+    assert.equal(manifest.scripts['states:sheet'], 'node --experimental-strip-types browser/states-sheet.ts');
     assert.ok((await readFile(resolve(target, 'AGENTS.md'), 'utf8')).includes('owned/store.config.ts'));
     const ownership = JSON.parse(await readFile(resolve(root, 'ownership.json'), 'utf8'));
     assert.equal(ownership.schemaVersion, 1);
@@ -351,7 +352,7 @@ test('extract creates an independent repository and refuses to overwrite an exis
         assert.deepEqual(bytes.subarray(0, annotation.length), annotation, file);
         bytes = Buffer.concat([Buffer.from(prefix), bytes.subarray(annotation.length)]);
       } else assert.ok(!bytes.includes('Managed by OpenLup.'), file);
-      if (file === 'package.json') assert.equal(sha256(bytes), '372edcf04ec12dd2a0ab6a77ad2eea6254fa061234f00b819fc1a0c9d378e835');
+      if (file === 'package.json') assert.equal(sha256(bytes), '5a7f5ead79cb32bba6de9a4916a3d7544d6be8a4a57770691586d7a17b19907c');
       else if (file === 'ownership.json') {
         const { providerQualification: _profile, ...projected } = ownership;
         assert.deepEqual(JSON.parse(bytes.toString()), projected);

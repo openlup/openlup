@@ -83,7 +83,7 @@ export const PUBLIC_PACKAGE_COMMANDS: PublicPackageCommand[] = [
   publicCommand("test:scoped", "scope_file=$(mktemp) && trap 'rm -f \"$scope_file\"' EXIT && export OPENLUP_VITEST_EXCLUDE_FILE=\"$scope_file\" && node scripts/ci-test-scope.mjs && npm test"),
 ];
 export const PUBLIC_PACKAGE_EXECUTION_SURFACES: PublicPackageExecutionSurface[] = [
-  { path: "examples/neutral-store/package.json", digest: "sha256-c08fd0112b321b079b84573f2e0bc9af4f6ebeddc52fd2f1cda5b7570be08482" },
+  { path: "examples/neutral-store/package.json", digest: "sha256-3a32b3fa3726340037d8463ef796b45ddb89a2cca6262d06e29a6a8d186e0a28" },
   { path: "package.json", digest: packageExecutionDigest({ scripts: Object.fromEntries(PUBLIC_PACKAGE_COMMANDS.map(({ name, command }) => [name, command])) }) },
   { path: "packages/core/package.json", digest: "sha256-4f6bcde0848f6c84669b06720154b12e47a3f73d75a1cfd7f54fd7802bc745ca" },
   { path: "packages/outbox/package.json", digest: "sha256-a360b29145594eb1e103130637c52225910ff5ea07a41d46d9db34bc43279dfa" },

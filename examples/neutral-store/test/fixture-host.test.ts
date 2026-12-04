@@ -434,6 +434,20 @@ test('supplied static roots require a client entry and keep credential files pri
     '--database-url-file', linkedUrl]), /starter_database_url_options_conflict/u);
 });
 
+test('host exits with its listen error when the requested port is occupied', async t => {
+  const occupied = createServer().listen(0, '127.0.0.1');
+  t.after(() => new Promise<void>(resolve => occupied.close(() => resolve())));
+  await once(occupied, 'listening');
+  const address = occupied.address();
+  assert.ok(address && typeof address !== 'string');
+  const result = spawnSync(process.execPath, ['host/server.ts', '--port', String(address.port)],
+    { cwd: root, encoding: 'utf8', timeout: 10_000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stderr, `listen EADDRINUSE: address already in use 127.0.0.1:${address.port}\n`);
+  assert.equal(result.stdout, '');
+});
+
 test('fixture returns Quote V2 money for both modes with and without a session', requiresProof, async t => {
   const host = await start(t, fixtureArgs);
   const { cookie } = await host.open('/');
@@ -511,6 +525,65 @@ test('fixture subscription selection matches seeded prices and acquisition prici
     assert.equal(quote.deliveryBuckets.filter(bucket => bucket.kind === 'shipping').flatMap(bucket => bucket.parts)
       .reduce((sum, part) => sum + part.lineTotalMinor, 0), grossMinor);
   }
+});
+
+test('fixture applies the seeded bundle at the one-time threshold and prices shipping after discounts', () => {
+  const owned = structuredClone(selectConfiguration());
+  const [first, second] = owned.offer.products;
+  first!.unitPrice.amountMinor = 3750;
+  owned.offer.freeShippingFromMinor = 12000;
+  const cart = { schemaVersion: 1, configuration: owned.id, mode: 'one_time', cadenceDays: null,
+    lines: [{ sku: first!.sku, quantity: 2 }, { sku: second!.sku, quantity: 1 }] };
+  const clock = Date.UTC(2035, 0, 1);
+  const bundled = fixtureQuote(owned, cart, clock);
+  assert.ok(bundled.ok);
+  assert.equal(bundled.value.subtotalMinor, 12000);
+  assert.equal(bundled.value.discountMinor, 600);
+  assert.equal(bundled.value.shippingMinor, 640);
+  assert.deepEqual(bundled.value.expectedTotal, { amountMinor: 12040, currency: 'XTS' });
+
+  second!.unitPrice.amountMinor -= 1;
+  const belowThreshold = fixtureQuote(owned, cart, clock);
+  assert.ok(belowThreshold.ok);
+  assert.equal(belowThreshold.value.subtotalMinor, 11999);
+  assert.equal(belowThreshold.value.discountMinor, 0);
+  assert.equal(belowThreshold.value.totalMinor, 12639);
+});
+
+test('fixture matches inclusive display VAT and keeps Quote V2 component tax evidence', () => {
+  const owned = structuredClone(selectConfiguration());
+  owned.purchase.tax.vatRateBps = 2300;
+  const cart = { schemaVersion: 1, configuration: owned.id, mode: 'subscription', cadenceDays: owned.offer.defaultCadenceDays,
+    lines: owned.offer.products.slice(0, 2).map(({ sku }) => ({ sku, quantity: 1 })) };
+  const clock = Date.UTC(2035, 0, 1);
+  const active = fixtureQuote(owned, cart, clock);
+  assert.ok(active.ok);
+  assert.equal(active.value.subtotalMinor, 7970);
+  assert.equal(active.value.discountMinor, 1586);
+  assert.equal(active.value.totalMinor, 6384);
+  assert.equal(active.value.taxMinor, 1193);
+  const estimate = commerceQuoteV2Schema.parse(active.value.quote);
+  assert.equal(estimate.taxTotal, 1194);
+  assert.deepEqual(estimate.lines.map(line => line.lineTotalMinor), [2964, 3420]);
+
+  owned.quote.acquisition.effectiveFrom = new Date(clock).toISOString();
+  owned.quote.acquisition.effectiveTo = new Date(clock + 1000).toISOString();
+  assert.deepEqual(fixtureQuote(owned, cart, clock - 1), { ok: false, code: 'acquisition_terms_not_effective' });
+  assert.deepEqual(fixtureQuote(owned, cart, clock), active);
+  assert.deepEqual(fixtureQuote(owned, cart, clock + 1000), { ok: false, code: 'acquisition_terms_not_effective' });
+
+  owned.quote.acquisition.effectiveFrom = '2035-01-01T01:00:00+01:00';
+  const pendingBenefit = fixtureQuote(owned, cart, clock);
+  assert.ok(pendingBenefit.ok);
+  assert.equal(pendingBenefit.value.discountMinor, 0);
+  assert.equal(pendingBenefit.value.totalMinor, 7970);
+
+  owned.quote.acquisition.enabled = false;
+  const disabled = fixtureQuote(owned, cart, clock + 1000);
+  assert.ok(disabled.ok);
+  assert.equal(disabled.value.discountMinor, 0);
+  assert.equal(disabled.value.totalMinor, 7970);
+  assert.equal(disabled.value.taxMinor, 1490);
 });
 
 test('fixture price review updates both the Quote V2 estimate and the accepted total', requiresProof, async t => {

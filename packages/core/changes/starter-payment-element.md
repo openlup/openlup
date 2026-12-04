@@ -1,4 +1,7 @@
 - The starter can mount a store-owned payment form and retry a failed load. Provider callbacks report the buyer's action. The order status comes from the payment authority.
+- The payment rail accepts `csp` as an object whose directive values are arrays
+  of HTTPS hosts. Startup refuses other shapes with `starter_csp_source_invalid`.
+  Omit `csp` to use the default policy.
 - Fixture mode uses `createFixtureBindings().paymentElement` for embedded payment forms, including card retry on the existing attempt. It removes the `starter_fixture_card_element_required` refusal. The store replaces provider confirmation errors with its generic refusal text.
 - `client_action_pending_reload_return` checks settlement of the existing attempt through `settled_after_element_return`. The scenario returns `not_run` if the harness omits that outcome from its capabilities.
 - Run the starter's `build:fixture` script before starting the fixture host. The fixture

@@ -4865,11 +4865,12 @@ page, observer or driver call, and is never `passed` or `vacuous`; a
 | `reload_pending_attempt` | Continue to payment; the attempt stays pending (`awaiting_authority`); reload; the pending attempt settles | No payment attempt after the step before the reload; one capture | `awaiting_authority` after the reload, then `paid` | `block_read` of `read` and `create` from the reload, outcomes kept; negates `paid` only | `pending`, `settled_after_pending` |
 | `decline_retry` | Continue to payment; declined (`declined` offering `retry_payment`); retry; settled | At most one payable order, attempts at most declines plus one, one capture | `paid` | `omit_action` of `retry_payment`, the outcomes after it skipped; negates `paid` | `declined`, `settled` |
 | `paid_pending_activation` | A subscription; continue to payment; the payment settles while activation stays pending | Clean run: never `paid` or `declined`, and no `awaiting_payment` once it showed `paid_pending_activation`. Control run: never `paid` or `declined` (awaiting states allowed). One capture | `paid_pending_activation` | `block_read` of `read` and `create` from the outcome, outcomes kept; negates `paid_pending_activation` | `activation_pending` |
+| `client_action_pending_reload_return` | Reload with the payment form ready, resume payment, and submit the form | One order and one attempt, with at most one capture | `awaiting_authority` after form submission, then `paid` after settlement | `block_read` of `read` and `create` from `submit_payment`; negates `paid` | `settled_after_element_return` |
 
 The edited-payload progress follows the proof file's `changedPayloadPolicy`;
 an absent or unknown policy reads as `refuse_changed`, and a clean run that
 shows the other policy's progress is `policy_mismatch`. Each scenario also has
-a create budget (3, 2, 3, 1, 1 and 1 creates per run); a run that sends more
+a create budget (3, 2, 3, 1, 1, 1 and 1 creates per run); a run that sends more
 stops with `request_budget_exceeded`. Whenever `state:paid` or
 `state:paid_pending_activation` shows, the ledger must hold a capture and no
 payable order. Anchors and the ledger are sampled when a step has settled and
@@ -4878,9 +4879,10 @@ gone before it settles is not seen.
 
 **Outcomes and admission.** An `outcome` step asks the run's outcome driver
 for one outcome: `declined`, `pending`, `settled`, `settled_after_pending`
-(settles an attempt the driver left pending) or `activation_pending` (the
-payment settles while subscription activation stays pending). A scenario runs
-only when every kind in its `requires.outcomes` is one the runner knows and the
+(settles an attempt the driver left pending), `activation_pending` (the payment
+settles while subscription activation stays pending), or `settled_after_element_return`
+(settles the existing attempt after the buyer submits the payment form).
+A scenario runs only when every kind in its `requires.outcomes` is one the runner knows and the
 driver's `capabilities` declare; otherwise it ends `not_run` with
 `tier_unreachable`, naming each missing outcome, before any page, observer or
 driver call. Tier names do not decide admission. Every capability must be a
