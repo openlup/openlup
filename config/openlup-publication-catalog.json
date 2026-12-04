@@ -11798,6 +11798,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/test/portability/postgresRows.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/test/pricing/acquisition.test.ts",
       "class": "public-output"
     },

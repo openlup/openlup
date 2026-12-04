@@ -163,14 +163,38 @@ export async function graduateNativeRenewal(db: SubscriptionQueryExecutor, row: 
       return price ? [price] : [];
     });
     await db.query("DELETE FROM public.subscription_lines WHERE subscription_id=$1::uuid AND NOT is_addon", [id]);
-    for (const line of next) await db.query(`INSERT INTO public.subscription_lines(subscription_id,variant_id,quantity,sort_order,is_addon,unit_price_minor,currency_code)
-      VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7)`, [id, ids.get(line.sku), line.quantity,
-      marker.graduation.lines.find(value => value.sku === line.sku)!.sortOrder, line.isAddon, line.unitAmountMinor, row.currency_code]);
+    if (next.length > 0) {
+      const sortBySku = new Map(marker.graduation.lines.map(value => [value.sku, value.sortOrder]));
+      await db.query(
+        `INSERT INTO public.subscription_lines(subscription_id,variant_id,quantity,sort_order,is_addon,unit_price_minor,currency_code)
+          SELECT $1::uuid,v,q,s,a,p,$7::text FROM unnest($2::uuid[],$3::int[],$4::int[],$5::boolean[],$6::bigint[]) AS t(v,q,s,a,p)`,
+        [
+          id,
+          next.map(line => ids.get(line.sku)!),
+          next.map(line => line.quantity),
+          next.map(line => sortBySku.get(line.sku)!),
+          next.map(line => line.isAddon),
+          next.map(line => line.unitAmountMinor),
+          row.currency_code,
+        ],
+      );
+    }
     // Purchase attachment materializes renewal lines first. Retain an acquisition
     // addon in the template too when no template row has yet been materialized.
-    for (const line of original.filter(value => addons.has(value.sku) && !roles.has(value.sku))) {
-      await db.query(`INSERT INTO public.subscription_lines(subscription_id,variant_id,quantity,sort_order,is_addon,unit_price_minor,currency_code)
-        VALUES($1::uuid,$2::uuid,$3,$4,true,$5,$6)`, [id, ids.get(line.sku), line.quantity, sortOrder(line.sku), line.unitAmountMinor, row.currency_code]);
+    const missingAddons = original.filter(value => addons.has(value.sku) && !roles.has(value.sku));
+    if (missingAddons.length > 0) {
+      await db.query(
+        `INSERT INTO public.subscription_lines(subscription_id,variant_id,quantity,sort_order,is_addon,unit_price_minor,currency_code)
+          SELECT $1::uuid,v,q,s,true,p,$6::text FROM unnest($2::uuid[],$3::int[],$4::int[],$5::bigint[]) AS t(v,q,s,p)`,
+        [
+          id,
+          missingAddons.map(line => ids.get(line.sku)!),
+          missingAddons.map(line => line.quantity),
+          missingAddons.map(line => sortOrder(line.sku)),
+          missingAddons.map(line => line.unitAmountMinor),
+          row.currency_code,
+        ],
+      );
     }
     await db.query("DELETE FROM public.subscription_renewal_term_lines WHERE subscription_id=$1::uuid", [id]);
     // Older catalogues have no revision bindings. Keep carried add-on rows
@@ -185,8 +209,19 @@ export async function graduateNativeRenewal(db: SubscriptionQueryExecutor, row: 
       INSERT INTO public.subscription_lines(id,subscription_id,variant_id,quantity,sort_order,is_addon,unit_price_minor,currency_code,created_at,updated_at)
       SELECT id,subscription_id,variant_id,quantity,sort_order,is_addon,unit_price_minor,currency_code,created_at,updated_at FROM carried`, [id]);
     }
-    for (const line of finalLines) await db.query(`INSERT INTO public.subscription_renewal_term_lines(subscription_id,line_ordinal,sku,quantity,unit_amount_minor)
-      VALUES($1::uuid,$2,$3,$4,$5)`, [id, line.lineOrdinal, line.sku, line.quantity, line.unitAmountMinor]);
+    if (finalLines.length > 0) {
+      await db.query(
+        `INSERT INTO public.subscription_renewal_term_lines(subscription_id,line_ordinal,sku,quantity,unit_amount_minor)
+          SELECT $1::uuid,o,s,q,a FROM unnest($2::int[],$3::text[],$4::int[],$5::bigint[]) AS t(o,s,q,a)`,
+        [
+          id,
+          finalLines.map(line => line.lineOrdinal),
+          finalLines.map(line => line.sku),
+          finalLines.map(line => line.quantity),
+          finalLines.map(line => line.unitAmountMinor),
+        ],
+      );
+    }
   }
   await db.query("UPDATE public.subscriptions SET cadence_days=$2,template_version=template_version+1,updated_at=now() WHERE id=$1::uuid", [id, marker.graduation.cadenceDays]);
   const mode = full ? "full" : "cadence_only";
