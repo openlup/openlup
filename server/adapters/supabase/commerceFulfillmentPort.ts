@@ -215,16 +215,18 @@ async function readRelatedRows(client: CommerceFulfillmentSupabaseClient, fulfil
   }
 
   const orderContexts = (orderContextsResult.data ?? []) as CommerceFulfillmentOrderContextRow[];
-  const inventoryReservations = await hydrateInventoryReservationLocations(
-    client,
-    (reservationsResult.data ?? []) as CommerceFulfillmentInventoryReservationRow[],
-  );
   const cycleIds = [
     ...new Set(orderContexts.map((order) => order.subscription_cycle_id).filter((id): id is string => Boolean(id))),
   ];
-  const cycleResult = cycleIds.length
-    ? await client.from("subscription_cycles").select("id, status").in("id", cycleIds)
-    : { data: [], error: null };
+  const [inventoryReservations, cycleResult] = await Promise.all([
+    hydrateInventoryReservationLocations(
+      client,
+      (reservationsResult.data ?? []) as CommerceFulfillmentInventoryReservationRow[],
+    ),
+    cycleIds.length
+      ? client.from("subscription_cycles").select("id, status").in("id", cycleIds)
+      : Promise.resolve({ data: [], error: null }),
+  ]);
   if (cycleResult.error) {
     throw new CommerceFulfillmentPersistenceError("Commerce fulfillment subscription cycle read failed");
   }

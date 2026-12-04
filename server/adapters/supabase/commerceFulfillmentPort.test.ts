@@ -164,7 +164,117 @@ describe("supabase commerce fulfillment port", () => {
       });
     });
   });
+
+  it("runs inventory_locations hydration and subscription_cycles lookup in parallel", async () => {
+    const cycleId = "d2222222-2222-4222-8222-222222222221";
+    const rows = baseRows();
+    rows.commerce_orders[0].mode = "subscription_cycle";
+    rows.commerce_orders[0].subscription_cycle_id = cycleId;
+    rows.subscription_cycles = [{ id: cycleId, status: "paid" }];
+
+    const baseClient = fakeClient({ rows });
+    const started: string[] = [];
+    const locationStarted = deferred();
+    const cycleStarted = deferred();
+    const locationGate = deferred();
+    const cycleGate = deferred();
+    const client: CommerceFulfillmentSupabaseClient = {
+      rpc: (fn, args) => baseClient.rpc(fn, args),
+      from(table) {
+        const inner = baseClient.from(table);
+        if (table !== "inventory_locations" && table !== "subscription_cycles") return inner;
+        const wrapped: ReturnType<CommerceFulfillmentSupabaseClient["from"]> = {
+          select(columns, opts) { inner.select(columns, opts); return wrapped; },
+          order(column, opts) { inner.order(column, opts); return wrapped; },
+          eq(column, value) { inner.eq(column, value); return wrapped; },
+          in(column, values) { inner.in(column, values); return wrapped; },
+          range: (from, to) => inner.range(from, to),
+          maybeSingle: () => inner.maybeSingle(),
+          then(onfulfilled, onrejected) {
+            started.push(table);
+            if (table === "inventory_locations") locationStarted.resolve();
+            else cycleStarted.resolve();
+            const gate = table === "inventory_locations" ? locationGate.promise : cycleGate.promise;
+            return gate.then(() => inner).then(onfulfilled, onrejected);
+          },
+        };
+        return wrapped;
+      },
+    };
+
+    const port = createSupabaseCommerceFulfillmentPort(client);
+    const detailPromise = port.getCommerceFulfillmentOrderDetail({ orderId: ORDER_ID });
+    await Promise.all([locationStarted.promise, cycleStarted.promise]);
+
+    expect(started).toEqual(expect.arrayContaining(["inventory_locations", "subscription_cycles"]));
+    locationGate.resolve();
+    cycleGate.resolve();
+
+    const detail = await detailPromise;
+    expect(detail?.order.inventory).toMatchObject({ locationId: LOCATION_ID, locationCode: "pl-main" });
+    expect(detail?.order.omsEligibility).toEqual({ allowed: true, reason: null });
+  });
+
+  it("returns empty list without extra lookups and preserves stage-1 / subscription_cycles errors", async () => {
+    const emptyRows = baseRows();
+    emptyRows.commerce_fulfillment_orders = [];
+    const emptyQueriedTables: string[] = [];
+    const baseEmptyClient = fakeClient({ rows: emptyRows });
+    const emptyClient: CommerceFulfillmentSupabaseClient = {
+      rpc: (fn, args) => baseEmptyClient.rpc(fn, args),
+      from(table) {
+        emptyQueriedTables.push(table);
+        return baseEmptyClient.from(table);
+      },
+    };
+    const emptyList = await createSupabaseCommerceFulfillmentPort(emptyClient).listCommerceFulfillmentOrders({
+      page: 1,
+      pageSize: 25,
+    });
+    expect(emptyList.orders).toEqual([]);
+    expect(emptyQueriedTables).toEqual(["commerce_fulfillment_orders"]);
+
+    const stage1ErrorQueried: string[] = [];
+    const baseStage1Err = fakeClient({
+      rows: baseRows(),
+      errors: { commerce_orders: { message: "orders read failed" } },
+    });
+    const stage1ErrClient: CommerceFulfillmentSupabaseClient = {
+      rpc: (fn, args) => baseStage1Err.rpc(fn, args),
+      from(table) {
+        stage1ErrorQueried.push(table);
+        return baseStage1Err.from(table);
+      },
+    };
+    await expect(
+      createSupabaseCommerceFulfillmentPort(stage1ErrClient).getCommerceFulfillmentOrderDetail({ orderId: ORDER_ID }),
+    ).rejects.toThrow("Commerce fulfillment related rows read failed");
+    expect(stage1ErrorQueried).not.toContain("inventory_locations");
+    expect(stage1ErrorQueried).not.toContain("subscription_cycles");
+
+    const cycleErrRows = baseRows();
+    cycleErrRows.commerce_orders[0].subscription_cycle_id = "d2222222-2222-4222-8222-222222222222";
+    const cycleErrPort = createSupabaseCommerceFulfillmentPort(
+      fakeClient({
+        rows: cycleErrRows,
+        errors: {
+          inventory_locations: { message: "location lookup failed" },
+          subscription_cycles: { message: "cycle read failed" },
+        },
+      }),
+    );
+    await expect(cycleErrPort.getCommerceFulfillmentOrderDetail({ orderId: ORDER_ID }))
+      .rejects.toThrow("Commerce fulfillment subscription cycle read failed");
+  });
 });
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
 
 function withReplacementParcel(rows: RowsByTable): RowsByTable {
   const original = rows.commerce_fulfillment_orders[0];
