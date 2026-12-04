@@ -119,8 +119,9 @@ it("keeps both promotion clients and value-importing dialogs in a browser-safe c
   const inputs = Object.keys(browser.metafile!.inputs).map(path => path.replaceAll("\\", "/"));
   expect(inputs).toEqual(expect.arrayContaining(["src/domains/commerce/adminPromotionsContracts.ts", "src/domains/commerce/adminPromotionCodesContracts.ts"]));
   // Match workspace sources and installed packages, both source and emitted forms.
-  const serverEntry = /(?:packages\/platform|node_modules\/@openlup\/platform)\/(?:src|dist)\/(?![^/]+\/contracts(?:\/|\.))/;
+  const serverEntry = /(?:packages\/platform|node_modules\/@openlup\/platform)\/(?:src|dist)\/(?!(?:[^/]+\/contracts|market-packs)(?:\/|\.))/;
   for (const path of ["packages/platform/src/promotions/index.ts", "packages/platform/dist/promotions/index.js", "node_modules/@openlup/platform/src/promotions/index.ts", "node_modules/@openlup/platform/dist/promotions/index.js"]) expect(serverEntry.test(path)).toBe(true);
   expect(serverEntry.test("packages/platform/dist/pricing/contracts/index.js")).toBe(false);
+  expect(serverEntry.test("packages/platform/dist/market-packs/index.js")).toBe(false);
   expect(inputs.filter(path => serverEntry.test(path))).toEqual([]);
 });

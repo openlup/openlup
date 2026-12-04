@@ -41,7 +41,7 @@ describe("PaymentStatusPoller", () => {
       await Promise.resolve();
     });
 
-    expect(fetchStatus).toHaveBeenCalledWith(INPUT);
+    expect(fetchStatus).toHaveBeenCalledWith(INPUT, { signal: expect.any(AbortSignal) });
     expect(onTerminal).toHaveBeenCalledWith("paid", snapshot);
   });
 
@@ -172,5 +172,72 @@ describe("PaymentStatusPoller", () => {
 
     expect(fetchStatus).toHaveBeenCalled();
     expect(onTerminal).not.toHaveBeenCalled();
+  });
+
+  it("aborts the in-flight signal on unmount without scheduling another tick or firing timeout", async () => {
+    const signals: AbortSignal[] = [];
+    const fetchStatus = vi.fn().mockImplementation((_input, options?: { signal?: AbortSignal }) => {
+      if (options?.signal) signals.push(options.signal);
+      return new Promise<PollerStatusSnapshot>((_resolve, reject) => {
+        options?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("Aborted", "AbortError"));
+        }, { once: true });
+      });
+    });
+    const onTerminal = vi.fn();
+
+    const view = render(
+      <PaymentStatusPoller
+        {...INPUT}
+        fetchStatus={fetchStatus}
+        onTerminal={onTerminal}
+        timeoutMs={0}
+      />,
+    );
+
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(false);
+
+    view.unmount();
+    expect(signals[0]!.aborted).toBe(true);
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+
+    expect(fetchStatus).toHaveBeenCalledTimes(1);
+    expect(onTerminal).not.toHaveBeenCalled();
+  });
+
+  it("aborts the active signal when paused becomes true", async () => {
+    const signals: AbortSignal[] = [];
+    const fetchStatus = vi.fn().mockImplementation((_input, options?: { signal?: AbortSignal }) => {
+      if (options?.signal) signals.push(options.signal);
+      return new Promise<PollerStatusSnapshot>(() => {});
+    });
+
+    const view = render(
+      <PaymentStatusPoller
+        {...INPUT}
+        fetchStatus={fetchStatus}
+        onTerminal={vi.fn()}
+      />,
+    );
+
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(false);
+
+    view.rerender(
+      <PaymentStatusPoller
+        {...INPUT}
+        fetchStatus={fetchStatus}
+        onTerminal={vi.fn()}
+        paused
+      />,
+    );
+
+    expect(signals[0]!.aborted).toBe(true);
   });
 });

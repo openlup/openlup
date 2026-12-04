@@ -3,6 +3,7 @@ import {
 } from "@openlup/platform/communications";
 import type { NewsletterWebhookEvent } from "@openlup/platform/communications/contracts";
 import { sendBffError, sendBffSuccess, sendMethodNotAllowed } from "../../_lib/bff/response.js";
+import { WebhookBodyTooLargeError } from "../../_lib/payment/webhookSignature.js";
 import type { VercelRequest, VercelResponse } from "../../_lib/types/vercel.js";
 import type { NewsletterWebhookPort } from "@openlup/platform/communications/contracts";
 
@@ -35,7 +36,14 @@ export function createNewsletterWebhookHandler({
     let event: NewsletterWebhookEvent;
     try {
       event = await verifyAndNormalize(req);
-    } catch {
+    } catch (error) {
+      if (error instanceof WebhookBodyTooLargeError) {
+        sendBffError(res, "BAD_REQUEST", "Newsletter webhook body is too large", {
+          status: 413,
+          details: { code: "PAYLOAD_TOO_LARGE" },
+        });
+        return;
+      }
       sendBffError(res, "BAD_REQUEST", "Invalid newsletter webhook signature or payload");
       return;
     }

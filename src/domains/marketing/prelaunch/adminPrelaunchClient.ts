@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   adminPrelaunchLeadDetailResponseSchema,
   adminPrelaunchLeadsResponseSchema,
@@ -24,9 +24,8 @@ export function getAdminMarketingPrelaunchLeads(
   if (request.stage) params.set("stage", request.stage);
 
   return requestBff(`${LIST_PATH}?${params}`, adminPrelaunchLeadsResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers: authHeaders(accessToken, options),
   });
 }
 
@@ -36,14 +35,7 @@ export function getAdminMarketingPrelaunchLeadDetail(
   options: BffRequestOptions = {},
 ): Promise<AdminPrelaunchLeadDetailResponse> {
   return requestBff(`${LIST_PATH}/${encodeURIComponent(sourceRef)}`, adminPrelaunchLeadDetailResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers: authHeaders(accessToken, options),
   });
-}
-
-function authHeaders(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
 }

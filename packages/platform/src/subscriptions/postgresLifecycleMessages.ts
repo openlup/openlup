@@ -92,6 +92,9 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
       if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("subscription_notice_limit_invalid");
       return options.withSession(async db => {
         const result = { sent: 0, replayed: 0, requeued: 0, failed: 0, skipped: 0, busy: 0, stale: 0 };
+        const enabledBySlug = new Map<string, unknown>();
+        const recipientByClientId = new Map<string, { email: string; firstName: string | null; country: string | null } | null>();
+        const consentByKey = new Map<string, unknown>();
         await db.query("SELECT public.dunning_lifecycle_renewal_reminder_enqueue($1::integer,$2::integer,$3::integer,$4::integer,$5::integer)",
           [limit, policy.renewalMinSeconds, policy.renewalMaxSeconds, policy.ordinaryFreshnessSeconds, policy.starterFreshnessSeconds]);
         await db.query("SELECT public.dunning_lifecycle_pause_reminder_dispatch($1::integer,$2::integer)", [limit, policy.pauseWindowSeconds]);
@@ -206,10 +209,35 @@ export function createPostgresLifecycleMessages(options: NativeLifecycleMessages
             const templateSlug = recoverySource ? String(recoverySource.template_slug)
               : subscriptionLifecycleTemplate(kind, Number(row.retry_attempt ?? 0));
             if (!templateSlug) throw new Error("subscription_notice_kind_unsupported");
-            const recipient = (await db.query("SELECT public.dunning_lifecycle_recipient($1::uuid) AS recipient", [row.client_id])).rows[0]?.recipient as { email: string; firstName: string | null; country: string | null } | null;
-            const enabled = (await db.query("SELECT public.communications_notification_control_enabled($1::text[]) AS enabled", [["subscription", templateSlug]])).rows[0]?.enabled;
-            const consent = recipient && (await db.query("SELECT public.communications_recipient_consent_state($1,$2::text[]) AS state",
-              [createHash("sha256").update(recipient.email.trim().toLowerCase()).digest("hex"), [source === "dunning" ? "subscription_dunning" : "transactional"]])).rows[0]?.state;
+            const clientId = String(row.client_id);
+            if (!recipientByClientId.has(clientId)) {
+              recipientByClientId.set(
+                clientId,
+                ((await db.query("SELECT public.dunning_lifecycle_recipient($1::uuid) AS recipient", [row.client_id])).rows[0]?.recipient ?? null) as { email: string; firstName: string | null; country: string | null } | null,
+              );
+            }
+            const recipient = recipientByClientId.get(clientId) ?? null;
+            if (!enabledBySlug.has(templateSlug)) {
+              enabledBySlug.set(
+                templateSlug,
+                (await db.query("SELECT public.communications_notification_control_enabled($1::text[]) AS enabled", [["subscription", templateSlug]])).rows[0]?.enabled,
+              );
+            }
+            const enabled = enabledBySlug.get(templateSlug);
+            let consent: unknown;
+            if (recipient) {
+              const emailHash = createHash("sha256").update(recipient.email.trim().toLowerCase()).digest("hex");
+              const consentPurpose = source === "dunning" ? "subscription_dunning" : "transactional";
+              const consentKey = `${emailHash}:${consentPurpose}`;
+              if (!consentByKey.has(consentKey)) {
+                consentByKey.set(
+                  consentKey,
+                  (await db.query("SELECT public.communications_recipient_consent_state($1,$2::text[]) AS state",
+                    [emailHash, [consentPurpose]])).rows[0]?.state,
+                );
+              }
+              consent = consentByKey.get(consentKey);
+            }
             if (!recipient || enabled !== true || consent !== "unknown") {
               if (source === "dunning") {
                 const skipped = (await db.query("SELECT public.subscription_dunning_mark_result($1::uuid,$2::uuid,'skipped','notice_policy_refused',NULL) AS ok", [row.id, row.claim_token])).rows[0]?.ok;

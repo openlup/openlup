@@ -381,6 +381,45 @@ describe("POST /api/bff/customers/magic-link", () => {
     }
   });
 
+  it("persists hoisted rate-limit state across consecutive node-postgres requests and resets cleanly", async () => {
+    enableEnv();
+    vi.stubEnv("PLATFORM_BUNDLE", "node-postgres");
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const requestChallenge = vi.fn(async () => {});
+    const {
+      createCustomerMagicLinkRoute,
+      resetDirectCustomerMagicLinkRateLimitForTests,
+    } = await import("./magic-link.js");
+    resetDirectCustomerMagicLinkRateLimitForTests();
+    const route = createCustomerMagicLinkRoute(() => ({
+      binding: { requestChallenge, verifyChallenge: vi.fn() },
+    }));
+
+    // 3 attempts for the same email succeed, 4th is silently rate-limited.
+    for (let i = 0; i < 4; i++) {
+      const res = createResponse();
+      await route(request({ email: "buyer@example.com" }), res);
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({ ok: true, data: { accepted: true } });
+    }
+    expect(requestChallenge).toHaveBeenCalledTimes(3);
+
+    // Next 2 attempts for different emails from the same IP exhaust the 5-per-IP quota.
+    for (const email of ["second@example.com", "third@example.com", "fourth@example.com"]) {
+      const res = createResponse();
+      await route(request({ email }), res);
+      expect(res.status).toHaveBeenCalledWith(200);
+    }
+    expect(requestChallenge).toHaveBeenCalledTimes(5);
+
+    resetDirectCustomerMagicLinkRateLimitForTests();
+    const afterReset = createResponse();
+    await route(request({ email: "buyer@example.com" }), afterReset);
+    expect(afterReset.status).toHaveBeenCalledWith(200);
+    expect(requestChallenge).toHaveBeenCalledTimes(6);
+  });
+
 });
 
 function enableEnv(options: { origin?: boolean } = {}) {

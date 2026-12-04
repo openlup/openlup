@@ -24,6 +24,15 @@ vi.mock("node:fs/promises", () => ({
     if (body === undefined) throw new Error("missing fixture");
     return Buffer.from(body);
   }),
+  realpath: vi.fn(async (path: string) => {
+    const target = String(path);
+    if (files.has(target)) return target;
+    const prefix = target.endsWith("/") ? target : `${target}/`;
+    for (const key of files.keys()) {
+      if (key.startsWith(prefix)) return target;
+    }
+    throw Object.assign(new Error("missing fixture"), { code: "ENOENT" });
+  }),
   stat: vi.fn(async (path: string) => {
     if (!files.has(String(path))) throw new Error("missing fixture");
     return { isFile: () => true };

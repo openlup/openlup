@@ -88,8 +88,8 @@ try {
   if(sql.includes("pg_catalog.pg_attribute"))return {rows:columns};
   if(sql.includes("pg_catalog.pg_trigger"))return {rows:trigger?[{}]:[]};
   if(sql.startsWith("SELECT to_jsonb(t)::text"))return {rows:[{value:raw}]};
-  if(sql.startsWith("INSERT")){assert.equal(values[0],raw);const prior=stored;stored=true;return {rows:prior?[]:[{inserted:1}]};}
-  if(sql.startsWith("SELECT to_jsonb(t) ="))return {rows:[{identical:!conflict}]};
+  if(sql.startsWith("INSERT")){assert.deepEqual(values[0],[raw]);const prior=stored;stored=true;return {rows:prior?[]:[{inserted:1}]};}
+  if(sql.includes("to_jsonb(t) ="))return {rows:[{ord:1,identical:!conflict}]};
   assert(sql.startsWith("SET LOCAL")||sql.startsWith("LOCK TABLE"));return {rows:[]};
  }};
  const packet=await captureCompatiblePostgresRows({source:{withSnapshot:work=>work(db)},sourceId:"injected-source",catalogueId:"injected-profile",tables:["outbox_events"],maximumRows:10,maximumBytes:1024});

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execCommand, isDirectCliInvocation } from './exec.mjs';
+import { combinedOutput, execCommand, isDirectCliInvocation, requireFlagValue } from './exec.mjs';
 
 const XCODE_LICENSE_RE = /xcodebuild\s+-license|Agreeing to the Xcode/i;
 const NODE_MAJOR_RE = /^v(\d+)\./;
@@ -20,13 +20,6 @@ Exit codes:
 
 export function detectXcodeLicenseError(text) {
   return typeof text === 'string' && XCODE_LICENSE_RE.test(text);
-}
-
-function combinedOutput(res) {
-  return [res?.stderr ?? '', res?.stdout ?? '', res?.error?.message ?? '']
-    .filter(Boolean)
-    .join('\n')
-    .trim();
 }
 
 export function runHostProbe(options = {}) {
@@ -390,17 +383,6 @@ export function runSafeExec(options = {}) {
   };
 }
 
-function requireFlagValue(argv, index, flag) {
-  if (index + 1 >= argv.length) {
-    throw new Error(`Missing value for flag ${flag}`);
-  }
-  const value = argv[index + 1];
-  if (value === '--') {
-    throw new Error(`Missing value for flag ${flag}`);
-  }
-  return value;
-}
-
 export function parseSafeRunArgs(argv) {
   if (!Array.isArray(argv) || argv.length === 0) {
     throw new Error('Missing subcommand. Expected: probe | exec');
@@ -443,7 +425,7 @@ export function parseSafeRunArgs(argv) {
     }
 
     if (arg === '--repo-dir') {
-      opts.repoDir = requireFlagValue(argv, i, arg);
+      opts.repoDir = requireFlagValue(argv, i, arg, { disallowTerminator: true });
       i += 1;
     } else if (arg === '--skip-gh') {
       opts.skipGh = true;
@@ -452,14 +434,14 @@ export function parseSafeRunArgs(argv) {
     } else if (arg === '--require-clean' && subcommand === 'exec') {
       opts.requireClean = true;
     } else if (arg === '--verify-remote-branch' && subcommand === 'exec') {
-      const val = requireFlagValue(argv, i, arg);
+      const val = requireFlagValue(argv, i, arg, { disallowTerminator: true });
       if (!SAFE_BRANCH_RE.test(val)) {
         throw new Error(`Invalid branch name for --verify-remote-branch: ${val}`);
       }
       opts.verifyRemoteBranch = val;
       i += 1;
     } else if (arg === '--verify-pr' && subcommand === 'exec') {
-      const val = requireFlagValue(argv, i, arg);
+      const val = requireFlagValue(argv, i, arg, { disallowTerminator: true });
       if (!POSITIVE_INT_RE.test(val)) {
         throw new Error(`Invalid PR number for --verify-pr: ${val}`);
       }

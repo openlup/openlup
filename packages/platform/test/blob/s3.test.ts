@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createS3BlobStorage,
   type S3ObjectClient,
@@ -14,7 +14,7 @@ function makeFakeS3(): S3ObjectClient {
       return Promise.resolve({});
     },
     headObject(input) {
-      if (!objects.has(input.Key)) return Promise.reject(new Error("NotFound"));
+      if (!objects.has(input.Key)) return Promise.reject(Object.assign(new Error(), { name: "NotFound" }));
       return Promise.resolve({});
     },
     deleteObject(input) {
@@ -22,10 +22,14 @@ function makeFakeS3(): S3ObjectClient {
       return Promise.resolve({});
     },
     listObjectsV2(input) {
-      const Contents = [...objects.keys()]
-        .filter((key) => !input.Prefix || key.startsWith(input.Prefix))
-        .map((Key) => ({ Key }));
-      return Promise.resolve({ Contents });
+      const keys = [...objects.keys()].filter((key) => !input.Prefix || key.startsWith(input.Prefix)).reverse();
+      const offset = Number(input.ContinuationToken ?? 0);
+      const next = offset + 1_000;
+      return Promise.resolve({
+        Contents: keys.slice(offset, next).map((Key) => ({ Key })),
+        IsTruncated: next < keys.length,
+        NextContinuationToken: next < keys.length ? String(next) : undefined,
+      });
     },
     getObject(input) {
       const bytes = objects.get(input.Key);
@@ -88,9 +92,36 @@ describe("s3 blob storage", () => {
     });
   });
 
-  it("exists returns false when headObject rejects", async () => {
-    const blob = createS3BlobStorage(makeFakeS3(), { bucket: "openlup-blobs", baseUrl: BASE });
-    expect(await blob.exists("objects/missing.png")).toBe(false);
+  it.each([{ $metadata: { httpStatusCode: 404 } }, { name: "NoSuchKey" }, { name: "NotFound" }])(
+    "exists recognizes missing objects (%j)", async (error) => {
+      const blob = createS3BlobStorage({ ...makeFakeS3(), headObject: () => Promise.reject(error) },
+        { bucket: "openlup-blobs", baseUrl: BASE });
+      expect(await blob.exists("objects/missing.png")).toBe(false);
+    },
+  );
+
+  it.each([
+    { name: "NotFound", $metadata: { httpStatusCode: 403 } }, { name: "TimeoutError" },
+    { name: "SlowDown", $metadata: { httpStatusCode: 503 } },
+    { name: "NoSuchBucket", $metadata: { httpStatusCode: 404 } },
+  ])("exists preserves provider failures (%j)", async (error) => {
+    const blob = createS3BlobStorage({ ...makeFakeS3(), headObject: () => Promise.reject(error) },
+      { bucket: "openlup-blobs", baseUrl: BASE });
+    await expect(blob.exists("objects/missing.png")).rejects.toMatchObject({
+      message: "blob_exists_unavailable", cause: error,
+    });
+  });
+
+  it.each([
+    [true, undefined], [true, ""], [true, "same"], [true, 123], [undefined, "next"],
+  ])("list refuses invalid continuation with IsTruncated=%s and token %s", async (IsTruncated, NextContinuationToken) => {
+    const page = { Contents: [{ Key: "z" }], IsTruncated, NextContinuationToken };
+    const listObjectsV2 = vi.fn().mockResolvedValueOnce(page)
+      .mockResolvedValueOnce(NextContinuationToken === "same" ? page : { Contents: [] })
+      .mockRejectedValue(new Error("unexpected third page"));
+    const blob = createS3BlobStorage({ ...makeFakeS3(), listObjectsV2 }, { bucket: "openlup-blobs", baseUrl: BASE });
+    await expect(blob.list()).rejects.toMatchObject({ message: "blob_list_pagination_invalid" });
+    expect(listObjectsV2).toHaveBeenCalledTimes(NextContinuationToken === "same" ? 2 : 1);
   });
 
   it("delete strips a full public url to the object key", async () => {

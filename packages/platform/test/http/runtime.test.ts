@@ -314,6 +314,37 @@ describe("HTTP request precedence", () => {
     expect(later).not.toHaveBeenCalled();
     expect(reader.read).not.toHaveBeenCalled();
   });
+
+  it("rejects open-redirect schemes and backslashes in legacy redirect targets while normalizing leading slashes", async () => {
+    const config = options({
+      routing: {
+        legacyRedirects: [
+          { source: "/go/:rest*", destination: ":rest*", permanent: false },
+          { source: "/slash/:rest*", destination: "/:rest*", permanent: true },
+          { source: "/backslash/:rest*", destination: "/safe\\:rest*", permanent: true },
+        ],
+        ssgPaths: [],
+        csrFallback: { exactPaths: [], routeFamilies: [] },
+      },
+    });
+
+    for (const unsafePath of [
+      "/go/https://evil.example",
+      "/go/https://evil.example?next=1",
+      "/go/http://evil.example/path",
+      "/go/javascript:alert(1)",
+      "/slash/https://evil.example",
+      "/backslash/evil.example",
+    ]) {
+      const res = await get(config, unsafePath);
+      expect(res.statusCode).toBe(404);
+      expect(res.getHeader("location")).toBeUndefined();
+    }
+
+    const collapsed = await get(config, "/go/\\evil.example?via=test");
+    expect(collapsed.statusCode).toBe(308);
+    expect(collapsed.getHeader("location")).toBe("/evil.example?via=test");
+  });
 });
 
 describe("runtime static documents", () => {
@@ -471,7 +502,12 @@ describe("runtime deadlines and faults", () => {
 describe("Node listener seam", () => {
   it.each([undefined, "localhost"])("creates and exposes the server using host %s", async (host) => {
     let accept!: (req: HttpRequest, res: HttpResponse) => void;
-    const server = { listen: vi.fn((_port: number, _host: string, ready: () => void) => ready()) };
+    const server: {
+      listen: ReturnType<typeof vi.fn>;
+      headersTimeout?: number;
+      keepAliveTimeout?: number;
+      requestTimeout?: number;
+    } = { listen: vi.fn((_port: number, _host: string, ready: () => void) => ready()) };
     serverFactory.mockReset().mockImplementation((callback) => { accept = callback; return server; });
     const invoked = vi.fn((_req: HttpRequest, res: HttpResponse) => res.status(204).end());
     const runtime = createNodeHttpRuntime(options({ extraEntrypoints: [{ path: "/api/probe", load: loader(invoked) }] }));
@@ -480,6 +516,9 @@ describe("Node listener seam", () => {
     expect(typeof runtime.listen).toBe("function");
     await runtime.listen!({ port: 4321, ...(host ? { host } : {}) });
     expect(runtime.server).toBe(server);
+    expect(server.headersTimeout).toBe(15_000);
+    expect(server.keepAliveTimeout).toBe(5_000);
+    expect(server.requestTimeout).toBe(70_000);
     expect(serverFactory).toHaveBeenCalledOnce();
     expect(server.listen).toHaveBeenCalledExactlyOnceWith(4321, host ?? "0.0.0.0", expect.any(Function));
     const req = request("/api/probe");
@@ -489,6 +528,75 @@ describe("Node listener seam", () => {
     await finished;
     expect(invoked).toHaveBeenCalledExactlyOnceWith(req, res);
     expect(res.statusCode).toBe(204);
+  });
+
+  it("derives default requestTimeout from static numeric deadlines and applies explicit serverTimeouts", async () => {
+    const makeServer = () => ({
+      listen: vi.fn((_port: number, _host: string, ready: () => void) => ready()),
+      headersTimeout: 0,
+      keepAliveTimeout: 0,
+      requestTimeout: 0,
+    });
+
+    const derivedServer = makeServer();
+    serverFactory.mockReset().mockReturnValue(derivedServer);
+    const derivedRuntime = createNodeHttpRuntime(options({
+      durations: { bff: 90_000 },
+      extraEntrypoints: [{ path: "/api/heavy", maxDurationMs: 120_000, load: loader() }],
+    }));
+    await derivedRuntime.listen!({ port: 4322 });
+    expect(derivedServer.headersTimeout).toBe(15_000);
+    expect(derivedServer.keepAliveTimeout).toBe(5_000);
+    expect(derivedServer.requestTimeout).toBe(130_000);
+
+    const customServer = makeServer();
+    serverFactory.mockReset().mockReturnValue(customServer);
+    const customRuntime = createNodeHttpRuntime(options({
+      durations: { scheduled: () => 180_000 },
+      serverTimeouts: { headersTimeoutMs: 20_000, keepAliveTimeoutMs: 8_000, requestTimeoutMs: 195_000 },
+    }));
+    await customRuntime.listen!({ port: 4323 });
+    expect(customServer.headersTimeout).toBe(20_000);
+    expect(customServer.keepAliveTimeout).toBe(8_000);
+    expect(customServer.requestTimeout).toBe(195_000);
+
+    const zeroServer = makeServer();
+    serverFactory.mockReset().mockReturnValue(zeroServer);
+    const zeroRuntime = createNodeHttpRuntime(options({
+      serverTimeouts: { headersTimeoutMs: 0, keepAliveTimeoutMs: 0, requestTimeoutMs: 0 },
+    }));
+    await zeroRuntime.listen!({ port: 4324 });
+    expect(zeroServer.headersTimeout).toBe(0);
+    expect(zeroServer.keepAliveTimeout).toBe(0);
+    expect(zeroServer.requestTimeout).toBe(0);
+
+    const undefServer = makeServer();
+    serverFactory.mockReset().mockReturnValue(undefServer);
+    const undefRuntime = createNodeHttpRuntime(options({
+      serverTimeouts: { headersTimeoutMs: undefined, keepAliveTimeoutMs: undefined, requestTimeoutMs: undefined },
+    }));
+    await undefRuntime.listen!({ port: 4325 });
+    expect(undefServer.headersTimeout).toBe(15_000);
+    expect(undefServer.keepAliveTimeout).toBe(5_000);
+    expect(undefServer.requestTimeout).toBe(70_000);
+  });
+
+  it.each([
+    ["headersTimeoutMs", -1],
+    ["headersTimeoutMs", Number.NaN],
+    ["headersTimeoutMs", Number.POSITIVE_INFINITY],
+    ["keepAliveTimeoutMs", -1],
+    ["keepAliveTimeoutMs", Number.NaN],
+    ["keepAliveTimeoutMs", Number.NEGATIVE_INFINITY],
+    ["requestTimeoutMs", -1],
+    ["requestTimeoutMs", Number.NaN],
+    ["requestTimeoutMs", Number.POSITIVE_INFINITY],
+  ] as const)("rejects invalid serverTimeouts.%s (%s) before creating a server", (field, badValue) => {
+    serverFactory.mockReset();
+    expect(() => createNodeHttpRuntime(options({
+      serverTimeouts: { [field]: badValue },
+    }))).toThrow("invalid_node_http_server_timeout");
+    expect(serverFactory).not.toHaveBeenCalled();
   });
 });
 

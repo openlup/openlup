@@ -29,6 +29,10 @@ import {
 const SCHEDULED_PREFIX = "/api/cron/";
 const ROBOTS_CONTENT_TYPE = "text/plain; charset=utf-8";
 const EMPTY_ROUTING = { legacyRedirects: [], ssgPaths: [], csrFallback: { exactPaths: [], routeFamilies: [] } };
+const DEFAULT_SERVER_HEADERS_TIMEOUT_MS = 15_000;
+const DEFAULT_SERVER_KEEP_ALIVE_TIMEOUT_MS = 5_000;
+const DEFAULT_SERVER_REQUEST_TIMEOUT_FLOOR_MS = 70_000;
+const SERVER_REQUEST_TIMEOUT_HEADROOM_MS = 10_000;
 
 function requestUrl(req: HttpRequest): URL {
   const raw = req.url ?? "/";
@@ -40,6 +44,18 @@ function requestUrl(req: HttpRequest): URL {
 function safeRelativeRedirectPath(pathname: string): string {
   const stripped = pathname.replace(/\/+$/, "").replace(/^\/+/, "/");
   return stripped.startsWith("/") ? stripped : `/${stripped}`;
+}
+
+const URL_SCHEME_PREFIX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+
+function safeLegacyRedirectLocation(location: string): string | null {
+  if (location.length === 0) return null;
+  const collapsed = location.replace(/^[/\\]+/, "/");
+  if (collapsed.includes("\\")) return null;
+  if (URL_SCHEME_PREFIX.test(collapsed) || URL_SCHEME_PREFIX.test(collapsed.replace(/^\//, ""))) {
+    return null;
+  }
+  return collapsed.startsWith("/") ? collapsed : `/${collapsed}`;
 }
 
 function capturesFor(source: string, pathname: string): Record<string, string> | null {
@@ -150,6 +166,20 @@ export interface NodeHttpRuntimeOptions {
     bffRouter?: number;
     scheduled?: (jobId: string) => number;
   };
+  /**
+   * Node `http.Server` socket/header timeouts applied when `listen()` creates the server.
+   * Defaults: `headersTimeoutMs = 15_000`, `keepAliveTimeoutMs = 5_000`, and `requestTimeoutMs`
+   * derived from static route deadlines (`durations.{bff,cspReport,bffRouter}` and
+   * `maxDurationMs` on `extraEntrypoints`/`pathEntrypoints`/`fallbackPathEntrypoints`) plus
+   * headroom with a `70_000` ms floor. Hosts using `durations.scheduled(jobId) > 60_000` must
+   * supply `serverTimeouts.requestTimeoutMs` explicitly. Non-negative finite values (including `0`)
+   * are accepted; negative or non-finite values throw `invalid_node_http_server_timeout`.
+   */
+  serverTimeouts?: {
+    headersTimeoutMs?: number;
+    keepAliveTimeoutMs?: number;
+    requestTimeoutMs?: number;
+  };
   /** Static SPA reader; without one, unmatched non-API paths answer 404. */
   staticReader?: StaticAssetReader;
   /** Structured error sink (defaults to console.error). */
@@ -193,7 +223,7 @@ export function createRequestHandler(options: NodeHttpRuntimeOptions): HttpRunti
       query?: Record<string, string>,
     ) => bounded(durationMs, async () => {
       const [mod, vreq] = await Promise.all([loader(), adaptRequest(req, pathname, rawStream)]);
-      if (query) vreq.query = { ...vreq.query, ...query };
+      if (query) vreq.query = Object.assign(Object.create(null), vreq.query, query);
       await mod.default(vreq, res);
     });
     try {
@@ -262,12 +292,12 @@ export function createRequestHandler(options: NodeHttpRuntimeOptions): HttpRunti
 
       const legacyLocation = legacyRedirect(pathname, routing.legacyRedirects);
       if (legacyLocation) {
-        const safeLocation = legacyLocation.startsWith("//")
-          ? legacyLocation.replace(/^\/+/, "/")
-          : legacyLocation;
-        res.statusCode = 308;
-        res.setHeader("location", `${safeLocation}${url.search}`);
-        return finalize(res);
+        const safeLocation = safeLegacyRedirectLocation(legacyLocation);
+        if (safeLocation) {
+          res.statusCode = 308;
+          res.setHeader("location", `${safeLocation}${url.search}`);
+          return finalize(res);
+        }
       }
       const fallback = matchPathEntrypoint(options.fallbackPathEntrypoints, pathname);
       if (fallback) {
@@ -309,10 +339,44 @@ export function createRequestHandler(options: NodeHttpRuntimeOptions): HttpRunti
   };
 }
 
+function defaultRequestTimeoutMs(options: NodeHttpRuntimeOptions): number {
+  const staticDurations = [
+    options.durations?.bff,
+    options.durations?.cspReport,
+    options.durations?.bffRouter,
+    ...(options.extraEntrypoints ?? []).map((entry) => entry.maxDurationMs),
+    ...(options.pathEntrypoints ?? []).map((entry) => entry.maxDurationMs),
+    ...(options.fallbackPathEntrypoints ?? []).map((entry) => entry.maxDurationMs),
+  ].filter((value): value is number => typeof value === "number" && Number.isFinite(value) && value > 0);
+
+  const maxStaticDuration = staticDurations.length > 0 ? Math.max(...staticDurations) : 0;
+  return Math.max(DEFAULT_SERVER_REQUEST_TIMEOUT_FLOOR_MS, maxStaticDuration + SERVER_REQUEST_TIMEOUT_HEADROOM_MS);
+}
+
+function resolveServerTimeoutMs(value: number | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error("invalid_node_http_server_timeout");
+  }
+  return value;
+}
+
 /** Create the Node HttpRuntimePort: `handle` for one request, `listen` to bind the server. */
 export function createNodeHttpRuntime(options: NodeHttpRuntimeOptions): HttpRuntimePort & {
   server: Server | null;
 } {
+  const headersTimeoutMs = resolveServerTimeoutMs(
+    options.serverTimeouts?.headersTimeoutMs,
+    DEFAULT_SERVER_HEADERS_TIMEOUT_MS,
+  );
+  const keepAliveTimeoutMs = resolveServerTimeoutMs(
+    options.serverTimeouts?.keepAliveTimeoutMs,
+    DEFAULT_SERVER_KEEP_ALIVE_TIMEOUT_MS,
+  );
+  const requestTimeoutMs = resolveServerTimeoutMs(
+    options.serverTimeouts?.requestTimeoutMs,
+    defaultRequestTimeoutMs(options),
+  );
   const handle = createRequestHandler(options);
   let server: Server | null = null;
 
@@ -323,6 +387,9 @@ export function createNodeHttpRuntime(options: NodeHttpRuntimeOptions): HttpRunt
       server = createServer((req, res) => {
         void handle(decorateRequest(req), decorateResponse(res));
       });
+      server.headersTimeout = headersTimeoutMs;
+      server.keepAliveTimeout = keepAliveTimeoutMs;
+      server.requestTimeout = requestTimeoutMs;
       this.server = server;
       await new Promise<void>((resolve) => server!.listen(port, host ?? "0.0.0.0", resolve));
     },

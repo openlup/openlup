@@ -121,12 +121,15 @@ export function SkomponujPakietStripePayPanel({
   );
 }
 
-async function fetchCommercePaymentStatusSnapshot(input: {
-  orderId: string;
-  paymentIntentId: string;
-  clientId: string;
-}): Promise<PollerStatusSnapshot> {
-  const response = await getCommercePaymentStatus(input);
+async function fetchCommercePaymentStatusSnapshot(
+  input: {
+    orderId: string;
+    paymentIntentId: string;
+    clientId: string;
+  },
+  options?: { signal?: AbortSignal },
+): Promise<PollerStatusSnapshot> {
+  const response = await getCommercePaymentStatus(input, options);
   return {
     status: response.status,
     intentStatus: response.payment.intentStatus,

@@ -200,7 +200,16 @@ export async function proveReviewIntegration(cwd, previous, current, portable = 
         'config/openlup-packages.json', 'package-lock.json',
         ...ownerPaths.filter(path => /\/api\//u.test(path)).map(path => `packages/${path.split('/')[1]}/scripts/api-contract.ts`),
         ...(ownerPaths.some(path => path.startsWith('packages/core/api/')) ? ['packages/core/scripts/public-api-config.ts'] : []),
-        ...(ownerPaths.includes(MATURITY_REFERENCE) ? ['packages/core/scripts/documentation-contract.ts', 'packages/ui/smoke/neutrality.ts'] : [])];
+        ...(ownerPaths.includes(MATURITY_REFERENCE) ? [
+          'packages/core/scripts/documentation-ast-scan.ts',
+          'packages/core/scripts/documentation-contract.ts',
+          'packages/core/scripts/documentation-guide-content.ts',
+          'packages/core/scripts/documentation-hygiene.ts',
+          'packages/core/scripts/documentation-maturity.ts',
+          'packages/core/scripts/documentation-regions.ts',
+          'packages/core/scripts/documentation-sql-inventory.ts',
+          'packages/ui/smoke/neutrality.ts',
+        ] : [])];
       const trustedRows = ownerPaths.length ? await Promise.allSettled(trustedPaths.map(async path =>
         [path, await read(current.base, path)])) : [];
       const trusted = Object.fromEntries(trustedRows.filter(row => row.status === 'fulfilled').map(row => row.value));

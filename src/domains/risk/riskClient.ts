@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "../../lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "../../lib/bff/client";
 import {
   adminRiskCaseDecisionResponseSchema,
   adminRiskCaseDetailResponseSchema,
@@ -18,7 +18,7 @@ export function getAdminRiskCases(
   return requestBff(
     `/api/bff/admin/risk/cases?${new URLSearchParams(toQuery(request))}`,
     adminRiskCasesListResponseSchema,
-    { ...options, headers: authHeaders(accessToken, options.headers) },
+    withBearerAuth(accessToken, options),
   );
 }
 
@@ -30,7 +30,7 @@ export function getAdminRiskCaseDetail(
   return requestBff(
     `/api/bff/admin/risk/cases/detail?${new URLSearchParams({ caseId })}`,
     adminRiskCaseDetailResponseSchema,
-    { ...options, headers: authHeaders(accessToken, options.headers) },
+    withBearerAuth(accessToken, options),
   );
 }
 
@@ -40,10 +40,9 @@ export function decideAdminRiskCase(
   options: BffRequestOptions = {},
 ): Promise<AdminRiskCaseDecisionResponse> {
   return requestBff("/api/bff/admin/risk/cases/decision", adminRiskCaseDecisionResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
     body: request,
-    headers: authHeaders(accessToken, options.headers),
   });
 }
 
@@ -53,10 +52,4 @@ function toQuery(request: AdminRiskCasesListRequest): Record<string, string> {
       .filter(([, value]) => value !== undefined && value !== null && value !== "")
       .map(([key, value]) => [key, String(value)]),
   );
-}
-
-function authHeaders(accessToken: string, init?: HeadersInit): Headers {
-  const headers = new Headers(init);
-  headers.set("authorization", `Bearer ${accessToken}`);
-  return headers;
 }

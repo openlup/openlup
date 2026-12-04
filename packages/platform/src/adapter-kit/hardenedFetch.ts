@@ -130,12 +130,21 @@ function isAbortError(error: unknown, signal?: AbortSignal): boolean {
   return false;
 }
 
-async function readBoundedBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
+async function readBoundedBytes(
+  response: Response,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  if (signal.aborted) {
+    await Promise.resolve(response.body?.cancel()).catch(() => {});
+    throw new HardenedFetchError("timeout", "UPSTREAM_TIMEOUT");
+  }
+
   const contentLength = response.headers.get("content-length");
   if (contentLength !== null && /^\d+$/u.test(contentLength.trim())) {
     const declared = Number.parseInt(contentLength.trim(), 10);
     if (declared > maxBytes) {
-      await response.body?.cancel().catch(() => {});
+      await Promise.resolve(response.body?.cancel()).catch(() => {});
       throw new HardenedFetchError("body_too_large", "RESPONSE_BODY_TOO_LARGE", {
         status: response.status,
       });
@@ -146,16 +155,36 @@ async function readBoundedBytes(response: Response, maxBytes: number): Promise<U
     return new Uint8Array(0);
   }
   const reader = response.body.getReader();
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    const abort = () => {
+      reject(new HardenedFetchError("timeout", "UPSTREAM_TIMEOUT"));
+      void Promise.resolve(reader.cancel()).catch(() => {});
+    };
+    if (signal.aborted) {
+      abort();
+      return;
+    }
+    onAbort = abort;
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  abortPromise.catch(() => {});
+
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const readPromise = reader.read();
+      readPromise.catch(() => {});
+      const { done, value } = await Promise.race([readPromise, abortPromise]);
+      if (signal.aborted) {
+        throw new HardenedFetchError("timeout", "UPSTREAM_TIMEOUT");
+      }
       if (done) break;
       if (!value) continue;
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
+        await Promise.resolve(reader.cancel()).catch(() => {});
         throw new HardenedFetchError("body_too_large", "RESPONSE_BODY_TOO_LARGE", {
           status: response.status,
         });
@@ -163,7 +192,14 @@ async function readBoundedBytes(response: Response, maxBytes: number): Promise<U
       chunks.push(value);
     }
   } finally {
-    reader.releaseLock();
+    if (onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+      // Stream may already be cancelled or closed.
+    }
   }
 
   const out = new Uint8Array(total);
@@ -279,7 +315,7 @@ export function createHardenedFetch(options: HardenedFetchOptions): HardenedFetc
 
     if (!response.ok) {
       const retryAfterSeconds = parseRetryAfter(response.headers.get("retry-after"), clock());
-      await response.body?.cancel().catch(() => {});
+      await Promise.resolve(response.body?.cancel()).catch(() => {});
       const code =
         response.status === 401 || response.status === 403
           ? "UPSTREAM_AUTH_FAILED"
@@ -295,7 +331,7 @@ export function createHardenedFetch(options: HardenedFetchOptions): HardenedFetc
     }
 
     try {
-      const body = await readBoundedBytes(response, maxBytes);
+      const body = await readBoundedBytes(response, maxBytes, signal);
       return { status: response.status, headers: response.headers, body };
     } catch (error) {
       if (error instanceof HardenedFetchError) throw error;

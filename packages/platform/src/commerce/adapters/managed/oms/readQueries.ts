@@ -16,6 +16,8 @@ import { distinctIds,type CommerceOmsStore } from "./types.js";
 // foreign key between the two tables and mirroring the `inventory_locations(code)`
 // embed on the reservation read below. The channel id itself is deliberately not
 // selected: nothing on this read path addresses a channel by id, only by slug.
+const DETAIL_BATCH_CONCURRENCY = 5;
+
 const ORDER_COLUMNS = `id, order_number, client_id, status, mode, ${ORDER_HEADER_MONEY_COLUMNS}, metadata, created_at, updated_at, subscription_id, subscription_cycle_id, shipping_address_id, source_kind, source_order_ref, sales_channels(slug)`;
 const ORDER_ITEM_COLUMNS = `id, order_id, sku_id, quantity, ${ORDER_ITEM_MONEY_COLUMNS}, product_snapshot, variant_snapshot`;
 const ADDRESS_COLUMNS = "id, label, line1, line2, city, postal_code, country, recipient_name, contact_phone, company_name, tax_id, delivery_notes, courier_instructions";
@@ -56,7 +58,8 @@ export async function listCommerceOmsOrders(
   const clientIds = distinctIds(orders.map((order) => order.client_id));
   const related = await readListRelations(client, orders, orderIds, clientIds, projections);
   const fulfillmentOrderIds = related.fulfillmentOrders.map((order) => order.id);
-  const [fulfillmentOperations, dispatchRefs, statusEvidence, accountingOutbox] = await Promise.all([
+  const [paymentAttempts, fulfillmentOperations, dispatchRefs, statusEvidence, accountingOutbox] = await Promise.all([
+    readActivePaymentAttempts(client, related.paymentIntents),
     projections.readFulfillmentOperations(client, fulfillmentOrderIds),
     projections.readProviderDispatchRefs(client, fulfillmentOrderIds),
     projections.readProviderStatusEvidence(client, fulfillmentOrderIds),
@@ -65,7 +68,7 @@ export async function listCommerceOmsOrders(
   return buildOmsOrderListResponse({
     orders,
     paymentIntents: related.paymentIntents,
-    paymentAttempts: related.paymentAttempts,
+    paymentAttempts,
     activeHoldCounts: countHoldsByOrder(related.activeHolds),
     activeHoldReasons: holdReasonsByOrder(related.activeHolds),
     fulfillmentHealthDigests: projections.buildHealthDigests({ orders, paymentIntents: related.paymentIntents, fulfillmentOrders: related.fulfillmentOrders, dispatchRefs, statusEvidence }),
@@ -109,10 +112,10 @@ export async function getCommerceOmsOrderDetails(client: CommerceOmsStore, order
   const result = await client.query("commerce_orders").select(options.projections?.orderColumns ?? ORDER_COLUMNS).in("id", [...new Set(orderIds)]);
   if (result.error) throw new CommerceOmsPersistenceError("Commerce OMS order detail read failed");
   const orders = new Map(((result.data ?? []) as OmsOrderRow[]).map((order) => [order.id, order]));
-  return Promise.all(orderIds.map((id) => {
+  return mapWithConcurrency(orderIds, DETAIL_BATCH_CONCURRENCY, async (id) => {
     const order = orders.get(id);
     return order ? readOrderDetail(client, order, options) : null;
-  }));
+  });
 }
 
 async function readOrderDetail(client: CommerceOmsStore, order: OmsOrderRow,
@@ -136,7 +139,7 @@ async function readOrderDetail(client: CommerceOmsStore, order: OmsOrderRow,
   const fulfillmentOrder = parcels[0] ?? null;
   const invoice = related.invoice;
   const fulfillmentOrderIds = fulfillmentOrder ? [fulfillmentOrder.id] : [];
-  const [attemptsResult, transitionsResult, fulfillmentOperations, providerAttempts, dispatchRefs, statusEvidence, releasedProviderExceptionHolds, outboxResult, orderPaidOutboxResult, communicationResult] = await Promise.all([
+  const [attemptsResult, transitionsResult, fulfillmentOperations, providerAttempts, dispatchRefs, statusEvidence, releasedProviderExceptionHolds, outboxResult, orderPaidOutboxResult, communicationResult, providerStockOutcome] = await Promise.all([
     intent ? client.query("commerce_payment_attempts").select("id, status, provider, provider_attempt_id, next_action_kind, updated_at").eq("payment_intent_id", intent.id).order("created_at", { ascending: false }) : emptyRows(),
     intent ? client.query("commerce_payment_state_transitions").select("id, transition_kind, from_status, to_status, reason, occurred_at").eq("payment_intent_id", intent.id).order("occurred_at", { ascending: false }) : emptyRows(),
     projections.readFulfillmentOperations(client, fulfillmentOrderIds),
@@ -158,10 +161,12 @@ async function readOrderDetail(client: CommerceOmsStore, order: OmsOrderRow,
       .eq("aggregate_type", "commerce_order")
       .eq("aggregate_id", order.id)
       .order("created_at", { ascending: false }),
+    captureOutcome(() => projections.readProviderStockCurrent(client, related.orderItems)),
   ]);
   if ([attemptsResult, transitionsResult, outboxResult, orderPaidOutboxResult, communicationResult].some((result) => result.error)) throw new CommerceOmsPersistenceError("Commerce OMS detail expansion read failed");
   const inboundProviderEvents = await projections.readInboundEvents(client, { order, dispatchRefs });
-  const providerStockCurrent = await projections.readProviderStockCurrent(client, related.orderItems);
+  if (!providerStockOutcome.ok) throw providerStockOutcome.error;
+  const providerStockCurrent = providerStockOutcome.value;
   const paymentAttempts = (attemptsResult.data ?? []) as OmsPaymentAttemptRow[];
   const fulfillmentHealth = projections.buildHealth({
     order,
@@ -229,10 +234,8 @@ async function readListRelations(
     throw new CommerceOmsPersistenceError("Commerce OMS related list read failed");
   }
   const paymentIntents = (intent.data ?? []) as OmsPaymentIntentRow[];
-  const paymentAttempts = await readActivePaymentAttempts(client, paymentIntents);
   return {
     paymentIntents,
-    paymentAttempts,
     activeHolds: (hold.data ?? []) as OmsActiveHoldRow[],
     releasedProviderExceptionHolds,
     customers: (customer.data ?? []) as OmsCustomerRow[],
@@ -290,3 +293,41 @@ function emptyRows() { return Promise.resolve({ data: [], error: null }); }
 function emptyOne() { return Promise.resolve({ data: null, error: null }); }
 
 function readProjections(projections?: OmsManagedReadProjections) { return { ...emptyOmsManagedReadProjections, ...projections }; }
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  let aborted = false;
+  const workers = Math.min(concurrency, items.length);
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (!aborted && nextIndex < items.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        try {
+          results[index] = await fn(items[index]!);
+        } catch (error) {
+          aborted = true;
+          throw error;
+        }
+      }
+    }),
+  );
+  return results;
+}
+
+function captureOutcome<T>(fn: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; error: unknown }> {
+  try {
+    return fn().then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+  } catch (error) {
+    return Promise.resolve({ ok: false as const, error });
+  }
+}

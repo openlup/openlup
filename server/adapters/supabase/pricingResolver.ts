@@ -44,7 +44,8 @@ interface SubscriptionPricePolicyRow {
   effective_to: string | null;
 }
 
-const CATALOG_LIST_PRICE_BATCH_SIZE = 500;
+const CATALOG_LIST_PRICE_BATCH_SIZE = 150;
+const CATALOG_LIST_PRICE_CONCURRENCY = 4;
 
 export function createSupabasePricingResolverPort({
   client,
@@ -86,21 +87,30 @@ export function createSupabasePricingResolverPort({
       if (priceLists.length !== 1) throw new CommercePriceAuthorityError("active_price_list_ambiguous");
       const priceListId = priceLists[0]!.id;
       const byVariant = new Map<string, PriceEntryRow[]>();
-      for (const variantBatch of batches(variantIds, CATALOG_LIST_PRICE_BATCH_SIZE)) {
-        const { data, error } = await client
-          .from("price_entries")
-          .select("id, price_list_id, variant_id, mode, min_qty, unit_price_minor, amount_kind, valid_from, valid_to")
-          .in("variant_id", variantBatch)
-          .eq("mode", "one_time")
-          .eq("active", true)
-          .eq("price_list_id", priceListId)
-          .eq("min_qty", 1)
-          .order("variant_id", { ascending: true })
-          .order("id", { ascending: true });
-        if (error) throw new Error(`price_entries read failed: ${error.message}`);
-        for (const row of (data ?? []) as unknown as PriceEntryRow[]) {
+      const batchRows = await mapWithConcurrency(
+        [...batches(variantIds, CATALOG_LIST_PRICE_BATCH_SIZE)],
+        CATALOG_LIST_PRICE_CONCURRENCY,
+        async (variantBatch) => {
+          const { data, error } = await client
+            .from("price_entries")
+            .select("id, price_list_id, variant_id, mode, min_qty, unit_price_minor, amount_kind, valid_from, valid_to")
+            .in("variant_id", variantBatch)
+            .eq("mode", "one_time")
+            .eq("active", true)
+            .eq("price_list_id", priceListId)
+            .eq("min_qty", 1)
+            .order("variant_id", { ascending: true })
+            .order("id", { ascending: true });
+          if (error) throw new Error(`price_entries read failed: ${error.message}`);
+          return (data ?? []) as unknown as PriceEntryRow[];
+        },
+      );
+      for (const rows of batchRows) {
+        for (const row of rows) {
           if (!isValidAt(row, query.atTime)) continue;
-          byVariant.set(row.variant_id, [...(byVariant.get(row.variant_id) ?? []), row]);
+          const bucket = byVariant.get(row.variant_id);
+          if (bucket) bucket.push(row);
+          else byVariant.set(row.variant_id, [row]);
         }
       }
       const resolved = new Map<string, ResolvedPrice>();
@@ -293,6 +303,27 @@ function timed<T>(value: T, validFrom: string, validTo: string | null): TimedAut
 
 function timedPrice(row: PriceEntryRow): TimedAuthorityValue<ResolvedPrice> {
   return timed(toResolvedPrice(row, row.valid_from), row.valid_from, row.valid_to);
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workers = Math.min(concurrency, items.length);
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (nextIndex < items.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        results[index] = await fn(items[index]!);
+      }
+    }),
+  );
+  return results;
 }
 
 function* batches<T>(items: readonly T[], size: number): Generator<readonly T[]> {

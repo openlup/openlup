@@ -117,8 +117,8 @@ describe("Supabase catalog SKU envelope adapter", () => {
         orders: [{ column: "id", ascending: true }],
       });
       expect(probe.calls[offset + 1]?.filters).toEqual([["in", "id", [CATALOG_ENVELOPE_FIXTURE.productId]]]);
-      expect(probe.calls[offset + 2]?.filters).toEqual([["in", "id", [CATALOG_ENVELOPE_FIXTURE.documentId]]]);
-      expect(probe.calls[offset + 3]?.filters).toEqual([["in", "catalog_sku_id", [offset === 0 ? first.items[0]!.sku.id : second.items[0]!.sku.id]]]);
+      expect(probe.calls[offset + 2]?.filters).toEqual([["in", "catalog_sku_id", [offset === 0 ? first.items[0]!.sku.id : second.items[0]!.sku.id]]]);
+      expect(probe.calls[offset + 3]?.filters).toEqual([["in", "id", [CATALOG_ENVELOPE_FIXTURE.documentId]]]);
     }
     expect(probe.calls[4]?.filters).toContainEqual(["gt", "id", first.nextCursor]);
   });
@@ -185,7 +185,7 @@ describe("Supabase catalog SKU envelope adapter", () => {
 
     expect(page).toEqual({ items: catalogSkuEnvelopeFixture.envelopes, nextCursor: null });
     expect(probe.calls.map((call) => call.table)).toEqual([
-      "catalog_skus", "catalog_products", "catalog_product_document_revisions", "catalog_sku_eans",
+      "catalog_skus", "catalog_products", "catalog_sku_eans", "catalog_product_document_revisions",
     ]);
     expect(probe.calls.map((call) => call.columns).join("\n")).not.toMatch(/document_payload|catalog_skus\s*\.\s*gtin/i);
     expectSelectedColumns(probe.calls);
@@ -362,7 +362,7 @@ describe("Supabase catalog SKU envelope adapter", () => {
     for (let pageNo = 0; pageNo < 10; pageNo += 1) {
       const before = listing.calls.length;
       const page = await port.listActiveSkuEnvelopes({ cursor, limit: 500 });
-      expect(listing.calls.length - before).toBe(4);
+      expect(listing.calls.length - before).toBe(7);
       expect(page.items).toEqual(scale.envelopes.slice(pageNo * 500, (pageNo + 1) * 500));
       expect(page.nextCursor).toBe(pageNo === 9 ? null : scale.envelopes[(pageNo + 1) * 500 - 1]!.sku.id);
       seen += page.items.length;
@@ -398,6 +398,50 @@ describe("Supabase catalog SKU envelope adapter", () => {
     await expect(createSupabaseCatalogSkuEnvelopeReadPort(client({ skus: scale.supabaseSkus, products: scale.products, revisions: scale.revisions, eans: scale.supabaseEans }).client)
       .getSkuEnvelope({ kind: "primary_product_slug", productSlug: "absent-product" }))
       .rejects.toMatchObject({ code: "catalog_sku_authority_product_absent" });
+  });
+
+  it("chunks >150 products, revisions, and SKUs with dedup, empty guard, and identifier ordering", async () => {
+    const emptyProbe = client({ skus: [], products: [], revisions: [], eans: [] });
+    await expect(createSupabaseCatalogSkuEnvelopeReadPort(emptyProbe.client).listSkuEnvelopes({
+      cursor: null,
+      limit: 10,
+    })).resolves.toEqual({ items: [], nextCursor: null });
+    expect(emptyProbe.calls.map((c) => c.table)).toEqual(["catalog_skus"]);
+
+    const scale = createCatalogSkuEnvelopeScaleFixture();
+    // Pick 160 products with 2 SKUs each (320 SKUs total) so products/revisions exceed 150
+    // AND duplicate product_id/revision_id across SKUs are deduplicated before chunking.
+    const selectedProducts = scale.products.slice(0, 160);
+    const selectedProductIds = new Set(selectedProducts.map((p) => p.id));
+    const selectedRevisions = scale.revisions.filter((r) => selectedProductIds.has(r.product_id));
+    const selectedSkus = selectedProducts.flatMap((p) =>
+      scale.supabaseSkus.filter((s) => s.product_id === p.id).slice(0, 2),
+    );
+    const selectedSkuIds = new Set(selectedSkus.map((s) => s.id));
+    // Reverse EAN order in storage so DB ordering (is_primary DESC, ean ASC) is exercised per chunk.
+    const selectedEans = scale.supabaseEans.filter((e) => selectedSkuIds.has(e.catalog_sku_id)).reverse();
+    const expectedEnvelopes = scale.envelopes.filter((e) => selectedSkuIds.has(e.sku.id));
+
+    const probe = client({
+      skus: [...selectedSkus].reverse(),
+      products: [...selectedProducts].reverse(),
+      revisions: [...selectedRevisions].reverse(),
+      eans: selectedEans,
+    });
+    const page = await createSupabaseCatalogSkuEnvelopeReadPort(probe.client).listSkuEnvelopes({
+      cursor: null,
+      limit: 320,
+    });
+
+    expect(page).toEqual({ items: expectedEnvelopes, nextCursor: null });
+    const inSizesFor = (table: string) =>
+      probe.calls
+        .filter((call) => call.table === table)
+        .map((call) => (call.filters.find(([op]) => op === "in")?.[2] as unknown[]).length);
+
+    expect(inSizesFor("catalog_products")).toEqual([150, 10]);
+    expect(inSizesFor("catalog_product_document_revisions")).toEqual([150, 10]);
+    expect(inSizesFor("catalog_sku_eans")).toEqual([150, 150, 20]);
   });
 });
 

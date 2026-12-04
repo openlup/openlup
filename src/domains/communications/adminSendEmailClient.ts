@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   sendEmailResponseSchema,
   type SendEmailRequest,
@@ -12,13 +12,9 @@ export function sendAdminEmail(
   request: SendEmailRequest,
   options: BffRequestOptions = {},
 ): Promise<SendEmailResponse> {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-
   return requestBff(PATH, sendEmailResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers,
     body: request,
   });
 }

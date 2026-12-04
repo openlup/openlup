@@ -1,5 +1,5 @@
 import { createOperationsClients } from "@openlup/platform/operations";
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   adminPipelineDhlTrackingRefreshResponseSchema,
   type AdminPipelineDhlTrackingRefreshResponse,
@@ -14,15 +14,8 @@ export function refreshAdminPipelineDhlTracking(
   options: BffRequestOptions = {},
 ): Promise<AdminPipelineDhlTrackingRefreshResponse> {
   return requestBff(REFRESH_PATH, adminPipelineDhlTrackingRefreshResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body: {},
   });
-}
-
-function authHeaders(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
 }

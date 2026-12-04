@@ -14,7 +14,8 @@ import { fixtureNpmCli } from "../fixtures/landing-test-environment.ts";
 import { readToolchainPins } from "../local-toolchain.mjs";
 import { browserContainerArguments, starterBrowserFailure } from "../starter-browser-ci.mjs";
 import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
-import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimeProof, ProofFailures, site, previousPublishedSet, migrateStarterOwned,
+import { migrateStarterOwned } from "./distribution-cli-proof/starter-reconcile.ts";
+import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimeProof, ProofFailures, site, previousPublishedSet,
   includeSettingsHost, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
   proveStarterPortRefusals, proveStarterFixtureRefusals, proveStarterDisposableProofOptions,
   reconcileReminderInstallationTest, proveStarterCatalogueWrappers, retiresStarterCatalogue, proveStarterCatalogue130,
@@ -1061,7 +1062,7 @@ it.each(["absent", "pristine", "customized"] as const)("upgrades the browser pay
   candidate(path, next);
   const from = starterUpgradeSnapshot(app, "1.5.0"), to = starterUpgradeSnapshot(target, "1.6.0");
   to.files[trigger] = "export {};\n";
-  migrateStarterOwned(app, target, from, to, disposition === "pristine");
+  migrateStarterOwned(app, target, from, to, disposition !== "customized");
   expect(from.files[path]).toBe(disposition === "pristine" ? old : undefined);
   expect(to.files[path]).toBe(disposition === "pristine" ? next : undefined);
   if (disposition !== "absent") expect(readFileSync(join(app, path), "utf8")).toBe(old);
