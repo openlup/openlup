@@ -742,7 +742,7 @@ test('client routing disposes the outgoing page before it replaces the content',
 });
 
 test('the payment-status page starts every status read through the machine, each request with the remaining budget', async () => {
-  const source = await readFile(join(root, 'client/pages/checkout.ts'), 'utf8');
+  const source = await readFile(join(root, 'client/pages/checkout-completion-page.ts'), 'utf8');
   const page = source.slice(source.indexOf('export function completionPage'), source.indexOf('\nexport function', source.indexOf('export function completionPage') + 1));
   assert.match(page, /context\.onDispose\(\(\) => \{ reread\.dispose\(\); \}\);/);
   // The inspection is called only by the machine, and the first load is the machine's start.
