@@ -1,14 +1,22 @@
 import { actionRequestTimeoutMs, type ActionInput, type ActionResult, type AppConfigurationResponse, type Operation } from './api.ts';
 import { isRecord } from './offer.ts';
 import { actionPath } from './action-path.ts';
+import type { OperationInput, OperationValue, TypedOperation } from './operation-types.ts';
 
 export { actionPath };
+
+type TypedActionResult<K extends TypedOperation> =
+  | (Extract<ActionResult, { ok: true }> & { value: OperationValue<K> })
+  | Extract<ActionResult, { ok: false }>;
 
 /**
  * Sends one starter action under `commandKey` and reads its answer. It never throws: a lost or unreadable answer
  * resolves `starter_transport_unavailable` or `starter_response_invalid`. `timeoutMs` bounds the request; a
  * replay passes its own deadline.
  */
+export function act<K extends TypedOperation>(operation: K, input: OperationInput<NoInfer<K>>, commandKey: string,
+  timeoutMs?: number): Promise<TypedActionResult<K>>;
+export function act(operation: Operation, input: ActionInput, commandKey: string, timeoutMs?: number): Promise<ActionResult>;
 export async function act(operation: Operation, input: ActionInput, commandKey: string,
   timeoutMs: number = actionRequestTimeoutMs): Promise<ActionResult> {
   try {
@@ -28,6 +36,8 @@ export async function act(operation: Operation, input: ActionInput, commandKey: 
             ...(typeof issue.subject === 'string' ? { subject: issue.subject } : {}) }] : []) : [];
       return { ok: false, code: result.code, ...(issues.length ? { issues } : {}),
         ...(response.status === 503 ? { status: 503 as const } : {}),
+        ...(typeof result.fix === 'string' ? { fix: result.fix } : {}),
+        ...(typeof result.docs === 'string' ? { docs: result.docs } : {}),
         ...(typeof result.message === 'string' ? { message: result.message } : {}),
         ...(typeof result.path === 'string' ? { path: result.path } : {}),
         ...(typeof result.subject === 'string' ? { subject: result.subject } : {}) };

@@ -974,6 +974,7 @@ List fixture entry states with `./lifecycle preview --states --json`.
 | --- | --- |
 | `shared/routes.ts` | Host link destinations and locale-aware paths. |
 | `shared/api.ts`, `shared/transport.ts` | Operation names, generic action types, `configuration()` and `act()`. |
+| `shared/operation-types.ts` | Operation-specific input and result types, Zod schemas and `isOperationValue()` for checking success values. |
 | `shared/storefront-bindings.ts` | Checkout storage and serialization, replay policy and outcome classification. Use `createCheckoutBindings` to get its submit-failure classifier. |
 | `shared/cart-draft.ts` | `createBrowserCart` reads and writes the same cart draft as the managed pages, using the active configuration. |
 | `shared/offer.ts` | Named imports `parseCart` and `validateCart`, and named types such as `Cart` and `OfferEstimate`. The deprecated `OfferQuote` alias describes the same estimate shape. |
@@ -993,14 +994,26 @@ listed type or to the shared transport.
 | Configuration | `configuration()` reads `GET /api/config` on the same origin. |
 | Actions | `act()` posts JSON to `/api/actions/<operation>` with same-origin credentials, `Content-Type: application/json`, `X-Starter-Request: 1` and `Idempotency-Key`. The browser supplies `Origin`. |
 | Command keys | Supply 16–100 ASCII letters, digits or hyphens. `crypto.randomUUID()` is a suitable key. For every mutation, reuse the same key and payload when retrying the same intent. Generate a new key when the intent changes. |
-| Answers | Handle `{ok: true, value, replayed?}` or `{ok: false, code, ...}`. Use the shared transport and checkout classifiers so a conflict or uncertain answer is handled by the checkout replay policy. |
+| Answers | Handle `{ok: true, value, replayed?}` or `{ok: false, code, ...}`. Admission refusals include `fix` and `docs`. Use the shared transport and checkout classifiers so a conflict or uncertain answer is handled by the checkout replay policy. |
 | Unusable answers | An unexpected envelope returns `starter_response_invalid`. A request or JSON read failure returns `starter_transport_unavailable`. |
 
-`offer.validate` is the supported first request for this ownership contract.
-Pass `{ cart }` with a parsed selection. `Operation` types the name, and `act`
-returns `ActionResult` with an `unknown` success value. The transport has no
-operation-specific request and response map. The other operation names in
-`shared/api.ts` are outside the supported owned-client surface for now.
+The owned-client surface supports `offer.validate`, `checkout.create`,
+`checkout.read`, `checkout.payment`, `checkout.recovery`, `auth.request`,
+`auth.verify`, `auth.callback`, `auth.signOut` and `account.read`. Other
+operations are outside the supported owned-client surface for now.
+
+Start with `offer.validate` and pass `{ cart }` with a parsed selection.
+For a listed operation, declare the payload with
+`OperationInput<'offer.validate'>` or the corresponding operation name and
+call `act()` for its typed result. Use `isOperationValue(operation, value)`
+to check a success value at runtime. The schemas follow the starter's managed
+compositions. An admission refusal such as `starter_same_origin_required`
+directs you to the configured browser origin and shared transport.
+`customer_session_required` asks the buyer to sign in.
+
+Open `/api/fixtures/state/account.signed_in` on a fixture host to preview
+`account.read` with one active subscription from the store's catalogue.
+Fixture mode supplies the session when you open this address.
 
 - Ask the buyer to choose a purchase mode explicitly. Each order has one mode.
 - The store is responsible for consent and disclosures. The owned-client

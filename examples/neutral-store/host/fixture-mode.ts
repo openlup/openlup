@@ -5,7 +5,7 @@ import { parseStorefrontProofFile } from '@openlup/platform/lifecycle';
 import { createFixtureBindings, storefrontFixtureStates, storefrontScenarios,
   type StorefrontFixtureState, type StorefrontScenario } from '@openlup/platform/storefront/testing';
 import { fixtureRefusal, fixtureStartupError, type StoreConfig } from '../shared/config.ts';
-import { checkoutCompletionUrl, resolveRoute } from '../shared/routes.ts';
+import { checkoutCompletionUrl, resolveRoute, routes } from '../shared/routes.ts';
 import { fixtureActions } from './fixture-actions.ts';
 import { fixtureQuote } from './fixture-quote.ts';
 import { pendingBindings } from './bindings.ts';
@@ -100,7 +100,7 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
     });
     const selection = scenario ? `scenario:${scenario.id}` : `state:${state.id}`;
     const actions = fixtureActions(script, sessionId, config, state.clock, state.id === 'checkout.handoff_resumed', selection);
-    let target = new URL(surfaces![state.surface]!, url.origin);
+    let target = new URL(state.surface === 'account' ? routes.account[config.market.defaultLocale] : surfaces![state.surface]!, url.origin);
     if (state.reach === 'selection') {
       target = new URL(entry!, url.origin);
     } else if (state.surface === 'checkout') {

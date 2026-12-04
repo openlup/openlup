@@ -3,6 +3,7 @@ import { act } from '../shared/transport.ts';
 import type { StarterCatalogueItem } from '../shared/catalogue-products.ts';
 
 export { act, configuration, uncertainAction } from '../shared/transport.ts';
+export { isOperationValue, operationTypes, type OperationInput, type OperationValue, type TypedOperation } from '../shared/operation-types.ts';
 
 export async function storefrontCatalogue() {
   const result = await act('storefront.catalogue', {}, crypto.randomUUID());

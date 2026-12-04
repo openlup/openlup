@@ -19,7 +19,7 @@ import { storefrontScenarios } from "./scenarios.js";
  */
 export type StorefrontFixtureState = {
   readonly id: `${string}.${string}`;
-  readonly surface: "product" | "cart" | "checkout";
+  readonly surface: "product" | "cart" | "checkout" | "account";
   readonly anchor: keyof typeof storefrontAnchor.state | null;
   readonly reach: "address" | "selection" | "driven";
   readonly clock: number;
@@ -29,7 +29,7 @@ export type StorefrontFixtureState = {
     readonly fact: string;
     /** Empty when the surface offers no anchored buyer action. */
     readonly offers: readonly (keyof typeof storefrontAnchor.action)[];
-    readonly authority: "catalogue" | "buyer" | "quote" | "payment" | "activation" | "recovery";
+    readonly authority: "catalogue" | "buyer" | "quote" | "payment" | "activation" | "recovery" | "account";
   }[];
   readonly supersededBy?: `${string}.${string}`;
 };
@@ -54,7 +54,7 @@ const entry = (id: StorefrontFixtureState["id"], surface: StorefrontFixtureState
  * The frozen fixture state catalogue. Obligations are facts plus offered
  * actions, reusable by a screen or a structured response. A row declares a
  * fixture contract; it does not claim that a host or a live provider implements
- * it. Account and quote-session views are excluded.
+ * it. Quote-session views are excluded.
  *
  * @experimental
  */
@@ -93,4 +93,6 @@ export const storefrontFixtureStates: readonly StorefrontFixtureState[] = freeze
     "The buyer can submit payment through the form.", ["submit_payment"], "payment"),
   entry("checkout.payment_form_failed", "checkout", "payment_form_failed", "address", [],
     "The buyer can reload the payment form after a load failure.", ["reload_payment_form"], "payment"),
+  entry("account.signed_in", "account", null, "address", [],
+    "A signed-in buyer has one active subscription containing a product from the store's catalogue.", [], "account"),
 ]);

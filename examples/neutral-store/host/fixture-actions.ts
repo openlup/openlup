@@ -5,6 +5,7 @@ import { pendingBindings } from './bindings.ts';
 import type { ActionInput, ActionResult } from '../shared/api.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { isRecord } from '../shared/offer.ts';
+import type { OperationValue } from '../shared/operation-types.ts';
 import { fixtureQuote } from './fixture-quote.ts';
 
 type Script = ReturnType<typeof createFixtureBindings>;
@@ -27,6 +28,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   let priceChanged = false;
   const outcomes = new Map<string, { fingerprint: string; answer: Promise<ActionResult> }>();
   const actions: ApplicationBindings['actions'] = {};
+  const bindings = { ...pendingBindings(), actions };
 
   function present(snapshot: Snapshot, includeToken = false, includeElement = false) {
     const orderRef = digest(snapshot.orderId);
@@ -62,6 +64,35 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   // The price-change script changes one shipping unit so the buyer can review the new total.
   const quote = (cart: unknown) => fixtureQuote(config, cart, clock, Number(priceChanged));
   actions['offer.validate'] = async input => quote(input.cart);
+  if (elementSelection === 'state:account.signed_in') {
+    // The host chooses these bindings only after resolving an origin-scoped fixture session cookie.
+    bindings.authenticate = async () => ({ customerRef: sessionId, principalRef: sessionId, operatorRef: null });
+    actions['account.read'] = async input => {
+      const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('subscription'));
+      if (!product) return refused('starter_fixture_selection_entry_required');
+      const account = script.readAccount({ sku: product.sku, title: product.name[config.market.defaultLocale],
+        cadenceDays: config.offer.defaultCadenceDays });
+      if (!account) return refused('customer_session_required');
+      const { subscriptionId, status, nextCycleAt, cadenceDays, line } = account;
+      if (Object.keys(input).some(key => key !== 'saveOfferFor')
+        || ('saveOfferFor' in input && typeof input.saveOfferFor !== 'string')) return refused('starter_input_invalid');
+      if (input.saveOfferFor !== undefined && input.saveOfferFor !== subscriptionId) return refused('starter_subscription_not_found');
+      const subscription = { subscriptionId, status, nextCycleAt, editCutoffAt: null };
+      return success({
+        profile: { clientId: 'fixture-customer', email: 'buyer@example.test', firstName: null, lastName: null, lifecycleStage: 'customer' },
+        subscriptionControl: null,
+        renewal: { subscriptions: [{ ...subscription, shippingSavedAddressId: null, blocker: null, pause: null,
+          winback: null, chargeAt: null, nextCharge: null, promisedArrival: { available: false }, action: null, payment: null,
+          deliveryAlignment: null, effectiveAddress: null, saveOfferGeneration: null }] },
+        ...(input.saveOfferFor !== undefined ? { saveOffer: null } : {}),
+        subscriptionEditors: [{ ...subscription, cadenceDays, templateVersion: 1, recurringTotal: null,
+          compositionConstraint: null, offerVersion: 'classic', canEditUpcomingPackage: false, editBlockedReason: null,
+          lines: [{ lineId: `${subscriptionId}-line`, variantId: line.sku, sku: line.sku, title: line.title,
+            qty: line.quantity, isAddon: false, sortOrder: 0, unitPrice: null, lineSubtotal: null }] }],
+        accountEvents: [], fullProjection: { ok: false, code: 'starter_account_projection_binding_required' },
+      } satisfies OperationValue<'account.read'>);
+    };
+  }
   actions['checkout.create'] = async (input, { commandKey }) => {
     const resultQuote = quote(input.cart);
     if (!resultQuote.ok) return resultQuote;
@@ -179,7 +210,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   actions['checkout.paymentSimulate'] = simulate;
 
   return {
-    bindings: { ...pendingBindings(), actions },
+    bindings,
     async stage(state: string) {
       const result = await script.create({ subject: 'address', commandKey: state, fingerprint: state });
       if (!result.ok) throw new Error(result.code);

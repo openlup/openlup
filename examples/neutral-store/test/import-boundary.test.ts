@@ -34,6 +34,7 @@ test('owned client import diagnostics name the forbidden import and allowed alte
     import { parseCart as parse, validateCart, type Cart } from '../../../shared/offer.ts';
     import type { OfferEstimate, OfferQuote } from '../../../shared/offer.ts';
     import { act } from '../../../shared/transport.ts';
+    import { isOperationValue, type OperationInput } from '../../../shared/operation-types.ts';
     import { createBrowserCart } from '../../../shared/cart-draft.ts';
     import { routes } from '../../../shared/routes.ts';
     import type { Operation } from '../../../shared/api.ts';

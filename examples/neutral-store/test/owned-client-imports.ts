@@ -1,7 +1,7 @@
 import { posix } from 'node:path';
 import ts from 'typescript';
 
-const shared = ['routes', 'api', 'transport', 'storefront-bindings', 'cart-draft'].map(name => `shared/${name}`);
+const shared = ['routes', 'api', 'transport', 'operation-types', 'storefront-bindings', 'cart-draft'].map(name => `shared/${name}`);
 const owned = ['store.config', 'market.config', 'copy', 'editor-copy', 'quote-copy'].map(name => `owned/${name}`);
 const platformEntries = 'account-support/read-contracts|pricing/browser|commerce|marketing|operations|storefront';
 const browserPackage = new RegExp(`^@openlup/(?:platform/(?:(?:[a-z-]+/)+contracts|${platformEntries})|ui(?:/tokens|/primitives|/a11y)?|core/bundle)$`, 'u');

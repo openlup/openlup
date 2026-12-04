@@ -51,13 +51,16 @@ test('owned client uses shared transport on a supplied build', async ({ page }) 
     await writeFile(join(source, 'index.html'), '<!doctype html><html><body><main>Loading</main><script type="module" src="/main.ts"></script></body></html>');
     await writeFile(join(source, 'main.ts'), `
       import { act, configuration } from '../../shared/transport.ts';
+      import { isOperationValue, type OperationInput } from '../../shared/operation-types.ts';
       async function start() {
         const { config } = await configuration();
         const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('one_time'));
-        const cart = { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null,
+        if (!product) throw new Error('The store has no one-time product.');
+        const cart: OperationInput<'offer.validate'>['cart'] = { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null,
           lines: [{ sku: product.sku, quantity: Math.max(product.minQuantity ?? 1, config.offer.minUnits) }] };
         const answer = await act('offer.validate', { cart }, crypto.randomUUID());
-        document.querySelector('main').textContent = answer.ok ? 'Quote received' : answer.code;
+        document.querySelector('main').textContent = answer.ok && isOperationValue('offer.validate', answer.value)
+          ? 'Quote total: ' + answer.value.totalMinor : 'Quote unavailable';
       }
       void start();
     `);
@@ -80,14 +83,15 @@ test('owned client uses shared transport on a supplied build', async ({ page }) 
       const quote = page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate'));
       await page.goto(`${address}/api/fixtures/state/browse.default`);
       expect(await (await quote).json()).toMatchObject({ ok: true, value: { totalMinor: expect.any(Number) } });
-      await expect(page.getByText('Quote received')).toBeVisible();
+      await expect(page.locator('main')).toHaveText(/^Quote total: \d+$/u);
       await expect(page.locator('[data-openlup-fixture-banner]')).toBeVisible();
       const raw = await page.evaluate(async () => {
         const response = await fetch('/api/actions/offer.validate', { method: 'POST',
           headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() }, body: '{}' });
         return { status: response.status, answer: await response.json() };
       });
-      expect(raw).toMatchObject({ status: 403, answer: { ok: false, code: 'starter_same_origin_required' } });
+      expect(raw).toMatchObject({ status: 403, answer: { ok: false, code: 'starter_same_origin_required',
+        fix: expect.stringContaining('shared/transport.ts'), docs: expect.stringContaining('#own-the-client') } });
     } finally {
       lines.close();
       child.kill();
@@ -119,6 +123,11 @@ for (const state of storefrontFixtureStates) {
     }
     if (state.id === 'checkout.recovery_link_expired') await expect(page.getByText('starter_recovery_expired', { exact: true })).toBeVisible();
     if (state.id === 'checkout.consent_required') await expect(page.locator('[data-openlup-field="terms_accepted"]')).not.toBeChecked();
+    if (state.id === 'account.signed_in') {
+      const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('subscription'))!;
+      await expect(page.locator('[data-care-state="active"]')).toHaveCount(1);
+      await expect(page.getByTestId('subscription-editor-entries')).toContainText(product.name[config.market.defaultLocale]);
+    }
   });
 }
 
