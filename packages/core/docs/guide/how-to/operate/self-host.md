@@ -121,8 +121,10 @@ failures reject with `blob_exists_unavailable` and retain the original error as
 the cause. Blob `list` sorts keys after collecting all pages. Invalid
 continuation is reported with `blob_list_pagination_invalid`. The Supabase
 adapter passes `limit` and `offset` to the bucket's `list` and stops on a short
-page. If a later page repeats the first page's names in the same order, the
-adapter uses the first page as the complete result for that folder.
+page. A client that ignores paging returns its first page again on the second
+request; only that exact repeat (same names and folder flags, in order) ends
+the folder with the first page. Any other repeat or overlap is refused with
+`blob_list_pagination_invalid`.
 
 To use the composer's `supabase` binding, inject `createSupabaseClient`; it
 uses data-gateway settings, the service-role key and disabled session
