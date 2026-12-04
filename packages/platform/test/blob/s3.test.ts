@@ -123,19 +123,15 @@ describe("S3 signed upload constraints", () => {
       .rejects.toThrow(/blob_signed_upload_constraint_unsupported: the S3 signer must sign/);
   });
 
-  it("maps signer failures for constrained grants and preserves legacy failures", async () => {
-    const cause = new Error("cannot sign if-none-match");
+  it("refuses every grant with the signer's own error when signing fails", async () => {
+    const cause = new Error("signer unavailable");
     const presignPutObject = vi.fn(async () => { throw cause; });
     const blob = createS3BlobStorage({ ...makeFakeS3(), presignPutObject }, {
       bucket: "objects", baseUrl: BASE, verifiedSignedUploadConstraints: verified,
     });
-    for (const requested of [{ noOverwrite: true }, { contentLengthBytes: 0 }, { noOverwrite: true, contentLengthBytes: 0 }]) {
-      await expect(blob.signedUploadUrl!("file.txt", { ...options, ...requested })).rejects.toMatchObject({
-        message: expect.stringContaining("blob_signed_upload_constraint_unsupported"),
-        cause,
-      });
+    for (const requested of [{}, { noOverwrite: true }, { contentLengthBytes: 0 }, { noOverwrite: true, contentLengthBytes: 0 }]) {
+      await expect(blob.signedUploadUrl!("file.txt", { ...options, ...requested })).rejects.toBe(cause);
     }
-    await expect(blob.signedUploadUrl!("file.txt", options)).rejects.toBe(cause);
     expect(presignPutObject).toHaveBeenCalledTimes(4);
   });
 });
