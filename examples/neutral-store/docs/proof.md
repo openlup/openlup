@@ -45,12 +45,17 @@ npm run proof:fixture
 ```
 
 The proof type-checks the store and builds both the client and the fixture
-payment module. It runs the storefront runner, including the payment form
-reload and return scenario, and any specs under `owned/browser/` with four
-workers. It uses the configuration and widths from `owned/storefront-proof.json`
-and also runs at 320 pixels. The state command reads the same catalogue as the
-host and prints each relative address, surface, expected anchor, route to reach
-it, and obligations. It needs installed packages and no running host.
+payment module. It runs the storefront runner and any specs under
+`owned/browser/` with four workers. It uses the configuration and widths from
+`owned/storefront-proof.json` and also runs at 320 pixels. At each width,
+`client_action_pending_reload_return` reports `not_run (declared)` with
+`tier_unreachable`. The page polls after submit, so the runner's quiet window
+never closes. The [fixture browser spec](../browser/fixture-mode.spec.ts) proves
+the card element separately.
+
+The state command reads the same catalogue as the host and prints each relative
+address, surface, expected anchor, route to reach it, and obligations. It needs
+installed packages and no running host.
 
 Build the application and its fixture payment module, then start the preview.
 

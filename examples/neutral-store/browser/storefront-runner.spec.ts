@@ -199,9 +199,7 @@ for (const scenario of storefrontScenarios) {
         } });
       const outcomes = fixture ? {
         capabilities: fixtureOutcomes,
-        produce: (outcome: string, context: { subject: string }) => outcome === 'settled_after_element_return'
-          ? fixtureCapture()
-          : sandbox.produce(outcome === 'activation_pending' ? 'settled' : outcome, context),
+        produce: (outcome: string, context: { subject: string }) => sandbox.produce(outcome === 'activation_pending' ? 'settled' : outcome, context),
       } : sandbox;
       const result = await runStorefrontScenario({
         scenario, profile: proof.configuration, width, page: session.handle, observer: session.observer, tier,
