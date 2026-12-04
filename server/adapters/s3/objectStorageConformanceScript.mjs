@@ -1,8 +1,10 @@
 // Shared plain-Node proof body; imported by the ordinary test and local recipe.
 export const STORAGE_SCRIPT = String.raw`
 import { createRequire } from "node:module";
+import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBundleComposer } from "@openlup/platform/composition";
@@ -240,6 +242,91 @@ if (step === "bucket") {
   } finally {
     await privateBlob.delete(key).catch(() => {});
     await privateBlob.delete("private/expired-put.pdf").catch(() => {});
+  }
+} else if (step === "signed-upload-constraints") {
+  const constrained = createBundleComposer()({
+    ...env, BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS: "no_overwrite,content_length",
+  }).ports.blob;
+  const options = { expiresInSeconds: 60, contentType: "text/plain" };
+  const keyFor = name => "signed-upload/" + name;
+  const read = async name => {
+    const bytes = await constrained.read(keyFor(name));
+    return bytes === null ? null : Buffer.from(bytes).toString();
+  };
+  const mint = (name, constraints) => constrained.signedUploadUrl(keyFor(name), { ...options, ...constraints });
+  const put = async (grant, body, headers = grant.headers) => {
+    const response = await fetch(grant.url, { method: grant.method, headers, body });
+    await response.arrayBuffer();
+    return response.status;
+  };
+  // Bypass Fetch's local framing checks so the storage server sees the malformed upload.
+  const putRaw = (grant, body, headers, truncate = false) => new Promise((resolve, reject) => {
+    const req = request(grant.url, { method: grant.method, headers, agent: false }, res => {
+      res.resume().once("end", () => resolve(res.statusCode)).once("error", reject);
+    });
+    let flushed = false;
+    req.once("finish", () => {
+      flushed = true;
+      if (truncate) req.socket.end();
+    });
+    req.once("error", error => {
+      if (truncate && flushed && error.code === "ECONNRESET") resolve(null);
+      else reject(error);
+    });
+    req.setTimeout(5000, () => req.destroy(new Error("Signed PUT timed out")));
+    req.end(body);
+  });
+  const refused = (status, name) => assert(status >= 400, name + " returned " + status);
+  try {
+    const combined = { noOverwrite: true, contentLengthBytes: 4 };
+    const fresh = await mint("combined", combined);
+    assert.equal(await put(fresh, "abcd"), 200, "fresh conditional PUT");
+    assert.equal(await read("combined"), "abcd");
+    const duplicate = await put(fresh, "efgh");
+    assert([409, 412].includes(duplicate), "occupied key returned " + duplicate);
+    assert.equal(await read("combined"), "abcd");
+
+    const race = await mint("race", { noOverwrite: true });
+    const bodies = ["first", "second", "third", "fourth"];
+    const statuses = await Promise.all(bodies.map(body => put(race, body)));
+    assert.equal(statuses.filter(status => status === 200).length, 1, "concurrent statuses " + statuses);
+    assert(statuses.every(status => [200, 409, 412].includes(status)), "concurrent statuses " + statuses);
+    assert.equal(await read("race"), bodies[statuses.indexOf(200)]);
+
+    for (const [name, send] of [
+      ["missing-condition", ({ headers, ...grant }) => {
+        const { "If-None-Match": omitted, ...remaining } = headers;
+        return put(grant, "abcd", remaining);
+      }],
+      ["changed-condition", grant => put(grant, "abcd", { ...grant.headers, "If-None-Match": '"other"' })],
+      ["missing-length", ({ headers, ...grant }) => {
+        const { "Content-Length": omitted, ...remaining } = headers;
+        return putRaw(grant, "abcd", { ...remaining, "Transfer-Encoding": "chunked" });
+      }],
+      ["shorter", ({ headers, ...grant }) => {
+        const { "Content-Length": omitted, ...remaining } = headers;
+        return put(grant, "abc", remaining);
+      }],
+      ["longer", ({ headers, ...grant }) => {
+        const { "Content-Length": omitted, ...remaining } = headers;
+        return put(grant, "abcde", remaining);
+      }],
+      ["truncated", grant => putRaw(grant, "abc", grant.headers, true)],
+      ["conflicting-framing", grant => putRaw(grant, "abcd", { ...grant.headers, "Transfer-Encoding": "chunked" })],
+    ]) {
+      const status = await send(await mint(name, combined));
+      if (name !== "truncated" || status !== null) refused(status, name);
+      assert.equal(await read(name), null, name + " published an object");
+    }
+
+    assert.equal(await put(await mint("zero", { contentLengthBytes: 0 }), ""), 200, "zero-byte PUT");
+    assert.equal(await read("zero"), "");
+    const legacy = await blob.signedUploadUrl(keyFor("combined"), options);
+    assert.equal(await put(legacy, "legacy overwrite"), 200);
+    assert.equal(await read("combined"), "legacy overwrite");
+    out.passed = true;
+  } finally {
+    for (const key of (await constrained.list("signed-upload/")).keys) await constrained.delete(key);
   }
 }
 process.stdout.write(JSON.stringify(out));

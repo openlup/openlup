@@ -257,6 +257,17 @@
       }
     },
     {
+      "code": "blob_s3_signed_upload_constraints_invalid",
+      "path": [],
+      "rule": "Use an empty value or a comma-separated list containing only no_overwrite and content_length.",
+      "hint": "Check the value schema and examples for blob.signedUploadConstraints.",
+      "remediation": {
+        "retry": true,
+        "action": "Check the schema and correct the rejected value.",
+        "command": "npm --silent run settings -- show blob.signedUploadConstraints --json"
+      }
+    },
+    {
       "code": "checkout_recovery_policy_invalid",
       "path": [],
       "rule": "The host checkout recovery policy accepts only firstOffsetSeconds, finalOffsetSeconds, checkoutSeconds, recoverySeconds, activitySeconds and profile. Supply seconds as integers from 1 to 2147483647 and keep firstOffsetSeconds below finalOffsetSeconds, which must be below checkoutSeconds after defaults. A supplied profile starts with a lowercase letter and has up to 48 lowercase letters, digits, underscores or hyphens.",

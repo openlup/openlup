@@ -161,6 +161,26 @@ describe("default S3 client", () => {
       .rejects.toThrow("blob_s3_get_object_command_missing");
   });
 
+  it("passes the exact length and conditional header to the PUT command and signer", async () => {
+    sdk.signed.length = 0;
+    const input = { Bucket: "b", Key: "k", ContentType: "text/plain", IfNoneMatch: "*", ContentLength: 0 } as const;
+    await createS3ClientFromEnv({}, fakeSdk, fakePresigner).presignPutObject!(input, { expiresInSeconds: 900 });
+    expect(sdk.signed[0]).toMatchObject({
+      command: "put", input,
+      options: { expiresIn: 900, signableHeaders: new Set(["content-type", "if-none-match", "content-length"]) },
+    });
+  });
+
+  it("identifies a missing signing peer as unsupported for a constrained grant", async () => {
+    const client = createS3ClientFromEnv({}, fakeSdk, () => {
+      throw Object.assign(new Error("Cannot find module '@aws-sdk/s3-request-presigner'"), { code: "MODULE_NOT_FOUND" });
+    });
+    const input = { Bucket: "b", Key: "k", ContentType: "text/plain" };
+    await expect(client.presignPutObject!(input, { expiresInSeconds: 900 })).rejects.toThrow(/^OPENLUP_E_PEER_MISSING:/);
+    await expect(client.presignPutObject!({ ...input, ContentLength: 0 }, { expiresInSeconds: 900 }))
+      .rejects.toThrow(/^blob_signed_upload_constraint_unsupported:.*@aws-sdk\/s3-request-presigner/);
+  });
+
   it("signs deterministic offline S3 GET and PUT URLs with a fixed clock and omits empty-body checksums regardless of BLOB_S3_CHECKSUMS", () => {
     // Run in a plain Node child process so Node resolves `@aws-sdk/client-s3` and
     // `@aws-sdk/s3-request-presigner` with production conditions rather than Vitest's bundler build.
@@ -184,7 +204,7 @@ describe("default S3 client", () => {
       };
       const whenRequiredPort = createS3BlobStorage(
         createS3ClientFromEnv({ ...baseEnv, BLOB_S3_CHECKSUMS: "when_required" }),
-        { bucket: "objects", baseUrl: "http://127.0.0.1:7070/objects" },
+        { bucket: "objects", baseUrl: "http://127.0.0.1:7070/objects", verifiedSignedUploadConstraints: new Set(["no_overwrite", "content_length"]) },
       );
       const readUrl = await whenRequiredPort.signedReadUrl("private/doc.pdf", { expiresInSeconds: 900 });
       const uploadGrant = await whenRequiredPort.signedUploadUrl("private/doc.pdf", {
@@ -199,7 +219,10 @@ describe("default S3 client", () => {
         expiresInSeconds: 1200,
         contentType: "application/pdf",
       });
-      process.stdout.write(JSON.stringify({ readUrl, uploadGrant, defaultUploadGrant }));
+      const emptyGrant = await whenRequiredPort.signedUploadUrl("private/doc.pdf", {
+        expiresInSeconds: 1200, contentType: "application/pdf", noOverwrite: true, contentLengthBytes: 0,
+      });
+      process.stdout.write(JSON.stringify({ readUrl, uploadGrant, defaultUploadGrant, emptyGrant }));
     `;
     const stdout = execFileSync(
       process.execPath,
@@ -210,6 +233,7 @@ describe("default S3 client", () => {
       readUrl: string;
       uploadGrant: { url: string; method: "PUT"; headers: Record<string, string> };
       defaultUploadGrant: { url: string; method: "PUT"; headers: Record<string, string> };
+      emptyGrant: { url: string; method: "PUT"; headers: Record<string, string> };
     };
 
     const readUrl = new URL(result.readUrl);
@@ -224,6 +248,10 @@ describe("default S3 client", () => {
 
     expect(result.uploadGrant.method).toBe("PUT");
     expect(result.uploadGrant.headers).toEqual({ "Content-Type": "application/pdf" });
+    expect(result.defaultUploadGrant).toEqual(result.uploadGrant);
+    expect(result.emptyGrant.headers).toEqual({ "Content-Type": "application/pdf", "Content-Length": "0", "If-None-Match": "*" });
+    expect(new URL(result.emptyGrant.url).searchParams.get("X-Amz-SignedHeaders"))
+      .toBe("content-length;content-type;host;if-none-match");
 
     for (const grant of [result.uploadGrant, result.defaultUploadGrant]) {
       const putUrl = new URL(grant.url);

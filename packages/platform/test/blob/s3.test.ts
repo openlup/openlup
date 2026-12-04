@@ -64,6 +64,78 @@ function makeMinimalFakeS3(): S3ObjectClient {
 
 const BASE = "https://cdn.example.com";
 
+describe("S3 signed upload constraints", () => {
+  const options = { expiresInSeconds: 900, contentType: "text/plain" };
+  const input = { Bucket: "objects", Key: "file.txt", ContentType: "text/plain" };
+  const headers = { "Content-Type": "text/plain" };
+  const verified = new Set(["no_overwrite", "content_length"] as const);
+
+  it.each([
+    [{}, {}, {}],
+    [{ noOverwrite: false }, {}, {}],
+    [{ noOverwrite: true }, { IfNoneMatch: "*" }, { "If-None-Match": "*" }],
+    [{ contentLengthBytes: 47 }, { ContentLength: 47 }, { "Content-Length": "47" }],
+    [
+      { noOverwrite: true, contentLengthBytes: 0 },
+      { IfNoneMatch: "*", ContentLength: 0 },
+      { "If-None-Match": "*", "Content-Length": "0" },
+    ],
+  ])("mints the requested grant for %j", async (requested, command, requiredHeaders) => {
+    const signed = ["host", ...Object.keys({ ...headers, ...requiredHeaders }).map(name => name.toLowerCase())];
+    const url = `https://signed.example.com/?X-Amz-SignedHeaders=${signed.join(";")}`;
+    const presignPutObject = vi.fn(async () => url);
+    const blob = createS3BlobStorage({ ...makeFakeS3(), presignPutObject }, {
+      bucket: "objects", baseUrl: BASE, verifiedSignedUploadConstraints: verified,
+    });
+    expect(await blob.signedUploadUrl!("file.txt", { ...options, ...requested })).toEqual({
+      url, method: "PUT", headers: { ...headers, ...requiredHeaders },
+    });
+    expect(presignPutObject).toHaveBeenCalledExactlyOnceWith({ ...input, ...command }, { expiresInSeconds: 900 });
+  });
+
+  it("refuses invalid lengths and unverified constraints before signing", async () => {
+    const presignPutObject = vi.fn();
+    const client = { ...makeFakeS3(), presignPutObject };
+    const blob = createS3BlobStorage(client, { bucket: "objects", baseUrl: BASE });
+    for (const length of [-1, 0.1, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "1", null]) {
+      await expect(blob.signedUploadUrl!("file.txt", { ...options, contentLengthBytes: length as number }))
+        .rejects.toThrow("blob_signed_upload_length_invalid");
+    }
+    await expect(blob.signedUploadUrl!("file.txt", { ...options, noOverwrite: true }))
+      .rejects.toThrow(/blob_signed_upload_constraint_unsupported:.*no_overwrite/);
+    await expect(blob.signedUploadUrl!("file.txt", { ...options, contentLengthBytes: 0 }))
+      .rejects.toThrow(/blob_signed_upload_constraint_unsupported:.*content_length/);
+    const partiallyVerified = createS3BlobStorage(client, {
+      bucket: "objects", baseUrl: BASE, verifiedSignedUploadConstraints: new Set(["no_overwrite"]),
+    });
+    await expect(partiallyVerified.signedUploadUrl!("file.txt", { ...options, noOverwrite: true, contentLengthBytes: 0 }))
+      .rejects.toThrow(/blob_signed_upload_constraint_unsupported:.*content_length/);
+    expect(presignPutObject).not.toHaveBeenCalled();
+  });
+
+  it.each(["host", "content-type", "if-none-match", "content-length"])("refuses a grant missing signed %s", async (missing) => {
+    const signed = ["host", "content-type", "if-none-match", "content-length"].filter(name => name !== missing);
+    const presignPutObject = async () => `https://signed.example.com/?X-Amz-SignedHeaders=${signed.join(";")}`;
+    const blob = createS3BlobStorage({ ...makeFakeS3(), presignPutObject }, {
+      bucket: "objects", baseUrl: BASE, verifiedSignedUploadConstraints: verified,
+    });
+    await expect(blob.signedUploadUrl!("file.txt", { ...options, noOverwrite: true, contentLengthBytes: 0 }))
+      .rejects.toThrow(/blob_signed_upload_constraint_unsupported: the S3 signer must sign/);
+  });
+
+  it("refuses every grant with the signer's own error when signing fails", async () => {
+    const cause = new Error("signer unavailable");
+    const presignPutObject = vi.fn(async () => { throw cause; });
+    const blob = createS3BlobStorage({ ...makeFakeS3(), presignPutObject }, {
+      bucket: "objects", baseUrl: BASE, verifiedSignedUploadConstraints: verified,
+    });
+    for (const requested of [{}, { noOverwrite: true }, { contentLengthBytes: 0 }, { noOverwrite: true, contentLengthBytes: 0 }]) {
+      await expect(blob.signedUploadUrl!("file.txt", { ...options, ...requested })).rejects.toBe(cause);
+    }
+    expect(presignPutObject).toHaveBeenCalledTimes(4);
+  });
+});
+
 describe("s3 blob storage", () => {
   runBlobPortContract("s3", () =>
     createS3BlobStorage(makeFakeS3(), { bucket: "openlup-blobs", baseUrl: BASE }),

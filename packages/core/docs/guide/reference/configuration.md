@@ -16,6 +16,7 @@ Find configuration keys read by package source: names from the configuration inv
 | `BLOB_S3_FORCE_PATH_STYLE` | platform | server-runtime | none | no |
 | `BLOB_S3_REGION` | platform | server-runtime | none | no |
 | `BLOB_S3_SECRET_ACCESS_KEY` | platform | server-runtime | none | yes |
+| `BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS` | platform | server-runtime | none | no |
 | `COMMERCE_FISCAL_CATEGORY` | commerce | public-build | none | no |
 | `COMMERCE_FISCAL_COUNTRY` | commerce | public-build | none | no |
 | `COMMERCE_FISCAL_LEGAL_BASIS` | commerce | public-build | none | no |

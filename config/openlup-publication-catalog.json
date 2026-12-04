@@ -4550,6 +4550,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/blob/settings-data.json",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/blob/supabase.ts",
       "class": "public-output"
     },
