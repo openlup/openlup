@@ -1730,6 +1730,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/states-sheet.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/storefront-anchors.spec.ts",
       "class": "public-output"
     },
@@ -33065,7 +33069,7 @@
   "packageExecutionSurfaces": [
     {
       "path": "examples/neutral-store/package.json",
-      "digest": "sha256-98885c40d3771cdb40187ed8dc9672023f21cec955955ca059234eab7fd3f074"
+      "digest": "sha256-3e00acf0dc3eacfdb1e60a437d433b9ce870a04cd7db2bb9744bad1c056afdce"
     },
     {
       "path": "package.json",

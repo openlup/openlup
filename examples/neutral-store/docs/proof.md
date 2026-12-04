@@ -51,6 +51,15 @@ state command reads the same catalogue as the host and prints each relative
 address, surface, expected anchor, route to reach it, and obligations. It
 needs installed packages and no running host.
 
+Run `npm run states:sheet` to build the store and capture the fixture states at
+320 and 1280 pixels on a dedicated loopback host. Open
+`.context/storefront-states/index.html` for the screenshots grouped by surface,
+or read `index.json` in the same directory. Both include the fixture tier, the
+client digest, and the facts and actions each state owes. Unavailable states
+stay in the index with a warning and no screenshot. Missing or hidden anchors
+also produce warnings, which leave the exit status at zero. The command prints
+its elapsed time and refers you to `openlup verify` for sell status.
+
 After building the application, run `npm start -- --data-mode fixture`. Open
 `http://127.0.0.1:4319/` to start at `browse.default`, or pass
 `--fixture-default-state <state-id>` to choose another state. Use the config and

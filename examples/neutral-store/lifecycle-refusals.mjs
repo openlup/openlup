@@ -305,6 +305,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     fix: 'Pass a built client directory with index.html to --static-root.',
     recheck: 'Start the host again with the corrected arguments.',
   },
+  starter_states_sheet_fixture_required: { fix: 'Use the starter host with --data-mode fixture.', recheck: 'Run `npm run states:sheet` again.' },
   starter_seed_demonstration_database_required: owner,
   starter_seed_install_role_required: owner,
   starter_seed_runtime_role_forbidden: owner,

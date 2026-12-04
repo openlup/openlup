@@ -674,6 +674,12 @@ The summary names the tier, client build and verdict directory.
 
 The state list needs no running host. Each row gives the state address, surface,
 expected anchor, how it is reached, and the facts and actions it must show.
+Run the starter's `states:sheet` npm script to build a contact sheet of its fixture
+states at 320 and 1280 pixels. Open `.context/storefront-states/index.html` for
+the screenshots and obligations, or read `index.json` in the same directory.
+An unavailable state, missing anchor or hidden anchor appears as a warning.
+Use `openlup verify` for sell status.
+
 After a build, run the starter's `start` script with `--data-mode fixture`. Open a
 listed `/api/fixtures/state/<state-id>` address on that origin or set the opening
 state with `--fixture-default-state <state-id>`. Pass `--port 0` to take an
