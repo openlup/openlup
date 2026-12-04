@@ -15,7 +15,7 @@ import { digestStorefrontFiles, parseStorefrontVerdict, storefrontSellStatus, ve
 import {
   assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, fixtureOutcomes, fixtureWidths, formatStorefrontProofSummary,
   judgeStorefrontVerdict, readStorefrontProof, readStorefrontRunManifest, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
-  starterStorefrontCommands, storefrontBuildIdentity, storefrontProofReadiness, storefrontProofReport, storefrontTestTimeoutMs, writeStorefrontVerdict, type StorefrontProof,
+  starterStorefrontCommands, storefrontBuildIdentity, storefrontProofReadiness, storefrontProofReport, storefrontRunnerOptions, storefrontTestTimeoutMs, writeStorefrontVerdict, type StorefrontProof,
 } from '../browser/storefront-proof-kit.ts';
 import { assertFixtureMarker, writeStatesSheet } from '../browser/states-sheet.ts';
 import { operations, type Operation } from '../shared/api.ts';
@@ -1088,6 +1088,11 @@ test('parallel proof workers retain every run record', async () => {
   await Promise.all(entries.map(entry => recordStorefrontRun(directory, tag, entry)));
   assert.deepEqual((await readStorefrontRunManifest(directory, tag)).sort((a, b) => a.runId.localeCompare(b.runId)),
     entries.sort((a, b) => a.runId.localeCompare(b.runId)));
+});
+
+test('only the fixture proof overrides the runner quiet window', () => {
+  assert.deepEqual(storefrontRunnerOptions('fixture_preview'), { quietMs: 200 });
+  assert.deepEqual(storefrontRunnerOptions('postgres_sandbox'), {});
 });
 
 test('fixture verdicts require an explicit tier and fixture observer', () => {

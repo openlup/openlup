@@ -12,7 +12,7 @@ import { ACQUISITION_TERMS_CAPABILITY, type CommerceQuoteV2 } from '@openlup/pla
 import {
   assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
   fixtureOutcomes, fixtureRecheck, fixtureScenarioSession, fixtureWidths, openStorefrontObserver, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
-  starterStorefrontCommands, storefrontBuildIdentity, storefrontTestTimeoutMs, writeStorefrontVerdict,
+  starterStorefrontCommands, storefrontBuildIdentity, storefrontRunnerOptions, storefrontTestTimeoutMs, writeStorefrontVerdict,
   type StorefrontProof,
 } from './storefront-proof-kit.ts';
 import { purchaseRecordKey } from '../client/purchase.ts';
@@ -174,6 +174,7 @@ for (const scenario of storefrontScenarios) {
       const session = fixture ? fixtureScenarioSession(page, baseURL!, scenario.id, proof.configuration) : databaseSession(page);
       const runId = randomUUID();
       const result = await runStorefrontScenario({
+        ...storefrontRunnerOptions(tier),
         scenario, profile: proof.configuration, width, page: session.handle, observer: session.observer, tier,
         commands: starterStorefrontCommands, proofFile: fixture ? { ...proof.proofFile, recheck: fixtureRecheck(scenario.id, width) } : proof.proofFile,
         build: identity.build, harness: identity.harness,
