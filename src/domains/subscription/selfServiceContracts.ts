@@ -1,3 +1,4 @@
+import type { ManagedPauseResumeDateAction } from "@openlup/platform/subscriptions/contracts";
 import { z } from "../../lib/validation/zod.js";
 import {
   compositionConstraintSchema,
@@ -5,7 +6,11 @@ import {
   subscriptionAddonBundleLineSchema,
   subscriptionCoreBundleLineSchema,
 } from "./bundleActionSchemas.js";
-import { subscriptionCancelSurveySchema } from "./cancelSurveyContract.js";
+import {
+  MANAGED_DATED_PAUSE_PRESETS,
+  MANAGED_RETENTION_OFFER_KINDS,
+  subscriptionCancelSurveySchema,
+} from "./cancelSurveyContract.js";
 
 export { createCancelSurveySchema, subscriptionCancelSurveySchema } from "./cancelSurveyContract.js";
 export type { SubscriptionCancelSurvey } from "./cancelSurveyContract.js";
@@ -74,30 +79,45 @@ export const subscriptionRenewalBlockStatusSchema = z.enum([
 
 export const subscriptionSelfServiceActionImpactSchema = z.enum(SUBSCRIPTION_SELF_SERVICE_ACTION_IMPACTS);
 
-export const subscriptionPausePresetSchema = z.enum(["2_weeks", "1_month", "indefinite"]);
+export const subscriptionPausePresetSchema = z.enum([...MANAGED_DATED_PAUSE_PRESETS, "indefinite"]);
 
 export const subscriptionSaveOfferSchema = z
   .object({
     offerId: z.string().trim().min(1).max(120),
-    kind: z.enum(["pause", "skip", "reschedule", "plan_length", "recipe_mix", "support_callback"]),
+    kind: z.enum(MANAGED_RETENTION_OFFER_KINDS),
     accepted: z.boolean(),
     externalOfferRef: z.string().trim().min(1).max(180).nullable().optional(),
   })
   .strict();
 
+const pauseDateActionIdentity = {
+  action: z.literal("set_pause_resume_date"),
+  idempotencyKey: idempotencyKeySchema,
+  subscriptionId: uuidSchema,
+};
+const managedPauseResumeDateActionSchema = z.discriminatedUnion("mode", [
+  z.strictObject({ ...pauseDateActionIdentity, mode: z.literal("set"), pausePreset: z.enum(MANAGED_DATED_PAUSE_PRESETS) }),
+  z.strictObject({ ...pauseDateActionIdentity, mode: z.literal("extend") }),
+]) satisfies z.ZodType<ManagedPauseResumeDateAction>;
+
 export const subscriptionSelfServiceActionSchema = z.discriminatedUnion("action", [
+  managedPauseResumeDateActionSchema,
   z.object({
     action: z.literal("slide_next_cycle"),
     idempotencyKey: idempotencyKeySchema,
     subscriptionId: uuidSchema,
     newNextCycleAt: datetimeSchema,
     reason: nullableTextSchema.optional(),
+    survey: subscriptionCancelSurveySchema.optional(),
+    saveOffer: subscriptionSaveOfferSchema.optional(),
   }),
   z.object({
     action: z.literal("skip_next_cycle"),
     idempotencyKey: idempotencyKeySchema,
     subscriptionId: uuidSchema,
     reason: nullableTextSchema.optional(),
+    survey: subscriptionCancelSurveySchema.optional(),
+    saveOffer: subscriptionSaveOfferSchema.optional(),
   }),
   // "Order now / get it sooner": pull the next cycle forward to just after now so
   // the renewal cron charges it on its next pass. Soft-advance (no immediate charge
@@ -267,6 +287,7 @@ export function subscriptionSelfServiceActionImpacts(action: SubscriptionSelfSer
   switch (action) {
     case "slide_next_cycle":
     case "skip_next_cycle":
+    case "set_pause_resume_date":
       return ["schedule"];
     case "order_now":
     case "reactivate":

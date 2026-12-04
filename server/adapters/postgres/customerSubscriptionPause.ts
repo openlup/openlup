@@ -67,6 +67,9 @@ function assertSupportedPause(
     || ("saveOffer" in input && input.saveOffer !== undefined)) {
     throw unsupported("node_postgres_pause_metadata_unsupported");
   }
+  if ("pausePreset" in input && input.pausePreset === "2_months") {
+    throw unsupported("node_postgres_pause_preset_unsupported");
+  }
 }
 
 function unsupported(reason: string) {

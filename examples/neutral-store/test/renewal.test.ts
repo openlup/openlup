@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { assertConfig } from '../shared/config.ts';
 import { configurations } from '../owned/store.config.ts';
 import { choice } from '../shared/policy.ts';
-import { admitCareCommand, assertRenewalConfig, assertSubscriptionCare, careActions, careAvailability, saveOfferKind, saveRescheduleTarget, type CareAction, type PortalSubscription } from '../shared/renewal-config.ts';
+import { admitCareCommand, assertRenewalConfig, assertSubscriptionCare, careActions, careAvailability, nativePauseChoices, saveOfferKind, saveRescheduleTarget, type CareAction, type PortalSubscription } from '../shared/renewal-config.ts';
 
 for (const config of Object.values(configurations)) {
   test(`${config.id}: renewal values are shared and explicit opt-in`, () => {
@@ -195,4 +195,13 @@ test('the cancellation save offer keeps its own owned pause default, admitted by
   assert.throws(() => assertConfig(config), { message: 'starter_retention_configuration_invalid' });
   delete care.retention.pausePreset;
   assert.doesNotThrow(() => assertConfig(config));
+});
+
+test('a host may choose three dated pauses while native presentation preserves its own vocabulary', () => {
+  const care = demoSubscriptionCare();
+  assert.deepEqual(nativePauseChoices(care), care.pausePresets);
+  care.pausePresets = choice('2_months', '2_weeks', '1_month', '2_months');
+  assertSubscriptionCare(care);
+  assert.deepEqual(care.pausePresets.allowed, ['2_weeks', '1_month', '2_months']);
+  assert.deepEqual(nativePauseChoices(care), choice('2_weeks', '2_weeks', '1_month'));
 });

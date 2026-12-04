@@ -1,3 +1,5 @@
+import { MANAGED_DATED_PAUSE_PRESETS } from "../subscription/cancelSurveyContract.js";
+import { subscriptionPausePresetSchema } from "../subscription/selfServiceContracts.js";
 import { platformCurrencySchema } from "../../lib/currency/platformCurrency.js";
 import { z } from "../../lib/validation/zod.js";
 import { customerAddressSchema, customerDeliveryPreferenceSchema, customerOrdererProfileSchema, customerPaymentPreferenceSchema } from "./contracts.js";
@@ -82,18 +84,31 @@ export const customerAccountV2SubscriptionLineSchema = z
   })
   .strict();
 
+/** @experimental Customer-visible nudges derived from owned subscription history. */
+export const customerRetentionSchema = z.strictObject({
+  nudges: z.strictObject({ onSkip: z.boolean(), onReschedule: z.boolean() }),
+});
+
+/** @experimental Server-derived dates for each managed dated pause preset. */
+export const customerPauseResumePreviewSchema = z.record(
+  z.enum(MANAGED_DATED_PAUSE_PRESETS),
+  z.strictObject({ resumesAt: datetimeSchema, nextCycleAt: datetimeSchema }),
+);
+
 export const customerAccountV2SubscriptionSchema = z
   .object({
     subscriptionId: uuidSchema,
     petId: uuidSchema.nullable(),
     shippingAddressId: uuidSchema.nullable(),
     status: z.enum(SUBSCRIPTION_RECORD_STATUSES),
-    pausePreset: z.enum(["2_weeks", "1_month", "indefinite"]).nullable(),
+    pausePreset: subscriptionPausePresetSchema.nullable(),
     pauseStartedAt: datetimeSchema.nullable(),
     pauseEndsAt: datetimeSchema.nullable(),
     cadenceDays: z.number().int().positive(),
     nextCycleAt: datetimeSchema.nullable(),
     deliveryAlignment: customerDeliveryAlignmentSchema.optional(),
+    retention: customerRetentionSchema.optional(),
+    pauseResumePreview: customerPauseResumePreviewSchema.optional(),
     editCutoffAt: datetimeSchema.nullable(),
     canEditUpcomingPackage: z.boolean(),
     editBlockedReason: z.enum(["not_active", "edit_window_closed", "cycle_locked", "payment_blocked", "missing_payment_method"]).nullable(),
