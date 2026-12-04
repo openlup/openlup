@@ -1774,6 +1774,14 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/client-unit.d.mts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/client-unit.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/client/api.ts",
       "class": "public-output"
     },
@@ -1967,6 +1975,14 @@
     },
     {
       "path": "examples/neutral-store/host/checkout-recovery.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/client-builds.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/host/content-policy.ts",
       "class": "public-output"
     },
     {
@@ -2199,6 +2215,10 @@
     },
     {
       "path": "examples/neutral-store/owned/fulfillment-adapter.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/owned/host-policy.json",
       "class": "public-output"
     },
     {
@@ -2554,6 +2574,42 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/fixtures/client-unit/README.md",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/configurator.spec.ts.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/index.html",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/package-lock.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/package.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/src/main.tsx.txt",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/src/style.css",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/tsconfig.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/fixtures/client-unit/vite.config.mjs.txt",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/healthcheck.test.ts",
       "class": "public-output"
     },
@@ -2687,6 +2743,10 @@
     },
     {
       "path": "examples/neutral-store/test/us-renewal-net-fixed.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/tsconfig.client-types.json",
       "class": "public-output"
     },
     {

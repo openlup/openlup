@@ -4,6 +4,7 @@ COPY package.json package-lock.json ./
 COPY artifacts/ ./artifacts/
 RUN npm ci --ignore-scripts
 COPY . .
+RUN node client-unit.mjs install
 RUN npm run build
 RUN mkdir -p .context/captured-messages .context/catalogue-builds && chown -R node:node .context && chmod 700 .context .context/captured-messages .context/catalogue-builds
 USER node

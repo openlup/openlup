@@ -232,7 +232,7 @@ for (const path of files) {
 execFileSync('git', ['init', '--initial-branch=main'], { cwd: target, stdio: 'ignore' });
 if (mode) {
   await writeFile(resolve(target, 'package.json'), JSON.stringify(application, null, 2) + '\n');
-  await writeFile(resolve(target, '.gitignore'), (await readFile(resolve(target, '.gitignore'), 'utf8')).replace(/^package-lock\.json\r?\n/gm, ''));
+  await writeFile(resolve(target, '.gitignore'), (await readFile(resolve(target, '.gitignore'), 'utf8')).replace(/^\/?package-lock\.json\r?\n/gm, ''));
   // Both are generated identities, excluded from upgrade snapshots; retain them in Git.
   await writeFile(resolve(target, 'package-lock.json'), lockBytes);
   const content = [];

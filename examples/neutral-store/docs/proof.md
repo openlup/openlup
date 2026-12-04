@@ -75,7 +75,10 @@ price-change script adds one minor unit to shipping after the first submit so
 the buyer can review a different total. Use the PostgreSQL proof to verify
 prices, tax and durable purchase behavior.
 
-To preview a different client build, run
+For a client declared under `host.client`, use the usual fixture proof
+command. The starter builds the declared unit and reports the digest of the
+owned build beside verdicts that record the serving build for each path.
+For a one-off static root, use
 `npm start -- --data-mode fixture --static-root <directory>`. The directory
 must contain `index.html`. Use a directory that contains only the files you
 intend to serve. The host refuses requests for paths outside the build,

@@ -266,6 +266,11 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
     const clientBytes = "<!doctype html>\r\n<html><body>Storefront</body></html>\r\n";
     site("owned_client_directory", "owned_client_directory", () => mkdirSync(dirname(ownedClient), { recursive: true }));
     site("owned_client_seed", "owned_client_seed", () => writeFileSync(ownedClient, clientBytes, { flag: "wx" }));
+    const hostPolicy = "owned/host-policy.json";
+    const policyBytes = '{"font-src":["https://fonts.example.test"]}\n';
+    const candidateReadsPolicy = next.files["host/content-policy.ts"] !== undefined;
+    if (candidateReadsPolicy) site("owned_host_policy_seed", "owned_host_policy_seed",
+      () => writeFileSync(join(from, hostPolicy), policyBytes));
     const oldCompose = join(from, "compose.yaml");
     const oldLifecycle = site("predecessor_lifecycle_read", "predecessor_lifecycle_read",
       () => readFileSync(join(from, "lifecycle.mjs"), "utf8"));
@@ -381,6 +386,10 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
     site("replay_wrote_files", "replay_wrote_files", () => assert.deepEqual(applied, afterReplay));
     const ownedClientAfter = site("owned_client_read", "owned_client_read", () => readFileSync(ownedClient, "utf8"));
     site("owned_client_preserved", "owned_client_preserved", () => assert.equal(ownedClientAfter, clientBytes));
+    if (candidateReadsPolicy) {
+      const updatedPolicy = site("owned_host_policy_read", "owned_host_policy_read", () => readFileSync(join(from, hostPolicy), "utf8"));
+      site("owned_host_policy_preserved", "owned_host_policy_preserved", () => assert.equal(updatedPolicy, policyBytes));
+    }
     const operationMap = "shared/operation-types.ts";
     if (next.files[operationMap] !== undefined) {
       const appliedMap = site("operation_map_read", "operation_map_read", () => readFileSync(join(from, operationMap), "utf8"));

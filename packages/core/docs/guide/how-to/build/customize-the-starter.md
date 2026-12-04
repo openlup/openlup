@@ -963,12 +963,72 @@ and compatibility for the client and any localized routes it adds.
 ## Own the client
 
 From the application root, run `openlup-context search "own the client"`.
-Use this contract when `ownership.json` has an `ownedClient` entry. Put your
-source under `owned/client/`. Build with your framework and pass the output
-directory to `npm start -- --static-root <build-directory>`. Include `index.html`.
-For a database-less fixture preview add `--data-mode fixture` and include an
-explicit `<body>` in each HTML page so the host can insert the fixture banner.
-List fixture entry states with `./lifecycle preview --states --json`.
+Use this contract when `ownership.json` has an `ownedClient` entry. On macOS
+or Linux, put the app, its `package.json`, npm lockfile and `tsconfig.json` in
+`owned/client/`. Give the package a `typecheck` script. Install its dependencies
+with `npm --prefix owned/client ci`. List the browser framework and build tools
+in the unit package. Import OpenLup packages from the application root.
+
+Add this object under `host` in `owned/storefront-proof.json`.
+
+```json
+{
+  "client": {
+    "directory": "owned/client",
+    "buildCommand": "npm run build",
+    "outputDirectory": "dist",
+    "paths": ["/configure"]
+  }
+}
+```
+
+The root `npm run build` runs the build command inside the unit and the
+root `npm run typecheck` runs the unit's typecheck script. The managed TypeScript
+and Node test commands exclude the unit. `./lifecycle up` installs the unit
+in the application image. The host serves static files from the declared build
+directory. Include an `index.html` with an explicit body and put scripts in
+external files. Server rendering, middleware, and runtime environment reads in
+browser code are outside this contract.
+
+A prefix owns that path and its descendants. Use `"paths": "all"` for a
+whole-store client. For a prefix build, set the bundler's asset base to
+`/_owned-client/` and link to managed pages using ordinary page navigation.
+The host refuses prefixes that shadow managed assets. Keep both checkout pages
+managed when adding a configurator. The managed checkout and an owned client
+use the same browser continuation record through `shared/storefront-bindings.ts`.
+For a checkout you own, call `rememberCheckoutPurchase(sessionStorage, config.id, answer.value)`
+on successful checkout or resume answers. The payment-status page and sandbox
+proof use that purchase record within the same tab.
+
+For TypeScript, map `@starter/shared/*` to
+`../../.context/client-types/shared/*` in the unit's `compilerOptions.paths`. Map
+the same alias to `../../shared` relative to the unit in the bundler, so
+`import { configuration } from '@starter/shared/transport'` uses the
+generated declaration at type-check and the actual transport at build. For an
+import from the owned configuration list below, map `@starter/owned/*`
+to `../../.context/client-types/owned/*` in TypeScript and `../../owned` in the
+bundler.
+
+Run `npm run dev -- --data-mode fixture` for the database-less edit loop. To
+start your development server alongside it, add
+`"development": {"origin":"http://127.0.0.1:4321","command":"npm run dev"}`
+inside `host.client`. Bind the dev server to that address. Proxy `/api`
+to the host address in `OPENLUP_DEV_HOST`, preserving `Host`, `Origin` and
+session cookies. Open fixture addresses on the development origin to start
+a session there. List available states with `./lifecycle preview --states --json`.
+
+Run `npm run proof:fixture` and `npm run proof:postgres` from the application
+root. Both tiers use the declared configurations and widths, and include specs
+under `owned/browser/`. Set `host.surfaceClients`, for example
+`{"product":"owned"}`, when a prefix takes over a named proof surface. A whole
+store build defaults to owned surfaces. Set the surface and selection entry
+routes to match the browser pages. The verdict records the build digest and
+the client that served each observed path.
+
+To admit additional asset origins, use `owned/host-policy.json` with arrays
+of canonical HTTPS or loopback HTTP origins under `font-src`, `img-src`, `style-src`, `connect-src`,
+or `media-src`. Declare payment provider script and frame sources through the
+payment element binding.
 
 | Import | Use |
 | --- | --- |
@@ -982,7 +1042,7 @@ List fixture entry states with `./lifecycle preview --states --json`.
 | Browser-safe package entries | Platform `/contracts` entries, `account-support/read-contracts`, `pricing/browser`, `commerce`, `marketing`, `operations` and `storefront`, plus the public UI entries and Core `bundle`. Use named imports from `pricing/browser` and `commerce` and leave amount calculations to the host. |
 
 `npm test` checks JavaScript and TypeScript imports in `owned/client/` after
-dependencies are installed. Use relative application imports. The client can
+dependencies are installed. Use relative paths within the unit and the declaration aliases for the shared application imports. The client can
 use its own browser framework and dependencies. Keep managed pages, host code,
 browser estimate functions and `@openlup/platform/storefront/testing` outside
 its imports. An upgrade leaves `owned/client/` untouched. A client using this

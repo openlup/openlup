@@ -301,6 +301,8 @@ const managedHeaderFixtures = [
   ['client/style.css', '', `/* ${managedHint} */`, '@charset "UTF-8";\n:root {}\n'],
 ] as const;
 
+const ordinaryPackageHash = '485dedbfc6bc1b9d5d6bac4306dfd2178bca6f2e60f10dbd2cdb56682e4d06db';
+
 test('extract creates an independent repository and refuses to overwrite an existing one', async () => {
   const { mkdir } = await import('node:fs/promises');
   await mkdir(dirname(scratch), { recursive: true });
@@ -326,7 +328,7 @@ test('extract creates an independent repository and refuses to overwrite an exis
       if ((await stat(resolve(target, file))).isFile()) candidateFiles.push(file);
     }
     assert.deepEqual(candidateFiles.sort(), [...ownership.owned, ...ownership.managed, '.starter-origin.json'].sort());
-    const managedJson = ['ownership.json', 'package.json', 'starter-release.json', 'tsconfig.json'];
+    const managedJson = ['ownership.json', 'package.json', 'starter-release.json', 'tsconfig.client-types.json', 'tsconfig.json'];
     assert.deepEqual(ownership.managed.filter((path: string) => path.endsWith('.json')).sort(), managedJson);
     const index = Buffer.from('\n## Managed JSON files\n\n' + managedJson.map(path => `- \`${path}\` — ${managedHint}\n`).join(''));
     // Strip only the expected annotations, then compare the source bytes and mode.
@@ -353,7 +355,7 @@ test('extract creates an independent repository and refuses to overwrite an exis
         assert.deepEqual(bytes.subarray(0, annotation.length), annotation, file);
         bytes = Buffer.concat([Buffer.from(prefix), bytes.subarray(annotation.length)]);
       } else assert.ok(!bytes.includes('Managed by OpenLup.'), file);
-      if (file === 'package.json') assert.equal(sha256(bytes), '372edcf04ec12dd2a0ab6a77ad2eea6254fa061234f00b819fc1a0c9d378e835');
+      if (file === 'package.json') assert.equal(sha256(bytes), ordinaryPackageHash);
       else if (file === 'ownership.json') {
         const { providerQualification: _profile, ...projected } = ownership;
         assert.deepEqual(JSON.parse(bytes.toString()), projected);
@@ -385,7 +387,7 @@ test('extract creates an independent repository and refuses to overwrite an exis
     assert.throws(() => execFileSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: target, stdio: 'pipe' }));
     assert.equal(execFileSync('git', ['branch', '--show-current'], { cwd: target, encoding: 'utf8' }).trim(), 'main');
     assert.equal(execFileSync('git', ['ls-files'], { cwd: target, encoding: 'utf8' }), '');
-    assert.match(await readFile(resolve(target, '.gitignore'), 'utf8'), /^package-lock\.json$/m);
+    assert.match(await readFile(resolve(target, '.gitignore'), 'utf8'), /^\/package-lock\.json$/m);
     assert.equal(execFileSync('git', ['check-ignore', 'package-lock.json'], { cwd: target, encoding: 'utf8' }), 'package-lock.json\n');
     await assert.rejects(access(resolve(target, 'package-lock.json')));
     // Runtime editor witnesses need selected package artifacts; the raw archive test phase remains dependency-free.
@@ -459,6 +461,110 @@ test('a Polish-only owned market typechecks the extracted starter', () => withEx
   // Reuse the source checkout's dependencies; extraction needs no new installation.
   execFileSync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8', stdio: 'pipe' });
 }));
+
+test('an extracted client unit owns its dependencies, build and served paths', { timeout: 120_000 }, async () => {
+  await mkdir(dirname(scratch), { recursive: true });
+  const target = await mkdtemp(scratch);
+  const npm = (...args: string[]) => spawnSync('npm', args, { cwd: target, encoding: 'utf8' });
+  const start = (...args: string[]) => spawnSync(process.execPath, ['host/server.ts', ...args], { cwd: target, encoding: 'utf8', timeout: 10_000 });
+  const diagnostic = (code: string) => new RegExp(`${code}\\nObserved: .+\\nCause: .+\\nFix: .+\\nRecheck: .+`, 'u');
+  const success = (result: ReturnType<typeof npm>) => assert.equal(result.status, 0, result.stderr + result.stdout);
+  const unit = resolve(target, 'owned/client');
+  let host: ReturnType<typeof spawn> | undefined;
+  try {
+    execFileSync(process.execPath, ['extract.mjs', target], { cwd: root, stdio: 'pipe' });
+    assert.equal(sha256(await readFile(resolve(target, 'package.json'))), ordinaryPackageHash);
+    const from = starterUpgradeSnapshot(target, '1.0.0');
+    await cp(resolve(root, 'test/fixtures/client-unit'), unit, { recursive: true });
+    const source = 'src/main.tsx';
+    for (const path of [source, 'vite.config.mjs']) {
+      const fixture = resolve(unit, path + '.txt');
+      await writeFile(resolve(unit, path), await readFile(fixture));
+      await rm(fixture);
+    }
+    await mkdir(resolve(target, 'owned/browser'));
+    await writeFile(resolve(target, 'owned/browser/configurator.spec.ts'), await readFile(resolve(unit, 'configurator.spec.ts.txt')));
+    await rm(resolve(unit, 'configurator.spec.ts.txt'));
+    const proofPath = resolve(target, 'owned/storefront-proof.json');
+    const proof = JSON.parse(await readFile(proofPath, 'utf8'));
+    const client = { directory: 'owned/client', buildCommand: 'npm run build', outputDirectory: 'dist', paths: ['/configure'] };
+    const declare = () => writeFile(proofPath, JSON.stringify({ ...proof, host: { client } }));
+    await declare();
+    const missing = npm('run', 'typecheck');
+    assert.equal(missing.status, 1, missing.stderr + missing.stdout);
+    assert.match(missing.stderr, diagnostic('starter_client_dependencies_missing'));
+    success(npm('--prefix', 'owned/client', 'ci', '--no-audit', '--no-fund'));
+    success(npm('run', 'typecheck'));
+    success(npm('run', 'build'));
+    const manifestPath = resolve(unit, 'package.json');
+    const manifest = await readFile(manifestPath, 'utf8');
+    const altered = JSON.parse(manifest);
+    altered.dependencies.coreAlias = 'npm:@openlup/core@1.0.0';
+    await writeFile(manifestPath, JSON.stringify(altered));
+    const duplicated = npm('run', 'build');
+    assert.equal(duplicated.status, 1, duplicated.stdout);
+    assert.match(duplicated.stderr, diagnostic('starter_client_platform_dependency'));
+    await writeFile(manifestPath, manifest);
+    const outside = resolve(target, 'owned/outside.tsx');
+    await writeFile(outside, 'export const page = <main />;');
+    const baseline = npm('run', 'typecheck');
+    assert.notEqual(baseline.status, 0);
+    assert.match(baseline.stdout, /outside\.tsx.*Cannot use JSX/u);
+    await rm(outside);
+    const to = starterUpgradeSnapshot(target, '1.0.1');
+    assert.deepEqual(to.files, from.files);
+    const plan = await planAppUpgrade({ root: await realpath(target), from, to, schemaVersion: 0 });
+    assert.deepEqual(plan.conflicts, []);
+    assert.ok(plan.files.every(file => file.action === 'unchanged'));
+    assert.match(await readFile(resolve(unit, 'dist/index.html'), 'utf8'), /\/_owned-client\/assets\//u);
+
+    const policy = resolve(target, 'owned/host-policy.json');
+    await writeFile(policy, '{"script-src":["https://assets.example.test"]}');
+    assert.match(start('--port', '0').stderr, diagnostic('starter_host_policy_invalid'));
+    await writeFile(policy, '{"font-src":["https://fonts.example.test"],"img-src":["https://images.example.test"]}');
+    client.paths = ['/assets'];
+    await declare();
+    assert.match(start('--port', '0').stderr, diagnostic('starter_client_path_collision'));
+    client.paths = ['/configure'];
+    await declare();
+
+    const index = resolve(unit, 'dist/index.html');
+    const html = await readFile(index, 'utf8');
+    await writeFile(index, '<html><body><script>window.marker = true</script></body></html>');
+    assert.match(start('--port', '0').stderr, diagnostic('starter_client_inline_script'));
+    await writeFile(index, html);
+    await writeFile(resolve(unit, 'dist/icon.avif'), 'image witness');
+    await writeFile(resolve(unit, 'dist/text.woff2'), 'font witness');
+
+    host = spawn(process.execPath, ['host/server.ts', '--port', '0', '--dev-origin', 'http://localhost:4321'],
+      { cwd: target, stdio: ['ignore', 'pipe', 'pipe'] });
+    const [ready] = await Promise.race([
+      once(host.stdout!, 'data'), once(host, 'exit').then(() => assert.fail('Host exited before serving the client unit')),
+    ]);
+    const origin = /http:\/\/127\.0\.0\.1:\d+/u.exec(String(ready))?.[0];
+    assert.ok(origin);
+    const managed = await fetch(origin + '/checkout');
+    const owned = await fetch(origin + '/configure/step');
+    assert.match(managed.headers.get('x-openlup-client-build') ?? '', /^managed:sha256:/u);
+    const ownedHeader = owned.headers.get('x-openlup-client-build') ?? '';
+    assert.match(ownedHeader, /^owned:sha256:/u);
+    assert.equal(await owned.text(), html);
+    for (const [file, type] of [['icon.avif', 'image/avif'], ['text.woff2', 'font/woff2']]) {
+      const asset = await fetch(origin + '/_owned-client/' + file);
+      assert.equal(asset.headers.get('content-type'), type);
+      assert.equal(asset.headers.get('x-openlup-client-build'), ownedHeader);
+    }
+    assert.match(owned.headers.get('content-security-policy') ?? '', /font-src 'self' https:\/\/fonts.example.test/u);
+    assert.match(owned.headers.get('content-security-policy') ?? '', /img-src 'self' https:\/\/images.example.test/u);
+  } finally {
+    if (host && host.exitCode === null && host.signalCode === null) {
+      const exited = once(host, 'exit');
+      host.kill();
+      await exited;
+    }
+    await rm(target, { recursive: true, force: true });
+  }
+});
 
 test('a Polish-only owned market passes the extracted starter tests', () => withExtractedMarket(target => {
   const tests = execFileSync(process.execPath, ['--experimental-strip-types', '--test'], {

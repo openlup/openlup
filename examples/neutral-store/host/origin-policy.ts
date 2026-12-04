@@ -4,6 +4,7 @@ import { starterDiagnosticCode } from '../shared/refusals.ts';
 export interface OriginPolicy {
   originFor(authority: string): string | null;
   secureCookies: boolean;
+  devOrigin?: string;
 }
 
 const frameHostname = /^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*|\[[0-9a-f:]+\])$/u;
@@ -50,11 +51,16 @@ export function previewOriginOptions(config: StoreConfig, options: ReturnType<ty
 
 /** Use canonical origins. Forwarded headers are deliberately not inputs. */
 export function createOriginPolicy(config: Pick<StoreConfig, 'publicOrigin'>, port: number,
-  origins = config.publicOrigin ? [new URL(config.publicOrigin)] : []): OriginPolicy {
+  origins = config.publicOrigin ? [new URL(config.publicOrigin)] : [], devOrigin?: string): OriginPolicy {
   const authorities = new Map(origins.length ? origins.map(origin => [origin.host, origin.origin] as const)
     : [`127.0.0.1:${port}`, `localhost:${port}`].map(authority => [authority, `http://${authority}`] as const));
+  if (devOrigin) {
+    const dev = new URL(devOrigin);
+    if (!authorities.has(dev.host)) authorities.set(dev.host, dev.origin);
+  }
   return {
     originFor: authority => authorities.get(authority) ?? null,
+    ...(devOrigin ? { devOrigin } : {}),
     secureCookies: origins.length > 0 && origins.every(origin => origin.protocol === 'https:'),
   };
 }
@@ -88,7 +94,9 @@ export function admitRequest(policy: OriginPolicy, method: string, rawHeaders: r
   if (method !== 'GET' && method !== 'HEAD') {
     if (suppliedOrigin !== origin || singleHeader(rawHeaders, 'x-starter-request') !== '1'
       || singleHeader(rawHeaders, 'content-type')?.split(';')[0]?.trim() !== 'application/json') {
-      return sameOriginRequired;
+      return policy.devOrigin ? { ...sameOriginRequired,
+        fix: `Send JSON with the shared transport and preserve the original Host and Origin when proxying from ${policy.devOrigin}.`,
+      } : sameOriginRequired;
     }
   }
   return { ok: true, origin };

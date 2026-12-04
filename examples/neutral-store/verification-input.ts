@@ -3,7 +3,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ReadinessInput, StorefrontReadinessObservation } from '@openlup/core/readiness';
 import { digestStorefrontFiles, parseStorefrontVerdict, type StorefrontVerdict } from '@openlup/platform/lifecycle';
-import { observeStorefrontBuild, proofPath, verdictDirectory } from './browser/storefront-proof-kit.ts';
+import { readClientUnit } from './client-unit.mjs';
+import { observeStorefrontBuild, proofPath, readStorefrontProof, summaryClientDigest, verdictDirectory } from './browser/storefront-proof-kit.ts';
 import { pendingBindings, type ApplicationBindings } from './host/bindings.ts';
 import { configurations, defaultConfigurationId } from './owned/store.config.ts';
 import { starterSellingConditions } from './shared/selling-conditions.ts';
@@ -49,18 +50,21 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
     throw error;
   });
   const proofFile = proofBytes === null ? null : await digestStorefrontFiles([{ path: proofPath, bytes: proofBytes }]);
-  const [{ build }, verdicts] = await Promise.all([observeStorefrontBuild(root, proofFile), readVerdicts(root)]);
+  const client = readClientUnit(root);
+  const proof = client ? await readStorefrontProof(root) : undefined;
+  const [identity, verdicts] = await Promise.all([observeStorefrontBuild(root, proofFile, undefined, undefined, client), readVerdicts(root)]);
+  const { build } = identity;
   const loadedPackages: ReadinessInput['loadedPackages'] = build.packages.map(({ name, version }) => ({
     name, version, kind: name === '@openlup/core' ? 'kernel' : 'rail', modules: [],
   }));
-  const candidate = { artifact: build.clients[0]?.digest ?? 'client-unbuilt', configuration: defaultConfigurationId,
+  const candidate = { artifact: build.clients.length ? summaryClientDigest(identity) : 'client-unbuilt', configuration: proof?.configuration ?? defaultConfigurationId,
     environment: 'local', database: 'unobserved', schema: 'unobserved' };
   return {
     candidate, inventoryComplete: false, loadedPackages, contributions: [], vocabulary: [], exemptions: [],
     bindings: { ports: {}, triggers: {}, routes: {}, env: {} },
     schemaProbe: { async observe() { return { database: candidate.database, version: null, objects: [] }; } },
     storefront: {
-      configurations: Object.keys(configurations), declaredOperations, bindingFile,
+      configurations: proof?.proofFile.configurations ?? Object.keys(configurations), declaredOperations, bindingFile,
       boundOperations: Object.keys(declaredOperations).filter(operation => typeof bindings.actions[operation as keyof typeof declaredOperations] === 'function'),
       conditions: starterSellingConditions(), build, verdicts,
       recheck: 'npm run proof:postgres -- --scenario {scenario}',

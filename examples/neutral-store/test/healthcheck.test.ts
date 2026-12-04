@@ -25,7 +25,7 @@ test('the direct host explains how to correct a refused port flag', () => {
   });
   assert.ifError(direct.error);
   assert.equal(direct.status, 1);
-  assert.match(direct.stderr, /starter_port_invalid\nFix: Pass a valid `--port <1024–65535>`/u);
+  assert.match(direct.stderr, /starter_port_invalid\nObserved: .+\nCause: .+\nFix: Pass --port <1024–65535>.+\nRecheck: .+/u);
   assert.doesNotMatch(direct.stderr, /OPENLUP_STARTER_PORT|lifecycle up/u);
 });
 
@@ -34,7 +34,7 @@ test('real lifecycle probe sends the configured Host; wrong Host and connection 
   const directory = await mkdtemp(resolve(root, '.context/healthcheck-'));
   let close: (() => Promise<void>) | undefined;
   try {
-    for (const path of ['host', 'shared', 'owned']) await cp(resolve(root, path), resolve(directory, path), { recursive: true });
+    for (const path of ['host', 'shared', 'owned', 'client-unit.mjs']) await cp(resolve(root, path), resolve(directory, path), { recursive: true });
     await writeFile(resolve(directory, 'package.json'), '{"type":"module"}');
     const config = { ...structuredClone(Object.values(configurations)[0]!), publicOrigin: 'https://store.example.test' };
     await writeFile(resolve(directory, 'owned/store.config.ts'),

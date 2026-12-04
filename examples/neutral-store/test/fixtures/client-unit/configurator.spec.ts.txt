@@ -1,0 +1,127 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { createServer, type AddressInfo } from 'node:net';
+import { join, resolve } from 'node:path';
+import pg from 'pg';
+import { expect, test } from '@playwright/test';
+import { copy } from '../copy.ts';
+import { configurations } from '../store.config.ts';
+import { routes } from '../../shared/routes.ts';
+import { checkoutRecordKey } from '../../shared/storefront-bindings.ts';
+
+test('the configurator loads store data and links to the managed cart', async ({ page }, info) => {
+  const owned = await page.goto('/configure');
+  expect(owned?.headers()['x-openlup-client-build']).toMatch(/^owned:sha256:/u);
+  await expect(page.getByRole('heading', { name: 'Configure your delivery' })).toBeVisible();
+  await page.getByRole('button', { name: 'Load configuration' }).click();
+  await expect(page.getByText(String(info.project.metadata.configuration), { exact: true })).toBeVisible();
+  const cart = await page.goto(await page.getByRole('link', { name: 'Open cart' }).getAttribute('href') ?? '/cart');
+  expect(cart?.headers()['x-openlup-client-build']).toMatch(/^managed:sha256:/u);
+});
+
+for (const differentStorage of [false, true]) {
+  test(differentStorage ? 'a different browser storage name creates a second payable order'
+    : 'a lost checkout response survives restarting the host with an owned checkout build', async ({ page }, info) => {
+    test.skip(info.project.metadata.dataMode !== 'database', 'The witness uses the disposable PostgreSQL recipe.');
+    const configuration = String(info.project.metadata.configuration);
+    const entries = JSON.parse(await readFile('.context/care-browser/fixtures.json', 'utf8')) as Array<{
+      id: string; state: string; ownerUrl?: string; runtimeUrl?: string; ownerUrlFile?: string;
+    }>;
+    const material = entries.find(entry => entry.id === configuration)!;
+    const owner = new pg.Pool({ connectionString: material.ownerUrl ?? (await readFile(material.ownerUrlFile!, 'utf8')).trim() });
+    const app = await mkdtemp(resolve('.context', 'client-restart-'));
+    const listener = createServer().listen(0, '127.0.0.1');
+    await once(listener, 'listening');
+    const { port } = listener.address() as AddressInfo;
+    await new Promise<void>(done => listener.close(() => done()));
+    const origin = `http://127.0.0.1:${port}`;
+    const config = configurations[configuration]!;
+    const locale = config.market.defaultLocale;
+    const words = copy[locale];
+    const email = `client-restart-${randomUUID()}@example.test`;
+    const checkoutPath = routes.checkout[locale];
+    let child: ChildProcess | undefined;
+    const stop = async () => {
+      if (child && child.exitCode === null && child.signalCode === null) {
+        const done = once(child, 'exit');
+        child.kill();
+        await done;
+      }
+    };
+    const start = async () => {
+      child = spawn(process.execPath, [join(app, 'host/server.ts'),
+        '--configuration', configuration, '--port', String(port),
+        ...(material.runtimeUrl ? ['--database-url', material.runtimeUrl]
+          : ['--database-url-file', join(material.state, 'runtime-url')]),
+        '--quote-acceptance-key-file', join(material.state, 'quote-key.json'),
+        '--catalogue-publication-password-file', join(material.state, 'publication-password'),
+      ], { cwd: material.state, stdio: ['ignore', 'pipe', 'ignore'] });
+      await Promise.race([
+        once(child.stdout!, 'data'), once(child, 'exit').then(() => { throw new Error('Checkout witness host failed to start.'); }),
+      ]);
+    };
+    const orderCount = async () => (await owner.query(`SELECT count(*)::int AS count
+      FROM public.commerce_orders o JOIN public.clients c ON c.id=o.client_id
+      WHERE lower(c.email)=lower($1) AND o.status='pending_payment'`, [email])).rows[0].count;
+    try {
+      for (const path of ['host', 'shared', 'client-unit.mjs', 'package.json'])
+        await cp(path, join(app, path), { recursive: true });
+      await cp('owned', join(app, 'owned'), { recursive: true,
+        filter: source => resolve(source) !== resolve('owned/client') });
+      await mkdir(join(app, 'owned/client'));
+      await cp('owned/client/dist', join(app, 'owned/client/dist'), { recursive: true });
+      await symlink(resolve('dist'), join(app, 'dist'), 'dir');
+      await symlink(resolve('node_modules'), join(app, 'node_modules'), 'dir');
+      const proofPath = join(app, 'owned/storefront-proof.json');
+      const proof = JSON.parse(await readFile(proofPath, 'utf8'));
+      await writeFile(proofPath, JSON.stringify({ ...proof, host: undefined }));
+      await start();
+      const before = await page.goto(origin + routes.builder[locale]);
+      expect(before?.headers()['x-openlup-client-build']).toMatch(/^managed:sha256:/u);
+      await page.getByLabel(words.purchaseMode, { exact: true }).selectOption('one_time');
+      await page.getByRole('spinbutton').first().fill(String(config.offer.minUnits));
+      await page.getByRole('button', { name: words.addBox, exact: true }).click();
+      await page.getByRole('button', { name: words.checkout, exact: true }).click();
+      const quote = page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate')
+        && response.request().postDataJSON().email === email);
+      await page.getByLabel(words.email, { exact: true }).fill(email);
+      await page.getByLabel(words.email, { exact: true }).blur();
+      await (await quote).finished();
+      await page.getByLabel(words.termsAccept).check();
+      const pending = page.waitForEvent('requestfailed', request => request.url().endsWith('/api/actions/checkout.create'));
+      await page.route('**/api/actions/checkout.create', async route => {
+        const body = route.request().postDataJSON();
+        const key = checkoutRecordKey(configuration);
+        await page.evaluate(([recordKey, payload]) => {
+          const record = JSON.parse(sessionStorage.getItem(recordKey) ?? 'null');
+          sessionStorage.setItem('witness:reviewed-purchase', JSON.stringify({ reviewed: record.fingerprint, body: payload }));
+        }, [key, body] as const);
+        await route.fetch();
+        await route.abort();
+      });
+      await page.getByRole('button', { name: words.placeOrder, exact: true }).click();
+      const originalKey = (await pending).headers()['idempotency-key'];
+      expect(await orderCount()).toBe(1);
+
+      await stop();
+      await writeFile(proofPath, JSON.stringify({ ...proof, host: { client: { ...proof.host.client, paths: [checkoutPath] } } }));
+      await start();
+      await page.unrouteAll({ behavior: 'wait' });
+      const reload = await page.goto(origin + checkoutPath + (differentStorage ? '?different-storage' : ''));
+      expect(reload?.headers()['x-openlup-client-build']).toMatch(/^owned:sha256:/u);
+      const submitted = page.waitForRequest(request => request.url().endsWith('/api/actions/checkout.create'));
+      await page.getByRole('button', { name: 'Submit reviewed purchase' }).click();
+      const key = (await submitted).headers()['idempotency-key'];
+      if (differentStorage) expect(key).not.toBe(originalKey);
+      else expect(key).toBe(originalKey);
+      await expect(page.getByText('awaiting_payment', { exact: true })).toBeVisible();
+      expect(await orderCount()).toBe(differentStorage ? 2 : 1);
+    } finally {
+      await stop();
+      await owner.end();
+      await rm(app, { recursive: true, force: true });
+    }
+  });
+}

@@ -33,10 +33,12 @@ export function ownedClientImportViolations(file: string, text: string): { start
         reason = 'This package entry is outside the browser-safe list (Platform contracts and '
           + `${platformEntries.replaceAll('|', ', ')}, UI entries, and Core bundle).`;
       }
-    } else if (/^\.{1,2}\//u.test(specifier.text)) {
-      const target = posix.join(posix.dirname(file), specifier.text);
+    } else if (/^(?:\.{1,2}\/|@starter\/)/u.test(specifier.text)) {
+      const target = specifier.text.startsWith('@starter/')
+        ? specifier.text.slice('@starter/'.length) : posix.join(posix.dirname(file), specifier.text);
       const module = target.replace(/\.[cm]?[jt]sx?$/u, '');
-      if (target.startsWith('owned/client/') || shared.includes(module) || owned.includes(module)) return;
+      if ((!specifier.text.startsWith('@starter/') && target.startsWith('owned/client/'))
+        || shared.includes(module) || owned.includes(module)) return;
       if (module === 'shared/offer') {
         const forbidden = names?.find(name => !typeOnly && !name.isTypeOnly && !offerNames.includes((name.propertyName ?? name.name).text));
         if (names?.length && !forbidden) return;
