@@ -1023,6 +1023,34 @@ describe("preflight report", () => {
     expect(unbuilt.lines).toContainEqual("SKIP core smoke typecheck: package build (npm run prelint) failed");
   });
 
+  it("splits defaultPreflight Wave 2 so only typecheck and core smoke typecheck run in parallel after package build", async () => {
+    mockChildProcesses((command, args) => {
+      if (command === "git") {
+        if (args?.includes("--show-toplevel")) return { status: 0, stdout: process.cwd() };
+        if (args?.includes("merge-base")) return { status: 0, stdout: "a".repeat(40) };
+        if (args?.includes("--name-status")) return { status: 0, stdout: "M\0README.md\0" };
+        return { status: 0, stdout: "" };
+      }
+      if (command === "gitleaks") return { status: null, error: Object.assign(new Error("missing"), { code: "ENOENT" }) };
+      return { status: 0, stdout: "" };
+    });
+    const stderrLines: string[] = [];
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      stderrLines.push(String(chunk).trimEnd());
+      return true;
+    });
+    expect(await main(now)).toBe(0);
+    const wave2 = stderrLines.filter((line) => line.startsWith("preflight: running "));
+    expect(wave2.slice(1)).toEqual([
+      "preflight: running package build",
+      "preflight: running typecheck, core smoke typecheck in parallel",
+      "preflight: running release-gates headroom",
+      "preflight: running inventory",
+      "preflight: running hosted tests",
+    ]);
+  });
+
   it("distinguishes undiscovered tests from confirmed separate suites and discovered files", () => {
     const report = testDiscoveryVerdict({ files: ["scripts/collected.test.ts"],
       separate: [{ path: "packages/core/test/separate.test.ts", command: "owning discovery command" }],

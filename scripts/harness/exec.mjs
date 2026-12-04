@@ -198,3 +198,29 @@ export function execCommand(command, args = [], options = {}) {
     };
   }
 }
+
+/**
+ * Reads the next CLI argument after `flag` at `index`, throwing when missing
+ * (or when `disallowTerminator` is set and the next token is `--`).
+ */
+export function requireFlagValue(argv, index, flag, { disallowTerminator = false } = {}) {
+  if (index + 1 >= argv.length) {
+    throw new Error(`Missing value for flag ${flag}`);
+  }
+  const value = argv[index + 1];
+  if (disallowTerminator && value === '--') {
+    throw new Error(`Missing value for flag ${flag}`);
+  }
+  return value;
+}
+
+/**
+ * Combines stderr, stdout, and error.message from an exec result into a
+ * trimmed diagnostic string.
+ */
+export function combinedOutput(res) {
+  return [res?.stderr ?? '', res?.stdout ?? '', res?.error?.message ?? '']
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+}
