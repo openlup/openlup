@@ -37,6 +37,7 @@ Pin exact versions and upgrade all `@openlup/*` packages together.
 - [Compose marketing handlers](how-to/build/marketing.md)
 - [Compose order management stores](how-to/build/oms-stores.md)
 - [Deliver events with the outbox](how-to/build/outbox.md)
+- [Own the client](how-to/build/own-the-client.md)
 - [Add OpenLup to an existing application](how-to/build/own-stack.md)
 - [Read prices for a quote](how-to/build/quote-prices.md)
 - [Resume a checkout after a reload or lost response in the browser](how-to/build/resume-checkout-in-the-browser.md)

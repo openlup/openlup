@@ -1,5 +1,5 @@
 import { buildGuidance, infrastructure, rulesRecheck, up } from './installation/refusals.ts';
-import { hostPortFix } from './shared/refusals.ts';
+import { hostPortFix, ownedClientImportGuidance, ownedClientImportRefusalCode } from './shared/refusals.ts';
 import { seedPhysicalGuidance } from './shared/seed-physical.ts';
 
 const retryBrowser = 'Run `./lifecycle browser` again.';
@@ -314,6 +314,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_runtime_database_lock_held: { cause: 'The data volume contains postmaster.pid and PostgreSQL may still own it.', fix: 'Run `docker ps --filter volume=<volume>`. Stop every container using the volume and follow the starter guide to archive a stale lock before retrying.', recheck: up },
   starter_runtime_database_auth_failed: { cause: 'The runtime login or database identity was refused.', fix: 'Rerun the installer through lifecycle up using the retained file and database volume.', recheck: up },
   starter_runtime_connection_required: { fix: 'Supply the starter runtime database connection.', recheck: up },
+  [ownedClientImportRefusalCode]: ownedClientImportGuidance,
   starter_owned_client_ownership_conflict: {
     cause: 'The extraction inventory overlaps the store-owned client directory.',
     fix: 'Remove the overlapping path from the files copied by extraction.',

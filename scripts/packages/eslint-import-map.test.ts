@@ -850,15 +850,24 @@ describe("eslint starter browser-bundled source boundary", { timeout: 60_000 }, 
       return result?.messages.filter(({ ruleId }) => ruleId === "starter-ownership/client-imports").map(({ message }) => message);
     };
     expect(await messages('export { parseCart } from "../../../shared/offer.ts";')).toEqual([]);
+    expect(await messages('import { shippingTermsSchema } from "@openlup/platform/pricing/browser";')).toEqual([]);
     for (const [source, subject] of [
       ['import "../../../client/forms.ts";', 'client/forms.ts'],
       ['export * from "../../../host/bindings.ts";', 'host/bindings.ts'],
       ['export { evaluateOffer } from "../../../shared/offer.ts";', 'evaluateOffer'],
       ['import "@openlup/platform/storefront/testing";', 'storefront/testing'],
+      ['import { deriveSubscriptionUnitPrice } from "@openlup/platform/pricing/browser";', 'deriveSubscriptionUnitPrice'],
+      ['import { resolveThresholdShipping as shippingTermsSchema } from "@openlup/platform/pricing/browser";', 'resolveThresholdShipping'],
+      ['export { summarizeThresholdShipping } from "@openlup/platform/pricing/browser";', 'summarizeThresholdShipping'],
     ] as const) {
       const findings = await messages(source);
       expect(findings).toEqual([expect.stringContaining(subject)]);
+      expect(findings?.[0]).toMatch(/^starter_owned_client_import_forbidden\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+$/u);
       expect(findings?.[0]).toContain("Allowed: shared/routes");
+    }
+    for (const directory of ["node_modules/x", "src/dist", "build", "out", "coverage", ".vite", "src/.cache"]) {
+      const generated = await linterFor(config).calculateConfigForFile(`examples/neutral-store/owned/client/${directory}/index.ts`);
+      expect(generated?.rules?.["starter-ownership/client-imports"]).toBeUndefined();
     }
   });
 

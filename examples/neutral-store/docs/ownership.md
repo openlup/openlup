@@ -17,7 +17,8 @@ environment boundary and direct whole-page and route changes to the owned client
 `ownedClient` reserves `owned/client/` for the store. Extraction leaves it for
 the store to create. Starter snapshots exclude it, and upgrade planning refuses
 a managed path that overlaps it. An owned client keeps working across upgrades
-while it uses the listed modules and operations in the [installed client guide](../node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md#own-the-client).
+while it uses the modules and operations listed in
+`node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`.
 Changes to a listed type or the shared transport appear in the upgrade notes.
 
 The extractor materializes both templates; its `sourceOnly` exclusions keep
