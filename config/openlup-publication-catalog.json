@@ -5750,6 +5750,22 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/commerce/server/native-checkout/_acquisitionPersistence.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/commerce/server/native-checkout/_checkoutPersistence.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/commerce/server/native-checkout/_hostPort.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/commerce/server/native-checkout/_schemas.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/commerce/server/native-checkout/index.ts",
       "class": "public-output"
     },
@@ -7587,6 +7603,18 @@
     },
     {
       "path": "packages/platform/src/lifecycle/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/openlup-cli/coreContext.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/openlup-cli/settings.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/openlup-cli/upgrade.mjs",
       "class": "public-output"
     },
     {
