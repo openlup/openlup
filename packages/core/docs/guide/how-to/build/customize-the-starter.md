@@ -90,8 +90,8 @@ This builds the image, starts PostgreSQL, applies the packaged migration history
 and fictional seed, then serves the application at `http://127.0.0.1:4319`.
 Pass `--configuration <id>` to select another owned configuration.
 To use another free local port, export `OPENLUP_STARTER_PORT=4320` in the shell
-that runs `./lifecycle up` and the starter's `catalogue:apply` npm script. Use a
-decimal port from 1024 to 65535. With the default origin, exclude [ports blocked by Fetch](https://fetch.spec.whatwg.org/#port-blocking).
+that runs `./lifecycle up` and `npm run catalogue:apply`. Use a decimal port
+from 1024 to 65535. With the default origin, exclude [ports blocked by Fetch](https://fetch.spec.whatwg.org/#port-blocking).
 An unset or empty value uses 4319. A Compose-only `.env`
 value does not configure either lifecycle command. Use a separate application
 directory, `COMPOSE_PROJECT_NAME`, and port for each concurrent demo.
@@ -123,10 +123,10 @@ Compose file for local operation only.
 Use fictional contacts and `.test` addresses. A healthy configuration response
 does not establish a completed purchase; read the [starter limits](../../reference/limits.md).
 
-For a database-free presentation preview, run the starter's `build` npm script
-and then start the host:
+For a database-free presentation preview, run:
 
 ```sh
+npm run build
 node --experimental-strip-types host/server.ts
 ```
 
@@ -698,8 +698,8 @@ v1 address book. Versioned saved addresses are not available in this release.
    optional `subdivisionCode`, `postalCode` and `countryCode` under `shippingAddress`.
    `line1`, `city` and `postalCode` are always required.
 2. Select one immutable `AddressPolicyV1` by market and destination country in
-   server composition. Pass `show shipping.addressPolicy` after npm's `--` separator
-   when running the starter's `settings` script to find the binding instructions.
+   server composition. Run `npm run settings -- show shipping.addressPolicy` to
+   find the binding instructions.
    Set the revision on the policy data. Postal alternatives are full-length
    sequences of `"digit"`, `"letter"` or literal tokens such as `{ literal: "-" }`,
    where a literal is any single printable ASCII character, subject to normalization.
@@ -1043,8 +1043,7 @@ From the extracted application root, run the rule test:
 node --test owned/catalogue-rules.test.cjs
 ```
 
-After each change, run the starter's `typecheck` npm script from the extracted
-application root.
+After each change, run `npm run typecheck` from the extracted application root.
 The bundled test accepts a draft with a title such as `Fictional item` and
 expects `title_required` for a blank title. In the publication-shaped example,
 the hook reports `presentation.title` within the shared content.
@@ -1110,8 +1109,7 @@ To include an image, put it in the starter's `public/media` folder and set
 `product.presentation.mediaRef` to its local path, for example
 `/media/field-notebook.png`. Run `./lifecycle up` after adding the file so the
 running demo has the same image when you apply.
-Run the starter's `catalogue:check:source` npm script with npm's `--silent` option
-to check the pack fixtures offline.
+Run `npm run --silent catalogue:check:source` to check the pack fixtures offline.
 
 Both apply variants require an interactive terminal, a running marked demo and
 verified administrator sign-in. Start the demo with `./lifecycle up`. On a fresh
@@ -1132,9 +1130,8 @@ Bootstrap creates the invitation. Normal mailbox sign-in activates it and
 creates the session. On an initialized demo, use an existing administrator or
 the [invitation recovery procedure](../../concepts/identity.md#first-administrator-bootstrap).
 
-Run the starter's `catalogue:apply` npm script and pass flags after npm's `--`
-separator. Use the same `--configuration` as the running host when using a
-nondefault configuration. Apply checks the demo marker
+Run the selected apply command below with the same `--configuration` as the
+running host when using a nondefault configuration. Apply checks the demo marker
 before requesting a challenge. Enter the email for the active administrator
 account or its current invitation. After requesting a token, re-read the
 mailbox from a separate private terminal in the same Compose project.
@@ -1148,10 +1145,10 @@ ten minutes. If none arrives, confirm the address and retry with the same apply
 flags once both rolling limits allow it. The limits are one issued challenge per
 minute and five per hour per address.
 
-- `--prepare-only` signs in, then on a fresh proposal
+- `npm run catalogue:apply -- --prepare-only` signs in, then on a fresh proposal
   saves and prepares the Release draft. It writes the draft and stops before
   approval, publication and price writes.
-- `--json` runs the full workflow. Check the saved
+- `npm run catalogue:apply -- --json` runs the full workflow. Check the saved
   revision, expected head, currency and proposed gross one-time amounts for
   each SKU. Type `approve` when you intend to publish Release and again when you
   intend to publish Activation. Check the reported initial price receipts
@@ -1163,8 +1160,8 @@ live prices and reports the effective subscription figures.
 Use `--copy` to review and publish the first presentation-only successor.
 Declared amounts must match the live amounts. To keep the live prices, restore
 those declarations and retry. To change them, follow the
-[authorized price-change procedure](#change-a-products-price). Use npm's
-`--silent` option and pass `--json` to the script for a single machine-readable
+[authorized price-change procedure](#change-a-products-price). Use
+`npm run --silent catalogue:apply -- --json` for a single machine-readable
 report on stdout.
 
 After a readiness refusal, follow its Fix and Recheck. Exact `catalogue:apply`
@@ -1191,9 +1188,9 @@ after Release and Activation, including for SKUs sold by subscription.
 
 1. In `owned/catalogue.ts`, edit the SKU's amount in `catalogueProduct.basePrices`.
    Use whole minor units.
-2. From the extracted application directory, run the starter's
-   `catalogue:apply` npm script with `--reprice` and sign in to the marked demo.
-   Use the same `--configuration` as the running host.
+2. From the extracted application directory, run
+   `npm run catalogue:apply -- --reprice` in a terminal and sign in to the
+   marked demo. Use the same `--configuration` as the running host.
 3. Review the live bases, replacement amounts and labelled subscription
    estimates. Type `approve` to authorize the base amounts.
 4. Check each receipt for its effective subscription figure and policy revision.
@@ -1205,9 +1202,10 @@ finding prevents writes from that review. Once approved, the batch stops at
 the first refusal and retains its confirmed receipts.
 If an apply or its readback fails, follow the cause-specific guidance and the
 commands in the report to verify committed prices read-only, then review any
-remaining change. For example, if you used `--configuration coffee`, pass it
-to the `catalogue:apply` script to verify, then add `--reprice` to start a fresh
-review. Keep any other flags from the original invocation. For
+remaining change. For example, if
+you used `--configuration coffee`, run `npm run catalogue:apply -- --configuration coffee`
+to verify, then `npm run catalogue:apply -- --configuration coffee --reprice` to
+start a fresh review. Keep any other flags from the original invocation. For
 machine-readable output, keep `--silent` on npm and `--json` after `--`. A receipt
 marked “committed; figure not verified” needs this readback.
 
@@ -1278,8 +1276,7 @@ When changing lists, set `expected.entryId` and `expected.unitPriceMinor` from
 the SKU's current one-time base price on the destination list, using `null` for
 both when there is no current entry, and resolve any pending base price there
 before publishing.
-After each change, run the starter's `typecheck` npm script from the extracted
-application root.
+After each change, run `npm run typecheck` from the extracted application root.
 Send `{action: "revise", draftId, expectedRevision, payload}` to
 `operator.catalogDrafts` with the corrected draft as `payload`. Prepare and
 approve the new revision, publish with a fresh publication key, then read the
