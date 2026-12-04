@@ -19,7 +19,7 @@ export function previewOriginOptions(config: StoreConfig, options: ReturnType<ty
         'The option uses the configured public origin rules.', 'Supply a canonical origin and use HTTPS for non-loopback hosts.'));
     }
     return new URL(candidate.publicOrigin);
-  }) ?? (config.publicOrigin ? [new URL(config.publicOrigin)] : []);
+  }) ?? (config.publicOrigin && options.port !== 0 ? [new URL(config.publicOrigin)] : []);
   if (new Set(origins.map(origin => origin.host)).size !== origins.length) {
     throw fixtureStartupError(fixtureRefusal('starter_public_origin_authority_duplicate', 'Two --public-origin values share an HTTP Host value.',
       'The host selects one origin from the request Host.', 'Supply only one origin per canonical hostname and port.'));

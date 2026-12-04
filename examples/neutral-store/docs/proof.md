@@ -35,6 +35,28 @@ purchase result to `host_binding_required` to pass a database-less run.
 
 ## Fixture preview
 
+On macOS or Linux, install the packages selected by the application's README
+and run `npx --no -- playwright install chromium --only-shell` once. The proof
+command uses Chromium and runs without Docker or a database.
+
+```sh
+npm run proof:fixture
+./lifecycle preview --states --json
+```
+
+The proof type-checks the store and builds both the client and the fixture
+payment module. It runs the storefront runner and any specs under
+`owned/browser/` with four workers. It uses the configuration and widths from
+`owned/storefront-proof.json` and also runs at 320 pixels. At each width,
+`client_action_pending_reload_return` reports `not_run (declared)` with
+`tier_unreachable`. The page polls after submit, so the runner's quiet window
+never closes. The [fixture browser spec](../browser/fixture-mode.spec.ts) proves
+the card element separately.
+
+The state command reads the same catalogue as the host and prints each relative
+address, surface, expected anchor, route to reach it, and obligations. It needs
+installed packages and no running host.
+
 Build the application and its fixture payment module, then start the preview.
 
 ```sh
@@ -45,8 +67,9 @@ npm start -- --data-mode fixture
 
 Open `http://127.0.0.1:4319/` to start at `browse.default`, or pass
 `--fixture-default-state <state-id>` to choose another state. Use the config and
-routes in `owned/storefront-proof.json`. Fixture checkout quotes the owned
-catalogue and pricing configuration in both purchase modes. The response includes
+routes in `owned/storefront-proof.json`. Pass `--port 0` on loopback to let the
+OS assign a free port, then use the address printed by the host. Fixture checkout
+quotes the owned catalogue and pricing configuration in both purchase modes. The response includes
 a Quote V2 estimate with fixture destination and included-tax evidence. The
 price-change script adds one minor unit to shipping after the first submit so
 the buyer can review a different total. Use the PostgreSQL proof to verify
@@ -85,7 +108,8 @@ offer estimate leaves the authoritative `offer.validate` binding unbound.
 Fixture mode refuses `--database-url`, `--database-url-file`,
 `--quote-acceptance-key-file` and `--catalogue-publication-password-file` with
 `starter_fixture_credentials_forbidden`. The host listens on loopback by
-default. To expose it, pass `--listen 0.0.0.0 --allow-fixture-non-loopback`. Without the second
+default. To expose it, pass
+`--listen 0.0.0.0 --allow-fixture-non-loopback`. Without the second
 flag, startup refuses with `starter_fixture_non_loopback_forbidden`. Use access
 controls appropriate to the preview if you expose it.
 
@@ -112,6 +136,13 @@ element on the existing attempt after the buyer retries. Element fixture
 addresses cover loading, ready, unavailable and load failure. The tax-added
 state and tax-exclusive configurations refuse with `starter_fixture_tax_adapter_required`.
 Each refusal reports the observed condition, cause, fix and recheck.
+
+Run the inner loop from an installed store with Chromium already present. The
+command in each fixture verdict finding selects its own scenario and width.
+
+```sh
+npm run proof:fixture -- --scenario duplicate_submit --width 1280
+```
 
 ## Database-backed purchase acceptance recipe
 

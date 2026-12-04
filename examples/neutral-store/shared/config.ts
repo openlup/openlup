@@ -422,7 +422,7 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
     else if (flag === '--fixture-frame-ancestor') fixtureFrameAncestor = value;
     else if (flag === '--public-origin') publicOrigins.push(value);
     else if (flag === '--configuration') configuration = value;
-    else if (flag === '--port') port = parseStarterPort(value);
+    else if (flag === '--port') port = value === '0' && allowHostOnlyOptions ? 0 : parseStarterPort(value);
     else {
       if (value !== '127.0.0.1' && value !== '0.0.0.0') throw starterDiagnostic('starter_listen_invalid');
       listen = value;
@@ -435,6 +435,8 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
   if (fixture && credentialFlags.length) fixtureArgumentError('starter_fixture_credentials_forbidden',
     `Fixture mode was requested with ${credentialFlags.join(', ')}.`, 'Fixture sessions use synthetic data without credentials.',
     `Remove ${credentialFlags.join(', ')} to start a fixture host, or remove --data-mode fixture and its options.`);
+  if (port === 0 && (databaseUrl !== undefined || databaseUrlFile !== undefined || mountedDatabaseTarget || listen !== '127.0.0.1'))
+    throw starterDiagnostic('starter_port_invalid');
   if (fixture && listen !== '127.0.0.1' && !allowNonLoopback) fixtureArgumentError('starter_fixture_non_loopback_forbidden',
     'Fixture mode was requested with --listen 0.0.0.0.', 'A non-loopback listener exposes synthetic checkout to other machines.',
     'Use --listen 127.0.0.1, or pass --allow-fixture-non-loopback to expose the preview explicitly.');

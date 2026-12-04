@@ -39,9 +39,9 @@ Then:
    and takes minutes, not seconds.
 4. Read the summary: [Run the proof](#run-the-proof).
 
-The fixture tier, `fixture_preview`, arrives with a later starter. Every
-other concept on this page, such as the adapter, the observer and the outcome
-driver, is needed only when your store departs from the defaults.
+Use [fixture preview](#preview-and-prove-without-a-database) to exercise scripted
+checkout states locally. Configure the adapter, observer and outcome driver
+when your store needs to replace the defaults.
 
 ## Keep one order after a lost response or a duplicate submit
 
@@ -683,12 +683,49 @@ counts as `other`, with an `UNEXPECTED` line that says why. It reads only the
 verdicts its own run wrote. The expected result of each scenario on the
 pristine starter is in the store's own proof notes, docs/proof.md.
 
+## Preview and prove without a database
+
+In an installed starter on macOS or Linux, install the Playwright Chromium
+headless shell, then run the fixture proof.
+
+```sh
+npx --no -- playwright install chromium --only-shell
+./lifecycle proof fixture
+./lifecycle preview --states --json
+```
+
+The starter's `proof:fixture` npm script runs the same command. It builds the
+store and its fixture payment module, then runs the storefront runner and specs
+under `owned/browser/` against a loopback fixture host. It checks the widths in
+`owned/storefront-proof.json` and 320 pixels. To recheck a single scenario at one width, use the command in
+its finding or run
+`./lifecycle proof fixture --scenario duplicate_submit --width 1280`.
+The summary names the tier, client build and verdict directory.
+
+The state list needs no running host. Each row gives the state address, surface,
+expected anchor, how it is reached, and the facts and actions it must show.
+Run the starter's `build` and `build:fixture` npm scripts to build the client
+and fixture payment module. Then pass `--data-mode fixture` to the starter's
+`start` npm script. Open a
+listed `/api/fixtures/state/<state-id>` address on that origin or set the opening
+state with `--fixture-default-state <state-id>`. Pass `--port 0` to take an
+available loopback port. To expose the fixture deliberately, pair
+`--listen 0.0.0.0` with `--allow-fixture-non-loopback` and choose a fixed port.
+`--public-origin` admits a preview origin. `--fixture-frame-ancestor` requires
+HTTPS preview origins.
+
+The card retry fixture opens a scripted payment form on the existing attempt.
+Fixture mode refuses database credentials, unknown state or scenario names,
+and destination tax quotes. A refusal gives the
+observed condition, cause, fix and recheck. See the starter's proof notes
+for the host flags and measurement commands.
+
 ## Tiers and what each does not prove
 
 | Tier | What it drives | What it does not prove |
 | --- | --- | --- |
 | `postgres_sandbox` | The store over a disposable PostgreSQL database and the sandbox payment simulator | A live payment provider; provider-issued actions such as an [embedded card element](../../reference/storefront-capabilities.md#embedded_card_element) or [saving a payment method](../../reference/storefront-capabilities.md#storefront_payment_method_setup); any browser other than Chromium |
-| `fixture_preview` | The store over scripted fixture data, including the embedded element journey | A database installation or a real provider integration |
+| `fixture_preview` | The store with scripted checkout sessions, their fixture ledger, and the embedded payment form | A database installation, durable purchase, migration replay or real provider behavior |
 
 A tier is the caller's claim: the runner records it and does not verify it.
 Whether a scenario runs depends on the outcomes the driver declares, never on

@@ -697,6 +697,7 @@
       "callSiteScope": [
         "server/domains/customers",
         "server/adapters/supabase/customerSubscriptionAction.ts",
+        "server/adapters/supabase/customerAccountRetention.ts",
         "server/adapters/supabase/subscriptionQuotePreviewLedger.ts"
       ]
     },

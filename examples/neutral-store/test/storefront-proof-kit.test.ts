@@ -13,7 +13,7 @@ import { storefrontAnchor } from '@openlup/platform/storefront';
 import { serializeStorefrontVerdict, storefrontScenarios, type StorefrontScenario } from '@openlup/platform/storefront/testing';
 import { digestStorefrontFiles, parseStorefrontVerdict, storefrontSellStatus, verifyApp, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import {
-  assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary,
+  assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, fixtureOutcomes, fixtureWidths, formatStorefrontProofSummary,
   judgeStorefrontVerdict, readStorefrontProof, readStorefrontRunManifest, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
   starterStorefrontCommands, storefrontBuildIdentity, storefrontProofReport, storefrontTestTimeoutMs, writeStorefrontVerdict, type StorefrontProof,
 } from '../browser/storefront-proof-kit.ts';
@@ -378,10 +378,10 @@ test('K4 T4: a not_run verdict with each of the 21 causes is red, except tier_un
 test('K5 T5: the summary line, finding lines, subject redaction, unexpected results and no verdicts', () => {
   const context = { configuration: firstConfiguration, clientDigest };
   const empty = formatStorefrontProofSummary([], context);
-  assert.deepEqual(empty.split('\n'), [
-    `storefront proof: tier postgres_sandbox; configuration ${firstConfiguration}; client root dist; client digest ${clientDigest}; verdicts .context/storefront-verdicts; 0 passed, 0 safety_only, 0 not_run (declared), 0 other`,
+  assert.deepEqual(empty.split('\n'), [`storefront proof: tier postgres_sandbox; configuration ${firstConfiguration}; client root dist; client digest ${clientDigest}; verdicts .context/storefront-verdicts; 0 passed, 0 safety_only, 0 not_run (declared), 0 other`,
     storefrontSellStatus({ conditions: starterSellingConditions() }).summary,
-  ]);
+    'Readiness: postgres_sandbox; sandbox evidence; whether this store can sell: see verify']);
+  assert.match(formatStorefrontProofSummary([], { ...context, suppliedClient: true }), /client root supplied;/u);
   const admitted = scenario('admitted_one', ['declined'], 'block_read'), safety = scenario('safety_one', [], 'none'), unreached = scenario('unreached_one', ['activation_pending'], 'block_read');
   const subjectFinding = (run: 'clean' | 'control') => ({ ...finding('stimulus_not_applied', run, 3),
     observed: `The page sent no create for storefront-${runId}-${run}@example.test.`, cause: `Subject storefront-${runId}-clean@example.test and storefront-${runId}-control@example.test.` });
@@ -949,14 +949,17 @@ const unreachable = scenario('unreachable', ['activation_pending'], 'block_read'
 const pristine = [admitted, safety, unreachable];
 const pristineVerdicts = () => [verdictFor(admitted, 'passed'), verdictFor(safety, 'safety_only'), verdictFor(unreachable, 'not_run', notAdmittedFindings())];
 
-async function proofRun(verdicts: StorefrontVerdict[], options: { playwrightExit?: number; scenarios?: StorefrontScenario[]; unrecorded?: StorefrontVerdict[] } = {}) {
+async function proofRun(verdicts: StorefrontVerdict[], { unrecorded = [], scenarios = pristine, playwrightExit = 0, ...selection }: {
+  unrecorded?: StorefrontVerdict[]; scenarios?: readonly StorefrontScenario[]; playwrightExit?: number;
+  tier?: 'fixture_preview'; widths?: readonly number[];
+} = {}) {
   const directory = await application();
   for (const verdict of verdicts) {
     await writeStorefrontVerdict(directory, verdict);
     await recordStorefrontRun(directory, tag, { runId: verdict.runId, scenario: verdict.scenario, width: verdict.width! });
   }
-  for (const verdict of options.unrecorded ?? []) await writeStorefrontVerdict(directory, verdict);
-  return { directory, report: await storefrontProofReport(directory, tag, { proof, identity, scenarios: options.scenarios ?? pristine, playwrightExit: options.playwrightExit ?? 0 }) };
+  for (const verdict of unrecorded) await writeStorefrontVerdict(directory, verdict);
+  return { directory, report: await storefrontProofReport(directory, tag, { proof, identity, scenarios, playwrightExit, ...selection }) };
 }
 const withRun = (verdict: StorefrontVerdict, id: string) => ({ ...verdict, runId: id });
 
@@ -970,6 +973,7 @@ test('P11 T5 row 3: every expected verdict green exits 0 with the summary and th
 test('P11 T5 rows 4 and 5: a Playwright failure or one red scenario exits 1 and still reports every verdict', async () => {
   const failedRun = await proofRun(pristineVerdicts(), { playwrightExit: 1 });
   assert.equal(failedRun.report.exitCode, 1);
+  assert.match(failedRun.report.text, /^storefront proof: Playwright exited with status 1\./mu);
   assert.match(failedRun.report.text, /1 passed, 1 safety_only, 1 not_run \(declared\), 0 other/u);
   const [, ...rest] = pristineVerdicts();
   const red = await proofRun([verdictFor(admitted, 'failed', [finding('duplicate_order')]), ...rest], { playwrightExit: 1 });
@@ -991,7 +995,7 @@ test('P11 T5 row 7: a manifest verdict that does not parse exits 1 with the pack
   await writeFile(join(directory, '.context/storefront-verdicts', `${third!.scenario}.${width}.${third!.runId}.json`), '{"formatVersion": 2}');
   const report = await storefrontProofReport(directory, tag, { proof, identity, scenarios: pristine, playwrightExit: 0 });
   assert.equal(report.exitCode, 1);
-  assert.match(report.text, new RegExp(`\\.context/storefront-verdicts/unreachable\\.${width}\\.${runId}\\.json: [a-z_]+: observed .+ cause .+ fix .+ recheck .+`, 'u'));
+  assert.match(report.text, new RegExp(`\\.context/storefront-verdicts/unreachable\\.${width}\\.${runId}\\.json: [a-z_]+ \\(whole scenario\\): observed .+ cause .+ fix .+ recheck .+`, 'u'));
 });
 
 test('P11 T5 row 8 and control 2.7: verdicts outside this run\'s manifest are ignored, whatever their completion time', async () => {
@@ -1026,4 +1030,68 @@ test('the run manifest refuses a tag that could name another file, and a manifes
   const recorded = await application();
   await recordStorefrontRun(recorded, tag, { runId, scenario: 'admitted', width });
   assert.equal((await stat(join(recorded, `.context/storefront-verdicts/run-${tag}.json`))).mode & 0o777, 0o600);
+});
+
+test('parallel proof workers retain every run record', async () => {
+  const directory = await application();
+  const entries = Array.from({ length: 12 }, (_, index) => ({ runId: `run-fixture-${index}`, scenario: 'admitted', width }));
+  await Promise.all(entries.map(entry => recordStorefrontRun(directory, tag, entry)));
+  assert.deepEqual((await readStorefrontRunManifest(directory, tag)).sort((a, b) => a.runId.localeCompare(b.runId)),
+    entries.sort((a, b) => a.runId.localeCompare(b.runId)));
+});
+
+test('fixture verdicts require an explicit tier and fixture observer', () => {
+  const verdict = verdictFor(admitted, 'passed', [], value => { value.tier = 'fixture_preview'; value.harness.observer = 'fixture'; });
+  const expected = expectedStorefrontResult(admitted, declared);
+  const run = { ...runOf(admitted), tier: 'fixture_preview' as const };
+  assert.deepEqual(judgeStorefrontVerdict(expected, verdict, run), { ok: true });
+  const { tier: _tier, ...untiered } = verdict;
+  assert.match(JSON.stringify(judgeStorefrontVerdict(expected, JSON.stringify(untiered), run)), /verdict_invalid/u);
+  assert.match(JSON.stringify(judgeStorefrontVerdict(expected, verdict, runOf(admitted))), /tier_mismatch/u);
+  verdict.control.applied = false;
+  assert.match(JSON.stringify(judgeStorefrontVerdict(expected, verdict, run)), /control_not_applied/u);
+});
+
+test('fixture proof accepts declared omissions and rejects missing verdicts, page failures, and non-zero Playwright exits', async () => {
+  const tier = 'fixture_preview';
+  const widths = fixtureWidths(proof.proofFile.widths);
+  const reload = storefrontScenarios.find(item => item.id === 'client_action_pending_reload_return')!;
+  assert.deepEqual([...fixtureOutcomes].sort(), ['activation_pending', 'declined', 'pending', 'settled', 'settled_after_pending']);
+  const verdicts = widths.flatMap(width => [
+    verdictFor(admitted, 'passed'),
+    verdictFor(reload, 'not_run', notAdmittedFindings()),
+  ].map(value => ({
+    ...value, width, tier,
+    harness: { ...value.harness, observer: 'fixture' as const, declaredOutcomes: [...fixtureOutcomes].sort() },
+  })));
+  const selection = { tier, widths, scenarios: [admitted, reload] } as const;
+  const complete = await proofRun(verdicts, selection);
+  assert.equal(complete.report.exitCode, 0, complete.report.text);
+  assert.match(complete.report.text, /2 not_run \(declared\), 0 other/u);
+  for (const width of widths) assert.ok(complete.report.text.includes(`${reload.id} at ${width}: tier_unreachable (whole scenario)`));
+  assert.match(complete.report.text, /^Readiness: fixture_preview; scripted fixture evidence;/mu);
+  const missing = await proofRun(verdicts.filter(verdict => verdict.width !== 320), selection);
+  assert.equal(missing.report.exitCode, 1);
+  assert.match(missing.report.text, /^storefront proof: Playwright exited with status 0\./mu);
+  assert.match(missing.report.text, /admitted at 320: starter_storefront_verdict_missing .* recheck npm run proof:fixture -- --scenario admitted --width 320/u);
+  const pageFailure = await proofRun(verdicts.map(verdict => verdict.scenario === reload.id
+    ? { ...verdict, findings: [finding('page_failed', 'clean', 6)] } : verdict), selection);
+  assert.equal(pageFailure.report.exitCode, 1);
+  assert.match(pageFailure.report.text, /UNEXPECTED not_run \(result_unexpected: not_run is expected only as tier_unreachable/u);
+  const failed = await proofRun(verdicts, { ...selection, playwrightExit: 7 });
+  assert.equal(failed.report.exitCode, 1);
+  assert.match(failed.report.text, /^storefront proof: Playwright exited with status 7\. Run `npm run proof:fixture` again\.$/mu);
+});
+
+test('fixture build and manifest refusals give the fixture recheck command', async () => {
+  const directory = await application({ [`.context/storefront-verdicts/run-${tag}.json`]: '{}' });
+  const tier = 'fixture_preview';
+  for (const [run, code] of [
+    [() => storefrontBuildIdentity(directory, proof, undefined, tier), 'starter_storefront_build_identity_unavailable'],
+    [() => storefrontProofReport(directory, tag, { proof, identity, scenarios: [admitted], playwrightExit: 0, tier }), 'starter_storefront_run_manifest_invalid'],
+  ] as const) {
+    const error = await refusalOf(run);
+    assertFourParts(error, code);
+    assert.equal(error.recheck, 'Run `npm run proof:fixture` again.');
+  }
 });

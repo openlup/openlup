@@ -137,6 +137,52 @@ and an injected bucket lacking `download` or `createSignedUrl` rejects at call
 time with `*_unavailable`. Jobs and the HTTP runtime receive the composed blob
 port.
 
+### Constrain signed S3 uploads
+
+Pass `noOverwrite: true` to `signedUploadUrl` for atomic create-only PUT, or
+`contentLengthBytes` for exactly that many bytes in one PUT. You can combine
+them. Check your application's size limit before minting the grant. The API
+accepts nonnegative safe integers, including zero.
+
+On the server, set `BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS` to a comma-separated
+list of `no_overwrite` and `content_length` for the constraints you verified.
+Both explicit and derived base URLs use this setting, including bindings with
+an injected S3 client. If you call `createS3BlobStorage` directly, pass the
+same set as `verifiedSignedUploadConstraints`. The default is empty.
+This setting permits callers to request those constraints per grant; it does
+not add them to grants whose call omits `noOverwrite` and `contentLengthBytes`.
+
+Before enabling a constraint, keep passing conformance evidence for the
+endpoint, bucket, signer and service configuration. Confirm successful PUT
+and byte-for-byte readback. For create-only, require a duplicate PUT refusal
+with the original bytes intact and one winner under concurrent PUTs. For
+exact length, require wrong-length and incomplete PUTs to leave no object.
+Repeat qualification after changes to the deployment. Unknown constraint names
+refuse S3 binding. An invalid length refuses with
+`blob_signed_upload_length_invalid`. Unverified constraints or missing signing
+support refuse with `blob_signed_upload_constraint_unsupported`.
+
+For browser uploads, mint the grant on the server using the known-size
+`File` or `Blob` size. Set the script-controlled grant headers and let the
+browser set the signed `Content-Length` from the body.
+[Fetch forbidden request headers](https://fetch.spec.whatwg.org/#forbidden-request-header).
+
+```ts
+async function putSignedFile(
+  grant: { url: string; method: "PUT"; headers: Record<string, string> },
+  file: File | Blob,
+) {
+  const headers = new Headers(grant.headers);
+  headers.delete("Content-Length");
+  const response = await fetch(grant.url, { method: grant.method, headers, body: file });
+  if (!response.ok) throw new Error(`Upload refused (${response.status})`);
+}
+```
+
+In the bucket's CORS rules, allow the application's origin, `PUT`,
+`Content-Type` and, for create-only uploads, `If-None-Match`. Non-browser
+clients should supply the returned headers with the exact-size body.
+
 ## Select background work
 
 Supply `cron` to `serveNode` to register in-process timers. Use the deployment's

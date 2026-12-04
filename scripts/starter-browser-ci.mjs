@@ -126,13 +126,15 @@ export async function runStarterImageCanary(application, archive, imageDigest, e
 
 export function parseArguments(args) {
   const result = {};
-  const names = new Map([['--manifest', 'manifest'], ['--expected-commit', 'commit'], ['--local-image', 'localImage'], ['--groups', 'groups']]);
+  const names = new Map([['--manifest', 'manifest'], ['--expected-commit', 'commit'], ['--local-image', 'localImage'], ['--groups', 'groups'], ['--tier', 'tier']]);
   for (let index = 0; index < args.length; index += 2) {
     const name = names.get(args[index]), value = args[index + 1];
     if (!name || !value || value.startsWith('--') || result[name] !== undefined) throw new Error('starter_browser_arguments_invalid');
     result[name] = value;
   }
   if (!result.manifest || !/^[a-f0-9]{40}$/u.test(result.commit ?? '')) throw new Error('starter_browser_arguments_invalid');
+  if (result.tier !== undefined && (result.tier !== 'fixture' || result.groups !== undefined || result.localImage !== undefined))
+    throw new Error('starter_browser_arguments_invalid');
   if (result.groups !== undefined) {
     if (!/^(?:0|[1-9]\d*)(?:,(?:0|[1-9]\d*))*$/u.test(result.groups)) throw new Error('starter_browser_arguments_invalid');
     result.groups = result.groups.split(',').map(Number);
@@ -302,6 +304,18 @@ export async function reportFailedTests(reportPath, privateValues = [], log = co
   for (const line of formatFailedTests(failures, privateValues)) log(line);
 }
 
+export async function reportFixtureProof(output, privateValues, failedReport, log = console.log, commandFailure) {
+  // execFile marks a deadline kill with the kill signal and a null exit code.
+  const timedOut = commandFailure?.killed && commandFailure.signal === 'SIGTERM' && commandFailure.code === null;
+  if (timedOut) log(`Starter fixture proof timed out after ${fixtureProofTimeoutMs} ms`);
+  if (failedReport) await reportFailedTests(failedReport, privateValues, log);
+  const lines = output.replace(/\x1b\[[0-9;]*m/gu, '').split(/\r?\n/u).filter(line =>
+    /^(?:(?:\[WebServer\] )?storefront proof(?: phase |:)|Readiness: fixture_preview;|Sell status: | {2}\S.*(?:UNEXPECTED|observed .* cause .* fix .* recheck ))/u.test(line)
+    || (timedOut && /^(?:\[WebServer\] Fixture preview: http:\/\/127\.0\.0\.1:[0-9]+|Running \d+ tests? using \d+ workers?|[·°TF×]+|Error: Timed out waiting \d+ms from config\.webServer\.)$/u.test(line)));
+  scanPrivateOutput(lines.join('\n'), privateValues);
+  for (const line of timedOut ? lines.slice(-20) : lines) log(line);
+}
+
 /** Every test in the report with its final attempt's duration and status; the dot reporter prints no durations. */
 export function testDurationSummaries(report) {
   const tests = [];
@@ -425,6 +439,9 @@ export const browserCommandTimeoutMs = 300_000;
  * windows alone. It stays under the 12-minute job and leaves room for install and cleanup.
  */
 export const storefrontProofCommandTimeoutMs = 540_000;
+// The browser phase took about 8.5 minutes for twelve cases on four workers before the fourteenth case.
+// The job limit is 20 minutes.
+const fixtureProofTimeoutMs = 900_000;
 
 /** The Playwright command's time limit for one browser group. */
 export function groupCommandTimeoutMs(groupIndex) {
@@ -446,10 +463,13 @@ export async function readSelectedStorefrontProof(app, groups, read, log = conso
 export const catalogueUpgradeReserveMs = 210_000;
 export const groupCleanupReserveMs = 30_000;
 
-/** The job budget against which a group's first attempt is measured before a rerun. */
-export function starterBrowserRetryBudgetMs(env = processEnvironment) {
+/** Time left for the groups and their tail when the groups start. */
+export function starterBrowserRetryBudgetMs(env = processEnvironment, now = Date.now()) {
   const value = Number(env.OPENLUP_STARTER_BROWSER_RETRY_BUDGET_MS);
-  return Number.isSafeInteger(value) && value > 0 ? value : defaultRetryBudgetMs;
+  const budgetMs = Number.isSafeInteger(value) && value > 0 ? value : defaultRetryBudgetMs;
+  const jobStarted = Number(env.OPENLUP_STARTER_BROWSER_JOB_STARTED_MS);
+  const elapsedMs = Number.isSafeInteger(jobStarted) && jobStarted > 0 ? Math.max(0, now - jobStarted) : 0;
+  return Math.max(0, budgetMs - elapsedMs);
 }
 
 /**
@@ -498,8 +518,8 @@ export async function runBrowserGroups(runGroup, currentPhase, groups = browserJ
 
 export const catalogueUpgradeGroupIndex = 1;
 
-export async function runCatalogueUpgrade({ groups, manifest, commit, localImage }, reference, prove) {
-  if (groups && !groups.includes(catalogueUpgradeGroupIndex)) return;
+export async function runCatalogueUpgrade({ tier, groups, manifest, commit, localImage }, reference, prove) {
+  if (tier === 'fixture' || (groups && !groups.includes(catalogueUpgradeGroupIndex))) return;
   await prove(manifest, commit, { reference, localImage, containerArguments: browserContainerArguments });
 }
 
@@ -542,7 +562,7 @@ export async function runStarterBrowser(options) {
         const counts = output.match(/\b\d+ (?:passed|skipped|failed|did not run)\b/gu) ?? [];
         console.error(`Starter browser failures: ${locations.join('; ') || 'see selected specs'}; codes: ${codes.join(', ') || 'none'}; counts: ${counts.join(', ') || 'incomplete'}`);
       }
-      throw new Error(`starter_browser_${phase}_failed`);
+      throw new Error(`starter_browser_${phase}_failed`, { cause: error });
     }
   };
   try {
@@ -551,10 +571,12 @@ export async function runStarterBrowser(options) {
       const commit = (await command('git', ['rev-parse', 'HEAD'])).trim();
       if (options.commit !== commit) throw new Error('starter_browser_candidate_mismatch');
       const packs = readCurrentPackManifest(root, options.manifest, options.commit);
-      phase = 'image';
-      image = await resolveBrowserImage(undefined, options.localImage);
-      console.log(`Starter browser image: ${image}`);
-      console.log(`Starter browser image resolution: ${Math.round(performance.now() - started)} ms`);
+      if (options.tier !== 'fixture') {
+        phase = 'image';
+        image = await resolveBrowserImage(undefined, options.localImage);
+        console.log(`Starter browser image: ${image}`);
+        console.log(`Starter browser image resolution: ${Math.round(performance.now() - started)} ms`);
+      }
       phase = 'application';
       await mkdir(join(root, '.context/scratch'), { recursive: true });
       const scratch = await mkdtemp(join(root, '.context/scratch/starter-browser-'));
@@ -585,8 +607,29 @@ export async function runStarterBrowser(options) {
         if (!artifact) throw new Error('starter_browser_package_missing');
         await copyFile(artifact.path, join(app, 'artifacts', `openlup-${name}.tgz`));
       }
+      const installStarted = performance.now();
       await command('npm', ['install', '--ignore-scripts', '--legacy-peer-deps', '--prefer-offline', '--no-audit', '--fund=false'], app, env);
       assertInstalledPackages(app, ['@openlup/core', '@openlup/outbox', '@openlup/platform']);
+      if (options.tier === 'fixture') {
+        console.log(`Starter fixture install: ${Math.round(performance.now() - installStarted)} ms`);
+        phase = 'fixture_browser_download';
+        const downloadStarted = performance.now();
+        await command(process.execPath, ['node_modules/@playwright/test/cli.js', 'install', 'chromium', '--only-shell'], app, env);
+        console.log(`Starter fixture browser download: ${Math.round(performance.now() - downloadStarted)} ms`);
+        phase = 'fixture_proof';
+        const report = join(app, '.context', browserReportName);
+        let failedReport, commandFailure;
+        try {
+          await command('npm', ['run', 'proof:fixture'], app, { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: report }, fixtureProofTimeoutMs);
+        } catch (error) {
+          failedReport = report;
+          if (!cancellation.signal.aborted) commandFailure = error.cause;
+          throw error;
+        } finally {
+          await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, failedReport, console.log, commandFailure);
+        }
+        return;
+      }
       await command('npm', ['run', 'build'], app, env);
       const installed = createRequire(join(app, 'package.json'));
       const migrations = await import(pathToFileURL(installed.resolve('@openlup/platform/migrations')).href);

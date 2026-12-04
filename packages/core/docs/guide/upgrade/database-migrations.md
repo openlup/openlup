@@ -40,6 +40,36 @@ remainder and then lower VAT rate. Mixed-rate drafts allow shipping discounts
 and refuse order discounts. A mixed-rate renewal must omit shipping totals
 entirely and have zero order discount.
 
+## Upgrade managed pause and retention
+
+Apply `supabase/migrations/20261202180001_subscription_retention.sql` before
+deploying the managed date-edit command and presenting the added pause option.
+The customer can date an open indefinite pause or extend a dated pause. Any
+existing pause can still be resumed manually. Managed timed auto-resume shifts
+the prior renewal anchor by the full pause window and floors the result at
+execution time. Upcoming reminder dates use that shift with the scheduled end
+as their floor. The job keeps its existing payment and renewal requirements.
+Operator pause via `customer_support_apply_subscription_action_v1` also accepts
+`2_months` (61 days) through the shared managed preset helper.
+
+An open pause window with a NULL `event_id` and a pause event at or after the
+window's start is unsupported data. The current-window check breaks timestamp
+ties using row creation time. Reminder dispatch, timed auto-resume, and date
+edits treat that window as no longer current.
+
+A reminder already sent for a pause in flight at upgrade can show a date
+calculated by cadence stepping. When auto-resume runs after upgrade it uses the
+shifted anchor. The migration keeps the earlier reminder and never queues a
+replacement for an unchanged end with a matching typed legacy `pauseEndsAt`.
+A later date edit gives the new end its own reminder identity.
+
+Managed account responses may include optional `retention` nudges and a
+`pauseResumePreview` with dates per preset. Older responses and missing
+forecasts remain valid. Attributed skip, slide and resize events and all date
+edits enter `subscription_retention_outcomes`. The two existing analytics
+views read the expanded source with unchanged predicates and the same reader
+permissions.
+
 ## Select the complete catalogue
 
 Use `createPlatformPostgresMigrationRunner` from `@openlup/platform/migrations`.

@@ -1,0 +1,29 @@
+[
+  {
+    "key": "blob.signedUploadConstraints",
+    "domain": "blob",
+    "schemaVersion": 1,
+    "kind": "code",
+    "goal": "Set BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS to permit callers to request verified create-only or exact-length signed object uploads per grant.",
+    "schema": { "type": "string", "pattern": "^\\s*(?:(?:no_overwrite|content_length)\\s*(?:,\\s*(?:no_overwrite|content_length)\\s*)*)?$" },
+    "previewSchema": null,
+    "examples": [
+      { "value": "" },
+      { "value": "no_overwrite,content_length" }
+    ],
+    "fallback": "",
+    "absentMeans": { "description": "no constraints can be requested; legacy grants remain available.", "source": "BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS", "value": "" },
+    "defaultBasis": { "kind": "neutral" },
+    "whyThisDefault": "The empty set preserves legacy signed upload grants until an endpoint, bucket, signer and service configuration pass conformance.",
+    "effect": {
+      "appliesTo": "After server restart, callers may request the named verified constraints per signedUploadUrl grant; grants that omit those options remain legacy grants.",
+      "frozenOn": ["Previously issued grants retain their signed headers and expiry."],
+      "impact": "operations"
+    },
+    "runtime": { "level": "read-only", "reason": "Edit BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS in server configuration and restart the server after qualifying each constraint." },
+    "change": { "reference": "docs/guide/how-to/operate/self-host.md#constrain-signed-s3-uploads" },
+    "rules": [
+      { "code": "blob_s3_signed_upload_constraints_invalid", "path": [], "description": "Use an empty value or a comma-separated list containing only no_overwrite and content_length." }
+    ]
+  }
+]

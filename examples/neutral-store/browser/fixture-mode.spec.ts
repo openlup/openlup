@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { createPageHandle, runStorefrontScenario, storefrontFixtureStates, storefrontScenarios } from '@openlup/platform/storefront/testing';
 import { purchaseRecordKey } from '../client/purchase.ts';
@@ -16,17 +16,19 @@ test.skip(!existsSync(new URL('../owned/storefront-proof.json', import.meta.url)
 let host: ReturnType<typeof createApplication>;
 let origin: string;
 let config: ReturnType<typeof selectConfiguration>;
+let states: { id: string; address: string }[];
 
 test.beforeAll(async () => {
+  states = JSON.parse(execFileSync(process.execPath, ['lifecycle.mjs', 'preview', '--states', '--json'], { encoding: 'utf8' }));
+  expect(states).toEqual(storefrontFixtureStates.map(({ clock: _clock, seed: _seed, ...state }) => ({
+    ...state, address: `/api/fixtures/state/${state.id}`,
+  })));
   config = selectConfiguration((await readFixtureProof()).configurations[0]);
-  const probe = createServer().listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  const address = probe.address();
-  if (!address || typeof address === 'string') throw new Error('test port unavailable');
-  await new Promise<void>(resolve => probe.close(() => resolve()));
   const fixture = await createFixtureHost(config);
-  host = createApplication(undefined, config, address.port, { dataMode: 'fixture', fixture }).listen(address.port, '127.0.0.1');
+  host = createApplication(undefined, config, 0, { dataMode: 'fixture', fixture }).listen(0, '127.0.0.1');
   await once(host, 'listening');
+  const address = host.address();
+  if (!address || typeof address === 'string') throw new Error('test port unavailable');
   origin = `http://127.0.0.1:${address.port}`;
 });
 test.afterAll(async () => {
@@ -36,11 +38,12 @@ test.afterAll(async () => {
 for (const state of storefrontFixtureStates) {
   test(`fixture address opens ${state.id}`, async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 900 });
-    const response = await page.goto(`${origin}/api/fixtures/state/${state.id}`);
+    const response = await page.goto(origin + states.find(value => value.id === state.id)!.address);
     const refusal = state.id === 'checkout.tax_added' ? 'starter_fixture_tax_adapter_required' : null;
     if (refusal) {
       expect(response?.status()).toBe(409);
-      expect(await response?.json()).toMatchObject({ ok: false, code: refusal });
+      expect(await response?.json()).toMatchObject({ ok: false, code: refusal, observed: expect.any(String),
+        cause: expect.any(String), fix: expect.any(String), recheck: expect.any(String) });
       return;
     }
     expect(response?.status()).toBe(200);
@@ -126,8 +129,8 @@ test('the fixture element reload and return scenario passes at 320 pixels', asyn
   test.setTimeout(storefrontTestTimeoutMs(scenario));
   page.setDefaultNavigationTimeout(5_000);
   const address = `/api/fixtures/scenario/${scenario.id}`;
-  const configured = await readStorefrontProof(process.cwd());
-  const identity = await storefrontBuildIdentity(process.cwd(), configured);
+  const configured = await readStorefrontProof(process.cwd(), 'fixture_preview');
+  const identity = await storefrontBuildIdentity(process.cwd(), configured, undefined, 'fixture_preview');
   await page.setViewportSize({ width: 320, height: 900 });
   await page.goto(origin + address);
   const handle = createPageHandle(page, { origin });

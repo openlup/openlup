@@ -69,6 +69,10 @@ describe("Postgres customer subscription pause adapter", () => {
   it.each([
     [{ action: "resume", idempotencyKey: "resume-key-123", subscriptionId: SUBSCRIPTION_ID }, "node_postgres_pause_only"],
     [{
+      action: "pause", idempotencyKey: "pause-key-61-days", subscriptionId: SUBSCRIPTION_ID,
+      pausePreset: "2_months",
+    }, "node_postgres_pause_preset_unsupported"],
+    [{
       action: "pause", idempotencyKey: "pause-key-survey", subscriptionId: SUBSCRIPTION_ID,
       pausePreset: "indefinite", survey: { reasonCode: "too_expensive" },
     }, "node_postgres_pause_metadata_unsupported"],

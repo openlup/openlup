@@ -26,6 +26,19 @@ Search terms include operator slide max days, support reschedule window, slide_n
 
 Show offline: `show account_support_operator_slide_max_days --json`.
 
+## blob.signedUploadConstraints
+
+Set BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS to permit callers to request verified create-only or exact-length signed object uploads per grant.
+Search terms include BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS, verified signed upload, create-only, exact content length.
+
+- Owner **blob** · kind **code** · runtime **read-only**
+- Default is `""`.
+- Basis `neutral`.
+- The empty set preserves legacy signed upload grants until an endpoint, bucket, signer and service configuration pass conformance.
+- When absent, no constraints can be requested; legacy grants remain available.
+
+Show offline: `show blob.signedUploadConstraints --json`.
+
 ## bundles.compositionRules
 
 Validate and resize bundle core and add-on compositions against opaque CompositionConstraint envelopes (bundle rules, composition constraints, resizing).

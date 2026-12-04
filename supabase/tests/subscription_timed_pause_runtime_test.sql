@@ -69,23 +69,23 @@ SELECT is(
   'Wave3: reminder replay is deduped');
 
 SELECT is(
-  (SELECT event_type FROM public.outbox_events WHERE idempotency_key = 'subscription_pause_reminder:a3200000-0000-0000-0000-000000000002'),
+  (SELECT event_type FROM public.outbox_events WHERE idempotency_key = 'subscription_pause_reminder:a3200000-0000-0000-0000-000000000002:1781776800.000000'),
   'subscription.pause_reminder_due',
   'Wave3: reminder uses the shared communications outbox');
 
 SELECT is(
-  (SELECT payload #>> '{pausePreset}' FROM public.outbox_events WHERE idempotency_key = 'subscription_pause_reminder:a3200000-0000-0000-0000-000000000002'),
+  (SELECT payload #>> '{pausePreset}' FROM public.outbox_events WHERE idempotency_key = 'subscription_pause_reminder:a3200000-0000-0000-0000-000000000002:1781776800.000000'),
   '1_month',
   'Wave3: reminder payload keeps the timed pause preset');
 
 SELECT is(
-  (SELECT payload #>> '{pauseEndsAt}' FROM public.outbox_events WHERE idempotency_key = 'subscription_pause_reminder:a3200000-0000-0000-0000-000000000002'),
+  (SELECT payload #>> '{pauseEndsAt}' FROM public.outbox_events WHERE idempotency_key = 'subscription_pause_reminder:a3200000-0000-0000-0000-000000000002:1781776800.000000'),
   '2026-06-18T10:00:00+00:00',
   'Wave5: reminder payload preserves the pause end timestamp');
 
 SELECT is(
-  (SELECT payload #>> '{nextDeliveryAt}' FROM public.outbox_events WHERE idempotency_key = 'subscription_pause_reminder:a3200000-0000-0000-0000-000000000002'),
-  '2026-07-15T00:00:00+00:00',
+  (SELECT payload #>> '{nextDeliveryAt}' FROM public.outbox_events WHERE idempotency_key = 'subscription_pause_reminder:a3200000-0000-0000-0000-000000000002:1781776800.000000'),
+  '2026-08-14T00:00:00+00:00',
   'Wave5: reminder payload shows the first delivery date after auto-resume, not ends_at');
 
 SELECT is(
@@ -100,8 +100,8 @@ SELECT is(
 
 SELECT is(
   (SELECT next_cycle_at FROM public.subscriptions WHERE id = 'a3100000-0000-0000-0000-000000000001'),
-  '2026-06-29T00:00:00Z'::timestamptz,
-  'Wave3: auto-resume rolls lapsed next_cycle_at forward');
+  '2026-06-16T10:00:00Z'::timestamptz,
+  'Wave3: auto-resume floors the shifted anchor at execution time');
 
 SELECT is(
   (SELECT count(*)::int FROM public.subscription_pause_windows WHERE pause_preset = 'indefinite' AND resumed_at IS NULL),

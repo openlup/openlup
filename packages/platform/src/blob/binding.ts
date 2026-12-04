@@ -33,6 +33,19 @@ function defaultS3BaseUrl(env: Env, bucket: string): string {
   return `https://s3.${region}.${hostSuffix}/${bucket}`;
 }
 
+function verifiedSignedUploadConstraints(value: string | undefined) {
+  const constraints = new Set<"no_overwrite" | "content_length">();
+  if (!value?.trim()) return constraints;
+  for (const name of value.split(",")) {
+    const constraint = name.trim();
+    if (constraint !== "no_overwrite" && constraint !== "content_length") {
+      throw new Error("blob_s3_signed_upload_constraints_invalid: BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS must list no_overwrite, content_length, or both");
+    }
+    constraints.add(constraint);
+  }
+  return constraints;
+}
+
 /** Resolve the BlobStoragePort for a blob capability, or null when it cannot be bound. */
 export function bindBlobPort(
   blobKind: string,
@@ -49,24 +62,17 @@ export function bindBlobPort(
     case "s3": {
       const bucket = env.BLOB_S3_BUCKET;
       if (!bucket) return null;
-      if (env.BLOB_S3_BASE_URL) {
-        // Explicit base URL: preserve BLOB_S3_BUCKET and BLOB_S3_BASE_URL verbatim (released parity).
-        return createS3BlobStorage((deps.s3ClientFactory ?? createS3ClientFromEnv)(env), {
-          bucket,
-          baseUrl: env.BLOB_S3_BASE_URL,
-        });
-      }
       // Bucket-only (derived URL) path: refuse leading/trailing whitespace rather than trimming.
-      if (/^\s|\s$/.test(bucket)) {
+      if (!env.BLOB_S3_BASE_URL && /^\s|\s$/.test(bucket)) {
         throw new Error(
           "blob_s3_bucket_invalid: BLOB_S3_BUCKET must not have leading or trailing whitespace when deriving a URL",
         );
       }
-      // Without BLOB_S3_BASE_URL, derive the endpoint's path-style address; this identifies
-      // the object location and is not a public read grant.
+      const constraints = verifiedSignedUploadConstraints(env.BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS);
       return createS3BlobStorage((deps.s3ClientFactory ?? createS3ClientFromEnv)(env), {
         bucket,
-        baseUrl: defaultS3BaseUrl(env, bucket),
+        baseUrl: env.BLOB_S3_BASE_URL || defaultS3BaseUrl(env, bucket),
+        verifiedSignedUploadConstraints: constraints,
       });
     }
     case "supabase": {
