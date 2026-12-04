@@ -192,4 +192,9 @@ describe("s3 blob capability on the reference object storage", () => {
       expect([400, 401, 403]).toContain(status);
     }
   }, 120_000);
+
+  it("enforces signed upload constraints at commit and preserves legacy overwrites", async (ctx) => {
+    requirePrivateOpsStorage(ctx, infrastructureAvailable, ready);
+    expect(await runStep("signed-upload-constraints")).toEqual({ passed: true });
+  }, 120_000);
 });

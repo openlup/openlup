@@ -101,6 +101,20 @@
       ]
     },
     {
+      "key": "blob.signedUploadConstraints",
+      "domain": "blob",
+      "schemaVersion": 1,
+      "kind": "cap",
+      "goal": "Require create-only or exact-length signed object uploads.",
+      "runtime": {
+        "level": "read-only",
+        "reason": "Constrained grants require endpoint conformance and explicit server-side enablement. Unset allows legacy grants only."
+      },
+      "change": {
+        "reference": "docs/guide/how-to/operate/self-host.md#constrain-signed-s3-uploads"
+      }
+    },
+    {
       "key": "bundles.compositionRules",
       "domain": "catalog",
       "kind": "callback",
@@ -3056,6 +3070,7 @@
     "subscriptions.sizedPortionProposal": "sized portion, portion mode, daily need, bundle resize",
     "bundles.compositionRules": "bundle composition, composition constraint, core lines, addon lines, resize",
     "account-support": "operator permissions, administrative access",
+    "blob": "signed upload, object storage, create-only, exact content length",
     "catalog": "product assortment, SKU records",
     "checkout": "basket, cart, order placement, purchase limits, recovery",
     "commerce": "store orders, checkout processing",

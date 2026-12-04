@@ -1,0 +1,11 @@
+[
+  {
+    "key": "blob.signedUploadConstraints",
+    "domain": "blob",
+    "schemaVersion": 1,
+    "kind": "cap",
+    "goal": "Require create-only or exact-length signed object uploads.",
+    "runtime": { "level": "read-only", "reason": "Constrained grants require endpoint conformance and explicit server-side enablement. Unset allows legacy grants only." },
+    "change": { "reference": "docs/guide/how-to/operate/self-host.md#constrain-signed-s3-uploads" }
+  }
+]

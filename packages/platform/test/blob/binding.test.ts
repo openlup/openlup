@@ -6,6 +6,27 @@ const vercelBlob: VercelBlobSdk = { put: vi.fn(), head: vi.fn(), del: vi.fn(), l
 import type { S3ObjectClient } from "../../src/blob/s3.js";
 
 describe("bindBlobPort", () => {
+  it.each([undefined, "https://cdn.example.com"])("uses the same constraint setting with base URL %s", async (baseUrl) => {
+    const presignPutObject = vi.fn(async () =>
+      "https://signed.example.com/?X-Amz-SignedHeaders=content-length;content-type;host;if-none-match");
+    const s3ClientFactory = vi.fn((): S3ObjectClient => ({
+      putObject: vi.fn(), headObject: vi.fn(), deleteObject: vi.fn(), listObjectsV2: vi.fn(), presignPutObject,
+    }));
+    const env = { BLOB_S3_BUCKET: "objects", BLOB_S3_BASE_URL: baseUrl };
+    const request = { expiresInSeconds: 900, contentType: "text/plain", noOverwrite: true, contentLengthBytes: 1 };
+    const port = bindBlobPort("s3", env, { s3ClientFactory });
+    await expect(port!.signedUploadUrl!("file.txt", request)).rejects.toThrow(/blob_signed_upload_constraint_unsupported/);
+    expect(presignPutObject).not.toHaveBeenCalled();
+    const verified = bindBlobPort("s3", { ...env, BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS: "no_overwrite, content_length" },
+      { s3ClientFactory });
+    expect((await verified!.signedUploadUrl!("file.txt", request)).headers).toEqual({
+      "Content-Type": "text/plain", "If-None-Match": "*", "Content-Length": "1",
+    });
+    expect(() => bindBlobPort("s3", { ...env, BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS: "content-length" }, { s3ClientFactory }))
+      .toThrow(/blob_s3_signed_upload_constraints_invalid/);
+    expect(s3ClientFactory).toHaveBeenCalledTimes(2);
+  });
+
   it("leaves vercel-blob unbound without its injected SDK", () => {
     expect(bindBlobPort("vercel-blob", {})).toBeNull();
   });
@@ -198,6 +219,7 @@ describe("bindBlobPort", () => {
     expect(bindBlobPort("supabase", {}, { supabaseStorageClient })).toBeNull();
     expect(supabaseStorageClient).not.toHaveBeenCalled();
     const port = bindBlobPort("supabase", env, { supabaseStorageClient });
+    expect(port!.signedUploadUrl).toBeUndefined();
     await port!.upload("a.txt", Buffer.from("a"));
     expect(supabaseStorageClient).toHaveBeenCalledExactlyOnceWith();
     expect(supabaseStorageClient.mock.results[0]!.value.storage.from).toHaveBeenCalledWith("objects");

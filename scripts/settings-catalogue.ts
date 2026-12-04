@@ -104,6 +104,7 @@ const searchTerms: Record<string, string> = {
   "subscriptions.sizedPortionProposal": "sized portion, portion mode, daily need, bundle resize",
   "bundles.compositionRules": "bundle composition, composition constraint, core lines, addon lines, resize",
   "account-support": "operator permissions, administrative access",
+  blob: "signed upload, object storage, create-only, exact content length",
   catalog: "product assortment, SKU records",
   checkout: "basket, cart, order placement, purchase limits, recovery",
   commerce: "store orders, checkout processing",

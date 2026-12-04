@@ -26,6 +26,16 @@ Search terms include operator slide max days, support reschedule window, slide_n
 
 Show offline: `show account_support_operator_slide_max_days --json`.
 
+## blob.signedUploadConstraints
+
+Require create-only or exact-length signed object uploads.
+Search terms include signed upload, object storage, create-only, exact content length.
+
+- Owner **blob** · kind **cap** · runtime **read-only**
+- Constrained grants require endpoint conformance and explicit server-side enablement. Unset allows legacy grants only.
+
+Show offline: `show blob.signedUploadConstraints --json`.
+
 ## bundles.compositionRules
 
 Validate and resize bundle core and add-on compositions against opaque CompositionConstraint envelopes (bundle rules, composition constraints, resizing).
