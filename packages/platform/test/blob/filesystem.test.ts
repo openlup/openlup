@@ -20,6 +20,14 @@ describe("filesystem blob storage", () => {
     createFilesystemBlobStorage({ root, baseUrl: "https://files.example.com" }),
   );
 
+  it("preserves filesystem failures other than ENOENT", async () => {
+    const blob = createFilesystemBlobStorage({ root, baseUrl: "https://files.example.com" });
+    writeFileSync(join(root, "file"), "contents");
+    await expect(blob.exists("file/child")).rejects.toMatchObject({
+      message: "blob_exists_unavailable", cause: { code: "ENOTDIR" },
+    });
+  });
+
   it("urlFor joins base url and normalized key", () => {
     const blob = createFilesystemBlobStorage({ root, baseUrl: "https://files.example.com/" });
     expect(blob.urlFor("/objects/abc.png")).toBe("https://files.example.com/objects/abc.png");

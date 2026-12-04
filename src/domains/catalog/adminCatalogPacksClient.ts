@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 
 import {
   adminCatalogSkuPacksResponseSchema,
@@ -9,20 +9,14 @@ import { adminProductReconciliationResponseSchema } from "@/domains/fulfillment/
 // Browser → BFF read client for the admin CatalogPage packs panel (Wave H). Read-only: it lists
 // the catalog_sku_eans packs per SKU and the open product-reconciliation count (a badge). Both
 // endpoints are admin-only (bearer-authed).
-function authHeaders(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
-}
 
 export function getCatalogSkuPacks(
   accessToken: string,
   options: BffRequestOptions = {},
 ): Promise<AdminCatalogSkuPacksResponse> {
   return requestBff("/api/bff/admin/commerce/catalog/sku-eans", adminCatalogSkuPacksResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers: authHeaders(accessToken, options),
   });
 }
 
@@ -33,7 +27,7 @@ export async function getOpenProductReconciliationCount(
   const result = await requestBff(
     "/api/bff/admin/fulfillment/product-reconciliation-evidence?statusFilter=open",
     adminProductReconciliationResponseSchema,
-    { ...options, method: "GET", headers: authHeaders(accessToken, options) },
+    { ...withBearerAuth(accessToken, options), method: "GET" },
   );
   return result.openCount;
 }

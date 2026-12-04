@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   adminNotificationRecipientsResponseSchema,
   createNotificationRecipientResponseSchema,
@@ -21,12 +21,9 @@ export function getAdminNotificationRecipients(
   request: AdminNotificationRecipientsRequest,
   options: BffRequestOptions = {},
 ): Promise<AdminNotificationRecipientsResponse> {
-  const headers = authHeaders(accessToken, options);
-
   return requestBff(`${PATH}?${queryString(request)}`, adminNotificationRecipientsResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers,
   });
 }
 
@@ -61,20 +58,11 @@ function mutate<T>(
   schema: Parameters<typeof requestBff<T>>[1],
   options: BffRequestOptions,
 ): Promise<T> {
-  const headers = authHeaders(accessToken, options);
-
   return requestBff(PATH, schema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method,
-    headers,
     body,
   });
-}
-
-function authHeaders(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
 }
 
 function queryString(request: AdminNotificationRecipientsRequest): string {

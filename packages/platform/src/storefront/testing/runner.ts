@@ -112,17 +112,17 @@ type StorefrontRunResult =
  * observer or driver call; a `safety_only` scenario runs as before.
  *
  * Outcomes: an `outcome` step asks the `outcomes` driver for one outcome
- * (`declined`, `pending`, `settled`, `settled_after_pending`,
+ * (`declined`, `pending`, `settled`, `settled_after_pending`, `settled_after_element_return`,
  * `activation_pending`). A scenario runs only when every outcome in its
  * `requires.outcomes` is one this runner knows and the driver declares; else
  * it ends `not_run` with `tier_unreachable` naming each missing outcome before
  * any page, observer or driver call. Tier names do not decide admission.
  * Every capability must be a name; one the runner does not know is ignored.
- * Each outcome has a ledger effect, compared with the ledger at the end of the
- * previous outcome step (zero before the first): every outcome but
- * `settled_after_pending` acts on a new attempt (more attempts), a settling
- * outcome (`settled`, `settled_after_pending`, `activation_pending`) adds a
- * capture, and `declined` or `pending` adds none. A rejected `produce`, or an
+ * `settled_after_pending` and `settled_after_element_return` need at least one
+ * attempt in the ledger. Other outcomes need the attempt count to grow since
+ * the end of the previous outcome step. The capture count uses the same
+ * baseline, zero before the first outcome. It must grow for settling outcomes
+ * and stay the same for `declined` and `pending`. A rejected `produce`, or an
  * outcome whose effect the ledger does not show, is `outcome_failed` and stops
  * the run.
  *

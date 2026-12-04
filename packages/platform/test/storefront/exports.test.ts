@@ -40,6 +40,11 @@ const STOREFRONT_EXPORTS = {
   ClientEventReporter: { kind: "type", experimental: true },
   StorageFailurePolicy: { kind: "type", experimental: false },
   storefrontAnchor: { kind: "value", experimental: true },
+  PaymentElementBinding: { kind: "type", experimental: true },
+  PaymentElementHandle: { kind: "type", experimental: true },
+  PaymentElementResult: { kind: "type", experimental: true },
+  PaymentElementView: { kind: "type", experimental: true },
+  attachPaymentElement: { kind: "value", experimental: true },
   StorefrontAnchor: { kind: "type", experimental: true },
   createPurchaseContinuation: { kind: "value", experimental: true },
   PurchaseContinuation: { kind: "type", experimental: true },
@@ -111,8 +116,9 @@ it("holds the anchor names as frozen strings", async () => {
       expect(leaf).toMatch(grammar);
     }
   }
-  expect(Object.keys(storefrontAnchor.action)).toEqual(["proceed_to_checkout", "place_order", "continue_payment", "retry_payment", "start_over"]);
-  expect(Object.keys(storefrontAnchor.state)).toEqual(["awaiting_payment", "details_changed", "awaiting_authority", "declined", "paid", "paid_pending_activation"]);
+  expect(Object.keys(storefrontAnchor.action)).toEqual(["proceed_to_checkout", "place_order", "continue_payment", "retry_payment", "start_over", "submit_payment", "reload_payment_form"]);
+  expect(Object.keys(storefrontAnchor.state)).toEqual(["awaiting_payment", "details_changed", "awaiting_authority", "declined", "paid", "paid_pending_activation",
+    "payment_form_unavailable", "payment_form_loading", "payment_form_ready", "payment_form_failed"]);
   expect(Object.keys(storefrontAnchor.field)).toEqual(["email", "first_name", "last_name", "phone", "address_line1", "address_line2", "city", "postal_code", "address_region", "terms_accepted"]);
   expect(storefrontAnchor.action.proceed_to_checkout).toBe("proceed_to_checkout");
 });

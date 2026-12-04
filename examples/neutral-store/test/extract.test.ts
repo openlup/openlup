@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { access, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { delimiter, resolve, dirname, relative } from 'node:path';
+import { delimiter, resolve, dirname, posix, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -14,12 +14,46 @@ import { configurations } from '../owned/store.config.ts';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { env } from 'node:process';
-import { proveStarterCatalogueWrappers } from '../../../scripts/packages/distribution-cli-proof.ts';
+import ts from 'typescript';
+import { proveStarterCatalogueWrappers, starterOptionalOwnedFiles } from '../../../scripts/packages/distribution-cli-proof.ts';
 import { readCurrentPackManifest } from '../../../scripts/packages/pack-manifest-input.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 // Source-release tests keep scratch inside this application.
 const scratch = resolve(root, '.context', 'extract-');
+
+function assertNoOptionalOwnedImports(file: string, text: string): void {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+  function visit(node: ts.Node): void {
+    const specifier = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier
+      : ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments[0]
+      : ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) ? node.argument.literal
+      : undefined;
+    if (specifier && ts.isStringLiteralLike(specifier) && /^\.{1,2}\//u.test(specifier.text)) {
+      const target = posix.join(posix.dirname(file), specifier.text);
+      assert.ok(!starterOptionalOwnedFiles.has(target), `${file} imports optional owned file ${target}`);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+}
+
+test('managed sources avoid literal imports of optional owned files', async () => {
+  const ownership = JSON.parse(await readFile(resolve(root, 'ownership.json'), 'utf8')) as { managed: string[] };
+  for (const file of ownership.managed) {
+    if (/\.(?:ts|mts|mjs)$/u.test(file)) assertNoOptionalOwnedImports(file, await readFile(resolve(root, file), 'utf8'));
+  }
+});
+
+test('literal static, dynamic and type imports of an optional owned file are detected', () => {
+  for (const source of [
+    "import { ownedPaymentElement } from '../owned/payment-rail.ts';",
+    "const load = () => import('../owned/payment-rail.ts');",
+    "type Rail = typeof import('../owned/payment-rail.ts');",
+  ]) {
+    assert.throws(() => assertNoOptionalOwnedImports('host/example.ts', source), /imports optional owned file/u);
+  }
+});
 
 test('native starter declaration schemas accept and reject the same values as the former catalogue schemas', () => {
   const int32Max = 2147483647;
@@ -317,7 +351,7 @@ test('extract creates an independent repository and refuses to overwrite an exis
         assert.deepEqual(bytes.subarray(0, annotation.length), annotation, file);
         bytes = Buffer.concat([Buffer.from(prefix), bytes.subarray(annotation.length)]);
       } else assert.ok(!bytes.includes('Managed by OpenLup.'), file);
-      if (file === 'package.json') assert.equal(sha256(bytes), '14fffb1d86feb65cd5c87f806427d41c145b78546f90bdf43c3ba096b910781f');
+      if (file === 'package.json') assert.equal(sha256(bytes), '62e43636d5e745796561382630d1596875d50ae9c7cda1a1d1e80db7ba996b67');
       else if (file === 'ownership.json') {
         const { providerQualification: _profile, ...projected } = ownership;
         assert.deepEqual(JSON.parse(bytes.toString()), projected);

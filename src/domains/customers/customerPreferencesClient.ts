@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   customerDeliveryPreferencesResponseSchema,
   customerDeliveryPreferenceUpsertRequestSchema,
@@ -21,12 +21,9 @@ export function getCustomerPaymentPreferences(
   accessToken: string,
   options: BffRequestOptions = {},
 ): Promise<CustomerPaymentPreferencesResponse> {
-  const headers = withBearer(options.headers, accessToken);
-
   return requestBff(PATH, customerPaymentPreferencesResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers,
   });
 }
 
@@ -35,12 +32,9 @@ export function upsertCustomerPaymentPreference(
   body: CustomerPaymentPreferenceUpsertRequest,
   options: BffRequestOptions = {},
 ): Promise<CustomerPaymentPreferenceUpsertResponse> {
-  const headers = withBearer(options.headers, accessToken);
-
   return requestBff(PATH, customerPaymentPreferenceUpsertResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "PATCH",
-    headers,
     body: customerPaymentPreferenceUpsertRequestSchema.parse(body),
   });
 }
@@ -49,12 +43,9 @@ export function getCustomerDeliveryPreferences(
   accessToken: string,
   options: BffRequestOptions = {},
 ): Promise<CustomerDeliveryPreferencesResponse> {
-  const headers = withBearer(options.headers, accessToken);
-
   return requestBff(DELIVERY_PATH, customerDeliveryPreferencesResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers,
   });
 }
 
@@ -63,18 +54,9 @@ export function upsertCustomerDeliveryPreference(
   body: CustomerDeliveryPreferenceUpsertRequest,
   options: BffRequestOptions = {},
 ): Promise<CustomerDeliveryPreferenceUpsertResponse> {
-  const headers = withBearer(options.headers, accessToken);
-
   return requestBff(DELIVERY_PATH, customerDeliveryPreferenceUpsertResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "PATCH",
-    headers,
     body: customerDeliveryPreferenceUpsertRequestSchema.parse(body),
   });
-}
-
-function withBearer(init: HeadersInit | undefined, accessToken: string): Headers {
-  const headers = new Headers(init);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
 }

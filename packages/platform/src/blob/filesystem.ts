@@ -112,17 +112,19 @@ export function createFilesystemBlobStorage(options: FilesystemBlobOptions): Blo
 
     async exists(key) {
       const filePath = pathFor(key);
-      const rootExists = await assertExistingAncestorsWithinRoot(dirname(filePath), key);
-      if (!rootExists) return false;
-      const targetInfo = await lstatOrNull(filePath);
-      if (!targetInfo) return false;
       try {
+        const rootExists = await assertExistingAncestorsWithinRoot(dirname(filePath), key);
+        if (!rootExists) return false;
+        const targetInfo = await lstatOrNull(filePath);
+        if (!targetInfo) return false;
         const realTarget = await assertRealWithinRoot(filePath, key);
         await fs.access(realTarget);
         return true;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-        throw error;
+        // A key that escapes the root is a caller error, not an unavailable store.
+        if (error instanceof Error && error.message.startsWith("filesystem_blob_key_escapes_root")) throw error;
+        throw new Error("blob_exists_unavailable", { cause: error });
       }
     },
 

@@ -4552,6 +4552,10 @@ and provider facts only through the host bindings a store passes in.
   name: a host names it as
   `Parameters<typeof createPurchaseContinuation<TPayload, TRequest, TResult, TOptions>>[0]`
   and a member as, for example, `…[0]["transport"]`.
+- **Embedded element.** `attachPaymentElement` connects an experimental
+  `PaymentElementBinding` to `recordReturn`. The store supplies the provider
+  loader, keeps the handoff in memory and reads the order status after the
+  buyer returns. A failed load can remount the same action.
 - **Markup anchors.** Production markup reads its `data-openlup-*` attribute
   names and the action, state and field names from the `storefrontAnchor`
   constant (experimental) instead of string literals. Names are only added; a
@@ -4616,9 +4620,10 @@ Nothing here runs a scenario or reads a file. The declarations are in the
 Status: current contract (testing).
 
 `@openlup/platform/storefront/testing` is test support for a storefront proof
-harness. It runs under Node, beside the browser that drives the store's pages,
-and never in a buyer's bundle: a browser bundle of the entry fails, and the
-`storefront` entry cannot import it.
+harness. The runner operates under Node beside the browser that drives the
+store's pages. The starter bundles `createFixtureBindings` into its separate
+fixture-only browser payment module. Keep the testing entry out of buyer bundles
+and out of imports from the `storefront` entry.
 
 - **`StorefrontScenario`.** One buyer journey: its steps, the ledger safety it
   must keep, the progress it must reach and the control that must keep that
@@ -4647,8 +4652,9 @@ and never in a buyer's bundle: a browser bundle of the entry fails, and the
   the same attempt. The sandbox decline state and journey start a new attempt
   on retry. Outcomes require an admitted attempt and follow the scenario's
   declared order separately for each subject.
-  Scripted redirect addresses use `fixture.invalid`; embedded tokens are
-  synthetic and mount no card element. The host translates its wire contract,
+  Scripted redirect addresses use `fixture.invalid`. The scripted
+  `paymentElement` binding uses synthetic handoffs and can report views and
+  results through its `show` and `report` controls. The host translates its wire contract,
   owns its data and session reset, and must keep these bindings out of a real
   store. No database or provider is constructed and no price is calculated.
 - **`storefrontFixtureStates` and `StorefrontFixtureState`.** Frozen permanent
@@ -4883,12 +4889,12 @@ the runner does not know is ignored; the verdict's `harness.declaredOutcomes`
 records the declaration, so a store that declares fewer outcomes is visible to
 every reader; a store's proof harness pins the declaration it requires.
 
-Each outcome has a ledger effect, compared with the ledger at the end of the
-previous outcome step (zero before the first): every outcome except
-`settled_after_pending` acts on a new payment attempt, so attempts grow;
-`settled_after_pending` needs at least one; a settling outcome (`settled`,
-`settled_after_pending`, `activation_pending`) adds a capture, while
-`declined` and `pending` add none. A rejected `produce` is `outcome_failed`
+`settled_after_pending` and `settled_after_element_return` need at least one
+attempt in the ledger. Other outcomes need the attempt count to grow since
+the end of the previous outcome step. The capture count uses the same
+baseline, zero before the first outcome. It must grow for `settled`,
+`settled_after_pending`, `settled_after_element_return`, and `activation_pending`,
+and stay the same for `declined` and `pending`. A rejected `produce` is `outcome_failed`
 (cause `rejected`), and so is an outcome whose effect the ledger does not show
 (`no_attempt`, `no_effect`): the run stops, and such an outcome never counts
 as stimulus. The ledger has no decline or pending status, so a driver that

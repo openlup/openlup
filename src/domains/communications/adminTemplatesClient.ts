@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   adminEmailTemplatesResponseSchema,
   updateAdminEmailTemplateActiveResponseSchema,
@@ -19,9 +19,8 @@ export function getAdminEmailTemplates(
   options: BffRequestOptions = {},
 ): Promise<AdminEmailTemplatesResponse> {
   return requestBff(TEMPLATES_PATH, adminEmailTemplatesResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers: authHeaders(accessToken, options),
   });
 }
 
@@ -31,10 +30,9 @@ export function updateAdminEmailTemplateActive(
   options: BffRequestOptions = {},
 ): Promise<UpdateAdminEmailTemplateActiveResponse> {
   return requestBff(TEMPLATE_ACTIVE_PATH, updateAdminEmailTemplateActiveResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "PATCH",
     body: request,
-    headers: authHeaders(accessToken, options),
   });
 }
 
@@ -44,15 +42,8 @@ export function updateAdminEmailTemplateContent(
   options: BffRequestOptions = {},
 ): Promise<UpdateAdminEmailTemplateContentResponse> {
   return requestBff(TEMPLATE_CONTENT_PATH, updateAdminEmailTemplateContentResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "PATCH",
     body: request,
-    headers: authHeaders(accessToken, options),
   });
-}
-
-function authHeaders(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
 }

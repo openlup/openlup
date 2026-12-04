@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 
 import {
   adminPromotionUpdateResponseSchema,
@@ -23,20 +23,13 @@ import {
 
 /** Browser → BFF clients for the admin "Rabaty" surface. Bearer-authed admin only. */
 
-function authHeaders(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
-}
-
 export function getAdminPromotions(
   accessToken: string,
   options: BffRequestOptions = {},
 ): Promise<AdminPromotionsListResponse> {
   return requestBff("/api/bff/admin/commerce/promotions/list", adminPromotionsListResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers: authHeaders(accessToken, options),
   });
 }
 
@@ -46,9 +39,8 @@ export function updateAdminPromotion(
   options: BffRequestOptions = {},
 ): Promise<AdminPromotionUpdateResponse> {
   return requestBff("/api/bff/admin/commerce/promotions/update", adminPromotionUpdateResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body: request,
   });
 }
@@ -58,9 +50,8 @@ export function getAdminSubscriptionBand(
   options: BffRequestOptions = {},
 ): Promise<AdminSubscriptionBandResponse> {
   return requestBff("/api/bff/admin/commerce/subscription-band", adminSubscriptionBandResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers: authHeaders(accessToken, options),
   });
 }
 
@@ -70,9 +61,8 @@ export function setAdminSubscriptionBand(
   options: BffRequestOptions = {},
 ): Promise<AdminSetSubscriptionBandResponse> {
   return requestBff("/api/bff/admin/commerce/subscription-band", adminSetSubscriptionBandResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body: request,
   });
 }
@@ -83,9 +73,8 @@ export function setAdminCatalogPrice(
   options: BffRequestOptions = {},
 ): Promise<AdminSetCatalogPriceResponse> {
   return requestBff("/api/bff/admin/commerce/catalog-prices", adminSetCatalogPriceResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body: request,
   });
 }
@@ -95,9 +84,8 @@ export function getAdminShippingRate(
   options: BffRequestOptions = {},
 ): Promise<AdminShippingRateResponse> {
   return requestBff("/api/bff/admin/commerce/shipping-rate", adminShippingRateResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers: authHeaders(accessToken, options),
   });
 }
 
@@ -107,9 +95,8 @@ export function setAdminShippingRate(
   options: BffRequestOptions = {},
 ): Promise<AdminSetShippingRateResponse> {
   return requestBff("/api/bff/admin/commerce/shipping-rate", adminSetShippingRateResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: authHeaders(accessToken, options),
     body: request,
   });
 }

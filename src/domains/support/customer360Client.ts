@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   customer360SnapshotResponseSchema,
   type Customer360SnapshotResponse,
@@ -22,12 +22,6 @@ import {
 
 const CUSTOMER_JOURNEY_ROUTE = "/api/bff/admin/support/customer-journey";
 
-function bearer(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
-}
-
 /**
  * Fetch one subject's Customer-360 snapshot.
  *
@@ -42,7 +36,7 @@ export function getCustomer360Snapshot(
   return requestBff(
     `${CUSTOMER_JOURNEY_ROUTE}?${new URLSearchParams({ subjectId }).toString()}`,
     customer360SnapshotResponseSchema,
-    { ...options, method: "GET", headers: bearer(accessToken, options) },
+    { ...withBearerAuth(accessToken, options), method: "GET" },
   );
 }
 
@@ -65,7 +59,7 @@ export function applyOperatorSubscriptionAction(
   return requestBff(
     CUSTOMER_JOURNEY_ROUTE,
     operatorSubscriptionActionResponseSchema,
-    { ...options, method: "POST", headers: bearer(accessToken, options), body: input },
+    { ...withBearerAuth(accessToken, options), method: "POST", body: input },
   );
 }
 
@@ -83,7 +77,7 @@ export function correctOperatorSubjectEmail(
   return requestBff(
     CUSTOMER_JOURNEY_ROUTE,
     operatorEmailCorrectionResponseSchema,
-    { ...options, method: "POST", headers: bearer(accessToken, options), body: input },
+    { ...withBearerAuth(accessToken, options), method: "POST", body: input },
   );
 }
 
@@ -104,7 +98,7 @@ export function absorbOperatorLead(
   return requestBff(
     CUSTOMER_JOURNEY_ROUTE,
     operatorLeadAbsorptionResponseSchema,
-    { ...options, method: "POST", headers: bearer(accessToken, options), body: input },
+    { ...withBearerAuth(accessToken, options), method: "POST", body: input },
   );
 }
 
@@ -121,6 +115,6 @@ export function correctOperatorSubjectPhone(
   return requestBff(
     CUSTOMER_JOURNEY_ROUTE,
     operatorPhoneCorrectionResponseSchema,
-    { ...options, method: "POST", headers: bearer(accessToken, options), body: input },
+    { ...withBearerAuth(accessToken, options), method: "POST", body: input },
   );
 }

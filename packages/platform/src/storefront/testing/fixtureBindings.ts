@@ -1,4 +1,4 @@
-import type { ChangedPayloadPolicy } from "../index.js";
+import type { ChangedPayloadPolicy, PaymentElementBinding, PaymentElementResult, PaymentElementView } from "../index.js";
 import type { StorefrontObserver } from "./contracts.js";
 import { storefrontFixtureStates } from "./fixtureStates.js";
 import { storefrontScenarios } from "./scenarios.js";
@@ -33,7 +33,7 @@ type PaymentCommand = {
   readonly subject: string;
   readonly orderId: string;
   readonly commandKey: string;
-  /** Scripted provider action only; no SDK or interactive element is mounted. */
+  /** The kind of scripted provider action. */
   readonly actionKind?: "redirect" | "embedded";
 };
 type Order = {
@@ -85,6 +85,8 @@ const answer = (order: Order, replayed = false): FixtureResult => ({ ok: true, v
  * each new order, never in another subject's ledger. Consent and
  * price refusals create nothing until their corresponding acceptance is true.
  * Expired recovery links refuse payment without closing the payment authority.
+ * `paymentElement` supplies a browser binding with `show` and `report` controls
+ * for each mount. These callbacks change no order, attempt or capture.
  *
  * All timestamps come from the injected epoch-millisecond clock; identifiers
  * come from the seed and per-subject counter. Reopening/resetting a session is
@@ -106,6 +108,34 @@ export function createFixtureBindings(options: FixtureOptions) {
   const seed = options.identifierSeed;
   const updateChanged = options.changedPayloadPolicy === "update_in_place";
   const reuseDeclinedAttempt = state?.id === "checkout.declined_retry_same_attempt";
+  const views = new Map<string, PaymentElementView>([
+    ["checkout.payment_form_unavailable", "unavailable"],
+    ["checkout.payment_form_loading", "loading"],
+    ["checkout.payment_form_ready", "ready"],
+    ["checkout.payment_form_failed", "load_failed"],
+  ]);
+  const initialView = views.get(state?.id ?? "");
+  const embedded = initialView !== undefined || scenario?.id === "client_action_pending_reload_return";
+  const mounts = new Set<Pick<Parameters<PaymentElementBinding["mount"]>[0], "onView" | "onResult">>();
+  let view = initialView ?? "ready";
+  const binding: PaymentElementBinding = {
+    mount({ onView, onResult }) {
+      const callbacks = { onView, onResult };
+      mounts.add(callbacks);
+      onView(view);
+      return { unmount: () => { mounts.delete(callbacks); } };
+    },
+  };
+  const paymentElement = Object.freeze({
+    binding,
+    show(next: PaymentElementView) {
+      view = next;
+      for (const mount of mounts) mount.onView(view);
+    },
+    report(result: PaymentElementResult) {
+      for (const mount of mounts) mount.onResult(result);
+    },
+  });
   if (typeof options.clock?.now !== "function") fail("storefront_fixture_clock_invalid", "No clock was injected", "Supply clock.now() returning epoch milliseconds");
   const now = () => utcInstant(options.clock.now());
   now();
@@ -141,17 +171,17 @@ export function createFixtureBindings(options: FixtureOptions) {
     if (state?.id === "checkout.price_changed" && command.priceAccepted !== true) return refused("storefront_fixture_price_changed");
     const timestamp = now();
     const initial = state?.id.startsWith("checkout.") ? state.id.slice("checkout.".length) : "awaiting_payment";
-    const attempt = ["declined", "awaiting_authority", "pending_attempt", "paid_pending_activation", "declined_retry_same_attempt", "handoff_resumed"].includes(initial);
+    const attempt = embedded || ["declined", "awaiting_authority", "pending_attempt", "paid_pending_activation", "declined_retry_same_attempt", "handoff_resumed"].includes(initial);
     const attemptId = attempt ? identifier(command.subject, "attempt") : null;
     const captured = initial === "paid_pending_activation";
     const declined = initial === "declined" || initial === "declined_retry_same_attempt";
     const order: Order = {
       snapshot: { subject: command.subject, orderId: identifier(command.subject, "order"), createdAt: timestamp, updatedAt: timestamp,
-        state: ["consent_required", "price_changed", "tax_added", "handoff_resumed"].includes(initial) ? "awaiting_payment"
+        state: embedded || ["consent_required", "price_changed", "tax_added", "handoff_resumed"].includes(initial) ? "awaiting_payment"
           : initial === "pending_attempt" ? "awaiting_authority" : declined ? "declined" : initial,
         attemptId, attemptStatus: captured ? "succeeded" : declined ? "failed"
           : initial === "pending_attempt" || initial === "awaiting_authority" ? "processing" : attempt ? "requires_action" : null,
-        action: initial === "handoff_resumed" ? actionFor(attemptId!, "redirect") : null },
+        action: embedded ? actionFor(attemptId!, "embedded") : initial === "handoff_resumed" ? actionFor(attemptId!, "redirect") : null },
       fingerprint: command.fingerprint, attempts: Number(attempt), captures: Number(captured), nextOutcome: 0, pendingOutcome: false, payments: new Map(),
     };
     subjectFor(command.subject).orders.set(command.commandKey, order);
@@ -213,12 +243,12 @@ export function createFixtureBindings(options: FixtureOptions) {
       const timestamp = now();
       order.nextOutcome += 1;
       order.pendingOutcome = outcome === "pending";
-      const captured = outcome === "settled" || outcome === "settled_after_pending" || outcome === "activation_pending";
+      const captured = outcome === "settled" || outcome === "settled_after_pending" || outcome === "activation_pending" || outcome === "settled_after_element_return";
       order.captures += Number(captured);
       order.snapshot = { ...order.snapshot, updatedAt: timestamp,
         state: outcome === "declined" ? "declined" : outcome === "pending" ? "awaiting_authority" : outcome === "activation_pending" ? "paid_pending_activation" : "paid",
         attemptStatus: captured ? "succeeded" : outcome === "declined" ? "failed" : "processing", action: null };
     },
   });
-  return Object.freeze({ create, replay: create, status, pay, observer, outcomes });
+  return Object.freeze({ create, replay: create, status, pay, observer, outcomes, paymentElement });
 }

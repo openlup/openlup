@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 
 import {
   CATALOG_DOCUMENT_REFUSALS,
@@ -41,12 +41,6 @@ const DOCUMENT_ROUTE = "/api/bff/admin/commerce/catalog/document";
 const PROPOSAL_ROUTE = "/api/bff/admin/commerce/catalog/document-proposal";
 
 const NAMED_REFUSALS: ReadonlySet<string> = new Set(CATALOG_DOCUMENT_REFUSALS);
-
-function authHeaders(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
-}
 
 /** The `details.reason` an error carries, whatever its transport, or null. */
 function reasonOf(error: unknown): string | null {
@@ -98,9 +92,8 @@ export function readCatalogDocumentAuthority(
   const query = slug ? `?slug=${encodeURIComponent(slug)}` : "";
   return preservingRefusals(
     requestBff(`${DOCUMENT_ROUTE}${query}`, getCatalogDocumentAuthorityResponseSchema, {
-      ...options,
+      ...withBearerAuth(accessToken, options),
       method: "GET",
-      headers: authHeaders(accessToken, options),
     }),
   );
 }
@@ -118,9 +111,8 @@ export function submitCatalogDocumentProposal(
 ) {
   return preservingRefusals(
     requestBff(PROPOSAL_ROUTE, submitCatalogDocumentProposalResponseSchema, {
-      ...options,
+      ...withBearerAuth(accessToken, options),
       method: "POST",
-      headers: authHeaders(accessToken, options),
       body: request,
     }),
   );

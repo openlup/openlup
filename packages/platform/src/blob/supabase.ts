@@ -26,6 +26,7 @@ export interface SupabaseStorageBucket {
   remove(paths: string[]): PromiseLike<{ data: unknown; error: { message?: string } | null }>;
   list(
     prefix?: string,
+    options?: { limit?: number; offset?: number },
   ): PromiseLike<{ data: Array<{ name: string }> | null; error: { message?: string } | null }>;
   getPublicUrl(path: string): { data: { publicUrl: string } };
   download?(path: string): PromiseLike<{
@@ -89,13 +90,15 @@ export function createSupabaseBlobStorage(
 
     async exists(key) {
       const validKey = assertSafeBlobKey(key);
-      // Supabase has no head(); list the parent folder and match the leaf name.
+      // List the parent folder to keep supporting clients with only the structural bucket API.
       const slash = validKey.lastIndexOf("/");
       const folder = slash >= 0 ? validKey.slice(0, slash) : "";
       const leaf = slash >= 0 ? validKey.slice(slash + 1) : validKey;
-      const result = await from().list(folder || undefined);
-      if (result.error) return false;
-      return (result.data ?? []).some((entry) => entry.name === leaf);
+      try {
+        return (await listFolder(from(), folder || undefined, leaf)).length > 0;
+      } catch (error) {
+        throw new Error("blob_exists_unavailable", { cause: error });
+      }
     },
 
     async delete(keyOrUrl) {
@@ -107,12 +110,24 @@ export function createSupabaseBlobStorage(
     },
 
     async list(prefix) {
-      const result = await from().list(prefix);
-      if (result.error) {
-        throw new Error(`supabase_storage_list_failed:${result.error.message ?? "unknown"}`);
+      const bucketApi = from();
+      const keys: string[] = [];
+      const appendFolder = async (folder?: string): Promise<void> => {
+        const base = folder ? `${folder.replace(/\/$/, "")}/` : "";
+        for (const entry of await listFolder(bucketApi, folder)) {
+          const key = `${base}${entry.name}`;
+          if (isFolder(entry)) await appendFolder(key);
+          else keys.push(key);
+        }
+      };
+      try {
+        await appendFolder(prefix);
+      } catch (error) {
+        if (error instanceof BlobListPaginationError) throw error;
+        const message = (error as { message?: string } | null)?.message ?? "unknown";
+        throw new Error(`supabase_storage_list_failed:${message}`, { cause: error });
       }
-      const base = prefix ? `${prefix.replace(/\/$/, "")}/` : "";
-      return { keys: (result.data ?? []).map((entry) => `${base}${entry.name}`) };
+      return { keys: keys.sort() };
     },
 
     async read(key) {
@@ -149,6 +164,47 @@ export function createSupabaseBlobStorage(
       return result.data.signedUrl;
     },
   };
+}
+
+class BlobListPaginationError extends Error {
+  constructor() {
+    super("blob_list_pagination_invalid");
+  }
+}
+
+function isFolder(entry: object): boolean {
+  return "id" in entry && entry.id === null;
+}
+
+async function listFolder(bucket: SupabaseStorageBucket, prefix: string | undefined, findName?: string) {
+  const limit = 100;
+  const entries: Array<{ name: string }> = [];
+  const seen = new Set<string>();
+  let firstIdentities: string[] | undefined;
+  for (let offset = 0; ; offset += limit) {
+    const { data, error } = await bucket.list(prefix, { limit, offset });
+    if (error) throw error;
+    if (!data) throw new Error("blob_list_result_invalid");
+    const identities = data.map((entry) => JSON.stringify([entry.name, isFolder(entry)]));
+    if (
+      offset === limit && firstIdentities && identities.length === firstIdentities.length &&
+      identities.every((identity, i) => identity === firstIdentities?.[i])
+    ) {
+      // A client that ignores paging options returns its complete first page again on the
+      // second request only; any later or partial repeat is refused below.
+      return entries;
+    }
+    firstIdentities ??= identities;
+    if (identities.some((identity) => seen.has(identity))) throw new BlobListPaginationError();
+    for (const identity of identities) seen.add(identity);
+    if (findName === undefined) {
+      for (const entry of data) entries.push(entry);
+    } else {
+      const match = data.find((entry) => entry.name === findName && !isFolder(entry));
+      if (match) return [match];
+    }
+    if (data.length < limit) return entries;
+  }
 }
 
 // Accept either a bucket-relative key or a full public URL; strip everything up to and
