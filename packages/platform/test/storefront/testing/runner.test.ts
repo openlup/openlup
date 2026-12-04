@@ -1050,6 +1050,22 @@ describe("settlement after returning from the payment form", () => {
   });
 });
 
+it.each(["settled_after_pending", "settled_after_element_return"])("ends not_run when %s has no attempt to settle", async (outcome) => {
+  const retry = storefrontScenarios.find(({ id }) => id === "decline_retry")!;
+  const scenario: StorefrontScenario = {
+    ...retry,
+    requires: { outcomes: [outcome, "settled"] },
+    steps: retry.steps.map((step) => step.kind === "outcome" && step.outcome === "declined" ? { ...step, outcome } : step),
+  };
+  const { verdict } = await run(scenario, { continueSendsNothing: true }, {}, { capabilities: scenario.requires.outcomes });
+  expect(verdict.result).toBe("not_run");
+  expect(codes(verdict)).toEqual(["outcome_failed"]);
+  expect(finding(verdict, "outcome_failed")).toMatchObject({ run: "clean", step: 4, field: "outcomes" });
+  expect(finding(verdict, "outcome_failed")!.observed).toContain(`produced ${outcome}, but the ledger shows 0 payment attempts`);
+  expect(stepsOf(verdict, "clean").at(-1)).toMatchObject({ index: 4, ledger: { attempts: 0, captures: 0 } });
+  expect(stepsOf(verdict, "control")).toEqual([]);
+});
+
 describe("an outcome needs a new attempt (R32)", () => {
   it("ends not_run when the retry started no attempt for the settling outcome to act on", async () => {
     const { verdict } = await run("decline_retry", { retryStartsNone: true });
