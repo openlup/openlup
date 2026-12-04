@@ -24,13 +24,24 @@ function checkoutClientAction(input: {
 return checkoutClientAction;
 }
 
-export function providerPayerFromRequest(req: HttpRequest, intent: { contact: { email: string; firstName: string; lastName: string } }) {
+/**
+ * Extracts payer evidence from the incoming HTTP request and checkout intent.
+ * When `resolveClientIp` is omitted, preserves the 1.x header fallback (`x-forwarded-for`,
+ * `x-real-ip`); adopters wiring `rateLimitClientAddress` should map `"unknown"` to `null`.
+ */
+export function providerPayerFromRequest(
+  req: HttpRequest,
+  intent: { contact: { email: string; firstName: string; lastName: string } },
+  resolveClientIp?: (req: HttpRequest) => string | null,
+) {
   return {
     email: intent.contact.email,
     name: `${intent.contact.firstName} ${intent.contact.lastName}`.trim(),
-    ip: firstHeader(req.headers["x-forwarded-for"])?.split(",")[0]?.trim() ??
-      firstHeader(req.headers["x-real-ip"]) ??
-      null,
+    ip: resolveClientIp
+      ? resolveClientIp(req)
+      : (firstHeader(req.headers["x-forwarded-for"])?.split(",")[0]?.trim() ??
+        firstHeader(req.headers["x-real-ip"]) ??
+        null),
     userAgent: firstHeader(req.headers["user-agent"]) ?? null,
   };
 }

@@ -39,4 +39,32 @@ describe("neutral checkout HTTP sequence", () => {
     const ports = createPorts();
     expect(() => createCommerceCheckoutHandler({ ...ports, resumeWindowMinutes })).toThrow("checkout_resume_window_minutes_invalid");
   });
+
+  it("threads optional resolveClientIp to providerPayer while preserving 1.x fallback when omitted", async () => {
+    const ports = createPorts();
+    const res1 = createResponse();
+    await createCommerceCheckoutHandler(ports)(
+      request("POST", { intent: intent() }, { "x-forwarded-for": "203.0.113.10, 10.0.0.1" }),
+      res1,
+    );
+    expect(ports.runtimePort.startRuntime).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        providerPayer: expect.objectContaining({ ip: "203.0.113.10" }),
+      }),
+    );
+
+    const res2 = createResponse();
+    await createCommerceCheckoutHandler({
+      ...ports,
+      resolveClientIp: () => null,
+    })(
+      request("POST", { intent: intent() }, { "x-forwarded-for": "203.0.113.10, 10.0.0.1" }),
+      res2,
+    );
+    expect(ports.runtimePort.startRuntime).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        providerPayer: expect.objectContaining({ ip: null }),
+      }),
+    );
+  });
 });
