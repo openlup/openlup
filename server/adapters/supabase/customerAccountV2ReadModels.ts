@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { subscriptionPausePresetSchema } from "../../../src/domains/subscription/contracts.js";
 import {
   CUSTOMER_ACCOUNT_V2_CONTRACT_VERSION,
   type CustomerAccountV2Response,
@@ -29,6 +30,7 @@ import {
   type CustomerSubscriptionEditBlockedReason,
 } from "./customerSubscriptionBlockersReadModel.js";
 import { readSubscriptionDeliveryAlignments, type DeliveryAlignmentRowsReader } from "../../domains/customers/customerSubscriptionDeliveryAlignmentReadModel.js";
+import { readCustomerAccountRetention } from "./customerAccountRetention.js";
 
 type Row = Record<string, unknown>;
 type Subscription = CustomerAccountV2Response["subscriptions"][number];
@@ -133,13 +135,14 @@ async function assembleSubscriptions(
 ): Promise<Subscription[]> {
   const subscriptionIds = rows.map((row) => text(row.id));
   const nextCycleAtBySubscription = new Map(rows.map((row) => [text(row.id), nullableText(row.next_cycle_at)] as const));
-  const [lineMap, blockerMap, pauseWindowMap, paymentMethodMap, deliveryAlignmentMap, starterMap] = await Promise.all([
+  const [lineMap, blockerMap, pauseWindowMap, paymentMethodMap, deliveryAlignmentMap, starterMap, retentionMap] = await Promise.all([
     readSubscriptionLines(serviceClient, subscriptionIds),
     readSubscriptionBlockers(serviceClient, subscriptionIds, nextCycleAtBySubscription),
     readOpenPauseWindows(serviceClient, subscriptionIds),
     readSubscriptionPaymentMethodEvidence(serviceClient, subscriptionIds),
     readSubscriptionDeliveryAlignments(readDeliveryAlignmentRows, nextCycleAtBySubscription),
     readStarterNextCharges(serviceClient as unknown as StarterNextChargeClient, rows),
+    readCustomerAccountRetention(serviceClient, clientId, subscriptionIds),
   ]);
   return rows.map((row) => {
     const editCutoffAt = editCutoff(nullableText(row.next_cycle_at), numberOrNull(row.edit_window_hours));
@@ -178,6 +181,7 @@ async function assembleSubscriptions(
       cadenceDays: Number(row.cadence_days),
       nextCycleAt: nullableText(row.next_cycle_at),
       ...(deliveryAlignmentMap.has(subscriptionId) ? { deliveryAlignment: deliveryAlignmentMap.get(subscriptionId) } : {}),
+      ...retentionMap.get(subscriptionId),
       editCutoffAt,
       canEditUpcomingPackage: editState.canEdit,
       editBlockedReason: editState.reason,
@@ -205,9 +209,9 @@ async function readOpenPauseWindows(serviceClient: SupabaseClient, subscriptionI
   for (const row of (data ?? []) as Row[]) {
     const subscriptionId = text(row.subscription_id);
     if (!subscriptionId || map.has(subscriptionId)) continue;
-    const pausePreset = text(row.pause_preset);
+    const pausePreset = subscriptionPausePresetSchema.safeParse(row.pause_preset);
     map.set(subscriptionId, {
-      pausePreset: pausePreset === "2_weeks" || pausePreset === "1_month" || pausePreset === "indefinite" ? pausePreset : null,
+      pausePreset: pausePreset.success ? pausePreset.data : null,
       pauseStartedAt: text(row.starts_at),
       pauseEndsAt: nullableText(row.ends_at),
     });

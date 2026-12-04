@@ -24,7 +24,7 @@ import {
 } from '@openlup/platform/subscriptions';
 import type { ActionInput, ActionResult } from '../shared/api.ts';
 import { isUuid } from './recurring-fence.ts';
-import { admitCareCommand, assertSubscriptionCare, type SubscriptionCareConfig } from '../shared/renewal-config.ts';
+import { admitCareCommand, assertSubscriptionCare, nativePauseChoices, type SubscriptionCareConfig } from '../shared/renewal-config.ts';
 import { isRecord } from '../shared/offer.ts';
 import { readAccountRenewal } from './account-renewal.ts';
 import { composeOperatorRecovery } from './operator-recovery.ts';
@@ -658,12 +658,15 @@ const careTransaction = (pool: pg.Pool, begin = 'BEGIN ISOLATION LEVEL READ COMM
   finally { db.release(); }
 };
 function offerAcceptor(pool: pg.Pool, care: SubscriptionCareConfig) {
+  const presets = nativePauseChoices(care);
+  const preferred = care.retention.pausePreset ?? presets.default;
   return createPostgresSubscriptionSaveOfferAcceptor({
     withTransaction: careTransaction(pool), lifecycleTerms: care.terms,
     admitSubscriptionCommand: facts => admitCareCommand(care, facts),
     offerPolicy: { offerPresentation: care.retention.offerPresentation ?? 'ask_permission_first',
-      defaultOffer: care.retention.defaultOffer, allowedPausePresets: care.pausePresets.allowed,
-      preselectedPausePreset: care.retention.pausePreset ?? care.pausePresets.default, rescheduleOfferDays: care.rescheduleOfferDays },
+      defaultOffer: care.retention.defaultOffer, allowedPausePresets: presets.allowed,
+      preselectedPausePreset: preferred === '2_months' ? presets.default ?? '2_weeks' : preferred ?? '2_weeks',
+      rescheduleOfferDays: care.rescheduleOfferDays },
   });
 }
 const offerRefusals = {

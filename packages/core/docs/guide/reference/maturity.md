@@ -721,6 +721,9 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./subscriptions` | `validateSubscriptionEditQuoteTtlMinutes` | experimental | no |
 | `./subscriptions` | `validateSubscriptionRescheduleTimeZone` | experimental | no |
 | `./subscriptions` | `validateSubscriptionRetrySchedule` | experimental | no |
+| `./subscriptions/contracts` | `ManagedDatedPausePreset` | experimental | no |
+| `./subscriptions/contracts` | `ManagedPauseResumeDateAction` | experimental | no |
+| `./subscriptions/contracts` | `ManagedRetentionOfferKind` | experimental | no |
 | `./subscriptions/contracts` | `RenewalTaxPostingSnapshot` | experimental | no |
 | `./subscriptions/contracts` | `StockWaitAdminPage` | experimental | no |
 | `./subscriptions/contracts` | `StockWaitOperatorSummary` | experimental | no |

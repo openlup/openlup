@@ -9,7 +9,7 @@ import type { Subscription } from "../../lib/subscriptionEditModel";
 import { CoralButton, GhostButton } from "../../ui/atoms";
 import { ManageDialog } from "./ManageDialog";
 
-type PauseDuration = "2_weeks" | "1_month" | "indefinite";
+type PauseDuration = "2_weeks" | "1_month" | "2_months" | "indefinite";
 const PAUSE_DURATIONS: PauseDuration[] = ["2_weeks", "1_month", "indefinite"];
 const DEFAULT_PAUSE_DURATION: PauseDuration = "2_weeks";
 
@@ -18,22 +18,25 @@ export function PauseModal({
   open,
   onOpenChange,
   onAction,
+  pausePresets,
 }: {
   subscription: Subscription;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  pausePresets?: { allowed: readonly PauseDuration[]; default: PauseDuration };
   onAction: (body: CustomerSubscriptionActionRequest) => Promise<unknown> | void;
 }) {
-  const { t } = useTranslation("account");
+  const { t, i18n } = useTranslation("account");
   const tr = (key: string) => t(`account:dashboard.panels.subscriptions.pauseModal.${key}`);
-  const [duration, setDuration] = useState<PauseDuration>(DEFAULT_PAUSE_DURATION);
+  const defaultDuration = pausePresets?.default ?? DEFAULT_PAUSE_DURATION;
+  const [duration, setDuration] = useState<PauseDuration>(defaultDuration);
 
   // Reset the choice on each open: the modal stays mounted across opens, so a
   // previous session's selection would otherwise be preselected.
   useEffect(() => {
     if (!open) return;
-    setDuration(DEFAULT_PAUSE_DURATION);
-  }, [open]);
+    setDuration(defaultDuration);
+  }, [defaultDuration, open]);
 
   function confirm() {
     const idempotencyKey = subscriptionActionKey("pause", t);
@@ -67,7 +70,7 @@ export function PauseModal({
     >
       <fieldset className="space-y-2.5">
         <legend className="sr-only">{tr("legend")}</legend>
-        {PAUSE_DURATIONS.map((value) => {
+        {(pausePresets?.allowed ?? PAUSE_DURATIONS).map((value) => {
           const active = duration === value;
           return (
             <label
@@ -85,7 +88,9 @@ export function PauseModal({
                 onChange={() => setDuration(value)}
                 className="size-4 accent-teal"
               />
-              <span className="font-semibold text-foreground">{tr(`durations.${value}`)}</span>
+              <span className="font-semibold text-foreground">{value === "2_months"
+                ? new Intl.NumberFormat(i18n.resolvedLanguage, { style: "unit", unit: "day", unitDisplay: "long" }).format(61)
+                : tr(`durations.${value}`)}</span>
             </label>
           );
         })}

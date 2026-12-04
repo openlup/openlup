@@ -13,7 +13,8 @@ export type SubscriptionSelfServiceIneligibility =
   | "invalid_slide_target"
   | "line_not_found"
   | "duplicate_line"
-  | "stale_template";
+  | "stale_template"
+  | "preview_unsupported";
 
 export interface SubscriptionSelfServicePreviewContext {
   subscription: EngineSubscription;
@@ -31,7 +32,7 @@ export interface SubscriptionSelfServiceActionPreview {
   resultingTemplateVersion: number;
   priceAgreementPolicy: typeof SUBSCRIPTION_PRICE_AGREEMENT_POLICY;
   effects: string[];
-  pauseWindow?: { preset: "2_weeks" | "1_month" | "indefinite"; startsAt: string; endsAt: string | null };
+  pauseWindow?: { preset: "2_weeks" | "1_month" | "2_months" | "indefinite"; startsAt: string; endsAt: string | null };
   cancelSurvey?: { reasonCode?: string; acceptedSaveOfferId?: string | null };
 }
 
@@ -50,6 +51,10 @@ export function previewSubscriptionSelfServiceAction(
   }
   if (action.subscriptionId !== subscription.id) {
     return fail("line_not_found", "action subscriptionId does not match the subscription");
+  }
+
+  if (action.action === "set_pause_resume_date") {
+    return fail("preview_unsupported", "date edits require the authoritative managed pause window");
   }
 
   if (action.action === "resume") {
@@ -195,9 +200,9 @@ function rollForward(value: string, cadenceDays: number, now: Date): string | nu
   return new Date(date.getTime() + cycles * cadenceDays * dayMs).toISOString();
 }
 
-function pauseEndsAt(preset: "2_weeks" | "1_month" | "indefinite", now: Date): string | null {
+function pauseEndsAt(preset: "2_weeks" | "1_month" | "2_months" | "indefinite", now: Date): string | null {
   if (preset === "indefinite") return null;
-  const days = preset === "2_weeks" ? 14 : 30;
+  const days = preset === "2_weeks" ? 14 : preset === "2_months" ? 61 : 30;
   return new Date(now.getTime() + days * dayMs).toISOString();
 }
 

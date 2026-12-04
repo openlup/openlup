@@ -15,7 +15,7 @@ import { readToolchainPins } from "../local-toolchain.mjs";
 import { browserContainerArguments, starterBrowserFailure } from "../starter-browser-ci.mjs";
 import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
 import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimeProof, ProofFailures, site, previousPublishedSet, migrateStarterOwned,
-  includeSettingsHost, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
+  includeSettingsHost, managedPauseSettingsTarget, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
   proveStarterPortRefusals, proveStarterFixtureRefusals, proveStarterDisposableProofOptions,
   reconcileReminderInstallationTest, proveStarterCatalogueWrappers, retiresStarterCatalogue, proveStarterCatalogue130,
   reminderInstallationTest, starterLifecycle, starterOptionalOwnedFiles, starterUpgradeSnapshot,
@@ -1724,3 +1724,17 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
   if (failures.length === 2) throw new AggregateError(failures, "Retained candidate proof and fixture deletion failed");
   if (failures.length === 1) throw failures[0];
 }, 180_000);
+
+it("reconciles managed pause descriptors and preserves local settings composition", () => {
+  const { directory } = fixture();
+  const previous = execFileSync("git", ["show", `openlup-core-v1.5.1:examples/neutral-store/${starterSettingsHost}`], {
+    encoding: "utf8", timeout: 5_000,
+  });
+  const candidate = readFileSync(join("examples/neutral-store", starterSettingsHost), "utf8");
+  const target = managedPauseSettingsTarget(previous, candidate)!;
+  expect(target.match(/'2_months'/gu)).toHaveLength(3);
+  const local = Buffer.from(previous + "\n// Local settings composition.\n");
+  expect(mergeStarterCareFile(directory, Buffer.from(previous), local, Buffer.from(target)).toString("utf8"))
+    .toBe(target + "\n// Local settings composition.\n");
+  expect(managedPauseSettingsTarget(target, candidate)).toBeUndefined();
+});
