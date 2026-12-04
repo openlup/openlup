@@ -9,7 +9,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { createFixtureBindings, createPageHandle, runStorefrontScenario, storefrontFixtureStates, storefrontScenarios, type StorefrontObserver } from '@openlup/platform/storefront/testing';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import {
-  assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
+  assertRunnerIsolates, createFixtureProofObserver, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
   fixtureOutcomes, fixtureRecheck, fixtureWidths, openStorefrontObserver, postSandboxCapture, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
   starterStorefrontCommands, storefrontBuildIdentity, storefrontTestTimeoutMs, writeStorefrontVerdict,
   type StorefrontProof,
@@ -17,7 +17,6 @@ import {
 import { purchaseRecordKey } from '../client/purchase.ts';
 import { dispatchAction } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
-import { fixtureObserverAddress, fixtureScenarioAddress } from '../host/fixture-mode.ts';
 import { configurations } from '../owned/store.config.ts';
 import { actionPath } from '../shared/action-path.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
@@ -145,22 +144,8 @@ async function lateAnswerRefusesAnotherOrder(subject: string, credential: () => 
 
 function fixtureSession(page: Page, origin: string, scenario: string) {
   const handle = createPageHandle(page, { origin });
-  let currentSubject: string | undefined;
-  const observer: StorefrontObserver = {
-    kind: 'fixture',
-    async ledger(subject) {
-      if (currentSubject !== subject) {
-        const address = await page.request.get(fixtureScenarioAddress(scenario), { maxRedirects: 0 });
-        if (address.status() !== 303) throw new Error(`Fixture scenario address returned HTTP ${address.status()}.`);
-        currentSubject = subject;
-      }
-      const response = await page.request.get(fixtureObserverAddress, { params: { subject } });
-      if (!response.ok()) throw new Error(`Fixture observer returned HTTP ${response.status()}.`);
-      return (await response.json()).value;
-    },
-  };
   return {
-    observer,
+    observer: createFixtureProofObserver(page.request, scenario),
     handle: { ...handle, async clearClientState() {
       // The runner sampled this session's empty ledger. Preserve its authority cookie while clearing the UI.
       const cookies = await page.context().cookies(origin);
