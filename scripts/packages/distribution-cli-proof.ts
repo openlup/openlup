@@ -395,6 +395,11 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
       const appliedMap = site("operation_map_read", "operation_map_read", () => readFileSync(join(from, operationMap), "utf8"));
       site("operation_map_installed", "operation_map_installed", () => assert.equal(appliedMap, next.files[operationMap]));
     }
+    for (const path of ["test/owned-client-imports.ts", "test/import-boundary.test.ts"]) {
+      if (next.files[path] === undefined) continue;
+      const appliedCheck = site("client_import_check_read", "client_import_check_read", () => readFileSync(join(from, path), "utf8"), { labels: [path] });
+      site("client_import_check_installed", "client_import_check_installed", () => assert.equal(appliedCheck, next.files[path]), { labels: [path] });
+    }
     const artefacts = site("candidate_artifact_list", "candidate_artifact_list", () => readdirSync(join(to, "artifacts")));
     for (const [index, file] of ["package-lock.json", ".starter-origin.json", ...artefacts.map(name => "artifacts/" + name)].entries()) {
       const bytes = site("upgrade_artifact_read", "upgrade_artifact_read", () => readFileSync(join(to, file)), { labels: [index] });

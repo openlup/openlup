@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -14,17 +14,21 @@ const ownedRail = '../owned/payment-rail.ts';
 
 test('owned client files stay within the browser import surface', async () => {
   const { ownedClient } = JSON.parse(await readFile(resolve(root, 'ownership.json'), 'utf8')) as { ownedClient: { directory: string } };
-  const directory = resolve(root, ownedClient.directory);
-  const entries = await readdir(directory, { recursive: true, withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return [];
-    throw error;
+  const findings: string[] = [];
+  async function scan(directory: string): Promise<void> {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const path = resolve(directory, entry.name);
+      if (entry.isDirectory() && entry.name !== 'node_modules' && entry.name !== 'dist') await scan(path);
+      if (entry.isFile() && /\.[cm]?[jt]sx?$/u.test(entry.name)) {
+        const file = path.slice(root.length + 1).split(sep).join('/');
+        for (const { message } of ownedClientImportViolations(file, await readFile(path, 'utf8'))) findings.push(`${file}: ${message}`);
+      }
+    }
+  }
+  await scan(resolve(root, ownedClient.directory)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT' || error.path !== resolve(root, ownedClient.directory)) throw error;
   });
-  const findings = await Promise.all(entries.filter(entry => entry.isFile() && /\.[cm]?[jt]sx?$/u.test(entry.name)).map(async entry => {
-    const path = resolve(entry.parentPath, entry.name);
-    const file = path.slice(root.length + 1).split(sep).join('/');
-    return ownedClientImportViolations(file, await readFile(path, 'utf8')).map(({ message }) => `${file}: ${message}`);
-  }));
-  assert.equal(findings.flat().join('\n'), '');
+  assert.equal(findings.join('\n'), '');
 });
 
 test('owned client import diagnostics name the forbidden import and allowed alternatives', () => {
@@ -37,6 +41,9 @@ test('owned client import diagnostics name the forbidden import and allowed alte
     import { isOperationValue, type OperationInput } from '../../../shared/operation-types.ts';
     import { createBrowserCart } from '../../../shared/cart-draft.ts';
     import { routes } from '../../../shared/routes.ts';
+    import type { StoreConfig as Config } from '@starter/shared/config';
+    import type { Locale, LocaleMarket } from '../../../shared/locales.ts';
+    export type { Locale as StoreLocale } from '@starter/shared/locales';
     import type { Operation } from '../../../shared/api.ts';
     import { createCheckoutBindings } from '../../../shared/storefront-bindings.ts';
     import { copy } from '../../copy.ts';
@@ -56,12 +63,52 @@ test('owned client import diagnostics name the forbidden import and allowed alte
     ["const load = () => import('../../../shared/offer.ts');", 'shared/offer.ts'],
     ["import * as offer from '../../../shared/offer.ts';", 'shared/offer.ts'],
     ["import type { X } from '@openlup/platform/storefront/testing';", 'storefront/testing'],
+    ["import { assertConfig } from '@starter/shared/config';", 'StoreConfig'],
+    ["import type { PurchaseMode as StoreConfig } from '@starter/shared/config';", 'StoreConfig'],
+    ["import { type StoreConfig } from '@starter/shared/config';", 'StoreConfig'],
+    ["import type * as config from '@starter/shared/config';", 'StoreConfig'],
+    ["export { type Locale } from '../../../shared/locales.ts';", 'Locale'],
+    ["import { supportedLocales } from '../../../shared/locales.ts';", 'Locale'],
   ] as const) {
     const messages = inspect(source);
     assert.equal(messages.length, 1, source);
     assert.ok(messages[0]?.includes(subject), messages.join('\n'));
     assert.match(messages[0]!, /Allowed: .*shared\/transport.*shared\/offer \(parseCart, validateCart and named types\)/u);
   }
+});
+
+test('owned client tooling can load Node and proof utilities outside the browser import surface', () => {
+  const imports = [
+    "import { fileURLToPath } from 'node:url';",
+    "import { test } from 'node:test';",
+    "import '@openlup/platform/storefront/testing';",
+    "import '@openlup/platform/lifecycle';",
+    'const load = (name) => import(name);',
+  ];
+  for (const file of ['playwright.config.js', 'vite.config.ts', 'test/cart.test.mjs', 'browser/store.spec.ts']) {
+    assert.deepEqual(ownedClientImportViolations(`owned/client/${file}`, imports.join('\n')), [], file);
+  }
+  assert.equal(ownedClientImportViolations('owned/client/test/helper.ts', imports.join('\n')).length, imports.length);
+  for (const target of ['../playwright.config.js', './cart.test', './store.spec.ts?raw']) {
+    const findings = ownedClientImportViolations('owned/client/src/index.tsx', `import '${target}';`);
+    assert.match(findings[0]?.message ?? '', /Keep test, spec and config modules out of browser imports/u);
+  }
+});
+
+test('starter test discovery leaves the owned client suite to its own runner', async () => {
+  const target = await mkdtemp(resolve(tmpdir(), 'openlup-client-discovery-'));
+  try {
+    await copyFile(resolve(root, 'client-unit.mjs'), resolve(target, 'client-unit.mjs'));
+    await mkdir(resolve(target, 'owned/client/test'), { recursive: true });
+    await writeFile(resolve(target, 'owned/client/test/client.test.mjs'), 'throw new Error("Owned client test ran");');
+    await mkdir(resolve(target, 'test'));
+    await writeFile(resolve(target, 'test/managed.test.mjs'), "import { test } from 'node:test'; test('managed witness', () => {});");
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const run = spawnSync(process.execPath, ['client-unit.mjs', 'test'], { cwd: target, encoding: 'utf8', env });
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+    assert.match(run.stdout, /managed witness/u);
+  } finally { await rm(target, { recursive: true, force: true }); }
 });
 
 // A small lexical scan keeps this boundary test dependency-free in materialized copies.
@@ -139,15 +186,20 @@ function assertRuntimeBoundary(files: ReadonlyMap<string, string>, entries: read
 
 test('runtime imports cannot reach installation code and client imports cannot reach fixture code', async () => {
   const files = new Map<string, string>();
+  const ownedClient = resolve(root, 'owned/client');
   async function collect(directory: string): Promise<void> {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const path = resolve(directory, entry.name);
+      if (path === ownedClient) continue;
       if (entry.isDirectory()) await collect(path);
       else if (entry.isFile()) files.set(path, await readFile(path, 'utf8'));
     }
   }
   for (const directory of ['host', 'client', 'owned', 'shared', 'installation']) await collect(resolve(root, directory));
-  files.set(resolve(root, 'lifecycle.mjs'), await readFile(resolve(root, 'lifecycle.mjs'), 'utf8'));
+  for (const file of ['lifecycle.mjs', 'client-unit.mjs']) {
+    const path = resolve(root, file);
+    files.set(path, await readFile(path, 'utf8'));
+  }
   for (const runtime of ['host', 'client'] as const) {
     const entries = [...files.keys()].filter(path => path.startsWith(resolve(root, runtime) + sep));
     assertRuntimeBoundary(files, entries, runtime);

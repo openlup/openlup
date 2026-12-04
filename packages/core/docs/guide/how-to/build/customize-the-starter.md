@@ -984,7 +984,8 @@ Add this object under `host` in `owned/storefront-proof.json`.
 
 The root `npm run build` runs the build command inside the unit and the
 root `npm run typecheck` runs the unit's typecheck script. The managed TypeScript
-and Node test commands exclude the unit. `./lifecycle up` installs the unit
+project and default Node test discovery exclude the unit. Run the unit's tests
+with its own runner. `./lifecycle up` installs the unit
 in the application image. The host serves static files from the declared build
 directory. Include an `index.html` with an explicit body and put scripts in
 external files. Server rendering, middleware, and runtime environment reads in
@@ -1037,17 +1038,25 @@ payment element binding.
 | `shared/operation-types.ts` | Operation-specific input and result types, Zod schemas and `isOperationValue()` for checking success values. |
 | `shared/storefront-bindings.ts` | Checkout storage and serialization, replay policy and outcome classification. Use `createCheckoutBindings` to get its submit-failure classifier. |
 | `shared/cart-draft.ts` | `createBrowserCart` reads and writes the same cart draft as the managed pages, using the active configuration. |
+| `shared/config.ts`, `shared/locales.ts` | `StoreConfig`, `Locale` and `LocaleMarket` for the shared cart and route APIs. Use named `import type` or `export type` declarations. |
 | `shared/offer.ts` | Named imports `parseCart` and `validateCart`, and named types such as `Cart` and `OfferEstimate`. The deprecated `OfferQuote` alias describes the same estimate shape. |
 | `owned/store.config.ts`, `owned/market.config.ts`, `owned/copy.ts`, `owned/editor-copy.ts`, `owned/quote-copy.ts` | Owned configuration and copy. Read the host's active configuration before sending actions. |
 | Browser-safe package entries | Platform `/contracts` entries, `account-support/read-contracts`, `pricing/browser`, `commerce`, `marketing`, `operations` and `storefront`, plus the public UI entries and Core `bundle`. Use named imports from `pricing/browser` and `commerce` and leave amount calculations to the host. |
 
-`npm test` checks JavaScript and TypeScript imports in `owned/client/` after
-dependencies are installed. Use relative paths within the unit and the declaration aliases for the shared application imports. The client can
-use its own browser framework and dependencies. Keep managed pages, host code,
-browser estimate functions and `@openlup/platform/storefront/testing` outside
-its imports. An upgrade leaves `owned/client/` untouched. A client using this
-surface keeps working across upgrades. The upgrade notes call out changes to a
-listed type or to the shared transport.
+`npm test` checks JavaScript and TypeScript imports in the unit's browser source.
+Use relative paths within the unit and the declaration aliases for shared imports.
+Use your own browser framework and keep managed pages, host code and browser
+estimate functions out of the browser source.
+
+Files named `*.test.*`, `*.spec.*` and `*.config.*` can use Node built-ins,
+`@openlup/platform/storefront/testing`, `@openlup/platform/lifecycle` and computed
+imports. Use those files from your test runner or build tools. Keep them and
+the testing and lifecycle entries out of browser imports. Other JavaScript and
+TypeScript files in the unit use the browser rules, including files in test directories.
+
+An upgrade leaves `owned/client/` untouched. A client using this surface keeps
+working across upgrades. The upgrade notes call out changes to a listed type or
+to the shared transport.
 
 | Wire rule | Client behavior |
 | --- | --- |
