@@ -48,8 +48,8 @@ For the installed starter, follow [Publish a saved catalogue draft](../build/cus
 to prepare, approve, issue and read the exact saved facts.
 
 In an extracted starter, apply this check to all the recipes below.
-After each change, run the `typecheck` npm script from the extracted application root.
-Run the starter's `catalogue:check:source` npm script with npm's `--silent` option.
+After each change, run `npm run typecheck` from the extracted application root.
+The starter’s catalogue check is `npm run --silent catalogue:check:source`.
 It checks the packs and fixtures declared in `owned/catalogue.ts`.
 For a pack at another path, use the projection command in the recipe.
 
@@ -75,10 +75,14 @@ Import `pack` and `fixtures` into `owned/catalogue.ts` and add `{ pack, drafts: 
 Use `packs.flatMap<CatalogProductTypeInput>(entry => entry.pack.types)` when building the owned offline registry.
 The demonstration stores `<pack.id>@<pack.version>.json` as one filename. Its UTF-8 length can be at most 255 bytes, and the ID may contain neither slash, backslash nor NUL. The skeleton ID `stationery` is valid.
 
-With the starter's rules bundle in `owned/catalogue-rules.cjs`, run these checks
-from the application directory. First run `node --test owned/catalogue-rules.test.cjs`.
-Then run the `catalogue:check:source` npm script with npm's `--silent` option,
-followed by the `typecheck` npm script. Start the demo with `./lifecycle up --json`.
+With the starter's rules bundle in `owned/catalogue-rules.cjs`, run these commands from the application directory.
+
+```sh
+node --test owned/catalogue-rules.test.cjs
+npm run --silent catalogue:check:source
+npm run typecheck
+./lifecycle up --json
+```
 
 `up` rebuilds the image containing `owned/`. In the operator draft form, use the skeleton's `fixtures.drafts[0]` JSON with title `Notebook`, type `stationery:notebook@1`, and fresh draft, product, and SKU identities. Select **Save** and **Prepare saved draft**.
 If the host reports `starter_catalogue_build_missing`, restore the matching declared version and tested rules, rerun `./lifecycle up --json`, then retry the same draft action.
