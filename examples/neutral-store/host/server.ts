@@ -136,12 +136,14 @@ function invalidCspSources(observed = 'A payment form CSP source list is invalid
     'Start the host again and check the Content-Security-Policy header.');
 }
 
-function validateCspSources(items: readonly string[] | undefined): string[] {
+function validateCspSources(items: unknown): string[] {
   if (items === undefined) return [];
   if (!Array.isArray(items)) throw invalidCspSources();
+  const entries: readonly unknown[] = items;
   const out: string[] = [];
-  for (const entry of items) {
-    const match = typeof entry === 'string' ? allowedCspSource.exec(entry) : null;
+  for (const entry of entries) {
+    if (typeof entry !== 'string') throw invalidCspSources();
+    const match = allowedCspSource.exec(entry);
     if (!match || Number(match[1] ?? 0) > 65535) throw invalidCspSources();
     if (!out.includes(entry)) out.push(entry);
   }
