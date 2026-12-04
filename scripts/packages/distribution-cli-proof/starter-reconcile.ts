@@ -47,6 +47,17 @@ export const starterOptionalOwnedFiles: ReadonlySet<string> = new Set([
 
 export const starterSettingsHost = "owned/settings-host.ts";
 export const starterStoreConfig = "owned/store.config.ts";
+
+const carePauseSetting = /(^ {4}'renewal\.subscriptionCare\.(?:pausePresets|retention)': \{\n)(?:(?!^ {4}\},).)*^ {4}\},/gmsu;
+
+export function managedPauseSettingsTarget(previous: string, candidate: string): string | undefined {
+  const prior = [...previous.matchAll(carePauseSetting)];
+  const next = new Map([...candidate.matchAll(carePauseSetting)].map(match => [match[1], match[0]]));
+  if (prior.length !== 2 || prior.some(match => match[0].includes("'2_months'"))
+    || prior.some(match => !next.get(match[1])?.includes("'2_months'"))) return undefined;
+  return previous.replace(carePauseSetting, (section, heading) => next.get(heading) ?? section);
+}
+
 const legacyStarterPhysical = /\{ netWeightG: (\d+), unitGtin: '([0-9]+)', issuer: '([^'\r\n]+)' \}/gu;
 const settingsHeading = "\n## Change a business setting\n";
 export const starterAgentGuide = "AGENTS.md";
