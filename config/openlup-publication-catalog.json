@@ -9350,6 +9350,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/subscriptions/cancelOfferPolicy.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/subscriptions/catalogProfileBinding.ts",
       "class": "public-output"
     },
@@ -12347,6 +12351,10 @@
     },
     {
       "path": "packages/platform/test/subscriptions/autoResume.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/subscriptions/cancelOfferPolicy.test.ts",
       "class": "public-output"
     },
     {
