@@ -26,7 +26,6 @@
             "server/domains/commerce/checkoutRecoveryTechnicalExpiry.ts",
             "server/domains/commerce/checkoutRecoveryStartHandler.ts",
             "server/adapters/managed/commerce/checkoutPaymentLinkTokenStore.ts",
-            "server/domains/commerce/checkoutPaymentLinkTokenStorePort.ts",
             "server/domains/commerce/checkoutRecoveryStartPort.ts",
             "server/domains/commerce/checkoutRecoveryOrderPort.ts",
             "server/domains/commerce/checkoutRecoverySubscriptionContextPort.ts",
@@ -473,7 +472,6 @@
           "status": "refactor-ready-map",
           "sourceFiles": [
             "server/domains/customers/customerSubscriptionActionHandler.ts",
-            "server/domains/customers/customerSubscriptionControlHandler.ts",
             "server/adapters/supabase/customerSubscriptionFacade.ts",
             "server/adapters/supabase/customerSubscriptionPaymentMethodReadModel.ts",
             "server/adapters/supabase/customerSubscriptionAction.ts",

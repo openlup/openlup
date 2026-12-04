@@ -61,10 +61,6 @@ the snapshot-aware resume RPC has no runtime caller.
   current `openlup:` namespace for byte-identical provider idempotency keys.
 - `pspIntegrationPlan.ts`, `sandboxE2ESignoff.ts` — local PSP rollout/signoff
   evidence helpers.
-- `stripePreviewPaymentProof.ts` — stricter Stripe-only accounting-preview
-  payment proof contract. It validates the required hidden-preview payment
-  evidence subset before later waves commit real `docs/evidence/stripe-sandbox-*`
-  artifacts.
 
 ## Where the code lives
 - Shared/frontend: `src/domains/payment/`
