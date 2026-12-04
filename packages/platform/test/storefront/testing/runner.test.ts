@@ -1023,6 +1023,33 @@ describe("the ledger effect of each outcome (R32)", () => {
   });
 });
 
+describe("settlement after returning from the payment form", () => {
+  it.each([true, false])("checks for capture on an already-counted attempt (capture: %s)", async (capture) => {
+    const outcome = "settled_after_element_return";
+    const pending = storefrontScenarios.find(({ id }) => id === "reload_pending_attempt")!;
+    const scenario: StorefrontScenario = {
+      ...pending,
+      requires: { outcomes: ["pending", outcome] },
+      steps: pending.steps.map((step) => step.kind === "outcome" && step.outcome === "settled_after_pending" ? { ...step, outcome } : step),
+    };
+    const double = storeDouble();
+    const verdict = verdictOf(await runStorefrontScenario(options(double, scenario, {
+      outcomes: {
+        capabilities: scenario.requires.outcomes,
+        async produce(requested, context) {
+          if (requested === "pending") await double.outcomes.produce(requested, context);
+          if (requested === outcome && capture) await double.outcomes.produce("settled_after_pending", context);
+        },
+      },
+    })));
+    expect(stepsOf(verdict, "clean")[4]!.ledger).toMatchObject({ attempts: 1, captures: 0 });
+    expect(stepsOf(verdict, "clean")[8]!.ledger).toMatchObject({ attempts: 1, captures: Number(capture) });
+    expect(verdict.result).toBe(capture ? "passed" : "not_run");
+    expect(codes(verdict)).toEqual(capture ? [] : ["outcome_failed"]);
+    if (!capture) expect(finding(verdict, "outcome_failed")!.observed).toContain("the ledger shows 0 captures");
+  });
+});
+
 describe("an outcome needs a new attempt (R32)", () => {
   it("ends not_run when the retry started no attempt for the settling outcome to act on", async () => {
     const { verdict } = await run("decline_retry", { retryStartsNone: true });

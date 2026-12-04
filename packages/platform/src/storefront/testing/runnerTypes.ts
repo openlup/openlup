@@ -60,8 +60,8 @@ export const CONTROL_KINDS: ReadonlySet<string> = new Set(["none", "block_read",
 export const KNOWN_OUTCOMES: ReadonlySet<string> = new Set(knownOutcomes);
 /** Outcomes that capture the payment: the ledger must then show more captures than at the end of the previous outcome. */
 export const SETTLING_OUTCOMES: ReadonlySet<string> = new Set(["settled", "settled_after_pending", "activation_pending", "settled_after_element_return"]);
-/** The outcome that acts on an attempt an earlier outcome left pending; every other outcome acts on a new attempt. */
-export const ON_EARLIER_ATTEMPT = "settled_after_pending";
+/** These outcomes need an existing attempt. Other outcomes need the attempt count to grow since the previous outcome. */
+export const ON_EARLIER_ATTEMPT: ReadonlySet<string> = new Set(["settled_after_pending", "settled_after_element_return"]);
 /** Ledger harm: once proven, a later fault of the harness does not hide it. */
 export const LEDGER_HARM: ReadonlySet<string> = new Set(["duplicate_order", "duplicate_hold", "duplicate_capture", "second_attempt", "forbidden_state_shown"]);
 /** Faults of a run and the stimulus checks that end `not_run`; ranked below ledger harm the runs proved before them. */
