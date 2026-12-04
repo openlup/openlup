@@ -70,6 +70,12 @@ test('owned client import diagnostics name the forbidden import and allowed alte
     import { copy } from '../../copy.ts';
     import { selectConfiguration } from '../../store.config.ts';
     import { storefrontAnchor } from '@openlup/platform/storefront';
+    export { createCheckoutQuoteSchemas as checkoutSchemas, type OmsOrderDetail } from '@openlup/platform/commerce';
+    import type { CanonicalOrderMoney } from '@openlup/platform/commerce';
+    import { createAnalyticsDataLayer, type AnalyticsEventMap } from '@openlup/platform/marketing';
+    import type Marketing = require('@openlup/platform/marketing');
+    import * as contracts from '@openlup/platform/pricing/contracts';
+    export { taxCoverageV1Schema, type TaxQuoteRequestV1 } from '@openlup/platform/tax/contracts';
     import { acquisitionCapabilitySchema, acquisitionTermsExpectationSchema, acquisitionTermsSchema,
       createCommerceQuotePrimitives, resolvedAcquisitionTermsSchema, shippingTermsSchema } from '@openlup/platform/pricing/browser';
     import type { deriveSubscriptionUnitPrice } from '@openlup/platform/pricing/browser';
@@ -87,6 +93,23 @@ test('owned client import diagnostics name the forbidden import and allowed alte
     ["export { summarizeThresholdShipping } from '@openlup/platform/pricing/browser';", 'summarizeThresholdShipping'],
     ["const pricing = import('@openlup/platform/pricing/browser');", 'pricing/browser'],
     ["export * from '@openlup/platform/commerce';", 'commerce'],
+    ["import { baseOrder as orderStatusSchema } from '@openlup/platform/commerce';", 'baseOrder'],
+    ["export { buildOmsOrderRowCore } from '@openlup/platform/commerce';", 'buildOmsOrderRowCore'],
+    ["import { buildOmsOrderListResponse } from '@openlup/platform/commerce';", 'buildOmsOrderListResponse'],
+    ["import { deriveOrderMoney } from '@openlup/platform/commerce';", 'deriveOrderMoney'],
+    ["import { deriveOmsOrderMoney } from '@openlup/platform/commerce';", 'deriveOmsOrderMoney'],
+    ["import { mapOmsOrderLine } from '@openlup/platform/commerce';", 'mapOmsOrderLine'],
+    ["import { pricingSummaryForOrder } from '@openlup/platform/commerce';", 'pricingSummaryForOrder'],
+    ["import { summarizeOmsListTotals } from '@openlup/platform/commerce';", 'summarizeOmsListTotals'],
+    ["import { projectPaidPurchase as createAnalyticsDataLayer } from '@openlup/platform/marketing';", 'projectPaidPurchase'],
+    ["import { futureExport } from '@openlup/platform/marketing';", 'futureExport'],
+    ["import * as marketing from '@openlup/platform/marketing';", 'marketing'],
+    ["require('@openlup/platform/marketing');", 'marketing'],
+    ["import { taxQuoteRequestV1Schema } from '@openlup/platform/tax/contracts';", 'taxQuoteRequestV1Schema'],
+    ["import { taxFiscalValidityRequestV1Schema } from '@openlup/platform/tax/contracts';", 'taxFiscalValidityRequestV1Schema'],
+    ["import { taxReverseRequestV1Schema } from '@openlup/platform/tax/contracts';", 'taxReverseRequestV1Schema'],
+    ["import '@openlup/platform/unknown/contracts';", 'unknown/contracts'],
+    ["import '@OpenLup/platform/commerce';", '@OpenLup/platform/commerce'],
     ["const load = () => import('../../../shared/offer.ts');", 'shared/offer.ts'],
     ["import * as offer from '../../../shared/offer.ts';", 'shared/offer.ts'],
     ["import type { X } from '@openlup/platform/storefront/testing';", 'storefront/testing'],

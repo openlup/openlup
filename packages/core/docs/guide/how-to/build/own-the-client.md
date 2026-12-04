@@ -18,7 +18,13 @@ List fixture entry states with `./lifecycle preview --states --json`.
 | `shared/cart-draft.ts` | `createBrowserCart` reads and writes the same cart draft as the managed pages, using the active configuration. |
 | `shared/offer.ts` | Named imports `parseCart` and `validateCart`, and named types such as `Cart` and `OfferEstimate`. The deprecated `OfferQuote` alias describes the same estimate shape. |
 | `owned/store.config.ts`, `owned/market.config.ts`, `owned/copy.ts`, `owned/editor-copy.ts`, `owned/quote-copy.ts` | Owned configuration and copy. Read the host's active configuration before sending actions. |
-| Browser-safe package entries | Platform `/contracts` entries, `account-support/read-contracts`, `pricing/browser`, `commerce`, `marketing`, `operations` and `storefront`, plus the public UI entries and Core `bundle`. Use named value imports from `pricing/browser` for schemas and quote primitives, and named imports from `commerce`. Read amounts from the host. |
+| Browser-safe package entries | Platform's published `/contracts` entries (see the tax entry below), `account-support/read-contracts`, `operations` and `storefront`, plus the public UI entries and Core `bundle`. |
+| `@openlup/platform/pricing/browser` | Allow-listed named values such as `shippingTermsSchema` and `createCommerceQuotePrimitives`, and type-only imports. |
+| `@openlup/platform/commerce` | Allow-listed named values such as `createCheckoutQuoteSchemas` and `orderStatusSchema`, and type-only imports. |
+| `@openlup/platform/marketing` | Allow-listed named values such as `createAnalyticsDataLayer` and `productLd`, and type-only imports. |
+| `@openlup/platform/tax/contracts` | Allow-listed named values such as `taxCoverageV1Schema`, and type-only imports. |
+
+Use the host's amounts for checkout, order displays and purchase analytics.
 
 The starter's `test` npm script checks JavaScript and TypeScript imports in
 `owned/client/` after dependencies are installed. It skips `node_modules/`, `dist/`, `build/`, `out/`,

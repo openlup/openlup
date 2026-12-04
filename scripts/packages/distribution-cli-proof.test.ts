@@ -1316,6 +1316,35 @@ it("upgrades the starter document readers together and preserves reconciled cust
     expect(readFileSync(join(app, "owned/upgrade-notes", path.split("/").at(-1)!), "utf8")).toContain("Adopter document verification policy");
 });
 
+it.each([true, false])("upgrades owned client import checks and preserves client source, pristine=%s", pristine => {
+  const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
+  const checks = ["test/owned-client-imports.ts", "test/import-boundary.test.ts"];
+  const client = "owned/client/src/index.ts";
+  const source = "export { cartStatusSchema } from '@openlup/platform/commerce';\r\n";
+  const ownership = { managed: ["package.json", ...checks],
+    owned: ["owned/store.config.ts", "owned/fragments.ts"], generated: [],
+    ownedClient: { directory: "owned/client/", upgrade: "preserve" } };
+  for (const save of [write, candidate]) {
+    save("ownership.json", ownership);
+    save("owned/store.config.ts", "#3d6657");
+    save("owned/fragments.ts", "offer-intro");
+  }
+  write(client, source);
+  for (const path of checks) {
+    write(path, "// Previous client import check.\n");
+    candidate(path, readFileSync(resolve("examples/neutral-store", path), "utf8"));
+  }
+  mkdirSync(join(target, "node_modules/.bin"));
+  symlinkSync(resolve("packages/platform/src/lifecycle/openlup.mjs"), join(target, "node_modules/.bin/openlup"));
+  const evidence = { phases: [] as { name: string; result: string }[] };
+  const finish = proveDistributionCliConsumer(target, { from: app, to: target, fromVersion: "1.5.1", toVersion: "999999.0.0", evidence, pristine });
+  assert.equal(typeof finish, "function");
+  if (finish) finish();
+  expect(evidence.phases.some(({ name }) => name === "owned-client-import-reconciliation")).toBe(!pristine);
+  for (const path of checks) expect(readFileSync(join(app, path))).toEqual(readFileSync(join(target, path)));
+  expect(readFileSync(join(app, client), "utf8")).toBe(source);
+});
+
 it.each([true, false])("upgrades fixture quote pricing with owned seed bytes intact, pristine=%s", pristine => {
   const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
   const ownedSeed = "owned/demo-seed.ts";

@@ -851,6 +851,10 @@ describe("eslint starter browser-bundled source boundary", { timeout: 60_000 }, 
     };
     expect(await messages('export { parseCart } from "../../../shared/offer.ts";')).toEqual([]);
     expect(await messages('import { shippingTermsSchema } from "@openlup/platform/pricing/browser";')).toEqual([]);
+    expect(await messages('export { createCheckoutQuoteSchemas as checkoutSchemas, type OmsOrderDetail } from "@openlup/platform/commerce";')).toEqual([]);
+    expect(await messages('import { createAnalyticsDataLayer, type AnalyticsEventMap } from "@openlup/platform/marketing";')).toEqual([]);
+    expect(await messages('import * as contracts from "@openlup/platform/pricing/contracts";')).toEqual([]);
+    expect(await messages('export { taxCoverageV1Schema, type TaxQuoteRequestV1 } from "@openlup/platform/tax/contracts";')).toEqual([]);
     for (const [source, subject] of [
       ['import "../../../client/forms.ts";', 'client/forms.ts'],
       ['export * from "../../../host/bindings.ts";', 'host/bindings.ts'],
@@ -859,6 +863,23 @@ describe("eslint starter browser-bundled source boundary", { timeout: 60_000 }, 
       ['import { deriveSubscriptionUnitPrice } from "@openlup/platform/pricing/browser";', 'deriveSubscriptionUnitPrice'],
       ['import { resolveThresholdShipping as shippingTermsSchema } from "@openlup/platform/pricing/browser";', 'resolveThresholdShipping'],
       ['export { summarizeThresholdShipping } from "@openlup/platform/pricing/browser";', 'summarizeThresholdShipping'],
+      ['import { baseOrder as orderStatusSchema } from "@openlup/platform/commerce";', 'baseOrder'],
+      ['export { buildOmsOrderRowCore } from "@openlup/platform/commerce";', 'buildOmsOrderRowCore'],
+      ['import { buildOmsOrderListResponse } from "@openlup/platform/commerce";', 'buildOmsOrderListResponse'],
+      ['import { deriveOrderMoney } from "@openlup/platform/commerce";', 'deriveOrderMoney'],
+      ['import { deriveOmsOrderMoney } from "@openlup/platform/commerce";', 'deriveOmsOrderMoney'],
+      ['import { mapOmsOrderLine } from "@openlup/platform/commerce";', 'mapOmsOrderLine'],
+      ['import { pricingSummaryForOrder } from "@openlup/platform/commerce";', 'pricingSummaryForOrder'],
+      ['import { summarizeOmsListTotals } from "@openlup/platform/commerce";', 'summarizeOmsListTotals'],
+      ['import { projectPaidPurchase as createAnalyticsDataLayer } from "@openlup/platform/marketing";', 'projectPaidPurchase'],
+      ['import { futureExport } from "@openlup/platform/marketing";', 'futureExport'],
+      ['import * as marketing from "@openlup/platform/marketing";', 'marketing'],
+      ['require("@openlup/platform/marketing");', 'marketing'],
+      ['import { taxQuoteRequestV1Schema } from "@openlup/platform/tax/contracts";', 'taxQuoteRequestV1Schema'],
+      ['import { taxFiscalValidityRequestV1Schema } from "@openlup/platform/tax/contracts";', 'taxFiscalValidityRequestV1Schema'],
+      ['import { taxReverseRequestV1Schema } from "@openlup/platform/tax/contracts";', 'taxReverseRequestV1Schema'],
+      ['import "@openlup/platform/unknown/contracts";', 'unknown/contracts'],
+      ['import "@OpenLup/platform/commerce";', '@OpenLup/platform/commerce'],
     ] as const) {
       const findings = await messages(source);
       expect(findings).toEqual([expect.stringContaining(subject)]);
