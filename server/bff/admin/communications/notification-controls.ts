@@ -1,18 +1,14 @@
 import { withObservedRoute } from "../../../_lib/observability/route.js";
 import type { VercelRequest, VercelResponse } from "../../../_lib/types/vercel.js";
 import { sendBffError, sendBffSuccess } from "../../../_lib/bff/response.js";
-import {
-  authorizeAdminBooleanWithUser,
-  createAdminAuthClient,
-  readBearerToken,
-  readSupabaseAdminAuthEnv,
-} from "../../../_lib/admin-domain/auth.js";
+import { readSupabaseAdminAuthEnv } from "../../../_lib/admin-domain/auth.js";
 import {
   createSupabaseCommunicationsActorGateway,
   type SupabaseCommunicationsActorGateway,
 } from "../../../adapters/supabase/communicationsGateway.js";
 import { EMAIL_NOTIFICATION_CONTROL_FAMILY_KEYS } from "../../../shared/emailNotificationControlKeys.js";
 import { EMAIL_CANON_STATIC_NOTIFICATION_CONTROL_SLUGS } from "../../../../src/domains/communications/emailCanon.js";
+import { composeCommunicationsSupabaseRoute } from "./_compose.js";
 
 // Admin read/write for comms_notification_controls — the per-slug/family
 // operational on/off for openlup-controlled outbound emails surfaced in the
@@ -27,22 +23,18 @@ function isKnownNotificationControlSlug(slug: string): boolean {
 }
 
 async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
-  const env = readSupabaseAdminAuthEnv();
-  if (!env) {
-    sendBffError(res, "INTERNAL", "Supabase environment is not configured");
-    return;
-  }
+  const ctx = composeCommunicationsSupabaseRoute(req, res, {
+    readEnv: readSupabaseAdminAuthEnv,
+    createGateway: (_env, client) => createSupabaseCommunicationsActorGateway(client),
+  });
+  if (!ctx) return;
 
-  const accessToken = readBearerToken(req);
-  const client = createAdminAuthClient(env, accessToken);
-
-  const isAdmin = await authorizeAdminBooleanWithUser(client, accessToken, { allowedRoles: ["admin"] });
-  if (!isAdmin) {
+  if (!(await ctx.authorizeAdmin())) {
     sendBffError(res, "FORBIDDEN", "Admin access required");
     return;
   }
 
-  const port = createSupabaseCommunicationsActorGateway(client).notificationControlsPort();
+  const port = ctx.gateway.notificationControlsPort();
   if (req.method === "GET") {
     await handleList(port, res);
     return;

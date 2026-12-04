@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { createPostgresRetryStore } from "@openlup/platform/subscriptions";
+import { createNativeRetryDriver, createPostgresRetryStore } from "@openlup/platform/subscriptions";
 import * as subscriptions from "@openlup/platform/subscriptions";
 import type { AutomaticRenewalRunResult } from "@openlup/platform/subscriptions";
-import { createM10RetryDriver } from "../../server/runtime/public-reference/m10RetryDriver.js";
 import { createPostgresCustomerSubscriptionControlPort } from "../../server/adapters/postgres/customerSubscriptionControl.js";
 import { PLATFORM_DEFAULT_CURRENCY } from "../../src/lib/currency/settlementProfile.js";
 import { nativeHarness, openCase } from "../helpers/fulfillmentNative.js";
@@ -171,7 +170,7 @@ it("default off and unknown readiness refuse before database work or the shared 
 it("subsequent failure replay after committed propagation has zero delta; interrupted propagation still completes", async () => {
   const f = await renewal(h.pool), original = await prepareOriginal(h.pool, f), store = createPostgresRetryStore(h.pool), b = bind(f);
   await recordRenewalMethod(h.pool, f);
-  const driver = createM10RetryDriver(b.retryOptions);
+  const driver = createNativeRetryDriver(b.retryOptions);
   await driver.propagateFailure(f.operation, `initial:${f.operation}`, failure());
   await store.prepare(f.operation, `prepare:${f.operation}`, request({ ...f, original }), later(24));
   const input = failure(1, later(25)), key = `retry-failure:${f.operation}`;
@@ -189,11 +188,11 @@ it("ordinary retries refuse a method different from the frozen mandate, then rec
   const f = await renewal(h.pool), b = bind(f); b.decline();
   await b.binding.services.run(); b.time(later(26)); b.method("mutable-future-method");
   const before = await allPublicRows(h.pool);
-  const driver = createM10RetryDriver(b.retryOptions);
+  const driver = createNativeRetryDriver(b.retryOptions);
   expect(await driver.run(later(26), 50)).toEqual([{ operationId: f.operation, status: "frozen_mandate_mismatch" }]);
   expect(await allPublicRows(h.pool)).toEqual(before); expect(b.execute).toHaveBeenCalledTimes(1);
   b.method("frozen-method");
-  const recovered = createM10RetryDriver({ ...b.retryOptions, payments: { ...b.retryOptions.payments,
+  const recovered = createNativeRetryDriver({ ...b.retryOptions, payments: { ...b.retryOptions.payments,
     readOutcome: async prepared => ({ ...await b.retryOptions.payments.readOutcome(prepared), status: "succeeded", reason: null }) } });
   expect(await recovered.run(later(26), 50)).toEqual([{ operationId: f.operation, status: "succeeded" }]);
   expect(await createPostgresRetryStore(h.pool).read(f.operation)).toMatchObject({ state: "recovered", cycleId: expect.any(String) });
@@ -204,10 +203,10 @@ it("a committed retry preparation reconciles the exact attempt without executing
   const f = await renewal(h.pool), original = await prepareOriginal(h.pool, f), b = bind(f);
   await recordRenewalMethod(h.pool, f);
   const store = createPostgresRetryStore(h.pool);
-  await createM10RetryDriver(b.retryOptions).propagateFailure(f.operation, `failure:${f.operation}`, failure());
+  await createNativeRetryDriver(b.retryOptions).propagateFailure(f.operation, `failure:${f.operation}`, failure());
   const prepared = await store.prepare(f.operation, `prepare:${f.operation}`, request({ ...f, original }), later(24));
   const readOutcome = vi.fn(b.retryOptions.payments.readOutcome);
-  const driver = createM10RetryDriver({ ...b.retryOptions, payments: { ...b.retryOptions.payments, readOutcome } });
+  const driver = createNativeRetryDriver({ ...b.retryOptions, payments: { ...b.retryOptions.payments, readOutcome } });
   expect(await driver.run(later(26), 1)).toEqual([{ operationId: f.operation, status: "succeeded" }]);
   expect(b.execute).not.toHaveBeenCalled();
   expect(readOutcome).toHaveBeenCalledExactlyOnceWith({ ...prepared, execute: false, replayed: true }, b.snapshot);
@@ -219,7 +218,7 @@ it.each(["paid_cycle", "settled_intent"] as const)("the retry driver filters %s 
   const stale: Renewal[] = [];
   for (let n = 0; n < 2; n++) {
     const f = await renewal(h.pool), original = await prepareOriginal(h.pool, f), b = bind(f);
-    await createM10RetryDriver(b.retryOptions).propagateFailure(f.operation, `failure:${f.operation}`, failure());
+    await createNativeRetryDriver(b.retryOptions).propagateFailure(f.operation, `failure:${f.operation}`, failure());
     if (kind === "paid_cycle") await h.pool.query("UPDATE public.subscription_cycles SET status='paid' WHERE id=$1", [original.cycleId]);
     else await h.pool.query("UPDATE public.commerce_settlement_intents SET status='settled',settled_at=$2 WHERE id=$1", [original.settlementIntentId, later(23)]);
     await h.pool.query("UPDATE public.subscription_retry_obligations SET next_retry_at=$2 WHERE renewal_operation_id=$1", [f.operation, later(23)]);
@@ -227,7 +226,7 @@ it.each(["paid_cycle", "settled_intent"] as const)("the retry driver filters %s 
   }
   const f = await renewal(h.pool), b = bind(f);
   await prepareOriginal(h.pool, f);
-  const driver = createM10RetryDriver(b.retryOptions);
+  const driver = createNativeRetryDriver(b.retryOptions);
   await driver.propagateFailure(f.operation, `failure:${f.operation}`, failure());
   expect(await driver.run(later(26), 1)).toEqual([{ operationId: f.operation, status: "succeeded" }]);
   expect(b.execute).toHaveBeenCalledTimes(1);

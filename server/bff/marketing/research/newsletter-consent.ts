@@ -23,8 +23,13 @@ async function handler(req: HttpRequest, res: HttpResponse): Promise<void> {
   try {
     rawBody = await readRawBody(req);
   } catch (error) {
-    return sendBffError(res, "BAD_REQUEST", error instanceof WebhookBodyTooLargeError
-      ? "Acquisition consent body is too large" : "Acquisition consent body is invalid");
+    if (error instanceof WebhookBodyTooLargeError) {
+      return sendBffError(res, "BAD_REQUEST", "Acquisition consent body is too large", {
+        status: 413,
+        details: { code: "PAYLOAD_TOO_LARGE" },
+      });
+    }
+    return sendBffError(res, "BAD_REQUEST", "Acquisition consent body is invalid");
   }
   if (!verifyCommunicationIntegrationEventSignature({
     rawBody,

@@ -4,7 +4,7 @@
 import type { Pool, PoolClient } from "pg";
 import type { DataGatewayPort } from "@openlup/core/platform-runtime";
 import type { SqlExecutor } from "@openlup/core/readiness";
-import { attachPgErrorListener } from "./pgErrorListener.js";
+import { attachPgErrorListener } from "../_internal/pgErrorListener.js";
 import { asPostgresSqlExecutor, PgGatewayClient } from "./queryBuilder.js";
 import { loadPg } from "../_internal/pgLoader.js";
 

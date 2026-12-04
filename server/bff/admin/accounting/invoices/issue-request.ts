@@ -1,37 +1,17 @@
 import type { VercelRequest, VercelResponse } from "../../../../_lib/types/vercel.js";
 import { withObservedRoute } from "../../../../_lib/observability/route.js";
-import { sendBffError } from "../../../../_lib/bff/response.js";
 import { createAccountingInvoiceIssueHandler } from "../../../../domains/accounting/accountingHandlers.js";
 import { createSupabaseAdminAccountingGateway } from "../../../../adapters/supabase/adminAccountingGateway.js";
-import {
-  accountingMutationsEnabled,
-  authorizeAccountingAdminWithUser,
-  createAdminAuthClient,
-  readBearerToken,
-  readSupabaseAdminAccountingEnv,
-} from "../shared.js";
+import { composeAdminAccounting } from "../_compose.js";
 
 async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
-  const env = readSupabaseAdminAccountingEnv();
-  if (!env) {
-    sendBffError(res, "UPSTREAM_UNAVAILABLE", "Accounting environment is not configured");
-    return;
-  }
-  if (!accountingMutationsEnabled()) {
-    sendBffError(res, "FORBIDDEN", "Accounting mutations are not enabled");
-    return;
-  }
-
-  const accessToken = readBearerToken(req);
-  const authClient = createAdminAuthClient(env, accessToken);
-  const gateway = createSupabaseAdminAccountingGateway(env);
-  const route = createAccountingInvoiceIssueHandler({
-    authorizeAdmin: () => authorizeAccountingAdminWithUser(authClient, accessToken),
-    accountingPort: gateway.controlPort(),
-    mutationsEnabled: accountingMutationsEnabled,
-  });
-
-  await route(req, res);
+  const ctx = composeAdminAccounting(req, res, createSupabaseAdminAccountingGateway, { requireMutations: true });
+  if (!ctx) return;
+  await createAccountingInvoiceIssueHandler({
+    authorizeAdmin: ctx.authorizeAdmin,
+    accountingPort: ctx.gateway.controlPort(),
+    mutationsEnabled: ctx.mutationsEnabled,
+  })(req, res);
 }
 
 export default withObservedRoute({

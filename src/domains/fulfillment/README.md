@@ -24,16 +24,11 @@ is not part of the published tree.
 - **Does not own:** client identity, order/payment ownership, email behavior.
 
 ## Public surface (import cross-domain ONLY these)
-- Direct-carrier admin clients: `adminDhl*` and `adminShipmentsOverviewClient.ts`
-  for cleanup, shipment create, labels, courier booking, repair, and shipment
-  overview.
+- Admin shipments overview client: `adminShipmentsOverviewClient.ts` for
+  shipment overview.
 - Commerce fulfillment clients/contracts/ports/read models:
   `commerceFulfillment*` and `commerceV2FulfillmentPort.ts` for create, detail,
   label recording, provider attempts, handoff, and readiness.
-- Preview audit proof: `previewHandoffProof.ts` validates hidden-preview
-  fulfillment handoff evidence for Stripe -> accounting audits. It accepts
-  `noop_shipping` only when evidence explicitly marks it as preview/mock and
-  sanitized; it does not call the fulfillment house or any provider.
 - Shared shipment contracts/ports/types: `contracts.ts`, `ports.ts`,
   `providerFulfillment.ts`, `status.ts`, `types.ts`, and
   `providerCapabilities.ts`. `types.ts` exposes the provider-neutral evidence

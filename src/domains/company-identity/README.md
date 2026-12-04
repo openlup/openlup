@@ -71,8 +71,6 @@ See the [composition record](../../../docs/platform/plans/reference-market-compo
   country-specific normalization and validation to the package schema factory.
   Package response/company schemas retain the registry extensions and source
   evidence; host data is never parsed through a narrower core-only schema.
-- `companyIdentityClient.ts` — the browser client for
-  `/api/bff/company-identity/lookup`.
 - `server/domains/company-identity/companyIdentityService.ts` — retains the
   reference identifier/name rules and delegates ordered provider lookup to the
   package. `companyIdentityHandlers.ts` supplies the current BFF responder and

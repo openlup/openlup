@@ -299,3 +299,55 @@ it("token_supplied_urls_never_choose_transport_and_bad_jwks_refuse", async () =>
   expect((await broken.verifier.readiness()).code).toBe("OIDC_JWKS_INVALID");
   expect((await broken.verifier.readiness()).state).toBe("unsatisfied");
 });
+it("cancels_unconsumed_and_oversized_response_bodies_on_all_early_refusals", async () => {
+  for (const scenario of [
+    { name: "non-ok", ok: false, status: 503, redirected: false, responseUrl: `${issuer}/.well-known/openid-configuration`, headers: new Headers(), expectedCode: "OIDC_DISCOVERY_UNAVAILABLE" },
+    { name: "redirected", ok: true, status: 200, redirected: true, responseUrl: `${issuer}/.well-known/openid-configuration`, headers: new Headers(), expectedCode: "OIDC_DISCOVERY_INVALID" },
+    { name: "url-mismatch", ok: true, status: 200, redirected: false, responseUrl: "https://foreign.example.com/openid-configuration", headers: new Headers(), expectedCode: "OIDC_DISCOVERY_INVALID" },
+    { name: "content-length-oversized", ok: true, status: 200, redirected: false, responseUrl: `${issuer}/.well-known/openid-configuration`, headers: new Headers({ "content-length": "65537" }), expectedCode: "OIDC_DISCOVERY_INVALID" },
+    { name: "content-length-invalid", ok: true, status: 200, redirected: false, responseUrl: `${issuer}/.well-known/openid-configuration`, headers: new Headers({ "content-length": "invalid" }), expectedCode: "OIDC_DISCOVERY_INVALID" },
+  ]) {
+    let bodyCancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"unused":true}'));
+      },
+      cancel() {
+        bodyCancelled = true;
+      },
+    });
+    const verifier = createOidcIdentityVerifier({ issuer, audience, algorithms: ["RS256"], maxTokenLifetimeSeconds: 3600 }, {
+      loadJwt: async () => jose,
+      fetch: async () => ({
+        ok: scenario.ok,
+        status: scenario.status,
+        redirected: scenario.redirected,
+        url: scenario.responseUrl,
+        headers: scenario.headers,
+        body: stream,
+      } as unknown as Response),
+    });
+    const report = await verifier.readiness();
+    expect(report.code, scenario.name).toBe(scenario.expectedCode);
+    expect(bodyCancelled, scenario.name).toBe(true);
+  }
+
+  // Also verify JWKS non-OK / redirected / oversized responses cancel their body after valid discovery
+  const f = await fixture();
+  const upstream = f.fetch.getMockImplementation()!;
+  let jwksBodyCancelled = false;
+  f.fetch.mockImplementation(async url => {
+    if (String(url).endsWith("/keys")) {
+      const stream = new ReadableStream<Uint8Array>({
+        cancel() {
+          jwksBodyCancelled = true;
+        },
+      });
+      return new Response(stream, { status: 502 });
+    }
+    return upstream(url);
+  });
+  const jwksReport = await f.verifier.readiness();
+  expect(jwksReport.code).toBe("OIDC_JWKS_UNAVAILABLE");
+  expect(jwksBodyCancelled).toBe(true);
+});

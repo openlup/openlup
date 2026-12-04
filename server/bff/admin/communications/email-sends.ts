@@ -1,39 +1,21 @@
 import { withObservedRoute } from "../../../_lib/observability/route.js";
 import type { VercelRequest, VercelResponse } from "../../../_lib/types/vercel.js";
-import { sendBffError } from "../../../_lib/bff/response.js";
-import {
-  createCommunicationsAdminEmailSendsHandler,
-} from "../../../domains/communications/adminEmailSendsHandler.js";
+import { createCommunicationsAdminEmailSendsHandler } from "../../../domains/communications/adminEmailSendsHandler.js";
 import { createSupabaseAdminCommunicationsGateway } from "../../../adapters/supabase/communicationsGateway.js";
-import {
-  authorizeAdminBooleanWithUser,
-  createAdminAuthClient,
-  readBearerToken,
-  readSupabaseAdminServiceEnv,
-} from "../../../_lib/admin-domain/auth.js";
+import { readSupabaseAdminServiceEnv } from "../../../_lib/admin-domain/auth.js";
+import { composeCommunicationsSupabaseRoute } from "./_compose.js";
 
 async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
-  const env = readSupabaseAdminServiceEnv();
-  if (!env) {
-    sendBffError(res, "INTERNAL", "Supabase environment is not configured");
-    return;
-  }
-
-  const accessToken = readBearerToken(req);
-  const authClient = createAdminAuthClient(env, accessToken);
-  const communicationsGateway = createSupabaseAdminCommunicationsGateway(env);
+  const ctx = composeCommunicationsSupabaseRoute(req, res, {
+    readEnv: readSupabaseAdminServiceEnv,
+    createGateway: (env) => createSupabaseAdminCommunicationsGateway(env),
+  });
+  if (!ctx) return;
 
   return createCommunicationsAdminEmailSendsHandler({
-    readPort: communicationsGateway.emailSendsReadPort(),
-    authorizeAdmin: () => authorizeAdmin(authClient, accessToken),
+    readPort: ctx.gateway.emailSendsReadPort(),
+    authorizeAdmin: ctx.authorizeAdmin,
   })(req, res);
-}
-
-async function authorizeAdmin(
-  client: Parameters<typeof authorizeAdminBooleanWithUser>[0],
-  accessToken: string | null,
-): Promise<boolean> {
-  return authorizeAdminBooleanWithUser(client, accessToken, { allowedRoles: ["admin"] });
 }
 
 export default withObservedRoute({

@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CatalogDocumentPanel } from "@/components/admin/CatalogDocumentPanel";
@@ -119,7 +119,9 @@ describe("CatalogDocumentPanel current state", () => {
   it("shows the per-product document authority it read", async () => {
     await renderPanel();
 
-    expect(readAuthority).toHaveBeenCalledWith("admin-token");
+    expect(readAuthority).toHaveBeenCalledWith("admin-token", undefined, {
+      signal: expect.any(AbortSignal),
+    });
     expect(screen.getByText("first-item")).toBeInTheDocument();
     expect(screen.getByText("3")).toBeInTheDocument();
     expect(screen.getByText(DIGEST_A)).toBeInTheDocument();
@@ -317,5 +319,170 @@ describe("CatalogDocumentPanel refusals", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "admin:catalogDocument.refusal.catalog_document_authority_unavailable",
     );
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("CatalogDocumentPanel async race guards", () => {
+  it("aborts in-flight authority read on unmount and ignores aborted rejections", async () => {
+    const readDeferred = deferred<typeof authority>();
+    readAuthority.mockReturnValueOnce(readDeferred.promise);
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      const view = renderWithProviders(
+        <CatalogDocumentPanel accessToken="admin-token" t={(key) => key} />,
+      );
+
+      expect(readAuthority).toHaveBeenCalledWith("admin-token", undefined, {
+        signal: expect.any(AbortSignal),
+      });
+      const signal = (readAuthority.mock.calls[0]?.[2] as { signal: AbortSignal }).signal;
+      expect(signal.aborted).toBe(false);
+
+      view.unmount();
+      expect(signal.aborted).toBe(true);
+
+      await act(async () => {
+        readDeferred.reject(new DOMException("aborted", "AbortError"));
+        await Promise.resolve();
+      });
+
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it("aborts the previous read when accessToken changes and ignores stale out-of-order responses", async () => {
+    const firstRead = deferred<typeof authority>();
+    const secondRead = deferred<typeof authority>();
+    readAuthority
+      .mockReturnValueOnce(firstRead.promise)
+      .mockReturnValueOnce(secondRead.promise);
+
+    const view = renderWithProviders(
+      <CatalogDocumentPanel accessToken="token-old" t={(key) => key} />,
+    );
+    const firstSignal = (readAuthority.mock.calls[0]?.[2] as { signal: AbortSignal }).signal;
+    expect(firstSignal.aborted).toBe(false);
+
+    view.rerender(<CatalogDocumentPanel accessToken="token-new" t={(key) => key} />);
+    expect(firstSignal.aborted).toBe(true);
+
+    const secondSignal = (readAuthority.mock.calls[1]?.[2] as { signal: AbortSignal }).signal;
+    expect(secondSignal.aborted).toBe(false);
+
+    await act(async () => {
+      secondRead.resolve({
+        ...authority,
+        products: [{ ...authority.products[0], slug: "current-item" }],
+      });
+      await Promise.resolve();
+    });
+    expect(await screen.findByText("current-item")).toBeInTheDocument();
+
+    await act(async () => {
+      firstRead.resolve({
+        ...authority,
+        products: [{ ...authority.products[0], slug: "stale-item" }],
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText("current-item")).toBeInTheDocument();
+    expect(screen.queryByText("stale-item")).toBeNull();
+  });
+
+  it("does not strand busy=true when accessToken or t changes while a proposal is in flight", async () => {
+    const proposalDeferred = deferred<typeof dryRunResult>();
+    submitProposal.mockReturnValueOnce(proposalDeferred.promise);
+    const tFirst = (key: string) => key;
+    const tSecond = (key: string) => key;
+
+    const view = renderWithProviders(
+      <CatalogDocumentPanel accessToken="token-1" t={tFirst} />,
+    );
+    await screen.findByText("first-item");
+
+    fillCandidate();
+    fireEvent.click(dryRunButton());
+    await waitFor(() => expect(submitProposal).toHaveBeenCalledTimes(1));
+    expect(dryRunButton()).toBeDisabled();
+
+    view.rerender(<CatalogDocumentPanel accessToken="token-2" t={tSecond} />);
+    await waitFor(() => expect(readAuthority).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      proposalDeferred.resolve(dryRunResult);
+      await Promise.resolve();
+    });
+
+    await screen.findByText("admin:catalogDocument.diff.title");
+    expect(dryRunButton()).toBeEnabled();
+    expect(screen.getByRole("button", { name: "admin:catalogDocument.authority.reload" })).toBeEnabled();
+  });
+
+  it("does not strand busy=true when accessToken or t changes while publish is in flight, and guards unmount", async () => {
+    const rpcDeferred = deferred<{ data: unknown; error: null }>();
+    sessionRpc.mockReturnValueOnce(rpcDeferred.promise);
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      const view = renderWithProviders(
+        <CatalogDocumentPanel accessToken="token-1" t={(key) => key} />,
+      );
+      await screen.findByText("first-item");
+      await runDryRun();
+
+      fireEvent.change(screen.getByLabelText("admin:catalogDocument.publish.candidateIdLabel"), {
+        target: { value: "candidate-1" },
+      });
+      fireEvent.change(screen.getByLabelText("admin:catalogDocument.publish.candidateDigestLabel"), {
+        target: { value: DIGEST_A },
+      });
+      fireEvent.change(screen.getByLabelText("admin:catalogDocument.publish.expectedCurrentDigestLabel"), {
+        target: { value: DIGEST_B },
+      });
+
+      fireEvent.click(publishButton()!);
+      await waitFor(() => expect(sessionRpc).toHaveBeenCalledTimes(1));
+      expect(publishButton()).toBeDisabled();
+
+      view.rerender(<CatalogDocumentPanel accessToken="token-2" t={(key) => key} />);
+      await waitFor(() => expect(readAuthority).toHaveBeenCalledTimes(2));
+
+      await act(async () => {
+        rpcDeferred.resolve({ data: { decisionId: "decision-1", replayed: false }, error: null });
+        await Promise.resolve();
+      });
+
+      expect(await screen.findByText("admin:catalogDocument.publish.receipt")).toBeInTheDocument();
+      expect(publishButton()).toBeEnabled();
+
+      // Now verify unmount mid-flight during a proposal does not trigger post-unmount state updates.
+      const proposalDeferred = deferred<typeof dryRunResult>();
+      submitProposal.mockReturnValueOnce(proposalDeferred.promise);
+      fireEvent.click(dryRunButton());
+      await waitFor(() => expect(submitProposal).toHaveBeenCalledTimes(2));
+      view.unmount();
+
+      await act(async () => {
+        proposalDeferred.resolve(dryRunResult);
+        await Promise.resolve();
+      });
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 });

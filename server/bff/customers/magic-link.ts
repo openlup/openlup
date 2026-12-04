@@ -9,6 +9,7 @@ import {
 } from "../../../src/domains/customers/contracts.js";
 import {
   checkAndRecordCustomerMagicLinkAttempt,
+  createBoundedCustomerMagicLinkRateLimiter,
 } from "../../_lib/rate-limit/customerMagicLinkRateLimit.js";
 import { rateLimitClientAddress } from "../../_lib/rate-limit/clientAddress.js";
 import { padResponseTime } from "../../_lib/timing.js";
@@ -20,6 +21,12 @@ import {
 import { resolveCustomerSessionBinding } from "../../runtime/customers/customerSessionBinding.js";
 
 type SessionResolver = typeof resolveCustomerSessionBinding;
+
+const directMagicLinkRateLimiter = createBoundedCustomerMagicLinkRateLimiter();
+
+export function resetDirectCustomerMagicLinkRateLimitForTests(): void {
+  directMagicLinkRateLimiter.reset();
+}
 
 export function createCustomerMagicLinkRoute(
   resolveSession: SessionResolver = resolveCustomerSessionBinding,
@@ -41,6 +48,7 @@ async function handler(req: VercelRequest, res: VercelResponse, resolveSession: 
     requestSchema: customerMagicLinkRequestSchema, responseSchema: customerMagicLinkResponseSchema,
     readEnvironment: readCustomerSelfServiceEnv, createCustomerClient, createCustomerServiceClient,
     checkAttempt: checkAndRecordCustomerMagicLinkAttempt,
+    checkDirectAttempt: ({ ip, email }) => directMagicLinkRateLimiter.checkAndRecord({ ip, email }),
     extractClientIp: () => rateLimitClientAddress(req), padResponseTime,
     redirectOrigins: [process.env.APP_BASE_URL?.trim() || process.env.CUSTOMER_AUTH_REDIRECT_ORIGIN?.trim() || ""], callbackPath: customerAuthCallbackPath, resolveSession,
   })(req, res);

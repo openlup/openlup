@@ -155,6 +155,17 @@ function assertModuleExports(modules: string[], graph: ModuleGraph, manifestExpo
 }
 
 const platformExports = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8")).exports as Record<string, unknown>;
+const CONTRACT_ENTRIES = Object.keys(platformExports)
+  .filter((key) => key !== "./package.json")
+  .map((key) => key.slice(2))
+  .filter((entry) => entry.endsWith("/contracts") || entry === "account-support/read-contracts")
+  .sort();
+const BROWSER_CONTRACT_AND_PORTABLE_ENTRIES = [
+  "pricing/browser",
+  "company-identity",
+  "market-packs",
+  ...CONTRACT_ENTRIES,
+];
 const moduleDirectories = readdirSync(SOURCE_ROOT, { withFileTypes: true })
   .filter((entry) => entry.isDirectory() && entry.name !== INTERNAL_HELPER_DIR)
   .map((entry) => entry.name);
@@ -413,6 +424,39 @@ describe("package source boundary", () => {
       bundle: true, platform: "browser", format: "esm", write: false,
       treeShaking: false, logLevel: "silent",
     })).rejects.toThrow(/node:crypto|node:util/);
+  });
+
+  it("covers all 22 contract subpaths alongside pricing/browser, company-identity, and market-packs", () => {
+    expect(CONTRACT_ENTRIES).toHaveLength(22);
+    expect(BROWSER_CONTRACT_AND_PORTABLE_ENTRIES).toHaveLength(25);
+  });
+
+  it.each(BROWSER_CONTRACT_AND_PORTABLE_ENTRIES)("bundles %s for a browser without Node built-ins, pg, server, or testing modules", async (entry) => {
+    const result = await build({
+      entryPoints: [join(SOURCE_ROOT, `${entry}/index.ts`)],
+      bundle: true, platform: "browser", format: "esm", write: false,
+      treeShaking: false, metafile: true, logLevel: "silent",
+    });
+    const inputs = Object.keys(result.metafile!.inputs).map((path) => path.replaceAll("\\", "/"));
+    const imports = Object.values(result.metafile!.outputs).flatMap((output) => output.imports.map((imp) => imp.path));
+    expect(inputs.some((path) => path.endsWith(`${entry}/index.ts`))).toBe(true);
+    expect(inputs.filter((path) =>
+      path.startsWith("node:")
+      || /(?:^|\/)pg(?:\/|$)/.test(path)
+      || path.includes("/server/")
+      || path.includes("/testing/"),
+    )).toEqual([]);
+    expect(imports.filter((path) =>
+      path.startsWith("node:") || /^(?:pg|pg-pool|pg-protocol)(?:\/|$)/.test(path),
+    )).toEqual([]);
+  });
+
+  it("refuses to bundle commerce/server for a browser (negative control)", async () => {
+    await expect(build({
+      entryPoints: [join(SOURCE_ROOT, "commerce/server/index.ts")],
+      bundle: true, platform: "browser", format: "esm", write: false,
+      treeShaking: false, logLevel: "silent",
+    })).rejects.toThrow(/node:crypto|node:fs|node:path/);
   });
 
   it("loads the destination port without commerce, payment or subscription entry graphs", async () => {

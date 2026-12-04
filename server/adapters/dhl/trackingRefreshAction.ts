@@ -14,6 +14,14 @@ export const TRACKING_BATCH_SIZE = 60;
 export const TRACKING_TIME_BUDGET_MS = 45_000;
 export const TRACKING_FAILURE_CODE = "all_dhl_tracking_checks_failed";
 export const TRACKING_SUPPORT_PREFIX = "DHL-TRACK-";
+const MAX_TRACKING_REQUEST_BODY_BYTES = 64 * 1024;
+
+class TrackingRequestBodyTooLargeError extends Error {
+  constructor() {
+    super("Payload too large");
+    this.name = "TrackingRequestBodyTooLargeError";
+  }
+}
 
 type Tester = { id: string; tracking_number: string | null; status: string };
 type RpcError = { message?: string } | null;
@@ -72,8 +80,16 @@ export function createTrackingRefreshAction({
     if (request.method === "OPTIONS") return new Response("ok");
     let active: { client: CarrierTrackingClient; runId: string | null; driver: TrackingDriver; finished: boolean } | null = null;
     try {
+      let body: Record<string, unknown>;
+      try {
+        body = await requestBody(request);
+      } catch (error) {
+        if (error instanceof TrackingRequestBodyTooLargeError) {
+          return json({ error: "Payload too large" }, 413);
+        }
+        throw error;
+      }
       const client = createClient();
-      const body = await requestBody(request);
       const auth = await authorizeTrackingRequest(client, request, body, cronSecret);
       if (!auth.authorized) return json({ error: "Unauthorized" }, 401);
 
@@ -249,10 +265,63 @@ function timingSafeSecretEquals(presented: string | null, expected: string): boo
 }
 
 async function requestBody(request: Request): Promise<Record<string, unknown>> {
+  const contentLengthHeader = request.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const contentLength = Number(contentLengthHeader);
+    if (Number.isFinite(contentLength) && contentLength > MAX_TRACKING_REQUEST_BODY_BYTES) {
+      throw new TrackingRequestBodyTooLargeError();
+    }
+  }
+  if (request.body === null) return {};
+
+  let rawText: string;
   try {
-    const value = await request.json();
-    return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
-  } catch { return {}; }
+    if (request.body) {
+      const reader = request.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_TRACKING_REQUEST_BODY_BYTES) {
+            await reader.cancel().catch(() => {});
+            throw new TrackingRequestBodyTooLargeError();
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const combined = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        combined.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      rawText = new TextDecoder().decode(combined);
+    } else {
+      rawText = await request.text();
+      if (Buffer.byteLength(rawText, "utf8") > MAX_TRACKING_REQUEST_BODY_BYTES) {
+        throw new TrackingRequestBodyTooLargeError();
+      }
+    }
+  } catch (error) {
+    if (error instanceof TrackingRequestBodyTooLargeError) throw error;
+    return {};
+  }
+
+  if (!rawText.trim()) return {};
+  try {
+    const value = JSON.parse(rawText);
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? value as Record<string, unknown>
+      : {};
+  } catch {
+    return {};
+  }
 }
 
 async function finishSafely(

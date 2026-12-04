@@ -142,6 +142,25 @@ describe("POST /api/bff/communications/integrations/events", () => {
     }
   });
 
+  it("returns 413 PAYLOAD_TOO_LARGE when the event body exceeds the webhook size cap", async () => {
+    setEnv();
+    const { default: handler } = await import("./events.js");
+    const res = createResponse();
+    const oversized = "x".repeat(1_048_577);
+
+    await handler(request(oversized), res);
+
+    expect(mockCreateClient).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(413);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+      ok: false,
+      error: expect.objectContaining({
+        code: "BAD_REQUEST",
+        details: { code: "PAYLOAD_TOO_LARGE" },
+      }),
+    }));
+  });
+
 });
 
 function setEnv() {

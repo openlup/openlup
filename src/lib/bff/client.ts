@@ -39,6 +39,22 @@ export interface BffRequestOptions extends Omit<RequestInit, "body"> {
   timeoutMs?: number;
 }
 
+/**
+ * Returns a new `BffRequestOptions` object with `Authorization: Bearer <accessToken>`
+ * merged into a fresh `Headers` instance, leaving the caller's options and headers untouched.
+ */
+export function withBearerAuth(
+  accessToken: string,
+  options: BffRequestOptions = {},
+): BffRequestOptions {
+  const headers = new Headers(options.headers);
+  headers.set("Authorization", `Bearer ${accessToken}`);
+  return {
+    ...options,
+    headers,
+  };
+}
+
 export async function requestBff<T>(
   path: string,
   dataSchema: z.ZodType<T>,
@@ -64,7 +80,7 @@ export async function requestBff<T>(
     });
     // The deadline covers the complete response, including a body stream that
     // stalls after headers have arrived.
-    rawEnvelope = await readJson(res);
+    rawEnvelope = await readJson(res, callerSignal);
   } catch (error) {
     if (controller?.signal.aborted) {
       throw new BffClientError(
@@ -103,10 +119,13 @@ function encodeBody(body: unknown, headers: Headers): string {
   return typeof body === "string" ? body : JSON.stringify(body);
 }
 
-async function readJson(res: Response): Promise<unknown> {
+async function readJson(res: Response, callerSignal?: AbortSignal | null): Promise<unknown> {
   try {
     return await res.json();
-  } catch {
+  } catch (error) {
+    if (callerSignal?.aborted) {
+      throw error;
+    }
     throw new BffClientError(
       { code: "INVALID_RESPONSE", message: "BFF response was not valid JSON" },
       res.status,

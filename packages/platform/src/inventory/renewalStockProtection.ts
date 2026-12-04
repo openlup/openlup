@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { createPostgresStockAvailability } from "./postgresStockAvailability.js";
 import { parseStockReadResponse } from "./stockReadResponse.js";
-import { installedPolicy } from "./installedPolicy.js";
+import { installedPolicy } from "../_internal/installedPolicy.js";
 import type { RenewalStockProtectionPolicy } from "./contracts/renewalStockProtection.js";
 
 const key = "inventory_renewal_protection";

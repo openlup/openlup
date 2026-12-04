@@ -56,15 +56,18 @@ async function selectInChunks<T>(
   return rows;
 }
 
-async function safeSection<T>(
-  errors: Array<{ section: string; error: string }>,
+type AuditError = { section: string; error: string };
+
+async function safeSectionAt<T>(
+  errorSlots: Array<AuditError | null>,
+  slot: number,
   section: string,
   fn: () => Promise<T>,
 ): Promise<T | null> {
   try {
     return await fn();
   } catch (error) {
-    errors.push({ section, error: error instanceof Error ? error.message : String(error) });
+    errorSlots[slot] = { section, error: error instanceof Error ? error.message : String(error) };
     return null;
   }
 }
@@ -75,166 +78,189 @@ function table<T>(client: SupabaseClientLike, name: string): QueryBuilder<T> {
 
 export async function buildCronAudit(client: SupabaseClientLike, lookbackHours: number, now: Date) {
   const since = isoHoursAgo(lookbackHours, now);
-  const errors: Array<{ section: string; error: string }> = [];
+  const errorSlots: Array<AuditError | null> = new Array(14).fill(null);
 
-  const emailRows = await safeSection(errors, "email_sends", () =>
-    selectRows<EmailSendRow>(
-      table<EmailSendRow>(client, "email_sends")
-        .select("id,tester_id,template_slug,status,sent_at,resend_id")
-        .gte("sent_at", since)
-        .in("template_slug", TRACKED_EMAIL_TEMPLATES)
-        .order("sent_at", { ascending: false })
-        .limit(5000),
-      "email_sends",
+  const [
+    emailRowsResult,
+    deliveredRowsResult,
+    dhlRowsResult,
+    jobControls,
+    jobRuns,
+    approvedWithoutTracking,
+    packagingRecipients,
+    dailyReportRecipients,
+    completedFeedbackRowsResult,
+    unresolvedRewardOutboxRowsResult,
+    recentRewardOutboxRowsResult,
+  ] = await Promise.all([
+    safeSectionAt(errorSlots, 0, "email_sends", () =>
+      selectRows<EmailSendRow>(
+        table<EmailSendRow>(client, "email_sends")
+          .select("id,tester_id,template_slug,status,sent_at,resend_id")
+          .gte("sent_at", since)
+          .in("template_slug", TRACKED_EMAIL_TEMPLATES)
+          .order("sent_at", { ascending: false })
+          .limit(5000),
+        "email_sends",
+      ),
     ),
-  ) ?? [];
+    safeSectionAt(errorSlots, 1, "delayed_feedback_testers", () =>
+      selectRows<TesterAuditRow>(
+        table<TesterAuditRow>(client, "testers")
+          .select("id,status,delivered_at,email_sequence_paused")
+          .not("delivered_at", "is", null)
+          .eq("email_sequence_paused", false)
+          .in("status", ["delivered", "feedback_mid", "feedback_final"])
+          .limit(5000),
+        "delayed_feedback_testers",
+      ),
+    ),
+    safeSectionAt(errorSlots, 4, "dhl_stale_rows", () =>
+      selectRows<TesterAuditRow>(
+        table<TesterAuditRow>(client, "testers")
+          .select("id,status,tracking_number,dhl_last_checked_at,dhl_last_codes")
+          .in("status", ["shipped", "in_transit"])
+          .not("tracking_number", "is", null)
+          .limit(5000),
+        "dhl_stale_rows",
+      ),
+    ),
+    safeSectionAt(errorSlots, 5, "platform_job_controls", () =>
+      selectRows<Record<string, unknown>>(
+        table<Record<string, unknown>>(client, "platform_job_controls")
+          .select("job_name,enabled,active_driver,lease_until,last_success_at,last_status,last_run_id,updated_at")
+          .eq("job_name", "check-dhl-tracking")
+          .limit(5),
+        "platform_job_controls",
+      ),
+    ),
+    safeSectionAt(errorSlots, 6, "platform_job_runs", () =>
+      selectRows<Record<string, unknown>>(
+        table<Record<string, unknown>>(client, "platform_job_runs")
+          .select("started_at,finished_at,trigger_source,driver,status,checked,updated,error,support_code,metadata")
+          .eq("job_name", "check-dhl-tracking")
+          .order("started_at", { ascending: false })
+          .limit(20),
+        "platform_job_runs",
+      ),
+    ),
+    safeSectionAt(errorSlots, 7, "approved_without_tracking", () =>
+      countRows(
+        table<Record<string, unknown>>(client, "testers")
+          .select("id", { count: "exact", head: true })
+          .eq("status", "approved")
+          .is("tracking_number", null),
+        "approved_without_tracking",
+      ),
+    ),
+    safeSectionAt(errorSlots, 8, "packaging_digest_recipients", () =>
+      countRows(
+        table<Record<string, unknown>>(client, "notification_recipients")
+          .select("id", { count: "exact", head: true })
+          .eq("notification_type", "packaging_digest")
+          .eq("active", true),
+        "packaging_digest_recipients",
+      ),
+    ),
+    safeSectionAt(errorSlots, 9, "daily_report_recipients", () =>
+      countRows(
+        table<Record<string, unknown>>(client, "notification_recipients")
+          .select("id", { count: "exact", head: true })
+          .eq("notification_type", "daily_report")
+          .eq("active", true),
+        "daily_report_recipients",
+      ),
+    ),
+    safeSectionAt(errorSlots, 10, "reward_confirmation_feedback", () =>
+      selectRows<FeedbackAuditRow>(
+        table<FeedbackAuditRow>(client, "feedback")
+          .select("id,tester_id,hash,submitted_at,section_c_submitted_at")
+          .not("section_c_submitted_at", "is", null)
+          .gte("section_c_submitted_at", since)
+          .limit(5000),
+        "reward_confirmation_feedback",
+      ),
+    ),
+    safeSectionAt(errorSlots, 11, "reward_confirmation_unresolved_outbox", () =>
+      selectRows<RewardOutboxAuditRow>(
+        table<RewardOutboxAuditRow>(client, "outbox_events")
+          .select("id,aggregate_id,status,processed_at,metadata,payload")
+          .eq("event_type", RETIRED_REWARD_EVENT)
+          .in("status", ["pending", "failed", "processing"])
+          .limit(5000),
+        "reward_confirmation_unresolved_outbox",
+      ),
+    ),
+    safeSectionAt(errorSlots, 12, "reward_confirmation_recent_outbox", () =>
+      selectRows<RewardOutboxAuditRow>(
+        table<RewardOutboxAuditRow>(client, "outbox_events")
+          .select("id,aggregate_id,status,processed_at,metadata,payload")
+          .eq("event_type", RETIRED_REWARD_EVENT)
+          .gte("created_at", since)
+          .limit(5000),
+        "reward_confirmation_recent_outbox",
+      ),
+    ),
+  ]);
 
-  const deliveredRows = await safeSection(errors, "delayed_feedback_testers", () =>
-    selectRows<TesterAuditRow>(
-      table<TesterAuditRow>(client, "testers")
-        .select("id,status,delivered_at,email_sequence_paused")
-        .not("delivered_at", "is", null)
-        .eq("email_sequence_paused", false)
-        .in("status", ["delivered", "feedback_mid", "feedback_final"])
-        .limit(5000),
-      "delayed_feedback_testers",
-    ),
-  ) ?? [];
+  const emailRows = emailRowsResult ?? [];
+  const deliveredRows = deliveredRowsResult ?? [];
+  const dhlRows = dhlRowsResult ?? [];
+  const completedFeedbackRows = completedFeedbackRowsResult ?? [];
+  const unresolvedRewardOutboxRows = unresolvedRewardOutboxRowsResult ?? [];
+  const recentRewardOutboxRows = recentRewardOutboxRowsResult ?? [];
+
   const deliveredIds = deliveredRows.map((row) => row.id);
-
-  const feedbackRows = deliveredIds.length > 0
-    ? await safeSection(errors, "feedback_rows", () =>
-      selectInChunks<FeedbackAuditRow>(deliveredIds, (ids) =>
-        selectRows<FeedbackAuditRow>(
-          table<FeedbackAuditRow>(client, "feedback")
-            .select("tester_id,hash,submitted_at")
-            .in("tester_id", ids),
-          "feedback_rows",
-        ),
-      ),
-    ) ?? []
-    : [];
-
-  const feedbackSendRows = deliveredIds.length > 0
-    ? await safeSection(errors, "feedback_email_sends", () =>
-      selectInChunks<EmailSendRow>(deliveredIds, (ids) =>
-        selectRows<EmailSendRow>(
-          table<EmailSendRow>(client, "email_sends")
-            .select("id,tester_id,template_slug,status,sent_at,resend_id")
-            .in("tester_id", ids)
-            .in("template_slug", FEEDBACK_TEMPLATES)
-            .limit(5000),
-          "feedback_email_sends",
-        ),
-      ),
-    ) ?? []
-    : [];
-
-  const dhlRows = await safeSection(errors, "dhl_stale_rows", () =>
-    selectRows<TesterAuditRow>(
-      table<TesterAuditRow>(client, "testers")
-        .select("id,status,tracking_number,dhl_last_checked_at,dhl_last_codes")
-        .in("status", ["shipped", "in_transit"])
-        .not("tracking_number", "is", null)
-        .limit(5000),
-      "dhl_stale_rows",
-    ),
-  ) ?? [];
-
-  const jobControls = await safeSection(errors, "platform_job_controls", () =>
-    selectRows<Record<string, unknown>>(
-      table<Record<string, unknown>>(client, "platform_job_controls")
-        .select("job_name,enabled,active_driver,lease_until,last_success_at,last_status,last_run_id,updated_at")
-        .eq("job_name", "check-dhl-tracking")
-        .limit(5),
-      "platform_job_controls",
-    ),
-  );
-
-  const jobRuns = await safeSection(errors, "platform_job_runs", () =>
-    selectRows<Record<string, unknown>>(
-      table<Record<string, unknown>>(client, "platform_job_runs")
-        .select("started_at,finished_at,trigger_source,driver,status,checked,updated,error,support_code,metadata")
-        .eq("job_name", "check-dhl-tracking")
-        .order("started_at", { ascending: false })
-        .limit(20),
-      "platform_job_runs",
-    ),
-  );
-
-  const approvedWithoutTracking = await safeSection(errors, "approved_without_tracking", () =>
-    countRows(
-      table<Record<string, unknown>>(client, "testers")
-        .select("id", { count: "exact", head: true })
-        .eq("status", "approved")
-        .is("tracking_number", null),
-      "approved_without_tracking",
-    ),
-  );
-
-  const packagingRecipients = await safeSection(errors, "packaging_digest_recipients", () =>
-    countRows(
-      table<Record<string, unknown>>(client, "notification_recipients")
-        .select("id", { count: "exact", head: true })
-        .eq("notification_type", "packaging_digest")
-        .eq("active", true),
-      "packaging_digest_recipients",
-    ),
-  );
-
-  const dailyReportRecipients = await safeSection(errors, "daily_report_recipients", () =>
-    countRows(
-      table<Record<string, unknown>>(client, "notification_recipients")
-        .select("id", { count: "exact", head: true })
-        .eq("notification_type", "daily_report")
-        .eq("active", true),
-      "daily_report_recipients",
-    ),
-  );
-
-  const completedFeedbackRows = await safeSection(errors, "reward_confirmation_feedback", () =>
-    selectRows<FeedbackAuditRow>(
-      table<FeedbackAuditRow>(client, "feedback")
-        .select("id,tester_id,hash,submitted_at,section_c_submitted_at")
-        .not("section_c_submitted_at", "is", null)
-        .gte("section_c_submitted_at", since)
-        .limit(5000),
-      "reward_confirmation_feedback",
-    ),
-  ) ?? [];
-  const unresolvedRewardOutboxRows = await safeSection(errors, "reward_confirmation_unresolved_outbox", () =>
-    selectRows<RewardOutboxAuditRow>(
-      table<RewardOutboxAuditRow>(client, "outbox_events")
-        .select("id,aggregate_id,status,processed_at,metadata,payload")
-        .eq("event_type", RETIRED_REWARD_EVENT)
-        .in("status", ["pending", "failed", "processing"])
-        .limit(5000),
-      "reward_confirmation_unresolved_outbox",
-    ),
-  ) ?? [];
-  const recentRewardOutboxRows = await safeSection(errors, "reward_confirmation_recent_outbox", () =>
-    selectRows<RewardOutboxAuditRow>(
-      table<RewardOutboxAuditRow>(client, "outbox_events")
-        .select("id,aggregate_id,status,processed_at,metadata,payload")
-        .eq("event_type", RETIRED_REWARD_EVENT)
-        .gte("created_at", since)
-        .limit(5000),
-      "reward_confirmation_recent_outbox",
-    ),
-  ) ?? [];
   const retiredRewardEventIds = recentRewardOutboxRows
     .filter((row) => row.metadata?.skipped === RETIRED_REWARD_SKIP)
     .map((row) => row.id);
-  const rewardDeliveryRows = await safeSection(errors, "reward_confirmation_deliveries", () =>
-    selectInChunks<RewardDeliveryAuditRow>(retiredRewardEventIds, (ids) =>
-      selectRows<RewardDeliveryAuditRow>(
-        table<RewardDeliveryAuditRow>(client, "communication_email_deliveries")
-          .select("outbox_event_id,status,last_error_code,provider_kind,provider_message_id,email_send_id,sent_at,delivered_at,metadata")
-          .in("outbox_event_id", ids),
-        "reward_confirmation_deliveries",
-      ),
-    ),
-  ) ?? [];
+
+  const [feedbackRowsResult, feedbackSendRowsResult, rewardDeliveryRowsResult] = await Promise.all([
+    deliveredIds.length > 0
+      ? safeSectionAt(errorSlots, 2, "feedback_rows", () =>
+        selectInChunks<FeedbackAuditRow>(deliveredIds, (ids) =>
+          selectRows<FeedbackAuditRow>(
+            table<FeedbackAuditRow>(client, "feedback")
+              .select("tester_id,hash,submitted_at")
+              .in("tester_id", ids),
+            "feedback_rows",
+          ),
+        ),
+      )
+      : Promise.resolve([]),
+    deliveredIds.length > 0
+      ? safeSectionAt(errorSlots, 3, "feedback_email_sends", () =>
+        selectInChunks<EmailSendRow>(deliveredIds, (ids) =>
+          selectRows<EmailSendRow>(
+            table<EmailSendRow>(client, "email_sends")
+              .select("id,tester_id,template_slug,status,sent_at,resend_id")
+              .in("tester_id", ids)
+              .in("template_slug", FEEDBACK_TEMPLATES)
+              .limit(5000),
+            "feedback_email_sends",
+          ),
+        ),
+      )
+      : Promise.resolve([]),
+    retiredRewardEventIds.length > 0
+      ? safeSectionAt(errorSlots, 13, "reward_confirmation_deliveries", () =>
+        selectInChunks<RewardDeliveryAuditRow>(retiredRewardEventIds, (ids) =>
+          selectRows<RewardDeliveryAuditRow>(
+            table<RewardDeliveryAuditRow>(client, "communication_email_deliveries")
+              .select("outbox_event_id,status,last_error_code,provider_kind,provider_message_id,email_send_id,sent_at,delivered_at,metadata")
+              .in("outbox_event_id", ids),
+            "reward_confirmation_deliveries",
+          ),
+        ),
+      )
+      : Promise.resolve([]),
+  ]);
+
+  const feedbackRows = feedbackRowsResult ?? [];
+  const feedbackSendRows = feedbackSendRowsResult ?? [];
+  const rewardDeliveryRows = rewardDeliveryRowsResult ?? [];
+  const errors = errorSlots.filter((entry): entry is AuditError => entry !== null);
+
   const rewardConfirmation = summarizeRetiredRewardEvidence({
     completedFeedbackRows,
     recentOutboxRows: recentRewardOutboxRows,

@@ -22,7 +22,7 @@ export interface VercelBlobSdk {
   ): Promise<{ url: string; pathname: string }>;
   head(url: string): Promise<{ url?: string } | null | undefined>;
   del(url: string): Promise<unknown>;
-  list(options: { prefix?: string }): Promise<{ blobs: Array<{ pathname: string; url: string; uploadedAt: Date }> }>;
+  list(options: { prefix?: string; cursor?: string }): Promise<{ blobs: VercelBlobEntry[] }>;
 }
 
 const DEFAULT_CACHE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
@@ -96,9 +96,16 @@ export function createVercelBlobStorage(
       const validKey = assertSafeBlobKey(key);
       try {
         const result = await options.sdk.head(this.urlFor(validKey));
-        return Boolean(result?.url);
-      } catch {
-        return false;
+        if (result == null) return false;
+        if (result.url) return true;
+        throw new Error("blob_head_result_invalid");
+      } catch (error) {
+        const sdk = options.sdk;
+        const NotFound = "BlobNotFoundError" in sdk ? sdk.BlobNotFoundError : undefined;
+        if ((typeof NotFound === "function" && NotFound.prototype && error instanceof NotFound)
+          || (error instanceof Error && (error.name === "BlobNotFoundError"
+            || error.constructor.name === "BlobNotFoundError"))) return false;
+        throw new Error("blob_exists_unavailable", { cause: error });
       }
     },
 
@@ -108,19 +115,25 @@ export function createVercelBlobStorage(
     },
 
     async list(prefix) {
-      const result = await options.sdk.list(prefix ? { prefix } : {});
-      return { keys: result.blobs.map((blob) => blob.pathname) };
+      const input: { prefix?: string; cursor?: string } = prefix ? { prefix } : {};
+      const keys: string[] = [];
+      const seen = new Set<string>();
+      for (;;) {
+        const page = await options.sdk.list({ ...input });
+        for (const { pathname } of page.blobs) keys.push(pathname);
+        if (!("hasMore" in page) || !page.hasMore) return { keys: keys.sort() };
+        const cursor = "cursor" in page ? page.cursor : undefined;
+        if (page.hasMore !== true || typeof cursor !== "string" || cursor.length === 0 || seen.has(cursor)) {
+          throw new Error("blob_list_pagination_invalid");
+        }
+        seen.add(cursor);
+        input.cursor = cursor;
+      }
     },
 
     async listDetailed(prefix) {
       const result = await options.sdk.list(prefix ? { prefix } : {});
-      return {
-        blobs: result.blobs.map((blob) => ({
-          pathname: blob.pathname,
-          url: blob.url,
-          uploadedAt: blob.uploadedAt,
-        })),
-      };
+      return { blobs: result.blobs.map(({ pathname, url, uploadedAt }) => ({ pathname, url, uploadedAt })) };
     },
   };
 }
