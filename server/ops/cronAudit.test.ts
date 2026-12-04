@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import type { VercelRequest } from "../_lib/types/vercel.js";
 import type { SupabaseDataGatewayEnv } from "../adapters/supabase/dataGatewayClientFactory.js";
 import { runCronAudit } from "./cronAudit.js";
+import { buildCronAudit } from "./cronAuditReport.js";
 import { summarizeDelayedFeedback, summarizeDhlRows, summarizeRetiredRewardEvidence } from "./cronAuditSummaries.js";
+import type { SupabaseClientLike } from "./cronAuditTypes.js";
 import type { DataGatewayPort } from "../../src/domains/platform-runtime/ports.js";
 
 function request(headers: Record<string, string> = {}, method = "GET", query = {}): VercelRequest {
@@ -306,6 +308,199 @@ describe("ops cron audit summaries", () => {
         oldest_check: "2026-06-01T00:00:00.000Z",
         newest_check: "2026-06-02T11:00:00.000Z",
       },
+    ]);
+  });
+});
+
+describe("buildCronAudit 2-stage parallel execution", () => {
+  it("runs all 11 stage-1 queries concurrently before the 3 stage-2 queries and preserves deterministic error ordering", async () => {
+    type DeferredResult = { data: unknown[] | null; count?: number | null; error: { message?: string } | null };
+    const started: string[] = [];
+    const resolvers = new Map<string, (value: DeferredResult) => void>();
+
+    function deferredQuery(key: string) {
+      let resolved = false;
+      const builder = {
+        select: () => builder,
+        gte: () => builder,
+        in: () => builder,
+        order: () => builder,
+        limit: () => builder,
+        not: () => builder,
+        eq: () => builder,
+        is: () => builder,
+        neq: () => builder,
+        then(onfulfilled: (value: DeferredResult) => unknown, onrejected?: (reason: unknown) => unknown) {
+          if (!resolved) {
+            resolved = true;
+            started.push(key);
+          }
+          return new Promise<DeferredResult>((resolve) => {
+            resolvers.set(key, resolve);
+          }).then(onfulfilled, onrejected);
+        },
+      };
+      return builder;
+    }
+
+    const client: SupabaseClientLike = {
+      from(tableName: string) {
+        if (tableName === "email_sends") {
+          let isFeedbackSend = false;
+          const b = {
+            select: () => b,
+            gte: () => b,
+            in: (col: string) => {
+              if (col === "tester_id") isFeedbackSend = true;
+              return b;
+            },
+            order: () => b,
+            limit: () => b,
+            then(onfulfilled: (value: DeferredResult) => unknown, onrejected?: (reason: unknown) => unknown) {
+              return deferredQuery(isFeedbackSend ? "feedback_email_sends" : "email_sends").then(onfulfilled, onrejected);
+            },
+          };
+          return b;
+        }
+        if (tableName === "testers") {
+          let kind = "delayed_feedback_testers";
+          const b = {
+            select: (_cols: string, opts?: { count?: string; head?: boolean }) => {
+              if (opts?.head) kind = "approved_without_tracking";
+              return b;
+            },
+            not: (col: string) => {
+              if (col === "tracking_number") kind = "dhl_stale_rows";
+              return b;
+            },
+            eq: () => b,
+            in: () => b,
+            is: () => b,
+            limit: () => b,
+            then(onfulfilled: (value: DeferredResult) => unknown, onrejected?: (reason: unknown) => unknown) {
+              return deferredQuery(kind).then(onfulfilled, onrejected);
+            },
+          };
+          return b;
+        }
+        if (tableName === "feedback") {
+          let isRewardFeedback = false;
+          const b = {
+            select: () => b,
+            not: () => { isRewardFeedback = true; return b; },
+            gte: () => b,
+            in: () => b,
+            limit: () => b,
+            then(onfulfilled: (value: DeferredResult) => unknown, onrejected?: (reason: unknown) => unknown) {
+              return deferredQuery(isRewardFeedback ? "reward_confirmation_feedback" : "feedback_rows").then(onfulfilled, onrejected);
+            },
+          };
+          return b;
+        }
+        if (tableName === "platform_job_controls") return deferredQuery("platform_job_controls");
+        if (tableName === "platform_job_runs") return deferredQuery("platform_job_runs");
+        if (tableName === "notification_recipients") {
+          let kind = "packaging_digest_recipients";
+          const b = {
+            select: () => b,
+            eq: (_col: string, val: unknown) => {
+              if (val === "daily_report") kind = "daily_report_recipients";
+              return b;
+            },
+            then(onfulfilled: (value: DeferredResult) => unknown, onrejected?: (reason: unknown) => unknown) {
+              return deferredQuery(kind).then(onfulfilled, onrejected);
+            },
+          };
+          return b;
+        }
+        if (tableName === "outbox_events") {
+          let isRecent = false;
+          const b = {
+            select: () => b,
+            eq: () => b,
+            in: () => b,
+            gte: () => { isRecent = true; return b; },
+            limit: () => b,
+            then(onfulfilled: (value: DeferredResult) => unknown, onrejected?: (reason: unknown) => unknown) {
+              return deferredQuery(isRecent ? "reward_confirmation_recent_outbox" : "reward_confirmation_unresolved_outbox")
+                .then(onfulfilled, onrejected);
+            },
+          };
+          return b;
+        }
+        if (tableName === "communication_email_deliveries") {
+          return deferredQuery("reward_confirmation_deliveries");
+        }
+        throw new Error(`Unexpected table: ${tableName}`);
+      },
+    };
+
+    const auditPromise = buildCronAudit(client, 24, new Date("2026-06-02T12:00:00.000Z"));
+
+    // All 11 stage-1 queries must be in-flight simultaneously before any resolve, and 0 stage-2 queries started.
+    await vi.waitFor(() => { expect(started).toHaveLength(11); });
+    expect(started).toEqual([
+      "email_sends",
+      "delayed_feedback_testers",
+      "dhl_stale_rows",
+      "platform_job_controls",
+      "platform_job_runs",
+      "approved_without_tracking",
+      "packaging_digest_recipients",
+      "daily_report_recipients",
+      "reward_confirmation_feedback",
+      "reward_confirmation_unresolved_outbox",
+      "reward_confirmation_recent_outbox",
+    ]);
+
+    // Resolve stage 1 out of order, including failures at slots 7 and 0 (7 fails before 0!).
+    resolvers.get("approved_without_tracking")!({ data: null, count: null, error: { message: "count_err" } });
+    resolvers.get("delayed_feedback_testers")!({
+      data: [{ id: "tester-1", status: "delivered", delivered_at: "2026-05-30T12:00:00.000Z", email_sequence_paused: false }],
+      error: null,
+    });
+    resolvers.get("reward_confirmation_recent_outbox")!({
+      data: [{
+        id: "evt-1",
+        aggregate_id: "tester-1",
+        status: "processed",
+        processed_at: "2026-06-02T01:00:00.000Z",
+        metadata: { skipped: "tester_program_retired_no_egress" },
+        payload: { feedbackId: "fb-1" },
+      }],
+      error: null,
+    });
+    resolvers.get("email_sends")!({ data: null, error: { message: "email_err" } });
+    resolvers.get("dhl_stale_rows")!({ data: [], error: null });
+    resolvers.get("platform_job_controls")!({ data: [], error: null });
+    resolvers.get("platform_job_runs")!({ data: [], error: null });
+    resolvers.get("packaging_digest_recipients")!({ data: null, count: 2, error: null });
+    resolvers.get("daily_report_recipients")!({ data: null, count: 1, error: null });
+    resolvers.get("reward_confirmation_feedback")!({ data: [], error: null });
+    resolvers.get("reward_confirmation_unresolved_outbox")!({ data: [], error: null });
+
+    // All 3 stage-2 queries must start concurrently once stage 1 completes.
+    await vi.waitFor(() => { expect(started).toHaveLength(14); });
+    expect(started.slice(11)).toEqual([
+      "feedback_rows",
+      "feedback_email_sends",
+      "reward_confirmation_deliveries",
+    ]);
+
+    // Resolve stage 2 out of order, failing slot 13 before slot 2.
+    resolvers.get("reward_confirmation_deliveries")!({ data: null, error: { message: "delivery_err" } });
+    resolvers.get("feedback_email_sends")!({ data: [], error: null });
+    resolvers.get("feedback_rows")!({ data: null, error: { message: "feedback_err" } });
+
+    const report = await auditPromise;
+    expect(report.ok).toBe(false);
+    expect(report.packagingDigest).toEqual({ approvedWithoutTracking: null, activeRecipients: 2 });
+    expect(report.dailyReport).toEqual({ activeRecipients: 1 });
+    expect(report.errors).toEqual([
+      { section: "email_sends", error: "email_sends: email_err" },
+      { section: "feedback_rows", error: "feedback_rows: feedback_err" },
+      { section: "approved_without_tracking", error: "approved_without_tracking: count_err" },
+      { section: "reward_confirmation_deliveries", error: "reward_confirmation_deliveries: delivery_err" },
     ]);
   });
 });
