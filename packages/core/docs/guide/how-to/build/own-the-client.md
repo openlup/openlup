@@ -1,11 +1,11 @@
 # Own the client
 
-Requires starter 1.6.0 or later; check `.starter-origin.json`.
+Requires starter 1.4.0 or later; check `.starter-origin.json`.
 
-Use this contract when `ownership.json` has an `ownedClient` entry. Put your
-source under `owned/client/`. Build with your framework and include `index.html`.
-From the application root, pass `--static-root <build-directory>` to the starter's
-`start` npm script.
+Check that `ownership.json` has an `ownedClient` entry before using this contract.
+Put your source under `owned/client/`. Build with your framework and include
+`index.html`. From the application root, pass `--static-root <build-directory>`
+to the starter's `start` npm script.
 For a database-less fixture preview add `--data-mode fixture` and include an
 explicit `<body>` in each HTML page so the host can insert the fixture banner.
 List fixture entry states with `./lifecycle preview --states --json`.
@@ -13,9 +13,9 @@ List fixture entry states with `./lifecycle preview --states --json`.
 | Import | Use |
 | --- | --- |
 | `shared/routes.ts` | Host link destinations and locale-aware paths. |
-| `shared/api.ts`, `shared/transport.ts` | Operation names, generic action types, `configuration()` and `act()`. |
+| `shared/api.ts` | Operation names and generic action types. |
+| `shared/transport.ts` | `configuration()` and `act()`. |
 | `shared/storefront-bindings.ts` | Checkout storage and serialization, replay policy and outcome classification. Use `createCheckoutBindings` to get its submit-failure classifier. |
-| `shared/cart-draft.ts` | `createBrowserCart` reads and writes the same cart draft as the managed pages, using the active configuration. |
 | `shared/offer.ts` | Named imports `parseCart` and `validateCart`, and named types such as `Cart` and `OfferEstimate`. The deprecated `OfferQuote` alias describes the same estimate shape. |
 | `owned/store.config.ts`, `owned/market.config.ts`, `owned/copy.ts`, `owned/editor-copy.ts`, `owned/quote-copy.ts` | Owned configuration and copy. Read the host's active configuration before sending actions. |
 | Browser-safe package entries | Platform's published `/contracts` entries (see the tax entry below), `account-support/read-contracts`, `operations` and `storefront`, plus the public UI entries and Core `bundle`. |
@@ -24,6 +24,8 @@ List fixture entry states with `./lifecycle preview --states --json`.
 | `@openlup/platform/marketing` | Allow-listed named values such as `createAnalyticsDataLayer` and `productLd`, and type-only imports. |
 | `@openlup/platform/tax/contracts` | Allow-listed named values such as `taxCoverageV1Schema`, and type-only imports. |
 
+Use `createBrowserCart` from the starter's shared cart draft module to read and
+write the same selections as the managed pages for the active configuration.
 Use the host's amounts for checkout, order displays and purchase analytics.
 
 The starter's `test` npm script checks JavaScript and TypeScript imports in
