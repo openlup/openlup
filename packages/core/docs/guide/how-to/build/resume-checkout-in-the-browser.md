@@ -373,6 +373,30 @@ A snapshot status the UI does not know renders as `unknown`. `hasContinuation`
 in `idle` means a purchase may already exist under the stored key: submitting
 the same purchase continues it.
 
+## Mount an embedded payment element
+
+Implement the experimental `PaymentElementBinding` around your provider's
+browser loader. Its `mount` receives the container, the transient handoff
+payload and callbacks for the view and result. Return a handle whose
+`unmount` releases the mount.
+
+Use `attachPaymentElement` with the purchase continuation. A `submitted`
+result records the buyer's return and lets your application read the order
+status from the host. A `cancelled` result leaves the attempt in place.
+Classify a `failed` result for the buyer's recovery view. A `load_failed`
+view can remount against the same handoff without starting another attempt.
+Keep the handoff in memory and unmount when the buyer leaves the page.
+
+The starter integration in this section requires starter 1.6.0 or later.
+Declare `ownedPaymentElement` in the store's owned payment rail.
+Set `modulePath` to a same-origin browser module under `public/` and
+`csp` to the required provider sources. The module exports `paymentElement`
+with your loader, provider options and confirmation control. For the starter's
+card-only flow, bundle its `createCardPaymentElementBinding(load)` with your
+provider loader. It disables wallets and lets confirmation redirect when the
+provider requires it. After a reload, the starter requests an eligible handoff
+through its resume action.
+
 ## Mark the page with anchors
 
 Anchors are attributes on the elements a buyer uses and sees, so a test can
@@ -382,8 +406,8 @@ In each group every value equals its name, and a name is never renamed.
 
 | Attribute | Group | Names |
 | --- | --- | --- |
-| `data-openlup-action` | Buyer actions (`storefrontAnchor.action`) | `proceed_to_checkout`, `place_order`, `continue_payment`, `retry_payment`, `start_over` |
-| `data-openlup-state` | States a buyer sees (`storefrontAnchor.state`) | `awaiting_payment`, `details_changed`, `awaiting_authority`, `declined`, `paid`, `paid_pending_activation` |
+| `data-openlup-action` | Buyer actions (`storefrontAnchor.action`) | `proceed_to_checkout`, `place_order`, `continue_payment`, `retry_payment`, `start_over`, `submit_payment`, `reload_payment_form` |
+| `data-openlup-state` | States a buyer sees (`storefrontAnchor.state`) | `awaiting_payment`, `details_changed`, `awaiting_authority`, `declined`, `paid`, `paid_pending_activation`, `payment_form_unavailable`, `payment_form_loading`, `payment_form_ready`, `payment_form_failed` |
 | `data-openlup-field` | Buyer-detail fields (`storefrontAnchor.field`) | `email`, `first_name`, `last_name`, `phone`, `address_line1`, `address_line2`, `city`, `postal_code`, `address_region`, `terms_accepted` |
 | `data-openlup-value` | No named members | A value of your own that a test addresses |
 
@@ -402,6 +426,8 @@ export const actionLabels = {
   continue_payment: "Continue payment",
   retry_payment: "Try again",
   start_over: "Start over",
+  submit_payment: "Confirm payment",
+  reload_payment_form: "Reload payment form",
 } satisfies Labels<typeof storefrontAnchor.action>;
 
 export const stateLabels = {
@@ -411,6 +437,10 @@ export const stateLabels = {
   declined: "Payment declined",
   paid: "Paid",
   paid_pending_activation: "Paid; your subscription is starting",
+  payment_form_unavailable: "The payment form is unavailable",
+  payment_form_loading: "Loading the payment form",
+  payment_form_ready: "The payment form is ready",
+  payment_form_failed: "The payment form could not load",
 } satisfies Labels<typeof storefrontAnchor.state>;
 
 export const fieldLabels = {
@@ -658,7 +688,7 @@ pristine starter is in the store's own proof notes, docs/proof.md.
 | Tier | What it drives | What it does not prove |
 | --- | --- | --- |
 | `postgres_sandbox` | The store over a disposable PostgreSQL database and the sandbox payment simulator | A live payment provider; provider-issued actions such as an [embedded card element](../../reference/storefront-capabilities.md#embedded_card_element) or [saving a payment method](../../reference/storefront-capabilities.md#storefront_payment_method_setup); any browser other than Chromium |
-| `fixture_preview` | Arrives with a later starter | |
+| `fixture_preview` | The store over scripted fixture data, including the embedded element journey | A database installation or a real provider integration |
 
 A tier is the caller's claim: the runner records it and does not verify it.
 Whether a scenario runs depends on the outcomes the driver declares, never on
@@ -667,9 +697,11 @@ the tier.
 ## A local verdict is a claim
 
 Each scenario with a control runs twice: a clean run, then a control run under
-a second buyer. The control blocks status reads, omits a buyer action, or
-forbids the progress of the changed-payload policy the proof file does not
-declare. The control run must not reach the state the control rules out. Without it, a page that shows "paid" from its own state would
+a second buyer. The control can block commands, omit a buyer action, or
+forbid progress under an undeclared changed-payload policy. In
+`client_action_pending_reload_return`, it blocks status reads and creates from
+element confirmation on. The control run must not reach the state the control
+rules out. Without it, a page that shows "paid" from its own state would
 pass. `vacuous` means the control run reached that state anyway, so the
 clean run proves nothing: it is not a pass. `not_run` is missing evidence.
 

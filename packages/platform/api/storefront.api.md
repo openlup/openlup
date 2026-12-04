@@ -103,6 +103,8 @@ export declare const storefrontAnchor: Readonly<{
         readonly continue_payment: "continue_payment";
         readonly retry_payment: "retry_payment";
         readonly start_over: "start_over";
+        readonly submit_payment: "submit_payment";
+        readonly reload_payment_form: "reload_payment_form";
     }>;
     readonly state: Readonly<{
         readonly awaiting_payment: "awaiting_payment";
@@ -111,6 +113,10 @@ export declare const storefrontAnchor: Readonly<{
         readonly declined: "declined";
         readonly paid: "paid";
         readonly paid_pending_activation: "paid_pending_activation";
+        readonly payment_form_unavailable: "payment_form_unavailable";
+        readonly payment_form_loading: "payment_form_loading";
+        readonly payment_form_ready: "payment_form_ready";
+        readonly payment_form_failed: "payment_form_failed";
     }>;
     readonly field: Readonly<{
         readonly email: "email";
@@ -528,6 +534,63 @@ export type { PurchaseContinuation, PurchaseContinuationSnapshot } from "./purch
 export { createPurchaseContinuation } from "./purchaseContinuation.js";
 export type { StorefrontAnchor } from "./anchor.js";
 export { storefrontAnchor } from "./anchor.js";
+export type { PaymentElementBinding, PaymentElementHandle, PaymentElementResult, PaymentElementView } from "./paymentElement.js";
+export { attachPaymentElement } from "./paymentElement.js";
+```
+## dist/storefront/paymentElement.d.ts
+
+```ts
+import type { PurchaseContinuation } from "./purchaseContinuation.js";
+/** The view reported by a mount. This union is open, and unknown views render as unavailable.
+ * @experimental
+ */
+export type PaymentElementView = "unavailable" | "loading" | "ready" | "load_failed";
+/** A customer interaction, with no authority over the purchase. This union is open.
+ * @experimental
+ */
+export type PaymentElementResult = {
+    kind: "submitted";
+} | {
+    kind: "cancelled";
+} | {
+    kind: "failed";
+    code: string;
+};
+/** Releases the mount and resources owned by the binding.
+ * @experimental
+ */
+export interface PaymentElementHandle {
+    unmount(): void;
+}
+/** Mounts one provider element. The handoff payload stays in memory and must not enter storage or diagnostics.
+ * @experimental
+ */
+export interface PaymentElementBinding {
+    mount(input: {
+        container: HTMLElement;
+        payload: string;
+        onView(view: PaymentElementView): void;
+        onResult(result: PaymentElementResult): void;
+    }): PaymentElementHandle | Promise<PaymentElementHandle>;
+}
+/**
+ * Attaches one element. Submission marks a customer return and lets the host
+ * start its authoritative status read. Cancellation leaves the purchase alone.
+ * Failures go to the host's classifier. Unknown results go there as `unknown`.
+ *
+ * A mount error reports `load_failed`. A host can unmount and attach again with
+ * the same in-memory handoff. Unmount ignores later callbacks and releases any
+ * handle that arrives after disposal.
+ *
+ * @experimental
+ */
+export declare function attachPaymentElement(continuation: Pick<PurchaseContinuation<unknown, unknown>, "recordReturn">, binding: PaymentElementBinding, input: {
+    container: HTMLElement;
+    payload: string;
+    onView(view: PaymentElementView): void;
+    onSubmitted(): void;
+    classifyFailure(code: string): void;
+}): PaymentElementHandle;
 ```
 ## dist/storefront/pendingResume.d.ts
 

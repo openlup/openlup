@@ -11,11 +11,11 @@ import { storefrontScenarios, type StorefrontScenario } from "../../../src/store
 const isFrozenDeep = (value: unknown): boolean =>
   value === null || typeof value !== "object" || (Object.isFrozen(value) && Object.values(value).every(isFrozenDeep));
 
-const READ_IDS = ["lost_response_reload", "duplicate_submit", "lost_response_edited_payload", "reload_pending_attempt", "decline_retry", "paid_pending_activation"];
+const READ_IDS = ["lost_response_reload", "duplicate_submit", "lost_response_edited_payload", "reload_pending_attempt", "decline_retry", "paid_pending_activation", "client_action_pending_reload_return"];
 
-it("holds the six read scenario ids, unique and frozen (C1, C2)", () => {
+it("holds the published scenario ids, unique and frozen (C1, C2)", () => {
   expect(storefrontScenarios.map((scenario) => scenario.id)).toEqual(READ_IDS);
-  expect(new Set(storefrontScenarios.map((scenario) => scenario.id)).size).toBe(6);
+  expect(new Set(storefrontScenarios.map((scenario) => scenario.id)).size).toBe(READ_IDS.length);
   expect(isFrozenDeep(storefrontScenarios)).toBe(true);
 });
 

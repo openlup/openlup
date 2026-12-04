@@ -236,7 +236,7 @@ export async function runScenarioPass(context: RunOnceContext, run: RunName): Pr
         record.stopped = true;
       } else if (produced !== null && ledger !== null) {
         // Each outcome has a ledger effect: an outcome the ledger does not show never counts as stimulus.
-        const newAttempt = produced !== ON_EARLIER_ATTEMPT;
+        const newAttempt = !ON_EARLIER_ATTEMPT.has(produced);
         const settling = SETTLING_OUTCOMES.has(produced);
         if (newAttempt ? ledger.attempts <= beforeOutcome.attempts : ledger.attempts < 1) {
           add("outcome_failed", "no_attempt", run, index, { at: at(index), name: produced, count: ledger.attempts, limit: beforeOutcome.attempts }, "outcomes");

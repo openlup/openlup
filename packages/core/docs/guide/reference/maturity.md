@@ -658,6 +658,10 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./shipping/testing` | `runShippingRateAdapterConformance` | experimental | no |
 | `./storefront` | `ChangedPayloadPolicy` | experimental | no |
 | `./storefront` | `ClientEventReporter` | experimental | no |
+| `./storefront` | `PaymentElementBinding` | experimental | no |
+| `./storefront` | `PaymentElementHandle` | experimental | no |
+| `./storefront` | `PaymentElementResult` | experimental | no |
+| `./storefront` | `PaymentElementView` | experimental | no |
 | `./storefront` | `PaymentProviderFacts` | experimental | no |
 | `./storefront` | `PendingAction` | experimental | no |
 | `./storefront` | `PendingActionStorageBinding` | experimental | no |
@@ -670,6 +674,7 @@ Symbols whose maturity differs from their subpath, or that are deprecated:
 | `./storefront` | `SubmitOutcomeClass` | experimental | no |
 | `./storefront` | `SubmitOutcomeClassifier` | experimental | no |
 | `./storefront` | `applyPendingResume` | experimental | no |
+| `./storefront` | `attachPaymentElement` | experimental | no |
 | `./storefront` | `checkPendingResume` | experimental | no |
 | `./storefront` | `createPurchaseContinuation` | experimental | no |
 | `./storefront` | `decidePendingResume` | experimental | no |

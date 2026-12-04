@@ -10,6 +10,7 @@ import pg from 'pg';
 import { brandTransientSecret } from '@openlup/platform/payments';
 import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import { createApplication } from '../host/server.ts';
+import { bindOfflineCardElement, offlineCardModule } from './card-payment-element.ts';
 import { composeNativeBindings } from '../host/native-composition.ts';
 import { createOriginPolicy } from '../host/origin-policy.ts';
 import { createUsTaxLifecycleBridge } from '../host/us-exclusive-tax.ts';
@@ -411,6 +412,7 @@ test('US governed subscription M3-A E2E: ROSCA/ARL UI order, O-19/D07 guard, off
       taxLifecycle,
       paymentAdapter,
       paymentRailMode: 'test',
+      paymentElement: { modulePath: offlineCardModule },
     });
     server = createApplication(bindings, usConfig, port);
     server.listen(port, '127.0.0.1');
@@ -482,36 +484,7 @@ test('US governed subscription M3-A E2E: ROSCA/ARL UI order, O-19/D07 guard, off
     assert.equal(oversizedDisclosureCreate.body.code, 'subscription_disclosure_too_large');
 
     // --- 1. Inject offline card-only Payment Element harness & build governed US subscription (cadence 30d) ---
-    await page.addInitScript(() => {
-      const log: Array<Record<string, unknown>> = [];
-      (window as unknown as { __paymentElementLog: Array<Record<string, unknown>> }).__paymentElementLog = log;
-      window.__openlupPaymentElement = () => ({
-        elements({ clientSecret }) {
-          log.push({ step: 'elements', hasClientSecret: typeof clientSecret === 'string' && clientSecret.length > 0 });
-          return {
-            create(type, options) {
-              log.push({ step: 'create', type, options });
-              return {
-                mount(target) {
-                  log.push({ step: 'mount' });
-                  const box = document.createElement('div');
-                  box.setAttribute('data-stub-card-element', 'mounted');
-                  box.textContent = 'Card input ready';
-                  target.replaceChildren(box);
-                },
-                unmount() {
-                  log.push({ step: 'unmount' });
-                },
-              };
-            },
-          };
-        },
-        async confirmPayment({ redirect }) {
-          log.push({ step: 'confirmPayment', redirect });
-          return {};
-        },
-      });
-    });
+    const cardModuleRequests = await bindOfflineCardElement(page);
 
     const buyerEmail = `us-sub-rosca-${randomUUID().slice(0, 8)}@example.test`;
     await page.goto(`${usBaseUrl}${routes.builder[primaryLocale]}`);
@@ -564,8 +537,7 @@ test('US governed subscription M3-A E2E: ROSCA/ARL UI order, O-19/D07 guard, off
     await expect(placeOrderBtn).toBeDisabled();
     await expect(paymentHost).toBeHidden();
     await expect(page.locator('[data-stub-card-element="mounted"]')).toHaveCount(0);
-    const logBeforeConsent = await page.evaluate(() => (window as unknown as { __paymentElementLog: unknown[] }).__paymentElementLog.length);
-    assert.equal(logBeforeConsent, 0, 'Payment Element must NOT mount before consent checkbox is checked');
+    assert.equal(cardModuleRequests(), 0);
 
     // Checking then unchecking consent re-disables submission and keeps Payment Element unmounted.
     await consentCheckbox.check();
@@ -603,9 +575,8 @@ test('US governed subscription M3-A E2E: ROSCA/ARL UI order, O-19/D07 guard, off
     // Card-only Payment Element mounts now inside [data-payment-element-host].
     await expect(paymentHost).toBeVisible();
     await expect(page.locator('[data-stub-card-element="mounted"]')).toBeVisible();
-    const elementLog = await page.evaluate(() => (window as unknown as { __paymentElementLog: Array<Record<string, unknown>> }).__paymentElementLog);
-    const lastCreate = [...elementLog].reverse().find(entry => entry.step === 'create');
-    assert.deepEqual(lastCreate?.options, {
+    const cardOptions = await page.locator('[data-stub-card-element="mounted"]').getAttribute('data-card-options');
+    assert.deepEqual(JSON.parse(cardOptions ?? 'null'), {
       paymentMethodOrder: ['card'],
       wallets: { applePay: 'never', googlePay: 'never' },
     });

@@ -3,20 +3,20 @@ import type { PageContext } from '../context.ts';
 import { isRecord } from '../../shared/offer.ts';
 import { routes } from '../../shared/routes.ts';
 import type { ActionInput, ActionResult, Operation } from '../../shared/api.ts';
-import type { CheckoutStorage } from '../../shared/storefront-bindings.ts';
+import { checkoutRecordKey, type CheckoutStorage } from '../../shared/storefront-bindings.ts';
 import { el, link, renderValue } from '../dom.ts';
 import { actionForm, type ActionAnchor } from '../forms.ts';
 import { act } from '../api.ts';
-import { currentPurchase, rememberPurchase } from '../purchase.ts';
-import { storefrontAnchor } from '@openlup/platform/storefront';
+import { currentPurchase, rememberPurchase, visiblePurchase } from '../purchase.ts';
+import { createPurchaseContinuation, storefrontAnchor } from '@openlup/platform/storefront';
 import {
   createStatusReread, pendingAttemptReadBudgetMs, pendingAttemptRereadGapMs, pendingAttemptRereadLimit,
   type StatusReading as RereadAnswer, type StatusReadKind, type StatusRereadBudget,
 } from '../status-reread.ts';
 import {
-  buyerLinkControl, finalAnswer, isEmbeddedCheckoutBrowser, noAnswer, noHostAnswer, pageBindings,
-  paymentAttemptAnchor, paymentOutcomePending, paymentStatusView, refusedAnswer, rememberedTabStorage,
-  rememberOrderState, stateLine, type StateAnchor,
+  buyerLinkControl, extractCardHandoff, finalAnswer, isEmbeddedCheckoutBrowser, memoryStorage, mountManagedPaymentElement,
+  noAnswer, noHostAnswer, pageBindings, paymentAttemptAnchor, paymentOutcomePending, paymentStatusView, refusedAnswer,
+  rememberedTabStorage, rememberOrderState, stateLine, type StateAnchor,
 } from './checkout-continuation-view.ts';
 
 export function completionPage(context: PageContext): HTMLElement {
@@ -44,6 +44,7 @@ export function completionPage(context: PageContext): HTMLElement {
   };
   // The attempt view on screen and the node that starts it, so a re-read naming the same attempt and state keeps it.
   let shownAttempt: { key: string; node: Node } | null = null;
+  let disposeElement: (() => void) | undefined;
   const pendingAttempt = (orderRef: unknown, attemptRef: string, state: unknown): RereadAnswer | null =>
     state === 'dispatched' || state === 'indeterminate' ? { kind: 'pending', attempt: JSON.stringify([orderRef, attemptRef]) } : null;
   /** The attempt a recovery payment started. `keep`: a re-read, which keeps the shown view of the same attempt and state. */
@@ -97,7 +98,12 @@ export function completionPage(context: PageContext): HTMLElement {
       if (keep && shownAttempt?.key === key && shownAttempt.node.parentNode === state) return answer;
       const forms: HTMLElement[] = [];
       if (value.state === 'refused') {
-        if (value.canInlineRetry === true) {
+        if (value.canCardRetry === true && inspected.token) {
+          forms.push(actionForm(context, { operation: 'checkout.tokenPay', submit: 'recoveryPay',
+            submitAnchor: storefrontAnchor.action.retry_payment,
+            input: () => ({ ...inspected, expectedAttemptRef: attemptRef }),
+            display: visiblePurchase, onSuccess: () => { reread.action(); } }));
+        } else if (value.canInlineRetry === true) {
           const retryRequestId = crypto.randomUUID();
           forms.push(actionForm(context, { operation: 'checkout.inlineRetry', submit: 'inlineRetry', submitAnchor: storefrontAnchor.action.retry_payment,
             fields: [{ name: 'methodKey', label: 'sandboxChoice', type: 'select', options: [
@@ -134,6 +140,7 @@ export function completionPage(context: PageContext): HTMLElement {
    */
   const inspect = async (kind: StatusReadKind, reading: StatusRereadBudget): Promise<RereadAnswer> => {
     if (!reading.current()) return noAnswer;
+    if (disposeElement) return noAnswer;
     // A page detached without its disposer is disposed here; the first load runs before the page is attached.
     if (kind !== 'initial' && !page.isConnected) { reread.dispose(); return noAnswer; }
     const loop = kind === 'loop';
@@ -205,6 +212,22 @@ export function completionPage(context: PageContext): HTMLElement {
     }
     const inspected = Object.freeze({ ...credential, orderRef: result.value.orderRef });
     rememberPurchase(context.config.id, inspected);
+    const handoff = extractCardHandoff(result.value);
+    if (handoff) {
+      const storage = tabStorage() ?? memoryStorage(checkoutRecordKey(context.config.id), null);
+      const continuation = createPurchaseContinuation(pageBindings(context, storage).bindings);
+      showState(null);
+      disposeElement = mountManagedPaymentElement(context, state, continuation, { ...result.value, ...inspected }, handoff, {
+        awaiting: () => line.set(storefrontAnchor.state.awaiting_authority),
+        answer: answer => { if (answer.ok) learned(answer.value); },
+        terminal: (value, paid) => {
+          settled(value);
+          showState(paid ? storefrontAnchor.state.paid : null,
+            el('p', {}, context.t(paid ? 'recoveryPaid' : 'recoveryCancelled')), renderValue(visiblePurchase(value)));
+        },
+      });
+      return finalAnswer;
+    }
     const execution = await ask({ operation: 'checkout.payment', input: { action: 'inspect', ...inspected } });
     if (execution === null) return noAnswer;
     // A loop reading of a pending attempt already shown ends at a definite refusal of the payment read, and never shows
@@ -244,6 +267,7 @@ export function completionPage(context: PageContext): HTMLElement {
     events: { document, window },
   });
   context.onDispose(() => { reread.dispose(); });
+  context.onDispose(() => { disposeElement?.(); });
   reread.start();
   return page;
 }

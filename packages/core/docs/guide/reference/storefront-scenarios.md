@@ -98,6 +98,22 @@ Required outcomes, each of which the run's outcome driver must declare for the s
 
 - `activation_pending`: The payment settles and is captured, and the purchase still awaits activation.
 
+## `client_action_pending_reload_return`
+
+A reload and return from the payment form keep one attempt.
+
+| Part | Text |
+| --- | --- |
+| Purchase mode | `one_time` |
+| Stimulus | The payment form is ready, the buyer reloads, resumes the payment and submits it through the form. |
+| Safety | The buyer keeps one order and one attempt, with at most one capture. |
+| Progress | The page shows the payment awaiting authority and then shows the order paid after the authority settles it. |
+| Control | With status reads and creates blocked from element confirmation on, the page must not show the order paid. |
+
+Required outcomes, each of which the run's outcome driver must declare for the scenario to be admitted:
+
+- `settled_after_element_return`: The payment authority settles the existing attempt after the buyer submits the scripted element.
+
 ## Fixture states
 
 Sell status: unsupported none declared | bindings unconfirmed none declared | proof pending none declared | conditions undeclared mixed_purchase_modes, post_purchase_add_ons, subscriptions, takes_cards, replaces_payment_methods, adds_tax_at_checkout, addresses_need_region, agent_payments, agent_subscription_management, agent_purchases.
@@ -128,7 +144,7 @@ Sell status: unsupported none declared | bindings unconfirmed none declared | pr
 | Reach | `selection` |
 | Clock (epoch milliseconds) | `1800000000000` |
 | Identifier seed | `cart-with_selection` |
-| Scenarios | `lost_response_reload`, `duplicate_submit`, `lost_response_edited_payload`, `reload_pending_attempt`, `decline_retry`, `paid_pending_activation` |
+| Scenarios | `lost_response_reload`, `duplicate_submit`, `lost_response_edited_payload`, `reload_pending_attempt`, `decline_retry`, `paid_pending_activation`, `client_action_pending_reload_return` |
 
 | Fact to show | Actions to offer | Authority |
 | --- | --- | --- |
@@ -298,3 +314,63 @@ Sell status: unsupported none declared | bindings unconfirmed none declared | pr
 | Fact to show | Actions to offer | Authority |
 | --- | --- | --- |
 | The provider already issued an action; resuming it reuses that action and attempt. | `continue_payment` | `payment` |
+
+### `checkout.payment_form_unavailable`
+
+| Part | Value |
+| --- | --- |
+| Surface | `checkout` |
+| Expected state anchor | `payment_form_unavailable` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `checkout-payment_form_unavailable` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The payment form is unavailable for this handoff. | None | `payment` |
+
+### `checkout.payment_form_loading`
+
+| Part | Value |
+| --- | --- |
+| Surface | `checkout` |
+| Expected state anchor | `payment_form_loading` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `checkout-payment_form_loading` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The payment form is loading. | None | `payment` |
+
+### `checkout.payment_form_ready`
+
+| Part | Value |
+| --- | --- |
+| Surface | `checkout` |
+| Expected state anchor | `payment_form_ready` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `checkout-payment_form_ready` |
+| Scenarios | `client_action_pending_reload_return` |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The buyer can submit payment through the form. | `submit_payment` | `payment` |
+
+### `checkout.payment_form_failed`
+
+| Part | Value |
+| --- | --- |
+| Surface | `checkout` |
+| Expected state anchor | `payment_form_failed` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `checkout-payment_form_failed` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| The buyer can reload the payment form after a load failure. | `reload_payment_form` | `payment` |

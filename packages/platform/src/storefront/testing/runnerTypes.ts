@@ -42,8 +42,11 @@ export type StorefrontRunResult =
   | { kind: "verdict"; verdict: StorefrontVerdict }
   | { kind: "stopped"; stoppedAt: string; steps: StorefrontVerdict["steps"] };
 
+// settings-candidate: excluded (browser proof wait time, with a per-run override)
 export const DEFAULT_TIMEOUT_MS = 10_000;
+// settings-candidate: excluded (browser proof settle window, with a per-run override)
 export const DEFAULT_QUIET_MS = 3_000;
+// settings-candidate: excluded (proof command header default, with a harness override)
 export const DEFAULT_KEY_HEADER = "idempotency-key";
 export const CATALOGUE_VERSION = 1;
 export const RUN_ID = /^[A-Za-z0-9-]{8,40}$/;
@@ -56,9 +59,9 @@ export const CONTROL_KINDS: ReadonlySet<string> = new Set(["none", "block_read",
 /** The outcome kinds this runner knows. Each implies a payment attempt in the ledger after it is produced. */
 export const KNOWN_OUTCOMES: ReadonlySet<string> = new Set(knownOutcomes);
 /** Outcomes that capture the payment: the ledger must then show more captures than at the end of the previous outcome. */
-export const SETTLING_OUTCOMES: ReadonlySet<string> = new Set(["settled", "settled_after_pending", "activation_pending"]);
-/** The outcome that acts on an attempt an earlier outcome left pending; every other outcome acts on a new attempt. */
-export const ON_EARLIER_ATTEMPT = "settled_after_pending";
+export const SETTLING_OUTCOMES: ReadonlySet<string> = new Set(["settled", "settled_after_pending", "activation_pending", "settled_after_element_return"]);
+/** These outcomes need an existing attempt. Other outcomes need the attempt count to grow since the previous outcome. */
+export const ON_EARLIER_ATTEMPT: ReadonlySet<string> = new Set(["settled_after_pending", "settled_after_element_return"]);
 /** Ledger harm: once proven, a later fault of the harness does not hide it. */
 export const LEDGER_HARM: ReadonlySet<string> = new Set(["duplicate_order", "duplicate_hold", "duplicate_capture", "second_attempt", "forbidden_state_shown"]);
 /** Faults of a run and the stimulus checks that end `not_run`; ranked below ledger harm the runs proved before them. */
@@ -71,6 +74,7 @@ export const POLICIES = ["refuse_changed", "update_in_place"] as const;
 export const STOP_PREFIX = "checkout.";
 /** States that say the payment settled: the ledger must then show a capture and no payable order. */
 export const PAID_STATES: ReadonlySet<string> = new Set(["state:paid", "state:paid_pending_activation"]);
+// settings-candidate: excluded (sample buyer details supplied by the test harness)
 export const DEFAULT_BUYER: Readonly<Record<string, string>> = {
   first_name: "Test", last_name: "Buyer", phone: "+15550100", address_line1: "1 Example Street", city: "Example City", postal_code: "00000",
 };

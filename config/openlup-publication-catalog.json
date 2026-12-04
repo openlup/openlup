@@ -1662,6 +1662,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/browser/card-payment-element.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/browser/card-payment-webhook-tax.spec.ts",
       "class": "public-output"
     },
@@ -1923,6 +1927,10 @@
     },
     {
       "path": "examples/neutral-store/extract.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/fixture-browser/payment-element.ts",
       "class": "public-output"
     },
     {
@@ -2386,6 +2394,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/payment-element.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/policy.ts",
       "class": "public-output"
     },
@@ -2671,6 +2683,10 @@
     },
     {
       "path": "examples/neutral-store/verification-input.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/vite.config.ts",
       "class": "public-output"
     },
     {
@@ -9191,6 +9207,10 @@
     },
     {
       "path": "packages/platform/src/storefront/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/paymentElement.ts",
       "class": "public-output"
     },
     {
@@ -32885,7 +32905,7 @@
   "packageExecutionSurfaces": [
     {
       "path": "examples/neutral-store/package.json",
-      "digest": "sha256-31381cd055eb719475f012282cc87edc54f0d10d7d1714e8a29a446ff2e9f959"
+      "digest": "sha256-7d6e777e53716106a9e563f0f6411f074f72b952fd61c1dc7b4fbd4595b09d66"
     },
     {
       "path": "package.json",

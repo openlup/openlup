@@ -238,7 +238,16 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_default_locale_invalid: checkConfig,
   starter_demo_start_failed: infrastructure,
   starter_document_seed_conflict: verifySeed,
-  starter_fixture_card_element_required: fixtureAddress('Choose a sandbox state, or run the card-provider proof.'),
+  starter_csp_source_invalid: {
+    cause: 'The host accepts only lists of HTTPS hosts with optional ports from 1 to 65535.',
+    fix: 'Set the required HTTPS hosts as arrays in owned/payment-rail.ts.',
+    recheck: 'Start the host again and check the Content-Security-Policy header.',
+  },
+  starter_payment_element_module_invalid: {
+    cause: 'The host needs a same-origin JavaScript asset path for the store-owned module.',
+    fix: 'Set modulePath in owned/payment-rail.ts to the path of a JavaScript asset under public/.',
+    recheck: 'Start the host again and load the payment form.',
+  },
   starter_fixture_banner_unplaceable: { fix: 'Build the HTML with an explicit opening body tag.', recheck: 'Reload the fixture page.' },
   starter_fixture_credentials_forbidden: fixtureStartup('Remove credential options from the fixture host command.'),
   starter_fixture_frame_ancestor_invalid: fixtureStartup('Pass a canonical HTTP or HTTPS origin to --fixture-frame-ancestor.'),
