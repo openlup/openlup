@@ -44,7 +44,7 @@ export class PostgresTransferError extends Error {
     this.name = "PostgresTransferError";
   }
 }
-const LIMIT_ROWS = 10000, LIMIT_BYTES = 64 * 1024 * 1024;
+const LIMIT_ROWS = 10000, LIMIT_BYTES = 64 * 1024 * 1024, RESTORE_BATCH_SIZE = 200;
 
 /** Data only: no schema, role, grant, migration ledger, control or provider-internal copy. */
 export async function captureCompatiblePostgresRows(input: {
@@ -119,16 +119,33 @@ export async function restoreCompatiblePostgresRows(input: {
       }
       let inserted = 0, replayed = 0;
       for (const table of packet.tables) {
+        if (!table.rows.length) continue;
         const name = `public.${quoted(table.table)}`;
         const columns = table.columns.map(column => quoted(column.name)).join(",");
+        const selectColumns = table.columns.map(column => `p.${quoted(column.name)}`).join(",");
         const keys = table.columns.filter(column => column.key).map(column => `t.${quoted(column.name)} IS NOT DISTINCT FROM p.${quoted(column.name)}`).join(" AND ");
-        for (const row of table.rows) {
-          const write = await db.query(`INSERT INTO ${name} (${columns}) SELECT ${columns} FROM jsonb_populate_record(NULL::${name}, $1::jsonb)
-            ON CONFLICT DO NOTHING RETURNING 1 AS inserted`, [row]);
-          const read = await db.query<{ identical: boolean }>(`SELECT to_jsonb(t) = $1::jsonb AS identical FROM ${name} t,
-            jsonb_populate_record(NULL::${name}, $1::jsonb) p WHERE ${keys}`, [row]);
-          if (read.rows.length !== 1 || read.rows[0]?.identical !== true) fail("target_conflict", table.table);
-          if (write.rows.length) inserted++; else replayed++;
+        for (let offset = 0; offset < table.rows.length; offset += RESTORE_BATCH_SIZE) {
+          const batch = table.rows.slice(offset, offset + RESTORE_BATCH_SIZE);
+          const write = await db.query(
+            `INSERT INTO ${name} (${columns}) SELECT ${selectColumns}
+              FROM unnest($1::jsonb[]) WITH ORDINALITY AS u(elem, ord)
+              CROSS JOIN LATERAL jsonb_populate_record(NULL::${name}, u.elem) AS p
+              ORDER BY u.ord ON CONFLICT DO NOTHING RETURNING 1 AS inserted`,
+            [batch],
+          );
+          const read = await db.query<{ ord: number; identical: boolean | null }>(
+            `SELECT u.ord::int AS ord, to_jsonb(t) = u.elem AS identical
+              FROM unnest($1::jsonb[]) WITH ORDINALITY AS u(elem, ord)
+              CROSS JOIN LATERAL jsonb_populate_record(NULL::${name}, u.elem) AS p
+              LEFT JOIN ${name} t ON ${keys} ORDER BY u.ord`,
+            [batch],
+          );
+          if (read.rows.length !== batch.length || read.rows.some((row, index) => Number(row.ord) !== index + 1 || row.identical !== true)) {
+            fail("target_conflict", table.table);
+          }
+          const batchInserted = write.rows.length;
+          inserted += batchInserted;
+          replayed += batch.length - batchInserted;
         }
       }
       return { inserted, replayed, sha256: packet.sha256 };

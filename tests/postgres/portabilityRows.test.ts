@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Pool } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -135,3 +135,107 @@ it("admits the renewal acceptance trigger at its earlier or pinned search path a
     }
   } finally { await target.query(`ALTER FUNCTION ${admit} ${pinned}`); }
 });
+
+it("restores and replays >200-row batches with bigint precision, ordering, empty tables, and conflict rollbacks", async () => {
+  const client = randomUUID(), sub = randomUUID();
+  for (const pool of [source, target]) {
+    await pool.query("INSERT INTO public.clients(id,email) VALUES($1,$2)", [client, `${client}@example.invalid`]);
+    await pool.query("INSERT INTO public.subscriptions(id,client_id,cadence_days,next_cycle_at) VALUES($1,$2,28,'2027-03-01T00:00:00Z')", [sub, client]);
+  }
+  await source.query(`INSERT INTO public.subscription_renewal_terms(subscription_id,currency_code,stock_source_key,settlement_channel_key,unattended_charge_authorized_at,authorization_ref)
+    VALUES($1,'XXX','synthetic-stock','synthetic-channel','2026-10-26T12:00:00.654321Z','batch-mandate')`, [sub]);
+  const rowCount = 205;
+  for (let ordinal = 1; ordinal <= rowCount; ordinal++) {
+    const amount = ordinal === 1 ? "9007199254740993" : ordinal === rowCount ? "9007199254740995" : String(1000 + ordinal);
+    await source.query(
+      "INSERT INTO public.subscription_renewal_term_lines(subscription_id,line_ordinal,sku,quantity,unit_amount_minor) VALUES($1,$2,$3,$4,$5)",
+      [sub, ordinal, `BATCH-SKU-${String(ordinal).padStart(3, "0")}`, 1, amount],
+    );
+  }
+  const termsPacket = await captureCompatiblePostgresRows({
+    source: snapshot,
+    sourceId: "owned-native-source",
+    catalogueId,
+    tables: ["subscription_renewal_terms"],
+    maximumRows: 1000,
+    maximumBytes: 1024 * 1024,
+  });
+  await restoreCompatiblePostgresRows({ target: destination, catalogueId, packet: termsPacket });
+
+  // Empty table restore runs cleanly with zero inserted/replayed.
+  const emptyPacket = await captureCompatiblePostgresRows({
+    source: snapshot,
+    sourceId: "owned-native-source",
+    catalogueId,
+    tables: ["subscription_pause_windows"],
+    maximumRows: 1000,
+    maximumBytes: 1024 * 1024,
+  });
+  expect(emptyPacket.tables[0]!.rows).toEqual([]);
+  expect(await restoreCompatiblePostgresRows({ target: destination, catalogueId, packet: emptyPacket })).toEqual({
+    inserted: 0,
+    replayed: 0,
+    sha256: emptyPacket.sha256,
+  });
+
+  const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const packetWithRows = (
+    packet: Awaited<ReturnType<typeof captureCompatiblePostgresRows>>,
+    rows: string[],
+  ) => {
+    const payload = {
+      format: packet.format,
+      sourceId: packet.sourceId,
+      catalogueId: packet.catalogueId,
+      tables: [{ ...packet.tables[0]!, rows }],
+    };
+    return { ...payload, sha256: hash(payload) };
+  };
+
+  // Restore >200 rows spanning 2 batches (200 + 5) and verify replay parity.
+  const capturedLines = await captureCompatiblePostgresRows({
+    source: snapshot,
+    sourceId: "owned-native-source",
+    catalogueId,
+    tables: ["subscription_renewal_term_lines"],
+    maximumRows: 1000,
+    maximumBytes: 1024 * 1024,
+  });
+  const subRows = capturedLines.tables[0]!.rows.filter(
+    row => (JSON.parse(row) as { subscription_id: string }).subscription_id === sub,
+  );
+  expect(subRows).toHaveLength(rowCount);
+  const linesPacket = packetWithRows(capturedLines, subRows);
+  const firstRestore = await restoreCompatiblePostgresRows({ target: destination, catalogueId, packet: linesPacket });
+  expect(firstRestore).toEqual({ inserted: rowCount, replayed: 0, sha256: linesPacket.sha256 });
+  const replayRestore = await restoreCompatiblePostgresRows({ target: destination, catalogueId, packet: linesPacket });
+  expect(replayRestore).toEqual({ inserted: 0, replayed: rowCount, sha256: linesPacket.sha256 });
+
+  const targetRows = (await target.query<{ line_ordinal: number; unit_amount_minor: string }>(
+    "SELECT line_ordinal, unit_amount_minor::text FROM public.subscription_renewal_term_lines WHERE subscription_id=$1 ORDER BY line_ordinal",
+    [sub],
+  )).rows;
+  expect(targetRows).toHaveLength(rowCount);
+  expect(targetRows[0]).toEqual({ line_ordinal: 1, unit_amount_minor: "9007199254740993" });
+  expect(targetRows[rowCount - 1]).toEqual({ line_ordinal: rowCount, unit_amount_minor: "9007199254740995" });
+
+  // Secondary UNIQUE collision (different PK line_ordinal, same (subscription_id, sku)) must refuse target_conflict.
+  const secondaryConflictRow = subRows[0]!.replace(/"line_ordinal":\s*1\b/, '"line_ordinal":999');
+  await expect(restoreCompatiblePostgresRows({
+    target: destination,
+    catalogueId,
+    packet: packetWithRows(capturedLines, [secondaryConflictRow]),
+  })).rejects.toMatchObject({ code: "target_conflict", table: "subscription_renewal_term_lines" });
+
+  // Duplicate PK with differing values in the same batch must also refuse target_conflict and roll back.
+  const duplicateConflictRow = subRows[0]!.replace(/"unit_amount_minor":\s*9007199254740993\b/, '"unit_amount_minor":123');
+  const freshRow = subRows[0]!
+    .replace(/"line_ordinal":\s*1\b/, '"line_ordinal":998')
+    .replace(/"sku":\s*"BATCH-SKU-001"/, '"sku":"BATCH-SKU-998"');
+  await expect(restoreCompatiblePostgresRows({
+    target: destination,
+    catalogueId,
+    packet: packetWithRows(capturedLines, [freshRow, subRows[0]!, duplicateConflictRow]),
+  })).rejects.toMatchObject({ code: "target_conflict", table: "subscription_renewal_term_lines" });
+  expect((await target.query("SELECT 1 FROM public.subscription_renewal_term_lines WHERE subscription_id=$1 AND line_ordinal=998", [sub])).rows).toEqual([]);
+}, 30_000);
