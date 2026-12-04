@@ -1,8 +1,9 @@
+import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import {
-  createSupabaseBlobStorage,
-  type SupabaseStorageClient,
-} from "../../src/blob/supabase.js";
+import type { SupabaseStorageBucket, SupabaseStorageClient } from "@openlup/platform/blob";
+import { createSupabaseBlobStorage } from "../../src/blob/supabase.js";
 import { runBlobPortContract } from "./blobPortContract.testFixtures.js";
 
 const PUBLIC_PREFIX = "https://proj.supabase.co/storage/v1/object/public";
@@ -23,7 +24,8 @@ function makeFakeClient(bucket: string): SupabaseStorageClient {
             for (const p of paths) files.delete(p);
             return Promise.resolve({ data: {}, error: null });
           },
-          list(prefix, { limit = 100, offset = 0 } = {}) {
+          list(prefix, options) {
+            const { limit = 100, offset = 0 } = options ?? {};
             const base = prefix ? `${prefix.replace(/\/$/, "")}/` : "";
             const names = [...files.keys()]
               .filter((key) => key.startsWith(base))
@@ -90,30 +92,49 @@ describe("supabase blob storage", () => {
     },
   );
 
-  it("refuses a full page repeated at a later offset", async () => {
+  it.each(["repeated", "overlapping"])("refuses %s pages at later offsets", async (kind) => {
     const bucket = makeMinimalClient().storage.from("media");
     const page = { data: Array.from({ length: 100 }, (_, i) => ({ name: `${i}.bin` })), error: null };
-    const list = vi.fn().mockRejectedValue(new Error("unexpected third page"));
+    const next = kind === "repeated" ? page : { data: [page.data[1]!, page.data[0]!], error: null };
+    const list = vi.fn<SupabaseStorageBucket["list"]>((_prefix, _options) => Promise.reject(new Error("unexpected third page")));
     bucket.list = list;
     const blob = createSupabaseBlobStorage({ storage: { from: () => bucket } }, "media");
-    list.mockResolvedValueOnce(page).mockResolvedValueOnce(page);
-    await expect(blob.list()).rejects.toThrow("blob_list_pagination_invalid");
-    list.mockResolvedValueOnce(page).mockResolvedValueOnce(page);
+    list.mockResolvedValueOnce(page).mockResolvedValueOnce(next);
+    await expect(blob.list()).rejects.toMatchObject({ message: "blob_list_pagination_invalid" });
+    list.mockResolvedValueOnce(page).mockResolvedValueOnce(next);
     await expect(blob.exists("absent.bin")).rejects.toMatchObject({
       message: "blob_exists_unavailable", cause: { message: "blob_list_pagination_invalid" },
     });
   });
 
-  it("lists objects in subfolders without treating the folders as keys", async () => {
+  it("keeps one-argument list clients and their structurally typed entries compatible", async () => {
+    const bucket = makeMinimalClient().storage.from("media");
+    const data = Array.from({ length: 100 }, (_, id) => ({ name: `${id}.bin`, id }));
+    const list = vi.fn(async (_prefix?: string) => ({ data, error: null }));
+    const compatibleList: SupabaseStorageBucket["list"] = list;
+    bucket.list = compatibleList;
+    const blob = createSupabaseBlobStorage({ storage: { from: () => bucket } }, "media");
+    await expect(blob.list("objects")).resolves.toEqual({ keys: data.map(({ name }) => `objects/${name}`).sort() });
+    await expect(blob.exists("objects/absent.bin")).resolves.toBe(false);
+    expect(list.mock.calls).toEqual([["objects"], ["objects"]]);
+  });
+
+  it("typechecks legacy list clients against the public declaration", () => {
+    const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
+    execFileSync(process.execPath, [tsc, "--ignoreConfig", "--noEmit", "--strict", "--skipLibCheck",
+      "--target", "ES2022", "--module", "NodeNext", "--types", "node", fileURLToPath(import.meta.url)]);
+  });
+
+  it("sorts keys after traversing folders and siblings", async () => {
     const bucket = makeMinimalClient().storage.from("media");
     bucket.list = async (prefix) => ({
-      data: prefix === "objects/nested" ? [{ name: "file.bin", id: "file" }]
-        : [{ name: "nested", id: null }],
+      data: prefix === "objects/a" ? [{ name: "nested.txt", id: "file" }]
+        : [{ name: "a", id: null }, { name: "a.txt", id: "sibling" }],
       error: null,
     });
     const blob = createSupabaseBlobStorage({ storage: { from: () => bucket } }, "media");
-    expect(await blob.list("objects/")).toEqual({ keys: ["objects/nested/file.bin"] });
-    expect(await blob.exists("objects/nested")).toBe(false);
+    expect(await blob.list("objects/")).toEqual({ keys: ["objects/a.txt", "objects/a/nested.txt"] });
+    expect(await blob.exists("objects/a")).toBe(false);
   });
 
   it("upload uses upsert and returns the public url", async () => {

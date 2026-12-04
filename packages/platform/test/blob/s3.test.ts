@@ -112,12 +112,16 @@ describe("s3 blob storage", () => {
     });
   });
 
-  it.each([undefined, "same"])("list refuses invalid continuation %s", async (token) => {
-    const page = { IsTruncated: true, NextContinuationToken: token };
-    const listObjectsV2 = vi.fn().mockResolvedValueOnce(page).mockResolvedValueOnce(page)
+  it.each([
+    [true, undefined], [true, ""], [true, "same"], [true, 123], [undefined, "next"],
+  ])("list refuses invalid continuation with IsTruncated=%s and token %s", async (IsTruncated, NextContinuationToken) => {
+    const page = { Contents: [{ Key: "z" }], IsTruncated, NextContinuationToken };
+    const listObjectsV2 = vi.fn().mockResolvedValueOnce(page)
+      .mockResolvedValueOnce(NextContinuationToken === "same" ? page : { Contents: [] })
       .mockRejectedValue(new Error("unexpected third page"));
     const blob = createS3BlobStorage({ ...makeFakeS3(), listObjectsV2 }, { bucket: "openlup-blobs", baseUrl: BASE });
-    await expect(blob.list()).rejects.toThrow("blob_list_pagination_invalid");
+    await expect(blob.list()).rejects.toMatchObject({ message: "blob_list_pagination_invalid" });
+    expect(listObjectsV2).toHaveBeenCalledTimes(NextContinuationToken === "same" ? 2 : 1);
   });
 
   it("delete strips a full public url to the object key", async () => {

@@ -27,7 +27,7 @@ export interface SupabaseStorageBucket {
   list(
     prefix?: string,
     options?: { limit?: number; offset?: number },
-  ): PromiseLike<{ data: Array<{ name: string; id?: string | null }> | null; error: { message?: string } | null }>;
+  ): PromiseLike<{ data: Array<{ name: string }> | null; error: { message?: string } | null }>;
   getPublicUrl(path: string): { data: { publicUrl: string } };
   download?(path: string): PromiseLike<{
     data: Uint8Array | { arrayBuffer(): Promise<ArrayBuffer> } | null;
@@ -96,7 +96,7 @@ export function createSupabaseBlobStorage(
       const leaf = slash >= 0 ? validKey.slice(slash + 1) : validKey;
       try {
         for await (const entry of listFolder(from(), folder || undefined)) {
-          if (entry.name === leaf && entry.id !== null) return true;
+          if (entry.name === leaf && !isFolder(entry)) return true;
         }
         return false;
       } catch (error) {
@@ -119,17 +119,18 @@ export function createSupabaseBlobStorage(
         const base = folder ? `${folder.replace(/\/$/, "")}/` : "";
         for await (const entry of listFolder(bucketApi, folder)) {
           const key = `${base}${entry.name}`;
-          if (entry.id === null) await appendFolder(key);
+          if (isFolder(entry)) await appendFolder(key);
           else keys.push(key);
         }
       };
       try {
         await appendFolder(prefix);
       } catch (error) {
+        if (error instanceof BlobListPaginationError) throw error;
         const message = (error as { message?: string } | null)?.message ?? "unknown";
         throw new Error(`supabase_storage_list_failed:${message}`, { cause: error });
       }
-      return { keys };
+      return { keys: keys.sort() };
     },
 
     async read(key) {
@@ -168,22 +169,31 @@ export function createSupabaseBlobStorage(
   };
 }
 
+class BlobListPaginationError extends Error {
+  constructor() {
+    super("blob_list_pagination_invalid");
+  }
+}
+
+function isFolder(entry: object): boolean {
+  return "id" in entry && entry.id === null;
+}
+
 async function* listFolder(bucket: SupabaseStorageBucket, prefix: string | undefined) {
   const limit = 100;
+  const paged = bucket.list.length >= 2;
   const seen = new Set<string>();
   for (let offset = 0; ; offset += limit) {
-    const { data, error } = await bucket.list(prefix, { limit, offset });
+    const { data, error } = await (paged ? bucket.list(prefix, { limit, offset }) : bucket.list(prefix));
     if (error) throw error;
     if (!data) throw new Error("blob_list_result_invalid");
-    const first = data[0];
-    if (!first) return;
-    // Entries within a folder identify distinct objects or folders. A repeated first entry
-    // means the provider returned an already visited page instead of advancing the offset.
-    const marker = JSON.stringify([first.name, first.id]);
-    if (seen.has(marker)) throw new Error("blob_list_pagination_invalid");
-    seen.add(marker);
+    if (paged) {
+      const identities = data.map((entry) => JSON.stringify([entry.name, isFolder(entry)]));
+      if (identities.some((identity) => seen.has(identity))) throw new BlobListPaginationError();
+      for (const identity of identities) seen.add(identity);
+    }
     yield* data;
-    if (data.length !== limit) return;
+    if (!paged || data.length !== limit) return;
   }
 }
 

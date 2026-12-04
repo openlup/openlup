@@ -25,11 +25,7 @@ export interface S3ObjectClient {
     Bucket: string;
     Prefix?: string;
     ContinuationToken?: string;
-  }): Promise<{
-    Contents?: Array<{ Key?: string }>;
-    IsTruncated?: boolean;
-    NextContinuationToken?: string;
-  }>;
+  }): Promise<{ Contents?: Array<{ Key?: string }> }>;
   getObject?(input: { Bucket: string; Key: string }): Promise<{
     Body?:
       | Uint8Array
@@ -101,9 +97,12 @@ export function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptio
         for (const { Key } of page.Contents ?? []) {
           if (typeof Key === "string") keys.push(Key);
         }
-        if (!page.IsTruncated) return { keys: keys.sort() };
-        const token = page.NextContinuationToken;
-        if (!token || seen.has(token)) throw new Error("blob_list_pagination_invalid");
+        const truncated = "IsTruncated" in page ? page.IsTruncated : undefined;
+        const token = "NextContinuationToken" in page ? page.NextContinuationToken : undefined;
+        if ((truncated === false || truncated === undefined) && token === undefined) return { keys: keys.sort() };
+        if (truncated !== true || typeof token !== "string" || token.length === 0 || seen.has(token)) {
+          throw new Error("blob_list_pagination_invalid");
+        }
         seen.add(token);
         input.ContinuationToken = token;
       }

@@ -21,13 +21,8 @@ export interface VercelBlobSdk {
     options: { access: "public"; contentType: string; addRandomSuffix: boolean; cacheControlMaxAge: number },
   ): Promise<{ url: string; pathname: string }>;
   head(url: string): Promise<{ url?: string } | null | undefined>;
-  BlobNotFoundError?: new () => Error;
   del(url: string): Promise<unknown>;
-  list(options: { prefix?: string; cursor?: string }): Promise<{
-    blobs: VercelBlobEntry[];
-    hasMore?: boolean;
-    cursor?: string;
-  }>;
+  list(options: { prefix?: string; cursor?: string }): Promise<{ blobs: VercelBlobEntry[] }>;
 }
 
 const DEFAULT_CACHE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
@@ -79,23 +74,6 @@ export function createVercelBlobStorage(
   const cacheControlMaxAge = options.cacheControlMaxAge ?? DEFAULT_CACHE_MAX_AGE_SECONDS;
   const defaultContentType = options.defaultContentType ?? "image/png";
 
-  const listDetailed: VercelBlobStorage["listDetailed"] = async (prefix) => {
-    const input: { prefix?: string; cursor?: string } = prefix ? { prefix } : {};
-    const blobs: VercelBlobEntry[] = [];
-    const seen = new Set<string>();
-    for (;;) {
-      const page = await options.sdk.list({ ...input });
-      for (const { pathname, url, uploadedAt } of page.blobs) {
-        blobs.push({ pathname, url, uploadedAt });
-      }
-      if (!page.hasMore) return { blobs };
-      const cursor = page.cursor;
-      if (!cursor || seen.has(cursor)) throw new Error("blob_list_pagination_invalid");
-      seen.add(cursor);
-      input.cursor = cursor;
-    }
-  };
-
   return {
     urlFor(key: string): string {
       const validKey = assertSafeBlobKey(key);
@@ -124,7 +102,7 @@ export function createVercelBlobStorage(
       } catch (error) {
         const sdk = options.sdk;
         const NotFound = "BlobNotFoundError" in sdk ? sdk.BlobNotFoundError : undefined;
-        if ((NotFound && error instanceof NotFound)
+        if ((typeof NotFound === "function" && NotFound.prototype && error instanceof NotFound)
           || (error instanceof Error && (error.name === "BlobNotFoundError"
             || error.constructor.name === "BlobNotFoundError"))) return false;
         throw new Error("blob_exists_unavailable", { cause: error });
@@ -137,11 +115,26 @@ export function createVercelBlobStorage(
     },
 
     async list(prefix) {
-      const result = await listDetailed(prefix);
-      return { keys: result.blobs.map((blob) => blob.pathname) };
+      const input: { prefix?: string; cursor?: string } = prefix ? { prefix } : {};
+      const keys: string[] = [];
+      const seen = new Set<string>();
+      for (;;) {
+        const page = await options.sdk.list({ ...input });
+        for (const { pathname } of page.blobs) keys.push(pathname);
+        if (!("hasMore" in page) || !page.hasMore) return { keys: keys.sort() };
+        const cursor = "cursor" in page ? page.cursor : undefined;
+        if (page.hasMore !== true || typeof cursor !== "string" || cursor.length === 0 || seen.has(cursor)) {
+          throw new Error("blob_list_pagination_invalid");
+        }
+        seen.add(cursor);
+        input.cursor = cursor;
+      }
     },
 
-    listDetailed,
+    async listDetailed(prefix) {
+      const result = await options.sdk.list(prefix ? { prefix } : {});
+      return { blobs: result.blobs.map(({ pathname, url, uploadedAt }) => ({ pathname, url, uploadedAt })) };
+    },
   };
 }
 

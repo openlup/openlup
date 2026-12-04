@@ -83,11 +83,12 @@ describe("vercel blob storage", () => {
   });
 
   it("listDetailed surfaces uploadedAt for the TTL cron", async () => {
-    const blob = createVercelBlobStorage({ sdk: vercelBlob, env: {}, token: TOKEN });
-    await blob.upload("objects/y.png", Buffer.from("y"));
-    const { blobs } = await blob.listDetailed("objects/");
-    expect(blobs).toHaveLength(1);
-    expect(blobs[0]!.uploadedAt).toBeInstanceOf(Date);
+    const entry = { pathname: "objects/y.png", url: "https://example.test/y.png", uploadedAt: new Date(0) };
+    const list = vi.fn().mockResolvedValueOnce({ blobs: [entry], hasMore: true, cursor: "next" })
+      .mockRejectedValue(new Error("second page timed out"));
+    const blob = createVercelBlobStorage({ sdk: { ...vercelBlob, list }, env: {}, token: TOKEN });
+    await expect(blob.listDetailed("objects/")).resolves.toEqual({ blobs: [entry] });
+    expect(list.mock.calls).toEqual([[{ prefix: "objects/" }]]);
   });
 
   it.each([{ status: 403 }, new Error("timeout"), { status: 429 }, new Error("not found")])(

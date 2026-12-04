@@ -118,8 +118,12 @@ dependencies and provider failures propagate unchanged. The qualified migration
 runner has its [own module-loading boundary](../../upgrade/database-migrations.md#select-the-complete-catalogue).
 Blob `exists` returns false when storage confirms the key is absent. Other
 failures reject with `blob_exists_unavailable` and retain the original error as
-the cause. Blob `list` follows every page. Invalid continuation is reported
-with `blob_list_pagination_invalid`.
+the cause. Blob `list` sorts keys after collecting all pages. Invalid
+continuation is reported with `blob_list_pagination_invalid`. The Supabase
+adapter detects paging when the bucket's `list` has a function length of at
+least two.
+For `list(prefix)` clients it makes one call per folder, so it only sees the
+entries that call returns.
 
 To use the composer's `supabase` binding, inject `createSupabaseClient`; it
 uses data-gateway settings, the service-role key and disabled session

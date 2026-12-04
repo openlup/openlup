@@ -75,8 +75,6 @@ export interface S3ObjectClient {
         Contents?: Array<{
             Key?: string;
         }>;
-        IsTruncated?: boolean;
-        NextContinuationToken?: string;
     }>;
     getObject?(input: {
         Bucket: string;
@@ -182,7 +180,6 @@ export interface SupabaseStorageBucket {
     }): PromiseLike<{
         data: Array<{
             name: string;
-            id?: string | null;
         }> | null;
         error: {
             message?: string;
@@ -253,15 +250,12 @@ export interface VercelBlobSdk {
     head(url: string): Promise<{
         url?: string;
     } | null | undefined>;
-    BlobNotFoundError?: new () => Error;
     del(url: string): Promise<unknown>;
     list(options: {
         prefix?: string;
         cursor?: string;
     }): Promise<{
         blobs: VercelBlobEntry[];
-        hasMore?: boolean;
-        cursor?: string;
     }>;
 }
 export interface VercelBlobAdapterOptions {
