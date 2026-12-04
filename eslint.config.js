@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { ownedClientImportViolations } from "./examples/neutral-store/test/owned-client-imports.ts";
 
 const tsconfigRootDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -396,6 +397,20 @@ const starterBrowserEntries = {
   regexes: ["^@openlup/platform(?!/(?:(?:[a-z-]+/)*contracts|account-support/read-contracts|pricing/browser|commerce|marketing|operations|storefront)$)"],
 };
 
+const ownedClientImportRule = {
+  create(context) {
+    const file = path.relative(rootPath("examples/neutral-store"), context.physicalFilename).split(path.sep).join("/");
+    return {
+      Program() {
+        const source = context.sourceCode;
+        for (const { start, end, message } of ownedClientImportViolations(file, source.text)) {
+          context.report({ message, loc: { start: source.getLocFromIndex(start), end: source.getLocFromIndex(end) } });
+        }
+      },
+    };
+  },
+};
+
 // Playwright specs under these directories stub "the first matching request" through a route that stays installed.
 // An expiring `{ times }` route turns request interception off without waiting, and Playwright can then lose the
 // events of a request the page starts in that moment. The selector covers `times: n`, shorthand `{ times }` and a
@@ -475,6 +490,12 @@ export default tseslint.config(
       }],
       "@typescript-eslint/no-import-type-side-effects": "error",
     },
+  },
+  {
+    files: ["examples/neutral-store/owned/client/**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}"],
+    languageOptions: { parser: tseslint.parser },
+    plugins: { "starter-ownership": { rules: { "client-imports": ownedClientImportRule } } },
+    rules: { "starter-ownership/client-imports": "error" },
   },
   {
     files: DOMAIN_ROOTS.flatMap((root) => sourceFiles(`${root}/`)),

@@ -841,6 +841,27 @@ describe("eslint platform module boundaries", { timeout: 60_000 }, () => {
 });
 
 describe("eslint starter browser-bundled source boundary", { timeout: 60_000 }, () => {
+  it("checks owned client imports against the starter allow-list", async () => {
+    const config = await loadConfig();
+    const filePath = "examples/neutral-store/owned/client/src/view.tsx";
+    const messages = async (source: string) => {
+      const [result] = await linterFor(config).lintText(source, { filePath, warnIgnored: true });
+      expect(result?.messages.filter(({ fatal, ruleId }) => fatal || ruleId === null)).toEqual([]);
+      return result?.messages.filter(({ ruleId }) => ruleId === "starter-ownership/client-imports").map(({ message }) => message);
+    };
+    expect(await messages('export { parseCart } from "../../../shared/offer.ts";')).toEqual([]);
+    for (const [source, subject] of [
+      ['import "../../../client/forms.ts";', 'client/forms.ts'],
+      ['export * from "../../../host/bindings.ts";', 'host/bindings.ts'],
+      ['export { evaluateOffer } from "../../../shared/offer.ts";', 'evaluateOffer'],
+      ['import "@openlup/platform/storefront/testing";', 'storefront/testing'],
+    ] as const) {
+      const findings = await messages(source);
+      expect(findings).toEqual([expect.stringContaining(subject)]);
+      expect(findings?.[0]).toContain("Allowed: shared/routes");
+    }
+  });
+
   const entryMessage = "Starter client and shared code must import @openlup/platform values only from a browser-safe entry";
   const exportsMessage = "Import a workspace package only through a subpath";
   const sideEffectMessage = "leave behind a side effect import at runtime";

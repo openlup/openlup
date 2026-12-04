@@ -36,6 +36,13 @@ if (qualification) {
 const files = [...ownership.owned, ...ownership.managed];
 if (new Set(files).size !== files.length) throw new Error('starter_ownership_duplicate');
 if (ownership.sourceOnly.some(path => files.includes(path))) throw new Error('starter_ownership_scope_overlap');
+const clientDirectory = ownership.ownedClient?.directory?.toLowerCase();
+const clientOverlap = clientDirectory && files.find(path => {
+  if (!validPath(path)) return false;
+  const entry = path.toLowerCase();
+  return entry.startsWith(clientDirectory) || clientDirectory.startsWith(entry + '/');
+});
+if (clientOverlap) throw new Error(`starter_owned_client_ownership_conflict: ${clientOverlap}. Remove it from the extraction inventory; the store supplies ${ownership.ownedClient.directory}.`);
 const { managedEditRoutes } = ownership;
 if (managedEditRoutes !== undefined && (managedEditRoutes === null || typeof managedEditRoutes !== 'object' || Array.isArray(managedEditRoutes))) {
   throw new Error('starter_managed_edit_routes_invalid');

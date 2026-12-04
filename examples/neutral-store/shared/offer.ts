@@ -37,7 +37,7 @@ export function checkoutOfferContext(mode: PurchaseMode) {
   return mode === 'subscription' ? { offerVersion: checkoutSubscriptionOfferVersion } : {};
 }
 
-export interface OfferQuote {
+export interface OfferEstimate {
   lines: Array<CartLine & { baseUnitMinor: number; unitMinor: number; lineMinor: number }>;
   subtotalMinor: number;
   discountMinor: number;
@@ -51,6 +51,9 @@ export interface OfferQuote {
   cadenceDays: number | null;
 }
 
+/** @deprecated Use OfferEstimate for the local estimate shape. */
+export type OfferQuote = OfferEstimate;
+
 export type OfferIssue = {
   code: 'cart_invalid' | 'cart_configuration_changed' | 'cart_empty' | 'unknown_sku'
     | 'quantity_invalid' | 'duplicate_sku' | 'purchase_mode_unavailable'
@@ -60,7 +63,7 @@ export type OfferIssue = {
 };
 
 export type OfferResult =
-  | { ok: true; cart: Cart; quote: OfferQuote }
+  | { ok: true; cart: Cart; quote: OfferEstimate }
   | { ok: false; issues: OfferIssue[]; selection?: Cart };
 
 /** Structural request identity is independent of current commercial membership. */

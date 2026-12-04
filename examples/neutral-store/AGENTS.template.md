@@ -69,14 +69,14 @@ This application is an unpublished local demonstration. It has no authority to
 publish, deploy, use credentials or create paid resources. Its fictional data
 must never be connected to a customer environment by changing a URL.
 
-Prepare the selected artifacts and dependencies as described in the [starter guide](https://github.com/openlup/openlup/blob/openlup-core-v1.0.0/packages/core/docs/guide/how-to/build/customize-the-starter.md).
+Prepare the selected artifacts and dependencies as described in the [installed starter guide](node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md).
 For the local UI edit loop, run `npm run dev` and refresh the browser after a
-successful build or host restart. See the [starter guide](https://github.com/openlup/openlup/blob/openlup-core-v1.0.0/packages/core/docs/guide/how-to/build/customize-the-starter.md) for supported platforms
+successful build or host restart. See the [installed starter guide](node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md) for supported platforms
 and limits. `npm run build` then `npm start` remains the ordinary one-shot preview.
 
 | Task | Application-relative route | Existing verification route |
 | --- | --- | --- |
-| Brand, copy, media, offer or cadence | `owned/store.config.ts`, `owned/copy.ts`, `public/media/`; start at [customization](https://github.com/openlup/openlup/blob/openlup-core-v1.0.0/packages/core/docs/guide/how-to/build/customize-the-starter.md) | `npm test`, `npm run typecheck`, `npm run build`; add new media to `ownership.json` |
+| Brand, copy, media, offer or cadence | `owned/store.config.ts`, `owned/copy.ts`, `public/media/`; start at [customization](node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md) | `npm test`, `npm run typecheck`, `npm run build`; add new media to `ownership.json` |
 | Languages and default | `market.locales` and `market.defaultLocale` from `owned/market.config.ts`, composed in `owned/store.config.ts`; supply every configured locale in owned copy | `test/locales.test.ts`; startup names missing copy keys/locales and refuses unsupported locales (currently only `en` and `pl`) |
 | Product, offer or checkout presentation | The three functions in `owned/fragments.ts` | Typecheck and build, then relevant browser proof |
 | Edit cutoff for new subscriptions | `subscriptionCreation.editWindowHours` in `owned/store.config.ts` (default 72, integer 1–720) | `test/subscription-creation.test.ts`; startup code `starter_subscription_creation_invalid`; frozen on new rows, existing subscriptions unchanged |
@@ -86,7 +86,9 @@ and limits. `npm run build` then `npm start` remains the ordinary one-shot previ
 | Cancellation offers and retry timing | `owned/renewal.config.ts`, composed in `owned/store.config.ts`; see the installed starter guide's business-configuration convention | `test/renewal.test.ts`; startup refuses unknown retention reason keys/kinds (`starter_retention_configuration_invalid`) and retry ladders other than three rungs (`starter_database_retry_budget`); provider-recorded failures retain SQL timing |
 | Account actions and pause presets | `subscriptionCare.actions` and `pausePresets: choice(default, ...allowed)` in `owned/renewal.config.ts` | `test/renewal.test.ts`; named startup refusals for invalid lists/choices; UI and fresh command admission share the input, completed receipts replay before current membership; keep host and account page managed |
 | Post-renewal policy, including pause after exhausted retries | `owned/renewal-policy.ts`; compose public `isDunningLadderExhausted` and `createPostgresSubscriptionCommands` as described in the installed subscriptions guide | `test/renewal-policy.test.ts` for the default and ladder; real PostgreSQL for lock/recheck, command replay and refusal rollback; keep `host/renewal-job.ts` and `host/scheduled-renewal.ts` managed |
-| New route or whole-page change | [Changes that need a page copy](https://github.com/openlup/openlup/blob/openlup-core-v1.0.0/packages/core/docs/guide/how-to/build/customize-the-starter.md#change-a-page-or-add-a-route), `ownership.json` | Existing route tests and applicable bilingual browser proof; explain maintenance ownership |
+| New route or whole-page change | `owned/client/`; [Own the client](node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md#own-the-client) | `npm test` checks client imports. Build with your framework and check the host's linked routes. |
+| Storefront proof inputs | `owned/storefront-proof.json` | Keep configuration, route and selection inputs current. Run `npm run proof:fixture`. |
+| Owned client fixture loop | `npm start -- --data-mode fixture --static-root <build-directory>` | List entry states with `./lifecycle preview --states --json`. Use the fixture routes to check the client. |
 | Unavailable action or integration error | `docs/limits.md`, `host/bindings.ts`, relevant composition and installed package contract | Follow the existing witness in [proof guidance](docs/proof.md); do not invent a success |
 
 The configuration is one typed input, and `shared/offer.ts` is the single
@@ -103,11 +105,9 @@ Startup refuses `offer.maxUnits > 100` or per-SKU quantity maxima above 99 with
 50 refuse with `starter_lines_above_representation`. Keep owned limits within
 these representation bounds; narrowing them preserves completed receipt replay.
 
-Read the installed `node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md`
-before changing a page. Editing a managed page makes
-that page an owned source copy; record the ownership
-move and take responsibility for compatibility and later fixes. Read `ownership.json`
-before upgrading and do not silently overwrite owned files during upgrade.
+Read `ownership.json` before upgrading. Keep source for a replacement client in
+`owned/client/`. The store maintains its builds, routes and compatibility, and
+the upgrade leaves that directory untouched.
 
 Visible refusal is intentional; never fabricate a success or turn a local fixture
 into an engine. The purchase, subscription, destination and upgrade witnesses must

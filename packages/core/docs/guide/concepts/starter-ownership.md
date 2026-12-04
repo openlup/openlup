@@ -19,6 +19,7 @@ expands that list.
 | Class | Responsibility |
 | --- | --- |
 | Owned | Your identity, configuration, general copy, media, named presentation fragments and application agent instructions |
+| Owned client | Your optional replacement client in `owned/client/`, reserved by `ownedClient` and preserved by upgrades |
 | Managed | Starter host, pages, shared validation and data shapes, application checks, lifecycle wrapper and documentation |
 | Source only | Archive extraction tooling and package/compiler checks retained by the source release |
 | Generated | Local provenance, artifact identities, installation lockfile and build or browser output |
@@ -41,19 +42,11 @@ for that CLI's actual file ownership procedure.
 
 ## Take ownership of a page
 
-Use configuration or a named fragment for the changes they cover. A complete
-layout or navigation change, new checkout or account workflow, operator workflow,
-or application-specific route needs owned source. Copy only the affected managed
-page into an owned path, update its imports, and move the relevant exact paths
-from `managed` to `owned` in `ownership.json`. Record why in your application's
-change history. New routes also need owned shell and routing files.
-
-You then maintain security, accessibility, compatibility, checks and manual
-porting of later fixes for that page. An owned copy receives no automatic
-platform fix. Keep package engines as installed dependencies, with their
-lockfile integrity and matching guidance. See
-[Customize the starter store](../how-to/build/customize-the-starter.md#change-a-page-or-add-a-route)
-for the route-edit steps.
+Use configuration or a named fragment for the changes they cover. For complete
+layout or navigation changes, new workflows or application-specific routes, put
+the replacement client in `owned/client/`. The store maintains accessibility,
+security, compatibility and tests. Keep package engines as installed dependencies.
+See [Own the client](../how-to/build/customize-the-starter.md#own-the-client).
 
 ## Own configuration and data onboarding
 

@@ -28,9 +28,22 @@ export interface AppUpgradePlan {
   conflicts: AppUpgradeConflict[];
 }
 
+const ownedClientPath = "owned/client";
+
+function declaresOwnedClient(inventory: string | Buffer | null | undefined): boolean {
+  if (!inventory) return false;
+  try {
+    const client = JSON.parse(inventory.toString())?.ownedClient;
+    return client?.directory === `${ownedClientPath}/` && client.upgrade === "preserve";
+  } catch { return false; } // Application snapshots can contain arbitrary ownership.json files.
+}
+
 export class AppUpgradeConflictError extends Error {
-  constructor(public readonly conflicts: readonly AppUpgradeConflict[]) {
+  readonly conflicts: readonly AppUpgradeConflict[];
+
+  constructor(conflicts: readonly AppUpgradeConflict[]) {
     super(`Application upgrade refused: ${conflicts.map(({ path, reason }) => `${path || "schema"}: ${reason}`).join("; ")}`);
+    this.conflicts = conflicts;
     this.name = "AppUpgradeConflictError";
   }
 }
@@ -120,6 +133,15 @@ async function inspectUpgrade(input: AppUpgradeInput): Promise<{
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) throw new Error("Application upgrade root must be an ordinary directory");
   const root = await fs.realpath(requestedRoot);
   if (input.root !== root) throw new Error("Application upgrade root must be an absolute canonical path");
+  const overlapsClient = paths.filter(path => {
+    const entry = path.toLowerCase();
+    return entry === ownedClientPath || entry.startsWith(`${ownedClientPath}/`) || ownedClientPath.startsWith(`${entry}/`);
+  });
+  if (overlapsClient.length && (declaresOwnedClient(before.get("ownership.json")) || declaresOwnedClient(target.get("ownership.json"))
+    || declaresOwnedClient(await readFile(root, "ownership.json")))) {
+    for (const path of overlapsClient) plan.conflicts.push({ path, reason: "managed path overlaps the store-owned client directory" });
+    return { root, plan, target };
+  }
   for (const path of paths) {
     const observed = await readFile(root, path);
     if (typeof observed === "string") {

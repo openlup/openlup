@@ -2358,6 +2358,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/cart-draft.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/catalogue-presentation.ts",
       "class": "public-output"
     },
@@ -2583,6 +2587,10 @@
     },
     {
       "path": "examples/neutral-store/test/origin-policy.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/owned-client-imports.ts",
       "class": "public-output"
     },
     {

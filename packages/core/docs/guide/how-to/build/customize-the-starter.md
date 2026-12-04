@@ -3,8 +3,8 @@
 Requires starter 1.4.0 or later; check `.starter-origin.json`.
 
 Change the starter's identity, presentation and offer rules in your application.
-Start with owned configuration and fragments; take ownership of a page when the
-change reaches its structure or workflow.
+Start with owned configuration and fragments. Own the client when the change
+reaches a page's structure or workflow.
 
 ## Prepare the application
 
@@ -956,21 +956,61 @@ write. A duplicate or comma-separated Origin also refuses on reads.
 
 ## Change a page or add a route
 
-For complete layouts, checkout structure, account workflows, operator navigation
-or application-specific routes, follow
-[starter page ownership](../../concepts/starter-ownership.md#take-ownership-of-a-page).
-Copy only the affected page, update its imports and inventory, and maintain its
-security, accessibility, compatibility and future fixes yourself.
+For complete layouts, new workflows, navigation or application-specific routes,
+follow [Own the client](#own-the-client). The store owns accessibility, testing,
+and compatibility for the client and any localized routes it adds.
 
-For a new `/about` route, create `owned/about.ts` with a page function accepting
-`PageContext`. Take ownership of `client/main.ts` and `shared/routes.ts`, moving
-their exact paths from `managed` to `owned` in `ownership.json`, and register the
-new file. Add localized paths such as `/about` and `/o-nas`, dispatch, navigation
-and checks for both paths. The host serves extensionless application paths.
+## Own the client
 
-Put a rule that fits the offer input there. For a new shared application input,
-extend the type and its validator together. Report a missing package extension
-seam to its owner; keep installed engines and their algorithms in the packages.
+From the application root, run `openlup-context search "own the client"`.
+Use this contract when `ownership.json` has an `ownedClient` entry. Put your
+source under `owned/client/`. Build with your framework and pass the output
+directory to `npm start -- --static-root <build-directory>`. Include `index.html`.
+For a database-less fixture preview add `--data-mode fixture` and include an
+explicit `<body>` in each HTML page so the host can insert the fixture banner.
+List fixture entry states with `./lifecycle preview --states --json`.
+
+| Import | Use |
+| --- | --- |
+| `shared/routes.ts` | Host link destinations and locale-aware paths. |
+| `shared/api.ts`, `shared/transport.ts` | Operation names, generic action types, `configuration()` and `act()`. |
+| `shared/storefront-bindings.ts` | Checkout storage and serialization, replay policy and outcome classification. Use `createCheckoutBindings` to get its submit-failure classifier. |
+| `shared/cart-draft.ts` | `createBrowserCart` reads and writes the same cart draft as the managed pages, using the active configuration. |
+| `shared/offer.ts` | Named imports `parseCart` and `validateCart`, and named types such as `Cart` and `OfferEstimate`. The deprecated `OfferQuote` alias describes the same estimate shape. |
+| `owned/store.config.ts`, `owned/market.config.ts`, `owned/copy.ts`, `owned/editor-copy.ts`, `owned/quote-copy.ts` | Owned configuration and copy. Read the host's active configuration before sending actions. |
+| Browser-safe package entries | Platform `/contracts` entries, `account-support/read-contracts`, `pricing/browser`, `commerce`, `marketing`, `operations` and `storefront`, plus the public UI entries and Core `bundle`. Use named imports from `pricing/browser` and `commerce` and leave amount calculations to the host. |
+
+`npm test` checks JavaScript and TypeScript imports in `owned/client/` after
+dependencies are installed. Use relative application imports. The client can
+use its own browser framework and dependencies. Keep managed pages, host code,
+browser estimate functions and `@openlup/platform/storefront/testing` outside
+its imports. An upgrade leaves `owned/client/` untouched. A client using this
+surface keeps working across upgrades. The upgrade notes call out changes to a
+listed type or to the shared transport.
+
+| Wire rule | Client behavior |
+| --- | --- |
+| Configuration | `configuration()` reads `GET /api/config` on the same origin. |
+| Actions | `act()` posts JSON to `/api/actions/<operation>` with same-origin credentials, `Content-Type: application/json`, `X-Starter-Request: 1` and `Idempotency-Key`. The browser supplies `Origin`. |
+| Command keys | Supply 16–100 ASCII letters, digits or hyphens. `crypto.randomUUID()` is a suitable key. For every mutation, reuse the same key and payload when retrying the same intent. Generate a new key when the intent changes. |
+| Answers | Handle `{ok: true, value, replayed?}` or `{ok: false, code, ...}`. Use the shared transport and checkout classifiers so a conflict or uncertain answer is handled by the checkout replay policy. |
+| Unusable answers | An unexpected envelope returns `starter_response_invalid`. A request or JSON read failure returns `starter_transport_unavailable`. |
+
+`offer.validate` is the supported first request for this ownership contract.
+Pass `{ cart }` with a parsed selection. `Operation` types the name, and `act`
+returns `ActionResult` with an `unknown` success value. The transport has no
+operation-specific request and response map. The other operation names in
+`shared/api.ts` are outside the supported owned-client surface for now.
+
+- Ask the buyer to choose a purchase mode explicitly. Each order has one mode.
+- The store is responsible for consent and disclosures. The owned-client
+  fixture proof checks transport admission. Cover consent and disclosures in
+  the store's quote scenarios before relying on scenario results for them.
+- Use amounts returned by the host. A browser cart draft holds selections.
+
+The host owns the paths and parameters in its e-mailed recovery and payment
+status links. A replacement client serves `/account/complete-payment` and its
+localized equivalents from `shared/routes.ts` and preserves their query parameters.
 
 ## Check preservation when upgrading
 

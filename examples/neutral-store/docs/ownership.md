@@ -12,7 +12,13 @@ arrays contain exact application-relative paths. `sourceMappings` maps applicati
 into an application.
 No glob, parent checkout discovery or implicit workspace inheritance is needed.
 `demoDataNote`, `pageCopyRequiredFor` and `pageCopyRule` preserve the customer
-environment boundary and explain which changes require taking ownership of a page.
+environment boundary and direct whole-page and route changes to the owned client.
+
+`ownedClient` reserves `owned/client/` for the store. Extraction leaves it for
+the store to create. Starter snapshots exclude it, and upgrade planning refuses
+a managed path that overlaps it. An owned client keeps working across upgrades
+while it uses the listed modules and operations in the [installed client guide](../node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md#own-the-client).
+Changes to a listed type or the shared transport appear in the upgrade notes.
 
 The extractor materializes both templates; its `sourceOnly` exclusions keep
 them out of the application's copied source inventory. `./lifecycle ownership`

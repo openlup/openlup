@@ -8,6 +8,9 @@ policy and integration composition outside that managed inventory.
 For a starter application, first follow the owned-file migration in the applicable
 [per-release notes](README.md#per-release-notes).
 
+With an `ownedClient` entry in `ownership.json`, keep `owned/client/` outside
+both snapshots. A managed path that overlaps it is an upgrade conflict.
+
 ## Prepare snapshots
 
 Keep immutable `from` and `to` values of type `AppVersionSnapshot`. Each names

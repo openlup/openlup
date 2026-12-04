@@ -6,10 +6,62 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ownedClientImportViolations } from './owned-client-imports.ts';
 
 const root = resolve(fileURLToPath(new URL('../', import.meta.url)));
 const nativeComposition = resolve(root, 'host/native-composition.ts');
 const ownedRail = '../owned/payment-rail.ts';
+
+test('owned client files stay within the browser import surface', async () => {
+  const { ownedClient } = JSON.parse(await readFile(resolve(root, 'ownership.json'), 'utf8')) as { ownedClient: { directory: string } };
+  const directory = resolve(root, ownedClient.directory);
+  const entries = await readdir(directory, { recursive: true, withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const findings = await Promise.all(entries.filter(entry => entry.isFile() && /\.[cm]?[jt]sx?$/u.test(entry.name)).map(async entry => {
+    const path = resolve(entry.parentPath, entry.name);
+    const file = path.slice(root.length + 1).split(sep).join('/');
+    return ownedClientImportViolations(file, await readFile(path, 'utf8')).map(({ message }) => `${file}: ${message}`);
+  }));
+  assert.equal(findings.flat().join('\n'), '');
+});
+
+test('owned client import diagnostics name the forbidden import and allowed alternatives', () => {
+  const file = 'owned/client/src/index.ts';
+  const inspect = (source: string) => ownedClientImportViolations(file, source).map(({ message }) => message);
+  assert.deepEqual(inspect(`
+    import { parseCart as parse, validateCart, type Cart } from '../../../shared/offer.ts';
+    import type { OfferEstimate, OfferQuote } from '../../../shared/offer.ts';
+    import { act } from '../../../shared/transport.ts';
+    import { createBrowserCart } from '../../../shared/cart-draft.ts';
+    import { routes } from '../../../shared/routes.ts';
+    import type { Operation } from '../../../shared/api.ts';
+    import { createCheckoutBindings } from '../../../shared/storefront-bindings.ts';
+    import { copy } from '../../copy.ts';
+    import { selectConfiguration } from '../../store.config.ts';
+    import { storefrontAnchor } from '@openlup/platform/storefront';
+    import { shippingTermsSchema } from '@openlup/platform/pricing/browser';
+    import { createApp } from 'vue';
+    import './styles.css';
+  `), []);
+  for (const [source, subject] of [
+    ["import '../../../client/forms.ts';", 'client/forms.ts'],
+    ["export * from '../../../host/bindings.ts';", 'host/bindings.ts'],
+    ["import { evaluateOffer as parseCart } from '../../../shared/offer.ts';", 'evaluateOffer'],
+    ["require('../../../shared/offer-estimate.ts');", 'offer-estimate.ts'],
+    ["import { deriveSubscriptionUnitPrice } from '@openlup/platform/pricing/browser';", 'deriveSubscriptionUnitPrice'],
+    ["export * from '@openlup/platform/commerce';", 'commerce'],
+    ["const load = () => import('../../../shared/offer.ts');", 'shared/offer.ts'],
+    ["import * as offer from '../../../shared/offer.ts';", 'shared/offer.ts'],
+    ["import type { X } from '@openlup/platform/storefront/testing';", 'storefront/testing'],
+  ] as const) {
+    const messages = inspect(source);
+    assert.equal(messages.length, 1, source);
+    assert.ok(messages[0]?.includes(subject), messages.join('\n'));
+    assert.match(messages[0]!, /Allowed: .*shared\/transport.*shared\/offer \(parseCart, validateCart and named types\)/u);
+  }
+});
 
 // A small lexical scan keeps this boundary test dependency-free in materialized copies.
 // Strings/comments are single tokens. The optional rail URL is the only computed import resolved here.
