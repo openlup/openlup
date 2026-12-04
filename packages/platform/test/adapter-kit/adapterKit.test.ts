@@ -1,5 +1,5 @@
 import { createHmac, generateKeyPairSync, sign as cryptoSign } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createHardenedFetch,
   createOAuth2TokenManager,
@@ -313,5 +313,226 @@ describe("@openlup/platform/adapter-kit", () => {
     releaseSharedFetch();
     expect(await pB).toBe("shared-fresh");
     expect(sharedFetchCalls).toBe(1);
+  });
+
+  it("cancels hanging response streams on abort/timeout, registers at most one abort listener per response, and cleans it up", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    const addSpy = vi.spyOn(AbortSignal.prototype, "addEventListener");
+    const removeSpy = vi.spyOn(AbortSignal.prototype, "removeEventListener");
+
+    const countAbortListeners = (targetSignal: AbortSignal | undefined) => {
+      const added = addSpy.mock.calls.filter(
+        ([type], index) => type === "abort" && addSpy.mock.contexts[index] === targetSignal,
+      ).length;
+      const removed = removeSpy.mock.calls.filter(
+        ([type], index) => type === "abort" && removeSpy.mock.contexts[index] === targetSignal,
+      ).length;
+      return { added, removed };
+    };
+
+    try {
+      // 1. Multi-chunk response registers exactly 1 abort listener and removes it in finally
+      let multiChunkSignal: AbortSignal | undefined;
+      const multiClient = createHardenedFetch({
+        allowedOrigins: ["https://api.example.test"],
+        maxResponseBytes: 32,
+        fetchImpl: async (_url, init) => {
+          multiChunkSignal = init?.signal;
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (let i = 0; i < 5; i += 1) {
+                controller.enqueue(new Uint8Array([i, i + 1]));
+              }
+              controller.close();
+            },
+          });
+          return new Response(stream, { status: 200 });
+        },
+      });
+      const multiRes = await multiClient.fetchBytes("https://api.example.test/chunks");
+      expect(multiRes.body).toEqual(new Uint8Array([0, 1, 1, 2, 2, 3, 3, 4, 4, 5]));
+      expect(countAbortListeners(multiChunkSignal)).toEqual({ added: 1, removed: 1 });
+
+      // 2. Hanging stream after headers aborts cleanly via caller signal and cancels body
+      let hangSignal: AbortSignal | undefined;
+      let hangCancelled = false;
+      let hangReadStarted!: () => void;
+      const hangReadStartedPromise = new Promise<void>((r) => {
+        hangReadStarted = r;
+      });
+      const hangClient = createHardenedFetch({
+        allowedOrigins: ["https://api.example.test"],
+        fetchImpl: async (_url, init) => {
+          hangSignal = init?.signal;
+          const stream = new ReadableStream<Uint8Array>({
+            pull() {
+              hangReadStarted();
+              return new Promise(() => {});
+            },
+            cancel() {
+              hangCancelled = true;
+              return Promise.reject(new Error("synthetic cancel failure"));
+            },
+          });
+          return new Response(stream, { status: 200 });
+        },
+      });
+      const ac = new AbortController();
+      const hangPromise = hangClient.fetchBytes("https://api.example.test/hang", { signal: ac.signal });
+      await hangReadStartedPromise;
+      ac.abort();
+      await expect(hangPromise).rejects.toMatchObject({
+        name: "AbortError",
+        kind: "timeout",
+        diagnosticCode: "UPSTREAM_TIMEOUT",
+      });
+      expect(hangCancelled).toBe(true);
+      expect(countAbortListeners(hangSignal)).toEqual({ added: 1, removed: 1 });
+
+      // 3. Stream overflow cancels reader and cleans up the single abort listener
+      let overflowSignal: AbortSignal | undefined;
+      let overflowCancelled = false;
+      const overflowClient = createHardenedFetch({
+        allowedOrigins: ["https://api.example.test"],
+        maxResponseBytes: 4,
+        fetchImpl: async (_url, init) => {
+          overflowSignal = init?.signal;
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array(3));
+              controller.enqueue(new Uint8Array(3));
+            },
+            cancel() {
+              overflowCancelled = true;
+            },
+          });
+          return new Response(stream, { status: 200 });
+        },
+      });
+      await expect(overflowClient.fetchBytes("https://api.example.test/overflow")).rejects.toMatchObject({
+        kind: "body_too_large",
+        diagnosticCode: "RESPONSE_BODY_TOO_LARGE",
+      });
+      expect(overflowCancelled).toBe(true);
+      expect(countAbortListeners(overflowSignal)).toEqual({ added: 1, removed: 1 });
+
+      // 4. Signal aborted after headers resolve but before body read cancels body without adding listeners
+      let preAbortedSignal: AbortSignal | undefined;
+      let preAbortedCancelled = false;
+      const preAbortedController = new AbortController();
+      const preAbortedClient = createHardenedFetch({
+        allowedOrigins: ["https://api.example.test"],
+        fetchImpl: async (_url, init) => {
+          preAbortedSignal = init?.signal;
+          preAbortedController.abort();
+          const stream = new ReadableStream<Uint8Array>({
+            cancel() {
+              preAbortedCancelled = true;
+            },
+          });
+          return new Response(stream, { status: 200 });
+        },
+      });
+      await expect(
+        preAbortedClient.fetchBytes("https://api.example.test/pre-aborted", {
+          signal: preAbortedController.signal,
+        }),
+      ).rejects.toMatchObject({
+        name: "AbortError",
+        kind: "timeout",
+        diagnosticCode: "UPSTREAM_TIMEOUT",
+      });
+      expect(preAbortedCancelled).toBe(true);
+      expect(countAbortListeners(preAbortedSignal)).toEqual({ added: 0, removed: 0 });
+
+      // 5. Timeout via timeoutMs aborts a hanging stream after headers
+      vi.useFakeTimers();
+      try {
+        let timeoutCancelled = false;
+        const timeoutClient = createHardenedFetch({
+          allowedOrigins: ["https://api.example.test"],
+          timeoutMs: 50,
+          fetchImpl: async () => {
+            const stream = new ReadableStream<Uint8Array>({
+              pull() {
+                return new Promise(() => {});
+              },
+              cancel() {
+                timeoutCancelled = true;
+              },
+            });
+            return new Response(stream, { status: 200 });
+          },
+        });
+        const pendingTimeout = timeoutClient.fetchBytes("https://api.example.test/timeout-stream");
+        const caughtTimeout = pendingTimeout.catch((err) => err);
+        await vi.advanceTimersByTimeAsync(51);
+        expect(await caughtTimeout).toMatchObject({
+          name: "AbortError",
+          kind: "timeout",
+          diagnosticCode: "UPSTREAM_TIMEOUT",
+        });
+        expect(timeoutCancelled).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      // 6. Late reader.read() rejection after abort causes zero unhandled rejections
+      let lateRejectRead!: (err: unknown) => void;
+      const lateAc = new AbortController();
+      let lateReadStarted!: () => void;
+      const lateReadStartedPromise = new Promise<void>((r) => {
+        lateReadStarted = r;
+      });
+      const lateClient = createHardenedFetch({
+        allowedOrigins: ["https://api.example.test"],
+        fetchImpl: async () => {
+          const fakeBody = {
+            getReader() {
+              return {
+                read() {
+                  lateReadStarted();
+                  return new Promise<ReadableStreamReadResult<Uint8Array>>((_res, rej) => {
+                    lateRejectRead = rej;
+                  });
+                },
+                cancel() {
+                  queueMicrotask(() => lateRejectRead(new Error("late stream rejection")));
+                  return Promise.resolve();
+                },
+                releaseLock() {},
+              };
+            },
+            cancel: vi.fn(async () => {}),
+          } as unknown as ReadableStream<Uint8Array>;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            body: fakeBody,
+          } as Response;
+        },
+      });
+      const latePromise = lateClient.fetchBytes("https://api.example.test/late-reject", {
+        signal: lateAc.signal,
+      });
+      await lateReadStartedPromise;
+      lateAc.abort();
+      await expect(latePromise).rejects.toMatchObject({
+        kind: "timeout",
+        diagnosticCode: "UPSTREAM_TIMEOUT",
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
   });
 });
