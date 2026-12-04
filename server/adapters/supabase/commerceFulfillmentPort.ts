@@ -4,18 +4,19 @@ import type {
   AdminCommerceFulfillmentOrdersListRequest,
   AdminCommerceFulfillmentOrdersListResponse,
 } from "../../../src/domains/fulfillment/commerceFulfillmentContracts.js";
-import { currentParcel, type FulfillmentParcelRow } from "../../../src/lib/currentFulfillmentParcel.js";
 import {
   buildCommerceFulfillmentOrderDetailResponse,
   buildCommerceFulfillmentOrdersListResponse,
-  type CommerceFulfillmentInventoryReservationRow,
-  type CommerceFulfillmentLineRow,
-  type CommerceFulfillmentOperationRow,
-  type CommerceFulfillmentOrderContextRow,
-  type CommerceFulfillmentOrderRow,
-  type CommerceFulfillmentPaymentIntentRow,
-  type CommerceFulfillmentShipmentRefRow,
-} from "../../../src/domains/fulfillment/commerceFulfillmentReadModel.js";
+} from "@openlup/platform/fulfillment";
+import type {
+  FulfillmentCommerceReadPolicy,
+  FulfillmentPaymentStatus,
+} from "@openlup/platform/fulfillment/contracts";
+import {
+  evaluateCommerceFulfillmentEligibility,
+  mapOmsPaymentStatus,
+} from "../../../src/domains/commerce/types.js";
+import { currentParcel, type FulfillmentParcelRow } from "../../../src/lib/currentFulfillmentParcel.js";
 import {
   CommerceFulfillmentPersistenceError,
   type CommerceFulfillmentMutationPort,
@@ -23,6 +24,19 @@ import {
 } from "../../../src/domains/fulfillment/commerceFulfillmentPorts.js";
 import type { SubscriptionCycleStatus } from "../../../src/domains/subscription/types.js";
 import { createSupabaseCommerceFulfillmentMutationPort } from "./commerceFulfillmentMutationPort.js";
+
+type FulfillmentOrdersListInput = Parameters<typeof buildCommerceFulfillmentOrdersListResponse>[0];
+type CommerceFulfillmentOrderRow = FulfillmentOrdersListInput["fulfillmentOrders"][number];
+type CommerceFulfillmentLineRow = FulfillmentOrdersListInput["lines"][number];
+type CommerceFulfillmentOperationRow = FulfillmentOrdersListInput["latestOperations"][number];
+type CommerceFulfillmentOrderContextRow = FulfillmentOrdersListInput["orderContexts"][number];
+type CommerceFulfillmentPaymentIntentRow = FulfillmentOrdersListInput["paymentIntents"][number];
+type CommerceFulfillmentInventoryReservationRow = FulfillmentOrdersListInput["inventoryReservations"][number];
+type CommerceFulfillmentShipmentRefRow = FulfillmentOrdersListInput["shipmentRefs"][number];
+
+const commerceFulfillmentReadPolicy: FulfillmentCommerceReadPolicy = {
+  evaluateCommerceFulfillmentEligibility,
+};
 
 export interface CommerceFulfillmentSupabaseClient {
   from(table: string): SupabaseQueryBuilder;
@@ -82,7 +96,7 @@ export function createSupabaseCommerceFulfillmentPort(
         totalCount: fulfillmentResult.count ?? fulfillmentOrders.length,
         page: request.page,
         pageSize: request.pageSize,
-      });
+      }, commerceFulfillmentReadPolicy);
     },
 
     async getCommerceFulfillmentOrderDetail(
@@ -125,7 +139,7 @@ export function createSupabaseCommerceFulfillmentPort(
           related.subscriptionCycleStatuses[
             related.orderContexts.find((order) => order.id === fulfillmentOrder.order_id)?.subscription_cycle_id ?? ""
           ] ?? null,
-      });
+      }, commerceFulfillmentReadPolicy);
     },
   };
 }
@@ -219,7 +233,12 @@ async function readRelatedRows(client: CommerceFulfillmentSupabaseClient, fulfil
     lines: (linesResult.data ?? []) as CommerceFulfillmentLineRow[],
     latestOperations: firstOperationPerFulfillment((operationsResult.data ?? []) as CommerceFulfillmentOperationRow[]),
     orderContexts,
-    paymentIntents: (paymentIntentsResult.data ?? []) as CommerceFulfillmentPaymentIntentRow[],
+    paymentIntents: ((paymentIntentsResult.data ?? []) as Array<
+      Omit<CommerceFulfillmentPaymentIntentRow, "status"> & { status: string | null }
+    >).map((row) => ({
+      ...row,
+      status: mapOmsPaymentStatus(row.status) as FulfillmentPaymentStatus,
+    })),
     inventoryReservations,
     shipmentRefs: (shipmentRefsResult.data ?? []) as CommerceFulfillmentShipmentRefRow[],
     activeHoldCounts: countByOrder((holdsResult.data ?? []) as Array<{ order_id: string }>),

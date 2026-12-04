@@ -26522,14 +26522,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/fulfillment/commerceFulfillmentReadModel.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/fulfillment/commerceFulfillmentReadModel.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/fulfillment/commerceFulfillmentReadiness.test.ts",
       "class": "public-output"
     },
