@@ -1,13 +1,14 @@
 // Both tiers drive the managed pages and run the catalogue's controls. The database tier retains one worker and
 // resets its attempt quota. The fixture tier uses an independent scripted session for each clean and control run.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { env } from 'node:process';
 import pg from 'pg';
 import { test, expect, type Page } from '@playwright/test';
 import { createFixtureBindings, createPageHandle, runStorefrontScenario, storefrontFixtureStates, storefrontScenarios, type StorefrontObserver } from '@openlup/platform/storefront/testing';
-import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
+import { ACQUISITION_TERMS_CAPABILITY, type CommerceQuoteV2 } from '@openlup/platform/pricing';
 import {
   assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, formatStorefrontProofSummary, judgeStorefrontVerdict,
   fixtureOutcomes, fixtureRecheck, fixtureWidths, openStorefrontObserver, postSandboxCapture, readStorefrontProof, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
@@ -15,15 +16,16 @@ import {
   type StorefrontProof,
 } from './storefront-proof-kit.ts';
 import { purchaseRecordKey } from '../client/purchase.ts';
+import { installedAcquisitionPredecessors } from '../host/acquisition-predecessors.ts';
 import { dispatchAction } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
 import { fixtureObserverAddress, fixtureScenarioAddress } from '../host/fixture-mode.ts';
+import { createNativeQuoteService, quoteFailure } from '../host/quote-composition.ts';
 import { configurations } from '../owned/store.config.ts';
-import { actionPath } from '../shared/action-path.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import type { OfferQuote } from '../shared/offer.ts';
 
-interface Material { id: string; baseURL: string; ownerUrl: string }
+interface Material { id: string; baseURL: string; ownerUrl: string; state: string; runtimeUrl?: string }
 const root = process.cwd();
 
 /**
@@ -73,34 +75,37 @@ test.afterAll(async () => { await observer?.close(); observer = undefined; });
 
 const fixtureProject = env.OPENLUP_STOREFRONT_FIXTURE_PROJECT === '1';
 for (const mode of fixtureProject ? [] : ['one_time', 'subscription'] as const) {
-  test(`storefront proof price parity ${mode}`, async ({ request }, info) => {
+  test(`storefront proof price parity ${mode}`, async ({ baseURL }, info) => {
     test.skip(info.project.name !== proof.configuration, `the storefront proof runs only in ${proof.configuration}`);
     const config = configurations[proof.configuration]!;
     test.skip(config.purchase.taxBasis === 'tax_exclusive', 'needs_provider: fixture mode refuses tax-exclusive checkout');
     const entry = proof.proofFile.routes?.selectionEntry?.[mode];
     expect(entry, `Set routes.selectionEntry.${mode} in the store proof file`).toBeDefined();
-    const parsed = parseSelectionEntry(config, new URL(entry!, material.baseURL).searchParams);
+    const parsed = parseSelectionEntry(config, new URL(entry!, baseURL).searchParams);
     expect(parsed.kind === 'read' && parsed.candidate.mode, `The ${mode} selection entry must select ${mode} lines`).toBe(mode);
     if (parsed.kind !== 'read') return;
     const cart = parsed.candidate;
-    const key = randomUUID();
-    // Both quotes use the fresh buyer's pricing without a customer history.
+    const context = { config, commandKey: randomUUID(), actor: { customerRef: null, operatorRef: null } };
+    // Both quotes use the same pricing instant and the same fresh buyer context.
+    const clock = Date.now();
     const input = { cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };
     const state = storefrontFixtureStates.find(({ id }) => id === 'browse.default')!;
-    const script = createFixtureBindings({ state: state.id, clock: { now: () => state.clock }, identifierSeed: state.seed });
-    const { bindings } = fixtureActions(script, key, config, state.clock, false);
-    const fixture = await dispatchAction(bindings, 'offer.validate', input,
-      { config, commandKey: key, actor: { customerRef: null, operatorRef: null } });
-    const response = await request.post(actionPath('offer.validate'), { data: input, headers: {
-      origin: material.baseURL, 'content-type': 'application/json', 'x-starter-request': '1', 'idempotency-key': key,
-    } });
-    const native = await response.json();
+    const script = createFixtureBindings({ state: state.id, clock: { now: () => clock }, identifierSeed: state.seed });
+    const { bindings } = fixtureActions(script, context.commandKey, config, clock, false);
+    const fixture = await dispatchAction(bindings, 'offer.validate', input, context);
+    const runtimeUrl = material.runtimeUrl ?? (await readFile(join(material.state, 'runtime-url'), 'utf8')).trim();
+    const runtime = new pg.Pool({ connectionString: runtimeUrl });
+    const quotes = createNativeQuoteService(runtime, installedAcquisitionPredecessors(), { current: randomBytes(32).toString('base64url') });
+    const native = await quotes.quote(input, context, undefined, new Date(clock).toISOString())
+      .then(value => ({ ok: true as const, value }), (error: unknown) => ({ ok: false as const, code: quoteFailure(error) }))
+      .finally(() => runtime.end());
     const lineNames = cart.lines.map(({ sku }) => sku).join(', ');
     expect(fixture.ok, `${mode} ${lineNames}: fixture quote ${fixture.ok ? '' : fixture.code}`).toBe(true);
-    expect(native.ok, `${mode} ${lineNames}: PostgreSQL quote ${native.code ?? ''}`).toBe(true);
+    expect(native.ok, `${mode} ${lineNames}: PostgreSQL quote ${native.ok ? '' : native.code}`).toBe(true);
     if (!fixture.ok || !native.ok) return;
-    const fixtureQuote = (fixture.value as { quote: import('@openlup/platform/pricing').CommerceQuoteV2 }).quote;
-    const nativeQuote: OfferQuote = native.value;
+    const fixtureView = fixture.value as OfferQuote & { quote: CommerceQuoteV2 };
+    const fixtureQuote = fixtureView.quote;
+    const nativeQuote = native.value.projection;
     for (const { sku, quantity } of cart.lines) {
       const actual = fixtureQuote.lines.find(line => line.sku === sku);
       const expected = nativeQuote.lines.find(line => line.sku === sku);
@@ -112,8 +117,10 @@ for (const mode of fixtureProject ? [] : ['one_time', 'subscription'] as const) 
     const deliveryMinor = fixtureQuote.deliveryBuckets.filter(bucket => bucket.kind === 'shipping')
       .flatMap(bucket => bucket.parts).reduce((sum, part) => sum + part.lineTotalMinor, 0);
     expect(deliveryMinor, `${mode}: delivery amount (shippingMinor)`).toBe(nativeQuote.shippingMinor);
+    expect(fixtureView.discountMinor, `${mode}: discount (discountMinor)`).toBe(nativeQuote.discountMinor);
+    expect(fixtureView.taxMinor, `${mode}: included VAT (taxMinor)`).toBe(native.value.snapshot.quote.taxTotal.amountMinor);
     expect({ amountMinor: fixtureQuote.payableMinor, currency: fixtureQuote.currency }, `${mode}: total (expectedTotal)`)
-      .toStrictEqual(native.value.expectedTotal);
+      .toStrictEqual(native.value.snapshot.quote.totalGross);
   });
 }
 

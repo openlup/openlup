@@ -12,6 +12,7 @@ import { documentDigest, editorDocuments, verifySizedProductDocument, type Mixed
 import { configurations } from '../owned/store.config.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import { composePurchaseCapabilities } from '../host/purchase-composition.ts';
+import { fixtureQuote } from '../host/fixture-quote.ts';
 import { createNativeQuoteService, quoteDocumentVerifier, quoteFailure } from '../host/quote-composition.ts';
 import { quoteRefusalCopy, isQuoteRefusalCode } from '../owned/quote-copy.ts';
 import { createAcquisitionRenewalBinding, type AcquisitionPredecessors } from '../host/acquisition-predecessors.ts';
@@ -526,6 +527,29 @@ function freshQuoteFixture(
   return { db, actor, clientId, orderId, validFrom, reads: () => catalogueReads,
     reprice(amount: number) { price = amount; }, enableSignedTerms() { signed = true; } };
 }
+
+test('fixture and native subscription quotes refuse a subtotal below the minimum payable', async () => {
+  const { db } = freshQuoteFixture();
+  const owned = structuredClone(config);
+  owned.offer.products[0]!.unitPrice.amountMinor = 1053;
+  owned.quote.acquisition.enabled = false;
+  owned.quote.acquisition.minimumProductPayableMinor = 1001;
+  const atTime = '2035-01-01T00:00:00.000Z';
+  const input = { cart, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };
+  const quotes = createNativeQuoteService(db, unavailable);
+  await assert.rejects(quotes.quote(input, { ...context, config: owned }, undefined, atTime),
+    (error: unknown) => error instanceof RangeError && quoteFailure(error) === 'starter_quote_unavailable');
+  assert.deepEqual(fixtureQuote(owned, cart, Date.parse(atTime)), { ok: false, code: 'starter_quote_unavailable' });
+
+  owned.quote.acquisition.minimumProductPayableMinor = 1000;
+  const native = await quotes.quote(input, { ...context, config: owned }, undefined, atTime);
+  const fixture = fixtureQuote(owned, cart, Date.parse(atTime));
+  assert.ok(fixture.ok);
+  assert.deepEqual(fixture.value.expectedTotal, { amountMinor: 1000, currency: 'XTS' });
+  assert.deepEqual(fixture.value.expectedTotal, native.snapshot.quote.totalGross);
+  assert.equal(fixture.value.discountMinor, 0);
+  assert.equal(fixture.value.discountMinor, native.projection.discountMinor);
+});
 
 test('fresh checkout enforces total shape, signed-verifier precedence and exact money', async t => {
   const now = Date.parse('2026-01-01T00:00:00Z');
