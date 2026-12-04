@@ -270,10 +270,12 @@ export function createPageHandle(page: StructuralPage, options: { readonly origi
         }
         try {
           if (decision === "pass") await route.continue();
-          else if (decision === "withhold") {
-            await route.fetch().catch(() => undefined);
+          else {
+            if (decision === "withhold") await route.fetch().catch(() => undefined);
             await route.abort();
-          } else await route.abort();
+            // An aborted route is done even if the browser reports no terminal event.
+            entry.finish();
+          }
         } catch {
           // The page or request is gone: no event will finish it.
           entry.finish();
