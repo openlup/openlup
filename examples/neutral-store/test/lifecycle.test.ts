@@ -356,7 +356,8 @@ test('every_thrown_starter_code_is_in_the_refusal_table and discovery needs no c
   const source = ['lifecycle.mjs', 'installation/install.ts', 'installation/refusals.ts', 'shared/refusals.ts', 'installation/quote-seed.ts',
     'host/editor-catalogue.ts', 'owned/store.config.ts', 'shared/config.ts', 'shared/locales.ts',
     'shared/recovery-config.ts', 'shared/policy.ts', 'shared/quote-config.ts', 'shared/renewal-config.ts',
-    'shared/subscription-edit.ts', 'shared/subscription-offer.ts', 'host/server.ts', 'host/native-composition.ts', 'host/fixture-mode.ts', 'host/origin-policy.ts'];
+    'shared/subscription-edit.ts', 'shared/subscription-offer.ts', 'host/server.ts', 'host/native-composition.ts', 'host/fixture-mode.ts', 'host/origin-policy.ts',
+    'browser/states-sheet.ts'];
   const mapped = /catalog_[a-z_]+: '(starter_[a-z_]+)'|definition_unknown_profile_ref: '(starter_[a-z_]+)'/gu;
   for (const path of source) {
     const body = readFileSync(join(root, path), 'utf8');
@@ -1357,7 +1358,7 @@ test('up_json_installed_starter_recipe', { skip: !recipeApp, timeout: 600_000 },
 function proofApplication(prefix: string, timeout = 30_000, scratch = join(root, '.context')) {
   mkdirSync(scratch, { recursive: true });
   const app = mkdtempSync(join(scratch, prefix));
-  for (const path of ['lifecycle', 'lifecycle.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs', 'host', 'shared', 'owned', 'installation', 'browser/storefront-proof-kit.ts'])
+  for (const path of ['lifecycle', 'lifecycle.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs', 'host', 'shared', 'owned', 'installation', 'browser/storefront-proof-kit.ts', 'client/purchase.ts'])
     cpSync(join(root, path), join(app, path), { recursive: true });
   writeFileSync(join(app, 'package.json'), '{"type":"module"}');
   for (const tool of ['docker', 'npx']) writeFileSync(join(app, tool), `#!/bin/sh\nprintf "${tool}\\n" >> io\nexit 70\n`, { mode: 0o755 });

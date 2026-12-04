@@ -10,13 +10,14 @@ import { fileURLToPath } from 'node:url';
 import { request } from 'node:http';
 import { once } from 'node:events';
 import { storefrontAnchor } from '@openlup/platform/storefront';
-import { serializeStorefrontVerdict, storefrontScenarios, type StorefrontScenario } from '@openlup/platform/storefront/testing';
+import { serializeStorefrontVerdict, storefrontFixtureStates, storefrontScenarios, type StorefrontScenario } from '@openlup/platform/storefront/testing';
 import { digestStorefrontFiles, parseStorefrontVerdict, storefrontSellStatus, verifyApp, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import {
   assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, fixtureOutcomes, fixtureWidths, formatStorefrontProofSummary,
   judgeStorefrontVerdict, readStorefrontProof, readStorefrontRunManifest, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
-  starterStorefrontCommands, storefrontBuildIdentity, storefrontProofReport, storefrontTestTimeoutMs, writeStorefrontVerdict, type StorefrontProof,
+  starterStorefrontCommands, storefrontBuildIdentity, storefrontProofReadiness, storefrontProofReport, storefrontTestTimeoutMs, writeStorefrontVerdict, type StorefrontProof,
 } from '../browser/storefront-proof-kit.ts';
+import { assertFixtureMarker, writeStatesSheet } from '../browser/states-sheet.ts';
 import { operations, type Operation } from '../shared/api.ts';
 import { actionPath, act } from '../shared/transport.ts';
 import { sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
@@ -55,6 +56,55 @@ function assertFourParts(error: StarterRefusal, code: string): void {
     assert.ok(error[part].trim().length > 0, `${code}: ${part} is empty`);
   }
 }
+
+test('the state sheet refuses responses without the fixture marker', async () => {
+  for (const marker of [null, 'preview', 'database']) {
+    const error = await refusalOf(() => assertFixtureMarker(marker));
+    assertFourParts(error, 'starter_states_sheet_fixture_required');
+    assert.match(error.recheck, /npm run states:sheet/u);
+  }
+  assert.doesNotThrow(() => assertFixtureMarker('fixture'));
+});
+
+test('the state sheet indexes both widths and exits successfully with warnings', async () => {
+  const output = '.context/storefront-states';
+  const unavailable = 'checkout.handoff_resumed';
+  const root = await application({ [`${output}/${unavailable}.320.png`]: 'stale capture' });
+  const clientDigest = 'a'.repeat(64);
+  const png = Buffer.from('capture');
+  const exit = await writeStatesSheet(root, clientDigest, async (state, width, scenario) => {
+    assert.notEqual(state.id, unavailable, 'a state without a runner scenario is not opened');
+    assert.equal(scenario?.id, state.reach === 'driven' ? 'reload_pending_attempt' : undefined);
+    return { screenshot: png, anchors: width === 1280 ? ['state:declined', 'action:retry_payment', 'action:proceed_to_checkout'] : [] };
+  });
+  assert.equal(exit, 0);
+
+  const json = JSON.parse(await readFile(join(root, output, 'index.json'), 'utf8'));
+  const page = await readFile(join(root, output, 'index.html'), 'utf8');
+  const tier = 'fixture_preview';
+  const { sellStatus, readiness } = storefrontProofReadiness(tier);
+  assert.deepEqual({ tier: json.tier, clientDigest: json.clientDigest, sellStatus: json.sellStatus, readiness: json.readiness },
+    { tier, clientDigest, sellStatus, readiness });
+  for (const value of [clientDigest, sellStatus, readiness]) assert.ok(page.includes(value));
+  assert.deepEqual(json.states.map(({ id }: { id: string }) => id), storefrontFixtureStates.map(({ id }) => id));
+  for (const state of json.states) {
+    assert.deepEqual(state.captures.map(({ width }: { width: number }) => width), [320, 1280]);
+    assert.ok(page.includes(state.id));
+  }
+  const missing = json.states.find(({ id }: { id: string }) => id === unavailable);
+  assert.equal(missing.captures[0].screenshot, null);
+  assert.match(missing.captures[0].warnings[0], /No runner scenario/u);
+  await assert.rejects(readFile(join(root, output, `${unavailable}.320.png`)), { code: 'ENOENT' });
+  const declined = json.states.find(({ id }: { id: string }) => id === 'checkout.declined');
+  assert.deepEqual(declined.obligations, storefrontFixtureStates.find(({ id }) => id === declined.id)!.obligations);
+  assert.deepEqual(declined.captures[1].warnings, []);
+  assert.match(declined.captures[0].warnings.join('\n'), /Expected state anchor.*\n.*required fact.*\nRequired action anchor/u);
+  assert.deepEqual(await readFile(join(root, output, declined.captures[0].screenshot)), png);
+  assert.ok(page.includes(declined.captures[0].warnings[0]));
+  const browse = json.states.find(({ id }: { id: string }) => id === 'browse.default');
+  assert.deepEqual(browse.captures[0].warnings, ['Required action anchor is missing or hidden (proceed_to_checkout).']);
+  assert.deepEqual(browse.captures[1].warnings, []);
+});
 
 // The shipped values as a file. Never the owned file itself: a store edits it, and this managed test must hold for
 // every store. A repository-only test pins the shipped file to these values.

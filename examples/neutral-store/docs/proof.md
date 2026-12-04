@@ -57,6 +57,15 @@ The state command reads the same catalogue as the host and prints each relative
 address, surface, expected anchor, route to reach it, and obligations. It needs
 installed packages and no running host.
 
+Run `npm run states:sheet` to build the client and fixture payment module and
+capture the fixture states at 320 and 1280 pixels on a dedicated loopback host. Open
+`.context/storefront-states/index.html` for the screenshots grouped by surface,
+or read `index.json` in the same directory. Both include the fixture tier, the
+client digest, and the facts and actions each state owes. Unavailable states
+stay in the index with a warning and no screenshot. Missing or hidden anchors
+also produce warnings, which leave the exit status at zero. The command prints
+its elapsed time and refers you to `openlup verify` for sell status.
+
 Build the application and its fixture payment module, then start the preview.
 
 ```sh

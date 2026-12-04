@@ -7,19 +7,25 @@
  * The one selector it builds is the sandbox outcome marker. It imports no browser library at run time, so a command
  * can import it.
  */
+import { spawn } from 'node:child_process';
+import { on, once } from 'node:events';
 import { appendFile, lstat, mkdir, chmod, readFile, readdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import type { Page } from '@playwright/test';
 import pg from 'pg';
 import {
-  createPostgresStorefrontObserver, serializeStorefrontVerdict,
+  createPageHandle, createPostgresStorefrontObserver, serializeStorefrontVerdict,
   type PageHandle, type StorefrontObserver, type StorefrontScenario,
 } from '@openlup/platform/storefront/testing';
 import {
   digestStorefrontFiles, parseStorefrontProofFile, parseStorefrontVerdict, storefrontSellStatus,
   type StorefrontProofFile, type StorefrontVerdict,
 } from '@openlup/platform/lifecycle';
+import { purchaseRecordKey } from '../client/purchase.ts';
+import { fixtureObserverAddress, fixtureScenarioAddress } from '../host/fixture-mode.ts';
 import { refusal } from '../shared/refusals.ts';
 import { actionPath } from '../shared/action-path.ts';
 import { sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
@@ -92,6 +98,72 @@ export type StorefrontProof = {
 
 export const fixtureWidths = (widths: readonly number[]) => [...new Set([...widths, 320])];
 export const fixtureRecheck = (scenario: string, width: number) => `npm run proof:fixture -- --scenario ${scenario} --width ${width}`;
+
+export const storefrontHostAddress = String.raw`http://127\.0\.0\.1:\d+`;
+export function storefrontHostArgs(configuration: string, fixture: boolean): string[] {
+  return ['--experimental-strip-types', 'host/server.ts', '--configuration', configuration, '--port', '0', '--listen', '127.0.0.1',
+    ...(fixture ? ['--data-mode', 'fixture'] : [])];
+}
+
+/** Use the same host entry point and printed address as the proof project. */
+export async function startFixtureHost(root: string, configuration: string) {
+  const child = spawn(process.execPath, storefrontHostArgs(configuration, true), { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
+  const closed = once(child, 'close');
+  const lines = createInterface({ input: child.stdout });
+  const address = new RegExp(`${storefrontHostAddress}$`, 'u');
+  const close = async () => { child.kill(); await closed.catch(() => undefined); };
+  try {
+    const announced = async () => {
+      for await (const [line] of on(lines, 'line', { signal: AbortSignal.timeout(30_000), close: ['close'] })) {
+        const origin = address.exec(line)?.[0];
+        if (origin) return origin;
+      }
+    };
+    const origin = await Promise.race([announced(), closed.then(() => undefined)]);
+    if (!origin) throw new Error('The fixture host exited before announcing its loopback address.');
+    return { origin, close };
+  } catch (error) {
+    await close();
+    throw error;
+  } finally {
+    lines.close();
+    child.stdout.resume();
+  }
+}
+
+export function fixtureScenarioSession(page: Page, origin: string, scenario: string, configuration: string) {
+  const handle = createPageHandle(page, { origin });
+  let currentSubject: string | undefined;
+  const observer: StorefrontObserver = {
+    kind: 'fixture',
+    async ledger(subject) {
+      if (currentSubject !== subject) {
+        const address = await page.request.get(fixtureScenarioAddress(scenario), { maxRedirects: 0 });
+        if (address.status() !== 303) throw new Error(`Fixture scenario address returned HTTP ${address.status()}.`);
+        currentSubject = subject;
+      }
+      const response = await page.request.get(fixtureObserverAddress, { params: { subject } });
+      if (!response.ok()) throw new Error(`Fixture observer returned HTTP ${response.status()}.`);
+      return (await response.json()).value;
+    },
+  };
+  const sessionHandle = { ...handle, async clearClientState() {
+    // Keep the cookie for the ledger the runner just sampled while clearing the UI.
+    const cookies = await page.context().cookies(origin);
+    await handle.clearClientState!();
+    await page.context().addCookies(cookies);
+  } };
+  const sandbox = createStarterOutcomeDriver(sessionHandle, { timeoutMs: 10_000, counter: page, async lateAnswer() {
+    const record = await page.evaluate(key => JSON.parse(sessionStorage.getItem(key) ?? 'null') as { orderRef: string; token: string } | null,
+      purchaseRecordKey(configuration));
+    if (!record) throw new Error('The active fixture checkout has no purchase record.');
+    await postSandboxCapture(page.request, origin, { orderRef: record.orderRef, token: record.token });
+  } });
+  return { handle: sessionHandle, observer, outcomes: {
+    capabilities: fixtureOutcomes,
+    produce: (outcome: string, context: { subject: string }) => sandbox.produce(outcome === 'activation_pending' ? 'settled' : outcome, context),
+  } };
+}
 
 /**
  * Reads `owned/storefront-proof.json` under `root`, or the shipped values when it is absent. The package parser owns
@@ -589,6 +661,14 @@ export async function storefrontProofReport(root: string, tag: string, options: 
 const runSubject = /storefront-[A-Za-z0-9-]+@example\.test/g;
 const redact = (text: string) => text.replace(runSubject, '<subject>');
 
+export function storefrontProofReadiness(tier: ProofTier): { sellStatus: string; readiness: string } {
+  const evidence = tier === 'fixture_preview' ? 'scripted fixture evidence' : 'sandbox evidence';
+  return {
+    sellStatus: storefrontSellStatus({ conditions: starterSellingConditions() }).summary,
+    readiness: `Readiness: ${tier}; ${evidence}; whether this store can sell: see verify`,
+  };
+}
+
 /**
  * One summary line, then per verdict its findings, each on one line with its code, run, step and four parts. A
  * verdict whose judgement is red first gets a line `UNEXPECTED <result>`. Run subjects are replaced by `<subject>`.
@@ -614,7 +694,6 @@ export function formatStorefrontProofSummary(entries: ReadonlyArray<{ verdict: S
   }
   const head = `storefront proof: tier ${tier}; configuration ${configuration}; client root ${suppliedClient ? 'supplied' : clientRoot}; client digest ${clientDigest}; `
     + `verdicts ${verdictDirectory}; ${counts.passed} passed, ${counts.safety_only} safety_only, ${counts.not_run} not_run (declared), ${counts.other} other`;
-  const evidence = tier === 'fixture_preview' ? 'scripted fixture evidence' : 'sandbox evidence';
-  return [redact(head), storefrontSellStatus({ conditions: starterSellingConditions() }).summary,
-    ...lines, ...problems, `Readiness: ${tier}; ${evidence}; whether this store can sell: see verify`].join('\n');
+  const { sellStatus, readiness } = storefrontProofReadiness(tier);
+  return [redact(head), sellStatus, ...lines, ...problems, readiness].join('\n');
 }

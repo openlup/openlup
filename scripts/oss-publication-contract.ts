@@ -11,6 +11,7 @@ export const PUBLIC_EXECUTION_ENTRYPOINTS = [
   "examples/neutral-store/extract.mjs",
   "examples/neutral-store/host/server.ts",
   "examples/neutral-store/host/provider-qualification.ts",
+  "examples/neutral-store/browser/states-sheet.ts",
   "examples/neutral-store/owned/settings-host.ts",
   "examples/neutral-store/owned/catalogue.ts",
   "examples/neutral-store/lifecycle",
