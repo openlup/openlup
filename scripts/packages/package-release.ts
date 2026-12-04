@@ -16,16 +16,16 @@
  *   release in full, as a JSON array, to the step output `packages`. One package is released
  *   only from the absent state; a set skips and resumes packages, and stops on any other state.
  * - `check-draft` reads only the draft whose ID creation returned (RELEASE_ID) and refuses any
- *   difference from the prepared tag, title and note, or any asset.
+ *   difference from the prepared tag, title and note, or any unexpected asset.
  * - `verify` checks the published release by that ID: immutable, authored by the release App,
- *   with the exact note and no asset, and its annotated tag at the target.
+ *   with the exact note and expected starter asset, and its annotated tag at the target.
  * - `registry` repeats the npm check for the published release tag RELEASE_TAG.
  *
  * Every phase only reads. The workflow writes the tag and the release with the release App.
  */
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
@@ -375,12 +375,12 @@ async function sameTarball(name: string, version: string, packument: Json, local
   return tar(published) === tar(local);
 }
 
-/** The tag and release exist as the release workflow leaves them: annotated at the target, immutable, App-authored, exact, assetless. */
-function assertCompletedRelease(input: PackageRelease, tag: { commit: string; message: string }, release: Json): void {
+/** The tag and release exist as the release workflow leaves them: annotated at the target, immutable, App-authored, exact, and with the expected starter asset. */
+function assertCompletedRelease(input: PackageRelease, tag: { commit: string; message: string }, release: Json, starterDigest?: string): void {
   if (tag.commit !== input.target || tag.message !== `${input.message}\n`) throw new Error(`${input.tag} names another commit or message than this release at ${input.target}`);
   const author = record(release.author, "release author");
-  if (release.tag_name !== input.tag || release.immutable !== true || release.draft !== false || release.prerelease !== false || author.id !== RELEASE_APP.id || author.login !== RELEASE_APP.login || !Array.isArray(release.assets) || release.assets.length !== 0) throw new Error(`${input.tag} is not an immutable, published, App-authored release without assets`);
-  assertReleaseBody(release, input.note, "completed");
+  if (release.tag_name !== input.tag || release.immutable !== true || release.draft !== false || release.prerelease !== false || author.id !== RELEASE_APP.id || author.login !== RELEASE_APP.login) throw new Error(`${input.tag} is not an immutable, published, App-authored release`);
+  assertReleaseBody(release, input.note, "completed", starterDigest);
 }
 
 /**
@@ -390,7 +390,7 @@ function assertCompletedRelease(input: PackageRelease, tag: { commit: string; me
  * - neither exists and npm never held the version: `full`.
  * Every other state throws, and so does npm holding a version above this one.
  */
-export async function packageState(input: PackageRelease, local: Uint8Array, token?: string, fetcher: GithubFetch = fetch): Promise<PackageState> {
+export async function packageState(input: PackageRelease, local: Uint8Array, token?: string, fetcher: GithubFetch = fetch, starterDigest?: string): Promise<PackageState> {
   const ref = await fetcher(`${GITHUB_API}/git/ref/tags/${encodeURIComponent(input.tag)}`, { headers: githubHeaders(token) });
   if (ref.status !== 404 && !ref.ok) throw new Error(`package release API refused the tag ${input.tag}: HTTP ${ref.status}`);
   const tag = ref.status === 404 ? undefined : await annotatedTag(input.tag, token, fetcher);
@@ -405,7 +405,7 @@ export async function packageState(input: PackageRelease, local: Uint8Array, tok
     return "full";
   }
   if (tag === undefined || release === undefined) throw new Error(`${input.tag} exists without its published release, or the reverse; recover it before the set continues`);
-  assertCompletedRelease(input, tag, release);
+  assertCompletedRelease(input, tag, release, starterDigest);
   if (!held.includes(input.version)) return "resume";
   const versions = record(packument!.versions ?? {}, "npm versions");
   if (versions[input.version] === undefined) throw new Error(`${input.name}@${input.version} was on npm and is gone; a version is never republished`);
@@ -424,6 +424,28 @@ function packedTarball(packsDirectory: string, target: string, name: string, ver
   return bytes;
 }
 
+const starterAsset = "starter-snapshot.json";
+function digest(bytes: Uint8Array): string {
+  return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+}
+function coreStarterAsset(root: string, input: PackageRelease): Buffer | undefined {
+  if (input.name !== "@openlup/core") return;
+  const snapshot = join(root, "examples/neutral-store/release-inputs", input.tag, "snapshot.json");
+  const platformManifest = join(root, "packages/platform/package.json");
+  if (!existsSync(platformManifest)) return;
+  const manifest = JSON.parse(readFileSync(platformManifest, "utf8"));
+  if (!manifest.openlupStarterSnapshots) return;
+  if (!existsSync(snapshot)) throw new Error(`The Core release requires its starter carrier at ${snapshot}`);
+  const bytes = readFileSync(snapshot);
+  const rules = /^<!-- BEGIN:openlup-agent-rules -->$[\s\S]*?^<!-- END:openlup-agent-rules -->$/mu.exec(
+    readFileSync(join(root, "examples/neutral-store/AGENTS.template.md"), "utf8"),
+  )?.[0];
+  const pin = manifest.openlupStarterSnapshots?.[input.version];
+  if (`sha256:${pin?.snapshot}` !== digest(bytes) || !rules || `sha256:${pin?.rules}` !== digest(Buffer.from(rules)))
+    throw new Error("Refresh the platform's starter carrier digests before releasing Core");
+  return bytes;
+}
+
 /**
  * Decides the release package by package and returns the directory names to release in full.
  * One package (`PACKAGE` other than `all`) is released only from the `full` state. A set skips
@@ -437,7 +459,9 @@ export async function planRelease(root: string, packsDirectory: string, requeste
   const full: string[] = [];
   for (const name of names) {
     const input = packageReleaseInputs(name.slice("@openlup/".length), requested.version, requested.target, requested.note);
-    const state = await packageState(input, packedTarball(packsDirectory, requested.target, input.name, input.version), token, fetcher);
+    const asset = coreStarterAsset(root, input);
+    const state = await packageState(input, packedTarball(packsDirectory, requested.target, input.name, input.version), token, fetcher,
+      asset && digest(asset));
     if (single && state !== "full") throw new Error(`${input.tag} has a release already; dispatch package ${SET_DISPATCH} to resume a set`);
     if (state === "full") full.push(input.directory.slice("packages/".length));
     log(state === "full" ? `${input.tag}: release in full` : state === "skip" ? `${input.tag}: skip, npm holds this tarball`
@@ -450,6 +474,8 @@ export async function planRelease(root: string, packsDirectory: string, requeste
 /** Repeat dependency-free refusals, then write the exact note bytes used by creation and verification. */
 export async function preparePackageRelease(root: string, input: PackageRelease, out: string, token?: string, fetcher: GithubFetch = fetch, manifestCheck: typeof checkReleaseManifests = checkReleaseManifests): Promise<void> {
   await checkPackageRelease(root, input, token, fetcher, manifestCheck);
+  const asset = coreStarterAsset(root, input);
+  if (asset) writeFileSync(resolve(out, starterAsset), asset, { flag: "wx" });
   writeFileSync(resolve(out, "notes.md"), input.note, { flag: "wx" });
 }
 
@@ -458,39 +484,46 @@ function releaseId(text: string): number {
   return Number(text);
 }
 
-function assertReleaseBody(release: Json, note: string, label: string): void {
+function assertReleaseBody(release: Json, note: string, label: string, starterDigest?: string): void {
   if (release.body !== note) throw new Error(`${label} release body differs from the prepared note`);
-  if (!Array.isArray(release.assets) || release.assets.length !== 0) throw new Error(`${label} release must carry no asset`);
+  const assets = release.assets;
+  if (!starterDigest) {
+    if (!Array.isArray(assets) || assets.length !== 0) throw new Error(`${label} release must carry no asset`);
+    return;
+  }
+  if (!Array.isArray(assets) || assets.length !== 1 || assets[0]?.name !== starterAsset
+    || assets[0].state !== "uploaded" || assets[0].digest !== starterDigest)
+    throw new Error(`${label} release must carry the exact starter snapshot asset`);
 }
 
-export function assertPackageDraft(value: unknown, id: number, input: PackageRelease): void {
+export function assertPackageDraft(value: unknown, id: number, input: PackageRelease, starterDigest?: string): void {
   const release = record(value, "draft release");
   if (release.id !== id || release.tag_name !== input.tag || release.name !== input.title || release.draft !== true || release.prerelease !== false) throw new Error("draft release identity differs from the created draft");
-  assertReleaseBody(release, input.note, "draft");
+  assertReleaseBody(release, input.note, "draft", starterDigest);
 }
 
 const second = (milliseconds: number) => new Promise<void>((done) => { setTimeout(done, milliseconds); });
 
 /** Reads only the created draft; a newly created ID may briefly answer 404. */
-export async function checkPackageDraft(idText: string, input: PackageRelease, token?: string, fetcher: GithubFetch = fetch, pause: (milliseconds: number) => Promise<void> = second): Promise<void> {
+export async function checkPackageDraft(idText: string, input: PackageRelease, token?: string, fetcher: GithubFetch = fetch, pause: (milliseconds: number) => Promise<void> = second, starterDigest?: string): Promise<void> {
   const id = releaseId(idText), path = `/releases/${id}`;
   for (let attempt = 1; ; attempt++) {
     const response = await fetcher(`${GITHUB_API}${path}`, { headers: githubHeaders(token) });
     if (response.status === 404 && attempt < 3) { await pause(1000); continue; }
     if (!response.ok) throw new Error(`package release API refused ${path}: HTTP ${response.status}`);
-    assertPackageDraft(await response.json(), id, input);
+    assertPackageDraft(await response.json(), id, input, starterDigest);
     return;
   }
 }
 
-/** The published release is the created one: immutable, App-authored, exact, assetless, and tagged at the target. */
-export async function verifyPackageRelease(idText: string, input: PackageRelease, token?: string, fetcher: GithubFetch = fetch): Promise<void> {
+/** The published release is the created one: immutable, App-authored, exact, and tagged at the target. */
+export async function verifyPackageRelease(idText: string, input: PackageRelease, token?: string, fetcher: GithubFetch = fetch, starterDigest?: string): Promise<void> {
   const id = releaseId(idText);
   const release = record(await githubRead(`/releases/tags/${encodeURIComponent(input.tag)}`, token, fetcher), "release");
   if (release.id !== id || release.tag_name !== input.tag || release.immutable !== true || release.prerelease !== false || release.draft !== false) throw new Error(`${input.tag} is not the created immutable published release`);
   const author = record(release.author, "release author");
   if (author.id !== RELEASE_APP.id || author.login !== RELEASE_APP.login) throw new Error(`${input.tag} is not authored by the release App`);
-  assertReleaseBody(release, input.note, "published");
+  assertReleaseBody(release, input.note, "published", starterDigest);
   const tag = await annotatedTag(input.tag, token, fetcher);
   if (tag.commit !== input.target || tag.message !== `${input.message}\n`) throw new Error("published tag differs from the prepared target or message");
 }
@@ -544,8 +577,10 @@ async function main(): Promise<void> {
   if (out === root || out.startsWith(`${root}${sep}`)) throw new Error("release outputs must stay outside the checkout");
   if (phase === "prepare") return preparePackageRelease(root, input, out, token);
   if (readFileSync(resolve(out, "notes.md"), "utf8") !== input.note) throw new Error("the prepared note differs from the dispatched notes");
-  if (phase === "check-draft") return checkPackageDraft(env.RELEASE_ID ?? "", input, token);
-  await verifyPackageRelease(env.RELEASE_ID ?? "", input, token);
+  const asset = coreStarterAsset(root, input);
+  const starterDigest = asset && digest(asset);
+  if (phase === "check-draft") return checkPackageDraft(env.RELEASE_ID ?? "", input, token, fetch, second, starterDigest);
+  await verifyPackageRelease(env.RELEASE_ID ?? "", input, token, fetch, starterDigest);
   console.log(`Verified immutable ${input.tag} at ${input.target}`);
 }
 

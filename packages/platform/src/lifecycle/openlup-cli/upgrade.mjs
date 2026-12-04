@@ -3,24 +3,23 @@ import { resolve } from "node:path";
 
 const recheckUpgrade = "Rerun upgrade plan after repair. Apply only after a clear plan.";
 
-function upgradeConflictFinding({ path, reason }, cliFinding) {
+function upgradeConflictFinding({ path, reason, code, observed, cause, fix, recheck }, cliFinding) {
+  if (code === "upgrade_line_endings" || code === "upgrade_managed_region_edited")
+    return cliFinding(code, observed, cause, fix, recheck);
   if (path === "") return cliFinding(
     "OPENLUP_E_UPGRADE_SCHEMA_RANGE", reason,
     "The supplied ordinal falls outside a snapshot's declared compatibility range.",
     "Read the verified applied migration count from the same database and installation profile. If status refuses, resolve catalogue or ledger admission there before using a count. Use the observed count and a compatible released snapshot pair. If the ranges do not overlap, stop this hop and use a documented intermediate hop only if one exists. If the database needs a forward migration, follow the application migration chain and observe again. Keep the original pair after apply has written files.",
     recheckUpgrade,
   );
-  if (reason === "managed path overlaps the store-owned client directory") return cliFinding(
-    "OPENLUP_E_UPGRADE_FILE_CONFLICT", `${path}: ${reason}`,
-    "The snapshots claim a path reserved for the store's client.",
-    "Use snapshots that leave the store-owned client directory outside managed files.", recheckUpgrade,
+  if (code === "upgrade_owned_directory") return cliFinding(
+    "OPENLUP_E_UPGRADE_FILE_CONFLICT", observed, cause, fix, recheck,
   );
-  const diverged = reason === "current bytes match neither predecessor nor candidate";
+  const diverged = code === "upgrade_managed_file_edited";
   return cliFinding(
     "OPENLUP_E_UPGRADE_FILE_CONFLICT", `${path}: ${reason}`,
     diverged ? "A changed managed file diverged from both snapshots." : "A managed path has a spelling, symlink or file type obstruction.",
-    diverged
-      ? "Save local changes and reconcile to exact predecessor or candidate bytes, including expected absence."
+    diverged ? "Save local changes and reconcile to exact predecessor or candidate bytes, including expected absence."
       : "Preserve local data and move the obstruction without following it. Restore the exact predecessor or candidate state with ordinary components and the expected spelling, including absence where required.",
     recheckUpgrade,
   );

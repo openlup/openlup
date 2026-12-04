@@ -1066,8 +1066,9 @@ package by its state:
 | absent | no, and never did | releases it in full |
 
 "Exist" means the annotated tag names the target with the exact message and the
-release is immutable, published, App-authored and without assets, with the exact
-reviewed release-note body. Both skip and resume refuse changed note bytes.
+release is immutable, published and App-authored, with the exact reviewed
+release-note body. Core carries the pinned `starter-snapshot.json` asset. The
+other packages carry no assets. Both skip and resume refuse changed note bytes.
 "The same tarball" means npm's bytes match npm's integrity and unpack to the same tar as
 the preflight's pack of the target; the gzip bytes themselves depend on the
 packing machine. Any other state stops the set: a tag at another commit, a tag

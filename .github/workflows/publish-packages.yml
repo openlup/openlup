@@ -63,7 +63,7 @@ jobs:
               .release.draft == false and
               .release.author.id == 334697227 and
               .release.author.login == "openlup-release[bot]" and
-              (.release.assets | type) == "array" and (.release.assets | length) == 0 and
+              (.release.assets | type) == "array" and
               (.release.id | type) == "number") | .release.id
           ' "$GITHUB_EVENT_PATH")" || { echo '::error::Release event identity or immutable release is invalid'; exit 1; }
           gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" |
@@ -71,7 +71,12 @@ jobs:
               .id == $id and .tag_name == $tag and .prerelease == false and
               .draft == false and .immutable == true and .published_at != null and
               .author.id == 334697227 and .author.login == "openlup-release[bot]" and
-              (.assets | type) == "array" and (.assets | length) == 0
+              (.assets | type) == "array" and
+              (if ($tag | startswith("openlup-core-")) then
+                (.assets | length) == 1 and
+                (.assets[0] | .name == "starter-snapshot.json" and .state == "uploaded" and
+                  (.digest | test("^sha256:[a-f0-9]{64}$")))
+               else (.assets | length) == 0 end)
             ' >/dev/null || { echo '::error::Live release is not the exact immutable release'; exit 1; }
       # A release event checks out refs/tags/<tag> at GITHUB_SHA; no ref is passed, so a
       # branch with the tag's name cannot stand in for it.

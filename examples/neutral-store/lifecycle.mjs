@@ -535,10 +535,24 @@ if (command === 'refusals') {
   const explicitApp = args.some(arg => arg === '--app' || arg.startsWith('--app='));
   delegate(binary, ['verify', ...args, ...(explicitApp ? [] : ['--app', './verification-input.ts'])]);
 } else if (command === 'upgrade') {
-  const binary = resolve(root, 'node_modules/.bin/openlup');
-  try { await access(binary); }
-  catch { throw new Error('starter_installed_upgrade_unavailable'); }
-  delegate(binary, ['upgrade', ...args]);
+  if (['plan', 'apply', 'impact'].includes(args[0])) {
+    const binary = resolve(root, 'node_modules/.bin/openlup');
+    try { await access(binary); }
+    catch { throw new Error('starter_installed_upgrade_unavailable'); }
+    delegate(binary, ['upgrade', ...args]);
+  } else {
+    try {
+      const { starterUpgrade } = await import('./starter-upgrade.mjs');
+      const lifecycle = await import('@openlup/platform/lifecycle').catch(() => {
+        throw starterDiagnostic('starter_installed_upgrade_unavailable');
+      });
+      process.exitCode = await starterUpgrade(root, args, starterOrigin, lifecycle);
+    } catch (error) {
+      const finding = commandRefusal(error, '/upgrade');
+      process.stderr.write(installationReport(refusal(finding.code, finding.path, finding.observed, finding.cause, finding.fix, finding.recheck)));
+      process.exitCode = 2;
+    }
+  }
 } else if (command === 'ownership') {
   process.stdout.write(await readFile(resolve(root, 'ownership.json'), 'utf8'));
 } else if (command === 'origin') {
@@ -551,7 +565,7 @@ if (command === 'refusals') {
     process.exitCode = 2;
   }
 } else {
-  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify | upgrade <args> | ownership | origin\n`);
+  process.stderr.write(`Usage: ./lifecycle candidate <core.tgz> <outbox.tgz> <platform.tgz> | up [--configuration <id>] [--json] | catalogue apply [--configuration <id>] [--prepare-only | --copy | --reprice] [--json] | refusals [--json] | browser [Playwright selection flags] | preview --states --json | proof fixture [--scenario <id> [--width <pixels>]] | ${proofUsage} | ${markDisposableUsage} | checkout-recovery --configuration <id> --database-url <runtime-url> | care --configuration <id> --database-url <runtime-url> | renewal --configuration <id> --database-url <runtime-url> | down | verify | upgrade --to <version> [--plan | --rehearse] | upgrade --survival | ownership | origin\n`);
   process.exitCode = 2;
 }
 
@@ -980,8 +994,8 @@ async function catalogueApply(argv) {
  * `./lifecycle origin`: the starter version this store was extracted from, read from the record extraction wrote.
  * Only the output fields are printed, so the output does not grow when the record does.
  */
-async function starterOrigin() {
-  const path = '.starter-origin.json', file = resolve(root, path);
+async function starterOrigin(directory = root) {
+  const path = '.starter-origin.json', file = resolve(directory, path);
   const refuse = (code, observed) => refusal(code, path, observed, starterRefusals[code].cause, starterRefusals[code].fix, starterRefusals[code].recheck);
   let text;
   try {

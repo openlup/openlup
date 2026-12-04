@@ -15,7 +15,13 @@ as the starting point; older entries may be in the package's
 
 ## Starter upgrade order
 
-For each adjacent release hop in a starter application:
+Use the [starter upgrade command](application-files.md#upgrade-a-starter) to plan,
+rehearse, and apply managed files from verified carriers. For each adjacent hop,
+follow the database and owned-file migration steps for the target release.
+For a starter on an earlier release, use its manual file procedure or the
+target launcher's bootstrap invocation.
+
+For each adjacent release hop using explicit snapshots:
 
 1. Stop the application and keep exclusive access to its files.
 2. Install the exact target release's `openlup` CLI in a separate scratch

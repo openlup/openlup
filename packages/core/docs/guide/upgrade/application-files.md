@@ -13,6 +13,54 @@ both snapshots. A managed path that overlaps it is an upgrade conflict.
 Keep the store's proof declaration and host policy through the upgrade, then
 rebuild and rerun the storefront proof with the upgraded package set.
 
+## Upgrade a starter
+
+Read the target's [per-release notes](README.md#per-release-notes) and reconcile
+owned files as directed there. In the store root, run:
+
+```sh
+./lifecycle upgrade --to <version> --plan
+./lifecycle upgrade --to <version> --rehearse
+./lifecycle upgrade --to <version>
+./lifecycle upgrade --survival
+```
+
+The plan prints JSON without writing. It reads the predecessor version from the
+store's origin and the target from its Core release carrier. The installed
+Platform package pins the carrier digests. For a newer target, the command can
+read the pins from the exact published Platform package. Backfilled carriers
+supply the same comparison for older origins, including 0.43.0 and 1.1.0.
+For a checkout with the earlier explicit-snapshot launcher, run
+`node /path/to/target-extraction/lifecycle.mjs upgrade --root /path/to/store --to <version> --plan`
+from a target extraction with its packages installed. Keep the same launcher and
+root for the first apply.
+
+Save changed managed code in the named owned seam before using a printed restore
+command. The line-ending repair restores predecessor bytes together for files
+with only newline differences. If a target-only path already exists, move its
+contents out of that path. The upgrade refreshes only the marked agent-rules
+block in `AGENTS.md`. Move store rules outside the markers before restoring a
+changed block. Rerun the plan before applying.
+
+Rehearsal installs the target in a disposable copy and runs the fixture proof,
+including the declared owned client's install, type-check and browser runs.
+Use `--tier postgres` to also exercise the managed compositions against a
+disposable PostgreSQL database. The fixture tier reports
+`compositions not exercised`. To rehearse a local candidate, pass
+`--candidate /path/to/extracted-candidate` and its set version as `--to`.
+Keep the candidate's qualified lockfile and local package artifacts available.
+
+Hold exclusive access to the store during apply. It records the completed file
+transition in `.starter-origin.json`. If apply stops before recording the
+transition, resume with the same target under exclusive access. Survival
+installs and checks the recorded transition in place. Both proofs label the target source, stamp the verdicts
+with the version pair, report changes in buyer scenarios and findings, compare
+state warnings when both state sheets are available, and end with the readiness
+sell-status line. Proof results are local evidence. Follow the
+[database migration procedure](database-migrations.md) for the store database.
+
+## Upgrade a host with explicit snapshots
+
 ## Prepare snapshots
 
 Keep immutable `from` and `to` values of type `AppVersionSnapshot`. Each names
@@ -54,7 +102,7 @@ match neither snapshot is a conflict. Reconciliation follows these rules:
 | A changed path matches neither snapshot | Add a conflict: `current bytes match neither predecessor nor candidate`. |
 | A path is unlisted in both snapshots | Leave it application-owned. |
 
-Comparison uses exact bytes, without normalizing text or line endings. Reconcile
+Comparison admits exact bytes. Line-ending-only changes are grouped in one conflict with a shared fix. Reconcile
 a divergent managed file before applying; the primitive does not merge local
 edits. Replan after reconciliation and retain the final snapshot pair for
 recovery.

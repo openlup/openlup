@@ -52,10 +52,10 @@ historical 0.43.0 pair described below.
 The source-only pairs under `examples/neutral-store/release-inputs/<tag>/`
 retain the exact `manifest.json` and `package-lock.json` bytes from
 `prepareReleasedStarter` in the [existing qualification producer](../../scripts/packages/exact-set-qualification.mjs).
-They are public source files delivered by ordinary contributions, not release
-assets: the [package publisher](../../scripts/packages/package-release.ts)
-requires immutable, assetless releases. Keep tagged carrier files unchanged and
-add a new directory for another tag. The [historical 0.43.0 starter recipe](../../packages/core/docs/guide/how-to/build/customize-the-starter.md#prepare-the-application)
+Keep the manifest and lock as source files. The [package publisher](../../scripts/packages/package-release.ts)
+attaches the prepared snapshot to the immutable Core release as
+`starter-snapshot.json`. Keep tagged carrier files unchanged and add a new
+directory for another tag. The [historical 0.43.0 starter recipe](../../packages/core/docs/guide/how-to/build/customize-the-starter.md#prepare-the-application)
 selects input commit `87dadb251b27b72a18718b08ac39951dd4f1fdd0` separately
 from the released source commit. Fetch a carrier's inputs from its
 default-branch path or from the input commit named in the next release's
@@ -96,7 +96,8 @@ the released `manifest.json` and `package-lock.json`:
   is the local merge base with `origin/main`. On stacked branches, pass
   `--base <commit>` with the predecessor commit. The command renders
   committed HEAD and replaces only the eligible snapshot when its bytes
-  differ. Review and commit that file with the starter change. If the required
+  differ. Run `node scripts/packages/starter-carrier-digests.mjs` to refresh
+  Platform’s snapshot and agent-rules digests. Review both with the starter change. If the required
   check finds drift only on the combined tree, fetch main and run
   `npm run landing:merge` from the task checkout under the
   [required-check failure rule](contributing/delivery.md#when-to-run-the-landing-helper).

@@ -17,6 +17,8 @@ export interface AppVersionSnapshot {
         max: number;
     };
     files: Readonly<Record<string, string>>;
+    /** Exact marked blocks of UTF-8 bytes in otherwise application-owned files. */
+    regions?: Readonly<Record<string, string>>;
 }
 export interface AppUpgradeInput {
     /** Absolute canonical path (as returned by realpath) of an existing app directory. */
@@ -25,11 +27,23 @@ export interface AppUpgradeInput {
     to: AppVersionSnapshot;
     /** Observed by the caller; planning and applying execute no database work. */
     schemaVersion: number;
+    /** Explicit repair only: restore a predecessor path or all line-ending-only conflicts. */
+    restore?: {
+        path: string;
+    } | {
+        lineEndings: true;
+    };
 }
 export type AppUpgradeAction = "create" | "replace" | "remove" | "unchanged" | "preserved" | "already-applied";
 export interface AppUpgradeConflict {
     path: string;
     reason: string;
+    code?: string;
+    observed?: string;
+    cause?: string;
+    fix?: string;
+    recheck?: string;
+    paths?: string[];
 }
 export interface AppUpgradePlan {
     fromVersion: string;
@@ -464,6 +478,13 @@ export type StorefrontFindingCode = "duplicate_order" | "duplicate_hold" | "dupl
 export type StorefrontVerdict = {
     /** The verdict format version: the runner writes 1, and `parseStorefrontVerdict` refuses a version it does not know. */
     formatVersion: 1;
+    /** The version transition claimed by an upgrade rehearsal or survival run. */
+    upgrade?: {
+        /** The store's predecessor starter version. */
+        from: string;
+        /** The starter version exercised by this run. */
+        to: string;
+    };
     /**
      * The run id, as supplied by the caller and checked by the runner against `^[A-Za-z0-9-]{8,40}$`; it names
      * the run subjects. The runner does not check that it is unique.

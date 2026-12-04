@@ -78,6 +78,14 @@ describe("parseStorefrontVerdict", () => {
     expect(parseStorefrontVerdict(JSON.stringify(verdict))).toEqual({ ok: true, verdict });
   });
 
+  it("recognizes an upgrade stamp while keeping unstamped verdicts ordinary", () => {
+    const verdict = browserVerdict();
+    expect(parse(verdict)).toEqual({ ok: true, verdict });
+    const upgrade = { from: "0.43.0", to: "1.6.0" };
+    expect(parse({ ...verdict, upgrade })).toEqual({ ok: true, verdict: { ...verdict, upgrade } });
+    expect(parse({ ...verdict, upgrade: { from: "0.43.0" } }).ok).toBe(false);
+  });
+
   it("V2 keeps unknown fields and values added later", () => {
     const verdict = browserVerdict() as Record<string, unknown> & StorefrontVerdict;
     verdict.fieldAddedLater = { nested: [1] };

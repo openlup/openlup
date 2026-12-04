@@ -341,3 +341,14 @@ Install the complete ordered package history through
 The host requires the slot-27 first-duty buyer-capture entry; slot 28 preserves
 absence of explicit buyer facts during recreation. `./lifecycle up` installs the
 complete history. No duty or historical invoice is backfilled.
+
+
+## Upgrade managed files
+
+Run `./lifecycle upgrade --to <version> --plan` before applying an upgrade.
+The plan names the owned path or exact predecessor repair for each conflict.
+Keep store rules outside the managed markers in `AGENTS.md`. The managed
+`.gitattributes` keeps starter text files checked out with LF line endings.
+Use `--rehearse` to prove the target in a temporary copy, and
+`./lifecycle upgrade --survival` to check the applied transition in place.
+See the [installed upgrade guide](../node_modules/@openlup/core/docs/guide/upgrade/application-files.md).

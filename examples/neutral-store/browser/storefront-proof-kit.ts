@@ -521,7 +521,8 @@ export function judgeStorefrontVerdict(expected: ExpectedStorefrontResult, verdi
  * package serializer, readable by the owner only. A run's file is never overwritten. Resolves the path.
  */
 export async function writeStorefrontVerdict(root: string, verdict: StorefrontVerdict): Promise<string> {
-  const text = serializeStorefrontVerdict(verdict);
+  const upgrade = process.env.OPENLUP_STOREFRONT_UPGRADE;
+  const text = serializeStorefrontVerdict(upgrade ? { ...verdict, upgrade: JSON.parse(upgrade) } : verdict);
   const directory = join(root, verdictDirectory);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await chmod(directory, 0o700);

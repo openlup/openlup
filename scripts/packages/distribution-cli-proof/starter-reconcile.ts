@@ -151,7 +151,8 @@ export function migrateStarterOwned(app: string, target: string, from: ReturnTyp
 
 export function assertUpgradeConflict(report: Pick<CliReport, "state" | "applied" | "conflicts">, path: string): void {
   assert.equal(report.state, "refused"); assert.deepEqual(report.applied, []);
-  assert.deepEqual(report.conflicts, [{ path, reason: "current bytes match neither predecessor nor candidate" }]);
+  assert.deepEqual(report.conflicts?.map(({ path, reason }) => ({ path, reason })),
+    [{ path, reason: "current bytes match neither predecessor nor candidate" }]);
 }
 
 export function reconcileStarterAgentGuide(

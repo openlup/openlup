@@ -88,6 +88,39 @@ describe("application scaffold upgrade", () => {
     expect(await tree(input.root)).toEqual(before);
   });
 
+  it("groups line endings across the tree and keeps the repair limited to matching bytes", async () => {
+    const input = await fixture();
+    await put(input.root, "generated/entry.ts", "export const revision = 1;\r\n");
+    await put(input.root, "generated/remove.ts", "obsolete\r\n");
+    // Before newline-specific admission, both of these changed files were divergent.
+    const plan = await planAppUpgrade(input);
+    expect(plan.conflicts).toEqual([expect.objectContaining({
+      code: "upgrade_line_endings", paths: ["generated/entry.ts", "generated/remove.ts"],
+      observed: expect.any(String), cause: expect.any(String), fix: expect.any(String), recheck: expect.any(String),
+    })]);
+    await applyAppUpgrade({ ...input, restore: { lineEndings: true } });
+    expect((await planAppUpgrade(input)).conflicts).toEqual([]);
+    expect(await fs.readFile(join(input.root, "theme.css"), "utf8")).toBe("adopter theme\n");
+  });
+
+  it("refreshes the marked block and retains arbitrary bytes outside it", async () => {
+    const input = await fixture();
+    const block = (rule: string) => `<!-- BEGIN:openlup-agent-rules -->\n${rule}\n<!-- END:openlup-agent-rules -->`;
+    input.from.regions = { "AGENTS.md": block("old rule") };
+    input.to.regions = { "AGENTS.md": block("next rule") };
+    const prefix = Buffer.from([255, 13, 10]), suffix = Buffer.from("\r\nstore rules\r\n");
+    const agent = (rule: string) => Buffer.concat([prefix, Buffer.from(block(rule)), suffix]);
+    await put(input.root, "AGENTS.md", agent("local edit"));
+    await expect(applyAppUpgrade(input)).rejects.toMatchObject({ conflicts: [expect.objectContaining({
+      code: "upgrade_managed_region_edited", path: "AGENTS.md",
+    })] });
+    expect(await fs.readFile(join(input.root, "AGENTS.md"))).toEqual(agent("local edit"));
+    await applyAppUpgrade({ ...input, restore: { path: "AGENTS.md" } });
+    await applyAppUpgrade(input);
+    expect(await fs.readFile(join(input.root, "AGENTS.md"))).toEqual(agent("next rule"));
+    expect((await applyAppUpgrade(input)).applied).toEqual([]);
+  });
+
   it("preserves unlisted directory-entry spellings when the filesystem resolves managed aliases", async () => {
     const root = await scratch();
     await put(root, "MANAGED.txt", "local preserved bytes");
@@ -243,7 +276,9 @@ describe("application scaffold upgrade", () => {
     const input = await fixture();
     input.from.files = { ...input.from.files, "generated/entry.ts": "\ufffd" };
     await put(input.root, "generated/entry.ts", Buffer.from([0xff]));
-    expect((await planAppUpgrade(input)).conflicts).toContainEqual({ path: "generated/entry.ts", reason: "current bytes match neither predecessor nor candidate" });
+    expect((await planAppUpgrade(input)).conflicts).toContainEqual(expect.objectContaining({
+      path: "generated/entry.ts", reason: "current bytes match neither predecessor nor candidate", code: "upgrade_managed_file_edited",
+    }));
   });
 
   it("admits the N and N+1 expand window independently of app file reconciliation", async () => {

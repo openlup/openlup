@@ -654,7 +654,9 @@ it.each(["plan", "apply"] as const)("reports distinct and mixed conflicts for %s
     write("app/z.txt", observed);
     const ranges = [range, second].filter((entry): entry is string => Boolean(entry));
     const conflicts = ranges.map(reason => ({ path: "", reason }));
-    if (conflict) conflicts.push({ path: "z.txt", reason: byteConflict });
+    if (conflict) conflicts.push(expect.objectContaining({
+      path: "z.txt", reason: byteConflict, code: "upgrade_managed_file_edited",
+    }));
     const output = report(args(verb, ordinal), 1);
     expect(output.conflicts).toEqual(conflicts);
     expect(output.applied).toEqual([]);

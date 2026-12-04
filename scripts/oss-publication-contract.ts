@@ -45,6 +45,7 @@ export const PUBLIC_EXECUTION_ENTRYPOINTS = [
   "scripts/packages/application-upgrade-proof.ts",
   "scripts/packages/guide-tutorial.ts",
   "scripts/packages/exact-set-qualification.mjs",
+  "scripts/packages/starter-carrier-digests.mjs",
   "scripts/packages/starter-carrier.ts",
   "packages/core/scripts/api-contract.ts", "packages/core/scripts/build-if-missing.ts", "packages/core/scripts/core-package-consumer-smoke.ts",
   "packages/core/scripts/documentation-contract.ts", "packages/core/scripts/refuse-publish.ts",

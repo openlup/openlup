@@ -7,6 +7,8 @@ export interface AppVersionSnapshot {
   version: string;
   schema: { min: number; max: number };
   files: Readonly<Record<string, string>>;
+  /** Exact marked blocks of UTF-8 bytes in otherwise application-owned files. */
+  regions?: Readonly<Record<string, string>>;
 }
 
 export interface AppUpgradeInput {
@@ -16,10 +18,21 @@ export interface AppUpgradeInput {
   to: AppVersionSnapshot;
   /** Observed by the caller; planning and applying execute no database work. */
   schemaVersion: number;
+  /** Explicit repair only: restore a predecessor path or all line-ending-only conflicts. */
+  restore?: { path: string } | { lineEndings: true };
 }
 
 export type AppUpgradeAction = "create" | "replace" | "remove" | "unchanged" | "preserved" | "already-applied";
-export interface AppUpgradeConflict { path: string; reason: string }
+export interface AppUpgradeConflict {
+  path: string;
+  reason: string;
+  code?: string;
+  observed?: string;
+  cause?: string;
+  fix?: string;
+  recheck?: string;
+  paths?: string[];
+}
 export interface AppUpgradePlan {
   fromVersion: string;
   toVersion: string;
@@ -29,13 +42,50 @@ export interface AppUpgradePlan {
 }
 
 const ownedClientPath = "owned/client";
+const agentRulesStart = "<!-- BEGIN:openlup-agent-rules -->";
+const agentRulesEnd = "<!-- END:openlup-agent-rules -->";
+const normalizedLines = (bytes: Buffer) => Buffer.from(bytes.toString("latin1").replaceAll("\r\n", "\n"), "latin1");
 
-function declaresOwnedClient(inventory: string | Buffer | null | undefined): boolean {
-  if (!inventory) return false;
-  try {
-    const client = JSON.parse(inventory.toString())?.ownedClient;
-    return client?.directory === `${ownedClientPath}/` && client.upgrade === "preserve";
-  } catch { return false; } // Application snapshots can contain arbitrary ownership.json files.
+function markedBlock(bytes: Buffer) {
+  // Latin-1 keeps string offsets equal to byte offsets even outside valid UTF-8.
+  const text = bytes.toString("latin1");
+  const starts = [...text.matchAll(/^<!-- BEGIN:openlup-agent-rules -->\r?$/gmu)];
+  const ends = [...text.matchAll(/^<!-- END:openlup-agent-rules -->\r?$/gmu)];
+  if (starts.length !== 1 || ends.length !== 1 || starts[0]!.index >= ends[0]!.index) return;
+  const start = starts[0]!.index, end = ends[0]!.index + agentRulesEnd.length;
+  return { start, end, bytes: bytes.subarray(start, end) };
+}
+
+function agentRules(snapshot: AppVersionSnapshot): Buffer | undefined {
+  if (snapshot.regions === undefined) return;
+  const entries = Object.entries(snapshot.regions);
+  if (!entries.length) return;
+  const entry = entries[0]!;
+  if (entries.length !== 1 || entry[0] !== "AGENTS.md" || typeof entry[1] !== "string"
+    || Object.hasOwn(snapshot.files, entry[0])) throw new Error("Invalid application upgrade region");
+  const bytes = Buffer.from(entry[1], "utf8");
+  if (bytes.toString("utf8") !== entry[1] || !markedBlock(bytes)?.bytes.equals(bytes))
+    throw new Error("Invalid application upgrade region markers");
+  return bytes;
+}
+
+function ownership(inventory: string | Buffer | null | undefined) {
+  if (!inventory) return undefined;
+  try { return JSON.parse(inventory.toString()); }
+  catch { return undefined; } // Hosts may have an unrelated ownership.json.
+}
+
+function ownedPrefixes(inventory: ReturnType<typeof ownership>): string[] {
+  const prefixes = Array.isArray(inventory?.ownedPrefixes) ? inventory.ownedPrefixes.filter(
+    (path: unknown): path is string => typeof path === "string" && path.endsWith("/") && path.length > 1,
+  ) : [];
+  if (inventory?.ownedClient?.directory === `${ownedClientPath}/` && inventory.ownedClient.upgrade === "preserve")
+    prefixes.push(`${ownedClientPath}/`);
+  return prefixes;
+}
+
+function fileConflict(path: string, reason: string, code: string, cause: string, fix: string): AppUpgradeConflict {
+  return { path, reason, code, observed: `${path}: ${reason}`, cause, fix, recheck: "Rerun the upgrade plan." };
 }
 
 export class AppUpgradeConflictError extends Error {
@@ -80,7 +130,7 @@ export async function applyAppUpgrade(input: AppUpgradeInput): Promise<{ plan: A
       try {
         handle = await fs.open(temporary, "wx", mode);
         if (file.action === "replace") await handle.chmod(mode);
-        await handle.writeFile(target.get(file.path)!, "utf8");
+        await handle.writeFile(target.get(file.path)!);
         await handle.close();
         await fs.rename(temporary, destination);
       } finally {
@@ -96,10 +146,14 @@ export async function applyAppUpgrade(input: AppUpgradeInput): Promise<{ plan: A
 }
 
 async function inspectUpgrade(input: AppUpgradeInput): Promise<{
-  root: string; plan: AppUpgradePlan; target: Map<string, string>;
+  root: string; plan: AppUpgradePlan; target: Map<string, string | Buffer>;
 }> {
-  const before = snapshotFiles(input.from), target = snapshotFiles(input.to);
-  const paths = [...new Set([...before.keys(), ...target.keys()])].sort();
+  const before = snapshotFiles(input.from), after = snapshotFiles(input.to);
+  const target = new Map<string, string | Buffer>(after);
+  const oldRules = agentRules(input.from), newRules = agentRules(input.to);
+  if ((oldRules || newRules) && (before.has("AGENTS.md") || after.has("AGENTS.md")))
+    throw new Error("AGENTS.md cannot be both a managed file and a managed region");
+  const paths = [...new Set([...before.keys(), ...after.keys(), ...(newRules ? ["AGENTS.md"] : [])])].sort();
   const aliases = new Set<string>();
   for (const path of paths) {
     const alias = path.normalize("NFC").toLowerCase().toUpperCase();
@@ -133,24 +187,64 @@ async function inspectUpgrade(input: AppUpgradeInput): Promise<{
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) throw new Error("Application upgrade root must be an ordinary directory");
   const root = await fs.realpath(requestedRoot);
   if (input.root !== root) throw new Error("Application upgrade root must be an absolute canonical path");
-  const overlapsClient = paths.filter(path => {
-    const entry = path.toLowerCase();
-    return entry === ownedClientPath || entry.startsWith(`${ownedClientPath}/`) || ownedClientPath.startsWith(`${entry}/`);
-  });
-  if (overlapsClient.length && (declaresOwnedClient(before.get("ownership.json")) || declaresOwnedClient(target.get("ownership.json"))
-    || declaresOwnedClient(await readFile(root, "ownership.json")))) {
-    for (const path of overlapsClient) plan.conflicts.push({ path, reason: "managed path overlaps the store-owned client directory" });
-    return { root, plan, target };
-  }
+  const targetOwnership = ownership(after.get("ownership.json"));
+  const prefixes = [...new Set([
+    ...ownedPrefixes(ownership(before.get("ownership.json"))),
+    ...ownedPrefixes(targetOwnership),
+    ...ownedPrefixes(ownership(await readFile(root, "ownership.json"))),
+  ])].sort((a, b) => b.length - a.length);
   for (const path of paths) {
+    const entry = path.normalize("NFC").toLowerCase();
+    const prefix = prefixes.find(value => {
+      const owned = value.normalize("NFC").toLowerCase();
+      return `${entry}/`.startsWith(owned) || owned.startsWith(`${entry}/`);
+    });
+    if (prefix) plan.conflicts.push(fileConflict(path,
+      prefix === `${ownedClientPath}/` ? "managed path overlaps the store-owned client directory" : "managed path overlaps a store-owned directory",
+      "upgrade_owned_directory", `The snapshot claims a path reserved for the store under ${prefix}.`,
+      `Use a carrier that excludes managed entries overlapping ${prefix}; keep the store's changes there.`));
+  }
+  if (plan.conflicts.length && plan.conflicts.some(conflict => conflict.path)) return { root, plan, target };
+  const lineEndings: string[] = [];
+  const repair = input.restore;
+  const repairPath = repair && "path" in repair ? repair.path : undefined;
+  if (repairPath !== undefined && !paths.includes(repairPath)) throw new Error("Restore path is outside the upgrade plan");
+  for (const path of paths) {
+    if (repairPath !== undefined && path !== repairPath) continue;
     const observed = await readFile(root, path);
     if (typeof observed === "string") {
-      plan.conflicts.push({ path, reason: observed });
+      if (!repair || repairPath) plan.conflicts.push({ path, reason: observed });
+      continue;
+    }
+    if (path === "AGENTS.md" && newRules) {
+      const block = observed && markedBlock(observed);
+      const converted = block && oldRules && !oldRules.equals(block.bytes) && !newRules.equals(block.bytes)
+        && normalizedLines(oldRules).equals(normalizedLines(block.bytes));
+      if (!repair && converted) lineEndings.push(path);
+      else if (!repair || repairPath || converted)
+        planRegion(path, observed, oldRules, newRules, Boolean(repair), plan, target);
       continue;
     }
     const oldBytes = before.has(path) ? Buffer.from(before.get(path)!, "utf8") : null;
-    const newBytes = target.has(path) ? Buffer.from(target.get(path)!, "utf8") : null;
+    const newBytes = after.has(path) ? Buffer.from(after.get(path)!, "utf8") : null;
     const equal = (bytes: Buffer | null) => observed === null ? bytes === null : bytes !== null && observed.equals(bytes);
+    const converted = Boolean(oldBytes && observed && !equal(oldBytes) && !equal(newBytes)
+      && normalizedLines(observed).equals(normalizedLines(oldBytes)));
+    if (repair) {
+      if (!repairPath && !converted) continue;
+      if (!oldBytes && observed) plan.conflicts.push(fileConflict(path, "the predecessor has no file at this path",
+        "upgrade_managed_file_edited", "The target introduces this managed path.",
+        "Move the existing file into owned/ and leave the managed path absent."));
+      if (oldBytes && !equal(oldBytes)) {
+        target.set(path, oldBytes);
+        plan.files.push({ path, action: observed === null ? "create" : "replace" });
+      }
+      continue;
+    }
+    if (converted) {
+      lineEndings.push(path);
+      continue;
+    }
     let action: AppUpgradeAction;
     if (oldBytes !== null && newBytes !== null && oldBytes.equals(newBytes)) {
       // An upstream-unchanged file carries no write authority over local customization.
@@ -158,12 +252,48 @@ async function inspectUpgrade(input: AppUpgradeInput): Promise<{
     } else if (equal(newBytes)) action = "already-applied";
     else if (equal(oldBytes)) action = newBytes === null ? "remove" : oldBytes === null ? "create" : "replace";
     else {
-      plan.conflicts.push({ path, reason: "current bytes match neither predecessor nor candidate" });
+      const routes = targetOwnership?.managedEditRoutes?.[path];
+      const seam = Array.isArray(routes) && routes.every(route => typeof route === "string") ? routes.join(", ") : "owned/";
+      plan.conflicts.push(fileConflict(path, "current bytes match neither predecessor nor candidate",
+        "upgrade_managed_file_edited", "A changed managed file differs from both snapshots.",
+        oldBytes ? `Save the edit in ${seam} and restore the exact predecessor bytes.` : `Move the local file to ${seam} so the managed path is absent.`));
       continue;
     }
     plan.files.push({ path, action });
   }
+  if (lineEndings.length) plan.conflicts.push({
+    ...fileConflict(lineEndings[0]!, "line endings differ from the predecessor", "upgrade_line_endings",
+      "The listed managed files differ from predecessor bytes only in line endings.",
+      "Restore the predecessor line endings on the listed paths."), paths: lineEndings,
+  });
   return { root, plan, target };
+}
+
+function planRegion(
+  path: string, observed: Buffer | null, oldRules: Buffer | undefined, newRules: Buffer, restore: boolean,
+  plan: AppUpgradePlan, target: Map<string, string | Buffer>,
+) {
+  const block = observed && markedBlock(observed);
+  const desired = restore ? oldRules : newRules;
+  if (block && desired?.equals(block.bytes)) {
+    if (!restore) plan.files.push({ path, action: oldRules?.equals(newRules) ? "unchanged" : "already-applied" });
+    return;
+  }
+  if (observed && desired && block && (restore || oldRules?.equals(block.bytes))) {
+    target.set(path, Buffer.concat([observed.subarray(0, block.start), desired, observed.subarray(block.end)]));
+    plan.files.push({ path, action: "replace" });
+    return;
+  }
+  if (desired && restore && !observed?.includes(agentRulesStart) && !observed?.includes(agentRulesEnd)) {
+    const prefix = observed ?? Buffer.alloc(0);
+    const gap = prefix.length && prefix.at(-1) !== 10 ? "\n" : "";
+    target.set(path, Buffer.concat([prefix, Buffer.from(gap), desired, Buffer.from("\n")]));
+    plan.files.push({ path, action: observed ? "replace" : "create" });
+    return;
+  }
+  plan.conflicts.push(fileConflict(path, block ? "managed region differs from the predecessor" : "managed region is missing or malformed",
+    "upgrade_managed_region_edited", "The agent rules must match the predecessor's marked block.",
+    "Save custom rules outside the markers. Restore the exact predecessor block and keep one complete pair of markers."));
 }
 
 function snapshotFiles(snapshot: AppVersionSnapshot): Map<string, string> {

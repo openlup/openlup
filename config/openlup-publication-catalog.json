@@ -1622,6 +1622,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/.gitattributes",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/.gitignore",
       "class": "public-output"
     },
@@ -2486,6 +2490,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/starter-upgrade.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/acquisition-quote.test.ts",
       "class": "public-output"
     },
@@ -2711,6 +2719,10 @@
     },
     {
       "path": "examples/neutral-store/test/storefront-bindings.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/test/starter-upgrade.test.mjs",
       "class": "public-output"
     },
     {
@@ -14575,6 +14587,10 @@
     },
     {
       "path": "scripts/packages/set-release.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/starter-carrier-digests.mjs",
       "class": "public-output"
     },
     {

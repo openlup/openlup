@@ -119,6 +119,16 @@ describe("the tag and draft checks", () => {
     await expect(checkPackageDraft("77", input, undefined, routes({ [`${api}/releases/77`]: Response.json({ ...draft, assets: [{ name: "x" }] }) }), pause)).rejects.toThrow(/no asset/u);
   });
 
+  it("admits a Core draft carrying the exact starter snapshot digest", async () => {
+    const digest = `sha256:${"a".repeat(64)}`;
+    const asset = { name: "starter-snapshot.json", state: "uploaded", digest };
+    const check = (assets: object[]) => checkPackageDraft("77", input, undefined,
+      routes({ [`${api}/releases/77`]: Response.json({ ...draft, assets }) }), undefined, digest);
+    await expect(check([asset])).resolves.toBeUndefined();
+    await expect(check([])).rejects.toThrow(/exact starter snapshot asset/u);
+    await expect(check([{ ...asset, digest: `sha256:${"b".repeat(64)}` }])).rejects.toThrow(/exact starter snapshot asset/u);
+  });
+
   const published = { ...draft, draft: false, immutable: true, author: { id: RELEASE_APP.id, login: RELEASE_APP.login } };
   const githubRelease = (release: object, ref: object = {}, tag: object = {}) => routes({
     [`${api}/releases/tags/openlup-core-v0.11.0`]: Response.json(release),

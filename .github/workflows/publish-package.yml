@@ -296,6 +296,9 @@ jobs:
             gh api --method POST "repos/$GITHUB_REPOSITORY/releases" --input - --jq .id)"
           [[ "$draft_id" =~ ^[1-9][0-9]*$ ]]
           echo "RELEASE_ID=$draft_id" >> "$GITHUB_ENV"
+          if [[ "$PACKAGE" == core ]]; then
+            gh release upload "$tag" "$RELEASE_OUTPUT_DIR/starter-snapshot.json" --repo "$GITHUB_REPOSITORY"
+          fi
       - name: Refuse publication if the draft differs
         working-directory: target
         env:

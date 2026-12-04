@@ -1,0 +1,1 @@
+- Application file upgrade plans describe owned-directory, line-ending and managed-region conflicts with repair guidance, and storefront verdicts can carry an upgrade version pair.
