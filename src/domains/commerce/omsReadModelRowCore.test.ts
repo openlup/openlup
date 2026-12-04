@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildOmsOrderRowCore } from "./omsReadModelRowCore.js";
-import { deriveOmsOrderMoney } from "./omsReadModelPricing.js";
+import { deriveOmsOrderMoney } from "@openlup/platform/commerce";
 import { mapCustomer } from "./omsReadModelHelpers.js";
 import type {
   OmsAccountingInvoiceRow,

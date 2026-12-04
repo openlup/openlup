@@ -1,4 +1,5 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
+import { timingSafeEqualString } from "../_internal/timingSafeEqual.js";
 
 import {
   OFFER_POLICY_V1,
@@ -111,8 +112,7 @@ function sign(value: string, secret: string): string {
   return createHmac("sha256", secret).update(`${TOKEN_PREFIX}.${value}`).digest("base64url");
 }
 function safeEqual(left: string, right: string): boolean {
-  const a = Buffer.from(left); const b = Buffer.from(right);
-  return a.length === b.length && timingSafeEqual(a, b);
+  return timingSafeEqualString(left, right);
 }
 function assertSecret(secret: string): void {
   if (secret.trim().length < 32) throw new Error("pricing_policy_token_secret_too_short");

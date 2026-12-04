@@ -23,9 +23,11 @@ afterEach(() => {
 describe("admin fulfillment cancel route boundary", () => {
   it("uses the fulfillment gateway instead of direct service-role port construction", () => {
     const source = read("server/bff/admin/fulfillment/commerce-orders/cancel.ts");
+    const compose = read("server/bff/admin/fulfillment/commerce-orders/_compose.ts");
 
-    expect(source).toContain("createSupabaseAdminCommerceFulfillmentGateway");
+    expect(source).toContain("composeAdminCommerceFulfillmentRoute");
     expect(source).toContain("gateway.mutationPort");
+    expect(compose).toContain("createSupabaseAdminCommerceFulfillmentGateway");
     expect(source).not.toContain("createServiceRoleClient");
     expect(source).not.toContain("createSupabaseCommerceFulfillmentPort");
   });

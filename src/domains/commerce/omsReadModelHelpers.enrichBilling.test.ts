@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { enrichBillingWithInvoiceBuyer } from "./omsBillingInvoiceBuyer.js";
+import { enrichBillingWithInvoiceBuyer } from "@openlup/platform/commerce";
 
 const baseBilling = {
   id: "addr-1",

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { digestSubscriptionPricePolicy } from "../../../src/domains/pricing/subscriptionPricePolicy.js";
+import { digestSubscriptionPricePolicy } from "@openlup/platform/pricing";
 import { readSettlementProfile } from "../../../src/lib/currency/platformCurrency.js";
 
 import { listSubscriptionBandEntries } from "./adminPromotionSubscriptionBand.js";

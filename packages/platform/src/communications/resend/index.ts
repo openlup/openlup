@@ -1,4 +1,5 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
+import { timingSafeEqualString } from "../../_internal/timingSafeEqual.js";
 import { createGuardedEmailTransport, type EmailEgressPolicy, type EmailEgressContext } from "../emailEgress.js";
 import type { EmailMessage, EmailSendResult, EmailTransport } from "../emailTransport.js";
 import { processEmailObservation, type EmailObservationPort } from "../emailObservation.js";
@@ -503,7 +504,5 @@ function signingSecret(secret: string): Buffer | string | null {
 }
 
 function timingSafeStringEqual(left: string, right: string): boolean {
-  const leftBuffer = Buffer.from(left);
-  const rightBuffer = Buffer.from(right);
-  return leftBuffer.length === rightBuffer.length && timingSafeEqual(leftBuffer, rightBuffer);
+  return timingSafeEqualString(left, right);
 }

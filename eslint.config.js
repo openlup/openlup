@@ -286,13 +286,16 @@ function platformModuleBoundaries(module, depth, graph) {
   const nestedEntries = Object.keys(graph).filter((entry) => entry.startsWith(`${module}/`));
   const message = `packages/platform module "${module}" imports its own files and other modules only through their entry <module>/index.js: `
     + `${values.length > 0 ? values.join(", ") : "none"}${types.length > 0 ? `; types only from ${types.join(", ")}` : ""}.`;
+  const internalHelper = module === "storefront" || module === "storefront/testing"
+    ? ""
+    : "|_internal/[A-Za-z0-9_-]+\\.js";
   return {
     graph: { message, regexes: [
       ...nestedEntries.flatMap((target) => {
         const admitted = [...values, ...types].includes(target) ? "(?!index\\.js$)" : "";
         return [`${toOwn}${escapeRegex(target.slice(module.length + 1))}/${admitted}`, `${toSource}${escapeRegex(target)}/${admitted}`];
       }),
-      `${toSource}(?!${escapeRegex(module)}/|(?:${[...values, ...types].map(entry).join("|") || "(?!)"})$)`,
+      `${toSource}(?!${escapeRegex(module)}/|(?:${[...values, ...types].map(entry).join("|") || "(?!)"}${internalHelper})$)`,
       ...(nestedDepth > 0 && !values.includes(parent) ? [`${toParent}(?!(?:\\.\\./|${[...values, ...types].includes(parent) ? "index\\.js$" : "(?!)"}))`] : []),
       ...platformModuleEscapes(message).regexes,
     ] },
@@ -516,8 +519,22 @@ export default tseslint.config(
         }] : []),
       ];
     })),
-  ...workspacePackages.filter(({ name }) => name === "@openlup/platform").flatMap((pkg) =>
-    Object.keys(PLATFORM_MODULE_GRAPH).flatMap((module) => platformModuleRules(pkg, module))),
+  ...workspacePackages.filter(({ name }) => name === "@openlup/platform").flatMap((pkg) => [
+    ...Object.keys(PLATFORM_MODULE_GRAPH).flatMap((module) => platformModuleRules(pkg, module)),
+    {
+      files: sourceFiles(`${PLATFORM_SOURCE}/_internal/`),
+      ignores: testFiles(`${PLATFORM_SOURCE}/`),
+      rules: boundaryRules([
+        packageIsolation(pkg, 2),
+        packageExports,
+        platformModuleEscapes("packages/platform _internal helpers may import only sibling _internal files, node built-ins, or optional peer pg."),
+        {
+          message: "packages/platform _internal helpers must not import domain modules.",
+          regexes: ["^(?:\\./)?\\.\\./"],
+        },
+      ]),
+    },
+  ]),
   {
     files: sourceFiles(`${PLATFORM_SOURCE}/storefront/`),
     ignores: testFiles(`${PLATFORM_SOURCE}/`),

@@ -1,4 +1,5 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
+import { timingSafeEqualString } from "../_internal/timingSafeEqual.js";
 import type { HttpRequest } from "./types.js";
 
 /** Maximum body size accepted by readRawBody, in bytes. */
@@ -80,7 +81,5 @@ function hmac(value: string, secret: string): string {
  * length mismatch rather than returning false, and the length of a shared token is not the secret.
  */
 export function timingSafeStringEqual(left: string, right: string): boolean {
-  const leftBuffer = Buffer.from(left);
-  const rightBuffer = Buffer.from(right);
-  return leftBuffer.length === rightBuffer.length && timingSafeEqual(leftBuffer, rightBuffer);
+  return timingSafeEqualString(left, right);
 }

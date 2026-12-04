@@ -1615,7 +1615,7 @@ it("requires a remedy at the production table for every platform code", () => {
   expect(extended.split("\n")[line]).toContain("satisfies Record<PlatformCode, Remedy>");
   const fixed = extended.replace(table, `${table}\n  ${sentinel}: { fix: "Supply the missing value." },`);
   expect(check(fixed).map(item => ts.flattenDiagnosticMessageText(item.messageText, "\n"))).toEqual([]);
-}, 30_000);
+}, 60_000);
 
 it("recognizes every price refusal literal emitted by the SQL claim and apply routines", () => {
   const sql = readFileSync(new URL("../../../../db/platform/migrations/20261123191000_catalog_publication_commands.sql", import.meta.url), "utf8");

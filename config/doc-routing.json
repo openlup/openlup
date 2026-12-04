@@ -236,9 +236,11 @@
       "when": "Installed offline agent context lookup and its command launcher",
       "paths": [
         "packages/core/src/agent-context-cli.ts",
+        "packages/core/src/agent-context-cli/**",
         "packages/core/src/agent-context-mcp.ts",
         "packages/core/src/openlup-context.js",
-        "packages/core/src/upgrade-impact.ts"
+        "packages/core/src/upgrade-impact.ts",
+        "packages/core/src/upgrade-impact/**"
       ],
       "doc": "packages/core/README.md",
       "anchor": "#agent-context-lookup"
@@ -1117,6 +1119,16 @@
         "packages/platform/src/adapter-kit/**",
         "packages/platform/test/adapter-kit/**",
         "packages/platform/api/adapter-kit.api.md"
+      ],
+      "doc": "docs/platform/ARCHITECTURE_AND_EXTENSIONS.md",
+      "anchor": "#provider-recipe-contract"
+    },
+    {
+      "id": "platform-internal-helpers",
+      "when": "Package-private internal helpers shared across @openlup/platform server modules and conformance harnesses",
+      "paths": [
+        "packages/platform/src/_internal/**",
+        "packages/platform/test/_internal/**"
       ],
       "doc": "docs/platform/ARCHITECTURE_AND_EXTENSIONS.md",
       "anchor": "#provider-recipe-contract"

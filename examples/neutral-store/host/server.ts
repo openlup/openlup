@@ -2,10 +2,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { resolve, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertConfig, hostArgumentFlags, parseHostArguments, type StoreConfig } from '../shared/config.ts';
+import { assertConfig, fixtureRefusal, fixtureStartupError, hostArgumentFlags, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { hostPortFix, starterDiagnosticCode } from '../shared/refusals.ts';
 import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
-import { runtimeConnectionString, runtimeMounted } from './runtime-database.ts';
+import { runtimeConnectionString, runtimeMounted, runtimeTarget } from './runtime-database.ts';
 import { isOperation, operations } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
@@ -17,7 +17,9 @@ import type { createFixtureHost } from './fixture-mode.ts';
 
 const paymentElementPath = '/api/payment-element.js';
 const fixturePaymentElement = '/assets/fixture-payment-element.js';
-const fixturePaymentFile = fileURLToPath(new URL('../.context/fixture-browser/fixture-payment-element.js', import.meta.url));
+const fixturePaymentRoot = fileURLToPath(new URL('../.context/fixture-browser', import.meta.url));
+const fixturePaymentFile = resolve(fixturePaymentRoot, 'fixture-payment-element.js');
+const defaultStaticRoot = resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
 type ApplicationMode = { dataMode: 'preview' | 'database' }
   | { dataMode: 'fixture'; fixture: Awaited<ReturnType<typeof createFixtureHost>> };
 const fixtureBanner = '<aside class="demo-banner" data-openlup-fixture-banner role="status">Fixture preview. Orders and payments are simulated.</aside>';
@@ -33,9 +35,9 @@ try {
   process.stderr.write(`starter_port_invalid\nFix: ${hostPortFix}\n`);
   process.exit(1);
 }
-const staticRoot = options.staticRoot
-  ? await resolveStaticRoot(options.staticRoot)
-  : resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
+const staticRoot = options.staticRoot === undefined
+  ? await realpath(defaultStaticRoot).catch(() => defaultStaticRoot)
+  : await resolveStaticRoot(options.staticRoot);
 const config = selectConfiguration(options.configuration);
 assertConfig(config);
 const configuredPort = options.port;
@@ -53,36 +55,78 @@ const contentTypes: Record<string, string> = {
 const defaultCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const allowedCspSource = /^https:\/\/(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::([1-9]\d{0,4}))?$/;
 
-function hostOptionRefusal(code: string, observed: string, cause: string, fix: string,
-  recheck = 'Start the host again with the corrected arguments.'): Error {
+function hostOptionRefusal(code: string, observed: string, cause: string, fix: string, recheck: string): Error {
   return new Error(`${code}\nObserved: ${observed}\nCause: ${cause}\nFix: ${fix}\nRecheck: ${recheck}`);
 }
 
-async function resolveStaticRoot(directory: string): Promise<string> {
-  const root = resolve(directory);
-  const index = await stat(resolve(root, 'index.html')).catch(() => undefined);
-  if (!index?.isFile()) throw hostOptionRefusal('starter_static_root_invalid',
-    'The supplied static root has no index.html file.',
-    'The host needs a client entry page in the supplied directory.',
-    'Pass a built client directory with index.html to --static-root.');
-  return root;
+function withinStaticRoot(path: string, root: string): boolean {
+  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
 }
 
-async function readDatabaseUrl(path: string): Promise<string> {
-  const file = await realpath(path).catch(() => undefined);
-  const root = await realpath(staticRoot).catch(() => undefined);
-  if (root && file?.startsWith(root.endsWith(sep) ? root : root + sep))
-    throw hostOptionRefusal('starter_database_url_file_exposed',
-      'The database URL file is inside the static root.',
-      'Files in the static root can be served over HTTP.',
-      'Pass a private file outside the static root to --database-url-file.');
-  const info = file && await stat(file).catch(() => undefined);
-  const url = file && info && info.isFile() && (await readFile(file, 'utf8').catch(() => '')).trim();
-  if (!url) throw hostOptionRefusal('starter_database_url_file_unreadable',
-    'The database URL file is missing, unreadable or empty.',
-    'The host needs a connection string from the supplied file.',
-    'Pass a readable private file containing the runtime connection string to --database-url-file.');
+async function resolveStaticRoot(directory: string): Promise<string> {
+  const root = await realpath(directory).catch(() => undefined);
+  const index = root && await realpath(resolve(root, 'index.html')).catch(() => undefined);
+  if (root && index && withinStaticRoot(index, root) && (await stat(index).catch(() => undefined))?.isFile()) return root;
+  throw fixtureStartupError(fixtureRefusal('starter_static_root_invalid',
+    'The supplied static root has no index.html file within it.', 'The host needs a client entry page inside the build directory.',
+    'Pass a built client directory with index.html to --static-root.'));
+}
+
+async function readDatabaseUrl(file: string): Promise<string> {
+  const path = await realpath(file).catch(() => undefined);
+  if (withinStaticRoot(resolve(file), staticRoot) || (path && withinStaticRoot(path, staticRoot))) {
+    throw fixtureStartupError(fixtureRefusal('starter_database_url_file_exposed',
+      'The database URL file is inside the static root.', 'Files in the static root can be served over HTTP.',
+      'Pass a private file outside the static root to --database-url-file.'));
+  }
+  const info = path && await stat(path).catch(() => undefined);
+  const url = path && info && info.isFile() && (await readFile(path, 'utf8').catch(() => '')).trim();
+  if (!url) {
+    throw fixtureStartupError(fixtureRefusal('starter_database_url_file_unreadable',
+      'The database URL file is missing, unreadable or empty.', 'The host needs a connection string from the supplied file.',
+      'Pass a readable private file containing the runtime connection string to --database-url-file.'));
+  }
+  const parsed = URL.parse(url);
+  if (parsed?.protocol !== 'postgresql:' && parsed?.protocol !== 'postgres:') {
+    throw fixtureStartupError(fixtureRefusal('starter_runtime_connection_required',
+      'The database URL file does not contain a PostgreSQL URL.', 'The host needs a PostgreSQL runtime connection.',
+      'Correct the runtime connection string in the private file.'));
+  }
   return url;
+}
+
+async function assertPrivateHostFiles(files: readonly (string | undefined)[]): Promise<void> {
+  for (const file of files) {
+    if (file === undefined) continue;
+    const path = await realpath(file).catch(() => resolve(file));
+    if (withinStaticRoot(path, staticRoot) || withinStaticRoot(resolve(file), staticRoot)) {
+      throw fixtureStartupError(fixtureRefusal('starter_host_credential_file_exposed',
+        'A host credential file is inside the supplied static root.', 'Files in the static root can be served over HTTP.',
+        'Keep host credential files outside the directory passed to --static-root.'));
+    }
+  }
+}
+
+function addFixtureBanner(html: string): string | undefined {
+  // Match whole tags so comments and quoted attribute values cannot supply the body tag.
+  const tag = /[^<]+|<!--[\s\S]*?(?:-->|$)|<[!?][^>]*>|<(\/?[a-z][^\t\n\f\r /<>"']*)(?=[\t\n\f\r />])(?:[^"'<>]|"[^"]*"|'[^']*')*>/iuy;
+  let templateDepth = 0;
+  for (let match = tag.exec(html); match; match = tag.exec(html)) {
+    const name = match[1]?.toLowerCase();
+    if (name === 'template') templateDepth++;
+    if (name === '/template' && templateDepth > 0) templateDepth--;
+    if (name === 'body' && templateDepth === 0) {
+      const offset = tag.lastIndex;
+      return html.slice(0, offset) + fixtureBanner + html.slice(offset);
+    }
+    if (name === 'plaintext' || name === 'frameset') return;
+    if (name && /^(?:script|style|title|textarea|xmp|iframe|noembed|noframes|noscript)$/u.test(name)) {
+      const closingTag = new RegExp(`</${name}[\\t\\n\\f\\r ]*>`, 'giu');
+      closingTag.lastIndex = tag.lastIndex;
+      if (!closingTag.exec(html)) return;
+      tag.lastIndex = closingTag.lastIndex;
+    }
+  }
 }
 
 function validateCspSources(items: readonly string[] | undefined): string[] {
@@ -249,7 +293,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   try { path = decodeURIComponent(url.pathname); }
   catch { sendJson(response, 400, { ok: false, code: 'starter_path_invalid' }); return; }
   const candidate = resolve(staticRoot, `.${path}`);
-  if (!candidate.startsWith(staticRoot + sep) && candidate !== resolve(staticRoot)) {
+  if (!withinStaticRoot(candidate, staticRoot)) {
     sendJson(response, 403, { ok: false, code: 'starter_path_invalid' }); return;
   }
   const isFixtureAsset = candidate.toLowerCase() === resolve(staticRoot, `.${fixturePaymentElement}`).toLowerCase();
@@ -257,12 +301,20 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' });
     return;
   }
+  const assetRoot = isFixtureAsset ? fixturePaymentRoot : staticRoot;
   const staticTarget = extname(candidate) ? candidate : resolve(staticRoot, 'index.html');
   const target = isFixtureAsset ? fixturePaymentFile : staticTarget;
   try {
+    const asset = await realpath(target);
+    if (!withinStaticRoot(asset, assetRoot)) {
+      sendJson(response, 403, { ok: false, code: 'starter_path_invalid' }); return;
+    }
     const bytes = mode.dataMode === 'fixture' && extname(target) === '.html'
-      ? (await readFile(target, 'utf8')).replace(/<body>/iu, `<body>${fixtureBanner}`)
-      : await readFile(target);
+      ? addFixtureBanner(await readFile(asset, 'utf8'))
+      : await readFile(asset);
+    if (bytes === undefined) {
+      sendJson(response, 500, { ok: false, code: 'starter_fixture_banner_unplaceable' }); return;
+    }
     response.setHeader('Content-Type', contentTypes[extname(target)] ?? 'application/octet-stream');
     response.statusCode = 200;
     response.end(request.method === 'HEAD' ? undefined : bytes);
@@ -299,12 +351,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       { ...(frameAncestor ? { frameAncestor } : {}), separateOriginCookies: origins.length > 1 }) };
   } else {
     const publicationPasswordFile = options.cataloguePublicationPasswordFile;
+    if (options.staticRoot !== undefined) {
+      await assertPrivateHostFiles([options.quoteAcceptanceKeyFile, publicationPasswordFile, runtimeMounted() ? runtimeTarget : undefined]);
+    }
     const publicationPassword = publicationPasswordFile
       ? (await readFile(publicationPasswordFile, 'utf8').catch(() => { throw new Error('starter_catalogue_publication_password_missing'); })).trim()
       : undefined;
-    const connectionString = options.databaseUrlFile
-      ? await readDatabaseUrl(options.databaseUrlFile)
-      : runtimeConnectionString(options.databaseUrl);
+    const connectionString = options.databaseUrlFile === undefined
+      ? runtimeConnectionString(options.databaseUrl) : await readDatabaseUrl(options.databaseUrlFile);
     if (connectionString) bindings = await (await import('./native-composition.ts')).composeNativeBindings(connectionString, originPolicy, config,
       options.quoteAcceptanceKeyFile ? await readQuoteAcceptanceKeyring(options.quoteAcceptanceKeyFile) : undefined, publicationPassword, { readinessJobs: true });
     mode = { dataMode: connectionString ? 'database' : 'preview' };
@@ -312,6 +366,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const server = createApplication(bindings, undefined, undefined, mode);
   server.requestTimeout = 25000;
   server.headersTimeout = 10000;
+  // Report a listen failure such as EADDRINUSE explicitly; without a handler this host could exit 0 silently.
+  server.once('error', error => {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(1);
+  });
   server.listen(configuredPort, host, () => {
     const addresses = options.publicOrigins ? origins.map(origin => origin.origin).join(', ') : `http://127.0.0.1:${configuredPort}`;
     process.stdout.write(`${mode.dataMode === 'fixture' ? 'Fixture preview' : 'Neutral store local candidate'}: ${addresses}\n`);

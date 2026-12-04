@@ -190,6 +190,7 @@ export interface AdminMagicLinkHandlerOptions extends IdentityResponseOptions {
     redirectOrigins?: readonly string[];
     resolveOrigin?: (req: HttpRequest) => string | null;
     callbackPath: string;
+    missingConfigDetails?: Record<string, unknown>;
 }
 export declare function createAdminMagicLinkHandler(options: AdminMagicLinkHandlerOptions): (req: HttpRequest, res: HttpResponse) => Promise<void>;
 ```

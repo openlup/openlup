@@ -91,4 +91,80 @@ describe("vercel blob storage", () => {
     const blob = createVercelBlobStorage({ sdk: vercelBlob, env: {}, token: TOKEN });
     expect(await blob.exists("objects/missing.png")).toBe(false);
   });
+
+  it("rejects unsafe blob keys across upload, exists, delete, and urlFor while allowing nested keys", async () => {
+    const blob = createVercelBlobStorage({ sdk: vercelBlob, env: {}, token: TOKEN });
+    const invalidKeys = [
+      "",
+      "/leading/slash.pdf",
+      "trailing/slash/",
+      ".",
+      "..",
+      "../secret",
+      "a/../b",
+      "a/./b",
+      "a//b",
+      "a\\b",
+      "orders/label.pdf?download=1",
+      "orders/label.pdf#frag",
+      "orders/\u0000label.pdf",
+      "orders/\nlabel.pdf",
+      "orders/\u007flabel.pdf",
+    ];
+
+    for (const badKey of invalidKeys) {
+      expect(() => blob.urlFor(badKey)).toThrow("blob_key_invalid");
+      await expect(blob.upload(badKey, Buffer.from("x"))).rejects.toThrow("blob_key_invalid");
+      await expect(blob.exists(badKey)).rejects.toThrow("blob_key_invalid");
+      await expect(blob.delete(badKey)).rejects.toThrow("blob_key_invalid");
+    }
+    expect(putSpy).not.toHaveBeenCalled();
+    expect(headSpy).not.toHaveBeenCalled();
+    expect(delSpy).not.toHaveBeenCalled();
+
+    const nestedKey = "orders/2026/label-1.pdf";
+    await blob.upload(nestedKey, Buffer.from("%PDF"), { contentType: "application/pdf" });
+    expect(await blob.exists(nestedKey)).toBe(true);
+    await blob.delete(nestedKey);
+    expect(await blob.exists(nestedKey)).toBe(false);
+  });
+
+  it("rejects foreign origins and unsafe paths when deleting by URL while allowing configured store URLs", async () => {
+    const blob = createVercelBlobStorage({ sdk: vercelBlob, env: {}, token: TOKEN });
+    const nestedKey = "orders/2026/label-1.pdf";
+    const validUrl = blob.urlFor(nestedKey);
+
+    for (const badUrl of [
+      "https://evil.example/orders/2026/label-1.pdf",
+      "https://otherstore.public.blob.vercel-storage.com/orders/2026/label-1.pdf",
+      "http://store123.public.blob.vercel-storage.com/orders/2026/label-1.pdf",
+      "https://store123.public.blob.vercel-storage.com/a/../b",
+      "https://store123.public.blob.vercel-storage.com/orders/label.pdf?x=1",
+      "https://store123.public.blob.vercel-storage.com/orders/label.pdf#frag",
+    ]) {
+      await expect(blob.delete(badUrl)).rejects.toThrow(/blob_(url|key)_/);
+    }
+    expect(delSpy).not.toHaveBeenCalled();
+
+    await blob.upload(nestedKey, Buffer.from("%PDF"));
+    await blob.delete(validUrl);
+    expect(delSpy).toHaveBeenCalledExactlyOnceWith(validUrl);
+    expect(await blob.exists(nestedKey)).toBe(false);
+  });
+
+  it("rejects non-default ports and spoofed suffixes in token-less URL delete fallback", async () => {
+    const tokenlessBlob = createVercelBlobStorage({ sdk: vercelBlob, env: {} });
+    for (const badUrl of [
+      "https://store123.public.blob.vercel-storage.com:8443/orders/2026/label-1.pdf",
+      "https://evil.public.blob.vercel-storage.com.attacker.example/orders/2026/label-1.pdf",
+      "http://store123.public.blob.vercel-storage.com/orders/2026/label-1.pdf",
+    ]) {
+      await expect(tokenlessBlob.delete(badUrl)).rejects.toThrow(/blob_url_/);
+    }
+    expect(delSpy).not.toHaveBeenCalled();
+
+    const okUrl = "https://store123.public.blob.vercel-storage.com/orders/2026/label-1.pdf";
+    await tokenlessBlob.delete(okUrl);
+    expect(delSpy).toHaveBeenCalledExactlyOnceWith(okUrl);
+  });
 });

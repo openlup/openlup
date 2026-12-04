@@ -63,4 +63,47 @@ describe("filesystem blob storage", () => {
     expect(await blob.exists("objects/keep.png")).toBe(false);
     await expect(blob.delete("objects/already-gone.png")).resolves.toBeUndefined();
   });
+
+  it("rejects unsafe blob keys across upload, exists, read, and delete while allowing nested keys", async () => {
+    const blob = createFilesystemBlobStorage({ root, baseUrl: "https://files.example.com" });
+    const invalidKeys = [
+      "",
+      "/leading/slash.pdf",
+      "trailing/slash/",
+      ".",
+      "..",
+      "../secret",
+      "a/../b",
+      "a/./b",
+      "a//b",
+      "a\\b",
+      "orders/label.pdf?download=1",
+      "orders/label.pdf#frag",
+      "orders/\u0000label.pdf",
+      "orders/\nlabel.pdf",
+      "orders/\u007flabel.pdf",
+    ];
+
+    for (const badKey of invalidKeys) {
+      await expect(blob.upload(badKey, Buffer.from("x"))).rejects.toThrow(
+        /blob_key_invalid|filesystem_blob_key_escapes_root/,
+      );
+      await expect(blob.exists(badKey)).rejects.toThrow(
+        /blob_key_invalid|filesystem_blob_key_escapes_root/,
+      );
+      await expect(blob.read!(badKey)).rejects.toThrow(
+        /blob_key_invalid|filesystem_blob_key_escapes_root/,
+      );
+      await expect(blob.delete(badKey)).rejects.toThrow(
+        /blob_key_invalid|filesystem_blob_key_escapes_root/,
+      );
+    }
+
+    const nestedKey = "orders/2026/label-1.pdf";
+    await blob.upload(nestedKey, Buffer.from("%PDF"));
+    expect(await blob.exists(nestedKey)).toBe(true);
+    expect(Buffer.from((await blob.read!(nestedKey)) ?? []).toString("utf8")).toBe("%PDF");
+    await blob.delete(nestedKey);
+    expect(await blob.exists(nestedKey)).toBe(false);
+  });
 });

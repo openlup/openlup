@@ -9,6 +9,7 @@
 
 import type { BlobStoragePort } from "@openlup/core/platform-runtime";
 
+import { assertSafeBlobKey } from "./assertSafeBlobKey.js";
 import { assertSignedUrlExpiry } from "./expiry.js";
 
 export interface S3ObjectClient {
@@ -54,11 +55,11 @@ export function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptio
 
   const port: BlobStoragePort = {
     urlFor(key: string): string {
-      return `${baseUrl}/${normalizeKey(key)}`;
+      return `${baseUrl}/${assertSafeBlobKey(key)}`;
     },
 
     async upload(key, data, opts) {
-      const objectKey = normalizeKey(key);
+      const objectKey = assertSafeBlobKey(key);
       await client.putObject({
         Bucket: bucket,
         Key: objectKey,
@@ -69,8 +70,9 @@ export function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptio
     },
 
     async exists(key) {
+      const objectKey = assertSafeBlobKey(key);
       try {
-        await client.headObject({ Bucket: bucket, Key: normalizeKey(key) });
+        await client.headObject({ Bucket: bucket, Key: objectKey });
         return true;
       } catch {
         return false;
@@ -78,13 +80,14 @@ export function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptio
     },
 
     async delete(keyOrUrl) {
-      await client.deleteObject({ Bucket: bucket, Key: stripBaseUrl(keyOrUrl, baseUrl) });
+      const objectKey = assertSafeBlobKey(stripBaseUrl(keyOrUrl, baseUrl));
+      await client.deleteObject({ Bucket: bucket, Key: objectKey });
     },
 
     async list(prefix) {
       const result = await client.listObjectsV2({
         Bucket: bucket,
-        Prefix: prefix ? normalizeKey(prefix) : undefined,
+        Prefix: prefix ? normalizePrefix(prefix) : undefined,
       });
       const keys = (result.Contents ?? [])
         .map((entry) => entry.Key)
@@ -97,8 +100,9 @@ export function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptio
   if (client.getObject) {
     const getObject = client.getObject.bind(client);
     port.read = async (key) => {
+      const objectKey = assertSafeBlobKey(key);
       try {
-        const result = await getObject({ Bucket: bucket, Key: normalizeKey(key) });
+        const result = await getObject({ Bucket: bucket, Key: objectKey });
         return await bodyToBytes(result.Body);
       } catch (error) {
         if (isS3NotFoundError(error)) return null;
@@ -110,9 +114,10 @@ export function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptio
   if (client.presignGetObject) {
     const presignGetObject = client.presignGetObject.bind(client);
     port.signedReadUrl = async (key, opts) => {
+      const objectKey = assertSafeBlobKey(key);
       const expiresInSeconds = assertSignedUrlExpiry(opts.expiresInSeconds);
       return presignGetObject(
-        { Bucket: bucket, Key: normalizeKey(key) },
+        { Bucket: bucket, Key: objectKey },
         { expiresInSeconds },
       );
     };
@@ -121,9 +126,10 @@ export function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptio
   if (client.presignPutObject) {
     const presignPutObject = client.presignPutObject.bind(client);
     port.signedUploadUrl = async (key, opts) => {
+      const objectKey = assertSafeBlobKey(key);
       const expiresInSeconds = assertSignedUrlExpiry(opts.expiresInSeconds);
       const url = await presignPutObject(
-        { Bucket: bucket, Key: normalizeKey(key), ContentType: opts.contentType },
+        { Bucket: bucket, Key: objectKey, ContentType: opts.contentType },
         { expiresInSeconds },
       );
       return {
@@ -137,12 +143,12 @@ export function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptio
   return port;
 }
 
-function normalizeKey(key: string): string {
-  return key.replace(/^\/+/, "");
+function normalizePrefix(prefix: string): string {
+  return prefix.replace(/^\/+/, "");
 }
 
 function stripBaseUrl(keyOrUrl: string, baseUrl: string): string {
-  return keyOrUrl.startsWith(`${baseUrl}/`) ? normalizeKey(keyOrUrl.slice(baseUrl.length + 1)) : normalizeKey(keyOrUrl);
+  return keyOrUrl.startsWith(`${baseUrl}/`) ? keyOrUrl.slice(baseUrl.length + 1) : keyOrUrl;
 }
 
 function isS3NotFoundError(error: unknown): boolean {

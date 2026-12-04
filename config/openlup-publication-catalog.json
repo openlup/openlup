@@ -1578,6 +1578,14 @@
       "class": "public-output"
     },
     {
+      "path": "docs/platform/plans/supabase-neutralization-intent.md",
+      "class": "platform-documentation"
+    },
+    {
+      "path": "docs/platform/plans/supabase-neutralization.md",
+      "class": "platform-documentation"
+    },
+    {
       "path": "eslint.config.js",
       "class": "public-output"
     },
@@ -3126,6 +3134,26 @@
       "class": "public-output"
     },
     {
+      "path": "packages/core/src/agent-context-cli/args.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/agent-context-cli/declarations.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/agent-context-cli/help.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/agent-context-cli/packages.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/agent-context-cli/search.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/core/src/agent-context-mcp.ts",
       "class": "public-output"
     },
@@ -3447,6 +3475,42 @@
     },
     {
       "path": "packages/core/src/upgrade-impact.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/upgrade-impact/agentsSync.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/upgrade-impact/doctor.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/upgrade-impact/formatter.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/upgrade-impact/impactAnalyzer.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/upgrade-impact/importLexer.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/upgrade-impact/importScanner.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/upgrade-impact/releaseIndex.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/upgrade-impact/semver.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/src/upgrade-impact/types.ts",
       "class": "public-output"
     },
     {
@@ -4170,6 +4234,18 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/_internal/conformanceGuards.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/_internal/pgLoader.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/_internal/timingSafeEqual.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/account-support/accountReadFacade.ts",
       "class": "public-output"
     },
@@ -4399,6 +4475,10 @@
     },
     {
       "path": "packages/platform/src/bff/routerRewrite.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/blob/assertSafeBlobKey.ts",
       "class": "public-output"
     },
     {
@@ -6146,7 +6226,15 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/communications/klaviyo/circuitState.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/communications/klaviyo/consentPush.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/communications/klaviyo/eventExport.ts",
       "class": "public-output"
     },
     {
@@ -6154,7 +6242,27 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/communications/klaviyo/httpTransport.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/communications/klaviyo/index.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/communications/klaviyo/operations.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/communications/klaviyo/primitives.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/communications/klaviyo/profiles.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/communications/klaviyo/types.ts",
       "class": "public-output"
     },
     {
@@ -7490,6 +7598,58 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/lifecycle/recipe-cli/cmdAdd.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/recipe-cli/cmdListShow.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/recipe-cli/cmdScaffoldVerify.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/recipe-cli/constants.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/recipe-cli/fsUtils.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/recipe-cli/manifest.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/recipe-cli/render.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/recipe-cli/scaffoldTemplates.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/recipe-cli/semverCompat.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/recipe-cli/sourceLexer.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/recipe-cli/staticIsolation.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/recipe-cli/verify.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/lifecycle/recipe-cli/vitestRunner.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/lifecycle/recipeCli.mjs",
       "class": "public-output"
     },
@@ -7743,6 +7903,22 @@
     },
     {
       "path": "packages/platform/src/migrations/postgresRunner.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/migrations/qualified-install/adminProfile.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/migrations/qualified-install/checkoutOwner.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/migrations/qualified-install/shared.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/migrations/qualified-install/v2Profile.ts",
       "class": "public-output"
     },
     {
@@ -8986,6 +9162,22 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/storefront/purchase-continuation/controller.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/purchase-continuation/state.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/purchase-continuation/transitions.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/purchase-continuation/types.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/storefront/purchaseContinuation.ts",
       "class": "public-output"
     },
@@ -9039,6 +9231,34 @@
     },
     {
       "path": "packages/platform/src/storefront/testing/runner.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/runnerExecute.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/runnerInteraction.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/runnerInterceptor.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/runnerJudgement.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/runnerPass.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/runnerTypes.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/src/storefront/testing/runnerValidation.ts",
       "class": "public-output"
     },
     {
@@ -9415,6 +9635,18 @@
     },
     {
       "path": "packages/platform/src/tax/taxCalculationStore.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/_internal/conformanceGuards.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/_internal/pgLoader.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/_internal/timingSafeEqual.test.ts",
       "class": "public-output"
     },
     {
@@ -12870,6 +13102,26 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/affected-tests/graph.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/affected-tests/matcher.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/affected-tests/resolver.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/affected-tests/runner.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/affected-tests/shared.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/agent-ci-queued-diagnose.ts",
       "class": "public-output"
     },
@@ -12959,6 +13211,30 @@
     },
     {
       "path": "scripts/agent-review-session.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-review/coverage.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-review/git-candidate.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-review/integration.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-review/sql-objects.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-review/sql-tokenize.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/agent-review/state.mjs",
       "class": "public-output"
     },
     {
@@ -13858,6 +14134,54 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/packages/cold-consumer/account-support.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/adapters-postgres.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/catalog.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/commerce.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/communications.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/compiler.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/fulfillment.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/harness.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/heavy-managed.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/marketing-bindings.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/operations-lifecycle.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/cold-consumer/payments-subscriptions.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/packages/consumer-evidence.mjs",
       "class": "public-output"
     },
@@ -14170,11 +14494,39 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/preflight-inventory-anchor.test.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/preflight.test.ts",
       "class": "public-output"
     },
     {
       "path": "scripts/preflight.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/preflight/checks.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/preflight/diff-checks.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/preflight/exec.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/preflight/inventory.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/preflight/modes.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/preflight/types.ts",
       "class": "public-output"
     },
     {
@@ -18042,6 +18394,10 @@
       "class": "public-output"
     },
     {
+      "path": "server/bff/admin/fulfillment/commerce-orders/_compose.ts",
+      "class": "public-output"
+    },
+    {
       "path": "server/bff/admin/fulfillment/commerce-orders/cancel.test.ts",
       "class": "public-output"
     },
@@ -19323,14 +19679,6 @@
     },
     {
       "path": "server/domains/commerce/adminCatalogReadHandler.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/commerce/adminCheckoutPaymentLinkHandler.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/commerce/adminCheckoutPaymentLinkHandler.ts",
       "class": "public-output"
     },
     {
@@ -24702,10 +25050,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/catalog/catalogProductTypeContracts.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/catalog/contentModel.ts",
       "class": "public-output"
     },
@@ -25310,10 +25654,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/commerce/omsBillingInvoiceBuyer.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/commerce/omsClient.fixtures.ts",
       "class": "public-output"
     },
@@ -25350,14 +25690,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/commerce/omsControlPlane.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/commerce/omsControlPlane.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/commerce/omsFirstSubscriptionPricePresentation.ts",
       "class": "public-output"
     },
@@ -25382,10 +25714,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/commerce/omsFulfillmentHealthSchemas.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/commerce/omsFulfillmentSummary.test.ts",
       "class": "public-output"
     },
@@ -25403,10 +25731,6 @@
     },
     {
       "path": "src/domains/commerce/omsOperationalLadder.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/commerce/omsOperationalLadder.ts",
       "class": "public-output"
     },
     {
@@ -25439,10 +25763,6 @@
     },
     {
       "path": "src/domains/commerce/omsReadModelListSummary.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/commerce/omsReadModelPricing.ts",
       "class": "public-output"
     },
     {
@@ -25598,14 +25918,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/commerce/pricingBreakdown.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/commerce/pricingBreakdown.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/commerce/productCompatibility.test.ts",
       "class": "public-output"
     },
@@ -25663,10 +25975,6 @@
     },
     {
       "path": "src/domains/commerce/recoveryDestinationPolicy.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/commerce/recoveryDestinationPolicy.ts",
       "class": "public-output"
     },
     {
@@ -26270,10 +26578,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/fulfillment/normalizedFulfillmentFacts.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/fulfillment/omnipackOperationalProofContracts.ts",
       "class": "public-output"
     },
@@ -26538,14 +26842,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/payment/paymentStateMachine.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/payment/paymentStateMachine.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/payment/ports.ts",
       "class": "public-output"
     },
@@ -26679,14 +26975,6 @@
     },
     {
       "path": "src/domains/platform/alertPagingPolicy.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/platform/alertThrottlePolicy.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/platform/alertThrottlePolicy.ts",
       "class": "public-output"
     },
     {
@@ -26846,15 +27134,7 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/pricing/subscriptionPricePolicy.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/pricing/targetPriceAllocation.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/pricing/targetPriceAllocation.ts",
       "class": "public-output"
     },
     {
@@ -26874,10 +27154,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/promo/promoEvaluator.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/promo/types.ts",
       "class": "public-output"
     },
@@ -26891,14 +27167,6 @@
     },
     {
       "path": "src/domains/risk/core/evaluator.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/risk/core/evaluator.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/risk/core/types.ts",
       "class": "public-output"
     },
     {
@@ -26998,14 +27266,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/shipping/shippingResolver.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/shipping/types.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/shipping/useDeliverySelection.ts",
       "class": "public-output"
     },
@@ -27047,14 +27307,6 @@
     },
     {
       "path": "src/domains/subscription/contracts.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/subscription/cycleHardening.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/subscription/cycleHardening.ts",
       "class": "public-output"
     },
     {
@@ -32849,7 +33101,7 @@
     },
     {
       "path": "packages/platform/package.json",
-      "digest": "sha256-782411925db131f063378b285055974b019b58f518c7ca9602346012a00a17d4"
+      "digest": "sha256-6a6ff81a01bb738ac9ac93c293ec991ea51349afa56608a2bef5ac89af9e6f35"
     },
     {
       "path": "packages/ui/package.json",

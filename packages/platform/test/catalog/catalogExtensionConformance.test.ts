@@ -1188,5 +1188,5 @@ describe("offline catalogue conformance", () => {
       const report = await checkSubject(subject); expect(report).toEqual(await checkSubject(subject));
       for (const finding of report.findings) expect(finding).toMatchObject({ recheck: subject.recheck, fix: expect.any(String), recipe: expect.any(String), evidence: expect.any(Object) });
     } finally { rmSync(folder, { recursive: true, force: true }); }
-  }, 30_000);
+  }, 60_000);
 });

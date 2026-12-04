@@ -15,7 +15,9 @@ const ENVIRONMENT_READ = new RegExp(["process", "env"].join("\\s*\\.\\s*"));
 const CONTRACTS_LOADER_IDENTIFIERS = new Set([
   "require", "module", "exports", "process", "globalThis", "global", "__dirname", "__filename", "Buffer",
 ]);
+const INTERNAL_HELPER_DIR = "_internal";
 const PG_ADAPTERS = new Set([
+  "_internal/pgLoader.ts",
   "data/postgresGateway.ts",
   "marketing/server/postgres/acquisitionCaseRoutines.ts",
   "marketing/server/postgres/acquisitionEvidenceRoutines.ts",
@@ -24,6 +26,9 @@ const PG_ADAPTERS = new Set([
   "migrations/postgresRunner.ts",
   "migrations/platformRunner.ts",
   "migrations/qualifiedInstall.ts",
+  "migrations/qualified-install/adminProfile.ts",
+  "migrations/qualified-install/checkoutOwner.ts",
+  "migrations/qualified-install/v2Profile.ts",
   "migrations/selectedCatalogProjection.ts",
   "scheduler/advisoryLock.ts",
 ]);
@@ -150,12 +155,17 @@ function assertModuleExports(modules: string[], graph: ModuleGraph, manifestExpo
 }
 
 const platformExports = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8")).exports as Record<string, unknown>;
-const moduleDirectories = readdirSync(SOURCE_ROOT, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+const moduleDirectories = readdirSync(SOURCE_ROOT, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory() && entry.name !== INTERNAL_HELPER_DIR)
+  .map((entry) => entry.name);
 
 function relativeImportAllowed(path: string, specifier: string): boolean {
   // Exact browser re-export of the pure validator owner, with no shipping handlers.
   if (path === "pricing/browser/index.ts" && specifier === "../../shipping/thresholdPolicy.js") return true;
   const ownModule = path.split("/")[0]!;
+  if (ownModule === INTERNAL_HELPER_DIR) {
+    return /^\.\/[A-Za-z0-9_-]+\.js$/.test(specifier);
+  }
   if (path.split("/")[1] === "contracts") return contractsImportAllowed(path, specifier, graph);
   const sameModule = /^\.\/[^/]+$/.test(specifier);
   const ownContracts = graph[ownModule]!.contracts === true && contractsImportAllowed(path, specifier, graph);
@@ -164,6 +174,9 @@ function relativeImportAllowed(path: string, specifier: string): boolean {
   if (!/^(?:\.\/)?(?:\.\.\/)*(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.js$/.test(specifier) || !specifier.startsWith(".")) return false;
   const target = posix.normalize(posix.join(posix.dirname(path), specifier));
   const targetModule = target.split("/")[0]!;
+  if (targetModule === INTERNAL_HELPER_DIR && ownModule !== "storefront" && path !== "pricing/browser/index.ts") {
+    return /^_internal\/[A-Za-z0-9_-]+\.js$/.test(target);
+  }
   if (!moduleDirectories.includes(targetModule)) return false;
   const declared = (entry: string) => Object.hasOwn(platformExports, `./${entry}`) && moduleDirectories.includes(entry.split("/")[0]!);
   // Nested callers may use their own module's implementation, while imports
@@ -288,7 +301,10 @@ describe("package source boundary", () => {
   });
 
   it("gives every module its public entry and exactly its declared contracts sub-entry", () => {
-    const modules = readdirSync(SOURCE_ROOT, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+    const modules = readdirSync(SOURCE_ROOT, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name !== INTERNAL_HELPER_DIR)
+      .map((entry) => entry.name)
+      .sort();
     const manifest = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8")) as {
       exports: Record<string, unknown>;
     };
@@ -352,6 +368,51 @@ describe("package source boundary", () => {
     expect(inputs.some(path => path.endsWith("commerce/paymentContinuation.ts"))).toBe(true);
     expect(inputs.filter(path => path.includes("commerce/server/") || path.startsWith("node:"))).toEqual([]);
     expect(result.outputFiles[0]!.text).toContain("offerAvailabilityRequestItems");
+  });
+
+  it("bundles accounting and accounting/contracts for a browser without Node built-ins, pg or testing harnesses", async () => {
+    for (const entry of ["accounting/index.ts", "accounting/contracts/index.ts"] as const) {
+      const result = await build({
+        entryPoints: [join(SOURCE_ROOT, entry)],
+        bundle: true, platform: "browser", format: "esm", write: false,
+        treeShaking: false, metafile: true, logLevel: "silent",
+      });
+      const inputs = Object.keys(result.metafile!.inputs).map(path => path.replaceAll("\\", "/"));
+      const imports = Object.values(result.metafile!.outputs).flatMap(output => output.imports.map(imp => imp.path));
+      expect(inputs.some(path => path.endsWith(entry))).toBe(true);
+      expect(inputs.filter(path => path.includes("accounting/testing/") || path.startsWith("node:") || /(?:^|\/)pg(?:\/|$)/.test(path))).toEqual([]);
+      expect(imports.filter(path => path.startsWith("node:") || /^(?:pg|pg-pool|pg-protocol)(?:\/|$)/.test(path))).toEqual([]);
+      if (entry === "accounting/index.ts") {
+        expect(result.outputFiles[0]!.text).toContain("validateAccountingExportRecord");
+      }
+    }
+  });
+
+  it("bundles observability and observability/contracts for a browser without Node built-ins, pg or testing harnesses", async () => {
+    for (const entry of ["observability/index.ts", "observability/contracts/index.ts"] as const) {
+      const result = await build({
+        entryPoints: [join(SOURCE_ROOT, entry)],
+        bundle: true, platform: "browser", format: "esm", write: false,
+        treeShaking: false, metafile: true, logLevel: "silent",
+      });
+      const inputs = Object.keys(result.metafile!.inputs).map(path => path.replaceAll("\\", "/"));
+      const imports = Object.values(result.metafile!.outputs).flatMap(output => output.imports.map(imp => imp.path));
+      expect(inputs.some(path => path.endsWith(entry))).toBe(true);
+      expect(inputs.filter(path => path.includes("observability/testing/") || path.startsWith("node:") || /(?:^|\/)pg(?:\/|$)/.test(path))).toEqual([]);
+      expect(imports.filter(path => path.startsWith("node:") || /^(?:pg|pg-pool|pg-protocol)(?:\/|$)/.test(path))).toEqual([]);
+      if (entry === "observability/index.ts") {
+        expect(result.outputFiles[0]!.text).toContain("createSafeTelemetryPort");
+        expect(result.outputFiles[0]!.text).toContain("emitDeprecationNoticeOnce");
+      }
+    }
+  });
+
+  it.each(["accounting/testing/index.ts", "observability/testing/index.ts"])("refuses to bundle %s test support for a browser", async (entry) => {
+    await expect(build({
+      entryPoints: [join(SOURCE_ROOT, entry)],
+      bundle: true, platform: "browser", format: "esm", write: false,
+      treeShaking: false, logLevel: "silent",
+    })).rejects.toThrow(/node:crypto|node:util/);
   });
 
   it("loads the destination port without commerce, payment or subscription entry graphs", async () => {

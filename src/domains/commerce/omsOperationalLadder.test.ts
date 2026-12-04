@@ -1,28 +1,13 @@
 import { effectiveFunctionBody } from "../../test/effectiveMigration";
 import { describe, expect, it } from "vitest";
-import * as commerce from "@openlup/platform/commerce";
 
 import type { AdminCommerceOrdersListResponse } from "./omsContracts.js";
 import { summarizeOmsListTotals } from "./omsListTotals.js";
-import * as facade from "./omsOperationalLadder.js";
 import { summarizeOmsListOrders } from "./omsReadModelListSummary.js";
 
 const migration = effectiveFunctionBody("commerce_oms_admin_list_queue");
 
 type ListOrder = AdminCommerceOrdersListResponse["orders"][number];
-
-it("preserves package export identity", () => {
-  expect(Object.keys(facade).sort()).toEqual([
-    "OMS_ATTENTION_PRIORITY_FALLBACK_RANK",
-    "OMS_ATTENTION_PRIORITY_LADDER",
-    "OMS_OPERATIONAL_LADDER",
-    "OMS_OPERATIONAL_LADDER_FALLBACK",
-    "resolveOmsOperationalState",
-  ]);
-  for (const [name, value] of Object.entries(facade)) {
-    expect(value).toBe(commerce[name as keyof typeof commerce]);
-  }
-});
 
 describe("fixture-path summarizers versus the SQL counters", () => {
   // summarizeOmsListOrders never executes on the SQL-backed path - the query

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluatePromos, promoEligibilityFailure } from "./promoEvaluator.js";
+import { evaluatePromos, promoEligibilityFailure } from "@openlup/core/promo";
 import type { PromoEvaluationCart, PromotionRow } from "./types.js";
 
 const NOW = "2026-06-03T14:00:00Z";

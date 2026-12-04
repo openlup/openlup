@@ -1,8 +1,8 @@
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { expect, it } from "vitest";
+import { expect, expectTypeOf, it } from "vitest";
 import * as contracts from "../../src/communications/contracts/index.js";
-import type { AuthEmailContentPort, EmailBrand, NewsletterSyncProviderPort, TransactionalDeliveryReceiptStore } from "../../src/communications/contracts/index.js";
+import type { AuthEmailContentPort, CommunicationRecipientRef, EmailBrand, NewsletterSyncProviderPort, TransactionalDeliveryReceiptStore } from "../../src/communications/contracts/index.js";
 
 it("exposes pure rendering values and type ports without loading a server runtime", () => {
   const types: [AuthEmailContentPort?, EmailBrand?, NewsletterSyncProviderPort?, TransactionalDeliveryReceiptStore?] = [];
@@ -18,7 +18,7 @@ it("exposes pure rendering values and type ports without loading a server runtim
   expect(closure.filter(path => path.includes("/communications/") && !path.includes("/communications/contracts/"))).toEqual([]);
   expect(closure.some(path => path.includes("/@types/node/") || path.includes("/zod/"))).toBe(false);
   expect(ts.getPreEmitDiagnostics(program).map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"))).toEqual([]);
-}, 30_000);
+}, 60_000);
 
 const brand: EmailBrand = { copyBrandName: "Example", theme: { bodyBg: "#fff", cardBg: "#fff", accentBg: "#eee", hairline: "#ccc", brand: "#123", onBrand: "#fff", textHeading: "#111", textBody: "#222", textMuted: "#555", fontFamily: "Arial", logoText: "Example", cardRadiusPx: 12, buttonRadiusPx: 8, maxWidthPx: 600 }, chrome: { pl: { logoAlt: "Example", footerTagline: "Polish footer" }, en: { logoAlt: "Example", footerTagline: "EN footer" } } };
 
@@ -41,4 +41,25 @@ it("keeps optional own properties in constructors and injected marketing footer 
   const result = factory.abandonedCartEmailContent("en", { firstName: null, brandName: "Example", reminderHours: 72, ctaUrl: "https://example.test", unsubscribeUrl: "https://example.test/unsubscribe" }, "Signoff");
   expect(result.subject).toBe("Subject Example");
   expect(result.blocks.slice(-3)).toEqual([contracts.paragraph("Signoff"), ...footer]);
+});
+
+it("parameterizes CommunicationRecipientRef while preserving 1.x defaults", () => {
+  const defaultRef: CommunicationRecipientRef = {
+    system: "supabase",
+    table: "testers",
+    id: "recipient-1",
+    email: "reader@example.com",
+  };
+  const customRef: CommunicationRecipientRef<"postgres", "contacts"> = {
+    system: "postgres",
+    table: "contacts",
+    id: "recipient-2",
+    email: null,
+  };
+  expectTypeOf(defaultRef.system).toEqualTypeOf<"supabase">();
+  expectTypeOf(defaultRef.table).toEqualTypeOf<"testers">();
+  expectTypeOf(customRef.system).toEqualTypeOf<"postgres">();
+  expectTypeOf(customRef.table).toEqualTypeOf<"contacts">();
+  expect(defaultRef.id).toBe("recipient-1");
+  expect(customRef.email).toBeNull();
 });

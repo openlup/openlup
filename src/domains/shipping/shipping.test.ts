@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SHIPPING_MODE_AT_CART, SHIPPING_VAT_RATE_KINDS } from "./types.js";
+import { SHIPPING_MODE_AT_CART, SHIPPING_VAT_RATE_KINDS } from "@openlup/core/shipping";
 
 describe("shipping domain primitives", () => {
   it("exposes the canonical mode_at_cart values matching the migration CHECK", () => {

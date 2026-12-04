@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { catalogDraftPayloadSchema, canonicalCatalogDraftJson } from "../../src/domains/catalog/catalogDraftContracts.js";
-import { createCatalogProductTypeRegistry } from "../../src/domains/catalog/catalogProductTypeContracts.js";
+import { createCatalogProductTypeRegistry } from "@openlup/platform/catalog";
 import { validateCatalogDraft } from "@openlup/platform/catalog";
 
 const productId = "30000000-0000-4000-8000-000000000001";
