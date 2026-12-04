@@ -352,24 +352,26 @@ describe('installed starter browser CI', () => {
   it('permits counts and safe host diagnostics', () => {
     expect(() => scanPrivateOutput('102 passed (20s)\nNeutral store local candidate: http://127.0.0.1:4319\n' + 'safe_identifier_'.repeat(5))).not.toThrow();
   });
-  it('runs fixture proof before registry login and authenticates the database journeys', () => {
+  it('runs fixture proof on its own runner and authenticates the database journeys', () => {
     const workflow = readFileSync('.github/workflows/published-tree-ci.yml', 'utf8');
-    const install = workflow.split('  install-browser:')[1]!.split('  install-proof:')[0]!;
+    const install = workflow.split('  install-browser:')[1]!.split('  install-fixture:')[0]!;
+    const fixture = workflow.split('  install-fixture:')[1]!.split('  lookup-matrix:')[0]!;
     expect(install).toContain('packages: read');
     expect(install).toContain('timeout-minutes: 12');
-    // Reserve a minute and charge all elapsed time from the first job step, including fixture proof.
+    // Reserve a minute and charge all elapsed time from the first job step.
     expect(install).toContain("OPENLUP_STARTER_BROWSER_RETRY_BUDGET_MS: '660000'");
-    expect(install.indexOf('OPENLUP_STARTER_BROWSER_JOB_STARTED_MS=')).toBeGreaterThan(0);
-    expect(install.indexOf('OPENLUP_STARTER_BROWSER_JOB_STARTED_MS=')).toBeLessThan(install.indexOf('actions/checkout'));
+    for (const job of [install, fixture]) {
+      const start = job.indexOf('OPENLUP_STARTER_BROWSER_JOB_STARTED_MS=');
+      expect(start).toBeGreaterThan(0);
+      expect(start).toBeLessThan(job.indexOf('actions/checkout'));
+    }
     expect(install).toContain('docker login ghcr.io');
     const registryLogin = install.indexOf('docker login');
-    const fixture = install.indexOf(' --tier fixture');
     const database = install.indexOf(' --groups "$BROWSER_GROUPS"');
-    expect(fixture).toBeGreaterThan(0);
-    expect(fixture).toBeLessThan(registryLogin);
     expect(database).toBeGreaterThan(registryLogin);
-    expect(install).toContain('needs: [install-pack]');
-    expect(workflow).toContain('needs: [reuse-gate, install-pack, install-packages, install-browser]');
+    expect(install).not.toContain(' --tier fixture');
+    expect(fixture).toContain(' --tier fixture');
+    expect(fixture).not.toMatch(/docker login|--groups|matrix\./u);
     const shards = install.match(/groups: \[(.*)\]/u)![1]!.replaceAll("'", '').split(', ');
     const groups = shards.flatMap(shard => parseArguments([...args, '--groups', shard]).groups!);
     expect(groups.filter(index => index === catalogueUpgradeGroupIndex)).toHaveLength(1);
@@ -653,7 +655,7 @@ describe('starter browser failure reporting', () => {
       const output = [...earlyLines, 'Received: private@example.test', ...progress.slice(0, -1), '\x1b[32m··F\x1b[0m'].join('\n');
       await reportFixtureProof(output, [], missingReport, log, failure);
       expect(log.mock.calls.flat()).toEqual([
-        'Starter fixture proof timed out after 360000 ms',
+        'Starter fixture proof timed out after 600000 ms',
         'Starter browser failed tests: report unavailable',
         ...earlyLines.slice(3), ...progress,
       ]);
@@ -661,7 +663,7 @@ describe('starter browser failure reporting', () => {
       log.mockClear();
       await expect(reportFixtureProof('storefront proof: private-value', ['private-value'], undefined, log, failure))
         .rejects.toThrow('starter_browser_private_output_detected');
-      expect(log.mock.calls.flat()).toEqual(['Starter fixture proof timed out after 360000 ms']);
+      expect(log.mock.calls.flat()).toEqual(['Starter fixture proof timed out after 600000 ms']);
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 

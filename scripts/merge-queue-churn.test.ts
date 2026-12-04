@@ -78,12 +78,13 @@ describe('merge queue churn', () => {
       .toEqual([...historical, ...current, ...invalid.map(() => 'unknown')]);
   });
 
-  it('keeps every browser shard name with the group commit it ran on, and no other name', () => {
+  it('attributes fixture and browser job failures to their group commit', () => {
     const groupSha = 'c'.repeat(40);
     const shard = (attempt: number, name: string) => ({ id: `${20 + attempt}:1`, groupSha, conclusion: 'failure', completedAt: time(attempt),
       jobs: [{ id: String(60 + attempt), name, conclusion: 'failure', startedAt: time(attempt - 1), completedAt: time(attempt) }] });
     const names = ['0', '1', '2', '3,5', '4', '6', '7', '8', '9', '10', '11', '1,2', '1,6', '2,4']
       .map(groups => `install-browser (${groups})`);
+    names.push('install-fixture');
     const unknown = 'install-browser (12)';
     const report = buildQueueChurnReport({ since, until, coverage, events: [], attempts: [...names, unknown].map((name, index) => shard(index + 1, name)) });
     expect(report.groups.failures.map(({ jobName, groupSha: commit }: { jobName: string; groupSha: string }) => [jobName, commit]))

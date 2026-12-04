@@ -30,7 +30,7 @@ function fixture() {
   const run = { id: 100, workflow_id: 30, run_attempt: 2, event: "merge_group", head_sha: sha,
     path: ".github/workflows/published-tree-ci.yml", repository, head_repository: repository,
     head_branch: "gh-readonly-queue/main/pr-1", status: "completed", conclusion: "success" };
-  const jobs = ["dco", "typecheck", "install-proof", "test", "self-check", "gitleaks", "pgtap", "install-packages",
+  const jobs = ["dco", "typecheck", "install-proof", "test", "self-check", "gitleaks", "pgtap", "install-packages", "install-fixture",
     "install-browser (0)", "install-browser (10)", "install-browser (1)", "install-browser (2)", "install-browser (3,5)", "install-browser (4)", "install-browser (6)",
     "install-browser (7)", "install-browser (8)", "install-browser (9)",
     ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((shard) => `test-full-shard (${shard}/10)`)].map((name, id) => ({

@@ -304,8 +304,6 @@ export async function reportFailedTests(reportPath, privateValues = [], log = co
   for (const line of formatFailedTests(failures, privateValues)) log(line);
 }
 
-const fixtureProofTimeoutMs = 360_000;
-
 export async function reportFixtureProof(output, privateValues, failedReport, log = console.log, commandFailure) {
   // execFile marks a deadline kill with the kill signal and a null exit code.
   const timedOut = commandFailure?.killed && commandFailure.signal === 'SIGTERM' && commandFailure.code === null;
@@ -441,6 +439,8 @@ export const browserCommandTimeoutMs = 300_000;
  * windows alone. It stays under the 12-minute job and leaves room for install and cleanup.
  */
 export const storefrontProofCommandTimeoutMs = 540_000;
+// The measured fixture proof took about six minutes for twelve cases on four workers.
+const fixtureProofTimeoutMs = 600_000;
 
 /** The Playwright command's time limit for one browser group. */
 export function groupCommandTimeoutMs(groupIndex) {

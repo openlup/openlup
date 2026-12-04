@@ -314,9 +314,10 @@ volumes, and network on exit, and does not feed any required check aggregate.
 See [Test scope and diagnostics](testing.md#test-scope-and-diagnostics) for selection,
 sharding, discovery and test-author guidance.
 
-The required `install-proof` context aggregates `install-packages` and all
-`install-browser` shards. It requires actual success from both dependencies; failed,
-cancelled or skipped jobs refuse admission. On main pushes and merge groups, `reuse-gate`
+The required `install-proof` context checks the cold pack, `install-packages`,
+`install-fixture` and all `install-browser` shards. On an ordinary run it
+requires success from each dependency. Both browser proofs may skip when
+`run_browser` is explicitly `false`. On main pushes and merge groups, `reuse-gate`
 runs `scripts/public-ci-reuse.mjs`; dependent heavy jobs share its decision so a
 reused producer never leaves a consumer without artifacts. On main pushes, expensive steps skip
 only with successful exact-commit merge-group evidence; on merge groups, they skip
@@ -348,19 +349,19 @@ qualification also has `packages: read` for the pinned PostgreSQL mirror. See th
 for trust, evidence and support limits. The workflow adds no required PR check,
 does not hold publication open and does not delay the next dispatch.
 
-After package proof succeeds, `install-browser` runs the starter's installed
-PostgreSQL browser journeys in ten shards, with up to nine in parallel, through
+After `install-pack` produces the candidate package set, `install-browser` runs
+the starter's installed PostgreSQL browser journeys in ten shards, with up to nine in parallel, through
 [`starter-browser-ci.mjs`](../../../scripts/starter-browser-ci.mjs). Pinned official artifact
 actions transfer only the verified manifest and public tarballs from the package
 job, retained for one day; private browser output is never uploaded. Each shard
 verifies all manifest hashes, the package inventory and the exact checkout commit
 before installing, then checks installed-package confinement. The zero-based
 `--groups` selections are `0`, `10`, `1`, `2`, `3,5`, `4`, `6`, `7`, `8` and `9`, covering every group once.
-Group 2 first extracts a separate copy of the starter from the same verified
-candidate set and runs `proof:fixture` without PostgreSQL. That step installs the
+The separate `install-fixture` job extracts the starter from the same verified
+candidate set and runs `proof:fixture` without PostgreSQL. It installs the
 Chromium headless shell and records install, browser download, type-check,
 build, host start, browser and verdict times in the contributor CI log. Its
-seven-minute step cap counts toward the 12-minute browser job limit.
+proof command has a ten-minute timeout within the 20-minute job limit.
 Each shard acquires an isolated disposable
 PostgreSQL 16 per configuration through the shared test helper and `test-postgres`
 inventory pin. The package job's PostgreSQL 17 service retains its package proofs. The runner
@@ -388,15 +389,15 @@ The script captures output privately, scans it for credentials, removes its
 hosts, containers, databases, roles and scratch files on success or failure, and
 prints the public image identity, counts, timings and bounded failure diagnostics. It uploads no artifacts.
 After each group's journeys, `Starter browser test duration:` lines list each test slowest first from the Playwright JSON report, capped at 60 with a total line.
-Current deadlines are 20 minutes for packages, 12 per browser shard and 2 for
-the aggregate. Set each job deadline to at least 1.3 times its slowest observed
-hosted run.
+Current deadlines are 20 minutes each for package and fixture proof, 12 per
+browser shard and 2 for the aggregate. Set each job deadline to at least 1.3
+times its slowest observed hosted run.
 Playwright retries nothing. In hosted CI only, a group whose journeys fail
 reruns once, with fresh databases, hosts and state, in the same shard, after the
 first attempt's cleanup completed. A setup or cleanup failure is never rerun, nor
 is a rerun that would not fit `OPENLUP_STARTER_BROWSER_RETRY_BUDGET_MS` (default 300000).
 The workflow reserves one minute of the job deadline and measures elapsed time
-from the first job step, including the fixture proof and database setup before
+from the first job step, including database setup before
 the groups start. The time already used, one more attempt as long as the failed
 one, an equal estimate per later group and a reserve for the catalogue upgrade
 or cleanup must fit, otherwise it prints `retry skipped: budget`. A group that

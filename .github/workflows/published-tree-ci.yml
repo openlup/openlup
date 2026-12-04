@@ -366,10 +366,6 @@ jobs:
         with:
           name: install-packages
           path: ${{ runner.temp }}/package-gates
-      - name: Starter fixture storefront proof
-        if: matrix.groups == '2'
-        timeout-minutes: 7
-        run: node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --tier fixture
       - name: Authenticate GitHub Container Registry pulls
         env:
           GH_TOKEN: ${{ github.token }}
@@ -380,6 +376,41 @@ jobs:
           BROWSER_GROUPS: ${{ matrix.groups }}
           OPENLUP_STARTER_BROWSER_RETRY_BUDGET_MS: '660000'
         run: node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --groups "$BROWSER_GROUPS"
+
+  install-fixture:
+    name: install-fixture
+    if: ${{ !cancelled() && needs.install-pack.result == 'success' && needs.install-pack.outputs.run_browser != 'false' && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
+    needs: [install-pack]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    steps:
+      - name: Start fixture job budget
+        run: printf 'OPENLUP_STARTER_BROWSER_JOB_STARTED_MS=%s\n' "$(date +%s%3N)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.21.0
+          cache: npm
+      - name: Assert Node and npm contract
+        run: |
+          test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
+          test "$(npm --version)" = "11.19.0"
+          test "$(node -p 'require("./package.json").engines.node')" = "24.x"
+          test "$(node -p 'require("./package.json").packageManager')" = "npm@11.19.0"
+      - run: npm ci --ignore-scripts --prefer-offline --no-audit --fund=false
+      - name: Download verified candidate packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: install-packages
+          path: ${{ runner.temp }}/package-gates
+      - name: Starter fixture storefront proof
+        run: node --experimental-strip-types scripts/starter-browser-ci.mjs --manifest "$RUNNER_TEMP/package-gates/packages-manifest.json" --expected-commit "$(git rev-parse HEAD)" --tier fixture
 
   # Advisory: the lookup smoke matrix against an empty consumer of the shared cold pack. It is not a required context.
   # Hermetic: no secrets, read-only permissions, and no network after npm ci from the lockfile except one
@@ -443,20 +474,29 @@ jobs:
   install-proof:
     name: install-proof
     if: ${{ !cancelled() && github.event.repository.private == false && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.pull_request.user.login != 'dependabot[bot]' || (github.event.action == 'ready_for_review' && github.event.sender.type == 'User')))) }}
-    needs: [reuse-gate, install-pack, install-packages, install-browser]
+    needs: [reuse-gate, install-pack, install-packages, install-browser, install-fixture]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      # Reuse skips child jobs when reuse-gate succeeds with reuse='true'; scope-gate may skip browser shards only when run_browser is explicitly 'false'.
-      - name: Require package proof and every browser shard to succeed
+      # Reuse skips all child jobs. Patch scope can skip both browser proofs when run_browser is explicitly 'false'.
+      - name: Require package proof, fixture proof and every browser shard to succeed
         env:
           REUSE_RESULT: ${{ needs.reuse-gate.result }}
           REUSE: ${{ needs.reuse-gate.outputs.reuse }}
           PACK_RESULT: ${{ needs.install-pack.result }}
           PACKAGE_RESULT: ${{ needs.install-packages.result }}
           BROWSER_RESULT: ${{ needs.install-browser.result }}
+          FIXTURE_RESULT: ${{ needs.install-fixture.result }}
           RUN_BROWSER: ${{ needs.install-pack.outputs.run_browser }}
-        run: (test "$REUSE_RESULT" = "success" && test "$REUSE" = "true" && test "$PACK_RESULT" = "skipped" && test "$PACKAGE_RESULT" = "skipped" && test "$BROWSER_RESULT" = "skipped") || (test "$PACK_RESULT" = "success" && test "$PACKAGE_RESULT" = "success" && (test "$BROWSER_RESULT" = "success" || (test "$RUN_BROWSER" = "false" && test "$BROWSER_RESULT" = "skipped")))
+        run: |
+          if test "$REUSE_RESULT" = "success" && test "$REUSE" = "true" &&
+            test "$PACK_RESULT" = "skipped" && test "$PACKAGE_RESULT" = "skipped" &&
+            test "$BROWSER_RESULT" = "skipped" && test "$FIXTURE_RESULT" = "skipped"; then
+            exit 0
+          fi
+          test "$PACK_RESULT" = "success" && test "$PACKAGE_RESULT" = "success" &&
+            [[ "$BROWSER_RESULT" = "success" || ( "$RUN_BROWSER" = "false" && "$BROWSER_RESULT" = "skipped" ) ]] &&
+            [[ "$FIXTURE_RESULT" = "success" || ( "$RUN_BROWSER" = "false" && "$FIXTURE_RESULT" = "skipped" ) ]]
 
   test-prep:
     name: test-prep
