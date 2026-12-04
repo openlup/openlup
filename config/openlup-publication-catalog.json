@@ -13858,6 +13858,14 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/harness/stall-classify.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/harness/stall-github.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/harness/stall-watch.mjs",
       "class": "public-output"
     },

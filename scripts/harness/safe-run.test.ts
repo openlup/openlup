@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { isDirectCliInvocation, normalizePath } from './exec.mjs';
+import { combinedOutput, isDirectCliInvocation, normalizePath, requireFlagValue } from './exec.mjs';
 import {
   detectXcodeLicenseError,
   parseSafeRunArgs,
@@ -404,5 +404,24 @@ describe('safe-run CLI parser (fail-closed)', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('exec.requireFlagValue & exec.combinedOutput', () => {
+  it('reads flag values and rejects missing values or "--" when disallowTerminator is set', () => {
+    expect(requireFlagValue(['--repo', 'a/b'], 0, '--repo')).toBe('a/b');
+    expect(requireFlagValue(['--flag', '--'], 0, '--flag')).toBe('--');
+    expect(() => requireFlagValue(['--repo'], 0, '--repo')).toThrow(/Missing value for flag --repo/);
+    expect(() =>
+      requireFlagValue(['--repo-dir', '--', 'echo'], 0, '--repo-dir', { disallowTerminator: true }),
+    ).toThrow(/Missing value for flag --repo-dir/);
+  });
+
+  it('combines stderr, stdout, and error message in order', () => {
+    expect(combinedOutput({ stderr: ' err ', stdout: ' out ', error: new Error('boom') })).toBe(
+      'err \n out \nboom',
+    );
+    expect(combinedOutput({ stdout: 'only stdout\n', stderr: '' })).toBe('only stdout');
+    expect(combinedOutput({})).toBe('');
   });
 });
