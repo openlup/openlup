@@ -1368,6 +1368,34 @@ function proofApplication(prefix: string, timeout = 30_000, scratch = join(root,
 }
 const fourParts = /^([a-z][a-z_]+)\nPath: .+\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+\n$/u;
 
+test('fixture proof reports unsupported platforms before running the build', () => {
+  const preload = `data:text/javascript,${encodeURIComponent("Object.defineProperty(process, 'platform', { value: 'win32' })")}`;
+  const result = spawnSync(process.execPath, ['--import', preload, 'lifecycle.mjs', 'proof', 'fixture'], { cwd: root, encoding: 'utf8' });
+  assert.equal(result.status, 2, result.stderr);
+  assert.equal(fourParts.exec(result.stderr)?.[1], 'starter_fixture_proof_platform_unsupported');
+  assert.equal(result.stdout, '');
+});
+
+test('fixture proof refuses unknown scenarios, unknown or malformed widths, and an invalid proof file before building', () => {
+  const { app, invoke, io } = proofApplication('fixture-proof-refusal-');
+  try {
+    writeFileSync(join(app, 'npm'), '#!/bin/sh\nprintf "npm\\n" >> io\nexit 70\n', { mode: 0o755 });
+    const check = (args: string[], code: string) => {
+      const result = invoke('proof', 'fixture', ...args);
+      assert.equal(result.status, 2, result.stderr);
+      assert.equal(fourParts.exec(result.stderr)?.[1], code, result.stderr);
+      assert.match(result.stderr, /^Recheck: Run `npm run proof:fixture`(?: again)?\.$/mu);
+      assert.equal(result.stdout, '');
+    };
+    check(['--scenario', 'no_such_scenario'], 'starter_storefront_scenario_unknown');
+    check(['--scenario', 'duplicate_submit', '--width', '321'], 'starter_fixture_proof_width_unknown');
+    check(['--scenario', 'duplicate_submit', '--width', '320px'], 'starter_argument_unknown');
+    writeFileSync(join(app, 'owned/storefront-proof.json'), '{');
+    check([], 'storefront_proof_file_invalid');
+    assert.equal(io(), '');
+  } finally { rmSync(app, { recursive: true, force: true }); }
+});
+
 test('the starter host source does not read process environment variables', () => {
   const environmentRead = /\b(?:process\s*\.\s*env\b|env\s*(?:\.|\[))/u;
   for (const source of ['process . env.EXAMPLE', "process . env['EXAMPLE']", 'env.EXAMPLE', "env['EXAMPLE']"])

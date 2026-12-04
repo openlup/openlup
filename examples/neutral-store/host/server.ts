@@ -186,8 +186,9 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   const baseCsp = buildContentSecurityPolicy(paymentElement?.csp);
   const activeCsp = allowedFrame ? baseCsp.replace("frame-ancestors 'none'", `frame-ancestors ${allowedFrame}`) : baseCsp;
   const activePort = overridePort ?? configuredPort;
-  const activeOriginPolicy = overrideConfig || overridePort !== undefined ? createOriginPolicy(activeConfig, activePort) : originPolicy;
-  return createServer((request, response) => {
+  const overridden = overrideConfig || overridePort !== undefined;
+  let activeOriginPolicy = overridden ? createOriginPolicy(activeConfig, activePort) : originPolicy;
+  const server = createServer((request, response) => {
     void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, modulePath).catch((error: unknown) => {
       // Actionable host refusals reach the operator's log; the buyer only sees the dependency code.
       if (error instanceof Error && error.message.startsWith('OPENLUP_E_')) process.stderr.write(`${error.message}\n`);
@@ -195,6 +196,12 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
       else response.end();
     });
   });
+  if (activePort === 0) server.once('listening', () => {
+    const address = server.address();
+    if (address && typeof address !== 'string')
+      activeOriginPolicy = createOriginPolicy(activeConfig, address.port, overridden ? undefined : origins);
+  });
+  return server;
 }
 
 async function handle(request: IncomingMessage, response: ServerResponse, bindings: ApplicationBindings, activeConfig: StoreConfig,
@@ -345,6 +352,7 @@ function sendJson(response: ServerResponse, status: number, value: unknown): voi
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const started = performance.now();
   let bindings = pendingBindings();
   let mode: ApplicationMode;
   if (options.dataMode === 'fixture') {
@@ -374,7 +382,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.exit(1);
   });
   server.listen(configuredPort, host, () => {
-    const addresses = options.publicOrigins ? origins.map(origin => origin.origin).join(', ') : `http://127.0.0.1:${configuredPort}`;
+    const address = server.address();
+    const port = address && typeof address !== 'string' ? address.port : configuredPort;
+    const addresses = options.publicOrigins ? origins.map(origin => origin.origin).join(', ') : `http://127.0.0.1:${port}`;
+    if (mode.dataMode === 'fixture' && configuredPort === 0)
+      process.stdout.write(`storefront proof phase host: ${Math.round(performance.now() - started)} ms\n`);
     process.stdout.write(`${mode.dataMode === 'fixture' ? 'Fixture preview' : 'Neutral store local candidate'}: ${addresses}\n`);
   });
   let closing = false;

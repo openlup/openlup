@@ -94,6 +94,8 @@ export interface S3ObjectClient {
         Bucket: string;
         Key: string;
         ContentType: string;
+        IfNoneMatch?: "*";
+        ContentLength?: number;
     }, options: {
         expiresInSeconds: number;
     }): Promise<string>;
@@ -103,6 +105,8 @@ export interface S3BlobOptions {
     /** Base URL for objects, e.g. https://cdn.example.com or a path-style endpoint URL (not a public read grant). */
     baseUrl: string;
     defaultContentType?: string;
+    /** Constraints verified for this endpoint, bucket, signer and service configuration. */
+    verifiedSignedUploadConstraints?: ReadonlySet<"no_overwrite" | "content_length">;
 }
 export declare function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptions): BlobStoragePort;
 ```
@@ -130,7 +134,7 @@ export interface S3Sdk {
     }) => {
         send(command: unknown): Promise<S3SendResult>;
     };
-    PutObjectCommand: new (input: Parameters<S3ObjectClient["putObject"]>[0]) => unknown;
+    PutObjectCommand: new (input: Parameters<S3ObjectClient["putObject"]>[0] | Parameters<NonNullable<S3ObjectClient["presignPutObject"]>>[0]) => unknown;
     HeadObjectCommand: new (input: Parameters<S3ObjectClient["headObject"]>[0]) => unknown;
     DeleteObjectCommand: new (input: Parameters<S3ObjectClient["deleteObject"]>[0]) => unknown;
     ListObjectsV2Command: new (input: Parameters<S3ObjectClient["listObjectsV2"]>[0]) => unknown;

@@ -156,6 +156,10 @@ export interface BlobStoragePort {
     signedUploadUrl?(key: string, options: {
         expiresInSeconds: number;
         contentType: string;
+        /** When true, atomically create the object only if the key is unoccupied. */
+        noOverwrite?: boolean;
+        /** Exact PUT body length in bytes, as a nonnegative safe integer. */
+        contentLengthBytes?: number;
     }): Promise<{
         url: string;
         method: "PUT";

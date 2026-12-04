@@ -32,7 +32,10 @@ export interface S3Sdk {
     requestChecksumCalculation?: "WHEN_REQUIRED";
     responseChecksumValidation?: "WHEN_REQUIRED";
   }) => { send(command: unknown): Promise<S3SendResult> };
-  PutObjectCommand: new (input: Parameters<S3ObjectClient["putObject"]>[0]) => unknown;
+  PutObjectCommand: new (input:
+    | Parameters<S3ObjectClient["putObject"]>[0]
+    | Parameters<NonNullable<S3ObjectClient["presignPutObject"]>>[0]
+  ) => unknown;
   HeadObjectCommand: new (input: Parameters<S3ObjectClient["headObject"]>[0]) => unknown;
   DeleteObjectCommand: new (input: Parameters<S3ObjectClient["deleteObject"]>[0]) => unknown;
   ListObjectsV2Command: new (input: Parameters<S3ObjectClient["listObjectsV2"]>[0]) => unknown;
@@ -158,19 +161,31 @@ export function createS3ClientFromEnv(
       });
     },
     async presignPutObject(input, options) {
-      const { sdk, client } = await connectPresignClient();
-      const presigner = await connectPresigner();
       // Presigned PUT requests omit Body and explicitly sign Content-Type so the storage server
       // refuses uploads with any other Content-Type header.
-      const command = new sdk.PutObjectCommand({
-        Bucket: input.Bucket,
-        Key: input.Key,
-        ContentType: input.ContentType,
-      } as Parameters<S3ObjectClient["putObject"]>[0]);
-      return presigner.getSignedUrl(client, command, {
-        expiresIn: options.expiresInSeconds,
-        signableHeaders: new Set(["content-type"]),
-      });
+      const commandInput: typeof input = { Bucket: input.Bucket, Key: input.Key, ContentType: input.ContentType };
+      const signableHeaders = new Set(["content-type"]);
+      if (input.IfNoneMatch !== undefined) {
+        commandInput.IfNoneMatch = input.IfNoneMatch;
+        signableHeaders.add("if-none-match");
+      }
+      if (input.ContentLength !== undefined) {
+        commandInput.ContentLength = input.ContentLength;
+        signableHeaders.add("content-length");
+      }
+      try {
+        const { sdk, client } = await connectPresignClient();
+        const presigner = await connectPresigner();
+        return presigner.getSignedUrl(client, new sdk.PutObjectCommand(commandInput), {
+          expiresIn: options.expiresInSeconds,
+          signableHeaders,
+        });
+      } catch (cause) {
+        if (signableHeaders.size > 1 && cause instanceof Error && cause.message.startsWith("OPENLUP_E_PEER_MISSING:")) {
+          throw new Error(`blob_signed_upload_constraint_unsupported: ${cause.message}`, { cause });
+        }
+        throw cause;
+      }
     },
   };
 }

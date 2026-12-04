@@ -101,6 +101,26 @@ function purchase(mode: 'one_time' | 'subscription' = 'one_time') {
   return { cart: parsed.candidate, email: subject, termsAccepted: true, termsRevision: config.legal.revision };
 }
 
+test('the offline state list matches the catalogue and its addresses resolve', requiresProof, async t => {
+  const command = spawnSync(process.execPath, ['lifecycle.mjs', 'preview', '--states', '--json'], { cwd: root, encoding: 'utf8' });
+  assert.equal(command.status, 0, command.stderr);
+  const states: ReturnType<typeof import('../host/fixture-mode.ts').fixtureStateList> = JSON.parse(command.stdout);
+  assert.deepEqual(states, storefrontFixtureStates.map(({ clock: _clock, seed: _seed, ...state }) =>
+    ({ ...state, address: `/api/fixtures/state/${state.id}` })));
+  const host = await start(t, fixtureArgs);
+  for (const { id, address } of states) {
+    const response = await host.get(address);
+    if (id === 'checkout.tax_added') {
+      assert.equal(response.status, 409);
+      const { observed, cause, fix, recheck } = await response.json();
+      assert.ok([observed, cause, fix, recheck].every(value => typeof value === 'string' && value.length > 0));
+    } else {
+      assert.equal(response.status, 303, address);
+      assert.equal(new URL(response.headers.get('location')!).origin, host.origin);
+    }
+  }
+});
+
 test('fixture addresses select isolated scripts and reopen clears the old session', requiresProof, async t => {
   const args = [...fixtureArgs, '--fixture-default-state', 'checkout.declined'];
   const host = await start(t, args, Date.UTC(2020, 0, 1));
@@ -137,6 +157,54 @@ test('fixture addresses select isolated scripts and reopen clears the old sessio
   assert.equal(missingRoute.headers.get('x-frame-options'), 'DENY');
 });
 
+test('a fixture checkout retries a declined payment and settles the new attempt', requiresProof, async t => {
+  const host = await start(t, fixtureArgs);
+  const scenario = '/api/fixtures/scenario/decline_retry';
+  const { cookie } = await host.open(scenario);
+  const created = await host.action('checkout.create', purchase(), cookie);
+  assert.equal(created.ok, true);
+  const { orderRef, token } = created.value;
+  const continuation = { orderRef, token };
+  const inspect = () => host.action('checkout.payment', { ...continuation, action: 'inspect' }, cookie);
+  assert.equal((await host.action('checkout.recovery', { token, action: 'inspect' }, cookie)).ok, true);
+  assert.equal((await host.action('checkout.read', continuation, cookie)).value.status, 'pending_payment');
+  assert.equal((await inspect()).value.methodKey, null);
+  assert.equal((await host.action('payment.simulate', { ...continuation, outcome: 'refused' }, cookie)).ok, true);
+  const { value: declined } = await inspect();
+  assert.equal(declined.state, 'refused');
+  assert.equal(declined.canInlineRetry, true);
+  const before = { ...ledger, orders: 1, payableOrders: 1, holds: 1, attempts: 1 };
+  assert.deepEqual(await host.observe(cookie), before);
+
+  const retry = { orderRef, expectedAttemptRef: declined.attemptRef, retryRequestId: randomUUID(),
+    methodKey: 'primary', executionRail: 'sandbox', locale: config.market.defaultLocale };
+  const other = await host.open(scenario);
+  assert.deepEqual(await host.action('checkout.inlineRetry', retry, other.cookie), { ok: false, code: 'starter_recovery_unavailable' });
+  assert.deepEqual(await host.observe(other.cookie), ledger);
+  assert.deepEqual(await host.observe(cookie), before);
+
+  const answer = await host.action('checkout.inlineRetry', retry, cookie);
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  assert.equal(answer.value.status, 'pending_payment');
+  assert.equal(answer.value.state, 'dispatched');
+  assert.equal(answer.value.orderRef, orderRef);
+  const { attemptRef } = answer.value;
+  assert.ok(attemptRef && attemptRef !== declined.attemptRef);
+  const { value: pending } = await inspect();
+  assert.equal(pending.state, answer.value.state);
+  assert.equal(pending.attemptRef, attemptRef);
+  assert.equal(pending.canInlineRetry, false);
+  for (const expectedAttemptRef of [declined.attemptRef, attemptRef]) {
+    assert.deepEqual(await host.action('checkout.inlineRetry', { ...retry, expectedAttemptRef, retryRequestId: randomUUID() }, cookie),
+      { ok: false, code: 'starter_checkout_changed' });
+  }
+  assert.deepEqual(await host.observe(cookie), { ...before, attempts: 2 });
+
+  assert.equal((await host.action('checkout.paymentSimulate', { ...continuation, attemptRef, outcome: 'captured' }, cookie)).ok, true);
+  assert.equal((await host.action('checkout.read', continuation, cookie)).value.status, 'paid');
+  assert.deepEqual(await host.observe(cookie), { ...ledger, orders: 1, attempts: 2, captures: 1 });
+});
+
 test('every runner scenario uses starter actions and reports a subject ledger', requiresProof, async t => {
   const host = await start(t, fixtureArgs);
   for (const scenario of storefrontScenarios) {
@@ -148,6 +216,10 @@ test('every runner scenario uses starter actions and reports a subject ledger', 
     const key = randomUUID();
     const { value: order } = await host.action('checkout.create', input, cookie, key);
     const continuation = { orderRef: order.orderRef, token: order.token };
+    assert.deepEqual(await host.action('checkout.recovery', { action: 'inspect', token: order.token }, cookie),
+      { ok: true, value: { recoverable: false } });
+    assert.equal((await host.action('checkout.recovery', { action: 'pay', token: order.token }, cookie)).code,
+      'starter_recovery_unavailable');
     const replay = await host.action('checkout.create', { ...input, cart: { ...input.cart } }, cookie, key);
     assert.equal(replay.value.orderRef, order.orderRef);
     assert.equal(replay.replayed, true);
@@ -161,11 +233,12 @@ test('every runner scenario uses starter actions and reports a subject ledger', 
       if (outcome === 'declined') {
         const { value: attempt } = await host.action('checkout.payment', { ...continuation, action: 'inspect' }, cookie);
         assert.equal(attempt.state, 'refused');
-        const retry = { ...continuation, expectedAttemptRef: attempt.attemptRef };
-        const requestId = randomUUID();
-        const answer = await host.action('checkout.inlineRetry', retry, cookie, requestId);
+        const retry = { orderRef: order.orderRef, expectedAttemptRef: attempt.attemptRef, retryRequestId: randomUUID(),
+          methodKey: 'primary', executionRail: 'sandbox' };
+        const retryCommand = randomUUID();
+        const answer = await host.action('checkout.inlineRetry', retry, cookie, retryCommand);
         assert.equal(answer.ok, true);
-        assert.deepEqual(await host.action('checkout.inlineRetry', retry, cookie, requestId), { ...answer, replayed: true });
+        assert.deepEqual(await host.action('checkout.inlineRetry', retry, cookie, retryCommand), { ...answer, replayed: true });
       }
     }
     const status = (await host.action('checkout.read', continuation, cookie)).value;
@@ -583,6 +656,11 @@ test('startup refuses credential options, ambiguous exposure and unsupported def
     assert.equal(result.stdout, '');
   }
   assert.equal(parseHostArguments([...fixtureArgs, '--allow-fixture-non-loopback', '--listen', '0.0.0.0']).listen, '0.0.0.0');
+  assert.equal(parseHostArguments([...fixtureArgs, '--port', '0']).port, 0);
+  assert.throws(() => parseHostArguments([...fixtureArgs, '--port', '0', '--database-url-file', 'unused']), /starter_fixture_credentials_forbidden/u);
+  assert.throws(() => parseHostArguments(['--port', '0'], true, true), /starter_port_invalid/u);
+  assert.throws(() => parseHostArguments(['--port', '0', '--database-url-file', 'unused']), /starter_port_invalid/u);
+  assert.throws(() => parseHostArguments(['--port', '0', '--listen', '0.0.0.0']), /starter_port_invalid/u);
   await assert.rejects(() => createFixtureHost({ ...config, purchase: { ...config.purchase, taxBasis: 'tax_exclusive' } }),
     /starter_fixture_tax_adapter_required/u);
   if (proof) {

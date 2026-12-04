@@ -1,0 +1,213 @@
+BEGIN;
+SELECT no_plan();
+
+INSERT INTO auth.users (id) VALUES
+  ('b8a10000-0000-4000-8000-000000000001'),
+  ('b8a10000-0000-4000-8000-000000000002');
+INSERT INTO public.clients (id, auth_user_id, email) VALUES
+  ('b8a20000-0000-4000-8000-000000000001', 'b8a10000-0000-4000-8000-000000000001', 'retention@example.invalid'),
+  ('b8a20000-0000-4000-8000-000000000002', 'b8a10000-0000-4000-8000-000000000002', 'other-retention@example.invalid');
+INSERT INTO public.catalog_products (id, slug, name, status)
+VALUES ('b8a40000-0000-4000-8000-000000000001', 'retention-fixture', 'Retention fixture', 'active');
+INSERT INTO public.catalog_skus (id, product_id, sku, title, status, pet_type, net_weight_g, kcal_per_unit)
+VALUES ('b8a50000-0000-4000-8000-000000000001', 'b8a40000-0000-4000-8000-000000000001', 'RETENTION-FIXTURE', 'Retention fixture', 'active', 'other', 100, 100);
+INSERT INTO public.subscriptions (id, client_id, cadence_days, currency, status, next_cycle_at, payment_method_kind, payment_method_ref)
+SELECT id, 'b8a20000-0000-4000-8000-000000000001', 28, 'USD', 'paused', anchor, 'card', 'test-payment'
+FROM (VALUES
+  ('b8a30000-0000-4000-8000-000000000001'::uuid, '2030-03-01T00:00:00.125Z'::timestamptz),
+  ('b8a30000-0000-4000-8000-000000000002', '2030-01-15T00:00:00Z'),
+  ('b8a30000-0000-4000-8000-000000000003', '2030-01-20T00:00:00Z'),
+  ('b8a30000-0000-4000-8000-000000000004', '2030-02-20T00:00:00Z')
+) fixtures(id, anchor);
+INSERT INTO public.subscription_lines (subscription_id, variant_id, qty, sort_order, is_addon, template_version)
+SELECT id, 'b8a50000-0000-4000-8000-000000000001', 1, 0, false, 1
+FROM public.subscriptions WHERE client_id = 'b8a20000-0000-4000-8000-000000000001';
+UPDATE public.subscriptions SET status = 'active' WHERE id = 'b8a30000-0000-4000-8000-000000000001';
+
+CREATE FUNCTION pg_temp.action(request_key text, action text, payload jsonb, requested_at timestamptz,
+  number text DEFAULT '1', owner uuid DEFAULT 'b8a10000-0000-4000-8000-000000000001')
+RETURNS jsonb LANGUAGE sql AS $$
+  SELECT public.customer_self_service_apply_subscription_action(
+    owner, request_key, ('b8a30000-0000-4000-8000-00000000000' || number)::uuid, action, payload, requested_at
+  )->'subscriptionAction';
+$$;
+
+SELECT is(pg_temp.action('retention-long-pause', 'pause', '{"pausePreset":"2_months"}', '2030-01-31 00:00:00.125Z')->>'status',
+  'applied', 'customer starts a 61-day pause');
+SELECT is((SELECT ends_at FROM public.subscription_pause_windows WHERE idempotency_key = 'retention-long-pause'),
+  '2030-04-02 00:00:00.125Z'::timestamptz, '61 days from Jan 31 preserve fractional seconds');
+-- Assign a stable synthetic window id for a byte-for-byte key witness.
+UPDATE public.subscription_pause_windows SET id = '00000000-0000-4000-8000-000000000001'
+WHERE idempotency_key = 'retention-long-pause';
+
+INSERT INTO public.subscription_events (id, subscription_id, event_type, payload, occurred_at)
+VALUES ('b8a60000-0000-4000-8000-000000000001', 'b8a30000-0000-4000-8000-000000000002',
+  'subscription.customer_self_service.pause', '{"action":"pause"}', '2030-01-01Z');
+INSERT INTO public.subscription_pause_windows (id, subscription_id, event_id, pause_preset, starts_at, ends_at, idempotency_key)
+VALUES
+  ('b8a70000-0000-4000-8000-000000000002', 'b8a30000-0000-4000-8000-000000000002', 'b8a60000-0000-4000-8000-000000000001',
+    'indefinite', '2030-01-01Z', NULL, 'legacy-pause-2'),
+  ('b8a70000-0000-4000-8000-000000000003', 'b8a30000-0000-4000-8000-000000000003', NULL,
+    '2_weeks', '2030-01-05Z', '2030-01-19Z', 'legacy-pause-3'),
+  ('b8a70000-0000-4000-8000-000000000004', 'b8a30000-0000-4000-8000-000000000004', NULL,
+    '2_weeks', '2030-02-14Z', '2030-02-28Z', 'legacy-pause-4');
+
+SELECT throws_ok($$ SELECT pg_temp.action('retention-foreign', 'set_pause_resume_date', '{"mode":"extend"}',
+  '2030-01-31Z', '1', 'b8a10000-0000-4000-8000-000000000002') $$,
+  'P0001', 'customer_self_service_forbidden', 'foreign customer is refused');
+SELECT throws_ok($$ SELECT pg_temp.action('short', 'set_pause_resume_date', '{"mode":"extend"}', '2030-01-31Z') $$,
+  'P0001', 'customer_self_service_invalid_idempotency_key', 'short key is refused');
+SELECT throws_ok($$ SELECT pg_temp.action('retention-null-at', 'set_pause_resume_date', '{"mode":"extend"}', NULL) $$,
+  'P0001', 'customer_self_service_invalid_pause_resume_mode', 'null request time is refused');
+SELECT throws_ok($$ SELECT pg_temp.action('retention-mode', 'set_pause_resume_date', '{"mode":"other"}', '2030-01-31Z') $$,
+  'P0001', 'customer_self_service_invalid_pause_resume_mode', 'unsupported mode is refused');
+SELECT throws_ok($$ SELECT pg_temp.action('retention-preset', 'set_pause_resume_date', '{"mode":"extend","pausePreset":null}', '2030-01-31Z') $$,
+  'P0001', 'customer_self_service_invalid_pause_resume_preset', 'extend refuses even a null preset');
+SELECT throws_ok($$ SELECT pg_temp.action('retention-set-mismatch', 'set_pause_resume_date', '{"mode":"set","pausePreset":"1_month"}', '2030-02-01Z') $$,
+  'P0001', 'customer_self_service_invalid_pause_resume_requires_indefinite', 'set requires an indefinite pause');
+SELECT throws_ok($$ SELECT pg_temp.action('retention-extend-mismatch', 'set_pause_resume_date', '{"mode":"extend"}', '2030-01-31Z', '2') $$,
+  'P0001', 'customer_self_service_invalid_pause_resume_requires_dated', 'extend requires a dated pause');
+SELECT throws_ok($$ SELECT pg_temp.action('retention-future', 'set_pause_resume_date', '{"mode":"extend"}', '2030-01-30Z') $$,
+  'P0001', 'customer_self_service_invalid_pause_resume_window', 'future window is refused');
+
+SELECT is(pg_temp.action('retention-set-date', 'set_pause_resume_date', '{"mode":"set","pausePreset":"1_month"}', '2030-01-31Z', '2')->>'status',
+  'applied', 'legacy indefinite pause is dated in place');
+SELECT results_eq($$
+  SELECT pause_preset, ends_at, starts_at, event_id FROM public.subscription_pause_windows
+  WHERE id = 'b8a70000-0000-4000-8000-000000000002'
+$$, $$ VALUES ('1_month', '2030-02-28Z'::timestamptz, '2030-01-01Z'::timestamptz, 'b8a60000-0000-4000-8000-000000000001'::uuid) $$,
+  'set clips month end and keeps the original pause event and start');
+SELECT is(pg_temp.action('retention-overdue', 'set_pause_resume_date', '{"mode":"extend"}', '2030-01-22Z', '3')->>'status',
+  'applied', 'an overdue open pause can be extended');
+SELECT is((SELECT ends_at FROM public.subscription_pause_windows WHERE idempotency_key = 'legacy-pause-3'),
+  '2030-02-05Z'::timestamptz, 'overdue extension starts from request time');
+
+-- This processed outbox row represents a reminder sent by the pre-upgrade cadence calculation.
+INSERT INTO public.outbox_events (aggregate_type, aggregate_id, event_type, idempotency_key, status, processed_at, payload)
+VALUES ('subscription', 'b8a30000-0000-4000-8000-000000000004', 'subscription.pause_reminder_due',
+  'subscription_pause_reminder:b8a70000-0000-4000-8000-000000000004', 'processed', '2030-02-26Z',
+  '{"pauseEndsAt":"2030-02-28T00:00:00Z","nextDeliveryAt":"2030-03-20T00:00:00Z","resumeAt":"2030-03-20T00:00:00Z"}');
+
+SELECT is(public.subscription_dispatch_pause_reminders(100, '2030-02-26Z')->>'skipped', '1',
+  'typed matching legacy end covers the pause after upgrade');
+SELECT is(public.subscription_auto_resume_due(100, '2030-02-28Z')->>'resumed', '3',
+  'post-upgrade auto-resume handles the in-flight and overdue windows');
+SELECT is((SELECT next_cycle_at FROM public.subscriptions WHERE id = 'b8a30000-0000-4000-8000-000000000004'),
+  '2030-03-06Z'::timestamptz, 'cutover uses full 14-day shift even though the sent reminder used cadence stepping');
+SELECT results_eq($$ SELECT status, payload->>'nextDeliveryAt', payload->>'resumeAt' FROM public.outbox_events
+  WHERE event_type = 'subscription.pause_reminder_due' AND aggregate_id = 'b8a30000-0000-4000-8000-000000000004'
+$$, $$ VALUES ('processed', '2030-03-20T00:00:00Z', '2030-03-20T00:00:00Z') $$, 'cutover retains the original sent row');
+SELECT is(pg_temp.action('retention-set-date', 'set_pause_resume_date', '{"mode":"set","pausePreset":"1_month"}', '2030-03-01Z', '2')->>'status',
+  'replayed', 'same date edit replays after auto-resume');
+SELECT is(pg_temp.action('retention-set-date', 'set_pause_resume_date', '{"mode":"set","pausePreset":"1_month"}', '2030-03-01Z', '2')->>'eventId',
+  (SELECT id::text FROM public.subscription_events WHERE idempotency_key = 'retention-set-date'), 'replayed edit retains event identity');
+SELECT throws_ok($$ SELECT pg_temp.action('retention-set-date', 'set_pause_resume_date', '{"mode":"set","pausePreset":"2_weeks"}', '2030-03-01Z', '2') $$,
+  'P0001', 'customer_self_service_conflict', 'changed body conflicts after auto-resume');
+SELECT throws_ok($$ SELECT pg_temp.action('retention-set-date', 'pause', '{}', '2030-03-01Z', '2') $$,
+  'P0001', 'customer_self_service_conflict', 'other action cannot replay a date-edit key');
+SELECT throws_ok($$ SELECT pg_temp.action('retention-active-edit', 'set_pause_resume_date', '{"mode":"extend"}', '2030-03-01Z', '2') $$,
+  'P0001', 'customer_self_service_invalid_pause_resume_status', 'fresh date edit on active subscription is refused');
+
+SELECT is(public.subscription_dispatch_pause_reminders(100, '2030-04-01Z', interval '21 days')->>'queued', '1',
+  'first upcoming end queues once');
+SELECT is((SELECT idempotency_key FROM public.outbox_events
+  WHERE aggregate_id = 'b8a30000-0000-4000-8000-000000000001' AND event_type = 'subscription.pause_reminder_due'),
+  'subscription_pause_reminder:00000000-0000-4000-8000-000000000001:1901318400.125000',
+  'reminder identity preserves all fractional epoch bytes');
+-- A legacy reminder for the earlier end must coexist with the new identity.
+INSERT INTO public.outbox_events (aggregate_type, aggregate_id, event_type, idempotency_key, payload)
+VALUES ('subscription', 'b8a30000-0000-4000-8000-000000000001', 'subscription.pause_reminder_due',
+  'subscription_pause_reminder:00000000-0000-4000-8000-000000000001', '{"pauseEndsAt":"2030-04-02T00:00:00.125Z"}');
+SELECT is(pg_temp.action('retention-extend', 'set_pause_resume_date', '{"mode":"extend"}', '2030-04-01Z')->>'status',
+  'applied', 'extends inside reminder dispatch window');
+SELECT is(pg_temp.action('retention-extend', 'set_pause_resume_date', '{"mode":"extend"}', '2030-04-01Z')->>'status',
+  'replayed', 'replay cannot extend twice');
+SELECT is(public.subscription_dispatch_pause_reminders(100, '2030-04-01Z', interval '21 days')->>'queued', '1',
+  'extended end queues exactly one extra reminder');
+SELECT is(public.subscription_dispatch_pause_reminders(100, '2030-04-01Z', interval '21 days')->>'queued', '0',
+  'extra reminder deduplicates on retry');
+SELECT is((SELECT payload->>'resumeAt' FROM public.outbox_events
+  WHERE idempotency_key = 'subscription_pause_reminder:00000000-0000-4000-8000-000000000001:1902528000.125000'),
+  '2030-05-15T00:00:00.125+00:00', 'extended reminder forecasts the full shifted anchor');
+
+UPDATE public.outbox_events SET payload = '{"pauseEndsAt":"invalid"}'
+WHERE idempotency_key = 'subscription_pause_reminder:00000000-0000-4000-8000-000000000001';
+SELECT is(public.subscription_dispatch_pause_reminders(100, '2030-04-15Z')->>'failed', '1',
+  'malformed typed legacy evidence counts as a failed row');
+UPDATE public.outbox_events SET payload = '{}' WHERE idempotency_key = 'subscription_pause_reminder:00000000-0000-4000-8000-000000000001';
+SELECT is(public.subscription_dispatch_pause_reminders(100, '2030-04-15Z')->>'skipped', '1',
+  'legacy key without end can coexist with an end-specific row');
+
+SELECT is(public.subscription_auto_resume_due(100, '2030-04-16T01:00Z')->>'resumed', '1', 'extended window resumes once');
+SELECT is(public.subscription_auto_resume_due(100, '2030-04-17Z')->>'resumed', '0', 'repeated resume does not double shift');
+SELECT is((SELECT next_cycle_at FROM public.subscriptions WHERE id = 'b8a30000-0000-4000-8000-000000000001'),
+  '2030-05-15T00:00:00.125Z'::timestamptz, 'resume agrees with the extended reminder date');
+
+SELECT is(pg_temp.action('retention-indefinite', 'pause', '{}', '2030-05-01Z', '1')->>'status',
+  'applied', 'omitted preset still opens an indefinite pause');
+SELECT is(pg_temp.action('retention-manual', 'resume', '{}', '2030-05-02Z', '1')->>'status',
+  'applied', 'indefinite pause still resumes manually');
+
+SELECT is(pg_temp.action('retention-attributed-skip', 'skip_next_cycle',
+  '{"survey":{"reasonCode":"example_timing"}}', '2030-05-03Z')->>'status',
+  'applied', 'customer skip can carry survey attribution');
+SELECT is(pg_temp.action('retention-attributed-slide', 'slide_next_cycle',
+  '{"newNextCycleAt":"2030-05-20T00:00:00Z","saveOffer":{"offerId":"calendar","kind":"slide","accepted":true}}',
+  '2030-05-04Z')->>'status', 'applied', 'customer slide can carry offer attribution');
+SELECT results_eq($$
+  SELECT o.cancel_reason_code, o.save_offer_kind
+  FROM public.subscription_retention_outcomes o JOIN public.subscription_events e ON e.id = o.event_id
+  WHERE e.idempotency_key IN ('retention-attributed-skip', 'retention-attributed-slide')
+  ORDER BY e.idempotency_key
+$$, $$ VALUES ('example_timing', NULL::text), (NULL, 'slide') $$, 'managed writer persists optional attribution under payload');
+
+UPDATE public.subscriptions SET status = 'paused' WHERE id = 'b8a30000-0000-4000-8000-000000000001';
+SELECT throws_ok($$ SELECT pg_temp.action('retention-no-open', 'set_pause_resume_date', '{"mode":"extend"}', '2030-05-05Z') $$,
+  'P0001', 'customer_self_service_invalid_pause_resume_window', 'paused without an open window is refused');
+INSERT INTO public.subscription_pause_windows (subscription_id, pause_preset, starts_at, ends_at, resumed_at, idempotency_key)
+VALUES
+  ('b8a30000-0000-4000-8000-000000000001', '2_weeks', '2030-05-05Z', '2030-05-19Z', NULL, 'retention-superseded'),
+  ('b8a30000-0000-4000-8000-000000000001', '2_weeks', '2030-05-06Z', '2030-05-20Z', '2030-05-07Z', 'retention-newer-dated');
+SELECT throws_ok($$ SELECT pg_temp.action('retention-old-window', 'set_pause_resume_date', '{"mode":"extend"}', '2030-05-08Z') $$,
+  'P0001', 'customer_self_service_invalid_pause_resume_window', 'superseded open window cannot be edited');
+SELECT is(public.subscription_dispatch_pause_reminders(100, '2030-05-18Z')->>'scanned', '0',
+  'superseded open window cannot dispatch a reminder');
+SELECT is(public.subscription_auto_resume_due(100, '2030-05-21Z')->>'scanned', '0',
+  'a later suspension cannot revive the superseded timer');
+
+SELECT is(pg_temp.action('retention-before-cancel', 'pause', '{"pausePreset":"2_weeks"}', '2030-07-01Z', '2')->>'status',
+  'applied', 'dated pause starts before the cancellation');
+SELECT is(pg_temp.action('retention-cancel', 'cancel', '{}', '2030-07-02Z', '2')->>'status',
+  'applied', 'cancellation records a newer transition');
+-- Restore paused status through legal state transitions without opening a new window.
+UPDATE public.subscriptions SET status = 'active', ended_at = NULL
+WHERE id = 'b8a30000-0000-4000-8000-000000000002';
+UPDATE public.subscriptions SET status = 'paused'
+WHERE id = 'b8a30000-0000-4000-8000-000000000002';
+SELECT ok((SELECT resumed_at IS NULL AND event_id IS NOT NULL FROM public.subscription_pause_windows
+  WHERE idempotency_key = 'retention-before-cancel'), 'the old dated window remains open and linked to its pause event');
+SELECT is(public.subscription_dispatch_pause_reminders(100, '2030-07-14Z')->>'scanned', '0',
+  'returning to paused without a new window does not dispatch the cancelled window reminder');
+SELECT is(public.subscription_auto_resume_due(100, '2030-07-15Z')->>'scanned', '0',
+  'returning to paused without a new window does not revive the cancelled window timer');
+SELECT throws_ok($$ SELECT pg_temp.action('retention-edit-after-cancel', 'set_pause_resume_date', '{"mode":"extend"}', '2030-07-14Z', '2') $$,
+  'P0001', 'customer_self_service_invalid_pause_resume_window', 'returning to paused without a new window does not allow date edits');
+
+SELECT is(pg_temp.action('retention-unlinked-pause', 'pause', '{"pausePreset":"2_weeks"}', '2030-08-01Z', '3')->>'status',
+  'applied', 'dated pause has its original pause event');
+UPDATE public.subscription_pause_windows SET event_id = NULL WHERE idempotency_key = 'retention-unlinked-pause';
+SELECT is((SELECT private.customer_pause_window_is_current(w) FROM public.subscription_pause_windows w
+  WHERE w.idempotency_key = 'retention-unlinked-pause'), false,
+  'an open window with a missing event link and a matching pause event is not current');
+
+UPDATE public.subscriptions SET payment_method_kind = NULL, payment_method_ref = NULL
+WHERE id = 'b8a30000-0000-4000-8000-000000000001';
+INSERT INTO public.subscription_pause_windows (subscription_id, pause_preset, starts_at, ends_at, idempotency_key)
+VALUES ('b8a30000-0000-4000-8000-000000000001', '2_weeks', '2030-05-22Z', '2030-06-05Z', 'retention-no-payment');
+SELECT is(public.subscription_dispatch_pause_reminders(100, '2030-06-04Z')->>'queued', '1',
+  'reminders still dispatch when auto-resume payment readiness would refuse the subscription');
+SELECT is(public.subscription_auto_resume_due(100, '2030-06-05Z')->>'skipped', '1',
+  'auto-resume still refuses the current window without payment readiness');
+
+SELECT * FROM finish();
+ROLLBACK;

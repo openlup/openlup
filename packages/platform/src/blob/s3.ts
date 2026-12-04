@@ -37,7 +37,7 @@ export interface S3ObjectClient {
     options: { expiresInSeconds: number },
   ): Promise<string>;
   presignPutObject?(
-    input: { Bucket: string; Key: string; ContentType: string },
+    input: { Bucket: string; Key: string; ContentType: string; IfNoneMatch?: "*"; ContentLength?: number },
     options: { expiresInSeconds: number },
   ): Promise<string>;
 }
@@ -47,12 +47,15 @@ export interface S3BlobOptions {
   /** Base URL for objects, e.g. https://cdn.example.com or a path-style endpoint URL (not a public read grant). */
   baseUrl: string;
   defaultContentType?: string;
+  /** Constraints verified for this endpoint, bucket, signer and service configuration. */
+  verifiedSignedUploadConstraints?: ReadonlySet<"no_overwrite" | "content_length">;
 }
 
 export function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptions): BlobStoragePort {
   const bucket = options.bucket;
   const baseUrl = options.baseUrl.replace(/\/$/, "");
   const defaultContentType = options.defaultContentType ?? "application/octet-stream";
+  const verifiedConstraints = new Set(options.verifiedSignedUploadConstraints);
 
   const port: BlobStoragePort = {
     urlFor(key: string): string {
@@ -140,19 +143,45 @@ export function createS3BlobStorage(client: S3ObjectClient, options: S3BlobOptio
     port.signedUploadUrl = async (key, opts) => {
       const objectKey = assertSafeBlobKey(key);
       const expiresInSeconds = assertSignedUrlExpiry(opts.expiresInSeconds);
-      const url = await presignPutObject(
-        { Bucket: bucket, Key: objectKey, ContentType: opts.contentType },
-        { expiresInSeconds },
-      );
-      return {
-        url,
-        method: "PUT",
-        headers: { "Content-Type": opts.contentType },
+      const noOverwrite = opts.noOverwrite === true;
+      const length = opts.contentLengthBytes;
+      if (length !== undefined && (!Number.isSafeInteger(length) || length < 0)) {
+        throw new Error("blob_signed_upload_length_invalid: contentLengthBytes must be a nonnegative safe integer");
+      }
+      const input: Parameters<typeof presignPutObject>[0] = {
+        Bucket: bucket, Key: objectKey, ContentType: opts.contentType,
       };
+      const headers: Record<string, string> = { "Content-Type": opts.contentType };
+      if (noOverwrite) {
+        if (!verifiedConstraints.has("no_overwrite")) throw unverifiedConstraint("no_overwrite");
+        input.IfNoneMatch = "*";
+        headers["If-None-Match"] = "*";
+      }
+      if (length !== undefined) {
+        if (!verifiedConstraints.has("content_length")) throw unverifiedConstraint("content_length");
+        input.ContentLength = length;
+        headers["Content-Length"] = String(length);
+      }
+      // A signer failure refuses the grant with the signer's own error (it may be unrelated to
+      // the constraints); a grant that was minted without the constraint headers is refused below.
+      const url = await presignPutObject(input, { expiresInSeconds });
+      if (noOverwrite || length !== undefined) {
+        const signed = URL.parse(url)?.searchParams.get("X-Amz-SignedHeaders")?.split(";");
+        for (const header of ["Host", ...Object.keys(headers)]) {
+          if (!signed?.includes(header.toLowerCase())) {
+            throw new Error(`blob_signed_upload_constraint_unsupported: the S3 signer must sign ${header}`);
+          }
+        }
+      }
+      return { url, method: "PUT", headers };
     };
   }
 
   return port;
+}
+
+function unverifiedConstraint(constraint: string): Error {
+  return new Error(`blob_signed_upload_constraint_unsupported: verify ${constraint} against this S3 configuration before enabling it`);
 }
 
 function normalizePrefix(prefix: string): string {

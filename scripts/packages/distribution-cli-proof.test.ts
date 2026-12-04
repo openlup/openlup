@@ -16,8 +16,8 @@ import { browserContainerArguments, starterBrowserFailure } from "../starter-bro
 import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
 import { migrateStarterOwned, starterFixtureQuoteFiles } from "./distribution-cli-proof/starter-reconcile.ts";
 import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimeProof, ProofFailures, site, previousPublishedSet,
-  includeSettingsHost, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
-  proveStarterPortRefusals, proveStarterFixtureRefusals, proveStarterDisposableProofOptions,
+  includeSettingsHost, managedPauseSettingsTarget, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
+  proveStarterPortRefusals, proveStarterFixtureCommands, proveStarterFixtureRefusals, proveStarterDisposableProofOptions,
   reconcileReminderInstallationTest, proveStarterCatalogueWrappers, retiresStarterCatalogue, proveStarterCatalogue130,
   reminderInstallationTest, starterLifecycle, starterOptionalOwnedFiles, starterUpgradeSnapshot,
   starterDisplayFiles, reconcileDisplayCustomization, reconcileStarterAgentGuide,
@@ -1589,6 +1589,7 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
   symlinkSync(resolve("node_modules"), join(app, "node_modules"), "dir");
   proveStarterPortRefusals(app);
   proveStarterFixtureRefusals(app);
+  proveStarterFixtureCommands(app);
   proveStarterDisposableProofOptions(app);
   if (localLifecycle) {
     const launch = spawnSync(process.execPath, [localLifecycle.path, "ownership"], { cwd: app, encoding: "utf8" });
@@ -1781,3 +1782,17 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
   if (failures.length === 2) throw new AggregateError(failures, "Retained candidate proof and fixture deletion failed");
   if (failures.length === 1) throw failures[0];
 }, 180_000);
+
+it("reconciles managed pause descriptors and preserves local settings composition", () => {
+  const { directory } = fixture();
+  const previous = execFileSync("git", ["show", `openlup-core-v1.5.1:examples/neutral-store/${starterSettingsHost}`], {
+    encoding: "utf8", timeout: 5_000,
+  });
+  const candidate = readFileSync(join("examples/neutral-store", starterSettingsHost), "utf8");
+  const target = managedPauseSettingsTarget(previous, candidate)!;
+  expect(target.match(/'2_months'/gu)).toHaveLength(3);
+  const local = Buffer.from(previous + "\n// Local settings composition.\n");
+  expect(mergeStarterCareFile(directory, Buffer.from(previous), local, Buffer.from(target)).toString("utf8"))
+    .toBe(target + "\n// Local settings composition.\n");
+  expect(managedPauseSettingsTarget(target, candidate)).toBeUndefined();
+});

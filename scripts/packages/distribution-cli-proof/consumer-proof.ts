@@ -19,6 +19,7 @@ import {
   migrateStarterOwned,
   migrateStarterPhysical,
   proveStarterDisposableProofOptions,
+  proveStarterFixtureCommands,
   proveStarterFixtureRefusals,
   proveStarterPortRefusals,
   reconcileCheckoutQuotaCopy,
@@ -451,6 +452,7 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
       && to.files["shared/config.ts"]?.includes("const fetchBlockedPorts"))
       proveStarterPortRefusals(app);
     if (Object.hasOwn(to.files, "host/fixture-mode.ts")) proveStarterFixtureRefusals(app);
+    if (to.files["package.json"]?.includes('"proof:fixture"')) proveStarterFixtureCommands(app);
     if (to.files[starterLifecycle]?.includes("function markDisposable("))
       phase("starter-disposable-proof-options", () => proveStarterDisposableProofOptions(app));
     if (catalogue130) phase("starter-1.3.0-installer-admission", () => {

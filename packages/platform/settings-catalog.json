@@ -101,6 +101,57 @@
       ]
     },
     {
+      "key": "blob.signedUploadConstraints",
+      "domain": "blob",
+      "schemaVersion": 1,
+      "kind": "code",
+      "goal": "Set BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS to permit callers to request verified create-only or exact-length signed object uploads per grant.",
+      "examples": [
+        {
+          "value": ""
+        },
+        {
+          "value": "no_overwrite,content_length"
+        }
+      ],
+      "fallback": "",
+      "absentMeans": {
+        "description": "no constraints can be requested; legacy grants remain available.",
+        "source": "BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS",
+        "value": ""
+      },
+      "defaultBasis": {
+        "kind": "neutral"
+      },
+      "whyThisDefault": "The empty set preserves legacy signed upload grants until an endpoint, bucket, signer and service configuration pass conformance.",
+      "effect": {
+        "appliesTo": "After server restart, callers may request the named verified constraints per signedUploadUrl grant; grants that omit those options remain legacy grants.",
+        "frozenOn": [
+          "Previously issued grants retain their signed headers and expiry."
+        ],
+        "impact": "operations"
+      },
+      "runtime": {
+        "level": "read-only",
+        "reason": "Edit BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS in server configuration and restart the server after qualifying each constraint."
+      },
+      "change": {
+        "reference": "docs/guide/how-to/operate/self-host.md#constrain-signed-s3-uploads"
+      },
+      "schema": {
+        "type": "string",
+        "pattern": "^\\s*(?:(?:no_overwrite|content_length)\\s*(?:,\\s*(?:no_overwrite|content_length)\\s*)*)?$"
+      },
+      "previewSchema": null,
+      "rules": [
+        {
+          "code": "blob_s3_signed_upload_constraints_invalid",
+          "path": [],
+          "description": "Use an empty value or a comma-separated list containing only no_overwrite and content_length."
+        }
+      ]
+    },
+    {
       "key": "bundles.compositionRules",
       "domain": "catalog",
       "kind": "callback",
@@ -3028,6 +3079,7 @@
     "promotion_claim_hold_hours": "promotion claim hold, promo reservation expiry, initialPaymentWindow, stale promotion claims",
     "payments.declineNoticeTiming": "decline notice delay, recovery token expiry, failed payment notice, checkout recovery link lifetime",
     "subscriptions.retrySchedule": "renewal retry policy, payment failure backoff, 3-rung retry ladder, dunning schedule",
+    "blob.signedUploadConstraints": "BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS, verified signed upload, create-only, exact content length",
     "account_support_operator_slide_max_days": "operator slide max days, support reschedule window, slide_next_cycle limit",
     "subscription_edit_quote_ttl_minutes": "subscription edit quote TTL, quote expiry minutes, edit preview validity window",
     "commerce.returnReasons": "return reasons, return request reason codes, return vocabulary, commerce_return_reasons",
@@ -3056,6 +3108,7 @@
     "subscriptions.sizedPortionProposal": "sized portion, portion mode, daily need, bundle resize",
     "bundles.compositionRules": "bundle composition, composition constraint, core lines, addon lines, resize",
     "account-support": "operator permissions, administrative access",
+    "blob": "signed upload, object storage, create-only, exact content length",
     "catalog": "product assortment, SKU records",
     "checkout": "basket, cart, order placement, purchase limits, recovery",
     "commerce": "store orders, checkout processing",
@@ -3329,6 +3382,7 @@
                   "tax_invalid_input",
                   "money_limits_invalid_input",
                   "account_support_operator_slide_max_days_policy_invalid",
+                  "blob_s3_signed_upload_constraints_invalid",
                   "checkout_recovery_policy_invalid",
                   "commerce_return_reasons_policy_invalid",
                   "payment_method_expiry_warning_days_policy_invalid",

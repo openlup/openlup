@@ -196,14 +196,7 @@ export const customerAddressDeleteRequestSchema = z
 
 const legacyCustomerSubscriptionActionSchema = z.discriminatedUnion("action", [
   z.object({
-    action: z.literal("slide_next_cycle"),
-    idempotencyKey: idempotencyKeySchema,
-    subscriptionId: uuidSchema,
-    newNextCycleAt: datetimeSchema,
-    reason: nullableTextSchema.optional(),
-  }),
-  z.object({
-    action: z.enum(["skip_next_cycle", "pause", "resume", "cancel"]),
+    action: z.enum(["pause", "resume", "cancel"]),
     idempotencyKey: idempotencyKeySchema,
     subscriptionId: uuidSchema,
     reason: nullableTextSchema.optional(),
