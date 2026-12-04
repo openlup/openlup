@@ -56,8 +56,12 @@ To preview a different client build, run
 `npm start -- --data-mode fixture --static-root <directory>`. The directory
 must contain `index.html`. Use a directory that contains only the files you
 intend to serve. The host refuses requests for paths outside the build,
-including symlinks that lead out of it, and startup refuses a static root that
-contains a credential file (`starter_host_credential_file_exposed`).
+including symlinks that lead out of it. Outside fixture mode, when you pass
+`--static-root`, startup checks the file paths supplied through
+`--quote-acceptance-key-file` and `--catalogue-publication-password-file`, and
+the runtime password file path when the runtime credential is mounted. If any
+of these paths or their resolved symlink targets are inside the static root,
+startup refuses with `starter_host_credential_file_exposed`.
 
 - Open `GET /api/fixtures/state/<state-id>` for a state listed in
   `storefrontFixtureStates`. A cart address uses the proof file's selection

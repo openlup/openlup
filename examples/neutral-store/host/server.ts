@@ -129,25 +129,28 @@ function addFixtureBanner(html: string): string | undefined {
   }
 }
 
-function validateCspSources(items: readonly string[] | undefined): string[] {
-  if (items === undefined) return [];
-  const invalidSources = () => hostOptionRefusal('starter_csp_source_invalid',
-    'A payment form CSP source list is invalid.',
+function invalidCspSources(observed = 'A payment form CSP source list is invalid.'): Error {
+  return hostOptionRefusal('starter_csp_source_invalid', observed,
     'The host accepts only lists of HTTPS hosts with optional ports from 1 to 65535.',
     'Set the required HTTPS hosts as arrays in owned/payment-rail.ts.',
     'Start the host again and check the Content-Security-Policy header.');
-  if (!Array.isArray(items)) throw invalidSources();
+}
+
+function validateCspSources(items: readonly string[] | undefined): string[] {
+  if (items === undefined) return [];
+  if (!Array.isArray(items)) throw invalidCspSources();
   const out: string[] = [];
   for (const entry of items) {
     const match = typeof entry === 'string' ? allowedCspSource.exec(entry) : null;
-    if (!match || Number(match[1] ?? 0) > 65535) throw invalidSources();
+    if (!match || Number(match[1] ?? 0) > 65535) throw invalidCspSources();
     if (!out.includes(entry)) out.push(entry);
   }
   return out;
 }
 
 export function buildContentSecurityPolicy(paymentCsp?: PaymentElementCspDirectives): string {
-  if (!paymentCsp) return defaultCsp;
+  if (paymentCsp === undefined) return defaultCsp;
+  if (!isRecord(paymentCsp)) throw invalidCspSources('The payment form CSP must be supplied as an object of source lists.');
   const script = validateCspSources(paymentCsp.scriptSrc);
   const frame = validateCspSources(paymentCsp.frameSrc);
   const connect = validateCspSources(paymentCsp.connectSrc);
