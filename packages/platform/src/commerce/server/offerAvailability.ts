@@ -25,6 +25,12 @@ interface OfferAvailabilityQueryResult {
   error: { code?: string; message?: string } | null;
 }
 
+type OfferAvailabilityFilterableBuilder = OfferAvailabilityQueryBuilder & {
+  eq?: (column: string, value: unknown) => OfferAvailabilityQueryBuilder;
+};
+
+const SKU_QUERY_BATCH_SIZE = 100;
+
 interface InventoryBalanceRow {
   on_hand: number;
   unavailable: number;
@@ -83,23 +89,32 @@ export function createOfferAvailabilityPort(
       if (items.length === 0) return [];
 
       const skus = [...new Set(items.map((item) => item.sku))];
+      const skuChunks = chunkSkus(skus);
       const [providerResult, balanceResult, reservationResult] = await Promise.all([
-        client
-          .from("fulfillment_provider_stock_current")
-          .select("sku, provider_kind, provider_for_sale_quantity, last_synced_at, stale_after")
-          .in("sku", skus),
-        client
-          .from("inventory_balances")
-          .select(
-            "on_hand, unavailable, safety_stock, catalog_skus!inventory_balances_sku_id_fkey!inner(sku), inventory_locations!inventory_balances_location_id_fkey!inner(status, fulfillable), inventory_lots!inventory_balances_lot_id_fkey(status, expires_at)",
-          )
-          .in("catalog_skus.sku", skus),
-        client
-          .from("inventory_reservations")
-          .select(
-            "quantity, status, expires_at, catalog_skus!inventory_reservations_sku_id_fkey!inner(sku), commerce_orders!inventory_reservations_order_id_fkey!inner(status)",
-          )
-          .in("catalog_skus.sku", skus),
+        readChunkedRows<ProviderStockCurrentRow>(skuChunks, (chunk) =>
+          client
+            .from("fulfillment_provider_stock_current")
+            .select("sku, provider_kind, provider_for_sale_quantity, last_synced_at, stale_after")
+            .in("sku", chunk),
+        ),
+        readChunkedRows<InventoryBalanceRow>(skuChunks, (chunk) =>
+          client
+            .from("inventory_balances")
+            .select(
+              "on_hand, unavailable, safety_stock, catalog_skus!inventory_balances_sku_id_fkey!inner(sku), inventory_locations!inventory_balances_location_id_fkey!inner(status, fulfillable), inventory_lots!inventory_balances_lot_id_fkey(status, expires_at)",
+            )
+            .in("catalog_skus.sku", chunk),
+        ),
+        readChunkedRows<InventoryReservationRow>(skuChunks, (chunk) => {
+          const query = client
+            .from("inventory_reservations")
+            .select(
+              "quantity, status, expires_at, catalog_skus!inventory_reservations_sku_id_fkey!inner(sku), commerce_orders!inventory_reservations_order_id_fkey!inner(status)",
+            ) as OfferAvailabilityFilterableBuilder;
+          // Feature-detect eq before .in() since .in() returns PromiseLike, while keeping JS status filtering below.
+          const filteredQuery = typeof query.eq === "function" ? query.eq("status", "reserved") : query;
+          return filteredQuery.in("catalog_skus.sku", chunk);
+        }),
       ]);
 
       if (providerResult.error || balanceResult.error || reservationResult.error) {
@@ -107,18 +122,9 @@ export function createOfferAvailabilityPort(
       }
 
       const requestedAt = now();
-      const activeReservedBySku = sumActiveReservedBySku(
-        (reservationResult.data ?? []) as InventoryReservationRow[],
-        requestedAt,
-      );
-      const safetyStockBySku = sumSafetyStockBySku(
-        (balanceResult.data ?? []) as InventoryBalanceRow[],
-        requestedAt,
-      );
-      const providerBySku = providerStockBySku(
-        (providerResult.data ?? []) as ProviderStockCurrentRow[],
-        options.isStockProvider,
-      );
+      const activeReservedBySku = sumActiveReservedBySku(reservationResult.rows, requestedAt);
+      const safetyStockBySku = sumSafetyStockBySku(balanceResult.rows, requestedAt);
+      const providerBySku = providerStockBySku(providerResult.rows, options.isStockProvider);
       if (providerBySku.size > 0) {
         return items.map((item) =>
           providerAvailability({
@@ -132,10 +138,7 @@ export function createOfferAvailabilityPort(
         );
       }
 
-      const localBaseBySku = sumLocalAvailableBaseBySku(
-        (balanceResult.data ?? []) as InventoryBalanceRow[],
-        requestedAt,
-      );
+      const localBaseBySku = sumLocalAvailableBaseBySku(balanceResult.rows, requestedAt);
       return items.map((item) => {
         const sellableNow = localBaseBySku.has(item.sku)
           ? Math.max(0, (localBaseBySku.get(item.sku) ?? 0) - (activeReservedBySku.get(item.sku) ?? 0))
@@ -148,6 +151,30 @@ export function createOfferAvailabilityPort(
         });
       });
     },
+  };
+}
+
+function chunkSkus(skus: string[]): string[][] {
+  if (skus.length <= SKU_QUERY_BATCH_SIZE) return [skus];
+  const chunks: string[][] = [];
+  for (let offset = 0; offset < skus.length; offset += SKU_QUERY_BATCH_SIZE) {
+    chunks.push(skus.slice(offset, offset + SKU_QUERY_BATCH_SIZE));
+  }
+  return chunks;
+}
+
+async function readChunkedRows<T>(
+  skuChunks: readonly string[][],
+  queryChunk: (chunk: string[]) => PromiseLike<OfferAvailabilityQueryResult>,
+): Promise<{ rows: T[]; error: OfferAvailabilityQueryResult["error"] }> {
+  const results = await Promise.all(skuChunks.map(queryChunk));
+  const failed = results.find((result) => result.error != null);
+  if (failed) {
+    return { rows: [], error: failed.error };
+  }
+  return {
+    rows: results.flatMap((result) => (result.data ?? []) as T[]),
+    error: null,
   };
 }
 

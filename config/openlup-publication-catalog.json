@@ -13858,6 +13858,14 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/harness/stall-classify.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/harness/stall-github.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/harness/stall-watch.mjs",
       "class": "public-output"
     },
@@ -29218,7 +29226,15 @@
       "class": "public-output"
     },
     {
+      "path": "src/pages/admin/OrderDetailFulfillmentRecoverySection.test.tsx",
+      "class": "public-output"
+    },
+    {
       "path": "src/pages/admin/OrderDetailFulfillmentRecoverySection.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "src/pages/admin/OrderDetailPaymentLinkSection.test.tsx",
       "class": "public-output"
     },
     {
@@ -29243,6 +29259,10 @@
     },
     {
       "path": "src/pages/admin/OrderDetailProviderOpsSla.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "src/pages/admin/OrderDetailReplacementSection.test.tsx",
       "class": "public-output"
     },
     {

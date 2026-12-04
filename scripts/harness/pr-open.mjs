@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
-import { execCommand, isDirectCliInvocation } from './exec.mjs';
+import { combinedOutput, execCommand, isDirectCliInvocation, requireFlagValue } from './exec.mjs';
 import { runHostProbe } from './safe-run.mjs';
 
 const DCO_LINE_RE = /^Signed-off-by:\s+.+\s+<[^<>\s]+>$/m;
@@ -14,13 +14,6 @@ const USAGE = `Usage:
     [--base main] [--ready] [--repo-dir <dir>] [--json]
   npm run pr:open -- ready <pr-number> [--repo-dir <dir>] [--skip-preflight --reason "<why>"] [--json]
 `;
-
-function combinedOutput(res) {
-  return [res?.stderr ?? '', res?.stdout ?? '', res?.error?.message ?? '']
-    .filter(Boolean)
-    .join('\n')
-    .trim();
-}
 
 export function hasDcoTrailer(text) {
   return typeof text === 'string' && DCO_LINE_RE.test(text);
@@ -475,13 +468,6 @@ export function promotePullRequestReady(options = {}) {
   };
 }
 
-function requireVal(argv, i, flag) {
-  if (i + 1 >= argv.length) {
-    throw new Error(`Missing value for flag ${flag}`);
-  }
-  return argv[i + 1];
-}
-
 export function parsePrOpenArgs(argv) {
   if (!Array.isArray(argv) || argv.length === 0) {
     throw new Error('Missing subcommand. Expected: create | ready');
@@ -512,21 +498,21 @@ export function parsePrOpenArgs(argv) {
       const arg = argv[i];
       if (arg === '--help' || arg === '-h') return { subcommand: 'help' };
       if (arg === '--title') {
-        opts.title = requireVal(argv, i, arg);
+        opts.title = requireFlagValue(argv, i, arg);
         i += 1;
       } else if (arg === '--body') {
-        opts.body = requireVal(argv, i, arg);
+        opts.body = requireFlagValue(argv, i, arg);
         i += 1;
       } else if (arg === '--body-file') {
-        opts.bodyFile = requireVal(argv, i, arg);
+        opts.bodyFile = requireFlagValue(argv, i, arg);
         i += 1;
       } else if (arg === '--base') {
-        opts.base = requireVal(argv, i, arg);
+        opts.base = requireFlagValue(argv, i, arg);
         i += 1;
       } else if (arg === '--ready') {
         opts.ready = true;
       } else if (arg === '--repo-dir') {
-        opts.repoDir = requireVal(argv, i, arg);
+        opts.repoDir = requireFlagValue(argv, i, arg);
         i += 1;
       } else if (arg === '--json') {
         opts.json = true;
@@ -567,12 +553,12 @@ export function parsePrOpenArgs(argv) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') return { subcommand: 'help' };
     if (arg === '--repo-dir') {
-      opts.repoDir = requireVal(argv, i, arg);
+      opts.repoDir = requireFlagValue(argv, i, arg);
       i += 1;
     } else if (arg === '--skip-preflight') {
       opts.skipPreflight = true;
     } else if (arg === '--reason') {
-      opts.reason = requireVal(argv, i, arg);
+      opts.reason = requireFlagValue(argv, i, arg);
       i += 1;
     } else if (arg === '--json') {
       opts.json = true;
