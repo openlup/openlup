@@ -2966,11 +2966,27 @@
       "class": "public-output"
     },
     {
+      "path": "packages/core/scripts/documentation-ast-scan.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/core/scripts/documentation-contract.ts",
       "class": "public-output"
     },
     {
       "path": "packages/core/scripts/documentation-guide-content.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/scripts/documentation-hygiene.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/scripts/documentation-maturity.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/core/scripts/documentation-regions.ts",
       "class": "public-output"
     },
     {
