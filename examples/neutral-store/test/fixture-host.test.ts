@@ -156,6 +156,54 @@ test('fixture addresses select isolated scripts and reopen clears the old sessio
   assert.equal(missingRoute.headers.get('x-frame-options'), 'DENY');
 });
 
+test('a fixture checkout retries a declined payment and settles the new attempt', requiresProof, async t => {
+  const host = await start(t, fixtureArgs);
+  const scenario = '/api/fixtures/scenario/decline_retry';
+  const { cookie } = await host.open(scenario);
+  const created = await host.action('checkout.create', purchase(), cookie);
+  assert.equal(created.ok, true);
+  const { orderRef, token } = created.value;
+  const continuation = { orderRef, token };
+  const inspect = () => host.action('checkout.payment', { ...continuation, action: 'inspect' }, cookie);
+  assert.equal((await host.action('checkout.recovery', { token, action: 'inspect' }, cookie)).ok, true);
+  assert.equal((await host.action('checkout.read', continuation, cookie)).value.status, 'pending_payment');
+  assert.equal((await inspect()).value.methodKey, null);
+  assert.equal((await host.action('payment.simulate', { ...continuation, outcome: 'refused' }, cookie)).ok, true);
+  const { value: declined } = await inspect();
+  assert.equal(declined.state, 'refused');
+  assert.equal(declined.canInlineRetry, true);
+  const before = { ...ledger, orders: 1, payableOrders: 1, holds: 1, attempts: 1 };
+  assert.deepEqual(await host.observe(cookie), before);
+
+  const retry = { orderRef, expectedAttemptRef: declined.attemptRef, retryRequestId: randomUUID(),
+    methodKey: 'primary', executionRail: 'sandbox', locale: config.market.defaultLocale };
+  const other = await host.open(scenario);
+  assert.deepEqual(await host.action('checkout.inlineRetry', retry, other.cookie), { ok: false, code: 'starter_recovery_unavailable' });
+  assert.deepEqual(await host.observe(other.cookie), ledger);
+  assert.deepEqual(await host.observe(cookie), before);
+
+  const answer = await host.action('checkout.inlineRetry', retry, cookie);
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  assert.equal(answer.value.status, 'pending_payment');
+  assert.equal(answer.value.state, 'dispatched');
+  assert.equal(answer.value.orderRef, orderRef);
+  const { attemptRef } = answer.value;
+  assert.ok(attemptRef && attemptRef !== declined.attemptRef);
+  const { value: pending } = await inspect();
+  assert.equal(pending.state, answer.value.state);
+  assert.equal(pending.attemptRef, attemptRef);
+  assert.equal(pending.canInlineRetry, false);
+  for (const expectedAttemptRef of [declined.attemptRef, attemptRef]) {
+    assert.deepEqual(await host.action('checkout.inlineRetry', { ...retry, expectedAttemptRef, retryRequestId: randomUUID() }, cookie),
+      { ok: false, code: 'starter_checkout_changed' });
+  }
+  assert.deepEqual(await host.observe(cookie), { ...before, attempts: 2 });
+
+  assert.equal((await host.action('checkout.paymentSimulate', { ...continuation, attemptRef, outcome: 'captured' }, cookie)).ok, true);
+  assert.equal((await host.action('checkout.read', continuation, cookie)).value.status, 'paid');
+  assert.deepEqual(await host.observe(cookie), { ...ledger, orders: 1, attempts: 2, captures: 1 });
+});
+
 test('every runner scenario uses starter actions and reports a subject ledger', requiresProof, async t => {
   const host = await start(t, fixtureArgs);
   for (const scenario of storefrontScenarios) {
@@ -184,11 +232,12 @@ test('every runner scenario uses starter actions and reports a subject ledger', 
       if (outcome === 'declined') {
         const { value: attempt } = await host.action('checkout.payment', { ...continuation, action: 'inspect' }, cookie);
         assert.equal(attempt.state, 'refused');
-        const retry = { ...continuation, expectedAttemptRef: attempt.attemptRef };
-        const requestId = randomUUID();
-        const answer = await host.action('checkout.inlineRetry', retry, cookie, requestId);
+        const retry = { orderRef: order.orderRef, expectedAttemptRef: attempt.attemptRef, retryRequestId: randomUUID(),
+          methodKey: 'primary', executionRail: 'sandbox' };
+        const retryCommand = randomUUID();
+        const answer = await host.action('checkout.inlineRetry', retry, cookie, retryCommand);
         assert.equal(answer.ok, true);
-        assert.deepEqual(await host.action('checkout.inlineRetry', retry, cookie, requestId), { ...answer, replayed: true });
+        assert.deepEqual(await host.action('checkout.inlineRetry', retry, cookie, retryCommand), { ...answer, replayed: true });
       }
     }
     const status = (await host.action('checkout.read', continuation, cookie)).value;
