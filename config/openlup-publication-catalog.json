@@ -24214,26 +24214,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/components/breed/BreedClosingCta.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/breed/BreedFaq.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/breed/BreedSummary.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/breed/NeedIconGlyph.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/breed/breedTints.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/components/forms/fields/BaseTextField.tsx",
       "class": "public-output"
     },
@@ -24311,46 +24291,6 @@
     },
     {
       "path": "src/components/forms/fields/fields.test.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/ChoiceTile.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/KioskButton.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/KioskLayout.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/KioskProgressBar.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/KioskScreen.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/RankedChoiceTile.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/SurveyScreens.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/surveyScreenUtils.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/useKioskIdle.test.tsx",
-      "class": "public-output"
-    },
-    {
-      "path": "src/components/kiosk/useKioskIdle.ts",
       "class": "public-output"
     },
     {
@@ -27934,14 +27874,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/lib/kioskSubmit.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/lib/kioskSubmit.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/lib/lazyRoute.ts",
       "class": "public-output"
     },
@@ -29275,14 +29207,6 @@
     },
     {
       "path": "src/pages/admin/useOrderActionDrafts.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/pages/kiosk/producerContactValidation.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/pages/kiosk/producerContactValidation.ts",
       "class": "public-output"
     },
     {
