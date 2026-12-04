@@ -17,6 +17,7 @@ export {
   assertCompleteStarter,
   assertUpgradeConflict,
   includeSettingsHost,
+  managedPauseSettingsTarget,
   migrateStarterOwned,
   migrateStarterPhysical,
   proveStarterDisposableProofOptions,

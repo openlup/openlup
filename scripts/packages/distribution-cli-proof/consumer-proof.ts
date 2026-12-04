@@ -15,6 +15,7 @@ import {
   checkoutQuotaJourney,
   checkoutQuotaWitness,
   includeSettingsHost,
+  managedPauseSettingsTarget,
   migrateStarterOwned,
   migrateStarterPhysical,
   proveStarterDisposableProofOptions,
@@ -111,6 +112,10 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     && !from.files[checkoutQuotaJourney]?.includes(checkoutQuotaWitness);
   const copyPath = join(app, starterCheckoutCopy);
   const previousQuotaCopy = reconcileQuotaCopy ? readFileSync(copyPath, "utf8") : undefined;
+  const pauseSettingsBefore = owned[starterSettingsHost];
+  const pauseSettingsAfter = !careUpgrade && pauseSettingsBefore && existsSync(targetSettings)
+    ? managedPauseSettingsTarget(pauseSettingsBefore.toString("utf8"), readFileSync(targetSettings, "utf8"))
+    : undefined;
   const predecessorSettings = careUpgrade ? owned[starterSettingsHost] : undefined;
   const predecessorCopy = careUpgrade ? readFileSync(join(app, careCopy)) : undefined;
   phase("migrate-owned-contracts", () => { migrateStarterOwned(app, pair.to, from, to, pair.pristine); });
@@ -150,6 +155,10 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
       assert.notEqual(local, previous);
       owned[careSettings] = Buffer.from(local);
       writeFileSync(path, owned[careSettings]);
+    }
+    if (pauseSettingsAfter && pauseSettingsBefore) {
+      owned[starterSettingsHost] = Buffer.concat([pauseSettingsBefore, Buffer.from("\n// Local settings composition.\n")]);
+      writeFileSync(settingsHost, owned[starterSettingsHost]);
     }
     if (retireCatalogue) {
       owned[retiredCatalogueFile] = Buffer.concat([owned[retiredCatalogueFile]!, Buffer.from("\n")]);
@@ -394,6 +403,15 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     }
     if (!pair.pristine) pair.evidence.customizations![careCopy] = hash(copy);
     assert.deepEqual(run("apply").applied, []); checkUpgradeFiles();
+  });
+  if (pauseSettingsAfter && pauseSettingsBefore) phase("managed-pause-settings-reconciliation", () => {
+    const target = Buffer.from(pauseSettingsAfter);
+    const bytes = pair.pristine ? target : mergeStarterCareFile(workspace, pauseSettingsBefore, readFileSync(settingsHost), target);
+    writeFileSync(settingsHost, bytes);
+    if (pair.pristine) owned[starterSettingsHost] = bytes;
+    else recordCustomization({ path: starterSettingsHost, bytes });
+    assert.deepEqual(run("apply").applied, []);
+    checkUpgradeFiles();
   });
   if (physicalUpgrade) phase("starter-owned-physical-reconciliation", () => {
     owned[starterStoreConfig] = migrateStarterPhysical(app, pair.to, pair.pristine === true);
