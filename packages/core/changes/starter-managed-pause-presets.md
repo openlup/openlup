@@ -1,0 +1,3 @@
+- The shared subscription care configuration accepts the managed 61-day pause preset `2_months`. The shipped default and option order are preserved. Native pause controls continue to present their supported presets.
+
+Migration: Replace pristine managed starter files with the packaged copies. For a customized `owned/settings-host.ts`, merge the supplied `renewal.subscriptionCare.pausePresets` descriptor and retention pause preset schema into the local binding, preserving the local configuration selector and defaults. Keep the existing preset list unless the managed host has installed its retention migration and chooses to expose the new preset. Startup continues to refuse empty or duplicate options and a default outside the options. No settings rows require changes.

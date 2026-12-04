@@ -25,6 +25,8 @@ const SKU_COLUMNS = "id, product_id, sku, net_weight_g, status, sellable_standal
 const PRODUCT_COLUMNS = "id, slug, primary_sku_id, current_document_revision_id";
 const REVISION_COLUMNS = "id, product_id, revision_no, schema_id, document_ref, source_ref, digest";
 const EAN_COLUMNS = "catalog_sku_id, ean, kind, quantity, is_primary";
+const SKU_ENVELOPE_BATCH_SIZE = 150;
+const SKU_ENVELOPE_CONCURRENCY = 4;
 interface QueryResult<T> { data: T[] | null; error: { message?: string } | null }
 
 interface Query<T> extends PromiseLike<QueryResult<T>> {
@@ -214,29 +216,31 @@ async function envelopesFor(
   if (skuRows.length === 0) return [];
 
   const productIds = [...new Set(skuRows.map((row) => row.product_id))];
-  const products = await read(
-    client.from("catalog_products").select(PRODUCT_COLUMNS).in("id", productIds),
-    "catalog_sku_envelope_products_read_failed",
-  );
-  const productsById = new Map(products.map((row) => [row.id, row]));
-  const revisionIds = [...new Set(products.flatMap((row) => row.current_document_revision_id ? [row.current_document_revision_id] : []))];
-  const [revisions, eans] = await Promise.all([
-    revisionIds.length === 0
-      ? Promise.resolve([] as RevisionRow[])
-      : read(
-        client.from("catalog_product_document_revisions").select(REVISION_COLUMNS).in("id", revisionIds),
-        "catalog_sku_envelope_revisions_read_failed",
-      ),
-    read(
-      client.from("catalog_sku_eans")
+  const skuIds = [...new Set(skuRows.map((row) => row.id))];
+  const [products, eans] = await Promise.all([
+    readChunked(
+      productIds,
+      (chunk) => client.from("catalog_products").select(PRODUCT_COLUMNS).in("id", chunk),
+      "catalog_sku_envelope_products_read_failed",
+    ),
+    readChunked(
+      skuIds,
+      (chunk) => client.from("catalog_sku_eans")
         .select(EAN_COLUMNS)
-        .in("catalog_sku_id", skuRows.map((row) => row.id))
+        .in("catalog_sku_id", chunk)
         .order("catalog_sku_id", { ascending: true })
         .order("is_primary", { ascending: false })
         .order("ean", { ascending: true }),
       "catalog_sku_envelope_eans_read_failed",
     ),
   ]);
+  const productsById = new Map(products.map((row) => [row.id, row]));
+  const revisionIds = [...new Set(products.flatMap((row) => row.current_document_revision_id ? [row.current_document_revision_id] : []))];
+  const revisions = await readChunked(
+    revisionIds,
+    (chunk) => client.from("catalog_product_document_revisions").select(REVISION_COLUMNS).in("id", chunk),
+    "catalog_sku_envelope_revisions_read_failed",
+  );
   const revisionsById = new Map(revisions.map((row) => [row.id, row]));
   const identifiersBySkuId = groupSupabaseCatalogSkuIdentifiers(eans);
 
@@ -256,6 +260,32 @@ async function envelopesFor(
     if (!rawRevision) throw new CatalogSkuAuthorityError("catalog_sku_authority_current_document_invalid");
     return mapSupabaseCatalogSkuEnvelope(sku, product, rawRevision, identifiersBySkuId.get(sku.id) ?? []);
   });
+}
+
+async function readChunked<T>(
+  ids: readonly string[],
+  queryChunk: (chunk: readonly string[]) => PromiseLike<QueryResult<T>>,
+  failure: string,
+): Promise<T[]> {
+  const uniqueIds = [...new Set(ids)];
+  if (uniqueIds.length === 0) return [];
+  const chunks: string[][] = [];
+  for (let offset = 0; offset < uniqueIds.length; offset += SKU_ENVELOPE_BATCH_SIZE) {
+    chunks.push(uniqueIds.slice(offset, offset + SKU_ENVELOPE_BATCH_SIZE));
+  }
+  const results = new Array<T[]>(chunks.length);
+  let nextIndex = 0;
+  const workers = Math.min(SKU_ENVELOPE_CONCURRENCY, chunks.length);
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (nextIndex < chunks.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        results[index] = await read(queryChunk(chunks[index]!), failure);
+      }
+    }),
+  );
+  return results.flat();
 }
 
 async function read<T>(request: PromiseLike<QueryResult<T>>, failure: string): Promise<T[]> {

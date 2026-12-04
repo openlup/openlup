@@ -359,6 +359,20 @@
       "blastRadius": "Opt-in when_required sets requestChecksumCalculation and responseChecksumValidation to WHEN_REQUIRED for direct S3 client operations (presigning always uses requestChecksumCalculation WHEN_REQUIRED); unset preserves the SDK default for direct operations, and unknown values refuse client creation."
     },
     {
+      "name": "BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS",
+      "owner": "platform",
+      "category": "server-runtime",
+      "default": "",
+      "environments": [
+        "local",
+        "production"
+      ],
+      "requiredIn": [],
+      "secret": false,
+      "source": "packages/platform/src/blob/binding.ts",
+      "blastRadius": "Comma-separated no_overwrite and content_length enables minting grants with those constraints. Set each only after conformance passes for the endpoint, bucket, signer and service configuration. Empty enables neither; invalid names refuse S3 binding."
+    },
+    {
       "name": "BLOB_S3_ACCESS_KEY_ID",
       "owner": "platform",
       "category": "server-runtime",

@@ -12,7 +12,7 @@ import type { CustomerUserAuthenticationResult } from "./customerAuth.js";
 import type { CustomerSubscriptionActionPort } from "./ports.js";
 
 /**
- * Validates a cancel-survey object (present on `pause`/`cancel` actions) — the
+ * Validates structured survey evidence on customer retention actions — the
  * generic contract validates the survey *shape*, and this injected schema enforces
  * that `reasonCode` is a member of the vertical-supplied taxonomy (E10). Optional so
  * unit tests that do not exercise the survey path can omit it; the production BFF

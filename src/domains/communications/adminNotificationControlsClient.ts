@@ -1,5 +1,5 @@
 import { z } from "../../lib/validation/zod.js";
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 
 const NOTIFICATION_CONTROLS_PATH = "/api/bff/admin/communications/notification-controls";
 
@@ -26,9 +26,8 @@ export function getAdminNotificationControls(
   options: BffRequestOptions = {},
 ): Promise<NotificationControlsResponse> {
   return requestBff(NOTIFICATION_CONTROLS_PATH, notificationControlsResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers: authHeaders(accessToken, options),
   });
 }
 
@@ -38,15 +37,8 @@ export function setAdminNotificationControl(
   options: BffRequestOptions = {},
 ): Promise<z.infer<typeof setNotificationControlResponseSchema>> {
   return requestBff(NOTIFICATION_CONTROLS_PATH, setNotificationControlResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
     body: request,
-    headers: authHeaders(accessToken, options),
   });
-}
-
-function authHeaders(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
 }

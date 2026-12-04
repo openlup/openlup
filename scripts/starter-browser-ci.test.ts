@@ -655,7 +655,7 @@ describe('starter browser failure reporting', () => {
       const output = [...earlyLines, 'Received: private@example.test', ...progress.slice(0, -1), '\x1b[32m··F\x1b[0m'].join('\n');
       await reportFixtureProof(output, [], missingReport, log, failure);
       expect(log.mock.calls.flat()).toEqual([
-        'Starter fixture proof timed out after 600000 ms',
+        'Starter fixture proof timed out after 900000 ms',
         'Starter browser failed tests: report unavailable',
         ...earlyLines.slice(3), ...progress,
       ]);
@@ -663,7 +663,7 @@ describe('starter browser failure reporting', () => {
       log.mockClear();
       await expect(reportFixtureProof('storefront proof: private-value', ['private-value'], undefined, log, failure))
         .rejects.toThrow('starter_browser_private_output_detected');
-      expect(log.mock.calls.flat()).toEqual(['Starter fixture proof timed out after 600000 ms']);
+      expect(log.mock.calls.flat()).toEqual(['Starter fixture proof timed out after 900000 ms']);
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 

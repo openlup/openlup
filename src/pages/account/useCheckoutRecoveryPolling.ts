@@ -27,7 +27,10 @@ interface CheckoutRecoveryPollSnapshot {
 }
 
 interface CheckoutRecoveryPollingCallbacks {
-  readStatus: (target: CheckoutRecoveryPollTarget) => Promise<CheckoutRecoveryPollSnapshot>;
+  readStatus: (
+    target: CheckoutRecoveryPollTarget,
+    options?: { signal?: AbortSignal },
+  ) => Promise<CheckoutRecoveryPollSnapshot>;
   onPaid: () => void;
   onProviderPaymentId: (providerPaymentId: string) => void;
   onRecoverableDecline: (snapshot: CheckoutRecoveryPollSnapshot) => void;
@@ -50,11 +53,12 @@ export function useCheckoutRecoveryPolling({
   const start = useCallback((summary: CheckoutRecoveryPollTarget) => {
     stopRef.current?.();
     const diagnostic = startRecoveryReadbackDiagnostic();
-    let cancelled = false;
+    const controller = new AbortController();
     let timer: number | undefined;
     const startedAt = Date.now();
 
     async function tick() {
+      if (controller.signal.aborted) return;
       if (Date.now() - startedAt >= CHECKOUT_RECOVERY_POLL_MAX_DURATION_MS) {
         diagnostic?.settle("timeout");
         onVerificationDelayed();
@@ -65,8 +69,8 @@ export function useCheckoutRecoveryPolling({
           orderId: summary.orderId,
           paymentIntentId: summary.paymentIntentId,
           clientId: summary.clientId,
-        });
-        if (cancelled) return;
+        }, { signal: controller.signal });
+        if (controller.signal.aborted) return;
         if (response.payment?.providerPaymentId) {
           onProviderPaymentId(response.payment.providerPaymentId);
         }
@@ -91,13 +95,13 @@ export function useCheckoutRecoveryPolling({
         timer = window.setTimeout(tick, CHECKOUT_RECOVERY_POLL_INTERVAL_MS);
       } catch {
         // A poll transport error is nonterminal while the poll is still scheduled.
-        if (!cancelled) timer = window.setTimeout(tick, CHECKOUT_RECOVERY_POLL_ERROR_INTERVAL_MS);
+        if (!controller.signal.aborted) timer = window.setTimeout(tick, CHECKOUT_RECOVERY_POLL_ERROR_INTERVAL_MS);
       }
     }
 
     void tick();
     stopRef.current = () => {
-      cancelled = true;
+      controller.abort();
       if (timer) window.clearTimeout(timer);
     };
   }, [onPaid, onProviderPaymentId, onRecoverableDecline, onRestorableAttempt, onTerminalFailure, onVerificationDelayed, readStatus]);

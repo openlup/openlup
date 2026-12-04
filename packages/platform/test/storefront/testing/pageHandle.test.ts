@@ -151,9 +151,9 @@ describe("createPageHandle over a recording page (H1)", () => {
   it("settles only after every routed request finished and a quiet window passed with no new request", async () => {
     const fake = fakePage();
     const handle = createPageHandle(fake.page);
-    await handle.intercept((request) => request.path === "/api/block" ? "block" : "pass");
+    await handle.intercept(() => "pass");
     const first = fake.send("POST", "https://shop.example.test/api/create");
-    const second = fake.send("POST", "https://shop.example.test/api/block");
+    const second = fake.send("POST", "https://shop.example.test/api/status");
     await Promise.all([first.handled, second.handled]);
     const settled = tracked(handle.settled({ quietMs: 250 }));
     await flush();
@@ -181,6 +181,24 @@ describe("createPageHandle over a recording page (H1)", () => {
     fake.release();
     await flush();
     expect(settled.done).toBe(true);
+  });
+
+  it.each(["block", "withhold"] as const)("settles after a reload when a %s decision aborts a request without a terminal event", async (decision) => {
+    const fake = fakePage();
+    const handle = createPageHandle({
+      ...fake.page,
+      async reload() {
+        await fake.page.reload();
+        await fake.send("POST", "https://shop.example.test/api/status").handled;
+      },
+    });
+    await handle.intercept(() => decision);
+    await handle.reload();
+    const settling = tracked(handle.settled({ quietMs: 10 }));
+    await flush();
+    fake.release();
+    await flush();
+    expect(settling.done).toBe(true);
   });
 
   it("follows a redirect: settling waits for the hop the browser reports after the routed request finished", async () => {

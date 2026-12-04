@@ -2,20 +2,24 @@ import {
   providerPaymentsEnabled,
   providerWebhooksEnabled,
   tpayEnabled,
+  tpayProductionModeEnabled,
   tpaySandboxEnabled,
   tpaySimulatorEnabled,
+  tpayVerifiedTestModeEnabled,
 } from "../../../_lib/config/featureFlags.js";
 
 /**
  * The staging-only Tpay-simulator gate shared by the on-session settle webhook and the
- * off-session recurring-settle sweep. `!tpaySandboxEnabled()` (plus the simulator flag)
- * keeps both endpoints inert anywhere the real/sandbox Tpay rail is active — production is
- * never in simulator mode, so neither can touch a real charge.
+ * off-session recurring-settle sweep. Disabling whenever sandbox, verified-test, or
+ * production Tpay mode is enabled keeps both endpoints inert outside pure simulator mode,
+ * so neither can touch a real or verified charge.
  */
 export function tpaySimulatorWebhookEnabled(): boolean {
   return providerPaymentsEnabled() &&
     providerWebhooksEnabled() &&
     tpayEnabled() &&
     tpaySimulatorEnabled() &&
-    !tpaySandboxEnabled();
+    !tpaySandboxEnabled() &&
+    !tpayProductionModeEnabled() &&
+    !tpayVerifiedTestModeEnabled();
 }

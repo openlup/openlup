@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 import type { Pool, PoolClient } from "pg";
 import { loadPg } from "../../../_internal/pgLoader.js";
-import { attachPgErrorListener } from "./pgErrorListener.js";
+import { attachPgErrorListener } from "../../../_internal/pgErrorListener.js";
 
 import { ACQUISITION_CASE_CONTRACT_VERSION, acquisitionCaseListResponseSchema, acquisitionCaseProjectionSchema } from "../../acquisitionCaseSchemas.js";
 import type { AcquisitionCaseProjection, AcquisitionCaseFailureKind, AcquisitionCaseListQuery, AcquisitionCaseResult } from "../../contracts/index.js";

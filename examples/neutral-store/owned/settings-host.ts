@@ -265,10 +265,10 @@ export function createSettingsBindings({ db, configuration }: {
         domain: 'subscriptions',
         goal: "Choose the pause options offered to subscribers and the default (pause presets, pause choices).",
         schema: z.looseObject({
-          allowed: z.array(z.enum(['2_weeks', '1_month', 'indefinite'])).min(1).max(3),
-          default: z.enum(['2_weeks', '1_month', 'indefinite']),
+          allowed: z.array(z.enum(['2_weeks', '1_month', '2_months', 'indefinite'])).min(1).max(4),
+          default: z.enum(['2_weeks', '1_month', '2_months', 'indefinite']),
         }).describe(
-          "assertSubscriptionCare requires nonempty, distinct choices from 2_weeks, 1_month and indefinite, including the default. assertRetention requires any configured retention preset to be allowed.",
+          "assertSubscriptionCare requires nonempty, distinct choices from 2_weeks, 1_month, 2_months and indefinite, including the default. The native account displays its supported subset. assertRetention requires any configured retention preset to be allowed.",
         ),
         effect: {
           appliesTo: "The account page and pause command admission use the deployed presets when subscribers open the pause form or request a new pause.",
@@ -516,7 +516,7 @@ export function createSettingsBindings({ db, configuration }: {
           offerPresentation: z.enum(['ask_permission_first', 'off']),
           offerByReason: z.record(z.string().regex(/^[a-z][a-z0-9_]{0,119}$/), z.enum(['skip', 'reschedule', 'pause'])),
           defaultOffer: z.enum(['skip', 'reschedule', 'pause']),
-          pausePreset: z.enum(['2_weeks', '1_month', 'indefinite']).optional(),
+          pausePreset: z.enum(['2_weeks', '1_month', '2_months', 'indefinite']).optional(),
           rescheduleOfferDays: z.number().int().min(1).max(2147483647),
         }).describe(
           "assertSubscriptionCare checks nonempty snake_case retention reasons and rescheduleOfferDays from 1 through 2147483647. assertRetention requires every offerByReason key to appear in reasons and any pausePreset to be allowed by renewal.subscriptionCare.pausePresets.",

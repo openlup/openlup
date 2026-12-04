@@ -71,7 +71,7 @@ describe("current document payload adapter", () => {
     expect(portable.calls).toHaveLength(0);
   });
 
-  it("keeps payload query counts constant for a 500-product page", async () => {
+  it("keeps payload query counts bounded by 150-UUID chunks for a 500-product page", async () => {
     const scale = scaleRows(500);
     const managed = supabaseClient({ products: scale.products, revisions: scale.revisions });
     const portable = postgresExecutor({ products: scale.products, revisions: scale.revisions });
@@ -83,8 +83,55 @@ describe("current document payload adapter", () => {
 
     expect(managedResult).toHaveLength(500);
     expect(portableResult).toEqual(managedResult);
-    expect(managed.calls).toHaveLength(2);
+    expect(managed.calls).toHaveLength(8);
+    expect(managed.calls.filter((c) => c.table === "catalog_product_document_revisions").map((c) => c.values.length))
+      .toEqual([150, 150, 150, 50]);
+    expect(managed.calls.filter((c) => c.table === "catalog_products").map((c) => c.values.length))
+      .toEqual([150, 150, 150, 50]);
     expect(portable.calls).toHaveLength(1);
+  });
+
+  it("deduplicates >150 conditions before chunking while preserving caller order and Postgres parity", async () => {
+    const scale = scaleRows(151);
+    const reversedWithDups = [
+      ...scale.conditions.slice(0, 4),
+      ...[...scale.conditions].reverse(),
+    ];
+    const managed = supabaseClient({ products: scale.products, revisions: scale.revisions });
+    const portable = postgresExecutor({ products: scale.products, revisions: scale.revisions });
+
+    const [managedResult, portableResult] = await Promise.all([
+      createSupabaseCurrentDocumentPayloadReadPort(managed.client).readCurrentDocuments(reversedWithDups),
+      createPostgresCurrentDocumentPayloadReadPort(portable.client).readCurrentDocuments(reversedWithDups),
+    ]);
+
+    expect(managedResult).toEqual(portableResult);
+    expect(managedResult.map((entry) => entry.product.id)).toEqual(reversedWithDups.map((c) => c.productId));
+    expect(managed.calls.filter((c) => c.table === "catalog_product_document_revisions").map((c) => c.values.length))
+      .toEqual([150, 1]);
+    expect(managed.calls.filter((c) => c.table === "catalog_products").map((c) => c.values.length))
+      .toEqual([150, 1]);
+  });
+
+  it("refuses duplicate product or revision rows via Map<string, Row[]> grouping", async () => {
+    const dupProducts = [PRODUCTS[0]!, PRODUCTS[0]!, PRODUCTS[1]!];
+    const dupRevisions = [REVISIONS[0]!, REVISIONS[0]!, REVISIONS[1]!];
+
+    for (const read of [
+      createSupabaseCurrentDocumentPayloadReadPort(supabaseClient({ products: dupProducts }).client)
+        .readCurrentDocuments(CONDITIONS),
+      createPostgresCurrentDocumentPayloadReadPort(postgresExecutor({ products: dupProducts }).client)
+        .readCurrentDocuments(CONDITIONS),
+      createSupabaseCurrentDocumentPayloadReadPort(supabaseClient({ revisions: dupRevisions }).client)
+        .readCurrentDocuments(CONDITIONS),
+      createPostgresCurrentDocumentPayloadReadPort(postgresExecutor({ revisions: dupRevisions }).client)
+        .readCurrentDocuments(CONDITIONS),
+    ]) {
+      await expect(read).rejects.toMatchObject({
+        name: CurrentDocumentPayloadReadError.name,
+        code: "catalog_revision_invalid",
+      });
+    }
   });
 
   it("refuses a current-pointer move instead of returning an older payload", async () => {
@@ -164,9 +211,12 @@ function postgresExecutor(input: {
         return {
           rows: products
             .filter((product) => requestedProductIds.has(String(product.id)))
-            .map((product) => {
-              const revision = revisions.find((candidate) => candidate.id === product.current_document_revision_id);
-              return {
+            .flatMap((product) => {
+              const matchedRevisions = revisions.filter((candidate) => (
+                candidate.id === product.current_document_revision_id
+                && candidate.product_id === product.id
+              ));
+              return (matchedRevisions.length > 0 ? matchedRevisions : [undefined]).map((revision) => ({
                 product_id: product.id,
                 product_slug: product.slug,
                 product_status: product.status,
@@ -177,7 +227,7 @@ function postgresExecutor(input: {
                 revision_schema_id: revision?.schema_id ?? null,
                 revision_document_payload: revision?.document_payload ?? null,
                 revision_digest: revision?.digest ?? null,
-              };
+              }));
             }),
         };
       },

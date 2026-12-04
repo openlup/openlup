@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Link2, Mail } from "lucide-react";
 import type { TFunction } from "i18next";
 import { Input } from "@/components/ui/input";
@@ -95,14 +95,24 @@ export function OrderDetailPaymentLinkSection({
 }) {
   const [state, setState] = useState<LinkState>({ status: "idle" });
   const [copied, setCopied] = useState(false);
+  const activeOrderIdRef = useRef(detail.orderId);
+  activeOrderIdRef.current = detail.orderId;
+  const requestGenRef = useRef(0);
   useEffect(() => {
+    activeOrderIdRef.current = detail.orderId;
+    requestGenRef.current += 1;
     setState({ status: "idle" });
     setCopied(false);
+    return () => {
+      requestGenRef.current += 1;
+    };
   }, [detail.orderId]);
 
   if (!(PAYMENT_LINK_ORDER_STATUSES as readonly string[]).includes(detail.status)) return null;
 
   const busy = isPending || state.status === "submitting";
+  const isCurrentRequest = (orderId: string, requestGen: number): boolean =>
+    activeOrderIdRef.current === orderId && requestGenRef.current === requestGen;
 
   // One command, two ways for the link to travel. The copy flow sends the request
   // it always sent — no `delivery` field at all — so an operator who only wants a
@@ -110,25 +120,34 @@ export function OrderDetailPaymentLinkSection({
   // read the same way for both, because the server refuses for the same reasons.
   const submit = async (delivery?: "email") => {
     if (!accessToken) return;
+    const orderId = detail.orderId;
+    const requestGen = ++requestGenRef.current;
     setState({ status: "submitting" });
     setCopied(false);
     try {
-      const request = delivery ? { orderId: detail.orderId, delivery } : { orderId: detail.orderId };
-      setState({ status: "done", result: await generatePaymentLink(accessToken, request) });
+      const request = delivery ? { orderId, delivery } : { orderId };
+      const result = await generatePaymentLink(accessToken, request);
+      if (!isCurrentRequest(orderId, requestGen)) return;
+      setState({ status: "done", result });
     } catch (error) {
+      if (!isCurrentRequest(orderId, requestGen)) return;
       setState({ status: "refused", reason: paymentLinkRefusalReason(error), detail: bffErrorMessage(error) });
     }
   };
 
   const copy = async (url: string) => {
+    const orderId = detail.orderId;
+    const requestGen = requestGenRef.current;
     // Not every operator browser exposes the async clipboard (it needs a secure
     // context), and a copy button that throws would look like the link failed.
     // The field beside it is selectable, so falling back to "nothing happened"
     // still leaves the operator a working path.
     try {
       await navigator.clipboard?.writeText(url);
+      if (!isCurrentRequest(orderId, requestGen)) return;
       setCopied(true);
     } catch {
+      if (!isCurrentRequest(orderId, requestGen)) return;
       setCopied(false);
     }
   };

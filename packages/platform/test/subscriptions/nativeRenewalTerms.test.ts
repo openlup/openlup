@@ -360,4 +360,96 @@ describe("retained renewal pricing characterization", () => {
     grossWithPosting.frozenFingerprint = codec.fingerprint(grossWithPosting);
     expect(() => codec.encode(grossWithPosting)).toThrow("subscription_renewal_snapshot_inconsistent");
   });
+
+  it("graduates via UNNEST with bigint[] casts and skips addon insert when missingAddons is empty", async () => {
+    const runGraduation = async (includeUnmaterializedAddon: boolean) => {
+      const calls: Array<{ sql: string; values: readonly unknown[] | undefined }> = [];
+      const largeUnit = 5_000_000_001;
+      const largeAddon = 9_007_199_254_740_991;
+      const retained: RenewalRetainedTerms = {
+        version: "native.renewal-terms.v1",
+        shippingTerms: shipping,
+        minimumPayableMinor: 55,
+        normalCadenceDays: [10, 20, 30],
+        linePricing: includeUnmaterializedAddon
+          ? [{ sku: "SYNTHETIC-ADDON", quantity: 2, unitAmountMinor: largeAddon, isAddon: true, quoteLine: {} }]
+          : [],
+        starterPack: {
+          schemaVersion: "1",
+          basisTemplateVersion: 1,
+          starterIntervalDays: 7,
+          delivery2: { discountBps: 2500, discountMinor: 1800, basisSubtotalMinor: 9000 },
+          graduation: {
+            cadenceDays: 20,
+            lines: [
+              { sku: "SYNTHETIC-B", qty: 1, sortOrder: 2, isAddon: false,
+                quoteLine: { unitPriceGross: { amountMinor: largeUnit }, lineSubtotalGross: { amountMinor: largeUnit } } },
+              { sku: "SYNTHETIC-A", qty: 3, sortOrder: 1, isAddon: false,
+                quoteLine: { unitPriceGross: { amountMinor: 6000 }, lineSubtotalGross: { amountMinor: 18000 } } },
+            ],
+          },
+        },
+      };
+      const baseRow = {
+        ...row(retained),
+        paid_cycle_count: 2,
+        next_cycle_number: 2,
+        activation_order_id: "abcdef05-2345-4678-9abc-def012345678",
+        lines: includeUnmaterializedAddon
+          ? [
+              { lineOrdinal: 1, sku: "SYNTHETIC-REFILL", quantity: 1, unitAmountMinor: 9000 },
+              { lineOrdinal: 2, sku: "SYNTHETIC-ADDON", quantity: 2, unitAmountMinor: largeAddon },
+            ]
+          : [{ lineOrdinal: 1, sku: "SYNTHETIC-REFILL", quantity: 1, unitAmountMinor: 9000 }],
+      };
+      const db = {
+        query: vi.fn(async (sql: string, values?: readonly unknown[]) => {
+          calls.push({ sql, values });
+          if (sql.includes("FROM public.subscription_renewal_operations")) return { rows: [] };
+          if (sql.includes("SELECT price_list_id,currency_code")) return { rows: [{ price_list_id: "pl-1", currency_code: "XXX" }] };
+          if (sql.includes("FROM public.subscription_lines l")) return { rows: [] };
+          if (sql.includes("FROM public.catalog_skus WHERE sku=ANY")) {
+            const skus = values?.[0] as string[];
+            return {
+              rows: skus.map((sku, idx) => ({
+                sku,
+                id: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, "0")}`,
+              })),
+            };
+          }
+          if (sql.includes("catalog_clear_template_acceptance")) return { rows: [{ installed: false }] };
+          if (sql.includes("FROM public.subscription_events")) return { rows: [] };
+          return { rows: [] };
+        }),
+      };
+      expect(await graduateNativeRenewal(db, baseRow)).toBe(true);
+      return calls;
+    };
+
+    const withoutAddons = await runGraduation(false);
+    const subLineInsertsNoAddon = withoutAddons.filter(c => c.sql.includes("INSERT INTO public.subscription_lines"));
+    expect(subLineInsertsNoAddon).toHaveLength(1);
+    expect(subLineInsertsNoAddon[0]!.sql).toContain("unnest($2::uuid[],$3::int[],$4::int[],$5::boolean[],$6::bigint[])");
+    expect(subLineInsertsNoAddon[0]!.values?.[5]).toEqual([5_000_000_001, 6000]);
+
+    const termLineInsertsNoAddon = withoutAddons.filter(c => c.sql.includes("INSERT INTO public.subscription_renewal_term_lines"));
+    expect(termLineInsertsNoAddon).toHaveLength(1);
+    expect(termLineInsertsNoAddon[0]!.sql).toContain("unnest($2::int[],$3::text[],$4::int[],$5::bigint[])");
+    expect(termLineInsertsNoAddon[0]!.values?.slice(1)).toEqual([
+      [1, 2],
+      ["SYNTHETIC-A", "SYNTHETIC-B"],
+      [3, 1],
+      [6000, 5_000_000_001],
+    ]);
+
+    const withAddons = await runGraduation(true);
+    const subLineInsertsWithAddon = withAddons.filter(c => c.sql.includes("INSERT INTO public.subscription_lines"));
+    expect(subLineInsertsWithAddon).toHaveLength(2);
+    expect(subLineInsertsWithAddon[1]!.sql).toContain("unnest($2::uuid[],$3::int[],$4::int[],$5::bigint[])");
+    expect(subLineInsertsWithAddon[1]!.values?.slice(2, 5)).toEqual([
+      [2],
+      [1],
+      [9_007_199_254_740_991],
+    ]);
+  });
 });

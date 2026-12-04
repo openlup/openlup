@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { connect, createServer } from 'node:net';
 import { test } from 'node:test';
 import { MAX_WEBHOOK_BODY_BYTES } from '@openlup/platform/http';
+import { storefrontAnchor } from '@openlup/platform/storefront';
 import { makeTaxQuoteRequest } from '@openlup/platform/tax';
 import { buildContentSecurityPolicy, createApplication } from '../host/server.ts';
 import { pendingBindings, type ApplicationBindings } from '../host/bindings.ts';
@@ -15,7 +16,7 @@ import {
   recordPendingTaxTransaction,
   type TaxTransactionRecord,
 } from '../host/tax-transactions.ts';
-import { cardOnlyPaymentElementOptions } from '../client/pages/checkout.ts';
+import { cardOnlyPaymentElementOptions, createCardPaymentElementBinding } from '../shared/payment-element.ts';
 import { visiblePurchase } from '../client/purchase.ts';
 import { configurations } from '../owned/store.config.ts';
 import type { StoreConfig } from '../shared/config.ts';
@@ -245,13 +246,17 @@ test('CSP header keeps strict sandbox defaults when payment rail is inactive and
   assert.match(active, /frame-ancestors 'none'; base-uri 'none'; form-action 'self'$/);
 
   const port = await loopbackPort();
-  const server = createApplication({ ...pendingBindings(), paymentCsp: activeDirectives }, baseConfig(), port);
+  const server = createApplication({ ...pendingBindings(), paymentElement: { modulePath: '/assets/card.js', csp: activeDirectives } }, baseConfig(), port);
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');
   try {
     const resp = await rawHttp(port, 'GET', '/api/config', [`Host: 127.0.0.1:${port}`], '');
     assert.equal(resp.status, 200);
     assert.equal(resp.headers['content-security-policy'], active);
+    const entry = await fetch(`http://127.0.0.1:${port}/api/payment-element.js`);
+    assert.equal(entry.status, 200);
+    assert.match(entry.headers.get('content-type') ?? '', /text\/javascript/u);
+    assert.equal(await entry.text(), 'export { paymentElement } from "/assets/card.js";\n');
   } finally {
     server.close();
     server.closeIdleConnections();
@@ -272,6 +277,33 @@ test('cardOnlyPaymentElementOptions restricts to card-only and visiblePurchase s
   assert.equal(sanitized.orderRef, 'ord-1');
   assert.equal('token' in sanitized, false);
   assert.equal('paymentHandoff' in sanitized, false);
+});
+
+test('the card binding marks its confirmation button with the submit payment action', async t => {
+  const children: { tag: string; attributes: Map<string, string> }[] = [];
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    documentElement: { lang: 'en' },
+    createElement(tag: string) {
+      const attributes = new Map<string, string>();
+      return Object.assign(new EventTarget(), {
+        tag, attributes,
+        setAttribute(name: string, value: string) { attributes.set(name, value); },
+      });
+    },
+  } });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'document'); });
+  const binding = createCardPaymentElementBinding(() => ({
+    elements: () => ({ create: () => ({ mount() {} }) }),
+    async confirmPayment() {},
+  }));
+  await binding.mount({
+    container: { replaceChildren: (...elements: typeof children) => children.push(...elements) } as unknown as HTMLElement,
+    payload: 'example-handoff',
+    onView: view => assert.equal(view, 'ready'),
+    onResult: () => assert.fail('Mounting the form must leave it ready for confirmation.'),
+  });
+  const button = children.find(child => child.tag === 'button');
+  assert.equal(button?.attributes.get(storefrontAnchor.attribute.action), storefrontAnchor.action.submit_payment);
 });
 
 test('tax transaction lifecycle: pending -> idempotent commit -> partial refund no-op -> idempotent full refund reversal; subscriptions untouched', async () => {
@@ -476,14 +508,24 @@ test('buildContentSecurityPolicy and createApplication reject unsafe CSP tokens,
   for (const bad of invalidSources) {
     assert.throws(
       () => buildContentSecurityPolicy({ scriptSrc: [bad], frameSrc: [], connectSrc: [], imgSrc: [] }),
-      /starter_csp_source_invalid/,
+      /starter_csp_source_invalid\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u,
       `expected rejection for ${JSON.stringify(bad)}`,
     );
   }
   assert.throws(
-    () => createApplication({ ...pendingBindings(), paymentCsp: { scriptSrc: ["'unsafe-eval'"], frameSrc: [], connectSrc: [], imgSrc: [] } }),
-    /starter_csp_source_invalid/,
+    () => createApplication({ ...pendingBindings(), paymentElement: { modulePath: '/assets/card.js', csp: { scriptSrc: ["'unsafe-eval'"] } } }),
+    /starter_csp_source_invalid\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u,
   );
+  const malformedSources = { host: 'https://js.gateway.example' } as unknown as string[];
+  assert.throws(
+    () => createApplication({ ...pendingBindings(), paymentElement: { modulePath: '/assets/card.js', csp: { scriptSrc: malformedSources } } }),
+    /starter_csp_source_invalid\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u,
+  );
+  for (const modulePath of ['//example.test/card.js', 'https://example.test/card.js', '/assets/../card.js',
+    '/api/payment-element.js', '/assets/fixture-payment-element.js']) {
+    assert.throws(() => createApplication({ ...pendingBindings(), paymentElement: { modulePath } }),
+      /starter_payment_element_module_invalid\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u);
+  }
   // Valid wildcard + single-char subdomain HTTPS sources remain accepted.
   const ok = buildContentSecurityPolicy({
     scriptSrc: ['https://js.gateway.example'],

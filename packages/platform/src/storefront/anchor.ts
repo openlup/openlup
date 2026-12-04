@@ -22,6 +22,8 @@ export const storefrontAnchor = Object.freeze({
     continue_payment: "continue_payment",
     retry_payment: "retry_payment",
     start_over: "start_over",
+    submit_payment: "submit_payment",
+    reload_payment_form: "reload_payment_form",
   } as const),
   state: Object.freeze({
     awaiting_payment: "awaiting_payment",
@@ -30,6 +32,10 @@ export const storefrontAnchor = Object.freeze({
     declined: "declined",
     paid: "paid",
     paid_pending_activation: "paid_pending_activation",
+    payment_form_unavailable: "payment_form_unavailable",
+    payment_form_loading: "payment_form_loading",
+    payment_form_ready: "payment_form_ready",
+    payment_form_failed: "payment_form_failed",
   } as const),
   field: Object.freeze({
     email: "email",

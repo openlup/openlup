@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { WebhookBodyTooLargeError } from "../../_lib/payment/webhookSignature.js";
 import { createNewsletterWebhookHandler } from "./newsletterWebhookHandler.js";
 import type { VercelResponse } from "../../_lib/types/vercel.js";
 
@@ -76,6 +77,34 @@ describe("newsletter webhook handler", () => {
     expect(port.markProviderEvent).toHaveBeenCalledWith(expect.objectContaining({
       status: "ignored",
       metadata: expect.objectContaining({ reason: "provider_subscribe_without_verified_opt_in" }),
+    }));
+  });
+
+  it("returns 413 PAYLOAD_TOO_LARGE when WebhookBodyTooLargeError is thrown", async () => {
+    const port = {
+      recordProviderEvent: vi.fn(),
+      recordPermission: vi.fn(),
+      markProviderEvent: vi.fn(),
+    };
+    const res = response();
+
+    await createNewsletterWebhookHandler({
+      providerKind: "noop_newsletter",
+      enabled: () => true,
+      verifyAndNormalize: async () => {
+        throw new WebhookBodyTooLargeError();
+      },
+      port,
+    })({ method: "POST" } as never, res);
+
+    expect(port.recordProviderEvent).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(413);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+      ok: false,
+      error: expect.objectContaining({
+        code: "BAD_REQUEST",
+        details: { code: "PAYLOAD_TOO_LARGE" },
+      }),
     }));
   });
 });

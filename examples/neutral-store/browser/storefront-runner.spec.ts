@@ -49,10 +49,11 @@ function withFourParts(error: unknown): unknown {
 }
 
 test.beforeAll(async ({ baseURL, browser }, info) => {
-  try { proof = await readStorefrontProof(root); } catch (error) { throw withFourParts(error); }
   const fixture = info.project.metadata.dataMode === 'fixture';
+  const tier = fixture ? 'fixture_preview' : 'postgres_sandbox';
+  try { proof = await readStorefrontProof(root, tier); } catch (error) { throw withFourParts(error); }
   if (!fixture && info.project.name !== proof.configuration) return;
-  identity = await storefrontBuildIdentity(root, proof, fixture ? undefined : env.OPENLUP_STOREFRONT_PROOF_STATIC_ROOT || undefined);
+  identity = await storefrontBuildIdentity(root, proof, fixture ? undefined : env.OPENLUP_STOREFRONT_PROOF_STATIC_ROOT || undefined, tier);
   const probe = await browser.newPage();
   try { assertRunnerIsolates(createPageHandle(probe), identity.harness.runnerVersion); } catch (error) { throw withFourParts(error); } finally { await probe.close(); }
   if (fixture) return;

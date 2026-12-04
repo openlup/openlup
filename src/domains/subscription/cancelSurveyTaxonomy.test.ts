@@ -1,3 +1,4 @@
+import { createManagedRetentionTaxonomy } from "./cancelSurveyContract.js";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -66,4 +67,19 @@ describe("cancel-survey reason taxonomy (E10)", () => {
       expect(subscriptionCancelSurveySchema.safeParse({}).success).toBe(true);
     });
   });
+});
+
+it("keeps the host's ordered managed reasons, membership, categories and optional fallback", () => {
+  const codes = ["example_timing", "example_other"] as const;
+  const taxonomy = createManagedRetentionTaxonomy(codes, {
+    categories: { example_timing: "calendar" },
+    fallback: "uncategorized",
+  });
+  expect(taxonomy.reasonCodes).toEqual(codes);
+  expect(taxonomy.survey.parse({ reasonCode: codes[0] })).toEqual({ reasonCode: codes[0] });
+  expect(taxonomy.survey.safeParse({ reasonCode: "unconfigured" }).success).toBe(false);
+  expect(taxonomy.categoryFor(codes[0])).toBe("calendar");
+  expect(taxonomy.categoryFor(codes[1])).toBe("uncategorized");
+  expect(taxonomy.categoryFor(null)).toBe("uncategorized");
+  expect(createManagedRetentionTaxonomy(codes).categoryFor("unconfigured")).toBeUndefined();
 });

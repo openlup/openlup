@@ -116,8 +116,15 @@ Missing selected peers generally report `OPENLUP_E_PEER_MISSING` with the
 package/capability and an install instruction; broken SDKs, missing transitive
 dependencies and provider failures propagate unchanged. The qualified migration
 runner has its [own module-loading boundary](../../upgrade/database-migrations.md#select-the-complete-catalogue).
-Blob `exists` returns false for a failed HEAD, including a loading error; use
-upload or list to observe a missing storage peer directly.
+Blob `exists` returns false when storage confirms the key is absent. Other
+failures reject with `blob_exists_unavailable` and retain the original error as
+the cause. Blob `list` sorts keys after collecting all pages. Invalid
+continuation is reported with `blob_list_pagination_invalid`. The Supabase
+adapter passes `limit` and `offset` to the bucket's `list` and stops on a short
+page. A client that ignores paging returns its first page again on the second
+request; only that exact repeat (same names and folder flags, in order) ends
+the folder with the first page. Any other repeat or overlap is refused with
+`blob_list_pagination_invalid`.
 
 To use the composer's `supabase` binding, inject `createSupabaseClient`; it
 uses data-gateway settings, the service-role key and disabled session
@@ -129,6 +136,52 @@ keeps `storage.from(bucket)` lazy and always exposes `read` and
 and an injected bucket lacking `download` or `createSignedUrl` rejects at call
 time with `*_unavailable`. Jobs and the HTTP runtime receive the composed blob
 port.
+
+### Constrain signed S3 uploads
+
+Pass `noOverwrite: true` to `signedUploadUrl` for atomic create-only PUT, or
+`contentLengthBytes` for exactly that many bytes in one PUT. You can combine
+them. Check your application's size limit before minting the grant. The API
+accepts nonnegative safe integers, including zero.
+
+On the server, set `BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS` to a comma-separated
+list of `no_overwrite` and `content_length` for the constraints you verified.
+Both explicit and derived base URLs use this setting, including bindings with
+an injected S3 client. If you call `createS3BlobStorage` directly, pass the
+same set as `verifiedSignedUploadConstraints`. The default is empty.
+This setting permits callers to request those constraints per grant; it does
+not add them to grants whose call omits `noOverwrite` and `contentLengthBytes`.
+
+Before enabling a constraint, keep passing conformance evidence for the
+endpoint, bucket, signer and service configuration. Confirm successful PUT
+and byte-for-byte readback. For create-only, require a duplicate PUT refusal
+with the original bytes intact and one winner under concurrent PUTs. For
+exact length, require wrong-length and incomplete PUTs to leave no object.
+Repeat qualification after changes to the deployment. Unknown constraint names
+refuse S3 binding. An invalid length refuses with
+`blob_signed_upload_length_invalid`. Unverified constraints or missing signing
+support refuse with `blob_signed_upload_constraint_unsupported`.
+
+For browser uploads, mint the grant on the server using the known-size
+`File` or `Blob` size. Set the script-controlled grant headers and let the
+browser set the signed `Content-Length` from the body.
+[Fetch forbidden request headers](https://fetch.spec.whatwg.org/#forbidden-request-header).
+
+```ts
+async function putSignedFile(
+  grant: { url: string; method: "PUT"; headers: Record<string, string> },
+  file: File | Blob,
+) {
+  const headers = new Headers(grant.headers);
+  headers.delete("Content-Length");
+  const response = await fetch(grant.url, { method: grant.method, headers, body: file });
+  if (!response.ok) throw new Error(`Upload refused (${response.status})`);
+}
+```
+
+In the bucket's CORS rules, allow the application's origin, `PUT`,
+`Content-Type` and, for create-only uploads, `If-None-Match`. Non-browser
+clients should supply the returned headers with the exact-size body.
 
 ## Select background work
 

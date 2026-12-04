@@ -361,7 +361,7 @@ The separate `install-fixture` job extracts the starter from the same verified
 candidate set and runs `proof:fixture` without PostgreSQL. It installs the
 Chromium headless shell and records install, browser download, type-check,
 build, host start, browser and verdict times in the contributor CI log. Its
-proof command has a ten-minute timeout within the 20-minute job limit.
+proof command has a fifteen-minute timeout within the 20-minute job limit.
 Each shard acquires an isolated disposable
 PostgreSQL 16 per configuration through the shared test helper and `test-postgres`
 inventory pin. The package job's PostgreSQL 17 service retains its package proofs. The runner

@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { env as processEnvironment } from 'node:process';
-import { isDirectCliInvocation } from './exec.mjs';
+import { isDirectCliInvocation, requireFlagValue } from './exec.mjs';
 
 export const DEFAULT_INBOX_DIR =
   processEnvironment.OPENLUP_INBOX_DIR ||
@@ -443,13 +443,6 @@ export function inboxStatus(options = {}) {
   };
 }
 
-function requireVal(argv, i, flag) {
-  if (i + 1 >= argv.length) {
-    throw new Error(`Missing value for flag ${flag}`);
-  }
-  return argv[i + 1];
-}
-
 export function parseInboxArgs(argv) {
   if (!Array.isArray(argv) || argv.length === 0) {
     throw new Error('Missing subcommand. Expected: post | poll | ack | status');
@@ -500,7 +493,7 @@ export function parseInboxArgs(argv) {
       return { subcommand: 'help' };
     }
     if (arg === '--dir') {
-      opts.dir = requireVal(argv, i, arg);
+      opts.dir = requireFlagValue(argv, i, arg);
       i += 1;
       continue;
     }
@@ -511,67 +504,67 @@ export function parseInboxArgs(argv) {
 
     if (subcommand === 'post') {
       if (arg === '--to') {
-        opts.to = requireVal(argv, i, arg);
+        opts.to = requireFlagValue(argv, i, arg);
         i += 1;
       } else if (arg === '--from') {
-        opts.from = requireVal(argv, i, arg);
+        opts.from = requireFlagValue(argv, i, arg);
         i += 1;
       } else if (arg === '--kind') {
-        opts.kind = requireVal(argv, i, arg);
+        opts.kind = requireFlagValue(argv, i, arg);
         i += 1;
       } else if (arg === '--subject') {
-        opts.subject = requireVal(argv, i, arg);
+        opts.subject = requireFlagValue(argv, i, arg);
         i += 1;
       } else if (arg === '--pr') {
-        const val = requireVal(argv, i, arg);
+        const val = requireFlagValue(argv, i, arg);
         if (!POSITIVE_INT_RE.test(val)) {
           throw new Error(`Invalid PR number for --pr: ${val}`);
         }
         opts.pr = Number(val);
         i += 1;
       } else if (arg === '--head') {
-        opts.head = requireVal(argv, i, arg);
+        opts.head = requireFlagValue(argv, i, arg);
         i += 1;
       } else if (arg === '--body') {
-        opts.body = requireVal(argv, i, arg);
+        opts.body = requireFlagValue(argv, i, arg);
         i += 1;
       } else if (arg === '--body-file') {
-        opts.bodyFile = requireVal(argv, i, arg);
+        opts.bodyFile = requireFlagValue(argv, i, arg);
         i += 1;
       } else {
         throw new Error(`Unknown flag for post: ${arg}`);
       }
     } else if (subcommand === 'poll') {
       if (arg === '--for') {
-        opts.lane = requireVal(argv, i, arg);
+        opts.lane = requireFlagValue(argv, i, arg);
         i += 1;
       } else if (arg === '--unread-only') {
         opts.unreadOnly = true;
       } else if (arg === '--kind') {
-        opts.kind = requireVal(argv, i, arg);
+        opts.kind = requireFlagValue(argv, i, arg);
         i += 1;
       } else {
         throw new Error(`Unknown flag for poll: ${arg}`);
       }
     } else if (subcommand === 'ack') {
       if (arg === '--for') {
-        opts.lane = requireVal(argv, i, arg);
+        opts.lane = requireFlagValue(argv, i, arg);
         i += 1;
       } else if (arg === '--id') {
-        opts.id = requireVal(argv, i, arg);
+        opts.id = requireFlagValue(argv, i, arg);
         i += 1;
       } else if (arg === '--by') {
-        opts.by = requireVal(argv, i, arg);
+        opts.by = requireFlagValue(argv, i, arg);
         i += 1;
       } else if (arg === '--note') {
-        opts.note = requireVal(argv, i, arg);
+        opts.note = requireFlagValue(argv, i, arg);
         i += 1;
       } else {
         throw new Error(`Unknown flag for ack: ${arg}`);
       }
     } else if (subcommand === 'status') {
       if (arg === '--stale-minutes') {
-        const val = requireVal(argv, i, arg);
+        const val = requireFlagValue(argv, i, arg);
         if (!/^\d+$/.test(val)) {
           throw new Error(`Invalid integer for --stale-minutes: ${val}`);
         }

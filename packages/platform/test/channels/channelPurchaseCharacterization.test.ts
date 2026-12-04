@@ -458,4 +458,303 @@ describe("channel read batching and non-quadratic reservation verification", () 
     expect(contexts[0].bundle).not.toBe(contexts[1].bundle);
     expect(contexts[0].bundle.components).not.toBe(contexts[1].bundle.components);
   });
+
+  it("fails fast on missing listings before firing any channel_listing_read RPC", async () => {
+    const f = purchaseFixture();
+    const capture = {
+      ...f.capture,
+      products: [
+        { ...f.capture.products[0], externalLineRef: "line:0", externalOfferRef: "offer:0" },
+        { ...f.capture.products[0], externalLineRef: "line:1", externalOfferRef: "offer:missing" },
+      ],
+    };
+    const rpc = vi.fn();
+    const bundlesRead = vi.fn();
+    const client: PurchasedReadClient = {
+      from(table: string) {
+        if (table === "sales_channel_connections") {
+          return purchasedReadQuery(() => ({ data: { application_ref: f.capture.namespace.applicationRef }, error: null }));
+        }
+        if (table === "sales_channels") {
+          return purchasedReadQuery(() => ({
+            data: {
+              connection_id: f.capture.scope.connectionId,
+              channel_external_ref: f.capture.namespace.channelExternalRef,
+              slug: f.context.channelSlug,
+            },
+            error: null,
+          }));
+        }
+        if (table === "sales_channel_listings") {
+          return purchasedReadQuery(() => ({
+            data: [{ id: f.context.listing.id, external_offer_ref: "offer:0" }],
+            error: null,
+          }));
+        }
+        return purchasedReadQuery(() => ({ data: [], error: null }));
+      },
+      rpc,
+    };
+
+    const read = createManagedChannelPurchasedContextRead({
+      client,
+      actorId: id(111),
+      bundles: { read: bundlesRead },
+    });
+
+    await expect(read.contexts(capture)).rejects.toThrow(ChannelControlError);
+    expect(rpc).not.toHaveBeenCalled();
+    expect(bundlesRead).not.toHaveBeenCalled();
+  });
+
+  it("bounds concurrent channel_listing_read RPCs to 5 and deduplicates concurrent bundle reads without unhandled rejections", async () => {
+    const f = purchaseFixture();
+    const offerCount = 12;
+    const capture = {
+      ...f.capture,
+      products: Array.from({ length: offerCount }, (_, idx) => ({
+        externalLineRef: `line:${idx}`,
+        externalOfferRef: `offer:${idx}`,
+        purchasedAt: "2026-02-12T07:12:00Z",
+        products: [{ externalProductRef: "product:59", quantityPerSet: 1 }],
+      })),
+    };
+    const listingByOffer = new Map<string, string>();
+    const offerByListing = new Map<string, string>();
+    for (let idx = 0; idx < offerCount; idx += 1) {
+      const listingId = id(1200 + idx);
+      listingByOffer.set(`offer:${idx}`, listingId);
+      offerByListing.set(listingId, `offer:${idx}`);
+    }
+
+    let inFlightRpc = 0;
+    let maxInFlightRpc = 0;
+    const rpcResolvers: Array<() => void> = [];
+    const client: PurchasedReadClient = {
+      from(table: string) {
+        if (table === "sales_channel_connections") {
+          return purchasedReadQuery(() => ({ data: { application_ref: f.capture.namespace.applicationRef }, error: null }));
+        }
+        if (table === "sales_channels") {
+          return purchasedReadQuery(() => ({
+            data: {
+              connection_id: f.capture.scope.connectionId,
+              channel_external_ref: f.capture.namespace.channelExternalRef,
+              slug: f.context.channelSlug,
+            },
+            error: null,
+          }));
+        }
+        if (table === "sales_channel_listings") {
+          let chunkValues: unknown[] = [];
+          const query: PurchasedReadQuery = {
+            select: () => query,
+            eq: () => query,
+            in: (_key: string, values: readonly unknown[]) => { chunkValues = [...values]; return query; },
+            not: () => query,
+            order: () => query,
+            limit: () => query,
+            maybeSingle: () => Promise.resolve({ data: null, error: null }),
+            then(onfulfilled, onrejected) {
+              const data = chunkValues.map(ref => ({ id: listingByOffer.get(String(ref)), external_offer_ref: String(ref) }));
+              return Promise.resolve({ data, error: null }).then(onfulfilled, onrejected);
+            },
+          };
+          return query;
+        }
+        return purchasedReadQuery(() => ({ data: [], error: null }));
+      },
+      rpc: vi.fn((_name: string, args: Record<string, unknown>) => {
+        inFlightRpc += 1;
+        maxInFlightRpc = Math.max(maxInFlightRpc, inFlightRpc);
+        const listingId = String(args.p_listing_id);
+        const offerRef = offerByListing.get(listingId)!;
+        return new Promise((resolve) => {
+          rpcResolvers.push(() => {
+            inFlightRpc -= 1;
+            resolve({
+              data: {
+                listing: { ...f.context.listing, id: listingId, externalOfferRef: offerRef },
+                qualification: null,
+                currentApproval: null,
+                firstApproval: { ...f.context.firstApproval, listingId },
+                firstQualification: {
+                  ...f.context.firstQualification,
+                  listingId,
+                  offer: { ...f.context.firstQualification.offer, externalOfferRef: offerRef },
+                },
+              },
+              error: null,
+            });
+          });
+        });
+      }),
+    };
+
+    const bundlesRead = vi.fn(async () => f.context.bundle);
+    const read = createManagedChannelPurchasedContextRead({
+      client,
+      actorId: id(111),
+      bundles: { read: bundlesRead },
+    });
+
+    const pending = read.contexts(capture);
+    for (let completed = 0; completed < offerCount; completed += 1) {
+      await vi.waitFor(() => { expect(rpcResolvers.length).toBeGreaterThan(completed); });
+      rpcResolvers[completed]();
+    }
+
+    const contexts = await pending;
+    expect(contexts).toHaveLength(offerCount);
+    expect(maxInFlightRpc).toBe(5);
+    expect(bundlesRead).toHaveBeenCalledTimes(1);
+  });
+
+  it("deduplicates in-flight RPC calls, cleans up failures for retry, and isolates distinct tenant/listing keys", async () => {
+    const f = purchaseFixture();
+    const channelB = id(901);
+    const connectionB = id(902);
+    const listingA = f.context.listing.id;
+    const listingB = id(903);
+    const channelC = id(904);
+    const connectionC = id(905);
+
+    const captureA1 = {
+      ...f.capture,
+      products: [{ ...f.capture.products[0], externalOfferRef: "offer:a" }],
+    };
+    const captureB = {
+      ...f.capture,
+      scope: { ...f.capture.scope, connectionId: connectionB, channelId: channelB },
+      products: [{ ...f.capture.products[0], externalOfferRef: "offer:b" }],
+    };
+    const captureC = {
+      ...f.capture,
+      scope: { ...f.capture.scope, connectionId: connectionC, channelId: channelC },
+      products: [{ ...f.capture.products[0], externalOfferRef: "offer:a" }],
+    };
+
+    type RpcGate = {
+      listingId: string;
+      resolve: (value: { data: unknown; error: unknown }) => void;
+    };
+    const gates: RpcGate[] = [];
+    const client: PurchasedReadClient = {
+      from(table: string) {
+        let eqChannelId: string | undefined;
+        const query: PurchasedReadQuery = {
+          select: () => query,
+          eq(key: string, value: unknown) {
+            if (table === "sales_channels" && key === "id") eqChannelId = String(value);
+            if (table === "sales_channel_listings" && key === "channel_id") eqChannelId = String(value);
+            return query;
+          },
+          in: () => query,
+          not: () => query,
+          order: () => query,
+          limit: () => query,
+          maybeSingle() {
+            if (table === "sales_channel_connections") {
+              return Promise.resolve({ data: { application_ref: f.capture.namespace.applicationRef }, error: null });
+            }
+            if (table === "sales_channels") {
+              const connId = eqChannelId === channelB
+                ? connectionB
+                : eqChannelId === channelC
+                  ? connectionC
+                  : f.capture.scope.connectionId;
+              return Promise.resolve({
+                data: {
+                  connection_id: connId,
+                  channel_external_ref: f.capture.namespace.channelExternalRef,
+                  slug: f.context.channelSlug,
+                },
+                error: null,
+              });
+            }
+            return Promise.resolve({ data: null, error: null });
+          },
+          then(onfulfilled, onrejected) {
+            const data = eqChannelId === channelB
+              ? [{ id: listingB, external_offer_ref: "offer:b" }]
+              : [{ id: listingA, external_offer_ref: "offer:a" }];
+            return Promise.resolve({ data, error: null }).then(onfulfilled, onrejected);
+          },
+        };
+        return query;
+      },
+      rpc: vi.fn((_name: string, args: Record<string, unknown>) => {
+        const listingId = String(args.p_listing_id);
+        return new Promise<{ data: unknown; error: unknown }>((resolve) => {
+          gates.push({ listingId, resolve });
+        });
+      }),
+    };
+
+    const read = createManagedChannelPurchasedContextRead({
+      client,
+      actorId: id(111),
+      bundles: { read: vi.fn(async () => f.context.bundle) },
+    });
+
+    const detailFor = (listingId: string, offerRef: string, scope: typeof f.capture.scope) => ({
+      listing: { ...f.context.listing, id: listingId, externalOfferRef: offerRef, scope },
+      qualification: null,
+      currentApproval: null,
+      firstApproval: { ...f.context.firstApproval, listingId },
+      firstQualification: {
+        ...f.context.firstQualification,
+        listingId,
+        offer: { ...f.context.firstQualification.offer, scope, externalOfferRef: offerRef },
+      },
+    });
+
+    // 1. Two concurrent calls for the same key share one in-flight RPC; distinct listing and distinct tenant keys stay isolated.
+    const p1 = read.contexts(captureA1);
+    const p2 = read.contexts(captureA1);
+    const pB = read.contexts(captureB);
+    const pC = read.contexts(captureC);
+    await vi.waitFor(() => { expect(gates).toHaveLength(3); });
+    expect(client.rpc).toHaveBeenCalledTimes(3);
+
+    const listingAGates = gates.filter(g => g.listingId === listingA);
+    expect(listingAGates).toHaveLength(2);
+    listingAGates[0].resolve({
+      data: detailFor(listingA, "offer:a", f.capture.scope),
+      error: null,
+    });
+    listingAGates[1].resolve({
+      data: detailFor(listingA, "offer:a", captureC.scope),
+      error: null,
+    });
+    gates.find(g => g.listingId === listingB)!.resolve({
+      data: detailFor(listingB, "offer:b", captureB.scope),
+      error: null,
+    });
+
+    const [res1, res2, resB, resC] = await Promise.all([p1, p2, pB, pC]);
+    expect(res1).toEqual(res2);
+    expect(res1[0].listing).not.toBe(res2[0].listing);
+    expect(resB[0].listing.id).toBe(listingB);
+    expect(resB[0].scope.connectionId).toBe(connectionB);
+    expect(resC[0].scope.connectionId).toBe(connectionC);
+
+    // 2. Failure cleans up the in-flight entry so the next call retries instead of replaying the rejection.
+    gates.length = 0;
+    const pFail1 = read.contexts(captureA1);
+    const pFail2 = read.contexts(captureA1);
+    await vi.waitFor(() => { expect(gates).toHaveLength(1); });
+    expect(client.rpc).toHaveBeenCalledTimes(4);
+
+    gates[0].resolve({ data: null, error: { message: "transient" } });
+    await expect(pFail1).rejects.toThrow(ChannelControlError);
+    await expect(pFail2).rejects.toThrow(ChannelControlError);
+
+    const pRetry = read.contexts(captureA1);
+    await vi.waitFor(() => { expect(gates).toHaveLength(2); });
+    expect(client.rpc).toHaveBeenCalledTimes(5);
+    gates[1].resolve({ data: detailFor(listingA, "offer:a", f.capture.scope), error: null });
+    const retried = await pRetry;
+    expect(retried[0].listing.id).toBe(listingA);
+  });
 });

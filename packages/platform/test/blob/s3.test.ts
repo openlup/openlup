@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createS3BlobStorage,
   type S3ObjectClient,
@@ -14,7 +14,7 @@ function makeFakeS3(): S3ObjectClient {
       return Promise.resolve({});
     },
     headObject(input) {
-      if (!objects.has(input.Key)) return Promise.reject(new Error("NotFound"));
+      if (!objects.has(input.Key)) return Promise.reject(Object.assign(new Error(), { name: "NotFound" }));
       return Promise.resolve({});
     },
     deleteObject(input) {
@@ -22,10 +22,14 @@ function makeFakeS3(): S3ObjectClient {
       return Promise.resolve({});
     },
     listObjectsV2(input) {
-      const Contents = [...objects.keys()]
-        .filter((key) => !input.Prefix || key.startsWith(input.Prefix))
-        .map((Key) => ({ Key }));
-      return Promise.resolve({ Contents });
+      const keys = [...objects.keys()].filter((key) => !input.Prefix || key.startsWith(input.Prefix)).reverse();
+      const offset = Number(input.ContinuationToken ?? 0);
+      const next = offset + 1_000;
+      return Promise.resolve({
+        Contents: keys.slice(offset, next).map((Key) => ({ Key })),
+        IsTruncated: next < keys.length,
+        NextContinuationToken: next < keys.length ? String(next) : undefined,
+      });
     },
     getObject(input) {
       const bytes = objects.get(input.Key);
@@ -60,6 +64,78 @@ function makeMinimalFakeS3(): S3ObjectClient {
 
 const BASE = "https://cdn.example.com";
 
+describe("S3 signed upload constraints", () => {
+  const options = { expiresInSeconds: 900, contentType: "text/plain" };
+  const input = { Bucket: "objects", Key: "file.txt", ContentType: "text/plain" };
+  const headers = { "Content-Type": "text/plain" };
+  const verified = new Set(["no_overwrite", "content_length"] as const);
+
+  it.each([
+    [{}, {}, {}],
+    [{ noOverwrite: false }, {}, {}],
+    [{ noOverwrite: true }, { IfNoneMatch: "*" }, { "If-None-Match": "*" }],
+    [{ contentLengthBytes: 47 }, { ContentLength: 47 }, { "Content-Length": "47" }],
+    [
+      { noOverwrite: true, contentLengthBytes: 0 },
+      { IfNoneMatch: "*", ContentLength: 0 },
+      { "If-None-Match": "*", "Content-Length": "0" },
+    ],
+  ])("mints the requested grant for %j", async (requested, command, requiredHeaders) => {
+    const signed = ["host", ...Object.keys({ ...headers, ...requiredHeaders }).map(name => name.toLowerCase())];
+    const url = `https://signed.example.com/?X-Amz-SignedHeaders=${signed.join(";")}`;
+    const presignPutObject = vi.fn(async () => url);
+    const blob = createS3BlobStorage({ ...makeFakeS3(), presignPutObject }, {
+      bucket: "objects", baseUrl: BASE, verifiedSignedUploadConstraints: verified,
+    });
+    expect(await blob.signedUploadUrl!("file.txt", { ...options, ...requested })).toEqual({
+      url, method: "PUT", headers: { ...headers, ...requiredHeaders },
+    });
+    expect(presignPutObject).toHaveBeenCalledExactlyOnceWith({ ...input, ...command }, { expiresInSeconds: 900 });
+  });
+
+  it("refuses invalid lengths and unverified constraints before signing", async () => {
+    const presignPutObject = vi.fn();
+    const client = { ...makeFakeS3(), presignPutObject };
+    const blob = createS3BlobStorage(client, { bucket: "objects", baseUrl: BASE });
+    for (const length of [-1, 0.1, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "1", null]) {
+      await expect(blob.signedUploadUrl!("file.txt", { ...options, contentLengthBytes: length as number }))
+        .rejects.toThrow("blob_signed_upload_length_invalid");
+    }
+    await expect(blob.signedUploadUrl!("file.txt", { ...options, noOverwrite: true }))
+      .rejects.toThrow(/blob_signed_upload_constraint_unsupported:.*no_overwrite/);
+    await expect(blob.signedUploadUrl!("file.txt", { ...options, contentLengthBytes: 0 }))
+      .rejects.toThrow(/blob_signed_upload_constraint_unsupported:.*content_length/);
+    const partiallyVerified = createS3BlobStorage(client, {
+      bucket: "objects", baseUrl: BASE, verifiedSignedUploadConstraints: new Set(["no_overwrite"]),
+    });
+    await expect(partiallyVerified.signedUploadUrl!("file.txt", { ...options, noOverwrite: true, contentLengthBytes: 0 }))
+      .rejects.toThrow(/blob_signed_upload_constraint_unsupported:.*content_length/);
+    expect(presignPutObject).not.toHaveBeenCalled();
+  });
+
+  it.each(["host", "content-type", "if-none-match", "content-length"])("refuses a grant missing signed %s", async (missing) => {
+    const signed = ["host", "content-type", "if-none-match", "content-length"].filter(name => name !== missing);
+    const presignPutObject = async () => `https://signed.example.com/?X-Amz-SignedHeaders=${signed.join(";")}`;
+    const blob = createS3BlobStorage({ ...makeFakeS3(), presignPutObject }, {
+      bucket: "objects", baseUrl: BASE, verifiedSignedUploadConstraints: verified,
+    });
+    await expect(blob.signedUploadUrl!("file.txt", { ...options, noOverwrite: true, contentLengthBytes: 0 }))
+      .rejects.toThrow(/blob_signed_upload_constraint_unsupported: the S3 signer must sign/);
+  });
+
+  it("refuses every grant with the signer's own error when signing fails", async () => {
+    const cause = new Error("signer unavailable");
+    const presignPutObject = vi.fn(async () => { throw cause; });
+    const blob = createS3BlobStorage({ ...makeFakeS3(), presignPutObject }, {
+      bucket: "objects", baseUrl: BASE, verifiedSignedUploadConstraints: verified,
+    });
+    for (const requested of [{}, { noOverwrite: true }, { contentLengthBytes: 0 }, { noOverwrite: true, contentLengthBytes: 0 }]) {
+      await expect(blob.signedUploadUrl!("file.txt", { ...options, ...requested })).rejects.toBe(cause);
+    }
+    expect(presignPutObject).toHaveBeenCalledTimes(4);
+  });
+});
+
 describe("s3 blob storage", () => {
   runBlobPortContract("s3", () =>
     createS3BlobStorage(makeFakeS3(), { bucket: "openlup-blobs", baseUrl: BASE }),
@@ -88,9 +164,36 @@ describe("s3 blob storage", () => {
     });
   });
 
-  it("exists returns false when headObject rejects", async () => {
-    const blob = createS3BlobStorage(makeFakeS3(), { bucket: "openlup-blobs", baseUrl: BASE });
-    expect(await blob.exists("objects/missing.png")).toBe(false);
+  it.each([{ $metadata: { httpStatusCode: 404 } }, { name: "NoSuchKey" }, { name: "NotFound" }])(
+    "exists recognizes missing objects (%j)", async (error) => {
+      const blob = createS3BlobStorage({ ...makeFakeS3(), headObject: () => Promise.reject(error) },
+        { bucket: "openlup-blobs", baseUrl: BASE });
+      expect(await blob.exists("objects/missing.png")).toBe(false);
+    },
+  );
+
+  it.each([
+    { name: "NotFound", $metadata: { httpStatusCode: 403 } }, { name: "TimeoutError" },
+    { name: "SlowDown", $metadata: { httpStatusCode: 503 } },
+    { name: "NoSuchBucket", $metadata: { httpStatusCode: 404 } },
+  ])("exists preserves provider failures (%j)", async (error) => {
+    const blob = createS3BlobStorage({ ...makeFakeS3(), headObject: () => Promise.reject(error) },
+      { bucket: "openlup-blobs", baseUrl: BASE });
+    await expect(blob.exists("objects/missing.png")).rejects.toMatchObject({
+      message: "blob_exists_unavailable", cause: error,
+    });
+  });
+
+  it.each([
+    [true, undefined], [true, ""], [true, "same"], [true, 123], [undefined, "next"],
+  ])("list refuses invalid continuation with IsTruncated=%s and token %s", async (IsTruncated, NextContinuationToken) => {
+    const page = { Contents: [{ Key: "z" }], IsTruncated, NextContinuationToken };
+    const listObjectsV2 = vi.fn().mockResolvedValueOnce(page)
+      .mockResolvedValueOnce(NextContinuationToken === "same" ? page : { Contents: [] })
+      .mockRejectedValue(new Error("unexpected third page"));
+    const blob = createS3BlobStorage({ ...makeFakeS3(), listObjectsV2 }, { bucket: "openlup-blobs", baseUrl: BASE });
+    await expect(blob.list()).rejects.toMatchObject({ message: "blob_list_pagination_invalid" });
+    expect(listObjectsV2).toHaveBeenCalledTimes(NextContinuationToken === "same" ? 2 : 1);
   });
 
   it("delete strips a full public url to the object key", async () => {

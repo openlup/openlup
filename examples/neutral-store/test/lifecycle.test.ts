@@ -1549,9 +1549,8 @@ test('a supplied database is marked, installed and served without starting a con
       assert.equal(io(), '');
       await owner.query('DROP TABLE public.occupied');
 
-      for (const path of ['client', 'public', 'index.html', 'browser', 'playwright.database.config.ts'])
+      for (const path of ['client', 'public', 'index.html', 'browser', 'playwright.database.config.ts', 'fixture-browser', 'vite.config.ts'])
         cpSync(join(root, path), join(app, path), { recursive: true });
-      writeFileSync(join(app, 'vite.config.mjs'), 'export default {};\n');
       const vite = join(dirname(findPackageJSON('vite', import.meta.url)!), 'bin/vite.js');
       const playwright = join(dirname(findPackageJSON('@playwright/test', import.meta.url)!), 'cli.js');
       const build = spawnSync(process.execPath, [vite, 'build', '--outDir', 'prebuilt'], { cwd: app, encoding: 'utf8', timeout: 30_000 });

@@ -16,6 +16,7 @@ export interface CustomerMagicLinkHandlerOptions<E extends CustomerMagicLinkEnvi
   createCustomerClient: (env: E, token: null) => MagicLinkAuthClient;
   createCustomerServiceClient: (env: E) => unknown;
   checkAttempt: (input: { client: MagicLinkRateLimitClient; ip: string; email: string }) => Promise<MagicLinkDecision>;
+  checkDirectAttempt?: (input: { ip: string; email: string }) => Promise<MagicLinkDecision>;
   extractClientIp: (headers: HttpRequest["headers"]) => string;
   padResponseTime: (startedAt: number, floor: number) => Promise<void>;
   redirectOrigins?: readonly string[];
@@ -72,7 +73,33 @@ return async (req: HttpRequest, res: HttpResponse): Promise<void> => {
       });
       return;
     }
-    await resolved.binding.requestChallenge(request.data.email);
+    const decision = options.checkDirectAttempt
+      ? await options.checkDirectAttempt({
+          ip: extractClientIp(req.headers),
+          email: request.data.email,
+        })
+      : { allowed: true };
+    if (!decision.allowed && decision.reason === "rpc_error") {
+      console.warn(
+        "customer_magic_link_rate_limit_unavailable",
+        JSON.stringify({ reason: decision.reason }),
+      );
+      await padResponseTime(startedAt, MAGIC_LINK_RESPONSE_FLOOR_MS);
+      sendBffError(res, "UPSTREAM_UNAVAILABLE", "Magic link service temporarily unavailable");
+      return;
+    }
+    if (decision.allowed) {
+      await resolved.binding.requestChallenge(request.data.email);
+      console.info(
+        "customer_magic_link_outcome",
+        JSON.stringify({ outcome: "sent", code: null, locale: request.data.locale }),
+      );
+    } else {
+      console.warn(
+        "customer_magic_link_outcome",
+        JSON.stringify({ outcome: "rate_limited", reason: decision.reason ?? "unknown" }),
+      );
+    }
     await padResponseTime(startedAt, MAGIC_LINK_RESPONSE_FLOOR_MS);
     sendAccepted(res);
     return;
@@ -83,7 +110,7 @@ return async (req: HttpRequest, res: HttpResponse): Promise<void> => {
     sendBffError(res, "UPSTREAM_UNAVAILABLE", "Customer auth is not configured", {
       details: {
         feature: "customer_auth",
-        requiredEnv: "SUPABASE_URL/SUPABASE_ANON_KEY/SUPABASE_SERVICE_ROLE_KEY",
+        reason: "customer_auth_not_configured",
       },
     });
     return;

@@ -31,6 +31,7 @@ it("represents every domain data key and executable descriptor in the catalogue"
   });
   expect(entries.filter(({ kind }) => kind === "cap").length).toBeGreaterThanOrEqual(35);
   expect(entries.filter(({ kind }) => kind === "code").map(({ key }) => key)).toEqual([
+    "blob.signedUploadConstraints",
     "catalog.bundleAvailabilityPolicy",
     "checkout.resumeWindowMinutes",
     "communications.terminalPayloadRetentionDays",
@@ -48,6 +49,11 @@ it("represents every domain data key and executable descriptor in the catalogue"
   expect(entries.find(({ key }) => key === "shipping.addressPolicy")).toMatchObject({
     domain: "shipping", kind: "code", fallback: null, absentMeans: { value: null }, runtime: { level: "read-only" },
     change: { reference: "docs/guide/how-to/build/customize-the-starter.md#validate-a-checkout-destination" },
+  });
+  expect(entries.find(({ key }) => key === "blob.signedUploadConstraints")).toMatchObject({
+    kind: "code", fallback: "", absentMeans: { value: "" },
+    runtime: { level: "read-only", reason: expect.stringContaining("BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS") },
+    effect: { appliesTo: expect.stringContaining("per signedUploadUrl grant") },
   });
   expect(entries.filter(({ kind }) => kind === "invariant").length).toBeGreaterThanOrEqual(7);
 });

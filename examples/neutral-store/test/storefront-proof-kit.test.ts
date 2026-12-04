@@ -666,7 +666,11 @@ test('K8b T8 row 11: every status read of the managed pages is a read operation,
   for (const item of requests.filter(entry => readOperations.includes(entry.operation as Operation))) {
     assert.doesNotMatch(item.call, /action:\s*'simulate'/, `${item.file}: ${item.call}`);
   }
-  for (const file of ['client/pages/checkout.ts', 'client/purchase.ts', 'shared/storefront-bindings.ts']) {
+  for (const file of [
+    'client/pages/checkout-continuation-view.ts', 'client/pages/checkout-form-page.ts',
+    'client/pages/checkout-completion-page.ts', 'client/pages/checkout.ts',
+    'client/purchase.ts', 'shared/storefront-bindings.ts',
+  ]) {
     assert.doesNotMatch(await readFile(join(root, file), 'utf8'), /'simulate'/, file);
   }
   // No browser witness waits for, or routes, a simulate the managed pages no longer send.
@@ -678,13 +682,17 @@ test('K8b T8 row 11: every status read of the managed pages is a read operation,
   const clientFiles = (await readdir(join(root, 'client'), { recursive: true })).filter(name => name.endsWith('.ts'));
   const stateRenderers: string[] = [];
   for (const name of clientFiles) if ((await readFile(join(root, 'client', name), 'utf8')).includes('storefrontAnchor.state')) stateRenderers.push(name);
-  assert.deepEqual(stateRenderers, ['pages/checkout.ts']);
+  assert.deepEqual(stateRenderers.sort(), [
+    'pages/checkout-completion-page.ts',
+    'pages/checkout-continuation-view.ts',
+    'pages/checkout-form-page.ts',
+  ]);
   for (const name of clientFiles) {
     const source = await readFile(join(root, 'client', name), 'utf8');
     if (/'(?:account\.orders|payment\.recover)'/.test(source)) assert.ok(!stateRenderers.includes(name.split(sep).join('/')), name);
   }
   // The sandbox outcome groups post the sandbox operations.
-  const posted = requests.filter(item => item.file === 'client/pages/checkout.ts').map(item => item.operation);
+  const posted = requests.filter(item => item.file === 'client/pages/checkout-completion-page.ts').map(item => item.operation);
   for (const operation of ['checkout.paymentSimulate', 'checkout.recoverySimulate', 'payment.simulate']) assert.ok(posted.includes(operation), operation);
 });
 
@@ -818,7 +826,7 @@ test('K12: actionForm sets the marker on the submit button only when sandboxOutc
 });
 
 test('K12b: the payment-status page renders its three simulate groups into one state section, one group at a time', async () => {
-  const source = await readFile(join(root, 'client/pages/checkout.ts'), 'utf8');
+  const source = await readFile(join(root, 'client/pages/checkout-completion-page.ts'), 'utf8');
   const start = source.indexOf('export function completionPage'), end = source.indexOf('\nexport function', start + 1);
   const page = source.slice(start, end);
   // Only the payment-status page renders simulate groups, each with its marker.
@@ -1090,23 +1098,32 @@ test('fixture verdicts require an explicit tier and fixture observer', () => {
   assert.match(JSON.stringify(judgeStorefrontVerdict(expected, verdict, run)), /control_not_applied/u);
 });
 
-test('fixture proof fails for a missing narrow verdict or a non-zero Playwright exit', async () => {
+test('fixture proof accepts declared omissions and rejects missing verdicts, page failures, and non-zero Playwright exits', async () => {
   const tier = 'fixture_preview';
   const widths = fixtureWidths(proof.proofFile.widths);
-  const verdicts = widths.map(width => verdictFor(admitted, 'passed', [], value => {
-    value.width = width;
-    value.tier = tier;
-    value.harness.observer = 'fixture';
-    value.harness.declaredOutcomes = [...fixtureOutcomes].sort();
-  }));
-  const selection = { tier, widths, scenarios: [admitted] } as const;
+  const reload = storefrontScenarios.find(item => item.id === 'client_action_pending_reload_return')!;
+  assert.deepEqual([...fixtureOutcomes].sort(), ['activation_pending', 'declined', 'pending', 'settled', 'settled_after_pending']);
+  const verdicts = widths.flatMap(width => [
+    verdictFor(admitted, 'passed'),
+    verdictFor(reload, 'not_run', notAdmittedFindings()),
+  ].map(value => ({
+    ...value, width, tier,
+    harness: { ...value.harness, observer: 'fixture' as const, declaredOutcomes: [...fixtureOutcomes].sort() },
+  })));
+  const selection = { tier, widths, scenarios: [admitted, reload] } as const;
   const complete = await proofRun(verdicts, selection);
   assert.equal(complete.report.exitCode, 0, complete.report.text);
+  assert.match(complete.report.text, /2 not_run \(declared\), 0 other/u);
+  for (const width of widths) assert.ok(complete.report.text.includes(`${reload.id} at ${width}: tier_unreachable (whole scenario)`));
   assert.match(complete.report.text, /^Readiness: fixture_preview; scripted fixture evidence;/mu);
   const missing = await proofRun(verdicts.filter(verdict => verdict.width !== 320), selection);
   assert.equal(missing.report.exitCode, 1);
   assert.match(missing.report.text, /^storefront proof: Playwright exited with status 0\./mu);
   assert.match(missing.report.text, /admitted at 320: starter_storefront_verdict_missing .* recheck npm run proof:fixture -- --scenario admitted --width 320/u);
+  const pageFailure = await proofRun(verdicts.map(verdict => verdict.scenario === reload.id
+    ? { ...verdict, findings: [finding('page_failed', 'clean', 6)] } : verdict), selection);
+  assert.equal(pageFailure.report.exitCode, 1);
+  assert.match(pageFailure.report.text, /UNEXPECTED not_run \(result_unexpected: not_run is expected only as tier_unreachable/u);
   const failed = await proofRun(verdicts, { ...selection, playwrightExit: 7 });
   assert.equal(failed.report.exitCode, 1);
   assert.match(failed.report.text, /^storefront proof: Playwright exited with status 7\. Run `npm run proof:fixture` again\.$/mu);

@@ -12,6 +12,7 @@ import type { PaymentAdapter } from '@openlup/platform/payments/contracts';
 import { createPostgresDestinationPort } from '@openlup/platform/commerce/server/destinations';
 import { createNativeRenewalCodec, createPostgresRenewalStore } from '@openlup/platform/subscriptions';
 import { createApplication } from '../host/server.ts';
+import { bindOfflineCardElement, offlineCardModule } from './card-payment-element.ts';
 import { composeNativeBindings } from '../host/native-composition.ts';
 import { createOriginPolicy } from '../host/origin-policy.ts';
 import { createUsTaxLifecycleBridge, resolveSubscriptionDestinationForTax } from '../host/us-exclusive-tax.ts';
@@ -466,6 +467,7 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
       taxLifecycle,
       paymentAdapter,
       paymentRailMode: 'test',
+      paymentElement: { modulePath: offlineCardModule },
       captureDirectory: captureDir,
     });
     server = createApplication(bindings, usConfig, port);
@@ -481,26 +483,7 @@ test('US commerce full M1+M2+M3 E2E: NY enrollment -> SKU reprice P1->P2 -> addr
     };
 
     // --- 1. Buyer enrolls in governed 30-day US subscription with NY shipping address (8.88% sales tax) ---
-    await page.addInitScript(() => {
-      window.__openlupPaymentElement = () => ({
-        elements() {
-          return {
-            create() {
-              return {
-                mount(target) {
-                  const box = document.createElement('div');
-                  box.setAttribute('data-stub-card-element', 'mounted');
-                  box.textContent = 'Card input ready';
-                  target.replaceChildren(box);
-                },
-                unmount() {},
-              };
-            },
-          };
-        },
-        async confirmPayment() { return {}; },
-      });
-    });
+    await bindOfflineCardElement(page);
 
     const buyerEmail = `us-m3b-loop-${randomUUID().slice(0, 8)}@example.test`;
     await page.goto(`${usBaseUrl}${routes.builder[primaryLocale]}`);

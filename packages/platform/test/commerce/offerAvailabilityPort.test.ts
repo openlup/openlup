@@ -182,6 +182,174 @@ describe("createOfferAvailabilityPort", () => {
     });
   });
 
+  it("pushes eq('status', 'reserved') before in() on inventory_reservations when supported and preserves JS status filtering", async () => {
+    const callOrder: Array<{ table: string; method: string; args: unknown[] }> = [];
+    const tables: Record<string, unknown[]> = {
+      fulfillment_provider_stock_current: [
+        providerRow({
+          sku: "ITEM-A",
+          providerForSale: 25,
+          staleAfter: "1999-01-02T12:00:00.000Z",
+        }),
+      ],
+      inventory_balances: [],
+      inventory_reservations: [
+        reservationRow({
+          sku: "ITEM-A",
+          quantity: 4,
+          expiresAt: null,
+        }),
+        {
+          ...reservationRow({
+            sku: "ITEM-A",
+            quantity: 9,
+            expiresAt: null,
+          }),
+          status: "released",
+        },
+      ],
+    };
+
+    const client: OfferAvailabilityQueryClient = {
+      from(table: string) {
+        const builder = {
+          select(...args: unknown[]) {
+            callOrder.push({ table, method: "select", args });
+            return builder;
+          },
+          eq(column: string, value: unknown) {
+            callOrder.push({ table, method: "eq", args: [column, value] });
+            return builder;
+          },
+          in(column: string, values: unknown[]) {
+            callOrder.push({ table, method: "in", args: [column, values] });
+            return Promise.resolve({ data: tables[table] ?? [], error: null });
+          },
+          then: undefined as unknown as OfferAvailabilityQueryClient["from"] extends (t: string) => infer R ? R extends PromiseLike<infer T> ? PromiseLike<T>["then"] : never : never,
+        };
+        return builder as unknown as ReturnType<OfferAvailabilityQueryClient["from"]>;
+      },
+    };
+
+    const port = createOfferAvailabilityPort(client, {
+      isStockProvider: (kind) => kind === "stock-source",
+      now: () => new Date("1999-01-02T10:00:00.000Z"),
+    });
+
+    const [availability] = await port.getAvailability({ items: [item("ITEM-A")] });
+
+    expect(availability).toMatchObject({
+      status: "available",
+      sellableNow: 21,
+      source: "inventory_provider",
+    });
+
+    const reservationCalls = callOrder.filter((entry) => entry.table === "inventory_reservations");
+    expect(reservationCalls.map((entry) => entry.method)).toEqual(["select", "eq", "in"]);
+    expect(reservationCalls[1]?.args).toEqual(["status", "reserved"]);
+    expect(reservationCalls[2]?.args).toEqual(["catalog_skus.sku", ["ITEM-A"]]);
+  });
+
+  it("chunks SKU queries in batches of 100 and merges rows across chunks", async () => {
+    const skuCount = 205;
+    const skus = Array.from({ length: skuCount }, (_, index) => `SKU-${String(index + 1).padStart(3, "0")}`);
+    const inBatchesByTable: Record<string, string[][]> = {
+      fulfillment_provider_stock_current: [],
+      inventory_balances: [],
+      inventory_reservations: [],
+    };
+    const balanceRows = [
+      balanceRow({ sku: skus[0]!, onHand: 30, lotStatus: "available", lotExpiresAt: null }),
+      balanceRow({ sku: skus[100]!, onHand: 15, lotStatus: "available", lotExpiresAt: null }),
+      balanceRow({ sku: skus[204]!, onHand: 8, lotStatus: "available", lotExpiresAt: null }),
+    ];
+    const reservationRows = [
+      reservationRow({ sku: skus[0]!, quantity: 5, expiresAt: null }),
+      reservationRow({ sku: skus[100]!, quantity: 3, expiresAt: null }),
+      reservationRow({ sku: skus[204]!, quantity: 2, expiresAt: null }),
+    ];
+
+    const client: OfferAvailabilityQueryClient = {
+      from(table: string) {
+        return {
+          select() {
+            return {
+              in: async (_column: string, values: unknown[]) => {
+                const batch = values as string[];
+                inBatchesByTable[table]!.push(batch);
+                const batchSet = new Set(batch);
+                if (table === "inventory_balances") {
+                  return {
+                    data: balanceRows.filter((row) => batchSet.has(row.catalog_skus.sku)),
+                    error: null,
+                  };
+                }
+                if (table === "inventory_reservations") {
+                  return {
+                    data: reservationRows.filter((row) => batchSet.has(row.catalog_skus.sku)),
+                    error: null,
+                  };
+                }
+                return { data: [], error: null };
+              },
+            };
+          },
+        };
+      },
+    } as unknown as OfferAvailabilityQueryClient;
+
+    const port = createOfferAvailabilityPort(client, {
+      isStockProvider: () => false,
+      lowStockThreshold: 5,
+      now: () => new Date("1999-01-02T10:00:00.000Z"),
+    });
+
+    // Include a duplicate SKU to ensure deduplication runs prior to chunking.
+    const results = await port.getAvailability({
+      items: [item(skus[0]!), ...skus.map((sku) => item(sku))],
+    });
+
+    expect(results).toHaveLength(skuCount + 1);
+    for (const table of Object.keys(inBatchesByTable)) {
+      expect(inBatchesByTable[table]!.map((batch) => batch.length)).toEqual([100, 100, 5]);
+    }
+    expect(results[0]).toMatchObject({ sku: skus[0], sellableNow: 25, status: "available" });
+    expect(results[1]).toMatchObject({ sku: skus[0], sellableNow: 25, status: "available" });
+    expect(results[101]).toMatchObject({ sku: skus[100], sellableNow: 12, status: "available" });
+    expect(results[205]).toMatchObject({ sku: skus[204], sellableNow: 6, status: "available" });
+    expect(results[50]).toMatchObject({ sku: skus[49], sellableNow: null, status: "unknown" });
+  });
+
+  it("fails closed to unknown availability if any SKU chunk query fails", async () => {
+    const skus = Array.from({ length: 120 }, (_, index) => `ERR-SKU-${index + 1}`);
+    let reservationCall = 0;
+    const client: OfferAvailabilityQueryClient = {
+      from(table: string) {
+        return {
+          select() {
+            return {
+              in: async () => {
+                if (table === "inventory_reservations") {
+                  reservationCall += 1;
+                  if (reservationCall === 2) {
+                    return { data: null, error: { code: "timeout", message: "query timeout" } };
+                  }
+                }
+                return { data: [], error: null };
+              },
+            };
+          },
+        };
+      },
+    } as unknown as OfferAvailabilityQueryClient;
+
+    const port = createOfferAvailabilityPort(client, { isStockProvider: () => false });
+    const results = await port.getAvailability({ items: skus.map((sku) => item(sku)) });
+
+    expect(results).toHaveLength(120);
+    expect(results.every((entry) => entry.status === "unknown" && entry.reasonCode === "inventory_read_failed")).toBe(true);
+  });
+
   it("accepts lowStockThreshold=0 and rejects invalid thresholds on port creation", async () => {
     const client = clientWithTables({
       fulfillment_provider_stock_current: [],

@@ -344,7 +344,7 @@ describe("managed pricing resolver adapter", () => {
     }
   });
 
-  it("chunks a 5,000-SKU strict catalog price read into bounded 500-SKU managed queries", async () => {
+  it("chunks a 5,000-SKU strict catalog price read into bounded 150-SKU managed queries", async () => {
     const reads: string[] = [];
     const client = makeClient({
       price_lists: [makeListRow()],
@@ -354,7 +354,7 @@ describe("managed pricing resolver adapter", () => {
 
     // Chunking is this test's subject. It used to terminate on the per-SKU throw;
     // an unpriceable batch now degrades every SKU instead, so the read still walks
-    // all ten pages and simply resolves nothing.
+    // all 34 chunks and simply resolves nothing.
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     try {
       const resolved = await createSupabasePricingResolverPort({ client }).listExactOneTimeBasePrices({
@@ -368,7 +368,87 @@ describe("managed pricing resolver adapter", () => {
     }
 
     expect(reads.filter((table) => table === "price_lists")).toHaveLength(1);
-    expect(reads.filter((table) => table === "price_entries")).toHaveLength(10);
+    expect(reads.filter((table) => table === "price_entries")).toHaveLength(34);
+  });
+
+  it("handles empty variantIds, deduplicates >150 variants, preserves ordering, and bounds concurrency to 4", async () => {
+    const emptyReads: string[] = [];
+    const emptyClient = makeClient({ price_lists: [makeListRow()], price_entries: [] }, (t) => emptyReads.push(t));
+    const emptyResult = await createSupabasePricingResolverPort({ client: emptyClient }).listExactOneTimeBasePrices({
+      variantIds: [], ...DEFAULT_CATALOG_PRICING_REGION, atTime: AUTHORITY_AT,
+    });
+    expect(emptyResult.size).toBe(0);
+    expect(emptyReads).toHaveLength(0);
+
+    // >150 deduplication + ordering + duplicate price row grouping via push()
+    const uniqueIds = Array.from({ length: 151 }, (_, i) => `variant-${String(i).padStart(3, "0")}`);
+    const reversedWithDuplicates = [...uniqueIds].reverse().concat(["variant-150", "variant-000", "variant-075"]);
+    const entries: PriceEntryRow[] = uniqueIds.map((id, i) =>
+      makeEntryRow({ id: `entry-${i}`, variant_id: id, unit_price_minor: 1000 + i }),
+    );
+    // Add a duplicate active row on variant-005 so push() collects both and degrades it as ambiguous
+    entries.push(makeEntryRow({ id: "entry-dup-5", variant_id: "variant-005", unit_price_minor: 2000 }));
+
+    const chunkSizes: number[] = [];
+    const baseDedupClient = makeClient({ price_lists: [makeListRow()], price_entries: entries });
+    const dedupClient = {
+      from(table: string) {
+        const builder = (baseDedupClient as unknown as { from(t: string): Record<string, unknown> }).from(table);
+        if (table !== "price_entries") return builder;
+        const origIn = builder.in as (col: string, vals: unknown[]) => unknown;
+        builder.in = (col: string, vals: unknown[]) => {
+          if (col === "variant_id") chunkSizes.push(vals.length);
+          return origIn(col, vals);
+        };
+        return builder;
+      },
+    } as unknown as SupabaseClient;
+
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const resolved = await createSupabasePricingResolverPort({ client: dedupClient }).listExactOneTimeBasePrices({
+        variantIds: reversedWithDuplicates, ...DEFAULT_CATALOG_PRICING_REGION, atTime: AUTHORITY_AT,
+      });
+      expect(chunkSizes).toEqual([150, 1]);
+      expect(resolved.has("variant-005")).toBe(false);
+      expect([...resolved.keys()]).toEqual([...uniqueIds].reverse().filter((id) => id !== "variant-005"));
+      expect(resolved.get("variant-150")?.unitPriceMinor).toBe(1150);
+    } finally {
+      info.mockRestore();
+    }
+
+    // Concurrency bound = 4 across 7 batches (1,000 unique variants)
+    const thousandIds = Array.from({ length: 1_000 }, (_, i) => `v-${i}`);
+    const thousandEntries = thousandIds.map((id, i) =>
+      makeEntryRow({ id: `e-${i}`, variant_id: id, unit_price_minor: 1000 + i }),
+    );
+    const baseConcClient = makeClient({ price_lists: [makeListRow()], price_entries: thousandEntries });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const concClient = {
+      from(table: string) {
+        const builder = (baseConcClient as unknown as { from(t: string): Record<string, unknown> }).from(table);
+        if (table !== "price_entries") return builder;
+        const origThen = builder.then as (fn: (v: unknown) => unknown) => Promise<unknown>;
+        builder.then = async (fn: (v: unknown) => unknown) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          try {
+            return await origThen(fn);
+          } finally {
+            inFlight -= 1;
+          }
+        };
+        return builder;
+      },
+    } as unknown as SupabaseClient;
+
+    const concResolved = await createSupabasePricingResolverPort({ client: concClient }).listExactOneTimeBasePrices({
+      variantIds: thousandIds, ...DEFAULT_CATALOG_PRICING_REGION, atTime: AUTHORITY_AT,
+    });
+    expect(concResolved.size).toBe(1_000);
+    expect(maxInFlight).toBe(4);
   });
 
   it("ignores price lists outside their validity window", async () => {

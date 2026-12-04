@@ -9,11 +9,16 @@ import { runtimeConnectionString, runtimeMounted, runtimeTarget } from './runtim
 import { isOperation, operations } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
-import { dispatchAction, pendingBindings, type ApplicationBindings, type PaymentElementCspDirectives } from './bindings.ts';
+import { dispatchAction, pendingBindings, type ApplicationBindings } from './bindings.ts';
+import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
 import { createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
 import type { createFixtureHost } from './fixture-mode.ts';
 
+const paymentElementPath = '/api/payment-element.js';
+const fixturePaymentElement = '/assets/fixture-payment-element.js';
+const fixturePaymentRoot = fileURLToPath(new URL('../.context/fixture-browser', import.meta.url));
+const fixturePaymentFile = resolve(fixturePaymentRoot, 'fixture-payment-element.js');
 const defaultStaticRoot = resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
 type ApplicationMode = { dataMode: 'preview' | 'database' }
   | { dataMode: 'fixture'; fixture: Awaited<ReturnType<typeof createFixtureHost>> };
@@ -42,13 +47,17 @@ const { origins, frameAncestor } = previewOriginOptions(config, options);
 const originPolicy = createOriginPolicy(config, configuredPort, origins);
 const maxBodyBytes = 64 * 1024;
 const contentTypes: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json',
   '.png': 'image/png', '.ico': 'image/x-icon',
 };
 
 const defaultCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const allowedCspSource = /^https:\/\/(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::([1-9]\d{0,4}))?$/;
+
+function hostOptionRefusal(code: string, observed: string, cause: string, fix: string, recheck: string): Error {
+  return new Error(`${code}\nObserved: ${observed}\nCause: ${cause}\nFix: ${fix}\nRecheck: ${recheck}`);
+}
 
 function withinStaticRoot(path: string, root: string): boolean {
   return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
@@ -121,16 +130,17 @@ function addFixtureBanner(html: string): string | undefined {
 }
 
 function validateCspSources(items: readonly string[] | undefined): string[] {
-  if (!items) return [];
+  if (items === undefined) return [];
+  const invalidSources = () => hostOptionRefusal('starter_csp_source_invalid',
+    'A payment form CSP source list is invalid.',
+    'The host accepts only lists of HTTPS hosts with optional ports from 1 to 65535.',
+    'Set the required HTTPS hosts as arrays in owned/payment-rail.ts.',
+    'Start the host again and check the Content-Security-Policy header.');
+  if (!Array.isArray(items)) throw invalidSources();
   const out: string[] = [];
   for (const entry of items) {
-    if (typeof entry !== 'string') throw new Error('starter_csp_source_invalid');
-    const match = allowedCspSource.exec(entry);
-    if (!match) throw new Error('starter_csp_source_invalid');
-    if (match[1] !== undefined) {
-      const port = Number(match[1]);
-      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('starter_csp_source_invalid');
-    }
+    const match = typeof entry === 'string' ? allowedCspSource.exec(entry) : null;
+    if (!match || Number(match[1] ?? 0) > 65535) throw invalidSources();
     if (!out.includes(entry)) out.push(entry);
   }
   return out;
@@ -163,13 +173,23 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   if (overrideConfig) assertConfig(activeConfig);
   const activeBindings = mode.dataMode === 'fixture' ? pendingBindings() : bindings;
   const allowedFrame = mode.dataMode === 'fixture' ? mode.fixture.frameAncestor : undefined;
-  const baseCsp = buildContentSecurityPolicy(activeBindings.paymentCsp);
+  const paymentElement = activeBindings.paymentElement;
+  const modulePath = mode.dataMode === 'fixture' ? fixturePaymentElement : paymentElement?.modulePath;
+  if (paymentElement && (typeof modulePath !== 'string' || modulePath === paymentElementPath
+    || modulePath.toLowerCase() === fixturePaymentElement || !/^\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+\.(?:m?js)$/u.test(modulePath))) {
+    throw hostOptionRefusal('starter_payment_element_module_invalid',
+      'The payment form module path is invalid or reserved.',
+      'The host needs a same-origin JavaScript asset path for the store-owned module.',
+      'Set modulePath in owned/payment-rail.ts to the path of a JavaScript asset under public/.',
+      'Start the host again and load the payment form.');
+  }
+  const baseCsp = buildContentSecurityPolicy(paymentElement?.csp);
   const activeCsp = allowedFrame ? baseCsp.replace("frame-ancestors 'none'", `frame-ancestors ${allowedFrame}`) : baseCsp;
   const activePort = overridePort ?? configuredPort;
   const overridden = overrideConfig || overridePort !== undefined;
   let activeOriginPolicy = overridden ? createOriginPolicy(activeConfig, activePort) : originPolicy;
   const server = createServer((request, response) => {
-    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode).catch((error: unknown) => {
+    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, modulePath).catch((error: unknown) => {
       // Actionable host refusals reach the operator's log; the buyer only sees the dependency code.
       if (error instanceof Error && error.message.startsWith('OPENLUP_E_')) process.stderr.write(`${error.message}\n`);
       if (!response.headersSent) sendJson(response, 503, { ok: false, code: 'starter_dependency_unavailable' });
@@ -185,7 +205,7 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
 }
 
 async function handle(request: IncomingMessage, response: ServerResponse, bindings: ApplicationBindings, activeConfig: StoreConfig,
-  activeOriginPolicy: ReturnType<typeof createOriginPolicy>, activeCsp: string, mode: ApplicationMode): Promise<void> {
+  activeOriginPolicy: ReturnType<typeof createOriginPolicy>, activeCsp: string, mode: ApplicationMode, modulePath: string | undefined): Promise<void> {
   // Measured before the body is read or the caller is authenticated; both can wait on the host.
   const receivedAt = performance.now();
   response.setHeader('Cache-Control', 'no-store');
@@ -238,6 +258,12 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   const url = new URL(request.url ?? '/', origin);
   if (url.origin !== origin) { sendJson(response, 400, { ok: false, code: 'starter_request_invalid' }); return; }
   if (mode.dataMode === 'fixture' && await mode.fixture.route(request, response, url)) return;
+  if (url.pathname === paymentElementPath && request.method === 'GET') {
+    response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
+    response.end(modulePath ? `export { paymentElement } from ${JSON.stringify(modulePath)};\n`
+      : 'export const paymentElement = undefined;\n');
+    return;
+  }
   if (url.pathname === '/api/config' && request.method === 'GET') {
     sendJson(response, 200, { config: activeConfig, artifact: { kind: 'local-candidate', setVersion: null, verified: false } });
     return;
@@ -279,11 +305,17 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   if (!withinStaticRoot(candidate, staticRoot)) {
     sendJson(response, 403, { ok: false, code: 'starter_path_invalid' }); return;
   }
-  const extension = extname(candidate);
-  const target = extension ? candidate : resolve(staticRoot, 'index.html');
+  const isFixtureAsset = candidate.toLowerCase() === resolve(staticRoot, `.${fixturePaymentElement}`).toLowerCase();
+  if (isFixtureAsset && mode.dataMode !== 'fixture') {
+    sendJson(response, 404, { ok: false, code: 'starter_asset_unavailable' });
+    return;
+  }
+  const assetRoot = isFixtureAsset ? fixturePaymentRoot : staticRoot;
+  const staticTarget = extname(candidate) ? candidate : resolve(staticRoot, 'index.html');
+  const target = isFixtureAsset ? fixturePaymentFile : staticTarget;
   try {
     const asset = await realpath(target);
-    if (!withinStaticRoot(asset, staticRoot)) {
+    if (!withinStaticRoot(asset, assetRoot)) {
       sendJson(response, 403, { ok: false, code: 'starter_path_invalid' }); return;
     }
     const bytes = mode.dataMode === 'fixture' && extname(target) === '.html'

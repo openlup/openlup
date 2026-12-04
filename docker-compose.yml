@@ -18,7 +18,7 @@ services:
   # with `--profile local-storage`. Point BLOB_S3_ENDPOINT at the published loopback port, set
   # BLOB_S3_FORCE_PATH_STYLE=true, and reuse the access key pair below as the BLOB_S3_* credentials.
   object-storage:
-    image: versity/versitygw:v1.0.10@sha256:9078144b88346d96467afd05f8573d05ae661bd41e11e079c3472b9678d6ad6d
+    image: versity/versitygw:v1.9.0@sha256:eb7f786fcd91e72194e48fcf1ac16302d686bf8e3a71434bdbc067a6efd3fdc7
     profiles:
       - local-storage
     # Missing credentials become invalid gateway options: refusal happens only when this

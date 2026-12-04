@@ -67,10 +67,97 @@ const refusal = (reason: Extract<Verification, { kind: "refusal" }>["reason"]): 
 const stripUndefined = (record: Record<string, unknown>): Record<string, unknown> =>
   Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined));
 
+const TPAY_CERTIFICATE_FETCH_TIMEOUT_MS = 10_000;
+const MAX_TPAY_CERTIFICATE_BYTES = 64 * 1024;
+
 async function fetchTpayCertificate(url: string): Promise<string> {
-  const response = await globalThis.fetch(url, { redirect: "error" });
-  if (!response.ok) throw new Error("tpay_certificate_fetch_failed");
-  return response.text();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), TPAY_CERTIFICATE_FETCH_TIMEOUT_MS);
+  try {
+    const response = await globalThis.fetch(url, { redirect: "error", signal: controller.signal });
+    if (!response.ok) {
+      await Promise.resolve(response.body?.cancel()).catch(() => {});
+      throw new Error("tpay_certificate_fetch_failed");
+    }
+    return await readBoundedCertificateText(response, controller.signal, MAX_TPAY_CERTIFICATE_BYTES);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function readBoundedCertificateText(
+  response: Response,
+  signal: AbortSignal,
+  maxBytes: number,
+): Promise<string> {
+  if (signal.aborted) {
+    await Promise.resolve(response.body?.cancel()).catch(() => {});
+    throw new Error("tpay_certificate_fetch_timeout");
+  }
+  const contentLength = response.headers?.get?.("content-length") ?? null;
+  if (contentLength !== null && /^\d+$/u.test(contentLength.trim())) {
+    const declared = Number.parseInt(contentLength.trim(), 10);
+    if (declared > maxBytes) {
+      await Promise.resolve(response.body?.cancel()).catch(() => {});
+      throw new Error("tpay_certificate_too_large");
+    }
+  }
+  const stream = response.body;
+  if (stream == null || typeof stream.getReader !== "function") {
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(new Error("tpay_certificate_fetch_timeout"));
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    aborted.catch(() => {});
+    try {
+      const text = await Promise.race([response.text(), aborted]);
+      if (signal.aborted) throw new Error("tpay_certificate_fetch_timeout");
+      if (Buffer.byteLength(text, "utf8") > maxBytes) {
+        throw new Error("tpay_certificate_too_large");
+      }
+      return text;
+    } finally {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
+    }
+  }
+  const reader = stream.getReader();
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => {
+      void Promise.resolve(reader.cancel()).catch(() => {});
+      reject(new Error("tpay_certificate_fetch_timeout"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  aborted.catch(() => {});
+  try {
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    for (;;) {
+      const chunk = await Promise.race([reader.read(), aborted]);
+      if (signal.aborted) {
+        await Promise.resolve(reader.cancel()).catch(() => {});
+        throw new Error("tpay_certificate_fetch_timeout");
+      }
+      if (chunk.done) break;
+      if (!chunk.value) continue;
+      totalBytes += chunk.value.byteLength;
+      if (totalBytes > maxBytes) {
+        await Promise.resolve(reader.cancel()).catch(() => {});
+        throw new Error("tpay_certificate_too_large");
+      }
+      chunks.push(chunk.value);
+    }
+    return Buffer.concat(chunks, totalBytes).toString("utf8");
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+    try {
+      reader.releaseLock();
+    } catch {
+      // stream already cancelled or locked
+    }
+  }
 }
 
 /** Standalone webhook verify/normalize boundary; requires no execution credentials and performs no I/O on construction. */

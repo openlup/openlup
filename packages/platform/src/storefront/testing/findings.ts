@@ -254,7 +254,7 @@ const texts = {
     },
     no_attempt: {
       observed: (f) => `${f.at}: the outcome driver produced ${f.name}, but the ledger shows ${f.count} payment attempts against ${f.limit} at the previous outcome.`,
-      cause: "The outcome resolved but the ledger shows no payment attempt for it to act on (a new one, except for settled_after_pending), so it did not act on this run's payment.",
+      cause: "The outcome resolved but the ledger shows no payment attempt eligible for this outcome, so it did not act on this run's payment.",
       fix: "Make the page start a payment attempt before the outcome, and the driver act on the run subject's attempt.",
     },
     no_effect: {

@@ -1,3 +1,4 @@
+import { mapChannelIngestLedger } from "@openlup/platform/channels/server";
 import {
   createPostgresChannelIngestTransactionLane,
   type PostgresDataGatewayEnv,
@@ -7,7 +8,6 @@ import type {
   ChannelIngestBuyer,
   ChannelIngestLedger,
   ChannelIngestOrder,
-  ChannelIngestStatus,
   ChannelIngestStorePort,
   ChannelQuarantineReason,
   ChannelQuarantineRecord,
@@ -76,24 +76,6 @@ function requiredString(value: unknown, path: string): string {
   return parsed;
 }
 
-function mapLedger(data: unknown): ChannelIngestLedger {
-  const ingest = record(record(data, "ledger").ingest, "ledger.ingest");
-  return {
-    id: requiredString(ingest.id, "ledger.ingest.id"),
-    status: requiredString(ingest.status, "ledger.ingest.status") as ChannelIngestStatus,
-    orderId: nullableString(ingest.orderId),
-    clientId: nullableString(ingest.clientId),
-    // Always null on this chain: the ledger there carries neither column (departure 2 of the
-    // platform forward). Reported as absent rather than as a value that was never stored.
-    shippingAddressId: nullableString(ingest.shippingAddressId),
-    paymentIntentId: nullableString(ingest.paymentIntentId),
-    externalOrderRevision: nullableString(ingest.externalOrderRevision),
-    conflict: ingest.conflict === "revision_conflict" ? "revision_conflict" : null,
-    eventReplayed: ingest.eventReplayed === true,
-    replayed: ingest.replayed === true,
-  };
-}
-
 export function createPostgresChannelIngestStore(
   env: PostgresDataGatewayEnv,
   options: PostgresDataGatewayOptions = {},
@@ -109,7 +91,7 @@ export function createPostgresChannelIngestStore(
 
   return {
     async recordInboundEvent(input): Promise<ChannelIngestLedger> {
-      return mapLedger(
+      return mapChannelIngestLedger(
         await call("channel_ingest_record_inbound_event", {
           p_channel_id: input.channelId,
           p_external_order_ref: input.externalOrderRef,
@@ -131,7 +113,7 @@ export function createPostgresChannelIngestStore(
     },
 
     async advanceLedger(input): Promise<ChannelIngestLedger> {
-      return mapLedger(
+      return mapChannelIngestLedger(
         await call("channel_ingest_advance", {
           p_ledger_id: input.ledgerId,
           p_to_status: input.toStatus,

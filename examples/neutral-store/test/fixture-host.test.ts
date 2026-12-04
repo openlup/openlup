@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
@@ -31,6 +31,7 @@ const requiresProof = { skip: !proof && 'Fixture journeys require the owned proo
 const subject = 'buyer@example.test';
 const ledger = { orders: 0, payableOrders: 0, holds: 0, attempts: 0, captures: 0 };
 const fixtureArgs = ['--data-mode', 'fixture'];
+const fixtureAsset = '/assets/fixture-payment-element.js';
 
 async function start(t: { after(fn: () => Promise<void>): void }, args: string[] = [], date?: number) {
   const probe = createServer().listen(0, '127.0.0.1');
@@ -109,7 +110,7 @@ test('the offline state list matches the catalogue and its addresses resolve', r
   const host = await start(t, fixtureArgs);
   for (const { id, address } of states) {
     const response = await host.get(address);
-    if (id === 'checkout.tax_added' || id === 'checkout.declined_retry_same_attempt') {
+    if (id === 'checkout.tax_added') {
       assert.equal(response.status, 409);
       const { observed, cause, fix, recheck } = await response.json();
       assert.ok([observed, cause, fix, recheck].every(value => typeof value === 'string' && value.length > 0));
@@ -259,7 +260,6 @@ test('selection refusals are named and ordinary preview leaves the native quote 
     ['state/unknown', 404, 'starter_fixture_state_unknown'],
     ['scenario/unknown', 404, 'starter_fixture_scenario_unknown'],
     ['state/checkout.tax_added', 409, 'starter_fixture_tax_adapter_required'],
-    ['state/checkout.declined_retry_same_attempt', 409, 'starter_fixture_card_element_required'],
   ] as const) {
     const response = await host.get(`/api/fixtures/${path}`);
     assert.equal(response.status, status);
@@ -268,6 +268,8 @@ test('selection refusals are named and ordinary preview leaves the native quote 
     for (const part of ['observed', 'cause', 'fix', 'recheck']) assert.ok(finding[part]);
     assert.equal(response.headers.has('set-cookie'), false);
   }
+  const retry = await host.open('/api/fixtures/state/checkout.declined_retry_same_attempt');
+  assert.equal((await host.action('checkout.read', { token: retry.target.searchParams.get('token') }, retry.cookie)).value.attemptState, 'refused');
   const preview = await start(t);
   const status = (await preview.action('application.status', {})).value;
   assert.equal(status.dataMode, 'preview');
@@ -507,6 +509,11 @@ test('framed fixture permits one ancestor and issues a partitioned session cooki
     `frame-ancestors ${frame}`);
   assert.equal(response.headers.has('x-frame-options'), false);
   assert.match(response.headers.get('set-cookie')!, /^openlup_fixture=[0-9a-f-]+; Path=\/; HttpOnly; SameSite=None; Secure; Partitioned$/u);
+  const paymentModule = await host.get('/api/payment-element.js', undefined, { host: new URL(preview).host });
+  assert.equal(paymentModule.status, 200);
+  assert.equal(paymentModule.headers.get('content-security-policy'), response.headers.get('content-security-policy'));
+  assert.equal(paymentModule.headers.has('x-frame-options'), false);
+  assert.equal(await paymentModule.text(), 'export { paymentElement } from "/assets/fixture-payment-element.js";\n');
 });
 
 test('CLI refuses incompatible origin and framing options before opening a listener', () => {
@@ -539,6 +546,40 @@ test('CLI refuses incompatible origin and framing options before opening a liste
   assert.throws(() => parseHostArguments([...fixtureArgs, ...frame], true, true), /starter_fixture_credentials_forbidden/u);
 });
 
+test('production builds exclude fixture payment code and only fixture hosts serve its asset', async t => {
+  const dist = mkdtempSync(join(tmpdir(), 'openlup-starter-dist-'));
+  t.after(() => rmSync(dist, { recursive: true, force: true }));
+  const { build } = await import('vite');
+  await build({ root, logLevel: 'error', build: { outDir: dist, sourcemap: true } });
+  const files = readdirSync(dist, { recursive: true, encoding: 'utf8' });
+  assert.ok(!files.some(file => file.endsWith('fixture-payment-element.js')));
+  const maps = files.filter(file => file.endsWith('.js.map'));
+  assert.ok(maps.length > 0);
+  for (const map of maps) {
+    const { sources } = JSON.parse(readFileSync(join(dist, map), 'utf8')) as { sources: string[] };
+    for (const source of sources) assert.doesNotMatch(source, /storefront\/testing|fixture-browser/u);
+  }
+  // An old asset in a supplied client build must still stay behind the fixture route.
+  writeFileSync(join(dist, fixtureAsset), 'export const staleAsset = true;');
+  const preview = await start(t, ['--static-root', dist]);
+  assert.equal((await preview.get(fixtureAsset)).status, 404);
+  assert.equal((await preview.get('/assets/%66ixture-payment-element.js')).status, 404);
+  if (!proof) return;
+
+  await build({ root, logLevel: 'error', mode: 'fixture' });
+  const defaultFixture = await start(t, fixtureArgs);
+  const customFixture = await start(t, [...fixtureArgs, '--static-root', dist]);
+  const defaultAsset = await defaultFixture.get(fixtureAsset);
+  const customAsset = await customFixture.get(fixtureAsset);
+  assert.equal(defaultAsset.status, 200);
+  assert.equal(customAsset.status, 200);
+  assert.match(customAsset.headers.get('content-type') ?? '', /^text\/javascript/u);
+  const code = await defaultAsset.text();
+  assert.match(code, /fixture\.invalid/u);
+  assert.equal(await customAsset.text(), code);
+  assert.match(await (await customFixture.get('/checkout')).text(), /data-openlup-fixture-banner/u);
+});
+
 test('startup refuses credential options, ambiguous exposure and unsupported defaults', async t => {
   for (const [args, code] of [
     [['--database-url', 'postgresql://starter_runtime@database/neutral_store'], 'starter_fixture_credentials_forbidden'],
@@ -549,7 +590,6 @@ test('startup refuses credential options, ambiguous exposure and unsupported def
     [['--listen', '0.0.0.0'], 'starter_fixture_non_loopback_forbidden'],
     [['--fixture-default-state', 'unknown'], 'starter_fixture_state_unknown'],
     [['--fixture-default-state', 'checkout.tax_added'], 'starter_fixture_tax_adapter_required'],
-    [['--fixture-default-state', 'checkout.declined_retry_same_attempt'], 'starter_fixture_card_element_required'],
   ] as const) {
     const result = spawnSync(process.execPath, ['host/server.ts', ...fixtureArgs, ...args], { cwd: root, encoding: 'utf8', timeout: 10_000 });
     assert.equal(result.status, 1, result.stderr);
@@ -567,6 +607,9 @@ test('startup refuses credential options, ambiguous exposure and unsupported def
   if (proof) {
     const exposed = await start(t, [...fixtureArgs, '--listen', '0.0.0.0', '--allow-fixture-non-loopback']);
     assert.equal((await exposed.get('/api/config')).status, 200);
+    const retry = await start(t, [...fixtureArgs, '--fixture-default-state', 'checkout.declined_retry_same_attempt']);
+    const { cookie, target } = await retry.open('/');
+    assert.equal((await retry.action('checkout.read', { token: target.searchParams.get('token') }, cookie)).value.attemptState, 'refused');
   } else {
     await assert.rejects(() => createFixtureHost(config), /starter_fixture_proof_unreadable/u);
   }

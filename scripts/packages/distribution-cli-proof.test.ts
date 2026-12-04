@@ -14,8 +14,9 @@ import { fixtureNpmCli } from "../fixtures/landing-test-environment.ts";
 import { readToolchainPins } from "../local-toolchain.mjs";
 import { browserContainerArguments, starterBrowserFailure } from "../starter-browser-ci.mjs";
 import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
-import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimeProof, ProofFailures, site, previousPublishedSet, migrateStarterOwned,
-  includeSettingsHost, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
+import { migrateStarterOwned } from "./distribution-cli-proof/starter-reconcile.ts";
+import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimeProof, ProofFailures, site, previousPublishedSet,
+  includeSettingsHost, managedPauseSettingsTarget, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
   proveStarterPortRefusals, proveStarterFixtureCommands, proveStarterFixtureRefusals, proveStarterDisposableProofOptions,
   reconcileReminderInstallationTest, proveStarterCatalogueWrappers, retiresStarterCatalogue, proveStarterCatalogue130,
   reminderInstallationTest, starterLifecycle, starterOptionalOwnedFiles, starterUpgradeSnapshot,
@@ -1051,6 +1052,30 @@ it("migrates only the pristine retention contract from 1.0.0 to 1.1.0", () => {
   expect(to.files).toEqual(from.files);
 });
 
+it.each(["absent", "pristine", "customized"] as const)("upgrades the browser payment declaration when the previous rail is %s", disposition => {
+  const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
+  const path = "owned/payment-rail.ts";
+  const trigger = "shared/payment-element.ts";
+  const old = disposition === "customized" ? "export const localProvider = true;\n" : "export const sandbox = true;\n";
+  const next = "export const ownedPaymentElement = undefined;\n";
+  if (disposition !== "absent") write(path, old);
+  candidate(path, next);
+  const from = starterUpgradeSnapshot(app, "1.5.0"), to = starterUpgradeSnapshot(target, "1.6.0");
+  to.files[trigger] = "export {};\n";
+  migrateStarterOwned(app, target, from, to, disposition !== "customized");
+  expect(from.files[path]).toBe(disposition === "pristine" ? old : undefined);
+  expect(to.files[path]).toBe(disposition === "pristine" ? next : undefined);
+  if (disposition !== "absent") expect(readFileSync(join(app, path), "utf8")).toBe(old);
+  write("from.json", from); write("to.json", to);
+  const apply = () => spawnSync(process.execPath, [resolve("packages/platform/src/lifecycle/openlup.mjs"), "upgrade", "apply",
+    "--root", app, "--from", join(app, "from.json"), "--to", join(app, "to.json"), "--schema-version", "0", "--json"], { encoding: "utf8" });
+  const result = apply();
+  expect(result.status, result.stderr).toBe(0);
+  if (disposition === "absent") expect(existsSync(join(app, path))).toBe(false);
+  else expect(readFileSync(join(app, path), "utf8")).toBe(disposition === "customized" ? old : next);
+  expect(JSON.parse(apply().stdout).applied).toEqual([]);
+});
+
 it("upgrades without creating the optional owned storefront proof file and keeps one the store added", () => {
   const path = "owned/storefront-proof.json";
   expect(starterOptionalOwnedFiles.has(path)).toBe(true);
@@ -1725,3 +1750,17 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
   if (failures.length === 2) throw new AggregateError(failures, "Retained candidate proof and fixture deletion failed");
   if (failures.length === 1) throw failures[0];
 }, 180_000);
+
+it("reconciles managed pause descriptors and preserves local settings composition", () => {
+  const { directory } = fixture();
+  const previous = execFileSync("git", ["show", `openlup-core-v1.5.1:examples/neutral-store/${starterSettingsHost}`], {
+    encoding: "utf8", timeout: 5_000,
+  });
+  const candidate = readFileSync(join("examples/neutral-store", starterSettingsHost), "utf8");
+  const target = managedPauseSettingsTarget(previous, candidate)!;
+  expect(target.match(/'2_months'/gu)).toHaveLength(3);
+  const local = Buffer.from(previous + "\n// Local settings composition.\n");
+  expect(mergeStarterCareFile(directory, Buffer.from(previous), local, Buffer.from(target)).toString("utf8"))
+    .toBe(target + "\n// Local settings composition.\n");
+  expect(managedPauseSettingsTarget(target, candidate)).toBeUndefined();
+});

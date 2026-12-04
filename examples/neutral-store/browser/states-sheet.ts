@@ -113,9 +113,11 @@ async function captureState(browser: Browser, origin: string, proof: Awaited<Ret
 
 async function main(root: string): Promise<number> {
   const proof = await readStorefrontProof(root, tier);
-  const build = spawnSync('npm', ['run', 'build'], { cwd: root, stdio: 'inherit' });
-  if (build.error) throw build.error;
-  if (build.status !== 0) return build.status ?? 1;
+  for (const script of ['build', 'build:fixture']) {
+    const build = spawnSync('npm', ['run', script], { cwd: root, stdio: 'inherit' });
+    if (build.error) throw build.error;
+    if (build.status !== 0) return build.status ?? 1;
+  }
   const identity = await storefrontBuildIdentity(root, proof, undefined, tier);
   const host = await startFixtureHost(root, proof.configuration);
   try {

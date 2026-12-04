@@ -38,7 +38,10 @@ export interface PaymentStatusPollerProps {
    * the latest local status snapshot. Should throw on transport errors — the
    * poller swallows them and keeps polling until the timeout.
    */
-  fetchStatus: (input: { orderId: string; paymentIntentId: string; clientId: string }) => Promise<PollerStatusSnapshot>;
+  fetchStatus: (
+    input: { orderId: string; paymentIntentId: string; clientId: string },
+    options?: { signal?: AbortSignal },
+  ) => Promise<PollerStatusSnapshot>;
   /** Runs only for an active mounted poller, after the latest snapshot is accepted. */
   onSnapshot?: (snapshot: PollerStatusSnapshot) => void;
   onTerminal: (status: PollerTerminalStatus, snapshot: PollerStatusSnapshot | null) => void;
@@ -88,15 +91,24 @@ export function PaymentStatusPoller({
     if (paused) return;
     settledRef.current = false;
     continuePastTimeoutRef.current = false;
-    let active = true;
+    const controller = new AbortController();
     const startedAt = Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
 
+    const finalize = (status: PollerTerminalStatus, snapshot: PollerStatusSnapshot | null) => {
+      if (settledRef.current || controller.signal.aborted) return;
+      settledRef.current = true;
+      onTerminal(status, snapshot);
+    };
+
     const tick = async () => {
-      if (!active || settledRef.current) return;
+      if (controller.signal.aborted || settledRef.current) return;
       try {
-        const snapshot = await fetchStatus({ orderId, paymentIntentId, clientId });
-        if (!active) return;
+        const snapshot = await fetchStatus(
+          { orderId, paymentIntentId, clientId },
+          { signal: controller.signal },
+        );
+        if (controller.signal.aborted) return;
         setLatest(snapshot);
         onSnapshot?.(snapshot);
         // This must happen before the generic timeout test below. A host might
@@ -110,6 +122,7 @@ export function PaymentStatusPoller({
         // Transient errors keep the loop alive — the timeout below is the
         // hard ceiling so a flaky network does not pin the user forever.
       }
+      if (controller.signal.aborted || settledRef.current) return;
       if (
         !continuePastTimeoutRef.current
         && timeoutMsRef.current !== null
@@ -120,15 +133,9 @@ export function PaymentStatusPoller({
       timer = setTimeout(tick, POLL_INTERVAL_MS);
     };
 
-    const finalize = (status: PollerTerminalStatus, snapshot: PollerStatusSnapshot | null) => {
-      if (settledRef.current) return;
-      settledRef.current = true;
-      onTerminal(status, snapshot);
-    };
-
     tick();
     return () => {
-      active = false;
+      controller.abort();
       if (timer) clearTimeout(timer);
     };
   }, [clientId, fetchStatus, onSnapshot, onTerminal, orderId, paused, paymentIntentId]);

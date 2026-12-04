@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   checkoutRecoveryPayResponseSchema,
   checkoutRecoveryRedeemResponseSchema,
@@ -77,15 +77,8 @@ export function startCheckoutRecovery(
   options: BffRequestOptions = {},
 ): Promise<CheckoutRecoveryStartResponse> {
   return requestBff(START_PATH, checkoutRecoveryStartResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers: withBearer(options.headers, accessToken),
     body: checkoutRecoveryStartRequestSchema.parse(request),
   });
-}
-
-function withBearer(init: HeadersInit | undefined, accessToken: string): Headers {
-  const headers = new Headers(init);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
 }

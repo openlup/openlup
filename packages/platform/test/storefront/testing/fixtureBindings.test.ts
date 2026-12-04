@@ -28,6 +28,27 @@ async function expectSameAttemptRetry(fixture: Fixture, declined: ReturnType<typ
 }
 
 describe("scripted fixture bindings", () => {
+  it("reports views and interaction results without changing the order ledger", async () => {
+    const fixture = createFixtureBindings({ ...options, scenario: "client_action_pending_reload_return" });
+    const order = value(await fixture.create(command));
+    const onView = vi.fn(), onResult = vi.fn();
+    const element = fixture.paymentElement;
+    const handle = await element.binding.mount({ container: {} as HTMLElement, payload: "synthetic", onView, onResult });
+    for (const view of ["loading", "unavailable", "load_failed", "ready"] as const) {
+      element.show(view);
+      expect(onView).toHaveBeenLastCalledWith(view);
+    }
+    for (const result of [{ kind: "cancelled" }, { kind: "failed", code: "declined" }, { kind: "submitted" }] as const) {
+      element.report(result);
+      expect(onResult).toHaveBeenLastCalledWith(result);
+    }
+    handle.unmount();
+    element.report({ kind: "submitted" });
+    expect(onResult).toHaveBeenCalledTimes(3);
+    expect(value(await fixture.status({ subject: command.subject, orderId: order.orderId }))).toEqual(order);
+    await ledger(fixture, { attempts: 1, captures: 0 });
+  });
+
   it("keeps create and exact replay on one order, returns current status, and refuses changed fingerprints", async () => {
     const fixture = createFixtureBindings(options);
     const order = value(await fixture.create(command));

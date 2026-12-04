@@ -94,6 +94,7 @@ const NATIVE_STORE_CATALOG_SHARED_INPUTS = [
   'config/platform-migration-manifest.json',
   'db/platform/migrations/',
   'packages/core/src/platform-runtime/',
+  'packages/platform/src/_internal/pgErrorListener.ts',
   'packages/platform/src/_internal/pgLoader.ts',
   'packages/platform/src/migrations/',
   'server/adapters/postgres/migrationRunner.ts',

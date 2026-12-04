@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   adminCommunicationPermissionsReadResponseSchema,
   updateAdminCommunicationPermissionResponseSchema,
@@ -18,9 +18,8 @@ export function getAdminCommunicationPermissions(
     `${PATH}?${new URLSearchParams({ email }).toString()}`,
     adminCommunicationPermissionsReadResponseSchema,
     {
-      ...options,
+      ...withBearerAuth(accessToken, options),
       method: "GET",
-      headers: authHeaders(accessToken, options),
     },
   );
 }
@@ -31,15 +30,8 @@ export function updateAdminCommunicationPermission(
   options: BffRequestOptions = {},
 ): Promise<UpdateAdminCommunicationPermissionResponse> {
   return requestBff(PATH, updateAdminCommunicationPermissionResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "PATCH",
-    headers: authHeaders(accessToken, options),
     body: request,
   });
-}
-
-function authHeaders(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
 }
