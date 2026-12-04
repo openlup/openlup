@@ -1,5 +1,5 @@
 import { createClientOpaqueId } from "@/lib/clientOpaqueId";
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   paymentRecoveryRedeemResponseSchema,
   paymentRecoverySetupMethodResponseSchema,
@@ -25,13 +25,9 @@ export function redeemPaymentRecovery(
   body: PaymentRecoveryRedeemRequest,
   options: BffRequestOptions = {},
 ): Promise<PaymentRecoveryRedeemResponse> {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-
   return requestBff(REDEEM_PATH, paymentRecoveryRedeemResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers,
     body,
   });
 }
@@ -41,13 +37,9 @@ export function startPaymentRecoverySetup(
   body: PaymentRecoverySetupMethodRequest,
   options: BffRequestOptions = {},
 ): Promise<PaymentRecoverySetupMethodResponse> {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-
   return requestBff(SETUP_METHOD_PATH, paymentRecoverySetupMethodResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "POST",
-    headers,
     body,
   });
 }

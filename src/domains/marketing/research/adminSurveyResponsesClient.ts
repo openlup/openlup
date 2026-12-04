@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   adminSurveyResponsesResponseSchema,
   type AdminSurveyResponsesResponse,
@@ -25,14 +25,7 @@ export function getAdminSurveyResponses(
   });
 
   return requestBff(`${PATH}?${params}`, adminSurveyResponsesResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers: authHeaders(accessToken, options),
   });
-}
-
-function authHeaders(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
 }

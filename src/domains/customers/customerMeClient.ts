@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   customerMeResponseSchema,
   type CustomerMeResponse,
@@ -10,12 +10,8 @@ export function getCustomerMe(
   accessToken: string,
   options: BffRequestOptions = {},
 ): Promise<CustomerMeResponse> {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-
   return requestBff(PATH, customerMeResponseSchema, {
-    ...options,
+    ...withBearerAuth(accessToken, options),
     method: "GET",
-    headers,
   });
 }

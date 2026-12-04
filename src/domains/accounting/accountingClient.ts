@@ -1,4 +1,4 @@
-import { requestBff, type BffRequestOptions } from "@/lib/bff/client";
+import { requestBff, withBearerAuth, type BffRequestOptions } from "@/lib/bff/client";
 import {
   accountingInvoiceIssueRequestSchema,
   accountingInvoiceIssueResponseSchema,
@@ -44,9 +44,8 @@ export function requestAccountingInvoiceIssue(
     "/api/bff/admin/accounting/invoices/issue-request",
     accountingInvoiceIssueResponseSchema,
     {
-      ...options,
+      ...withBearerAuth(accessToken, options),
       method: "POST",
-      headers: authHeaders(accessToken, options),
       body: accountingInvoiceIssueRequestSchema.parse(request),
     },
   );
@@ -60,7 +59,7 @@ export function getAdminAccountingOrderSummary(
   return requestBff(
     `/api/bff/admin/accounting/order-summary?${new URLSearchParams({ orderId })}`,
     adminAccountingOrderSummaryResponseSchema,
-    { ...options, method: "GET", headers: authHeaders(accessToken, options) },
+    { ...withBearerAuth(accessToken, options), method: "GET" },
   );
 }
 
@@ -73,9 +72,8 @@ export function recordAccountingProviderSyncEvent(
     "/api/bff/admin/accounting/provider-sync",
     accountingProviderSyncResponseSchema,
     {
-      ...options,
+      ...withBearerAuth(accessToken, options),
       method: "POST",
-      headers: authHeaders(accessToken, options),
       body: accountingProviderSyncEventSchema.parse(event),
     },
   ) as Promise<AccountingProviderSyncResponse>;
@@ -90,16 +88,9 @@ export function recordPaymentProviderSettlement(
     "/api/bff/admin/accounting/settlements",
     paymentProviderSettlementResponseSchema,
     {
-      ...options,
+      ...withBearerAuth(accessToken, options),
       method: "POST",
-      headers: authHeaders(accessToken, options),
       body: paymentProviderSettlementRecordSchema.parse(settlement),
     },
   ) as Promise<PaymentProviderSettlementResponse>;
-}
-
-function authHeaders(accessToken: string, options: BffRequestOptions): Headers {
-  const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
-  return headers;
 }

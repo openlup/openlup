@@ -9,7 +9,8 @@ import {
   updateAdminPromotion,
 } from "./adminPromotionsClient";
 
-vi.mock("@/lib/bff/client", () => ({
+vi.mock("@/lib/bff/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/bff/client")>()),
   requestBff: vi.fn().mockResolvedValue({ ok: true }),
 }));
 
