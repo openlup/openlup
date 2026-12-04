@@ -461,9 +461,81 @@ NOTIFY pgrst, 'reload schema';
 
 ## Restore a managed dump
 
-Restoring a managed dump onto a target with a restricted administrator is
-covered by a later recipe. Until then, compare source and target with the
-[parity checklist](#parity-checklist) before resuming writes.
+Move an existing managed-Supabase PostgreSQL 17 database onto plain
+PostgreSQL 17 using one canonical `pg_dump` archive, single-pass `pg_restore`,
+and dump-diff parity.
+
+### Variables and refusal preconditions
+
+The shell commands in this section are **Bash** commands.
+
+- `SOURCE_URL` / `TARGET_ADMIN_URL`: superuser or `BYPASSRLS` source URL, and non-superuser `postgres` (`CREATEROLE`, `CREATEDB`) URL on the empty target database. A `BYPASSRLS` source role that is not a superuser must also be able to `SET ROLE` to the owner of every selected ordinary table (including leaf partitions) with `FORCE ROW LEVEL SECURITY` (for example `postgres` for tables in `private`; partitioned parent tables hold no rows and are not digested, so they need no assumable owner); otherwise the restore refuses before writing to the target.
+- `ADOPTER_ROLES`: optional comma-separated adopter roles beyond the OpenLup managed set (`postgres`, `anon`, `authenticated`, `service_role`, `authenticator`, `supabase_auth_admin`, `openlup_mcp_reader`, `openlup_channel_purchase_writer`). An adopter whose migration names the guarded non-login writer role differently substitutes that role name in place of `openlup_channel_purchase_writer` in the commands below.
+- `SELECTION`: Bash array built as `SELECTION=(--schema=public --schema=private --schema=auth --schema=supabase_migrations --schema=openlup_admin)` — append `--schema=extensions` only when `pg_trgm` resides in `extensions`, append `--extension=pg_trgm` only when the source has `pg_trgm` installed, and append one array element per adopter-owned schema (for example `SELECTION+=(--schema='adopter app')`, or `--schema='"My*Schema"'` when double-quoting uppercase, wildcard, or quote characters for `pg_dump`). Always expand it as `"${SELECTION[@]}"` (never store flags in an unquoted scalar) identically for transport and schema-only parity dumps.
+
+Stop before writing to the target if any refusal holds: PG major version on source or target is not `17`; source has any non-`pg_*` role outside the managed set plus `ADOPTER_ROLES` (excluding an unreferenced bootstrap superuser), any role referenced by a `pg_shdepend` row of the source database (owner, ACL, policy, initial privilege, any `deptype`) that is not listed, bootstrap-created, or predefined (`pg_*`), any unlisted owner or ACL/`DEFAULT ACL` grantee referenced anywhere in `source.dump` (including entries the restore list drops), any `pg_inherits` edge between a selected relation and a non-selected relation, any `pg_auth_members` edge with one listed endpoint and one unlisted non-`pg_*` endpoint, any membership between `postgres` and another listed role outside the `bootstrap-roles` edges and PG 17's auto-created creator `ADMIN` row, any source database ACL (`datacl`) entry whose grantor is not the database owner or whose grantee (other than `PUBLIC`) or grantor is not a listed role, any extension outside `{plpgsql, pg_trgm}`, `pg_trgm` outside `public`/`extensions` or not owned by `postgres`, a source `pg_trgm` `VERSION` the target cannot install, any event trigger, or a selected ordinary table (including a leaf partition) with `FORCE ROW LEVEL SECURITY` whose owner the source connection cannot assume; target is non-empty (any row with `oid >= 16384` in the user object catalogues); target `postgres` holds `SUPERUSER`, `REPLICATION`, or `BYPASSRLS`; or target `pg_database` creation properties (`encoding`, `datlocprovider`, `datcollate`, `datctype`, `datlocale`, `daticurules`, `datcollversion`, compared as one `row_to_json` record with no `COALESCE` so `NULL` and `''` differ) differ from source. When a managed provider forbids SQL `CREATE DATABASE ... TEMPLATE template0`, a property mismatch remains a hard refusal: recreate the target database through the provider's console or API before retrying. A refusal that occurs before the first target write leaves the target untouched and does not require discarding it.
+
+### Capture, restore, and verify
+
+1. **Freeze and capture source.** Quiesce application writes, run `REFRESH MATERIALIZED VIEW <schema>.<mv>;` on every populated materialized view in the selected schemas, record source `pg_database` properties (as one `row_to_json` record with no `COALESCE`) and installed extensions `(extname, extversion, schema)`, query the source catalogues once (returning exact identifiers and `pg_namespace.oid` as JSON) to plan which listed roles own an object in a schema owned by another role and whether the source schema ACL grants that role `CREATE` directly, and capture the transport archive plus UTF-8 schema and globals parity baselines with the same pinned PostgreSQL 17 client (a hosted source already carries the `auth-host-grants` privileges, so they come through in the dump):
+
+```bash
+# Bash: append one array element per adopter-owned schema (for example --schema='adopter app').
+SELECTION=(--schema=public --schema=private --schema=auth --schema=supabase_migrations --schema=openlup_admin)
+PG_TRGM_SCHEMA="$(psql -XAt "$SOURCE_URL" -c "SELECT n.nspname FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm';")"
+if [[ "$PG_TRGM_SCHEMA" == "extensions" ]]; then SELECTION+=(--schema=extensions); fi
+if [[ -n "$PG_TRGM_SCHEMA" ]]; then SELECTION+=(--extension=pg_trgm); fi
+pg_dump --format=custom --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.dump
+pg_dump --schema-only --create --format=plain --encoding=UTF8 --no-publications --no-subscriptions "${SELECTION[@]}" "$SOURCE_URL" > source.schema.sql
+pg_dumpall --globals-only --no-role-passwords --encoding=UTF8 -d "$SOURCE_URL" > source.globals.sql
+```
+
+   Before writing anything to the target, inspect `pg_restore --list source.dump` together with the SQL of every `ACL` and `DEFAULT ACL` entry (`pg_restore -L acl.list -f - source.dump`) across all archive entries including entries the filter drops, refuse any unlisted owner or ACL grantee, and confirm the target can install the source's `pg_trgm` `VERSION`. Filter pre-existing `SCHEMA - auth`, `SCHEMA - public`, and only `EXTENSION - pg_trgm` (keeping `COMMENT - EXTENSION pg_trgm`) into `restore.list`.
+
+2. **Prepare the empty target.** Verify zero catalogue rows with `oid >= 16384`, create the target database from `template0` matching source `ENCODING`, `LOCALE_PROVIDER`, `LC_COLLATE`/`LC_CTYPE` (or `LOCALE`), `ICU_LOCALE`, and `ICU_RULES` (emitting explicit `''` values whenever the source column is `''` and omitting only `NULL`), and confirm `postgres` has `rolsuper = f, rolreplication = f, rolbypassrls = f`. Install `pg_trgm` with the source's exact `VERSION` (in `public` here, or in `extensions` after pre-creating `extensions`, refusing loudly if the target cannot install that version), apply `bootstrap-roles` as `postgres`, create `openlup_channel_purchase_writer` and every role in `ADOPTER_ROLES` with their source attributes, `ALTER ROLE ... SET ...` settings, `COMMENT ON ROLE` statements, and non-`bootstrap-roles` listed-role `GRANT <role> TO <role>` memberships replayed in the exact order `pg_dumpall` emitted them (never from sorted comparison text; omitting `SUPERUSER`, `REPLICATION`, and `BYPASSRLS`), replay the exact `ALTER DATABASE ... SET`, `ALTER ROLE ... IN DATABASE ... SET`, `COMMENT ON DATABASE`, and `GRANT`/`REVOKE ... ON DATABASE` statements from `source.schema.sql` with only the database name token replaced (never re-quoted by hand), and then reconcile the target database `datacl` to match source `datacl` exactly via minimal `REVOKE`/`GRANT` computed from `aclexplode` on both sides (removing defaults added by `bootstrap-roles` when source removed them).
+3. **Single-pass `pg_restore` with `try`/`finally` envelope.** As `postgres` on `$TARGET_ADMIN_URL`, run these setup steps in order: (a) grant temporary restore memberships (`WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres`) for `openlup_channel_purchase_writer`, every object-owning role in `ADOPTER_ROLES`, and any non-bootstrap schema owner in the source-catalogue plan; (b) for each schema in that plan that needs a temporary `CREATE` grant and is not created by bootstrap (`auth`) or host-provided (`public`), precreate it with its source owner (`CREATE SCHEMA ... AUTHORIZATION <source owner>`, using the envelope's `SET` membership), remove only that schema's `SCHEMA` entry from `restore.list` by its dump ID (the TOC first field, matching `2615 <schema_oid> SCHEMA`), and keep its `ACL` and `COMMENT` entries; (c) grant temporary `CREATE` on each planned schema to each planned role lacking `CREATE` on target (via `SET ROLE <source owner>` when owned by another role):
+
+```sql
+GRANT openlup_channel_purchase_writer TO postgres WITH ADMIN FALSE, SET TRUE, INHERIT TRUE GRANTED BY postgres;
+-- Repeat WITH ADMIN FALSE, SET TRUE, INHERIT TRUE for each object-owning role in ADOPTER_ROLES.
+-- Precreate each planned non-bootstrap/non-host-provided schema needing temporary CREATE, removing only its SCHEMA dump ID from restore.list:
+-- CREATE SCHEMA "<schema>" AUTHORIZATION "<source_owner>";
+-- Then grant temporary CREATE on each planned schema where the role lacks CREATE on target:
+GRANT CREATE ON SCHEMA public TO openlup_channel_purchase_writer;
+```
+
+   Stream one `pg_restore --exit-on-error --no-publications --no-subscriptions` pass keeping owners, ACLs, and `supabase_migrations` (no `--no-owner`, no `--no-privileges`) directly into `psql` without buffering, preloading `pg_trgm` in the same session when `pg_trgm` is pre-installed in `public`:
+
+```bash
+set -euo pipefail
+{
+  printf '%s\n' "SELECT public.similarity('a', 'a');" # omit if pg_trgm is not pre-installed in public
+  pg_restore --exit-on-error --no-publications --no-subscriptions -L restore.list -f - source.dump
+} | psql -v ON_ERROR_STOP=1 -X "$TARGET_ADMIN_URL"
+```
+
+   Immediately after `pg_restore`, revoke every temporary `CREATE` grant that the source schema ACL does not grant directly (and all of them on failure). Keep the temporary restore memberships only through Step 5's target schema-only dump, globals dump, and data-digest captures (so `pg_dump` can lock adopter-owned relations and adopter-owned tables are hashed via `SET ROLE <owner>` without extra grants to `postgres`), then unconditionally revoke every temporary membership from `postgres` in `finally` and verify revocation and the role-safety block afterwards:
+
+```sql
+REVOKE CREATE ON SCHEMA public FROM openlup_channel_purchase_writer;
+-- After Step 5 target schema dump, globals dump, and data hashing (and always on failure):
+REVOKE openlup_channel_purchase_writer FROM postgres GRANTED BY postgres;
+-- Revoke every non-source-granted temporary CREATE above, then every temporary ADOPTER_ROLES membership.
+```
+
+4. **Post-restore setup.** Because the source already carries `auth-host-grants`, `pg_restore` restores those privileges directly without re-running `auth-host-grants`. As `postgres` (still inside the Step 3 envelope), install `bypass-policies` if `openlup_admin` was absent on source, populate `openlup_admin.bypass_role` with `service_role` and `postgres`, run `SELECT openlup_admin.apply_bypass_policies(true);`, and execute `NOTIFY pgrst, 'reload schema';`. After capturing the Step 5 target dumps and digests and revoking the Step 3 envelope in `finally`, verify zero temporary envelope memberships remain on `postgres` and assert the role-safety block in `supabase/migrations/20261030122000_channel_purchased_source.sql` (lines 18–31) passes.
+5. **Verify dump-diff parity and discard on failure.** Before revoking the Step 3 envelope, capture target `pg_dump --schema-only --create --format=plain --encoding=UTF8 --no-publications --no-subscriptions "${SELECTION[@]}" "$TARGET_ADMIN_URL"`, `pg_dumpall --globals-only --no-role-passwords --encoding=UTF8 -d "$TARGET_ADMIN_URL"`, and the target data digests with the same pinned PG 17 client; then revoke the envelope in `finally` and verify revocation before accepting parity. After normalizing both schema dumps (stripping banners and `\restrict`/`\unrestrict`, substituting `__DB__` only in database statements, and sorting only ACL, `CREATE POLICY`, and `ALTER DEFAULT PRIVILEGES` blocks), source and target must be byte-identical outside the closed allowlist (expected `openlup_bypass_<role>` policies and `openlup_admin` DDL when absent on source; zero exemptions on `auth-host-grants`, `ON DATABASE` ACLs, `COMMENT ON DATABASE`, or `CREATE DATABASE`). Filtered managed+adopter globals (retaining `COMMENT ON ROLE` for listed roles and every membership where either endpoint is a listed role, including predefined `pg_*` roles at the other end) must match outside `- BYPASSRLS`/`+ NOBYPASSRLS` on `postgres`/`service_role`, `- REPLICATION`/`+ NOREPLICATION` on `postgres`, any PG 17 bootstrap `GRANTED BY` delta on `openlup_channel_purchase_writer`, and the exact temporary Step 3 envelope `GRANT <role> TO postgres WITH INHERIT TRUE GRANTED BY postgres;` lines verified revoked afterwards (zero exemptions on `ALTER ROLE ... SET ...`). Compare `pg_database` properties as one `row_to_json` record with no `COALESCE` (so `NULL` and `''` differ across every compared column, including `datcollversion` and `daticurules`), compare `(extname, extversion, schema)` for every extension on both sides, and compare relation inventory plus pinned-GUC (`search_path = ''`, `timezone = 'UTC'`, `extra_float_digits = 3`, `bytea_output = 'hex'`, `datestyle = 'ISO, MDY'`, `intervalstyle = 'postgres'`) `row_count` and order-independent `content_hash` read `FROM ONLY` across every populated table and materialized view (`relkind IN ('r', 'm')`, including `openlup_admin.bypass_role`, whose expected target set is exactly the source set plus `postgres` and `service_role` so any missing or extra row fails), digesting each relation on source and target as its owner (directly when connected as that owner, or via `SET ROLE <owner>` within the Step 3 envelope on target; refusing loudly before any target write if a forced table's owner cannot be assumed) and temporarily setting `NO FORCE ROW LEVEL SECURITY` and restoring `FORCE ROW LEVEL SECURITY` in the same transaction on every forced table it digests (including `postgres`-owned tables in `private` and every other selected schema). For very large adopter tables approaching ~33M rows (near PostgreSQL's 1 GB `text` cap on `string_agg`), use chunked/streaming per-key-range hashing instead. **Discard rule:** discard applies only after the first target write — any failure or diff outside the closed allowlist after the first write to the target is fatal, so drop and discard the target database rather than repairing it in place (pre-write refusals leave the target untouched).
+
+### Supported inputs and limits
+
+This recipe supports PostgreSQL 17-to-17 restores of OpenLup managed schemas plus explicitly listed `ADOPTER_ROLES` and adopter schemas. Any input outside this specification is answered by a loud refusal or a limit below, never by ad-hoc expansion:
+
+- **Major version and target state:** refuses any source or target major version other than `17`, any non-empty target database (`oid >= 16384`), any target `postgres` role holding `SUPERUSER`, `REPLICATION`, or `BYPASSRLS`, and any `pg_database` property mismatch (`row_to_json` without `COALESCE`).
+- **Source connection:** a non-superuser `BYPASSRLS` source role must be able to `SET ROLE` to the owner of every selected ordinary table (including leaf partitions) with `FORCE ROW LEVEL SECURITY` (for example `postgres` for tables in `private`; partitioned parent tables hold no rows and are not digested, so they need no assumable owner); otherwise the restore refuses before writing to the target.
+- **Roles and memberships:** refuses any unlisted non-`pg_*` role referenced via `pg_shdepend` (owner, ACL, policy, initial privilege, any `deptype`), any unlisted non-superuser role, any unlisted archive owner/ACL grantee, any `pg_auth_members` edge linking a listed role to an unlisted non-`pg_*` role, any non-bootstrap membership involving `postgres`, and any role inheriting `postgres`/`service_role` bypass.
+- **Database ACLs and policies:** refuses any source `datacl` entry whose grantor is not `datdba` or whose grantor/non-`PUBLIC` grantee is unlisted, and any `RESTRICTIVE` RLS policy on `public`/`auth` targeting `PUBLIC`, `postgres`, or `service_role`.
+- **Extensions, triggers, and selection boundaries:** refuses extensions outside `{plpgsql, pg_trgm}`, `pg_trgm` outside `public`/`extensions` or not owned by `postgres`, any source `pg_trgm` `VERSION` unavailable on target, any event trigger, any `pg_inherits` edge crossing the selected-schema boundary, and logical replication publications/subscriptions (`--no-publications --no-subscriptions`).
+- **Large tables and external cluster state:** tables near ~33M rows require chunked per-key-range hashing instead of single-query `string_agg`; cluster objects outside the selected schemas and listed roles (other databases, tablespaces, passwords) are out of scope.
 
 ## Parity checklist
 
@@ -545,13 +617,28 @@ under the [install support policy](https://github.com/openlup/openlup/blob/openl
   wire protocol; neither edition grants `SUPERUSER`).
 - **Major version:** PostgreSQL 17, matching the managed chain verified by
   `scripts/public-ci-managed-services.mjs`.
+- **Replay profile (`--provider-profile cloudsql`):** On measured Cloud SQL for
+  PostgreSQL 17 Enterprise instances, `cloudsqladmin` is OID 10, `CREATE ROLE`
+  by `postgres` leaves no creator `ADMIN` row in `pg_auth_members`, explicit
+  `GRANT ... GRANTED BY postgres` fails (`42501`), and plain `GRANT`/`REVOKE`
+  without `GRANTED BY` succeed with `cloudsqladmin` (OID 10) as grantor. Pass
+  `--provider-profile cloudsql` together with `--database-url <admin-url>` to
+  `scripts/public-ci-managed-services.mjs` (refused without `--database-url`;
+  default `stock` sends committed SQL unchanged without Cloud SQL digest
+  checks). The adaptation exists only
+  for the single installer envelope in
+  `supabase/migrations/20261030122000_channel_purchased_source.sql` (leaving its
+  entry guard untouched, verifying exact source/derived SHA-256 digests and
+  replacement count before any write, asserting the exact single OID-10 grant
+  edge after plain `GRANT`, and asserting zero writer edges plus no effective
+  `SET`/`USAGE` path after plain `REVOKE`).
 - **Administrator attributes:** Cloud SQL's `postgres` user has the `LOGIN`,
   `CREATEROLE`, and `CREATEDB` role attributes directly — without `SUPERUSER`,
   `REPLICATION`, or `BYPASSRLS` (`f, f, f`). Its membership in
   `cloudsqlsuperuser` is a separate fact (role attributes such as `LOGIN`,
   `CREATEROLE`, and `CREATEDB` are not inherited through role membership).
   Against a fresh empty Cloud SQL database, skip `host-provided`; to verify
-  with `node scripts/public-ci-managed-services.mjs --database-url <admin-url>`,
+  with `node scripts/public-ci-managed-services.mjs --database-url <admin-url> --provider-profile cloudsql`,
   run it before creating any user object or extension (the runner refuses any
   user object, any existing managed cluster role, or unexpected administrator
   attributes before resolving Auth/PostgREST images, installing `pg_trgm`, or
@@ -559,7 +646,10 @@ under the [install support policy](https://github.com/openlup/openlup/blob/openl
   assert `rolsuper`, `rolreplication`, and `rolbypassrls` are `false` and
   `rolcreaterole` and `rolcreatedb` are `true`, run
   `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;` as `postgres`,
-  and then apply `bootstrap-roles`.
+  and then apply `bootstrap-roles`. Outside the stock `rolbypassrls = false`
+  verification profile, a Cloud SQL operator whose `cloudsqlsuperuser`
+  administrator can grant `BYPASSRLS` may grant it to `service_role` and
+  `postgres` instead of installing `openlup_admin` bypass policies.
 - **Connector:** Use the Cloud SQL Auth Proxy on loopback (recommended for
   runtime services — `authenticator`, `supabase_auth_admin`, server runtime —
   and administrative sessions, including local `--database-url` verification

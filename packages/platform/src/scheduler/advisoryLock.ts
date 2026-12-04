@@ -11,6 +11,8 @@
 // Injectable: the adapter depends on the AdvisoryLock interface, not on `pg` directly, so tests
 // run without a database and a non-Supabase bundle can supply its own pg-backed implementation.
 
+import { loadPg } from "../_internal/pgLoader.js";
+
 /**
  * A per-job coordination capability. Its exclusion scope and serialization behavior
  * depend on the implementation; hosts requiring cross-instance exclusion must
@@ -273,8 +275,7 @@ async function connectDedicatedClient(
   onClientError?: (error: Error) => void,
   onAfterError?: () => void,
 ): Promise<AdvisoryLockQuerier> {
-  const pg = await import("pg").catch(peerMissing);
-  const ClientCtor = (pg.default?.Client ?? pg.Client) as typeof import("pg").Client;
+  const { Client: ClientCtor } = await loadPg("the Postgres scheduler advisory lock");
   const client = attachAdvisoryClientErrorListener(new ClientCtor({ connectionString }), onClientError, onAfterError);
   await client.connect();
   return client as unknown as AdvisoryLockQuerier;
@@ -294,14 +295,4 @@ export function createNoopAdvisoryLock(): AdvisoryLock {
       /* no-op */
     },
   };
-}
-
-/** Translate only absence of this optional peer; preserve broken SDKs and other failures. */
-function peerMissing(cause: unknown): never {
-  if (cause instanceof Error && "code" in cause
-    && (cause.code === "ERR_MODULE_NOT_FOUND" || cause.code === "MODULE_NOT_FOUND")
-    && /^Cannot find (?:package|module) ['"]pg['"]/.test(cause.message)) {
-    throw new Error("OPENLUP_E_PEER_MISSING: pg is required by the Postgres scheduler advisory lock; install it alongside @openlup/platform", { cause });
-  }
-  throw cause;
 }

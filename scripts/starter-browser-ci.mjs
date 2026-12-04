@@ -304,12 +304,18 @@ export async function reportFailedTests(reportPath, privateValues = [], log = co
   for (const line of formatFailedTests(failures, privateValues)) log(line);
 }
 
-export async function reportFixtureProof(output, privateValues, failedReport, log = console.log) {
+const fixtureProofTimeoutMs = 360_000;
+
+export async function reportFixtureProof(output, privateValues, failedReport, log = console.log, commandFailure) {
+  // execFile marks a deadline kill with the kill signal and a null exit code.
+  const timedOut = commandFailure?.killed && commandFailure.signal === 'SIGTERM' && commandFailure.code === null;
+  if (timedOut) log(`Starter fixture proof timed out after ${fixtureProofTimeoutMs} ms`);
   if (failedReport) await reportFailedTests(failedReport, privateValues, log);
   const lines = output.replace(/\x1b\[[0-9;]*m/gu, '').split(/\r?\n/u).filter(line =>
-    /^(?:(?:\[WebServer\] )?storefront proof(?: phase |:)|Readiness: fixture_preview;|Sell status: | {2}\S.*(?:UNEXPECTED|observed .* cause .* fix .* recheck ))/u.test(line));
+    /^(?:(?:\[WebServer\] )?storefront proof(?: phase |:)|Readiness: fixture_preview;|Sell status: | {2}\S.*(?:UNEXPECTED|observed .* cause .* fix .* recheck ))/u.test(line)
+    || (timedOut && /^(?:\[WebServer\] Fixture preview: http:\/\/127\.0\.0\.1:[0-9]+|Running \d+ tests? using \d+ workers?|[·°TF×]+|Error: Timed out waiting \d+ms from config\.webServer\.)$/u.test(line)));
   scanPrivateOutput(lines.join('\n'), privateValues);
-  for (const line of lines) log(line);
+  for (const line of timedOut ? lines.slice(-20) : lines) log(line);
 }
 
 /** Every test in the report with its final attempt's duration and status; the dot reporter prints no durations. */
@@ -555,7 +561,7 @@ export async function runStarterBrowser(options) {
         const counts = output.match(/\b\d+ (?:passed|skipped|failed|did not run)\b/gu) ?? [];
         console.error(`Starter browser failures: ${locations.join('; ') || 'see selected specs'}; codes: ${codes.join(', ') || 'none'}; counts: ${counts.join(', ') || 'incomplete'}`);
       }
-      throw new Error(`starter_browser_${phase}_failed`);
+      throw new Error(`starter_browser_${phase}_failed`, { cause: error });
     }
   };
   try {
@@ -611,14 +617,15 @@ export async function runStarterBrowser(options) {
         console.log(`Starter fixture browser download: ${Math.round(performance.now() - downloadStarted)} ms`);
         phase = 'fixture_proof';
         const report = join(app, '.context', browserReportName);
-        let failedReport;
+        let failedReport, commandFailure;
         try {
-          await command('npm', ['run', 'proof:fixture'], app, { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: report }, 360_000);
+          await command('npm', ['run', 'proof:fixture'], app, { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: report }, fixtureProofTimeoutMs);
         } catch (error) {
           failedReport = report;
+          if (!cancellation.signal.aborted) commandFailure = error.cause;
           throw error;
         } finally {
-          await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, failedReport);
+          await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, failedReport, console.log, commandFailure);
         }
         return;
       }

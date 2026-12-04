@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { PaymentControlRuntimePort } from "../../../src/domains/commerce/ports.js";
-import { nextRetryAttemptAt } from "../../../src/domains/subscription/cycleHardening.js";
+import { nextRetryAttemptAt } from "@openlup/core/subscription";
 import type {
   DueSubscription,
   SubscriptionRenewalPersistencePort,

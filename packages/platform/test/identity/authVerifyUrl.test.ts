@@ -195,6 +195,48 @@ describe("customer return paths", () => {
   });
 });
 
+describe("admin missing environment configuration", () => {
+  it("returns neutral details by default when admin environment is missing", async () => {
+    const fixture = createFixture("admin", [PRIMARY]);
+    const handler = createAdminMagicLinkHandler({
+      ...fixture.adminOptions,
+      readEnvironment: () => null,
+    });
+    const res = response();
+    await handler(request(), res);
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.json).toHaveBeenCalledWith({
+      ok: false,
+      error: {
+        code: "UPSTREAM_UNAVAILABLE",
+        message: "Admin auth is not configured",
+        details: { feature: "admin_auth", reason: "admin_auth_not_configured" },
+      },
+    });
+    expect(fixture.provider).not.toHaveBeenCalled();
+  });
+
+  it("allows adopters to inject custom missingConfigDetails", async () => {
+    const fixture = createFixture("admin", [PRIMARY]);
+    const handler = createAdminMagicLinkHandler({
+      ...fixture.adminOptions,
+      readEnvironment: () => null,
+      missingConfigDetails: { feature: "admin_auth", requiredEnv: "APP_ADMIN_AUTH_KEY" },
+    });
+    const res = response();
+    await handler(request(), res);
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.json).toHaveBeenCalledWith({
+      ok: false,
+      error: {
+        code: "UPSTREAM_UNAVAILABLE",
+        message: "Admin auth is not configured",
+        details: { feature: "admin_auth", requiredEnv: "APP_ADMIN_AUTH_KEY" },
+      },
+    });
+  });
+});
+
 function createFixture(kind: "customer" | "admin", redirectOrigins?: readonly string[], resolveOrigin?: (req: HttpRequest) => string | null) {
   const send = vi.fn(async (_input: { email: string; options: { shouldCreateUser: false; emailRedirectTo: string } }) => ({ error: null }));
   const authClient = { auth: { signInWithOtp: send } };
@@ -223,7 +265,7 @@ function createFixture(kind: "customer" | "admin", redirectOrigins?: readonly st
   };
   return {
     handler: kind === "customer" ? createCustomerMagicLinkHandler(customerOptions) : createAdminMagicLinkHandler(adminOptions),
-    customerOptions, provider, send, checkAttempt, pad,
+    customerOptions, adminOptions, provider, send, checkAttempt, pad,
   };
 }
 

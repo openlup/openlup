@@ -200,4 +200,45 @@ describe("s3 blob storage", () => {
     );
     await expect(missingBucketCodeOnlyBlob.read!("any.txt")).rejects.toBe(noSuchBucketCodeOnly);
   });
+
+  it("rejects unsafe blob keys across upload, exists, delete, read, signed URLs, and urlFor while allowing nested keys", async () => {
+    const client = makeFakeS3();
+    const blob = createS3BlobStorage(client, { bucket: "openlup-blobs", baseUrl: BASE });
+    const invalidKeys = [
+      "",
+      "/leading/slash.pdf",
+      "trailing/slash/",
+      ".",
+      "..",
+      "../secret",
+      "a/../b",
+      "a/./b",
+      "a//b",
+      "a\\b",
+      "orders/label.pdf?download=1",
+      "orders/label.pdf#frag",
+      "orders/\u0000label.pdf",
+      "orders/\nlabel.pdf",
+      "orders/\u007flabel.pdf",
+    ];
+
+    for (const badKey of invalidKeys) {
+      expect(() => blob.urlFor(badKey)).toThrow("blob_key_invalid");
+      await expect(blob.upload(badKey, Buffer.from("x"))).rejects.toThrow("blob_key_invalid");
+      await expect(blob.exists(badKey)).rejects.toThrow("blob_key_invalid");
+      await expect(blob.delete(badKey)).rejects.toThrow("blob_key_invalid");
+      await expect(blob.read!(badKey)).rejects.toThrow("blob_key_invalid");
+      await expect(blob.signedReadUrl!(badKey, { expiresInSeconds: 60 })).rejects.toThrow("blob_key_invalid");
+      await expect(
+        blob.signedUploadUrl!(badKey, { expiresInSeconds: 60, contentType: "application/pdf" }),
+      ).rejects.toThrow("blob_key_invalid");
+    }
+
+    const nestedKey = "orders/2026/label-1.pdf";
+    await blob.upload(nestedKey, Buffer.from("%PDF"), { contentType: "application/pdf" });
+    expect(await blob.exists(nestedKey)).toBe(true);
+    expect(Buffer.from((await blob.read!(nestedKey)) ?? []).toString("utf8")).toBe("%PDF");
+    await blob.delete(nestedKey);
+    expect(await blob.exists(nestedKey)).toBe(false);
+  });
 });

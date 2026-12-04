@@ -48,6 +48,7 @@ function deps(opts: {
     },
     recoveryEnabled: () => opts.enabled ?? true,
     generateToken: () => "raw-token-xyz",
+    now: () => new Date("2026-06-25T12:00:00.000Z"),
   };
 }
 

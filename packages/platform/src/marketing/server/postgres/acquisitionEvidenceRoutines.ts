@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { loadPg } from "../../../_internal/pgLoader.js";
 import { attachPgErrorListener } from "./pgErrorListener.js";
 
 import { ACQUISITION_NEWSLETTER_VERSION, ACQUISITION_SURVEY_VERSION, acquisitionNewsletterConsentResponseSchema, acquisitionSurveyListResponseSchema, acquisitionSurveySubmitResponseSchema } from "../../acquisitionEvidenceSchemas.js";
@@ -136,18 +137,8 @@ function databaseFailure<T>(error: unknown): AcquisitionEvidenceResult<T> {
 }
 
 async function defaultPoolFactory(env: Env): Promise<Pool> {
-  const pg = await import("pg").catch(peerMissing);
-  const PoolCtor = (pg.default?.Pool ?? pg.Pool) as typeof import("pg").Pool;
+  const { Pool: PoolCtor } = await loadPg("the Postgres acquisition evidence port");
   return new PoolCtor({ connectionString: env.connectionString });
-}
-
-function peerMissing(cause: unknown): never {
-  if (cause instanceof Error && "code" in cause
-    && (cause.code === "ERR_MODULE_NOT_FOUND" || cause.code === "MODULE_NOT_FOUND")
-    && /^Cannot find (?:package|module) ['"]pg['"]/.test(cause.message)) {
-    throw new Error("OPENLUP_E_PEER_MISSING: pg is required by the Postgres acquisition evidence port; install it alongside @openlup/platform", { cause });
-  }
-  throw cause;
 }
 function fail<T>(kind: AcquisitionEvidenceFailure): AcquisitionEvidenceResult<T> {
   return { ok: false, error: { kind } };

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveShipping } from "./shippingResolver.js";
-import type { ShippingResolverCart, ShippingRule } from "./types.js";
+import { resolveShipping, type ShippingResolverCart, type ShippingRule } from "@openlup/core/shipping";
 
 const NOW = "2026-06-03T14:00:00Z";
 

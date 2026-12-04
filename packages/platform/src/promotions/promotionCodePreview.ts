@@ -1,4 +1,5 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
+import { timingSafeEqualString } from "../_internal/timingSafeEqual.js";
 import type {
   PromotionCodeBenefit,
   PromotionCodePreviewRequest,
@@ -46,9 +47,7 @@ export function createPromotionCodePreview({ minimumProductPayableMinor: MINIMUM
     secret: string,
   ): boolean {
     const expected = promotionPreviewProof(input, secret);
-    const expectedBytes = Buffer.from(expected);
-    const actualBytes = Buffer.from(proof);
-    return expectedBytes.length === actualBytes.length && timingSafeEqual(expectedBytes, actualBytes);
+    return timingSafeEqualString(expected, proof);
   }
 
   function previewPromotionCode(

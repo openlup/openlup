@@ -85,4 +85,8 @@ export interface TelemetryConformanceEvidence {
 export declare function runTelemetryAdapterConformance(subjects: readonly TelemetryAdapterTestSubject[], options?: {
     readonly mode?: "baseline" | "full";
 }): Promise<TelemetryConformanceEvidence>;
+/**
+ * Resets the process-wide deprecation notice deduplication registry. For tests only.
+ */
+export declare function __resetDeprecationNoticeRegistryForTests(): void;
 ```

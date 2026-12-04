@@ -5,6 +5,7 @@
  * match. Keep this independent of deployable Edge packaging.
  */
 import { createHmac } from "node:crypto";
+import { timingSafeEqualString } from "../_internal/timingSafeEqual.js";
 
 const DEFAULT_TOLERANCE_SECONDS = 5 * 60;
 
@@ -15,10 +16,7 @@ export interface StandardWebhookHeaders {
 }
 
 export function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let index = 0; index < a.length; index += 1) diff |= a.charCodeAt(index) ^ b.charCodeAt(index);
-  return diff === 0;
+  return timingSafeEqualString(a, b);
 }
 
 export function standardWebhookKeyBytes(secret: string): Uint8Array {

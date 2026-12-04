@@ -1,5 +1,6 @@
 import type { CommunicationPurposeRegistry } from "./contracts/consent.js";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
+import { timingSafeEqualString } from "../_internal/timingSafeEqual.js";
 
 export type LegacyCommunicationPreferencePurpose = "tester_program" | "marketing_launch_offer" | "marketing_newsletter";
 
@@ -21,7 +22,7 @@ export function verifyCommunicationPreferenceToken(
   if (parts.length !== 2 || !secret) return null;
   const [encoded, signature] = parts;
   const expected = hmac(encoded, secret);
-  if (!safeEqual(signature, expected)) return null;
+  if (!timingSafeEqualString(signature, expected)) return null;
 
   try {
     const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as Record<string, unknown>;
@@ -53,10 +54,4 @@ export function createCommunicationPreferenceToken<Purpose extends string = Lega
 
 function hmac(value: string, secret: string): string {
   return createHmac("sha256", secret).update(value).digest("hex");
-}
-
-function safeEqual(left: string, right: string): boolean {
-  const leftBuffer = Buffer.from(left);
-  const rightBuffer = Buffer.from(right);
-  return leftBuffer.length === rightBuffer.length && timingSafeEqual(leftBuffer, rightBuffer);
 }

@@ -2,7 +2,7 @@
 // Tool-only Node entry; importing platform engine entries never starts this CLI.
 import { spawn } from "node:child_process";
 import { Console } from "node:console";
-import { promises as fs } from "node:fs";
+import { promises as fs, realpathSync } from "node:fs";
 import { createRequire, findPackageJSON } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -169,10 +169,20 @@ function readSettingTimestamp(value, code, nullable = false) {
   return readSettingText(value, code);
 }
 
-async function bindSettings({ database, app, configuration }) {
+/** Translate only absence of this optional peer; preserve broken SDKs and other failures. */
+function peerMissing(cause) {
+  if (cause instanceof Error && "code" in cause
+    && (cause.code === "ERR_MODULE_NOT_FOUND" || cause.code === "MODULE_NOT_FOUND")
+    && /^Cannot find (?:package|module) ['"]pg['"]/.test(cause.message)) {
+    throw new Error("OPENLUP_E_PEER_MISSING: pg is required by the OpenLup settings CLI; install it alongside @openlup/platform", { cause });
+  }
+  throw cause;
+}
+
+export async function bindSettings({ database, app, configuration }) {
   let db;
   if (database) {
-    const { Pool, Client } = await import("pg");
+    const { Pool, Client } = await import("pg").catch(peerMissing);
     if (typeof Client.prototype.getStartupConf !== "function") throw new Error("NODE_PG_FORCE_NATIVE");
     db = new Pool(database);
   }
@@ -611,6 +621,15 @@ async function main(args) {
   }
 }
 
+const isDirectExecution = process.argv[1] !== undefined && (() => {
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+})();
+
+if (isDirectExecution) {
 try { await main(process.argv.slice(2)); } catch (error) {
   // Never print raw application errors, configured values, connection strings or file contents.
   if (appStage === 1) {
@@ -628,4 +647,5 @@ try { await main(process.argv.slice(2)); } catch (error) {
     const invalid = validatingInput && (error instanceof SyntaxError || error instanceof TypeError || (typeof error?.code === "string" && error.code.startsWith("ERR_PARSE_ARGS")));
     refuse(invalid ? 64 : 74, invalid ? "OPENLUP_E_CLI_INPUT" : "OPENLUP_E_CLI_FAILURE", "The operation could not complete; raw input and application errors are withheld.", "Check the command, readable JSON snapshots and schema ordinal, the catalogue JSON, or the trusted --app module and its documented export. After a partial upgrade, rerun the identical snapshots under exclusive access.");
   }
+}
 }

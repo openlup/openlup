@@ -1,17 +1,18 @@
 import { createHash } from "node:crypto";
+import {
+  boundedCustomerJourneyAudit,
+  type CustomerJourneyAuditEvent,
+} from "@openlup/platform/account-support";
 import type { CustomerJourneySnapshotResponse } from "../../../src/domains/support/customerJourneyContracts.js";
 
-type EntityKind = "subject" | "order" | "subscription" | "dunning_case";
-type Row = Record<string, unknown>;
-export type CustomerJourneyAuditEvent = {
-  eventId: string;
-  occurredAt: string;
-  action: string;
-  outcome: string;
-  entity: { kind: EntityKind; id: string };
-};
+export { boundedCustomerJourneyAudit, type CustomerJourneyAuditEvent };
 
-export function portableTimelineAuditEvent(event: CustomerJourneySnapshotResponse["timeline"][number], subjectId: string): CustomerJourneyAuditEvent[] {
+type Row = Record<string, unknown>;
+
+export function portableTimelineAuditEvent(
+  event: CustomerJourneySnapshotResponse["timeline"][number],
+  subjectId: string,
+): CustomerJourneyAuditEvent[] {
   if (!event.occurredAt) return [];
   const refs = event.entityRef as Row;
   const orderId = text(refs.orderId);
@@ -36,16 +37,6 @@ export function portableTimelineAuditEvent(event: CustomerJourneySnapshotRespons
   }];
 }
 
-export function boundedCustomerJourneyAudit(events: CustomerJourneyAuditEvent[]) {
-  const newest = [...events].sort((a, b) =>
-    instant(b.occurredAt) - instant(a.occurredAt) || a.eventId.localeCompare(b.eventId));
-  return {
-    events: newest.slice(0, 80).sort((a, b) =>
-      instant(a.occurredAt) - instant(b.occurredAt) || a.eventId.localeCompare(b.eventId)),
-    windowed: newest.length > 80,
-  };
-}
-
 function actionFor(kind: string) {
   const actions: Record<string, string> = {
     "customer.created": "clients.customer.created",
@@ -58,11 +49,6 @@ function actionFor(kind: string) {
     "payment.failed": "payment.payment.failed",
   };
   return actions[kind] ?? "customer_journey.observed";
-}
-
-function instant(value: string) {
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 function text(value: unknown) {

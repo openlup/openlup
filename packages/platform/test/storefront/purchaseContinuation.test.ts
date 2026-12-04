@@ -507,6 +507,37 @@ describe("W8 paid is absorbing when clearing fails", () => {
     expect((await w.c.submit({ payload: A })).accepted).toBe(false);
     expect(w.calls.length).toBe(before);
   });
+
+  it("keeps settled true when startOver fails or does not reach terminal, and unlocks only after startOver succeeds", async () => {
+    const clearFailure = new Error("marker clear failed");
+    const marker = { value: { actionKind: "redirect", phase: "confirm_dispatched" } as PendingAction | null, clearThrows: clearFailure };
+    const w = world({ shelf: shelf(storedRecord("cid-w8-startover")), marker });
+    w.server.reads.push(answer("settled"));
+    await expect(w.c.resume()).rejects.toBe(clearFailure);
+
+    // Non-terminal abandon leaves settled=true.
+    w.server.abandons.push({ kind: "active" });
+    await w.c.startOver();
+    expect((await w.c.submit({ payload: A })).accepted).toBe(false);
+
+    // Throwing abandon leaves settled=true.
+    const abandonFailure = new Error("abandon transport failed");
+    w.server.abandons.push(abandonFailure);
+    const failedStartOver = await w.c.startOver();
+    expect(failedStartOver.snapshot.error).toBe(abandonFailure);
+    expect((await w.c.submit({ payload: A })).accepted).toBe(false);
+
+    // Terminal abandon whose marker clear still throws leaves settled=true.
+    w.server.abandons.push({ kind: "terminal" });
+    await expect(w.c.startOver()).rejects.toBe(clearFailure);
+    expect((await w.c.submit({ payload: A })).accepted).toBe(false);
+
+    // Once clearing succeeds, terminal startOver resets settled and unlocks submit.
+    marker.clearThrows = undefined;
+    w.server.abandons.push({ kind: "terminal" });
+    expect((await w.c.startOver()).snapshot).toMatchObject({ status: "idle", hasContinuation: false });
+    expect((await w.c.submit({ payload: A })).accepted).toBe(true);
+  });
 });
 
 describe("W9 a return never settles", () => {

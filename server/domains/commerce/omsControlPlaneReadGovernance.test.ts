@@ -32,7 +32,7 @@ import {
   omsControlPlaneDetailResponseSchema,
   omsControlPlaneListResponseSchema,
   omsControlPlaneOrderSchema,
-} from "../../../src/domains/commerce/omsControlPlane.js";
+} from "@openlup/platform/commerce";
 
 const ORDER_ID = "42222222-2222-4222-8222-222222222221";
 

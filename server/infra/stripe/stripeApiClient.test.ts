@@ -231,6 +231,31 @@ describe("createStripeApiClient", () => {
     });
   });
 
+  it("escapes backslashes before single quotes and rejects invalid metadata keys", async () => {
+    paymentIntentSearch.mockClear();
+    paymentIntentSearch.mockResolvedValueOnce({ data: [] });
+
+    const client = createStripeApiClient({ secretKey: "sk_test_dummy" });
+    await client.searchPaymentIntentsByMetadata({
+      key: "order_ref.v1-a",
+      value: "a\\' OR status:'succeeded",
+      limit: 2,
+    });
+
+    expect(paymentIntentSearch).toHaveBeenCalledWith({
+      query: "metadata['order_ref.v1-a']:'a\\\\\\' OR status:\\'succeeded'",
+      limit: 2,
+    });
+
+    paymentIntentSearch.mockClear();
+    for (const badKey of ["", "orderRef']", "order ref", "a\\b", "key:1"]) {
+      await expect(
+        client.searchPaymentIntentsByMetadata({ key: badKey, value: "val" }),
+      ).rejects.toThrow("stripe_search_metadata_key_invalid");
+    }
+    expect(paymentIntentSearch).not.toHaveBeenCalled();
+  });
+
   it("reads only completed paid payouts and maps expanded charge sources to PaymentIntent refs", async () => {
     payoutList.mockResolvedValueOnce({ data: [
       { id: "po_paid", status: "paid", reconciliation_status: "completed", arrival_date: 1_768_473_600 },

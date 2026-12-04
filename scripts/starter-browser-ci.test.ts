@@ -642,6 +642,29 @@ describe('starter browser failure reporting', () => {
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 
+  it('reports the fixture deadline and the last scanned progress lines without a JSON report', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'starter-fixture-timeout-'));
+    try {
+      const log = vi.fn();
+      const failure = { killed: true, signal: 'SIGTERM', code: null };
+      const missingReport = join(directory, browserReportName);
+      const earlyLines = Array.from({ length: 20 }, (_, index) => `storefront proof phase build: ${index} ms`);
+      const progress = ['[WebServer] Fixture preview: http://127.0.0.1:49152', 'Running 12 tests using 4 workers', '··F'];
+      const output = [...earlyLines, 'Received: private@example.test', ...progress.slice(0, -1), '\x1b[32m··F\x1b[0m'].join('\n');
+      await reportFixtureProof(output, [], missingReport, log, failure);
+      expect(log.mock.calls.flat()).toEqual([
+        'Starter fixture proof timed out after 360000 ms',
+        'Starter browser failed tests: report unavailable',
+        ...earlyLines.slice(3), ...progress,
+      ]);
+
+      log.mockClear();
+      await expect(reportFixtureProof('storefront proof: private-value', ['private-value'], undefined, log, failure))
+        .rejects.toThrow('starter_browser_private_output_detected');
+      expect(log.mock.calls.flat()).toEqual(['Starter fixture proof timed out after 360000 ms']);
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
   it('writes the JSON report into the fixture mount alongside the dot reporter', () => {
     const reference = imageReference(readCiImage('starter-browser'));
     const command = browserArguments('/tmp/starter', reference, 'proof');

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { types } from "node:util";
 import { z } from "zod";
+import { assertNoCanaryLeak, rejectProxy as rejectProxyValue } from "../../_internal/conformanceGuards.js";
 import {
   ACCOUNTING_EXPORT_CONTRACT_VERSION,
   accountingCapabilitiesSchema,
@@ -162,39 +162,11 @@ function fail(code: string, message: string, location: string): never {
 }
 
 function rejectProxy(v: unknown, location: string): void {
-  if (((typeof v === "object" && v !== null) || typeof v === "function") && types.isProxy(v)) {
-    fail("proxy_rejected", "Proxy subjects, adapters, harnesses, or results are forbidden.", location);
-  }
+  rejectProxyValue(v, () => fail("proxy_rejected", "Proxy subjects, adapters, harnesses, or results are forbidden.", location));
 }
 
 function assertNoLeak(payload: unknown, sensitive: readonly string[] | undefined, location: string): void {
-  if (!sensitive || sensitive.length === 0) return;
-  const seen = new WeakSet<object>();
-  const walk = (v: unknown): void => {
-    if (v === null || v === undefined) return;
-    if (typeof v === "string") {
-      const lower = v.toLowerCase();
-      for (const s of sensitive) {
-        if (s.length < 4) continue;
-        const enc = encodeURIComponent(s);
-        if (v.includes(s) || v.includes(enc) || lower.includes(enc.toLowerCase())) {
-          fail("secret_leak", "Sensitive canary leaked into accounting adapter output or error.", location);
-        }
-      }
-      return;
-    }
-    if (typeof v !== "object" || seen.has(v)) return;
-    seen.add(v);
-    if (Array.isArray(v)) { for (const i of v) walk(i); return; }
-    if (v instanceof Error) { walk(v.name); walk(v.message); walk(v.stack); if ("cause" in v) walk((v as Error & { cause?: unknown }).cause); }
-    for (const k of Reflect.ownKeys(v)) {
-      if (typeof k === "string") walk(k);
-      let prop: unknown;
-      try { prop = Reflect.get(v, k); } catch { continue; }
-      walk(prop);
-    }
-  };
-  walk(payload);
+  assertNoCanaryLeak(payload, sensitive, () => fail("secret_leak", "Sensitive canary leaked into accounting adapter output or error.", location));
 }
 
 function snapCaps(adapter: AccountingLedgerExportPort, location: string): { caps: AccountingCapabilities; digest: string } {

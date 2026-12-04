@@ -11,6 +11,7 @@ const DEFAULT_STRIPE_TIMEOUT_MS = 10_000;
 const DEFAULT_STRIPE_MAX_NETWORK_RETRIES = 0;
 const STRIPE_PAGE_SIZE = 100;
 const MAX_BALANCE_TRANSACTION_PAGES = 2;
+const STRIPE_METADATA_KEY_RE = /^[A-Za-z0-9_.-]+$/;
 type StripeClientConfig = NonNullable<ConstructorParameters<typeof Stripe>[1]>;
 
 type StripePayoutSettlementItem = {
@@ -120,9 +121,12 @@ export function createStripeApiClient(
     },
 
     async searchPaymentIntentsByMetadata(input): Promise<{ ids: string[] }> {
-      // Values are our own UUIDs/refs; escape single quotes defensively so a
-      // future non-UUID value cannot break out of the query literal.
-      const value = input.value.replace(/'/g, "\\'");
+      if (!STRIPE_METADATA_KEY_RE.test(input.key)) {
+        throw new Error(`stripe_search_metadata_key_invalid:${input.key}`);
+      }
+      // Values are our own UUIDs/refs; escape backslashes before single quotes
+      // so neither `'` nor `\'` can break out of the query literal.
+      const value = input.value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
       const result = await stripe.paymentIntents.search({
         query: `metadata['${input.key}']:'${value}'`,
         limit: input.limit ?? 1,

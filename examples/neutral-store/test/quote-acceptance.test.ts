@@ -3,7 +3,9 @@ import { readFile } from 'node:fs/promises';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { createQuoteAcceptance } from '../client/quote-acceptance.ts';
-import { actionForm } from '../client/forms.ts';
+import { actionForm, readPanel } from '../client/forms.ts';
+import { button } from '../client/dom.ts';
+import { configuration } from '../client/api.ts';
 import type { PageContext } from '../client/context.ts';
 import { configurations } from '../owned/store.config.ts';
 import { dispatchAction, pendingBindings } from '../host/bindings.ts';
@@ -307,3 +309,106 @@ for (const code of ['starter_expected_total_required', 'starter_quote_price_chan
     reconfirmed.resolve(Response.json({ ok: true, value: null }));
   });
 }
+
+test('quote-acceptance dispose clears the expiry timer and context.onDispose wires it on unmount', async t => {
+  const { controller, consent } = await fixture(t, { initial: quote });
+  assert.equal(consent.checked, true);
+  let clearTimeoutCalls = 0;
+  const origClearTimeout = globalThis.clearTimeout;
+  t.mock.method(globalThis, 'clearTimeout', (...args: Parameters<typeof clearTimeout>) => {
+    clearTimeoutCalls += 1;
+    return origClearTimeout(...args);
+  });
+  controller.dispose();
+  assert.equal(consent.checked, false);
+  assert.ok(clearTimeoutCalls >= 1, 'dispose clears the pending expiry timer');
+  // Advance past validUntil: disposed controller must not fire its cleared expiry timer.
+  t.mock.timers.tick(5_000);
+  assert.equal(consent.checked, false);
+
+  // Verify context.onDispose registers cleanup automatically.
+  const disposers: Array<() => void> = [];
+  let summaryCleared = 0;
+  const summary = { replaceChildren() { summaryCleared += 1; }, append() {} } as unknown as HTMLElement;
+  const ctx = {
+    config, locale: config.market.defaultLocale,
+    getCart: () => ({ mode: quote.mode, cadenceDays: quote.cadenceDays, lines: quote.lines }),
+    fragments: { checkoutSummary: () => ({ replaceChildren() {}, append() {} }) },
+    money: String, t: String,
+    onDispose: (cb: () => void) => { disposers.push(cb); },
+  } as unknown as PageContext;
+  createQuoteAcceptance(ctx, summary);
+  assert.equal(disposers.length, 1);
+  disposers[0]!();
+  assert.equal(summaryCleared, 0);
+});
+
+test('starter button, actionForm and readPanel catch rejected async handlers without unhandledRejection', async t => {
+  const rejections: unknown[] = [];
+  const onRejection = (reason: unknown) => { rejections.push(reason); };
+  process.on('unhandledRejection', onRejection);
+  t.after(() => { process.off('unhandledRejection', onRejection); });
+
+  const { form } = await fixture(t, { initial: oneTime, render: false });
+  const errors: unknown[] = [];
+  const btn = button('Run', async () => { throw new Error('boom'); }, undefined, err => { errors.push(err); });
+  btn.dispatchEvent(new Event('click'));
+  await setImmediate();
+  assert.equal(errors.length, 1);
+  assert.equal(rejections.length, 0);
+
+  const ctx = {
+    config, locale: config.market.defaultLocale,
+    getCart: () => ({ mode: oneTime.mode, cadenceDays: oneTime.cadenceDays, lines: oneTime.lines }),
+    money: String, t: String,
+  } as unknown as PageContext;
+
+  let replacedOutput = false;
+  const failingForm = actionForm(ctx, {
+    submit: 'placeOrder',
+    prepare: async () => { throw new Error('prepare failed'); },
+    send: async () => null,
+  }) as unknown as typeof form;
+  const outputNode = failingForm.children.at(-1)!;
+  const origReplace = outputNode.replaceChildren.bind(outputNode);
+  outputNode.replaceChildren = (...args: unknown[]) => { replacedOutput = true; return origReplace(...(args as [])); };
+  const submitEvent = new Event('submit', { cancelable: true });
+  failingForm.dispatchEvent(submitEvent);
+  await setImmediate();
+  assert.equal(replacedOutput, true);
+  assert.equal(rejections.length, 0);
+
+  // readPanel catches unexpected rejections and re-enables its button.
+  t.mock.method(globalThis, 'fetch', () => Promise.reject(new Error('network down')));
+  const panel = readPanel(ctx, 'status', 'storefront.catalogue') as unknown as typeof form;
+  const reloadBtn = panel.children[1]! as unknown as { disabled?: boolean; dispatchEvent: (e: Event) => boolean };
+  reloadBtn.dispatchEvent(new Event('click'));
+  await setImmediate();
+  assert.equal(reloadBtn.disabled, false);
+  assert.equal(rejections.length, 0);
+});
+
+test('configuration() attaches a default AbortSignal timeout and composes caller signal', async t => {
+  const seenSignals: Array<AbortSignal | undefined> = [];
+  t.mock.method(globalThis, 'fetch', (_url: string, init?: RequestInit) => {
+    seenSignals.push(init?.signal ?? undefined);
+    return Promise.resolve(Response.json({ config }));
+  });
+  await configuration();
+  assert.ok(seenSignals[0] instanceof AbortSignal);
+  assert.equal(seenSignals[0]!.aborted, false);
+
+  const caller = new AbortController();
+  caller.abort('caller-cancelled');
+  await configuration({ signal: caller.signal });
+  assert.ok(seenSignals[1] instanceof AbortSignal);
+  assert.equal(seenSignals[1]!.aborted, true);
+});
+
+test('main.ts wraps route rendering and startup failures in an actionable error fallback', async () => {
+  const mainSource = await readFile(new URL('../client/main.ts', import.meta.url), 'utf8');
+  assert.match(mainSource, /try\s*\{\s*content = pages\[route\.key\]\(context\);\s*\}\s*catch/);
+  assert.match(mainSource, /renderErrorFallback\(locale,\s*'starter_render_failed'/);
+  assert.match(mainSource, /renderErrorFallback\(locale,\s*'starter_configuration_unavailable'/);
+  assert.match(mainSource, /location\.reload\(\)/);
+});

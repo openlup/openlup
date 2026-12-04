@@ -13,6 +13,7 @@
 
 import type { BlobStoragePort } from "@openlup/core/platform-runtime";
 
+import { assertSafeBlobKey } from "./assertSafeBlobKey.js";
 import { assertSignedUrlExpiry } from "./expiry.js";
 
 /** Minimal structural shape of the Supabase Storage bucket API we depend on. */
@@ -69,33 +70,37 @@ export function createSupabaseBlobStorage(
 
   return {
     urlFor(key: string): string {
-      return from().getPublicUrl(key).data.publicUrl;
+      const validKey = assertSafeBlobKey(key);
+      return from().getPublicUrl(validKey).data.publicUrl;
     },
 
     async upload(key, data, opts) {
+      const validKey = assertSafeBlobKey(key);
       const bucketApi = from();
-      const result = await bucketApi.upload(key, data, {
+      const result = await bucketApi.upload(validKey, data, {
         contentType: opts?.contentType ?? defaultContentType,
         upsert: true,
       });
       if (result.error) {
         throw new Error(`supabase_storage_upload_failed:${result.error.message ?? "unknown"}`);
       }
-      return { url: bucketApi.getPublicUrl(key).data.publicUrl, pathname: key };
+      return { url: bucketApi.getPublicUrl(validKey).data.publicUrl, pathname: validKey };
     },
 
     async exists(key) {
+      const validKey = assertSafeBlobKey(key);
       // Supabase has no head(); list the parent folder and match the leaf name.
-      const slash = key.lastIndexOf("/");
-      const folder = slash >= 0 ? key.slice(0, slash) : "";
-      const leaf = slash >= 0 ? key.slice(slash + 1) : key;
+      const slash = validKey.lastIndexOf("/");
+      const folder = slash >= 0 ? validKey.slice(0, slash) : "";
+      const leaf = slash >= 0 ? validKey.slice(slash + 1) : validKey;
       const result = await from().list(folder || undefined);
       if (result.error) return false;
       return (result.data ?? []).some((entry) => entry.name === leaf);
     },
 
     async delete(keyOrUrl) {
-      const result = await from().remove([toBucketKey(keyOrUrl, bucket)]);
+      const validKey = assertSafeBlobKey(toBucketKey(keyOrUrl, bucket));
+      const result = await from().remove([validKey]);
       if (result.error) {
         throw new Error(`supabase_storage_remove_failed:${result.error.message ?? "unknown"}`);
       }
@@ -155,10 +160,10 @@ function toBucketKey(keyOrUrl: string, bucket: string): string {
   return keyOrUrl;
 }
 
-function hasControlCharacter(value: string): boolean {
+function hasC1ControlCharacter(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
-    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+    if (code >= 0x80 && code <= 0x9f) return true;
   }
   return false;
 }
@@ -166,20 +171,8 @@ function hasControlCharacter(value: string): boolean {
 // Private operations refuse traversal, encoding, control, and path-terminating characters ("?" and
 // "#" end the path because the Supabase Storage SDK interpolates keys unencoded into request URLs).
 function assertSupabaseObjectKey(key: string): string {
-  if (
-    typeof key !== "string"
-    || key.length === 0
-    || key.startsWith("/")
-    || key.includes("\\")
-    || key.includes("%")
-    || key.includes("?")
-    || key.includes("#")
-    || hasControlCharacter(key)
-  ) {
-    throw new Error(`supabase_storage_key_invalid:${key}`);
-  }
-  const segments = key.split("/");
-  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+  assertSafeBlobKey(key, "supabase_storage_key_invalid");
+  if (key.includes("%") || hasC1ControlCharacter(key)) {
     throw new Error(`supabase_storage_key_invalid:${key}`);
   }
   return key;
