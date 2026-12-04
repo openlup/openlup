@@ -493,6 +493,7 @@ export default tseslint.config(
   },
   {
     files: ["examples/neutral-store/owned/client/**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}"],
+    ignores: ["examples/neutral-store/owned/client/dist/**", "examples/neutral-store/owned/client/vite.config.mjs"],
     languageOptions: { parser: tseslint.parser },
     plugins: { "starter-ownership": { rules: { "client-imports": ownedClientImportRule } } },
     rules: { "starter-ownership/client-imports": "error" },

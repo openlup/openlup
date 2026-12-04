@@ -962,14 +962,33 @@ and compatibility for the client and any localized routes it adds.
 
 ## Own the client
 
-From the application root, run `openlup-context search "own the client"`.
-Use this contract when `ownership.json` has an `ownedClient` entry. On macOS
-or Linux, put the app, its `package.json`, npm lockfile and `tsconfig.json` in
-`owned/client/`. Give the package a `typecheck` script. Install its dependencies
-with `npm --prefix owned/client ci`. List the browser framework and build tools
-in the unit package. Import OpenLup packages from the application root.
+Run these commands from the application root.
 
-Add this object under `host` in `owned/storefront-proof.json`.
+```sh
+./lifecycle scaffold client
+npm --prefix owned/client ci
+npm run proof:fixture
+```
+
+The scaffold copies unstyled React views with markup and class names for
+checkout, payment status and recovery, including their localized paths. It assigns
+their path prefixes in `owned/storefront-proof.json` when the file has its
+shipped contents. If you have edited the proof file, merge the printed entries
+under `host`. The managed client serves product and cart, including the
+selection entry. Use `./lifecycle scaffold client --list --json` to list the
+block files, anchors and fixture states. `--all` requires a template for every
+store surface and currently refuses.
+
+The files in `owned/client/` belong to your store. The starter leaves them
+out of managed upgrades, and your store maintains their source and compatibility.
+To use a different framework, start with the unit declaration below and the
+binding files in the import table. Put its `package.json`, npm lockfile and
+`tsconfig.json` in `owned/client/`. Give the package a `typecheck` script and
+list its browser framework and build tools in the unit package. Import OpenLup
+packages from the application root.
+
+For a client you build yourself, add a declaration like this under `host`
+in `owned/storefront-proof.json`.
 
 ```json
 {
@@ -1036,7 +1055,7 @@ payment element binding.
 | `shared/api.ts`, `shared/transport.ts` | Operation names, generic action types, `configuration()` and `act()`. |
 | `shared/operation-types.ts` | Operation-specific input and result types, Zod schemas and `isOperationValue()` for checking success values. |
 | `shared/storefront-bindings.ts` | Checkout storage and serialization, replay policy and outcome classification. Use `createCheckoutBindings` to get its submit-failure classifier. |
-| `shared/cart-draft.ts` | `createBrowserCart` reads and writes the same cart draft as the managed pages, using the active configuration. |
+| `shared/cart-draft.ts`, `shared/selection-entry.ts` | `createBrowserCart` shares the managed cart draft. Use `parseSelectionEntry` for checkout addresses that carry a selection. |
 | `shared/offer.ts` | Named imports `parseCart` and `validateCart`, and named types such as `Cart` and `OfferEstimate`. The deprecated `OfferQuote` alias describes the same estimate shape. |
 | `owned/store.config.ts`, `owned/market.config.ts`, `owned/copy.ts`, `owned/editor-copy.ts`, `owned/quote-copy.ts` | Owned configuration and copy. Read the host's active configuration before sending actions. |
 | Browser-safe package entries | Platform `/contracts` entries, `account-support/read-contracts`, `pricing/browser`, `commerce`, `marketing`, `operations` and `storefront`, plus the public UI entries and Core `bundle`. Use named imports from `pricing/browser` and `commerce` and leave amount calculations to the host. |

@@ -1,0 +1,148 @@
+{
+  "files": [
+    "index.html",
+    "package-lock.json",
+    "package.json",
+    "src/bindings.ts",
+    "src/checkout.tsx",
+    "src/main.tsx",
+    "src/payment-status.tsx",
+    "src/recovery.tsx",
+    "src/use-snapshot.ts",
+    "tsconfig.json",
+    "vite.config.mjs"
+  ],
+  "host": {
+    "client": {
+      "directory": "owned/client",
+      "buildCommand": "npm run build",
+      "outputDirectory": "dist",
+      "paths": [
+        "/checkout",
+        "/zamowienie",
+        "/account/complete-payment",
+        "/konto/dokoncz-platnosc"
+      ],
+      "development": {
+        "origin": "http://127.0.0.1:4321",
+        "command": "npm run dev"
+      }
+    },
+    "surfaceClients": {
+      "checkout": "owned"
+    }
+  },
+  "shippedProofDigest": "d14804267913c1fe9deab435ac68c206592e094fd90e3e2fb6250062dccba6cc",
+  "blocks": [
+    {
+      "id": "checkout",
+      "files": [
+        "index.html",
+        "package-lock.json",
+        "package.json",
+        "src/bindings.ts",
+        "src/checkout.tsx",
+        "src/main.tsx",
+        "src/payment-status.tsx",
+        "src/use-snapshot.ts",
+        "tsconfig.json",
+        "vite.config.mjs"
+      ],
+      "anchors": {
+        "action": [
+          "place_order",
+          "continue_payment",
+          "start_over"
+        ],
+        "state": [
+          "awaiting_payment",
+          "details_changed"
+        ],
+        "field": [
+          "email",
+          "first_name",
+          "last_name",
+          "phone",
+          "address_line1",
+          "address_line2",
+          "city",
+          "postal_code",
+          "address_region",
+          "terms_accepted"
+        ]
+      },
+      "fixtureStates": [
+        "checkout.consent_required",
+        "checkout.price_changed"
+      ]
+    },
+    {
+      "id": "payment-status",
+      "files": [
+        "index.html",
+        "package-lock.json",
+        "package.json",
+        "src/bindings.ts",
+        "src/checkout.tsx",
+        "src/main.tsx",
+        "src/payment-status.tsx",
+        "src/use-snapshot.ts",
+        "tsconfig.json",
+        "vite.config.mjs"
+      ],
+      "anchors": {
+        "action": [
+          "continue_payment",
+          "retry_payment"
+        ],
+        "state": [
+          "awaiting_payment",
+          "awaiting_authority",
+          "declined",
+          "paid",
+          "paid_pending_activation"
+        ]
+      },
+      "fixtureStates": [
+        "checkout.awaiting_authority",
+        "checkout.pending_attempt",
+        "checkout.declined",
+        "checkout.paid_pending_activation"
+      ]
+    },
+    {
+      "id": "recovery",
+      "files": [
+        "index.html",
+        "package-lock.json",
+        "package.json",
+        "src/bindings.ts",
+        "src/main.tsx",
+        "src/payment-status.tsx",
+        "src/recovery.tsx",
+        "src/use-snapshot.ts",
+        "tsconfig.json",
+        "vite.config.mjs"
+      ],
+      "anchors": {
+        "action": [
+          "continue_payment",
+          "retry_payment"
+        ],
+        "state": [
+          "awaiting_payment",
+          "awaiting_authority",
+          "declined",
+          "paid",
+          "paid_pending_activation"
+        ]
+      },
+      "fixtureStates": [
+        "checkout.declined",
+        "checkout.awaiting_authority",
+        "checkout.recovery_link_expired",
+        "checkout.paid_pending_activation"
+      ]
+    }
+  ]
+}

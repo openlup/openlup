@@ -4,12 +4,14 @@ Status: maintainer implementation notes. Reader guidance: [OpenLup guide](https:
 
 `dev.mjs` owns the source build/watch and host restart loop.
 
-For whole-page or route changes, keep the replacement client in `owned/client/`
-and declare its build and paths under `host.client` in `owned/storefront-proof.json`.
-The starter upgrade preserves its files.
-The client keeps working across upgrades while it uses the modules and operations
-listed in [Own the client](../node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md#own-the-client).
-Check the upgrade notes for changes to a listed type or the shared transport.
+Run `./lifecycle scaffold client` to copy the unstyled React checkout, payment
+status and recovery views into `owned/client/`. The command declares their
+build and route prefixes in an unchanged `owned/storefront-proof.json`, or
+prints the entries to merge into a customized file. Use
+`./lifecycle scaffold client --list --json` to inspect the available blocks.
+Install with `npm --prefix owned/client ci` and run `npm run proof:fixture`
+before editing. See the [owned client guide](../node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md#own-the-client)
+for the build and binding contract.
 
 ## One input and three fragments
 

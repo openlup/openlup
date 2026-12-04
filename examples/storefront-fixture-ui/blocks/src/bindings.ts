@@ -1,0 +1,88 @@
+import { createPurchaseContinuation } from '@openlup/platform/storefront';
+import { act } from '@starter/shared/transport';
+import {
+  classifyCheckoutAnswer, createCheckoutBindings, purchaseRecordKey, rememberCheckoutPurchase,
+  type CheckoutStorage,
+} from '@starter/shared/storefront-bindings';
+import type { ActionResult, AppConfigurationResponse } from '@starter/shared/api';
+import type { OperationInput, OperationValue } from '@starter/shared/operation-types';
+
+export type Config = AppConfigurationResponse['config'];
+export type Locale = Config['market']['defaultLocale'];
+export type CreateInput = OperationInput<'checkout.create'>;
+export type Quote = OperationValue<'offer.validate'>;
+export type Purchase = { token: string; orderRef: string };
+export type PaymentReading = { result: ActionResult | null; status: string; busy: boolean };
+
+const nextKey = () => crypto.randomUUID();
+const tab: CheckoutStorage = {
+  getItem: key => sessionStorage.getItem(key),
+  setItem: (key, value) => sessionStorage.setItem(key, value),
+  removeItem: key => sessionStorage.removeItem(key),
+};
+
+export function purchase(configuration: string): Purchase | null {
+  try { return purchaseFrom(JSON.parse(tab.getItem(purchaseRecordKey(configuration)) ?? 'null')); }
+  catch { return null; }
+}
+
+export function purchaseFrom(value: unknown): Purchase | null {
+  return value !== null && typeof value === 'object' && 'orderRef' in value && typeof value.orderRef === 'string'
+    && 'token' in value && typeof value.token === 'string' ? { orderRef: value.orderRef, token: value.token } : null;
+}
+
+export function createCheckout(configuration: string, locale: Locale) {
+  const shared = createCheckoutBindings({ configuration, locale: () => locale, storage: tab, act,
+    now: Date.now, nextId: nextKey, token: () => purchase(configuration)?.token ?? null });
+  const controller = createPurchaseContinuation(shared.bindings);
+  controller.subscribe(() => {
+    const answer = controller.getSnapshot().result;
+    if (answer?.ok) rememberCheckoutPurchase(tab, configuration, answer.value);
+  });
+  return { ...shared, controller };
+}
+
+export type Checkout = ReturnType<typeof createCheckout>;
+
+export async function inspectRecovery(token: string): Promise<ActionResult> {
+  const result = await act('checkout.read', { token }, nextKey());
+  if (!result.ok || result.value.status !== 'pending_payment') return result;
+  const { orderRef } = result.value;
+  if (typeof orderRef !== 'string') return { ok: false, code: 'starter_response_invalid' };
+  const attempt = await act('checkout.payment', { action: 'inspect', orderRef, token }, nextKey());
+  if (!attempt.ok) return attempt;
+  return { ok: true, value: { ...result.value, token,
+    ...('attemptRef' in attempt.value ? { attemptRef: attempt.value.attemptRef, attemptState: attempt.value.state } : {}) } };
+}
+
+export function recoveryStatus(result: ActionResult | null): string {
+  if (!result) return 'idle';
+  switch (classifyCheckoutAnswer(result)) {
+    case 'settled': return result.ok && result.value !== null && typeof result.value === 'object'
+      && 'activationPending' in result.value && result.value.activationPending === true ? 'paid_pending_activation' : 'paid';
+    case 'declined': return 'declined';
+    case 'needs_client_action': return 'awaiting_payment';
+    case 'awaiting_authority': return 'awaiting_authority';
+    case 'closed': return 'closed';
+    default: return 'unknown';
+  }
+}
+
+export type SandboxOutcome = 'captured' | 'refused' | 'expired' | 'indeterminate';
+
+async function paymentKey(...intent: string[]): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify(intent));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export async function sendPayment(reference: Purchase, attemptRef: string | null) {
+  const key = await paymentKey('checkout.tokenPay', reference.orderRef, attemptRef ?? '');
+  return act('checkout.tokenPay', { ...reference, executionRail: 'sandbox', methodKey: 'primary',
+    ...(attemptRef ? { expectedAttemptRef: attemptRef } : {}) }, key);
+}
+
+export async function simulatePayment(reference: Purchase, attemptRef: string, outcome: SandboxOutcome) {
+  const key = await paymentKey('checkout.paymentSimulate', reference.orderRef, attemptRef, outcome);
+  return act('checkout.paymentSimulate', { ...reference, attemptRef, outcome }, key);
+}

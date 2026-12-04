@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { copyFile, glob, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -15,16 +15,14 @@ const ownedRail = '../owned/payment-rail.ts';
 test('owned client files stay within the browser import surface', async () => {
   const { ownedClient } = JSON.parse(await readFile(resolve(root, 'ownership.json'), 'utf8')) as { ownedClient: { directory: string } };
   const directory = resolve(root, ownedClient.directory);
-  const entries = await readdir(directory, { recursive: true, withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return [];
-    throw error;
-  });
-  const findings = await Promise.all(entries.filter(entry => entry.isFile() && /\.[cm]?[jt]sx?$/u.test(entry.name)).map(async entry => {
-    const path = resolve(entry.parentPath, entry.name);
+  const findings: string[] = [];
+  for await (const entry of glob('**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}', { cwd: directory,
+    exclude: ['**/node_modules', 'dist', 'vite.config.mjs'] })) {
+    const path = resolve(directory, entry);
     const file = path.slice(root.length + 1).split(sep).join('/');
-    return ownedClientImportViolations(file, await readFile(path, 'utf8')).map(({ message }) => `${file}: ${message}`);
-  }));
-  assert.equal(findings.flat().join('\n'), '');
+    findings.push(...ownedClientImportViolations(file, await readFile(path, 'utf8')).map(({ message }) => `${file}: ${message}`));
+  }
+  assert.equal(findings.join('\n'), '');
 });
 
 test('owned client import diagnostics name the forbidden import and allowed alternatives', () => {
@@ -36,6 +34,7 @@ test('owned client import diagnostics name the forbidden import and allowed alte
     import { act } from '../../../shared/transport.ts';
     import { isOperationValue, type OperationInput } from '../../../shared/operation-types.ts';
     import { createBrowserCart } from '../../../shared/cart-draft.ts';
+    import { parseSelectionEntry } from '@starter/shared/selection-entry';
     import { routes } from '../../../shared/routes.ts';
     import type { Operation } from '../../../shared/api.ts';
     import { createCheckoutBindings } from '../../../shared/storefront-bindings.ts';

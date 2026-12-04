@@ -1,0 +1,43 @@
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { expect, test } from 'vitest';
+import { generateOwnedClientTemplate } from './generate-owned-client-template.mjs';
+import { ownedClientImportViolations } from '../examples/neutral-store/test/owned-client-imports.ts';
+import { storefrontAnchor } from '@openlup/platform/storefront';
+import { storefrontFixtureStates } from '@openlup/platform/storefront/testing';
+
+const root = resolve(import.meta.dirname, '..');
+const source = 'examples/storefront-fixture-ui/blocks';
+const output = 'examples/neutral-store/templates/owned-client';
+const proof = 'examples/neutral-store/owned/storefront-proof.json';
+
+test('the owned client template equals its generator output, and a fixture view edit is detected', async () => {
+  await generateOwnedClientTemplate(root, { check: true });
+  const temporary = await mkdtemp(join(tmpdir(), 'storefront-template-'));
+  try {
+    await mkdir(dirname(join(temporary, proof)), { recursive: true });
+    for (const path of [source, output, proof]) await cp(join(root, path), join(temporary, path), { recursive: true });
+    const view = join(temporary, source, 'src/checkout.tsx');
+    await writeFile(view, (await readFile(view, 'utf8')).replace('Place order', 'Submit order'));
+    await expect(generateOwnedClientTemplate(temporary, { check: true })).rejects.toThrow('template drift at unit/src/checkout.tsx');
+  } finally { await rm(temporary, { recursive: true, force: true }); }
+});
+
+test('generated blocks use browser bindings and list catalogue states and anchors', async () => {
+  const manifest = JSON.parse(await readFile(join(root, output, 'manifest.json'), 'utf8'));
+  const browserFiles: string[] = manifest.files.filter((file: string) => file.startsWith('src/'));
+  for (const file of browserFiles) {
+    const source = await readFile(join(root, output, 'unit', file), 'utf8');
+    expect(ownedClientImportViolations(`owned/client/${file}`, source), file).toEqual([]);
+    expect(source).not.toMatch(/\.css['"]/u);
+  }
+  for (const block of manifest.blocks) {
+    for (const state of block.fixtureStates) expect(storefrontFixtureStates.some(item => item.id === state), state).toBe(true);
+    for (const [group, anchors] of Object.entries(block.anchors)) {
+      for (const anchor of anchors as string[]) expect(Object.keys(storefrontAnchor[group as keyof typeof storefrontAnchor])).toContain(anchor);
+    }
+  }
+  const violation = ownedClientImportViolations('owned/client/src/checkout.tsx', "import { evaluateOffer } from '@starter/shared/offer';");
+  expect(violation[0]?.message).toContain('evaluateOffer');
+});

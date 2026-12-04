@@ -175,6 +175,15 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_client_manifest_invalid: fixtureStartup('Provide the owned package, lockfile, TypeScript project and typecheck script.'),
   starter_client_path_collision: fixtureStartup('Choose owned prefixes that leave the managed assets reachable.'),
   starter_client_platform_dependency: fixtureStartup('Remove @openlup dependencies and aliases from the unit and regenerate its lockfile.'),
+  starter_client_scaffold_all_unavailable: {
+    fix: 'Run `./lifecycle scaffold client` for the available blocks.', recheck: 'Run `./lifecycle scaffold client --list --json`.',
+  },
+  starter_client_scaffold_exists: {
+    fix: 'Use the existing client or choose a store without a client.', recheck: 'Run `./lifecycle scaffold client --list --json`.',
+  },
+  starter_client_scaffold_parent_invalid: {
+    fix: 'Restore owned/ as a regular directory in the store.', recheck: 'Run `./lifecycle scaffold client` again.',
+  },
   starter_client_static_root_conflict: fixtureStartup('Remove --static-root when using host.client.'),
   starter_dev_origin_invalid: fixtureStartup('Use a canonical HTTP localhost, 127.0.0.1 or [::1] origin on a separate port, with a loopback listener.'),
   starter_dev_platform_unsupported: fixtureStartup('Run the development command on macOS or Linux.'),

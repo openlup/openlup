@@ -335,6 +335,12 @@ export function proveStarterFixtureCommands(app: string) {
   assert.ifError(refused.error);
   assert.equal(refused.status, 2, refused.stderr);
   assert.match(refused.stderr, /starter_argument_unknown\nPath: argv\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u);
+  if (existsSync(join(app, "templates/owned-client/manifest.json"))) {
+    const blocks = spawnSync(process.execPath, [starterLifecycle, "scaffold", "client", "--list", "--json"], options);
+    assert.ifError(blocks.error);
+    assert.equal(blocks.status, 0, blocks.stderr);
+    assert.deepEqual(JSON.parse(blocks.stdout).map((block: { id: string }) => block.id), ["checkout", "payment-status", "recovery"]);
+  }
 }
 
 export function proveStarterPortRefusals(app: string) {

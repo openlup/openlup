@@ -10,7 +10,7 @@ const amountExports = new Map([
   ['@openlup/platform/commerce', ['deriveOrderMoney', 'deriveOmsOrderMoney', 'mapOmsOrderLine', 'pricingSummaryForOrder', 'summarizeOmsListTotals']],
 ]);
 const offerNames = ['parseCart', 'validateCart'];
-const allowed = `${shared.join(', ')}, ${owned.join(', ')}, shared/offer (${offerNames.join(', ')} and named types), `
+const allowed = `${shared.join(', ')}, ${owned.join(', ')}, shared/selection-entry (parseSelectionEntry), shared/offer (${offerNames.join(', ')} and named types), `
   + 'browser-safe @openlup entries, browser framework dependencies and files inside owned/client/';
 
 export function ownedClientImportViolations(file: string, text: string): { start: number; end: number; message: string }[] {
@@ -39,8 +39,9 @@ export function ownedClientImportViolations(file: string, text: string): { start
       const module = target.replace(/\.[cm]?[jt]sx?$/u, '');
       if ((!specifier.text.startsWith('@starter/') && target.startsWith('owned/client/'))
         || shared.includes(module) || owned.includes(module)) return;
-      if (module === 'shared/offer') {
-        const forbidden = names?.find(name => !typeOnly && !name.isTypeOnly && !offerNames.includes((name.propertyName ?? name.name).text));
+      const allowedNames = module === 'shared/offer' ? offerNames : module === 'shared/selection-entry' ? ['parseSelectionEntry'] : undefined;
+      if (allowedNames) {
+        const forbidden = names?.find(name => !typeOnly && !name.isTypeOnly && !allowedNames.includes((name.propertyName ?? name.name).text));
         if (names?.length && !forbidden) return;
         reason = forbidden ? `The export ${(forbidden.propertyName ?? forbidden.name).text} is outside the offer allow-list. Amounts come from the host.`
           : 'Use named imports or named re-exports for the allowed offer exports.';
