@@ -64,7 +64,7 @@ export class StarterRuntimeProofError extends Error {
   constructor(records: readonly ProofDiagnostic[]) {
     super(records.map(({ step, exit, reason }) => `${step} exit=${exit ?? "none"} reason=${reason}`).join("\n"));
     this.records = records;
-    delete this.stack;
+    this.stack = undefined;
   }
 }
 
