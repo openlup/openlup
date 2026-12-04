@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   checkAndRecordCustomerMagicLinkAttempt,
+  createBoundedCustomerMagicLinkRateLimiter,
 } from "./customerMagicLinkRateLimit.js";
 
 describe("checkAndRecordCustomerMagicLinkAttempt", () => {
@@ -219,5 +220,72 @@ describe("checkAndRecordCustomerMagicLinkAttempt", () => {
 
     expect(result.allowed).toBe(false);
     expect(result.reason).toBeUndefined();
+  });
+});
+
+describe("createBoundedCustomerMagicLinkRateLimiter", () => {
+  it("enforces per-email, per-ip, and global quotas and resets on demand", async () => {
+    let clock = 1_000_000;
+    const limiter = createBoundedCustomerMagicLinkRateLimiter({
+      windowMinutes: 60,
+      maxPerIp: 4,
+      maxPerEmail: 2,
+      maxGlobal: 5,
+      now: () => clock,
+    });
+
+    expect((await limiter.checkAndRecord({ ip: "192.0.2.1", email: "a@example.test" })).allowed).toBe(true);
+    expect((await limiter.checkAndRecord({ ip: "192.0.2.1", email: "a@example.test" })).allowed).toBe(true);
+    expect(await limiter.checkAndRecord({ ip: "192.0.2.1", email: "a@example.test" })).toEqual({
+      allowed: false,
+      reason: "email_quota",
+      attemptsByIp: 2,
+      attemptsByEmail: 2,
+    });
+
+    expect((await limiter.checkAndRecord({ ip: "192.0.2.1", email: "b@example.test" })).allowed).toBe(true);
+    expect((await limiter.checkAndRecord({ ip: "192.0.2.1", email: "c@example.test" })).allowed).toBe(true);
+    expect(await limiter.checkAndRecord({ ip: "192.0.2.1", email: "d@example.test" })).toEqual({
+      allowed: false,
+      reason: "ip_quota",
+      attemptsByIp: 4,
+      attemptsByEmail: 0,
+    });
+
+    // Different IP still hits global quota after 5 total accepted attempts.
+    expect((await limiter.checkAndRecord({ ip: "192.0.2.2", email: "d@example.test" })).allowed).toBe(true);
+    expect(await limiter.checkAndRecord({ ip: "192.0.2.3", email: "e@example.test" })).toEqual({
+      allowed: false,
+      reason: "global_quota",
+      attemptsByIp: 0,
+      attemptsByEmail: 0,
+      attemptsGlobal: 5,
+    });
+
+    // Advancing past the window clears expired buckets.
+    clock += 60 * 60_000 + 1;
+    expect((await limiter.checkAndRecord({ ip: "192.0.2.1", email: "a@example.test" })).allowed).toBe(true);
+
+    limiter.reset();
+    expect((await limiter.checkAndRecord({ ip: "192.0.2.1", email: "a@example.test" })).attemptsByIp).toBe(1);
+  });
+
+  it("evicts oldest entries when maxEntries is reached", async () => {
+    let clock = 1_000_000;
+    const limiter = createBoundedCustomerMagicLinkRateLimiter({
+      windowMinutes: 60,
+      maxPerIp: 10,
+      maxPerEmail: 2,
+      maxGlobal: 100,
+      maxEntries: 2,
+      now: () => clock++,
+    });
+
+    expect((await limiter.checkAndRecord({ ip: "192.0.2.10", email: "one@example.test" })).allowed).toBe(true);
+    expect((await limiter.checkAndRecord({ ip: "192.0.2.11", email: "two@example.test" })).allowed).toBe(true);
+    // Inserting a third distinct IP/email evicts the oldest entry ("one@example.test").
+    expect((await limiter.checkAndRecord({ ip: "192.0.2.12", email: "three@example.test" })).allowed).toBe(true);
+    // Since "one@example.test" was evicted, its count starts fresh (2 more allowed instead of hitting quota at 2).
+    expect((await limiter.checkAndRecord({ ip: "192.0.2.13", email: "one@example.test" })).attemptsByEmail).toBe(1);
   });
 });

@@ -2,11 +2,6 @@ import { withObservedRoute } from "../../../_lib/observability/route.js";
 import type { VercelRequest, VercelResponse } from "../../../_lib/types/vercel.js";
 import { sendBffError } from "../../../_lib/bff/response.js";
 import {
-  createAdminAuthClient,
-  authorizeAdminBooleanWithUser,
-  readBearerToken,
-} from "../../../_lib/admin-domain/auth.js";
-import {
   createSupabaseAdminCommunicationsGateway,
   type SupabaseAdminCommunicationsGateway,
 } from "../../../adapters/supabase/communicationsGateway.js";
@@ -16,24 +11,22 @@ import {
   type CommunicationPermissionState,
   type CommunicationPurpose,
 } from "../../../../src/domains/communications/types.js";
+import { composeCommunicationsSupabaseRoute } from "./_compose.js";
 
 const PURPOSES = new Set<string>(COMMUNICATION_PURPOSES);
 const STATES = new Set<string>(COMMUNICATION_PERMISSION_STATES);
 
 async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
-  const env = readSupabaseEnv();
-  if (!env) {
-    sendBffError(res, "INTERNAL", "Supabase environment is not configured");
-    return;
-  }
-
-  const accessToken = readBearerToken(req);
-  const authClient = createAdminAuthClient(env, accessToken);
+  const ctx = composeCommunicationsSupabaseRoute(req, res, {
+    readEnv: readSupabaseEnv,
+    createGateway: (env) => createSupabaseAdminCommunicationsGateway(env),
+  });
+  if (!ctx) return;
 
   try {
-    const authorized = await authorizeAdmin(authClient, accessToken);
+    const authorized = await ctx.authorizeAdmin();
     if (!authorized) {
-      sendBffError(res, accessToken ? "FORBIDDEN" : "UNAUTHORIZED", "Admin access required");
+      sendBffError(res, ctx.accessToken ? "FORBIDDEN" : "UNAUTHORIZED", "Admin access required");
       return;
     }
   } catch {
@@ -41,7 +34,7 @@ async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
     return;
   }
 
-  const permissionsPort = createSupabaseAdminCommunicationsGateway(env).permissionsPort();
+  const permissionsPort = ctx.gateway.permissionsPort();
 
   if (req.method === "GET") {
     await handleRead(req, res, permissionsPort);
@@ -72,11 +65,7 @@ async function handleRead(
     const result = await permissionsPort.readByEmail(email);
     res.status(200).json({ ok: true, data: result });
   } catch {
-    sendBffError(
-      res,
-      "UPSTREAM_UNAVAILABLE",
-      "Communication contact read failed",
-    );
+    sendBffError(res, "UPSTREAM_UNAVAILABLE", "Communication contact read failed");
   }
 }
 
@@ -111,19 +100,8 @@ async function handlePatch(
     });
     res.status(200).json({ ok: true, data: result });
   } catch {
-    sendBffError(
-      res,
-      "UPSTREAM_UNAVAILABLE",
-      "Communication contact write failed",
-    );
+    sendBffError(res, "UPSTREAM_UNAVAILABLE", "Communication contact write failed");
   }
-}
-
-async function authorizeAdmin(
-  client: Parameters<typeof authorizeAdminBooleanWithUser>[0],
-  accessToken: string | null,
-): Promise<boolean> {
-  return authorizeAdminBooleanWithUser(client, accessToken, { allowedRoles: ["admin"] });
 }
 
 function normalizeEmail(value: string | null | undefined): string | null {

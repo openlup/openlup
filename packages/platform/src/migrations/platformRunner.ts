@@ -20,7 +20,7 @@ import { assertQualifiedPostgresSelection, assertQualifiedPostgresSession, quali
   qualifiedAdminPostgresCatalogPayload, qualifiedAdminPostgresStartupOptions, assertQualifiedCheckoutOwnerState,
   type QualifiedPostgresInstallation, type QualifiedAdminPostgresInstallation } from "./qualifiedInstall.js";
 import { readPackagedPlatformCatalog } from "./packagedCatalog.js";
-import { attachPgErrorListener } from "./pgErrorListener.js";
+import { attachPgErrorListener } from "../_internal/pgErrorListener.js";
 
 const MIGRATION_LOCK_NAME = "openlup:public-platform-migrations:v1";
 

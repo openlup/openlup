@@ -25,6 +25,44 @@ describe("commerce checkout provider payment helpers", () => {
       userAgent: "openlupTest/1.0",
     });
   });
+
+  it("uses additive resolveClientIp when provided without trusting x-forwarded-for", () => {
+    expect(providerPayerFromRequest(
+      {
+        headers: {
+          "x-forwarded-for": "203.0.113.99",
+          "user-agent": "openlupTest/1.0",
+        },
+      } as unknown as HttpRequest,
+      {
+        contact: {
+          email: "buyer@example.test",
+          firstName: "Buyer",
+          lastName: "Example",
+        },
+      } as never,
+      () => "198.51.100.42",
+    )).toEqual({
+      email: "buyer@example.test",
+      name: "Buyer Example",
+      ip: "198.51.100.42",
+      userAgent: "openlupTest/1.0",
+    });
+
+    expect(providerPayerFromRequest(
+      {
+        headers: { "x-forwarded-for": "203.0.113.99" },
+      } as unknown as HttpRequest,
+      {
+        contact: {
+          email: "buyer@example.test",
+          firstName: "Buyer",
+          lastName: "Example",
+        },
+      } as never,
+      () => null,
+    ).ip).toBeNull();
+  });
 });
 
 describe("injected checkout action roles", () => {

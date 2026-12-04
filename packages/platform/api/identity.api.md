@@ -671,6 +671,10 @@ export interface CustomerMagicLinkHandlerOptions<E extends CustomerMagicLinkEnvi
         ip: string;
         email: string;
     }) => Promise<MagicLinkDecision>;
+    checkDirectAttempt?: (input: {
+        ip: string;
+        email: string;
+    }) => Promise<MagicLinkDecision>;
     extractClientIp: (headers: HttpRequest["headers"]) => string;
     padResponseTime: (startedAt: number, floor: number) => Promise<void>;
     redirectOrigins?: readonly string[];

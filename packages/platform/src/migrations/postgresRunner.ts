@@ -7,7 +7,7 @@
 import type { Pool, PoolClient } from "pg";
 import type { MigrationRunnerPort } from "@openlup/core/platform-runtime";
 import { loadPg } from "../_internal/pgLoader.js";
-import { attachPgErrorListener } from "./pgErrorListener.js";
+import { attachPgErrorListener } from "../_internal/pgErrorListener.js";
 import { checkoutOwnerDefinitionPath, checkoutOwnerGrantPath, renderCheckoutOwnerGrant } from "./catalog.js";
 
 export interface PostgresMigrationRunnerEnv {

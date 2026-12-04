@@ -1,4 +1,5 @@
 import { sendBffError, sendMethodNotAllowed } from "../../../_lib/bff/response.js";
+import { withObservedRoute } from "../../../_lib/observability/route.js";
 import type { VercelRequest, VercelResponse } from "../../../_lib/types/vercel.js";
 import {
   authorizeAdminBooleanWithUser,
@@ -64,4 +65,27 @@ export async function refuseRetiredDirectDhlAction(
   sendBffError(res, "NOT_FOUND", options.message, {
     details: { reason: options.reason },
   });
+}
+
+export function createRetiredDhlRoute(options: {
+  route: string;
+  reason: string;
+  message: string;
+  allowedRoles?: readonly AdminRole[];
+}): (req: VercelRequest, res: VercelResponse) => Promise<void> {
+  const allowedRoles = options.allowedRoles ?? ["admin", "distributor"];
+  return withObservedRoute(
+    {
+      route: options.route,
+      domain: "fulfillment",
+      surface: "admin",
+      risk: "provider",
+    },
+    (req, res) =>
+      refuseRetiredDirectDhlAction(req, res, {
+        allowedRoles,
+        reason: options.reason,
+        message: options.message,
+      }),
+  );
 }

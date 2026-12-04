@@ -1,33 +1,22 @@
 import type { PgQueryExecutor } from "../data/index.js";
 import { assertPrimaryUnitGtinAuthority, type CatalogSkuIdentifier } from "./contracts/foundation.js";
-import { BundleCatalogReadError, type BundleCatalogReadPort, type BundleComponentRow, type BundleSummary, type GetBundleInput } from "./bundleCatalogReadPort.js";
+import { BundleCatalogReadError, type BundleCatalogReadPort, type BundleComponentRow, type GetBundleInput } from "./bundleCatalogReadPort.js";
 import { uniqueBundlePrice, selectEffectiveBundleTargetPrice } from "./bundlePriceSelection.js";
 import { COUNT_SQL } from "./bundleCatalogQueries.js";
 import { LIST_SQL, DETAIL_SQL, COMPONENT_SQL, FEED_COMPONENT_SQL, PRICE_SQL, OWN_LIST_SQL, CURRENCY_LIST_SQL, FEED_SQL } from "./effectiveBundleCatalogQueries.js";
+import {
+  createBundleRowReader,
+  groupBundleComponents,
+  toBundleComponent,
+  toBundleConstraint,
+  toBundlePrice,
+  toBundleSummary,
+  type BundleRow,
+  type ComponentRow as BaseComponentRow,
+  type PriceRow as BasePriceRow,
+} from "./_bundleStoreShared.js";
 
-interface BundleRow {
-  id: string;
-  code: string;
-  title: string;
-  status: string;
-  fulfillment_mode: string;
-  updated_at: string;
-  component_count: string | number;
-  has_active_target_price: boolean;
-  composition_constraint: Record<string, unknown> | null;
-  metadata: Record<string, unknown> | null;
-}
-
-interface ComponentRow {
-  bundle_id: string;
-  sku: string;
-  title: string | null;
-  product_slug: string;
-  variant_id: string;
-  quantity: number;
-  is_addon: boolean;
-  sort_order: number;
-  reference_unit_price_minor: number | null;
+interface ComponentRow extends BaseComponentRow {
   reference_price_count: number | string;
   sku_status: string;
   product_status: string;
@@ -38,15 +27,8 @@ interface ComponentRow {
   identifiers: CatalogSkuIdentifier[];
 }
 
-interface PriceRow {
+interface PriceRow extends BasePriceRow {
   price_list_id: string;
-  mode: string;
-  target_price_minor: number;
-  currency: string;
-  amount_kind: string;
-  active: boolean;
-  valid_from: string;
-  valid_to: string | null;
 }
 
 interface ActiveBundleRow {
@@ -64,12 +46,7 @@ interface ActiveBundleRow {
 
 /** Selected only by the explicit effective-authority option. */
 export function createEffectiveBundleCatalogStore(executor: PgQueryExecutor, incumbent: BundleCatalogReadPort): BundleCatalogReadPort {
-  async function rows<T>(sql: string, values: unknown[]): Promise<T[]> {
-    const result = await executor.query(sql, values).catch((error: unknown) => {
-      throw new BundleCatalogReadError(error instanceof Error ? error.message : String(error));
-    });
-    return (result.rows ?? []) as unknown as T[];
-  }
+  const rows = createBundleRowReader(executor);
   async function selectPriceList(bundleId: string, input: GetBundleInput): Promise<{ id: string; currency: string } | null> {
     const atTime = input.atTime ?? new Date().toISOString(), mode = input.mode ?? "one_time";
     const own = input.currency ? [] : await rows<{ id: string; currency: string; region_code: string; mode: string }>(OWN_LIST_SQL, [bundleId, mode, atTime]);
@@ -89,7 +66,7 @@ export function createEffectiveBundleCatalogStore(executor: PgQueryExecutor, inc
         rows<BundleRow>(LIST_SQL, [...filter, input.limit, input.offset]),
         rows<{ total: string | number }>(COUNT_SQL, filter),
       ]);
-      return { bundles: page.map(toSummary), total: Number(counted[0]?.total ?? page.length) };
+      return { bundles: page.map(toBundleSummary), total: Number(counted[0]?.total ?? page.length) };
     },
     async getBundle(input) {
       const bundle = (await rows<BundleRow>(DETAIL_SQL, [input.code]))[0];
@@ -101,9 +78,9 @@ export function createEffectiveBundleCatalogStore(executor: PgQueryExecutor, inc
         rows<PriceRow>(PRICE_SQL, [bundle.id]),
       ]);
       return {
-        ...toSummary(bundle), compositionConstraint: toConstraint(bundle.composition_constraint), metadata: bundle.metadata ?? {},
-        components: componentRows, prices: priceRows.map(toPrice),
-        resolvedTargetPrice: selectEffectiveBundleTargetPrice(priceRows.map(row => ({ price: toPrice(row), priceListId: row.price_list_id })),
+        ...toBundleSummary(bundle), compositionConstraint: toBundleConstraint(bundle.composition_constraint), metadata: bundle.metadata ?? {},
+        components: componentRows, prices: priceRows.map(toBundlePrice),
+        resolvedTargetPrice: selectEffectiveBundleTargetPrice(priceRows.map(row => ({ price: toBundlePrice(row), priceListId: row.price_list_id })),
           { priceListId: list?.id ?? null, currency: list?.currency ?? null, mode: input.mode ?? "one_time", atTime }),
         resolvedCurrency: list?.currency ?? null, resolvedPriceListId: list?.id ?? null,
       };
@@ -126,7 +103,7 @@ export function createEffectiveBundleCatalogStore(executor: PgQueryExecutor, inc
       if (!selected.size) return [];
       const chosen = [...selected.values()];
       const source = await rows<ComponentRow>(FEED_COMPONENT_SQL, [chosen.map(row => row.id), chosen.map(row => row.price_list_id), atTime, mode]);
-      const byBundle = groupComponents(source);
+      const byBundle = groupBundleComponents(source, toComponent);
       const sellable = chosen.filter(row => {
         const components = source.filter(component => component.bundle_id === row.id);
         return components.length > 0 && components.every(component => componentReady(component, mode));
@@ -137,65 +114,9 @@ export function createEffectiveBundleCatalogStore(executor: PgQueryExecutor, inc
   };
 }
 
-function groupComponents(rows: readonly ComponentRow[]): Map<string, BundleComponentRow[]> {
-  const grouped = new Map<string, BundleComponentRow[]>();
-  for (const row of rows) {
-    const bucket = grouped.get(row.bundle_id) ?? [];
-    bucket.push(toComponent(row));
-    grouped.set(row.bundle_id, bucket);
-  }
-  return grouped;
-}
-
 function toComponent(row: ComponentRow): BundleComponentRow {
   if (Number(row.reference_price_count) > 1) throw new BundleCatalogReadError("bundle_price_ambiguous");
-  return {
-    sku: row.sku,
-    title: row.title ?? null,
-    productSlug: row.product_slug,
-    variantId: row.variant_id,
-    quantity: Number(row.quantity),
-    isAddon: row.is_addon === true,
-    sortOrder: Number(row.sort_order),
-    referenceUnitPriceMinor:
-      row.reference_unit_price_minor === null || row.reference_unit_price_minor === undefined
-        ? null
-        : Number(row.reference_unit_price_minor),
-  };
-}
-
-function toSummary(row: BundleRow): BundleSummary {
-  return {
-    code: row.code,
-    title: row.title,
-    status: row.status,
-    fulfillmentMode: row.fulfillment_mode,
-    componentCount: Number(row.component_count ?? 0),
-    hasActiveTargetPrice: row.has_active_target_price === true,
-    updatedAt: row.updated_at,
-  };
-}
-
-function toPrice(row: PriceRow) {
-  return {
-    mode: row.mode,
-    targetPriceMinor: Number(row.target_price_minor),
-    currency: row.currency,
-    amountKind: row.amount_kind,
-    active: row.active === true,
-    validFrom: row.valid_from,
-    validTo: row.valid_to ?? null,
-  };
-}
-
-/** An empty envelope is stored as `{}`; that is "unconstrained", not a constraint. */
-function toConstraint(value: Record<string, unknown> | null) {
-  if (!value || typeof value.kind !== "string" || value.kind.trim() === "") return null;
-  return {
-    kind: value.kind,
-    version: typeof value.version === "number" ? value.version : 0,
-    data: (value.data ?? {}) as Record<string, unknown>,
-  };
+  return toBundleComponent(row);
 }
 
 function componentReady(row: ComponentRow, mode: string): boolean {

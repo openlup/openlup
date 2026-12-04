@@ -1,3 +1,4 @@
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VercelRequest, VercelResponse } from "../server/_lib/types/vercel.js";
 
@@ -63,5 +64,60 @@ describe("api/csp-report", () => {
 
     await handler(makeReportRequest(2_000), makeResponse());
     expect(warn).toHaveBeenCalledTimes(2_002);
+  });
+
+  it("drops oversized pre-parsed req.body objects with 204 without logging", async () => {
+    const { default: handler } = await import("./csp-report.js");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const res = makeResponse();
+
+    await handler({
+      method: "POST",
+      headers: {},
+      body: {
+        "csp-report": {
+          "document-uri": `https://example.test/${"a".repeat(20_000)}`,
+        },
+      },
+    } as unknown as VercelRequest, res);
+
+    expect(res.status).toHaveBeenCalledWith(204);
+    expect(res.end).toHaveBeenCalledOnce();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("degrades unserializable pre-parsed req.body values to 204 without throwing", async () => {
+    const { default: handler } = await import("./csp-report.js");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    const res = makeResponse();
+
+    await handler({
+      method: "POST",
+      headers: {},
+      body: circular,
+    } as unknown as VercelRequest, res);
+
+    expect(res.status).toHaveBeenCalledWith(204);
+    expect(res.end).toHaveBeenCalledOnce();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("drops oversized streamed bodies with 204 without logging", async () => {
+    const { default: handler } = await import("./csp-report.js");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const stream = new PassThrough();
+    const req = Object.assign(stream, { method: "POST", headers: {} }) as unknown as VercelRequest;
+    const res = makeResponse();
+
+    const pending = handler(req, res);
+    stream.write("x".repeat(16 * 1024 + 1));
+    stream.end();
+    await pending;
+
+    expect(res.status).toHaveBeenCalledWith(204);
+    expect(res.end).toHaveBeenCalledOnce();
+    expect(warn).not.toHaveBeenCalled();
   });
 });

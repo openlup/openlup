@@ -65,17 +65,24 @@ export function createVendorCompanyIdentityProvider(
   };
 }
 
+const MAX_VENDOR_RESPONSE_BYTES = 256 * 1024;
+
 async function requestVendor(
   fetchImpl: typeof fetch,
   config: VendorCompanyIdentityConfig,
   request: CompanyIdentityLookupRequest,
 ): Promise<unknown> {
+  const baseUrl = new URL(config.baseUrl);
+  const url = new URL(config.path, baseUrl);
+  if (url.origin !== baseUrl.origin) {
+    throw new Error("vendor_origin_mismatch");
+  }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), config.timeoutMs);
   try {
-    const url = new URL(config.path, config.baseUrl);
     const response = await fetchImpl(url, {
       method: "POST",
+      redirect: "manual",
       signal: controller.signal,
       headers: {
         "Content-Type": "application/json",
@@ -88,10 +95,93 @@ async function requestVendor(
         identifierValue: request.identifierValue,
       }),
     });
-    if (!response.ok) throw new Error(`vendor_${response.status}`);
-    return await response.json();
+    if (response.status >= 300 && response.status < 400) {
+      await Promise.resolve(response.body?.cancel()).catch(() => {});
+      throw new Error(`vendor_${response.status}`);
+    }
+    if (!response.ok) {
+      await Promise.resolve(response.body?.cancel()).catch(() => {});
+      throw new Error(`vendor_${response.status}`);
+    }
+    const rawText = await readBoundedText(response, controller.signal, MAX_VENDOR_RESPONSE_BYTES);
+    return JSON.parse(rawText) as unknown;
   } finally {
     clearTimeout(timeout);
+  }
+}
+
+async function readBoundedText(
+  response: Response,
+  signal: AbortSignal,
+  maxBytes: number,
+): Promise<string> {
+  if (signal.aborted) {
+    await Promise.resolve(response.body?.cancel()).catch(() => {});
+    throw new Error("vendor_timeout");
+  }
+  const contentLength = response.headers?.get?.("content-length") ?? null;
+  if (contentLength !== null && /^\d+$/u.test(contentLength.trim())) {
+    const declared = Number.parseInt(contentLength.trim(), 10);
+    if (declared > maxBytes) {
+      await Promise.resolve(response.body?.cancel()).catch(() => {});
+      throw new Error("vendor_response_too_large");
+    }
+  }
+  const stream = response.body;
+  if (stream == null || typeof stream.getReader !== "function") {
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(new Error("vendor_timeout"));
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    aborted.catch(() => {});
+    try {
+      const text = await Promise.race([response.text(), aborted]);
+      if (signal.aborted) throw new Error("vendor_timeout");
+      if (Buffer.byteLength(text, "utf8") > maxBytes) {
+        throw new Error("vendor_response_too_large");
+      }
+      return text;
+    } finally {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
+    }
+  }
+  const reader = stream.getReader();
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => {
+      void Promise.resolve(reader.cancel()).catch(() => {});
+      reject(new Error("vendor_timeout"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  aborted.catch(() => {});
+  try {
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    for (;;) {
+      const chunk = await Promise.race([reader.read(), aborted]);
+      if (signal.aborted) {
+        await Promise.resolve(reader.cancel()).catch(() => {});
+        throw new Error("vendor_timeout");
+      }
+      if (chunk.done) break;
+      if (!chunk.value) continue;
+      totalBytes += chunk.value.byteLength;
+      if (totalBytes > maxBytes) {
+        await Promise.resolve(reader.cancel()).catch(() => {});
+        throw new Error("vendor_response_too_large");
+      }
+      chunks.push(chunk.value);
+    }
+    return Buffer.concat(chunks, totalBytes).toString("utf8");
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+    try {
+      reader.releaseLock();
+    } catch {
+      // stream already cancelled or locked
+    }
   }
 }
 

@@ -74,10 +74,12 @@ describe("adaptRequest", () => {
     expect(req.cookies).toEqual({ session: "sample value", mode: "dark", token: "a=b" });
   });
 
-  it("handles malformed percent-encoding and ignores prototype-polluting cookie keys", async () => {
-    const req = input("/api/bff/status");
+  it("handles malformed percent-encoding and ignores prototype-polluting query and cookie keys", async () => {
+    const req = input("/api/bff/status?__proto__=polluted&constructor=bad&prototype=bad&ok=1");
     req.headers.cookie = "bad=%E0%A4%A; __proto__=polluted; constructor=bad; prototype=bad; ok=good%20value";
     await adaptRequest(req, "/api/bff/status");
+    expect(req.query).toEqual({ ok: "1" });
+    expect(Object.getPrototypeOf(req.query)).toBeNull();
     expect(req.cookies).toEqual({ bad: "%E0%A4%A", ok: "good value" });
     expect(Object.getPrototypeOf(req.cookies)).toBeNull();
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
@@ -192,10 +194,11 @@ describe("response decoration", () => {
 });
 
 describe("request decoration", () => {
-  it("initializes query and preserves an existing query object", () => {
+  it("initializes a null-prototype query and preserves an existing query object", () => {
     const req = input();
     expect(decorateRequest(req)).toBe(req);
     expect(req.query).toEqual({});
+    expect(Object.getPrototypeOf(req.query)).toBeNull();
     const query = { page: "2" };
     req.query = query;
     expect(decorateRequest(req).query).toBe(query);

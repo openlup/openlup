@@ -1,4 +1,5 @@
 import type { HttpRequest, HttpResponse } from "../../http/index.js";
+import { WebhookBodyTooLargeError } from "../../http/index.js";
 import { createBffResponder, type BffResponder } from "../../bff/index.js";
 import type { ChannelOrderSourcePort, NormalizedWebhookResult } from "../connectorPort.js";
 import type { NormalizedChannelOrder, UnmappedChannelSignal } from "../orderContracts.js";
@@ -71,7 +72,14 @@ export function createChannelWebhookHandler(deps: ChannelWebhookHandlerDeps) {
     let rawBody: string;
     try {
       rawBody = await deps.readRawBody(req);
-    } catch {
+    } catch (error) {
+      if (error instanceof WebhookBodyTooLargeError) {
+        sendBffError(res, "BAD_REQUEST", "Channel webhook body is too large", {
+          status: 413,
+          details: { connectorKind, code: "PAYLOAD_TOO_LARGE", reason: "body_too_large" },
+        });
+        return;
+      }
       sendBffError(res, "BAD_REQUEST", "Channel webhook body could not be read", {
         details: { connectorKind, reason: "body_unreadable" },
       });

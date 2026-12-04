@@ -3490,6 +3490,7 @@ interface CheckoutHandlerDependencies {
     offerPolicy?: unknown;
     starterTermsPort?: unknown;
     mintPaymentContinuationCookie?: unknown;
+    resolveClientIp?: (req: HttpRequest) => string | null;
 }
 type RecordOperation = <T>(operation: () => Promise<T>) => Promise<T>;
 interface CheckoutHandlerData<Intent> {
@@ -3670,6 +3671,8 @@ export declare function createCommerceCheckoutHandler<Deps extends CheckoutHandl
         resolvePricingPolicy: Deps["resolvePricingPolicy"];
         recordQuote: RecordOperation;
     }): Promise<CheckoutTimingOutcome>;
+    /** Optional payer IP resolver; adopters wiring `rateLimitClientAddress` should map `"unknown"` to `null`. */
+    resolveClientIp?: (req: HttpRequest) => string | null;
 }): (deps: Deps) => (req: HttpRequest, res: HttpResponse) => Promise<void>;
 export {};
 ```
@@ -3895,13 +3898,18 @@ export declare function createCheckoutClientAction<Embedded extends string>(embe
     kind: "redirect";
     url: string;
 };
+/**
+ * Extracts payer evidence from the incoming HTTP request and checkout intent.
+ * When `resolveClientIp` is omitted, preserves the 1.x header fallback (`x-forwarded-for`,
+ * `x-real-ip`); adopters wiring `rateLimitClientAddress` should map `"unknown"` to `null`.
+ */
 export declare function providerPayerFromRequest(req: HttpRequest, intent: {
     contact: {
         email: string;
         firstName: string;
         lastName: string;
     };
-}): {
+}, resolveClientIp?: (req: HttpRequest) => string | null): {
     email: string;
     name: string;
     ip: string | null;

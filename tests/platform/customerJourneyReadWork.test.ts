@@ -175,6 +175,51 @@ describe("bounded customer journey detail header work", () => {
       table: "commerce_orders", kind: "eq", column: "id", value: subjectOrder.id,
     }));
   });
+
+  it("caps concurrent per-order detail hydrations at 5 while preserving request order", async () => {
+    const orders = Array.from({ length: 11 }, (_, index) => order(orderId(index + 1), `OMS-BOUND-${index + 1}`, {
+      client_id: index % 2 === 0 ? CLIENT_A : CLIENT_B,
+    }));
+    const baseClient = omsClient(detailRows(orders));
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const gates: Array<() => void> = [];
+    const boundedClient = Object.assign(Object.create(Object.getPrototypeOf(baseClient)), baseClient, {
+      from: (table: string) => baseClient.from(table),
+      rpc: async (functionName: string, args: Record<string, unknown>) => {
+        if (functionName !== "commerce_oms_resolve_delivery_contact_v1") {
+          return baseClient.rpc(functionName, args);
+        }
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise<void>((resolve) => {
+          gates.push(resolve);
+        });
+        try {
+          return await baseClient.rpc(functionName, args);
+        } finally {
+          inFlight -= 1;
+        }
+      },
+    }) as FakeOmsClient;
+
+    const requestedIds = [...orders].reverse().map((entry) => entry.id);
+    const promise = getCommerceOmsOrderDetails(boundedClient, requestedIds);
+    for (let i = 0; i < 12; i += 1) await Promise.resolve();
+
+    expect(gates).toHaveLength(5);
+    expect(maxInFlight).toBe(5);
+
+    while (gates.length > 0) {
+      const release = gates.pop()!;
+      release();
+      for (let i = 0; i < 12; i += 1) await Promise.resolve();
+      expect(maxInFlight).toBeLessThanOrEqual(5);
+    }
+
+    const result = await promise;
+    expect(result.map((entry) => entry?.order.orderId ?? null)).toEqual(requestedIds);
+  });
 });
 
 function orderId(index: number): string {

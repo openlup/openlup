@@ -15,7 +15,7 @@ vi.mock("#deployment-route-policy", async (importOriginal) => {
 describe("DHL create shipment BFF route adapter", () => {
   it("refuses before constructing a standalone DHL port", async () => {
     const source = await readFile(new URL("./dhl-create-shipment.ts", import.meta.url), "utf8");
-    expect(source).toContain("refuseRetiredDirectDhlAction");
+    expect(source).toContain("createRetiredDhlRoute");
     expect(source).not.toContain("createDhlCreateShipmentPort");
   });
 

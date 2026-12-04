@@ -125,9 +125,13 @@ export async function resolveCheckoutRecoveryEntry(
 export function readCheckoutRecoveryPaymentStatus(
   target: Parameters<typeof getCommercePaymentStatus>[0],
   recoveryToken?: string,
+  options?: { signal?: AbortSignal },
 ): Promise<PaymentRecoveryStatusResponse> {
-  return getCommercePaymentStatus(target, { timeoutMs: CHECKOUT_RECOVERY_STATUS_TIMEOUT_MS,
-    ...(recoveryToken ? { headers: { Authorization: `Bearer ${recoveryToken}` } } : {}) });
+  return getCommercePaymentStatus(target, {
+    timeoutMs: CHECKOUT_RECOVERY_STATUS_TIMEOUT_MS,
+    ...(options?.signal ? { signal: options.signal } : {}),
+    ...(recoveryToken ? { headers: { Authorization: `Bearer ${recoveryToken}` } } : {}),
+  });
 }
 
 export function checkoutRecoveryPaymentMethods(

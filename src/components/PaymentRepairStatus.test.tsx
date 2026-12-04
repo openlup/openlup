@@ -52,7 +52,10 @@ describe("reference repair authority and poller", () => {
     // Remount with a different stored attempt identity; the reused poller reads immediately.
     view.rerender(<PaymentRepairStatus key="next" orderId={ORDER} clientId="client-original" paymentIntentId="intent-next" fetchStatus={fetchStatus} />);
     expect(await screen.findByText("Payment confirmed.")).toBeInTheDocument();
-    expect(fetchStatus).toHaveBeenLastCalledWith({ orderId: ORDER, clientId: "client-original", paymentIntentId: "intent-next" });
+    expect(fetchStatus).toHaveBeenLastCalledWith(
+      { orderId: ORDER, clientId: "client-original", paymentIntentId: "intent-next" },
+      { signal: expect.any(AbortSignal) },
+    );
   });
 });
 
