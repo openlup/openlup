@@ -4,6 +4,7 @@ import * as adminAuth from "../../../_lib/admin-domain/auth.js";
 import {
   authorizeFulfillmentAdmin,
   createFulfillmentAdminAuthContext,
+  createRetiredDhlRoute,
   refuseRetiredDirectDhlAction,
 } from "./shared.js";
 
@@ -76,6 +77,30 @@ describe("fulfillment admin BFF shared auth helpers", () => {
         code: "NOT_FOUND",
         message: "Retired",
         details: { reason: "direct_dhl_new_intake_retired" },
+      },
+    });
+  });
+
+  it("wraps retired routes with observed deployment policy enforcement", async () => {
+    const route = createRetiredDhlRoute({
+      route: "/api/bff/admin/fulfillment/retired-action",
+      reason: "direct_dhl_new_intake_retired",
+      message: "Retired",
+    });
+    const res = response();
+
+    await route({ method: "POST", headers: {} } as never, res as never);
+
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.json).toHaveBeenCalledWith({
+      ok: false,
+      error: {
+        code: "UPSTREAM_UNAVAILABLE",
+        message: "Deployment policy blocked this route",
+        details: {
+          reason: "adopter_policy_required",
+          route: "/api/bff/admin/fulfillment/retired-action",
+        },
       },
     });
   });
