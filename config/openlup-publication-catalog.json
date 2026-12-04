@@ -28874,6 +28874,10 @@
       "class": "public-output"
     },
     {
+      "path": "src/pages/account/v2/subscriptions/modals/PauseModal.test.tsx",
+      "class": "public-output"
+    },
+    {
       "path": "src/pages/account/v2/subscriptions/modals/PauseModal.tsx",
       "class": "public-output"
     },

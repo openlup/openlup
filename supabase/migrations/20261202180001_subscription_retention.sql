@@ -20,6 +20,8 @@ $$;
 
 REVOKE ALL ON FUNCTION private.customer_pause_duration(text) FROM PUBLIC, anon, authenticated;
 
+-- An open window with NULL event_id and a pause event at or after its start
+-- (using created_at to break ties) is unsupported data and is treated as not current.
 CREATE FUNCTION private.customer_pause_window_is_current(candidate public.subscription_pause_windows)
 RETURNS boolean
 LANGUAGE sql STABLE SET search_path = pg_catalog

@@ -30,9 +30,14 @@ SELECT ok(NOT has_function_privilege('authenticated', 'public.customer_self_serv
   'browser customers cannot call the service RPC directly');
 SELECT ok(has_function_privilege('service_role', 'public.customer_self_service_account_retention(uuid,uuid[],timestamptz)', 'EXECUTE'),
   'service role can run the owned read');
+SELECT ok(NOT has_table_privilege('anon', 'public.subscription_retention_outcomes', 'SELECT'), 'anonymous role has no outcome access');
 SELECT ok(NOT has_table_privilege('authenticated', 'public.subscription_retention_outcomes', 'SELECT'), 'browser role has no outcome access');
 SELECT ok(has_table_privilege('service_role', 'public.subscription_retention_outcomes', 'SELECT'), 'service outcome reader remains admitted');
 SELECT ok(has_table_privilege('openlup_mcp_reader', 'public.subscription_retention_outcomes', 'SELECT'), 'explicit managed outcome reader remains admitted');
+SELECT ok(NOT has_table_privilege('anon', 'public.subscription_save_offer_funnel', 'SELECT'), 'anonymous role has no offer funnel access');
+SELECT ok(NOT has_table_privilege('authenticated', 'public.subscription_save_offer_funnel', 'SELECT'), 'browser role has no offer funnel access');
+SELECT ok(NOT has_table_privilege('anon', 'public.subscription_save_retention_90d', 'SELECT'), 'anonymous role has no 90-day retention access');
+SELECT ok(NOT has_table_privilege('authenticated', 'public.subscription_save_retention_90d', 'SELECT'), 'browser role has no 90-day retention access');
 SELECT is((SELECT count(*) FROM pg_temp.retention(ARRAY['b8b20000-0000-4000-8000-000000000003'::uuid])),
   0::bigint, 'foreign IDs are excluded');
 SELECT is((SELECT count(*) FROM pg_temp.retention(ARRAY[]::uuid[])), 0::bigint, 'empty scope returns no rows');

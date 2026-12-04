@@ -175,6 +175,31 @@ SELECT is(public.subscription_dispatch_pause_reminders(100, '2030-05-18Z')->>'sc
 SELECT is(public.subscription_auto_resume_due(100, '2030-05-21Z')->>'scanned', '0',
   'a later suspension cannot revive the superseded timer');
 
+SELECT is(pg_temp.action('retention-before-cancel', 'pause', '{"pausePreset":"2_weeks"}', '2030-07-01Z', '2')->>'status',
+  'applied', 'dated pause starts before the cancellation');
+SELECT is(pg_temp.action('retention-cancel', 'cancel', '{}', '2030-07-02Z', '2')->>'status',
+  'applied', 'cancellation records a newer transition');
+-- Restore paused status through legal state transitions without opening a new window.
+UPDATE public.subscriptions SET status = 'active', ended_at = NULL
+WHERE id = 'b8a30000-0000-4000-8000-000000000002';
+UPDATE public.subscriptions SET status = 'paused'
+WHERE id = 'b8a30000-0000-4000-8000-000000000002';
+SELECT ok((SELECT resumed_at IS NULL AND event_id IS NOT NULL FROM public.subscription_pause_windows
+  WHERE idempotency_key = 'retention-before-cancel'), 'the old dated window remains open and linked to its pause event');
+SELECT is(public.subscription_dispatch_pause_reminders(100, '2030-07-14Z')->>'scanned', '0',
+  'returning to paused without a new window does not dispatch the cancelled window reminder');
+SELECT is(public.subscription_auto_resume_due(100, '2030-07-15Z')->>'scanned', '0',
+  'returning to paused without a new window does not revive the cancelled window timer');
+SELECT throws_ok($$ SELECT pg_temp.action('retention-edit-after-cancel', 'set_pause_resume_date', '{"mode":"extend"}', '2030-07-14Z', '2') $$,
+  'P0001', 'customer_self_service_invalid_pause_resume_window', 'returning to paused without a new window does not allow date edits');
+
+SELECT is(pg_temp.action('retention-unlinked-pause', 'pause', '{"pausePreset":"2_weeks"}', '2030-08-01Z', '3')->>'status',
+  'applied', 'dated pause has its original pause event');
+UPDATE public.subscription_pause_windows SET event_id = NULL WHERE idempotency_key = 'retention-unlinked-pause';
+SELECT is((SELECT private.customer_pause_window_is_current(w) FROM public.subscription_pause_windows w
+  WHERE w.idempotency_key = 'retention-unlinked-pause'), false,
+  'an open window with a missing event link and a matching pause event is not current');
+
 UPDATE public.subscriptions SET payment_method_kind = NULL, payment_method_ref = NULL
 WHERE id = 'b8a30000-0000-4000-8000-000000000001';
 INSERT INTO public.subscription_pause_windows (subscription_id, pause_preset, starts_at, ends_at, idempotency_key)

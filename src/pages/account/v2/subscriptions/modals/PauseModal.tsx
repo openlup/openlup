@@ -28,8 +28,10 @@ export function PauseModal({
 }) {
   const { t, i18n } = useTranslation("account");
   const tr = (key: string) => t(`account:dashboard.panels.subscriptions.pauseModal.${key}`);
-  const defaultDuration = pausePresets?.default ?? DEFAULT_PAUSE_DURATION;
-  const [duration, setDuration] = useState<PauseDuration>(defaultDuration);
+  const allowedDurations = pausePresets?.allowed ?? PAUSE_DURATIONS;
+  const preferredDuration = pausePresets?.default ?? DEFAULT_PAUSE_DURATION;
+  const defaultDuration = allowedDurations.includes(preferredDuration) ? preferredDuration : allowedDurations[0];
+  const [duration, setDuration] = useState<PauseDuration | undefined>(defaultDuration);
 
   // Reset the choice on each open: the modal stays mounted across opens, so a
   // previous session's selection would otherwise be preselected.
@@ -39,6 +41,7 @@ export function PauseModal({
   }, [defaultDuration, open]);
 
   function confirm() {
+    if (duration === undefined) return;
     const idempotencyKey = subscriptionActionKey("pause", t);
     if (!idempotencyKey) return;
     onOpenChange(false);
@@ -62,7 +65,7 @@ export function PauseModal({
           <GhostButton onClick={() => onOpenChange(false)}>
             {t("account:dashboard.workspace.cancel")}
           </GhostButton>
-          <CoralButton icon={<Pause size={16} />} onClick={confirm}>
+          <CoralButton icon={<Pause size={16} />} onClick={confirm} disabled={duration === undefined}>
             {t("account:dashboard.subscriptionV2.lifecycle.pause")}
           </CoralButton>
         </>
@@ -70,7 +73,7 @@ export function PauseModal({
     >
       <fieldset className="space-y-2.5">
         <legend className="sr-only">{tr("legend")}</legend>
-        {(pausePresets?.allowed ?? PAUSE_DURATIONS).map((value) => {
+        {allowedDurations.map((value) => {
           const active = duration === value;
           return (
             <label
