@@ -4,6 +4,23 @@ import { actionPath } from './action-path.ts';
 
 export { actionPath };
 
+export const browserIdentifierUnavailable = 'starter_browser_identifier_unavailable';
+
+/** Creates a version 4 UUID using the browser's secure entropy source. */
+export function createBrowserIdentifier(): string | undefined {
+  try {
+    const crypto = globalThis.crypto;
+    if (typeof crypto?.getRandomValues !== 'function') return undefined;
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+    bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+    const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+    return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Sends one starter action under `commandKey` and reads its answer. It never throws: a lost or unreadable answer
  * resolves `starter_transport_unavailable` or `starter_response_invalid`. `timeoutMs` bounds the request; a

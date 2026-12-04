@@ -84,6 +84,7 @@ export function migrateStarterOwned(app: string, target: string, from: ReturnTyp
   pristine = false): void {
   if (!Object.hasOwn(from.files, starterPaymentElement) && Object.hasOwn(to.files, starterPaymentElement)) {
     // The rail stays optional: replace only a pristine copy and never create a missing one.
+    // The caller must establish that the existing rail is pristine before passing true.
     const previous = join(app, starterPaymentRail);
     if (pristine && existsSync(previous)) {
       from.files[starterPaymentRail] = readFileSync(previous, "utf8");
@@ -250,6 +251,10 @@ export function reconcileDisplayCustomization(
 export const starterCheckoutFiles = [
   "host/checkout-attempts.ts", "host/native-composition.ts", "host/purchase-composition.ts",
   "test/checkout-attempts.test.ts", "test/locales.test.ts", "browser/journey.spec.ts",
+] as const;
+
+export const starterFixtureQuoteFiles = [
+  "host/fixture-quote.ts", "installation/quote-seed.ts", "shared/quote-config.ts",
 ] as const;
 
 export const starterCheckoutCopy = "owned/copy.ts";

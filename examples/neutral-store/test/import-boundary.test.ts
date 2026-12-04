@@ -68,6 +68,7 @@ function assertRuntimeBoundary(files: ReadonlyMap<string, string>, entries: read
     if (!sourceExtensions.includes(extname(path))) return;
     const source = files.get(path);
     if (source === undefined) throw new Error(`starter_import_unresolved: ${path}`);
+    if (runtime === 'client') assert.doesNotMatch(source, /\brandomUUID\b/u, `Client must use the browser identifier helper: ${path}`);
     for (const specifier of imports(source, path === nativeComposition)) {
       const imported = specifier.split(/[?#]/, 1)[0]!;
       if (runtime === 'client') assert.notEqual(imported, '@openlup/platform/storefront/testing', `Client import reaches fixture package: ${path}`);
@@ -84,7 +85,7 @@ function assertRuntimeBoundary(files: ReadonlyMap<string, string>, entries: read
   for (const entry of entries) visit(entry);
 }
 
-test('runtime imports cannot reach installation code and client imports cannot reach fixture code', async () => {
+test('runtime boundaries keep client identifiers independent of randomUUID and exclude installation and fixture code', async () => {
   const files = new Map<string, string>();
   async function collect(directory: string): Promise<void> {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -99,6 +100,14 @@ test('runtime imports cannot reach installation code and client imports cannot r
     const entries = [...files.keys()].filter(path => path.startsWith(resolve(root, runtime) + sep));
     assertRuntimeBoundary(files, entries, runtime);
   }
+});
+
+test('client identifier boundary also checks shared modules reached from the client', () => {
+  const client = resolve(root, 'client/main.ts');
+  const bridge = resolve(root, 'shared/bridge.ts');
+  const files = new Map([[client, "import '../shared/bridge.ts';"], [bridge, 'const id = crypto.randomUUID();']]);
+  assert.throws(() => assertRuntimeBoundary(files, [client], 'client'), /Client must use the browser identifier helper/u);
+  assert.doesNotThrow(() => assertRuntimeBoundary(files, [bridge], 'host'));
 });
 
 for (const planted of [
