@@ -15074,14 +15074,6 @@
       "class": "public-output"
     },
     {
-      "path": "server/_lib/tpaySandboxPreviewGuard.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/_lib/tpaySandboxPreviewGuard.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/_lib/types/http.ts",
       "class": "public-output"
     },
@@ -19774,10 +19766,6 @@
       "class": "public-output"
     },
     {
-      "path": "server/domains/commerce/checkoutPaymentLinkTokenStorePort.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/domains/commerce/checkoutRecoveryDestination.test.ts",
       "class": "public-output"
     },
@@ -21086,10 +21074,6 @@
       "class": "public-output"
     },
     {
-      "path": "server/domains/customers/customerSubscriptionControlHandler.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/domains/customers/customerSubscriptionDeliveryAlignmentReadModel.test.ts",
       "class": "public-output"
     },
@@ -21990,10 +21974,6 @@
       "class": "public-output"
     },
     {
-      "path": "server/domains/subscription/dunningCaseLifecyclePort.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/domains/subscription/dunningConsentGate.test.ts",
       "class": "public-output"
     },
@@ -22107,10 +22087,6 @@
     },
     {
       "path": "server/domains/subscription/subscriptionDunningDispatchPorts.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/domains/subscription/subscriptionRenewalDedupe.ts",
       "class": "public-output"
     },
     {
@@ -22323,10 +22299,6 @@
     },
     {
       "path": "server/infra/omnipack/merchantDictionary.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/infra/omnipack/merchantDictionaryRuntime.ts",
       "class": "public-output"
     },
     {
@@ -23010,15 +22982,7 @@
       "class": "public-output"
     },
     {
-      "path": "server/runtime/public-reference/m10RetryDriver.ts",
-      "class": "public-output"
-    },
-    {
       "path": "server/runtime/public-reference/m10SubscriptionBinding.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/runtime/public-reference/m10SubscriptionSchema.ts",
       "class": "public-output"
     },
     {
@@ -23319,14 +23283,6 @@
     },
     {
       "path": "server/shared/transactionalEmailHandler.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/shared/wallClockTime.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "server/shared/wallClockTime.ts",
       "class": "public-output"
     },
     {
@@ -24774,10 +24730,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/accounting/stripeAccountingE2EProof.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/address-canon/README.md",
       "class": "public-output"
     },
@@ -25798,10 +25750,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/commerce/priceBookModel.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/commerce/productCompatibility.test.ts",
       "class": "public-output"
     },
@@ -26174,10 +26122,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/communications/prodEmailEnablement.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/communications/shipmentNotifications.test.ts",
       "class": "public-output"
     },
@@ -26215,10 +26159,6 @@
     },
     {
       "path": "src/domains/company-identity/README.md",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/company-identity/companyIdentityClient.ts",
       "class": "public-output"
     },
     {
@@ -26459,10 +26399,6 @@
     },
     {
       "path": "src/domains/fulfillment/ports.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/fulfillment/previewHandoffProof.ts",
       "class": "public-output"
     },
     {
@@ -26754,14 +26690,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/payment/stripePreviewPaymentProof.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/payment/stripePreviewPaymentProof.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/payment/types.ts",
       "class": "public-output"
     },
@@ -26979,10 +26907,6 @@
     },
     {
       "path": "src/domains/platform/promotionObservabilityEvaluator.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/platform/reliabilitySignals.ts",
       "class": "public-output"
     },
     {
@@ -27322,10 +27246,6 @@
       "class": "public-output"
     },
     {
-      "path": "src/domains/subscription/planLengths.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/domains/subscription/ports.ts",
       "class": "public-output"
     },
@@ -27359,10 +27279,6 @@
     },
     {
       "path": "src/domains/subscription/subscriptionCatalogContracts.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/domains/subscription/subscriptionE2ESignoff.ts",
       "class": "public-output"
     },
     {
@@ -27927,14 +27843,6 @@
     },
     {
       "path": "src/lib/ecommerceOrderDraftDbRehearsalCandidate.test.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/lib/edgeFunctions.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/lib/enRouteAliases.ts",
       "class": "public-output"
     },
     {
@@ -28530,15 +28438,7 @@
       "class": "public-output"
     },
     {
-      "path": "src/lib/testSupport/outboxDispatchJobTestSupport.ts",
-      "class": "public-output"
-    },
-    {
       "path": "src/lib/testSupport/recommendationPolicyTestSupport.ts",
-      "class": "public-output"
-    },
-    {
-      "path": "src/lib/testSupport/stagingBridgeInvokerRequest.ts",
       "class": "public-output"
     },
     {
