@@ -439,8 +439,9 @@ export const browserCommandTimeoutMs = 300_000;
  * windows alone. It stays under the 12-minute job and leaves room for install and cleanup.
  */
 export const storefrontProofCommandTimeoutMs = 540_000;
-// The measured fixture proof took about six minutes for twelve cases on four workers.
-const fixtureProofTimeoutMs = 600_000;
+// The browser phase took about 8.5 minutes for twelve cases on four workers before the fourteenth case.
+// The job limit is 20 minutes.
+const fixtureProofTimeoutMs = 900_000;
 
 /** The Playwright command's time limit for one browser group. */
 export function groupCommandTimeoutMs(groupIndex) {

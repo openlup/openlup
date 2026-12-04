@@ -704,8 +704,9 @@ The summary names the tier, client build and verdict directory.
 
 The state list needs no running host. Each row gives the state address, surface,
 expected anchor, how it is reached, and the facts and actions it must show.
-Run `npm run build` and `npm run build:fixture` before starting the store with
-`npm start -- --data-mode fixture`. Open a
+Run the starter's `build` and `build:fixture` npm scripts to build the client
+and fixture payment module. Then pass `--data-mode fixture` to the starter's
+`start` npm script. Open a
 listed `/api/fixtures/state/<state-id>` address on that origin or set the opening
 state with `--fixture-default-state <state-id>`. Pass `--port 0` to take an
 available loopback port. To expose the fixture deliberately, pair
