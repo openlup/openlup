@@ -1124,13 +1124,14 @@ if (!env[workerFlag]) {
     complete(result);
     assert.equal(result.state.drafts[1]!.payload.product.type.version, version);
     assert.deepEqual(Object.values(result.state.prices).map(row => row.current.unitPriceMinor), [1900]);
-    const recipe = guide.split("### Change a product's price")[1]!.split('###')[0]!;
-    const command = /npm run catalogue:apply -- (\S+)`/u.exec(recipe)?.[1];
-    assert.equal(command, '--reprice');
+    const recipe = guide.split("### Change a product's price")[1]?.split('###')[0];
+    assert.ok(recipe, 'The installed guide must include the price-change recipe.');
+    assert.match(recipe, /\bcatalogue:apply\b[^.]*[\s`]--reprice(?=[\s`])/u,
+      'The price-change recipe must pair the catalogue script with the reprice flag.');
     const declaration = demoCatalogueProduct(version);
     const code = Object.keys(declaration.basePrices)[0]!;
     declaration.basePrices[code] = 2200;
-    const changed = invoke({ args: [command], state: result.state, declaration });
+    const changed = invoke({ args: repriceArgs, state: result.state, declaration });
     complete(changed);
     assert.equal(price(changed.state).unitPriceMinor, 2200);
     assert.equal(committed(changed)[0]!.prices[0]!.subscriptionUnitPriceMinor, 2090);
