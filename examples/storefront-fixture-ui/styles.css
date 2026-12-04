@@ -1,0 +1,71 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #172534;
+  background: #edf2f6;
+  line-height: 1.5;
+  font-synthesis: none;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.demo-banner {
+  background: #173c58;
+  color: white;
+  padding: .6rem 1rem;
+  text-align: center;
+  font-size: .875rem;
+}
+.checkout { max-width: 39rem; margin: clamp(1.25rem, 5vw, 3.5rem) auto; padding: 0 .75rem; }
+.steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .45rem;
+  padding: 0;
+  margin: 0 0 .9rem;
+  list-style: none;
+  font-size: clamp(.78rem, 3.8vw, .95rem);
+}
+.steps li { border-top: 3px solid #bdc9d2; padding: .45rem .15rem 0; }
+.steps [aria-current] { border-color: #1d5681; color: #173c58; font-weight: 750; }
+.panel {
+  background: white;
+  padding: clamp(1rem, 5vw, 2rem);
+  border: 1px solid #d5dfe6;
+  border-radius: .75rem;
+  overflow-wrap: anywhere;
+}
+h1 { margin: 0 0 .65rem; font-size: clamp(1.55rem, 6vw, 2rem); line-height: 1.2; }
+h2 { font-size: 1rem; margin: 0 0 .35rem; }
+p { margin: 0 0 1rem; }
+.intro { color: #4a5a68; }
+.refusal { color: #9c2c19; font-weight: 650; }
+.refusal:empty, .payment-status:empty { margin: 0; }
+.fields { display: grid; gap: .8rem; margin-bottom: 1.25rem; }
+.fields label { display: grid; gap: .3rem; font-weight: 620; }
+input, button { font: inherit; }
+input:not([type='checkbox']) { width: 100%; min-width: 0; min-height: 2.8rem; padding: .45rem .65rem; border: 1px solid #8da1b0; border-radius: .35rem; }
+input[type='checkbox'] { width: 1.15rem; height: 1.15rem; flex: none; accent-color: #1d5681; }
+.consent { display: flex; align-items: center; gap: .45rem; min-height: 2.75rem; margin: .7rem 0; }
+:focus-visible { outline: 3px solid #9a4105; outline-offset: 3px; }
+.buttons { display: flex; flex-wrap: wrap; align-items: center; gap: .7rem 1rem; }
+a { color: #134d78; text-underline-offset: .15em; }
+button, .primary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: .5rem .85rem;
+  border: 1px solid transparent;
+  border-radius: .35rem;
+  background: #19527d;
+  color: white;
+  font-weight: 650;
+  text-decoration: none;
+  cursor: pointer;
+}
+button:disabled { background: #e0e6ea; color: #52616a; cursor: default; }
+button.secondary:not(:disabled) { background: white; color: #134d78; border-color: #8da1b0; }
+.summary { padding: .85rem; border-radius: .45rem; background: #f1f5f8; }
+.summary ul, .selection { margin: .25rem 0 1rem; padding-left: 1.25rem; }
+.summary dl, .summary dd { margin: 0; }
+.summary dl div { display: flex; justify-content: space-between; gap: .5rem; }
+.total { border-top: 1px solid #bdc9d2; margin-top: .5rem; padding-top: .45rem; font-weight: 750; }
+.payment-status { font-weight: 650; }

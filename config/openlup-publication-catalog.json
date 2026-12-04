@@ -2714,6 +2714,58 @@
       "class": "public-output"
     },
     {
+      "path": "examples/storefront-fixture-ui/.gitignore",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/ADOPTION.md",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/README.md",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/checkout.js",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/index.html",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/main.jsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/package-lock.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/package.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/playwright.config.js",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/storefront-adapter.js",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/storefront-proof.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/storefront.spec.js",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/styles.css",
+      "class": "public-output"
+    },
+    {
       "path": "index.html",
       "class": "public-output"
     },

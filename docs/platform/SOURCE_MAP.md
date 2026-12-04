@@ -48,6 +48,7 @@ use one canonical domain owner unless a narrower workflow route applies.
 
 | Surface | Purpose | Canonical owner | Selectors |
 | --- | --- | --- | --- |
+| storefront-fixture-ui-example | React checkout and recovery on the starter fixture host | [packages/core/docs/guide/how-to/build/resume-checkout-in-the-browser.md](../../packages/core/docs/guide/how-to/build/resume-checkout-in-the-browser.md#preview-and-prove-without-a-database) | `examples/storefront-fixture-ui/**` |
 | own-stack-example | Application-owned routing and authentication using released public catalog ports | [packages/core/docs/guide/how-to/build/own-stack.md](../../packages/core/docs/guide/how-to/build/own-stack.md#choose-the-imports-and-ports) | `examples/own-stack/**` |
 | repository | Repository entrypoints, build configuration and contributor setup | [CONTRIBUTING.md](../../CONTRIBUTING.md#contribution-checks) | `*` |
 | public-policy | Public contribution policy and community governance | [CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests) | `.github/**` |
