@@ -162,15 +162,16 @@ export function useCheckoutPaymentWait(
     if (seedFromArrival && typeof persisted?.waitExhaustedAt === "number"
       && persisted.orderId === request.orderId
       && persisted.paymentIntentId === request.paymentIntentId) setWaitExhausted(true);
-    let cancelled = false;
+    const controller = new AbortController();
     let timer: number | undefined;
     const startedAt = Date.now();
     let readbackCount = 0;
     let lastReadbackAtMs: number | null = null;
     async function poll() {
+      if (controller.signal.aborted) return;
       try {
-        const response = await getCommercePaymentStatus(request);
-        if (cancelled) return;
+        const response = await getCommercePaymentStatus(request, { signal: controller.signal });
+        if (controller.signal.aborted) return;
         setStatus(response.status);
         setSubscriptionActivation(response.subscriptionActivation.status);
         setActivationSubscriptionId(response.subscriptionActivation.subscriptionId);
@@ -238,12 +239,12 @@ export function useCheckoutPaymentWait(
       } catch {
         // A failing read is our own transport, not the provider's: escalating
         // here would add load without adding truth.
-        if (!cancelled) timer = window.setTimeout(poll, 5000);
+        if (!controller.signal.aborted) timer = window.setTimeout(poll, 5000);
       }
     }
     void poll();
     return () => {
-      cancelled = true;
+      controller.abort();
       if (timer) window.clearTimeout(timer);
     };
   }, [statusRequest, waitEpoch]);
