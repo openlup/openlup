@@ -3,7 +3,7 @@
  * the starter's marker, binds the package observer to one database session, names the build, and judges and reports
  * each verdict.
  *
- * It holds no configuration id, route or page locator: those come from the proof file and the storefront anchors.
+ * Storefront configuration and routes come from the proof file. Page locators come from the storefront anchors.
  * The one selector it builds is the sandbox outcome marker. It imports no browser library at run time, so a command
  * can import it.
  */
@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import type { Page } from '@playwright/test';
+import type { APIRequestContext, Page } from '@playwright/test';
 import pg from 'pg';
 import {
   createPageHandle, createPostgresStorefrontObserver, serializeStorefrontVerdict,
@@ -133,20 +133,7 @@ export async function startFixtureHost(root: string, configuration: string) {
 
 export function fixtureScenarioSession(page: Page, origin: string, scenario: string, configuration: string) {
   const handle = createPageHandle(page, { origin });
-  let currentSubject: string | undefined;
-  const observer: StorefrontObserver = {
-    kind: 'fixture',
-    async ledger(subject) {
-      if (currentSubject !== subject) {
-        const address = await page.request.get(fixtureScenarioAddress(scenario), { maxRedirects: 0 });
-        if (address.status() !== 303) throw new Error(`Fixture scenario address returned HTTP ${address.status()}.`);
-        currentSubject = subject;
-      }
-      const response = await page.request.get(fixtureObserverAddress, { params: { subject } });
-      if (!response.ok()) throw new Error(`Fixture observer returned HTTP ${response.status()}.`);
-      return (await response.json()).value;
-    },
-  };
+  const observer = createFixtureProofObserver(page.request, scenario);
   const sessionHandle = { ...handle, async clearClientState() {
     // Keep the cookie for the ledger the runner just sampled while clearing the UI.
     const cookies = await page.context().cookies(origin);
@@ -392,6 +379,34 @@ export async function postSandboxCapture(request: LateAnswerRequest, origin: str
       'The late answer settles the pending attempt only through the existing operation, which refused it.',
       'Make the attempt the order\'s active, uncaptured attempt and the order payable, then settle it again.', proofRecheck);
   }
+}
+
+/** Observes the same scripted session as the page, opening a fresh one for each proof subject. */
+export function createFixtureProofObserver(request: APIRequestContext, scenario: string): StorefrontObserver {
+  let currentSubject: string | undefined;
+  async function get(path: string, expected: number, options?: Parameters<APIRequestContext['get']>[1]) {
+    const response = await request.get(path, { ...options, maxRedirects: 0, failOnStatusCode: false }).catch((cause: unknown) => {
+      throw new Error(`starter_fixture_request_failed: GET ${path} failed to return an HTTP response.`, { cause });
+    });
+    if (response.status() !== expected) {
+      throw new Error(`starter_fixture_request_failed: GET ${path} returned HTTP ${response.status()}, expected ${expected}.`);
+    }
+    return response;
+  }
+  return {
+    kind: 'fixture',
+    async ledger(subject) {
+      if (currentSubject !== subject) {
+        await get(fixtureScenarioAddress(scenario), 303);
+        currentSubject = subject;
+      }
+      // Playwright retries only ECONNRESET. The ledger read is side-effect free, even after a withheld response.
+      const response = await get(fixtureObserverAddress, 200, { params: { subject }, maxRetries: 1 });
+      return (await response.json().catch((cause: unknown) => {
+        throw new Error(`starter_fixture_request_failed: GET ${fixtureObserverAddress} returned invalid JSON (HTTP ${response.status()}).`, { cause });
+      })).value;
+    },
+  };
 }
 
 /**
