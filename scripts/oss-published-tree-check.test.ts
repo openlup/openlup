@@ -565,10 +565,10 @@ describe("complete public CI", () => {
   });
   it("limits registry authentication to non-reused image-pull jobs with read permissions", () => {
     expect(workflow.split("\njobs:\n")[0]).toContain("permissions:\n  contents: read\n  actions: read\n");
-    expect(workflow.match(/packages: read/gu)).toHaveLength(7);
+    expect(workflow.match(/packages: read/gu)).toHaveLength(6);
     expect(workflow.match(/docker login/gu)).toHaveLength(6);
     const fixture = workflowJob("install-fixture");
-    expect(fixture).toContain("    permissions:\n      contents: read\n      actions: read\n      packages: read\n");
+    expect(fixture).toContain("    permissions:\n      contents: read\n      actions: read\n    steps:\n");
     expect(fixture).not.toMatch(/docker login|GH_TOKEN|^ {4}services:/mu);
     for (const [name, command] of [["test-full-shard", "node scripts/ci-vitest-shard.mjs"], ["pgtap", "node scripts/public-ci-pgtap.mjs"], ["managed-services", "node scripts/public-ci-managed-services.mjs"], ["blob-s3", "npm run test:hosted -- server/adapters/s3/objectStorageConformance.test.ts"], ["install-packages", "node --experimental-strip-types scripts/packages/required-package-gates.ts"], ["install-browser", "node --experimental-strip-types scripts/starter-browser-ci.mjs"]]) {
       const job = workflowJob(name);

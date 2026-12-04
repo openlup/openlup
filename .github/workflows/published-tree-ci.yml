@@ -386,7 +386,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      packages: read
     steps:
       - name: Start fixture job budget
         run: printf 'OPENLUP_STARTER_BROWSER_JOB_STARTED_MS=%s\n' "$(date +%s%3N)" >> "$GITHUB_ENV"
