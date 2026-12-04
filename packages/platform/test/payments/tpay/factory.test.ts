@@ -766,7 +766,9 @@ it("supports standalone createTpayWebhookVerifyPort with lazy root cert, redirec
       headers: { "x-jws-signature": fixture.signature(raw, "https://secure.sandbox.tpay.com/x509/test.pem?next=https://evil.example") },
       receivedAt,
     })).toEqual({ kind: "refusal", reason: "signature" });
-    expect(fetchSpy.mock.calls).toEqual([[rootUrl, { redirect: "error" }]]);
+    expect(fetchSpy.mock.calls).toEqual([
+      [rootUrl, expect.objectContaining({ redirect: "error", signal: expect.any(AbortSignal) })],
+    ]);
 
     // Valid signed notification works with default redirect:"error" fetch and legacy identity dialect (mode omitted accepts test_mode=0).
     fetchSpy.mockClear();
@@ -776,7 +778,10 @@ it("supports standalone createTpayWebhookVerifyPort with lazy root cert, redirec
       receivedAt,
     });
     expect(verified).toMatchObject({ kind: "money", outcome: "succeeded", providerEventId: "TR-1", providerPaymentRef: "TR-1" });
-    expect(fetchSpy.mock.calls).toEqual([[rootUrl, { redirect: "error" }], [signingUrl, { redirect: "error" }]]);
+    expect(fetchSpy.mock.calls).toEqual([
+      [rootUrl, expect.objectContaining({ redirect: "error", signal: expect.any(AbortSignal) })],
+      [signingUrl, expect.objectContaining({ redirect: "error", signal: expect.any(AbortSignal) })],
+    ]);
 
     // Legacy chargeback maps to providerEventId "TR-1:chargeback" and projects to payment.refunded even when tr_amount is omitted.
     const cbRaw = "tr_id=TR-1&tr_status=CHARGEBACK&tr_paid=25.99&tr_currency=PLN";
@@ -808,6 +813,148 @@ it("supports standalone createTpayWebhookVerifyPort with lazy root cert, redirec
       receivedAt,
     })).toEqual({ kind: "refusal", reason: "signature" });
   } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("hardens fetchTpayCertificate against non-ok body leaks, oversized Content-Length/streams, stalled streams, and stub text overflow", async () => {
+  const certPrefix = "https://certs.example/x509/";
+  const rootUrl = `${certPrefix}root.pem`;
+  const signingUrl = `${certPrefix}signing.pem`;
+  const raw = "tr_id=TR-1&tr_status=TRUE&tr_paid=25.99&tr_currency=PLN&test_mode=0";
+  const receivedAt = new Date(instant * 1000).toISOString();
+
+  const port = createTpayWebhookVerifyPort({
+    rootCertificateUrl: rootUrl,
+    allowedCertificateUrlPrefix: certPrefix,
+    clock: () => instant,
+  });
+
+  try {
+    // 1. Non-ok response (e.g., 302 stub or 502) cancels response body and fails closed.
+    const cancelNonOk = vi.fn(async () => {});
+    vi.stubGlobal("fetch", vi.fn(async () => ({
+      ok: false,
+      status: 302,
+      headers: new Headers(),
+      body: { cancel: cancelNonOk },
+    })));
+    expect(await port.verifyAndNormalize({
+      rawBody: Buffer.from(raw),
+      headers: { "x-jws-signature": fixture.signature(raw, signingUrl) },
+      receivedAt,
+    })).toEqual({ kind: "refusal", reason: "signature" });
+    expect(cancelNonOk).toHaveBeenCalledTimes(1);
+
+    // 2. Oversized Content-Length (> 64 KiB) cancels response body without reading stream.
+    const cancelContentLength = vi.fn(async () => {});
+    vi.stubGlobal("fetch", vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ "content-length": String(64 * 1024 + 1) }),
+      body: { cancel: cancelContentLength },
+    })));
+    expect(await port.verifyAndNormalize({
+      rawBody: Buffer.from(raw),
+      headers: { "x-jws-signature": fixture.signature(raw, signingUrl) },
+      receivedAt,
+    })).toEqual({ kind: "refusal", reason: "signature" });
+    expect(cancelContentLength).toHaveBeenCalledTimes(1);
+
+    // 3. Oversized chunked stream (> 64 KiB) cancels reader early and fails closed.
+    let chunkedCancelled = false;
+    let chunksPulled = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksPulled += 1;
+        controller.enqueue(new Uint8Array(32 * 1024));
+      },
+      cancel() {
+        chunkedCancelled = true;
+      },
+    }), { status: 200 })));
+    expect(await port.verifyAndNormalize({
+      rawBody: Buffer.from(raw),
+      headers: { "x-jws-signature": fixture.signature(raw, signingUrl) },
+      receivedAt,
+    })).toEqual({ kind: "refusal", reason: "signature" });
+    expect(chunkedCancelled).toBe(true);
+    expect(chunksPulled).toBeLessThanOrEqual(4);
+
+    // 4. Post-header stalled stream times out at 10_000 ms, cancels stream, and cleans up abort listener.
+    vi.useFakeTimers();
+    let stalledCancelled = false;
+    let addListenerCount = 0;
+    let removeListenerCount = 0;
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      const sig = init?.signal;
+      if (sig) {
+        const origAdd = sig.addEventListener.bind(sig);
+        const origRemove = sig.removeEventListener.bind(sig);
+        vi.spyOn(sig, "addEventListener").mockImplementation((...args: Parameters<AbortSignal["addEventListener"]>) => {
+          if (args[0] === "abort") addListenerCount += 1;
+          return origAdd(...args);
+        });
+        vi.spyOn(sig, "removeEventListener").mockImplementation((...args: Parameters<AbortSignal["removeEventListener"]>) => {
+          if (args[0] === "abort") removeListenerCount += 1;
+          return origRemove(...args);
+        });
+      }
+      return new Response(new ReadableStream<Uint8Array>({
+        pull() {
+          return new Promise(() => {});
+        },
+        cancel() {
+          stalledCancelled = true;
+        },
+      }), { status: 200 });
+    }));
+    const pendingVerify = port.verifyAndNormalize({
+      rawBody: Buffer.from(raw),
+      headers: { "x-jws-signature": fixture.signature(raw, signingUrl) },
+      receivedAt,
+    });
+    await vi.advanceTimersByTimeAsync(10_005);
+    expect(await pendingVerify).toEqual({ kind: "refusal", reason: "signature" });
+    expect(stalledCancelled).toBe(true);
+    expect(addListenerCount).toBe(1);
+    expect(removeListenerCount).toBe(1);
+    vi.useRealTimers();
+
+    // 5. Stub response with body: undefined succeeds under 64 KiB and refuses above 64 KiB UTF-8 byte cap.
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: undefined,
+      text: async () => (url === rootUrl ? fixture.rootCertificatePem : fixture.signingCertificatePem),
+    })));
+    expect(await port.verifyAndNormalize({
+      rawBody: Buffer.from(raw),
+      headers: { "x-jws-signature": fixture.signature(raw, signingUrl) },
+      receivedAt,
+    })).toMatchObject({ kind: "money", outcome: "succeeded", providerEventId: "TR-1:succeeded" });
+
+    // Create a fresh port so lazy root cert fetch hits the oversized stub response.
+    const oversizedPort = createTpayWebhookVerifyPort({
+      rootCertificateUrl: rootUrl,
+      allowedCertificateUrlPrefix: certPrefix,
+      clock: () => instant,
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: undefined,
+      text: async () => "ą".repeat(33_000),
+    })));
+    expect(await oversizedPort.verifyAndNormalize({
+      rawBody: Buffer.from(raw),
+      headers: { "x-jws-signature": fixture.signature(raw, signingUrl) },
+      receivedAt,
+    })).toEqual({ kind: "refusal", reason: "signature" });
+  } finally {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   }
 });
