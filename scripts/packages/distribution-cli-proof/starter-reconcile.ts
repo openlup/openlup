@@ -1,0 +1,347 @@
+/** Starter file migration, conflict-reconciliation, and refusal helpers. */
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { AppUpgradePlan, AppVerificationFinding } from "@openlup/platform/lifecycle";
+import { isolatedConsumerEnv } from "../pack-manifest-input.ts";
+import { starterUpgradeSnapshot } from "../starter-snapshot.ts";
+
+// CLI refusal reports can omit the command-specific payload. The assertions
+// below still require the fields that each exercised command must produce.
+export type CliReport = {
+  formatVersion: number;
+  exitCode: number;
+  state: string;
+  // The wire includes CLI-originated failures as well as readiness findings.
+  findings?: readonly (Pick<AppVerificationFinding, "observed" | "cause" | "fix" | "recheck" | "evidence"> & { code: string })[];
+  files?: readonly (AppUpgradePlan["files"][number] & { ownership: string })[];
+  ownership?: { unlisted: string };
+  applied?: readonly string[];
+  plan?: Omit<AppUpgradePlan, "conflicts">;
+  conflicts?: AppUpgradePlan["conflicts"];
+};
+
+/** Optional rule templates are offered by extraction. An upgrade preserves the existing draft validator. */
+export const starterOptionalCatalogueFiles: ReadonlySet<string> = new Set([
+  "owned/catalogue-rules.cjs", "owned/catalogue-rules.test.cjs",
+]);
+
+/** Optional application-owned composition templates introduced after 1.1.0; existing upgraded stores keep their current wiring. */
+export const starterOptionalOwnedFiles: ReadonlySet<string> = new Set([
+  ...starterOptionalCatalogueFiles,
+  "owned/payment-rail.ts",
+  "owned/payment-rail.test.ts",
+  "owned/email-transport.ts",
+  "owned/email-transport.test.ts",
+  "owned/fulfillment-adapter.ts",
+  "owned/fulfillment-adapter.test.ts",
+  "owned/invoice-provider.ts",
+  "owned/invoice-provider.test.ts",
+  // The storefront proof file: an upgraded store without it is proven with the kit's shipped values.
+  "owned/storefront-proof.json",
+]);
+
+export const starterSettingsHost = "owned/settings-host.ts";
+export const starterStoreConfig = "owned/store.config.ts";
+const legacyStarterPhysical = /\{ netWeightG: (\d+), unitGtin: '([0-9]+)', issuer: '([^'\r\n]+)' \}/gu;
+const settingsHeading = "\n## Change a business setting\n";
+export const starterAgentGuide = "AGENTS.md";
+
+export function migrateStarterPhysical(app: string, target: string, pristine: boolean): Buffer {
+  const path = join(app, starterStoreConfig);
+  const previous = readFileSync(path, "utf8");
+  const next = pristine ? readFileSync(join(target, starterStoreConfig), "utf8") : previous.replaceAll(legacyStarterPhysical,
+    (_, grams, gtin, issuer) => `{ netContent: { dimension: 'mass', unit: 'openlup:g', unscaled: '${grams}', scale: 0 }, primaryUnitIdentifier: { scheme: 'gs1:gtin', issuer: '${issuer}', value: '${gtin}' } }`);
+  assert(next !== previous && !/\bnetWeightG:/u.test(next), "starter_physical_upgrade_manual_reconciliation_required");
+  const bytes = Buffer.from(next);
+  writeFileSync(path, bytes);
+  return bytes;
+}
+
+export function includeSettingsHost(app: string, target: string, to: ReturnType<typeof starterUpgradeSnapshot>): void {
+  if (!existsSync(join(target, starterSettingsHost))) return;
+  if (existsSync(join(app, starterSettingsHost))) delete to.files[starterSettingsHost];
+  else to.files[starterSettingsHost] = readFileSync(join(target, starterSettingsHost), "utf8");
+}
+
+/** Packaged pristine-file migrations, before the proof adds its owned customizations. */
+export function migrateStarterOwned(app: string, target: string, from: ReturnType<typeof starterUpgradeSnapshot>, to: ReturnType<typeof starterUpgradeSnapshot>): void {
+  if (from.version === "1.3.0" && to.version !== from.version && existsSync(join(target, starterSettingsHost))) {
+    const previous = readFileSync(join(app, starterAgentGuide), "utf8");
+    const candidate = readFileSync(join(target, starterAgentGuide), "utf8");
+    if (previous !== candidate) {
+      from.files[starterAgentGuide] = previous;
+      to.files[starterAgentGuide] = candidate;
+    }
+  }
+  // The factor migration starts after 1.2.0. Synthetic starters can omit the catalogue.
+  const catalogue = "owned/catalogue.ts";
+  if (["1.1.0", "1.2.0"].includes(from.version) && !["1.0.0", "1.1.0", "1.2.0"].includes(to.version)
+    && existsSync(join(target, catalogue))) {
+    writeFileSync(join(app, catalogue), readFileSync(join(target, catalogue)));
+  }
+  // The next set is not numbered yet. Its managed locale contract identifies
+  // this migration without applying it to a released 1.1.0 or synthetic starter.
+  if (from.version === "1.1.0" && to.version !== from.version && Object.hasOwn(to.files, "shared/locales.ts")) {
+    const created = "owned/market.config.ts";
+    assert(!Object.hasOwn(from.files, created) && !Object.hasOwn(to.files, created), "migration_owned_snapshot_overlap");
+    to.files[created] = readFileSync(join(target, created), "utf8");
+    // The exact store.config.ts replacement includes the checkout recovery reminder schedule.
+    for (const path of ["AGENTS.md", "owned/renewal.config.ts", "owned/store.config.ts", "owned/acquisition-policy.ts",
+      "owned/copy.ts", "owned/editor-copy.ts", "owned/quote-copy.ts", "owned/renewal-copy.ts", "owned/demo-seed.ts"]) {
+      writeFileSync(join(app, path), readFileSync(join(target, path)));
+    }
+    // Check the extraction inventory independently of the replacement list.
+    const ownership = JSON.parse(readFileSync(join(target, "ownership.json"), "utf8"));
+    for (const path of ownership.owned) {
+      if (path === created || path === starterSettingsHost) continue; // The CLI creates required files from the target snapshot.
+      if (starterOptionalOwnedFiles.has(path) && !existsSync(join(app, path))) continue;
+      assert(readFileSync(join(app, path)).equals(readFileSync(join(target, path))), `starter owned migration did not match target: ${path}`);
+    }
+  }
+  if (existsSync(join(target, starterSettingsHost))) {
+    const path = join(app, "AGENTS.md");
+    const previous = readFileSync(path, "utf8");
+    const candidate = readFileSync(join(target, "AGENTS.md"), "utf8");
+    const start = candidate.indexOf(settingsHeading);
+    assert(start >= 0, "starter settings guidance missing from target");
+    if (!previous.includes(settingsHeading)) {
+      const end = candidate.indexOf("\n## ", start + settingsHeading.length);
+      writeFileSync(path, previous + (previous.endsWith("\n") ? "" : "\n") + candidate.slice(start, end < 0 ? undefined : end));
+    }
+    includeSettingsHost(app, target, to);
+  }
+  if (to.version === "1.1.0" && ["0.43.0", "1.0.0"].includes(from.version))
+    writeFileSync(join(app, "owned/renewal.config.ts"), readFileSync(join(target, "owned/renewal.config.ts")));
+  if (from.version !== "0.43.0" || !["1.0.0", "1.1.0"].includes(to.version)) return;
+  for (const path of ["owned/quote-shipping.ts", "owned/renewal-policy.ts", "owned/catalogue.json"]) {
+    assert(!Object.hasOwn(from.files, path) && !Object.hasOwn(to.files, path), "migration_owned_snapshot_overlap");
+    to.files[path] = readFileSync(join(target, path), "utf8");
+  }
+  for (const path of ["owned/store.config.ts", "owned/quote-copy.ts", "owned/subscription-editing.ts", "owned/catalogue.ts"]) {
+    writeFileSync(join(app, path), readFileSync(join(target, path)));
+  }
+}
+
+export function assertUpgradeConflict(report: Pick<CliReport, "state" | "applied" | "conflicts">, path: string): void {
+  assert.equal(report.state, "refused"); assert.deepEqual(report.applied, []);
+  assert.deepEqual(report.conflicts, [{ path, reason: "current bytes match neither predecessor nor candidate" }]);
+}
+
+export function reconcileStarterAgentGuide(
+  app: string, from: ReturnType<typeof starterUpgradeSnapshot>, to: ReturnType<typeof starterUpgradeSnapshot>,
+  applyRefused: () => Parameters<typeof assertUpgradeConflict>[0],
+) {
+  const path = join(app, starterAgentGuide);
+  const addition = "\nRecord local acceptance results in the test log.\n";
+  const customized = from.files[starterAgentGuide] + addition;
+  writeFileSync(path, customized);
+  assertUpgradeConflict(applyRefused(), starterAgentGuide);
+  assert.equal(readFileSync(path, "utf8"), customized);
+  const bytes = Buffer.from(to.files[starterAgentGuide] + addition);
+  writeFileSync(path, bytes);
+  // The guide is application-owned after the explicit reconciliation.
+  delete from.files[starterAgentGuide];
+  delete to.files[starterAgentGuide];
+  return { path: starterAgentGuide, bytes };
+}
+
+/** Refuse serving a mixed file snapshot or a declared/installed package mismatch. */
+export function assertCompleteStarter(directory: string, snapshot: ReturnType<typeof starterUpgradeSnapshot>): void {
+  const matches = Object.entries(snapshot.files).every(([path, content]) => existsSync(join(directory, path)) && readFileSync(join(directory, path), "utf8") === content);
+  const dependencies = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")).dependencies;
+  const installed = Object.entries(dependencies).filter(([name]) => name.startsWith("@openlup/")).every(([name, version]) =>
+    existsSync(join(directory, "node_modules", name, "package.json")) && JSON.parse(readFileSync(join(directory, "node_modules", name, "package.json"), "utf8")).version === version);
+  assert(matches && installed, "incomplete_application_upgrade");
+}
+
+export const reminderInstallationTest = "test/installation.test.ts";
+
+export function reconcileReminderInstallationTest(app: string, predecessor: string, applyRefused: () => Parameters<typeof assertUpgradeConflict>[0]) {
+  const managed = join(app, reminderInstallationTest);
+  const name = "runs the application-owned installation test";
+  const localCase = `
+test(${JSON.stringify(name)}, () => {
+  assert.equal(2 + 2, 4);
+});
+`;
+  const customized = predecessor + localCase;
+  writeFileSync(managed, customized);
+  assertUpgradeConflict(applyRefused(), reminderInstallationTest);
+  const current = readFileSync(managed, "utf8");
+  assert.equal(current, customized, "refused upgrade changed the managed test");
+
+  const path = "test/local-installation.test.ts";
+  const bytes = `import { test } from 'node:test';
+import assert from 'node:assert/strict';
+${current.slice(predecessor.length)}`;
+  writeFileSync(join(app, path), bytes, { flag: "wx" });
+  writeFileSync(managed, predecessor);
+  return { path, bytes, name };
+}
+
+export const starterEditorPorts = "host/editor-ports.ts";
+
+export function reconcileEditorCustomization(app: string, predecessor: string, applyRefused: () => Parameters<typeof assertUpgradeConflict>[0]) {
+  return reconcileManagedCustomization(app, predecessor, applyRefused, starterEditorPorts,
+    "owned/editor-customization.ts", "\nexport const localEditorNote = 'Adopter editor customization';\n");
+}
+
+export const starterDocumentFiles = ["host/editor-catalogue.ts", "host/quote-composition.ts"] as const;
+
+export function reconcileDocumentCustomization(app: string, predecessor: string, applyRefused: () => Parameters<typeof assertUpgradeConflict>[0],
+  path: typeof starterDocumentFiles[number]) {
+  return reconcileManagedCustomization(app, predecessor, applyRefused, path,
+    `owned/upgrade-notes/${path.split("/").at(-1)}`, "\n// Adopter document verification policy.\n");
+}
+
+export function reconcileManagedCustomization(
+  app: string, predecessor: string, applyRefused: () => Parameters<typeof assertUpgradeConflict>[0],
+  managedPath: string, path: string, edit: string,
+) {
+  const managed = join(app, managedPath);
+  const customized = Buffer.from(predecessor + edit);
+  writeFileSync(managed, customized);
+  assertUpgradeConflict(applyRefused(), managedPath);
+  const current = readFileSync(managed);
+  assert.deepEqual(current, customized, `refused upgrade changed ${managedPath}`);
+
+  const bytes = current.subarray(Buffer.byteLength(predecessor));
+  mkdirSync(dirname(join(app, path)), { recursive: true });
+  writeFileSync(join(app, path), bytes, { flag: "wx" });
+  writeFileSync(managed, predecessor);
+  return { path, bytes };
+}
+
+export const starterDisplayFiles = ["host/paid-mail.ts", "client/pages/account.ts", "client/pages/checkout.ts", "browser/acquisition.spec.ts"] as const;
+
+export function reconcileDisplayCustomization(
+  app: string, predecessor: string, applyRefused: () => Parameters<typeof assertUpgradeConflict>[0],
+  path: typeof starterDisplayFiles[number],
+) {
+  return reconcileManagedCustomization(app, predecessor, applyRefused, path,
+    `owned/upgrade-notes/display-${path.split("/").at(-1)}`, "\n// Adopter display customization.\n");
+}
+
+export const starterCheckoutFiles = [
+  "host/checkout-attempts.ts", "host/native-composition.ts", "host/purchase-composition.ts",
+  "test/checkout-attempts.test.ts", "test/locales.test.ts", "browser/journey.spec.ts",
+] as const;
+
+export const starterCheckoutCopy = "owned/copy.ts";
+export const checkoutQuotaJourney = "browser/journey.spec.ts";
+export const checkoutQuotaWitness = "limits page explains checkout quotas across restarts";
+const checkoutQuotaEntry = /^ {4}attemptLimitsInterim: ("(?:[^"\\\n]|\\.)*"),$/gmu;
+
+export function reconcileCheckoutQuotaCopy(current: string, predecessor: string, candidate: string, journey: string): Buffer {
+  const before = [...predecessor.matchAll(checkoutQuotaEntry)];
+  const after = [...candidate.matchAll(checkoutQuotaEntry)];
+  const expected = journey.split(checkoutQuotaWitness)[1]?.match(/^ {6}en: '([^'\n]+)',\n {6}pl: '([^'\n]+)',/mu);
+  assert(expected, "checkout quota journey must specify English and Polish copy");
+  assert.equal(before.length, 2);
+  assert.equal(after.length, 2);
+  let index = 0;
+  const reconciled = current.replace(checkoutQuotaEntry, entry => {
+    const replacement = after[index]![0];
+    assert.equal(entry, before[index++]![0], "checkout quota entry differs from its released bytes");
+    assert.notEqual(entry, replacement);
+    return replacement;
+  });
+  assert.equal(index, 2);
+  assert.deepEqual([...reconciled.matchAll(checkoutQuotaEntry)].map(match => JSON.parse(match[1]!)),
+    expected.slice(1), "reconciled copy must match the journey in both locales");
+  assert.equal(reconciled.replace(checkoutQuotaEntry, ""), current.replace(checkoutQuotaEntry, ""));
+  return Buffer.from(reconciled);
+}
+
+export const attemptLimitEffect = /(^ {4}'purchase\.attemptLimits': \{\n(?:(?!^ {4}\},).)*?^ {10}appliesTo: )([^\n]+)/msu;
+
+export const starterSubscriptionOffer = "shared/subscription-offer.ts";
+
+export function reconcileSubscriptionOfferCustomization(app: string, predecessor: string, applyRefused: () => Parameters<typeof assertUpgradeConflict>[0]) {
+  return reconcileManagedCustomization(app, predecessor, applyRefused, starterSubscriptionOffer,
+    "owned/upgrade-notes/subscription-offer.ts", "\n// Adopter offer policy notes.\n");
+}
+
+export const starterLifecycle = "lifecycle.mjs";
+
+export function proveStarterDisposableProofOptions(app: string) {
+  for (const command of [["mark-disposable"], ["proof", "postgres", "--static-root", "dist"]]) {
+    const result = spawnSync(process.execPath, [starterLifecycle, ...command, "--database-url", "invalid"],
+      { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 30_000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /^starter_proof_database_url_invalid\nPath: --database-url\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+\n$/u);
+  }
+  const host = spawnSync(process.execPath, ["host/server.ts", "--static-root", "package.json"],
+    { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 30_000 });
+  assert.ifError(host.error);
+  assert.equal(host.status, 1, host.stderr);
+  assert.match(host.stderr, /Error: starter_static_root_invalid\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u);
+}
+
+export const starterCompose = "compose.yaml";
+
+export function proveStarterFixtureRefusals(app: string) {
+  for (const [args, code] of [
+    [["--database-url", "postgresql://starter_runtime@database/neutral_store"], "starter_fixture_credentials_forbidden"],
+    [["--database-url-file", "unused"], "starter_fixture_credentials_forbidden"],
+    [["--listen", "0.0.0.0"], "starter_fixture_non_loopback_forbidden"],
+    [["--fixture-default-state", "unknown"], "starter_fixture_state_unknown"],
+  ] as const) {
+    const host = spawnSync(process.execPath, ["host/server.ts", "--data-mode", "fixture", ...args],
+      { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 10_000 });
+    assert.ifError(host.error);
+    assert.equal(host.status, 1, host.stderr);
+    assert.match(host.stderr, new RegExp(`${code}\\nObserved: .+\\nCause: .+\\nFix: .+\\nRecheck: .+`, "u"));
+    assert.equal(host.stdout, "");
+  }
+}
+
+export function proveStarterPortRefusals(app: string) {
+  const options = { cwd: app, env: { ...isolatedConsumerEnv(), PATH: "", OPENLUP_STARTER_PORT: "6000" }, encoding: "utf8" as const };
+  const host = spawnSync(process.execPath, ["host/server.ts", "--port", "1023"], options);
+  assert.ifError(host.error);
+  assert.equal(host.status, 1);
+  assert.match(host.stderr, /starter_port_invalid\nFix: Pass a valid `--port <1024–65535>`/u);
+  const lifecycle = spawnSync(process.execPath, [starterLifecycle, "up", "--json"], options);
+  assert.ifError(lifecycle.error);
+  assert.equal(lifecycle.status, 2);
+  const report = JSON.parse(lifecycle.stdout);
+  assert.deepEqual(report.packs, []);
+  assert.equal(report.findings[0].code, "starter_port_invalid");
+  assert.match(report.findings[0].fix, /Set OPENLUP_STARTER_PORT.*unset it to use 4319/u);
+}
+
+export function reconcileStarterLocalPort(app: string, previous: Record<string, string>,
+  applyRefused: () => Parameters<typeof assertUpgradeConflict>[0]) {
+  const port = "4320";
+  for (const path of [starterCompose, starterLifecycle]) {
+    const original = previous[path]!;
+    const edited = original.replaceAll("4319", port);
+    assert.notEqual(edited, original, `expected a fixed port in ${path}`);
+    const managed = join(app, path);
+    writeFileSync(managed, edited);
+    assertUpgradeConflict(applyRefused(), path);
+    assert.equal(readFileSync(managed, "utf8"), edited);
+    writeFileSync(managed, original);
+  }
+  return port;
+}
+
+export function reconcileLifecycleCustomization(app: string, predecessor: string, applyRefused: () => Parameters<typeof assertUpgradeConflict>[0]) {
+  const managed = join(app, starterLifecycle);
+  const addition = 'process.stderr.write("Adopter lifecycle customization\\n");\n';
+  const customized = addition + predecessor;
+  writeFileSync(managed, customized);
+  assertUpgradeConflict(applyRefused(), starterLifecycle);
+  const current = readFileSync(managed, "utf8");
+  assert.equal(current, customized, "refused upgrade changed the managed lifecycle");
+
+  const path = "owned/lifecycle-launcher.mjs";
+  const bytes = Buffer.from(current.slice(0, addition.length) + 'await import(new URL("../lifecycle.mjs", import.meta.url));\n');
+  writeFileSync(join(app, path), bytes, { flag: "wx" });
+  writeFileSync(managed, predecessor);
+  return { path, bytes };
+}

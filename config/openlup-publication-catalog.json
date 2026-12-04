@@ -14230,6 +14230,26 @@
       "class": "public-output"
     },
     {
+      "path": "scripts/packages/distribution-cli-proof/catalogue-upgrade.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/distribution-cli-proof/consumer-proof.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/distribution-cli-proof/published-releases.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/distribution-cli-proof/settings-proof.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/packages/distribution-cli-proof/starter-reconcile.ts",
+      "class": "public-output"
+    },
+    {
       "path": "scripts/packages/distribution-cli-settings.test.ts",
       "class": "public-output"
     },
