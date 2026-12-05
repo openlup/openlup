@@ -395,10 +395,19 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
       const appliedMap = site("operation_map_read", "operation_map_read", () => readFileSync(join(from, operationMap), "utf8"));
       site("operation_map_installed", "operation_map_installed", () => assert.equal(appliedMap, next.files[operationMap]));
     }
-    for (const path of ["test/owned-client-imports.ts", "test/import-boundary.test.ts"]) {
-      if (next.files[path] === undefined) continue;
-      const appliedCheck = site("client_import_check_read", "client_import_check_read", () => readFileSync(join(from, path), "utf8"), { labels: [path] });
-      site("client_import_check_installed", "client_import_check_installed", () => assert.equal(appliedCheck, next.files[path]), { labels: [path] });
+    const ownedClientImports = "test/owned-client-imports.ts";
+    if (next.files[ownedClientImports] !== undefined) {
+      const appliedCheck = site("client_import_check_read", "owned_client_imports_read",
+        () => readFileSync(join(from, ownedClientImports), "utf8"), { labels: ["owned_client_imports"] });
+      site("client_import_check_installed", "owned_client_imports_installed",
+        () => assert.equal(appliedCheck, next.files[ownedClientImports]), { labels: ["owned_client_imports"] });
+    }
+    const importBoundaryTest = "test/import-boundary.test.ts";
+    if (next.files[importBoundaryTest] !== undefined) {
+      const appliedCheck = site("client_import_check_read", "import_boundary_test_read",
+        () => readFileSync(join(from, importBoundaryTest), "utf8"), { labels: ["import_boundary_test"] });
+      site("client_import_check_installed", "import_boundary_test_installed",
+        () => assert.equal(appliedCheck, next.files[importBoundaryTest]), { labels: ["import_boundary_test"] });
     }
     const artefacts = site("candidate_artifact_list", "candidate_artifact_list", () => readdirSync(join(to, "artifacts")));
     for (const [index, file] of ["package-lock.json", ".starter-origin.json", ...artefacts.map(name => "artifacts/" + name)].entries()) {
