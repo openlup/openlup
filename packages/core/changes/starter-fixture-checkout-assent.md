@@ -1,3 +1,0 @@
-- Fresh fixture checkout requires the payable `expectedTotal` from the quote in either purchase mode. Invalid or stale totals are refused before an order is created. Exact retries retain their original order.
-
-Migration: Apply the managed starter upgrade to receive the shared total check and both updated host compositions. If you customized `host/fixture-actions.ts`, save the local change, restore the predecessor bytes, then apply the upgrade and reconcile your customization with the fresh-checkout guard. Custom clients must pass the quote's displayed amount and currency. If a fixture refuses the request, use its response to correct the input or ask the buyer to accept the refreshed quote, then retry with the same checkout key. Existing database setup needs no changes.
