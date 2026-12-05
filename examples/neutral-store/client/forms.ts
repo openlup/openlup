@@ -2,7 +2,7 @@ import type { Operation, ActionInput, ActionResult } from '../shared/api.ts';
 import type { PageContext } from './context.ts';
 import type { CopyKey } from '../owned/copy.ts';
 import { storefrontAnchor } from '@openlup/platform/storefront';
-import { act, uncertainAction } from './api.ts';
+import { act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from './api.ts';
 import { append, button, el, renderValue } from './dom.ts';
 import { limitFor, nativeLimits, operationLimits, otherLimits } from '../shared/limits.ts';
 import { sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
@@ -108,7 +108,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
   if (options.submitAnchor) submit.setAttribute(storefrontAnchor.attribute.action, options.submitAnchor);
   if (options.sandboxOutcome) submit.setAttribute(sandboxOutcomeAttribute, options.sandboxOutcome);
   // Keep command identity on an uncertain transport result. A changed input is a new command.
-  let commandKey = crypto.randomUUID();
+  let commandKey: string | undefined;
   let priorInput: string | null = null;
   let uncertain: { input: string; prepared: ActionInput } | undefined;
   let inFlight = false;
@@ -119,7 +119,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
   const reset = send ? undefined : button(context.t('newAction'), () => {
     if (inFlight) return;
     ++generation;
-    commandKey = crypto.randomUUID();
+    commandKey = undefined;
     priorInput = null;
     uncertain = undefined;
     output.replaceChildren();
@@ -161,15 +161,20 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
         } finally { busy(false); }
       }
       if (!current()) return;
-      // A changed input is a new command. What prepare adds, such as a refreshed reviewed total, is not.
-      if (!send && priorInput !== null && priorInput !== input) commandKey = crypto.randomUUID();
-      priorInput = input;
       busy(true);
       form.setAttribute('aria-busy', 'true');
       output.replaceChildren(el('p', {}, context.t('loading')));
       try {
-        const result = send ? await send({ reviewed: JSON.stringify(reviewed), body: values })
-          : await act(options.operation, values, commandKey);
+        let result: ActionResult | null;
+        if (send) result = await send({ reviewed: JSON.stringify(reviewed), body: values });
+        else {
+          // A changed input is a new command. A refreshed prepared value keeps the key.
+          const key = (priorInput === input ? commandKey : undefined) ?? createBrowserIdentifier();
+          if (key === undefined) { output.replaceChildren(refusal(context, browserIdentifierUnavailable)); return; }
+          commandKey = key;
+          priorInput = input;
+          result = await act(options.operation, values, key);
+        }
         if (result === null) {
           if (current()) output.replaceChildren(...[options.answerView?.(null) ?? []].flat());
           return;
@@ -214,7 +219,7 @@ export function readPanel(context: PageContext, title: CopyKey, operation: Opera
     reload.disabled = true;
     output.replaceChildren(el('p', {}, context.t('loading')));
     try {
-      const result = await act(operation, input, crypto.randomUUID());
+      const result = await actWithNewKey(operation, input);
       output.replaceChildren(result.ok ? renderValue(result.value) : refusal(context, result.code, operationLimits[operation]?.code === result.code ? operationLimits[operation]!.explanation[context.locale] : undefined));
     } catch {
       output.replaceChildren(refusal(context, 'starter_transport_unavailable'));

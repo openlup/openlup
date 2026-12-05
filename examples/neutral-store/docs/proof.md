@@ -68,12 +68,15 @@ npm start -- --data-mode fixture
 Open `http://127.0.0.1:4319/` to start at `browse.default`, or pass
 `--fixture-default-state <state-id>` to choose another state. Use the config and
 routes in `owned/storefront-proof.json`. Pass `--port 0` on loopback to let the
-OS assign a free port, then use the address printed by the host. Fixture checkout
-quotes the owned catalogue and pricing configuration in both purchase modes. The response includes
-a Quote V2 estimate with fixture destination and included-tax evidence. The
-price-change script adds one minor unit to shipping after the first submit so
-the buyer can review a different total. Use the PostgreSQL proof to verify
-prices, tax and durable purchase behavior.
+OS assign a free port, then use the address printed by the host. Fixture
+checkout quotes the owned catalogue and pricing configuration in both purchase
+modes. The response includes a Quote V2 estimate with fixture destination and
+included-tax evidence. Its per-component VAT allocation can round differently
+from the displayed `taxMinor`, which uses the installed inclusive quote's
+rounding for original lines, the order discount, and shipping. The price-change
+script adds one minor unit to shipping after the first submit so the buyer can
+review a different total. Use the PostgreSQL proof to verify prices, tax and
+durable purchase behavior.
 
 For a client declared under `host.client`, use the usual fixture proof
 command. The starter builds the declared unit and reports the digest of the
@@ -180,16 +183,19 @@ configuration that `owned/storefront-proof.json` names. It then runs
 Without the file, the proof uses the shipped values.
 
 The full proof compares fixture and PostgreSQL line amounts, delivery amounts,
-and totals with currency for the one-time and subscription selection entries.
-Both hosts quote the same cart before buyer-specific promotions. A mismatch
-names the purchase mode and the affected SKU or field. The runner skips both
-comparisons with a `needs_provider` reason for tax-exclusive configurations
-because fixture startup requires inclusive pricing.
+discounts, included VAT and totals with currency for the one-time and
+subscription selection entries. Both paths price the same cart at the same
+instant for a buyer without purchase history. A mismatch names the purchase
+mode and the affected SKU or field. The runner skips both comparisons with a
+`needs_provider` reason for tax-exclusive configurations because fixture
+startup requires inclusive pricing.
 
-Fixture previews omit buyer-specific promotions. For example, when a buyer
-enters an email and qualifies for a first-subscription discount, the fixture
-subscription total can be higher than the database-backed store's total for
-that buyer.
+Fixture previews evaluate the demonstration bundle and subscription offer.
+Like the installed quote, a fixture refuses a subtotal below the configured
+product minimum or an enabled subscription offer outside its effective
+window. Fixture estimates assume a fresh buyer and the demonstration seed.
+Installed catalogue changes and buyer-specific eligibility can change the
+PostgreSQL quote.
 
 To run the proof without Docker, provision a fresh PostgreSQL 16 cluster
 dedicated to this proof, with an empty database owned by the bootstrap login.

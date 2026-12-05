@@ -1,6 +1,12 @@
 export const up = 'Run `./lifecycle up`.';
 export const hostPortFix = 'Pass a valid `--port <1024–65535>`.';
 export const rulesRecheck = 'Run `node --test owned/catalogue-rules.test.cjs`, then `./lifecycle up`.';
+export const ownedClientImportRefusalCode = 'starter_owned_client_import_forbidden';
+export const ownedClientImportGuidance = {
+  cause: 'Store-owned client code must use the starter browser import surface.',
+  fix: 'Use an allowed import and read amounts returned by the host.',
+  recheck: 'Run `npm test -- test/import-boundary.test.ts` from the starter root.',
+};
 const upJson = 'Run `./lifecycle up --json`';
 const reports = new WeakSet<Error>();
 type DiagnosticGuidance = { path: string; fix: string; subject?: string };

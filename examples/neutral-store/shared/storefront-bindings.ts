@@ -2,7 +2,7 @@
  * The starter's binding of the storefront purchase-continuation controller to its checkout actions: the tab
  * record, the command key, the wire, the outcome classes and the create bookkeeping that decides when "no order
  * under this key" is final. It is bundled for the browser, so it takes every dependency as an option: the
- * managed pages pass the shared `act`, tab storage, `Date.now` and `() => crypto.randomUUID()`, and a test or a
+ * managed pages pass the shared `act`, tab storage, `Date.now` and the browser identifier generator, and a test or a
  * store-owned client passes its own.
  */
 import {
@@ -12,7 +12,7 @@ import {
 import type { createPurchaseContinuation } from '@openlup/platform/storefront';
 import { actionRequestTimeoutMs, checkoutLateCreateMs, type ActionInput, type ActionResult, type Operation } from './api.ts';
 import { isRecord, type OfferIssue } from './offer.ts';
-import { uncertainAction } from './transport.ts';
+import { browserIdentifierUnavailable, uncertainAction } from './transport.ts';
 
 /** The purchase a checkout submits: `reviewed` is the JSON of the reviewed form values without `locale`. */
 export interface CheckoutPayload { reviewed: string; body: ActionInput }
@@ -253,8 +253,8 @@ export interface CheckoutBindingOptions {
   act: CheckoutAct;
   /** Milliseconds; the page passes `Date.now`. */
   now: () => number;
-  /** A version 4 UUID; the page passes `() => crypto.randomUUID()`. */
-  nextId: () => string;
+  /** A version 4 UUID, or undefined when secure entropy is unavailable. */
+  nextId: () => string | undefined;
   /** The purchase convenience token, or `null`. */
   token: () => string | null;
   /** The buyer's locale, sent with each continuation. */
@@ -300,6 +300,10 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
   const otherOrder = (record: StoredRecord | null, value: Record<string, unknown> | null) =>
     record?.orderRef !== undefined && typeof value?.orderRef === 'string' && value.orderRef !== record.orderRef;
   const reject = (answer: ActionResult) => { throw new CheckoutAnswerUncertain(answer); };
+  const inspectWithNewKey = async (operation: Operation, input: ActionInput): Promise<ActionResult> => {
+    const key = options.nextId();
+    return key === undefined ? { ok: false, code: browserIdentifierUnavailable } : options.act(operation, input, key);
+  };
 
   const storage: CheckoutBindings['storage'] = {
     read(): ContinuationRecord | null {
@@ -365,7 +369,7 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
     let answer = resumed;
     let attemptRef: string | undefined;
     if (value?.status === 'pending_payment' && typeof value.token === 'string') {
-      const inspected = await options.act('checkout.payment', { action: 'inspect', orderRef: value.orderRef, token: value.token }, options.nextId());
+      const inspected = await inspectWithNewKey('checkout.payment', { action: 'inspect', orderRef: value.orderRef, token: value.token });
       if (uncertainAction(inspected)) reject(inspected);
       const inspection = valueOf(inspected);
       if (!inspected.ok || !inspection) answer = inspected;
@@ -378,7 +382,7 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
       const last = valueOf(result);
       const token = typeof last?.token === 'string' ? last.token : options.token();
       if (token !== null) {
-        const pinned = await options.act('checkout.read', { orderRef: record.orderRef, token }, options.nextId());
+        const pinned = await inspectWithNewKey('checkout.read', { orderRef: record.orderRef, token });
         if (valueOf(pinned)?.orderRef === record.orderRef) answer = pinned;
       }
     }
@@ -428,7 +432,14 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
 
   const bindings: CheckoutBindings = {
     storage,
-    identifier: { next: () => options.nextId(), accepts: value => versionFour.test(value) },
+    identifier: {
+      next() {
+        const id = options.nextId();
+        if (id === undefined) throw new Error(browserIdentifierUnavailable);
+        return id;
+      },
+      accepts: value => versionFour.test(value),
+    },
     changedPayload: 'refuse_changed',
     commandKeyFor: ({ continuationId }) => toCommandKey(continuationId),
     request: {
