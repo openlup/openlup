@@ -1743,7 +1743,9 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
     for (const [path, bytes] of Object.entries(files)) write(starter + path, bytes);
     const ownership = { owned: Object.keys(files).filter(path => path.startsWith("owned/") || path === "AGENTS.md"), managed: ["ownership.json", "package.json", ...Object.keys(files).filter(path => !path.startsWith("owned/") && path !== "AGENTS.md")], generated: [], sourceOnly: [] };
     write(starter + "ownership.json", ownership); write(starter + "starter-release.json", {});
-    write(starter + "package.json", { name: "candidate-fixture", version: "0.0.0", private: true, type: "module", dependencies: { ...dependencies, zod: "4.6.6" }, scripts: { settings: "openlup settings --app ./owned/settings-host.ts", test: "node --experimental-strip-types --test test/candidate.test.mjs", typecheck: `node --check owned/${required}`, build: "node --version" } });
+    write(starter + "package.json", { name: "candidate-fixture", version: "0.0.0", private: true, type: "module",
+      dependencies: { ...dependencies, zod: "4.6.6" }, devDependencies: { typescript: ts.version },
+      scripts: { settings: "openlup settings --app ./owned/settings-host.ts", test: "node --experimental-strip-types --test test/candidate.test.mjs", typecheck: `node --check owned/${required}`, build: "node --version" } });
     run("git", ["init", "--initial-branch=main"]); run("git", ["add", "."]);
     run("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "-c", "commit.gpgsign=false", "commit", "-m", "Candidate fixture"]);
     run("git", ["remote", "add", "origin", "https://github.com/openlup/openlup.git"]);
