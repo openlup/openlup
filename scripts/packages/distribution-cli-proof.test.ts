@@ -1596,7 +1596,7 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
     expect(existsSync(join(app, marketPath))).toBe(false);
     return JSON.parse(refusal.stdout);
   })).toBe("4320");
-  expect(starterDisplayFiles).toEqual(expect.arrayContaining(["client/pages/checkout.ts", "client/pages/account.ts"]));
+  expect(starterDisplayFiles).toEqual(expect.arrayContaining(["host/server.ts", "client/pages/checkout.ts", "client/forms.ts", "client/pages/account.ts"]));
   const localDisplay = customized ? starterDisplayFiles.map(path =>
     reconcileDisplayCustomization(app, from.files[path]!, () => {
       const before = starterUpgradeSnapshot(app, from.version);

@@ -157,12 +157,16 @@ test('a failed element load remounts without sending a payment command', async (
   await page.goto(`${origin}/api/fixtures/state/checkout.payment_form_failed`);
   const remount = page.locator(`[${attribute.action}="${action.reload_payment_form}"]`);
   await expect(remount).toBeVisible();
+  const amount = page.locator('[data-card-payment-total]');
+  await expect(amount).toContainText(config.market.currency);
+  const frozen = await amount.innerText();
   const paymentCommands: string[] = [];
   page.on('request', request => {
     if (request.method() === 'POST' && request.url().includes('/api/actions/checkout.')) paymentCommands.push(request.url());
   });
   await remount.click();
   await expect(page.locator(`[${attribute.state}="${state.payment_form_ready}"]`)).toBeVisible();
+  await expect(amount).toHaveText(frozen);
   expect(paymentCommands).toEqual([]);
 });
 
