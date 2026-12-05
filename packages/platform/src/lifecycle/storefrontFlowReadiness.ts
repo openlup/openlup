@@ -163,8 +163,13 @@ export function evaluateStorefrontFlow(
             `The scenario requires ${expected.result}${requiredControl ? ` with ${requiredControl}` : ""}.`, currentFix);
         }
       } else if (!requiredTier || result !== "not_run") {
-        refusal = refuse(`${place} is outside the required tier coverage.`, "The flow does not require this scenario at this tier.",
-          "Run the scenario at a tier that requires it.");
+        const requiring = descriptor.tiers.filter(item => item.scenarios.some(entry => entry.id === scenario)).map(item => item.id);
+        refusal = {
+          observed: `${place} is outside the required tier coverage.`,
+          cause: "The flow does not require this scenario at this tier.",
+          fix: `Run ${scenario} at ${requiring.join(" or ")}, the tier that requires it.`,
+          recheck: command(requiring[0]!, scenario, width),
+        };
       }
     }
     evidence.set(id, {

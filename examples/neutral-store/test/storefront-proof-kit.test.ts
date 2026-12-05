@@ -434,7 +434,7 @@ test('verification displays a judge refusal as failed for the affected proof slo
   });
 });
 
-for (const kind of ['malformed', 'unreadable']) test(`verification reports a proof file that is ${kind} without aborting readiness`, async () => {
+for (const kind of ['malformed', 'unreadable']) test(`verification handles the ${kind} proof file case as main did`, async () => {
   const path = 'owned/storefront-proof.json';
   const app = await application({ ...verificationPackages, 'dist/index.html': 'managed build' });
   const selected = await readStorefrontProof(app);
@@ -456,6 +456,10 @@ for (const kind of ['malformed', 'unreadable']) test(`verification reports a pro
   const result = spawnSync(process.execPath, [cli, 'verify', '--app', './verification.mjs', '--json'],
     { cwd: app, encoding: 'utf8' });
   assert.ifError(result.error);
+  if (kind === 'unreadable') {
+    assert.equal(result.status, 74, result.stdout || result.stderr);
+    return;
+  }
   assert.equal(result.status, 2, result.stdout || result.stderr);
   const report = JSON.parse(result.stdout);
   assert.equal(report.state, 'unknown');

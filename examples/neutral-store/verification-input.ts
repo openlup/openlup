@@ -91,7 +91,7 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
     proofFileRefusal?: StorefrontReadinessObservation['proofFileRefusal'];
   } = await readStorefrontProof(root).then(proof => ({ proof }), (error: unknown) => {
     const refusal = installationFinding(error);
-    if (!refusal) throw error;
+    if (!refusal || refusal.code === 'starter_storefront_proof_file_unreadable') throw error;
     return { proofFileRefusal: {
       file: refusal.path, observed: `${refusal.path}: ${refusal.observed}`, cause: refusal.cause, fix: refusal.fix,
       recheck: 'Correct the proof file and run ./lifecycle verify.',

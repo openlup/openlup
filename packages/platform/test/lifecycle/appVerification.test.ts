@@ -261,6 +261,30 @@ describe("storefront verification", () => {
   });
 
   it.each([
+    ["reload_pending_attempt", "postgres_sandbox", "fixture_preview"],
+    ["decline_retry", "postgres_sandbox", "fixture_preview"],
+    ["paid_pending_activation", "fixture_preview", "postgres_sandbox"],
+  ] as const)("directs %s recorded outside %s to the required proof tier (recorded at %s)", async (scenario, requiredTier, recordedTier) => {
+    const width = 320;
+    const row = verdicts().find(item => item.scenario === scenario && item.tier === requiredTier && item.width === width)!;
+    row.tier = recordedTier;
+    row.harness.observer = recordedTier === "fixture_preview" ? "fixture" : "package";
+    const recheckByTier = {
+      fixture_preview: "npm run proof:fixture -- --scenario {scenario} --width {width}",
+      postgres_sandbox: "npm run proof:postgres -- --scenario {scenario} --width {width}",
+    };
+    const report = await verifyApp({ ...composition(), storefront: { ...storefront, verdicts: [row], recheckByTier } });
+    const displayed = report.storefront!.flows[0]!.proven.tiers.find(tier => tier.id === recordedTier)!.present[0]!;
+    expect(displayed).toMatchObject({
+      scenario, width, result: "failed", freshness: "current",
+      refusal: {
+        fix: `Run ${scenario} at ${requiredTier}, the tier that requires it.`,
+        recheck: recheckByTier[requiredTier].replace("{scenario}", scenario).replace("{width}", String(width)),
+      },
+    });
+  });
+
+  it.each([
     ["continue_payment", "awaiting_payment"],
     ["retry_payment", "paid"],
   ])("refuses an applied %s control in the activation proof slot", async (action, negates) => {
