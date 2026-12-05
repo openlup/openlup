@@ -48,13 +48,22 @@ export function createCheckoutRecoveryInspection<Action = unknown>(deps: {
         ...(terminalStatus ? { terminalStatus } : {}), ...(paid && context && paid.clientId === context.clientId ? {
           paidOrder: { orderId: paid.orderId, orderRef: paid.orderRef, clientId: context.clientId } } : {}) };
     };
+    // Paid status and references need a link that is still current for the same order and client,
+    // read after every order and payment read. Otherwise the nonrecoverable answer carries no paid fields.
+    const paidFallback = async (bound: CheckoutRecoveryTokenInspection, context: Parameters<typeof fallback>[0],
+      paid?: NativeCheckoutRecoveryOrder): Promise<CheckoutRecoveryInspectionResult<Action>> => {
+      const fresh = await deps.tokenPort.inspect(input.token);
+      const current = !!fresh && fresh.orderId === bound.orderId && fresh.clientId === bound.clientId
+        && classifyCheckoutRecoveryTokenState(fresh.tokenState) === 'continuation';
+      return current ? fallback(context, 'paid', paid) : fallback(context);
+    };
     const present = async (order: NativeCheckoutRecoveryOrder, context: CheckoutRecoveryTokenInspection,
       recoveryKind?: 'retry_existing' | 'recreate_expired'): Promise<CheckoutRecoveryInspectionResult<Action>> => {
       const resolution = resolvePayment ? await (deps.paymentResolver?.resolve({ orderId: order.orderId, paymentIntentId: order.paymentIntentId,
         intentStatus: order.paymentIntentStatus }) ?? Promise.resolve({ kind: 'awaiting_provider' } as const)) : undefined;
       if (resolution?.kind === 'paid') {
         const current = await deps.orderPort.getRecoveryOrder({ orderId: order.orderId });
-        return fallback(context, 'paid', current?.status === 'paid' ? current : undefined);
+        return paidFallback(context, context, current?.status === 'paid' ? current : undefined);
       }
       const { orderId, orderRef, orderNumber, clientId, paymentIntentId, mode, cadenceDays, createdAt } = order;
       return { recoverable: true, ...(recoveryKind ? { recoveryKind } : {}),
@@ -71,7 +80,7 @@ export function createCheckoutRecoveryInspection<Action = unknown>(deps: {
       return present(order, inspection, capable ? 'retry_existing' : undefined);
     }
     if (validated && (!order || order.status !== 'pending_payment' || !order.paymentIntentId)) {
-      return fallback(order ?? inspection, order?.status === 'paid' ? 'paid' : undefined, order?.status === 'paid' ? order : undefined);
+      return order?.status === 'paid' ? paidFallback(inspection, order, order) : fallback(order ?? inspection);
     }
     if (capable && deps.validation) {
       // Re-inspect technical expiry to preserve a revocation that raced validation.
@@ -83,7 +92,7 @@ export function createCheckoutRecoveryInspection<Action = unknown>(deps: {
       order = await (deps.orderPort.getLatestRecoveryOrder?.({ orderId: inspection.orderId }) ?? deps.orderPort.getRecoveryOrder({ orderId: inspection.orderId }));
       if (!order || order.clientId !== inspection.clientId || order.subscriptionCycleId !== null) return fallback(inspection);
       if (classifyCheckoutRecoveryTokenState(inspection.tokenState) === 'continuation' && order.status === 'pending_payment' && order.paymentIntentId && !order.technicallyExpired) return present(order, inspection, 'retry_existing');
-      if (order.status === 'paid') return fallback(order, 'paid', order);
+      if (order.status === 'paid') return paidFallback(inspection, order, order);
       // Native initial checkout has a declaration, not a renewal cycle. Reuse
       // the order predicate, then require its compensated declaration for admission.
       const initial = order.mode === 'subscription_cycle';
@@ -96,7 +105,7 @@ export function createCheckoutRecoveryInspection<Action = unknown>(deps: {
     }
     if (inspection.status === 'paid') {
       const paid = await deps.orderPort.getRecoveryOrder({ orderId: inspection.orderId });
-      return fallback(inspection, 'paid', paid?.status === 'paid' ? paid : undefined);
+      return paidFallback(inspection, inspection, paid?.status === 'paid' ? paid : undefined);
     }
     return fallback(inspection, order?.status === 'pending_payment' && order.technicallyExpired ? 'order_changed' : undefined);
   } };
