@@ -1,6 +1,7 @@
 /** Starter file migration, conflict-reconciliation, and refusal helpers. */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AppUpgradePlan, AppVerificationFinding } from "@openlup/platform/lifecycle";
@@ -44,19 +45,37 @@ export const starterOptionalOwnedFiles: ReadonlySet<string> = new Set([
   // The storefront proof file: an upgraded store without it is proven with the kit's shipped values.
   "owned/storefront-proof.json",
   "owned/host-policy.json",
+  "owned/host-mount.ts",
+  "owned/operation-types.ts",
 ]);
 
 export const starterSettingsHost = "owned/settings-host.ts";
 export const starterStoreConfig = "owned/store.config.ts";
 
-const carePauseSetting = /(^ {4}'renewal\.subscriptionCare\.(?:pausePresets|retention)': \{\n)(?:(?!^ {4}\},).)*^ {4}\},/gmsu;
+const carePauseSetting = /^ {4}'renewal\.subscriptionCare\.(pausePresets|retention)': \{\r?\n(?:(?!^ {4}\},).)*^ {4}\},/gmsu;
+const carePauseSchema = /^ {8}schema: [\s\S]*?^ {8}\),\r?\n/mu;
+// Both schemas have these exact LF bytes in the 1.4.0, 1.5.0 and 1.5.1 starters.
+const publishedPauseSchemaHashes = new Map([
+  ["pausePresets", "f4999183bbf36f98a165959c6e748a93566615428dcdb7a03187761336bd9ae6"],
+  ["retention", "0456d5cabf594097c1b38cbb0920fe344a64ebdcc3f756bed081179cebae5289"],
+]);
 
 export function managedPauseSettingsTarget(previous: string, candidate: string): string | undefined {
-  const prior = [...previous.matchAll(carePauseSetting)];
-  const next = new Map([...candidate.matchAll(carePauseSetting)].map(match => [match[1], match[0]]));
-  if (prior.length !== 2 || prior.some(match => match[0].includes("'2_months'"))
-    || prior.some(match => !next.get(match[1])?.includes("'2_months'"))) return undefined;
-  return previous.replace(carePauseSetting, (section, heading) => next.get(heading) ?? section);
+  const prior = [...previous.matchAll(carePauseSetting)], next = [...candidate.matchAll(carePauseSetting)];
+  if (prior.length !== publishedPauseSchemaHashes.size || next.length !== publishedPauseSchemaHashes.size) return undefined;
+  const replacements = new Map<string, string>();
+  for (const [section, key] of prior) {
+    const schema = carePauseSchema.exec(section)?.[0];
+    const target = next.find(match => match[1] === key)?.[0];
+    const targetSchema = target && carePauseSchema.exec(target)?.[0];
+    if (!schema || !targetSchema || !targetSchema.includes("'2_months'") || replacements.has(key!)) return undefined;
+    const eol = schema.includes("\r\n") ? "\r\n" : "\n";
+    const lf = schema.replaceAll("\r\n", "\n");
+    if (lf.replaceAll("\n", eol) !== schema || createHash("sha256").update(lf).digest("hex") !== publishedPauseSchemaHashes.get(key!)) return undefined;
+    replacements.set(key!, targetSchema.replaceAll("\r\n", "\n").replaceAll("\n", eol));
+  }
+  return previous.replace(carePauseSetting, (section: string, key: string) =>
+    section.replace(carePauseSchema, () => replacements.get(key)!));
 }
 
 const legacyStarterPhysical = /\{ netWeightG: (\d+), unitGtin: '([0-9]+)', issuer: '([^'\r\n]+)' \}/gu;

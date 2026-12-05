@@ -1084,31 +1084,31 @@ it.each(["absent", "pristine", "customized"] as const)("upgrades the browser pay
   expect(JSON.parse(apply().stdout).applied).toEqual([]);
 });
 
-it("upgrades without creating optional storefront proof and host policy files and keeps the store’s copies", () => {
-  for (const [path, content] of [
-    ["owned/storefront-proof.json", '{"formatVersion":1,"configurations":["local"],"widths":[390]}\n'],
-    ["owned/host-policy.json", '{"font-src":["https://type.example.test"]}\n'],
-  ] as const) {
-    expect(starterOptionalOwnedFiles.has(path)).toBe(true);
-    expect(JSON.parse(readFileSync(resolve("examples/neutral-store/ownership.json"), "utf8")).owned).toContain(path);
-    for (const added of [undefined, content]) {
-      const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
-      const ownership = JSON.parse(readFileSync(join(target, "ownership.json"), "utf8"));
-      candidate("ownership.json", { ...ownership, owned: [...ownership.owned, path] });
-      candidate(path, readFileSync(resolve("examples/neutral-store", path), "utf8"));
-      candidate("z.ts", "candidate bytes");
-      if (added) write(path, added);
-      const from = starterUpgradeSnapshot(app, "1.4.0"), to = starterUpgradeSnapshot(target, "999999.0.0");
-      migrateStarterOwned(app, target, from, to);
-      expect(Object.keys(to.files)).not.toContain(path);
-      write("from.json", from); write("to.json", to);
-      const applied = spawnSync(process.execPath, [resolve("packages/platform/src/lifecycle/openlup.mjs"), "upgrade", "apply", "--root", app,
-        "--from", join(app, "from.json"), "--to", join(app, "to.json"), "--schema-version", "0", "--json"], { cwd: app, encoding: "utf8" });
-      expect(applied.status, applied.stdout + applied.stderr).toBe(0);
-      expect(readFileSync(join(app, "z.ts"), "utf8")).toBe("candidate bytes");
-      if (added) expect(readFileSync(join(app, path), "utf8")).toBe(added);
-      else expect(existsSync(join(app, path))).toBe(false);
-    }
+it.each([
+  ["owned/storefront-proof.json", "{\"formatVersion\":1,\"configurations\":[\"local\"],\"widths\":[390]}\n"],
+  ["owned/host-policy.json", '{"font-src":["https://type.example.test"]}\n'],
+  ["owned/host-mount.ts", "export const storeOperations = [];\n"],
+  ["owned/operation-types.ts", "export {};\n"],
+])("preserves the optional owned starter file %s through upgrade", (path, storeBytes) => {
+  expect(starterOptionalOwnedFiles.has(path)).toBe(true);
+  expect(JSON.parse(readFileSync(resolve("examples/neutral-store/ownership.json"), "utf8")).owned).toContain(path);
+  for (const added of [undefined, storeBytes]) {
+    const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
+    const ownership = JSON.parse(readFileSync(join(target, "ownership.json"), "utf8"));
+    candidate("ownership.json", { ...ownership, owned: [...ownership.owned, path] });
+    candidate(path, readFileSync(resolve("examples/neutral-store", path), "utf8"));
+    candidate("z.ts", "candidate bytes");
+    if (added) write(path, added);
+    const from = starterUpgradeSnapshot(app, "1.4.0"), to = starterUpgradeSnapshot(target, "999999.0.0");
+    migrateStarterOwned(app, target, from, to);
+    expect(Object.keys(to.files)).not.toContain(path);
+    write("from.json", from); write("to.json", to);
+    const applied = spawnSync(process.execPath, [resolve("packages/platform/src/lifecycle/openlup.mjs"), "upgrade", "apply", "--root", app,
+      "--from", join(app, "from.json"), "--to", join(app, "to.json"), "--schema-version", "0", "--json"], { cwd: app, encoding: "utf8" });
+    expect(applied.status, applied.stdout + applied.stderr).toBe(0);
+    expect(readFileSync(join(app, "z.ts"), "utf8")).toBe("candidate bytes");
+    if (added) expect(readFileSync(join(app, path), "utf8")).toBe(added);
+    else expect(existsSync(join(app, path))).toBe(false);
   }
 });
 
@@ -1823,16 +1823,63 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
   if (failures.length === 1) throw failures[0];
 }, 180_000);
 
-it("reconciles managed pause descriptors and preserves local settings composition", () => {
-  const { directory } = fixture();
-  const previous = execFileSync("git", ["show", `openlup-core-v1.5.1:examples/neutral-store/${starterSettingsHost}`], {
+const pauseSettingsPath = `examples/neutral-store/${starterSettingsHost}`;
+const pauseSettings = readFileSync(pauseSettingsPath, "utf8");
+const predecessorPauseSettings = (version: string) => {
+  const revision = `openlup-core-v${version}`;
+  const paths = execFileSync("git", ["ls-tree", "--name-only", revision, "--", pauseSettingsPath], {
     encoding: "utf8", timeout: 5_000,
   });
-  const candidate = readFileSync(join("examples/neutral-store", starterSettingsHost), "utf8");
-  const target = managedPauseSettingsTarget(previous, candidate)!;
-  expect(target.match(/'2_months'/gu)).toHaveLength(3);
-  const local = Buffer.from(previous + "\n// Local settings composition.\n");
+  return paths ? execFileSync("git", ["show", `${revision}:${pauseSettingsPath}`], { encoding: "utf8", timeout: 5_000 }) : "";
+};
+
+it.each([
+  ["0.43.0", false], ["1.1.0", false], ["1.2.0", false], ["1.3.0", false],
+  ["1.4.0", true], ["1.5.0", true], ["1.5.1", true],
+] as const)("reconciles published starter %s to the managed pause descriptors", (version, migrates) => {
+  const previous = predecessorPauseSettings(version);
+  const target = managedPauseSettingsTarget(previous, pauseSettings);
+  if (!migrates) return expect(target).toBeUndefined();
+  expect(target?.match(/'2_months'/gu)).toHaveLength(3);
+  expect(managedPauseSettingsTarget(target!, pauseSettings)).toBeUndefined();
+  expect(managedPauseSettingsTarget(previous.replaceAll("\n", "\r\n"), pauseSettings))
+    .toBe(target!.replaceAll("\n", "\r\n"));
+});
+
+it("leaves missing entries and the current pause settings alone", () => {
+  const previous = predecessorPauseSettings("1.5.1");
+  const missing = (input: string) => input.replace("'renewal.subscriptionCare.retention':", "'renewal.subscriptionCare.other':");
+  expect(managedPauseSettingsTarget(missing(previous), pauseSettings)).toBeUndefined();
+  expect(managedPauseSettingsTarget(previous, missing(pauseSettings))).toBeUndefined();
+  expect(managedPauseSettingsTarget(pauseSettings, pauseSettings)).toBeUndefined();
+});
+
+it.each(["LF", "CRLF"] as const)("leaves a customized pause schema alone with %s line endings", lineEnding => {
+  const previous = predecessorPauseSettings("1.5.1");
+  const customized = previous.replace("z.enum(['2_weeks', '1_month', 'indefinite'])).min(1).max(3)",
+    "z.enum(['2_weeks', '1_month', 'indefinite'])).min(1).max(2)");
+  expect(customized).not.toBe(previous);
+  expect(managedPauseSettingsTarget(lineEnding === "CRLF" ? customized.replaceAll("\n", "\r\n") : customized, pauseSettings))
+    .toBeUndefined();
+});
+
+it("leaves whitespace and mixed line-ending customizations in the retention schema alone", () => {
+  const previous = predecessorPauseSettings("1.5.1");
+  const line = "          pausePreset: z.enum(['2_weeks', '1_month', 'indefinite']).optional(),\n";
+  expect(previous).toContain(line);
+  expect(managedPauseSettingsTarget(previous.replace(line, " " + line), pauseSettings)).toBeUndefined();
+  expect(managedPauseSettingsTarget(previous.replace(line, line.replace("\n", "\r\n")), pauseSettings)).toBeUndefined();
+});
+
+it("reconciles managed pause descriptors and preserves local settings composition", () => {
+  const { directory } = fixture();
+  const previous = predecessorPauseSettings("1.5.1");
+  const target = managedPauseSettingsTarget(previous, pauseSettings)!;
+  const selector = "config.renewal?.subscriptionCare?.pausePresets";
+  const localSelector = "localPausePresets(config)";
+  const local = Buffer.from(previous.replace(selector, localSelector));
   expect(mergeStarterCareFile(directory, Buffer.from(previous), local, Buffer.from(target)).toString("utf8"))
-    .toBe(target + "\n// Local settings composition.\n");
-  expect(managedPauseSettingsTarget(target, candidate)).toBeUndefined();
+    .toBe(target.replace(selector, localSelector));
+  const customPredecessor = previous.replace(selector, localSelector);
+  expect(managedPauseSettingsTarget(customPredecessor, pauseSettings)).toBe(target.replace(selector, localSelector));
 });

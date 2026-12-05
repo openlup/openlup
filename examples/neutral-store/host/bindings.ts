@@ -1,7 +1,7 @@
 import type { IncomingMessage } from 'node:http';
 import { createHash } from 'node:crypto';
 import type { StoreConfig } from '../shared/config.ts';
-import type { ActionInput, ActionResult, Operation } from '../shared/api.ts';
+import type { ActionInput, ActionResult, ManagedOperation } from '../shared/api.ts';
 import { operationLimits } from '../shared/limits.ts';
 import { evaluateOffer, parseCart, validateCart } from '../shared/offer.ts';
 import { assertGovernedSubscriptionOffer, GovernedSubscriptionPolicyError } from '@openlup/platform/subscriptions';
@@ -13,6 +13,7 @@ import type { composeCatalogueStorefront } from './catalogue-storefront.ts';
 import type { OwnedPaymentElement } from '../shared/payment-element.ts';
 
 export interface VerifiedActor {
+  kind?: 'anonymous' | 'customer' | 'operator' | 'delegate';
   customerRef: string | null;
   operatorRef: string | null;
   /** Server-derived values, never populated from action payloads. */
@@ -57,8 +58,9 @@ export interface ApplicationBindings {
   paymentWebhook?: PaymentWebhookBinding;
   /** Optional Payment Element CSP directive additions when an interactive card rail is mounted. */
   paymentElement?: OwnedPaymentElement;
-  actions: Partial<Record<Operation, ActionBinding>>;
+  actions: Partial<Record<ManagedOperation, ActionBinding>>;
   resolveCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveCatalogue'];
+  readAvailability?(config: StoreConfig, sku: string): Promise<number | null>;
   authenticate(request: IncomingMessage): Promise<VerifiedActor>;
   close(): Promise<void>;
 }
@@ -102,7 +104,7 @@ export function pendingBindings(): ApplicationBindings {
   };
 }
 
-export const customerOperations = new Set<Operation>([
+export const customerOperations = new Set<ManagedOperation>([
   'account.billing', 'account.defaults', 'account.addresses', 'account.paymentPreference', 'account.deliveryPreference', 'subscription.savedAddress',
   'account.profile', 'account.invoiceCorrection', 'checkout.recoveryStart',
   'account.read', 'account.orders', 'account.invoice', 'account.consent',
@@ -110,18 +112,28 @@ export const customerOperations = new Set<Operation>([
   'subscription.command', 'subscription.preview', 'subscription.catalog', 'subscription.address', 'return.request',
 ]);
 
+export interface ActionAdmissionClasses {
+  public: true;
+  customer: true;
+  operator: true;
+}
+
+export function actionAdmission(admission: keyof ActionAdmissionClasses, actor: VerifiedActor) {
+  if (actor.kind === 'delegate') return { ok: false, code: 'starter_principal_not_admitted' } as const;
+  if (admission === 'operator' && actor.operatorRef === null) return { ok: false, code: 'operator_required' } as const;
+  if (admission === 'customer' && actor.customerRef === null) return { ok: false, code: 'customer_session_required' } as const;
+}
+
 export async function dispatchAction(
   bindings: ApplicationBindings,
-  operation: Operation,
+  operation: ManagedOperation,
   input: ActionInput,
   context: ActionContext,
 ): Promise<ActionResult> {
-  if (operation.startsWith('operator.') || operation === 'ingest.submit') {
-    if (context.actor.operatorRef === null) return { ok: false, code: 'operator_required' };
-  }
-  if (customerOperations.has(operation) && context.actor.customerRef === null) {
-    return { ok: false, code: 'customer_session_required' };
-  }
+  const admission = operation.startsWith('operator.') || operation === 'ingest.submit' ? 'operator'
+    : customerOperations.has(operation) ? 'customer' : 'public';
+  const refusal = actionAdmission(admission, context.actor);
+  if (refusal) return refusal;
   const limit = operationLimits[operation];
   if (limit) return { ok: false, code: limit.code };
   if (operation === 'offer.validate' || operation === 'checkout.create') {

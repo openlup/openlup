@@ -8,10 +8,11 @@ import { clientAssetPath, clientBuildHeader, clientForPath, inspectClientBuilds 
 import { addHostPolicy, readHostPolicy } from './content-policy.ts';
 import { readQuoteAcceptanceKeyring } from './quote-secret.ts';
 import { runtimeConnectionString, runtimeMounted, runtimeTarget } from './runtime-database.ts';
-import { isOperation, operations } from '../shared/api.ts';
+import { isOperation, isStoreOperation, operations } from '../shared/api.ts';
 import { isRecord } from '../shared/offer.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
-import { dispatchAction, pendingBindings, type ApplicationBindings } from './bindings.ts';
+import { dispatchAction, pendingBindings, requesterKeyFor, type ActionContext, type ApplicationBindings } from './bindings.ts';
+import { composeStoreOperations, loadStoreOperations, storeMountPath } from './store-operations.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
 import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
@@ -38,6 +39,7 @@ const hostPolicy = await readHostPolicy(applicationRoot);
 const managedRoot = clientBuilds.find(build => build.name === 'managed')?.root ?? defaultStaticRoot;
 const config = selectConfiguration(options.configuration);
 assertConfig(config);
+const ownedStoreOperations = await loadStoreOperations();
 const configuredPort = options.port;
 // Listening on the container bridge is an explicit argument; Compose publishes loopback only.
 const host = options.listen;
@@ -165,10 +167,11 @@ export function buildContentSecurityPolicy(paymentCsp?: PaymentElementCspDirecti
 }
 
 export function createApplication(bindings: ApplicationBindings = pendingBindings(), overrideConfig?: StoreConfig, overridePort?: number,
-  mode: ApplicationMode = { dataMode: 'preview' }) {
+  mode: ApplicationMode = { dataMode: 'preview' }, mount = ownedStoreOperations) {
   const activeConfig = overrideConfig ?? config;
   if (overrideConfig) assertConfig(activeConfig);
   const activeBindings = mode.dataMode === 'fixture' ? pendingBindings() : bindings;
+  const storeOperations = composeStoreOperations(mount, activeBindings.actions);
   const allowedFrame = mode.dataMode === 'fixture' ? mode.fixture.frameAncestor : undefined;
   const paymentElement = activeBindings.paymentElement;
   const modulePath = mode.dataMode === 'fixture' ? fixturePaymentElement : paymentElement?.modulePath;
@@ -186,7 +189,7 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
   const overridden = overrideConfig || overridePort !== undefined;
   let activeOriginPolicy = overridden ? createOriginPolicy(activeConfig, activePort) : originPolicy;
   const server = createServer((request, response) => {
-    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, modulePath).catch((error: unknown) => {
+    void handle(request, response, activeBindings, activeConfig, activeOriginPolicy, activeCsp, mode, storeOperations, modulePath).catch((error: unknown) => {
       // Actionable host refusals reach the operator's log; the buyer only sees the dependency code.
       if (error instanceof Error && error.message.startsWith('OPENLUP_E_')) process.stderr.write(`${error.message}\n`);
       if (!response.headersSent) sendJson(response, 503, { ok: false, code: 'starter_dependency_unavailable' });
@@ -202,7 +205,8 @@ export function createApplication(bindings: ApplicationBindings = pendingBinding
 }
 
 async function handle(request: IncomingMessage, response: ServerResponse, bindings: ApplicationBindings, activeConfig: StoreConfig,
-  activeOriginPolicy: ReturnType<typeof createOriginPolicy>, activeCsp: string, mode: ApplicationMode, modulePath: string | undefined): Promise<void> {
+  activeOriginPolicy: ReturnType<typeof createOriginPolicy>, activeCsp: string, mode: ApplicationMode,
+  storeOperations: ReturnType<typeof composeStoreOperations>, modulePath: string | undefined): Promise<void> {
   // Measured before the body is read or the caller is authenticated; both can wait on the host.
   const receivedAt = performance.now();
   response.setHeader('Cache-Control', 'no-store');
@@ -268,7 +272,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   if (url.pathname.startsWith('/api/actions/')) {
     if (request.method !== 'POST') { sendJson(response, 405, { ok: false, code: 'method_not_allowed' }); return; }
     const operation = url.pathname.slice('/api/actions/'.length);
-    if (!isOperation(operation)) {
+    if (!isOperation(operation) || (isStoreOperation(operation) && !storeOperations.has(operation))) {
       sendJson(response, 404, { ok: false, code: 'starter_operation_unknown',
         fix: 'Choose a supported action name from the installed starter’s operation list.', docs: actionAdmissionDocs });
       return;
@@ -285,20 +289,29 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
         fix: 'Send a JSON object matching the operation input. Refer to the operation types for mapped actions.',
         docs: actionAdmissionDocs }); return;
     }
-    const activeBindings = mode.dataMode === 'fixture' ? mode.fixture.bindings(request, origin) : bindings;
+    const fixture = mode.dataMode === 'fixture' ? mode.fixture.selection(request, origin) : undefined;
+    const activeBindings = fixture?.bindings ?? bindings;
     if (operation === 'application.status') {
       sendJson(response, 200, { ok: true, value: {
         artifact: 'local-candidate', installation: 'unknown', risk: 'off', dataMode: mode.dataMode,
         clients: clientBuilds.map(({ name, digest }) => ({ name, digest })),
-        bindings: operations.map(name => ({ operation: name, declared: true,
-          bound: name === 'application.status' || Boolean(activeBindings.actions[name]), checked: false })),
+        bindings: [
+          ...operations.map(name => ({ operation: name, declared: true,
+            bound: name === 'application.status' || Boolean(activeBindings.actions[name]), checked: false })),
+          ...storeOperations.names.map(name => ({ operation: name, declared: true, bound: true, checked: false, path: storeMountPath })),
+        ],
       } });
       return;
     }
     const actor = await activeBindings.authenticate(request);
-    const result = await dispatchAction(activeBindings, operation, input, { actor, commandKey, receivedAt, config: activeConfig, ...(request.headers.cookie ? { requestCookie: request.headers.cookie } : {}),
+    const context: ActionContext = { actor, commandKey, receivedAt, config: activeConfig, ...(request.headers.cookie ? { requestCookie: request.headers.cookie } : {}),
       setCookie: cookie => response.setHeader('Set-Cookie', cookie),
-      accept: async () => { sendJson(response, 200, { ok: true, value: { accepted: true } }); } });
+      accept: async () => { sendJson(response, 200, { ok: true, value: { accepted: true } }); } };
+    const peer = isStoreOperation(operation) && mode.dataMode !== 'database' && !actor.requesterKey ? requesterKeyFor(request) : undefined;
+    if (peer) context.actor = { ...actor, requesterKey: peer };
+    const result = isStoreOperation(operation)
+      ? await storeOperations.dispatch(operation, input, context, activeBindings, fixture?.state)
+      : await dispatchAction(activeBindings, operation, input, context);
     if (!response.writableEnded) sendJson(response, result.ok ? 200 : result.status ?? 409, result);
     return;
   }
