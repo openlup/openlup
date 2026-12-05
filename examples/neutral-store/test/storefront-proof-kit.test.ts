@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, sep } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { request } from 'node:http';
 import { once } from 'node:events';
@@ -303,6 +303,14 @@ const judge = (target: StorefrontScenario, verdict: unknown) =>
   judgeStorefrontVerdict(expectedStorefrontResult(target, declared), verdict as StorefrontVerdict, runOf(target));
 const notAdmittedFindings = () => [finding('tier_unreachable', null, null)];
 
+async function retain(root: string, verdict: StorefrontVerdict, tag = 'retained-proof') {
+  const { runId, scenario, width, tier, profile: configuration } = verdict;
+  assert.ok(width !== undefined && (tier === 'fixture_preview' || tier === 'postgres_sandbox'));
+  const proofTier = tier === 'fixture_preview' ? 'fixture_preview' : 'postgres_sandbox';
+  await recordStorefrontRun(root, tag, { runId, scenario, width, configuration, tier: proofTier });
+  return writeStorefrontVerdict(root, verdict);
+}
+
 test('verification reports database-less bindings and compares the newest workspace verdicts with the served build', async () => {
   const app = await application({
     ...Object.fromEntries(identity.build.packages.map(({ name, version }) => [`node_modules/${name}/package.json`, JSON.stringify({ version })])),
@@ -321,13 +329,13 @@ test('verification reports database-less bindings and compares the newest worksp
     v.build = { source: 'ci', packages: [...observed.packages], clients: [...observed.clients], proofFile: observed.proofFile };
   });
   const older = { ...newest, runId: 'earlier-run', result: 'failed', completedAt: '2026-01-01T00:00:00.000Z' };
-  await writeStorefrontVerdict(app, newest);
-  await writeStorefrontVerdict(app, older);
-  await writeStorefrontVerdict(app, { ...newest, width: 320, runId: 'narrow-postgres' });
-  await writeStorefrontVerdict(app, { ...newest, width: 320, runId: 'narrow-fixture', tier: 'fixture_preview',
+  await retain(app, newest);
+  await retain(app, older);
+  await retain(app, { ...newest, width: 320, runId: 'narrow-postgres' });
+  await retain(app, { ...newest, width: 320, runId: 'narrow-fixture', tier: 'fixture_preview',
     harness: { ...newest.harness, observer: 'fixture', declaredOutcomes: [...fixtureOutcomes].sort() } });
   input = await createVerificationInput(app);
-  assert.equal(input.storefront!.verdicts!.length, 3);
+  assert.equal(input.storefront!.judgedVerdicts!.length, 3);
   flow = (await verifyApp(input)).storefront!.flows[0]!;
   assert.deepEqual(flow.proven.tiers[1]!.present.map(item => [item.width, item.result]), [[1280, 'passed'], [320, 'failed']]);
   assert.ok(flow.proven.tiers[1]!.present.every(item => item.freshness === 'current' && item.workspaceClaim));
@@ -346,16 +354,23 @@ test('verification reports database-less bindings and compares the newest worksp
 const verificationPackages = Object.fromEntries(identity.build.packages.map(({ name, version }) =>
   [`node_modules/${name}/package.json`, JSON.stringify({ version })]));
 
-test('verification accepts both reachable tiers for a single managed profile and requires the activation fixture', async () => {
+test('verification binds a complete owned matrix to independent run context', async () => {
+  const declaration = { ...ownedDeclaration(), configurations: Object.keys(configurations), widths: [320, 1280] };
   const app = await application({
     ...verificationPackages,
     'dist/index.html': 'managed build',
-    'owned/storefront-proof.json': JSON.stringify({ ...shippedStorefrontProof, widths: [320, 1280] }),
+    'owned/client/dist/index.html': 'owned build',
+    'owned/storefront-proof.json': JSON.stringify(declaration),
   });
   const selected = await readStorefrontProof(app);
   const current = await storefrontBuildIdentity(app, selected);
+  const owned = 'owned:' + current.build.clients.find(client => client.name === 'owned')!.digest;
   const recovery = ['lost_response_reload', 'duplicate_submit', 'lost_response_edited_payload'];
-  let removable = '';
+  const directory = join(app, '.context/storefront-verdicts');
+  let activationPath = '';
+  let targetPath = '';
+  let targetRow!: StorefrontVerdict;
+  let targetManifest = '';
   for (const tier of ['fixture_preview', 'postgres_sandbox'] as const) {
     const fixture = tier === 'fixture_preview';
     const outcomes = fixture ? fixtureOutcomes : declared;
@@ -363,35 +378,145 @@ test('verification accepts both reachable tiers for a single managed profile and
     for (const id of ids) {
       const target = storefrontScenarios.find(item => item.id === id)!;
       const expected = expectedStorefrontResult(target, outcomes);
-      for (const width of [320, 1280]) {
+      for (const profile of declaration.configurations) for (const width of [320, 1280]) {
         const row = verdictFor(target, expected.result, expected.result === 'not_run' ? notAdmittedFindings() : [], verdict => {
-          Object.assign(verdict, { tier, width, build: current.build });
-          verdict.runId = `${tier}-${runId}`;
+          Object.assign(verdict, { tier, width, profile, build: current.build, runId: `${tier}-${profile}-${runId}` });
           if (expected.result !== 'not_run') {
             verdict.control.applied = target.control.kind !== 'none';
             if (target.control.action) verdict.control.action = target.control.action;
             if (target.control.kind === 'other_policy') verdict.control.negates = 'awaiting_payment';
+            verdict.steps = [{ ...verdict.steps[0]!, path: ownedPath, clientBuild: owned,
+              commands: [{ operation: 'create', ordinal: 0, key: { present: true, sameAs: null } }],
+            } as StorefrontVerdict['steps'][number]];
+            Object.assign(verdict, { checkoutCreates: [{ path: ownedPath, build: owned }] });
           }
           verdict.harness.observer = fixture ? 'fixture' : 'package';
           verdict.harness.declaredOutcomes = expected.declared;
         });
-        assert.deepEqual(judgeStorefrontVerdict(expected, row, { runId: row.runId, scenario: id, width, proof: selected, identity: current, tier }), { ok: true });
-        const path = await writeStorefrontVerdict(app, row);
-        if (fixture && id === 'paid_pending_activation' && width === 320) removable = path;
+        assert.deepEqual(judgeStorefrontVerdict(expected, row, { runId: row.runId, scenario: id, width,
+          proof: { ...selected, configuration: profile }, identity: current, tier }), { ok: true });
+        const isTarget = fixture && id === 'lost_response_reload' && width === 1280 && profile === firstConfiguration;
+        const path = await retain(app, row, isTarget ? 'target-context' : 'retained-proof');
+        if (isTarget) {
+          targetRow = row;
+          targetPath = path;
+          targetManifest = join(directory, 'run-target-context.json');
+        }
+        if (fixture && id === 'paid_pending_activation' && width === 320 && profile === firstConfiguration) activationPath = path;
       }
     }
   }
-  const verify = async () => (await verifyApp(await createVerificationInput(app))).storefront!.flows[0]!;
-  const flow = await verify();
-  assert.equal(flow.proven.tiers[1]!.state, 'met');
+  const verify = async () => (await verifyApp(await createVerificationInput(app))).storefront!;
+  const report = await verify();
+  const flow = report.flows[0]!;
   assert.equal(flow.proven.state, 'met');
-  assert.deepEqual(flow.proven.configurations, [firstConfiguration]);
+  assert.equal(report.sellStatus.capabilities.find(row => row.id === 'purchase_continuation')?.proof, 'proven');
+  assert.deepEqual(flow.proven.configurations, declaration.configurations);
   assert.match(flow.proven.gaps?.[0]?.cause ?? '', /activation_pending/u);
-  await rm(removable);
+  assert.ok(flow.proven.tiers[1]!.present.some(row => row.scenario === 'paid_pending_activation' && row.result === 'not_run' && !row.refusal));
+  assert.ok(!flow.plantedDefects.some(row => row.scenario === 'paid_pending_activation' && row.tier === 'postgres_sandbox'));
+  assert.ok(flow.proven.tiers.every(tier => tier.present.some(row => row.scenario === 'duplicate_submit' && row.result === 'safety_only' && !row.refusal)));
+
+  const original = await readFile(targetPath);
+  const manifest = await readFile(targetManifest);
+  const context = JSON.parse(manifest.toString());
+  async function refused(cause: RegExp, result = 'failed', label?: string) {
+    const { flows: [flow], sellStatus } = await verify();
+    assert.equal(flow!.proven.tiers[0]!.state, 'unmet');
+    assert.equal(flow!.proven.tiers[1]!.state, 'met');
+    assert.equal(sellStatus.capabilities.find(row => row.id === 'purchase_continuation')?.proof, 'unmet');
+    const changed = flow!.proven.tiers[0]!.present.filter(row => row.refusal);
+    assert.equal(changed.length, 1);
+    assert.deepEqual(changed.map(({ scenario, tier, profile, channel, width, freshness, result }) =>
+      [scenario, tier, profile, channel, width, freshness, result]),
+    [[targetRow.scenario, targetRow.tier, targetRow.profile, targetRow.channel, targetRow.width, 'current', result]]);
+    assert.match(changed[0]!.refusal!.cause, cause, label);
+    assert.match(changed[0]!.refusal!.recheck, /proof:fixture.*lost_response_reload.*1280/u);
+    return changed[0]!.refusal!.observed;
+  }
+  for (const [label, change, reason, result] of [
+    ['profile', { profile: declaration.configurations[1]! }, /profile_mismatch/u],
+    ['tier', { tier: 'postgres_sandbox' }, /tier_mismatch/u],
+    ['run id', { runId: 'altered-run' }, /run_id_mismatch/u],
+    ['scenario', { scenario: 'decline_retry' }, /scenario_mismatch/u],
+    ['width', { width: 320 }, /width_mismatch/u],
+    ['channel', { channel: 'agent_protocol' }, /channel_mismatch/u],
+    ['observer', { harness: { ...targetRow.harness, observer: 'package' } }, /observer_mismatch/u],
+    ['ownership', { checkoutCreates: [] }, /checkout_client_mismatch/u],
+    ['harness', { harness: { ...targetRow.harness, runnerVersion: '1.0.0' } }, /runner_version_mismatch/u],
+    ['failed result', { result: 'failed' }, /result_unexpected/u],
+    ['vacuous result', { result: 'vacuous' }, /result_unexpected/u, 'vacuous'],
+    ['unknown result', { result: 'future_result' }, /result_unexpected/u, 'future_result'],
+    ['control', { control: { ...targetRow.control, applied: false } }, /control_not_applied/u],
+  ] as const) {
+    await writeFile(targetPath, JSON.stringify({ ...targetRow, ...change }));
+    await refused(reason, result, label);
+  }
+  await writeFile(targetPath, original);
+  {
+    await rm(targetManifest);
+    await refused(/No readable manifest/u);
+    for (const name of ['tier', 'configuration']) {
+      const old = { ...context };
+      delete old[name];
+      await writeFile(targetManifest, JSON.stringify(old));
+      await refused(/explicit valid configuration and tier/u);
+    }
+    await writeFile(targetManifest, manifest.toString() + '{');
+    await refused(/No readable manifest/u);
+    await writeFile(targetManifest, JSON.stringify({ ...targetRow, completedAt: '2027-01-01T00:00:00.000Z' }));
+    const observed = await refused(/explicit valid configuration and tier/u);
+    assert.ok(observed.includes(basename(targetPath)));
+    await writeFile(targetManifest, manifest);
+    const duplicatePath = join(directory, 'run-other-context.json');
+    for (const other of [context, { ...context, configuration: declaration.configurations[1] }]) {
+      await writeFile(duplicatePath, JSON.stringify(other));
+      await refused(/More than one manifest record/u);
+    }
+    await rm(duplicatePath);
+  }
+  {
+    await writeFile(targetPath, '{"formatVersion":2}');
+    const rejected = (await verify()).flows[0]!;
+    assert.equal(rejected.proven.tiers[0]!.state, 'unmet');
+    assert.equal(rejected.proven.tiers[0]!.present.length, flow.proven.tiers[0]!.present.length - 1);
+    assert.ok(rejected.proven.findings.some(item => item.observed.includes('no verdict') && item.observed.includes('lost_response_reload')));
+    await writeFile(targetPath, original);
+  }
+  {
+    const build = targetRow.build;
+    for (const [label, change, reason] of [
+      ['version', { packages: build.packages.map((pkg, index) => index ? pkg : { ...pkg, version: '0.0.0' }) }, /packages_mismatch/u],
+      ['integrity', { packages: build.packages.map((pkg, index) => index ? pkg : { ...pkg, integrity: 'sha512-AAAA' }) }, /packages_mismatch/u],
+      ['managed', { clients: build.clients.map(client => client.name === 'managed' ? { ...client, digest: clientDigest } : client) }, /clients_mismatch/u],
+      ['owned', { clients: build.clients.map(client => client.name === 'owned' ? { ...client, digest: clientDigest } : client) }, /clients_mismatch/u],
+      ['proof file', { proofFile: proofDigest }, /proof_file_mismatch/u],
+    ] as const) {
+      await writeFile(targetPath, JSON.stringify({ ...targetRow, build: { ...build, ...change } }));
+      const flow = (await verify()).flows[0]!;
+      const stale = flow.proven.tiers[0]!.present.filter(row => row.freshness === 'stale');
+      assert.equal(flow.proven.state, 'unmet', label);
+      assert.equal(stale.length, 1, label);
+      assert.match(stale[0]!.refusal?.cause ?? '', reason, label);
+    }
+    await writeFile(targetPath, original);
+    const input = await createVerificationInput(app);
+    for (const name of ['packages', 'clients'] as const) {
+      const observed = { ...input.storefront!, build: { ...input.storefront!.build!, [name]: [] } };
+      const report = (await verifyApp({ ...input, storefront: observed })).storefront!;
+      const flow = report.flows[0]!;
+      assert.equal(flow.proven.state, 'unmet');
+      assert.equal(report.sellStatus.capabilities.find(row => row.id === 'purchase_continuation')?.proof, 'unmet');
+      assert.ok(flow.proven.findings.some(item => item.observed.includes('build identity unavailable')));
+      assert.equal(flow.plantedDefects.length, 0);
+    }
+  }
+  await rm(activationPath);
   const missing = await verify();
-  assert.equal(missing.proven.tiers[0]!.state, 'unmet');
-  assert.equal(missing.proven.tiers[1]!.state, 'met');
-  assert.ok(missing.proven.findings.some(item => item.observed.includes('paid_pending_activation')
+  assert.equal(missing.flows[0]!.proven.tiers[0]!.state, 'unmet');
+  assert.equal(missing.flows[0]!.proven.tiers[1]!.state, 'met');
+  assert.equal(missing.sellStatus.capabilities.find(row => row.id === 'purchase_continuation')?.proof, 'unmet');
+  assert.ok(missing.flows[0]!.proven.findings.some(item => item.observed.includes('paid_pending_activation')
     && item.recheck === 'npm run proof:fixture -- --scenario paid_pending_activation --width 320'));
 });
 
@@ -413,14 +538,14 @@ test('verification displays a judge refusal as failed for the affected proof slo
     const run = { runId: row.runId, scenario: row.scenario, width, proof: selected, identity: current, tier: 'fixture_preview' } as const;
     assert.deepEqual(judgeStorefrontVerdict(expected, row, run), { ok: true });
     if (width === 1280) row.harness.runnerVersion = '1.0.0';
-    await writeStorefrontVerdict(app, row);
+    await retain(app, row);
   }
   const input = await createVerificationInput(app);
   const report = await verifyApp(input);
   const flow = report.storefront!.flows[0]!;
   const rows = flow.proven.tiers[0]!.present;
   await t.test('the rejected width is displayed as failed', () => {
-    const supplied = (input.storefront!.verdicts as StorefrontVerdict[]).find(row => row.width === 1280)!;
+    const supplied = (input.storefront!.judgedVerdicts as StorefrontVerdict[]).find(row => row.width === 1280)!;
     assert.equal(supplied.result, 'failed');
     const rejected = rows.find(row => row.width === 1280)!;
     assert.equal(rejected.result, 'failed');
@@ -437,14 +562,6 @@ test('verification displays a judge refusal as failed for the affected proof slo
 for (const kind of ['malformed', 'unreadable']) test(`verification handles the ${kind} proof file case as main did`, async () => {
   const path = 'owned/storefront-proof.json';
   const app = await application({ ...verificationPackages, 'dist/index.html': 'managed build' });
-  const selected = await readStorefrontProof(app);
-  const current = await storefrontBuildIdentity(app, selected);
-  const target = storefrontScenarios.find(item => item.id === 'lost_response_reload')!;
-  const row = verdictFor(target, 'passed', [], verdict => {
-    Object.assign(verdict, { tier: 'fixture_preview', build: current.build });
-    Object.assign(verdict.harness, { observer: 'fixture', declaredOutcomes: [...fixtureOutcomes].sort() });
-  });
-  await writeStorefrontVerdict(app, row);
   await mkdir(join(app, kind === 'malformed' ? 'owned' : path), { recursive: true });
   if (kind === 'malformed') await writeFile(join(app, path), '{');
   const verificationInput = new URL('../verification-input.ts', import.meta.url).href;
@@ -467,10 +584,10 @@ for (const kind of ['malformed', 'unreadable']) test(`verification handles the $
   assert.equal(flow.proven.state, 'unmet');
   const refused = flow.proven.findings.find((finding: { file?: string }) => finding.file === path);
   assert.ok(refused?.observed && refused.cause && refused.fix && refused.recheck);
-  const [retained] = flow.proven.tiers[0].present;
-  assert.equal(retained.result, 'failed');
-  assert.equal(retained.freshness, 'unknown');
-  assert.deepEqual(retained.refusal, refused);
+  assert.deepEqual(flow.proven.tiers.flatMap((tier: { present: unknown[] }) => tier.present), []);
+  const input = (await createVerificationInput(app)).storefront!;
+  assert.equal(report.storefront.sellStatus.capabilities.find((row: { id: string }) => row.id === 'purchase_continuation').proof, 'unmet');
+  assert.deepEqual(storefrontSellStatus(input), report.storefront.sellStatus);
   assert.deepEqual(flow.plantedDefects, []);
 });
 
@@ -499,7 +616,7 @@ test('verification refuses historical positive verdicts rejected by the serving-
   const good = { ...step, clientBuild: `managed:${current.build.clients[0]!.digest}` };
   row.steps = [good];
   assert.deepEqual(judgeStorefrontVerdict(expected, row, run), { ok: true });
-  await writeStorefrontVerdict(app, row);
+  await retain(app, row);
   const verify = async () => (await verifyApp(await createVerificationInput(app))).storefront!.flows[0]!;
   assert.ok((await verify()).plantedDefects.some(item => item.result === 'caught' && item.width === width));
   for (const [index, clientBuild] of [`owned:${current.build.clients[1]!.digest}`, null].entries()) {
@@ -510,7 +627,7 @@ test('verification refuses historical positive verdicts rejected by the serving-
     assert.equal(judged.reason, 'clients_mismatch');
     assert.equal(judged.detail, `Step 0 on /cart observed ${clientBuild ?? 'no client build'}. Expected ${good.clientBuild}.`);
     assert.equal(judged.refusal?.observed, judged.detail);
-    await writeStorefrontVerdict(app, rejected);
+    await retain(app, rejected);
     const flow = await verify();
     assert.ok(!flow.plantedDefects.some(item => item.result === 'caught' && item.width === width));
     const fixture = flow.proven.tiers.find(item => item.id === tier)!;
@@ -531,7 +648,7 @@ test('verification refuses historical positive verdicts rejected by the serving-
   for (const [index, [harness, reason]] of mismatches.entries()) {
     const changed = { ...row, runId: `harness-${index}-verdict`, completedAt: `2026-12-0${index + 1}T10:00:00.000Z`,
       harness: { ...row.harness, ...harness } };
-    await writeStorefrontVerdict(app, changed);
+    await retain(app, changed);
     const flow = await verify();
     assert.ok(!flow.plantedDefects.some(item => item.result === 'caught' && item.width === width));
     assert.ok(flow.proven.findings.some(item => item.cause.includes(reason)), reason);
@@ -617,7 +734,7 @@ test('an owned checkout judges each create against its source path and serving b
     assert.equal(judgement.reason, 'checkout_client_mismatch');
     assert.match(judgement.refusal?.fix ?? '', /owned checkout.*submit handler/u);
     assert.match(judgement.refusal?.recheck ?? '', /npm run proof:postgres/u);
-    const stored = await writeStorefrontVerdict(app, failed);
+    const stored = await retain(app, failed);
     await recordStorefrontRun(app, 'failed-checkout-run', { runId, scenario: target.id, width });
     const options = { proof: run.proof, identity: run.identity, scenarios: [target], playwrightExit: 1 };
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -641,7 +758,8 @@ test('verification refuses the newest retained owned row with a serving mismatch
   });
   const { build } = (await createVerificationInput(app)).storefront!;
   const owned = 'owned:' + build!.clients.find(client => client.name === 'owned')!.digest;
-  for (const [id, result] of [['lost_response_reload', 'passed'], ['duplicate_submit', 'safety_only'], ['lost_response_edited_payload', 'passed']] as const) {
+  const rejected: StorefrontVerdict[] = [];
+  for (const [id, result] of [['lost_response_reload', 'passed'], ['duplicate_submit', 'safety_only'], ['lost_response_edited_payload', 'passed'], ['paid_pending_activation', 'passed']] as const) {
     for (const width of [320, 1280]) {
       const target = storefrontScenarios.find(item => item.id === id)!;
       const row = verdictFor(target, result, [], v => {
@@ -656,17 +774,20 @@ test('verification refuses the newest retained owned row with a serving mismatch
           commands: [{ operation: 'create', ordinal: 0, key: { present: true, sameAs: null } }],
         } as StorefrontVerdict['steps'][number]];
       });
-      await writeStorefrontVerdict(app, { ...row, checkoutCreates: [{ path: ownedPath, build: owned }] } as StorefrontVerdict);
+      await retain(app, { ...row, checkoutCreates: [{ path: ownedPath, build: owned }] } as StorefrontVerdict);
       if (id !== 'duplicate_submit') continue;
-      const newest = { ...row, runId: 'newest-run', completedAt: '2026-11-28T10:00:00.000Z' };
+      const newest = structuredClone({ ...row, runId: 'z-newest-run' });
       if (width === 320) Object.assign(newest.steps[0]!, { clientBuild: 'managed:' + clientDigest });
-      await writeStorefrontVerdict(app, newest);
+      rejected.push(newest);
     }
   }
-  const fixture = (await verifyApp(await createVerificationInput(app))).storefront!.flows[0]!.proven.tiers[0]!;
+  const verify = async () => (await verifyApp(await createVerificationInput(app))).storefront!.flows[0]!.proven.tiers[0]!;
+  assert.equal((await verify()).state, 'met');
+  for (const row of rejected.reverse()) await retain(app, row, 'aaa-newer-run');
+  const fixture = await verify();
   assert.equal(fixture.state, 'unmet');
   assert.equal(fixture.present.filter(row => row.result === 'failed').length, 2);
-  assert.equal(fixture.present.filter(row => row.result === 'passed').length, 4);
+  assert.equal(fixture.present.filter(row => row.result === 'passed').length, 6);
   assert.ok(fixture.present.filter(row => row.result === 'failed').every(row =>
     row.refusal?.cause.includes('checkout_client_mismatch') && row.refusal.fix.includes('owned checkout')));
 });
@@ -687,12 +808,18 @@ for (const [label, tier, missing, supplied] of [
   const target = storefrontScenarios.find(item => item.id === 'duplicate_submit')!;
   const row = verdictFor(target, 'safety_only', [], verdict => {
     verdict.tier = tier;
+    verdict.control.applied = false;
     verdict.build = original.build;
     verdict.harness.observer = tier === 'fixture_preview' ? 'fixture' : 'package';
     verdict.harness.declaredOutcomes = [...(tier === 'fixture_preview' ? fixtureOutcomes : declared)].sort();
   });
-  const path = await writeStorefrontVerdict(app, row);
-  await recordStorefrontRun(app, 'final-build-run', { runId, scenario: target.id, width });
+  await retain(app, { ...row, runId: 'older-pass', completedAt: '2026-01-01T00:00:00.000Z' });
+  const verifySlot = async () => (await verifyApp(await createVerificationInput(app))).storefront!.flows[0]!
+    .proven.tiers.find(row => row.id === tier)!.present[0]!;
+  const older = await verifySlot();
+  assert.equal(older.result, 'safety_only');
+  assert.equal(older.refusal, undefined);
+  const path = await retain(app, row, 'final-build-run');
   const options = { proof, scenarios: [target], playwrightExit: 0, tier, ...(staticRoot ? { staticRoot } : {}) };
   const index = join(app, 'dist/index.html');
   if (missing) await rename(index, join(app, 'original-index.html'));
@@ -708,7 +835,7 @@ for (const [label, tier, missing, supplied] of [
   else await writeFile(index, 'original build');
   const restored = await storefrontProofReport(app, 'final-build-run', options);
   assert.equal(restored.exitCode, 1);
-  const current = (await verifyApp(await createVerificationInput(app))).storefront!.flows[0]!.proven.tiers.find(row => row.id === tier)!.present[0]!;
+  const current = await verifySlot();
   assert.equal(current.freshness, 'current');
   assert.equal(current.result, 'failed');
 });

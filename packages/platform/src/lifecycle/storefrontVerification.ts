@@ -1,5 +1,5 @@
 import type { StorefrontReadinessObservation } from "@openlup/core/readiness";
-import { evaluateStorefrontFlow, hasStorefrontRecipeReceipt, type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
+import { evaluateObservedStorefrontFlow, hasStorefrontRecipeReceipt, type StorefrontFlowReadiness } from "./storefrontFlowReadiness.js";
 import { purchaseContinuationFlow } from "./purchaseContinuationFlow.js";
 import { storefrontCapabilities, type StorefrontCapability } from "./storefrontCapabilities.js";
 import { parseStorefrontVerdict } from "./storefrontVerdict.js";
@@ -24,14 +24,21 @@ export interface StorefrontVerificationReport {
 }
 
 /** Read the same sell-status summary used by application verification. @experimental */
-export function storefrontSellStatus(input: Pick<StorefrontReadinessObservation, "conditions" | "boundCapabilities" | "recipeReceipts"> = {}): StorefrontSellStatus {
+export function storefrontSellStatus(input: Partial<StorefrontReadinessObservation> = {}): StorefrontSellStatus {
+  return describeStorefrontVerification(input).sellStatus;
+}
+
+function describeSellStatus(input: Partial<StorefrontReadinessObservation>, continuation: StorefrontFlowReadiness): StorefrontSellStatus {
   const capabilities = storefrontCapabilities.map(capability => {
     const conditions = input.conditions;
     const applies = conditions && Object.hasOwn(conditions, capability.appliesTo.id) ? conditions[capability.appliesTo.id] : undefined;
     const condition: Condition = applies === true ? "applies" : applies === false ? "does_not_apply" : "undeclared";
     const bound = input.boundCapabilities?.includes(capability.id) || hasStorefrontRecipeReceipt(input, capability.id);
+    const proof: StorefrontSellStatus["capabilities"][number]["proof"] = capability.id === continuation.id
+      ? continuation.proven.state === "met" ? "proven" : continuation.proven.state
+      : "not_run";
     return {
-      ...capability, condition, hostBinding: bound ? "bound" as const : "unconfirmed" as const, proof: "not_run" as const,
+      ...capability, condition, hostBinding: bound ? "bound" as const : "unconfirmed" as const, proof,
       guide: `reference/storefront-capabilities.md#${capability.id}`,
     };
   });
@@ -39,16 +46,17 @@ export function storefrontSellStatus(input: Pick<StorefrontReadinessObservation,
   const unsupported = applicable.filter(row => row.level === "unsupported").map(row => row.id);
   const supported = applicable.filter(row => row.level === "supported");
   const unbound = supported.filter(row => row.hostBinding === "unconfirmed").map(row => row.id);
-  const pending = supported.map(row => row.id);
+  const pending = supported.filter(row => row.proof !== "proven").map(row => row.id);
   const undeclared = [...new Set(capabilities.filter(row => row.condition === "undeclared").map(row => row.appliesTo.id))];
   const summary = `Sell status: unsupported ${unsupported.join(", ") || "none declared"} | bindings unconfirmed ${unbound.join(", ") || "none declared"} | proof pending ${pending.join(", ") || "none declared"} | conditions undeclared ${undeclared.join(", ") || "none"}.`;
   return { summary, capabilities };
 }
 
-const flows = [purchaseContinuationFlow];
-
-export function describeStorefrontVerification(input: StorefrontReadinessObservation): StorefrontVerificationReport {
-  const verdicts = (input.verdicts ?? []).flatMap(value => {
+export function describeStorefrontVerification(input: Partial<StorefrontReadinessObservation>): StorefrontVerificationReport {
+  const snapshot = input.judgedVerdicts;
+  const judged = Array.isArray(snapshot);
+  const observations = judged ? snapshot : input.verdicts;
+  const verdicts = (observations ?? []).flatMap(value => {
     try {
       const text = JSON.stringify(value);
       if (text === undefined) return [];
@@ -58,8 +66,13 @@ export function describeStorefrontVerification(input: StorefrontReadinessObserva
       return [];
     }
   });
-  return {
-    flows: flows.map(descriptor => evaluateStorefrontFlow(descriptor, { ...input, verdicts })),
-    sellStatus: storefrontSellStatus(input),
-  };
+  const continuation = evaluateObservedStorefrontFlow(purchaseContinuationFlow, {
+    ...input, verdicts,
+    configurations: input.configurations ?? [],
+    declaredOperations: input.declaredOperations ?? {},
+    boundOperations: input.boundOperations ?? [],
+    bindingFile: input.bindingFile ?? "application composition",
+    recheck: input.recheck ?? "Run the matching storefront proof, then run openlup verify.",
+  }, judged);
+  return { flows: [continuation], sellStatus: describeSellStatus(input, continuation) };
 }

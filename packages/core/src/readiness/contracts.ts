@@ -102,7 +102,9 @@ export interface StorefrontReadinessObservation {
     readonly clients: readonly { readonly name: string; readonly digest: string }[];
     readonly proofFile: string | null;
   };
-  /** Inert data in the platform's storefront verdict format. */
+  /** The complete host-judged snapshot, including retained failures and declared skips. */
+  readonly judgedVerdicts?: readonly unknown[];
+  /** Inert storefront verdict data for diagnostics when no judged snapshot is supplied. */
   readonly verdicts?: readonly unknown[];
   /** Refusals from the observing harness, keyed by JSON.stringify([scenario, tier, profile, channel, width ?? null]). */
   readonly verdictRefusals?: Readonly<Record<string, {

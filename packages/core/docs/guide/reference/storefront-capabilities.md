@@ -120,6 +120,16 @@ Checkout issues orders with tax calculated for the buyer's destination on tax-ex
 | Level | `supported` |
 | Live qualification | Qualify destination tax calculation and retained tax evidence against the live provider and store account. (`provider_module`) |
 
+### `purchase_continuation`
+
+Buyers can continue a purchase after an interrupted checkout.
+
+| Part | Text |
+| --- | --- |
+| Applies to | Stores that use purchase continuation at checkout (`uses_purchase_continuation`). |
+| Closed by | `platform` |
+| Level | `supported` |
+
 ### `recurring_consent_evidence`
 
 The buyer's acceptance of recurring payment terms at checkout is stored as evidence.

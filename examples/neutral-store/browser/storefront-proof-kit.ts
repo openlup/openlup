@@ -684,6 +684,10 @@ export function judgeStorefrontVerdict(expected: ExpectedStorefrontResult, verdi
   return { ok: true };
 }
 
+export function storefrontVerdictBasename({ scenario, width, runId }: Pick<StorefrontVerdict, 'scenario' | 'width' | 'runId'>): string {
+  return `${scenario}.${String(width)}.${runId}.json`;
+}
+
 /**
  * Writes the verdict as one new file `.context/storefront-verdicts/<scenario>.<width>.<runId>.json`, through the
  * package serializer, readable by the owner only. A run's file is never overwritten. Resolves the path.
@@ -694,7 +698,7 @@ export async function writeStorefrontVerdict(root: string, verdict: StorefrontVe
   const directory = join(root, verdictDirectory);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await chmod(directory, 0o700);
-  const path = join(directory, `${verdict.scenario}.${String(verdict.width)}.${verdict.runId}.json`);
+  const path = join(directory, storefrontVerdictBasename(verdict));
   await writeFile(path, text, { flag: 'wx', mode: 0o600 });
   await chmod(path, 0o600);
   return path;
@@ -731,7 +735,7 @@ export function storefrontTestTimeoutMs(scenario: Pick<StorefrontScenario, 'step
 }
 
 /** One run of the spec: the verdict file it wrote is `<scenario>.<width>.<runId>.json`. */
-export type StorefrontRunEntry = { runId: string; scenario: string; width: number; configuration?: string };
+export type StorefrontRunEntry = { runId: string; scenario: string; width: number; configuration?: string; tier?: ProofTier };
 const runTagPattern = /^[A-Za-z0-9-]{8,64}$/;
 function manifestPath(root: string, tag: string, tier: ProofTier = defaultTier): string {
   if (!runTagPattern.test(tag)) {
@@ -755,6 +759,37 @@ export async function readStorefrontRunManifest(root: string, tag: string, tier:
   } catch { /* The same refusal covers malformed JSON and entries. */ }
   throw refusal('starter_storefront_run_manifest_invalid', `${verdictDirectory}/run-${tag}.json`, 'The run manifest does not contain one { runId, scenario, width } per line.',
     'Only the runner spec writes the manifest; a verdict is selected by the run ids it names.', 'Delete the manifest and run the proof again.', tierRecheck(tier));
+}
+
+export type StorefrontRunContext = StorefrontRunEntry & { configuration: string; tier: ProofTier };
+
+/** Index all regular manifest files. An incomplete or repeated entry cannot bind a verdict. */
+export async function readStorefrontRunContexts(root: string, filenames: readonly string[]) {
+  const contexts = new Map<string, { run: StorefrontRunContext } | { cause: string }>();
+  for (const filename of filenames) {
+    if (!filename.startsWith('run-') || !filename.endsWith('.json')) continue;
+    const tag = filename.slice(4, -5);
+    if (!runTagPattern.test(tag)) continue;
+    const entries = await readStorefrontRunManifest(root, tag).catch((error: unknown) => {
+      if (installationFinding(error)?.code === 'starter_storefront_run_manifest_invalid'
+        || ['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      const basename = storefrontVerdictBasename(entry);
+      const { configuration, tier } = entry;
+      if (contexts.has(basename)) {
+        contexts.set(basename, { cause: 'More than one manifest record names this verdict.' });
+      } else if (!entry.runId || entry.width <= 0 || !storefrontScenarios.some(scenario => scenario.id === entry.scenario)) {
+        contexts.set(basename, { cause: 'The manifest record needs a catalogue scenario, positive width and run ID.' });
+      } else if (isConfigurationId(configuration) && (tier === 'fixture_preview' || tier === 'postgres_sandbox')) {
+        contexts.set(basename, { run: { ...entry, configuration, tier } });
+      } else {
+        contexts.set(basename, { cause: 'The manifest record needs an explicit valid configuration and tier.' });
+      }
+    }
+  }
+  return contexts;
 }
 
 /** Appends one small record in a single write so parallel workers do not overwrite each other's runs. */
@@ -804,7 +839,7 @@ export async function storefrontProofReport(root: string, tag: string, options: 
       // The latest entry wins; the root test project's library has no findLast.
       const run = [...manifest].reverse().find(item => item.scenario === scenario.id && item.width === width
         && (item.configuration ?? proof.proofFile.configurations[0]) === proof.configuration);
-      const name = run === undefined ? null : `${scenario.id}.${String(width)}.${run.runId}.json`;
+      const name = run === undefined ? null : storefrontVerdictBasename(run);
       const text = name === null ? null : await readFile(join(root, verdictDirectory, name), 'utf8').catch(() => null);
       if (run === undefined || name === null || text === null) {
         problems.push(redact(`  ${scenario.id} at ${String(width)}: starter_storefront_verdict_missing (whole scenario): observed No verdict of run ${tag} names `
