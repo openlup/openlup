@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import ts from "typescript";
 import type { AppUpgradePlan, AppVerificationFinding } from "@openlup/platform/lifecycle";
 import { isolatedConsumerEnv } from "../pack-manifest-input.ts";
 import { starterUpgradeSnapshot } from "../starter-snapshot.ts";
@@ -51,22 +52,65 @@ export const starterOptionalOwnedFiles: ReadonlySet<string> = new Set([
 export const starterSettingsHost = "owned/settings-host.ts";
 export const starterStoreConfig = "owned/store.config.ts";
 
-// Count headings independently of the shape of the entry so a second key
-// cannot hide in another quote style or in a one-line entry.
-const carePauseHeading = /(["'`])renewal\.subscriptionCare\.(pausePresets|retention)\1[ \t]*\]?[ \t]*:/gu;
-const carePauseSetting = new RegExp(
-  String.raw`^ {4}(?:\[[ \t]*)?${carePauseHeading.source}[ \t]*\{\r?\n(?:(?!^ {4}\},).)*^ {4}\},`, "gmsu",
-);
-const carePauseSchema = /^ {8}schema: [\s\S]*?^ {8}\),\r?\n/mu;
-// Both schemas have these exact LF bytes in the 1.4.0, 1.5.0 and 1.5.1 starters.
-const publishedPauseSchemaHashes = new Map([
-  ["pausePresets", "f4999183bbf36f98a165959c6e748a93566615428dcdb7a03187761336bd9ae6"],
-  ["retention", "0456d5cabf594097c1b38cbb0920fe344a64ebdcc3f756bed081179cebae5289"],
-]);
-const managedOnlyPauseSchemaHash = "e81fb5ce6e7fcd828aa4cd78fb89b53bc2fefd401e837280d7a319a752da6c3b";
-const nativePauseSchemaHash = "2453be9027836a4ec8ac2876acd470240fac865dda967eb9ea7c1bd5905c5999";
-// Main's managed retention descriptor is shared byte-for-byte by the native starter.
-const managedRetentionSchemaHash = "6e6d0c908462eab01f3fc84289715a5aac8f4ed5be83592a17d950af0468280a";
+// SHA-256 of the LF initializer bytes. The published identities are shared
+// by the 1.4.0, 1.5.0 and 1.5.1 starters.
+const carePauseSchemas = [
+  {
+    name: "renewal.subscriptionCare.pausePresets",
+    published: "008f95718cbe6ba6bbae9caa47e8a1145922bde6311f0866433c5e84ac6eba34",
+    managed: "ac726f8038be0ecedefd3a75c4acb43977eabfaccf22faa8f6208873e669a807",
+    native: "27004cdd29ffde02536feb69b1159cb65ce3d659f24521bca4e4b9969056135a",
+  },
+  {
+    name: "renewal.subscriptionCare.retention",
+    published: "e282578d08418222199a1dd7badd1481b6e019bc6dfdd76a894997ca035d6d74",
+    // Managed and native share this initializer.
+    managed: "457e305d5af6e7225e6939ea29314b4b400bd211a9d0cd08f362adae605bf9c8",
+    native: undefined,
+  },
+] as const;
+
+function hasSyntaxError(node: ts.Node): boolean {
+  return Boolean(node.flags & ts.NodeFlags.ThisNodeHasError) || ts.forEachChild(node, child => hasSyntaxError(child) || undefined) === true;
+}
+
+function pauseSettingsRegistry(source: ts.SourceFile): ts.ObjectLiteralExpression | undefined {
+  const bindings = source.statements.filter(ts.isFunctionDeclaration)
+    .filter(statement => statement.name?.text === "createSettingsBindings");
+  if (bindings.length > 1 || hasSyntaxError(source)) return undefined;
+  const statements = bindings[0]?.body?.statements ?? source.statements;
+  const entries = statements.filter(ts.isVariableStatement)
+    .flatMap(statement => [...statement.declarationList.declarations])
+    .filter(({ name }) => ts.isIdentifier(name) && name.text === "entries");
+  const registry = entries[0]?.initializer;
+  return entries.length === 1 && registry && ts.isObjectLiteralExpression(registry) ? registry : undefined;
+}
+
+function propertyName(name: ts.PropertyName): string | undefined {
+  if (ts.isComputedPropertyName(name)) {
+    return ts.isStringLiteralLike(name.expression) ? name.expression.text : undefined;
+  }
+  return ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name) ? name.text : undefined;
+}
+
+function uniquePropertyValue(object: ts.Expression | undefined, key: string): ts.Expression | undefined {
+  if (!object || !ts.isObjectLiteralExpression(object)) return undefined;
+  let value: ts.Expression | undefined;
+  for (const property of object.properties) {
+    const name = property.name && propertyName(property.name);
+    // Spreads and dynamic names can shadow a known property.
+    if (name === undefined) return undefined;
+    if (name !== key) continue;
+    if (value || !ts.isPropertyAssignment(property)) return undefined;
+    value = property.initializer;
+  }
+  return value;
+}
+
+function pauseSchemaInitializer(registry: ts.ObjectLiteralExpression, key: string): ts.Expression | undefined {
+  const entry = uniquePropertyValue(registry, key);
+  return uniquePropertyValue(uniquePropertyValue(entry, "descriptor"), "schema");
+}
 
 function pauseSchemaHash(schema: string): string | undefined {
   const lf = schema.replaceAll("\r\n", "\n");
@@ -75,35 +119,35 @@ function pauseSchemaHash(schema: string): string | undefined {
 }
 
 export function managedPauseSettingsTarget(previous: string, candidate: string): string | undefined {
-  const entryCount = publishedPauseSchemaHashes.size;
-  for (const host of [previous, candidate]) {
-    const headings = [...host.matchAll(carePauseHeading)].map(match => match[2]);
-    if (headings.length !== entryCount || new Set(headings).size !== entryCount) return undefined;
-  }
-  const prior = [...previous.matchAll(carePauseSetting)], next = [...candidate.matchAll(carePauseSetting)];
-  if (prior.length !== entryCount || next.length !== entryCount) return undefined;
+  const installed = ts.createSourceFile(starterSettingsHost, previous, ts.ScriptTarget.Latest);
+  const target = ts.createSourceFile(starterSettingsHost, candidate, ts.ScriptTarget.Latest);
+  const installedRegistry = pauseSettingsRegistry(installed);
+  const targetRegistry = pauseSettingsRegistry(target);
+  if (!installedRegistry || !targetRegistry) return undefined;
 
-  const replacements = new Map<string, string>();
-  for (const [section, , key] of prior) {
-    const schema = carePauseSchema.exec(section)?.[0];
-    const target = next.find(match => match[2] === key)?.[0];
-    const targetSchema = target && carePauseSchema.exec(target)?.[0];
-    if (!schema || !targetSchema) return undefined;
+  const replacements: { start: number; end: number; text: string }[] = [];
+  for (const setting of carePauseSchemas) {
+    const initializer = pauseSchemaInitializer(installedRegistry, setting.name);
+    const targetInitializer = pauseSchemaInitializer(targetRegistry, setting.name);
+    if (!initializer || !targetInitializer) return undefined;
+    const start = initializer.getStart(installed);
+    const end = initializer.getEnd();
+    const schema = previous.slice(start, end);
+    const targetSchema = targetInitializer.getText(target);
     const digest = pauseSchemaHash(schema);
     const targetDigest = pauseSchemaHash(targetSchema);
-    const pausePresets = key === "pausePresets";
-    const managedDigest = pausePresets ? managedOnlyPauseSchemaHash : managedRetentionSchemaHash;
-    if (digest !== publishedPauseSchemaHashes.get(key!) && digest !== managedDigest) return undefined;
-    if (targetDigest !== managedDigest && !(pausePresets && targetDigest === nativePauseSchemaHash)) return undefined;
+    if (digest !== setting.published && digest !== setting.managed) return undefined;
+    if (targetDigest === undefined || (targetDigest !== setting.managed && targetDigest !== setting.native)) return undefined;
     if (digest === targetDigest) continue;
     const eol = schema.includes("\r\n") ? "\r\n" : "\n";
-    replacements.set(key!, targetSchema.replaceAll("\r\n", "\n").replaceAll("\n", eol));
+    replacements.push({ start, end, text: targetSchema.replaceAll("\r\n", "\n").replaceAll("\n", eol) });
   }
-  if (!replacements.size) return undefined;
-  return previous.replace(carePauseSetting, (section: string, _quote: string, key: string) => {
-    const schema = replacements.get(key);
-    return schema === undefined ? section : section.replace(carePauseSchema, () => schema);
-  });
+  if (!replacements.length) return undefined;
+  let reconciled = previous;
+  for (const { start, end, text } of replacements.sort((a, b) => b.start - a.start)) {
+    reconciled = reconciled.slice(0, start) + text + reconciled.slice(end);
+  }
+  return reconciled;
 }
 
 const legacyStarterPhysical = /\{ netWeightG: (\d+), unitGtin: '([0-9]+)', issuer: '([^'\r\n]+)' \}/gu;
