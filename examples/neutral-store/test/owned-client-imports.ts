@@ -168,7 +168,11 @@ const packageValueNames: Readonly<Record<string, readonly string[] | undefined>>
     'taxCommitRequestV1Schema', 'taxCoverageV1Schema',
   ],
 };
-const offerNames = ['parseCart', 'validateCart'];
+const sharedValueNames = new Map([
+  ['shared/offer', ['parseCart', 'validateCart']],
+  ['shared/selection-entry', ['parseSelectionEntry']],
+  ['shared/rosca-disclosure', ['buildRoscaDisclosure']],
+]);
 const sharedTypeNames = new Map([
   ['shared/config', ['StoreConfig']],
   ['shared/locales', ['Locale', 'LocaleMarket']],
@@ -177,7 +181,8 @@ export const browserModuleExtension = /\.(?:[cm]?[jt]s|[jt]sx)$/u;
 export const browserModuleExtensions = ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.cjs', '.cts'] as const;
 export const browserAssetExtension = /\.(?:css|json|avif|gif|ico|jpe?g|png|svg|webp|woff2?|ttf|otf|mp3|mp4|ogg|wav|webm)$/iu;
 const toolingModule = /\.(?:test|spec|config)$/u;
-const allowed = `${shared.join(', ')}, ${owned.join(', ')}, shared/offer (${offerNames.join(', ')} and named types), `
+const allowed = `${shared.join(', ')}, ${owned.join(', ')}, `
+  + [...sharedValueNames].map(([module, names]) => `${module} (${names.join(', ')} and named types)`).join(', ') + ', '
   + 'shared/config (type StoreConfig), shared/locales (types Locale and LocaleMarket), '
   + 'browser-safe @openlup entries, browser framework dependencies and files inside owned/client/';
 
@@ -215,6 +220,7 @@ export function ownedClientImportViolations(file: string, text: string, hasFile?
         ? specifier.text.slice('@starter/'.length) : posix.join(posix.dirname(file), specifier.text);
       const module = target.replace(browserModuleExtension, '');
       const types = sharedTypeNames.get(module);
+      const values = sharedValueNames.get(module);
       if (shared.includes(module) || owned.includes(module)) return;
       if (!specifier.text.startsWith('@starter/') && target.startsWith('owned/client/')) {
         const path = target.split(/[?#]/u, 1)[0]!;
@@ -229,11 +235,12 @@ export function ownedClientImportViolations(file: string, text: string, hasFile?
       } else if (types) {
         if (typeOnly && names?.length && names.every(name => types.includes((name.propertyName ?? name.name).text))) return;
         reason = `Use a named import type or export type for ${types.join(', ')}.`;
-      } else if (module === 'shared/offer') {
-        const forbidden = names?.find(name => !typeOnly && !name.isTypeOnly && !offerNames.includes((name.propertyName ?? name.name).text));
+      } else if (values) {
+        const forbidden = names?.find(name => !typeOnly && !name.isTypeOnly && !values.includes((name.propertyName ?? name.name).text));
         if (names?.length && !forbidden) return;
-        reason = forbidden ? `The export ${(forbidden.propertyName ?? forbidden.name).text} is outside the offer allow-list. Amounts come from the host.`
-          : 'Use named imports or named re-exports for the allowed offer exports.';
+        const name = posix.basename(module);
+        reason = forbidden ? `The export ${(forbidden.propertyName ?? forbidden.name).text} is outside the ${name} allow-list. Amounts come from the host.`
+          : `Use named imports or named re-exports for the allowed ${name} exports.`;
       } else reason = 'This application file is outside the owned client import surface.';
     } else {
       // The client chooses its own framework and browser dependencies. Use relative paths for application modules.

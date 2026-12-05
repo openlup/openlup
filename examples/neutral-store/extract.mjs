@@ -200,7 +200,8 @@ for (const path of files) {
   const info = await lstat(origin);
   if (!info.isFile()) throw new Error('starter_extract_file_required');
   await mkdir(dirname(destination), { recursive: true });
-  if (managedEditRoutes && ownership.managed.includes(path) && !path.endsWith('.json')) {
+  // Scaffold assets are copied verbatim into store-owned source.
+  if (managedEditRoutes && ownership.managed.includes(path) && !path.endsWith('.json') && !path.startsWith('templates/owned-client/')) {
     const bytes = await readFile(origin);
     if (bytes.subarray(0, bom.length).equals(bom)) throw new Error(`starter_managed_file_bom: ${path}`);
     const [header, afterPrefix] = managedHeader(path, managedHint(path), bytes);

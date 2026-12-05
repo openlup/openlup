@@ -4,11 +4,32 @@ Status: maintainer implementation notes. Reader guidance: [OpenLup guide](https:
 
 `dev.mjs` owns the source build/watch and host restart loop.
 
-For whole-page or route changes, keep the replacement client in `owned/client/`
-and declare its build and paths under `host.client` in `owned/storefront-proof.json`.
-The starter upgrade preserves its files.
-The client keeps working across upgrades while it uses the modules and operations
-listed in `node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`.
+Run `./lifecycle scaffold client` to copy the unstyled React checkout, payment
+status and recovery views into `owned/client/`. The command adds their build
+and route prefixes under `host` in a complete `owned/storefront-proof.json` when the file is
+absent. If the file exists, merge the printed `host` entries before building
+or running the proof. Use `./lifecycle scaffold client --list --json` to inspect
+the available blocks.
+Install with `npm --prefix owned/client ci` and run `npm run proof:fixture`
+before editing.
+
+The scaffold binds assent to the buyer details, the host’s checkout scope and
+the current quote. Its completion route uses the purchase selected by the
+account page or recovery link. It keeps submitted card attempts across reloads
+and offers payment continuation or expired-link recovery when the host admits
+it.
+
+The fixture proof checks the scaffold's checkout submit anchor. Removing it
+makes the 320-pixel duplicate-submit control exit 1 and save a `failed` verdict
+with the default adapter's `adapter_anchor_missing` finding. The run earns no
+proof or readiness credit.
+
+For a client you build yourself, use `owned/client/` and declare its build
+and paths under `host.client` in `owned/storefront-proof.json`. Starter upgrades
+preserve that directory. The supported build, bindings and operations are
+documented in `node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`.
+To read a selection from a checkout URL, use the named `parseSelectionEntry`
+import from `@starter/shared/selection-entry`.
 Check the upgrade notes for changes to a listed type or the shared transport.
 
 The managed `npm test` checks browser imports and leaves the unit's tests to its

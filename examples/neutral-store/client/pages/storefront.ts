@@ -279,24 +279,24 @@ export function cartPage(context: PageContext): HTMLElement {
         context.navigate(routes.cart[context.locale]);
       }, 'secondary')));
   }
-  function save(): boolean {
+  function save(showTotal: boolean): boolean {
     const next: Cart = { ...cart, mode: mode.value(), cadenceDays: mode.cadence(),
       lines: cart.lines.map(line => ({ sku: line.sku, quantity: Number(quantities.get(line.sku)?.value) })) };
     const value = validateCart(context.config, next, 'checkout', context.catalogueProducts);
     if (!value.ok) { clearLiveQuote(result); result.replaceChildren(offerIssues(context,value)); return false; }
-    void refreshLiveQuote(context,value.cart,result,quote => result.replaceChildren(context.fragments.checkoutSummary(context,quote)));
+    if (showTotal) void refreshLiveQuote(context,value.cart,result,quote => result.replaceChildren(context.fragments.checkoutSummary(context,quote)));
     context.setCart(value.cart);
     return true;
   }
-  const proceed = button(context.t('checkout'), () => { if (save()) context.navigate(routes.checkout[context.locale]); });
+  const proceed = button(context.t('checkout'), () => { if (save(false)) context.navigate(routes.checkout[context.locale]); });
   proceed.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.proceed_to_checkout);
   append(page, rows, mode.node, el('div', { class: 'actions' },
-    button(context.t('update'), () => { save(); }),
+    button(context.t('update'), () => { save(true); }),
     proceed,
     button(context.t('demoReset'), () => { context.setCart(emptyCart(context.config)); context.navigate(routes.cart[context.locale]); }, 'secondary')),
     result, context.catalogueError ? refusal(context, context.catalogueError, context.t('applicationUnavailable')) : null,
     link(context.t('builder'), routes.builder[context.locale]));
-  save();
+  save(true);
   return page;
 }
 

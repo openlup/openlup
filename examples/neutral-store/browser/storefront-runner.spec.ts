@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { env } from 'node:process';
 import pg from 'pg';
 import { test, expect, type Frame, type Page, type Request, type Response } from '@playwright/test';
+import { storefrontAnchor } from '@openlup/platform/storefront';
 import { createFixtureBindings, createPageHandle, runStorefrontScenario, storefrontFixtureStates, storefrontScenarios, type StorefrontObserver } from '@openlup/platform/storefront/testing';
 import { ACQUISITION_TERMS_CAPABILITY, type CommerceQuoteV2 } from '@openlup/platform/pricing';
 import {
@@ -19,11 +20,14 @@ import { purchaseRecordKey } from '../shared/storefront-bindings.ts';
 import { installedAcquisitionPredecessors } from '../host/acquisition-predecessors.ts';
 import { dispatchAction } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
+import { fixtureScenarioAddress } from '../host/fixture-mode.ts';
 import { clientBuildHeader } from '../host/client-builds.ts';
 import { createNativeQuoteService, quoteFailure } from '../host/quote-composition.ts';
 import { configurations } from '../owned/store.config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { actionPath } from '../shared/transport.ts';
+import { checkoutScopeHeader } from '../shared/api.ts';
+import { operationTypes } from '../shared/operation-types.ts';
 import type { OfferQuote } from '../shared/offer.ts';
 
 interface Material { id: string; baseURL: string; ownerUrl: string; state: string; runtimeUrl?: string }
@@ -205,6 +209,7 @@ function measureCheckout(page: Page, origin: string, matchesCreate: typeof start
   const handle = createPageHandle({
     goto: page.goto.bind(page), reload: page.reload.bind(page), url: page.url.bind(page), viewportSize: page.viewportSize.bind(page),
     waitForTimeout: page.waitForTimeout.bind(page), locator: page.locator.bind(page), context: page.context.bind(page),
+    evaluate: page.evaluate.bind(page),
     on: page.on.bind(page), off: page.off.bind(page),
     route(url, handler) {
       const wrapped: NonNullable<ReturnType<typeof routed.get>> = route => {
@@ -298,6 +303,182 @@ for (const scenario of storefrontScenarios) {
       expect(judgement, summary).toEqual({ ok: true });
     });
   }
+}
+
+if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
+  test('scaffold sends a host-valid subscription create after displaying renewal terms', async ({ page, baseURL }) => {
+    const { action, attribute, field } = storefrontAnchor;
+    const input = (name: string) => page.locator(`[${attribute.field}="${name}"]`);
+    await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
+    await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
+    const quote = page.waitForRequest(request => request.url().endsWith(actionPath('offer.validate'))
+      && request.postDataJSON().email === 'scaffold@example.test');
+    await input(field.email).fill('scaffold@example.test');
+    await input(field.first_name).fill('Example');
+    await input(field.last_name).fill('Buyer');
+    await input(field.phone).fill('555123456');
+    await input(field.address_line1).fill('12 Main Street');
+    await input(field.city).fill('Example City');
+    await input(field.postal_code).fill('00-001');
+    await expect(page.locator('[data-rosca-disclosure-text]')).toBeVisible();
+    await input(field.terms_accepted).check();
+    const create = page.waitForRequest(request => request.url().endsWith(actionPath('checkout.create')));
+    await page.locator(`[${attribute.action}="${action.place_order}"]`).click();
+    const sent = await create;
+    const body = operationTypes['checkout.create'].input.parse(sent.postDataJSON());
+    expect(body.cart.mode).toBe('subscription');
+    expect(body.acquisitionCapability).toBe(ACQUISITION_TERMS_CAPABILITY);
+    expect(body.disclosureVersion).toMatch(/^rosca-arl-v1:/u);
+    expect(body.renderedDisclosure).toBe(await page.locator('[data-rosca-disclosure-text]').textContent());
+    const quoted = await quote;
+    const { checkoutScope, ...requested } = operationTypes['offer.validate'].input.parse(quoted.postDataJSON());
+    expect(checkoutScope).toBe(true);
+    expect(body).toMatchObject(requested);
+    const reviewed = await (await quoted.response())!.json();
+    expect(sent.headers()[checkoutScopeHeader]).toBe(reviewed.value.checkoutScope);
+    const { acquisitionCapability: _absent, ...incomplete } = body;
+    const refused = await page.request.post(`${baseURL}${actionPath('checkout.create')}`, {
+      headers: { Origin: baseURL!, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() }, data: incomplete,
+    });
+    expect(await refused.json()).toMatchObject({ ok: false, code: 'acquisition_terms_capability_required' });
+  });
+
+  test('scaffold re-quotes a one-time checkout and revokes assent on buyer edits', async ({ page, baseURL }) => {
+    const { action, attribute, field } = storefrontAnchor;
+    const input = (name: string) => page.locator(`[${attribute.field}="${name}"]`);
+    await page.goto(`${baseURL}/api/fixtures/state/checkout.consent_required`);
+    const requested = page.waitForRequest(request => request.url().endsWith(actionPath('offer.validate')));
+    for (const [name, value] of [
+      [field.email, 'review@example.test'], [field.first_name, 'Example'], [field.last_name, 'Buyer'],
+      [field.phone, '555123456'], [field.address_line1, '12 Main Street'],
+      [field.city, 'Example City'], [field.postal_code, '00-001'],
+    ] as const) await input(name).fill(value);
+    const reviewed = (await requested).postDataJSON();
+    const consent = input(field.terms_accepted);
+    const submit = page.locator(`[${attribute.action}="${action.place_order}"]`);
+    await consent.check();
+    await expect(submit).toBeEnabled();
+    await input(field.postal_code).fill('00-002');
+    await expect(consent).not.toBeChecked();
+    await expect(submit).toBeDisabled();
+    expect(reviewed).toMatchObject({ email: 'review@example.test', postalCode: '00-001', checkoutScope: true });
+    const refreshed = page.waitForRequest(request => request.url().endsWith(actionPath('offer.validate'))
+      && request.postDataJSON().postalCode === '00-003');
+    await input(field.postal_code).fill('00-003');
+    expect((await refreshed).postDataJSON()).toMatchObject({ email: 'review@example.test', checkoutScope: true });
+  });
+
+  test('scaffold recovery pins the submitted card order across reload', async ({ page, baseURL }) => {
+    const { action, attribute, state } = storefrontAnchor;
+    await page.goto(`${baseURL}/api/fixtures/state/checkout.payment_form_ready`);
+    const card = page.locator(`[${attribute.state}="${state.payment_form_ready}"]`);
+    await expect(card).toBeVisible();
+    await page.locator(`[${attribute.action}="${action.submit_payment}"]`).click();
+    await expect(page.locator(`[${attribute.state}="${state.awaiting_authority}"]`)).toBeVisible();
+    const read = page.waitForRequest(request => request.url().endsWith(actionPath('checkout.read')));
+    await page.reload();
+    expect((await read).postDataJSON()).toEqual({ token: expect.any(String), orderRef: expect.any(String) });
+    await expect(page.locator(`[${attribute.state}="${state.awaiting_authority}"]`)).toBeVisible();
+    await expect(card).toHaveCount(0);
+    await expect(page.locator(`[${attribute.action}="${action.continue_payment}"]`)).toHaveCount(0);
+  });
+
+  test('scaffold recovery uses the latest account selection after a link', async ({ page, baseURL }) => {
+    await page.goto(`${baseURL}/api/fixtures/state/checkout.handoff_resumed`);
+    await expect(page.locator('main h1')).toHaveText('Complete payment');
+    const saved = { orderRef: 'a'.repeat(64), token: 'rcv_' + 'b'.repeat(43) };
+    // This is the account action's saved purchase followed by its query-free navigation.
+    await page.evaluate(({ key, saved }) => sessionStorage.setItem(key, JSON.stringify(saved)),
+      { key: purchaseRecordKey(proof.configuration), saved });
+    const read = page.waitForRequest(request => request.url().endsWith(actionPath('checkout.read')));
+    await page.reload();
+    expect((await read).postDataJSON()).toEqual(saved);
+  });
+
+  test('scaffold recovery offers the existing provider action', async ({ page, baseURL }) => {
+    const inspection = page.waitForResponse(response => response.url().endsWith(actionPath('checkout.payment')));
+    await page.goto(`${baseURL}/api/fixtures/state/checkout.handoff_resumed`);
+    const answer = await (await inspection).json();
+    expect(answer).toMatchObject({ ok: true, value: { action: { kind: 'redirect', url: expect.any(String) } } });
+    const { action, attribute } = storefrontAnchor;
+    const continuation = page.locator(`[${attribute.action}="${action.continue_payment}"]`);
+    await expect(continuation).toBeEnabled();
+    await expect(continuation).toHaveAttribute('href', answer.value.action.url);
+  });
+
+  const recoveryOrderRef = '00000000-0000-4000-8000-000000000001';
+  const recoveryAttempt = { latestOrderRef: '00000000-0000-4000-8000-000000000002',
+    attemptRef: '00000000-0000-4000-8000-000000000003', state: 'dispatched' };
+
+  for (const [name, inspection] of [
+    ['expired checkout', { recoverable: true, recoveryKind: 'recreate_expired' }],
+    ['pending replacement', { recoverable: false, recreatedExecution: recoveryAttempt }],
+  ] as const) {
+    test(`scaffold recovery hides sandbox actions for ${name} without sandbox eligibility`, async ({ page, baseURL }) => {
+      await page.route('**/api/config', async route => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ...await response.json(), sandboxPayments: false } });
+      });
+      await page.route(`**${actionPath('checkout.recovery')}`, route => route.fulfill({ json: { ok: true,
+        value: { originalOrderRef: recoveryOrderRef, latestOrderRef: recoveryOrderRef, ...inspection } } }));
+      await page.route(`**${actionPath('checkout.read')}`, route => route.fulfill({ json: { ok: false, code: 'starter_recovery_expired' } }));
+      await page.goto(`${baseURL}/api/fixtures/state/checkout.handoff_resumed`);
+      await expect(page.locator('.payment-status [role="status"]')).toHaveText(name === 'expired checkout'
+        ? 'This payment link or order has expired.' : 'Waiting for payment confirmation…');
+      await expect(page.locator('button').filter({ hasText: /^Continue to payment$/u })).toHaveCount(0);
+      await expect(page.locator('button').filter({ hasText: /^Settle payment$/u })).toHaveCount(0);
+      await expect(page.locator('.payment-status .refusal')).toContainText('Payment is unavailable here.');
+    });
+  }
+
+  for (const sandboxPayment of [false, true]) {
+    test(`scaffold recovery follows the host's ${sandboxPayment ? 'sandbox eligibility' : 'provider redirect'} for the replacement`, async ({ page, baseURL }) => {
+      const { latestOrderRef, attemptRef } = recoveryAttempt;
+      const redirect = 'https://provider.example.test/replacement';
+      await page.route('**/api/config', async route => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ...await response.json(), sandboxPayments: true } });
+      });
+      await page.route(`**${actionPath('checkout.recovery')}`, route => route.fulfill({ json: { ok: true,
+        value: { originalOrderRef: recoveryOrderRef, latestOrderRef, recoverable: false, recreatedExecution: recoveryAttempt,
+          ...(sandboxPayment ? { sandboxPayment: true } : {}) } } }));
+      await page.route(`**${actionPath('checkout.read')}`, route => route.fulfill({ json: sandboxPayment
+        ? { ok: false, code: 'starter_recovery_expired' }
+        : { ok: true, value: { orderRef: latestOrderRef, status: 'pending_payment' } } }));
+      if (!sandboxPayment) await page.route(`**${actionPath('checkout.payment')}`, route => route.fulfill({ json: { ok: true,
+        value: { orderRef: latestOrderRef, attemptRef, action: { kind: 'redirect', url: redirect } } } }));
+      await page.goto(`${baseURL}/api/fixtures/state/checkout.handoff_resumed`);
+      const settle = page.locator('button').filter({ hasText: /^Settle payment$/u });
+      if (sandboxPayment) {
+        const simulation = page.waitForRequest(request => request.url().endsWith(actionPath('checkout.recoverySimulate')));
+        await page.route(`**${actionPath('checkout.recoverySimulate')}`, route => route.fulfill({ json: { ok: true, value: null } }));
+        await settle.click();
+        expect((await simulation).postDataJSON()).toMatchObject({ orderRef: latestOrderRef, attemptRef, outcome: 'captured' });
+      } else {
+        await expect(page.locator('a').filter({ hasText: /^Continue payment$/u })).toHaveAttribute('href', redirect);
+        await expect(settle).toHaveCount(0);
+      }
+    });
+  }
+
+  test('scaffold status reload reads a settled order from the saved reference', async ({ page, baseURL }) => {
+    const { attribute, state } = storefrontAnchor;
+    const orderRef = 'a'.repeat(64);
+    const token = 'rcv_' + 'b'.repeat(43);
+    const reads: unknown[] = [];
+    await page.addInitScript(({ key, saved }) => sessionStorage.setItem(key, JSON.stringify(saved)),
+      { key: purchaseRecordKey(proof.configuration), saved: { orderRef, token } });
+    await page.route(`**${actionPath('checkout.read')}`, async route => {
+      reads.push(route.request().postDataJSON());
+      await route.fulfill({ json: { ok: true, value: { orderRef, status: 'paid' } } });
+    });
+    const path = proof.proofFile.routes?.surfaces?.checkout;
+    for (const navigate of [() => page.goto(`${baseURL}${path}/status`), () => page.reload()]) {
+      await navigate();
+      await expect(page.locator(`[${attribute.state}="${state.paid}"]`)).toBeVisible();
+    }
+    expect(reads).toEqual([{ orderRef, token }, { orderRef, token }]);
+  });
 }
 
 for (const condition of ['enabled', 'disabled', 'moving'] as const) {

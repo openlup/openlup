@@ -45,6 +45,8 @@ export type ActionResult =
 export interface AppConfigurationResponse {
   config: StoreConfig;
   artifact: { kind: 'local-candidate'; setVersion: string | null; verified: false };
+  ownedClientPaths?: readonly string[];
+  sandboxPayments?: true;
 }
 
 export function isOperation(value: string): value is Operation {

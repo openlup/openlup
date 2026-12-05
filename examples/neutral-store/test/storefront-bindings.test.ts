@@ -45,7 +45,7 @@ const lost = (): Response => { throw new TypeError('network'); };
 const pending = (orderRef: string, token?: string) => ({ orderRef, status: 'pending_payment', total, ...(token ? { token } : {}) });
 
 function setup(module: Bindings, options: { data?: Map<string, string>; start?: number; token?: () => string | null;
-  nextId?: () => string | undefined } = {}) {
+  nextId?: () => string | undefined; cardReturned?: (orderRef: string) => boolean } = {}) {
   const configuration = `bindings-${++configurations}`;
   const data = options.data ?? new Map<string, string>();
   const faults = { get: false, set: false, remove: false, drop: false };
@@ -57,6 +57,7 @@ function setup(module: Bindings, options: { data?: Map<string, string>; start?: 
   const time = { now: options.start ?? 1_000_000 };
   const answers: Array<{ answer: ActionResult; reading: unknown }> = [];
   const checkout = module.createCheckoutBindings({ configuration, storage, act, now: () => time.now, nextId: options.nextId ?? randomUUID,
+    ...(options.cardReturned ? { cardReturned: options.cardReturned } : {}),
     token: options.token ?? (() => null), locale: () => 'en', onContinuationAnswer: (answer, reading) => { answers.push({ answer, reading }); } });
   const name = module.checkoutRecordKey(configuration);
   const raw = () => data.get(name);
@@ -473,6 +474,22 @@ test('U9 an answer about another session leaves the record as it was', async () 
   unordered.seed({ v: 1, id: idA, fingerprint: 'f' });
   wire(() => refusedWith('starter_checkout_not_found'));
   assert.deepEqual(await unordered.checkout.bindings.transport.read(unordered.purchase()), { ok: false, code: 'starter_checkout_not_found' });
+});
+
+test('a card return reads only the order recorded under the active continuation', async () => {
+  const page = setup(await freshDocument(), { token: () => 'rcv_return', cardReturned: ref => ref === orderA });
+  const calls = wire(call => call.operation === 'checkout.read'
+    ? succeeded({ orderRef: orderA, status: 'paid' }) : refusedWith('starter_checkout_not_found'));
+  page.seed({ v: 1, id: idA, ordered: true, orderRef: orderA });
+  const after = await page.controller().resume();
+  assert.equal(after.snapshot.status, 'paid');
+  assert.equal(page.stored(), null);
+  assert.deepEqual(calls.map(({ operation, body }) => [operation, body]),
+    [['checkout.read', { orderRef: orderA, token: 'rcv_return' }]]);
+  page.seed({ v: 1, id: idB, sentAt: 1 });
+  await page.controller().resume();
+  assert.equal(page.stored().id, idB);
+  assert.deepEqual(calls.map(({ operation }) => operation), ['checkout.read', 'checkout.continuation']);
 });
 
 test('U10 the fallback read is pinned to the recorded order', async () => {

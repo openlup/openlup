@@ -15,7 +15,9 @@ No glob, parent checkout discovery or implicit workspace inheritance is needed.
 environment boundary and direct whole-page and route changes to the owned client.
 
 `ownedClient` reserves `owned/client/` for the store. Extraction leaves it for
-the store to create. Starter snapshots exclude it, and upgrade planning refuses
+the store to create. The managed `templates/owned-client/` files supply
+`./lifecycle scaffold client`. The copy belongs to the store. Starter snapshots
+exclude `owned/client/`, and upgrade planning refuses
 a managed path that overlaps it. An owned client keeps working across upgrades
 while it uses the modules and operations listed in
 `node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`.

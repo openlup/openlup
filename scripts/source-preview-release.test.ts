@@ -330,6 +330,9 @@ const PLATFORM_SCRIPTS = {
   "api:update": "npm run build && node --experimental-strip-types ../core/scripts/api-contract.ts --package . --update",
 };
 const UI_SCRIPTS = { build: CORE_SCRIPTS.build, typecheck: "tsc -p tsconfig.json --noEmit", "test:neutrality": "node --experimental-strip-types smoke/neutrality.ts" };
+const CLIENT_UNIT_MANIFEST = json({
+  scripts: { typecheck: "tsc --noEmit", build: "vite build", dev: "vite" },
+});
 const compatibility = (diagnostics: number) => ({ typecheck: { projects: ["tsconfig.synthetic.json"], signedPreviewDebt: { unresolvedEdges: { mode: "exact-ratchet", pairs: 0, importers: 0, targets: 0, digest: "sha256-e3b0c44298fc1c149afbf4c8996fb924", pairHashes: [] }, inferenceCascades: { mode: "ceiling-ratchet", diagnostics } } } });
 const SYNTHETIC_TREE: Record<string, string> = {
   "README.md": "public root\n",
@@ -362,9 +365,9 @@ const SYNTHETIC_TREE: Record<string, string> = {
       "provider:qualify": "node --experimental-strip-types host/provider-qualification.ts",
     },
   }),
-  "examples/neutral-store/test/fixtures/client-unit/package.json": json({
-    scripts: { typecheck: "tsc --noEmit", build: "vite build", dev: "vite" },
-  }),
+  "examples/neutral-store/templates/owned-client/unit/package.json": CLIENT_UNIT_MANIFEST,
+  "examples/neutral-store/test/fixtures/client-unit/package.json": CLIENT_UNIT_MANIFEST,
+  "examples/storefront-fixture-ui/blocks/package.json": CLIENT_UNIT_MANIFEST,
   "packages/core/package.json": json({ name: "synthetic-core", scripts: CORE_SCRIPTS, bin: { "openlup-context": "./src/openlup-context.js" } }),
   "packages/core/package-lock.json": json({ name: "synthetic-core", lockfileVersion: 3 }),
   "packages/outbox/package.json": json({ name: "synthetic-outbox", scripts: OUTBOX_SCRIPTS }),

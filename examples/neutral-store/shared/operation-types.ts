@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { acquisitionTermsSchema } from '@openlup/platform/pricing/browser';
 import type { ManagedOperation, StoreOperationName } from './api.ts';
+import { isRecord } from './offer.ts';
 import { configuredLocales } from './locales.ts';
 
 const text = z.string();
@@ -51,14 +52,15 @@ const quoteEstimate = z.object({
   mode, cadenceDays: cadence, acquisitionTerms: acquisitionTermsSchema.optional(), secondTotalMinor: minor.optional(),
   observedAt: date.optional(), validUntil: date.optional(),
 });
-const offerQuote = z.union([quoteEstimate.extend({
+const checkoutReadyQuote = quoteEstimate.extend({
   quote: z.union([
     z.looseObject({ contractVersion: z.literal('commerce.v0'), quote: z.looseObject({ lines: z.array(record), totalGross: money }) }),
     z.looseObject({ contractVersion: z.literal('commerce.v1'), schemaVersion: z.literal(2),
       quoteId: id, quoteDigest: id, status: text, payableMinor: minor, currency: text, lines: z.array(record) }),
   ]),
   quoteAcceptance: text.nullable(), expectedTotal: money, checkoutScope: checkoutScope.optional(),
-}), quoteEstimate.strict()]);
+});
+const offerQuote = z.union([checkoutReadyQuote, quoteEstimate.strict()]);
 
 const order = z.looseObject({ orderRef: id, status: id });
 const timedOrder = order.extend({ createdAt: date, updatedAt: date, activationPending: z.boolean().optional(),
@@ -99,14 +101,15 @@ const payment = z.union([
 ]);
 const recoveryReference = { token: recoveryToken, orderRef: uuid.optional(), locale: text.optional() };
 const lineage = z.object({ originalOrderRef: id, latestOrderRef: id });
+const recoveryInspection = lineage.extend({ sandboxPayment: z.literal(true).optional() });
 const simulation = z.strictObject({ originalOrderRef: z.guid(), latestOrderRef: z.guid(), state: outcome });
 const execution = z.object({ latestOrderRef: id, attemptRef: id, state: id });
 const recovery = z.union([
-  lineage.extend({ recoverable: z.literal(true), recoveryKind: z.enum(['retry_existing', 'recreate_expired']).optional(),
+  recoveryInspection.extend({ recoverable: z.literal(true), recoveryKind: z.enum(['retry_existing', 'recreate_expired']).optional(),
     order: z.object({ orderId: id, orderRef: id, orderNumber: text, clientId: id, paymentIntentId: id.nullable(),
       mode: text, cadenceDays: cadence, createdAt: date, total: money }), paymentResolution: record.optional(),
     recreatedExecution: execution.optional() }),
-  lineage.extend({ recoverable: z.literal(false), fallback: z.enum(['fresh_checkout', 'customer_account']).optional(),
+  recoveryInspection.extend({ recoverable: z.literal(false), fallback: z.enum(['fresh_checkout', 'customer_account']).optional(),
     terminalStatus: z.enum(['paid', 'cancelled', 'order_changed']).optional(),
     paidOrder: z.object({ orderId: id, orderRef: id, clientId: id }).optional(), recreatedExecution: execution.optional() }),
   lineage.extend(execution.shape),
@@ -190,6 +193,36 @@ type ActionContracts = {
 
 export type OperationInput<K extends keyof ActionContracts> = ActionContracts[K] extends { input: infer Input extends object } ? Input : never;
 export type OperationValue<K extends keyof ActionContracts> = ActionContracts[K] extends { result: infer Result } ? Result : never;
+
+/** A checkout-ready quote has passed the wire contract including host totals and acceptance. */
+export function readCheckoutQuote(value: unknown) {
+  const result = checkoutReadyQuote.safeParse(value, { jitless: true });
+  return result.success ? result.data : null;
+}
+
+/** Review the host's checkout total, scope and acquisition-acceptance lifetime together. */
+export function checkoutQuoteReview(quote: {
+  totalMinor: number; currency: string; expectedTotal?: unknown; quoteAcceptance?: unknown;
+  checkoutScope?: unknown; acquisitionTerms?: unknown; validUntil?: unknown; secondTotalMinor?: unknown;
+}) {
+  const total = quote.expectedTotal;
+  if (!isRecord(total) || total.amountMinor !== quote.totalMinor || total.currency !== quote.currency) return;
+  const acceptance = quote.quoteAcceptance;
+  const policy = quote.acquisitionTerms === undefined ? undefined : acquisitionTermsSchema.safeParse(quote.acquisitionTerms);
+  const validUntil = policy && typeof quote.validUntil === 'string' ? Date.parse(quote.validUntil) : Infinity;
+  if (policy ? !policy.success || typeof acceptance !== 'string' || !acceptance.trim()
+    || !Number.isFinite(validUntil) || validUntil <= Date.now()
+    || typeof quote.secondTotalMinor !== 'number' || !Number.isSafeInteger(quote.secondTotalMinor) || quote.secondTotalMinor < 0
+    : acceptance !== null) return;
+  return { acceptance: typeof acceptance === 'string' ? acceptance : null, validUntil,
+    terms: policy?.data, total: { amountMinor: quote.totalMinor, currency: quote.currency },
+    checkoutScope: typeof quote.checkoutScope === 'string' ? quote.checkoutScope : undefined };
+}
+
+export function checkoutPaymentTerms(reviewed: { total: { amountMinor: number; currency: string }; checkoutScope?: string | undefined }) {
+  return { expectedTotal: reviewed.total,
+    ...(reviewed.checkoutScope === undefined ? {} : { checkoutScope: reviewed.checkoutScope }) };
+}
 
 export function isOperationValue<K extends TypedOperation>(operation: K, value: unknown): value is OperationValue<K> {
   return operationTypes[operation].result.safeParse(value, { jitless: true }).success;
