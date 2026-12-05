@@ -10,8 +10,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { env } from "node:process";
 import { imageReference, readCiImage } from "../ci-image-pull.mjs";
-import { fixtureNpmCli } from "../fixtures/landing-test-environment.ts";
-import { readToolchainPins } from "../local-toolchain.mjs";
+import { readToolchainPins, resolveNpmCli } from "../local-toolchain.mjs";
 import { browserContainerArguments, starterBrowserFailure } from "../starter-browser-ci.mjs";
 import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
 import { migrateStarterOwned, reconcileManagedCustomization, starterFixtureQuoteFiles } from "./distribution-cli-proof/starter-reconcile.ts";
@@ -27,7 +26,7 @@ import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimePro
   mergeStarterCareFile, needsStarterCareUpgrade, resolveProofNpmCli, retainedOwnedVerdictPass } from "./distribution-cli-proof.ts";
 
 it("resolves npm outside the Node directory using the CLI path supplied by npm", async () => {
-  const npm = fixtureNpmCli();
+  const npm = resolveNpmCli();
   const directory = mkdtempSync(join(tmpdir(), "proof-npm-layout-"));
   try {
     const nodeDirectory = join(directory, "node-bin");
@@ -1810,7 +1809,7 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
     const run = (command: string, args: string[], cwd = source) => execFileSync(command, args, { cwd, encoding: "utf8", stdio: "pipe" });
     copyQualificationSource(source);
     mkdirSync(packs);
-    const npmCli = fixtureNpmCli();
+    const npmCli = resolveNpmCli();
     write("source/.nvmrc", process.versions.node + "\n");
     write("source/package.json", { type: "module", packageManager: "npm@" + run(process.execPath, [npmCli, "--version"]).trim() });
     write("source/examples/neutral-store/extract.mjs", readFileSync(resolve("examples/neutral-store/extract.mjs"), "utf8"));

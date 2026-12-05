@@ -17,7 +17,7 @@ import { env } from 'node:process';
 import ts from 'typescript';
 import { proveStarterCatalogueWrappers, starterOptionalOwnedFiles, starterUpgradeSnapshot } from '../../../scripts/packages/distribution-cli-proof.ts';
 import { readCurrentPackManifest } from '../../../scripts/packages/pack-manifest-input.ts';
-import { fixtureNpmCli } from '../../../scripts/fixtures/landing-test-environment.ts';
+import { resolveNpmCli } from '../../../scripts/local-toolchain.mjs';
 // eslint-disable-next-line no-restricted-imports -- the source-only extraction witness checks the candidate upgrade engine before it is packed
 import { applyAppUpgrade, planAppUpgrade } from '../../../packages/platform/src/lifecycle/appUpgrade.ts';
 
@@ -539,7 +539,7 @@ test('npm start reports mount repair guidance before opening a listener', () => 
   const mountPath = resolve(target, 'owned/host-mount.ts');
   const definition = "{ name: 'store.example', admission: 'public', parseInput() {}, handler() {} }";
   const testEnv = { ...env };
-  const start = [fixtureNpmCli(), 'start', '--', '--port', '0'];
+  const start = [resolveNpmCli(), 'start', '--', '--port', '0'];
   delete testEnv.NODE_TEST_CONTEXT;
   for (const [source, code, subject, fix] of [
     [`[${definition}, ${definition}]`, 'starter_store_operation_collision', 'store.example', /unique store\.\* name/u],
