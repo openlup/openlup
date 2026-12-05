@@ -104,5 +104,11 @@ export interface StorefrontReadinessObservation {
   };
   /** Inert data in the platform's storefront verdict format. */
   readonly verdicts?: readonly unknown[];
+  /** Refusals from the producing harness, keyed by verdict run ID. */
+  readonly verdictRefusals?: Readonly<Record<string, {
+    readonly observed: string; readonly cause: string; readonly fix: string; readonly recheck: string; readonly file?: string;
+  }>>;
+  /** Tier-specific commands may substitute {scenario} and, for browser proofs, {width}. */
+  readonly recheckByTier?: Readonly<Record<string, string>>;
   readonly recheck: string;
 }

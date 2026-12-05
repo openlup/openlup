@@ -266,6 +266,7 @@ export interface StorefrontFlowDescriptor {
             result: "passed" | "safety_only";
         }[];
     }[];
+    gaps?: readonly Finding[];
 }
 type Finding = {
     observed: string;
@@ -294,6 +295,7 @@ type Evidence = {
     autoProgress: readonly string[];
     build: StorefrontVerdict["build"];
     control: StorefrontVerdict["control"];
+    refusal?: Finding;
 };
 /** Separate installed, host and proof facts for one flow. @experimental */
 export interface StorefrontFlowReadiness {
@@ -312,6 +314,7 @@ export interface StorefrontFlowReadiness {
         }[];
         channels: StorefrontFlowDescriptor["channels"];
         configurations: readonly string[];
+        gaps?: readonly Finding[];
     };
     plantedDefects: readonly (Pick<Evidence, "scenario" | "tier" | "profile" | "channel" | "width" | "control"> & {
         result: "caught" | "not_caught" | "not_planted" | "unconfirmed";

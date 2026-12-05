@@ -321,16 +321,126 @@ test('verification reports database-less bindings and compares the newest worksp
   const older = { ...newest, runId: 'earlier-run', result: 'failed', completedAt: '2026-01-01T00:00:00.000Z' };
   await writeStorefrontVerdict(app, newest);
   await writeStorefrontVerdict(app, older);
-  await writeStorefrontVerdict(app, { ...newest, width: 320 });
+  await writeStorefrontVerdict(app, { ...newest, width: 320, runId: 'narrow-postgres' });
+  await writeStorefrontVerdict(app, { ...newest, width: 320, runId: 'narrow-fixture', tier: 'fixture_preview',
+    harness: { ...newest.harness, observer: 'fixture', declaredOutcomes: [...fixtureOutcomes].sort() } });
   input = await createVerificationInput(app);
-  assert.equal(input.storefront!.verdicts!.length, 2);
+  assert.equal(input.storefront!.verdicts!.length, 3);
   flow = (await verifyApp(input)).storefront!.flows[0]!;
   assert.ok(flow.proven.tiers[1]!.present.every(item => item.result === 'passed' && item.freshness === 'current' && item.workspaceClaim));
-  assert.deepEqual(flow.proven.configurations, Object.keys(configurations));
+  const caught = flow.plantedDefects.filter(item => item.result === 'caught');
+  assert.ok(!caught.some(item => item.tier === 'postgres_sandbox' && item.width === 320));
+  assert.ok(caught.some(item => item.tier === 'fixture_preview' && item.width === 320));
+  assert.ok(flow.proven.findings.some(item => item.observed.includes('postgres_sandbox')
+    && item.observed.includes('320px is outside the declared starter proof')));
+  assert.deepEqual(flow.proven.configurations, [firstConfiguration]);
   await writeFile(join(app, 'dist/index.html'), 'rebuilt client');
   flow = (await verifyApp(await createVerificationInput(app))).storefront!.flows[0]!;
   assert.ok(flow.proven.tiers[1]!.present.every(item => item.freshness === 'stale'));
   assert.ok(flow.proven.findings.some(item => item.observed.includes('stale') && item.recheck === 'npm run proof:postgres -- --scenario lost_response_reload'));
+});
+
+const verificationPackages = Object.fromEntries(identity.build.packages.map(({ name, version }) =>
+  [`node_modules/${name}/package.json`, JSON.stringify({ version })]));
+
+test('verification accepts both reachable tiers for a single managed profile and requires the activation fixture', async () => {
+  const app = await application({
+    ...verificationPackages,
+    'dist/index.html': 'managed build',
+    'owned/storefront-proof.json': JSON.stringify({ ...shippedStorefrontProof, widths: [320, 1280] }),
+  });
+  const selected = await readStorefrontProof(app);
+  const current = await storefrontBuildIdentity(app, selected);
+  const recovery = ['lost_response_reload', 'duplicate_submit', 'lost_response_edited_payload'];
+  let removable = '';
+  for (const tier of ['fixture_preview', 'postgres_sandbox'] as const) {
+    const fixture = tier === 'fixture_preview';
+    const outcomes = fixture ? fixtureOutcomes : declared;
+    const ids = [...recovery, 'paid_pending_activation', ...(fixture ? [] : ['reload_pending_attempt', 'decline_retry'])];
+    for (const id of ids) {
+      const target = storefrontScenarios.find(item => item.id === id)!;
+      const expected = expectedStorefrontResult(target, outcomes);
+      for (const width of [320, 1280]) {
+        const row = verdictFor(target, expected.result, expected.result === 'not_run' ? notAdmittedFindings() : [], verdict => {
+          Object.assign(verdict, { tier, width, build: current.build });
+          verdict.runId = `${tier}-${runId}`;
+          verdict.harness.observer = fixture ? 'fixture' : 'package';
+          verdict.harness.declaredOutcomes = expected.declared;
+        });
+        assert.deepEqual(judgeStorefrontVerdict(expected, row, { runId: row.runId, scenario: id, width, proof: selected, identity: current, tier }), { ok: true });
+        const path = await writeStorefrontVerdict(app, row);
+        if (fixture && id === 'paid_pending_activation' && width === 320) removable = path;
+      }
+    }
+  }
+  const verify = async () => (await verifyApp(await createVerificationInput(app))).storefront!.flows[0]!;
+  const flow = await verify();
+  assert.equal(flow.proven.tiers[1]!.state, 'met');
+  assert.equal(flow.proven.state, 'met');
+  assert.deepEqual(flow.proven.configurations, [firstConfiguration]);
+  assert.match(flow.proven.gaps?.[0]?.cause ?? '', /activation_pending/u);
+  await rm(removable);
+  const missing = await verify();
+  assert.equal(missing.proven.tiers[0]!.state, 'unmet');
+  assert.equal(missing.proven.tiers[1]!.state, 'met');
+  assert.ok(missing.proven.findings.some(item => item.observed.includes('paid_pending_activation')
+    && item.recheck === 'npm run proof:fixture -- --scenario paid_pending_activation --width 320'));
+});
+
+test('verification refuses historical positive verdicts rejected by the serving-build judge', async () => {
+  const app = await application({
+    ...verificationPackages,
+    'dist/index.html': 'managed build',
+    'owned/client/dist/index.html': 'owned build',
+    'owned/storefront-proof.json': JSON.stringify({
+      ...shippedStorefrontProof,
+      host: { client: { directory: 'owned/client', buildCommand: 'npm run build', outputDirectory: 'dist', paths: ['/configure'] } },
+    }),
+  });
+  const selected = await readStorefrontProof(app);
+  const current = await storefrontBuildIdentity(app, selected);
+  const tier = 'fixture_preview';
+  const target = storefrontScenarios.find(item => item.id === 'lost_response_reload')!;
+  const expected = expectedStorefrontResult(target, fixtureOutcomes);
+  const row = verdictFor(target, 'passed', [], verdict => {
+    Object.assign(verdict, { tier, build: current.build });
+    verdict.harness.observer = 'fixture';
+    verdict.harness.declaredOutcomes = expected.declared;
+  });
+  const run = { runId, scenario: target.id, width, proof: selected, identity: current, tier } as const;
+  const step = row.steps[0]!;
+  const good = { ...step, clientBuild: `managed:${current.build.clients[0]!.digest}` };
+  row.steps = [good];
+  assert.deepEqual(judgeStorefrontVerdict(expected, row, run), { ok: true });
+  await writeStorefrontVerdict(app, row);
+  const verify = async () => (await verifyApp(await createVerificationInput(app))).storefront!.flows[0]!;
+  assert.ok((await verify()).plantedDefects.some(item => item.result === 'caught' && item.width === width));
+  for (const [index, clientBuild] of [`owned:${current.build.clients[1]!.digest}`, null].entries()) {
+    const rejected = { ...row, runId: `later-${index}-verdict`, completedAt: `2026-11-${28 + index}T10:00:00.000Z`,
+      steps: [{ ...step, clientBuild }] };
+    assert.deepEqual(judgeStorefrontVerdict(expected, rejected, { ...run, runId: rejected.runId }),
+      { ok: false, reason: 'clients_mismatch', detail: 'Step 0 on /cart did not observe the managed build digest.' });
+    await writeStorefrontVerdict(app, rejected);
+    const flow = await verify();
+    assert.ok(!flow.plantedDefects.some(item => item.result === 'caught' && item.width === width));
+    assert.ok(flow.proven.findings.some(item => item.observed.includes('Step 0 on /cart')
+      && item.fix.includes('serving build') && item.recheck.includes('proof:fixture')));
+  }
+  const mismatches: Array<[Partial<StorefrontVerdict['harness']>, string]> = [
+    [{ adapter: { kind: 'store', digest: proofDigest, fields: ['arrange'] } }, 'adapter_mismatch'],
+    [{ declaredOutcomes: [] }, 'declared_outcomes_mismatch'],
+    [{ autoProgress: ['continue_payment'] }, 'auto_progress_mismatch'],
+    [{ runnerVersion: '1.0.0' }, 'runner_version_mismatch'],
+    [{ catalogueVersion: 2 }, 'catalogue_version_mismatch'],
+  ];
+  for (const [index, [harness, reason]] of mismatches.entries()) {
+    const changed = { ...row, runId: `harness-${index}-verdict`, completedAt: `2026-12-0${index + 1}T10:00:00.000Z`,
+      harness: { ...row.harness, ...harness } };
+    await writeStorefrontVerdict(app, changed);
+    const flow = await verify();
+    assert.ok(!flow.plantedDefects.some(item => item.result === 'caught' && item.width === width));
+    assert.ok(flow.proven.findings.some(item => item.cause.includes(reason)), reason);
+  }
 });
 
 test('K1: expected result follows admission and the control', () => {

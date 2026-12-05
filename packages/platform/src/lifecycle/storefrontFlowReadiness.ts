@@ -9,6 +9,7 @@ export interface StorefrontFlowDescriptor {
   operations: readonly string[];
   channels: readonly { id: string; widths?: readonly number[] }[];
   tiers: readonly { id: string; scenarios: readonly { id: string; result: "passed" | "safety_only" }[] }[];
+  gaps?: readonly Finding[];
 }
 
 type Finding = { observed: string; cause: string; fix: string; recheck: string; file?: string };
@@ -29,6 +30,7 @@ type Evidence = {
   autoProgress: readonly string[];
   build: StorefrontVerdict["build"];
   control: StorefrontVerdict["control"];
+  refusal?: Finding;
 };
 
 /** Separate installed, host and proof facts for one flow. @experimental */
@@ -41,6 +43,7 @@ export interface StorefrontFlowReadiness {
     tiers: readonly { id: string; state: Result; required: readonly string[]; present: readonly Evidence[] }[];
     channels: StorefrontFlowDescriptor["channels"];
     configurations: readonly string[];
+    gaps?: readonly Finding[];
   };
   plantedDefects: readonly (Pick<Evidence, "scenario" | "tier" | "profile" | "channel" | "width" | "control"> & {
     result: "caught" | "not_caught" | "not_planted" | "unconfirmed";
@@ -49,6 +52,11 @@ export interface StorefrontFlowReadiness {
 
 function key(row: Pick<StorefrontVerdict, "scenario" | "tier" | "profile" | "channel" | "width">): string {
   return JSON.stringify([row.scenario, row.tier, row.profile, row.channel, row.width ?? null]);
+}
+
+function compatibleObservers(tier: string): readonly string[] | undefined {
+  if (tier === "fixture_preview") return ["fixture"];
+  if (tier === "postgres_sandbox") return ["package", "store"];
 }
 
 /** @internal */
@@ -92,8 +100,20 @@ export function evaluateStorefrontFlow(
       (verdict.completedAt === previous.completedAt && verdict.runId > previous.runId)) newest.set(id, verdict);
   }
   const evidence = new Map<string, Evidence>();
+  const command = (tier: string, scenario: string, width: number | undefined) => {
+    const template = input.recheckByTier && Object.hasOwn(input.recheckByTier, tier) ? input.recheckByTier[tier] : undefined;
+    return (template?.replaceAll("{width}", String(width ?? "")) ?? recheck).replaceAll("{scenario}", scenario);
+  };
   for (const [id, verdict] of newest) {
     const { scenario, tier, profile, channel, width, result, control, harness } = verdict;
+    const observers = compatibleObservers(tier);
+    const refusal = observers && !observers.includes(harness.observer) ? {
+      observed: `${scenario} for ${profile} via ${channel}${width === undefined ? "" : ` at ${width}px`} used observer ${harness.observer}.`,
+      cause: `The ${tier} tier requires a compatible observer.`,
+      fix: `Rerun the proof with observer ${observers.join(" or ")} and verify again.`,
+      recheck: command(tier, scenario, width),
+    } : input.verdictRefusals && Object.hasOwn(input.verdictRefusals, verdict.runId)
+      ? input.verdictRefusals[verdict.runId] : undefined;
     evidence.set(id, {
       scenario, tier, profile, channel, ...(width === undefined ? {} : { width }), result,
       control: { kind: control.kind, negates: control.negates, applied: control.applied, ...(control.action === undefined ? {} : { action: control.action }) },
@@ -105,6 +125,7 @@ export function evaluateStorefrontFlow(
       },
       adapterDigest: harness.adapter.digest, autoProgress: harness.autoProgress,
       freshness: !build?.clients.length || !build.packages.length ? "unknown" : sameStorefrontBuild(verdict.build, build) ? "current" : "stale",
+      ...(refusal ? { refusal } : {}),
     });
   }
   const findings: Finding[] = [];
@@ -113,6 +134,8 @@ export function evaluateStorefrontFlow(
     observed: "The host supplied no configuration ids.", cause: "The required proof set needs the host's configuration ids.",
     fix: "Declare the configurations the host serves.", recheck,
   });
+  const requiredSlots = new Set<string>();
+  const credited = new Set<string>();
   const tiers = descriptor.tiers.map(tier => {
     const present = [...evidence.values()].filter(item => item.tier === tier.id);
     const previous = findings.length;
@@ -120,16 +143,27 @@ export function evaluateStorefrontFlow(
       for (const profile of configurations) {
         for (const channel of descriptor.channels) {
           for (const width of channel.widths ?? [undefined]) {
-            const item = evidence.get(key({ scenario, tier: tier.id, profile, channel: channel.id, ...(width === undefined ? {} : { width }) }));
+            const id = key({ scenario, tier: tier.id, profile, channel: channel.id, ...(width === undefined ? {} : { width }) });
+            requiredSlots.add(id);
+            const item = evidence.get(id);
             const place = `${scenario} at ${tier.id} for ${profile} via ${channel.id}${width === undefined ? "" : ` at ${width}px`}`;
-            if (item?.freshness === "current" && item.result === result && (result === "safety_only" ? item.control.kind === "none" : item.control.kind !== "none" && item.control.applied)) continue;
+            if (item?.freshness === "current") {
+              if (item.refusal) {
+                findings.push(item.refusal);
+                continue;
+              }
+              if (item.result === result && (result === "safety_only" ? item.control.kind === "none" : item.control.kind !== "none" && item.control.applied)) {
+                credited.add(id);
+                continue;
+              }
+            }
             findings.push({
               observed: `${place}: ${!item ? "no verdict" : item.freshness === "current" ? item.result : `${item.freshness === "stale" ? "stale" : "build identity unavailable for"} verdict`}.`,
               cause: !item ? "The flow requires a verdict for this scenario, configuration, channel and width."
                 : item.freshness !== "current" ? "The verdict must identify the current package set, served client and proof file."
                 : `The scenario requires ${result}${result === "passed" ? " with its control applied" : ""}.`,
               fix: item?.freshness === "unknown" ? "Supply the current package and served client identities." : `Run the proof for ${place} on the current build and supply the resulting verdict.`,
-              recheck: recheck.replaceAll("{scenario}", scenario),
+              recheck: command(tier.id, scenario, width),
             });
           }
         }
@@ -140,9 +174,9 @@ export function evaluateStorefrontFlow(
   });
   const plantedDefects: StorefrontFlowReadiness["plantedDefects"] = [...evidence.entries()].flatMap(([id, item]) => {
     const { scenario, tier, profile, channel, width, control, result } = item;
-    if (item.freshness !== "current" || control.kind === "none") return [];
+    if (!requiredSlots.has(id) || item.freshness !== "current" || control.kind === "none") return [];
     const vacuous = result === "vacuous" || newest.get(id)?.findings.some(finding => finding.code === "vacuous_progress");
-    const controlResult = !control.applied ? "not_planted" : vacuous ? "not_caught" : result === "passed" ? "caught" : "unconfirmed";
+    const controlResult = !control.applied ? "not_planted" : vacuous ? "not_caught" : credited.has(id) ? "caught" : "unconfirmed";
     return [{ scenario, tier, profile, channel, ...(width === undefined ? {} : { width }), control, result: controlResult }];
   });
   return {
@@ -150,7 +184,7 @@ export function evaluateStorefrontFlow(
     bound: { state: bindingFindings.length ? "unmet" : "met", findings: bindingFindings,
       scope: "Host bindings only. Client bindings are demonstrated through the required proof channel." },
     proven: { state: evidence.size === 0 ? "not_run" : findings.length ? "unmet" : "met",
-      tiers, channels: descriptor.channels, configurations, findings },
+      tiers, channels: descriptor.channels, configurations, findings, ...(descriptor.gaps ? { gaps: descriptor.gaps } : {}) },
     plantedDefects,
   };
 }

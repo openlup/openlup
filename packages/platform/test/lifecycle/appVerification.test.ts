@@ -182,6 +182,48 @@ describe("storefront verification", () => {
     }
   });
 
+  it.each([
+    ["postgres_sandbox", "fixture", "package"],
+    ["fixture_preview", "package", "fixture"],
+  ])("refuses a newer %s verdict from the %s observer", async (tier, observer, compatible) => {
+    const evidence = verdicts();
+    const previous = evidence.find(row => row.tier === tier && row.control.applied)!;
+    const newer = structuredClone(previous);
+    newer.runId = "run-0002";
+    newer.harness.observer = observer;
+    const verify = async () => (await verifyApp({
+      ...composition(), storefront: { ...storefront, verdicts: [...evidence, newer] },
+    })).storefront!.flows[0]!;
+    const rejected = await verify();
+    expect(rejected.proven.tiers.find(row => row.id === tier)?.state).toBe("unmet");
+    expect(rejected.proven.findings).toEqual(expect.arrayContaining([expect.objectContaining({
+      observed: expect.stringContaining(observer),
+      cause: expect.stringContaining(tier),
+      fix: expect.stringContaining(compatible),
+      recheck: expect.stringContaining(previous.scenario),
+    })]));
+    const slot = { scenario: previous.scenario, tier, width: previous.width, result: "caught" };
+    expect(rejected.plantedDefects).not.toContainEqual(expect.objectContaining(slot));
+    expect(rejected.proven.tiers.find(row => row.id === tier)?.present).toContainEqual(
+      expect.objectContaining({ observer, result: "passed", freshness: "current" }),
+    );
+    for (const kind of tier === "postgres_sandbox" ? [compatible, "store"] : [compatible]) {
+      newer.harness.observer = kind;
+      const accepted = await verify();
+      expect(accepted.proven.state).toBe("met");
+      expect(accepted.plantedDefects).toContainEqual(expect.objectContaining(slot));
+    }
+  });
+
+  it.each([{ profile: "other" }, { channel: "agent_protocol" }, { width: 390 }])(
+    "does not credit defects from verdicts outside the required slot %j", async change => {
+      const row = { ...verdicts()[0]!, ...change };
+      const report = await verifyApp({ ...composition(), storefront: { ...storefront, verdicts: [row] } });
+      expect(report.storefront!.flows[0]!.proven.state).toBe("unmet");
+      expect(report.storefront!.flows[0]!.plantedDefects).toEqual([]);
+    },
+  );
+
   it("adds a flow list and sell status only for opt-in consumers", async () => {
     const input = composition();
     expect(await verifyApp(input)).not.toHaveProperty("storefront");

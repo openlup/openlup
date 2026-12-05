@@ -399,6 +399,18 @@ export function browserContainerArguments(app, reference, name, localImage, moun
 /** Where the storefront proof writes its verdicts and run manifest, relative to the application root. */
 export const storefrontVerdictDirectory = '.context/storefront-verdicts';
 
+async function purchaseReadiness(app, command, env, json = true) {
+  const output = await command(process.execPath, ['lifecycle.mjs', 'verify', ...(json ? ['--json'] : [])],
+    app, env, browserCommandTimeoutMs, 2);
+  return json ? JSON.parse(output).storefront.flows.find(flow => flow.id === 'purchase_continuation').proven : output;
+}
+
+function assertFixtureReadiness(proven) {
+  if (proven.tiers.find(tier => tier.id === 'fixture_preview')?.state !== 'met'
+    || !proven.gaps?.some(finding => finding.observed.includes('paid_pending_activation') && finding.cause.includes('activation_pending')))
+    throw new Error('starter_browser_fixture_readiness_missing');
+}
+
 export function browserArguments(app, reference, name, localImage, proofRun) {
   const fixtures = `type=bind,src=${join(app, '.context/care-browser')},dst=/app/.context/care-browser`;
   // The catalogue proof stages the installed receipt for the host to verify.
@@ -435,10 +447,10 @@ export const defaultRetryBudgetMs = 300_000;
 /** Every command's time limit, and the Playwright command of each group except the storefront proof. */
 export const browserCommandTimeoutMs = 300_000;
 /**
- * The storefront proof group's Playwright command: four scenarios with control runs need about 210-260 s of quiet
- * windows alone. It stays under the 12-minute job and leaves room for install and cleanup.
+ * The storefront proof group runs the PostgreSQL scenarios at two widths with one worker. Its longer job also
+ * leaves time for the fixture run, installation, verification and cleanup.
  */
-export const storefrontProofCommandTimeoutMs = 540_000;
+export const storefrontProofCommandTimeoutMs = 900_000;
 // The shorter fixture quiet window targets a browser phase of roughly two minutes on four workers.
 // Allow 15 minutes for the full command within the 20-minute job limit.
 const fixtureProofTimeoutMs = 900_000;
@@ -548,13 +560,13 @@ export async function runStarterBrowser(options) {
   const interrupt = () => cancellation.abort();
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', interrupt);
-  const command = async (file, args, cwd = root, env = processEnvironment, timeout = browserCommandTimeoutMs) => {
+  const command = async (file, args, cwd = root, env = processEnvironment, timeout = browserCommandTimeoutMs, expectedExit = 0) => {
+    let result;
     try {
-      const result = await execute(file, args, { cwd, env, timeout, maxBuffer: 32 * 1024 * 1024, signal: cancellation.signal });
-      outputs.push(result.stdout, result.stderr);
-      return result.stdout;
+      result = await execute(file, args, { cwd, env, timeout, maxBuffer: 32 * 1024 * 1024, signal: cancellation.signal });
     } catch (error) {
       outputs.push(error.stdout ?? '', error.stderr ?? '');
+      if (error.code === expectedExit) return error.stdout;
       if (phase === 'journeys') {
         const output = `${error.stdout ?? ''}\n${error.stderr ?? ''}`;
         const locations = [...new Set(output.match(/\[(?:supplements|coffee)\] › (?:browser\/)?(?:journey|acquisition|catalogue-products)\.spec\.ts:\d+:\d+/gu) ?? [])];
@@ -564,6 +576,9 @@ export async function runStarterBrowser(options) {
       }
       throw new Error(`starter_browser_${phase}_failed`, { cause: error });
     }
+    outputs.push(result.stdout, result.stderr);
+    if (expectedExit !== 0) throw new Error('starter_browser_expected_exit_missing');
+    return result.stdout;
   };
   try {
     await withConnectionCleanup(async (defer, guard, recordLoss) => {
@@ -628,6 +643,7 @@ export async function runStarterBrowser(options) {
         } finally {
           await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, failedReport, console.log, commandFailure);
         }
+        assertFixtureReadiness(await purchaseReadiness(app, command, env));
         return;
       }
       await command('npm', ['run', 'build'], app, env);
@@ -638,8 +654,38 @@ export async function runStarterBrowser(options) {
       const catalogueRules = readStarterCatalogueRules();
       const { configurations, selectConfiguration } = await import(pathToFileURL(join(app, 'owned/store.config.ts')).href);
       const proofKit = pathToFileURL(join(app, 'browser/storefront-proof-kit.ts')).href;
+      const proveReadiness = !options.groups || options.groups.includes(storefrontProofGroupIndex);
+      if (proveReadiness) {
+        const path = join(app, 'owned/storefront-proof.json');
+        const file = JSON.parse(await readFile(path, 'utf8'));
+        await writeFile(path, JSON.stringify({ ...file, widths: [320, 1280] }));
+      }
       const proof = await readSelectedStorefrontProof(app, options.groups, async path => (await import(proofKit)).readStorefrontProof(path));
       await mkdir(join(app, '.context'), { mode: 0o700 });
+      let fixtureActivationPath;
+      if (proveReadiness) {
+        phase = 'fixture_readiness';
+        await command('npm', ['run', 'build:fixture'], app, env);
+        const directory = join(app, storefrontVerdictDirectory);
+        await mkdir(directory, { mode: 0o700 });
+        const tag = randomBytes(12).toString('hex');
+        const name = `starter-browser-fixture-${tag}`;
+        defer(async () => {
+          try { await execute('docker', ['rm', '-f', '-v', name], { timeout: 30000 }); }
+          catch (error) { if (!/No such container/iu.test(error.stderr ?? '')) throw new Error('starter_browser_container_cleanup_failed'); }
+        });
+        const args = browserContainerArguments(app, image, name, options.localImage, [
+          '--mount', `type=bind,src=${directory},dst=/app/${storefrontVerdictDirectory}`,
+          '-e', 'OPENLUP_STOREFRONT_FIXTURE_ONLY=1', '-e', `OPENLUP_STOREFRONT_PROOF_RUN=${tag}`,
+        ]);
+        await command('docker', [...args, 'node', 'node_modules/@playwright/test/cli.js', 'test', '--output=/tmp/test-results',
+          'browser/storefront-runner.spec.ts', '--grep', 'storefront proof (lost_response_reload|duplicate_submit|lost_response_edited_payload|paid_pending_activation) ']);
+        const { readStorefrontRunManifest } = await import(proofKit);
+        const runs = await readStorefrontRunManifest(app, tag, 'fixture_preview');
+        const activation = runs.find(row => row.scenario === 'paid_pending_activation' && row.width === 320);
+        if (!activation) throw new Error('starter_browser_fixture_activation_missing');
+        fixtureActivationPath = join(directory, `${activation.scenario}.${activation.width}.${activation.runId}.json`);
+      }
       await runBrowserGroups((groupIndex, selection, attempt) =>
           withCleanup(async defer => {
             const suffix = randomBytes(6).toString('hex'), hosts = [];
@@ -776,6 +822,23 @@ export async function runStarterBrowser(options) {
             console.log(`Starter database journeys: ${counts.join(', ')}; group ${groupIndex + 1}`);
           }), () => cancellation.signal.aborted ? 'cancelled' : phase, options.groups, { retryJourneys: isHostedCi(processEnvironment), budgetMs: starterBrowserRetryBudgetMs(),
             reserveMs: !options.groups || options.groups.includes(catalogueUpgradeGroupIndex) ? catalogueUpgradeReserveMs : groupCleanupReserveMs });
+      if (fixtureActivationPath) {
+        phase = 'storefront_readiness';
+        const ready = await purchaseReadiness(app, command, env);
+        assertFixtureReadiness(ready);
+        if (ready.state !== 'met' || ready.configurations.length !== 1 || ready.configurations[0] !== proof.configuration
+          || ready.tiers.find(tier => tier.id === 'postgres_sandbox')?.state !== 'met')
+          throw new Error('starter_browser_combined_readiness_unmet');
+        if (!(await purchaseReadiness(app, command, env, false)).includes('The starter PostgreSQL driver does not produce activation_pending.'))
+          throw new Error('starter_browser_activation_gap_missing');
+        await rm(fixtureActivationPath);
+        const missing = await purchaseReadiness(app, command, env);
+        if (missing.tiers.find(tier => tier.id === 'fixture_preview')?.state !== 'unmet'
+          || missing.tiers.find(tier => tier.id === 'postgres_sandbox')?.state !== 'met'
+          || !missing.findings.some(finding => finding.observed.includes('paid_pending_activation') && finding.recheck.includes('proof:fixture')))
+          throw new Error('starter_browser_fixture_activation_not_required');
+        console.log('Starter storefront readiness: both tiers met, PostgreSQL gap reported, missing activation fixture refused');
+      }
     });
     await runCatalogueUpgrade(options, image, async (manifest, commit, browser) => {
       cancellation.signal.throwIfAborted();

@@ -160,8 +160,8 @@ async function main(args) {
       const storefront = report.storefront;
       const flowLines = storefront?.flows.flatMap(flow => [
         `${flow.id}: supported ${flow.supported.state}, bound ${flow.bound.state}, proven ${flow.proven.state}. ${flow.bound.scope}`,
-        ...[flow.supported, flow.bound, flow.proven].flatMap(level => level.findings.map(finding =>
-          `Observed: ${finding.observed}\nCause: ${finding.cause}\nFix: ${finding.fix}\nRecheck: ${finding.recheck}`)),
+        ...[...flow.supported.findings, ...flow.bound.findings, ...flow.proven.findings, ...(flow.proven.gaps ?? [])].map(finding =>
+          `Observed: ${finding.observed}\nCause: ${finding.cause}\nFix: ${finding.fix}\nRecheck: ${finding.recheck}`),
       ]) ?? [];
       emit({ command: "verify", exitCode, ...report, findings, boundary },
         [`verify: ${report.state}`, boundary, ...findings.map(renderFinding), ...(storefront ? [storefront.sellStatus.summary, ...flowLines] : [])].join("\n"));

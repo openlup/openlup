@@ -738,6 +738,21 @@ A tier is the caller's claim: the runner records it and does not verify it.
 Whether a scenario runs depends on the outcomes the driver declares, never on
 the tier.
 
+Run `./lifecycle verify` to see which purchase-continuation obligations your
+current build has proven. The starter uses the profiles in
+`owned/storefront-proof.json` or the shipped profile when the file is absent.
+Readiness requires browser verdicts at 320px and 1280px for each profile. Add
+both widths to the proof file for PostgreSQL and rerun both tiers after editing
+it. Verification uses the newest verdict for each slot and checks it against
+the current build and the starter proof judge. An incompatible observer or a
+rejected serving-build claim earns no credit.
+
+Run `./lifecycle proof fixture --scenario paid_pending_activation` to prove
+the pending-activation UI. The fixture verdict is required at both widths.
+Verification reports the PostgreSQL coverage gap even when the reachable
+requirements are met. PostgreSQL evidence for this scenario needs a driver
+that produces `activation_pending`.
+
 ## A local verdict is a claim
 
 Each scenario with a control runs twice: a clean run, then a control run under

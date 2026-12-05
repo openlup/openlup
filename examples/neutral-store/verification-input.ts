@@ -2,11 +2,13 @@ import { readFile, readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ReadinessInput, StorefrontReadinessObservation } from '@openlup/core/readiness';
-import { digestStorefrontFiles, parseStorefrontVerdict, type StorefrontVerdict } from '@openlup/platform/lifecycle';
-import { readClientUnit } from './client-unit.mjs';
-import { observeStorefrontBuild, proofPath, readStorefrontProof, summaryClientDigest, verdictDirectory } from './browser/storefront-proof-kit.ts';
+import { parseStorefrontVerdict, type StorefrontVerdict } from '@openlup/platform/lifecycle';
+import { storefrontScenarios } from '@openlup/platform/storefront/testing';
+import {
+  expectedStorefrontResult, fixtureOutcomes, fixtureRecheck, fixtureWidths, judgeStorefrontVerdict, observeStorefrontBuild,
+  proofPath, readStorefrontProof, starterSandboxOutcomes, summaryClientDigest, verdictDirectory,
+} from './browser/storefront-proof-kit.ts';
 import { pendingBindings, type ApplicationBindings } from './host/bindings.ts';
-import { configurations, defaultConfigurationId } from './owned/store.config.ts';
 import { starterSellingConditions } from './shared/selling-conditions.ts';
 
 const appRoot = dirname(fileURLToPath(import.meta.url));
@@ -43,30 +45,65 @@ async function readVerdicts(root: string): Promise<StorefrontVerdict[]> {
   return [...newest.values()];
 }
 
+function verdictRefusal(verdict: StorefrontVerdict, proof: Awaited<ReturnType<typeof readStorefrontProof>>,
+  identity: Awaited<ReturnType<typeof observeStorefrontBuild>>) {
+  const { runId, scenario, tier, width, profile } = verdict;
+  if (tier !== 'fixture_preview' && tier !== 'postgres_sandbox') return undefined;
+  const fixture = tier === 'fixture_preview';
+  const widths = fixture ? fixtureWidths(proof.proofFile.widths) : proof.proofFile.widths;
+  const target = storefrontScenarios.find(item => item.id === scenario);
+  const command = fixture && width !== undefined
+    ? fixtureRecheck(scenario, width)
+    : `npm run proof:${fixture ? 'fixture' : 'postgres'} -- --scenario ${scenario}`;
+  const recheck = `Run ${command}, then run ./lifecycle verify.`;
+  const slot = `${scenario} at ${tier} for ${profile} at ${String(width)}px`;
+  if (!target || !proof.proofFile.configurations.includes(profile) || width === undefined || !widths.includes(width)) {
+    return {
+      file: proofPath, observed: `${slot} is outside the declared starter proof.`,
+      cause: `The starter admits catalogue scenarios for the declared profiles at these widths: ${widths.join(', ')}px.`,
+      fix: 'Select a catalogue scenario and declare the intended profile and width in the proof file.',
+      recheck,
+    };
+  }
+  const expected = expectedStorefrontResult(target, fixture ? fixtureOutcomes : Object.keys(starterSandboxOutcomes));
+  const judged = judgeStorefrontVerdict(expected, verdict, {
+    runId, scenario, width, proof: { ...proof, configuration: profile }, identity,
+    tier: fixture ? 'fixture_preview' : 'postgres_sandbox',
+  });
+  if (judged.ok) return undefined;
+  return {
+    observed: `${slot}: ${judged.detail}`,
+    cause: `The starter proof judge rejected the verdict (${judged.reason}).`,
+    fix: judged.reason === 'clients_mismatch'
+      ? 'Correct the route’s serving build and rerun the proof on the current client.'
+      : 'Run the starter proof for this slot on the current build and check its verdict diagnostics.',
+    recheck,
+  };
+}
+
 /** Reports the local database-less composition by default. A host can supply its already composed bindings. */
 export async function createVerificationInput(root = appRoot, bindings: ApplicationBindings = pendingBindings()): Promise<ReadinessInput> {
-  const proofBytes = await readFile(join(root, proofPath)).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  });
-  const proofFile = proofBytes === null ? null : await digestStorefrontFiles([{ path: proofPath, bytes: proofBytes }]);
-  const client = readClientUnit(root);
-  const proof = client ? await readStorefrontProof(root) : undefined;
-  const [identity, verdicts] = await Promise.all([observeStorefrontBuild(root, proofFile, undefined, undefined, client), readVerdicts(root)]);
+  const proof = await readStorefrontProof(root);
+  const [identity, verdicts] = await Promise.all([observeStorefrontBuild(root, proof.digest, undefined, undefined, proof.client), readVerdicts(root)]);
   const { build } = identity;
+  const verdictRefusals = Object.fromEntries(verdicts.flatMap(verdict => {
+    const refused = verdictRefusal(verdict, proof, identity);
+    return refused ? [[verdict.runId, refused]] : [];
+  }));
   const loadedPackages: ReadinessInput['loadedPackages'] = build.packages.map(({ name, version }) => ({
     name, version, kind: name === '@openlup/core' ? 'kernel' : 'rail', modules: [],
   }));
-  const candidate = { artifact: build.clients.length ? summaryClientDigest(identity) : 'client-unbuilt', configuration: proof?.configuration ?? defaultConfigurationId,
+  const candidate = { artifact: build.clients.length ? summaryClientDigest(identity) : 'client-unbuilt', configuration: proof.configuration,
     environment: 'local', database: 'unobserved', schema: 'unobserved' };
   return {
     candidate, inventoryComplete: false, loadedPackages, contributions: [], vocabulary: [], exemptions: [],
     bindings: { ports: {}, triggers: {}, routes: {}, env: {} },
     schemaProbe: { async observe() { return { database: candidate.database, version: null, objects: [] }; } },
     storefront: {
-      configurations: proof?.proofFile.configurations ?? Object.keys(configurations), declaredOperations, bindingFile,
+      configurations: proof.proofFile.configurations, declaredOperations, bindingFile,
       boundOperations: Object.keys(declaredOperations).filter(operation => typeof bindings.actions[operation as keyof typeof declaredOperations] === 'function'),
-      conditions: starterSellingConditions(), build, verdicts,
+      conditions: starterSellingConditions(), build, verdicts, verdictRefusals,
+      recheckByTier: { fixture_preview: 'npm run proof:fixture -- --scenario {scenario} --width {width}' },
       recheck: 'npm run proof:postgres -- --scenario {scenario}',
     } satisfies StorefrontReadinessObservation,
   };
