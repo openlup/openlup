@@ -451,6 +451,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
       })()
       : undefined);
   const channelKey = options?.channelKey ?? activePaymentRail?.provider ?? 'sandbox';
+  // Sandbox simulator writes need the sandbox channel and no mounted provider rail, in test or live mode.
+  const sandboxWrites = channelKey === 'sandbox' && !activePaymentRail;
   const actions: ApplicationBindings['actions'] = { ...capabilities.actions, 'storefront.catalogue': storefront.action,
     ...composeE4Capabilities(pool, async context => {
       const authorization = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
@@ -458,7 +460,7 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     }), ...composePurchaseCapabilities(pool, contacts, undefined, recovery, {
       ...(quoteAcceptanceKeyring ? { keyring: quoteAcceptanceKeyring } : {}),
       ...(exclusiveTax ? { exclusiveTax } : {}),
-      channelKey,
+      channelKey, sandboxWrites,
       ...(activePaymentRail ? { paymentRail: activePaymentRail } : {}),
       bindContact(session) {
         // The contact registrar owns a nested unit of the native draft transaction.
@@ -479,8 +481,8 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     const auth = await operatorAuth.authorize(context.actor.sessionToken ?? '', { allowedRoles: ['admin'] });
     return auth.ok && auth.principalId.toLowerCase() === context.actor.operatorRef?.toLowerCase();
   }, quoteAcceptanceKeyring));
-  Object.assign(actions, composeExpiredRecovery(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring, { channelKey, ...(privateCapture ? { capture: privateCapture } : {}) }));
-  Object.assign(actions, composeSandboxRecoveryPayments(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring));
+  Object.assign(actions, composeExpiredRecovery(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring, { channelKey, sandboxWrites, ...(privateCapture ? { capture: privateCapture } : {}) }));
+  Object.assign(actions, composeSandboxRecoveryPayments(pool, checkoutRecoveryTokenLane, recovery.tokens, quoteAcceptanceKeyring, { sandboxWrites }));
   actions['checkout.recoveryStart'] = async (payload, context) => {
     if (!context.actor.principalRef) return refused('customer_session_required');
     if (Object.keys(payload).some(key => !['orderRef', 'subscriptionRef', 'locale'].includes(key))) return refused('starter_input_invalid');

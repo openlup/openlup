@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { configurations } from '../owned/store.config.ts';
 import { assertConfig } from '../shared/config.ts';
 import { composeExpiredRecovery, createCheckoutRecoveryDelivery, type CheckoutRecoveryMessage } from '../host/checkout-recovery.ts';
+import { composePurchaseCapabilities } from '../host/purchase-composition.ts';
 import { captureCompletionEntry, currentPurchase, rememberPurchase, visiblePurchase } from '../client/purchase.ts';
 
 test('recovery message values are typed configuration in both configurations and locales', async () => {
@@ -179,14 +180,41 @@ test('expired checkout checks owned draft evidence before disclosing the closed 
     if (sql.includes('commerce_order_draft_receipts')) return { rows: exactReceipt ? [{ governed: true }] : [] };
     throw new Error('the route must stop before any re-quote');
   } } as unknown as Pool;
-  const tokens = { async inspect() { return { orderId, clientId: orderId, tokenState: 'expired' }; } } as unknown as import('../host/checkout-recovery.ts').PurchaseRecovery['tokens'];
+  let tokenState = 'order_not_recoverable';
+  const tokens = { async inspect() { return { orderId, clientId: orderId, tokenState }; } } as unknown as import('../host/checkout-recovery.ts').PurchaseRecovery['tokens'];
   const action = composeExpiredRecovery(pool, {} as never, tokens)['checkout.recovery']!;
   const context = { config: Object.values(configurations)[0]!, commandKey: 'test-command-identity', actor: { customerRef: null, operatorRef: null } };
   const request = { token: `rcv_${'a'.repeat(43)}`, action: 'pay' };
   assert.deepEqual(await action(request, context), { ok: false, code: 'catalog_admission_quote_authority_required',
     message: 'Governed checkout is unavailable for this selection. Use a supported offer or replay the original request.' });
+  // The governed refusal means "not paid", so an expired link answers as it would for a paid order.
+  tokenState = 'expired';
+  for (const step of ['pay', 'inspect']) assert.deepEqual(await action({ ...request, action: step }, context), { ok: false, code: 'starter_recovery_expired' });
   exactReceipt = false;
   assert.deepEqual(await action(request, context), { ok: false, code: 'starter_recovery_unavailable' });
+});
+
+test('a host without sandbox writes refuses every simulator write before reading storage', async () => {
+  const pool = { query() { throw new Error('unexpected_sandbox_storage'); } } as unknown as Pool;
+  const lane = { run() { throw new Error('unexpected_sandbox_lane'); } } as unknown as PostgresRoleFreeTransactionLane;
+  const tokens = { inspect() { throw new Error('unexpected_token_read'); }, validate() { throw new Error('unexpected_token_read'); } } as unknown as import('../host/checkout-recovery.ts').PurchaseRecovery['tokens'];
+  const context = { config: Object.values(configurations)[0]!, commandKey: 'test-command-identity', actor: { customerRef: null, operatorRef: null } };
+  const id = 'abcdefab-cdef-4abc-8def-abcdefabcdef', token = `rcv_${'a'.repeat(43)}`;
+  const recovery = composeExpiredRecovery(pool, lane, tokens, undefined, { sandboxWrites: false });
+  const payments = composeSandboxRecoveryPayments(pool, lane, tokens, { current: 'a'.repeat(64) }, { sandboxWrites: false });
+  const purchase = composePurchaseCapabilities(pool, {} as never, undefined, { tokens } as never, { sandboxWrites: false });
+  const writes: Array<[import('../host/bindings.ts').ActionBinding, Record<string, unknown>]> = [
+    [purchase['payment.simulate']!, { orderRef: id, token, outcome: 'captured' }],
+    [payments['checkout.paymentSimulate']!, { orderRef: id, token, attemptRef: id, outcome: 'captured' }],
+    [payments['checkout.payment']!, { action: 'simulate', orderRef: id, token, attemptRef: id, outcome: 'captured' }],
+    [payments['checkout.tokenPay']!, { token, methodKey: 'primary' }],
+    [payments['checkout.inlineRetry']!, { orderRef: id, expectedAttemptRef: id, retryRequestId: id, methodKey: 'primary' }],
+    [recovery['checkout.recoverySimulate']!, { token, orderRef: id, attemptRef: id, outcome: 'captured' }],
+    [recovery['checkout.recovery']!, { action: 'simulate', token, orderRef: id, attemptRef: id, outcome: 'captured' }],
+  ];
+  const disabled = { ok: false, code: 'starter_sandbox_disabled',
+    message: 'Sandbox payment simulation is disabled because this host selects a payment provider rail. Pay through the configured provider flow, or recheck on an isolated sandbox host.' };
+  for (const [action, input] of writes) assert.deepEqual(await action(input, context).catch(error => ({ thrown: String(error) })), disabled, JSON.stringify(input));
 });
 const frozen = { kind: 'checkout-recovery', orderRef: orderId, email: 'original@example.test' };
 const capture = (value: CaptureValue) => ({ read: async () => value, writeOnce: async () => { throw new Error('frozen_capture_write_forbidden'); } });
