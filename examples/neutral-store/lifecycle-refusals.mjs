@@ -294,7 +294,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     recheck: 'Repeat the action after restoring requester identification.',
   },
   starter_store_fixture_answer_missing: fixtureStartup('Add an answer for this operation and fixture state in owned/host-mount.ts.'),
-  starter_store_mount_invalid: fixtureStartup('Export a valid storeOperations list from owned/host-mount.ts.'),
+  starter_store_mount_invalid: fixtureStartup('Use the startup diagnostic to repair the mount import, export, or field in owned/host-mount.ts.'),
   starter_store_operation_collision: fixtureStartup('Give each operation in owned/host-mount.ts a unique store.* name.'),
   starter_store_operation_namespace: fixtureStartup('Use a store.* name in owned/host-mount.ts.'),
   starter_store_quote_limit: { fix: 'Call the quote function at most once per operation request.', recheck: 'Repeat the store action.' },

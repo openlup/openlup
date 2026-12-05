@@ -6,6 +6,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync
 import { isIPv4 } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { npmCliPath } from "../local-toolchain.mjs";
 import { isolatedConsumerEnv } from "./pack-manifest-input.ts";
 import { starterUpgradeSnapshot } from "./starter-snapshot.ts";
 import { starterLifecycle } from "./distribution-cli-proof/starter-reconcile.ts";
@@ -23,6 +24,7 @@ export {
   proveStarterDisposableProofOptions,
   proveStarterFixtureCommands,
   proveStarterFixtureRefusals,
+  proveStarterMountCollision,
   proveStarterPortRefusals,
   reconcileDisplayCustomization,
   reconcileDocumentCustomization,
@@ -34,6 +36,7 @@ export {
   reconcileSubscriptionOfferCustomization,
   reminderInstallationTest,
   starterCheckoutFiles,
+  starterClientBoundaryFiles,
   starterDisplayFiles,
   starterDocumentFiles,
   starterEditorPorts,
@@ -63,10 +66,20 @@ export const retainedOwnedVerdictPass = /^ok 1 - verification refuses the newest
 
 /** Installed adjacent-file upgrade on one occupied local demonstration. */
 type ProofDiagnostic = { step: string; exit: number | null; reason: string };
+const proofNpmGuidance = [
+  "Observed: The starter upgrade proof could not resolve the npm CLI for npm ci.",
+  "Cause: The absolute npm_execpath supplied by npm or the fallback CLI beside Node did not resolve.",
+  "Fix: Launch the proof with a valid absolute npm_execpath or install npm with the selected Node distribution.",
+  "Recheck: Rerun the same --candidate-occupied command.",
+].join("\n");
+
 export class StarterRuntimeProofError extends Error {
   readonly records: readonly ProofDiagnostic[];
   constructor(records: readonly ProofDiagnostic[]) {
-    super(records.map(({ step, exit, reason }) => `${step} exit=${exit ?? "none"} reason=${reason}`).join("\n"));
+    super(records.map(({ step, exit, reason }) => {
+      const summary = `${step} exit=${exit ?? "none"} reason=${reason}`;
+      return reason === "proof_npm_realpath" ? summary + "\n" + proofNpmGuidance : summary;
+    }).join("\n"));
     this.records = records;
     this.stack = undefined;
   }
@@ -117,6 +130,10 @@ export async function proveStarterRuntimeUpgrade(from: string, to: string, port:
 export function completeStarterRuntimeProof(started: number) {
   site("proof_progress_write", "proof_completion_write_failed",
     () => process.stdout.write("Starter runtime occupied proof completed in " + Math.round(performance.now() - started) + " ms PASS\n"), { labels: ["complete"] });
+}
+
+export function resolveProofNpmCli(node: string) {
+  return site("proof_npm_realpath", "proof_npm_realpath", () => realpathSync(npmCliPath(node)));
 }
 
 async function runStarterRuntimeUpgrade(from: string, to: string, port: number) {
@@ -425,7 +442,9 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
       const bytes = site("upgrade_artifact_read", "upgrade_artifact_read", () => readFileSync(join(to, file)), { labels: [index] });
       site("upgrade_artifact_write", "upgrade_artifact_write", () => writeFileSync(join(from, file), bytes), { labels: [index] });
     }
-    site("refresh_packages", "refresh_packages", () => run(from, "npm", ["ci", "--ignore-scripts", "--no-audit"]), { exit: true });
+    const npmCli = resolveProofNpmCli(process.execPath);
+    site("refresh_packages", "refresh_packages",
+      () => run(from, process.execPath, [npmCli, "ci", "--ignore-scripts", "--no-audit"]), { exit: true });
     const proofKitTest = "test/storefront-proof-kit.test.ts";
     if (next.files[proofKitTest]?.includes(retainedOwnedVerdictTest)) {
       const witness = site("upgrade_retained_owned_verdict", "upgraded_starter_accepted_retained_owned_verdict",

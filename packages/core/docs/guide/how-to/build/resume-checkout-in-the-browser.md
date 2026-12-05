@@ -514,10 +514,14 @@ when a new identity does not read back; `continue_unpersisted` is deprecated
 and sends with an identity a reload cannot find, which can create a second
 order. `getOrCreateContinuationId` takes the policy per call.
 `createPurchaseContinuation` takes no storage failure policy. If a write
-throws or a written record reads back as absent, it sends nothing and reports
-`storage_unavailable` in the snapshot, with any write error in `error`. A
-read that throws rejects the command. Tell the buyer how to restore storage
-access or get help resolving the existing purchase.
+throws, a written record reads back as absent, or the controller detects a
+record change during submit admission, it sends nothing and reports
+`storage_unavailable` in the snapshot, with any write error in `error`.
+A storage read that throws during admission rejects the command before it
+sends. Tell the buyer how to restore storage access, refresh the current
+checkout state before retrying, or get help resolving the existing purchase.
+Each submit derives its command key from the continuation identity and
+attempt it admitted for that payload.
 
 In the managed starter, a failed write probe preserves any readable checkout
 record in page memory. If the page cannot determine whether a record exists,

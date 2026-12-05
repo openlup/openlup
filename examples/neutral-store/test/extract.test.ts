@@ -17,6 +17,7 @@ import { env } from 'node:process';
 import ts from 'typescript';
 import { proveStarterCatalogueWrappers, starterOptionalOwnedFiles, starterUpgradeSnapshot } from '../../../scripts/packages/distribution-cli-proof.ts';
 import { readCurrentPackManifest } from '../../../scripts/packages/pack-manifest-input.ts';
+import { resolveNpmCli } from '../../../scripts/local-toolchain.mjs';
 // eslint-disable-next-line no-restricted-imports -- the source-only extraction witness checks the candidate upgrade engine before it is packed
 import { applyAppUpgrade, planAppUpgrade } from '../../../packages/platform/src/lifecycle/appUpgrade.ts';
 
@@ -532,6 +533,111 @@ export async function witness() {
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { ok: true, value: { proposal: 'yes' } });
   } finally { child.kill(); await closed; }
+}));
+
+test('npm start reports mount repair guidance before opening a listener', () => withExtractedMarket(async target => {
+  const mountPath = resolve(target, 'owned/host-mount.ts');
+  const definition = "{ name: 'store.example', admission: 'public', parseInput() {}, handler() {} }";
+  const testEnv = { ...env };
+  const start = [resolveNpmCli(), 'start', '--', '--port', '0'];
+  delete testEnv.NODE_TEST_CONTEXT;
+  for (const [source, code, subject, fix] of [
+    [`[${definition}, ${definition}]`, 'starter_store_operation_collision', 'store.example', /unique store\.\* name/u],
+    [`[${definition.replace('store.example', 'example')}]`, 'starter_store_operation_namespace', 'example', /store\.\*/u],
+    ['null', 'starter_store_mount_invalid', undefined, /storeOperations/u],
+    [`[${definition.replace("'public'", "'member'")}]`, 'starter_store_mount_invalid', 'store.example',
+      /Cause: .*admission.*\nFix: .*admission.*public.*customer.*operator/u],
+  ] as const) {
+    await writeFile(mountPath, `export const storeOperations = ${source};`);
+    const run = spawnSync(process.execPath, start, { cwd: target, env: testEnv, encoding: 'utf8', timeout: 10_000 });
+    assert.equal(run.status, 1, run.stderr + run.stdout);
+    assert.doesNotMatch(run.stdout, /http:\/\/127\.0\.0\.1:/u);
+    assert.ok(run.stderr.includes(code), run.stderr);
+    assert.match(run.stderr, /Observed: .*owned\/host-mount\.ts.*\nCause: .+\nFix: .+\nRecheck: Run `npm start`/u);
+    assert.match(run.stderr, fix);
+    if (subject) assert.ok(run.stderr.includes(JSON.stringify(subject)), run.stderr);
+  }
+  await writeFile(mountPath, `export const storeOperations = [${definition}];`);
+  const host = spawn(process.execPath, start, { cwd: target, env: testEnv, detached: true, signal: AbortSignal.timeout(10_000) });
+  const closed = once(host, 'close');
+  try {
+    let output = '';
+    for await (const chunk of host.stdout) {
+      output += String(chunk);
+      if (/http:\/\/127\.0\.0\.1:\d+/u.test(output)) break;
+    }
+    assert.match(output, /http:\/\/127\.0\.0\.1:\d+/u);
+  } finally {
+    if (host.exitCode === null && host.pid) process.kill(-host.pid);
+    await closed;
+  }
+}));
+
+test('the extracted client typecheck links the current optional operation registration', { timeout: 90_000 }, () => withExtractedMarket(async target => {
+  const unit = resolve(target, 'owned/client');
+  await mkdir(unit, { recursive: true });
+  await writeFile(resolve(unit, 'package.json'), '{"type":"module","scripts":{"typecheck":"tsc --noEmit"}}');
+  await writeFile(resolve(unit, 'package-lock.json'), '{"packages":{}}');
+  await writeFile(resolve(unit, 'tsconfig.json'), await readFile(resolve(root, 'test/fixtures/client-unit/tsconfig.json'), 'utf8')
+    .then(config => config.replace('"types": ["vite/client"]', '"types": []')));
+  const proofFile = resolve(target, 'owned/storefront-proof.json');
+  const proof = JSON.parse(await readFile(proofFile, 'utf8'));
+  await writeFile(proofFile, JSON.stringify({ ...proof, host: { client: {
+    directory: 'owned/client', buildCommand: 'node --version', outputDirectory: 'dist', paths: ['/configure'],
+  } } }));
+  const registration = resolve(target, 'owned/operation-types.ts');
+  const source = resolve(unit, 'src/action.ts');
+  await mkdir(dirname(source));
+  const check = () => {
+    const run = spawnSync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+  };
+  await writeFile(registration, `export type { StoreOperation } from '../host/store-operations.ts';
+declare module '../shared/operation-types.ts' {
+  interface StoreOperationTypes {
+    'store.proposal': { input: { answer: string }; result: { proposal: string } };
+  }
+}
+`);
+  await writeFile(source, `import { act } from '@starter/shared/transport';
+const answer = await act('store.proposal', { answer: 'yes' }, 'example-command-key');
+if (answer.ok) answer.value.proposal.toUpperCase();
+// @ts-expect-error The registered input must not fall through to the generic overload.
+await act('store.proposal', { answer: 42 }, 'example-command-key');
+await act('store.unregistered', { answer: 42 }, 'example-command-key');
+`);
+  check();
+  const compiler = resolve(dirname(fileURLToPath(import.meta.resolve('typescript/package.json'))), 'bin/tsc');
+  const shim = resolve(unit, 'overlap-bin');
+  await mkdir(shim);
+  // Run the pending client compiler while the overlapping build's declaration compiler is paused.
+  await writeFile(resolve(shim, 'tsc'), `#!${process.execPath}
+import { spawnSync } from 'node:child_process';
+import { argv, cwd, execPath } from 'node:process';
+const compile = (args, directory) => spawnSync(execPath, [${JSON.stringify(compiler)}, ...args], { cwd: directory, stdio: 'inherit' }).status ?? 1;
+const client = compile(['--noEmit'], ${JSON.stringify(unit)});
+const build = compile(argv.slice(2), cwd());
+process.exitCode = client || build;
+`, { mode: 0o755 });
+  await writeFile(resolve(unit, 'overlap.mjs'), `import { fileURLToPath } from 'node:url';
+import { env } from 'node:process';
+import { runClientTask } from '../../client-unit.mjs';
+env.PATH = ${JSON.stringify(shim + delimiter)} + env.PATH;
+process.exitCode = runClientTask(fileURLToPath(new URL('../..', import.meta.url)), 'build');
+`);
+  const manifest = resolve(unit, 'package.json');
+  await writeFile(manifest, '{"type":"module","scripts":{"typecheck":"node overlap.mjs"}}');
+  check();
+  await writeFile(manifest, '{"type":"module","scripts":{"typecheck":"tsc --noEmit"}}');
+  await rm(registration);
+  await writeFile(source, `import { act } from '@starter/shared/transport';
+const answer = await act('store.proposal', { answer: 42 }, 'example-command-key');
+if (answer.ok) {
+  // @ts-expect-error With the registration gone, the fallback returns unknown.
+  answer.value.proposal.toUpperCase();
+}
+`);
+  check();
 }));
 
 test('an extracted client unit owns its dependencies, build and served paths', { timeout: 120_000 }, async () => {

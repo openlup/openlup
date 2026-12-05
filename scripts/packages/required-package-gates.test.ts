@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { resolveNpmCli } from "../local-toolchain.mjs";
 import { isolatedConsumerEnv } from "./pack-manifest-input.ts";
 import { PUBLIC_REPOSITORY_URL } from "./package-manifest-policy.ts";
 import { runRequiredPackageGates } from "./required-package-gates.ts";
@@ -164,7 +165,7 @@ syncBuiltinESMExports();
     }
     const result = invoke(input, input.commit, observer);
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    const npmCli = realpathSync(join(dirname(process.execPath), process.platform === "win32" ? "node_modules/npm/bin/npm-cli.js" : "npm"));
+    const npmCli = resolveNpmCli();
     const coldLaunches = readFileSync(launchLog, "utf8").trim().split("\n").map(line => JSON.parse(line));
     expect(coldLaunches).toEqual([{ executable: process.execPath, firstArgument: npmCli }]);
     const calls = observations(input.root);

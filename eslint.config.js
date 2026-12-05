@@ -3,11 +3,11 @@ import globals from "globals";
 import reactHooks from "eslint-plugin-react-hooks";
 import reactRefresh from "eslint-plugin-react-refresh";
 import tseslint from "typescript-eslint";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { ownedClientExcludedDirectories, ownedClientImportViolations } from "./examples/neutral-store/test/owned-client-imports.ts";
+import { forbiddenManagedPlatformEntry, ownedClientExcludedDirectories, ownedClientImportViolations } from "./examples/neutral-store/test/owned-client-imports.ts";
 
 const tsconfigRootDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -392,18 +392,23 @@ export function platformModuleRules(pkg, module, graph = PLATFORM_MODULE_GRAPH) 
 // Type-only imports are erased and stay allowed.
 const starterBrowserEntries = {
   message: "Starter client and shared code must import @openlup/platform values only from a browser-safe entry "
-    + "(…/contracts, account-support/read-contracts, pricing/browser, commerce, marketing, operations, storefront); "
-    + "use `import type` for types, or move a host-only module to host/.",
-  regexes: ["^@openlup/platform(?!/(?:(?:[a-z-]+/)*contracts|account-support/read-contracts|pricing/browser|commerce|marketing|operations|storefront)$)"],
+    + "(…/contracts, account-support/read-contracts, pricing/browser, commerce, marketing, operations, storefront).\n"
+    + "Observed: A runtime Platform import is outside those entries.\n"
+    + "Cause: The managed browser bundle can use only admitted browser entries.\n"
+    + "Fix: Use a browser-safe entry, use `import type` for erased types, or move the value into host/.\n"
+    + "Recheck: Run `npm run lint` from the repository root.",
+  regexes: [forbiddenManagedPlatformEntry.source.replaceAll("\\/", "/")],
 };
 
 const ownedClientImportRule = {
   create(context) {
-    const file = path.relative(rootPath("examples/neutral-store"), context.physicalFilename).split(path.sep).join("/");
+    const starterRoot = rootPath("examples/neutral-store");
+    const file = path.relative(starterRoot, context.physicalFilename).split(path.sep).join("/");
+    const hasFile = target => statSync(path.resolve(starterRoot, target), { throwIfNoEntry: false })?.isFile() ?? false;
     return {
       Program() {
         const source = context.sourceCode;
-        for (const { start, end, message } of ownedClientImportViolations(file, source.text)) {
+        for (const { start, end, message } of ownedClientImportViolations(file, source.text, hasFile)) {
           context.report({ message, loc: { start: source.getLocFromIndex(start), end: source.getLocFromIndex(end) } });
         }
       },
@@ -482,7 +487,9 @@ export default tseslint.config(
     // Under verbatimModuleSyntax `import { type A } from` keeps a runtime import, and
     // no-import-type-side-effects refuses it. Known gap: `export { type A } from '…'` also keeps
     // a runtime re-export, and no rule without type information catches it.
-    files: ["examples/neutral-store/client/**/*.ts", "examples/neutral-store/shared/**/*.ts"],
+    files: ["examples/neutral-store/{client,shared}/**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}"],
+    languageOptions: { parser: tseslint.parser },
+    plugins: { "@typescript-eslint": tseslint.plugin },
     rules: {
       ...boundaryRules([packageExports], [starterBrowserEntries]),
       "@typescript-eslint/no-restricted-imports": ["error", {

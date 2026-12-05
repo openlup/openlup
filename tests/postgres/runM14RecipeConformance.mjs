@@ -10,7 +10,7 @@ import { runLocalJourney, runLocalOidc } from "./m14RecipeJourneys.mjs";
 import { rdsControlRoles, runRdsRecipe } from "./m14RdsRecipe.mjs";
 import { OIDC_IMAGE } from "./runOidcIdentityConformance.mjs";
 import { isIP } from "node:net";
-import { readToolchainPins, toolchainVersionError } from "../../scripts/local-toolchain.mjs";
+import { readToolchainPins, resolveNpmCli, toolchainVersionError } from "../../scripts/local-toolchain.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const modes = ["installer-managed", "operator-provisioned", "schema"];
@@ -22,7 +22,7 @@ const refuse = code => { throw new Error(code); };
 class RecipeToolchainError extends Error {}
 const git = args => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const npmVersion = () => execFileSync(process.execPath,
-  [realpathSync(resolve(dirname(process.execPath), "npm")), "--version"], { encoding: "utf8" }).trim();
+  [resolveNpmCli(), "--version"], { encoding: "utf8" }).trim();
 const pending = owner => ({ status: "PENDING", owner });
 function directoryDigest(directory) {
   const files = [];

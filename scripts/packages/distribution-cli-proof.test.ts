@@ -6,15 +6,14 @@ import { cpSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { env } from "node:process";
 import { imageReference, readCiImage } from "../ci-image-pull.mjs";
-import { fixtureNpmCli } from "../fixtures/landing-test-environment.ts";
-import { readToolchainPins } from "../local-toolchain.mjs";
+import { readToolchainPins, resolveNpmCli } from "../local-toolchain.mjs";
 import { browserContainerArguments, starterBrowserFailure } from "../starter-browser-ci.mjs";
 import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
-import { migrateStarterOwned, starterFixtureQuoteFiles } from "./distribution-cli-proof/starter-reconcile.ts";
+import { migrateStarterOwned, reconcileManagedCustomization, starterFixtureQuoteFiles } from "./distribution-cli-proof/starter-reconcile.ts";
 import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimeProof, ProofFailures, site, previousPublishedSet,
   includeSettingsHost, managedPauseSettingsTarget, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
   proveStarterPortRefusals, proveStarterFixtureCommands, proveStarterFixtureRefusals, proveStarterDisposableProofOptions,
@@ -23,7 +22,49 @@ import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimePro
   starterDisplayFiles, reconcileDisplayCustomization, reconcileStarterAgentGuide,
   starterSubscriptionOffer, reconcileSubscriptionOfferCustomization, starterEditorPorts, starterDocumentFiles,
   reconcileDocumentCustomization, proveDistributionCliConsumer, proveInstalledCatalogueUpgrade, starterCheckoutFiles,
-  mergeStarterCareFile, needsStarterCareUpgrade, retainedOwnedVerdictPass } from "./distribution-cli-proof.ts";
+  proveStarterMountCollision, starterClientBoundaryFiles,
+  mergeStarterCareFile, needsStarterCareUpgrade, resolveProofNpmCli, retainedOwnedVerdictPass } from "./distribution-cli-proof.ts";
+
+it("resolves npm outside the Node directory using the CLI path supplied by npm", async () => {
+  const npm = resolveNpmCli();
+  const directory = mkdtempSync(join(tmpdir(), "proof-npm-layout-"));
+  try {
+    const nodeDirectory = join(directory, "node-bin");
+    const npmDirectory = join(directory, "npm-bin");
+    mkdirSync(nodeDirectory);
+    mkdirSync(npmDirectory);
+    const cli = join(npmDirectory, "npm-cli.js");
+    symlinkSync(realpathSync(npm), cli);
+    vi.stubEnv("npm_execpath", cli);
+    const resolved = resolveProofNpmCli(join(nodeDirectory, "node"));
+    expect(resolved).toBe(realpathSync(npm));
+    expect(execFileSync(process.execPath, [resolved, "--version"], { encoding: "utf8" }).trim()).toMatch(/^\d+\.\d+\.\d+$/u);
+
+    vi.stubEnv("npm_execpath", undefined);
+    const adjacent = join(nodeDirectory, process.platform === "win32" ? "node_modules/npm/bin/npm-cli.js" : "npm");
+    mkdirSync(dirname(adjacent), { recursive: true });
+    symlinkSync(cli, adjacent);
+    expect(resolveProofNpmCli(join(nodeDirectory, "node"))).toBe(resolved);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(directory, { recursive: true });
+  }
+});
+
+it("explains how to repair an unresolved proof npm CLI without searching PATH", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "proof-npm-missing-"));
+  try {
+    writeFileSync(join(directory, "npm"), "#!/bin/sh\nexit 91\n", { mode: 0o755 });
+    vi.stubEnv("PATH", directory);
+    vi.stubEnv("npm_execpath", undefined);
+    expect(() => resolveProofNpmCli(join(directory, "node-bin", "node"))).toThrow(
+      /proof_npm_realpath exit=none reason=proof_npm_realpath\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u,
+    );
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(directory, { recursive: true });
+  }
+});
 
 it("requires a named retained-verdict test pass even when the runner exits zero", () => {
   const name = "verification refuses the newest retained owned row with a serving mismatch or missing provenance";
@@ -42,7 +83,7 @@ it("requires a named retained-verdict test pass even when the runner exits zero"
 const contractFiles = ["distribution-cli-proof.ts", "exact-set-qualification.mjs"];
 const contractPaths = contractFiles.map(name => join(dirname(fileURLToPath(import.meta.url)), name));
 const tokens = /^[a-z][a-z0-9_]*$/u;
-const contractRoots = [["proveStarterRuntimeUpgrade", "runStarterRuntimeUpgrade", "completeStarterRuntimeProof"],
+const contractRoots = [["proveStarterRuntimeUpgrade", "runStarterRuntimeUpgrade", "completeStarterRuntimeProof", "resolveProofNpmCli"],
   ["prepareStarterCandidate", "prepareReleasedStarter", "qualifyCandidateOccupied"]];
 const commandAdapters = new Set("runCandidate run rawSql compose composeFor composeWithExit container up downProject socket exec jobCount quantity".split(" "));
 const adapters = new Set([...commandAdapters, "requireExit", "checked", "digest", "sha256", "recipe", "readRecipeGuide", "validateCandidateLockfile"]);
@@ -52,7 +93,8 @@ const rootCalls = new Map([
   ["qualifyCandidateOccupied", ["prepareStarterCandidate", "proveStarterRuntimeUpgrade", "completeStarterRuntimeProof"]],
   ["prepareStarterCandidate", ["prepareReleasedStarter"]],
   ["proveStarterRuntimeUpgrade", ["runStarterRuntimeUpgrade", "completeStarterRuntimeProof"]],
-  ["prepareReleasedStarter", ["site"]], ["runStarterRuntimeUpgrade", ["site"]], ["completeStarterRuntimeProof", ["site"]],
+  ["prepareReleasedStarter", ["site"]], ["runStarterRuntimeUpgrade", ["site", "resolveProofNpmCli"]],
+  ["completeStarterRuntimeProof", ["site"]], ["resolveProofNpmCli", ["site"]],
 ]);
 const operations = new Set(("assert mkdirSync readFileSync writeFileSync existsSync readdirSync renameSync rmSync realpathSync mkdtempSync cpSync linkSync " +
   "fetch randomBytes randomUUID homedir isolatedConsumerEnv starterUpgradeSnapshot readCurrentPackManifest parsePackagesConfig qualificationReceipt " +
@@ -65,7 +107,7 @@ const adapterOperations = new Map([
   ["recipe", "assert"], ["digest", "createHash"], ["sha256", "createHash"],
   ["validateCandidateLockfile", "assert.equal,assert,assert"],
 ]);
-const pure = new Set("Array.isArray AbortSignal.timeout Object.assign Object.fromEntries Object.keys Object.values Buffer.concat Buffer.from Number String Boolean Math.round performance.now tmpdir join dirname resolve Set isIPv4".split(" "));
+const pure = new Set("Array.isArray AbortSignal.timeout Object.assign Object.fromEntries Object.keys Object.values Buffer.concat Buffer.from Number String Boolean Math.round performance.now tmpdir join dirname resolve Set isIPv4 npmCliPath".split(" "));
 const methods = new Set("at entries filter find includes indexOf map slice some every sort split startsWith endsWith trim toString test replace match push join equals get has values update digest toISOString".split(" "));
 const roles = new Set("identity retained verifier mark checkoutAction createSettledReceipt settledFacts readSettlementContinuity stoppedApplication upgrade identityOfFiles recover cutover fingerprint guard databaseIp tcpClient exerciseJobs refusal".split(" "));
 const delegates = new Set([...roles, ...contractRoots.flat(), "attempt", "keep", "finish"]);
@@ -1309,6 +1351,51 @@ it.each([false, true])("replaces the managed subscription offer and preserves re
   if (local) expect(readFileSync(join(app, local.path), "utf8")).toContain("// Adopter offer policy notes.");
 });
 
+it("upgrades the managed client boundary and preserves owned registrations and mount bytes", () => {
+  const { directory, write } = fixture();
+  const app = join(directory, "app");
+  execFileSync(process.execPath, ["examples/neutral-store/extract.mjs", app], { stdio: "pipe" });
+  symlinkSync(resolve("node_modules"), join(app, "node_modules"), "dir");
+  const next = Object.fromEntries(starterClientBoundaryFiles.map(path => [path, readFileSync(join(app, path), "utf8")]));
+  const previous = Object.fromEntries(starterClientBoundaryFiles.map(path => [path, next[path] + "\n"]));
+  for (const [path, bytes] of Object.entries(previous)) write(`app/${path}`, bytes);
+  const localRegistration = "// Private operation types belong to this store.\nexport {};\n";
+  const localMount = "// This store has its own mount.\nexport const storeOperations = [];\n";
+  write("app/owned/operation-types.ts", localRegistration);
+  write("app/owned/host-mount.ts", localMount);
+  const schema = { min: 0, max: 0 };
+  write("from.json", { version: "1.5.1", schema, files: previous });
+  write("to.json", { version: "999999.0.0", schema, files: next });
+  const apply = (status: number) => {
+    const run = spawnSync(process.execPath, [resolve("packages/platform/src/lifecycle/openlup.mjs"), "upgrade", "apply",
+      "--root", app, "--from", join(directory, "from.json"), "--to", join(directory, "to.json"), "--schema-version", "0", "--json"],
+    { encoding: "utf8", timeout: 10_000 });
+    expect(run.status, run.stderr || run.stdout).toBe(status);
+    return JSON.parse(run.stdout);
+  };
+  const path = "client-unit.mjs";
+  const local = reconcileManagedCustomization(app, previous[path]!, () => {
+    const report = apply(1);
+    expect(readFileSync(join(app, "tsconfig.client-types.json"), "utf8")).toBe(previous["tsconfig.client-types.json"]);
+    return report;
+  }, path, "owned/upgrade-notes/client-unit.mjs.txt", "\n// Local client boundary customization.\n");
+  expect(apply(0).applied).toEqual([...starterClientBoundaryFiles].sort());
+  expect(apply(0).applied).toEqual([]);
+  for (const [path, bytes] of Object.entries(next)) expect(readFileSync(join(app, path), "utf8")).toBe(bytes);
+  expect(readFileSync(join(app, local.path))).toEqual(local.bytes);
+  write("shadow-bin/npm", "#!/bin/sh\nexit 91\n");
+  chmodSync(join(directory, "shadow-bin/npm"), 0o755);
+  const originalPath = env.PATH;
+  env.PATH = [join(directory, "shadow-bin"), originalPath].join(delimiter);
+  try { proveStarterMountCollision(app); }
+  finally {
+    if (originalPath === undefined) delete env.PATH;
+    else env.PATH = originalPath;
+  }
+  expect(readFileSync(join(app, "owned/host-mount.ts"), "utf8")).toBe(localMount);
+  expect(readFileSync(join(app, "owned/operation-types.ts"), "utf8")).toBe(localRegistration);
+});
+
 it("upgrades the starter document readers together and preserves reconciled customizations", () => {
   const { directory: app, write } = fixture();
   const readers = [starterEditorPorts, ...starterDocumentFiles];
@@ -1722,7 +1809,7 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
     const run = (command: string, args: string[], cwd = source) => execFileSync(command, args, { cwd, encoding: "utf8", stdio: "pipe" });
     copyQualificationSource(source);
     mkdirSync(packs);
-    const npmCli = fixtureNpmCli();
+    const npmCli = resolveNpmCli();
     write("source/.nvmrc", process.versions.node + "\n");
     write("source/package.json", { type: "module", packageManager: "npm@" + run(process.execPath, [npmCli, "--version"]).trim() });
     write("source/examples/neutral-store/extract.mjs", readFileSync(resolve("examples/neutral-store/extract.mjs"), "utf8"));
