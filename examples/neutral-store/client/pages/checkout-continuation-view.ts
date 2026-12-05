@@ -4,7 +4,7 @@ import type { ActionResult } from '../../shared/api.ts';
 import { checkoutContinuationCopy, checkoutStateCopy } from '../../shared/limits.ts';
 import { checkoutRecordKey, createCheckoutBindings, type CheckoutStorage } from '../../shared/storefront-bindings.ts';
 import { el, button } from '../dom.ts';
-import { act, uncertainAction } from '../api.ts';
+import { act, actWithNewKey, createBrowserIdentifier, uncertainAction } from '../api.ts';
 import { currentPurchase, type CheckoutContinuationText } from '../purchase.ts';
 import { embeddedCheckoutBrowserMarkers } from '../../owned/quote-copy.ts';
 import {
@@ -104,7 +104,7 @@ export function buyerLinkControl(context: PageContext, orderRef: string): HTMLEl
   const status = el('p', { role: 'status' }, buyerLinkSent ? context.t('buyerLinkSent') : '');
   const control = button(context.t(buyerLinkSent ? 'buyerLinkResend' : 'buyerLinkSend'), async () => {
     if (control.disabled) return; control.disabled = true;
-    const result = await act('checkout.paymentLink', {}, crypto.randomUUID());
+    const result = await actWithNewKey('checkout.paymentLink', {});
     control.disabled = false;
     if (!section.isConnected) return;
     if (result.ok) { buyerLinkConfirmation.markSent(orderRef); status.textContent = context.t('buyerLinkSent'); control.textContent = context.t('buyerLinkResend'); }
@@ -352,7 +352,7 @@ export function rememberedTabStorage(storage: CheckoutStorage): CheckoutStorage 
 export function pageBindings(context: PageContext, storage: CheckoutStorage,
   onContinuationAnswer?: (answer: ActionResult, reading: StatusReading | null) => void) {
   return createCheckoutBindings({
-    configuration: context.config.id, storage, act, now: () => Date.now(), nextId: () => crypto.randomUUID(),
+    configuration: context.config.id, storage, act, now: () => Date.now(), nextId: createBrowserIdentifier,
     token: () => currentPurchase(context.config.id)?.token ?? null, locale: () => context.locale,
     ...(onContinuationAnswer ? { onContinuationAnswer } : {}),
   });
@@ -428,7 +428,7 @@ export function mountManagedPaymentElement(
       if (disposed || !section.isConnected || !budget.current()) return noAnswer;
       const timeoutMs = budget.remaining();
       if (timeoutMs === null) return noAnswer;
-      const answer = await act('checkout.read', { orderRef, ...(token ? { token } : {}) }, crypto.randomUUID(), timeoutMs);
+      const answer = await actWithNewKey('checkout.read', { orderRef, ...(token ? { token } : {}) }, timeoutMs);
       if (disposed || !section.isConnected || !budget.current()) return noAnswer;
       if (!answer.ok) return noHostAnswer.has(answer.code) ? noAnswer : refusedAnswer;
       const value = isRecord(answer.value) ? answer.value : null;

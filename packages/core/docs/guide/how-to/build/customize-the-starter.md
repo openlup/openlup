@@ -1,6 +1,6 @@
 # Customize the starter store
 
-Requires starter 1.6.0 or later; check `.starter-origin.json`.
+Requires starter 1.4.0 or later; check `.starter-origin.json`.
 
 Change the starter's identity, presentation and offer rules in your application.
 Start with owned configuration and fragments. Own the client when the change
@@ -954,150 +954,18 @@ All methods other than GET and HEAD receive write admission, including paths
 outside the action API. Missing, null or mismatched Origin cannot authorize a
 write. A duplicate or comma-separated Origin also refuses on reads.
 
+<a id="own-the-client"></a>
+
 ## Change a page or add a route
 
 For complete layouts, new workflows, navigation or application-specific routes,
-follow [Own the client](#own-the-client). The store owns accessibility, testing,
-and compatibility for the client and any localized routes it adds.
+follow [Own the client](own-the-client.md). The store owns accessibility,
+testing, and compatibility for the client and any localized routes it adds.
 
-## Own the client
+<a id="propose-an-order-bump"></a>
 
-From the application root, run `openlup-context search "own the client"`.
-Use this contract when `ownership.json` has an `ownedClient` entry. Put your
-source under `owned/client/`. Build with your framework and pass the output
-directory to `npm start -- --static-root <build-directory>`. Include `index.html`.
-For a database-less fixture preview add `--data-mode fixture` and include an
-explicit `<body>` in each HTML page so the host can insert the fixture banner.
-List fixture entry states with `./lifecycle preview --states --json`.
-
-| Import | Use |
-| --- | --- |
-| `shared/routes.ts` | Host link destinations and locale-aware paths. |
-| `shared/api.ts`, `shared/transport.ts` | Operation names, generic action types, `configuration()` and `act()`. |
-| `shared/operation-types.ts` | Operation-specific input and result types, Zod schemas and `isOperationValue()` for checking success values. |
-| `shared/storefront-bindings.ts` | Checkout storage and serialization, replay policy and outcome classification. Use `createCheckoutBindings` to get its submit-failure classifier. |
-| `shared/cart-draft.ts` | `createBrowserCart` reads and writes the same cart draft as the managed pages, using the active configuration. |
-| `shared/offer.ts` | Named imports `parseCart` and `validateCart`, and named types such as `Cart` and `OfferEstimate`. The deprecated `OfferQuote` alias describes the same estimate shape. |
-| `owned/store.config.ts`, `owned/market.config.ts`, `owned/copy.ts`, `owned/editor-copy.ts`, `owned/quote-copy.ts` | Owned configuration and copy. Read the host's active configuration before sending actions. |
-| Browser-safe package entries | Platform `/contracts` entries, `account-support/read-contracts`, `pricing/browser`, `commerce`, `marketing`, `operations` and `storefront`, plus the public UI entries and Core `bundle`. Use named imports from `pricing/browser` and `commerce` and leave amount calculations to the host. |
-
-`npm test` checks JavaScript and TypeScript imports in `owned/client/` after
-dependencies are installed. Use relative application imports. The client can
-use its own browser framework and dependencies. Keep managed pages, host code,
-browser estimate functions and `@openlup/platform/storefront/testing` outside
-its imports. An upgrade leaves `owned/client/` untouched. A client using this
-surface keeps working across upgrades. The upgrade notes call out changes to a
-listed type or to the shared transport.
-
-| Wire rule | Client behavior |
-| --- | --- |
-| Configuration | `configuration()` reads `GET /api/config` on the same origin. |
-| Actions | `act()` posts JSON to `/api/actions/<operation>` with same-origin credentials, `Content-Type: application/json`, `X-Starter-Request: 1` and `Idempotency-Key`. The browser supplies `Origin`. |
-| Command keys | Supply 16–100 ASCII letters, digits or hyphens. `crypto.randomUUID()` is a suitable key. For every mutation, reuse the same key and payload when retrying the same intent. Generate a new key when the intent changes. |
-| Answers | Handle `{ok: true, value, replayed?}` or `{ok: false, code, ...}`. Admission refusals include `fix` and `docs`. Use the shared transport and checkout classifiers so a conflict or uncertain answer is handled by the checkout replay policy. |
-| Unusable answers | An unexpected envelope returns `starter_response_invalid`. A request or JSON read failure returns `starter_transport_unavailable`. |
-
-The owned-client surface supports `offer.validate`, `checkout.create`,
-`checkout.read`, `checkout.payment`, `checkout.recovery`, `auth.request`,
-`auth.verify`, `auth.callback`, `auth.signOut`, `account.read` and the store's
-own `store.*` operations.
-
-Start with `offer.validate` and pass `{ cart }` with a parsed selection.
-For a listed operation, declare the payload with
-`OperationInput<'offer.validate'>` or the corresponding operation name and
-call `act()` for its typed result. Use `isOperationValue(operation, value)`
-to check a success value at runtime. The schemas follow the starter's managed
-compositions. An admission refusal such as `starter_same_origin_required`
-directs you to the configured browser origin and shared transport.
-`customer_session_required` asks the buyer to sign in.
-
-Open `/api/fixtures/state/account.signed_in` on a fixture host to preview
-`account.read` with one active subscription from the store's catalogue.
-Fixture mode supplies the session when you open this address.
-
-- Ask the buyer to choose a purchase mode explicitly. Each order has one mode.
-- The store is responsible for consent and disclosures. The owned-client
-  fixture proof checks transport admission. Cover consent and disclosures in
-  the store's quote scenarios before relying on scenario results for them.
-- Use amounts returned by the host. A browser cart draft holds selections.
-
-The host owns the paths and parameters in its e-mailed recovery and payment
-status links. A replacement client serves `/account/complete-payment` and its
-localized equivalents from `shared/routes.ts` and preserves their query parameters.
-
-### Propose an order bump
-
-Mount the proposal in `owned/host-mount.ts` and give its browser call a type in
-`owned/operation-types.ts`. Use the shared quote input schema so the proposal
-retains the buyer's destination and purchase terms.
-
-```ts
-// owned/operation-types.ts
-import { operationTypes, type OperationInput, type OperationValue } from '../shared/operation-types.ts';
-import type { StoreOperation } from '../host/store-operations.ts';
-
-export const quoteInput = operationTypes['offer.validate'].input;
-type Input = OperationInput<'offer.validate'> & { bumpSku: string };
-type Proposal = { cart: Input['cart']; quote: OperationValue<'offer.validate'> };
-export type ProposalOperation = StoreOperation<Input, Proposal>;
-
-declare module '../shared/operation-types.ts' {
-  interface StoreOperationTypes {
-    'store.orderBump': { input: Input; result: Proposal };
-  }
-}
-```
-
-```ts
-// owned/host-mount.ts
-import { quoteInput, type ProposalOperation } from './operation-types.ts';
-
-export const storeOperations = [{
-  name: 'store.orderBump',
-  admission: 'public',
-  quotes: true,
-  parseInput({ bumpSku, ...input }) {
-    const parsed = quoteInput.safeParse(input, { jitless: true });
-    if (typeof bumpSku === 'string' && bumpSku.length && parsed.success) return { ...parsed.data, bumpSku };
-  },
-  async handler({ bumpSku, cart, ...details }, _actor, context) {
-    const lines = cart.lines.some(line => line.sku === bumpSku)
-      ? cart.lines.map(line => line.sku === bumpSku ? { ...line, quantity: line.quantity + 1 } : line)
-      : [...cart.lines, { sku: bumpSku, quantity: 1 }];
-    const proposed = { ...cart, lines };
-    const quote = await context.quote({ ...details, cart: proposed });
-    return quote.ok ? { ok: true, value: { cart: proposed, quote: quote.value } } : quote;
-  },
-}] satisfies ProposalOperation[];
-```
-
-Call `act('store.orderBump', { cart, bumpSku }, crypto.randomUUID())`. Show the
-returned quote. When the buyer applies the proposal, save the returned cart
-and clear the previous quote acceptance and consent. The buyer reviews the new
-quote and confirms terms before sending the existing create action.
-
-Choose `customer` or `operator` admission when the operation needs that
-session. The host checks origin and command key for every operation and
-supplies verified actor references. Action handlers reserve the delegate
-principal kind and refuse it by default. If an agent-protocol endpoint needs
-to call a managed composition, revisit how that composition is exposed.
-A handler can read the configuration,
-catalogue and availability. Availability can be `null` for a SKU without a
-reported quantity. Quote-declared public actions share 10 requests per
-requester per minute. Each action request can call `context.quote` once.
-
-Fixture mode returns the `fixtures` answer declared for the active state,
-after admission and input validation. Add an answer keyed by the fixture
-state ID to preview this proposal without a database. `application.status`
-lists the operation as bound and points to the mount file. Upgrades keep
-both owned files. Older stores can copy the empty templates from the target
-starter before adding their own operation.
-
-If your client sends create through a store action, declare its exact path in
-`owned/storefront-proof.json`, for example
-`"host": { "commands": { "create": { "method": "POST", "path": "/api/actions/store.create" } } }`.
-If the matcher misses the create request, the runner reports
-`adapter_matcher_unmatched`.
+For a store-owned action that proposes a revised cart and quote, see
+[Propose an order bump](own-the-client.md#propose-an-order-bump).
 
 ## Check preservation when upgrading
 

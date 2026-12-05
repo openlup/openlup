@@ -9,7 +9,7 @@ import { buildRoscaDisclosure, MAX_DISCLOSURE_BYTES, type RoscaDisclosure } from
 import { routes } from '../shared/routes.ts';
 import { quoteCopy } from '../owned/quote-copy.ts';
 import type { PageContext } from './context.ts';
-import { act } from './api.ts';
+import { actWithNewKey } from './api.ts';
 import { el } from './dom.ts';
 
 const installedHostRequired = {
@@ -148,7 +148,7 @@ export function createQuoteAcceptance(
     rendered = false;
     reviewPending = true;
     summary.replaceChildren(el('p', {}, copy.loading));
-    const result = await act('offer.validate',review,crypto.randomUUID());
+    const result = await actWithNewKey('offer.validate',review);
     if (disposed || ownGeneration !== generation) return false;
     reviewPending = false;
     if (!form.isConnected) { clear(); return false; }

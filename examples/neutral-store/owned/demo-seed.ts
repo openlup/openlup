@@ -1,5 +1,6 @@
 import { deriveSubscriptionUnitPrice } from '@openlup/platform/pricing';
 import { assertConfig, type StoreConfig } from '../shared/config.ts';
+import { demoPriceValidFrom } from '../shared/quote-config.ts';
 import { demoIdentifier, editorDocuments, editorProducts } from '../host/editor-catalogue.ts';
 
 /** Fictional application data only. Schema and business effects belong to installed packages. */
@@ -20,14 +21,14 @@ export function buildDemoSeed(config: StoreConfig) {
   }));
   const priceLists = [{ id: listId, name: `${config.brand.name} demonstration`,
     region_code: config.market.country, currency: config.market.currency, status: 'active',
-    valid_from: '2000-01-01T00:00:00.000Z' }];
+    valid_from: demoPriceValidFrom }];
   const prices = catalogue.flatMap((product, index) => product.permittedPurchaseModes.map(mode => {
     const amount = mode === 'one_time' ? product.unitPrice.amountMinor : deriveSubscriptionUnitPrice(product.unitPrice.amountMinor, { discountBps: config.offer.subscriptionDiscountBps, roundingQuantumMinor: config.offer.subscriptionRoundingQuantumMinor, roundingRule: 'FLOOR_TO_QUANTUM' });
     if (amount > 2147483647) throw new Error('starter_demo_price_out_of_range');
     if (amount < 1) throw new Error('starter_demo_price_not_payable');
     return { id: identifier('price', `${product.sku}:${mode}`), price_list_id: listId, variant_id: skus[index]!.id,
       mode, min_qty: 1, unit_price_minor: amount,
-      amount_kind: 'gross', active: true, valid_from: '2000-01-01T00:00:00.000Z' };
+      amount_kind: 'gross', active: true, valid_from: demoPriceValidFrom };
   }));
   const settings = [
     { key: 'subscription_minimum_base_units', value: String(config.subscriptionOffers.classic.minimumBaseUnits) },

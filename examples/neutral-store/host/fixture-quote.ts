@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { evaluatePromotionAdjustmentsV2 } from '@openlup/core/promo';
-import { composeCommerceQuoteMoneyV2, planCommerceQuoteMoneyV2, quoteDigest,
+import { evaluatePromos, evaluatePromotionAdjustmentsV2, promoEligibilityFailure, type PromoEvaluationCart } from '@openlup/core/promo';
+import { ACQUISITION_TERMS_CAPABILITY, calculateIncludedVat, composeCommerceQuoteMoneyV2, planCommerceQuoteMoneyV2, quoteDigest,
   type PlanCommerceQuoteMoneyV2Input } from '@openlup/platform/pricing';
 import type { StoreConfig } from '../shared/config.ts';
 import { evaluateOffer } from '../shared/offer.ts';
+import { demoAcquisitionPromotion, demoBundlePromotion } from '../shared/quote-config.ts';
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 function fixtureId(value: unknown) {
@@ -18,27 +19,40 @@ export function fixtureQuote(config: StoreConfig, cart: unknown, clock: number, 
   const { vatRateBps, category: taxClassKey, legalBasis } = config.purchase.tax;
   const jurisdictionRef = config.market.country;
   const acquisition = config.quote.acquisition;
-  const acquisitionRef = 'fixture:acquisition';
+  const taxDate = new Date(clock).toISOString();
+  const acquisitionEnabled = mode === 'subscription' && acquisition.enabled;
+  if (acquisitionEnabled && (clock < Date.parse(acquisition.effectiveFrom)
+    || (acquisition.effectiveTo !== null && clock >= Date.parse(acquisition.effectiveTo)))) {
+    return { ok: false as const, code: 'acquisition_terms_not_effective' };
+  }
   const referenceProductMinor = subtotalMinor + modeDiscountMinor;
-  if (!Number.isSafeInteger(referenceProductMinor)) return { ok: false as const, code: 'starter_quote_unavailable' };
+  if (!Number.isSafeInteger(referenceProductMinor) || subtotalMinor < acquisition.minimumProductPayableMinor) {
+    return { ok: false as const, code: 'starter_quote_unavailable' };
+  }
   // Fixture sessions start with no paid subscription history.
-  const productPayableMinor = mode === 'subscription' && acquisition.enabled && clock >= Date.parse(acquisition.effectiveFrom)
-    && (acquisition.effectiveTo === null || clock < Date.parse(acquisition.effectiveTo))
-    && subtotalMinor > acquisition.minimumProductPayableMinor
+  const promotionCart: PromoEvaluationCart = { region_code: jurisdictionRef, cart_mode: mode, cart_subtotal_minor: subtotalMinor,
+    shipping_amount_minor: config.offer.shippingMinor, client_orders_count: 0, applied_codes: [] };
+  const initialOffer = demoAcquisitionPromotion(config.id, jurisdictionRef, acquisition, ACQUISITION_TERMS_CAPABILITY);
+  const acquisitionAdjustment = acquisitionEnabled && promoEligibilityFailure(initialOffer, promotionCart, taxDate) === null
     ? evaluatePromotionAdjustmentsV2({ purchaseScope: 'subscription_initial', referenceProductMinor,
       currentProductMinor: subtotalMinor, shippingMinor: config.offer.shippingMinor,
       minimumProductPayableMinor: acquisition.minimumProductPayableMinor }, [{
-      promotionId: acquisitionRef, name: acquisition.label, source: 'automatic', scopes: ['subscription_initial'],
+      promotionId: 'fixture:acquisition', name: acquisition.label, source: 'automatic', scopes: ['subscription_initial'],
       kind: 'target_percentage', lane: 'product', valueBps: acquisition.initialDiscountBps,
-    }]).productPayableMinor
-    : subtotalMinor;
-  const discountMinor = subtotalMinor - productPayableMinor;
+    }]).adjustments[0]
+    : undefined;
+  const bundleAdjustment = mode === 'one_time' ? evaluatePromos({
+    now: taxDate, candidates: [demoBundlePromotion(config.id, jurisdictionRef)], cart: promotionCart,
+  })[0] : undefined;
+  const discountMinor = acquisitionAdjustment?.amountOffMinor ?? bundleAdjustment?.amount_off_minor ?? 0;
+  const adjustmentRef = acquisitionAdjustment?.promotionId ?? bundleAdjustment?.promotion_id;
+  const productPayableMinor = subtotalMinor - discountMinor;
   const { freeShippingFromMinor, shippingMinor: flatShippingMinor } = config.offer;
-  const shippingMinor = (productPayableMinor >= freeShippingFromMinor ? 0 : flatShippingMinor) + shippingAdjustment;
+  const shippingMinor = (clock < Date.parse(config.quote.policy.effectiveFrom) || productPayableMinor >= freeShippingFromMinor
+    ? 0 : flatShippingMinor) + shippingAdjustment;
   const assignmentRef = 'fixture:fiscal-profile';
   const deliverySelectionRef = 'fixture:delivery';
   const policyRevision = `fixture:${config.quote.policy.revisionNo}`;
-  const taxDate = new Date(clock).toISOString();
   const destinationDigest = digest([assignmentRef, jurisdictionRef]);
   const fiscalDigest = digest([destinationDigest, config.purchase.tax]);
   const lines = result.quote.lines.map(({ sku, quantity, unitMinor }, index) => ({
@@ -56,8 +70,8 @@ export function fixtureQuote(config: StoreConfig, cart: unknown, clock: number, 
     currency, listBasis: 'inclusive', engine: 'promotion-engine.v2', lines, baseline,
     price: { priceListRef: policyRevision, priceContextDigest: digest([config.id, mode, cadenceDays, lines]),
       priceEvidenceRef: 'fixture:owned-prices', classMapRevision: assignmentRef },
-    ...(discountMinor === 0 ? {} : { selected: { ...baseline, adjustments: [{
-      appliesTo: 'order_total', amountOffMinor: discountMinor, adjustmentRef: acquisitionRef, evidenceRef: acquisitionRef,
+    ...(adjustmentRef === undefined ? {} : { selected: { ...baseline, adjustments: [{
+      appliesTo: 'order_total', amountOffMinor: discountMinor, adjustmentRef, evidenceRef: adjustmentRef,
       target: { lineKeys: lines.map(line => line.lineKey) },
     }] } }),
   };
@@ -85,7 +99,11 @@ export function fixtureQuote(config: StoreConfig, cart: unknown, clock: number, 
   if (composed.kind === 'refused') return { ok: false as const, code: 'starter_quote_unavailable' };
   const unsigned = { ...composed.money, contractVersion: 'commerce.v1', schemaVersion: 2,
     quoteId: fixtureId(composed.moneyDigest), status: 'estimate', moneyDigest: composed.moneyDigest } as const;
-  const { payableMinor: totalMinor, taxTotal: taxMinor } = composed.money;
+  const { payableMinor: totalMinor } = composed.money;
+  // The installed inclusive quote splits original lines, the total discount, and shipping separately.
+  const vat = (grossMinor: number) => calculateIncludedVat(grossMinor, vatRateBps).vatMinor;
+  const taxMinor = result.quote.lines.reduce((sum, line) => sum + vat(line.lineMinor), 0)
+    - vat(discountMinor) + vat(shippingMinor);
   return { ok: true as const, value: { ...result.quote, discountMinor, shippingMinor, totalMinor, taxMinor, taxIncluded: true,
     quote: { ...unsigned, quoteDigest: quoteDigest('commerce.quote.v2', unsigned) },
     expectedTotal: { amountMinor: totalMinor, currency }, quoteAcceptance: null } };

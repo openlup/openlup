@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { canonicalCatalogDraftJson } from '@openlup/platform/catalog';
 import { digestSubscriptionPricePolicy, ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import type { StoreConfig } from '../shared/config.ts';
+import { demoAcquisitionPromotion, demoBundlePromotion } from '../shared/quote-config.ts';
 import type { DemonstrationInstallation } from './install.ts';
 import { demoIdentifier, type buildDemoSeed } from '../owned/demo-seed.ts';
 
@@ -50,22 +51,8 @@ export async function seedQuoteAuthority(config: StoreConfig, seed: ReturnType<t
     }
   }
   const offer = config.quote.acquisition;
-  const promotionId = `demo-acquisition:${config.id}`;
-  const definition = { id: promotionId, status: offer.enabled ? 'active' : 'paused', name: offer.label, code: null,
-    trigger_type: 'automatic', discount_type: 'percentage', discount_value: offer.initialDiscountBps / 100,
-    applies_to_kind: 'order_total', applies_to_payload: { cart_mode: 'subscription', acquisitionTerms: {
-      schemaVersion: ACQUISITION_TERMS_CAPABILITY, revision: offer.revision, delivery2DiscountBps: offer.delivery2DiscountBps } },
-    stacking_rule: 'exclusive', eligibility: { first_subscription_purchase: true }, region_availability: [config.market.country],
-    valid_from: offer.effectiveFrom, valid_to: offer.effectiveTo, redemption_limit_global: null, redemption_limit_per_customer: 1,
-    promotion_engine_version: 'promotion-engine.v2', benefit_lane: 'product', benefit_kind: 'target_percentage',
-    benefit_value_bps: offer.initialDiscountBps, benefit_value_minor: null, v2_mirror_of: null };
-  const bundle = { id: `demo-bundle:${config.id}`, name: 'Demo one-time bundle', status: 'active',
-    trigger_type: 'automatic', code: null, discount_type: 'percentage', discount_value: 5,
-    applies_to_kind: 'order_total', applies_to_payload: { cart_mode: 'one_time' },
-    stacking_rule: 'stackable_with_any', eligibility: { min_cart_minor: 12000 }, region_availability: [config.market.country],
-    valid_from: seed.priceLists[0]!.valid_from, valid_to: null, promotion_engine_version: 'promotion-engine.v1',
-    benefit_lane: 'product', benefit_kind: 'percentage', benefit_value_bps: 500, benefit_value_minor: null,
-    v2_mirror_of: null, redemption_limit_global: null, redemption_limit_per_customer: null };
+  const definition = demoAcquisitionPromotion(config.id, config.market.country, offer, ACQUISITION_TERMS_CAPABILITY);
+  const bundle = demoBundlePromotion(config.id, config.market.country, seed.priceLists[0]!.valid_from);
   const promotionsToSeed: Array<readonly [Record<string, unknown>, boolean]> = [
     ...(config.purchase.taxBasis === 'tax_exclusive' && !offer.enabled ? [] : [[definition, offer.enabled] as const]),
     [bundle, true] as const,

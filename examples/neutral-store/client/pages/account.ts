@@ -1,4 +1,4 @@
-import { act, uncertainAction } from '../api.ts';
+import { act, actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from '../api.ts';
 import { careAvailability, nativePauseChoices, type CareAction, type PortalSubscription } from '../../shared/renewal-config.ts';
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
@@ -91,7 +91,7 @@ export function subscriptionPortal(context: PageContext): HTMLElement {
   }
   async function refresh() {
     const sequence = ++readSequence;
-    const result = await act('account.read', {}, crypto.randomUUID());
+    const result = await actWithNewKey('account.read', {});
     if (sequence !== readSequence || !output.isConnected) return;
     if (!result.ok) { notice.replaceChildren(careRefusal(result.code)); return; }
     const data = isRecord(result.value) && isRecord(result.value.renewal) ? result.value.renewal.subscriptions : null;
@@ -145,7 +145,7 @@ export function subscriptionPortal(context: PageContext): HTMLElement {
   async function ask(card: ReturnType<typeof makeCard>, interaction: Interaction) {
     interaction.generation = card.row.saveOfferGeneration ?? null;
     interaction.step = 'reading'; renderCare(card);
-    const result = await act('account.read', { saveOfferFor: card.row.subscriptionId }, crypto.randomUUID());
+    const result = await actWithNewKey('account.read', { saveOfferFor: card.row.subscriptionId });
     if (card.interaction !== interaction || card.row.saveOfferGeneration !== interaction.generation || !cancellable(card)) return;
     interaction.step = 'ready';
     if (result.ok && isRecord(result.value)) {
@@ -159,8 +159,10 @@ export function subscriptionPortal(context: PageContext): HTMLElement {
   }
   async function write(card: ReturnType<typeof makeCard>, operation: Write, input: ActionInput) {
     if (card.pending.has(operation)) return;
+    const key = createBrowserIdentifier();
+    if (key === undefined) { card.message = careRefusal(browserIdentifierUnavailable); renderCare(card); return; }
     if (operation === 'subscription.cancelDirect') invalidateOffer(card);
-    const pending = { operation, input, key: crypto.randomUUID(), running: false, interaction: card.interaction };
+    const pending = { operation, input, key, running: false, interaction: card.interaction };
     card.pending.set(operation, pending);
     await send(card, pending);
   }
@@ -303,7 +305,7 @@ function savedSelection(context: PageContext, subscriptionRef: string, initial: 
   const section = el('section', { 'data-saved-selection': subscriptionRef }, el('h4', {}, context.t('savedAddressSelect')), pointer);
   const load = button(context.t('savedAddressLoad'), async () => {
     const current = ++generation;
-    const result = await act('account.addresses', { action: 'read' }, crypto.randomUUID());
+    const result = await actWithNewKey('account.addresses', { action: 'read' });
     if (!section.isConnected || current !== generation) return;
     output.replaceChildren();
     if (!result.ok) { append(output, refusal(context, result.code)); return; }
