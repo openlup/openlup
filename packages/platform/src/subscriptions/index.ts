@@ -42,6 +42,11 @@ export { createPostgresSubscriptionCommandStore, createPostgresSubscriptionComma
 export { createPostgresSubscriptionSaveOfferAcceptor } from "./postgresCommandStore.js";
 export type { NativeSubscriptionCommand, NativeSubscriptionCommandBinding } from "./postgresCommandStore.js";
 
+export { resolveCancelOffers, slideTarget } from "./cancelOfferPolicy.js";
+export type {
+  CancelOffer, CancelOfferAvailability, CancelOfferContext, CancelOfferPolicy, CancelOfferSlideWindow, ResolvedCancelOffer,
+} from "./cancelOfferPolicy.js";
+
 export { createPostgresStockWaitReads, stockWaitHealth } from "./postgresStockWaitReads.js";
 export type { StockWaitReadState, StockWaitReadNotice, StockWaitReadProjection, StockWaitOperatorSummary, StockWaitAdminPage } from "./contracts/stockWaitReads.js";
 export { createPostgresStockWaitStore } from "./postgresStockWaitStore.js";

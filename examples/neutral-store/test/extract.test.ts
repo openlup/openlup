@@ -301,7 +301,7 @@ const managedHeaderFixtures = [
   ['client/style.css', '', `/* ${managedHint} */`, '@charset "UTF-8";\n:root {}\n'],
 ] as const;
 
-const ordinaryPackageHash = '485dedbfc6bc1b9d5d6bac4306dfd2178bca6f2e60f10dbd2cdb56682e4d06db';
+const ordinaryPackageHash = '2c9b42addfe931eafa583e844eb774715c1da13c895038ac150814ac9ed9e03e';
 
 test('extract creates an independent repository and refuses to overwrite an existing one', async () => {
   const { mkdir } = await import('node:fs/promises');
@@ -317,6 +317,7 @@ test('extract creates an independent repository and refuses to overwrite an exis
     assert.equal(manifest.private, true);
     assert.equal(manifest.workspaces, undefined);
     assert.equal(manifest.scripts['catalogue:apply'], './lifecycle catalogue apply');
+    assert.equal(manifest.scripts['states:sheet'], 'node --experimental-strip-types browser/states-sheet.ts');
     assert.ok((await readFile(resolve(target, 'AGENTS.md'), 'utf8')).includes('owned/store.config.ts'));
     const ownership = JSON.parse(await readFile(resolve(root, 'ownership.json'), 'utf8'));
     assert.equal(ownership.schemaVersion, 1);

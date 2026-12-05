@@ -119,14 +119,12 @@ export function runDerivedOutputGenerators(root, source, installationRoot, carri
   if (reports.length) {
     linkInstallation(root);
     buildPackagesIncremental({ rootDir: root, tscBin: join(installed, 'typescript/bin/tsc'), stdio: 'pipe' });
+    const script = 'packages/core/scripts/api-contract.ts';
+    const helper = 'packages/core/scripts/public-api-config.ts';
+    if (trusted[script] !== readFileSync(join(root, script), 'utf8')) throw new Error(`derived: changed generator ${script}`);
+    if (trusted[helper] !== readFileSync(join(root, helper), 'utf8')) throw new Error(`derived: changed generator ${helper}`);
     for (const owner of reports) {
-      const script = `packages/${owner}/scripts/api-contract.ts`;
-      if (trusted[script] !== readFileSync(join(root, script), 'utf8')) throw new Error(`derived: changed generator ${script}`);
-      if (owner === 'core') {
-        const helper = 'packages/core/scripts/public-api-config.ts';
-        if (trusted[helper] !== readFileSync(join(root, helper), 'utf8')) throw new Error(`derived: changed generator ${helper}`);
-      }
-      execFileSync(process.execPath, [join(root, script), '--update', ...(owner === 'platform' ? [] : ['--derived-proof'])],
+      execFileSync(process.execPath, [join(root, script), '--package', join(root, 'packages', owner), '--update', ...(owner === 'platform' ? [] : ['--derived-proof'])],
         { cwd: root, timeout: 120000, stdio: 'pipe' });
     }
   }

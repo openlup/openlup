@@ -1,35 +1,34 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
-// eslint-disable-next-line no-restricted-imports -- witness that the package api-contract copies follow the core mapping
+// eslint-disable-next-line no-restricted-imports -- witness that the unified api-contract checker follows the core mapping
 import { compatibilityByMaturity } from "../../packages/core/scripts/public-api-config.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const apiContractScript = join(root, "packages/core/scripts/api-contract.ts");
 const scratch: string[] = [];
 
 afterEach(() => {
   for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-// Runs a copy of the package's api-contract.ts against one surface entry; dist is absent, so an admitted entry stops at the build step.
+// Runs the unified api-contract.ts against one surface entry; dist is absent, so an admitted entry stops at the build step.
 function runApiContract(name: string, maturity: string, compatibilityPolicy: string): { status: number | null; stderr: string } {
   const base = join(root, ".context/scratch/release-gates-policy");
   mkdirSync(base, { recursive: true });
   const dir = mkdtempSync(join(base, `${name}-`));
   scratch.push(dir);
   const entry = { types: "./dist/index.d.ts", import: "./dist/index.js", default: "./dist/index.js" };
-  writeFileSync(join(dir, "package.json"), JSON.stringify({ type: "module", exports: { ".": entry, "./package.json": "./package.json" } }));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: `@openlup/${name}`, type: "module", exports: { ".": entry, "./package.json": "./package.json" } }));
   writeFileSync(join(dir, "release-gates.json"), JSON.stringify({
     kind: "rail",
     compatibilityPolicies: { stable: "Stable.", experimental: "Experimental.", testing: "Testing." },
     packageSurface: { ".": { role: "rail", maturity, compatibilityPolicy, entrypoint: "dist/index.d.ts", snapshot: "api/index.api.md" } },
   }));
-  mkdirSync(join(dir, "scripts"));
-  cpSync(join(root, "packages", name, "scripts/api-contract.ts"), join(dir, "scripts/api-contract.ts"));
-  const result = spawnSync(process.execPath, ["--experimental-strip-types", join(dir, "scripts/api-contract.ts")], { cwd: dir, encoding: "utf8", timeout: 15_000 });
+  const result = spawnSync(process.execPath, ["--experimental-strip-types", apiContractScript, "--package", dir], { cwd: dir, encoding: "utf8", timeout: 15_000 });
   return { status: result.status, stderr: result.stderr };
 }
 

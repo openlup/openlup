@@ -949,6 +949,10 @@ Both optional fields belong to your owned configuration.
 | `starter_public_origin_tls_required` | Non-loopback HTTP lacks the opt-in |
 | `starter_local_host_required` | Host is absent, ambiguous or outside the selected authority |
 | `starter_same_origin_required` | Ambiguous Origin, or a write without the exact Origin, `X-Starter-Request: 1` and JSON content type |
+| `starter_command_identity_required` | Supply an `Idempotency-Key` of 16–100 ASCII letters, digits or hyphens. Reuse it for the same intent. |
+| `starter_input_invalid` | Send a JSON object with the fields and formats the action accepts. |
+| `starter_operation_unknown` | Choose an action from the installed starter's operation list. |
+| `starter_fixture_subscription_product_required` | Use a configuration with a product that permits subscription purchases to preview the signed-in fixture account. |
 
 All methods other than GET and HEAD receive write admission, including paths
 outside the action API. Missing, null or mismatched Origin cannot authorize a
