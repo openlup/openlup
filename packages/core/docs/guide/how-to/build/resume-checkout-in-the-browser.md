@@ -831,8 +831,10 @@ it. Verification uses the newest verdict for each slot and checks it against
 the current build and the starter proof judge. Each rejected verdict appears
 as `failed` with a refusal for its own slot. To earn credit, the verdict
 must use a compatible observer and record the scenario's required control.
-An unreadable or malformed proof file appears in the report with a fix and
-recheck.
+If the proof file is malformed, verification still reports application
+observations and names the file in a finding with a fix and recheck. If
+`owned/storefront-proof.json` cannot be read as a file, for example because
+the path is a directory, verification stops with exit code 74.
 
 Run `./lifecycle proof fixture --scenario paid_pending_activation` to prove
 the pending-activation UI. The fixture verdict is required at both widths.
