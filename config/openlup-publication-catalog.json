@@ -6,11 +6,23 @@
       "class": "agent-guidance"
     },
     {
+      "path": ".agents/skills/openlup-release/SKILL.md",
+      "class": "agent-guidance"
+    },
+    {
+      "path": ".agents/skills/openlup-release/references/publication.md",
+      "class": "agent-guidance"
+    },
+    {
       "path": ".agents/skills/openlup-review/SKILL.md",
       "class": "agent-guidance"
     },
     {
       "path": ".claude/skills/openlup-deliver/SKILL.md",
+      "class": "agent-guidance"
+    },
+    {
+      "path": ".claude/skills/openlup-release/SKILL.md",
       "class": "agent-guidance"
     },
     {
