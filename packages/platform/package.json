@@ -563,6 +563,10 @@
     "1.5.1": {
       "snapshot": "4ce278de9cd7d1e4d173b6a10db5e1f06532c7b1642a095b78e2cd233d3055a5",
       "rules": "518eaa3d7f73efcb8948d03f5cb9743f4130537080ee59e2aa4ca74f679e901b"
+    },
+    "1.6.0": {
+      "snapshot": "bbf793d2f5f20c79242cff276422a8ae55afa2deeece3f8a5362b173b1619cdf",
+      "rules": "36707c3dbf1e5dde6a4a0e20aec38c1337a8d63ad287ef9c0b5e7d1515f21681"
     }
   }
 }
