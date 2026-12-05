@@ -18,23 +18,44 @@ REVOKE ALL ON FUNCTION public.subscription_pause_preset_duration(text,jsonb) FRO
 -- A later lifecycle transition or window supersedes even a row still marked open.
 CREATE FUNCTION public.subscription_pause_window_is_current(candidate public.subscription_pause_windows)
 RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  WITH opening AS (
+    SELECT e.payload->'priorAtPauseStart' AS prior
+    FROM public.subscription_events e WHERE e.id=candidate.event_id
+  )
   SELECT candidate.resumed_at IS NULL
     AND NOT EXISTS (
       SELECT 1 FROM public.subscription_pause_windows newer
+      LEFT JOIN opening ON true
       WHERE newer.subscription_id = candidate.subscription_id
         AND newer.id <> candidate.id
-        AND (newer.starts_at, newer.created_at) >= (candidate.starts_at, candidate.created_at)
+        AND ((newer.starts_at, newer.created_at) > (candidate.starts_at, candidate.created_at)
+          OR ((newer.starts_at, newer.created_at) = (candidate.starts_at, candidate.created_at)
+            AND CASE WHEN opening.prior IS NOT NULL THEN NOT (opening.prior->'windows' ? newer.id::text)
+              ELSE newer.resumed_at IS NULL OR newer.resumed_at > candidate.starts_at END))
     )
     AND NOT EXISTS (
       SELECT 1 FROM public.subscription_events transition
+      LEFT JOIN opening ON true
       WHERE transition.subscription_id = candidate.subscription_id
-        AND (transition.occurred_at, transition.created_at) >= (candidate.starts_at, candidate.created_at)
         AND transition.id IS DISTINCT FROM candidate.event_id
         AND transition.event_type IN (
           'subscription.customer_self_service.pause', 'subscription.customer_self_service.resume',
           'subscription.customer_self_service.cancel', 'subscription.customer_self_service.reactivate',
           'subscription.system.auto_resume', 'dunning_ladder_exhausted', 'subscription.paused'
         )
+        AND ((transition.occurred_at, transition.created_at) > (candidate.starts_at, candidate.created_at)
+          OR ((transition.occurred_at, transition.created_at) = (candidate.starts_at, candidate.created_at)
+            AND CASE WHEN opening.prior IS NOT NULL THEN NOT (opening.prior->'events' ? transition.id::text)
+              -- An old window can prove its own close, even without the new ordering evidence.
+              ELSE NOT EXISTS (
+                SELECT 1 FROM public.subscription_pause_windows closed
+                WHERE closed.subscription_id=candidate.subscription_id
+                  AND closed.resumed_at<=candidate.starts_at
+                  AND (closed.event_id=transition.id OR (
+                    transition.event_type='subscription.customer_self_service.resume'
+                    AND closed.resumed_at=transition.occurred_at
+                    AND (closed.starts_at,closed.created_at)<=(candidate.starts_at,candidate.created_at)))
+              ) END))
     );
 $$;
 REVOKE ALL ON FUNCTION public.subscription_pause_window_is_current(public.subscription_pause_windows) FROM PUBLIC;
@@ -70,6 +91,7 @@ DECLARE
   v_ends_at timestamptz;
   v_reschedule_tz text;
   term_key text;
+  v_prior_at_pause_start jsonb;
 BEGIN
   IF p_action IS NULL OR p_action NOT IN
     ('pause', 'resume', 'skip_next_cycle', 'slide_next_cycle', 'cancel')
@@ -130,6 +152,18 @@ BEGIN
       RAISE EXCEPTION 'subscription_lifecycle_invalid_transition' USING ERRCODE = '22023';
     END IF;
     v_ends_at := p_requested_at + public.subscription_pause_preset_duration(v_preset, p_terms);
+    -- Request time and transaction time can both tie. Record which rows were
+    -- already present at that instant while holding the subscription lock.
+    SELECT jsonb_build_object(
+      'windows', COALESCE((
+        SELECT jsonb_agg(w.id ORDER BY w.id) FROM public.subscription_pause_windows w
+        WHERE w.subscription_id=p_subscription_id AND w.starts_at=p_requested_at AND w.created_at=now()
+      ), '[]'::jsonb),
+      'events', COALESCE((
+        SELECT jsonb_agg(e.id ORDER BY e.id) FROM public.subscription_events e
+        WHERE e.subscription_id=p_subscription_id AND e.occurred_at=p_requested_at AND e.created_at=now()
+      ), '[]'::jsonb)
+    ) INTO v_prior_at_pause_start;
     UPDATE public.subscriptions
        SET status = 'paused', updated_at = p_requested_at
      WHERE id = p_subscription_id
@@ -232,7 +266,9 @@ BEGIN
       p_subscription_id,
       'subscription.customer_self_service.' || p_action,
       p_idempotency_key,
-      jsonb_build_object('action', p_action, 'payload', v_payload, 'reason', v_reason),
+      jsonb_build_object('action', p_action, 'payload', v_payload, 'reason', v_reason)
+        || CASE WHEN p_action='pause' THEN jsonb_build_object('priorAtPauseStart', v_prior_at_pause_start)
+           ELSE '{}'::jsonb END,
       p_requested_at
     )
     RETURNING id INTO v_event_id;
@@ -460,11 +496,14 @@ BEGIN
    ) THEN
     RAISE EXCEPTION 'subscription_command_pause_date_forbidden' USING ERRCODE='22023';
    END IF;
-   -- Direct actor pause predates command receipts. A proven derived event
-   -- belongs to that actor and cannot supply a date edit receipt.
+   -- Direct actor pause can own a key through an actor-derived event or
+   -- retained customer lifecycle evidence at the raw key on this subscription.
    IF EXISTS (SELECT 1 FROM public.subscription_events e
     WHERE e.idempotency_key=event_key AND (e.subscription_id=s.id OR
-      e.payload#>'{payload,commandKeyIdentity}'=jsonb_build_object('derivation','principal-sha256.v1','actorId',p_actor_id))) THEN
+      COALESCE(e.payload->'commandKeyIdentity',e.payload#>'{payload,commandKeyIdentity}')
+        =jsonb_build_object('derivation','principal-sha256.v1','actorId',p_actor_id))
+      OR e.subscription_id=s.id AND e.idempotency_key=p_key
+        AND starts_with(e.event_type,'subscription.customer_self_service.')) THEN
     RAISE EXCEPTION 'subscription_command_idempotency_conflict' USING ERRCODE='22023';
    END IF;
   END IF;
@@ -567,9 +606,9 @@ BEGIN
     RAISE EXCEPTION 'subscription_command_invalid_pause_resume_status' USING ERRCODE='22023';
    END IF;
    SELECT * INTO pause_window FROM public.subscription_pause_windows w
-    WHERE w.subscription_id=s.id AND w.resumed_at IS NULL
+    WHERE w.subscription_id=s.id AND w.resumed_at IS NULL AND public.subscription_pause_window_is_current(w)
     ORDER BY w.starts_at DESC,w.created_at DESC,w.id LIMIT 1 FOR UPDATE;
-   IF NOT FOUND OR pause_window.starts_at>p_now OR NOT public.subscription_pause_window_is_current(pause_window) THEN
+   IF NOT FOUND OR pause_window.starts_at>p_now THEN
     RAISE EXCEPTION 'subscription_command_invalid_pause_resume_window' USING ERRCODE='22023';
    END IF;
    IF p_payload->>'mode'='set' THEN
@@ -679,6 +718,9 @@ BEGIN
   END IF;
   answer:=jsonb_build_object('status','refused','reason',reason);
  END;
+ IF p_action='set_pause_resume_date' AND answer->>'status'='refused' THEN
+  RETURN answer;
+ END IF;
  IF r.id IS NULL THEN
   INSERT INTO public.subscription_command_receipts(actor_id,idempotency_key,subscription_id,client_id,command_fingerprint,command,quote_hash,result,status)
    VALUES(p_actor_id,p_key,s.id,p_client_id,fingerprint,command,p_payload->>'acceptedQuoteHash',answer,answer->>'status');
@@ -777,6 +819,7 @@ DECLARE
   due record;
   window_key text;
   date_edited boolean;
+  covered boolean;
   inserted integer;
   scanned integer := 0;
   queued integer := 0;
@@ -792,14 +835,14 @@ BEGIN
     ORDER BY w.ends_at,w.id LIMIT greatest(coalesce(p_limit,0),0)
   LOOP
     scanned := scanned + 1;
+    window_key := 'subscription_pause_reminder:'||due.id::text;
+    date_edited := EXISTS (
+      SELECT 1 FROM public.subscription_events edit WHERE edit.subscription_id=due.subscription_id
+        AND edit.event_type='subscription.customer_self_service.set_pause_resume_date'
+        AND edit.payload->>'pauseWindowId'=due.id::text
+    );
     BEGIN
-      window_key := 'subscription_pause_reminder:'||due.id::text;
-      date_edited := EXISTS (
-        SELECT 1 FROM public.subscription_events edit WHERE edit.subscription_id=due.subscription_id
-          AND edit.event_type='subscription.customer_self_service.set_pause_resume_date'
-          AND edit.payload->>'pauseWindowId'=due.id::text
-      );
-      IF EXISTS (
+      covered := EXISTS (
         SELECT 1 FROM public.outbox_events legacy
         WHERE legacy.event_type='subscription.pause_reminder_due' AND legacy.idempotency_key=window_key
           AND CASE WHEN legacy.event_type='subscription.pause_reminder_due' AND legacy.idempotency_key=window_key THEN
@@ -815,24 +858,27 @@ BEGIN
             CASE WHEN legacy.payload->>'pauseEndsAt' IS NULL THEN NOT date_edited
               ELSE (legacy.payload->>'pauseEndsAt')::timestamptz=due.ends_at END
             ELSE false END
-      ) OR (NOT date_edited AND EXISTS (
-        SELECT 1 FROM public.subscription_reminder_ledger legacy
-        WHERE legacy.subscription_id=due.subscription_id AND legacy.reminder_kind='pause_ending'
-          AND legacy.reminder_day=(due.ends_at AT TIME ZONE 'UTC')::date
-      )) THEN
-        skipped := skipped + 1;
-        CONTINUE;
-      END IF;
-      INSERT INTO public.outbox_events(aggregate_type,aggregate_id,event_type,idempotency_key,payload)
-      VALUES ('subscription_notice',due.subscription_id,'subscription.pause_reminder_due',
-        window_key||':'||extract(epoch FROM due.ends_at)::text,due.facts)
-      ON CONFLICT(event_type,idempotency_key) DO NOTHING;
-      GET DIAGNOSTICS inserted = ROW_COUNT;
-      queued := queued + inserted;
-      skipped := skipped + 1 - inserted;
-    EXCEPTION WHEN invalid_datetime_format OR datetime_field_overflow THEN
+      );
+    EXCEPTION WHEN data_exception THEN
+      -- A bad legacy timestamp belongs to this window, including bad zone offsets.
       failed := failed + 1;
+      CONTINUE;
     END;
+    IF covered OR (NOT date_edited AND EXISTS (
+      SELECT 1 FROM public.subscription_reminder_ledger legacy
+      WHERE legacy.subscription_id=due.subscription_id AND legacy.reminder_kind='pause_ending'
+        AND legacy.reminder_day=(due.ends_at AT TIME ZONE 'UTC')::date
+    )) THEN
+      skipped := skipped + 1;
+      CONTINUE;
+    END IF;
+    INSERT INTO public.outbox_events(aggregate_type,aggregate_id,event_type,idempotency_key,payload)
+    VALUES ('subscription_notice',due.subscription_id,'subscription.pause_reminder_due',
+      window_key||':'||extract(epoch FROM due.ends_at)::text,due.facts)
+    ON CONFLICT(event_type,idempotency_key) DO NOTHING;
+    GET DIAGNOSTICS inserted = ROW_COUNT;
+    queued := queued + inserted;
+    skipped := skipped + 1 - inserted;
   END LOOP;
   RETURN jsonb_build_object('ok',failed=0,'scanned',scanned,'queued',queued,'sent',0,'skipped',skipped,'failed',failed);
 END;

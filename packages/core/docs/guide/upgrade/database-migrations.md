@@ -79,15 +79,20 @@ notice worker. Native customer pauses accept `2_months` for 61 days alongside
 configured week and calendar-month terms. A customer can date the current
 indefinite pause or extend a dated pause by 14 days from its end or the request
 instant, whichever is later. The same actor and command key replay the stored
-receipt after auto-resume. The native save-offer acceptor retains its three
-presets and the starter logs a startup warning when it falls back from `2_months`.
+receipt after auto-resume. A corrected date edit can reuse the key from an
+invalid request because the command stores a receipt only after an edit applies.
+The native save-offer acceptor retains its three presets.
+When a pause save offer is configured for `2_months`, the starter warns whether
+it uses an allowed fallback or the pause offer is unavailable.
 
 Auto-resume shifts the anchor once for the current window and retains the native
 payment and delivery requirements. Native reminder keys include the scheduled
 end as fractional epoch text. Matching typed legacy evidence covers that end.
 Matching untyped legacy event or ledger evidence covers an unedited window.
-Prior reminder rows stay in place. Attributed skips, slides, resizes and date
-edits enter the existing outcomes view under its existing reader permissions.
+A malformed legacy end counts as a failure for its window and other windows
+continue through dispatch. Prior reminder rows stay in place. Attributed skips,
+slides, resizes and date edits enter the existing outcomes view under its
+existing reader permissions.
 
 ## Select the complete catalogue
 

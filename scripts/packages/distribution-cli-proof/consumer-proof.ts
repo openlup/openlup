@@ -422,7 +422,7 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     if (!pair.pristine) pair.evidence.customizations![careCopy] = hash(copy);
     assert.deepEqual(run("apply").applied, []); checkUpgradeFiles();
   });
-  if (pauseSettingsAfter && pauseSettingsBefore) phase("managed-pause-settings-reconciliation", () => {
+  if (pauseSettingsAfter && pauseSettingsBefore) phase("pause-settings-reconciliation", () => {
     const target = Buffer.from(pauseSettingsAfter);
     const bytes = pair.pristine ? target : mergeStarterCareFile(workspace, pauseSettingsBefore, readFileSync(settingsHost), target);
     writeFileSync(settingsHost, bytes);

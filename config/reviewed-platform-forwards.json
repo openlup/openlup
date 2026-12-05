@@ -15544,12 +15544,12 @@
     },
     {
       "path": "db/platform/migrations/20261202180002_subscription_retention.sql",
-      "sha256": "7b0449b691c4cabf07b03b53910d79ae1e8506886d2917f08b53cc9c870ebd1b",
+      "sha256": "f932d1cc3e8bc21b4991b77e025c1c0ea152958d66c3c64bd7ecb8b895638666",
       "functions": [
         {
           "signature": "public.subscription_apply_lifecycle_action(uuid,text,uuid,text,jsonb,timestamptz,jsonb)",
           "beforeSha256": "5678ce00da103b296b1920b2d78cb188eccea03fe5e6d7cd559531a76f6b0beb",
-          "afterSha256": "d8fd5e368887bca0ec18560b376f67e4097718028ccac95054b2c2804fe84fab"
+          "afterSha256": "e12c57fdd9b7ef3184a2918c42739b68f71ed291b40675a6bef08e1e7157d36e"
         },
         {
           "signature": "public.customer_subscription_pause_as_actor(uuid,text,text,text)",
@@ -15559,7 +15559,7 @@
         {
           "signature": "public.subscription_command_apply(uuid,uuid,text,uuid,text,jsonb,timestamptz,jsonb)",
           "beforeSha256": "6110a3bddc04cc2b3bf8650b9a8ec9af47dc2b77944dd8a62924b6ab60312e63",
-          "afterSha256": "ba418bb7336fd2d697cbd9b38b5f4a7b6ef874c841fc3cd3ba14b5c1a545cec2"
+          "afterSha256": "be64efc93a96de2f34778de686b0cf8ef3277b5ef59c14fdc4659dae48ccf036"
         },
         {
           "signature": "public.subscription_auto_resume_due(integer,timestamptz)",
@@ -15569,7 +15569,7 @@
         {
           "signature": "public.dunning_lifecycle_pause_reminder_dispatch(integer,integer)",
           "beforeSha256": "26d0fce4f17580754f6a69cd583104673e05a0c5754fe781947305c3bacee2cb",
-          "afterSha256": "2816bb5b8795dc550b6c6af9d08a35664957467573416c22f024a07ed4f3902b"
+          "afterSha256": "c3d75569ce79fbc2bb9a6512eb501894b86b3d258a334edbe489ce464358d178"
         },
         {
           "signature": "public.subscription_pause_preset_duration(text,jsonb)",
@@ -15579,7 +15579,7 @@
         {
           "signature": "public.subscription_pause_window_is_current(public.subscription_pause_windows)",
           "beforeSha256": null,
-          "afterSha256": "d1fe6403609eeeeaf90fa125867bbfd9e1f6143b632652b6391b6d30f7b0665f"
+          "afterSha256": "fda8db88be56267b8ce289779cbd81658ff081ebaa9706a34923169913d3ff48"
         }
       ]
     }

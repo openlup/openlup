@@ -506,7 +506,10 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     return success({ expiresAt: session.expiresAt });
   };
   if (config.renewal.subscriptionCare.retention.pausePreset === '2_months') {
-    console.warn('Native save offers use a fallback for configured retention.pausePreset 2_months.');
+    const { default: fallback } = nativePauseChoices(config.renewal.subscriptionCare);
+    console.warn(fallback
+      ? `Native pause save offers use ${fallback} when retention.pausePreset is 2_months.`
+      : 'Native pause save offers are unavailable when 2_months is the only allowed preset.');
   }
   actions['subscription.command'] = composeSubscriptionCommands(pool);
   Object.assign(actions, composeCareActions(pool));

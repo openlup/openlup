@@ -447,18 +447,19 @@ for (const generation of ["legacy", "qualified-v2"] as const) describe(`notice p
     expect((await runtime.query("SELECT * FROM public.dunning_lifecycle_scan_at_risk_service(2,5,100)")).rows).toHaveLength(0);
   }, 30000);
 
-  it("retains typed and untyped pause evidence only while it covers the current end", async () => {
+  it.each(["malformed", "2030-01-01T00:00:00+25:00"])("isolates malformed legacy end %s and retains matching pause evidence", async malformedEnd => {
     const matching = await subscription("healthy", "paused"), malformed = await subscription("healthy", "paused");
     const ledger = await subscription("healthy", "paused"), event = await subscription("healthy", "paused");
-    const windows = ["00000000-0000-4000-8000-000000000001", randomUUID(), randomUUID(), randomUUID()];
     const subjects = [matching, malformed, ledger, event];
+    const windows = subjects.map(() => randomUUID());
     const end = "2030-04-02T00:00:00.125000Z";
     for (const [index, sample] of subjects.entries()) {
       await admin.query(`INSERT INTO public.subscription_pause_windows(id,subscription_id,pause_preset,starts_at,ends_at,idempotency_key)
-        VALUES($1,$2,'2_weeks',$3::timestamptz-interval '14 days',$3,$1::uuid::text)`, [windows[index], sample.id, end]);
+        VALUES($1,$2,'2_weeks',$3::timestamptz-interval '14 days',$3::timestamptz+make_interval(hours=>$4),$1::uuid::text)`,
+      [windows[index], sample.id, end, index === 1 ? 1 : 0]);
     }
     const legacy = (window: string) => `subscription_pause_reminder:${window}`;
-    for (const [index, priorEnd] of [end, "malformed"].entries()) {
+    for (const [index, priorEnd] of [end, malformedEnd].entries()) {
       await admin.query(`INSERT INTO public.outbox_events(aggregate_type,aggregate_id,event_type,idempotency_key,payload)
         VALUES('subscription_notice',$1,'subscription.pause_reminder_due',$2,jsonb_build_object('pauseEndsAt',$3::text))`,
       [subjects[index]!.id, legacy(windows[index]!), priorEnd]);
@@ -473,7 +474,7 @@ for (const generation of ["legacy", "qualified-v2"] as const) describe(`notice p
     expect(await dispatch()).toMatchObject({ scanned: 4, queued: 1, skipped: 2, failed: 1 });
     expect((await admin.query(`SELECT idempotency_key FROM public.outbox_events WHERE aggregate_id=$1 ORDER BY idempotency_key`, [matching.id])).rows)
       .toEqual([{ idempotency_key: legacy(windows[0]!) },
-        { idempotency_key: "subscription_pause_reminder:00000000-0000-4000-8000-000000000001:1901318400.125000" }]);
+        { idempotency_key: `${legacy(windows[0]!)}:1901318400.125000` }]);
     for (const [index, sample] of [[2, ledger], [3, event]] as const) {
       await admin.query("UPDATE public.subscription_pause_windows SET ends_at=ends_at+interval '1 hour' WHERE id=$1", [windows[index]]);
       await admin.query(`INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key,payload)

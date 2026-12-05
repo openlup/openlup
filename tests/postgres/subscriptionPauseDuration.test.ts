@@ -53,7 +53,9 @@ describe.each(lifecycleProfiles)("pause duration on %s", profile => {
     expect(await dateEdit(f, { ...body, actorKind: "operator" }, request)).toMatchObject({ status: "refused", reason: "subscription_command_pause_date_forbidden" });
     expect(await dateEdit({ ...f, actor: randomUUID() }, body, request)).toMatchObject({ status: "refused", reason: "subscription_command_pause_date_forbidden" });
     expect(await dateEdit(f, body, "2030-01-29T00:00:00.125Z")).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_window" });
-    expect(await dateEdit(f, { mode: "unknown" }, request)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_mode" });
+    expect(await dateEdit(f, { mode: "unknown" }, request, key)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_mode" });
+    expect((await env.owner.query("SELECT id FROM public.subscription_command_receipts WHERE actor_id=$1 AND idempotency_key=$2",
+      [f.actor, key])).rows).toEqual([]);
     expect(await dateEdit(f, { mode: "set", pausePreset: "indefinite" }, request)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_preset" });
     const applied = await dateEdit(f, body, request, key);
     expect(applied).toMatchObject({ status: "applied", eventId: expect.any(String) });
@@ -75,6 +77,67 @@ describe.each(lifecycleProfiles)("pause duration on %s", profile => {
     expect(await dateEdit(f, { mode: "extend" }, end)).toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_status" });
     expect((await env.owner.query(`SELECT event_id FROM public.subscription_retention_outcomes
       WHERE subscription_id=$1 AND event_type='subscription.customer_self_service.set_pause_resume_date'`, [f.subscription])).rows).toHaveLength(3);
+  });
+  it("preserves the retained raw-key actor pause replay when a date edit reuses its key", async () => {
+    const f = await lifecycleSubject(env.owner), key = "cold-legacy-pause";
+    const pause = await call(env.runtime, "subscription_apply_lifecycle_action",
+      [f.client, key, f.subscription, "pause", { pausePreset: "indefinite" }, AT]);
+    const replay = () => env.actor(f.actor, db => call(db, "customer_subscription_pause_as_actor",
+      [f.subscription, key, "indefinite", null]));
+    const original = { status: "replayed", eventId: pause.subscriptionAction.eventId };
+    expect((await replay()).subscriptionAction).toMatchObject(original);
+    expect(await dateEdit(f, { mode: "set", pausePreset: "2_weeks" }, AT, key))
+      .toMatchObject({ status: "refused", reason: "subscription_command_idempotency_conflict" });
+    expect((await replay()).subscriptionAction).toMatchObject(original);
+    expect((await env.owner.query("SELECT id FROM public.subscription_command_receipts WHERE actor_id=$1 AND idempotency_key=$2",
+      [f.actor, key])).rows).toEqual([]);
+    expect((await env.owner.query("SELECT pause_preset,ends_at FROM public.subscription_pause_windows WHERE subscription_id=$1",
+      [f.subscription])).rows).toEqual([{ pause_preset: "indefinite", ends_at: null }]);
+  });
+  it.each(["reminder", "auto-resume", "extend", "later suspension"] as const)("orders the live same-transaction pause for %s", async path => {
+    const f = await lifecycleSubject(env.owner);
+    await env.owner.query(`INSERT INTO public.subscription_lines(subscription_id,variant_id,quantity,sort_order,is_addon,unit_price_minor,currency_code)
+      SELECT $1,s.id,2,0,false,100,'XXX' FROM public.catalog_skus s JOIN public.subscription_renewal_term_lines t ON t.sku=s.sku WHERE t.subscription_id=$1`, [f.subscription]);
+    const db = await env.runtime.connect();
+    try {
+      await db.query("BEGIN");
+      const command = (key: string, action: string, payload: object) => call(db, "subscription_command_apply",
+        [f.actor, f.client, key, f.subscription, action, { actorKind: "customer", ...payload }]);
+      expect(await command("first-pause", "pause", { pausePreset: "2_weeks" })).toMatchObject({ status: "applied" });
+      expect(await command("manual-resume", "resume", {})).toMatchObject({ status: "applied" });
+      expect(await command("second-pause", "pause", { pausePreset: "2_weeks" })).toMatchObject({ status: "applied", eventId: expect.any(String) });
+      const { id, end, tied } = (await db.query(`SELECT w.id,w.ends_at::text AS end,
+        w.starts_at=now() AND w.created_at=now() AS tied
+        FROM public.subscription_pause_windows w WHERE w.subscription_id=$1 AND w.resumed_at IS NULL`,
+      [f.subscription])).rows[0];
+      expect(tied).toBe(true);
+      expect((await db.query("SELECT count(*)::int AS tied FROM public.subscription_events WHERE subscription_id=$1 AND occurred_at=now() AND created_at=now()",
+        [f.subscription])).rows).toEqual([{ tied: 3 }]);
+      if (path === "reminder") {
+        expect(await call(db, "dunning_lifecycle_pause_reminder_dispatch", [100, 30 * 86400]))
+          .toMatchObject({ scanned: 1, queued: 1, failed: 0 });
+        expect((await db.query("SELECT payload->>'pauseWindowId' AS window FROM public.outbox_events WHERE aggregate_id=$1 AND event_type='subscription.pause_reminder_due'",
+          [f.subscription])).rows).toEqual([{ window: id }]);
+      } else if (path === "auto-resume") {
+        expect(await call(db, "subscription_auto_resume_due", [100, end])).toMatchObject({ scanned: 1, resumed: 1, failed: 0 });
+        expect((await db.query("SELECT id FROM public.subscription_pause_windows WHERE id=$1 AND resumed_at=$2",
+          [id, end])).rows).toEqual([{ id }]);
+      } else if (path === "extend") {
+        expect(await command("extend-pause", "set_pause_resume_date", { mode: "extend" })).toMatchObject({ status: "applied" });
+        expect((await db.query("SELECT ends_at=$2::timestamptz+interval '14 days' AS extended FROM public.subscription_pause_windows WHERE id=$1",
+          [id, end])).rows).toEqual([{ extended: true }]);
+      } else {
+        await db.query("INSERT INTO public.subscription_events(subscription_id,event_type,idempotency_key) VALUES($1,'dunning_ladder_exhausted','later-suspension')",
+          [f.subscription]);
+        expect(await call(db, "dunning_lifecycle_pause_reminder_dispatch", [100, 30 * 86400])).toMatchObject({ scanned: 0, queued: 0 });
+        expect(await call(db, "subscription_auto_resume_due", [100, end])).toMatchObject({ scanned: 0, resumed: 0 });
+        expect(await command("extend-pause", "set_pause_resume_date", { mode: "extend" }))
+          .toMatchObject({ status: "refused", reason: "subscription_command_invalid_pause_resume_window" });
+      }
+    } finally {
+      await db.query("ROLLBACK");
+      db.release();
+    }
   });
   it("takes the subscription lock before the window and serializes edit, replay and auto-resume", async () => {
     const f = await paused(), body = { mode: "extend" }, key = randomUUID();
