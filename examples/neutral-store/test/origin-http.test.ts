@@ -12,7 +12,7 @@ const root = new URL('../', import.meta.url).pathname;
 async function fixture(origin?: unknown, insecure?: boolean) {
   await mkdir(resolve(root, '.context'), { recursive: true });
   const directory = await mkdtemp(resolve(root, '.context/origin-'));
-  for (const path of ['host', 'shared', 'owned', 'installation', 'lifecycle.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs', 'client-unit.mjs', 'client-unit.mjs'])
+  for (const path of ['host', 'shared', 'owned', 'installation', 'lifecycle.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs', 'client-unit.mjs'])
     await cp(resolve(root, path), resolve(directory, path), { recursive: true });
   await writeFile(resolve(directory, 'package.json'), '{"type":"module"}');
   const config = structuredClone(Object.values(configurations)[0]!);

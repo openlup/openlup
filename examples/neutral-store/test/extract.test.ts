@@ -499,7 +499,8 @@ test('an extracted client unit owns its dependencies, build and served paths', {
     const missing = npm('run', 'typecheck');
     assert.equal(missing.status, 1, missing.stderr + missing.stdout);
     assert.match(missing.stderr, diagnostic('starter_client_dependencies_missing'));
-    success(npm('--prefix', 'owned/client', 'ci', '--no-audit', '--no-fund'));
+    // The fixture uses dependencies cached by the checkout's locked install.
+    success(npm('--prefix', 'owned/client', 'ci', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'));
     success(npm('run', 'typecheck'));
     success(npm('run', 'build'));
     success(npm('test', 'test/import-boundary.test.ts'));
