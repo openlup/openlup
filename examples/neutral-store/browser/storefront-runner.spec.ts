@@ -20,10 +20,12 @@ import { purchaseRecordKey } from '../shared/storefront-bindings.ts';
 import { installedAcquisitionPredecessors } from '../host/acquisition-predecessors.ts';
 import { dispatchAction } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
+import { fixtureScenarioAddress } from '../host/fixture-mode.ts';
 import { clientBuildHeader } from '../host/client-builds.ts';
 import { createNativeQuoteService, quoteFailure } from '../host/quote-composition.ts';
 import { configurations } from '../owned/store.config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
+import { actionPath } from '../shared/action-path.ts';
 import { operationTypes } from '../shared/operation-types.ts';
 import type { OfferQuote } from '../shared/offer.ts';
 
@@ -226,9 +228,9 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
   test('scaffold sends a host-valid subscription create after displaying renewal terms', async ({ page, baseURL }) => {
     const { action, attribute, field } = storefrontAnchor;
     const input = (name: string) => page.locator(`[${attribute.field}="${name}"]`);
-    await page.goto(`${baseURL}/api/fixtures/scenario/paid_pending_activation`);
+    await page.goto(`${baseURL}${fixtureScenarioAddress('paid_pending_activation')}`);
     await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
-    const quote = page.waitForRequest(request => request.url().endsWith('/api/actions/offer.validate')
+    const quote = page.waitForRequest(request => request.url().endsWith(actionPath('offer.validate'))
       && request.postDataJSON().email === 'scaffold@example.test');
     await input(field.email).fill('scaffold@example.test');
     await input(field.first_name).fill('Example');
@@ -239,7 +241,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     await input(field.postal_code).fill('00-001');
     await expect(page.locator('[data-rosca-disclosure-text]')).toBeVisible();
     await input(field.terms_accepted).check();
-    const create = page.waitForRequest(request => request.url().endsWith('/api/actions/checkout.create'));
+    const create = page.waitForRequest(request => request.url().endsWith(actionPath('checkout.create')));
     await page.locator(`[${attribute.action}="${action.place_order}"]`).click();
     const body = operationTypes['checkout.create'].input.parse((await create).postDataJSON());
     expect(body.cart.mode).toBe('subscription');
@@ -249,7 +251,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     const requested = operationTypes['offer.validate'].input.parse((await quote).postDataJSON());
     expect(body).toMatchObject(requested);
     const { acquisitionCapability: _absent, ...incomplete } = body;
-    const refused = await page.request.post(`${baseURL}/api/actions/checkout.create`, {
+    const refused = await page.request.post(`${baseURL}${actionPath('checkout.create')}`, {
       headers: { Origin: baseURL!, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() }, data: incomplete,
     });
     expect(await refused.json()).toMatchObject({ ok: false, code: 'acquisition_terms_capability_required' });
@@ -262,7 +264,7 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     const reads: unknown[] = [];
     await page.addInitScript(({ key, saved }) => sessionStorage.setItem(key, JSON.stringify(saved)),
       { key: purchaseRecordKey(proof.configuration), saved: { orderRef, token } });
-    await page.route('**/api/actions/checkout.read', async route => {
+    await page.route(`**${actionPath('checkout.read')}`, async route => {
       reads.push(route.request().postDataJSON());
       await route.fulfill({ json: { ok: true, value: { orderRef, status: 'paid' } } });
     });

@@ -355,9 +355,14 @@ test('every runner scenario uses starter actions and reports a subject ledger', 
     const mode = scenario.purchaseMode === 'one_time' ? 'one_time' : scenario.purchaseMode === 'subscription' ? 'subscription' : undefined;
     assert.ok(mode, scenario.id);
     assert.equal(target.pathname + target.search, proof?.routes?.selectionEntry?.[mode]);
-    const input = purchase(mode);
+    const input = {
+      ...purchase(mode),
+      ...(mode === 'subscription' ? { acquisitionCapability: ACQUISITION_TERMS_CAPABILITY } : {}),
+    };
     const key = randomUUID();
-    const { value: order } = await host.action('checkout.create', input, cookie, key);
+    const created = await host.action('checkout.create', input, cookie, key);
+    assert.equal(created.ok, true, `${scenario.id}: ${created.code}`);
+    const order = created.value;
     const continuation = { orderRef: order.orderRef, token: order.token };
     assert.deepEqual(await host.action('checkout.recovery', { action: 'inspect', token: order.token }, cookie),
       { ok: true, value: { recoverable: false } });
