@@ -20,12 +20,19 @@ boundaries, typed ports and executable contract checks.
 
 ## Status: stable 1.x
 
-OpenLup 1.0.0 began the stable 1.x line; the current npm package set is 1.5.1, a documentation patch on top of 1.5.0.
+OpenLup 1.0.0 began the stable 1.x line. This checkout prepares the 1.6.0 package set.
 The [stability reference](packages/core/docs/guide/reference/stability.md#public-api)
 owns the compatibility commitment and links to the generated subpath classifications.
 The [support window](.github/VERSIONING_AND_EOL.md#support-window) and
 [supported installation](.github/INSTALL_SUPPORT_POLICY.md) define what to rely on.
 Source availability and a successful build do not establish production readiness.
+
+The 1.6.0 set helps adopters run the managed SQL chain on plain PostgreSQL 17.
+The [replay and restore recipe](packages/core/docs/guide/how-to/operate/run-managed-sql-on-plain-postgresql.md)
+covers restricted database administration, Auth and PostgREST, a managed-dump
+restore and a Cloud SQL replay profile. Applications can compose private blob
+reads and signed URLs separately, with optional create-only and exact-length S3
+uploads after verifying their endpoint. See the [1.6.0 upgrade notes](packages/core/docs/guide/upgrade/v1-6-0.md).
 
 New in 1.5.0 ([upgrade notes](packages/core/docs/guide/upgrade/v1-5-0.md)):
 

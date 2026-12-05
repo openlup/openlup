@@ -13,6 +13,14 @@ The foundation of OpenLup: open-source, subscription-first commerce for physical
 [Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/reference/stability.md#public-api) ·
 [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/AGENTS.md)
 
+## What's new in 1.6.0
+
+- The guide covers the managed SQL chain on plain PostgreSQL 17, including a Cloud SQL replay profile and a managed-dump restore rehearsal.
+- `BlobStoragePort` adds optional private reads and signed read and upload grants. Adopters can request create-only and exact-length uploads from a verified adapter.
+- The starter can serve a store-owned client build, exercise named storefront fixtures and run the database proof against an empty disposable PostgreSQL database supplied by the adopter.
+
+Read [Upgrading to 1.6.0](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/upgrade/v1-6-0.md) before you upgrade.
+
 ## What's new in 1.5.0
 
 - **Offline upgrade tooling:** `openlup-context impact` reports which changes in an upgrade touch the subpaths your application imports, `doctor` checks version parity, the Node engine, deep imports and deprecations after the upgrade, `agents-sync` keeps a managed block in your `AGENTS.md` current, and the `impact_openlup_upgrade` MCP tool and a bundled upgrade skill expose the same analysis to agents.

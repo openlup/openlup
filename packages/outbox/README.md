@@ -13,6 +13,10 @@ The durable event rail of OpenLup, open-source subscription-first commerce for p
 [Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/reference/stability.md#public-api) ·
 [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/outbox/AGENTS.md)
 
+## What's new in 1.6.0
+
+Outbox ships the same API, runtime and SQL as 1.5.1. Install it at the same exact version as the other OpenLup packages you use. Follow the [1.6.0 upgrade guide](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/upgrade/v1-6-0.md) for set-wide changes.
+
 ## What's new in 1.5.0
 
 - **No API, runtime or schema change:** `@openlup/outbox` 1.5.0 ships the 1.4.0 code and SQL as part of the matching 1.5.0 package set. Upgrade it together with `@openlup/core` and `@openlup/platform`.

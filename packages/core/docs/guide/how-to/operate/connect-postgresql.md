@@ -1,5 +1,9 @@
 # Connect to PostgreSQL
 
+If you retain the managed SQL chain on plain PostgreSQL 17, use the
+[managed SQL replay and restore recipe](run-managed-sql-on-plain-postgresql.md).
+Its role and service checks are specific to that chain.
+
 Separate request traffic, schema administration and scheduler locks before
 starting a PostgreSQL host. Choose both the connection transport and the
 database principal for each kind of work.

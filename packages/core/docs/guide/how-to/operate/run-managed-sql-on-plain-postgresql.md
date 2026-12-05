@@ -9,6 +9,13 @@ PostgreSQL host, configure non-superuser service roles, add host-level grants
 after Supabase Auth migrations, and maintain explicit row-security bypass
 policies for administrative roles.
 
+Use the replay, service checks and [managed-dump restore](#restore-a-managed-dump)
+to evaluate your own deployment on plain PostgreSQL. The managed-services CI
+lane runs these checks on disposable PostgreSQL 17 and exercises Auth and
+PostgREST. The [Cloud SQL replay profile](#first-target-cloud-sql-and-cloud-storage)
+accounts for that provider's role-grant rules. Configure and verify your
+[storage binding](self-host.md#supply-configuration-and-storage) separately.
+
 ## SQL blocks
 
 Each fenced `sql` block below is preceded by an `<!-- openlup-sql: <name> -->`

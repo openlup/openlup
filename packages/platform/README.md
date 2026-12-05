@@ -14,6 +14,14 @@ The server runtime of OpenLup, open-source subscription-first commerce for physi
 [Stability Policy](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/reference/stability.md#public-api) ·
 [Agent Guide](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/platform/AGENTS.md)
 
+## What's new in 1.6.0
+
+- Compose private blob reads, signed reads and signed PUT uploads through the stable blob port. After verifying your S3 deployment, enable per-grant create-only or exact-length uploads with `BLOB_S3_SIGNED_UPLOAD_CONSTRAINTS`.
+- Evaluate the managed SQL chain on plain PostgreSQL 17 with the [replay and restore recipe](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/how-to/operate/run-managed-sql-on-plain-postgresql.md), including the Cloud SQL replay profile.
+- The managed chain adds mixed VAT and retention forwards. The native chain adds retention and optional cancellation reason exclusions for winback. Reconcile any equivalent migrations in your application before applying a forward.
+
+Read [Upgrading to 1.6.0](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/packages/core/docs/guide/upgrade/v1-6-0.md) for blob, HTTP, identity and payment webhook changes.
+
 ## What's new in 1.5.0
 
 - **Opt-in tax-exclusive commerce (experimental):** net (`tax_exclusive`) price lists, tax-exclusive quotes and order drafts with destination tax through a tax port, tax on paid-order emails, a `sales tax` invoice position, and `net_fixed` subscription renewals with dynamic tax. Apply the ordered 1.5.0 native PostgreSQL migrations before enabling them; tax-inclusive stores need no change. `storefrontCapabilities` still reports end-to-end destination tax at checkout as not yet supported.
