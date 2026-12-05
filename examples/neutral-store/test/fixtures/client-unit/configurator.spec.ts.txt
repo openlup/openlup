@@ -99,7 +99,11 @@ for (const differentStorage of [false, true]) {
         const key = checkoutRecordKey(configuration);
         await page.evaluate(([recordKey, payload]) => {
           const record = JSON.parse(sessionStorage.getItem(recordKey) ?? 'null');
-          sessionStorage.setItem('witness:reviewed-purchase', JSON.stringify({ reviewed: record.fingerprint, body: payload }));
+          // Scoped bindings move the original review scope out of the request body and into a header.
+          const scope = typeof record.checkoutScope === 'string' ? { checkoutScope: record.checkoutScope } : {};
+          sessionStorage.setItem('witness:reviewed-purchase', JSON.stringify({
+            reviewed: record.fingerprint, body: { ...payload, ...scope },
+          }));
         }, [key, body] as const);
         await route.fetch();
         await route.abort();
