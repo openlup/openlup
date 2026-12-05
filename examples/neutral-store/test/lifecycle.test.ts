@@ -1622,18 +1622,19 @@ test('a supplied database is marked, installed and served without starting a con
     }
   });
 
-test('T7 row 11: ./lifecycle browser with selection flags never reads the proof file', {
+test('T7 row 11: ./lifecycle browser builds with the store Vite config and skips proof-file admission with selection flags', {
   skip: extractionSharesDependencies && 'The packed starter suite runs the subprocess witness.',
 }, () => {
   const { app, invoke, io } = proofApplication('proof-unread-');
   try {
     writeFileSync(join(app, 'owned/storefront-proof.json'), 'not a proof file');
+    writeFileSync(join(app, 'npx'), '#!/bin/sh\nprintf "%s\\n" "$@" >> io\nexit 70\n');
     const result = invoke('browser', '--grep', 'sandbox purchase');
     // The recipe goes on to its build (the stub fails it); no proof-file refusal is printed.
     assert.notEqual(result.status, 0);
     assert.doesNotMatch(result.stderr, /starter_storefront_/u);
     assert.match(result.stderr, /starter_database_browser_command_failed/u);
-    assert.equal(io(), 'npx\n');
+    assert.deepEqual(io().trim().split('\n'), ['--no', '--', 'vite', 'build', '--config', join(app, 'vite.config.ts')]);
   } finally { rmSync(app, { recursive: true, force: true }); }
 });
 

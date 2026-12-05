@@ -14,7 +14,6 @@ import {
   attemptLimitEffect,
   checkoutQuotaJourney,
   checkoutQuotaWitness,
-  includeSettingsHost,
   managedPauseSettingsTarget,
   migrateStarterOwned,
   migrateStarterPhysical,
@@ -128,7 +127,18 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     : undefined;
   const predecessorSettings = careUpgrade ? owned[starterSettingsHost] : undefined;
   const predecessorCopy = careUpgrade ? readFileSync(join(app, careCopy)) : undefined;
-  phase("migrate-owned-contracts", () => { migrateStarterOwned(app, pair.to, from, to, pair.pristine); });
+  const deferredOwned = new Map<string, string>();
+  phase("migrate-owned-contracts", () => {
+    migrateStarterOwned(app, pair.to, from, to, pair.pristine, (path, content, previous) => {
+      if (!pair.pristine && (path === starterAgentGuide || path === starterSettingsHost)) {
+        deferredOwned.set(path, content);
+        return;
+      }
+      const file = join(app, path);
+      writeFileSync(file, content, { flag: previous === undefined ? "wx" : "w" });
+      owned[path] = Buffer.from(content);
+    });
+  });
   if (!pair.pristine && Object.hasOwn(to.files, starterPaymentElement) && !Object.hasOwn(to.files, starterPaymentRail)
     && existsSync(join(app, starterPaymentRail))) {
     owned[starterPaymentRail] = readFileSync(join(app, starterPaymentRail));
@@ -323,23 +333,15 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     });
     recordCustomization({ path: local.path, bytes: Buffer.from(local.bytes) });
   });
-  if (!pair.pristine && Object.hasOwn(from.files, starterAgentGuide)) phase("agent-guide-reconciliation", () => {
-    recordCustomization(reconcileStarterAgentGuide(app, from, to, applyRefused));
-    writeSnapshots();
-    plan = run("plan");
-    changed = plan.files.filter((file: { action: string }) => ["replace", "create"].includes(file.action));
-    pair.evidence.planSha256 = hash(JSON.stringify(plan));
+  const agentGuide = deferredOwned.get(starterAgentGuide);
+  if (agentGuide !== undefined) phase("agent-guide-reconciliation", () => {
+    recordCustomization(reconcileStarterAgentGuide(app, agentGuide));
   });
-  if (!pair.pristine && Object.hasOwn(to.files, starterSettingsHost)) phase("settings-host-reconciliation", () => {
-    const local = Buffer.from(readFileSync(join(pair.to, starterSettingsHost), "utf8") + "\n// Adopter settings bindings.\n");
+  const requiredSettings = deferredOwned.get(starterSettingsHost);
+  if (requiredSettings !== undefined) phase("settings-host-reconciliation", () => {
+    const local = Buffer.from(requiredSettings + "\n// Adopter settings bindings.\n");
     writeFileSync(join(app, starterSettingsHost), local, { flag: "wx" });
-    assertUpgradeConflict(applyRefused(), starterSettingsHost);
-    includeSettingsHost(app, pair.to, to);
-    writeFileSync(join(workspace, "to.json"), JSON.stringify(to));
-    plan = run("plan");
-    changed = plan.files.filter((file: { action: string }) => ["replace", "create"].includes(file.action));
     recordCustomization({ path: starterSettingsHost, bytes: local });
-    pair.evidence.planSha256 = hash(JSON.stringify(plan));
   });
   if (!pair.pristine && careUpgrade) phase("care-account-reconciliation", () => {
     const path = join(app, careAccount), before = Buffer.from(from.files[careAccount]!);

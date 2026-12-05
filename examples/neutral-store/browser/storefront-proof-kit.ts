@@ -13,11 +13,12 @@ import { appendFile, lstat, mkdir, chmod, readFile, rename, rm, writeFile } from
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { env } from 'node:process';
 import { createInterface } from 'node:readline';
 import type { APIRequestContext, Page } from '@playwright/test';
 import pg from 'pg';
 import {
-  createPageHandle, createPostgresStorefrontObserver, serializeStorefrontVerdict,
+  createPageHandle, createPostgresStorefrontObserver, serializeStorefrontVerdict, storefrontScenarios,
   type PageHandle, type StorefrontObserver, type StorefrontScenario,
 } from '@openlup/platform/storefront/testing';
 import {
@@ -102,6 +103,17 @@ export type StorefrontProof = {
 };
 
 export const fixtureWidths = (widths: readonly number[]) => [...new Set([...widths, 320])];
+export function storefrontProofWidths(tier: ProofTier, widths: readonly number[]) {
+  return tier === 'fixture_preview' ? fixtureWidths(widths) : widths;
+}
+
+export async function storefrontProofMatrix(root: string, tier: ProofTier) {
+  const { proofFile } = await readStorefrontProof(root, tier);
+  const widths = storefrontProofWidths(tier, proofFile.widths);
+  return proofFile.configurations.flatMap(profile => storefrontScenarios.flatMap(({ id: scenario }) =>
+    widths.map(width => ({ scenario, profile, width }))));
+}
+
 export const fixtureRecheck = (scenario: string, width: number) => `npm run proof:fixture -- --scenario ${scenario} --width ${width}`;
 
 export const storefrontHostAddress = String.raw`http://127\.0\.0\.1:\d+`;
@@ -677,7 +689,8 @@ export function judgeStorefrontVerdict(expected: ExpectedStorefrontResult, verdi
  * package serializer, readable by the owner only. A run's file is never overwritten. Resolves the path.
  */
 export async function writeStorefrontVerdict(root: string, verdict: StorefrontVerdict): Promise<string> {
-  const text = serializeStorefrontVerdict(verdict);
+  const upgrade = env.OPENLUP_STOREFRONT_UPGRADE;
+  const text = serializeStorefrontVerdict(upgrade ? { ...verdict, upgrade: JSON.parse(upgrade) } : verdict);
   const directory = join(root, verdictDirectory);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await chmod(directory, 0o700);
@@ -773,11 +786,12 @@ async function finalStorefrontBuild(root: string, proof: StorefrontProof, static
 export async function storefrontProofReport(root: string, tag: string, options: {
   proof: StorefrontProof; identity?: BuildIdentity; staticRoot?: string; scenarios: readonly StorefrontScenario[]; playwrightExit: number;
   tier?: ProofTier; widths?: readonly number[]; suppliedClient?: boolean;
-}): Promise<{ exitCode: 0 | 1; text: string }> {
-  const { proof, tier = defaultTier, widths = proof.proofFile.widths } = options;
+}): Promise<{ exitCode: 0 | 1; text: string; verdictFiles: string[] }> {
+  const { proof, tier = defaultTier, widths = storefrontProofWidths(tier, proof.proofFile.widths) } = options;
   const manifest = await readStorefrontRunManifest(root, tag, tier);
   const declared = tier === 'fixture_preview' ? fixtureOutcomes : Object.keys(starterSandboxOutcomes);
   const entries: Array<{ verdict: StorefrontVerdict; judgement: StorefrontJudgement }> = [];
+  const verdictFiles: string[] = [];
   const problems: string[] = [];
   const build = options.identity ? { identity: options.identity } : await finalStorefrontBuild(root, proof, options.staticRoot, tier);
   if (build.finding) {
@@ -792,7 +806,7 @@ export async function storefrontProofReport(root: string, tag: string, options: 
         && (item.configuration ?? proof.proofFile.configurations[0]) === proof.configuration);
       const name = run === undefined ? null : `${scenario.id}.${String(width)}.${run.runId}.json`;
       const text = name === null ? null : await readFile(join(root, verdictDirectory, name), 'utf8').catch(() => null);
-      if (run === undefined || text === null) {
+      if (run === undefined || name === null || text === null) {
         problems.push(redact(`  ${scenario.id} at ${String(width)}: starter_storefront_verdict_missing (whole scenario): observed No verdict of run ${tag} names `
           + `${scenario.id} at ${String(width)}. cause Every expected scenario and width writes one verdict, even when it fails. fix Check the browser diagnostics for the test `
           + `"storefront proof ${scenario.id} at ${String(width)}". recheck ${recheck}`));
@@ -817,8 +831,9 @@ export async function storefrontProofReport(root: string, tag: string, options: 
           recheck,
         };
         verdict = failedStorefrontVerdict(verdict, { run: null, step: null, ...finding });
-        await replaceReportedVerdict(join(root, verdictDirectory, name!), verdict);
+        await replaceReportedVerdict(join(root, verdictDirectory, name), verdict);
       }
+      verdictFiles.push(name);
       entries.push({ verdict, judgement });
     }
   }
@@ -830,7 +845,7 @@ export async function storefrontProofReport(root: string, tag: string, options: 
   const summary = formatStorefrontProofSummary(entries, { configuration: proof.configuration,
     clientDigest: build.identity ? summaryClientDigest(build.identity) : 'none',
     ...(ownedRoot ? { ownedRoot } : {}), tier, suppliedClient: options.suppliedClient ?? false }, problems);
-  return { exitCode: green ? 0 : 1, text: summary };
+  return { exitCode: green ? 0 : 1, text: summary, verdictFiles };
 }
 
 /** A run subject's e-mail, which names the run; summaries print `<subject>` instead. */

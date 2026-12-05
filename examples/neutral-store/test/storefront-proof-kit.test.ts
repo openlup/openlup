@@ -1543,6 +1543,7 @@ test('final fixture reporting persists a repair for the unapplied negative contr
   const target = storefrontScenarios.find(item => item.id === 'lost_response_reload')!;
   const tier = 'fixture_preview' as const;
   const row = verdictFor(target, 'passed', [], value => {
+    value.upgrade = { from: '1.1.0', to: '1.2.0' };
     value.tier = tier;
     value.harness.observer = 'fixture';
     value.harness.declaredOutcomes = [...fixtureOutcomes].sort();
@@ -1550,7 +1551,10 @@ test('final fixture reporting persists a repair for the unapplied negative contr
   });
   const { directory, report } = await proofRun([row], { tier, scenarios: [target] });
   assert.equal(report.exitCode, 1);
-  const stored = JSON.parse(await readFile(join(directory, `.context/storefront-verdicts/${target.id}.${width}.${runId}.json`), 'utf8'));
+  const name = `${target.id}.${width}.${runId}.json`;
+  assert.deepEqual(report.verdictFiles, [name]);
+  const stored = JSON.parse(await readFile(join(directory, '.context/storefront-verdicts', name), 'utf8'));
+  assert.deepEqual(stored.upgrade, row.upgrade);
   assert.equal(stored.result, 'failed');
   const finding = stored.findings.find((item: { code: string }) => item.code === 'control_not_applied');
   assert.match(finding.fix, /apply the .*negative control/iu);
@@ -1574,6 +1578,8 @@ test('fixture proof requires the card element scenario to pass at every width', 
   const selection = { tier, widths, scenarios: [admitted, reload] } as const;
   const complete = await proofRun(verdicts, selection);
   assert.equal(complete.report.exitCode, 0, complete.report.text);
+  assert.deepEqual([...complete.report.verdictFiles].sort(),
+    verdicts.map(verdict => `${verdict.scenario}.${verdict.width}.${verdict.runId}.json`).sort());
   assert.ok(complete.report.text.includes(`${2 * widths.length} passed, 0 safety_only, 0 not_run (declared), 0 other`));
   assert.match(complete.report.text, /^Readiness: fixture_preview; scripted fixture evidence;/mu);
   const missing = await proofRun(verdicts.filter(verdict => verdict.width !== 320), selection);

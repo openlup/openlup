@@ -306,6 +306,51 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_installation_incomplete: { fix: 'Check the qualified package and migration set and resolve pending migrations.', recheck: up },
   starter_installed_policy_drift: { fix: 'Reconcile the owned policies with the installed demonstration policies.', recheck: up },
   starter_installed_upgrade_unavailable: { fix: 'Install the application’s pinned packages.', recheck: 'Repeat `./lifecycle upgrade`.' },
+  starter_upgrade_arguments_invalid: {
+    cause: 'The starter needs a versioned file upgrade or an explicit survival proof.',
+    fix: 'Use `./lifecycle upgrade --to <version> [--plan | --rehearse]` or `./lifecycle upgrade --survival`. Use `--tier postgres` with a proof operation.',
+    recheck: 'Repeat the upgrade with the corrected options.',
+  },
+  starter_upgrade_carrier_missing: {
+    cause: 'The tagged source or documented backfill has no readable carrier for that version.',
+    fix: 'Check the origin and target versions, install a Platform package with the carrier digests, and check the source addresses in the error.',
+    recheck: 'Repeat the upgrade plan.',
+  },
+  starter_upgrade_carrier_invalid: {
+    cause: 'The carrier does not match the platform package’s recorded identity.',
+    fix: 'Use the exact carrier from the version tag or its documented backfill.',
+    recheck: 'Repeat the upgrade plan.',
+  },
+  starter_upgrade_candidate_invalid: {
+    cause: 'A local rehearsal needs an extracted candidate with its qualified package lock and agent rules.',
+    fix: 'Use the extracted candidate directory and retain its matching package artifacts.',
+    recheck: 'Repeat the rehearsal with the corrected candidate path.',
+  },
+  starter_upgrade_copy_failed: {
+    cause: 'A rehearsal needs a self-contained copy outside the live store.',
+    fix: 'Use an external temporary directory and store-relative links to files retained in the copy.',
+    recheck: 'Repeat the rehearsal.',
+  },
+  starter_upgrade_survival_missing: {
+    cause: 'Survival proof needs the predecessor and target from a completed upgrade.',
+    fix: 'Apply the released starter upgrade before running survival proof.',
+    recheck: 'Run `./lifecycle upgrade --survival`.',
+  },
+  starter_upgrade_proof_path: {
+    cause: 'Upgrade proof evidence needs ordinary directories and unlinked regular files.',
+    fix: 'Move the obstruction without following it and make the proof output path writable.',
+    recheck: 'Repeat the upgrade proof.',
+  },
+  starter_upgrade_pending: {
+    cause: 'An earlier apply may already have written managed files for its target.',
+    fix: 'Finish the pending upgrade under exclusive access.',
+    recheck: 'Resume the pending upgrade.',
+  },
+  starter_upgrade_apply_failed: {
+    cause: 'A filesystem operation interrupted the managed file or origin update. Some managed writes may already be complete.',
+    fix: 'Restore filesystem access and resume the same target under exclusive access.',
+    recheck: 'Repeat the same upgrade command.',
+  },
   starter_installed_verify_unavailable: { fix: 'Install the application’s pinned packages.', recheck: 'Repeat `./lifecycle verify`.' },
   starter_legacy_cancel_does_not_use_future_terms: browser('Use the qualified legacy fixture and its original cancellation terms.'),
   starter_listen_invalid: { fix: 'Use a supported listen address for the host.', recheck: up },
