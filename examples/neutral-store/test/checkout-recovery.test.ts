@@ -7,8 +7,10 @@ import { mkdtemp, readFile, stat, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configurations } from '../owned/store.config.ts';
+import { isOperationValue } from '../shared/operation-types.ts';
 import { assertConfig } from '../shared/config.ts';
 import { composeExpiredRecovery, createCheckoutRecoveryDelivery, type CheckoutRecoveryMessage } from '../host/checkout-recovery.ts';
+import { composePurchaseCapabilities } from '../host/purchase-composition.ts';
 import { captureCompletionEntry, currentPurchase, rememberPurchase, visiblePurchase } from '../client/purchase.ts';
 
 test('recovery message values are typed configuration in both configurations and locales', async () => {
@@ -179,15 +181,89 @@ test('expired checkout checks owned draft evidence before disclosing the closed 
     if (sql.includes('commerce_order_draft_receipts')) return { rows: exactReceipt ? [{ governed: true }] : [] };
     throw new Error('the route must stop before any re-quote');
   } } as unknown as Pool;
-  const tokens = { async inspect() { return { orderId, clientId: orderId, tokenState: 'expired' }; } } as unknown as import('../host/checkout-recovery.ts').PurchaseRecovery['tokens'];
+  let tokenState = 'order_not_recoverable';
+  const tokens = { async inspect() { return { orderId, clientId: orderId, tokenState }; } } as unknown as import('../host/checkout-recovery.ts').PurchaseRecovery['tokens'];
   const action = composeExpiredRecovery(pool, {} as never, tokens)['checkout.recovery']!;
   const context = { config: Object.values(configurations)[0]!, commandKey: 'test-command-identity', actor: { customerRef: null, operatorRef: null } };
   const request = { token: `rcv_${'a'.repeat(43)}`, action: 'pay' };
   assert.deepEqual(await action(request, context), { ok: false, code: 'catalog_admission_quote_authority_required',
     message: 'Governed checkout is unavailable for this selection. Use a supported offer or replay the original request.' });
+  // The governed refusal means "not paid", so an expired link answers as it would for a paid order.
+  tokenState = 'expired';
+  for (const step of ['pay', 'inspect']) assert.deepEqual(await action({ ...request, action: step }, context), { ok: false, code: 'starter_recovery_expired' });
   exactReceipt = false;
   assert.deepEqual(await action(request, context), { ok: false, code: 'starter_recovery_unavailable' });
 });
+
+test('a host without sandbox writes refuses every simulator write before reading storage', async () => {
+  const pool = { query() { throw new Error('unexpected_sandbox_storage'); } } as unknown as Pool;
+  const lane = { run() { throw new Error('unexpected_sandbox_lane'); } } as unknown as PostgresRoleFreeTransactionLane;
+  const tokens = { inspect() { throw new Error('unexpected_token_read'); }, validate() { throw new Error('unexpected_token_read'); } } as unknown as import('../host/checkout-recovery.ts').PurchaseRecovery['tokens'];
+  const context = { config: Object.values(configurations)[0]!, commandKey: 'test-command-identity', actor: { customerRef: null, operatorRef: null } };
+  const id = 'abcdefab-cdef-4abc-8def-abcdefabcdef', token = `rcv_${'a'.repeat(43)}`;
+  const recovery = composeExpiredRecovery(pool, lane, tokens, undefined, { sandboxWrites: false });
+  const payments = composeSandboxRecoveryPayments(pool, lane, tokens, { current: 'a'.repeat(64) }, { sandboxWrites: false });
+  const purchase = composePurchaseCapabilities(pool, {} as never, undefined, { tokens } as never, { sandboxWrites: false });
+  const writes: Array<[import('../host/bindings.ts').ActionBinding, Record<string, unknown>]> = [
+    [purchase['payment.simulate']!, { orderRef: id, token, outcome: 'captured' }],
+    [payments['checkout.paymentSimulate']!, { orderRef: id, token, attemptRef: id, outcome: 'captured' }],
+    [payments['checkout.payment']!, { action: 'simulate', orderRef: id, token, attemptRef: id, outcome: 'captured' }],
+    [payments['checkout.tokenPay']!, { token, methodKey: 'primary' }],
+    [payments['checkout.inlineRetry']!, { orderRef: id, expectedAttemptRef: id, retryRequestId: id, methodKey: 'primary' }],
+    [recovery['checkout.recoverySimulate']!, { token, orderRef: id, attemptRef: id, outcome: 'captured' }],
+    [recovery['checkout.recovery']!, { action: 'simulate', token, orderRef: id, attemptRef: id, outcome: 'captured' }],
+  ];
+  const disabled = { ok: false, code: 'starter_sandbox_disabled',
+    message: 'Sandbox payment simulation is disabled because this host selects a payment provider rail. Pay through the configured provider flow, or recheck on an isolated sandbox host.' };
+  for (const [action, input] of writes) assert.deepEqual(await action(input, context).catch(error => ({ thrown: String(error) })), disabled, JSON.stringify(input));
+});
+/** A read-only recovery store: every order snapshot comes from `orderAt(read)`, any other query fails the test. */
+function recoveryStore(orderAt: (read: number) => Record<string, unknown>, tokenAt: (read: number) => string) {
+  const base = { orderId, orderRef: `order_${orderId}`, orderNumber: 'EXAMPLE-1', clientId: orderId, mode: 'one_time_order',
+    totalMinor: 100, currency: 'XXX', createdAt: '2026-11-20T00:00:00Z', cadenceDays: null, customerEmail: null, customerName: null,
+    paymentIntentId: null, paymentIntentStatus: null, subscriptionId: null, subscriptionCycleId: null, shippingAddressId: orderId,
+    initialDeclarationId: null, initialActivationState: null, quoteSnapshot: { quote: {} }, runtimeMetadata: {}, invoiceBuyerSnapshot: {},
+    recoveryRootOrderId: orderId, recreatedFromOrderId: null, technicallyExpired: false };
+  let orderReads = 0, tokenReads = 0;
+  const pool = { async query(sql: string) {
+    if (sql.includes('checkout_recovery_latest_order_snapshot') || sql.includes('checkout_recovery_order_snapshot'))
+      return { rows: [{ result: { ...base, ...orderAt(orderReads++) } }] };
+    if (sql.includes('commerce_order_draft_receipts')) return { rows: [{ governed: false, quote_matches: true }] };
+    if (sql.startsWith('SELECT 1 FROM public.subscriptions')) return { rows: [] };
+    throw new Error(`unexpected_query: ${sql.slice(0, 60)}`);
+  } } as unknown as Pool;
+  const tokens = { async validate() { return null; },
+    async inspect() { return { orderId, clientId: orderId, tokenState: tokenAt(tokenReads++) }; } } as unknown as import('../host/checkout-recovery.ts').PurchaseRecovery['tokens'];
+  return { pool, tokens };
+}
+const recoveryContext = () => ({ config: Object.values(configurations)[0]!, commandKey: 'test-command-identity', actor: { customerRef: null, operatorRef: null } });
+const recoveryToken = `rcv_${'a'.repeat(43)}`;
+
+test('on a host without sandbox writes an expired link answers every order state alike, a current link answers truthfully', async () => {
+  const states: Record<string, Record<string, unknown>> = {
+    paid: { status: 'paid' }, cancelled: { status: 'cancelled' },
+    cycle: { status: 'paid', mode: 'subscription_cycle', subscriptionCycleId: orderId },
+  };
+  const answers: Record<string, Record<string, string>> = {};
+  for (const tokenState of ['expired', 'active']) for (const [name, state] of Object.entries(states)) {
+    const { pool, tokens } = recoveryStore(() => state, () => tokenState);
+    const action = composeExpiredRecovery(pool, {} as never, tokens, undefined, { sandboxWrites: false })['checkout.recovery']!;
+    const result = await action({ token: recoveryToken, action: 'pay' }, recoveryContext());
+    (answers[tokenState] ??= {})[name] = result.ok ? 'ok' : result.code;
+  }
+  assert.deepEqual(answers, {
+    expired: { paid: 'starter_recovery_expired', cancelled: 'starter_recovery_expired', cycle: 'starter_recovery_expired' },
+    active: { paid: 'starter_recovery_paid', cancelled: 'starter_sandbox_disabled', cycle: 'starter_recovery_unavailable' },
+  });
+});
+
+test('a link that expires before the shared inspection reads the paid order answers the expiry refusal without references', async () => {
+  // The starter reads an active link and a pending order; the shared inspection then reads an expired link and a paid order.
+  const { pool, tokens } = recoveryStore(read => ({ status: read < 2 ? 'pending_payment' : 'paid' }), read => read < 1 ? 'active' : 'expired');
+  const action = composeExpiredRecovery(pool, {} as never, tokens)['checkout.recovery']!;
+  assert.deepEqual(await action({ token: recoveryToken, action: 'inspect' }, recoveryContext()), { ok: false, code: 'starter_recovery_expired' });
+});
+
 const frozen = { kind: 'checkout-recovery', orderRef: orderId, email: 'original@example.test' };
 const capture = (value: CaptureValue) => ({ read: async () => value, writeOnce: async () => { throw new Error('frozen_capture_write_forbidden'); } });
 test('re-quote email uses the original immutable capture and canonical order identity', async () => {
@@ -264,7 +340,7 @@ test('optional guidance preserves the ordinary reader when lookup or native snap
 import { composeSandboxRecoveryPayments, sandboxRecoveryMethod } from '../host/checkout-recovery.ts';
 import type { Pool } from 'pg';
 import type { PostgresRoleFreeTransactionLane } from '@openlup/platform/data';
-import { createCheckoutPaymentContinuationCodec } from '@openlup/platform/commerce/server';
+import { checkoutRecoveryExecutionFingerprint, createCheckoutPaymentContinuationCodec } from '@openlup/platform/commerce/server';
 import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
 
 for (const operation of ['checkout.tokenPay','checkout.inlineRetry','checkout.payment','checkout.paymentLink'] as const) {
@@ -375,12 +451,40 @@ test('S1: checkout.recoverySimulate answers what checkout.recovery with action s
     subscriptionId: null, subscriptionCycleId: null, shippingAddressId: orderId, initialDeclarationId: null,
     initialActivationState: null, quoteSnapshot: { quote: {} }, runtimeMetadata: {}, invoiceBuyerSnapshot: {},
     recoveryRootOrderId: orderId, recreatedFromOrderId: null as string | null, technicallyExpired: true };
+  const replacementId = '33333333-3333-4333-8333-333333333333';
+  const intentId = '44444444-4444-4444-8444-444444444444';
+  const attemptId = '55555555-5555-4555-8555-555555555555';
+  const observationId = '66666666-6666-4666-8666-666666666666';
+  const requestKey = `checkout-recovery-recreate:${orderId}:payment-execution`;
+  const replacement = { ...source, orderId: replacementId, status: 'pending_payment', paymentIntentId: intentId,
+    recreatedFromOrderId: orderId, technicallyExpired: false };
+  let latest: typeof source | typeof replacement = source;
+  const dispatchedAt = source.createdAt;
+  const attempt = { id: attemptId, orderId: replacementId, settlementIntentId: intentId, requestKey,
+    requestFingerprint: checkoutRecoveryExecutionFingerprint({ idempotencyKey: requestKey, settlementIntentId: intentId,
+      orderId: replacementId, clientId: source.clientId }),
+    orderStatus: 'pending_payment', settlementStatus: 'open', state: 'dispatched', dispatchedAt,
+    methodFacts: { unattendedChargeAuthorizedAt: dispatchedAt } };
   const queries: string[] = [];
   let governed = true;
   const pool = { async query(sql: string) {
     queries.push(sql.replace(/\s+/g, ' ').trim());
-    if (sql.includes('checkout_recovery_latest_order_snapshot') || sql.includes('checkout_recovery_order_snapshot')) return { rows: [{ result: source }] };
+    if (sql.includes('checkout_recovery_latest_order_snapshot')) return { rows: [{ result: latest }] };
+    if (sql.includes('checkout_recovery_order_snapshot')) return { rows: [{ result: source }] };
     if (sql.includes('commerce_order_draft_receipts')) return { rows: [{ governed }] };
+    if (sql.includes('payment_simulator_read_attempt')) return { rows: [{ response: { ...attempt,
+      latestObservation: queries.some(query => query.includes('payment_simulator_record_observation'))
+        ? { id: observationId, fingerprint: 'a'.repeat(64), outcome: 'refused', occurredAt: dispatchedAt, recordedAt: dispatchedAt }
+        : null } }] };
+    if (sql.includes('payment_simulator_record_observation')) return { rows: [{ response: { id: observationId, replayed: false } }] };
+    if (sql.includes('payment_truth_events')) return { rows: [] };
+    if (sql.includes('commerce_settlement_intents')) return { rows: [{ amount_minor: 100, currency_code: 'XXX' }] };
+    if (sql.includes('payment_truth_ingest_event')) return { rows: [{ response: {
+      event: { id: observationId, sourceEventId: `sandbox:${observationId}`, fingerprint: 'a'.repeat(64),
+        state: 'settled', outcome: 'refused', replayed: false },
+      effects: { paymentResultRecorded: true, dunningOpened: false, accountingRequested: false },
+      financial: { amountMinor: 100, currency: 'XXX' },
+    } }] };
     throw new Error('unexpected_recovery_storage');
   } } as unknown as Pool;
   let tokenState = 'expired';
@@ -403,6 +507,24 @@ test('S1: checkout.recoverySimulate answers what checkout.recovery with action s
     const moved = await settleWith(queries, () => actions['checkout.recoverySimulate']!(input, context));
     assert.deepEqual(moved, retained, JSON.stringify(input));
   }
+  tokenState = 'expired';
+  latest = replacement;
+  const input = { token, orderRef: replacementId, attemptRef: attemptId, outcome: 'refused' };
+  const expected = { ok: true, value: { originalOrderRef: orderId, latestOrderRef: replacementId, state: 'refused' } };
+  const retained = await settleWith(queries, () => actions['checkout.recovery']!({ ...input, action: 'simulate' }, context));
+  const dedicated = await settleWith(queries, () => actions['checkout.recoverySimulate']!(input, context));
+  assert.deepEqual(retained.value, expected, JSON.stringify(retained));
+  assert.deepEqual(dedicated, retained);
+  for (const result of [retained, dedicated]) {
+    const answer = result.value as { value: unknown };
+    assert.equal(isOperationValue('checkout.recovery', answer.value), true);
+  }
+  assert.equal(isOperationValue('checkout.recovery', { latestOrderRef: replacementId, state: 'refused' }), false);
+  for (const field of ['originalOrderRef', 'latestOrderRef']) {
+    assert.equal(isOperationValue('checkout.recovery', { ...expected.value, [field]: 'invalid' }), false, field);
+  }
+  assert.equal(isOperationValue('checkout.recovery', { ...expected.value, state: 'paid' }), false);
+
   for (const action of ['simulate', 'inspect', 'pay']) {
     assert.deepEqual(await actions['checkout.recoverySimulate']!({ token, orderRef: orderId, attemptRef: orderId, outcome: 'captured', action }, context),
       { ok: false, code: 'starter_recovery_unavailable' });

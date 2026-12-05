@@ -22,29 +22,44 @@ type S3SendResult = Awaited<ReturnType<S3ObjectClient["listObjectsV2"]>> & {
     | { transformToByteArray(): Promise<Uint8Array> }
     | AsyncIterable<Uint8Array | string>;
 };
+type S3PresignerClient = { send(command: unknown): Promise<S3SendResult> };
 
+// Keep the public loader shapes pinned to 1.5.1 as the runtime client evolves.
 export interface S3Sdk {
   S3Client: new (config: {
     region: string;
     endpoint?: string;
     forcePathStyle: boolean;
     credentials?: { accessKeyId: string; secretAccessKey: string };
+  }) => { send(command: unknown): Promise<{ Contents?: Array<{ Key?: string }> }> };
+  PutObjectCommand: new (input: {
+    Bucket: string;
+    Key: string;
+    Body: Uint8Array | Buffer;
+    ContentType?: string;
+  }) => unknown;
+  HeadObjectCommand: new (input: { Bucket: string; Key: string }) => unknown;
+  DeleteObjectCommand: new (input: { Bucket: string; Key: string }) => unknown;
+  ListObjectsV2Command: new (input: { Bucket: string; Prefix?: string }) => unknown;
+}
+
+type InternalS3Sdk = Omit<S3Sdk, "S3Client" | "PutObjectCommand" | "ListObjectsV2Command"> & {
+  S3Client: new (config: ConstructorParameters<S3Sdk["S3Client"]>[0] & {
     requestChecksumCalculation?: "WHEN_REQUIRED";
     responseChecksumValidation?: "WHEN_REQUIRED";
-  }) => { send(command: unknown): Promise<S3SendResult> };
+  }) => S3PresignerClient;
+  // Presigned PUT requests omit Body.
   PutObjectCommand: new (input:
     | Parameters<S3ObjectClient["putObject"]>[0]
     | Parameters<NonNullable<S3ObjectClient["presignPutObject"]>>[0]
   ) => unknown;
-  HeadObjectCommand: new (input: Parameters<S3ObjectClient["headObject"]>[0]) => unknown;
-  DeleteObjectCommand: new (input: Parameters<S3ObjectClient["deleteObject"]>[0]) => unknown;
   ListObjectsV2Command: new (input: Parameters<S3ObjectClient["listObjectsV2"]>[0]) => unknown;
   GetObjectCommand?: new (input: { Bucket: string; Key: string }) => unknown;
-}
+};
 
 export interface S3PresignerSdk {
   getSignedUrl(
-    client: InstanceType<S3Sdk["S3Client"]>,
+    client: S3PresignerClient,
     command: unknown,
     options?: {
       expiresIn?: number;
@@ -85,19 +100,19 @@ export function createS3ClientFromEnv(
   if (checksums !== undefined && checksums !== "when_required") {
     throw new Error("blob_s3_checksums_invalid");
   }
-  let loadedSdk: S3Sdk | null = null;
-  let loadedClient: InstanceType<S3Sdk["S3Client"]> | null = null;
-  let loadedPresignClient: InstanceType<S3Sdk["S3Client"]> | null = null;
+  let loadedSdk: InternalS3Sdk | null = null;
+  let loadedClient: S3PresignerClient | null = null;
+  let loadedPresignClient: S3PresignerClient | null = null;
   let loadedPresigner: S3PresignerSdk | null = null;
-  const baseConfig = (): ConstructorParameters<S3Sdk["S3Client"]>[0] => ({
+  const baseConfig = (): ConstructorParameters<InternalS3Sdk["S3Client"]>[0] => ({
     region: setting(env, "BLOB_S3_REGION") ?? "us-east-1",
     endpoint: setting(env, "BLOB_S3_ENDPOINT"),
     forcePathStyle: setting(env, "BLOB_S3_FORCE_PATH_STYLE") === "true",
     credentials: accessKeyId && secretAccessKey ? { accessKeyId, secretAccessKey } : undefined,
   });
-  const connectSdk = async (): Promise<S3Sdk> => {
+  const connectSdk = async (): Promise<InternalS3Sdk> => {
     if (loadedSdk) return loadedSdk;
-    try { loadedSdk = loadSdk(); } catch (cause) { peerMissing("@aws-sdk/client-s3", cause); }
+    try { loadedSdk = loadSdk() as InternalS3Sdk; } catch (cause) { peerMissing("@aws-sdk/client-s3", cause); }
     return loadedSdk;
   };
   const connect = async () => {

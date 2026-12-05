@@ -12,7 +12,7 @@ import { REFERENCE_DELEGATION_CONSUMER_PROOF } from "./reference-delegation-cons
 import { assertInstalledPackages, isolatedConsumerEnv, readCurrentPackManifest } from "./pack-manifest-input.ts";
 import { proveDistributionCliConsumer } from "./distribution-cli-proof.ts";
 import { OPTIONAL_PEERS, assertConsumerIsolation, assertExportInventoryWithAdapters, command, consumerNode, killProcessGroup, platformConsumerInstallArgs, root, spawnNeutralStarterConsumer } from "./cold-consumer/harness.ts";
-import { compileConsumerWithTax, compileMarketingAnalyticsConsumer, compileOperationsConsumer, compileReferenceDelegationTypes } from "./cold-consumer/compiler.ts";
+import { compileConsumerWithTax, compileMarketingAnalyticsConsumer, compileOperationsConsumer, compileReferenceDelegationTypes, compileS3LoaderConsumer } from "./cold-consumer/compiler.ts";
 import { ACCOUNT_SUPPORT_COMPOSITION_PROOFS, ACCOUNT_SUPPORT_READ_SCENARIOS, type AccountSupportReadScenarioResult, proveAccountSupportCompositionConsumer, proveAccountSupportConsumer, proveAccountSupportReadsConsumer, proveSavedAddressFormatsConsumer, proveSelfServiceConsumer } from "./cold-consumer/account-support.ts";
 import { catalogMigrationExpectations, proveCatalogCompositionConsumer, proveCatalogConformanceConsumer, proveCatalogPricingPromotionsConsumer } from "./cold-consumer/catalog.ts";
 import { proveCommerceConsumer, proveCommerceServerConsumer, proveInvoicingConsumer, proveNativeDestinationConsumer, proveTaxAdapterConsumer, proveTaxLocalRateTableConsumer } from "./cold-consumer/commerce.ts";
@@ -232,6 +232,7 @@ export function runPlatformColdConsumer(checkout = root, environment = processEn
       const compiler = join(checkout, "node_modules/typescript/bin/tsc");
       proveNativeDestinationConsumer(consumer, compiler);
       compileConsumer(consumer, entries, compiler);
+      compileS3LoaderConsumer(consumer, compiler);
       compileReferenceDelegationTypes(consumer, compiler);
       for (const proof of RISK_WORKFLOW_PROOFS) proveRiskWorkflowConsumer(consumer, compiler, proof);
       proveTaxLocalRateTableConsumer(consumer);

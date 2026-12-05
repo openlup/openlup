@@ -265,6 +265,13 @@ export type StorefrontObserver = {
  * - `anchors(locators)` lists the visible `state:<value>` and
  *   `action:<value>` anchors, sorted; `locators` maps such a name to a custom
  *   CSS locator that replaces its attribute anchor.
+ * - `observeOffers` measures the expected state and the first match for each
+ *   required offer together. Actionability checks apply to those same elements
+ *   and dispatch no clicks. It returns one measurement per offer in input order.
+ *   The clean run requires this capability for a visible offer and stops when
+ *   an offer fails the check. `createPageHandle` supplies the capability on Playwright.
+ *   It uses separate browser calls to match, measure and recheck the same
+ *   elements. The check can miss page changes that are undone between calls.
  * - `perform` clicks, and resolves `false` without clicking when the target is
  *   absent or disabled; `fill` types a string and commits it as a buyer
  *   leaving the field does (the field is blurred, so a page that reacts on
@@ -340,6 +347,14 @@ export type PageHandle = {
         fillable?: boolean;
     } | null>;
     anchors(locators?: Readonly<Record<string, string>>): Promise<string[]>;
+    observeOffers?(state: StorefrontPageTarget, offers: readonly StorefrontPageTarget[], options: {
+        readonly timeoutMs: number;
+    }): Promise<{
+        stateVisible: boolean;
+        offers: readonly (NonNullable<Awaited<ReturnType<PageHandle["find"]>>> & {
+            actionable: boolean;
+        } | null)[];
+    }>;
     perform(target: StorefrontPageTarget, options: {
         readonly timeoutMs: number;
     }): Promise<boolean>;
@@ -569,17 +584,26 @@ type StructuralRoute = {
     fetch(): Promise<unknown>;
     abort(): Promise<void>;
 };
+type StructuralElement = {
+    click(options: {
+        timeout: number;
+        trial: true;
+    }): Promise<void>;
+    dispose(): Promise<void>;
+};
 type StructuralLocator = {
     waitFor(options: {
         state: "attached";
         timeout: number;
     }): Promise<void>;
     evaluateAll<R>(pageFunction: (elements: never[], attributes: string[]) => R | Promise<R>, attributes: string[]): Promise<R>;
+    elementHandles?(): Promise<StructuralElement[]>;
     isEnabled(options: {
         timeout: number;
     }): Promise<boolean>;
     click(options: {
         timeout: number;
+        trial?: boolean;
     }): Promise<void>;
     fill(value: string, options: {
         timeout: number;
@@ -619,6 +643,7 @@ type StructuralPage = {
     locator(selector: string): Pick<StructuralLocator, "evaluateAll"> & {
         first(): StructuralLocator;
     };
+    evaluate?<R, Input>(pageFunction: (snapshot: Input) => R | Promise<R>, snapshot: unknown): Promise<R>;
     route(url: string, handler: (route: StructuralRoute) => Promise<void>): Promise<unknown>;
     unroute(url: string, handler: (route: StructuralRoute) => Promise<void>): Promise<unknown>;
     /** Read only by `clearClientState`; a page without it cannot clear client state. */
@@ -656,7 +681,10 @@ type StructuralPage = {
  * bound ends as appeared: a `waitFor` that timed out is followed by one read of
  * the page, so a bound of 0 checks for an element attached now. `perform` and
  * `fill` then act within the same bound and reject with the page's timeout
- * error when they cannot. Anchor visibility is measured in the page by one
+ * error when they cannot. On a Playwright page, `observeOffers` uses
+ * `elementHandles` and `evaluate` to measure the state and first offer matches
+ * together, crediting a bounded trial click only to the same element.
+ * Anchor visibility is measured in the page by one
  * self-contained function.
  *
  * @experimental
@@ -926,8 +954,9 @@ type StorefrontRunResult = {
  * call. An arrangement that
  * fails under a control is the control's effect: the remaining steps are
  * skipped and the settle window still samples the page. Anchors and the ledger
- * are sampled after each step settles and in the settle window, so a state
- * shown only inside a step is not seen. A fault's text keeps its code and
+ * are sampled after each step settles and in the settle window. Positive
+ * control state lookups and diagnostic samples can produce findings about
+ * states omitted from the settled `observedAnchors`. A fault's text keeps its code and
  * first sentence with every URL replaced.
  *
  * @experimental

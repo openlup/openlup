@@ -8,5 +8,5 @@
     "rootDir": ".",
     "outDir": ".context/client-types"
   },
-  "include": ["shared"]
+  "include": ["shared", "owned/operation-types.ts"]
 }

@@ -10,9 +10,12 @@ import pg from 'pg';
 import { test, expect, type Page, type Request, type Route } from '@playwright/test';
 import { createPostgresAccountLinkStore } from '@openlup/platform/identity';
 import { copy } from '../owned/copy.ts';
+import { quoteCopy } from '../owned/quote-copy.ts';
+import { bindOfflineCardElement, offlineCardModule } from './card-payment-element.ts';
 import { market } from '../owned/market.config.ts';
 import { configurations } from '../owned/store.config.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
+import { checkoutScopeHeader } from '../shared/api.ts';
 import { routes } from '../shared/routes.ts';
 import * as limits from '../shared/limits.ts';
 
@@ -161,10 +164,11 @@ test('lost response: a create captured before the host and replayed after a relo
   const email = buyer('captured');
   await openCheckout(page, 'one_time');
   await details(page, email);
-  let captured: { key: string; body: unknown } | undefined;
+  let captured: { key: string; body: string; scope: string } | undefined;
   // The page repeats a lost create once: every create under the first key is lost before the host.
   const capture = async (route: Route) => {
-    captured ??= { key: keyOf(route.request()), body: route.request().postDataJSON() };
+    const request = route.request();
+    captured ??= { key: keyOf(request), body: request.postData()!, scope: request.headers()[checkoutScopeHeader]! };
     if (keyOf(route.request()) !== captured.key) return route.continue();
     await route.abort();
   };
@@ -175,13 +179,50 @@ test('lost response: a create captured before the host and replayed after a relo
   await page.reload();
   // The network delivers the captured request late, after the reload.
   const replay = await page.request.post(`${material.baseURL}/api/actions/checkout.create`, { data: captured!.body,
-    headers: { Origin: material.baseURL, 'X-Starter-Request': '1', 'Idempotency-Key': captured!.key } });
+    headers: { Origin: material.baseURL, 'X-Starter-Request': '1', 'Idempotency-Key': captured!.key,
+      'Content-Type': 'application/json', [checkoutScopeHeader]: captured!.scope } });
   expect(await replay.json()).toMatchObject({ ok: true, value: { status: 'pending_payment' } });
   await details(page, email);
   const second = await submit(page);
   expect.soft(keyOf(second.request)).toBe(captured!.key);
   expect(second.answer).toMatchObject({ ok: true, replayed: true });
   await oneOrderAndOneHold(email);
+});
+
+test('lost response: a stamped legacy order accepts the released same-key body after upgrade', async ({ page }) => {
+  onlySupplements();
+  const email = buyer('legacy-retry');
+  await openCheckout(page, 'one_time');
+  await details(page, email);
+  let legacy: { key: string; body: string } | undefined;
+  const path = '**/api/actions/checkout.create';
+  await page.route(path, async route => {
+    if (!legacy) {
+      const request = route.request();
+      const { [checkoutScopeHeader]: _scopeHeader, ...headers } = request.headers();
+      const { checkoutScope: _scopeField, ...body } = request.postDataJSON();
+      legacy = { key: keyOf(request), body: JSON.stringify(body) };
+      const stored = await route.fetch({ headers, postData: legacy.body });
+      expect(await stored.json()).toMatchObject({ ok: true, value: { status: 'pending_payment' } });
+    }
+    await route.abort();
+  });
+  expect((await submit(page)).answer).toBe('lost');
+  await expect(panel(page)).toBeVisible();
+  await page.evaluate(key => {
+    const { checkoutScope: _scope, ...legacyRecord } = JSON.parse(sessionStorage.getItem(key)!);
+    sessionStorage.setItem(key, JSON.stringify(legacyRecord));
+  }, recordKey());
+  await page.unroute(path);
+  await page.reload();
+  await details(page, email);
+  const retry = await submit(page);
+  expect(keyOf(retry.request)).toBe(legacy!.key);
+  expect(retry.request.postData()).toBe(legacy!.body);
+  expect(retry.request.headers()).not.toHaveProperty(checkoutScopeHeader);
+  const orderRef = await oneOrderAndOneHold(email);
+  expect(retry.answer).toMatchObject({ ok: true, replayed: true, value: { orderRef } });
+  expect(await record(page)).not.toHaveProperty('checkoutScope');
 });
 
 test('lost response: a create lost before the host waits for finality, then starts over', async ({ page }) => {
@@ -204,13 +245,13 @@ test('lost response: a create lost before the host waits for finality, then star
     await choice(page, 'abandon').click();
     expect(await (await answered).json()).toEqual(expected);
   };
-  await abandon({ ok: true, value: { abandoned: false } });
+  await abandon({ ok: true, value: { abandoned: false, checkoutScope: expect.any(String) } });
   await expect(panel(page)).toContainText('starter_checkout_in_progress');
   await expect(panel(page)).toContainText(managed('starter_checkout_in_progress'));
   expect((await record(page))?.id).toBe(firstKey);
   // A create lost in transport may still reach the host until the browser's request timeout, then 15 s more.
   await page.clock.fastForward(35_000);
-  await abandon({ ok: true, value: { abandoned: false } });
+  await abandon({ ok: true, value: { abandoned: false, checkoutScope: expect.any(String) } });
   await expect(panel(page)).toContainText(managed('starter_checkout_not_found'));
   expect(await record(page)).toBeNull();
   const next = await submit(page);
@@ -358,6 +399,37 @@ test('lost response: a guest can pay after a retry without a reload', async ({ p
   await page.getByRole('button', { name: t.simulatePaid, exact: true }).click();
   await expect(page.locator('main')).toContainText(t.recoveryPaid);
   expect((await orders(email)).map(row => row.status)).toEqual(['paid']);
+});
+
+test('lost response: subscription card confirmation preserves disclosures and restores quote review', async ({ page }) => {
+  onlySupplements();
+  const email = buyer('card-consent');
+  await bindOfflineCardElement(page);
+  await page.route('**/api/payment-element.js', route => route.fulfill({
+    contentType: 'text/javascript', body: `export { paymentElement } from ${JSON.stringify(offlineCardModule)};`,
+  }));
+  // The installed sandbox host creates the real subscription order. Supply the embedded handoff at the wire boundary.
+  await page.route('**/api/actions/checkout.create', async route => {
+    const response = await route.fetch();
+    const answer = await response.json();
+    if (answer.ok) answer.value.paymentHandoff = { kind: 'client-confirmed', clientSecret: 'offline-card-fixture' };
+    await route.fulfill({ response, json: answer });
+  });
+  await openCheckout(page, 'subscription');
+  await details(page, email);
+  expect((await submit(page)).answer).toMatchObject({ ok: true });
+  const confirmation = page.locator('[data-payment-element-confirm]');
+  const summary = page.locator('.checkout-layout .summary');
+  const secondDelivery = page.locator('.checkout-layout > [aria-live="polite"] > p').filter({ hasText: quoteCopy[locale].second });
+  await expect(confirmation).toBeVisible();
+  await expect(summary).toBeHidden();
+  await expect(secondDelivery).toBeVisible();
+  await expect(page.locator('[data-rosca-disclosure]')).toBeVisible();
+  await page.getByLabel(t.termsAccept).uncheck();
+  await expect(confirmation).toHaveCount(0);
+  await expect(summary).toBeVisible();
+  await expect(secondDelivery).toBeVisible();
+  await expect(placeOrder(page)).toBeDisabled();
 });
 
 test('lost response: blocked tab storage falls back to one in-memory key with a notice', async ({ page }) => {
@@ -538,7 +610,61 @@ test('lost response: a signed-in buyer keeps one order across a reload', async (
   await oneOrderAndOneHold(email);
 });
 
-test('lost response: an ordinary refusal keeps the key and opens no panel', async ({ page }) => {
+test('lost response: checkout can submit again after sign-out between review and first create', async ({ page }) => {
+  onlySupplements();
+  const email = buyer('sign-out-before-create');
+  const accounts = createPostgresAccountLinkStore({ connectionString: material.runtimeUrl });
+  try { await accounts.createAccount({ email, principalId: randomUUID(), acquisitionSource: 'local-demonstration', lifecycleStage: 'customer' }); }
+  finally { await accounts.close(); }
+  await signIn(page, email);
+  await openCheckout(page, 'one_time');
+  await details(page, email);
+  await page.context().clearCookies({ name: 'starter_session' });
+  const refreshed = page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate'));
+  const first = await submit(page);
+  expect(first.answer).toMatchObject({ ok: false, code: 'starter_checkout_review_session_changed' });
+  expect(first.request.headers()[checkoutScopeHeader]).toEqual(expect.any(String));
+  expect(first.request.postDataJSON()).not.toHaveProperty('checkoutScope');
+  await expect.poll(() => orders(email)).toEqual([]);
+  await expect.poll(() => heldOrders(email)).toEqual([]);
+  await expect.poll(async () => (await record(page))?.sentAt).toBeUndefined();
+  await (await refreshed).finished();
+  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => done())));
+  await page.getByLabel(t.termsAccept, { exact: true }).check();
+  const second = await submit(page);
+  expect(keyOf(second.request)).toBe(keyOf(first.request));
+  expect(second.answer).toMatchObject({ ok: true });
+  await oneOrderAndOneHold(email);
+});
+
+test('lost response: a lost signed-in order survives a no-order lookup after sign-out', async ({ page }) => {
+  onlySupplements();
+  const email = buyer('signed-in');
+  const accounts = createPostgresAccountLinkStore({ connectionString: material.runtimeUrl });
+  try { await accounts.createAccount({ email, principalId: randomUUID(), acquisitionSource: 'local-demonstration', lifecycleStage: 'customer' }); }
+  finally { await accounts.close(); }
+  await signIn(page, email);
+  await openCheckout(page, 'one_time');
+  await details(page, email);
+  await page.clock.install();
+  await page.route('**/api/actions/checkout.create', async route => { await route.fetch(); await route.abort(); });
+  expect((await submit(page)).answer).toBe('lost');
+  const firstKey = (await record(page))!.id;
+  await expect(panel(page)).toBeVisible();
+  const cookies = (await page.context().cookies()).filter(cookie => cookie.name === 'starter_session');
+  if (cookies.length !== 1) throw new Error('Expected the signed-in test session');
+  await page.context().clearCookies({ name: 'starter_session' });
+  await page.clock.fastForward(36_000);
+  await choice(page, 'abandon').click();
+  await expect(panel(page)).toContainText('starter_checkout_session_changed');
+  expect((await record(page))?.id).toBe(firstKey);
+  await page.context().addCookies(cookies);
+  await choice(page, 'resume').click();
+  const orderRef = await oneOrderAndOneHold(email);
+  await expect(panel(page)).toContainText(orderRef);
+});
+
+test('lost response: a command conflict keeps the key and pending recovery after reload', async ({ page }) => {
   onlySupplements();
   const email = buyer('refusal');
   await openCheckout(page, 'one_time');
@@ -553,13 +679,13 @@ test('lost response: an ordinary refusal keeps the key and opens no panel', asyn
   expect(first.answer).toEqual({ ok: false, code: 'starter_command_conflict' });
   await expect(output(page)).toContainText(managed('starter_command_conflict'));
   await expect(panel(page)).toHaveCount(0);
-  // The refusal wrote nothing: the key stays, but nothing asks for the panel on load.
+  // A conflict alone cannot establish whether an earlier order exists.
   const kept = await record(page);
   expect(kept).toMatchObject({ v: 1, id: keyOf(first.request) });
-  expect(kept).not.toHaveProperty('sentAt');
+  expect(kept.sentAt).toEqual(expect.any(Number));
   await page.reload();
   await expect(placeOrder(page)).toBeVisible();
-  await expect(panel(page)).toHaveCount(0);
+  await expect(panel(page)).toBeVisible();
   await details(page, email);
   const next = await submit(page);
   expect(keyOf(next.request)).toBe(keyOf(first.request));
