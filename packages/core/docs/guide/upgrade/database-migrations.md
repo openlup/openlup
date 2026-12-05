@@ -64,6 +64,11 @@ shifted anchor. The migration keeps the earlier reminder and never queues a
 replacement for an unchanged end with a matching typed legacy `pauseEndsAt`.
 A later date edit gives the new end its own reminder identity.
 
+Then apply `supabase/migrations/20261202180004_managed_retention_pause_ties.sql`.
+A pause reopened at the same instant its predecessor closed remains current.
+A malformed legacy reminder date counts as a failure only for the matching
+window. Dispatch continues for other windows.
+
 Managed account responses may include optional `retention` nudges and a
 `pauseResumePreview` with dates per preset. Older responses and missing
 forecasts remain valid. Attributed skip, slide and resize events and all date
