@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import {
   resolveCancelOffers,
@@ -198,17 +197,15 @@ describe("slide targets", () => {
       upper: "2026-04-30T09:00:00+02:00",
       iso: "2026-03-30T10:00:00.000Z",
     },
-  ])("adds elapsed weeks across Warsaw's spring clock change from $nextCycleAt", ({ nextCycleAt, lower, upper, iso }) => {
-    // The hosted runner uses UTC. Pin the timezone before Node starts.
-    const output = execFileSync(process.execPath, ["--input-type=module", "--eval", `
-      import { slideTarget } from "@openlup/platform/subscriptions";
-      const [nextCycleAt, lower, upper] = process.argv.slice(1);
-      const target = slideTarget({ nextCycleAt, lower: new Date(lower), upper: new Date(upper) }, 2);
-      process.stdout.write(JSON.stringify(target));
-    `, nextCycleAt, lower, upper], {
-      env: { ...process.env, TZ: "Europe/Warsaw" }, encoding: "utf8", timeout: 10_000,
-    });
-    expect(JSON.parse(output)).toEqual({ iso, clamped: false });
+  ])("adds elapsed weeks across the spring clock change from $nextCycleAt", ({ nextCycleAt, lower, upper, iso }) => {
+    // The hosted fork starts in UTC. Pin its local calendar for this case.
+    vi.stubEnv("TZ", "Europe/Berlin");
+    try {
+      expect(slideTarget({ nextCycleAt, lower: new Date(lower), upper: new Date(upper) }, 2))
+        .toEqual({ iso, clamped: false });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it.each([null, "invalid"])("starts at the lower bound for a missing or invalid cycle (%s)", (current) => {
