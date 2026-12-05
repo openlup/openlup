@@ -1,3 +1,4 @@
+import { env } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import tailwind from '@tailwindcss/postcss';
 import { defineConfig } from 'vite';
@@ -13,6 +14,6 @@ export default defineConfig(({ command }) => ({
     port: 4321,
     strictPort: true,
     fs: { allow: ['.', '../../shared'] },
-    proxy: process.env.OPENLUP_DEV_HOST ? { '/api': { target: process.env.OPENLUP_DEV_HOST } } : {},
+    proxy: env.OPENLUP_DEV_HOST ? { '/api': { target: env.OPENLUP_DEV_HOST } } : {},
   },
 }));

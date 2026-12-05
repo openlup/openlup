@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { delimiter, resolve } from 'node:path';
+import { env } from 'node:process';
 import { build } from 'vite';
 import { applicationRoot as root, clientRefusal, readClientUnit, runClientTask } from './client-unit.mjs';
 import { parseHostArguments } from './shared/config.ts';
@@ -82,7 +83,7 @@ try {
         });
         if (development) {
           developmentChild = spawn(development.command, [], { cwd: unit.directory, detached: true, shell: true, stdio: 'inherit',
-            env: { ...process.env, PATH: [resolve(unit.directory, 'node_modules/.bin'), process.env.PATH].join(delimiter), OPENLUP_DEV_HOST: `http://127.0.0.1:${options.port}` } });
+            env: { ...env, PATH: [resolve(unit.directory, 'node_modules/.bin'), env.PATH].join(delimiter), OPENLUP_DEV_HOST: `http://127.0.0.1:${options.port}` } });
           developmentChild.once('error', error => { console.error(error); void shutdown(1); });
           developmentChild.once('exit', () => { if (!shuttingDown) void shutdown(1); });
         }

@@ -139,8 +139,9 @@ export function proveNeutralStarterConsumer(checkout, input, packInstalled = und
   const released = "mode" in input ? input : undefined, starter = join(checkout, "examples/neutral-store");
   const temporary = mkdtempSync(join(tmpdir(), "openlup-neutral-starter-"));
   const extracted = released?.application ?? join(temporary, "application");
-  const environment = released?.environment ?? { ...isolatedConsumerEnv(), npm_config_cache: join(temporary, "cache") };
-  delete environment.NODE_TEST_CONTEXT;
+  const inheritedEnvironment = released?.environment ?? isolatedConsumerEnv();
+  delete inheritedEnvironment.NODE_TEST_CONTEXT;
+  const environment = released ? inheritedEnvironment : { ...inheritedEnvironment, npm_config_cache: join(temporary, "cache") };
   // Each consumer command (npm ci, the node test run) is bounded; hosted runners exceeded 120 s, so the bound is doubled.
   const execute = released?.run ?? ((name, args, cwd) => execFileSync(name, args, { cwd, env: environment, encoding: "utf8", timeout: 240_000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }));
   const run = (name, args, cwd = extracted) => process.stdout.write(execute(name, args, cwd));
@@ -151,9 +152,12 @@ export function proveNeutralStarterConsumer(checkout, input, packInstalled = und
       // Copied tests run once, in the extracted application below; the source run keeps the rest.
       const ownership = JSON.parse(readFileSync(join(starter, "ownership.json"), "utf8"));
       const copied = new Set([...ownership.owned, ...ownership.managed, ...(ownership.providerQualification?.managed ?? [])]);
-      const sourceTests = readdirSync(join(starter, "test")).map(name => "test/" + name).filter(path => !copied.has(path)).sort();
+      const sourceTests = readdirSync(join(starter, "test"), { withFileTypes: true })
+        .filter(entry => entry.isFile() && /\.test\.[cm]?[jt]s$/u.test(entry.name))
+        .map(entry => "test/" + entry.name).filter(path => !copied.has(path)).sort();
       assert(sourceTests.length > 0, "Starter source-only tests are missing");
-      runStarterSourceTests(starter, sourceTests, environment);
+      // Source fixtures can install offline from the cache populated by the checkout's npm ci.
+      runStarterSourceTests(starter, sourceTests, inheritedEnvironment);
       run(process.execPath, [join(starter, "extract.mjs"), extracted], temporary);
     }
     assert.equal(execute("git", ["rev-parse", "--show-toplevel"], extracted).trim(), realpathSync(extracted));

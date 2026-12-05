@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, globSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { delimiter, isAbsolute, relative, resolve, sep } from 'node:path';
+import { env } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -129,7 +130,7 @@ export function checkClientInstall(unit, install = false) {
 
 function run(cwd, executable, args, shell = false) {
   const result = spawnSync(executable, args, { cwd, stdio: 'inherit', shell,
-    ...(shell ? { env: { ...process.env, PATH: [resolve(cwd, 'node_modules/.bin'), process.env.PATH].join(delimiter) } } : {}),
+    ...(shell ? { env: { ...env, PATH: [resolve(cwd, 'node_modules/.bin'), env.PATH].join(delimiter) } } : {}),
   });
   if (result.error) throw result.error;
   return result.status ?? 1;
