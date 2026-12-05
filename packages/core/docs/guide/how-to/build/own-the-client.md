@@ -51,6 +51,14 @@ host with the declared build configuration to serve its output. Include an
 `index.html` with an explicit `<body>` and load scripts from external files.
 This contract supports static client builds.
 
+For a manually configured React/Vite unit that uses the starter's root
+dependencies, set `"dependencyMode": "application"` alongside
+`"buildCommand": "vite build"`. If you declare a development server, use
+`"command": "vite"`. Keep `owned/client/tsconfig.json` and run `npm ci` at
+the application root. Application mode requires the pinned root install.
+Remove the unit's package manifest, npm lock or shrinkwrap, and
+`node_modules` in the unit or directly under `owned/` before using this mode.
+
 A prefix owns that path and its descendants. Use `"paths": "all"` for the whole
 storefront. For a prefix build, set the bundler's asset base to `/_owned-client/`
 and link to managed pages using ordinary page navigation. The host refuses

@@ -6,7 +6,7 @@ import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile 
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { env as processEnvironment } from 'node:process';
 import { isDeepStrictEqual, promisify } from 'node:util';
@@ -1000,7 +1000,7 @@ export async function runStarterBrowser(options) {
       phase = 'application';
       const scratch = await mkdtemp(join(tmpdir(), 'starter-browser-'));
       defer(() => rm(scratch, { recursive: true, force: true }));
-      const app = join(scratch, 'app');
+      let app = join(scratch, 'app');
       defer(async () => {
         // Scan credentials from failed journeys too, before deleting the private fixture.
         for (const state of [app, ...browserJourneyGroups.flatMap((_, index) => [String(index), `${index}-retry`].flatMap(directory =>
@@ -1020,14 +1020,22 @@ export async function runStarterBrowser(options) {
       // Hosts and extracted npm commands receive no ambient database or cloud credentials.
       const env = Object.fromEntries(['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'TZ', 'CI']
         .filter(key => processEnvironment[key] !== undefined).map(key => [key, processEnvironment[key]]));
-      await command(process.execPath, ['examples/neutral-store/extract.mjs', app], root, env);
-      for (const name of ['core', 'outbox', 'platform']) {
-        const artifact = packs.get(`@openlup/${name}`);
-        if (!artifact) throw new Error('starter_browser_package_missing');
-        await copyFile(artifact.path, join(app, 'artifacts', `openlup-${name}.tgz`));
-      }
       const installStarted = performance.now();
-      await command('npm', ['install', '--ignore-scripts', '--legacy-peer-deps', '--prefer-offline', '--no-audit', '--fund=false'], app, env);
+      if (options.tier === 'fixture') {
+        const { prepareStarterCandidate } = await import('./packages/exact-set-qualification.mjs');
+        const prepared = prepareStarterCandidate(commit, options.manifest, scratch, (file, args, cwd = root) =>
+          execFileSync(file, args, { cwd, env, encoding: 'utf8', timeout: browserCommandTimeoutMs, stdio: ['ignore', 'pipe', 'pipe'] }));
+        app = prepared.application;
+        console.log(`Starter fixture candidate lock ${prepared.receipt.buildContextLockfileSha256}`);
+      } else {
+        await command(process.execPath, ['examples/neutral-store/extract.mjs', app], root, env);
+        for (const name of ['core', 'outbox', 'platform']) {
+          const artifact = packs.get(`@openlup/${name}`);
+          if (!artifact) throw new Error('starter_browser_package_missing');
+          await copyFile(artifact.path, join(app, 'artifacts', `openlup-${name}.tgz`));
+        }
+        await command('npm', ['install', '--ignore-scripts', '--legacy-peer-deps', '--prefer-offline', '--no-audit', '--fund=false'], app, env);
+      }
       assertInstalledPackages(app, ['@openlup/core', '@openlup/outbox', '@openlup/platform']);
       if (options.tier === 'fixture') {
         console.log(`Starter fixture install: ${Math.round(performance.now() - installStarted)} ms`);
@@ -1039,6 +1047,12 @@ export async function runStarterBrowser(options) {
         const empty = await purchaseReadiness(app, command, env);
         if (empty.proof !== 'not_run' || empty.proven.state !== 'not_run' ||
           empty.proven.tiers.some(tier => tier.present.length)) throw new Error('starter_browser_unbuilt_fixture_credited');
+        phase = 'application_client';
+        const applicationProof = await command(process.execPath, ['--test',
+          join(root, 'examples/neutral-store/test/application-client.proof.mjs')], app, env);
+        scanPrivateOutput(applicationProof, privateValues);
+        console.log(applicationProof.trim());
+        phase = 'fixture_proof';
         const report = join(app, '.context', browserReportName);
         let failedReport, commandFailure;
         try {
@@ -1069,7 +1083,8 @@ export async function runStarterBrowser(options) {
         }
         const examplePackage = JSON.parse(await readFile(join(exampleSource, 'package.template.json'), 'utf8'));
         for (const name of ['core', 'platform']) {
-          examplePackage.dependencies[`@openlup/${name}`] = `file:../app/artifacts/openlup-${name}.tgz`;
+          const artifact = relative(ownedExample, join(app, 'artifacts', `openlup-${name}.tgz`));
+          examplePackage.dependencies[`@openlup/${name}`] = `file:${artifact}`;
         }
         await writeFile(join(ownedExample, 'package.json'), JSON.stringify(examplePackage));
         await command('npm', ['install', '--ignore-scripts', '--prefer-offline', '--no-audit', '--fund=false'], ownedExample, env);
