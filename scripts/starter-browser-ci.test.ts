@@ -352,6 +352,38 @@ describe('installed starter browser CI', () => {
   it('permits counts and safe host diagnostics', () => {
     expect(() => scanPrivateOutput('102 passed (20s)\nNeutral store local candidate: http://127.0.0.1:4319\n' + 'safe_identifier_'.repeat(5))).not.toThrow();
   });
+  it('scans readiness JSON and preserves package integrity on current and retained builds', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'browser-readiness-report-'));
+    const app = join(directory, 'verification.mjs');
+    // A public SHA-512 digest can contain a run of 43 Base64 characters between slashes.
+    const integrity = 'sha512-/' + 'A'.repeat(43) + '/' + 'A'.repeat(41) + '==';
+    const build = { source: 'claimed', packages: [{ name: '@openlup/core', version: '1.0.0', integrity }],
+      clients: [{ name: 'managed', digest: 'sha256:' + 'a'.repeat(64) }], proofFile: null };
+    const verdict = {
+      formatVersion: 1, runId: 'readiness-fixture', completedAt: '2026-01-01T00:00:00.000Z',
+      scenario: 'lost_response_reload', tier: 'fixture_preview', profile: 'demo', channel: 'browser_ui', width: 320,
+      result: 'passed', control: { kind: 'block_read', negates: 'awaiting_payment', applied: true },
+      build, stimulus: {}, steps: [], findings: [],
+      harness: { runnerVersion: '1.0.0', catalogueVersion: 1, adapter: { kind: 'default', fields: [], digest: null },
+        autoProgress: [], observer: 'fixture', declaredOutcomes: [] },
+      durations: { totalMs: 0, byPhase: {} },
+    };
+    const input = {
+      candidate: { artifact: 'demo', configuration: 'demo', environment: 'local', database: 'unobserved', schema: 'unobserved' },
+      inventoryComplete: false, loadedPackages: [], contributions: [], vocabulary: [], exemptions: [],
+      bindings: { ports: {}, triggers: {}, routes: {}, env: {} },
+      storefront: { configurations: ['demo'], bindingFile: 'host.ts', declaredOperations: {}, boundOperations: [],
+        recheck: 'npm run proof:fixture', build, verdicts: [verdict] },
+    };
+    await writeFile(app, `export const createVerificationInput = () => (${JSON.stringify(input)});`);
+    const cli = 'packages/platform/src/lifecycle/openlup.mjs';
+    const { status, stdout, stderr } = spawnSync(process.execPath, [cli, 'verify', '--app', app, '--json'], { encoding: 'utf8' });
+    expect(status).toBe(2);
+    expect(() => scanPrivateOutput(stdout + '\n' + stderr)).not.toThrow();
+    const [flow] = JSON.parse(stdout).storefront.flows;
+    expect(flow.build).toEqual(build);
+    expect(flow.proven.tiers[0].present[0]).toMatchObject({ build, freshness: 'current' });
+  });
   it('runs fixture proof on its own runner and authenticates the database journeys', () => {
     const workflow = readFileSync('.github/workflows/published-tree-ci.yml', 'utf8');
     const install = workflow.split('  install-browser:')[1]!.split('  install-fixture:')[0]!;
