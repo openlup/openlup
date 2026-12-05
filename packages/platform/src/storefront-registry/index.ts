@@ -1,11 +1,14 @@
 import { storefrontRegistryDefinition } from "./definition.js";
+import { controlIdentity, effectiveControl, POLICIES } from "./scenarioControl.js";
 import type { StorefrontFixtureState, StorefrontFlowDescriptor, StorefrontRegistryDefinition, StorefrontScenario } from "./types.js";
 
+export { controlIdentity, effectiveControl, POLICIES, progressOf, type EffectiveControl } from "./scenarioControl.js";
+export { isName, isRecord, scenarioProblem } from "./scenarioValidation.js";
 export type {
   Finding, StorefrontCapability, StorefrontFixtureState, StorefrontFlowDescriptor, StorefrontScenario,
 } from "./types.js";
 
-type ScenarioControl = { readonly kind: string; readonly action?: string; readonly negates: string | null };
+type ScenarioControl = ReturnType<typeof controlIdentity>;
 type ScenarioControls = {
   readonly expected: readonly ScenarioControl[];
   readonly autoProgress?: { readonly action: string; readonly expected: ScenarioControl };
@@ -20,18 +23,14 @@ function deepFreeze<T>(value: T): T {
 }
 
 /** Format-1 records the effective control without the changed-payload policy. */
-function projectControls({ control, steps }: StorefrontScenario): ScenarioControls {
-  const { kind, action, negates } = control;
-  if (kind === "other_policy") {
-    const target = steps.find(step => step.kind === "expect" && step.byPolicy !== undefined);
-    const progress = target?.kind === "expect" ? Object.values(target.byPolicy ?? {}) : [];
-    return { expected: [...new Set(progress.map(row => row.state))].map(state => ({ kind, negates: state })) };
-  }
-  const expected = [{ kind, ...(action === undefined ? {} : { action }), negates }];
-  if (kind === "omit_action" && action !== undefined) {
-    return { expected, autoProgress: { action, expected: { kind: "block_read", negates } } };
-  }
-  return { expected };
+function projectControls(scenario: StorefrontScenario): ScenarioControls {
+  const controls = POLICIES.map(policy => controlIdentity(effectiveControl(scenario, policy, [])));
+  const expected = [...new Map(controls.map(control => [JSON.stringify(control), control])).values()];
+  const action = controls[0]!.action;
+  return action === undefined ? { expected } : {
+    expected,
+    autoProgress: { action, expected: controlIdentity(effectiveControl(scenario, POLICIES[0], [action])) },
+  };
 }
 
 export function projectStorefrontRegistry(definition: StorefrontRegistryDefinition) {

@@ -1,7 +1,8 @@
 import { expect } from "vitest";
 import { knownChannels, knownTiers } from "../../../src/lifecycle/storefrontVerdictSchema.js";
 import { storefrontAnchor } from "../../../src/storefront/index.js";
-import { isName, scenarioProblem } from "../../../src/storefront/testing/scenarioValidation.js";
+import { controlIdentity, effectiveControl, hasPolicyExpectation, POLICIES } from "../../../src/storefront-registry/scenarioControl.js";
+import { isName, scenarioProblem } from "../../../src/storefront-registry/scenarioValidation.js";
 import type {
   StorefrontCapability, StorefrontFixtureDeclaration, StorefrontRegistryDefinition, StorefrontScenario,
 } from "../../../src/storefront-registry/types.js";
@@ -84,6 +85,14 @@ export function assertStorefrontRegistryDefinition(definition: StorefrontRegistr
       scenarios.set(id, row.scenario);
       const problem = scenarioProblem(row.scenario);
       expect(problem, `${label} ${problem ?? ""}`).toBeNull();
+      const { control, steps } = row.scenario;
+      const identity = controlIdentity(effectiveControl(row.scenario, POLICIES[0], []));
+      expect(control.action, `${label} control.action must be omitted when the runner does not emit it`).toBe(identity.action);
+      if (control.kind === "other_policy") {
+        expect(control.negates, `${label} control.negates must be null because the state follows the policy`).toBeNull();
+        const target = steps.find(hasPolicyExpectation)!;
+        for (const policy of Object.keys(target.byPolicy)) expect(POLICIES, `${label} byPolicy ${policy}`).toContain(policy);
+      }
       assertUnique(row.requiredTiers, `${label} requiredTiers`);
       for (const tier of row.requiredTiers) expect(knownTiers, `${label} requiredTiers ${tier}`).toContain(tier);
       expect(row.readinessReason.trim(), `${label} readinessReason`).not.toBe("");

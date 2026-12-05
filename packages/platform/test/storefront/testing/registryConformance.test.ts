@@ -8,6 +8,7 @@ type Definition = Mutable<StorefrontRegistryDefinition>;
 const fresh = () => structuredClone(storefrontRegistryDefinition) as Definition;
 const flow = (definition: Definition) => definition.flows[0]!;
 const row = (definition: Definition) => flow(definition).scenarios[0]!;
+const scenario = (definition: Definition, id: string) => flow(definition).scenarios.find(item => item.scenario.id === id)!.scenario;
 const channel = (definition: Definition) => flow(definition).channels[0]!;
 const state = (definition: Definition) => definition.fixtureStates[0]!;
 const selection = (definition: Definition) => definition.fixtureStates.find(item => item.id === "cart.with_selection")!;
@@ -38,6 +39,23 @@ const cases: readonly (readonly [name: string, diagnostic: string, mutate: (defi
   ["duplicate state", "state id: duplicate browse.default", d => { d.fixtureStates.push(state(d)); }],
   ["duplicate capability", "capability id: duplicate mixed_purchase_modes_per_order", d => { d.capabilities.push(claim(d)); }],
   ["invalid scenario shape", "scenario lost_response_reload budget.creates", d => { row(d).scenario.budget.creates = -1; }],
+  ["action on block_read", "scenario lost_response_reload control.action", d => {
+    row(d).scenario.control.action = "continue_payment";
+  }],
+  ["action on none", "scenario duplicate_submit control.action", d => {
+    scenario(d, "duplicate_submit").control.action = "place_order";
+  }],
+  ["action on other_policy", "scenario lost_response_edited_payload control.action", d => {
+    scenario(d, "lost_response_edited_payload").control.action = "place_order";
+  }],
+  ["declared negation on other_policy", "scenario lost_response_edited_payload control.negates", d => {
+    scenario(d, "lost_response_edited_payload").control.negates = "paid";
+  }],
+  ["unexecutable policy target", "scenario lost_response_edited_payload byPolicy unknown_policy", d => {
+    const target = scenario(d, "lost_response_edited_payload").steps.find(step => step.kind === "expect" && step.byPolicy);
+    if (target?.kind !== "expect") throw new Error("Missing policy expectation in test scenario");
+    target.byPolicy!.unknown_policy = { state: "paid", offers: [] };
+  }],
   ["duplicate tier", "requiredTiers: duplicate fixture_preview", d => { row(d).requiredTiers.push("fixture_preview"); }],
   ["unknown tier", "requiredTiers unknown_tier", d => { row(d).requiredTiers.push("unknown_tier"); }],
   ["empty channels", "flow purchase_continuation channels", d => { flow(d).channels = []; }],

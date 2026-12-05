@@ -1,3 +1,4 @@
+import { POLICIES, progressOf } from "../../storefront-registry/index.js";
 import type { StorefrontProofFile } from "../../lifecycle/index.js";
 import type { PageHandle, StorefrontAdapter, StorefrontObserver, StorefrontScenario } from "./contracts.js";
 import { REPLAYS_PER_ACTION } from "./requestClass.js";
@@ -7,7 +8,6 @@ import {
   BUYER_FIELDS,
   DEFAULT_BUYER,
   ON_EARLIER_ATTEMPT,
-  POLICIES,
   SETTLING_OUTCOMES,
   type AddFinding,
   type CommandMatcher,
@@ -22,7 +22,7 @@ import {
   type ScenarioStep,
   type StorefrontRunOptions,
 } from "./runnerTypes.js";
-import { describeError, progressOf, visible, whyHidden } from "./runnerValidation.js";
+import { describeError, visible, whyHidden } from "./runnerValidation.js";
 
 export type RunOnceContext = {
   readonly runId: string;

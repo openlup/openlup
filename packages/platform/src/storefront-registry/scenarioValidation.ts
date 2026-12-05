@@ -1,5 +1,9 @@
-import type { StorefrontScenario } from "./contracts.js";
-import { CONTROL_KINDS, NAME, POLICIES, STEP_KINDS } from "./runnerTypes.js";
+import type { StorefrontScenario } from "./types.js";
+import { POLICIES } from "./scenarioControl.js";
+
+const NAME = /^[a-z][a-z0-9_]*$/;
+const STEP_KINDS: ReadonlySet<string> = new Set(["arrange", "rearrange", "withhold", "act", "reload", "expect", "outcome"]);
+const CONTROL_KINDS: ReadonlySet<string> = new Set(["none", "block_read", "omit_action", "other_policy"]);
 
 export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 export const isName = (value: unknown): value is string => typeof value === "string" && NAME.test(value);

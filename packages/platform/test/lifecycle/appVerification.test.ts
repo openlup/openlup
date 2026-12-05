@@ -6,9 +6,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import type { ReadinessInput, StorefrontReadinessObservation } from "@openlup/core/readiness";
 import { verifyApp } from "../../src/lifecycle/appVerification.js";
-import { storefrontRegistry } from "../../src/storefront-registry/index.js";
-import { POLICIES, type EffectiveControl } from "../../src/storefront/testing/runnerTypes.js";
-import { effectiveControl } from "../../src/storefront/testing/runnerValidation.js";
+import { effectiveControl, POLICIES, storefrontRegistry, type EffectiveControl } from "../../src/storefront-registry/index.js";
 import { purchaseContinuationFlow as lifecycleFlow, storefrontCapabilities, storefrontSellStatus, type StorefrontVerdict } from "../../src/lifecycle/index.js";
 import { evaluateStorefrontFlow, purchaseContinuationFlow, storefrontScenarios } from "../../src/storefront/testing/index.js";
 

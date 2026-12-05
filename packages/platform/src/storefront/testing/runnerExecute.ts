@@ -1,3 +1,4 @@
+import { controlIdentity, effectiveControl, POLICIES, progressOf } from "../../storefront-registry/index.js";
 import { parseStorefrontVerdict, type StorefrontVerdict } from "../../lifecycle/index.js";
 import { findingText, type CauseOf, type FindingCode, type FindingFacts } from "./findings.js";
 import { JUDGEMENT } from "./judgement.js";
@@ -11,7 +12,6 @@ import {
   DEFAULT_QUIET_MS,
   DEFAULT_TIMEOUT_MS,
   KNOWN_OUTCOMES,
-  POLICIES,
   RUN_ID,
   type Judged,
   type PageTarget,
@@ -24,12 +24,10 @@ import {
 import {
   anchorLocators,
   describeStep,
-  effectiveControl,
   invalid,
   isName,
   isRecord,
   nonNegative,
-  progressOf,
   refuse,
   resolveScenario,
   stopStateOf,
@@ -56,7 +54,7 @@ export async function executeStorefrontScenario(options: StorefrontRunOptions): 
     throw refuse("storefront_run_input_invalid", `outcomes.capabilities[${badCapability}] is ${JSON.stringify(outcomes!.capabilities[badCapability]) ?? String(outcomes!.capabilities[badCapability])}, not a name matching ^[a-z][a-z0-9_]*$.`,
       "the runner records every declared capability in the verdict, so each must be a name.", "Declare each capability as an outcome kind name, such as settled.");
   }
-  const policy: string = proofFile?.changedPayloadPolicy === "update_in_place" ? "update_in_place" : POLICIES[0];
+  const policy = POLICIES.find(candidate => candidate === proofFile?.changedPayloadPolicy) ?? POLICIES[0];
   const autoProgress = [...(adapter?.autoProgress ?? proofFile?.autoProgress ?? [])];
   const control = effectiveControl(scenario, policy, autoProgress);
   const expectSteps = scenario.steps.filter((step): step is ScenarioStep & { kind: "expect" } => step.kind === "expect");
@@ -86,7 +84,7 @@ export async function executeStorefrontScenario(options: StorefrontRunOptions): 
     channel,
     ...(options.width === undefined ? {} : { width: options.width }),
     result: rest.result,
-    control: { kind: control.kind, ...(control.action === undefined ? {} : { action: control.action }), negates: control.negates, applied: rest.applied },
+    control: { ...controlIdentity(control), applied: rest.applied },
     stimulus: rest.stimulus,
     steps: rest.steps,
     findings: rest.findings,

@@ -1,21 +1,17 @@
 import { storefrontAnchor } from "../index.js";
 import type { StorefrontScenario } from "./contracts.js";
 import { storefrontScenarios } from "./scenarios.js";
-import { scenarioProblem } from "./scenarioValidation.js";
+import { isName, progressOf, scenarioProblem } from "../../storefront-registry/index.js";
 import {
   ERROR_CODE,
-  NAME,
-  POLICIES,
   STOP_PREFIX,
   URL_LIKE,
   type CommandMatcher,
-  type EffectiveControl,
   type Measurement,
-  type Progress,
   type ScenarioStep,
 } from "./runnerTypes.js";
 
-export { isName, isRecord } from "./scenarioValidation.js";
+export { isName, isRecord } from "../../storefront-registry/index.js";
 
 export function refuse(code: string, observed: string, cause: string, fix: string): TypeError {
   return new TypeError(`${code}: ${observed} Cause: ${cause} Fix: ${fix} Recheck: call runStorefrontScenario again with the corrected options.`);
@@ -41,7 +37,7 @@ export function resolveScenario(scenario: string | StorefrontScenario): Storefro
     }
     return known;
   }
-  if (typeof scenario !== "object" || scenario === null || typeof scenario.id !== "string" || !NAME.test(scenario.id)) {
+  if (typeof scenario !== "object" || scenario === null || !isName(scenario.id)) {
     throw refuse("storefront_scenario_unknown", "The scenario is neither a known id nor a scenario object with an id.",
       "the runner runs a scenario by id or a scenario object.", "Pass a scenario id from storefrontScenarios.");
   }
@@ -103,45 +99,12 @@ export function describeError(error: unknown): string {
   return typeof error;
 }
 
-/** The progress an expect step asks for under a changed-payload policy. */
-export function progressOf(step: ScenarioStep & { kind: "expect" }, policy: string): Progress {
-  const byPolicy = step.byPolicy;
-  return byPolicy !== undefined && Object.hasOwn(byPolicy, policy) ? byPolicy[policy]! : step;
-}
-
 export function describeStep(step: ScenarioStep, policy: string): string {
   if (step.kind === "act") return `act ${step.action}${step.twice === true ? " twice" : ""}`;
   if (step.kind === "expect") return `expect ${progressOf(step, policy).state}`;
   if (step.kind === "outcome") return `outcome ${step.outcome}`;
   if (step.kind === "rearrange" && step.edit !== undefined) return `rearrange editing ${step.edit}`;
   return step.kind;
-}
-
-export function effectiveControl(scenario: StorefrontScenario, policy: string, autoProgress: readonly string[]): EffectiveControl {
-  const control = scenario.control;
-  const none = Number.POSITIVE_INFINITY;
-  const skipped = control.outcomes === "skipped";
-  if (control.kind === "block_read") {
-    const from = control.from ?? 0;
-    return { kind: "block_read", negates: control.negates, start: from, blocked: control.commands ?? [], omit: null, skipOutcomesFrom: skipped ? from : none, cleanSkip: null };
-  }
-  if (control.kind === "omit_action") {
-    const action = control.action ?? "";
-    const at = scenario.steps.findIndex((step) => step.kind === "act" && step.action === action);
-    // A UI that performs the action by itself, as declared: neither run performs it, and the control blocks status
-    // reads from the step before it, so a state the server reported is told from one shown without a read.
-    if (autoProgress.includes(action)) {
-      return { kind: "block_read", negates: control.negates, start: Math.max(0, at - 1), blocked: ["read"], omit: null, skipOutcomesFrom: at + 1, cleanSkip: at };
-    }
-    return { kind: "omit_action", action, negates: control.negates, start: at, blocked: [], omit: at, skipOutcomesFrom: skipped ? at + 1 : none, cleanSkip: null };
-  }
-  if (control.kind === "other_policy") {
-    const at = scenario.steps.findIndex((step) => step.kind === "expect" && step.byPolicy !== undefined);
-    const step = scenario.steps[at] as ScenarioStep & { kind: "expect" };
-    const other = POLICIES.find((candidate) => candidate !== policy) ?? POLICIES[0];
-    return { kind: "other_policy", negates: progressOf(step, other).state, start: at, blocked: [], omit: null, skipOutcomesFrom: none, cleanSkip: null };
-  }
-  return { kind: control.kind, negates: control.negates, start: none, blocked: [], omit: null, skipOutcomesFrom: none, cleanSkip: null };
 }
 
 /** The adapter's `actions`, keyed by full anchor name: a state name becomes `state:<name>`, any other `action:<name>`. */
