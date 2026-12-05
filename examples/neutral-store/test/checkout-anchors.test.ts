@@ -84,12 +84,18 @@ test('anchor values are read from storefrontAnchor, never written as literals', 
     assert.ok(checkoutPages.includes(read), read);
 });
 
-// K2: one create path. Only the bindings module sends `checkout.create`; `shared/api.ts` lists the operation.
+// Only the bindings module sends `checkout.create`. The API list and schema map declare the operation.
 // Browser rows assert that every create's Idempotency-Key equals the stored record's `id`.
 test('only the checkout bindings name checkout.create as a request', () => {
   const allowed = [join(root, 'shared/api.ts'), join(root, 'shared/storefront-bindings.ts')];
+  const schemaMap = join(root, 'shared/operation-types.ts');
   const found = [...files(join(root, 'client')), ...files(join(root, 'shared'))]
-    .filter(path => !allowed.includes(path) && /['"`]checkout\.create['"`]/.test(readFileSync(path, 'utf8')));
+    .filter(path => {
+      if (allowed.includes(path)) return false;
+      const source = readFileSync(path, 'utf8');
+      const checkedSource = path === schemaMap ? source.replace(/^[ \t]*['"]checkout\.create['"](?=[ \t]*:)/mu, '') : source;
+      return /['"`]checkout\.create['"`]/u.test(checkedSource);
+    });
   assert.deepEqual(found, []);
   assert.match(readFileSync(join(root, 'shared/storefront-bindings.ts'), 'utf8'), /act\('checkout\.create'/);
 });
