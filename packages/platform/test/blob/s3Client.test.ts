@@ -17,7 +17,7 @@ function fakeSdk(options: { includeGetObject?: boolean } = {}): S3Sdk {
       (this as { name?: string }).name = name;
     }
   };
-  const base: S3Sdk = {
+  const base: S3Sdk & { GetObjectCommand?: ReturnType<typeof command> } = {
     S3Client: class {
       constructor(config: unknown) { sdk.configs.push(config); }
       async send(cmd: unknown) {
