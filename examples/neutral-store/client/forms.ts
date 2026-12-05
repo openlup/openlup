@@ -58,9 +58,11 @@ export type FormSend = (input: { reviewed: string; body: ActionInput }) => Promi
  * the page sends it: the form keeps no key and renders no reset button, and `answerView` may supply the output to
  * show for each result instead of the default.
  */
-export type ActionFormOptions = ActionFormBase & ({ operation: Operation; send?: undefined; answerView?: undefined } | {
+export type ActionFormOptions = ActionFormBase & ({ operation: Operation; send?: undefined; answerView?: undefined; continuationKey?: undefined } | {
   operation?: undefined;
   send: FormSend;
+  /** The page's current purchase key, after dispatch on a fresh submit. */
+  continuationKey?: () => string | undefined;
   /** Called only while the form's view is current; `null` shows nothing, `undefined` the default. */
   answerView?: (result: ActionResult | null) => HTMLElement | null | undefined;
 });
@@ -110,7 +112,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
   // Keep command identity on an uncertain transport result. A changed input is a new command.
   let commandKey: string | undefined;
   let priorInput: string | null = null;
-  let uncertain: { input: string; prepared: ActionInput } | undefined;
+  let uncertain: { input: string; prepared: ActionInput; key: string | undefined } | undefined;
   let inFlight = false;
   let generation = 0;
   form.addEventListener('input', () => { ++generation; });
@@ -148,6 +150,8 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
       }
       const input = JSON.stringify(values);
       const { locale: _locale, ...reviewed } = values;
+      const keyBefore = options.continuationKey?.();
+      if (uncertain && uncertain.key !== keyBefore) uncertain = undefined;
       if (uncertain?.input === input) values = uncertain.prepared;
       else if (options.prepare) {
         busy(true);
@@ -160,7 +164,7 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
           return;
         } finally { busy(false); }
       }
-      if (!current()) return;
+      if (!current() || options.continuationKey?.() !== keyBefore) return;
       busy(true);
       form.setAttribute('aria-busy', 'true');
       output.replaceChildren(el('p', {}, context.t('loading')));
@@ -179,8 +183,9 @@ export function actionForm(context: PageContext, options: ActionFormOptions): HT
           if (current()) output.replaceChildren(...[options.answerView?.(null) ?? []].flat());
           return;
         }
-        uncertain = uncertainAction(result)
-          ? { input, prepared: values } : undefined;
+        const key = options.continuationKey?.();
+        uncertain = uncertainAction(result) && (!options.continuationKey || (form.isConnected && key !== undefined))
+          ? { input, prepared: values, key } : undefined;
         // Every definite refusal of the command, or of its automatic repeat, runs the refusal hook.
         if (!result.ok && !uncertain) options.onRefusal?.(result.code);
         if (!current()) return;

@@ -1,4 +1,4 @@
-import { actionRequestTimeoutMs, type ActionInput, type ActionResult, type AppConfigurationResponse, type Operation } from './api.ts';
+import { actionRequestTimeoutMs, checkoutScopeHeader, type ActionInput, type ActionResult, type AppConfigurationResponse, type Operation } from './api.ts';
 import { isRecord } from './offer.ts';
 import { actionPath } from './action-path.ts';
 import type { OperationInput, OperationValue, TypedOperation, TypedStoreOperation } from './operation-types.ts';
@@ -30,18 +30,19 @@ type TypedActionResult<K extends TypedAction> =
 /**
  * Sends one starter action under `commandKey` and reads its answer. It never throws: a lost or unreadable answer
  * resolves `starter_transport_unavailable` or `starter_response_invalid`. `timeoutMs` bounds the request; a
- * replay passes its own deadline.
+ * replay passes its own deadline. A managed create can carry its reviewed scope in a separate header.
  */
 export function act<K extends TypedAction>(operation: K, input: OperationInput<NoInfer<K>>, commandKey: string,
-  timeoutMs?: number): Promise<TypedActionResult<K>>;
+  timeoutMs?: number, checkoutScope?: string): Promise<TypedActionResult<K>>;
 export function act<K extends Operation>(operation: K, input: NoInfer<K> extends TypedStoreOperation ? never : ActionInput,
-  commandKey: string, timeoutMs?: number): Promise<ActionResult>;
+  commandKey: string, timeoutMs?: number, checkoutScope?: string): Promise<ActionResult>;
 export async function act(operation: Operation, input: unknown, commandKey: string,
-  timeoutMs: number = actionRequestTimeoutMs): Promise<ActionResult> {
+  timeoutMs: number = actionRequestTimeoutMs, checkoutScope?: string): Promise<ActionResult> {
   try {
     const response = await fetch(actionPath(operation), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Starter-Request': '1', 'Idempotency-Key': commandKey },
+      headers: { 'Content-Type': 'application/json', 'X-Starter-Request': '1', 'Idempotency-Key': commandKey,
+        ...(checkoutScope === undefined ? {} : { [checkoutScopeHeader]: checkoutScope }) },
       credentials: 'same-origin',
       cache: 'no-store',
       body: JSON.stringify(input),

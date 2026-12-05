@@ -133,8 +133,8 @@ export interface ContinuationView {
   copy?: 'recoveryPaid' | 'recoveryCancelled';
   /** Complete payment and start over, complete payment only, or neither. */
   choices: 'both' | 'resume' | 'none';
-  /** Whether "Start a different purchase" is offered. */
-  different: boolean;
+  /** A separate purchase, or a request to check whether the unresolved purchase can end. */
+  different: boolean | 'check';
   /** Whether the payment link stays or goes. */
   link: 'keep' | 'remove';
   /** No answer arrived: the code is shown as a refusal. */
@@ -169,7 +169,7 @@ export function continuationView(answer: ActionResult, reading: StatusReading | 
     if (code === 'starter_checkout_expired') return { ...both, different: true, ...coded };
     // The record stays: the same details continue this purchase, other details need a different purchase.
     if (code === 'starter_checkout_not_found' && operation === 'resume' && !ordered) {
-      return { choices: 'both', different: true, link: 'remove', code, text: 'resumeNotFound' };
+      return { choices: 'both', different: 'check', link: 'remove', code, text: 'resumeNotFound' };
     }
     return { ...both, ...coded };
   }
@@ -276,7 +276,7 @@ export function rememberOrderState(storage: CheckoutStorage, configuration: stri
 export function changedDetailsView(state: KnownOrderState | null): ContinuationView {
   if (state === 'payable') return { choices: 'both', different: false, link: 'keep', code: 'starter_checkout_changed', text: 'starter_checkout_changed' };
   if (state) return continuationView({ ok: false, code: state }, null, 'create', true);
-  return { choices: 'both', different: true, link: 'keep', code: 'starter_checkout_changed', text: 'changedUnconfirmed' };
+  return { choices: 'both', different: 'check', link: 'keep', code: 'starter_checkout_changed', text: 'changedUnconfirmed' };
 }
 
 /** The earlier order of this purchase: complete its payment, cancel it, or (after some answers) start a different purchase. */
@@ -298,10 +298,10 @@ export function continuationPanel(text: (key: CheckoutContinuationText) => strin
   return {
     node: host, section, resume,
     /** Choices act on the stored key: the page offers them only while a record is stored. */
-    offer(choice: ContinuationView['choices'], withDifferent: boolean) {
+    offer(choice: ContinuationView['choices'], withDifferent: ContinuationView['different']) {
       choices.replaceChildren(...(choice === 'none' ? [] : [el('div', { class: 'actions' }, resume, choice === 'both' ? abandon : null),
         ...(choice === 'both' ? [el('p', { id: `${id}-abandon`, class: 'small' }, text('abandonDetail'))] : [])]),
-      ...(withDifferent ? [different, el('p', { id: `${id}-different`, class: 'small' }, text('differentDetail'))] : []));
+      ...(withDifferent ? [different, el('p', { id: `${id}-different`, class: 'small' }, text(withDifferent === 'check' ? 'abandonDetail' : 'differentDetail'))] : []));
     },
     say(...nodes: Array<Node | string>) { status.replaceChildren(...nodes); },
     show(focus = false) {
@@ -375,6 +375,13 @@ export function extractCardHandoff(value: Record<string, unknown> | undefined): 
   };
 }
 
+export function cardOrderTotal(order: Record<string, unknown>): { amountMinor: number; currency: string } | null {
+  const total = order.total;
+  if (!isRecord(total) || typeof total.amountMinor !== 'number' || !Number.isSafeInteger(total.amountMinor) || total.amountMinor < 0
+    || typeof total.currency !== 'string' || !/^[A-Z]{3}$/.test(total.currency)) return null;
+  return { amountMinor: total.amountMinor, currency: total.currency };
+}
+
 export const paymentElementAnchors = {
   unavailable: storefrontAnchor.state.payment_form_unavailable,
   loading: storefrontAnchor.state.payment_form_loading,
@@ -395,6 +402,16 @@ export function mountManagedPaymentElement(
     terminal(value: Record<string, unknown>, paid: boolean): void;
   },
 ): () => void {
+  const total = cardOrderTotal(order);
+  if (!total) {
+    target.replaceChildren(el('section', { class: 'panel', 'data-card-payment-element': '' },
+      el('h2', {}, context.t('payment')),
+      el('p', { role: 'status', [storefrontAnchor.attribute.state]: paymentElementAnchors.unavailable },
+        el('code', {}, 'starter_card_total_unverified'), ' ', checkoutContinuationCopy.starter_card_total_unverified[context.locale])));
+    return () => {};
+  }
+  const amount = new Intl.NumberFormat(context.locale, { style: 'currency', currency: total.currency, currencyDisplay: 'code', minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    .format(total.amountMinor / 100);
   let payload: EmbeddedHandoff['payload'] | null = handoff.payload;
   const orderRef = order.orderRef;
   const token = typeof order.token === 'string' ? order.token : undefined;
@@ -406,7 +423,9 @@ export function mountManagedPaymentElement(
   const remount = button(context.locale === 'pl' ? 'Wczytaj płatność ponownie' : 'Reload payment form', mount);
   remount.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.reload_payment_form);
   const section = el('section', { class: 'panel', 'data-card-payment-element': '' },
-    el('h2', {}, context.t('payment')), mountPoint, status, remount);
+    el('h2', {}, context.t('payment')),
+    el('p', { 'data-card-payment-total': '' }, context.locale === 'pl' ? 'Kwota do zapłaty ' : 'Amount to pay ', amount),
+    mountPoint, status, remount);
   target.replaceChildren(section);
 
   const binding: PaymentElementBinding = {

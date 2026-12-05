@@ -411,7 +411,7 @@ export function reconcileManagedCustomization(
   return { path, bytes };
 }
 
-export const starterDisplayFiles = ["host/paid-mail.ts", "client/pages/account.ts", "client/pages/checkout.ts", "browser/acquisition.spec.ts"] as const;
+export const starterDisplayFiles = ["host/paid-mail.ts", "host/server.ts", "client/pages/account.ts", "client/pages/checkout.ts", "client/forms.ts", "browser/acquisition.spec.ts"] as const;
 
 export function reconcileDisplayCustomization(
   app: string, predecessor: string, applyRefused: () => Parameters<typeof assertUpgradeConflict>[0],
