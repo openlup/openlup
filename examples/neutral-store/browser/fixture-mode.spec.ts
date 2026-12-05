@@ -330,6 +330,13 @@ test('the fixture element reload and return scenario passes at 320 pixels', asyn
     scenario, tier: 'fixture_preview', profile: config.id, width: 320,
     page: {
       ...handle,
+      async fill(target, value, options) {
+        // The network can settle before the checkout renders the quote and resets consent.
+        if ('attribute' in target && target.attribute === 'field' && target.value === storefrontAnchor.field.terms_accepted) {
+          await expect(page.locator('.summary')).toBeVisible({ timeout: options.timeoutMs });
+        }
+        return handle.fill(target, value, options);
+      },
       async clearClientState() {
         await page.context().clearCookies();
         await page.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });

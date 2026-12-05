@@ -51,6 +51,10 @@ channel and width the flow descriptor requires. Workspace verdicts carry the
 runner's stated source and are labeled as claims. Their freshness covers the
 installed package set, served client and proof-file digest. The section also
 reports selling capabilities and the controls recorded on the current build.
+Fixture proof requires a `fixture` observer. PostgreSQL sandbox proof requires
+a `package` or `store` observer. A current verdict with a `refusal` earns no
+proof credit. The purchase-continuation flow reports its PostgreSQL pending
+activation coverage gap under `proven.gaps`, independently of the tier states.
 The existing application readiness state and exit code still describe the
 application composition.
 

@@ -822,6 +822,26 @@ Playwright checks a required offer in several browser calls. It matches,
 measures and rechecks the same control, so it can miss page changes that are
 undone between calls.
 
+Run `./lifecycle verify` to see which purchase-continuation obligations your
+current build has proven. The starter uses the profiles in
+`owned/storefront-proof.json` or the shipped profile when the file is absent.
+Readiness requires browser verdicts at 320px and 1280px for each profile. Add
+both widths to the proof file for PostgreSQL and rerun both tiers after editing
+it. Verification uses the newest verdict for each slot and checks it against
+the current build and the starter proof judge. Each rejected verdict appears
+as `failed` with a refusal for its own slot. To earn credit, the verdict
+must use a compatible observer and record the scenario's required control.
+If the proof file is malformed, verification still reports application
+observations and names the file in a finding with a fix and recheck. If
+`owned/storefront-proof.json` cannot be read as a file, for example because
+the path is a directory, verification stops with exit code 74.
+
+Run `./lifecycle proof fixture --scenario paid_pending_activation` to prove
+the pending-activation UI. The fixture verdict is required at both widths.
+Verification reports the PostgreSQL coverage gap even when the reachable
+requirements are met. PostgreSQL evidence for this scenario needs a driver
+that produces `activation_pending`.
+
 ## A local verdict is a claim
 
 Each scenario with a control runs twice: a clean run, then a control run under
