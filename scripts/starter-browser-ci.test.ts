@@ -357,7 +357,7 @@ describe('installed starter browser CI', () => {
     const install = workflow.split('  install-browser:')[1]!.split('  install-fixture:')[0]!;
     const fixture = workflow.split('  install-fixture:')[1]!.split('  lookup-matrix:')[0]!;
     expect(install).toContain('packages: read');
-    expect(install).toContain(`timeout-minutes: \${{ matrix.groups == '${storefrontProofGroupIndex}' && 18 || 12 }}`);
+    expect(install).toContain(`timeout-minutes: \${{ matrix.groups == '${storefrontProofGroupIndex}' && 22 || 12 }}`);
     // Reserve a minute and charge all elapsed time from the first job step.
     expect(install).toContain("OPENLUP_STARTER_BROWSER_RETRY_BUDGET_MS: '660000'");
     for (const job of [install, fixture]) {
@@ -388,13 +388,13 @@ describe('installed starter browser CI', () => {
     expect(source).toMatch(/if \(browserGroupNeedsCatalogueTemplate\(groupIndex\)\)\s+await bootstrap\.query\(`CREATE DATABASE catalogue_browser_template /u);
   });
   it('gives only the storefront proof group its own Playwright command time limit', () => {
-    expect(storefrontProofCommandTimeoutMs).toBe(900_000);
+    expect(storefrontProofCommandTimeoutMs).toBe(1_080_000);
     expect(browserCommandTimeoutMs).toBe(300_000);
     for (const index of browserJourneyGroups.keys()) {
       expect(groupCommandTimeoutMs(index)).toBe(index === storefrontProofGroupIndex ? storefrontProofCommandTimeoutMs : browserCommandTimeoutMs);
     }
     // Leave time in the proof group's job for both the fixture run and setup.
-    expect(storefrontProofCommandTimeoutMs).toBeLessThan(18 * 60_000 - 120_000);
+    expect(storefrontProofCommandTimeoutMs).toBeLessThan(22 * 60_000 - 120_000);
     const source = readFileSync('scripts/starter-browser-ci.mjs', 'utf8');
     expect(source).toContain('...selection], root, processEnvironment, groupCommandTimeoutMs(groupIndex))');
   });

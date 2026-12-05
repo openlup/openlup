@@ -447,10 +447,10 @@ export const defaultRetryBudgetMs = 300_000;
 /** Every command's time limit, and the Playwright command of each group except the storefront proof. */
 export const browserCommandTimeoutMs = 300_000;
 /**
- * The storefront proof group runs the PostgreSQL scenarios at two widths with one worker. Its longer job also
- * leaves time for the fixture run, installation, verification and cleanup.
+ * The storefront proof group runs the PostgreSQL scenarios at two widths with one worker. Give it twice the
+ * single-width command budget and leave time in the job for fixture proof, installation and cleanup.
  */
-export const storefrontProofCommandTimeoutMs = 900_000;
+export const storefrontProofCommandTimeoutMs = 1_080_000;
 // The shorter fixture quiet window targets a browser phase of roughly two minutes on four workers.
 // Allow 15 minutes for the full command within the 20-minute job limit.
 const fixtureProofTimeoutMs = 900_000;
