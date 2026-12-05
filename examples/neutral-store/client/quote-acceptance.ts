@@ -276,10 +276,10 @@ export function appendQuoteTax(context: PageContext, summaryNode: HTMLElement, q
   const taxLabel = context.locale === 'pl' ? 'Podatek' : 'Sales tax';
   const taxRow = el('div', { 'data-quote-tax': '' }, el('dt', {}, taxLabel), el('dd', {}, context.money(quote.taxMinor ?? 0)));
   const marked = summaryNode.querySelector('[data-quote-payable]');
-  // Recognize the standard total in older owned fragments that predate the marker.
-  const payable = marked ?? Array.from(summaryNode.querySelectorAll('dl > div')).find(row =>
-    row.querySelector('dt')?.textContent?.trim() === context.t('total')
-    && row.querySelector('dd')?.textContent?.trim() === context.money(quote.totalMinor));
+  const payableAmount = context.money(quote.totalMinor);
+  // Older owned fragments can use their own label for the payable amount.
+  const payable = marked ?? Array.from(summaryNode.querySelectorAll('dl > div')).reverse().find(row =>
+    row.querySelector('dd')?.textContent?.trim() === payableAmount);
   if (quote.taxIncluded === false) payable?.setAttribute('data-quote-payable', '');
   const list = summaryNode.querySelector('dl');
   if (list) list.insertBefore(taxRow, payable?.parentElement === list ? payable : null);
