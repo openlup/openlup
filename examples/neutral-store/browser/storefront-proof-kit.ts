@@ -225,7 +225,7 @@ const createPath = actionPath('checkout.create');
 
 function readCreateCommand(value: unknown, tier: ProofTier) {
   const path = isRecord(value) && value.method === 'POST' && typeof value.path === 'string' ? value.path : '';
-  const name = path.split('/').at(-1) ?? '';
+  const name = /(?:^|\/)([^/]+)$/u.exec(path)?.[1] ?? '';
   if (!isStoreOperation(name) || actionPath(name) !== path) {
     throw refusal('starter_storefront_create_matcher_invalid', `${proofPath}#host.commands.create`,
       'The proof file has an invalid create command matcher.', 'The runner matches store action requests by method and exact path.',
