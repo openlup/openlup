@@ -19,7 +19,7 @@ expands that list.
 | Class | Responsibility |
 | --- | --- |
 | Owned | Your identity, configuration, general copy, media, named presentation fragments and application agent instructions |
-| Owned client | Your optional replacement client in `owned/client/`, reserved by `ownedClient` and preserved by upgrades |
+| Owned client | Your optional replacement client in `owned/client/`, reserved by `ownedClient` from starter 1.6.0 and preserved by upgrades |
 | Managed | Starter host, pages, shared validation and data shapes, application checks, lifecycle wrapper and documentation |
 | Source only | Archive extraction tooling and package/compiler checks retained by the source release |
 | Generated | Local provenance, artifact identities, installation lockfile and build or browser output |
@@ -46,7 +46,9 @@ Use configuration or a named fragment for the changes they cover. For complete
 layout or navigation changes, new workflows or application-specific routes, put
 the replacement client in `owned/client/`. The store maintains accessibility,
 security, compatibility and tests. Keep package engines as installed dependencies.
-This option requires starter 1.6.0 or later. See [Own the client](../how-to/build/own-the-client.md).
+The owned-client build integration first ships in the 1.6.0 starter. If you use
+an older starter, including 1.5.1, upgrade the starter first. See
+[Own the client](../how-to/build/own-the-client.md).
 
 ## Own configuration and data onboarding
 
