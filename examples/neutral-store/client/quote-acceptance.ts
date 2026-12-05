@@ -23,7 +23,7 @@ function observe(quote: OfferQuote & Record<string, unknown>, binding: string) {
   const terms = JSON.stringify([
     quote.mode, quote.cadenceDays, quote.currency,
     quote.lines.map(line => [line.sku, line.quantity, line.unitMinor, line.lineMinor, line.baseUnitMinor]),
-    quote.subtotalMinor, quote.discountMinor, quote.modeDiscountMinor, quote.shippingMinor, quote.taxMinor ?? 0, quote.taxIncluded ?? true, quote.totalMinor,
+    quote.subtotalMinor, quote.productPayableMinor ?? null, quote.discountMinor, quote.modeDiscountMinor, quote.shippingMinor, quote.taxMinor ?? 0, quote.taxIncluded ?? true, quote.totalMinor,
     review.total.amountMinor, review.total.currency, review.terms, quote.secondTotalMinor,
   ]);
   return { ...review, binding, terms };
@@ -237,7 +237,9 @@ export function createQuoteAcceptance(
       if (disposed || previewOnly) return null;
       const matching = current?.binding === JSON.stringify(binding(input)) ? current : undefined;
       const reviewed = consent().checked ? matching : undefined;
-      if (context.getCart().mode === 'one_time') {
+      const oneTime = context.getCart().mode === 'one_time';
+      if (oneTime && !(context.config.purchase.taxBasis === 'tax_exclusive'
+        && document.querySelector('[data-openlup-fixture-banner]'))) {
         if (rendered && reviewed && form.isConnected) return { ...input, ...checkoutPaymentTerms(reviewed) };
         if (!matching && !reviewPending) await refresh(input);
         if (!previewOnly) summary.append(el('p', {}, copy.refresh));
@@ -246,6 +248,7 @@ export function createQuoteAcceptance(
       const refreshed = await refresh(input);
       if (!refreshed) return null;
       if (reviewed && reviewed === current && form.isConnected && consent().checked && reviewed.validUntil > Date.now()) {
+        if (oneTime) return { ...input, ...checkoutPaymentTerms(reviewed) };
         const requireDisclosure = Boolean(options?.disclosure) || context.config.purchase.taxBasis === 'tax_exclusive';
         if (requireDisclosure) {
           if (!disclosure || disclosure.byteLength < 1 || disclosure.byteLength > MAX_DISCLOSURE_BYTES) {
@@ -269,17 +272,26 @@ export function createQuoteAcceptance(
   };
 }
 
+export function appendQuoteTax(context: PageContext, summaryNode: HTMLElement, quote: OfferQuote) {
+  const taxLabel = context.locale === 'pl' ? 'Podatek' : 'Sales tax';
+  const taxRow = el('div', { 'data-quote-tax': '' }, el('dt', {}, taxLabel), el('dd', {}, context.money(quote.taxMinor ?? 0)));
+  let payable = summaryNode.querySelector('[data-quote-payable]');
+  if (!payable) {
+    const totalLabel = context.t('total');
+    const payableAmount = context.money(quote.totalMinor);
+    payable = Array.from(summaryNode.querySelectorAll('dl > div')).find(row =>
+      row.querySelector('dt')?.textContent?.trim() === totalLabel
+      && row.querySelector('dd')?.textContent?.trim() === payableAmount) ?? null;
+  }
+  if (quote.taxIncluded === false) payable?.setAttribute('data-quote-payable', '');
+  const list = summaryNode.querySelector('dl');
+  if (list) list.insertBefore(taxRow, payable?.parentElement === list ? payable : null);
+  else summaryNode.append(taxRow);
+}
+
 function decorateCheckoutSummary(context: PageContext, summaryNode: HTMLElement, quote: OfferQuote): HTMLElement[] {
   if (!summaryNode || typeof summaryNode.querySelector !== 'function') return [];
-  const showTax = quote.taxIncluded === false || (quote.taxMinor ?? 0) > 0;
-  if (showTax) {
-    const taxLabel = context.locale === 'pl' ? 'Podatek' : 'Sales tax';
-    const taxRow = el('div', {}, el('dt', {}, taxLabel), el('dd', {}, context.money(quote.taxMinor ?? 0)));
-    const list = summaryNode.querySelector('dl');
-    if (list && list.lastElementChild) list.insertBefore(taxRow, list.lastElementChild);
-    else if (list) list.append(taxRow);
-    else summaryNode.append(taxRow);
-  }
+  if (quote.taxIncluded === false || (quote.taxMinor ?? 0) > 0) appendQuoteTax(context, summaryNode, quote);
   const products = [...(context.catalogueProducts ?? []), ...(context.config?.offer?.products ?? [])];
   const warnings = [...new Set(quote.lines
     .map(line => resolveProp65Warning(products.find(item => item.sku === line.sku), context.locale))

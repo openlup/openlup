@@ -70,4 +70,6 @@ npx --no -- playwright install chromium --only-shell
 npx --no -- playwright test
 ```
 
-This proof runs locally. Hosted CI does not run it.
+The exclusive review proof runs at 320 and 1280 pixels on the starter's
+declared fixture profile with exclusive prices. Hosted install-fixture CI
+requires both cases against the packed starter.

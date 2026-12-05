@@ -2946,6 +2946,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/storefront-fixture-ui/exclusive-fixture-host.js",
+      "class": "public-output"
+    },
+    {
       "path": "examples/storefront-fixture-ui/index.html",
       "class": "public-output"
     },

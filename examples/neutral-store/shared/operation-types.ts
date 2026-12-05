@@ -48,7 +48,7 @@ const checkoutInput = z.strictObject({ ...quoteOptions, ...destination, country:
 const quoteEstimate = z.object({
   lines: z.array(selectionLine.extend({ baseUnitMinor: minor, unitMinor: minor, lineMinor: minor })).min(1),
   subtotalMinor: minor, discountMinor: minor, modeDiscountMinor: minor, shippingMinor: minor,
-  taxMinor: minor.optional(), taxIncluded: z.boolean().optional(), totalMinor: minor, currency: text,
+  productPayableMinor: minor.optional(), taxMinor: minor.optional(), taxIncluded: z.boolean().optional(), totalMinor: minor, currency: text,
   mode, cadenceDays: cadence, acquisitionTerms: acquisitionTermsSchema.optional(), secondTotalMinor: minor.optional(),
   observedAt: date.optional(), validUntil: date.optional(),
 });
@@ -62,7 +62,7 @@ const checkoutReadyQuote = quoteEstimate.extend({
 });
 const offerQuote = z.union([checkoutReadyQuote, quoteEstimate.strict()]);
 
-const order = z.looseObject({ orderRef: id, status: id });
+const order = z.looseObject({ orderRef: id, status: id, tax: money.optional() });
 const timedOrder = order.extend({ createdAt: date, updatedAt: date, activationPending: z.boolean().optional(),
   attemptState: text.optional() });
 const handoff = z.object({ kind: z.literal('client-confirmed'), clientSecret: id, attemptRef: id });

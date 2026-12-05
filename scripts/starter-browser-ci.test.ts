@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import type { JSONReport, JSONReportSuite } from '@playwright/test/reporter';
 import pg from 'pg';
 import { assertCanaryImage, acquireStarterPostgres, browserArguments, browserReportName, classifyTestFailure, failedTestSummaries, formatFailedTests, reportFailedTests, formatTestDurations, reportTestDurations, testDurationSummaries, starterBrowserFailure, browserContainerArguments, canaryPurchasePattern, capturePrivateValues, catalogueUpgradeGroupIndex, parseArguments, resolveBrowserImage, runStarterImageCanary, runBrowserGroups, runCatalogueUpgrade, scanPrivateOutput, withCleanup, withConnectionCleanup, writeBrowserFixtures, watchStarterHost } from './starter-browser-ci.mjs';
+import { fixtureStateTests, ownedExclusiveReviewTests, runRequiredBrowserWitness } from './starter-browser-ci.mjs';
 import { imageReference, readCiImage } from './ci-image-pull.mjs';
 import { decideBrowserGroupRetry, defaultRetryBudgetMs, runBrowserGroups as runBrowserGroupsWithRetry, starterBrowserRetryBudgetMs, withCleanup as withGroupCleanup } from './starter-browser-ci.mjs';
 import { browserCommandTimeoutMs, groupCommandTimeoutMs, readSelectedStorefrontProof, reportFixtureProof, storefrontProofCommandTimeoutMs, storefrontVerdictDirectory } from './starter-browser-ci.mjs';
@@ -35,6 +36,39 @@ function listedJourneys(suite: JSONReportSuite, parents: string[] = []): { id: s
 }
 
 describe('installed starter browser CI', () => {
+  it.each([
+    { label: 'named fixture states', titles: fixtureStateTests,
+      required: ['exclusive fixture quotes render tax and payable', 'exclusive tax-added state sheet captures both widths',
+        'exclusive embedded orders retain frozen tax and payable', 'exclusive subscription merchandise-only revalidation clears assent at 320 pixels',
+        'exclusive subscription merchandise-only revalidation clears assent at 1280 pixels',
+        'exclusive one-time review clears assent when tax changes at the same payable'] },
+    { label: 'owned exclusive review', titles: ownedExclusiveReviewTests,
+      required: ['exclusive review displays supplied tax and revalidates assent at 320 pixels',
+        'exclusive review displays supplied tax and revalidates assent at 1280 pixels'] },
+  ])('requires each exclusive fixture title to pass for $label', async ({ label, titles, required }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'fixture-results-'));
+    const report = join(directory, 'report.json');
+    const logger = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const reportTitles = [...new Set([...titles, ...required])];
+      const check = (changed?: string, status?: 'skipped') => runRequiredBrowserWitness({
+        label, report, privateValues: [], recheck: 'Run the installed fixture tests.',
+        requiredTitles: titles,
+        run: () => writeFile(report, JSON.stringify({ suites: [{ specs: reportTitles
+          .filter(title => status || title !== changed)
+          .map(title => ({ title, tests: [{ results: [{ status: title === changed ? status : 'passed' }] }] })) }] })),
+      });
+      await expect(check()).resolves.toBeUndefined();
+      for (const title of required) {
+        await expect(check(title)).rejects.toThrow('starter_browser_witness_results_missing');
+        await expect(check(title, 'skipped')).rejects.toThrow('starter_browser_witness_results_missing');
+      }
+    } finally {
+      logger.mockRestore();
+      await rm(directory, { recursive: true });
+    }
+  });
+
   it('selects each listed Playwright journey exactly once and reserves the catalogue group for its spec', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'browser-journey-list-'));
     try {

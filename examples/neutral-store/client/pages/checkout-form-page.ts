@@ -18,7 +18,7 @@ import {
 } from '../purchase.ts';
 import { createPurchaseContinuation, storefrontAnchor, type PurchaseContinuationSnapshot, type StatusReading } from '@openlup/platform/storefront';
 import {
-  cardOrderTotal, changedDetailsView, checkoutFieldAnchors, checkoutStateAnchors, continuationPanel, continuationView, earlierOrder,
+  cardOrderTotal, cardTaxRow, formatCardAmount, changedDetailsView, checkoutFieldAnchors, checkoutStateAnchors, continuationPanel, continuationView, earlierOrder,
   extractCardHandoff, knownOrderState, knownStatus, managed, memoryStorage, mountManagedPaymentElement, orderStateName,
   pageBindings, rememberedTabStorage, rememberOrderState, stateLine, type Checkout, type CheckoutStatus,
   type ContinuationView, type EmbeddedHandoff,
@@ -58,7 +58,7 @@ export function checkoutPage(context: PageContext): HTMLElement {
   const text = (key: CheckoutContinuationText) => continuationMessage(key, context.locale, context.config.purchase.attemptLimits.windowMs);
   // The payment link or card Payment Element host of the purchase, strictly after disclosure and consent.
   const links = el('div', { 'aria-live': 'polite', 'data-payment-element-host': '', hidden: isSubscription });
-  const summary = el('div', { 'aria-live': 'polite' });
+  const summary = el('div', { 'aria-live': 'polite', 'data-checkout-quote-summary': '' });
   const disclosureBox = el('section', { class: 'panel rosca-disclosure', 'data-rosca-disclosure': '', hidden: true });
   let subscriptionConsentReady = !isSubscription;
   const state = stateLine(context);
@@ -189,8 +189,13 @@ export function checkoutPage(context: PageContext): HTMLElement {
     if (value && typeof value.orderRef === 'string') {
       shown.push(el('p', { 'data-order-ref': '' }, value.orderRef));
       if (typeof value.status === 'string') shown.push(el('p', {}, value.status));
-      const total = isRecord(value.total) && typeof value.total.amountMinor === 'number' ? value.total.amountMinor : undefined;
-      if (total !== undefined) shown.push(el('p', { 'data-order-total': '' }, context.money(total)));
+      const total = cardOrderTotal(value);
+      if (total) {
+        const taxRow = cardTaxRow(context, value, total);
+        if (taxRow) shown.push(taxRow);
+        shown.push(el('p', { 'data-order-total': '' },
+          total.currency === context.config.market.currency ? context.money(total.amountMinor) : formatCardAmount(context, total)));
+      }
       // The order's own total comes before the way to pay it.
       if (withLink) shown.push(paymentLink());
     }

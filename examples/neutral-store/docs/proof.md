@@ -152,8 +152,11 @@ framing.
 Unknown names return `starter_fixture_state_unknown` or
 `starter_fixture_scenario_unknown`. The card retry state mounts a scripted
 element on the existing attempt after the buyer retries. Element fixture
-addresses cover loading, ready, unavailable and load failure. The tax-added
-state and tax-exclusive configurations refuse with `starter_fixture_tax_adapter_required`.
+addresses cover loading, ready, unavailable and load failure. A tax-exclusive
+configuration opens `checkout.tax_added` by address or as the default. An
+inclusive configuration uses a compatible state such as
+`checkout.consent_required` and receives `starter_fixture_tax_adapter_required`
+if it requests `checkout.tax_added`.
 Each refusal reports the observed condition, cause, fix and recheck.
 
 Run the inner loop from an installed store with Chromium already present. The
@@ -196,8 +199,11 @@ discounts, included VAT and totals with currency for the one-time and
 subscription selection entries. Both paths price the same cart at the same
 instant for a buyer without purchase history. A mismatch names the purchase
 mode and the affected SKU or field. The runner skips both comparisons with a
-`needs_provider` reason for tax-exclusive configurations because fixture
-startup requires inclusive pricing.
+`needs_provider` reason for tax-exclusive configurations. Exclusive fixture
+quotes use a fictional 7.5 percent rate on discounted products and charged
+shipping. The builder, cart and checkout show the supplied tax and payable
+amount, including zero tax. Card forms retain the first order's amounts on
+reload and retry.
 
 Fixture previews evaluate the demonstration bundle and subscription offer.
 Like the installed quote, a fixture refuses a subtotal below the configured

@@ -297,6 +297,7 @@ const WORKFLOW_INSTALL_BROWSER_INPUTS = [
   PACKAGES_NON_DOC,
   'packages/core/docs/guide/how-to/build/customize-the-starter.md',
   'examples/neutral-store/',
+  'examples/storefront-fixture-ui/',
   'config/openlup-packages.json',
   'config/ci-images.json',
   'tests/helpers/postgresContainer.ts',

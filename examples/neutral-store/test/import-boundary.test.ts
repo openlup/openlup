@@ -346,6 +346,10 @@ function assertRuntimeBoundary(files: ReadonlyMap<string, string>, entries: read
     for (const specifier of imports(source, optionalImport, runtime === 'client' ? path : undefined)) {
       const imported = specifier.split(/[?#]/, 1)[0]!;
       if (runtime === 'client') assert.notEqual(imported, '@openlup/platform/storefront/testing', `Client import reaches fixture package: ${path}`);
+      if (runtime === 'client' && imported === '@openlup/core/pricing') {
+        throw new Error(importFinding('starter_client_pricing_import_forbidden', `${relative(root, path)} imports ${imported}.`,
+          'The host supplies checkout amounts.', 'Use host-supplied amounts and browser-safe pricing contracts.'));
+      }
       if (runtime === 'client' && forbiddenManagedPlatformEntry.test(imported)) {
         throw new Error(importFinding('starter_client_platform_import_forbidden', `${relative(root, path)} imports ${imported}.`,
           'The entry is outside the managed browser surface.', 'Use a browser-safe Platform entry or keep the runtime import in host/.'));
@@ -432,6 +436,18 @@ test('negative witness: a fixture import through a shared module is detected in 
     const files = new Map([[client, source], [host, source], [bridge, planted], [fixture, '']]);
     assert.throws(() => assertRuntimeBoundary(files, [client], 'client'), /Client import reaches fixture/, planted);
     assert.doesNotThrow(() => assertRuntimeBoundary(files, [host], 'host'), planted);
+  }
+});
+
+test('managed browser graph refuses the tax adapter and money calculator', () => {
+  const client = resolve(root, 'client/main.ts');
+  const bridge = resolve(root, 'shared/bridge.ts');
+  for (const [source, refusal] of [
+    ["export { localRateTable } from '@openlup/platform/tax';", 'starter_client_platform_import_forbidden'],
+    ["export { calculateCatalogueMoneyV2 } from '@openlup/core/pricing';", 'starter_client_pricing_import_forbidden'],
+  ]) {
+    const files = new Map([[client, "import '../shared/bridge';"], [bridge, source!]]);
+    assert.throws(() => assertRuntimeBoundary(files, [client], 'client'), new RegExp(refusal!, 'u'));
   }
 });
 

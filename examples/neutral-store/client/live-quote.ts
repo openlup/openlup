@@ -15,6 +15,8 @@ export function isOfferQuoteView(input: unknown): input is OfferQuote & Record<s
   if (!input.lines.every(line => isRecord(line) && typeof line.sku === 'string'
     && ['quantity','baseUnitMinor','unitMinor','lineMinor'].every(key => typeof line[key] === 'number' && Number.isSafeInteger(line[key]) && (line[key] as number) >= 0)
     && (line.quantity as number) > 0 && line.lineMinor === (line.quantity as number) * (line.unitMinor as number))) return false;
+  if (input.productPayableMinor !== undefined && (typeof input.productPayableMinor !== 'number'
+    || !Number.isSafeInteger(input.productPayableMinor) || input.productPayableMinor < 0)) return false;
   if (input.taxMinor !== undefined && (typeof input.taxMinor !== 'number' || !Number.isSafeInteger(input.taxMinor) || input.taxMinor < 0)) return false;
   if (input.taxIncluded !== undefined && typeof input.taxIncluded !== 'boolean') return false;
   const exclusiveTax = input.taxIncluded === false ? (input.taxMinor as number | undefined ?? 0) : 0;
