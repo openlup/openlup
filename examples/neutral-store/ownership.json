@@ -218,6 +218,7 @@
     "browser/route-stub.ts",
     "test/checkout-anchors.test.ts",
     "browser/storefront-proof-kit.ts",
+    "browser/states-sheet.ts",
     "verification-input.ts",
     "browser/storefront-runner.spec.ts",
     "shared/action-path.ts",

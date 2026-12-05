@@ -198,8 +198,10 @@ export async function proveReviewIntegration(cwd, previous, current, portable = 
         'scripts/agent-review/sql-tokenize.mjs', 'scripts/agent-review/state.mjs',
         'scripts/build-packages-incremental.mjs', 'scripts/settings-catalogue.ts',
         'config/openlup-packages.json', 'package-lock.json',
-        ...ownerPaths.filter(path => /\/api\//u.test(path)).map(path => `packages/${path.split('/')[1]}/scripts/api-contract.ts`),
-        ...(ownerPaths.some(path => path.startsWith('packages/core/api/')) ? ['packages/core/scripts/public-api-config.ts'] : []),
+        ...(ownerPaths.some(path => /\/api\//u.test(path)) ? [
+          'packages/core/scripts/api-contract.ts',
+          'packages/core/scripts/public-api-config.ts',
+        ] : []),
         ...(ownerPaths.includes(MATURITY_REFERENCE) ? [
           'packages/core/scripts/documentation-ast-scan.ts',
           'packages/core/scripts/documentation-contract.ts',

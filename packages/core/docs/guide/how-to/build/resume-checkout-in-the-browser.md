@@ -704,6 +704,13 @@ The summary names the tier, client build and verdict directory.
 
 The state list needs no running host. Each row gives the state address, surface,
 expected anchor, how it is reached, and the facts and actions it must show.
+
+Run the starter's `states:sheet` npm script to capture its fixture states at 320
+and 1280 pixels. Open the `index.html` file at the path the command prints for
+the screenshots and obligations, or read `index.json` beside it.
+An unavailable state, missing anchor or hidden anchor appears as a warning.
+Use `openlup verify` for sell status.
+
 Run the starter's `build` and `build:fixture` npm scripts to build the client
 and fixture payment module. Then pass `--data-mode fixture` to the starter's
 `start` npm script. Open a

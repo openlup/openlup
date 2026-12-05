@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import pg from 'pg';
 import { configurations } from '../owned/store.config.ts';
 import type { StoreConfig } from '../shared/config.ts';
 import { checkedRequesterKey, dispatchAction, pendingBindings, requesterKeyFor, type ActionContext } from '../host/bindings.ts';
@@ -9,10 +10,92 @@ import { request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
 import { composeNativeBindings } from '../host/native-composition.ts';
 import type { IncomingMessage } from 'node:http';
+import { operationTypes, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
 
 const context: ActionContext = {
   commandKey: 'test-command-123456', actor: { customerRef: null, operatorRef: null }, config: Object.values(configurations)[0]!,
 };
+
+const config = context.config;
+const contact = 'buyer@example.test';
+const reference = '11111111-1111-4111-8111-111111111111';
+const recoveryToken = `rcv_${'a'.repeat(43)}`;
+const challenge = 'b'.repeat(43);
+const cart = { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null,
+  lines: [{ sku: config.offer.products[0]!.sku, quantity: config.offer.minUnits }] } as const;
+const createInput = { cart: { ...cart, lines: [...cart.lines] }, locale: config.market.defaultLocale,
+  configuration: config.id, country: config.market.country, email: contact, termsRevision: config.legal.revision,
+  termsAccepted: true, firstName: 'Example', lastName: 'Buyer', phone: '12345', line1: '1 Example Lane', city: 'Example',
+  postalCode: '12345', expectedTotal: { amountMinor: 1234, currency: config.market.currency },
+} satisfies OperationInput<'checkout.create'>;
+
+test('mapped action inputs pass the database composition’s request checks', async t => {
+  const statements: string[] = [];
+  const settings = { inventory_renewal_protection: config.inventory.renewalProtection,
+    checkout_recovery_reminders: config.checkoutRecoveryReminders };
+  async function query(sql: string, values?: unknown[]) {
+    statements.push(sql);
+    if (sql.includes('rolsuper, rolbypassrls')) return { rows: [{ login: 'starter_runtime', role: 'starter_runtime', rolsuper: false, rolbypassrls: false }] };
+    if (sql.includes('AS checkout_ledger')) return { rows: [{ present: true, executable: true }] };
+    if (sql.includes('FROM public.commerce_settings')) return { rows: [{ value_text: JSON.stringify(settings[values?.[0] as keyof typeof settings]) }] };
+    if (sql.includes('invoicing_capture_duty_with_buyer')) return { rows: [{ ready: true }] };
+    if (sql.includes('pg_has_role')) return { rows: [{ allowed: true }] };
+    if (sql.includes('customer_identity_challenge_issue')) return { rows: [{ result: { deliverable: false } }] };
+    return { rows: [] };
+  }
+  t.mock.method(pg.Pool.prototype, 'query', query);
+  t.mock.method(pg.Pool.prototype, 'connect', async () => ({ query, release() {} }));
+  const bindings = await composeNativeBindings('postgresql://unused.invalid/none', { secureCookies: false, originFor: () => null }, config);
+  try {
+    const cases = {
+      'offer.validate': { input: { cart: createInput.cart }, query: 'FROM public.catalog_skus' },
+      'checkout.create': { input: createInput, query: 'FROM public.catalog_skus' },
+      'checkout.read': { input: { orderRef: reference, token: recoveryToken }, query: 'customer_checkout_recovery_token_inspect' },
+      'checkout.payment': { input: { action: 'inspect', orderRef: reference, token: recoveryToken }, query: 'customer_checkout_recovery_token_inspect' },
+      'checkout.recovery': { input: { action: 'inspect', token: recoveryToken }, query: 'customer_checkout_recovery_token_inspect' },
+      'auth.request': { input: { email: contact }, query: 'customer_identity_challenge_issue' },
+      'auth.verify': { input: { token: challenge }, query: 'customer_identity_challenge_redeem' },
+      'auth.callback': { input: { token: challenge, state: 'example' }, query: 'customer_identity_challenge_redeem' },
+      'auth.signOut': { input: {}, query: null },
+      'account.read': { input: { saveOfferFor: reference }, query: 'SELECT s.id FROM public.subscriptions' },
+    } satisfies { [K in TypedOperation]: { input: OperationInput<K>; query: string | null } };
+    for (const operation of Object.keys(cases) as TypedOperation[]) {
+      await t.test(operation, async () => {
+        statements.length = 0;
+        const { input, query: expectedQuery } = cases[operation];
+        const parsed = operationTypes[operation].input.parse(input);
+        const actor = operation === 'account.read' ? { ...context.actor, principalRef: reference, customerRef: reference } : context.actor;
+        const cookies: string[] = [];
+        const result = await dispatchAction(bindings, operation, parsed, { ...context, actor, setCookie: cookie => { cookies.push(cookie); } });
+        if (expectedQuery) {
+          assert.ok(statements.some(sql => sql.includes(expectedQuery)), JSON.stringify(result));
+        } else {
+          assert.deepEqual(result, { ok: true, value: { signedOut: true } });
+          assert.match(cookies[0] ?? '', /Max-Age=0/u);
+        }
+      });
+    }
+  } finally { await bindings.close?.(); }
+});
+
+test('mapped action schemas refuse malformed request fields', () => {
+  const cases: Partial<Record<TypedOperation, unknown[]>> = {
+    'offer.validate': [{ cart: { ...cart, mode: 'subscription', cadenceDays: null } },
+      { cart: { ...cart, mode: 'subscription', cadenceDays: 28 } }, { cart: { ...cart, lines: [...cart.lines, ...cart.lines] } }],
+    'checkout.create': [{ ...createInput, locale: undefined }, { ...createInput, locale: 'xx' },
+      { ...createInput, termsAccepted: false }, { ...createInput, firstName: ' ' }, { ...createInput, country: 'US' },
+      { ...createInput, expectedTotal: { amountMinor: 1234, currency: 'usd' } }],
+    'checkout.read': [{ orderRef: 'not-an-order' }, { token: 'not-a-token' }],
+    'checkout.payment': [{ action: 'simulate', orderRef: reference, attemptRef: reference, outcome: 'paid' },
+      { action: 'inspect', orderRef: 'a'.repeat(64) }],
+    'checkout.recovery': [{ action: 'pay', token: 'not-a-token' }, { action: 'simulate', token: recoveryToken, orderRef: reference, outcome: 'refused' }],
+    'auth.request': [{ email: 'not-an-email' }], 'auth.verify': [{ token: 'short' }], 'auth.callback': [{ token: 'short' }],
+    'account.read': [{ saveOfferFor: 'not-a-subscription-reference' }],
+  };
+  for (const operation of Object.keys(cases) as TypedOperation[]) {
+    for (const input of cases[operation] ?? []) assert.equal(operationTypes[operation].input.safeParse(input).success, false, operation);
+  }
+});
 
 test('operator and account actions refuse before touching an injected store', async () => {
   let called = 0;
