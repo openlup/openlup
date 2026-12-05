@@ -2452,10 +2452,14 @@ and immediately before send. Reactivation after planning refuses delivery.
 
 The trusted host configures `commerce_settings.value_text` at key
 `subscriber_winback_policy` with a JSON object. Omitted fields preserve the
-installed native behavior: `requireRetentionConsent: true`,
-`minCancellationAgeDays: 14`, `maxCancellationAgeDays: 120`.
-The window includes the minimum and excludes the maximum. Unknown fields,
-invalid types and inverted bounds refuse; no policy row is seeded by installation.
+installed native behavior with `requireRetentionConsent: true`,
+`minCancellationAgeDays: 14`, `maxCancellationAgeDays: 120` and
+`excludedCancelReasonCodes: []`. The window includes the minimum and excludes
+the maximum. The planner and send-time source recheck compare the stored
+`subscriptions.cancellation_reason` to the store's exact codes. Null reasons
+pass this check. Unknown fields, invalid types, inverted bounds and exclusion
+arrays with empty, non-string or duplicate members refuse. Installation seeds
+no policy row.
 Only winback can disable this consent gate. Starter composition must explicitly
 set it true; an adopter can explicitly set it false. The account choices API exposes
 newsletter and offers, not retention; a trusted host can record

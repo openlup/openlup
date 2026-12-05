@@ -620,13 +620,13 @@ Show offline: `show shipping_flat_minor --json`.
 
 ## subscriber_winback_policy
 
-Find the cancellation age window for subscriber winback messages.
+Configure the cancellation age window and reason exclusions for subscriber winback messages.
 Search terms include cancelled subscriber outreach, retention messaging, reactivation window.
 
 - Owner **subscriptions** · kind **installed** · runtime **read-only**
-- Default is `{"minCancellationAgeDays":14,"maxCancellationAgeDays":120,"requireRetentionConsent":true}`.
+- Default is `{"minCancellationAgeDays":14,"maxCancellationAgeDays":120,"requireRetentionConsent":true,"excludedCancelReasonCodes":[]}`.
 - Basis `reference-code` (matches the reference deployment's code).
-- The age window preserves the established outreach timing after cancellation. The platform keeps its neutral default of requiring retention consent at the send gate.
+- The age window preserves established outreach timing and the send gate requires retention consent. The empty list preserves eligibility for every cancellation reason.
 
 Show offline: `show subscriber_winback_policy --json`.
 

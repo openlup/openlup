@@ -334,6 +334,17 @@
       }
     },
     {
+      "code": "subscriber_winback_policy_invalid",
+      "path": [],
+      "rule": "Supply only the documented fields. The maximum cancellation age must exceed the minimum. Excluded reason codes must be an array of unique non-empty strings.",
+      "hint": "Check the value schema and examples for subscriber_winback_policy.",
+      "remediation": {
+        "retry": true,
+        "action": "Check the schema and correct the rejected value.",
+        "command": "npm --silent run settings -- show subscriber_winback_policy --json"
+      }
+    },
+    {
       "code": "subscription_edit_quote_ttl_minutes_policy_invalid",
       "path": [],
       "rule": "Supply exactly revision and ttlMinutes. Revision must be a nonblank string and ttlMinutes an integer from 1 through 1440.",

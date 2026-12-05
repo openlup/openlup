@@ -2,10 +2,14 @@
   "current": {
     "profiles": {
       "legacy": {
-        "count": 251,
-        "exactTailCount": 141,
-        "objectInventorySha256": "c71f72512d571ab833db25a9f1ca871ad29cc39277b9f786950b6094131a9417",
+        "count": 252,
+        "exactTailCount": 142,
+        "objectInventorySha256": "399f4ce009a0818bd6d7e7ea1442d4abac0858cc6933aeec5a646209118853bb",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql",
+            "sha256": "102f3d354851c2ece23fa180502ddc0a4810bc6b5b8184497d0711d8acef53c7"
+          },
           {
             "file": "db/platform/migrations/20261129160027_us_commerce_e2e_m1_m2_m3_foundation.sql",
             "sha256": "7cc3bb701ef7dddc63875c33ff41c6e4d5e372036d9bacc7d5d51d35c3c4483f"
@@ -1013,10 +1017,14 @@
         ]
       },
       "bootstrap": {
-        "count": 257,
-        "exactTailCount": 142,
-        "objectInventorySha256": "0414d4d1fdc82d4954c9129ea4f0e5a1cc7af4651143ea0ad4d55ddffafbcf4d",
+        "count": 258,
+        "exactTailCount": 143,
+        "objectInventorySha256": "0db0ebf5f4b0b862a49182d5c042e2f3d390b605eec93b56bd3e711f0fe6e54c",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql",
+            "sha256": "102f3d354851c2ece23fa180502ddc0a4810bc6b5b8184497d0711d8acef53c7"
+          },
           {
             "file": "db/platform/migrations/20261129160027_us_commerce_e2e_m1_m2_m3_foundation.sql",
             "sha256": "7cc3bb701ef7dddc63875c33ff41c6e4d5e372036d9bacc7d5d51d35c3c4483f"
@@ -2048,10 +2056,14 @@
         ]
       },
       "separate": {
-        "count": 257,
-        "exactTailCount": 142,
-        "objectInventorySha256": "c49610399cb0b5e16806630f51cfc74b64e831670f9acdbb5ea5551c4de293f9",
+        "count": 258,
+        "exactTailCount": 143,
+        "objectInventorySha256": "18d55c1bf938f75207d4270587fe5bc3a0ac12743018309f9b385c95f5ef9cc8",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql",
+            "sha256": "102f3d354851c2ece23fa180502ddc0a4810bc6b5b8184497d0711d8acef53c7"
+          },
           {
             "file": "db/platform/migrations/20261129160027_us_commerce_e2e_m1_m2_m3_foundation.sql",
             "sha256": "7cc3bb701ef7dddc63875c33ff41c6e4d5e372036d9bacc7d5d51d35c3c4483f"
@@ -3083,10 +3095,14 @@
         ]
       },
       "admin-managed": {
-        "count": 255,
-        "exactTailCount": 141,
-        "objectInventorySha256": "59a71234b9df1cebbe97727e80dfb05bcb4e7f895b80c84945275b6802370322",
+        "count": 256,
+        "exactTailCount": 142,
+        "objectInventorySha256": "7553c3950b3e771e53d86d40f3cfc94f86951d7375db8815870a7d64d5b27c00",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql",
+            "sha256": "102f3d354851c2ece23fa180502ddc0a4810bc6b5b8184497d0711d8acef53c7"
+          },
           {
             "file": "db/platform/migrations/20261129160027_us_commerce_e2e_m1_m2_m3_foundation.sql",
             "sha256": "7cc3bb701ef7dddc63875c33ff41c6e4d5e372036d9bacc7d5d51d35c3c4483f"
@@ -4110,10 +4126,14 @@
         ]
       },
       "admin-operator": {
-        "count": 255,
-        "exactTailCount": 141,
-        "objectInventorySha256": "d4dab8bb74e73f0350841be920092744ae50da139df836fc6548cf2bbe6eebcd",
+        "count": 256,
+        "exactTailCount": 142,
+        "objectInventorySha256": "812033f36edb6bdf83021b0b806f511723a90fdd86ece80f95f24cbc4180d99e",
         "tail": [
+          {
+            "file": "db/platform/migrations/20261202180003_subscriber_winback_exclusions.sql",
+            "sha256": "102f3d354851c2ece23fa180502ddc0a4810bc6b5b8184497d0711d8acef53c7"
+          },
           {
             "file": "db/platform/migrations/20261129160027_us_commerce_e2e_m1_m2_m3_foundation.sql",
             "sha256": "7cc3bb701ef7dddc63875c33ff41c6e4d5e372036d9bacc7d5d51d35c3c4483f"

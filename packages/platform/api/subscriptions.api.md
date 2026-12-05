@@ -849,7 +849,7 @@ export { createPostgresLifecycleMessages, type NativeLifecycleMessagesOptions, t
 export { createSubscriptionCommandExamples } from "./commandExamples.js";
 export { createSubscriptionServices } from "./services.js";
 export { createPostgresSubscriptionWinback } from "./postgresWinback.js";
-export type { NativeWinbackOptions } from "./postgresWinback.js";
+export type { NativeWinbackOptions, SubscriberWinbackPolicy } from "./postgresWinback.js";
 export { createClassicPackageRepricer, hashPackageEditQuote } from "./classicPackageQuote.js";
 export { createPostgresPackageEditReadPort } from "./packageEditRead.js";
 export { createPostgresPackageEditor } from "./packageEditor.js";
@@ -1975,6 +1975,14 @@ type WinbackReceipt = {
     deliveryReference: string | null;
     attemptCount: number;
 };
+/** @experimental JSON policy installed at the `subscriber_winback_policy` commerce setting. */
+export interface SubscriberWinbackPolicy {
+    requireRetentionConsent?: boolean;
+    minCancellationAgeDays?: number;
+    maxCancellationAgeDays?: number;
+    /** Unique non-empty cancellation reason codes supplied by the store. Defaults to an empty list. */
+    excludedCancelReasonCodes?: readonly string[];
+}
 export interface NativeWinbackOptions {
     /** An exclusive autocommit session, never a transaction spanning transport. */
     withSession<T>(work: (db: SubscriptionQueryExecutor) => Promise<T>): Promise<T>;
