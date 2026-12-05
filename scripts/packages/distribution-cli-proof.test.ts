@@ -357,6 +357,8 @@ it("binds proof diagnostics to literal sites and rejects contract mutations", ()
       '() => true', "operation_count"],
     [0, '() => assert.match(checked(witness), retainedOwnedVerdictPass)',
       '() => true', "operation_count"],
+    [0, '() => assert(\n          verification.storefront.sellStatus.capabilities.some((row: { id: string; condition: string; proof: string }) =>\n            row.id === "purchase_continuation" && row.condition === "applies" && row.proof === "not_run"),\n        )',
+      '() => true', "operation_count"],
     [0, 'site("predecessor_identity"', 'site(predecessor', "site_identity"],
     [1, '() => qualifyCandidateOccupied(', '() => fetch(', "sentinel"],
     [0, 'await runStarterRuntimeUpgrade(from, to, port);', 'unknownCall();', "unknown_callee"],
@@ -974,7 +976,9 @@ it("keeps legacy verify bytes and discloses only the exact stage-3 native Error 
   };
   const message = JSON.stringify(starterAssemblyMessage);
   const factory = (body: string, async = "") => `export ${async} function createVerificationInput() { ${body} }`;
-  expect(JSON.parse(runCli(["verify", "--json"], 2))).toMatchObject({
+  const noApp = JSON.parse(runCli(["verify", "--json"], 2));
+  expect(noApp).not.toHaveProperty("storefront");
+  expect(noApp).toMatchObject({
     formatVersion: 1, command: "verify", state: "unknown", exitCode: 2, findings: [{ code: "OPENLUP_E_APP_UNKNOWN" }],
   });
   expect(JSON.parse(runCli(["verify", "--app", "", "--json"], 64))).toMatchObject({
@@ -1541,9 +1545,10 @@ it.each([
 
 it.each([true, false])("upgrades storefront readiness with the owned proof intact, pristine=%s", pristine => {
   const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
-  const check = "test/storefront-proof-kit.test.ts";
+  const files = ["browser/storefront-proof-kit.ts", "browser/storefront-runner.spec.ts",
+    "shared/selling-conditions.ts", "test/storefront-proof-kit.test.ts"];
   const proof = "owned/storefront-proof.json";
-  const ownership = { managed: ["package.json", check, "z.ts"], owned: ["owned/store.config.ts", "owned/fragments.ts", proof], generated: [] };
+  const ownership = { managed: ["package.json", ...files, "z.ts"], owned: ["owned/store.config.ts", "owned/fragments.ts", proof], generated: [] };
   for (const save of [write, candidate]) {
     save("ownership.json", ownership);
     save("owned/store.config.ts", "#3d6657");
@@ -1552,8 +1557,10 @@ it.each([true, false])("upgrades storefront readiness with the owned proof intac
   const localProof = '{ "formatVersion": 1, "widths": [320, 1280] }\n';
   write(proof, localProof);
   candidate(proof, '{ "formatVersion": 1, "widths": [1280] }\n');
-  write(check, "// Previous storefront proof checks.\n");
-  candidate(check, readFileSync(resolve("examples/neutral-store", check), "utf8"));
+  for (const path of files) {
+    write(path, "// Previous storefront proof checks.\n");
+    candidate(path, readFileSync(resolve("examples/neutral-store", path), "utf8"));
+  }
   candidate("z.ts", "// Another managed replacement for the interrupted upgrade rehearsal.\n");
   mkdirSync(join(target, "node_modules/.bin"));
   symlinkSync(resolve("packages/platform/src/lifecycle/openlup.mjs"), join(target, "node_modules/.bin/openlup"));
@@ -1561,8 +1568,10 @@ it.each([true, false])("upgrades storefront readiness with the owned proof intac
   const finish = proveDistributionCliConsumer(target, { from: app, to: target, fromVersion: "1.5.1", toVersion: "999999.0.0", evidence, pristine });
   assert.equal(typeof finish, "function");
   if (finish) finish();
-  expect(evidence.phases.some(({ name }) => name === `storefront-readiness-reconciliation:${check}`)).toBe(!pristine);
-  expect(readFileSync(join(app, check))).toEqual(readFileSync(join(target, check)));
+  for (const path of files) {
+    expect(evidence.phases.some(({ name }) => name === `storefront-readiness-reconciliation:${path}`)).toBe(!pristine);
+    expect(readFileSync(join(app, path))).toEqual(readFileSync(join(target, path)));
+  }
   expect(readFileSync(join(app, proof), "utf8")).toBe(localProof);
   if (!pristine)
     expect(readFileSync(join(app, "owned/upgrade-notes/storefront-proof-kit.test.ts"), "utf8")).toContain("// Local storefront verification notes.");

@@ -130,4 +130,11 @@ export const storefrontCapabilities: readonly StorefrontCapability[] = Object.fr
       text: "Stores whose purchases may need a buyer step an agent cannot take, such as a payment authentication challenge or activation pending",
     },
   }),
+  entry({
+    id: "purchase_continuation",
+    level: "supported", meanwhile: null,
+    statement: "Buyers can continue a purchase after an interrupted checkout",
+    closedBy: "platform",
+    appliesTo: { id: "uses_purchase_continuation", text: "Stores that use purchase continuation at checkout" },
+  }),
 ]);
