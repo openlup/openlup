@@ -624,10 +624,26 @@ test.describe(() => {
   test('exclusive tax-added state sheet captures both widths', async ({ browser }) => {
     const proof = await readStorefrontProof(process.cwd(), 'fixture_preview');
     const identity = await storefrontBuildIdentity(process.cwd(), proof, undefined, 'fixture_preview');
+    const reordered = await build({
+      build: { write: false },
+      plugins: [{
+        name: 'reorder-owned-checkout-summary',
+        enforce: 'pre',
+        transform(source, path) {
+          if (!path.endsWith('/owned/fragments.ts')) return;
+          const rows = / {8}(row\(context\.t\('shipping'\), quote\.shippingMinor\)),\n {8}(row\(context\.t\('total'\), quote\.totalMinor[^\n]*?\))\),/u;
+          expect(source).toMatch(rows);
+          return source.replace(rows, '        $2,\n        $1),');
+        },
+      }],
+    });
+    if (!('output' in reordered)) throw new Error('Expected one managed client build.');
+    const entry = reordered.output.find(chunk => chunk.type === 'chunk' && chunk.isEntry);
+    if (entry?.type !== 'chunk') throw new Error('Expected the managed client entry.');
     const directory = await mkdtemp(join(tmpdir(), 'exclusive-state-sheet-'));
     const id = 'checkout.tax_added';
     let screenshots = 0;
-    const captureBrowser = (releaseQuote: boolean) => ({
+    const captureBrowser = (releaseQuote: boolean, renamePayable: boolean) => ({
       async newContext(options: Parameters<Browser['newContext']>[0]) {
         const context = await browser.newContext(options);
         const newPage = context.newPage.bind(context);
@@ -639,13 +655,18 @@ test.describe(() => {
             screenshots++;
             expect(releaseQuote).toBe(true);
             expect(value).toBeDefined();
-            await expectQuote(page, value!, true, /^Amount due$/u);
+            await expectQuote(page, value!, true, renamePayable ? /^Amount due$/u : undefined);
+            await expect(page.locator('.summary [data-quote-payable]')).toHaveCSS('font-weight', '700');
+            const shipping = page.locator('.summary dl > div:last-child');
+            await expect(shipping.locator('dt')).toHaveText(/^(Demo delivery|Dostawa testowa)$/u);
+            await expect(shipping).toHaveCSS('font-weight', '400');
             return screenshot(options);
           };
           await page.route(/\/assets\/index-[^/]+\.js$/u, async route => {
-            const response = await route.fetch();
-            const body = (await response.text()).replaceAll('Estimated total', 'Amount due').replaceAll('Szacowana suma', 'Amount due');
-            await route.fulfill({ response, body });
+            const body = renamePayable
+              ? entry.code.replaceAll('Estimated total', 'Amount due').replaceAll('Szacowana suma', 'Amount due')
+              : entry.code;
+            await route.fulfill({ contentType: 'text/javascript', body });
           });
           await page.route('**' + quotePath, async route => {
             const response = await route.fetch();
@@ -660,16 +681,16 @@ test.describe(() => {
         return context;
       },
     }) as Browser;
-    const write = (target: string, release: boolean) => writeStatesSheet(target, identity.build.clients[0]!.digest, (state, width) =>
-      state.id === id ? captureState(captureBrowser(release), base, proof, identity, state, width) : Promise.resolve({ screenshot: null, anchors: [] }));
+    const write = (target: string, release: boolean, renamePayable = false) => writeStatesSheet(target, identity.build.clients[0]!.digest, (state, width) =>
+      state.id === id ? captureState(captureBrowser(release, renamePayable), base, proof, identity, state, width)
+        : Promise.resolve({ screenshot: null, anchors: [] }));
     const read = async (target: string) => {
       const output = join(target, '.context/storefront-states');
       const index = JSON.parse(await readFile(join(output, 'index.json'), 'utf8'));
       return { output, captures: index.states.find((item: { id: string }) => item.id === id).captures };
     };
-    try {
-      await write(directory, true);
-      const { output, captures } = await read(directory);
+    const checkCaptures = async (target: string) => {
+      const { output, captures } = await read(target);
       const html = await readFile(join(output, 'index.html'), 'utf8');
       for (const [index, width] of [320, 1280].entries()) {
         const screenshot = `${id}.${width}.png`;
@@ -679,9 +700,16 @@ test.describe(() => {
         expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
         expect(png.readUInt32BE(16)).toBe(width);
       }
-      expect(screenshots).toBe(2);
+    };
+    try {
+      await write(directory, true);
+      await checkCaptures(directory);
+      const renamed = join(directory, 'renamed');
+      await write(renamed, true, true);
+      await checkCaptures(renamed);
+      expect(screenshots).toBe(4);
       await write(join(directory, 'withheld'), false);
-      expect(screenshots).toBe(2);
+      expect(screenshots).toBe(4);
       expect((await read(join(directory, 'withheld'))).captures).toEqual([320, 1280].map(width => ({
         width, screenshot: null, warnings: expect.arrayContaining([expect.stringMatching(/amounts did not become visible/u)]),
       })));

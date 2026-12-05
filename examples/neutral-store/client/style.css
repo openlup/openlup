@@ -89,7 +89,8 @@ code { font-size: .9em; overflow-wrap: anywhere; }
 .summary { padding: 1.5rem; background: #eeeee5; border: 1px solid var(--border, #ccd6cf); border-radius: .4rem; }
 .summary dl > div { display: flex; justify-content: space-between; gap: 2rem; }
 .summary dd { margin: 0; white-space: nowrap; }
-.summary dl > div:last-child { border-top: 1px solid var(--border, #ccd6cf); padding-top: .7rem; margin-top: .7rem; font-weight: 700; }
+.summary [data-quote-payable],
+.summary dl:not(:has([data-quote-payable])) > div:last-child { border-top: 1px solid var(--border, #ccd6cf); padding-top: .7rem; margin-top: .7rem; font-weight: 700; }
 .checkout-layout { display: grid; grid-template-columns: 1.5fr 1fr; gap: 2rem; align-items: start; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.2rem; }
 .action-form { padding: 1rem 0; border-bottom: 1px solid var(--border, #ccd6cf); min-width: 0; }

@@ -860,6 +860,11 @@ receives its product and the summary its quote. Keep fragments about
 presentation. Hiding a button grants no authority. Use the DOM helpers' text
 nodes for configuration and copy rather than interpreting them as HTML.
 
+For exclusive fixture state sheets, keep `data-quote-payable` on the summary
+row whose label and amount are rendered in `dt` and `dd`. Format
+`quote.totalMinor` as the amount. The row can appear anywhere in the summary
+and use your own label.
+
 ## Configure subscription editing
 
 `owned/subscription-editing.ts` derives `StoreConfig.subscriptionEditing` from

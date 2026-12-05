@@ -810,29 +810,51 @@ test('exclusive embedded replay keeps the original pair when calculation overflo
   }
 });
 
-test('exclusive changed replay still validates the changed selection', requiresProof, async () => {
+test('exclusive replay retains the latest accepted selection and the original embedded amounts', requiresProof, async () => {
   const owned = structuredClone(config);
   owned.purchase.taxBasis = 'tax_exclusive';
   owned.offer.maxUnits = 1;
   const input = purchase();
   const cart = { ...input.cart, lines: [{ sku: input.cart.lines[0]!.sku, quantity: 1 }] };
   const clock = Date.UTC(2035, 0, 1);
-  const script = createFixtureBindings({ state: 'checkout.consent_required', identifierSeed: 'changed-replay', clock: { now: () => clock },
+  const scenario = 'client_action_pending_reload_return';
+  const script = createFixtureBindings({ scenario, identifierSeed: scenario, clock: { now: () => clock },
     changedPayloadPolicy: 'update_in_place' });
-  const { bindings } = fixtureActions(script, randomUUID(), owned, clock, false);
+  const { bindings } = fixtureActions(script, randomUUID(), owned, clock, false, `scenario:${scenario}`);
   const key = randomUUID();
   const act = (operation: Parameters<typeof dispatchAction>[1], data: Parameters<typeof dispatchAction>[2], commandKey = key) =>
     dispatchAction(bindings, operation, data, { config: owned, commandKey, actor: { customerRef: null, operatorRef: null } });
   const quote = await act('offer.validate', { cart });
   assert.ok(quote.ok && isOperationValue('offer.validate', quote.value) && 'expectedTotal' in quote.value);
   const submitted = { ...input, cart, expectedTotal: quote.value.expectedTotal };
-  assert.equal((await act('checkout.create', submitted)).ok, true);
+  const first = await act('checkout.create', submitted);
+  assert.ok(first.ok && isOperationValue('checkout.create', first.value));
+  assert.ok(first.value.total && first.value.tax && first.value.paymentHandoff);
+  const before = await script.observer.ledger(subject);
   const changed = { ...submitted, cart: { ...cart, lines: [{ ...cart.lines[0]!, quantity: 2 }] } };
   const invalid = { ok: false, code: 'quantity_invalid' };
   assert.deepEqual(await act('checkout.create', changed, randomUUID()), invalid);
   assert.deepEqual(await act('checkout.create', changed), invalid);
-  const replay = await act('checkout.create', submitted);
-  assert.ok(replay.ok && replay.replayed);
+  owned.offer.maxUnits = 2;
+  const previousMinimum = owned.quote.acquisition.minimumProductPayableMinor;
+  owned.quote.acquisition.minimumProductPayableMinor = Number.MAX_SAFE_INTEGER;
+  const unavailable = { ok: false, code: 'starter_quote_unavailable' };
+  assert.deepEqual(await act('offer.validate', { cart: changed.cart }), unavailable);
+  assert.deepEqual(await act('checkout.create', changed, randomUUID()), unavailable);
+  assert.deepEqual(await act('checkout.create', changed), unavailable);
+  owned.quote.acquisition.minimumProductPayableMinor = previousMinimum;
+  const revised = await act('offer.validate', { cart: changed.cart });
+  assert.ok(revised.ok && isOperationValue('offer.validate', revised.value) && 'expectedTotal' in revised.value);
+  assert.notDeepEqual(revised.value.expectedTotal, first.value.total);
+  assert.notEqual(revised.value.taxMinor, first.value.tax.amountMinor);
+  const accepted = { ...changed, expectedTotal: revised.value.expectedTotal };
+  const retained = { ...first, replayed: true };
+  assert.deepEqual(await act('checkout.create', accepted), retained);
+  owned.offer.maxUnits = 1;
+  assert.deepEqual(await act('offer.validate', { cart: accepted.cart }), invalid);
+  assert.deepEqual(await act('checkout.create', accepted, randomUUID()), invalid);
+  assert.deepEqual(await act('checkout.create', accepted), retained);
+  assert.deepEqual(await script.observer.ledger(subject), before);
 });
 
 test('exclusive embedded replay and token read retain amounts after settlement', requiresProof, async () => {

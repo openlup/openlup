@@ -5,7 +5,7 @@ import type { ActionBinding, ApplicationBindings } from './bindings.ts';
 import { pendingBindings } from './bindings.ts';
 import type { ActionInput, ActionResult } from '../shared/api.ts';
 import { fixtureRefusal, type StoreConfig } from '../shared/config.ts';
-import { isExpectedTotal, isRecord, matchesExpectedTotal, parseCart, validateCart, type Cart } from '../shared/offer.ts';
+import { isExpectedTotal, isRecord, matchesExpectedTotal, parseCart, type Cart } from '../shared/offer.ts';
 import type { OperationValue } from '../shared/operation-types.ts';
 import { fixtureQuote } from './fixture-quote.ts';
 import { actionAdmissionDocs } from './origin-policy.ts';
@@ -20,7 +20,7 @@ const expired = () => refused('starter_recovery_expired');
 const attemptState = (snapshot: Snapshot) =>
   snapshot.attemptStatus === 'failed' ? 'refused' : snapshot.attemptStatus === 'processing' ? 'indeterminate' : 'dispatched';
 const selectionKey = (cart: Cart) => JSON.stringify({
-  ...cart, lines: cart.lines.toSorted((a, b) => a.sku.localeCompare(b.sku)),
+  ...cart, lines: [...cart.lines].sort((a, b) => a.sku.localeCompare(b.sku)),
 });
 
 export function fixtureActions(script: Script, sessionId: string, config: StoreConfig, clock: number, resumesHandoff: boolean,
@@ -122,12 +122,9 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     const selection = exclusive ? parseCart(config.id, input.cart) : undefined;
     if (selection && !selection.ok) return refused(selection.issues[0]!.code);
     const selected = selection && selectionKey(selection.cart);
-    if (recorded && exclusive && selected !== recorded.selection) {
-      const admission = validateCart(config, input.cart);
-      if (!admission.ok) return refused(admission.issues[0]!.code);
-    }
+    const retainedSelection = recorded && exclusive && selected === recorded.selection;
     const acceptedPrice = priceChanged;
-    const resultQuote = recorded && exclusive ? undefined : await quote(input.cart);
+    const resultQuote = retainedSelection ? undefined : await quote(input.cart);
     if (resultQuote && !resultQuote.ok) return resultQuote;
     if ((resultQuote?.value.mode ?? (isRecord(input.cart) ? input.cart.mode : undefined)) === 'subscription'
       && input.acquisitionCapability !== ACQUISITION_TERMS_CAPABILITY)
@@ -162,8 +159,9 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       }
       return refused(result.code === 'storefront_fixture_payload_changed' ? 'starter_checkout_changed' : result.code);
     }
-    if (!commands.has(commandKey)) commands.set(commandKey, selected === undefined ? { subject } : { subject, selection: selected });
-    return success(present(result.value, true, true, resultQuote && amountsOf(resultQuote.value)), result.replayed);
+    commands.set(commandKey, selected === undefined ? { subject } : { subject, selection: selected });
+    const initialAmounts = !result.replayed && resultQuote ? amountsOf(resultQuote.value) : undefined;
+    return success(present(result.value, true, true, initialAmounts), result.replayed);
   };
 
   actions['checkout.continuation'] = async (input, { commandKey }) => {

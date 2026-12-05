@@ -16,7 +16,7 @@ import { decideSelectionEntry, parseSelectionEntry, selectionEntryCopy, withoutS
 function fixtureQuoteSummary(context: PageContext, quote: Parameters<PageContext['fragments']['checkoutSummary']>[1]) {
   const summary = context.fragments.checkoutSummary(context, quote);
   if (quote.taxIncluded === false && quote.taxMinor !== undefined && document.querySelector('[data-openlup-fixture-banner]')) {
-    appendQuoteTax(context, summary, quote.taxMinor);
+    appendQuoteTax(context, summary, quote);
   }
   return summary;
 }

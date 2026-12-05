@@ -272,21 +272,23 @@ export function createQuoteAcceptance(
   };
 }
 
-export function appendQuoteTax(context: PageContext, summaryNode: HTMLElement, taxMinor: number) {
+export function appendQuoteTax(context: PageContext, summaryNode: HTMLElement, quote: OfferQuote) {
   const taxLabel = context.locale === 'pl' ? 'Podatek' : 'Sales tax';
-  const taxRow = el('div', { 'data-quote-tax': '' }, el('dt', {}, taxLabel), el('dd', {}, context.money(taxMinor)));
+  const taxRow = el('div', { 'data-quote-tax': '' }, el('dt', {}, taxLabel), el('dd', {}, context.money(quote.taxMinor ?? 0)));
+  const marked = summaryNode.querySelector('[data-quote-payable]');
+  // Recognize the standard total in older owned fragments that predate the marker.
+  const payable = marked ?? Array.from(summaryNode.querySelectorAll('dl > div')).find(row =>
+    row.querySelector('dt')?.textContent?.trim() === context.t('total')
+    && row.querySelector('dd')?.textContent?.trim() === context.money(quote.totalMinor));
+  if (quote.taxIncluded === false) payable?.setAttribute('data-quote-payable', '');
   const list = summaryNode.querySelector('dl');
-  if (list) list.insertBefore(taxRow, list.lastElementChild);
+  if (list) list.insertBefore(taxRow, payable?.parentElement === list ? payable : null);
   else summaryNode.append(taxRow);
 }
 
 function decorateCheckoutSummary(context: PageContext, summaryNode: HTMLElement, quote: OfferQuote): HTMLElement[] {
   if (!summaryNode || typeof summaryNode.querySelector !== 'function') return [];
-  if (quote.taxIncluded === false) {
-    const payable = summaryNode.querySelector('dl > div:last-child > dd');
-    if (payable?.textContent?.trim() === context.money(quote.totalMinor)) payable.setAttribute('data-quote-payable', '');
-  }
-  if (quote.taxIncluded === false || (quote.taxMinor ?? 0) > 0) appendQuoteTax(context, summaryNode, quote.taxMinor ?? 0);
+  if (quote.taxIncluded === false || (quote.taxMinor ?? 0) > 0) appendQuoteTax(context, summaryNode, quote);
   const products = [...(context.catalogueProducts ?? []), ...(context.config?.offer?.products ?? [])];
   const warnings = [...new Set(quote.lines
     .map(line => resolveProp65Warning(products.find(item => item.sku === line.sku), context.locale))
