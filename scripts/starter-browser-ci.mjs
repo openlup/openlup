@@ -488,7 +488,7 @@ export function browserArguments(app, reference, name, localImage, proofRun, { s
 }
 
 const fixtureStatesSpec = 'browser/fixture-mode.spec.ts';
-const fixtureStateTests = [
+export const fixtureStateTests = [
   // Keep the required states independent of the catalogue that generates their tests.
   ...[
     'browse.default',
@@ -510,6 +510,9 @@ const fixtureStateTests = [
     'checkout.payment_form_failed',
     'account.signed_in',
   ].map(id => `fixture address opens ${id}`),
+  'exclusive fixture quotes render tax and payable',
+  'exclusive tax-added state sheet captures both widths',
+  'exclusive embedded orders retain frozen tax and payable',
   'owned client uses shared transport on a supplied build',
   'fixture checkout checks fresh totals and preserves refuse_changed replay',
   'fixture checkout checks fresh totals and preserves update_in_place replay',
@@ -551,7 +554,7 @@ async function withNativeScaffold(app, scratch, command, env, run) {
   }
 }
 
-async function runRequiredBrowserWitness({ label, report, run, recheck, privateValues, requiredTitles, count }) {
+export async function runRequiredBrowserWitness({ label, report, run, recheck, privateValues, requiredTitles, count }) {
   const started = performance.now();
   await rm(report, { force: true });
   try {

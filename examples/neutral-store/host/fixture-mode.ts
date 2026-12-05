@@ -17,6 +17,8 @@ const sessionCookie = 'openlup_fixture';
 const sessionLimit = 256;
 const proofPath = 'owned/storefront-proof.json';
 const proofRecheck = 'Correct the proof file and restart the fixture host.';
+const checkoutSelection = (state: StorefrontFixtureState) =>
+  state.id === 'checkout.consent_required' || state.id === 'checkout.price_changed' || state.id === 'checkout.tax_added';
 const openRecheck = 'Open the corrected fixture address.';
 export function fixtureStateList() {
   return storefrontFixtureStates.map(({ id, surface, anchor, reach, scenarios, obligations, supersededBy }) => ({
@@ -50,16 +52,12 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
   { frameAncestor, separateOriginCookies = false }: { frameAncestor?: string; separateOriginCookies?: boolean } = {}) {
   const initial = storefrontFixtureStates.find(({ id }) => id === defaultState);
   const stateRefusal = (state: StorefrontFixtureState) => {
-    if (state.id === 'checkout.tax_added') return fixtureRefusal('starter_fixture_tax_adapter_required',
-      `${state.id} requires a tax quote.`, 'This fixture host has no tax adapter or scripted tax quote.',
-      'Choose a state that does not require a tax quote, or run the tax proof.', openRecheck);
+    if (state.id === 'checkout.tax_added' && config.purchase.taxBasis !== 'tax_exclusive') return fixtureRefusal('starter_fixture_tax_adapter_required',
+      `${state.id} requires a tax quote.`, 'This state uses the fixture tax estimate for exclusive prices.',
+      'Choose a tax-exclusive configuration or a compatible fixture state.', openRecheck);
   };
   const startupRefusal = initial ? stateRefusal(initial) : member('state', defaultState);
   if (startupRefusal) throw fixtureStartupError({ ...startupRefusal, recheck: 'Restart with a supported --fixture-default-state.' });
-  if (config.purchase.taxBasis === 'tax_exclusive') throw fixtureStartupError(fixtureRefusal('starter_fixture_tax_adapter_required',
-    'The selected configuration uses tax-exclusive checkout.', 'This fixture host has no destination tax quote binding.',
-    'Choose a configuration with tax-inclusive checkout, or start the native tax proof.'));
-
   const proof = await readFixtureProof(proofFile);
   const surfaces = proof.routes?.surfaces;
   const entries = proof.routes?.selectionEntry;
@@ -85,9 +83,10 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
   };
 
   async function open(request: IncomingMessage, response: ServerResponse, url: URL, state: StorefrontFixtureState, scenario?: StorefrontScenario) {
+    const usesCheckoutSelection = scenario !== undefined || checkoutSelection(state);
     const mode = scenario?.purchaseMode ?? 'one_time';
     const entry = entries?.[mode];
-    if ((scenario || state.reach === 'selection' || state.id === 'checkout.consent_required' || state.id === 'checkout.price_changed') && !entry) {
+    if ((usesCheckoutSelection || state.reach === 'selection') && !entry) {
       reply(response, 409, fixtureRefusal('starter_fixture_selection_entry_required', `No selection entry is defined for ${mode}.`,
         'The checkout uses the store selection entry to build the cart.', `Add routes.selectionEntry.${mode} to ${proofPath}.`, proofRecheck));
       return;
@@ -104,7 +103,7 @@ export async function createFixtureHost(config: StoreConfig, defaultState = 'bro
     if (state.reach === 'selection') {
       target = new URL(entry!, url.origin);
     } else if (state.surface === 'checkout') {
-      if (scenario || state.id === 'checkout.consent_required' || state.id === 'checkout.price_changed') {
+      if (usesCheckoutSelection) {
         target.search = new URL(entry!, url.origin).search;
       } else {
         const { locale } = resolveRoute(target.pathname, config.market);

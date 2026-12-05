@@ -112,3 +112,33 @@ test('a staged recovery link reads status and an expired link announces its refu
   await expect(page.getByRole('alert')).toHaveText('This payment recovery link has expired.');
   await expect(page.getByRole('button', { name: 'Retry payment' })).toHaveCount(0);
 });
+
+test('exclusive review displays supplied tax', async ({ page }) => {
+  const configuration = await (await page.request.get(`${origin()}/api/config`)).json();
+  test.skip(configuration.config.purchase.taxBasis !== 'tax_exclusive', 'This witness uses an exclusive fixture profile.');
+  await page.goto(`${origin()}/api/fixtures/state/cart.with_selection`);
+  await page.locator('[data-openlup-action="proceed_to_checkout"]').click();
+  await page.locator('#email').fill('exclusive@example.test');
+  await page.locator('#first-name').fill('Example');
+  await page.locator('#last-name').fill('Buyer');
+
+  const quotePath = '**/api/actions/offer.validate';
+  await page.route(quotePath, async route => {
+    const response = await route.fetch();
+    const answer = await response.json();
+    expect(answer.ok).toBe(true);
+    answer.value.taxMinor += 211;
+    answer.value.totalMinor += 211;
+    answer.value.expectedTotal.amountMinor += 211;
+    await route.fulfill({ response, json: answer });
+  });
+  const reply = page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate'));
+  await page.locator('#review-order').click();
+  const { value } = await (await reply).json();
+  expect(value.taxIncluded).toBe(false);
+  const format = minor => new Intl.NumberFormat('en-US', { style: 'currency', currency: value.currency }).format(minor / 100);
+  await expect(page.locator('.summary dl > div').filter({ has: page.getByText('Sales tax', { exact: true }) }).locator('dd'))
+    .toHaveText(format(value.taxMinor));
+  await expect(page.locator('.summary .total dd')).toHaveText(format(value.totalMinor));
+  await expectNoHorizontalScroll(page);
+});

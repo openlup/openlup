@@ -9,11 +9,13 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { request as playwrightRequest } from '@playwright/test';
 import { evaluatePromotionAdjustmentsV2 } from '@openlup/core/promo';
 import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/platform/pricing';
+import { localRateTable, makeTaxQuoteRequest, verifyTaxQuoteResult } from '@openlup/platform/tax';
 import { resolveThresholdShipping } from '@openlup/platform/shipping';
+import { GOVERNED_US_CADENCE_DAYS } from '@openlup/platform/subscriptions';
 import { createFixtureBindings, storefrontFixtureStates, storefrontScenarios } from '@openlup/platform/storefront/testing';
 import { createFixtureProofObserver } from '../browser/storefront-proof-kit.ts';
 import { dispatchAction } from '../host/bindings.ts';
@@ -24,7 +26,7 @@ import { actionAdmissionDocs } from '../host/origin-policy.ts';
 import { createApplication } from '../host/server.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
-import { parseHostArguments } from '../shared/config.ts';
+import { parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
 import { checkoutCompletionUrl } from '../shared/routes.ts';
 import { isOperationValue, operationTypes, type OperationInput, type TypedOperation } from '../shared/operation-types.ts';
@@ -39,7 +41,7 @@ const ledger = { orders: 0, payableOrders: 0, holds: 0, attempts: 0, captures: 0
 const fixtureArgs = ['--data-mode', 'fixture'];
 const fixtureAsset = '/assets/fixture-payment-element.js';
 
-async function start(t: { after(fn: () => Promise<void>): void }, args: string[] = [], date?: number) {
+async function start(t: { after(fn: () => Promise<void>): void }, args: string[] = [], date?: number, changeConfig?: (owned: StoreConfig) => void) {
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const address = probe.address();
@@ -52,8 +54,13 @@ async function start(t: { after(fn: () => Promise<void>): void }, args: string[]
       static now() { return ${date}; }
     };
   `)];
+  const owned = changeConfig === undefined ? [] : ['--import', 'data:text/javascript,' + encodeURIComponent(`
+    import { selectConfiguration } from ${JSON.stringify(new URL('../owned/store.config.ts', import.meta.url).href)};
+    (${changeConfig.toString()})(selectConfiguration(${JSON.stringify(config.id)}));
+  `)];
   const child = spawn(process.execPath,
-    [...clock, 'host/server.ts', '--configuration', config.id, '--port', String(address.port), ...args], { cwd: root });
+    [...clock, ...owned, 'host/server.ts', '--configuration', config.id, '--port', String(address.port), ...args],
+    { cwd: root, ...(changeConfig ? { env: {} } : {}) });
   const closed = once(child, 'close');
   t.after(async () => { child.kill(); await closed; });
   let stderr = '';
@@ -566,7 +573,7 @@ test('fixture returns Quote V2 money for both modes with and without a session',
     unitPrice.amountMinor += 123;
     owned.purchase.tax.vatRateBps = 2300;
     owned.offer.freeShippingFromMinor = 2_147_483_647;
-    const changed = fixtureQuote(owned, input.cart, Date.parse(quote.taxEvidence.taxDate));
+    const changed = await fixtureQuote(owned, input.cart, Date.parse(quote.taxEvidence.taxDate));
     assert.equal(changed.ok, true);
     if (!changed.ok) continue;
     const revised = commerceQuoteV2Schema.parse(changed.value.quote);
@@ -575,6 +582,231 @@ test('fixture returns Quote V2 money for both modes with and without a session',
     assert.ok(revised.lines[0]!.taxPositions[0]!.taxMinor > 0);
     assert.equal(revised.deliveryBuckets[0]!.parts.reduce((sum, part) => sum + part.lineTotalMinor, 0), owned.offer.shippingMinor);
     assert.equal(revised.payableMinor, revised.netTotal + revised.taxTotal);
+  }
+});
+
+test('exclusive CLI opens fixture state addresses and defaults without staging checkout', requiresProof, async t => {
+  const host = await start(t, [...fixtureArgs, '--fixture-default-state', 'checkout.tax_added'], undefined, owned => {
+    owned.purchase.taxBasis = 'tax_exclusive';
+    owned.quote.acquisition.enabled = false;
+  });
+  for (const address of ['/', '/api/fixtures/state/checkout.tax_added']) {
+    const { cookie, target } = await host.open(address);
+    assert.deepEqual([...target.searchParams], [...new URL(proof!.routes!.selectionEntry!.one_time!, host.origin).searchParams]);
+    assert.equal(target.pathname, new URL(proof!.routes!.surfaces!.checkout!, host.origin).pathname);
+    assert.deepEqual(await host.observe(cookie, 'address'), ledger);
+    assert.deepEqual(await host.observe(cookie), ledger);
+  }
+  for (const state of storefrontFixtureStates) await host.open(`/api/fixtures/state/${state.id}`);
+  const owned = structuredClone(config);
+  owned.purchase.taxBasis = 'tax_exclusive';
+  const directory = await mkdtemp(join(tmpdir(), 'exclusive-proof-'));
+  t.after(() => rm(directory, { recursive: true }));
+  const proofFile = pathToFileURL(join(directory, 'storefront-proof.json'));
+  const incomplete = structuredClone(proof!);
+  delete incomplete.routes!.selectionEntry!.one_time;
+  await writeFile(proofFile, JSON.stringify(incomplete));
+  await assert.rejects(() => createFixtureHost(owned, 'checkout.tax_added', proofFile),
+    /starter_fixture_proof_routes_required\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u);
+  const oneTimeOnly = structuredClone(proof!);
+  delete oneTimeOnly.routes!.selectionEntry!.subscription;
+  await writeFile(proofFile, JSON.stringify(oneTimeOnly));
+  const fixture = await createFixtureHost(owned, 'checkout.tax_added', proofFile);
+  const server = createApplication(undefined, owned, 0, { dataMode: 'fixture', fixture }).listen(0, '127.0.0.1');
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  await once(server, 'listening');
+  const bound = server.address();
+  assert.ok(bound && typeof bound !== 'string');
+  const response = await fetch(`http://127.0.0.1:${bound.port}${fixtureScenarioAddress('paid_pending_activation')}`, { redirect: 'manual' });
+  assert.equal(response.status, 409);
+  assert.equal(response.headers.get('set-cookie'), null);
+  assert.equal((await response.json()).code, 'starter_fixture_selection_entry_required');
+});
+
+test('exclusive CLI seals the discounted net merchandise and delivery tax at the state clock', requiresProof, async t => {
+  const host = await start(t, fixtureArgs, undefined, owned => {
+    owned.purchase.taxBasis = 'tax_exclusive';
+    owned.quote.acquisition.enabled = false;
+    owned.purchase.tax.vatRateBps = 2300;
+    owned.offer.products[0]!.unitPrice.amountMinor = 3750;
+    owned.offer.products[1]!.unitPrice.amountMinor = 4500;
+    owned.offer.subscriptionDiscountBps = 500;
+    owned.offer.subscriptionRoundingQuantumMinor = 10;
+    owned.offer.freeShippingFromMinor = 12000;
+    owned.offer.shippingMinor = 7;
+  });
+  const { cookie } = await host.open('/');
+  const [first, second] = config.offer.products;
+  const cart = { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null };
+  const lines = (a: number, b: number) => [{ sku: first!.sku, quantity: a }, { sku: second!.sku, quantity: b }];
+  for (const [selection, product, discount, shipping, tax, total] of [
+    [{ ...cart, lines: lines(2, 1) }, 11400, 600, 7, 856, 12263],
+    [{ ...cart, lines: [{ sku: first!.sku, quantity: 4 }] }, 14250, 750, 0, 1069, 15319],
+    [{ ...cart, mode: 'subscription', cadenceDays: config.offer.defaultCadenceDays, lines: [{ sku: first!.sku, quantity: 1 }] },
+      3560, 0, 7, 268, 3835],
+  ] as const) {
+    const input = { cart: selection, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY };
+    const result = await host.action('offer.validate', input, cookie);
+    if (selection.mode === 'subscription' && !GOVERNED_US_CADENCE_DAYS.some(days => days === selection.cadenceDays)) {
+      // Extracted stores can choose cadences outside the governed exclusive subscription range.
+      assert.deepEqual(result, { ok: false, code: 'subscription_cadence_not_permitted' });
+      continue;
+    }
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(await host.action('offer.validate', input), result);
+    assert.deepEqual(await host.action('offer.validate', input, cookie), result);
+    const { quote, ...value } = result.value;
+    assert.deepEqual({ ...value, lines: undefined }, {
+      lines: undefined, subtotalMinor: product + discount, modeDiscountMinor: selection.mode === 'subscription' ? 190 : 0,
+      discountMinor: discount, shippingMinor: shipping, totalMinor: total, taxMinor: tax,
+      productPayableMinor: product, taxIncluded: false, currency: config.market.currency, mode: selection.mode,
+      cadenceDays: selection.cadenceDays, quoteAcceptance: null, expectedTotal: { amountMinor: total, currency: config.market.currency },
+    });
+    const parsed = commerceQuoteV2Schema.parse(quote);
+    assert.equal(parsed.status, 'estimate');
+    assert.equal(parsed.taxEvidence.kind, 'tax_calculation');
+    assert.equal(parsed.taxEvidence.taxDate, new Date(storefrontFixtureStates.find(state => state.id === 'browse.default')!.clock).toISOString());
+    assert.equal(parsed.taxTotal, tax);
+    assert.equal(parsed.payableMinor, total);
+    assert.equal(parsed.deliveryBuckets.length, shipping === 0 ? 0 : 1);
+  }
+  const zeroHost = await start(t, fixtureArgs, undefined, owned => {
+    owned.purchase.taxBasis = 'tax_exclusive';
+    owned.offer.products[0]!.unitPrice.amountMinor = 6;
+    owned.offer.products[0]!.permittedPurchaseModes = ['one_time'];
+    owned.offer.freeShippingFromMinor = 6;
+  });
+  const zero = await zeroHost.action('offer.validate', { cart: { ...cart, lines: [{ sku: first!.sku, quantity: 1 }] } });
+  assert.equal(zero.ok, true, JSON.stringify(zero));
+  assert.equal(zero.value.taxMinor, 0);
+  assert.equal(zero.value.totalMinor, 6);
+  assert.equal(zero.value.productPayableMinor, 6);
+  const intro = await host.action('offer.validate', { ...purchase('subscription'),
+    acquisitionCapability: ACQUISITION_TERMS_CAPABILITY, hasIntroOffer: true }, cookie);
+  assert.equal(intro.ok, false);
+  assert.equal(intro.code, GOVERNED_US_CADENCE_DAYS.some(days => days === config.offer.defaultCadenceDays)
+    ? 'subscription_intro_or_trial_unsupported' : 'subscription_cadence_not_permitted');
+});
+
+test('exclusive tax producer verifies the estimate request key independently of money composition', async () => {
+  const owned = structuredClone(config);
+  owned.purchase.taxBasis = 'tax_exclusive';
+  owned.offer.freeShippingFromMinor = 20_000;
+  const cart = { schemaVersion: 1, configuration: owned.id, mode: 'one_time', cadenceDays: null,
+    lines: [{ sku: owned.offer.products[0]!.sku, quantity: owned.offer.minUnits }] };
+  let foreignReturned = false;
+  const substitute: typeof localRateTable = options => {
+    const table = localRateTable(options);
+    return { ...table, async quote(request) {
+      const other = makeTaxQuoteRequest('fixture:other-valid-key', request.input);
+      const original = await table.quote(request);
+      const foreign = await table.quote(other);
+      assert.equal(other.inputDigest, request.inputDigest);
+      assert.equal(original.kind, 'estimate');
+      assert.equal(foreign.kind, 'estimate');
+      assert.deepEqual(foreign.money, original.money);
+      assert.equal(verifyTaxQuoteResult(other, foreign), undefined);
+      const refusal = verifyTaxQuoteResult(request, foreign);
+      assert.equal(refusal?.code, 'tax_reference_conflict');
+      assert.equal(refusal?.field, '/evidence/requestKey');
+      foreignReturned = true;
+      return foreign;
+    } };
+  };
+  const clock = Date.UTC(2035, 0, 1);
+  assert.equal((await fixtureQuote(owned, cart, clock)).ok, true);
+  const answer = await fixtureQuote(owned, cart, clock, 0, substitute);
+  assert.equal(foreignReturned, true);
+  assert.deepEqual(answer, { ok: false, code: 'starter_quote_unavailable' });
+
+  let changedDeliveryReturned = false;
+  const changedDelivery = await fixtureQuote(owned, cart, clock, 0, options => {
+    const table = localRateTable(options);
+    return { ...table, async quote(request) {
+      const { input } = request;
+      assert.equal(input.delivery.length, 1);
+      const revised = makeTaxQuoteRequest(request.key, {
+        ...input,
+        money: { ...input.money, delivery: input.money.delivery.map(row => ({ ...row, amountMinor: row.amountMinor + 1 })) },
+        delivery: input.delivery.map(row => ({ ...row, cost: { ...row.cost, amountMinor: row.cost.amountMinor + 1 } })),
+      });
+      const estimate = await table.quote(revised);
+      assert.equal(estimate.kind, 'estimate');
+      assert.equal(verifyTaxQuoteResult(revised, estimate), undefined);
+      assert.equal(verifyTaxQuoteResult(request, estimate)?.field, '/evidence/inputDigest');
+      changedDeliveryReturned = true;
+      return estimate;
+    } };
+  });
+  assert.equal(changedDeliveryReturned, true);
+  assert.deepEqual(changedDelivery, { ok: false, code: 'starter_quote_unavailable' });
+});
+
+test('exclusive embedded replay keeps the original pair when calculation overflows', requiresProof, async () => {
+  const clock = Date.UTC(2035, 0, 1);
+  const input = purchase();
+  for (const changedPayloadPolicy of ['refuse_changed', 'update_in_place'] as const) {
+    const owned = structuredClone(config);
+    owned.purchase.taxBasis = 'tax_exclusive';
+    owned.offer.freeShippingFromMinor = 20_000;
+    const product = owned.offer.products.find(item => item.sku === input.cart.lines[0]!.sku)!;
+    const cart = { ...input.cart, lines: [{ sku: product.sku, quantity: 1 }] };
+    const scenario = 'client_action_pending_reload_return';
+    const script = createFixtureBindings({ scenario, clock: { now: () => clock }, identifierSeed: scenario, changedPayloadPolicy });
+    const { bindings } = fixtureActions(script, randomUUID(), owned, clock, false, `scenario:${scenario}`);
+    const key = randomUUID();
+    const act = (operation: Parameters<typeof dispatchAction>[1], data: Parameters<typeof dispatchAction>[2], commandKey = key) =>
+      dispatchAction(bindings, operation, data, { config: owned, commandKey, actor: { customerRef: null, operatorRef: null } });
+    const quote = await act('offer.validate', { cart });
+    assert.ok(quote.ok && isOperationValue('offer.validate', quote.value) && 'expectedTotal' in quote.value);
+    const submitted = { ...input, cart, expectedTotal: quote.value.expectedTotal };
+    const create = await act('checkout.create', submitted);
+    assert.ok(create.ok && isOperationValue('checkout.create', create.value));
+    const { orderRef, paymentHandoff, token, tax } = create.value;
+    assert.ok(token && paymentHandoff && tax);
+    const retained = { orderRef, paymentHandoff, token, tax, total: quote.value.expectedTotal };
+    const check = (answer: Awaited<ReturnType<typeof act>>, replayed = false) => {
+      assert.ok(answer.ok);
+      assert.equal(answer.replayed === true, replayed);
+      const value = answer.value as typeof retained;
+      for (const [field, fact] of Object.entries(retained)) {
+        if (field !== 'token' || replayed) assert.deepEqual(value[field as keyof typeof retained], fact, field);
+      }
+    };
+    check(create);
+    const before = await script.observer.ledger(subject);
+    assert.deepEqual(before, { ...ledger, orders: 1, payableOrders: 1, holds: 1, attempts: 1 });
+
+    product.unitPrice.amountMinor += 1234;
+    const different = await act('offer.validate', { cart });
+    assert.ok(different.ok && isOperationValue('offer.validate', different.value));
+    assert.notEqual(different.value.taxMinor, tax.amountMinor);
+    assert.notEqual(different.value.totalMinor, retained.total.amountMinor);
+    check(await act('checkout.create', submitted), true);
+
+    owned.offer.shippingMinor = Number.MAX_SAFE_INTEGER - product.unitPrice.amountMinor;
+    let calculatorRefusal: string | undefined;
+    const unavailable = { ok: false, code: 'starter_quote_unavailable' };
+    assert.deepEqual(await fixtureQuote(owned, cart, clock, 0, options => {
+      const table = localRateTable(options);
+      return { ...table, async quote(request) {
+        const answer = await table.quote(request);
+        if (answer.kind === 'refused') calculatorRefusal = answer.code;
+        return answer;
+      } };
+    }), unavailable);
+    assert.equal(calculatorRefusal, 'tax_amount_out_of_range');
+    assert.deepEqual(await act('offer.validate', { cart }), unavailable);
+    assert.deepEqual(await act('checkout.create', submitted, randomUUID()), unavailable);
+    check(await act('checkout.create', submitted), true);
+    const updated = await act('checkout.create', { ...submitted, city: 'Revised city' });
+    if (changedPayloadPolicy === 'update_in_place') check(updated, true);
+    else assert.deepEqual(updated, { ok: false, code: 'starter_checkout_changed' });
+    check(await act('checkout.continuation', { action: 'resume' }), true);
+    const read = await act('checkout.read', { orderRef, token });
+    assert.ok(read.ok && isOperationValue('checkout.read', read.value));
+    check(read);
+    assert.deepEqual(await script.observer.ledger(subject), before);
   }
 });
 
@@ -626,7 +858,7 @@ test('fixture subscription selection matches seeded prices and acquisition prici
   }
 });
 
-test('fixture applies the seeded bundle at the one-time threshold and prices shipping after discounts', () => {
+test('fixture applies the seeded bundle at the one-time threshold and prices shipping after discounts', async () => {
   const owned = structuredClone(selectConfiguration());
   const [first, second] = owned.offer.products;
   first!.unitPrice.amountMinor = 3750;
@@ -634,7 +866,7 @@ test('fixture applies the seeded bundle at the one-time threshold and prices shi
   const cart = { schemaVersion: 1, configuration: owned.id, mode: 'one_time', cadenceDays: null,
     lines: [{ sku: first!.sku, quantity: 2 }, { sku: second!.sku, quantity: 1 }] };
   const clock = Date.UTC(2035, 0, 1);
-  const bundled = fixtureQuote(owned, cart, clock);
+  const bundled = await fixtureQuote(owned, cart, clock);
   assert.ok(bundled.ok);
   assert.equal(bundled.value.subtotalMinor, 12000);
   assert.equal(bundled.value.discountMinor, 600);
@@ -642,20 +874,20 @@ test('fixture applies the seeded bundle at the one-time threshold and prices shi
   assert.deepEqual(bundled.value.expectedTotal, { amountMinor: 12040, currency: 'XTS' });
 
   second!.unitPrice.amountMinor -= 1;
-  const belowThreshold = fixtureQuote(owned, cart, clock);
+  const belowThreshold = await fixtureQuote(owned, cart, clock);
   assert.ok(belowThreshold.ok);
   assert.equal(belowThreshold.value.subtotalMinor, 11999);
   assert.equal(belowThreshold.value.discountMinor, 0);
   assert.equal(belowThreshold.value.totalMinor, 12639);
 });
 
-test('fixture matches inclusive display VAT and keeps Quote V2 component tax evidence', () => {
+test('fixture matches inclusive display VAT and keeps Quote V2 component tax evidence', async () => {
   const owned = structuredClone(selectConfiguration());
   owned.purchase.tax.vatRateBps = 2300;
   const cart = { schemaVersion: 1, configuration: owned.id, mode: 'subscription', cadenceDays: owned.offer.defaultCadenceDays,
     lines: owned.offer.products.slice(0, 2).map(({ sku }) => ({ sku, quantity: 1 })) };
   const clock = Date.UTC(2035, 0, 1);
-  const active = fixtureQuote(owned, cart, clock);
+  const active = await fixtureQuote(owned, cart, clock);
   assert.ok(active.ok);
   assert.equal(active.value.subtotalMinor, 7970);
   assert.equal(active.value.discountMinor, 1586);
@@ -667,18 +899,18 @@ test('fixture matches inclusive display VAT and keeps Quote V2 component tax evi
 
   owned.quote.acquisition.effectiveFrom = new Date(clock).toISOString();
   owned.quote.acquisition.effectiveTo = new Date(clock + 1000).toISOString();
-  assert.deepEqual(fixtureQuote(owned, cart, clock - 1), { ok: false, code: 'acquisition_terms_not_effective' });
-  assert.deepEqual(fixtureQuote(owned, cart, clock), active);
-  assert.deepEqual(fixtureQuote(owned, cart, clock + 1000), { ok: false, code: 'acquisition_terms_not_effective' });
+  assert.deepEqual(await fixtureQuote(owned, cart, clock - 1), { ok: false, code: 'acquisition_terms_not_effective' });
+  assert.deepEqual(await fixtureQuote(owned, cart, clock), active);
+  assert.deepEqual(await fixtureQuote(owned, cart, clock + 1000), { ok: false, code: 'acquisition_terms_not_effective' });
 
   owned.quote.acquisition.effectiveFrom = '2035-01-01T01:00:00+01:00';
-  const pendingBenefit = fixtureQuote(owned, cart, clock);
+  const pendingBenefit = await fixtureQuote(owned, cart, clock);
   assert.ok(pendingBenefit.ok);
   assert.equal(pendingBenefit.value.discountMinor, 0);
   assert.equal(pendingBenefit.value.totalMinor, 7970);
 
   owned.quote.acquisition.enabled = false;
-  const disabled = fixtureQuote(owned, cart, clock + 1000);
+  const disabled = await fixtureQuote(owned, cart, clock + 1000);
   assert.ok(disabled.ok);
   assert.equal(disabled.value.discountMinor, 0);
   assert.equal(disabled.value.totalMinor, 7970);
@@ -847,8 +1079,6 @@ test('startup refuses credential options, ambiguous exposure and unsupported def
   assert.throws(() => parseHostArguments(['--port', '0'], true, true), /starter_port_invalid/u);
   assert.throws(() => parseHostArguments(['--port', '0', '--database-url-file', 'unused']), /starter_port_invalid/u);
   assert.throws(() => parseHostArguments(['--port', '0', '--listen', '0.0.0.0']), /starter_port_invalid/u);
-  await assert.rejects(() => createFixtureHost({ ...config, purchase: { ...config.purchase, taxBasis: 'tax_exclusive' } }),
-    /starter_fixture_tax_adapter_required/u);
   if (proof) {
     const exposed = await start(t, [...fixtureArgs, '--listen', '0.0.0.0', '--allow-fixture-non-loopback']);
     assert.equal((await exposed.get('/api/config')).status, 200);

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Browser, type Page, type Request, type Route } from '@playwright/test';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -370,4 +370,451 @@ test('the fixture element reload and return scenario passes at 320 pixels', asyn
     expect(result.verdict.result).toBe('passed');
     expect(result.verdict.control.applied).toBe(true);
   }
+});
+
+test.describe(() => {
+  let owned: typeof config;
+  let exclusiveHost: typeof host;
+  let base: string;
+  const empty = { orders: 0, payableOrders: 0, holds: 0, attempts: 0, captures: 0 };
+  const actionPath = (operation: string) => `/api/actions/${operation}`;
+  const quotePath = actionPath('offer.validate');
+  const createPath = actionPath('checkout.create');
+  const action = (page: Page, name: string) => page.locator(`[data-openlup-action="${name}"]`);
+  const terms = (page: Page) => page.locator('[data-openlup-field="terms_accepted"]');
+  const stateAddress = (state: string) => `${base}/api/fixtures/state/${state}`;
+  const money = (minor: number) => new Intl.NumberFormat(owned.market.defaultLocale, {
+    style: 'currency', currency: owned.market.currency,
+  }).format(minor / 100);
+  const post = (page: Page, operation: string, data: unknown, key: string = randomUUID()) =>
+    page.request.post(base + actionPath(operation), {
+      headers: { Origin: base, 'X-Starter-Request': '1', 'Idempotency-Key': key },
+      data: data as Record<string, unknown>,
+    });
+  const reply = (page: Page, path: string) => page.waitForResponse(response => response.url().endsWith(path), { timeout: 10_000 });
+  const observe = async (page: Page, subject: string) => {
+    const response = await page.request.get(base + '/api/fixtures/observer', { params: { subject } });
+    expect(response.ok()).toBe(true);
+    return (await response.json()).value;
+  };
+
+  test.beforeEach(async () => {
+    owned = structuredClone(config);
+    owned.purchase.taxBasis = 'tax_exclusive';
+    owned.quote.acquisition.enabled = false;
+    owned.offer.products[0]!.unitPrice.amountMinor = 4000;
+    owned.offer.shippingMinor = 6;
+    owned.offer.freeShippingFromMinor = 20_000;
+    const fixture = await createFixtureHost(owned);
+    exclusiveHost = createApplication(undefined, owned, 0, { dataMode: 'fixture', fixture }).listen(0, '127.0.0.1');
+    await once(exclusiveHost, 'listening');
+    const address = exclusiveHost.address();
+    if (!address || typeof address === 'string') throw new Error('test port unavailable');
+    base = `http://127.0.0.1:${address.port}`;
+  });
+
+  test.afterEach(async () => {
+    if (exclusiveHost) await new Promise<void>(resolve => exclusiveHost.close(() => resolve()));
+  });
+
+  async function expectQuote(page: Page, value: { taxMinor: number; totalMinor: number }, showsTax = true) {
+    const summary = page.locator('.summary');
+    const tax = summary.locator('[data-quote-tax]');
+    if (showsTax) {
+      await expect(tax.locator('dt')).toHaveText(/^(Sales tax|Podatek)$/u);
+      await expect(tax.locator('dd')).toHaveText(money(value.taxMinor));
+      await expect(tax).toBeVisible();
+    } else await expect(tax).toHaveCount(0);
+    const total = summary.locator('dl > div').filter({ has: page.locator('dt').filter({ hasText: /^(Estimated total|Szacowana suma)$/u }) });
+    await expect(total.locator('dd')).toHaveText(money(value.totalMinor));
+    await expect(total).toBeVisible();
+  }
+
+  test('exclusive fixture quotes render tax and payable', async ({ browser }) => {
+    const proof = await readFixtureProof();
+    const [first, , small] = owned.offer.products;
+    for (const width of [320, 1280]) {
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      try {
+        const replaceAmounts = async (route: Route) => {
+          const response = await route.fetch();
+          const answer = await response.json();
+          if (answer.ok) {
+            const value = answer.value;
+            value.taxMinor += 211;
+            value.totalMinor += 211;
+            value.expectedTotal.amountMinor += 211;
+            value.quote.payableMinor += 211;
+          }
+          await route.fulfill({ response, json: answer });
+        };
+        await page.route('**' + quotePath, replaceAmounts);
+        await page.goto(stateAddress('browse.default'));
+        await page.goto(base + '/build-your-box');
+        let response = reply(page, quotePath);
+        await page.locator(`input[name="${first!.sku}"]`).fill('1');
+        await expectQuote(page, (await (await response).json()).value);
+        await page.goto(base + `/products/${first!.slug}`);
+        await page.getByRole('button', { name: 'Add to cart' }).click();
+        response = reply(page, quotePath);
+        await page.locator('main').getByRole('link', { name: 'Cart', exact: true }).click();
+        await expect(page).toHaveURL(base + '/cart');
+        await expectQuote(page, (await (await response).json()).value);
+
+        await page.evaluate(() => localStorage.clear());
+        for (const id of ['cart.with_selection', 'checkout.consent_required', 'checkout.tax_added', 'checkout.price_changed']) {
+          response = reply(page, quotePath);
+          await page.goto(stateAddress(id));
+          await expectQuote(page, (await (await response).json()).value);
+        }
+        // The same reply without the host marker follows the installed builder and cart presentation.
+        const unmark = async (route: Route) => {
+          const response = await route.fetch();
+          const body = (await response.text()).replace(/<aside[^>]*data-openlup-fixture-banner[^>]*>.*?<\/aside>/su, '');
+          await route.fulfill({ response, body });
+        };
+        await page.route('**/build-your-box', unmark);
+        response = reply(page, quotePath);
+        await page.goto(base + '/build-your-box');
+        await expect(page.locator('[data-openlup-fixture-banner]')).toHaveCount(0);
+        await expectQuote(page, (await (await response).json()).value, false);
+        await page.route('**/cart?*', unmark);
+        response = reply(page, quotePath);
+        await page.goto(base + proof.routes!.selectionEntry!.one_time);
+        await expect(page.locator('[data-openlup-fixture-banner]')).toHaveCount(0);
+        await expectQuote(page, (await (await response).json()).value, false);
+        await page.unroute('**/cart?*');
+        await page.unroute('**/build-your-box');
+        await page.unroute('**' + quotePath, replaceAmounts);
+
+        response = reply(page, quotePath);
+        await page.goto(stateAddress('checkout.price_changed'));
+        const initial = (await (await response).json()).value;
+        await expectQuote(page, initial);
+        expect(initial.shippingMinor).toBe(6);
+        const subject = await page.locator('[name="email"]').inputValue();
+        const cart = parseSelectionEntry(owned, new URL(proof.routes!.selectionEntry!.one_time!, base).searchParams);
+        expect(cart.kind).toBe('read');
+        if (cart.kind !== 'read') throw new Error('invalid proof selection');
+        const submit = { cart: cart.candidate, email: subject, termsAccepted: true, termsRevision: owned.legal.revision };
+        const taxExcluded = { ...submit, expectedTotal: { ...initial.expectedTotal, amountMinor: initial.totalMinor - initial.taxMinor } };
+        expect(await (await post(page, 'checkout.create', taxExcluded)).json()).toMatchObject({ ok: false, code: 'starter_quote_price_changed' });
+        await terms(page).check();
+        const changed = reply(page, createPath);
+        await action(page, 'place_order').click();
+        expect(await (await changed).json()).toMatchObject({ ok: false, code: 'starter_quote_price_changed' });
+        const refreshed = { taxMinor: initial.taxMinor + 1, totalMinor: initial.totalMinor + 2 };
+        await expectQuote(page, refreshed);
+        await expect(terms(page)).not.toBeChecked();
+        expect(await (await post(page, 'checkout.create', { ...submit, expectedTotal: initial.expectedTotal })).status()).toBe(409);
+        expect(await observe(page, subject)).toEqual(empty);
+        await terms(page).check();
+        const placed = reply(page, createPath);
+        await action(page, 'place_order').click();
+        const accepted = await placed;
+        const placedBody = await accepted.json();
+        expect(placedBody.ok).toBe(true);
+        const request = accepted.request();
+        const replay = await post(page, 'checkout.create', request.postDataJSON(), (await request.allHeaders())['idempotency-key']!);
+        expect(await replay.json()).toMatchObject({ ok: true, replayed: true, value: { orderRef: placedBody.value.orderRef } });
+        expect(await observe(page, subject)).toEqual({ ...empty, orders: 1, payableOrders: 1, holds: 1 });
+
+        const previousSmall = structuredClone(small!);
+        small!.unitPrice.amountMinor = 6;
+        small!.permittedPurchaseModes = ['one_time'];
+        owned.offer.shippingMinor = 0;
+        await page.goto(stateAddress('browse.default'));
+        await page.evaluate(() => localStorage.clear());
+        const zeroReply = page.waitForResponse(response => response.url().endsWith(quotePath)
+          && response.request().postDataJSON().cart.lines[0]?.sku === small!.sku, { timeout: 10_000 }).then(response => response.json());
+        await page.goto(base + `/cart?mode=one_time&line=${small!.sku}%3A1`);
+        const { value: zero } = await zeroReply;
+        expect(zero.taxMinor).toBe(0);
+        await expectQuote(page, zero);
+        Object.assign(small!, previousSmall);
+        owned.offer.shippingMinor = 6;
+      } finally { await page.close(); }
+    }
+  });
+
+  test('exclusive subscription merchandise-only revalidation clears assent', async ({ page }) => {
+    const proof = await readFixtureProof();
+    const query = new URL(proof.routes!.selectionEntry!.subscription!, base).search;
+    await page.goto(stateAddress('browse.default'));
+    await page.goto(base + '/checkout' + query);
+    await page.locator('[name="email"]').fill('subscription@example.test');
+    const city = page.locator('[name="city"]');
+    await city.fill('Example');
+    const reviewed = reply(page, quotePath);
+    await city.blur();
+    expect((await (await reviewed).json()).ok).toBe(true);
+    await expect(page.locator('[data-checkout-quote-summary] .summary')).toBeVisible();
+    const disclosure = page.locator('[data-rosca-disclosure]');
+    await expect(disclosure).toBeVisible();
+    const original = await disclosure.innerText();
+    let creates = 0;
+    await page.route('**' + createPath, route => {
+      creates++;
+      return route.continue();
+    });
+    let acceptedTotal: unknown;
+    const supplied = 37;
+    await page.route('**' + quotePath, async route => {
+      const response = await route.fetch();
+      const answer = await response.json();
+      expect(answer.ok).toBe(true);
+      acceptedTotal = answer.value.expectedTotal;
+      answer.value.productPayableMinor = supplied;
+      await route.fulfill({ response, json: answer });
+    });
+    await terms(page).check();
+    await action(page, 'place_order').click();
+    await expect(disclosure).toContainText(money(supplied));
+    expect(await disclosure.innerText()).not.toBe(original);
+    await expect(terms(page)).not.toBeChecked();
+    expect(creates).toBe(0);
+    await terms(page).check();
+    const sent = reply(page, createPath);
+    await action(page, 'place_order').click();
+    const response = await sent;
+    expect((await response.json()).ok).toBe(true);
+    expect(response.request().postDataJSON()).toMatchObject({
+      renderedDisclosure: expect.stringContaining(money(supplied)), expectedTotal: acceptedTotal,
+    });
+    expect(creates).toBe(1);
+  });
+
+  test('exclusive tax-added state sheet captures both widths', async ({ browser }) => {
+    const proof = await readStorefrontProof(process.cwd(), 'fixture_preview');
+    const identity = await storefrontBuildIdentity(process.cwd(), proof, undefined, 'fixture_preview');
+    const directory = await mkdtemp(join(tmpdir(), 'exclusive-state-sheet-'));
+    const id = 'checkout.tax_added';
+    let screenshots = 0;
+    const captureBrowser = (releaseQuote: boolean) => ({
+      async newContext(options: Parameters<Browser['newContext']>[0]) {
+        const context = await browser.newContext(options);
+        const newPage = context.newPage.bind(context);
+        context.newPage = async () => {
+          const page = await newPage();
+          let value: { taxMinor: number; totalMinor: number } | undefined;
+          const screenshot = page.screenshot.bind(page);
+          page.screenshot = async options => {
+            screenshots++;
+            expect(releaseQuote).toBe(true);
+            expect(value).toBeDefined();
+            await expectQuote(page, value!);
+            return screenshot(options);
+          };
+          await page.route('**' + quotePath, async route => {
+            const response = await route.fetch();
+            value = (await response.json()).value;
+            await expect(page.locator('main h1')).toBeVisible();
+            await expect(action(page, 'place_order')).toBeVisible();
+            await expect(page.locator('[data-quote-tax]')).toHaveCount(0);
+            if (releaseQuote) await route.fulfill({ response });
+          });
+          return page;
+        };
+        return context;
+      },
+    }) as Browser;
+    const write = (target: string, release: boolean) => writeStatesSheet(target, identity.build.clients[0]!.digest, (state, width) =>
+      state.id === id ? captureState(captureBrowser(release), base, proof, identity, state, width) : Promise.resolve({ screenshot: null, anchors: [] }));
+    const read = async (target: string) => {
+      const output = join(target, '.context/storefront-states');
+      const index = JSON.parse(await readFile(join(output, 'index.json'), 'utf8'));
+      return { output, captures: index.states.find((item: { id: string }) => item.id === id).captures };
+    };
+    try {
+      await write(directory, true);
+      const { output, captures } = await read(directory);
+      const html = await readFile(join(output, 'index.html'), 'utf8');
+      for (const [index, width] of [320, 1280].entries()) {
+        const screenshot = `${id}.${width}.png`;
+        expect(captures[index]).toEqual({ width, screenshot, warnings: [] });
+        expect(html).toContain(`href="${screenshot}"`);
+        const png = await readFile(join(output, screenshot));
+        expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+        expect(png.readUInt32BE(16)).toBe(width);
+      }
+      expect(screenshots).toBe(2);
+      await write(join(directory, 'withheld'), false);
+      expect(screenshots).toBe(2);
+      expect((await read(join(directory, 'withheld'))).captures).toEqual([320, 1280].map(width => ({
+        width, screenshot: null, warnings: expect.arrayContaining([expect.stringMatching(/amounts did not become visible/u)]),
+      })));
+    } finally { await rm(directory, { recursive: true }); }
+  });
+
+  test('exclusive embedded orders retain frozen tax and payable', async ({ page }) => {
+    const proof = await readFixtureProof();
+    const selection = parseSelectionEntry(owned, new URL(proof.routes!.selectionEntry!.one_time!, base).searchParams);
+    if (selection.kind !== 'read') throw new Error('invalid proof selection');
+    const cart = selection.candidate;
+    const product = owned.offer.products.find(item => item.sku === cart.lines[0]!.sku)!;
+    const cardMoney = (amount: { amountMinor: number; currency: string }) =>
+      new Intl.NumberFormat(owned.market.defaultLocale, { style: 'currency', currency: amount.currency,
+        currencyDisplay: 'code', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount.amountMinor / 100);
+    type Pair = { total: { amountMinor: number; currency: string }; tax: { amountMinor: number; currency: string } };
+    const pair = ({ total, tax }: Pair) => ({ total, tax });
+    const checkCard = async (value: Pair, showsTax = true) => {
+      const card = page.locator('[data-card-payment-element]');
+      await expect(card.locator('[data-card-payment-total]')).toContainText(cardMoney(value.total));
+      if (showsTax) await expect(card.locator('[data-order-tax]')).toHaveText('Sales tax ' + cardMoney(value.tax));
+      else await expect(card.locator('[data-order-tax]')).toHaveCount(0);
+    };
+    const openStaged = async (id: string, beforeNavigation?: () => void) => {
+      const redirect = await page.request.get(stateAddress(id), { maxRedirects: 0 });
+      expect(redirect.status()).toBe(303);
+      const target = new URL(redirect.headers().location!);
+      const token = target.searchParams.get('token');
+      expect(token).toBeTruthy();
+      beforeNavigation?.();
+      await page.goto(target.href);
+      return token!;
+    };
+    const read = async (token: string) => {
+      const response = await post(page, 'checkout.read', { token });
+      const result = await response.json();
+      expect(result.ok).toBe(true);
+      return result.value;
+    };
+    const reprice = async (frozen: Pair) => {
+      product.unitPrice.amountMinor += 2000;
+      const revised = await (await post(page, 'offer.validate', { cart })).json();
+      expect(revised.ok).toBe(true);
+      expect(revised.value.taxMinor).not.toBe(frozen.tax.amountMinor);
+      expect(revised.value.totalMinor).not.toBe(frozen.total.amountMinor);
+      return revised.value;
+    };
+    const differs = (variant: 'historical' | 'wrong_currency' | 'missing_total') => async (route: Route) => {
+      const response = await route.fetch();
+      const result = await response.json();
+      if (result.ok) {
+        if (variant === 'historical') delete result.value.tax;
+        if (variant === 'wrong_currency') result.value.tax.currency = 'USD';
+        if (variant === 'missing_total') delete result.value.total;
+      }
+      await route.fulfill({ response, json: result });
+    };
+
+    for (const id of ['unavailable', 'loading', 'ready', 'failed']) {
+      const token = await openStaged('checkout.payment_form_' + id);
+      const retained = await read(token);
+      const frozen = pair(retained);
+      expect(frozen.tax).toEqual({ amountMinor: expect.any(Number), currency: frozen.total.currency });
+      await checkCard(frozen);
+      await reprice(frozen);
+      if (id === 'failed') {
+        const commands: string[] = [];
+        const record = (request: Request) => {
+          if (request.method() === 'POST' && request.url().includes('/api/actions/checkout.')) commands.push(request.url());
+        };
+        page.on('request', record);
+        try {
+          await action(page, 'reload_payment_form').click();
+          await expect(action(page, 'submit_payment')).toBeVisible();
+          await checkCard(frozen);
+          expect(commands).toEqual([]);
+        } finally { page.off('request', record); }
+      }
+      await page.reload();
+      await checkCard(frozen);
+      expect(await read(token)).toMatchObject({ ...frozen, orderRef: retained.orderRef, paymentHandoff: retained.paymentHandoff });
+      if (id === 'ready') {
+        for (const variant of ['historical', 'wrong_currency', 'missing_total'] as const) {
+          const intercept = differs(variant);
+          await page.route('**' + actionPath('checkout.read'), intercept);
+          await page.reload();
+          if (variant === 'missing_total') {
+            await expect(page.getByText('starter_card_total_unverified', { exact: true })).toBeVisible();
+            await expect(page.locator('[data-payment-element-mount], [data-order-tax]')).toHaveCount(0);
+          } else await checkCard(frozen, false);
+          await page.unroute('**' + actionPath('checkout.read'), intercept);
+        }
+      }
+    }
+
+    const retryToken = await openStaged('checkout.declined_retry_same_attempt');
+    const prior = await read(retryToken);
+    const attemptBefore = await (await post(page, 'checkout.payment', { action: 'inspect', token: retryToken })).json();
+    const retryLedger = await observe(page, 'address');
+    const seedQuote = await (await post(page, 'offer.validate', { cart })).json();
+    expect(seedQuote.ok).toBe(true);
+    const retryAmounts = { total: seedQuote.value.expectedTotal, tax: {
+      amountMinor: seedQuote.value.taxMinor, currency: seedQuote.value.currency,
+    } };
+    await reprice(retryAmounts);
+    await action(page, 'retry_payment').click();
+    await checkCard(retryAmounts);
+    const retried = await read(retryToken);
+    expect(retried).toMatchObject({ ...retryAmounts, orderRef: prior.orderRef,
+      paymentHandoff: { attemptRef: attemptBefore.value.attemptRef } });
+    expect(await observe(page, 'address')).toEqual(retryLedger);
+
+    await page.goto(base + '/api/fixtures/scenario/client_action_pending_reload_return');
+    await action(page, 'proceed_to_checkout').click();
+    await expectQuote(page, (await (await post(page, 'offer.validate', { cart })).json()).value);
+    const subject = await page.locator('[name="email"]').inputValue();
+    await terms(page).check();
+    const created = reply(page, createPath);
+    await action(page, 'place_order').click();
+    const create = await created;
+    const submitted = create.request().postDataJSON();
+    const key = (await create.request().allHeaders())['idempotency-key']!;
+    const result = await create.json();
+    expect(result.ok).toBe(true);
+    const original = result.value;
+    const frozen = pair(original);
+    const identity = { orderRef: original.orderRef, paymentHandoff: original.paymentHandoff };
+    expect(frozen.tax).toEqual({ amountMinor: expect.any(Number), currency: frozen.total.currency });
+    await checkCard(frozen);
+    const originalLedger = await observe(page, subject);
+    expect(originalLedger).toEqual({ ...empty, orders: 1, payableOrders: 1, holds: 1, attempts: 1 });
+    await reprice(frozen);
+    await page.reload();
+    const resumed = reply(page, actionPath('checkout.continuation'));
+    await action(page, 'continue_payment').click();
+    expect(await (await resumed).json()).toMatchObject({ ok: true, replayed: true, value: { ...identity, ...frozen } });
+    await checkCard(frozen);
+    expect(await read(original.token)).toMatchObject({ ...identity, ...frozen });
+
+    // A continuation that supplies amounts without a handoff still shows its order summary.
+    const withoutHandoff = async (route: Route) => {
+      const response = await route.fetch();
+      const answer = await response.json();
+      expect(answer.ok).toBe(true);
+      delete answer.value.paymentHandoff;
+      await route.fulfill({ response, json: answer });
+    };
+    await page.route('**' + actionPath('checkout.continuation'), withoutHandoff);
+    await page.reload();
+    await action(page, 'continue_payment').click();
+    await expect(page.locator('[data-order-total]')).toHaveText(money(frozen.total.amountMinor));
+    await expect(page.locator('[data-order-tax]')).toHaveText('Sales tax ' + cardMoney(frozen.tax));
+    await page.unroute('**' + actionPath('checkout.continuation'), withoutHandoff);
+
+    const currentShipping = owned.offer.shippingMinor;
+    try {
+      // The selected unit price is admissible and the combined pre-tax basis fits.
+      owned.offer.shippingMinor = Number.MAX_SAFE_INTEGER - cart.lines.reduce((sum, line) =>
+        sum + owned.offer.products.find(item => item.sku === line.sku)!.unitPrice.amountMinor * line.quantity, 0);
+      const refusal = { ok: false, code: 'starter_quote_unavailable' };
+      expect(await (await post(page, 'offer.validate', { cart })).json()).toEqual(refusal);
+      expect(await (await post(page, 'checkout.create', submitted)).json()).toEqual(refusal);
+      expect(await (await post(page, 'checkout.create', submitted, key)).json())
+        .toMatchObject({ ok: true, replayed: true, value: { ...identity, ...frozen } });
+      expect(await observe(page, subject)).toEqual(originalLedger);
+      await openStaged('checkout.payment_form_ready', () => { owned.offer.shippingMinor = currentShipping; });
+      await expect(page.getByText('starter_card_total_unverified', { exact: true })).toBeVisible();
+      await expect(page.locator('[data-payment-element-mount], [data-order-tax]')).toHaveCount(0);
+    } finally { owned.offer.shippingMinor = currentShipping; }
+
+    const handoffToken = await openStaged('checkout.handoff_resumed');
+    await expect(action(page, 'continue_payment')).toBeVisible();
+    const inspected = await post(page, 'checkout.payment', { action: 'inspect', token: handoffToken });
+    expect(await inspected.json()).toMatchObject({ ok: true, value: {
+      action: { kind: 'redirect', url: expect.stringMatching(/^https:\/\/fixture\.invalid\//u) },
+    } });
+  });
 });

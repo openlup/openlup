@@ -81,6 +81,8 @@ function Review({ review, consent, setConsent, detailsLocation, onPlace, busy })
       </ul>
       <dl>
         <div><dt>Shipping</dt><dd>{money(quote.shippingMinor, quote.currency)}</dd></div>
+        {quote.taxIncluded === false && quote.taxMinor !== undefined
+          && <div><dt>Sales tax</dt><dd>{money(quote.taxMinor, quote.currency)}</dd></div>}
         <div className="total"><dt>Total</dt><dd>{money(quote.totalMinor, quote.currency)}</dd></div>
       </dl>
     </div>

@@ -106,6 +106,20 @@ export async function captureState(browser: Browser, origin: string, proof: Awai
         if (!(error instanceof errors.TimeoutError)) throw error;
       })));
     const anchors = await createPageHandle(page, { origin }).anchors();
+    if (state.id === 'checkout.tax_added') {
+      const summary = page.locator('[data-checkout-quote-summary]');
+      const amounts = [
+        summary.locator('[data-quote-tax]').filter({ has: page.locator('dt:visible').filter({ hasText: /^(Sales tax|Podatek)$/u }) }),
+        summary.locator('dl > div').filter({ has: page.locator('dt:visible').filter({ hasText: /^(Estimated total|Szacowana suma)$/u }) }),
+      ];
+      try {
+        await Promise.all(amounts.map(row => row.locator('dd').filter({ hasText: /[0-9]/u })
+          .waitFor({ state: 'visible', timeout: 5_000 })));
+      } catch (error) {
+        if (!(error instanceof errors.TimeoutError)) throw error;
+        return { screenshot: null, anchors, warning: 'The reviewed tax and payable amounts did not become visible.' };
+      }
+    }
     const screenshot = await page.screenshot({ fullPage: true, animations: 'disabled', timeout: 10_000 });
     return { screenshot, anchors, ...(warning && { warning }) };
   } finally {

@@ -17,3 +17,9 @@ export interface CareBrowserFixture { id: string; baseURL: string; ownerUrl: str
 export function writeBrowserFixtures(app: string, entries: CareBrowserFixture[]): Promise<void>;
 export function watchStarterHost(child: import('node:child_process').ChildProcess, configuration: string,
   defer: (release: () => Promise<void>) => void, recordLoss: (code: string) => void): () => boolean;
+
+export const fixtureStateTests: readonly string[];
+export function runRequiredBrowserWitness(options: {
+  label: string; report: string; run: () => Promise<unknown>; recheck: string; privateValues: string[];
+  requiredTitles: readonly string[]; count?: number;
+}): Promise<void>;

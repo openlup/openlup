@@ -38,7 +38,7 @@ export function buildRoscaDisclosure(input: {
   }
   const cadenceDays = quote.cadenceDays!;
   const pricingMode: 'net_fixed' | 'gross_fixed' = quote.taxIncluded === false ? 'net_fixed' : 'gross_fixed';
-  const netProductMinor = Math.max(0, quote.subtotalMinor - quote.discountMinor);
+  const netProductMinor = quote.productPayableMinor ?? Math.max(0, quote.subtotalMinor - quote.discountMinor);
   const shippingMinor = quote.shippingMinor;
   const taxMinor = quote.taxMinor ?? 0;
 

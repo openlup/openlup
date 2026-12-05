@@ -1474,9 +1474,10 @@ it("upgrades the starter document readers together and preserves reconciled cust
     expect(readFileSync(join(app, "owned/upgrade-notes", path.split("/").at(-1)!), "utf8")).toContain("Adopter document verification policy");
 });
 
-it.each([true, false])("upgrades owned client import checks and preserves client source, pristine=%s", pristine => {
+it.each([true, false])("upgrades the operation map and client import checks and preserves client source, pristine=%s", pristine => {
   const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
-  const checks = ["test/owned-client-imports.ts", "test/import-boundary.test.ts"];
+  const operationMap = "shared/operation-types.ts";
+  const checks = ["test/owned-client-imports.ts", "test/import-boundary.test.ts", operationMap];
   const client = "owned/client/src/index.ts";
   const source = "export { cartStatusSchema } from '@openlup/platform/commerce';\r\n";
   const ownership = { managed: ["package.json", ...checks],
@@ -1501,6 +1502,10 @@ it.each([true, false])("upgrades owned client import checks and preserves client
   expect(evidence.phases.some(({ name }) => name === "owned-client-import-reconciliation")).toBe(!pristine);
   for (const path of checks) expect(readFileSync(join(app, path))).toEqual(readFileSync(join(target, path)));
   expect(readFileSync(join(app, client), "utf8")).toBe(source);
+  const expected = starterUpgradeSnapshot(target, "999999.0.0");
+  expect(() => assertCompleteStarter(app, expected)).not.toThrow();
+  write(operationMap, "// Previous client import check.\n");
+  expect(() => assertCompleteStarter(app, expected)).toThrow("incomplete_application_upgrade");
 });
 
 it.each([

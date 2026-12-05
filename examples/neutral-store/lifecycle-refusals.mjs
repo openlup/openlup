@@ -300,7 +300,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_fixture_session_required: fixtureAddress('Open a fixture state or scenario address first.'),
   starter_fixture_state_unknown: fixtureAddress('Choose an id from storefrontFixtureStates.'),
   starter_fixture_subject_required: fixtureAddress('Supply the checkout email in one subject query parameter.'),
-  starter_fixture_tax_adapter_required: fixtureStartup('Choose a tax-inclusive configuration and supported fixture state, or run the tax proof.'),
+  starter_fixture_tax_adapter_required: fixtureStartup('Choose a tax-exclusive configuration or a compatible fixture state.'),
   starter_host_credential_file_exposed: fixtureStartup('Keep host credential files outside the directory passed to --static-root.'),
   starter_host_origin_options_database_forbidden: fixtureStartup('Remove --public-origin and --fixture-frame-ancestor from the database host command.'),
   starter_principal_not_admitted: { fix: 'Use a customer or operator session where the action requires one.', recheck: 'Repeat the admitted action.' },

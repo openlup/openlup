@@ -23,7 +23,7 @@ function observe(quote: OfferQuote & Record<string, unknown>, binding: string) {
   const terms = JSON.stringify([
     quote.mode, quote.cadenceDays, quote.currency,
     quote.lines.map(line => [line.sku, line.quantity, line.unitMinor, line.lineMinor, line.baseUnitMinor]),
-    quote.subtotalMinor, quote.discountMinor, quote.modeDiscountMinor, quote.shippingMinor, quote.taxMinor ?? 0, quote.taxIncluded ?? true, quote.totalMinor,
+    quote.subtotalMinor, quote.productPayableMinor ?? null, quote.discountMinor, quote.modeDiscountMinor, quote.shippingMinor, quote.taxMinor ?? 0, quote.taxIncluded ?? true, quote.totalMinor,
     review.total.amountMinor, review.total.currency, review.terms, quote.secondTotalMinor,
   ]);
   return { ...review, binding, terms };
@@ -269,17 +269,17 @@ export function createQuoteAcceptance(
   };
 }
 
+export function appendQuoteTax(context: PageContext, summaryNode: HTMLElement, taxMinor: number) {
+  const taxLabel = context.locale === 'pl' ? 'Podatek' : 'Sales tax';
+  const taxRow = el('div', { 'data-quote-tax': '' }, el('dt', {}, taxLabel), el('dd', {}, context.money(taxMinor)));
+  const list = summaryNode.querySelector('dl');
+  if (list) list.insertBefore(taxRow, list.lastElementChild);
+  else summaryNode.append(taxRow);
+}
+
 function decorateCheckoutSummary(context: PageContext, summaryNode: HTMLElement, quote: OfferQuote): HTMLElement[] {
   if (!summaryNode || typeof summaryNode.querySelector !== 'function') return [];
-  const showTax = quote.taxIncluded === false || (quote.taxMinor ?? 0) > 0;
-  if (showTax) {
-    const taxLabel = context.locale === 'pl' ? 'Podatek' : 'Sales tax';
-    const taxRow = el('div', {}, el('dt', {}, taxLabel), el('dd', {}, context.money(quote.taxMinor ?? 0)));
-    const list = summaryNode.querySelector('dl');
-    if (list && list.lastElementChild) list.insertBefore(taxRow, list.lastElementChild);
-    else if (list) list.append(taxRow);
-    else summaryNode.append(taxRow);
-  }
+  if (quote.taxIncluded === false || (quote.taxMinor ?? 0) > 0) appendQuoteTax(context, summaryNode, quote.taxMinor ?? 0);
   const products = [...(context.catalogueProducts ?? []), ...(context.config?.offer?.products ?? [])];
   const warnings = [...new Set(quote.lines
     .map(line => resolveProp65Warning(products.find(item => item.sku === line.sku), context.locale))
