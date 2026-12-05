@@ -2,7 +2,7 @@
 
 Requires starter 1.4.0 or later; check `.starter-origin.json`.
 
-If `ownership.json` lacks an `ownedClient` entry, upgrade to a starter that includes it before using an owned client.
+Upgrade first if `ownership.json` has no `ownedClient` entry.
 Put your source under `owned/client/`. Build with your framework and include
 `index.html`. From the application root, pass `--static-root <build-directory>`
 to the starter's `start` npm script.
