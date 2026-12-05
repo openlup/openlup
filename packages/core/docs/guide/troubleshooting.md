@@ -43,6 +43,9 @@ Find the refusal code below, read its cause and repair, then consult the [refusa
 
 The starter's storefront proof and the proof-file parser print these codes. [Resume a checkout in the browser](how-to/build/resume-checkout-in-the-browser.md#refusals) explains the proof file and the command they refer to.
 
+The fixture proof and `mark-disposable` commands first ship in the 1.6.0
+starter. If you use an older starter, including 1.5.1, upgrade the starter first.
+
 | Code | Cause | Fix |
 | --- | --- | --- |
 | `starter_client_declaration_invalid`, `starter_client_manifest_invalid` | The declared unit is incomplete or invalid. | Correct `host.client`, the unit manifest, lockfile, and TypeScript project. |

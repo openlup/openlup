@@ -3,8 +3,8 @@
 Requires starter 1.5.0 or later; check `.starter-origin.json`.
 
 The owned-client build integration and the fixture proof and state-list
-commands shown here ship in a starter released after 1.5.1. If your starter
-reports an unknown command, upgrade the starter first.
+commands shown here first ship in the 1.6.0 starter. If you use an older
+starter, including 1.5.1, upgrade the starter first.
 
 `./lifecycle origin` reports extraction provenance. For an upgraded store,
 follow the [starter upgrade procedure](../../upgrade/application-files.md)

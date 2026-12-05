@@ -46,7 +46,9 @@ Use configuration or a named fragment for the changes they cover. For complete
 layout or navigation changes, new workflows or application-specific routes, put
 the replacement client in `owned/client/`. The store maintains accessibility,
 security, compatibility and tests. Keep package engines as installed dependencies.
-This option requires starter 1.6.0 or later. See [Own the client](../how-to/build/own-the-client.md).
+The owned-client build integration first ships in the 1.6.0 starter. If you use
+an older starter, including 1.5.1, upgrade the starter first. See
+[Own the client](../how-to/build/own-the-client.md).
 
 ## Own configuration and data onboarding
 

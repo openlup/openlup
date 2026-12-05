@@ -2,8 +2,8 @@
 
 Requires starter 1.5.0 or later; check `.starter-origin.json`.
 
-The fixture proof, state-list and `mark-disposable` commands shown here ship
-in a starter released after 1.5.1. If your starter reports an unknown command,
+The fixture proof, state-list and `mark-disposable` commands shown here first
+ship in the 1.6.0 starter. If you use an older starter, including 1.5.1,
 upgrade the starter first.
 
 The controller binding works with the installed `@openlup/*` packages alone.
@@ -424,7 +424,8 @@ Classify a `failed` result for the buyer's recovery view. A `load_failed`
 view can remount against the same handoff without starting another attempt.
 Keep the handoff in memory and unmount when the buyer leaves the page.
 
-Use a starter released after 1.5.1 for the managed payment element integration.
+The managed payment element integration first ships in the 1.6.0 starter.
+If you use an older starter, including 1.5.1, upgrade the starter first.
 Declare `ownedPaymentElement` in the store's owned payment rail.
 Set `modulePath` to a same-origin browser module under `public/` and
 `csp` to the required provider sources. The module exports `paymentElement`

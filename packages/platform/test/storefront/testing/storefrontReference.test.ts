@@ -353,11 +353,11 @@ describe("E-03 guide starter requirements", () => {
   it.each([
     ["resume checkout", guide, "The fixture proof, state-list and `mark-disposable` commands shown here", ["fixture", "preview", "mark"]],
     ["own the client", readGuide("how-to/build/own-the-client.md"), "The owned-client build integration and the fixture proof and state-list commands shown here", ["fixture", "preview", "ownedClient"]],
-  ] as const)("%s warns that the recipe needs capabilities added after 1.5.1", (_label, page, subject, required) => {
+  ] as const)("%s names starter 1.6.0 as the first with the required commands", (_label, page, subject, required) => {
     const [, minimum, warning] = page.split("\n\n");
     expect(minimum).toBe("Requires starter 1.5.0 or later; check `.starter-origin.json`.");
     expect(warning?.replace(/\s+/gu, " ")).toBe(
-      `${subject} ship in a starter released after 1.5.1. If your starter reports an unknown command, upgrade the starter first.`,
+      `${subject} first ship in the 1.6.0 starter. If you use an older starter, including 1.5.1, upgrade the starter first.`,
     );
 
     const releasedCapabilities = readCapabilities(released);
