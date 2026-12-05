@@ -1,15 +1,20 @@
 import { storefrontAnchor } from "../index.js";
-import { anchorVisibility } from "./anchorVisibility.js";
+import { anchorVisibility, type OfferBox } from "./anchorVisibility.js";
 import { clientStorage } from "./clientStorage.js";
 import type { PageHandle } from "./contracts.js";
 
 type StructuralRequest = { method(): string; url(): string; headers(): Record<string, string>; redirectedFrom(): StructuralRequest | null };
 type StructuralRoute = { request(): StructuralRequest; continue(): Promise<void>; fetch(): Promise<unknown>; abort(): Promise<void> };
+type StructuralElement = {
+  click(options: { timeout: number; trial: true }): Promise<void>;
+  dispose(): Promise<void>;
+};
 type StructuralLocator = {
   waitFor(options: { state: "attached"; timeout: number }): Promise<void>;
   evaluateAll<R>(pageFunction: (elements: never[], attributes: string[]) => R | Promise<R>, attributes: string[]): Promise<R>;
+  elementHandles?(): Promise<StructuralElement[]>;
   isEnabled(options: { timeout: number }): Promise<boolean>;
-  click(options: { timeout: number }): Promise<void>;
+  click(options: { timeout: number; trial?: boolean }): Promise<void>;
   fill(value: string, options: { timeout: number }): Promise<void>;
   /** Commits a typed value as a buyer leaving the field does; a Playwright locator has it. */
   blur?(options: { timeout: number }): Promise<void>;
@@ -35,6 +40,8 @@ type StructuralPage = {
   on(event: RequestEvent, listener: (request: StructuralRequest) => void): unknown;
   off(event: RequestEvent, listener: (request: StructuralRequest) => void): unknown;
   locator(selector: string): Pick<StructuralLocator, "evaluateAll"> & { first(): StructuralLocator };
+  // Playwright unwraps element handles in the argument before invoking the browser function.
+  evaluate?<R, Input>(pageFunction: (snapshot: Input) => R | Promise<R>, snapshot: unknown): Promise<R>;
   route(url: string, handler: (route: StructuralRoute) => Promise<void>): Promise<unknown>;
   unroute(url: string, handler: (route: StructuralRoute) => Promise<void>): Promise<unknown>;
   /** Read only by `clearClientState`; a page without it cannot clear client state. */
@@ -106,6 +113,40 @@ async function appeared(locator: StructuralLocator, timeout: number): Promise<bo
   return await waited(locator, timeout) || (await locator.evaluateAll(anchorVisibility, [])).length > 0;
 }
 
+/** Samples after all trial scrolling has finished. Serialized into the page. */
+async function stableOfferBoxes(elements: readonly (Element | null)[]): Promise<(OfferBox | null)[]> {
+  const view = elements.find((element) => element?.isConnected)?.ownerDocument.defaultView;
+  const absent = elements.map(() => null);
+  if (view == null) return absent;
+  const before = elements.map((element) => element?.getBoundingClientRect());
+  return new Promise((resolve) => {
+    const frame = view.requestAnimationFrame(() => {
+      view.clearTimeout(timer);
+      resolve(elements.map((element, index) => {
+        const previous = before[index];
+        if (!element?.isConnected || previous === undefined) return null;
+        const { x, y, width, height } = element.getBoundingClientRect();
+        return x === previous.x && y === previous.y && width === previous.width && height === previous.height
+          ? [x, y, width, height] : null;
+      }));
+    });
+    const timer = view.setTimeout(() => {
+      view.cancelAnimationFrame(frame);
+      resolve(absent);
+    }, 100);
+  });
+}
+
+async function trialClick(element: StructuralElement, timeout: number): Promise<boolean> {
+  try {
+    await element.click({ timeout, trial: true });
+    return true;
+  } catch (error) {
+    if (error instanceof Error && (error.name === "TimeoutError" || error.message.includes("Element is not attached to the DOM"))) return false;
+    throw error;
+  }
+}
+
 /**
  * Wraps a browser page as a storefront `PageHandle`. It accepts a Playwright
  * page today and reads only through the members it uses: `goto`, `reload`,
@@ -138,7 +179,10 @@ async function appeared(locator: StructuralLocator, timeout: number): Promise<bo
  * bound ends as appeared: a `waitFor` that timed out is followed by one read of
  * the page, so a bound of 0 checks for an element attached now. `perform` and
  * `fill` then act within the same bound and reject with the page's timeout
- * error when they cannot. Anchor visibility is measured in the page by one
+ * error when they cannot. On a Playwright page, `observeOffers` uses
+ * `elementHandles` and `evaluate` to measure the state and first offer matches
+ * together, crediting a bounded trial click only to the same element.
+ * Anchor visibility is measured in the page by one
  * self-contained function.
  *
  * @experimental
@@ -167,6 +211,59 @@ export function createPageHandle(page: StructuralPage, options: { readonly origi
     await waited(first, bound(timeoutMs));
     const [measurement] = await first.evaluateAll(anchorVisibility, []);
     return measurement ?? null;
+  };
+
+  const evaluate = page.evaluate?.bind(page);
+  const observeOffers: PageHandle["observeOffers"] = evaluate === undefined ? undefined : async (state, offers, { timeoutMs }) => {
+    const locators = [state, ...offers].map((target) => page.locator(selectorOf(target)).first());
+    const timeout = bound(timeoutMs);
+    const handles: StructuralElement[] = [];
+    const resolve = async (locator: StructuralLocator) => {
+      if (locator.elementHandles === undefined) throw invalid("offer observation requires Playwright's locator.elementHandles().");
+      const matches = await locator.elementHandles();
+      handles.push(...matches);
+      return matches[0] ?? null;
+    };
+    try {
+      const trialled = [];
+      for (const locator of locators.slice(1)) {
+        await waited(locator, timeout);
+        const element = await resolve(locator);
+        trialled.push(element !== null && await trialClick(element, timeout) ? element : null);
+      }
+      const boxes = await evaluate(stableOfferBoxes, trialled);
+      const tried = trialled.map((element, index) => {
+        const box = boxes[index];
+        return element === null || box == null ? null : { element, box };
+      });
+      const targets = [];
+      for (const locator of locators) targets.push(await resolve(locator));
+      const measured = await evaluate(anchorVisibility, { targets, tried });
+      // Check the state and offers again with the same Playwright locator semantics.
+      // A connected element can lose its selector or its place as the first match.
+      const current = await Promise.all(locators.map(resolve));
+      const stillFirst = await evaluate(
+        ({ targets, current }: { targets: (Element | null)[]; current: (Element | null)[] }) =>
+          targets.map((element, index) => element?.isConnected === true && element === current[index]),
+        { targets, current },
+      );
+      const byTarget = new Map(measured.map((entry) => [entry.offer?.index, entry]));
+      const expected = byTarget.get(0);
+      return {
+        stateVisible: stillFirst[0] === true && expected !== undefined && visible(expected),
+        offers: offers.map((_, index) => {
+          const offer = byTarget.get(index + 1);
+          if (offer === undefined) return null;
+          const { width, height, insideScrollArea, hidden, transparent, coveredAtCentre } = offer;
+          return {
+            width, height, insideScrollArea, hidden, transparent, coveredAtCentre,
+            actionable: stillFirst[index + 1] === true && offer.offer?.actionable === true,
+          };
+        }),
+      };
+    } finally {
+      await Promise.all(handles.map((handle) => handle.dispose()));
+    }
   };
 
   return Object.freeze({
@@ -207,6 +304,7 @@ export function createPageHandle(page: StructuralPage, options: { readonly origi
       const { width, height, insideScrollArea, hidden, transparent, coveredAtCentre, fillable } = measurement;
       return { width, height, insideScrollArea, hidden, transparent, coveredAtCentre, fillable };
     },
+    ...(observeOffers === undefined ? {} : { observeOffers }),
     async anchors(locators = {}) {
       const { state, action } = storefrontAnchor.attribute;
       const names = new Set<string>();

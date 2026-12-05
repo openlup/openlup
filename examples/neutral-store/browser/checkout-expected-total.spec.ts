@@ -75,7 +75,7 @@ test('one-time checkout preview displays its estimate and gates repeated submits
   expect(creates).toBe(0);
 });
 
-test('one-time checkout retries a committed command after an unchecked submit', async ({ page, baseURL }, info) => {
+for (const finish of ['replay', 'terminal start-over'] as const) test(`one-time checkout isolates the reviewed total after ${finish}`, async ({ page, baseURL }, info) => {
   const fixtures: { id: string; baseURL: string; ownerUrl: string }[] =
     JSON.parse(await readFile('.context/care-browser/fixtures.json', 'utf8'));
   const fixture = fixtures.find(row => row.id === info.project.name && row.baseURL === baseURL);
@@ -119,6 +119,13 @@ test('one-time checkout retries a committed command after an unchecked submit', 
     const committed = await orders();
     expect(committed.filter(id => !before.includes(id))).toEqual([committedOrderRef]);
 
+    expect(sent[1]).toEqual(sent[0]);
+    if (finish === 'terminal start-over') {
+      await page.locator('[data-openlup-action="start_over"]').click();
+      await expect.poll(async () => (await owner.query('SELECT status FROM public.commerce_orders WHERE id=$1', [committedOrderRef])).rows[0].status).toBe('cancelled');
+    }
+
+    let revised = original;
     await reprice(price.unit_price_minor + 137);
     for (const value of [originalCity + ' Edited', originalCity]) {
       const changed = page.waitForResponse(row => isCheckoutReview(row) && row.request().postDataJSON().city === value);
@@ -127,7 +134,8 @@ test('one-time checkout retries a committed command after an unchecked submit', 
       const review = await (await changed).json();
       expect(review.ok).toBe(true);
       expect(review.value.expectedTotal.amountMinor).not.toBe(original.amountMinor);
-      await renderedTotal(page, review.value.expectedTotal);
+      revised = review.value.expectedTotal;
+      await renderedTotal(page, revised);
     }
     await expect(consent).not.toBeChecked();
     await submit.click();
@@ -137,6 +145,20 @@ test('one-time checkout retries a committed command after an unchecked submit', 
     expect(await orders()).toEqual(committed);
 
     await consent.check();
+    if (finish === 'terminal start-over') {
+      await reprice(price.unit_price_minor);
+      const reservations = async () => (await owner.query('SELECT count(*)::int AS count FROM public.fulfillment_inventory_reservations')).rows[0].count;
+      const beforeAttempt = await reservations();
+      const answered = page.waitForResponse(row => row.url().endsWith('/api/actions/checkout.create'));
+      await submit.click();
+      const fresh = await (await answered).json();
+      expect(sent[2]!.key).not.toBe(sent[0]!.key);
+      expect(JSON.parse(sent[2]!.body).expectedTotal).toEqual(revised);
+      expect(fresh).toEqual(priceChanged);
+      expect(await orders()).toEqual(committed);
+      expect(await reservations()).toBe(beforeAttempt);
+      return;
+    }
     const retried = page.waitForResponse(row => row.url().endsWith('/api/actions/checkout.create'));
     await submit.click();
     const { ok, replayed, value } = await (await retried).json();

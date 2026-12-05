@@ -43,6 +43,9 @@ Find the refusal code below, read its cause and repair, then consult the [refusa
 
 The starter's storefront proof and the proof-file parser print these codes. [Resume a checkout in the browser](how-to/build/resume-checkout-in-the-browser.md#refusals) explains the proof file and the command they refer to.
 
+The fixture proof and `mark-disposable` commands first ship in the 1.6.0
+starter. If you use an older starter, including 1.5.1, upgrade the starter first.
+
 | Code | Cause | Fix |
 | --- | --- | --- |
 | `starter_client_declaration_invalid`, `starter_client_manifest_invalid` | The declared unit is incomplete or invalid. | Correct `host.client`, the unit manifest, lockfile, and TypeScript project. |
@@ -59,11 +62,14 @@ The starter's storefront proof and the proof-file parser print these codes. [Res
 | `starter_proof_database_mark_failed` | The marking command could not read or comment on the database. | Check the connection and use the database owner login. |
 | `starter_proof_database_failed` | Installation or startup on the supplied cluster failed. | Check the phase and the cluster's PostgreSQL version, ownership and freshness. |
 | `starter_storefront_scenario_unknown` | `--scenario` names an id the installed scenario catalogue does not have. | Name one of the ids it lists, or leave `--scenario` out. |
-| `starter_storefront_proof_file_unreadable` | The proof file exists but cannot be read as a file. | Make it a readable regular file, or remove it to prove the shipped values. |
+| `starter_storefront_proof_file_unreadable` | The proof file exists but cannot be read as a file. | Make it a readable regular file. For PostgreSQL proof, you can remove it to use the shipped defaults. |
+| `starter_fixture_proof_unreadable` | Fixture startup could not read the owned proof file. | Create or repair the owned proof file described above and rerun the fixture proof. |
+| `starter_fixture_proof_routes_required` | The file omits the active configuration, a required surface route or the one-time selection entry. | Add the configuration, product, cart and checkout routes, and the one-time entry. Rerun the fixture proof. |
+| `starter_fixture_selection_entry_required` | The opened fixture state or scenario needs a missing purchase-mode selection entry. | Set `routes.selectionEntry` for that mode and reopen the fixture address or rerun the scenario. |
 | `storefront_proof_file_invalid` | The proof file is not a JSON object, or does not match format version 1 at the path it names. | Write it as format version 1 and correct that path. |
 | `storefront_proof_file_version_unsupported` | The installed parser does not know the file's `formatVersion`. | Install an `@openlup/platform` version that supports it, or write the file as format version 1. |
 | `starter_storefront_adapter_unsupported` | The proof file names `adapterModule`. | Remove `adapterModule`. |
-| `starter_storefront_proof_configuration_count` | The proof file lists more or fewer than one configuration. | List exactly one configuration id. |
+| `starter_storefront_proof_configuration_count` | The proof for managed pages alone lists more or fewer than one configuration. | List exactly one configuration id. |
 | `starter_storefront_proof_configuration_unknown` | The configuration it names is not one of the store's configurations. | Name one of the ids it lists. |
 | `starter_storefront_runner_unisolated` | The installed page handle cannot clear the browser's state between the clean and the control buyer. | Install an `@openlup/platform` release whose `createPageHandle` provides `clearClientState`. |
 | `starter_storefront_build_identity_unavailable` | A package or build is missing, or the supplied static root is invalid. | Install the packages, build the client, or pass a readable built client directory. |

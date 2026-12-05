@@ -62,7 +62,7 @@ const rows: Row[] = [
   ...['cancelled', 'refunded'].map(status => ({ name: `resume read ${status}`, operation: 'resume' as const,
     answer: value({ orderRef: orderA, status }), view: { ...gone, different: true, copy: 'recoveryCancelled' as const } })),
   { name: 'resume found none', operation: 'resume', answer: refused('starter_checkout_not_found'),
-    view: { choices: 'both', different: true, link: 'remove', code: 'starter_checkout_not_found', text: 'resumeNotFound' } },
+    view: { choices: 'both', different: 'check', link: 'remove', code: 'starter_checkout_not_found', text: 'resumeNotFound' } },
   { name: 'resume limited', operation: 'resume', answer: refused('starter_attempt_limited'), view: { ...both, ...coded('starter_attempt_limited') } },
   { name: 'abandon limited', operation: 'abandon', answer: refused('starter_attempt_limited'), reading: checking, view: { ...both, ...coded('starter_attempt_limited') } },
   { name: 'resume without a token', operation: 'resume', answer: value({ orderRef: orderA, status: 'pending_payment', total }),
@@ -135,7 +135,7 @@ test('changed details show the view of what is known about the recorded order', 
     assert.deepEqual(changedDetailsView(code), { choices: 'resume', different: true, link: 'keep', ...coded(code) }, code);
   }
   assert.deepEqual(changedDetailsView('starter_checkout_expired'), { ...both, different: true, ...coded('starter_checkout_expired') });
-  assert.deepEqual(changedDetailsView(null), { ...both, different: true, code: 'starter_checkout_changed', text: 'changedUnconfirmed' });
+  assert.deepEqual(changedDetailsView(null), { ...both, different: 'check', code: 'starter_checkout_changed', text: 'changedUnconfirmed' });
 });
 
 test('"Start a different purchase" is offered on every answer that names the earlier order not payable', () => {
@@ -152,16 +152,15 @@ test('"Start a different purchase" is offered on every answer that names the ear
   }
 });
 
-test('the texts for an earlier order that may not exist claim no unpaid order and name every way out', () => {
+test('unresolved-purchase copy asks the buyer to resume or check before starting over', () => {
   for (const locale of market.locales) {
-    const label = checkoutContinuationCopy.different[locale];
     const unconfirmed = checkoutContinuationCopy.changedUnconfirmed[locale];
     const none = checkoutContinuationCopy.resumeNotFound[locale];
-    for (const text of [unconfirmed, none]) assert.ok(text.includes(label), `${text} names "${label}"`);
-    assert.doesNotMatch(unconfirmed, /is unpaid|jest nieopłacone/u, locale);
-    const phrases: Readonly<Record<string, RegExp>> = { en: /may have created/u, pl: /mogło utworzyć/u };
-    assert.match(unconfirmed, phrases[String(locale)] ?? /./u, locale);
-    assert.doesNotMatch(none, /^No earlier order[^.]*\. Submit the form to place your order\.$/u, locale);
+    const phrases: Readonly<Record<string, RegExp>> = { en: /may still/u, pl: /może nadal/u };
+    for (const text of [unconfirmed, none]) {
+      assert.match(text, phrases[String(locale)] ?? /./u, locale);
+      assert.doesNotMatch(text, /place a new order|złożyć nowe zamówienie/u, locale);
+    }
   }
 });
 

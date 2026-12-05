@@ -495,6 +495,15 @@ export function storeDouble(switches: StoreDoubleSwitches = {}, options: {
       if (shown === undefined) return null;
       return name.startsWith("field:") ? measureField(switches.fields?.[name.slice("field:".length)]) : measure(shown);
     },
+    async observeOffers(state, offers, opts) {
+      return {
+        stateVisible: present().get(nameOf(state)) === true,
+        offers: await Promise.all(offers.map(async (target) => {
+          const measured = await page.find(target, opts);
+          return measured === null ? null : { ...measured, actionable: true };
+        })),
+      };
+    },
     async anchors(locators = {}) {
       if (view === "declined") declinedReads += 1;
       if (view === "paid_pending_activation") activationReads.set(buyer(), (activationReads.get(buyer()) ?? 0) + 1);

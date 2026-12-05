@@ -27,6 +27,8 @@ export interface VerifiedActor {
 
 export interface ActionContext {
   commandKey: string;
+  /** Reviewed session supplied in the managed create request header. */
+  checkoutScope?: string;
   /** `performance.now()` when the HTTP host received the request, before body and authentication. */
   receivedAt?: number;
   /** Actual transport cookie; never supplied by an action body. */

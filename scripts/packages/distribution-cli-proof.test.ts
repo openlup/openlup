@@ -554,7 +554,7 @@ it("derives snapshots from ownership, excludes generated and owned bytes, and ad
   expect(starterUpgradeSnapshot(directory, "0.40.0").files["nested/new.ts"]).toBe("new bytes");
   const starter = resolve("examples/neutral-store");
   const { files } = starterUpgradeSnapshot(starter, "1.5.1");
-  for (const path of ["shared/operation-types.ts", "test/owned-client-imports.ts", "test/import-boundary.test.ts"]) {
+  for (const path of ["shared/operation-types.ts", "test/owned-client-imports.ts", "test/import-boundary.test.ts", "browser/storefront-runner.spec.ts"]) {
     expect(files[path], path).toBe(readFileSync(join(starter, path), "utf8"));
   }
   ownership.managed.push("owned.ts"); write("ownership.json", ownership);
@@ -1625,7 +1625,7 @@ it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, cus
     expect(existsSync(join(app, marketPath))).toBe(false);
     return JSON.parse(refusal.stdout);
   })).toBe("4320");
-  expect(starterDisplayFiles).toEqual(expect.arrayContaining(["client/pages/checkout.ts", "client/pages/account.ts"]));
+  expect(starterDisplayFiles).toEqual(expect.arrayContaining(["host/server.ts", "client/pages/checkout.ts", "client/forms.ts", "client/pages/account.ts"]));
   const localDisplay = customized ? starterDisplayFiles.map(path =>
     reconcileDisplayCustomization(app, from.files[path]!, () => {
       const before = starterUpgradeSnapshot(app, from.version);
