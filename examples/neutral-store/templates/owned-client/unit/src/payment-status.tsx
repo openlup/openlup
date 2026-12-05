@@ -94,8 +94,11 @@ export function PaymentStatus({ reading, reference, read, startOver, onPay, cont
   const recreated = value?.recreated === true;
   const status = returning ? 'awaiting_authority' : reading.status;
   const sandbox = !card && !submitted && !redirect && value?.paymentBlocked !== true
-    && (recreated || sandboxPayments || value?.sandboxPayment === true);
-  const cardPending = card && !submitted && ['awaiting_payment', 'awaiting_authority', 'declined'].includes(status);
+    && (value?.sandboxPayment === true || (!recreated && sandboxPayments === true));
+  const cardPending = card && !submitted && value?.paymentBlocked !== true
+    && ['awaiting_payment', 'awaiting_authority', 'declined'].includes(status);
+  const redirectPending = redirect && !submitted && value?.paymentBlocked !== true
+    && (['awaiting_payment', 'awaiting_authority'].includes(status) || (recreated && status === 'declined'));
   const expired = value && 'status' in value && value.status === 'expired' || result?.ok === false && result.code === 'starter_recovery_expired';
 
   useEffect(() => {
@@ -106,7 +109,7 @@ export function PaymentStatus({ reading, reference, read, startOver, onPay, cont
 
   async function pay(outcome?: SandboxOutcome) {
     const token = canRecreate ? recoveryToken : reference?.token;
-    if (locked.current || busy || !token || (outcome && (!attempt || !reference))) return;
+    if (!sandbox || locked.current || busy || !token || (outcome && (!attempt || !reference))) return;
     locked.current = true;
     setWorking(true);
     setIssue('');
@@ -136,15 +139,13 @@ export function PaymentStatus({ reading, reference, read, startOver, onPay, cont
         if (reference) returned.record(reference.orderRef, card.attemptRef);
         setReturnDeadline(Date.now() + cardReadWindowMs);
       }} />}
-    {canRecreate && <button data-openlup-action={action.continue_payment} disabled={busy}
-      onClick={() => void pay()}>Continue to payment</button>}
-    {redirect && !submitted && value?.paymentBlocked !== true
-      && ['awaiting_payment', 'awaiting_authority'].includes(status)
-      && <a data-openlup-action={action.continue_payment} href={redirect}>Continue payment</a>}
+    {redirectPending && <a data-openlup-action={action.continue_payment} href={redirect}>Continue payment</a>}
     {resumeOnDemand && !returning && <button data-openlup-action={action.continue_payment} disabled={busy}
       onClick={() => void read()}>Continue with existing order</button>}
-    {sandbox && status === 'awaiting_payment' && reference && <button data-openlup-action={action.continue_payment}
+    {sandbox && (canRecreate || (status === 'awaiting_payment' && reference)) && <button data-openlup-action={action.continue_payment}
       disabled={busy} onClick={() => void pay()}>Continue to payment</button>}
+    {!sandbox && !cardPending && !redirectPending && !submitted && (canRecreate || recreated)
+      && <p className="refusal">Payment is unavailable here. Check your account for payment options.</p>}
     {sandbox && status === 'declined' && !recreated && reference && attempt && <button data-openlup-action={action.retry_payment}
       disabled={busy} onClick={() => void pay()}>Retry payment</button>}
     {status === 'details_changed' && <>

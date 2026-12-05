@@ -406,6 +406,61 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
     await expect(continuation).toHaveAttribute('href', answer.value.action.url);
   });
 
+  const recoveryOrderRef = '00000000-0000-4000-8000-000000000001';
+  const recoveryAttempt = { latestOrderRef: '00000000-0000-4000-8000-000000000002',
+    attemptRef: '00000000-0000-4000-8000-000000000003', state: 'dispatched' };
+
+  for (const [name, inspection] of [
+    ['expired checkout', { recoverable: true, recoveryKind: 'recreate_expired' }],
+    ['pending replacement', { recoverable: false, recreatedExecution: recoveryAttempt }],
+  ] as const) {
+    test(`scaffold recovery hides sandbox actions for ${name} without sandbox eligibility`, async ({ page, baseURL }) => {
+      await page.route('**/api/config', async route => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ...await response.json(), sandboxPayments: false } });
+      });
+      await page.route(`**${actionPath('checkout.recovery')}`, route => route.fulfill({ json: { ok: true,
+        value: { originalOrderRef: recoveryOrderRef, latestOrderRef: recoveryOrderRef, ...inspection } } }));
+      await page.route(`**${actionPath('checkout.read')}`, route => route.fulfill({ json: { ok: false, code: 'starter_recovery_expired' } }));
+      await page.goto(`${baseURL}/api/fixtures/state/checkout.handoff_resumed`);
+      await expect(page.getByRole('region', { name: 'Payment status' }).getByRole('status')).toHaveText(name === 'expired checkout'
+        ? 'This payment link or order has expired.' : 'Waiting for payment confirmation…');
+      await expect(page.getByRole('button', { name: 'Continue to payment' })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Settle payment' })).toHaveCount(0);
+      await expect(page.getByText('Payment is unavailable here.')).toBeVisible();
+    });
+  }
+
+  for (const sandboxPayment of [false, true]) {
+    test(`scaffold recovery follows the host's ${sandboxPayment ? 'sandbox eligibility' : 'provider redirect'} for the replacement`, async ({ page, baseURL }) => {
+      const { latestOrderRef, attemptRef } = recoveryAttempt;
+      const redirect = 'https://provider.example.test/replacement';
+      await page.route('**/api/config', async route => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ...await response.json(), sandboxPayments: true } });
+      });
+      await page.route(`**${actionPath('checkout.recovery')}`, route => route.fulfill({ json: { ok: true,
+        value: { originalOrderRef: recoveryOrderRef, latestOrderRef, recoverable: false, recreatedExecution: recoveryAttempt,
+          ...(sandboxPayment ? { sandboxPayment: true } : {}) } } }));
+      await page.route(`**${actionPath('checkout.read')}`, route => route.fulfill({ json: sandboxPayment
+        ? { ok: false, code: 'starter_recovery_expired' }
+        : { ok: true, value: { orderRef: latestOrderRef, status: 'pending_payment' } } }));
+      if (!sandboxPayment) await page.route(`**${actionPath('checkout.payment')}`, route => route.fulfill({ json: { ok: true,
+        value: { orderRef: latestOrderRef, attemptRef, action: { kind: 'redirect', url: redirect } } } }));
+      await page.goto(`${baseURL}/api/fixtures/state/checkout.handoff_resumed`);
+      const settle = page.getByRole('button', { name: 'Settle payment' });
+      if (sandboxPayment) {
+        const simulation = page.waitForRequest(request => request.url().endsWith(actionPath('checkout.recoverySimulate')));
+        await page.route(`**${actionPath('checkout.recoverySimulate')}`, route => route.fulfill({ json: { ok: true, value: null } }));
+        await settle.click();
+        expect((await simulation).postDataJSON()).toMatchObject({ orderRef: latestOrderRef, attemptRef, outcome: 'captured' });
+      } else {
+        await expect(page.getByRole('link', { name: 'Continue payment' })).toHaveAttribute('href', redirect);
+        await expect(settle).toHaveCount(0);
+      }
+    });
+  }
+
   test('scaffold status reload reads a settled order from the saved reference', async ({ page, baseURL }) => {
     const { attribute, state } = storefrontAnchor;
     const orderRef = 'a'.repeat(64);

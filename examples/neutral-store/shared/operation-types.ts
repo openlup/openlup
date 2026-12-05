@@ -101,14 +101,15 @@ const payment = z.union([
 ]);
 const recoveryReference = { token: recoveryToken, orderRef: uuid.optional(), locale: text.optional() };
 const lineage = z.object({ originalOrderRef: id, latestOrderRef: id });
+const recoveryInspection = lineage.extend({ sandboxPayment: z.literal(true).optional() });
 const simulation = z.strictObject({ originalOrderRef: z.guid(), latestOrderRef: z.guid(), state: outcome });
 const execution = z.object({ latestOrderRef: id, attemptRef: id, state: id });
 const recovery = z.union([
-  lineage.extend({ recoverable: z.literal(true), recoveryKind: z.enum(['retry_existing', 'recreate_expired']).optional(),
+  recoveryInspection.extend({ recoverable: z.literal(true), recoveryKind: z.enum(['retry_existing', 'recreate_expired']).optional(),
     order: z.object({ orderId: id, orderRef: id, orderNumber: text, clientId: id, paymentIntentId: id.nullable(),
       mode: text, cadenceDays: cadence, createdAt: date, total: money }), paymentResolution: record.optional(),
     recreatedExecution: execution.optional() }),
-  lineage.extend({ recoverable: z.literal(false), fallback: z.enum(['fresh_checkout', 'customer_account']).optional(),
+  recoveryInspection.extend({ recoverable: z.literal(false), fallback: z.enum(['fresh_checkout', 'customer_account']).optional(),
     terminalStatus: z.enum(['paid', 'cancelled', 'order_changed']).optional(),
     paidOrder: z.object({ orderId: id, orderRef: id, clientId: id }).optional(), recreatedExecution: execution.optional() }),
   lineage.extend(execution.shape),

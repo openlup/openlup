@@ -285,6 +285,40 @@ const predecessorId = '22222222-2222-4222-8222-222222222222';
 const executionOrder = { orderId, paymentIntentId: orderId, status: 'pending_payment', technicallyExpired: false, recreatedFromOrderId: predecessorId } as NativeCheckoutRecoveryOrder;
 const executionAttempt = { id: orderId, orderId, settlementIntentId: orderId, requestKey: `checkout-recovery-recreate:${predecessorId}:payment-execution`, state: 'dispatched', orderStatus: 'pending_payment', settlementStatus: 'created', latestObservation: null } as SandboxPaymentAttempt;
 
+test('only a host with sandbox writes affirms sandbox eligibility on a current replacement receipt', async () => {
+  const at = '2026-11-20T00:00:00Z';
+  const replacement = { ...executionOrder, orderRef: `order_${orderId}`, orderNumber: 'EXAMPLE-2', clientId: predecessorId,
+    recoveryRootOrderId: predecessorId, mode: 'one_time_order', totalMinor: 100, currency: 'XXX', createdAt: at,
+    cadenceDays: null, customerEmail: null, customerName: null, paymentIntentStatus: null, subscriptionId: null,
+    subscriptionCycleId: null, shippingAddressId: null, initialDeclarationId: null, initialActivationState: null,
+    quoteSnapshot: {}, runtimeMetadata: {}, invoiceBuyerSnapshot: {} };
+  const source = { ...replacement, orderId: predecessorId, orderRef: `order_${predecessorId}`, orderNumber: 'EXAMPLE-1',
+    status: 'expired', paymentIntentId: null, recreatedFromOrderId: null };
+  const attempt = { ...executionAttempt, dispatchedAt: at, methodFacts: { unattendedChargeAuthorizedAt: at },
+    requestFingerprint: checkoutRecoveryExecutionFingerprint({ idempotencyKey: executionAttempt.requestKey,
+      settlementIntentId: orderId, orderId, clientId: predecessorId }) };
+  const pool = { async query(sql: string, args: string[]) {
+    if (sql.includes('checkout_recovery_latest_order_snapshot')) return { rows: [{ result: replacement }] };
+    if (sql.includes('checkout_recovery_order_snapshot')) return { rows: [{ result: args[0] === orderId ? replacement : source }] };
+    if (sql.includes('commerce_order_draft_receipts')) return { rows: [{ governed: false, quote_matches: true }] };
+    if (sql.includes('commerce_settlement_intents')) return { rows: [{}] };
+    if (sql.includes('payment_simulator_read_attempt')) return { rows: [{ response: attempt }] };
+    if (sql.startsWith('SELECT 1 FROM public.subscriptions')) return { rows: [] };
+    throw new Error(`unexpected_query: ${sql}`);
+  } } as unknown as Pool;
+  const tokens = { async validate() { return null; }, async inspect() {
+    return { orderId: predecessorId, clientId: predecessorId, tokenState: 'expired', mode: 'one_time_order' };
+  } } as unknown as import('../host/checkout-recovery.ts').PurchaseRecovery['tokens'];
+  for (const sandboxWrites of [false, true]) {
+    const inspect = composeExpiredRecovery(pool, {} as never, tokens, undefined, { sandboxWrites })['checkout.recovery']!;
+    const result = await inspect({ token: recoveryToken, action: 'inspect' }, recoveryContext());
+    assert.deepEqual(result, { ok: true, value: { recoverable: false, fallback: 'fresh_checkout',
+      originalOrderRef: predecessorId, latestOrderRef: orderId,
+      recreatedExecution: { latestOrderRef: orderId, attemptRef: orderId, state: 'dispatched' },
+      ...(sandboxWrites ? { sandboxPayment: true } : {}) } });
+  }
+});
+
 test('a captured replacement between reads keeps native paid presentation above its stored attempt', async () => {
   const paid = { orderId, clientId: orderId, status: 'paid', subscriptionCycleId: null } as NativeCheckoutRecoveryOrder;
   const inspection = createCheckoutRecoveryInspection({

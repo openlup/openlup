@@ -182,8 +182,13 @@ export async function inspectRecovery(configuration: string, token: string, orde
     const execution = value.recreatedExecution;
     if (isRecord(execution) && typeof execution.latestOrderRef === 'string' && typeof execution.attemptRef === 'string'
       && execution.state !== 'captured') {
+      // The receipt identifies the replacement; the host separately admits simulator writes or supplies a provider action.
+      const payment = checkoutAnswerValue(await readPaymentStatus(configuration, token, execution.latestOrderRef));
       return { ok: true, value: { token, orderRef: execution.latestOrderRef, status: 'pending_payment',
-        attemptRef: execution.attemptRef, attemptState: execution.state, recreated: true } };
+        attemptRef: execution.attemptRef, attemptState: execution.state, recreated: true, sandboxPayment: value.sandboxPayment === true,
+        ...(payment?.paymentHandoff ? { paymentHandoff: payment.paymentHandoff } : {}),
+        ...(payment?.action ? { action: payment.action } : {}),
+        ...(payment?.paymentBlocked === true ? { paymentBlocked: true } : {}) } };
     }
     if (canRecreateCheckout(value)) {
       return { ok: true, value: { ...credential, status: 'expired', canRecreate: true } };
