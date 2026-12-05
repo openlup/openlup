@@ -90,7 +90,7 @@ test('lifecycle passes the resolved port to Compose and configures the probe aut
   const directory = await mkdtemp(resolve(root, '.context/healthcheck-default-'));
   const home = await mkdtemp(resolve(await realpath(tmpdir()), 'healthcheck-home-'));
   try {
-    for (const path of ['host', 'shared', 'owned', 'installation', 'lifecycle.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs'])
+    for (const path of ['host', 'shared', 'owned', 'installation', 'lifecycle.mjs', 'lifecycle-refusals.mjs', 'browser-groups.mjs', 'client-unit.mjs'])
       await cp(resolve(root, path), resolve(directory, path), { recursive: true });
     await writeFile(resolve(directory, 'package.json'), '{"type":"module"}');
     const config = structuredClone(Object.values(configurations)[0]!);
