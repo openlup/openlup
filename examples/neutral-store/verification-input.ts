@@ -7,7 +7,7 @@ import { storefrontScenarios } from '@openlup/platform/storefront/testing';
 import {
   expectedStorefrontResult, fixtureOutcomes, fixtureRecheck,
   judgeStorefrontVerdict, observeStorefrontBuild, positiveStorefrontVerdict, proofPath, readStorefrontProof, readStorefrontRunContexts,
-  starterSandboxOutcomes, storefrontProofWidths, summaryClientDigest, verdictDirectory, type StorefrontRunContext,
+  starterSandboxOutcomes, storefrontProofWidths, summaryClientDigest, verdictDirectory,
 } from './browser/storefront-proof-kit.ts';
 import { pendingBindings, type ApplicationBindings } from './host/bindings.ts';
 import { configurations, defaultConfigurationId } from './owned/store.config.ts';
@@ -28,7 +28,7 @@ type RetainedVerdict = {
   filename: string;
   verdict: StorefrontVerdict;
   slot: Pick<StorefrontVerdict, 'scenario' | 'tier' | 'profile' | 'channel' | 'width' | 'runId'>;
-  context: { run: StorefrontRunContext } | { cause: string } | undefined;
+  contextRefusal: string | undefined;
 };
 
 async function readVerdicts(root: string) {
@@ -50,15 +50,17 @@ async function readVerdicts(root: string) {
     if (!parsed.ok) continue;
     const { verdict } = parsed;
     const context = contexts.get(filename);
-    const run = context && 'run' in context ? context.run : undefined;
-    const slot = run ? {
-      scenario: run.scenario, tier: run.tier, profile: run.configuration, channel: 'browser_ui', width: run.width, runId: run.runId,
-    } : verdict;
-    const key = JSON.stringify([slot.scenario, slot.tier, slot.profile, slot.channel, slot.width ?? null]);
-    const previous = newest.get(key);
-    if (!previous || verdict.completedAt > previous.verdict.completedAt ||
-      (verdict.completedAt === previous.verdict.completedAt && slot.runId > previous.slot.runId)) {
-      newest.set(key, { filename, verdict, slot, context });
+    const contextRefusal = context ? context.cause : 'No readable manifest record names this verdict.';
+    const slots = context?.runs.length ? context.runs.map(run => ({
+      scenario: run.scenario, tier: run.tier, profile: run.configuration, channel: 'browser_ui' as const, width: run.width, runId: run.runId,
+    })) : [verdict];
+    for (const slot of slots) {
+      const key = JSON.stringify([slot.scenario, slot.tier, slot.profile, slot.channel, slot.width ?? null]);
+      const previous = newest.get(key);
+      if (!previous || verdict.completedAt > previous.verdict.completedAt ||
+        (verdict.completedAt === previous.verdict.completedAt && slot.runId > previous.slot.runId)) {
+        newest.set(key, { filename, verdict, slot, contextRefusal });
+      }
     }
   }
   return newest;
@@ -66,30 +68,30 @@ async function readVerdicts(root: string) {
 
 function verdictRefusal(retained: RetainedVerdict, proof: Awaited<ReturnType<typeof readStorefrontProof>>,
   identity: Awaited<ReturnType<typeof observeStorefrontBuild>>) {
-  const { verdict, slot, context, filename } = retained;
+  const { verdict, slot, contextRefusal, filename } = retained;
   const { runId, scenario, tier, width, profile } = slot;
   const fixture = tier === 'fixture_preview';
-  const command = fixture && width !== undefined
-    ? fixtureRecheck(scenario, width)
-    : `npm run proof:${fixture ? 'fixture' : 'postgres'} -- --scenario ${scenario}`;
-  const recheck = `Run ${command}, then run ./lifecycle verify.`;
-  if (!context || 'cause' in context) {
-    return {
-      observed: `${filename} has no independent run context.`,
-      cause: context?.cause ?? 'No readable manifest record names this verdict.',
-      fix: 'Run the matching starter proof on the current build to record fresh run context.',
-      recheck,
-    };
-  }
-  const { tier: proofTier } = context.run;
+  const proofTier = fixture ? 'fixture_preview' : 'postgres_sandbox';
   const widths = storefrontProofWidths(proofTier, proof.proofFile.widths);
   const target = storefrontScenarios.find(item => item.id === scenario);
-  const place = `${scenario} at ${tier} for ${profile} at ${String(width)}px`;
+  const command = fixture && target && width !== undefined && widths.includes(width)
+    ? fixtureRecheck(scenario, width)
+    : `npm run proof:${fixture ? 'fixture' : 'postgres'}${target ? ` -- --scenario ${scenario}` : ''}`;
+  const recheck = `Run ${command}, then run ./lifecycle verify.`;
+  const place = `${scenario} at ${tier} for ${profile}${width === undefined ? ' without a width' : ` at ${width}px`}`;
   if (!target || !proof.proofFile.configurations.includes(profile) || width === undefined || !widths.includes(width)) {
     return {
       file: proofPath, observed: `${place} is outside the declared starter proof.`,
       cause: `The starter admits catalogue scenarios for the declared profiles at these widths: ${widths.join(', ')}px.`,
-      fix: 'Select a catalogue scenario and declare the intended profile and width in the proof file.',
+      fix: 'Use a catalogue scenario, a declared profile and a declared width, or update the proof file to include the intended profile and width.',
+      recheck,
+    };
+  }
+  if (contextRefusal) {
+    return {
+      observed: `${filename} has no unique complete run context.`,
+      cause: contextRefusal,
+      fix: 'Run the matching starter proof on the current build to record fresh run context.',
       recheck,
     };
   }

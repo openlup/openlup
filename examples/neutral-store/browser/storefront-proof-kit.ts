@@ -761,11 +761,11 @@ export async function readStorefrontRunManifest(root: string, tag: string, tier:
     'Only the runner spec writes the manifest; a verdict is selected by the run ids it names.', 'Delete the manifest and run the proof again.', tierRecheck(tier));
 }
 
-export type StorefrontRunContext = StorefrontRunEntry & { configuration: string; tier: ProofTier };
+type StorefrontRunContext = StorefrontRunEntry & { configuration: string; tier: ProofTier };
 
-/** Index all regular manifest files. An incomplete or repeated entry cannot bind a verdict. */
+/** Index complete manifest coordinates even when repeated entries make a verdict ineligible for credit. */
 export async function readStorefrontRunContexts(root: string, filenames: readonly string[]) {
-  const contexts = new Map<string, { run: StorefrontRunContext } | { cause: string }>();
+  const contexts = new Map<string, { runs: StorefrontRunContext[]; cause?: string }>();
   for (const filename of filenames) {
     if (!filename.startsWith('run-') || !filename.endsWith('.json')) continue;
     const tag = filename.slice(4, -5);
@@ -778,15 +778,17 @@ export async function readStorefrontRunContexts(root: string, filenames: readonl
     for (const entry of entries) {
       const basename = storefrontVerdictBasename(entry);
       const { configuration, tier } = entry;
-      if (contexts.has(basename)) {
-        contexts.set(basename, { cause: 'More than one manifest record names this verdict.' });
-      } else if (!entry.runId || entry.width <= 0 || !storefrontScenarios.some(scenario => scenario.id === entry.scenario)) {
-        contexts.set(basename, { cause: 'The manifest record needs a catalogue scenario, positive width and run ID.' });
+      const previous = contexts.get(basename);
+      const context = previous ?? { runs: [] };
+      if (!entry.runId || entry.width <= 0 || !storefrontScenarios.some(scenario => scenario.id === entry.scenario)) {
+        context.cause = 'The manifest record needs a catalogue scenario, positive width and run ID.';
       } else if (isConfigurationId(configuration) && (tier === 'fixture_preview' || tier === 'postgres_sandbox')) {
-        contexts.set(basename, { run: { ...entry, configuration, tier } });
+        context.runs.push({ ...entry, configuration, tier });
       } else {
-        contexts.set(basename, { cause: 'The manifest record needs an explicit valid configuration and tier.' });
+        context.cause = 'The manifest record needs an explicit valid configuration and tier.';
       }
+      if (previous) context.cause = 'More than one manifest record names this verdict.';
+      contexts.set(basename, context);
     }
   }
   return contexts;

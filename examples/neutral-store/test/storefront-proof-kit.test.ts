@@ -354,6 +354,26 @@ test('verification reports database-less bindings and compares the newest worksp
 const verificationPackages = Object.fromEntries(identity.build.packages.map(({ name, version }) =>
   [`node_modules/${name}/package.json`, JSON.stringify({ version })]));
 
+test('verification gives a runnable recheck for a legacy fixture width outside the shipped proof', async () => {
+  const app = await application({ ...verificationPackages, 'dist/index.html': 'managed build' });
+  const proof = await readStorefrontProof(app, 'fixture_preview');
+  const current = await storefrontBuildIdentity(app, proof);
+  const target = storefrontScenarios.find(item => item.id === 'lost_response_reload')!;
+  const row = verdictFor(target, 'passed', [], verdict => {
+    Object.assign(verdict, { tier: 'fixture_preview', width: 1440, build: current.build });
+  });
+  await writeStorefrontVerdict(app, row);
+  await recordStorefrontRun(app, 'legacy-width', { runId: row.runId, scenario: row.scenario, width: 1440, configuration: row.profile });
+
+  const report = (await verifyApp(await createVerificationInput(app))).storefront!;
+  const rejected = report.flows[0]!.proven.tiers[0]!.present.find(item => item.width === 1440)!;
+  assert.equal(rejected.result, 'failed');
+  assert.match(rejected.refusal!.observed, /1440px is outside the declared starter proof/u);
+  assert.match(rejected.refusal!.cause, /1280, 320px/u);
+  assert.match(rejected.refusal!.fix, /declared width/u);
+  assert.equal(rejected.refusal!.recheck, 'Run npm run proof:fixture -- --scenario lost_response_reload, then run ./lifecycle verify.');
+});
+
 test('verification binds a complete owned matrix to independent run context', async () => {
   const declaration = { ...ownedDeclaration(), configurations: Object.keys(configurations), widths: [320, 1280] };
   const app = await application({
@@ -420,18 +440,19 @@ test('verification binds a complete owned matrix to independent run context', as
   const original = await readFile(targetPath);
   const manifest = await readFile(targetManifest);
   const context = JSON.parse(manifest.toString());
-  async function refused(cause: RegExp, result = 'failed', label?: string) {
+  async function refused(cause: RegExp, result = 'failed', label?: string, profiles = [targetRow.profile]) {
     const { flows: [flow], sellStatus } = await verify();
     assert.equal(flow!.proven.tiers[0]!.state, 'unmet');
     assert.equal(flow!.proven.tiers[1]!.state, 'met');
     assert.equal(sellStatus.capabilities.find(row => row.id === 'purchase_continuation')?.proof, 'unmet');
     const changed = flow!.proven.tiers[0]!.present.filter(row => row.refusal);
-    assert.equal(changed.length, 1);
-    assert.deepEqual(changed.map(({ scenario, tier, profile, channel, width, freshness, result }) =>
-      [scenario, tier, profile, channel, width, freshness, result]),
-    [[targetRow.scenario, targetRow.tier, targetRow.profile, targetRow.channel, targetRow.width, 'current', result]]);
-    assert.match(changed[0]!.refusal!.cause, cause, label);
-    assert.match(changed[0]!.refusal!.recheck, /proof:fixture.*lost_response_reload.*1280/u);
+    assert.deepEqual(changed.map(row => row.profile).sort(), [...profiles].sort());
+    for (const row of changed) {
+      assert.deepEqual([row.scenario, row.tier, row.channel, row.width, row.freshness, row.result],
+        [targetRow.scenario, targetRow.tier, targetRow.channel, targetRow.width, 'current', result]);
+      assert.match(row.refusal!.cause, cause, label);
+      assert.match(row.refusal!.recheck, /proof:fixture.*lost_response_reload.*1280/u);
+    }
     return changed[0]!.refusal!.observed;
   }
   for (const [label, change, reason, result] of [
@@ -454,6 +475,17 @@ test('verification binds a complete owned matrix to independent run context', as
   }
   await writeFile(targetPath, original);
   {
+    const newer = { ...targetRow, runId: 'newer-ambiguous', profile: 'retired-profile', completedAt: '2027-01-01T00:00:00.000Z' };
+    const newerPath = await writeStorefrontVerdict(app, newer);
+    const record = { ...context, runId: newer.runId };
+    for (const other of [record, { ...record, configuration: declaration.configurations[1] }, { ...record, tier: undefined }]) {
+      await writeFile(targetManifest, [manifest.toString().trimEnd(), JSON.stringify(record), JSON.stringify(other)].join('\n'));
+      await refused(/More than one manifest record/u, 'failed', 'newest ambiguous run', [...new Set([record.configuration, other.configuration])]);
+    }
+    await rm(newerPath);
+    await writeFile(targetManifest, manifest);
+  }
+  {
     await rm(targetManifest);
     await refused(/No readable manifest/u);
     for (const name of ['tier', 'configuration']) {
@@ -471,7 +503,7 @@ test('verification binds a complete owned matrix to independent run context', as
     const duplicatePath = join(directory, 'run-other-context.json');
     for (const other of [context, { ...context, configuration: declaration.configurations[1] }]) {
       await writeFile(duplicatePath, JSON.stringify(other));
-      await refused(/More than one manifest record/u);
+      await refused(/More than one manifest record/u, 'failed', undefined, [...new Set([context.configuration, other.configuration])]);
     }
     await rm(duplicatePath);
   }
