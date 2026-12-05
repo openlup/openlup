@@ -12,7 +12,7 @@ function upgradeConflictFinding({ path, reason, code, observed, cause, fix, rech
     "Read the verified applied migration count from the same database and installation profile. If status refuses, resolve catalogue or ledger admission there before using a count. Use the observed count and a compatible released snapshot pair. If the ranges do not overlap, stop this hop and use a documented intermediate hop only if one exists. If the database needs a forward migration, follow the application migration chain and observe again. Keep the original pair after apply has written files.",
     recheckUpgrade,
   );
-  if (code === "upgrade_owned_directory") return cliFinding(
+  if (code === "upgrade_owned_directory" || code === "upgrade_owned_file") return cliFinding(
     "OPENLUP_E_UPGRADE_FILE_CONFLICT", observed, cause, fix, recheck,
   );
   const diverged = code === "upgrade_managed_file_edited";

@@ -3,14 +3,14 @@ import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotoc
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { assertCompleteStarter, migrateStarterOwned, proveSettingsDiscovery, proveSettingsMcp,
-  includeSettingsHost, reconcileEditorCustomization, starterEditorPorts, starterSettingsHost, starterUpgradeSnapshot } from "./distribution-cli-proof.ts";
+  reconcileEditorCustomization, starterEditorPorts, starterSettingsHost, starterUpgradeSnapshot } from "./distribution-cli-proof.ts";
 
 import { proveNeutralStarterConsumer } from "./exact-set-qualification.mjs";
 
@@ -107,17 +107,18 @@ it.each([false, true])("upgrades the command and creates or preserves its owned 
   };
   const local = "export function createSettingsBindings() { return { stockSourceKey: 'local' }; }";
   const hostFile = join(app, starterSettingsHost);
-  if (customized) {
-    write(starterSettingsHost, local);
-    expect(apply(1)).toMatchObject({ applied: [], conflicts: [{ path: starterSettingsHost }] });
-    expect(starterUpgradeSnapshot(app, from.version)).toEqual(from);
-    expect(readFileSync(hostFile, "utf8")).toBe(local);
-    includeSettingsHost(app, target, to);
-    write("to.json", to);
-  }
-  expect(apply().applied.sort()).toEqual(customized ? ["ownership.json", "package.json"] : [starterSettingsHost, "ownership.json", "package.json"].sort());
+  if (customized) write(starterSettingsHost, local);
+  const content = customized ? local : to.files[starterSettingsHost]!;
+  expect(apply(1)).toMatchObject({ applied: [], conflicts: [{ path: starterSettingsHost, code: "upgrade_owned_file" }] });
+  expect(starterUpgradeSnapshot(app, from.version)).toEqual(from);
+  if (customized) expect(readFileSync(hostFile, "utf8")).toBe(local);
+  else expect(existsSync(hostFile)).toBe(false);
+  write(starterSettingsHost, content);
+  delete to.files[starterSettingsHost];
+  write("to.json", to);
+  expect(apply().applied.sort()).toEqual(["ownership.json", "package.json"]);
   expect(apply().applied).toEqual([]);
-  expect(readFileSync(hostFile, "utf8")).toBe(customized ? local : to.files[starterSettingsHost]);
+  expect(readFileSync(hostFile, "utf8")).toBe(content);
   expect(() => assertCompleteStarter(app, to)).not.toThrow();
 
   const check = (status: number) => {

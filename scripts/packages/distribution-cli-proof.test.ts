@@ -1245,12 +1245,16 @@ it.each([false, true])("upgrades the 1.3.0 starter agent guide, customized=%s", 
     expect(result.status, result.stderr || result.stdout).toBe(status);
     return JSON.parse(result.stdout);
   };
-  const local = customized ? reconcileStarterAgentGuide(app, from, to, () => {
-    const report = apply(1);
-    expect(readFileSync(join(app, "z.ts"), "utf8")).toBe("previous bytes");
-    return report;
-  }) : undefined;
-  expect(apply(0).applied).toEqual(customized ? ["z.ts"] : [path, "z.ts"]);
+  const before = customized ? previous + "\nRecord local acceptance results in the test log.\n" : previous;
+  write(path, before);
+  expect(apply(1)).toMatchObject({ applied: [], conflicts: [{ path, code: "upgrade_owned_file" }] });
+  expect(readFileSync(join(app, path), "utf8")).toBe(before);
+  expect(readFileSync(join(app, "z.ts"), "utf8")).toBe("previous bytes");
+  const local = customized ? reconcileStarterAgentGuide(app, next) : undefined;
+  if (!customized) write(path, next);
+  delete from.files[path];
+  delete to.files[path];
+  expect(apply(0).applied).toEqual(["z.ts"]);
   expect(readFileSync(join(app, path))).toEqual(local?.bytes ?? Buffer.from(next));
   if (customized) expect(readFileSync(join(app, path), "utf8")).toContain("Record local acceptance results in the test log.");
   expect(apply(0).applied).toEqual([]);

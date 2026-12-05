@@ -232,6 +232,7 @@ test('survival requires stamped verdicts from both requested tiers', async t => 
 const proofFixture = `
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { env } from 'node:process';
 const [command, selected] = process.argv.slice(2);
 if (command === 'verify') console.log(JSON.stringify({ storefront: { sellStatus: { summary: 'Sell status: fixture witness.' } } }));
 if (command === 'preview') console.log('[]');
@@ -240,7 +241,7 @@ if (command === 'proof') {
   mkdirSync(directory, { recursive: true });
   const tier = selected === 'fixture' ? 'fixture_preview' : 'postgres_sandbox';
   const runId = randomUUID();
-  const upgrade = JSON.parse(process.env.OPENLUP_STOREFRONT_UPGRADE);
+  const upgrade = JSON.parse(env.OPENLUP_STOREFRONT_UPGRADE);
   const defect = selected === 'postgres' && readFileSync('proof-defect.txt', { encoding: 'utf8', flag: 'a+' });
   const scenario = 'checkout', width = 320;
   const verdict = {
@@ -259,7 +260,7 @@ if (command === 'proof') {
     try { return JSON.parse(readFileSync(directory + '/' + file, 'utf8')).tier === tier; } catch { return false; }
   });
   else if (defect !== 'missing') writeFileSync(directory + '/' + name, defect === 'malformed' ? '{' : JSON.stringify(verdict));
-  const tag = process.env.OPENLUP_STOREFRONT_UPGRADE_RUN;
+  const tag = env.OPENLUP_STOREFRONT_UPGRADE_RUN;
   if (tag) writeFileSync(directory + '/judged-' + tag + '.json', JSON.stringify([name]));
 }
 `;

@@ -1346,10 +1346,8 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
       await child('npm', ['run', 'build']);
     } else if (!options.staticRoot) {
       enter('build');
-      // An explicit isolated config avoids accidentally loading an author's parent Vite config.
-      const viteConfig = resolve(directory, 'vite.config.mjs');
-      await writeFile(viteConfig, `export default {root:${JSON.stringify(application)}};\n`, { mode: 0o600 });
-      await child('npx', ['--no', '--', 'vite', 'build', '--config', viteConfig]);
+      // Name the store's config explicitly so Vite uses its payment-element mapping.
+      await child('npx', ['--no', '--', 'vite', 'build', '--config', resolve(application, 'vite.config.ts')]);
     }
     const entries = [];
     const installed = Object.values(configurations).filter(config => !options.configurations || options.configurations.includes(config.id));

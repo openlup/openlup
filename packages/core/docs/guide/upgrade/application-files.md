@@ -177,9 +177,9 @@ publishes it there, a pending migration is in the source repository's
 unreleased Core change notes. This includes the
 [0.43.0 transition](v1-0-0.md#starter-applications-from-0430) and the
 [1.1.0 to 1.2.0 migration](v1-2-0.md#starter-applications-from-110).
-The notes identify pristine owned files that take
-the target extraction's bytes and any owned paths created via target-only
-snapshot entries. The check then customizes owned
+The notes identify pristine owned files that take the target extraction's
+bytes and any new owned files to add before applying the managed snapshots.
+The check then customizes owned
 theme and fragment files, refuses a divergent managed file,
 interrupts apply with a process kill, resumes with identical snapshots and
 requires replay to make no changes. A harness check refuses incomplete file
