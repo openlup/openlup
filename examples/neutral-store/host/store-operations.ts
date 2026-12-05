@@ -46,10 +46,12 @@ function mountRefusal(code: string, subject?: string, cause?: unknown) {
   return starterDiagnostic(code, error, { path: storeMountPath, fix: 'Export a list of operations with unique store.* names and valid definitions.' });
 }
 
-export async function loadStoreOperations(file = new URL(`../${storeMountPath}`, import.meta.url)): Promise<unknown> {
-  if (!existsSync(file)) return [];
+export async function loadStoreOperations(): Promise<unknown> {
+  // The URL import lets stores typecheck without the optional owned mount.
+  const ownedMount = new URL('../owned/host-mount.ts', import.meta.url);
+  if (!existsSync(ownedMount)) return [];
   try {
-    const mounted: { storeOperations?: unknown } = await import(file.href);
+    const mounted: { storeOperations?: unknown } = await import(ownedMount.href);
     return mounted.storeOperations;
   } catch (cause) {
     throw mountRefusal('starter_store_mount_invalid', undefined, cause);

@@ -272,6 +272,11 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_host_credential_file_exposed: fixtureStartup('Keep host credential files outside the directory passed to --static-root.'),
   starter_host_origin_options_database_forbidden: fixtureStartup('Remove --public-origin and --fixture-frame-ancestor from the database host command.'),
   starter_principal_not_admitted: { fix: 'Use a customer or operator session where the action requires one.', recheck: 'Repeat the admitted action.' },
+  starter_requester_unavailable: {
+    cause: 'The starter host could not derive a requester identity for the action.',
+    fix: 'Connect through the configured starter host and check that its requester key resolver can identify the request.',
+    recheck: 'Repeat the action after restoring requester identification.',
+  },
   starter_store_fixture_answer_missing: fixtureStartup('Add an answer for this operation and fixture state in owned/host-mount.ts.'),
   starter_store_mount_invalid: fixtureStartup('Export a valid storeOperations list from owned/host-mount.ts.'),
   starter_store_operation_collision: fixtureStartup('Give each operation in owned/host-mount.ts a unique store.* name.'),
