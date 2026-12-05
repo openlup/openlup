@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { cp, lstat, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
+import { env } from 'node:process';
 import { parseArgs } from 'node:util';
 import { refusal } from './installation/refusals.ts';
 import { starterRefusals } from './lifecycle-refusals.mjs';
@@ -190,7 +191,7 @@ function subprocess(root, executable, args, environment, capture = false) {
 
 function sellStatus(root, lifecycle) {
   try {
-    const { stdout } = subprocess(root, process.execPath, ['lifecycle.mjs', 'verify', '--json'], process.env, true);
+    const { stdout } = subprocess(root, process.execPath, ['lifecycle.mjs', 'verify', '--json'], env, true);
     const line = JSON.parse(stdout)?.storefront?.sellStatus?.summary;
     if (typeof line === 'string') return line;
   } catch { /* The unbuilt target may be unable to supply observations. */ }
@@ -210,7 +211,7 @@ function stateWarnings(rows, verdicts) {
 
 async function proof(root, tier, upgrade, before, lifecycle, candidate) {
   const { from, to } = upgrade;
-  const processEnvironment = { ...process.env, OPENLUP_STOREFRONT_UPGRADE: JSON.stringify({ from, to }) };
+  const processEnvironment = { ...env, OPENLUP_STOREFRONT_UPGRADE: JSON.stringify({ from, to }) };
   delete processEnvironment.PLAYWRIGHT_JSON_OUTPUT_FILE;
   const node = (argv, capture) => subprocess(root, process.execPath, argv, processEnvironment, capture);
   console.log(`Upgrade proof ${from} → ${to} (${upgrade.source}); local evidence only.`);

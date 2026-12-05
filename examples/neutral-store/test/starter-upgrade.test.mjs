@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { env } from 'node:process';
 import test from 'node:test';
 import * as lifecycle from '@openlup/platform/lifecycle';
 import { evidenceDiff, starterUpgrade } from '../starter-upgrade.mjs';
@@ -153,11 +154,11 @@ for name in core outbox platform; do
 done
 `);
   await chmod(join(root, 'bin/npm'), 0o755);
-  const originalPath = process.env.PATH;
-  process.env.PATH = join(root, 'bin') + ':' + (originalPath ?? '/usr/bin:/bin');
+  const originalPath = env.PATH;
+  env.PATH = join(root, 'bin') + ':' + (originalPath ?? '/usr/bin:/bin');
   t.after(() => {
-    if (originalPath === undefined) delete process.env.PATH;
-    else process.env.PATH = originalPath;
+    if (originalPath === undefined) delete env.PATH;
+    else env.PATH = originalPath;
   });
   const pristine = releases[target].snapshot;
   for (const [operation, passes] of [[oldEntry, true], [oldEntry.replace('checkout', 'account'), false]]) {

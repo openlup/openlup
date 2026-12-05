@@ -13,6 +13,7 @@ import { appendFile, lstat, mkdir, chmod, readFile, writeFile } from 'node:fs/pr
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { env } from 'node:process';
 import { createInterface } from 'node:readline';
 import type { APIRequestContext, Page } from '@playwright/test';
 import pg from 'pg';
@@ -599,7 +600,7 @@ export function judgeStorefrontVerdict(expected: ExpectedStorefrontResult, verdi
  * package serializer, readable by the owner only. A run's file is never overwritten. Resolves the path.
  */
 export async function writeStorefrontVerdict(root: string, verdict: StorefrontVerdict): Promise<string> {
-  const upgrade = process.env.OPENLUP_STOREFRONT_UPGRADE;
+  const upgrade = env.OPENLUP_STOREFRONT_UPGRADE;
   const text = serializeStorefrontVerdict(upgrade ? { ...verdict, upgrade: JSON.parse(upgrade) } : verdict);
   const directory = join(root, verdictDirectory);
   await mkdir(directory, { recursive: true, mode: 0o700 });

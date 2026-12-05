@@ -352,4 +352,4 @@ Keep store rules outside the managed markers in `AGENTS.md`. The managed
 `.gitattributes` keeps starter text files checked out with LF line endings.
 Use `--rehearse` to prove the target in a temporary copy, and
 `./lifecycle upgrade --survival` to check the applied transition in place.
-See the [installed upgrade guide](../node_modules/@openlup/core/docs/guide/upgrade/application-files.md).
+From the application root, see `node_modules/@openlup/core/docs/guide/upgrade/application-files.md`.

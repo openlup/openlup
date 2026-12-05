@@ -19,6 +19,7 @@ export const PUBLIC_EXECUTION_ENTRYPOINTS = [
   "examples/neutral-store/lifecycle.mjs",
   "examples/neutral-store/test/installation.test.ts",
   "examples/neutral-store/test/lifecycle.test.ts",
+  "examples/neutral-store/test/starter-upgrade.test.mjs",
   "packages/core/src/agent-context-cli.ts", "packages/core/src/openlup-context.js",
   "packages/outbox/scripts/consumer-proof.ts", "packages/outbox/vitest.config.ts",
   "packages/platform/scripts/consumer-proof.ts", "packages/platform/scripts/storefront-reference.ts",
