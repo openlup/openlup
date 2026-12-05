@@ -38,7 +38,7 @@ describe.each(lifecycleProfiles)("pause duration on %s", profile => {
     expect(Date.parse(expected)).toBeGreaterThanOrEqual(Date.parse(f.next));
     expect(await run(now)).toMatchObject({ resumed: 0, failed: 0 });
   }
-  function dateEdit(f: { actor: string; client: string; subscription: string }, payload: Record<string, unknown>, now: string, key = randomUUID()) {
+  function dateEdit(f: { actor: string; client: string; subscription: string }, payload: Record<string, unknown>, now: string, key: string = randomUUID()) {
     return call(env.runtime, "subscription_command_apply", [f.actor, f.client, key, f.subscription,
       "set_pause_resume_date", { actorKind: "customer", ...payload }, now]);
   }
@@ -80,11 +80,19 @@ describe.each(lifecycleProfiles)("pause duration on %s", profile => {
   });
   it("preserves the retained raw-key actor pause replay when a date edit reuses its key", async () => {
     const f = await lifecycleSubject(env.owner), key = "cold-legacy-pause";
-    const pause = await call(env.runtime, "subscription_apply_lifecycle_action",
-      [f.client, key, f.subscription, "pause", { pausePreset: "indefinite" }, AT]);
+    // Seed the pre-isolation row shape, before actor key or pause ordering evidence.
+    const { id: eventId } = (await env.owner.query(`INSERT INTO public.subscription_events
+      (subscription_id,event_type,idempotency_key,payload,occurred_at)
+      VALUES($1,'subscription.customer_self_service.pause',$2,
+        '{"action":"pause","payload":{"pausePreset":"indefinite","reason":null},"reason":null}',$3) RETURNING id`,
+    [f.subscription, key, AT])).rows[0];
+    await env.owner.query("UPDATE public.subscriptions SET status='paused',updated_at=$2 WHERE id=$1", [f.subscription, AT]);
+    await env.owner.query(`INSERT INTO public.subscription_pause_windows
+      (subscription_id,pause_preset,starts_at,idempotency_key,event_id)
+      VALUES($1,'indefinite',$2,$3,$4)`, [f.subscription, AT, key, eventId]);
     const replay = () => env.actor(f.actor, db => call(db, "customer_subscription_pause_as_actor",
       [f.subscription, key, "indefinite", null]));
-    const original = { status: "replayed", eventId: pause.subscriptionAction.eventId };
+    const original = { status: "replayed", eventId };
     expect((await replay()).subscriptionAction).toMatchObject(original);
     expect(await dateEdit(f, { mode: "set", pausePreset: "2_weeks" }, AT, key))
       .toMatchObject({ status: "refused", reason: "subscription_command_idempotency_conflict" });
