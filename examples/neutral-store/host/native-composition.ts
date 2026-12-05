@@ -34,7 +34,7 @@ import pg from 'pg';
 import type { StoreConfig } from '../shared/config.ts';
 import type { OwnedPaymentElement } from '../shared/payment-element.ts';
 import { readCheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce/server';
-import { readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
+import { createPostgresStockAvailability, readRenewalStockProtectionPolicy } from '@openlup/platform/inventory';
 import { mkdir, appendFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
@@ -623,6 +623,12 @@ export async function composeNativeBindings(connectionString: string, origin: Or
     } : {}),
     ...(paymentElement ? { paymentElement } : {}),
     resolveCatalogue: storefront.resolveCatalogue,
+    async readAvailability(config, sku) {
+      const stock = await createPostgresStockAvailability(pool, { sourceKey: `starter-demo:${config.id}`,
+        now: () => new Date().toISOString() }).readInstalled([sku]);
+      const row = stock.get(sku);
+      return row?.stale ? 0 : row?.availableForNewPurchases ?? null;
+    },
     actions,
     async authenticate(request) {
       // Every quota consumer reads this one value; see requesterKeyFor.

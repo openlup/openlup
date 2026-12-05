@@ -437,6 +437,7 @@ it('all three operation limits preserve the complete effect snapshot over replay
   const paid = await purchase(true);
   const before = await snapshot();
   for (const [operation, limit] of Object.entries(operationLimits)) {
+    if (limit === undefined) throw new Error(`Missing operation limit for ${operation}`);
     const cookie = operation.startsWith('operator.') || operation === 'ingest.submit' ? operatorCookie : customerCookie;
     const key = randomUUID();
     for (const [commandKey, forgedRef] of [[key, orderRef], [key, orderRef], [randomUUID(), paid], [randomUUID(), randomUUID()]]) {

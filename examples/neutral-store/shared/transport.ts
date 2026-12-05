@@ -1,7 +1,7 @@
 import { actionRequestTimeoutMs, type ActionInput, type ActionResult, type AppConfigurationResponse, type Operation } from './api.ts';
 import { isRecord } from './offer.ts';
 import { actionPath } from './action-path.ts';
-import type { OperationInput, OperationValue, TypedOperation } from './operation-types.ts';
+import type { OperationInput, OperationValue, TypedOperation, TypedStoreOperation } from './operation-types.ts';
 
 export { actionPath };
 
@@ -22,7 +22,8 @@ export function createBrowserIdentifier(): string | undefined {
   }
 }
 
-type TypedActionResult<K extends TypedOperation> =
+type TypedAction = TypedOperation | TypedStoreOperation;
+type TypedActionResult<K extends TypedAction> =
   | (Extract<ActionResult, { ok: true }> & { value: OperationValue<K> })
   | Extract<ActionResult, { ok: false }>;
 
@@ -31,10 +32,11 @@ type TypedActionResult<K extends TypedOperation> =
  * resolves `starter_transport_unavailable` or `starter_response_invalid`. `timeoutMs` bounds the request; a
  * replay passes its own deadline.
  */
-export function act<K extends TypedOperation>(operation: K, input: OperationInput<NoInfer<K>>, commandKey: string,
+export function act<K extends TypedAction>(operation: K, input: OperationInput<NoInfer<K>>, commandKey: string,
   timeoutMs?: number): Promise<TypedActionResult<K>>;
-export function act(operation: Operation, input: ActionInput, commandKey: string, timeoutMs?: number): Promise<ActionResult>;
-export async function act(operation: Operation, input: ActionInput, commandKey: string,
+export function act<K extends Operation>(operation: K, input: NoInfer<K> extends TypedStoreOperation ? never : ActionInput,
+  commandKey: string, timeoutMs?: number): Promise<ActionResult>;
+export async function act(operation: Operation, input: unknown, commandKey: string,
   timeoutMs: number = actionRequestTimeoutMs): Promise<ActionResult> {
   try {
     const response = await fetch(actionPath(operation), {

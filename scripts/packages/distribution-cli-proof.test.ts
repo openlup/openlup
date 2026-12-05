@@ -1080,11 +1080,14 @@ it.each(["absent", "pristine", "customized"] as const)("upgrades the browser pay
   expect(JSON.parse(apply().stdout).applied).toEqual([]);
 });
 
-it("upgrades without creating the optional owned storefront proof file and keeps one the store added", () => {
-  const path = "owned/storefront-proof.json";
+it.each([
+  ["owned/storefront-proof.json", "{\"formatVersion\":1,\"configurations\":[\"local\"],\"widths\":[390]}\n"],
+  ["owned/host-mount.ts", "export const storeOperations = [];\n"],
+  ["owned/operation-types.ts", "export {};\n"],
+])("preserves the optional owned starter file %s through upgrade", (path, storeBytes) => {
   expect(starterOptionalOwnedFiles.has(path)).toBe(true);
   expect(JSON.parse(readFileSync(resolve("examples/neutral-store/ownership.json"), "utf8")).owned).toContain(path);
-  for (const added of [undefined, "{\"formatVersion\":1,\"configurations\":[\"local\"],\"widths\":[390]}\n"]) {
+  for (const added of [undefined, storeBytes]) {
     const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
     const ownership = JSON.parse(readFileSync(join(target, "ownership.json"), "utf8"));
     candidate("ownership.json", { ...ownership, owned: [...ownership.owned, path] });
