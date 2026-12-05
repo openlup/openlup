@@ -90,6 +90,8 @@ for (const differentStorage of [false, true]) {
       await page.getByLabel(words.email, { exact: true }).fill(email);
       await page.getByLabel(words.email, { exact: true }).blur();
       await (await quote).finished();
+      // The buyer reviews the rendered quote before consenting. The HTTP response can finish first.
+      await expect(page.getByRole('complementary', { name: words.boxSummary })).toBeVisible();
       await page.getByLabel(words.termsAccept).check();
       const pending = page.waitForEvent('requestfailed', request => request.url().endsWith('/api/actions/checkout.create'));
       await page.route('**/api/actions/checkout.create', async route => {

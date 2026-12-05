@@ -87,7 +87,7 @@ async function details(page: Page, email: string, line1?: string) {
   await field.fill(email);
   await field.blur();
   await (await quoted).finished();
-  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => done())));
+  await expect(page.getByRole('complementary', { name: t.boxSummary })).toBeVisible();
   await page.getByLabel(t.termsAccept).check();
 }
 /** Records every create the page sends. */
@@ -456,7 +456,7 @@ test('checkout controller: a price change answered to the automatic repeat runs 
     await expect(page.getByLabel(t.termsAccept)).not.toBeChecked();
     await expect(output(page)).toContainText('starter_quote_price_changed');
     expect(sent.map(keyOf)).toEqual([keyOf(sent[0]!), keyOf(sent[0]!)]);
-    await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => done())));
+    await expect(page.getByRole('complementary', { name: t.boxSummary })).toBeVisible();
     await page.getByLabel(t.termsAccept).check();
     await placed(page);
     expect(new Set(sent.map(keyOf)).size).toBe(1);

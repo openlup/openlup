@@ -1335,7 +1335,7 @@ for (const locale of market.locales) {
       && row.request().postDataJSON().email === buyerEmail);
     await page.getByLabel(copy[locale].email, { exact: true }).blur();
     await (await quoted).finished();
-    await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => done())));
+    await expect(page.getByRole('complementary', { name: copy[locale].boxSummary })).toBeVisible();
     await page.getByLabel(copy[locale].termsAccept).check();
     let release!: () => void;
     const gate = new Promise<void>(done => { release = done; });

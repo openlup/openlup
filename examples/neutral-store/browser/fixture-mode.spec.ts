@@ -255,12 +255,14 @@ test('fixture price change requires a second review before creating an order', a
   const submit = page.locator('[data-openlup-action="place_order"]');
   await expect(terms).toBeVisible();
   const before = (await (await initial).json()).value.totalMinor;
+  await expect(page.locator('.summary')).toBeVisible();
   await terms.check();
   const refused = page.waitForResponse(response => response.url().endsWith('/api/actions/checkout.create'));
   const refreshed = quote();
   await submit.click();
   expect(await (await refused).json()).toMatchObject({ ok: false, code: 'starter_quote_price_changed' });
   expect((await (await refreshed).json()).value.totalMinor).toBe(before + 1);
+  await expect(page.locator('.summary')).toBeVisible();
   await expect(terms).not.toBeChecked();
   await terms.check();
   const accepted = page.waitForResponse(response => response.url().endsWith('/api/actions/checkout.create'));
