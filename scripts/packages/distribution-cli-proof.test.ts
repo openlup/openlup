@@ -534,6 +534,9 @@ it("derives snapshots from ownership, excludes generated and owned bytes, and ad
   const ownership = JSON.parse(readFileSync(join(directory, "ownership.json"), "utf8"));
   ownership.managed.push("nested/new.ts"); write("nested/new.ts", "new bytes"); write("ownership.json", ownership);
   expect(starterUpgradeSnapshot(directory, "0.40.0").files["nested/new.ts"]).toBe("new bytes");
+  const starter = resolve("examples/neutral-store");
+  expect(starterUpgradeSnapshot(starter, "1.5.1").files["shared/operation-types.ts"])
+    .toBe(readFileSync(join(starter, "shared/operation-types.ts"), "utf8"));
   ownership.managed.push("owned.ts"); write("ownership.json", ownership);
   expect(() => starterUpgradeSnapshot(directory, "0.40.0")).toThrow("upgrade_snapshot_ownership_overlap");
 });

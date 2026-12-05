@@ -28,6 +28,17 @@ async function expectSameAttemptRetry(fixture: Fixture, declined: ReturnType<typ
 }
 
 describe("scripted fixture bindings", () => {
+  it("reads a scripted active subscription using the store's product and cadence", () => {
+    const fixture = createFixtureBindings({ state: "account.signed_in", identifierSeed: options.identifierSeed, clock: options.clock });
+    const product = { sku: "store-sku", title: "Store product", cadenceDays: 28 };
+    expect(fixture.readAccount(product)).toEqual({
+      subscriptionId: "fixture-subscription", status: "active",
+      nextCycleAt: new Date(options.clock.now() + 28 * 86_400_000).toISOString(),
+      cadenceDays: 28, line: { sku: product.sku, title: product.title, quantity: 1 },
+    });
+    expect(createFixtureBindings(options).readAccount(product)).toBeNull();
+  });
+
   it("reports views and interaction results without changing the order ledger", async () => {
     const fixture = createFixtureBindings({ ...options, scenario: "client_action_pending_reload_return" });
     const order = value(await fixture.create(command));

@@ -2402,6 +2402,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/operation-types.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/payment-element.ts",
       "class": "public-output"
     },

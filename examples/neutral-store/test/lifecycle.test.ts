@@ -628,7 +628,7 @@ test('installed_catalogue_operator_workflow', { skip: !recipeApp, timeout: 600_0
       if (port !== 4319) {
         const refused = spawnSync('curl', ['--silent', '--header', 'Host: 127.0.0.1:4319', `${base}/api/config`], { encoding: 'utf8' });
         assert.equal(refused.status, 0);
-        assert.deepEqual(JSON.parse(refused.stdout), { ok: false, code: 'starter_local_host_required' });
+        assert.partialDeepStrictEqual(JSON.parse(refused.stdout), { ok: false, code: 'starter_local_host_required' });
       }
       context.diagnostic(`Compose project ${project} healthy on loopback port ${port}`);
     }

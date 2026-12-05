@@ -437,6 +437,8 @@ type FixtureOptions = {
  * Expired recovery links refuse payment without closing the payment authority.
  * `paymentElement` supplies a browser binding with `show` and `report` controls
  * for each mount. These callbacks change no order, attempt or capture.
+ * `readAccount` presents one active subscription in `account.signed_in`,
+ * using the product and cadence supplied by the store.
  *
  * All timestamps come from the injected epoch-millisecond clock; identifiers
  * come from the seed and per-subject counter. Reopening/resetting a session is
@@ -465,6 +467,21 @@ export declare function createFixtureBindings(options: FixtureOptions): Readonly
         show(next: PaymentElementView): void;
         report(result: PaymentElementResult): void;
     }>;
+    readAccount: (product: {
+        readonly sku: string;
+        readonly title: string;
+        readonly cadenceDays: number;
+    }) => {
+        subscriptionId: string;
+        status: "active";
+        nextCycleAt: string;
+        cadenceDays: number;
+        line: {
+            sku: string;
+            title: string;
+            quantity: number;
+        };
+    } | null;
 }>;
 export {};
 ```
@@ -490,7 +507,7 @@ import type { storefrontAnchor } from "../index.js";
  */
 export type StorefrontFixtureState = {
     readonly id: `${string}.${string}`;
-    readonly surface: "product" | "cart" | "checkout";
+    readonly surface: "product" | "cart" | "checkout" | "account";
     readonly anchor: keyof typeof storefrontAnchor.state | null;
     readonly reach: "address" | "selection" | "driven";
     readonly clock: number;
@@ -500,7 +517,7 @@ export type StorefrontFixtureState = {
         readonly fact: string;
         /** Empty when the surface offers no anchored buyer action. */
         readonly offers: readonly (keyof typeof storefrontAnchor.action)[];
-        readonly authority: "catalogue" | "buyer" | "quote" | "payment" | "activation" | "recovery";
+        readonly authority: "catalogue" | "buyer" | "quote" | "payment" | "activation" | "recovery" | "account";
     }[];
     readonly supersededBy?: `${string}.${string}`;
 };
@@ -508,7 +525,7 @@ export type StorefrontFixtureState = {
  * The frozen fixture state catalogue. Obligations are facts plus offered
  * actions, reusable by a screen or a structured response. A row declares a
  * fixture contract; it does not claim that a host or a live provider implements
- * it. Account and quote-session views are excluded.
+ * it. Quote-session views are excluded.
  *
  * @experimental
  */

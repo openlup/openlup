@@ -82,7 +82,7 @@ for (const configured of [false, true]) test(`real HTTP origin boundary: ${confi
       : [`unknown.test:${server.port}`, `localhost.evil.test:${server.port}`, `127.0.0.1.evil.test:${server.port}`,
         `evillocalhost:${server.port}`, `evil127.0.0.1:${server.port}`]) {
       await t.test(`Host refuses ${unknown}`, async () => {
-        assert.deepEqual(await http(server!.port, 'GET', '/api/config', [`Host: ${unknown}`, `X-Forwarded-Host: ${host}`]),
+        assert.partialDeepStrictEqual(await http(server!.port, 'GET', '/api/config', [`Host: ${unknown}`, `X-Forwarded-Host: ${host}`]),
           { status: 403, body: { ok: false, code: 'starter_local_host_required' } });
       });
     }
@@ -90,21 +90,21 @@ for (const configured of [false, true]) test(`real HTTP origin boundary: ${confi
     wrongPort.port = '8443';
     for (const wrong of [undefined, 'null', origin.replace(/^https?/, configured ? 'http' : 'https'), wrongPort.origin, 'https://other.test']) {
       await t.test(`Origin refuses ${String(wrong)}`, async () => {
-        assert.deepEqual(await http(server!.port, 'POST', action, write(host, wrong)),
+        assert.partialDeepStrictEqual(await http(server!.port, 'POST', action, write(host, wrong)),
           { status: 403, body: { ok: false, code: 'starter_same_origin_required' } });
       });
     }
     for (const method of ['PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
-      assert.deepEqual(await http(server.port, method, '/outside-actions', write(host)),
+      assert.partialDeepStrictEqual(await http(server.port, method, '/outside-actions', write(host)),
         { status: 403, body: { ok: false, code: 'starter_same_origin_required' } });
     }
-    assert.deepEqual(await http(server.port, 'GET', '/api/config', [`Host: ${host}`, `Host: ${host}`]),
+    assert.partialDeepStrictEqual(await http(server.port, 'GET', '/api/config', [`Host: ${host}`, `Host: ${host}`]),
       { status: 403, body: { ok: false, code: 'starter_local_host_required' } });
-    assert.deepEqual(await http(server.port, 'POST', action, [...write(host, origin), `Origin: ${origin}`]),
+    assert.partialDeepStrictEqual(await http(server.port, 'POST', action, [...write(host, origin), `Origin: ${origin}`]),
       { status: 403, body: { ok: false, code: 'starter_same_origin_required' } });
-    assert.deepEqual(await http(server.port, 'POST', action, write(host, `${origin},${origin}`)),
+    assert.partialDeepStrictEqual(await http(server.port, 'POST', action, write(host, `${origin},${origin}`)),
       { status: 403, body: { ok: false, code: 'starter_same_origin_required' } });
-    assert.deepEqual(await http(server.port, 'GET', '/api/config', [`Host: ${host}`, `Origin: ${origin}`, `Origin: ${origin}`]),
+    assert.partialDeepStrictEqual(await http(server.port, 'GET', '/api/config', [`Host: ${host}`, `Origin: ${origin}`, `Origin: ${origin}`]),
       { status: 403, body: { ok: false, code: 'starter_same_origin_required' } });
     for (const header of ['X-Starter-Request: 1', 'Content-Type: application/json']) {
       assert.equal((await http(server.port, 'POST', action, write(host, origin).filter(value => value !== header))).status, 403);

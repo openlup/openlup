@@ -11,7 +11,7 @@ import { isRecord } from '../shared/offer.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { dispatchAction, pendingBindings, type ApplicationBindings } from './bindings.ts';
 import type { PaymentElementCspDirectives } from '../shared/payment-element.ts';
-import { createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
+import { actionAdmissionDocs, createOriginPolicy, admitHost, admitRequest, previewOriginOptions } from './origin-policy.ts';
 import { readRawBody, WebhookBodyTooLargeError } from '@openlup/platform/http';
 import type { createFixtureHost } from './fixture-mode.ts';
 
@@ -224,7 +224,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   }
   const hostAdmission = admitHost(activeOriginPolicy, request.rawHeaders);
   if (!hostAdmission.ok) {
-    sendJson(response, 403, { ok: false, code: hostAdmission.code });
+    sendJson(response, 403, hostAdmission);
     return;
   }
   const hostOrigin = hostAdmission.origin;
@@ -256,7 +256,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   }
   const admission = admitRequest(activeOriginPolicy, request.method ?? '', request.rawHeaders);
   if (!admission.ok) {
-    sendJson(response, 403, { ok: false, code: admission.code });
+    sendJson(response, 403, admission);
     return;
   }
   const origin = admission.origin;
@@ -276,13 +276,23 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   if (url.pathname.startsWith('/api/actions/')) {
     if (request.method !== 'POST') { sendJson(response, 405, { ok: false, code: 'method_not_allowed' }); return; }
     const operation = url.pathname.slice('/api/actions/'.length);
-    if (!isOperation(operation)) { sendJson(response, 404, { ok: false, code: 'starter_operation_unknown' }); return; }
+    if (!isOperation(operation)) {
+      sendJson(response, 404, { ok: false, code: 'starter_operation_unknown',
+        fix: 'Choose a supported action name from the installed starter’s operation list.', docs: actionAdmissionDocs });
+      return;
+    }
     const commandKey = request.headers['idempotency-key'];
     if (typeof commandKey !== 'string' || !/^[a-zA-Z0-9-]{16,100}$/.test(commandKey)) {
-      sendJson(response, 400, { ok: false, code: 'starter_command_identity_required' }); return;
+      sendJson(response, 400, { ok: false, code: 'starter_command_identity_required',
+        fix: 'Supply an Idempotency-Key of 16–100 ASCII letters, digits or hyphens, and reuse it for the same intent.',
+        docs: actionAdmissionDocs }); return;
     }
     const input = await body(request, operation === 'checkout.create' ? 96 * 1024 : maxBodyBytes);
-    if (!isRecord(input)) { sendJson(response, 400, { ok: false, code: 'starter_input_invalid' }); return; }
+    if (!isRecord(input)) {
+      sendJson(response, 400, { ok: false, code: 'starter_input_invalid',
+        fix: 'Send a JSON object matching the operation input. Refer to the operation types for mapped actions.',
+        docs: actionAdmissionDocs }); return;
+    }
     const activeBindings = mode.dataMode === 'fixture' ? mode.fixture.bindings(request, origin) : bindings;
     if (operation === 'application.status') {
       sendJson(response, 200, { ok: true, value: {

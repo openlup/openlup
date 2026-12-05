@@ -5,12 +5,12 @@ import { storefrontFixtureStates, storefrontScenarios, type StorefrontFixtureSta
 const ids = ["browse.default", "cart.with_selection", "checkout.declined", "checkout.awaiting_authority", "checkout.pending_attempt",
   "checkout.paid_pending_activation", "checkout.expired", "checkout.recovery_link_expired", "checkout.consent_required", "checkout.price_changed",
   "checkout.tax_added", "checkout.declined_retry_same_attempt", "checkout.handoff_resumed",
-  "checkout.payment_form_unavailable", "checkout.payment_form_loading", "checkout.payment_form_ready", "checkout.payment_form_failed"];
+  "checkout.payment_form_unavailable", "checkout.payment_form_loading", "checkout.payment_form_ready", "checkout.payment_form_failed", "account.signed_in"];
 const frozen = (value: unknown): boolean => value === null || typeof value !== "object" || Object.isFrozen(value) && Object.values(value).every(frozen);
 
 function complete(state: StorefrontFixtureState) {
   expect(state.id).toMatch(/^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/u);
-  expect(["product", "cart", "checkout"]).toContain(state.surface);
+  expect(["product", "cart", "checkout", "account"]).toContain(state.surface);
   if (state.anchor !== null) expect(Object.hasOwn(storefrontAnchor.state, state.anchor), state.anchor).toBe(true);
   expect(["address", "selection", "driven"]).toContain(state.reach);
   expect(Number.isSafeInteger(state.clock) && state.clock >= 0).toBe(true);
@@ -20,7 +20,7 @@ function complete(state: StorefrontFixtureState) {
     expect(obligation.fact).toMatch(/^[A-Z].+\.$/u);
     expect(Array.isArray(obligation.offers)).toBe(true);
     for (const offer of obligation.offers) expect(Object.hasOwn(storefrontAnchor.action, offer), offer).toBe(true);
-    expect(["catalogue", "buyer", "quote", "payment", "activation", "recovery"]).toContain(obligation.authority);
+    expect(["catalogue", "buyer", "quote", "payment", "activation", "recovery", "account"]).toContain(obligation.authority);
   }
   for (const id of state.scenarios) expect(storefrontScenarios.some(scenario => scenario.id === id)).toBe(true);
   if (state.supersededBy) expect(ids).toContain(state.supersededBy);

@@ -381,6 +381,11 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
     site("replay_wrote_files", "replay_wrote_files", () => assert.deepEqual(applied, afterReplay));
     const ownedClientAfter = site("owned_client_read", "owned_client_read", () => readFileSync(ownedClient, "utf8"));
     site("owned_client_preserved", "owned_client_preserved", () => assert.equal(ownedClientAfter, clientBytes));
+    const operationMap = "shared/operation-types.ts";
+    if (next.files[operationMap] !== undefined) {
+      const appliedMap = site("operation_map_read", "operation_map_read", () => readFileSync(join(from, operationMap), "utf8"));
+      site("operation_map_installed", "operation_map_installed", () => assert.equal(appliedMap, next.files[operationMap]));
+    }
     const artefacts = site("candidate_artifact_list", "candidate_artifact_list", () => readdirSync(join(to, "artifacts")));
     for (const [index, file] of ["package-lock.json", ".starter-origin.json", ...artefacts.map(name => "artifacts/" + name)].entries()) {
       const bytes = site("upgrade_artifact_read", "upgrade_artifact_read", () => readFileSync(join(to, file)), { labels: [index] });

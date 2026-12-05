@@ -157,6 +157,9 @@ selection and Origin/request-marker/content-type admission. The configuration
 validator uses `starter_public_origin_invalid`, `starter_public_origin_not_canonical`,
 `starter_public_origin_flag_invalid` and `starter_public_origin_tls_required`;
 HTTP admission uses `starter_local_host_required` and `starter_same_origin_required`.
+Action admission also refuses invalid command keys and non-object JSON. These
+responses carry a `fix` and a `docs` link. Buyer authentication has its own
+`customer_session_required` refusal.
 Lifecycle validates configuration before Docker work; the host validates at startup.
 
 ## Preservation proof
