@@ -4,6 +4,12 @@ Status: maintainer implementation notes. Reader guidance: [OpenLup guide](https:
 
 `dev.mjs` owns the source build/watch and host restart loop.
 
+For whole-page or route changes, keep the replacement client in `owned/client/`
+and serve its build with `--static-root`. The starter upgrade preserves its files.
+The client keeps working across upgrades while it uses the modules and operations
+listed in `node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`.
+Check the upgrade notes for changes to a listed type or the shared transport.
+
 ## One input and three fragments
 
 `owned/store.config.ts` exports `configurations`, `defaultConfigurationId` and
@@ -151,6 +157,9 @@ selection and Origin/request-marker/content-type admission. The configuration
 validator uses `starter_public_origin_invalid`, `starter_public_origin_not_canonical`,
 `starter_public_origin_flag_invalid` and `starter_public_origin_tls_required`;
 HTTP admission uses `starter_local_host_required` and `starter_same_origin_required`.
+Action admission also refuses invalid command keys and non-object JSON. These
+responses carry a `fix` and a `docs` link. Buyer authentication has its own
+`customer_session_required` refusal.
 Lifecycle validates configuration before Docker work; the host validates at startup.
 
 ## Preservation proof

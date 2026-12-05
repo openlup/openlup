@@ -920,7 +920,7 @@ async function landMergedCheckout(cwd, { head, main, base, run, carrierEnv, diag
     for (const { directory, name, reports: reportPaths } of reports) {
       const mergeContext = name === '@openlup/platform' ? [] : [`--landing=${head},${main}`];
       await guarded({ files: reportPaths }, () =>
-        run(process.execPath, [resolve(cwd, directory, 'scripts/api-contract.ts'), '--update', ...mergeContext], { env: carrierEnv }));
+        run(process.execPath, [resolve(cwd, 'packages/core/scripts/api-contract.ts'), '--package', resolve(cwd, directory), '--update', ...mergeContext], { env: carrierEnv }));
     }
     if (settings) await guarded({ files: SETTINGS_OUTPUTS }, () =>
       run(process.execPath, [resolve(cwd, 'scripts/settings-catalogue.ts'), '--write'], { env: carrierEnv }));

@@ -10,6 +10,11 @@ function upgradeConflictFinding({ path, reason }, cliFinding) {
     "Read the verified applied migration count from the same database and installation profile. If status refuses, resolve catalogue or ledger admission there before using a count. Use the observed count and a compatible released snapshot pair. If the ranges do not overlap, stop this hop and use a documented intermediate hop only if one exists. If the database needs a forward migration, follow the application migration chain and observe again. Keep the original pair after apply has written files.",
     recheckUpgrade,
   );
+  if (reason === "managed path overlaps the store-owned client directory") return cliFinding(
+    "OPENLUP_E_UPGRADE_FILE_CONFLICT", `${path}: ${reason}`,
+    "The snapshots claim a path reserved for the store's client.",
+    "Use snapshots that leave the store-owned client directory outside managed files.", recheckUpgrade,
+  );
   const diverged = reason === "current bytes match neither predecessor nor candidate";
   return cliFinding(
     "OPENLUP_E_UPGRADE_FILE_CONFLICT", `${path}: ${reason}`,

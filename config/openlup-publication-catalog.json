@@ -2362,6 +2362,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/shared/cart-draft.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/catalogue-presentation.ts",
       "class": "public-output"
     },
@@ -2395,6 +2399,10 @@
     },
     {
       "path": "examples/neutral-store/shared/offer.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/shared/operation-types.ts",
       "class": "public-output"
     },
     {
@@ -2590,6 +2598,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/test/owned-client-imports.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/test/payment-webhook-tax.test.ts",
       "class": "public-output"
     },
@@ -2715,6 +2727,54 @@
     },
     {
       "path": "examples/own-stack/verify.test.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/.gitignore",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/README.md",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/checkout.js",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/index.html",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/main.jsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/package.template.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/playwright.config.js",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/storefront-adapter.js",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/storefront-adapter.test.js",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/storefront-proof.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/storefront.spec.js",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/styles.css",
       "class": "public-output"
     },
     {
@@ -3766,10 +3826,6 @@
       "class": "public-output"
     },
     {
-      "path": "packages/outbox/scripts/api-contract.ts",
-      "class": "public-output"
-    },
-    {
       "path": "packages/outbox/scripts/consumer-proof.ts",
       "class": "public-output"
     },
@@ -4235,10 +4291,6 @@
     },
     {
       "path": "packages/platform/release-gates.json",
-      "class": "public-output"
-    },
-    {
-      "path": "packages/platform/scripts/api-contract.ts",
       "class": "public-output"
     },
     {
@@ -9350,6 +9402,10 @@
       "class": "public-output"
     },
     {
+      "path": "packages/platform/src/subscriptions/cancelOfferPolicy.ts",
+      "class": "public-output"
+    },
+    {
       "path": "packages/platform/src/subscriptions/catalogProfileBinding.ts",
       "class": "public-output"
     },
@@ -12347,6 +12403,10 @@
     },
     {
       "path": "packages/platform/test/subscriptions/autoResume.test.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "packages/platform/test/subscriptions/cancelOfferPolicy.test.ts",
       "class": "public-output"
     },
     {
@@ -32925,11 +32985,11 @@
     },
     {
       "path": "packages/outbox/package.json",
-      "digest": "sha256-a360b29145594eb1e103130637c52225910ff5ea07a41d46d9db34bc43279dfa"
+      "digest": "sha256-a41d2e9592ebc05ec32262abc2d14081fd2503ca690a6149925f003494f96230"
     },
     {
       "path": "packages/platform/package.json",
-      "digest": "sha256-6a6ff81a01bb738ac9ac93c293ec991ea51349afa56608a2bef5ac89af9e6f35"
+      "digest": "sha256-7cb675cd34c1ae2fb745ede7b9533f1e0af865c6be84ec06b611bc4535e764eb"
     },
     {
       "path": "packages/ui/package.json",

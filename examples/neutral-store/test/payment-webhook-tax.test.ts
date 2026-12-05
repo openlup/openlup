@@ -124,9 +124,9 @@ test('admitHost enforces single Host header before webhook routing', () => {
   const config = baseConfig();
   const policy = createOriginPolicy(config, 4319);
   assert.deepEqual(admitHost(policy, ['Host', '127.0.0.1:4319']), { ok: true, origin: 'http://127.0.0.1:4319' });
-  assert.deepEqual(admitHost(policy, ['Host', 'evil.example']), { ok: false, code: 'starter_local_host_required' });
-  assert.deepEqual(admitHost(policy, ['Host', '127.0.0.1:4319', 'Host', '127.0.0.1:4319']), { ok: false, code: 'starter_local_host_required' });
-  assert.deepEqual(admitHost(policy, []), { ok: false, code: 'starter_local_host_required' });
+  assert.partialDeepStrictEqual(admitHost(policy, ['Host', 'evil.example']), { ok: false, code: 'starter_local_host_required' });
+  assert.partialDeepStrictEqual(admitHost(policy, ['Host', '127.0.0.1:4319', 'Host', '127.0.0.1:4319']), { ok: false, code: 'starter_local_host_required' });
+  assert.partialDeepStrictEqual(admitHost(policy, []), { ok: false, code: 'starter_local_host_required' });
 });
 
 test('pre-admitRequest payment webhook routing enforces host, method, raw body cap, signature, and keeps other routes closed', async () => {
@@ -176,7 +176,7 @@ test('pre-admitRequest payment webhook routing enforces host, method, raw body c
       (await rawHttp(port, 'POST', webhookPath, ['Host: evil.example', 'Content-Type: application/json'])).status,
       403,
     );
-    assert.deepEqual(
+    assert.partialDeepStrictEqual(
       (await rawHttp(port, 'POST', webhookPath, [`Host: ${host}`, `Host: ${host}`])).body,
       { ok: false, code: 'starter_local_host_required' },
     );
@@ -214,10 +214,10 @@ test('pre-admitRequest payment webhook routing enforces host, method, raw body c
     // 7. Zero admitRequest bypass on any other POST path (actions or unregistered webhook path).
     const otherAction = await rawHttp(port, 'POST', '/api/actions/application.status', [`Host: ${host}`, 'Content-Type: application/json']);
     assert.equal(otherAction.status, 403);
-    assert.deepEqual(otherAction.body, { ok: false, code: 'starter_same_origin_required' });
+    assert.partialDeepStrictEqual(otherAction.body, { ok: false, code: 'starter_same_origin_required' });
     const otherWebhook = await rawHttp(port, 'POST', '/api/webhooks/other', [`Host: ${host}`, 'Content-Type: application/json']);
     assert.equal(otherWebhook.status, 403);
-    assert.deepEqual(otherWebhook.body, { ok: false, code: 'starter_same_origin_required' });
+    assert.partialDeepStrictEqual(otherWebhook.body, { ok: false, code: 'starter_same_origin_required' });
   } finally {
     server.close();
     server.closeIdleConnections();

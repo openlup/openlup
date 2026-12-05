@@ -3037,7 +3037,7 @@ shipped routine signatures; the asset's explanatory header may be edited freely.
 
 `npm --workspace @openlup/platform run api:check` compares every declared entry graph with the
 committed `api/*.api.md` reports. After building, deliberately regenerate them
-with `node --experimental-strip-types ./scripts/api-contract.ts --update` from
+with `node --experimental-strip-types ../core/scripts/api-contract.ts --package . --update` from
 this package, and review the declaration changes.
 
 Current measured caps and the published release baseline are owned by

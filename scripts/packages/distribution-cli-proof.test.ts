@@ -534,6 +534,9 @@ it("derives snapshots from ownership, excludes generated and owned bytes, and ad
   const ownership = JSON.parse(readFileSync(join(directory, "ownership.json"), "utf8"));
   ownership.managed.push("nested/new.ts"); write("nested/new.ts", "new bytes"); write("ownership.json", ownership);
   expect(starterUpgradeSnapshot(directory, "0.40.0").files["nested/new.ts"]).toBe("new bytes");
+  const starter = resolve("examples/neutral-store");
+  expect(starterUpgradeSnapshot(starter, "1.5.1").files["shared/operation-types.ts"])
+    .toBe(readFileSync(join(starter, "shared/operation-types.ts"), "utf8"));
   ownership.managed.push("owned.ts"); write("ownership.json", ownership);
   expect(() => starterUpgradeSnapshot(directory, "0.40.0")).toThrow("upgrade_snapshot_ownership_overlap");
 });
@@ -1316,6 +1319,35 @@ it("upgrades the starter document readers together and preserves reconciled cust
     expect(readFileSync(join(app, "owned/upgrade-notes", path.split("/").at(-1)!), "utf8")).toContain("Adopter document verification policy");
 });
 
+it.each([true, false])("upgrades owned client import checks and preserves client source, pristine=%s", pristine => {
+  const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
+  const checks = ["test/owned-client-imports.ts", "test/import-boundary.test.ts"];
+  const client = "owned/client/src/index.ts";
+  const source = "export { cartStatusSchema } from '@openlup/platform/commerce';\r\n";
+  const ownership = { managed: ["package.json", ...checks],
+    owned: ["owned/store.config.ts", "owned/fragments.ts"], generated: [],
+    ownedClient: { directory: "owned/client/", upgrade: "preserve" } };
+  for (const save of [write, candidate]) {
+    save("ownership.json", ownership);
+    save("owned/store.config.ts", "#3d6657");
+    save("owned/fragments.ts", "offer-intro");
+  }
+  write(client, source);
+  for (const path of checks) {
+    write(path, "// Previous client import check.\n");
+    candidate(path, readFileSync(resolve("examples/neutral-store", path), "utf8"));
+  }
+  mkdirSync(join(target, "node_modules/.bin"));
+  symlinkSync(resolve("packages/platform/src/lifecycle/openlup.mjs"), join(target, "node_modules/.bin/openlup"));
+  const evidence = { phases: [] as { name: string; result: string }[] };
+  const finish = proveDistributionCliConsumer(target, { from: app, to: target, fromVersion: "1.5.1", toVersion: "999999.0.0", evidence, pristine });
+  assert.equal(typeof finish, "function");
+  if (finish) finish();
+  expect(evidence.phases.some(({ name }) => name === "owned-client-import-reconciliation")).toBe(!pristine);
+  for (const path of checks) expect(readFileSync(join(app, path))).toEqual(readFileSync(join(target, path)));
+  expect(readFileSync(join(app, client), "utf8")).toBe(source);
+});
+
 it.each([true, false])("upgrades fixture quote pricing with owned seed bytes intact, pristine=%s", pristine => {
   const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
   const ownedSeed = "owned/demo-seed.ts";
@@ -1783,16 +1815,63 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
   if (failures.length === 1) throw failures[0];
 }, 180_000);
 
-it("reconciles managed pause descriptors and preserves local settings composition", () => {
-  const { directory } = fixture();
-  const previous = execFileSync("git", ["show", `openlup-core-v1.5.1:examples/neutral-store/${starterSettingsHost}`], {
+const pauseSettingsPath = `examples/neutral-store/${starterSettingsHost}`;
+const pauseSettings = readFileSync(pauseSettingsPath, "utf8");
+const predecessorPauseSettings = (version: string) => {
+  const revision = `openlup-core-v${version}`;
+  const paths = execFileSync("git", ["ls-tree", "--name-only", revision, "--", pauseSettingsPath], {
     encoding: "utf8", timeout: 5_000,
   });
-  const candidate = readFileSync(join("examples/neutral-store", starterSettingsHost), "utf8");
-  const target = managedPauseSettingsTarget(previous, candidate)!;
-  expect(target.match(/'2_months'/gu)).toHaveLength(3);
-  const local = Buffer.from(previous + "\n// Local settings composition.\n");
+  return paths ? execFileSync("git", ["show", `${revision}:${pauseSettingsPath}`], { encoding: "utf8", timeout: 5_000 }) : "";
+};
+
+it.each([
+  ["0.43.0", false], ["1.1.0", false], ["1.2.0", false], ["1.3.0", false],
+  ["1.4.0", true], ["1.5.0", true], ["1.5.1", true],
+] as const)("reconciles published starter %s to the managed pause descriptors", (version, migrates) => {
+  const previous = predecessorPauseSettings(version);
+  const target = managedPauseSettingsTarget(previous, pauseSettings);
+  if (!migrates) return expect(target).toBeUndefined();
+  expect(target?.match(/'2_months'/gu)).toHaveLength(3);
+  expect(managedPauseSettingsTarget(target!, pauseSettings)).toBeUndefined();
+  expect(managedPauseSettingsTarget(previous.replaceAll("\n", "\r\n"), pauseSettings))
+    .toBe(target!.replaceAll("\n", "\r\n"));
+});
+
+it("leaves missing entries and the current pause settings alone", () => {
+  const previous = predecessorPauseSettings("1.5.1");
+  const missing = (input: string) => input.replace("'renewal.subscriptionCare.retention':", "'renewal.subscriptionCare.other':");
+  expect(managedPauseSettingsTarget(missing(previous), pauseSettings)).toBeUndefined();
+  expect(managedPauseSettingsTarget(previous, missing(pauseSettings))).toBeUndefined();
+  expect(managedPauseSettingsTarget(pauseSettings, pauseSettings)).toBeUndefined();
+});
+
+it.each(["LF", "CRLF"] as const)("leaves a customized pause schema alone with %s line endings", lineEnding => {
+  const previous = predecessorPauseSettings("1.5.1");
+  const customized = previous.replace("z.enum(['2_weeks', '1_month', 'indefinite'])).min(1).max(3)",
+    "z.enum(['2_weeks', '1_month', 'indefinite'])).min(1).max(2)");
+  expect(customized).not.toBe(previous);
+  expect(managedPauseSettingsTarget(lineEnding === "CRLF" ? customized.replaceAll("\n", "\r\n") : customized, pauseSettings))
+    .toBeUndefined();
+});
+
+it("leaves whitespace and mixed line-ending customizations in the retention schema alone", () => {
+  const previous = predecessorPauseSettings("1.5.1");
+  const line = "          pausePreset: z.enum(['2_weeks', '1_month', 'indefinite']).optional(),\n";
+  expect(previous).toContain(line);
+  expect(managedPauseSettingsTarget(previous.replace(line, " " + line), pauseSettings)).toBeUndefined();
+  expect(managedPauseSettingsTarget(previous.replace(line, line.replace("\n", "\r\n")), pauseSettings)).toBeUndefined();
+});
+
+it("reconciles managed pause descriptors and preserves local settings composition", () => {
+  const { directory } = fixture();
+  const previous = predecessorPauseSettings("1.5.1");
+  const target = managedPauseSettingsTarget(previous, pauseSettings)!;
+  const selector = "config.renewal?.subscriptionCare?.pausePresets";
+  const localSelector = "localPausePresets(config)";
+  const local = Buffer.from(previous.replace(selector, localSelector));
   expect(mergeStarterCareFile(directory, Buffer.from(previous), local, Buffer.from(target)).toString("utf8"))
-    .toBe(target + "\n// Local settings composition.\n");
-  expect(managedPauseSettingsTarget(target, candidate)).toBeUndefined();
+    .toBe(target.replace(selector, localSelector));
+  const customPredecessor = previous.replace(selector, localSelector);
+  expect(managedPauseSettingsTarget(customPredecessor, pauseSettings)).toBe(target.replace(selector, localSelector));
 });

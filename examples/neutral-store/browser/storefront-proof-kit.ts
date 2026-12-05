@@ -3,7 +3,7 @@
  * the starter's marker, binds the package observer to one database session, names the build, and judges and reports
  * each verdict.
  *
- * It holds no configuration id, route or page locator: those come from the proof file and the storefront anchors.
+ * Storefront configuration and routes come from the proof file. Page locators come from the storefront anchors.
  * The one selector it builds is the sandbox outcome marker. It imports no browser library at run time, so a command
  * can import it.
  */
@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import type { Page } from '@playwright/test';
+import type { APIRequestContext, Page } from '@playwright/test';
 import pg from 'pg';
 import {
   createPageHandle, createPostgresStorefrontObserver, serializeStorefrontVerdict,
@@ -133,35 +133,25 @@ export async function startFixtureHost(root: string, configuration: string) {
 
 export function fixtureScenarioSession(page: Page, origin: string, scenario: string, configuration: string) {
   const handle = createPageHandle(page, { origin });
-  let currentSubject: string | undefined;
-  const observer: StorefrontObserver = {
-    kind: 'fixture',
-    async ledger(subject) {
-      if (currentSubject !== subject) {
-        const address = await page.request.get(fixtureScenarioAddress(scenario), { maxRedirects: 0 });
-        if (address.status() !== 303) throw new Error(`Fixture scenario address returned HTTP ${address.status()}.`);
-        currentSubject = subject;
-      }
-      const response = await page.request.get(fixtureObserverAddress, { params: { subject } });
-      if (!response.ok()) throw new Error(`Fixture observer returned HTTP ${response.status()}.`);
-      return (await response.json()).value;
-    },
-  };
+  const observer = createFixtureProofObserver(page.request, scenario);
   const sessionHandle = { ...handle, async clearClientState() {
     // Keep the cookie for the ledger the runner just sampled while clearing the UI.
     const cookies = await page.context().cookies(origin);
     await handle.clearClientState!();
     await page.context().addCookies(cookies);
   } };
-  const sandbox = createStarterOutcomeDriver(sessionHandle, { timeoutMs: 10_000, counter: page, async lateAnswer() {
+  const fixtureCapture = async () => {
     const record = await page.evaluate(key => JSON.parse(sessionStorage.getItem(key) ?? 'null') as { orderRef: string; token: string } | null,
       purchaseRecordKey(configuration));
     if (!record) throw new Error('The active fixture checkout has no purchase record.');
     await postSandboxCapture(page.request, origin, { orderRef: record.orderRef, token: record.token });
-  } });
+  };
+  const sandbox = createStarterOutcomeDriver(sessionHandle, { timeoutMs: 10_000, counter: page, lateAnswer: fixtureCapture });
   return { handle: sessionHandle, observer, outcomes: {
     capabilities: fixtureOutcomes,
-    produce: (outcome: string, context: { subject: string }) => sandbox.produce(outcome === 'activation_pending' ? 'settled' : outcome, context),
+    produce: (outcome: string, context: { subject: string }) => outcome === 'settled_after_element_return'
+      ? fixtureCapture()
+      : sandbox.produce(outcome === 'activation_pending' ? 'settled' : outcome, context),
   } };
 }
 
@@ -253,8 +243,8 @@ export const starterSandboxOutcomes: Readonly<Record<string, 'captured' | 'refus
   settled: 'captured',
   settled_after_pending: 'captured',
 });
-// After submit, the page polls and the runner's quiet window never closes. fixture-mode.spec.ts proves the card element.
-export const fixtureOutcomes = [...Object.keys(starterSandboxOutcomes), 'activation_pending'];
+// The fixture runner settles between payment-form polls and captures the existing attempt after the card element returns.
+export const fixtureOutcomes = [...Object.keys(starterSandboxOutcomes), 'activation_pending', 'settled_after_element_return'];
 /** The outcome the driver produces through its late answer, never by a page click. */
 const lateOutcome = 'settled_after_pending';
 
@@ -392,6 +382,34 @@ export async function postSandboxCapture(request: LateAnswerRequest, origin: str
       'The late answer settles the pending attempt only through the existing operation, which refused it.',
       'Make the attempt the order\'s active, uncaptured attempt and the order payable, then settle it again.', proofRecheck);
   }
+}
+
+/** Observes the same scripted session as the page, opening a fresh one for each proof subject. */
+export function createFixtureProofObserver(request: APIRequestContext, scenario: string): StorefrontObserver {
+  let currentSubject: string | undefined;
+  async function get(path: string, expected: number, options?: Parameters<APIRequestContext['get']>[1]) {
+    const response = await request.get(path, { ...options, maxRedirects: 0, failOnStatusCode: false }).catch((cause: unknown) => {
+      throw new Error(`starter_fixture_request_failed: GET ${path} failed to return an HTTP response.`, { cause });
+    });
+    if (response.status() !== expected) {
+      throw new Error(`starter_fixture_request_failed: GET ${path} returned HTTP ${response.status()}, expected ${expected}.`);
+    }
+    return response;
+  }
+  return {
+    kind: 'fixture',
+    async ledger(subject) {
+      if (currentSubject !== subject) {
+        await get(fixtureScenarioAddress(scenario), 303);
+        currentSubject = subject;
+      }
+      // Playwright retries only ECONNRESET. The ledger read is side-effect free, even after a withheld response.
+      const response = await get(fixtureObserverAddress, 200, { params: { subject }, maxRetries: 1 });
+      return (await response.json().catch((cause: unknown) => {
+        throw new Error(`starter_fixture_request_failed: GET ${fixtureObserverAddress} returned invalid JSON (HTTP ${response.status()}).`, { cause });
+      })).value;
+    },
+  };
 }
 
 /**
@@ -564,9 +582,15 @@ export async function writeStorefrontVerdict(root: string, verdict: StorefrontVe
   return path;
 }
 
-/** The runner's quiet window and wait per step, in ms; the spec passes neither, so these defaults apply. */
+/** The runner's default quiet window and wait per step, in ms, used for a conservative test limit in both tiers. */
 const runnerQuietMs = 3_000;
 const runnerTimeoutMs = 10_000;
+
+// Let each step settle before the 250 ms embedded-payment poll can repeat while the script still owes an outcome.
+// The positive state waits cover both that poll and the 4 s status reread after a late capture.
+export function storefrontRunnerOptions(tier: ProofTier): { readonly quietMs?: number } {
+  return tier === 'fixture_preview' ? { quietMs: 200 } : {};
+}
 
 /**
  * The time limit of one storefront proof test: every step, and one more, may take a full wait and quiet window, once

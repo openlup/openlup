@@ -1,13 +1,22 @@
 /** Owns the managed-file snapshot of an extracted starter: which paths it holds, the strict read and the carrier encoding. */
-import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+
+function overlapsOwnedClient(path: string, directory: string | undefined): boolean {
+  if (!directory) return false;
+  const entry = path.toLowerCase(), client = directory.toLowerCase();
+  return entry.startsWith(client) || client.startsWith(`${entry}/`);
+}
 
 /** Source-mapped extraction has already materialized these managed paths. */
 export function starterUpgradeSnapshot(directory: string, version: string) {
   const ownership = JSON.parse(readFileSync(join(directory, "ownership.json"), "utf8"));
   const files = Object.fromEntries(ownership.managed.filter((path: string) => !ownership.generated.includes(path)).sort()
-    .map((path: string) => { assert(!ownership.owned.includes(path), "upgrade_snapshot_ownership_overlap"); return [path, readFileSync(join(directory, path), "utf8")]; }));
+    .map((path: string) => {
+      if (ownership.owned.includes(path) || overlapsOwnedClient(path, ownership.ownedClient?.directory))
+        throw new Error(`upgrade_snapshot_ownership_overlap: ${path}`);
+      return [path, readFileSync(join(directory, path), "utf8")];
+    }));
   // A harness-only ordinal: neither snapshot admission nor this proof observes SQL.
   return { version, schema: { min: 0, max: 0 }, files: files as Record<string, string> };
 }
@@ -33,14 +42,14 @@ export function isStarterSnapshotPath(path: unknown): path is string {
 
 /** Managed minus generated, sorted by UTF-16 code unit; an owned, duplicated or invalid path refuses. */
 export function starterSnapshotPaths(ownership: unknown): string[] {
-  const value = ownership as { owned?: unknown; managed?: unknown; generated?: unknown } | null;
+  const value = ownership as { owned?: unknown; managed?: unknown; generated?: unknown; ownedClient?: { directory: string } } | null;
   if (value === null || typeof value !== "object" || !Array.isArray(value.managed) || !Array.isArray(value.generated))
     throw new Error("starter_snapshot_ownership_invalid: ownership.json needs managed and generated arrays");
   const owned = new Set(Array.isArray(value.owned) ? value.owned : []), generated = new Set(value.generated);
   const paths = value.managed.filter((path) => !generated.has(path));
   for (const path of paths) {
     if (!isStarterSnapshotPath(path)) throw new Error(`starter_snapshot_path_invalid: ${String(path)}`);
-    if (owned.has(path)) throw new Error(`upgrade_snapshot_ownership_overlap: ${path}`);
+    if (owned.has(path) || overlapsOwnedClient(path, value.ownedClient?.directory)) throw new Error(`upgrade_snapshot_ownership_overlap: ${path}`);
   }
   if (new Set(paths).size !== paths.length) throw new Error("starter_snapshot_path_invalid: duplicate managed path");
   return (paths as string[]).sort();

@@ -1,15 +1,127 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve, sep, extname } from 'node:path';
+import { dirname, join, relative, resolve, sep, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ownedClientExcludedDirectories, ownedClientImportViolations } from './owned-client-imports.ts';
 
 const root = resolve(fileURLToPath(new URL('../', import.meta.url)));
 const nativeComposition = resolve(root, 'host/native-composition.ts');
 const ownedRail = '../owned/payment-rail.ts';
+const { ownedClient } = JSON.parse(readFileSync(resolve(root, 'ownership.json'), 'utf8')) as { ownedClient: { directory: string } };
+const ownedClientDirectory = resolve(root, ownedClient.directory);
+
+function ignoredOwnedClientDirectory(name: string): boolean {
+  return name.startsWith('.') || ownedClientExcludedDirectories.includes(name);
+}
+
+async function ownedClientFindings(applicationRoot: string, directory: string): Promise<string[]> {
+  const entries = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const findings = await Promise.all(entries.map(async entry => {
+    const path = resolve(directory, entry.name);
+    if (entry.isDirectory() && !ignoredOwnedClientDirectory(entry.name)) return ownedClientFindings(applicationRoot, path);
+    if (!entry.isFile() || !/\.[cm]?[jt]sx?$/u.test(entry.name)) return [];
+    const file = relative(applicationRoot, path).split(sep).join('/');
+    return ownedClientImportViolations(file, await readFile(path, 'utf8')).map(({ message }) => `${file}: ${message}`);
+  }));
+  return findings.flat();
+}
+
+test('owned client files stay within the browser import surface', async () => {
+  assert.equal((await ownedClientFindings(root, ownedClientDirectory)).join('\n'), '');
+});
+
+test('owned client import scan skips dependency and build directories but checks source', async () => {
+  const target = await mkdtemp(join(tmpdir(), 'starter-client-imports-'));
+  try {
+    const directory = resolve(target, 'owned/client');
+    const forbidden = "import '@openlup/platform/storefront/testing';";
+    for (const folder of ['node_modules/x', 'src/dist', 'build', 'out', 'coverage', '.vite', 'src/.cache']) {
+      await mkdir(join(directory, folder), { recursive: true });
+      await writeFile(join(directory, folder, 'index.js'), forbidden);
+    }
+    assert.deepEqual(await ownedClientFindings(target, directory), []);
+    await writeFile(join(directory, 'src/index.js'), forbidden);
+    const findings = await ownedClientFindings(target, directory);
+    assert.equal(findings.length, 1);
+    assert.match(findings[0]!, /^owned\/client\/src\/index\.js: starter_owned_client_import_forbidden/u);
+  } finally {
+    await rm(target, { recursive: true, force: true });
+  }
+});
+
+test('owned client import diagnostics name the forbidden import and allowed alternatives', () => {
+  const file = 'owned/client/src/index.ts';
+  const inspect = (source: string) => ownedClientImportViolations(file, source).map(({ message }) => message);
+  assert.deepEqual(inspect(`
+    import { parseCart as parse, validateCart, type Cart } from '../../../shared/offer.ts';
+    import type { OfferEstimate, OfferQuote } from '../../../shared/offer.ts';
+    import { act } from '../../../shared/transport.ts';
+    import { isOperationValue, type OperationInput } from '../../../shared/operation-types.ts';
+    import { createBrowserCart } from '../../../shared/cart-draft.ts';
+    import { routes } from '../../../shared/routes.ts';
+    import type { Operation } from '../../../shared/api.ts';
+    import { createCheckoutBindings } from '../../../shared/storefront-bindings.ts';
+    import { copy } from '../../copy.ts';
+    import { selectConfiguration } from '../../store.config.ts';
+    import { storefrontAnchor } from '@openlup/platform/storefront';
+    export { createCheckoutQuoteSchemas as checkoutSchemas, type OmsOrderDetail } from '@openlup/platform/commerce';
+    import type { CanonicalOrderMoney } from '@openlup/platform/commerce';
+    import { createAnalyticsDataLayer, type AnalyticsEventMap } from '@openlup/platform/marketing';
+    import type Marketing = require('@openlup/platform/marketing');
+    import * as contracts from '@openlup/platform/pricing/contracts';
+    export { taxCoverageV1Schema, type TaxQuoteRequestV1 } from '@openlup/platform/tax/contracts';
+    import { acquisitionCapabilitySchema, acquisitionTermsExpectationSchema, acquisitionTermsSchema,
+      createCommerceQuotePrimitives, resolvedAcquisitionTermsSchema, shippingTermsSchema } from '@openlup/platform/pricing/browser';
+    import type { deriveSubscriptionUnitPrice } from '@openlup/platform/pricing/browser';
+    type ShippingSchema = typeof import('@openlup/platform/pricing/browser').shippingTermsSchema;
+    import { createApp } from 'vue';
+    import './styles.css';
+  `), []);
+  for (const [source, subject] of [
+    ["import '../../../client/forms.ts';", 'client/forms.ts'],
+    ["export * from '../../../host/bindings.ts';", 'host/bindings.ts'],
+    ["import { evaluateOffer as parseCart } from '../../../shared/offer.ts';", 'evaluateOffer'],
+    ["require('../../../shared/offer-estimate.ts');", 'offer-estimate.ts'],
+    ["import { deriveSubscriptionUnitPrice } from '@openlup/platform/pricing/browser';", 'deriveSubscriptionUnitPrice'],
+    ["import { resolveThresholdShipping as shippingTermsSchema } from '@openlup/platform/pricing/browser';", 'resolveThresholdShipping'],
+    ["export { summarizeThresholdShipping } from '@openlup/platform/pricing/browser';", 'summarizeThresholdShipping'],
+    ["const pricing = import('@openlup/platform/pricing/browser');", 'pricing/browser'],
+    ["export * from '@openlup/platform/commerce';", 'commerce'],
+    ["import { baseOrder as orderStatusSchema } from '@openlup/platform/commerce';", 'baseOrder'],
+    ["export { buildOmsOrderRowCore } from '@openlup/platform/commerce';", 'buildOmsOrderRowCore'],
+    ["import { buildOmsOrderListResponse } from '@openlup/platform/commerce';", 'buildOmsOrderListResponse'],
+    ["import { deriveOrderMoney } from '@openlup/platform/commerce';", 'deriveOrderMoney'],
+    ["import { deriveOmsOrderMoney } from '@openlup/platform/commerce';", 'deriveOmsOrderMoney'],
+    ["import { mapOmsOrderLine } from '@openlup/platform/commerce';", 'mapOmsOrderLine'],
+    ["import { pricingSummaryForOrder } from '@openlup/platform/commerce';", 'pricingSummaryForOrder'],
+    ["import { summarizeOmsListTotals } from '@openlup/platform/commerce';", 'summarizeOmsListTotals'],
+    ["import { projectPaidPurchase as createAnalyticsDataLayer } from '@openlup/platform/marketing';", 'projectPaidPurchase'],
+    ["import { futureExport } from '@openlup/platform/marketing';", 'futureExport'],
+    ["import * as marketing from '@openlup/platform/marketing';", 'marketing'],
+    ["require('@openlup/platform/marketing');", 'marketing'],
+    ["import { taxQuoteRequestV1Schema } from '@openlup/platform/tax/contracts';", 'taxQuoteRequestV1Schema'],
+    ["import { taxFiscalValidityRequestV1Schema } from '@openlup/platform/tax/contracts';", 'taxFiscalValidityRequestV1Schema'],
+    ["import { taxReverseRequestV1Schema } from '@openlup/platform/tax/contracts';", 'taxReverseRequestV1Schema'],
+    ["import '@openlup/platform/unknown/contracts';", 'unknown/contracts'],
+    ["import '@OpenLup/platform/commerce';", '@OpenLup/platform/commerce'],
+    ["const load = () => import('../../../shared/offer.ts');", 'shared/offer.ts'],
+    ["import * as offer from '../../../shared/offer.ts';", 'shared/offer.ts'],
+    ["import type { X } from '@openlup/platform/storefront/testing';", 'storefront/testing'],
+  ] as const) {
+    const messages = inspect(source);
+    assert.equal(messages.length, 1, source);
+    assert.ok(messages[0]?.includes(subject), messages.join('\n'));
+    assert.match(messages[0]!, /^starter_owned_client_import_forbidden\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+$/u);
+    assert.match(messages[0]!, /Allowed: .*shared\/transport.*shared\/offer \(parseCart, validateCart and named types\)/u);
+  }
+});
 
 // A small lexical scan keeps this boundary test dependency-free in materialized copies.
 // Strings/comments are single tokens. The optional rail URL is the only computed import resolved here.
@@ -90,8 +202,10 @@ test('runtime boundaries keep client identifiers independent of randomUUID and e
   async function collect(directory: string): Promise<void> {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const path = resolve(directory, entry.name);
-      if (entry.isDirectory()) await collect(path);
-      else if (entry.isFile()) files.set(path, await readFile(path, 'utf8'));
+      if (entry.isDirectory()) {
+        if (path.startsWith(ownedClientDirectory + sep) && ignoredOwnedClientDirectory(entry.name)) continue;
+        await collect(path);
+      } else if (entry.isFile()) files.set(path, await readFile(path, 'utf8'));
     }
   }
   for (const directory of ['host', 'client', 'owned', 'shared', 'installation']) await collect(resolve(root, directory));
@@ -227,6 +341,9 @@ test('an extracted application outside any node_modules runs ./lifecycle ownersh
     for (const command of ['ownership', 'refusals']) {
       const result = spawnSync(process.execPath, ['lifecycle.mjs', command], { cwd: target, encoding: 'utf8' });
       assert.equal(result.status, 0, `${command}: ${result.stderr}`);
+      if (command === 'refusals') {
+        assert.match(result.stdout, /^starter_owned_client_import_forbidden\t[^\t\n]+\t[^\t\n]+\tRun `npm test -- test\/import-boundary\.test\.ts` from the starter root\.$/mu);
+      }
     }
     // `candidate` writes the lock the install reads, so its own argument refusal must also come before any package loads.
     const candidate = spawnSync(process.execPath, ['lifecycle.mjs', 'candidate'], { cwd: target, encoding: 'utf8' });

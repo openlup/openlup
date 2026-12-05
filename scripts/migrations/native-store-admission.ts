@@ -345,6 +345,15 @@ function absorptionCensusClassified(slot: NativeStoreSlot, table: string): boole
   const insert = new RegExp(`^INSERT INTO public\\.client_absorption_policy \\(table_name, disposition, note\\) VALUES \\('${table.slice("public.".length)}', 'block', '(?:[^']|'')*'\\);$`, "u");
   return slot.dataStatements.filter(statement => insert.test(statement)).length === 1;
 }
+const retentionOutcomesView = "public.subscription_retention_outcomes";
+const retentionOutcomesPreimage = "aec39e774670351c944ebe7ea18c9da7496cc76416fdee15254e6e191d77b115";
+export const nativeRetentionPath = "db/platform/migrations/20261202180002_subscription_retention.sql";
+export const nativeRetentionPresetCheck = {
+  table: "public.subscription_pause_windows",
+  constraint: "subscription_pause_windows_pause_preset_check",
+  column: "pause_preset",
+  values: ["2_weeks", "1_month", "indefinite", "2_months"],
+};
 const purposeTable = "public.communication_native_sync_state";
 const purposeConstraint = "communication_native_sync_state_purpose_check";
 // Route every later native migration through trusted admission, including SQL
@@ -881,10 +890,10 @@ function nativeStorePrivilege(statement: string, tables: Set<string>, insertSele
   return { kind: "FUNCTION", targets: signatures as string[], role, grant, conditional };
 }
 
-function nativeCheckValues(tokens: readonly PlatformSqlToken[], start: number, column: string): { values: string[]; next: number } | null {
+function nativeCheckValues(tokens: readonly PlatformSqlToken[], start: number, column: string, permitPausePresets = false): { values: string[]; next: number } | null {
   if (!nativeWord(tokens, start, "CHECK") || !nativeSymbol(tokens, start + 1, "(") || nativeIdentifier(tokens[start + 2]) !== column || !nativeWord(tokens, start + 3, "IN") || !nativeSymbol(tokens, start + 4, "(")) return null;
   const values: string[] = []; let index = start + 5;
-  while (tokens[index]?.kind === "string" && /^[a-z][a-z0-9_]*$/u.test(tokens[index]!.value)) {
+  while (tokens[index]?.kind === "string" && (permitPausePresets ? nativeRetentionPresetCheck.values.includes(tokens[index]!.value) : /^[a-z][a-z0-9_]*$/u.test(tokens[index]!.value))) {
     values.push(tokens[index++]!.value);
     if (!nativeSymbol(tokens, index, ",")) break;
     index++;
@@ -1706,12 +1715,14 @@ export function assertNativeStoreForward(registry: ReviewedForwardRegistry, path
   const triggerFunctions = new Set<string>(), granted = new Set<string>();
   const functions = nativeStoreFunctions(slot), signatures = [...functions, ...slot.grantOnlyFunctions].map(fn => fn.signature);
   const names = new Set(signatures.map(signature => signature.split("(")[0]!)), prior = new Map<string, string>(), baseDefinitions = new Map<string, string>(), priorStatements = new Map<string, string>();
-  const replacements = [...slot.checkSupersets ?? [], ...slot.uniqueSupersets ?? []], droppedIndexes = slot.droppedIndexes ?? [];
+  const retention = path === nativeRetentionPath;
+  const replacements = [...slot.checkSupersets ?? [], ...slot.uniqueSupersets ?? [], ...(retention ? [nativeRetentionPresetCheck] : [])];
+  const droppedIndexes = slot.droppedIndexes ?? [];
   const guardedChecks: NativeStoreCheckToFunctionGuard[] = slot.checkToFunctionGuard ?? [];
   const guardedTables = new Set(guardedChecks.map(entry => entry.table));
   const priorChecks = new Map<string, PlatformSqlToken[]>();
   const indexCreates = new Set<string>();
-  let checkSource: string | undefined;
+  let checkSource: string | undefined, priorRetentionView: string | undefined;
   const allowedSignatures = new Set(signatures);
   for (const source of preceding) for (const { statement, tokens, complete } of scanNativeStoreSql(source.path, () => cachedNativePrefixStatements(source.bytes))) {
     if (landedSettings.get(source.path)?.has(statement)) continue;
@@ -1732,6 +1743,16 @@ export function assertNativeStoreForward(registry: ReviewedForwardRegistry, path
         throw new Error(`reviewed native store unsupported preceding function DDL in ${source.path} for ${functionName || "<missing function name>"}`);
       }
     }
+    if (retention && /\bsubscription_retention_outcomes\b/iu.test(statement)) {
+      const head = nativeTableHead(tokens);
+      if (complete && head?.kind === "VIEW" && head.verb === "CREATE" && head.table === retentionOutcomesView
+        && nativeWord(tokens, head.next, "AS")) {
+        if (priorRetentionView !== undefined) throw new Error("reviewed native store retention outcomes predecessor is ambiguous");
+        priorRetentionView = statement;
+      } else if (nativeWord(tokens, functionIndex, "VIEW") || head?.table === retentionOutcomesView) {
+        throw new Error("reviewed native store retention outcomes predecessor DDL drifted");
+      }
+    }
     const definition = nativeStoreFunctionDefinitionFromTokens(statement, tokens, complete, allowedSignatures, names, true, source.path);
     if (definition) {
       const [signature, digest] = definition;
@@ -1750,6 +1771,10 @@ export function assertNativeStoreForward(registry: ReviewedForwardRegistry, path
     if (slot.purposeCheck && statement.startsWith(`CREATE TABLE ${purposeTable} (`)) checkSource = statement;
     if (slot.purposeCheck && /^(?:ALTER|DROP)\b/iu.test(statement) && /\bTABLE\b/iu.test(statement) && statement.toLowerCase().includes("communication_native_sync_state")) throw new Error("reviewed native store purpose CHECK intervening DDL refused");
     if (guardedTables.size) trackPriorCheckConstraints(statement, tokens, complete, guardedTables, priorChecks);
+  }
+  if (retention && (!priorRetentionView
+    || sqlSha256(priorRetentionView) !== retentionOutcomesPreimage)) {
+    throw new Error("reviewed native store retention outcomes view predecessor hash drifted");
   }
   if (definitionSources) {
     for (const [sourcePath, signature] of qualifiedCatalogueReadTargets) {
@@ -1778,7 +1803,7 @@ export function assertNativeStoreForward(registry: ReviewedForwardRegistry, path
   const censusTables = slot.absorptionCensusTables ?? [], censusGrants = new Set<string>(), censusPolicies = new Set<string>();
   let pending: string | undefined;
   const baselineActions = new Set<number>();
-  let storageSelect = false;
+  let storageSelect = false, replacedRetentionView = false;
   let droppedCheck = false, addedCheck = false, existingTablePosition = 0, insertSelectPolicy = false;
   for (let index = 0; index < statements.length; index++) {
     const statement = statements[index]!;
@@ -1866,7 +1891,7 @@ export function assertNativeStoreForward(registry: ReviewedForwardRegistry, path
           const parsed = nativeUniqueValues(action.tail, 0);
           if (pending !== key || !parsed || parsed.next !== action.tail.length || canonical(parsed.columns) !== canonical(constraintPin.columns) || parsed.nullsNotDistinct !== constraintPin.nullsNotDistinct) throw new Error("reviewed native store UNIQUE must match its listed key");
         } else {
-          const check = constraintPin, parsed = "values" in check ? nativeCheckValues(action.tail, 0, check.column) : nativeCheckRange(action.tail, check.column);
+          const check = constraintPin, parsed = "values" in check ? nativeCheckValues(action.tail, 0, check.column, check === nativeRetentionPresetCheck) : nativeCheckRange(action.tail, check.column);
           const next = parsed && nativeWord(action.tail, parsed.next, "NOT") && nativeWord(action.tail, parsed.next + 1, "VALID") ? parsed.next + 2 : parsed?.next;
           const listed = parsed && ("values" in check ? "values" in parsed && canonical(parsed.values) === canonical(check.values)
             : "lower" in parsed && parsed.lower === check.range.lower && parsed.upper === check.range.upper);
@@ -1891,6 +1916,13 @@ export function assertNativeStoreForward(registry: ReviewedForwardRegistry, path
         if (priorEnumValues.get(key)!.some(value => !matchesBoundedFormatPattern(parsed.atoms, value))) throw new Error(`reviewed native store checkToFunctionGuard replacement format CHECK must accept all prior enum values for ${key}`);
         pending = undefined; completedConstraints.add(key); continue;
       }
+    }
+    if (replacement && word(kind, "VIEW") && nativeQualified(tokens, kind + 1)?.name === retentionOutcomesView) {
+      if (!retention || !parsed.complete || replacedRetentionView || !word(kind + 4, "AS")) {
+        throw new Error("reviewed native store unlisted, duplicate or drifted retention outcomes view replacement");
+      }
+      replacedRetentionView = true;
+      continue;
     }
     if (head?.verb === "CREATE" && head.kind === "VIEW" && head.table && nativeWord(tokens, head.next, "AS")) {
       const view = head.table, entry = slot.createdViews?.find(entry => entry.name === view);
@@ -2006,6 +2038,7 @@ export function assertNativeStoreForward(registry: ReviewedForwardRegistry, path
   if (pending || completedConstraints.size !== replacements.length + guardedChecks.length) throw new Error("reviewed native store requires the complete named CHECK replacement");
   if (dropped.size !== droppedIndexes.length) throw new Error("reviewed native store listed index drop missing");
   if (triggers.size !== (slot.createdTriggers?.length ?? 0)) throw new Error(["reviewed native store created trigger statement missing", pins.find(pin => !triggers.has(pin.name))?.name].filter(Boolean).join(": "));
+  if (replacedRetentionView !== retention) throw new Error("reviewed native store retention outcomes view replacement missing");
   if (views.size !== (slot.createdViews?.length ?? 0)) throw new Error("reviewed native store created view missing");
   if ([...views].some(view => !revokedViews.has(view))) throw new Error("reviewed native store created view missing PUBLIC revoke");
   if (data.size !== slot.dataStatements.length) throw new Error("reviewed native store named data statement missing");

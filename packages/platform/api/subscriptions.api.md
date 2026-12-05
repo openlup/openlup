@@ -118,6 +118,87 @@ export declare function handoffRefusal(deps: AutomaticRenewalRunDeps, operation:
     settlementIntentId: string;
 }, externalAttemptRef: string | null, reason: string, failureClass: string, occurredAt: string): Promise<AutomaticRenewalRunResult>;
 ```
+## dist/subscriptions/cancelOfferPolicy.d.ts
+
+```ts
+/** A host-defined cancellation offer, with an opaque preset for pause and package offers.
+ * @experimental
+ */
+export type CancelOffer<PausePreset = unknown, PackagePreset = unknown> = {
+    id: string;
+    kind: "slide";
+    weeks: number;
+} | {
+    id: string;
+    kind: "pause";
+    preset: PausePreset;
+} | {
+    id: string;
+    kind: "package";
+    preset: PackagePreset;
+} | {
+    id: string;
+    kind: "address" | "support";
+};
+/** Host-supplied reason taxonomy and offer order.
+ * @experimental
+ */
+export interface CancelOfferPolicy<Reason extends string, Category extends string, PausePreset = unknown, PackagePreset = unknown> {
+    /** The reasons the host displays, in display order. */
+    readonly reasons: readonly Reason[];
+    readonly categoryByReason: Readonly<Record<Reason, Category>>;
+    readonly unansweredCategory: Category;
+    readonly suppressedCategories: readonly Category[];
+    readonly offersByCategory: Readonly<Record<Category, readonly CancelOffer<PausePreset, PackagePreset>[]>>;
+}
+/** The current cycle and the host's inclusive bounds for submitted instants.
+ * @experimental
+ */
+export interface CancelOfferSlideWindow {
+    readonly nextCycleAt: string | null;
+    readonly lower: Date;
+    readonly upper: Date;
+}
+/** Display keys for an unavailable offer, or null keys for an available one.
+ * @experimental
+ */
+export interface CancelOfferAvailability {
+    readonly disabledKey: string | null;
+    readonly disabledReasonKey: string | null;
+}
+/** Facts and preset eligibility supplied by the host for one resolution.
+ * @experimental
+ */
+export interface CancelOfferContext<PackagePreset = unknown> {
+    readonly active: boolean;
+    readonly scheduled: boolean;
+    readonly reschedule: {
+        readonly enabled: boolean;
+        readonly reasonKey: string | null;
+    };
+    readonly slideWindow: CancelOfferSlideWindow;
+    /** A pure lookup of display availability for a package preset. */
+    readonly packageAvailability: (preset: PackagePreset) => CancelOfferAvailability;
+}
+/** An offer annotated for display, with a target and clamp flag for slides.
+ * @experimental
+ */
+export type ResolvedCancelOffer<PausePreset = unknown, PackagePreset = unknown> = CancelOffer<PausePreset, PackagePreset> & CancelOfferAvailability & {
+    targetIso: string | null;
+    clamped?: boolean;
+};
+/** Shift from the current cycle in elapsed weeks and submit at local noon.
+ * @experimental
+ */
+export declare function slideTarget(window: CancelOfferSlideWindow, weeks: number): {
+    iso: string;
+    clamped: boolean;
+} | null;
+/** Resolve the host's ordered offers and keep the first slide for each target.
+ * @experimental
+ */
+export declare function resolveCancelOffers<Reason extends string, Category extends string, PausePreset, PackagePreset>(policy: CancelOfferPolicy<Reason, Category, PausePreset, PackagePreset>, reason: Reason | null, context: CancelOfferContext<PackagePreset>): ResolvedCancelOffer<PausePreset, PackagePreset>[];
+```
 ## dist/subscriptions/catalogProfileBinding.d.ts
 
 ```ts
@@ -743,6 +824,8 @@ export type { NativeRetryLifecycleBinding } from "./postgresRetryStore.js";
 export { createPostgresSubscriptionCommandStore, createPostgresSubscriptionCommands } from "./postgresCommandStore.js";
 export { createPostgresSubscriptionSaveOfferAcceptor } from "./postgresCommandStore.js";
 export type { NativeSubscriptionCommand, NativeSubscriptionCommandBinding } from "./postgresCommandStore.js";
+export { resolveCancelOffers, slideTarget } from "./cancelOfferPolicy.js";
+export type { CancelOffer, CancelOfferAvailability, CancelOfferContext, CancelOfferPolicy, CancelOfferSlideWindow, ResolvedCancelOffer, } from "./cancelOfferPolicy.js";
 export { createPostgresStockWaitReads, stockWaitHealth } from "./postgresStockWaitReads.js";
 export type { StockWaitReadState, StockWaitReadNotice, StockWaitReadProjection, StockWaitOperatorSummary, StockWaitAdminPage } from "./contracts/stockWaitReads.js";
 export { createPostgresStockWaitStore } from "./postgresStockWaitStore.js";

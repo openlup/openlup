@@ -86,8 +86,8 @@ export const PUBLIC_PACKAGE_EXECUTION_SURFACES: PublicPackageExecutionSurface[] 
   { path: "examples/neutral-store/package.json", digest: "sha256-3a32b3fa3726340037d8463ef796b45ddb89a2cca6262d06e29a6a8d186e0a28" },
   { path: "package.json", digest: packageExecutionDigest({ scripts: Object.fromEntries(PUBLIC_PACKAGE_COMMANDS.map(({ name, command }) => [name, command])) }) },
   { path: "packages/core/package.json", digest: "sha256-4f6bcde0848f6c84669b06720154b12e47a3f73d75a1cfd7f54fd7802bc745ca" },
-  { path: "packages/outbox/package.json", digest: "sha256-a360b29145594eb1e103130637c52225910ff5ea07a41d46d9db34bc43279dfa" },
-  { path: "packages/platform/package.json", digest: "sha256-6a6ff81a01bb738ac9ac93c293ec991ea51349afa56608a2bef5ac89af9e6f35" },
+  { path: "packages/outbox/package.json", digest: "sha256-a41d2e9592ebc05ec32262abc2d14081fd2503ca690a6149925f003494f96230" },
+  { path: "packages/platform/package.json", digest: "sha256-7cb675cd34c1ae2fb745ede7b9533f1e0af865c6be84ec06b611bc4535e764eb" },
   { path: "packages/ui/package.json", digest: "sha256-e57b14ab2c433bd03ae8e71aebf8c3b4eedafcc3177bf373230d45f84bccdb0b" },
 ];
 

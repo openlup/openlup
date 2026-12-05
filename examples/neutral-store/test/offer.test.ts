@@ -5,6 +5,7 @@ import { configurations } from '../owned/store.config.ts';
 import { assertConfig, parseHostArguments, type StoreConfig } from '../shared/config.ts';
 import { evaluateOffer, validateCart, type Cart } from '../shared/offer.ts';
 import { createBrowserCart } from '../client/cart.ts';
+import { createBrowserCart as createOwnedBrowserCart } from '../shared/cart-draft.ts';
 
 function cart(config: StoreConfig): Cart {
   return { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null,
@@ -190,7 +191,7 @@ for (const original of Object.values(configurations)) {
     const notices: string[] = [];
     const key = `neutral-store:cart:v1:${config.id}`;
     const selected = cart(config);
-    const first = createBrowserCart(config, kind => notices.push(kind));
+    const first = createOwnedBrowserCart(config, kind => notices.push(kind));
     let restored: ReturnType<typeof createBrowserCart> | undefined;
     try {
       first.set(selected);

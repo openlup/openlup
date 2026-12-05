@@ -215,7 +215,7 @@ it('stages a renamed report and validates its exact selector against the generat
     expect(f.git('ls-files', '--', PORTABILITY_REPORT)).toBe('');
     expect(f.read('docs/platform/SOURCE_MAP.md')).toContain(`\`${newReport}\``);
     expect(f.read('docs/platform/SOURCE_MAP.md')).not.toContain(`\`${PORTABILITY_REPORT}\``);
-    f.fixtureCommand(process.execPath, ['packages/platform/scripts/api-contract.ts', '--update']);
+    f.fixtureCommand(process.execPath, ['packages/core/scripts/api-contract.ts', '--package', 'packages/platform', '--update']);
     expect(f.git('status', '--porcelain')).toBe('');
   } finally { f.restoreDerivedFixture(); }
 }, 180000);

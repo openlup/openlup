@@ -1,5 +1,9 @@
 {
   "schemaVersion": 1,
+  "ownedClient": {
+    "directory": "owned/client/",
+    "upgrade": "preserve"
+  },
   "owned": [
     "owned/renewal-copy.ts",
     "owned/renewal.config.ts",
@@ -125,11 +129,13 @@
     "package.json",
     "playwright.config.ts",
     "shared/api.ts",
+    "shared/cart-draft.ts",
     "shared/catalogue-presentation.ts",
     "shared/catalogue-products.ts",
     "shared/config.ts",
     "shared/limits.ts",
     "shared/offer.ts",
+    "shared/operation-types.ts",
     "shared/routes.ts",
     "shared/selection-entry.ts",
     "shared/refusals.ts",
@@ -141,6 +147,7 @@
     "test/fixture-host.test.ts",
     "test/healthcheck.test.ts",
     "test/import-boundary.test.ts",
+    "test/owned-client-imports.ts",
     "test/installation.test.ts",
     "test/catalogue-apply.test.ts",
     "test/catalogue-media.test.ts",
@@ -302,7 +309,7 @@
     "Complete page layout or navigation changes outside the three named fragments.",
     "New checkout, account or operator workflows or application-specific routes."
   ],
-  "pageCopyRule": "Move a copied page from managed to owned and update its imports. The adopter then owns security, accessibility, compatibility, tests and manual porting of later fixes. Package engines remain installed dependencies. For a new route, create an owned page and take ownership of client/main.ts and shared/routes.ts before updating dispatch, navigation and localized paths.",
+  "pageCopyRule": "Put the client in owned/client/ and supply its build to the host with --static-root. The store owns layout, navigation, accessibility, compatibility and tests. Use the supported shared imports and implement the paths used by host-issued links.",
   "sourceOnly": [
     "AGENTS.template.md",
     "README.template.md",

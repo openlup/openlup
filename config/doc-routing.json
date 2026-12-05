@@ -2,6 +2,15 @@
   "version": 2,
   "surfaces": [
     {
+      "id": "storefront-fixture-ui-example",
+      "when": "React checkout and recovery on the starter fixture host",
+      "paths": [
+        "examples/storefront-fixture-ui/**"
+      ],
+      "doc": "packages/core/docs/guide/how-to/build/resume-checkout-in-the-browser.md",
+      "anchor": "#preview-and-prove-without-a-database"
+    },
+    {
       "id": "own-stack-example",
       "when": "Application-owned routing and authentication using released public catalog ports",
       "paths": [
@@ -1479,6 +1488,16 @@
       ],
       "doc": "packages/core/docs/guide/how-to/build/customize-the-starter.md",
       "anchor": "#customize-the-starter-store"
+    },
+    {
+      "id": "starter-owned-client",
+      "when": "Replacement client imports and shared browser cart drafts",
+      "paths": [
+        "examples/neutral-store/shared/cart-draft.ts",
+        "examples/neutral-store/test/owned-client-imports.ts"
+      ],
+      "doc": "packages/core/docs/guide/how-to/build/own-the-client.md",
+      "anchor": "#own-the-client"
     },
     {
       "id": "native-offer-policy-inputs",

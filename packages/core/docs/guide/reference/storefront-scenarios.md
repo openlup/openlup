@@ -374,3 +374,18 @@ Sell status: unsupported none declared | bindings unconfirmed none declared | pr
 | Fact to show | Actions to offer | Authority |
 | --- | --- | --- |
 | The buyer can reload the payment form after a load failure. | `reload_payment_form` | `payment` |
+
+### `account.signed_in`
+
+| Part | Value |
+| --- | --- |
+| Surface | `account` |
+| Expected state anchor | `null` |
+| Reach | `address` |
+| Clock (epoch milliseconds) | `1800000000000` |
+| Identifier seed | `account-signed_in` |
+| Scenarios | None yet |
+
+| Fact to show | Actions to offer | Authority |
+| --- | --- | --- |
+| A signed-in buyer has one active subscription containing a product from the store's catalogue. | None | `account` |

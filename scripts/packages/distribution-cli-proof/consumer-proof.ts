@@ -227,6 +227,9 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   const checkoutHostReplacement = checkoutChanges.find(path => path.startsWith("host/") && Object.hasOwn(from.files, path));
   const fixtureQuoteChanges = starterFixtureQuoteFiles.filter(path => changed.some((file: { path: string }) => file.path === path));
   const fixtureQuoteReplacement = fixtureQuoteChanges.find(path => Object.hasOwn(from.files, path));
+  const clientImportChanges = ["test/owned-client-imports.ts", "test/import-boundary.test.ts"].filter(path =>
+    changed.some((file: { path: string }) => file.path === path));
+  const clientImportReplacement = clientImportChanges.find(path => Object.hasOwn(from.files, path));
   const offerReplaced = changed.some((file: { path: string; action: string }) =>
     file.path === starterSubscriptionOffer && file.action === "replace");
   const { path: conflict, action } = editorReplacement ?? changed.findLast((file: { action: string }) => file.action === "create") ?? changed.at(-1);
@@ -259,6 +262,10 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   if (!pair.pristine && fixtureQuoteReplacement) phase("fixture-quote-reconciliation", () => {
     recordPlanReconciliation(reconcileManagedCustomization(app, from.files[fixtureQuoteReplacement]!, applyRefused,
       fixtureQuoteReplacement, "owned/upgrade-notes/fixture-quote.ts", "\n// Local quote customization.\n"));
+  });
+  if (!pair.pristine && clientImportReplacement) phase("owned-client-import-reconciliation", () => {
+    recordPlanReconciliation(reconcileManagedCustomization(app, from.files[clientImportReplacement]!, applyRefused,
+      clientImportReplacement, "owned/upgrade-notes/client-imports.ts", "\n// Local import check customization.\n"));
   });
   let migratedPort: string | undefined;
   if (localPortUpgrade && !pair.pristine) phase("local-port-reconciliation", () => {
@@ -360,6 +367,8 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     for (const path of checkoutChanges)
       assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);
     for (const path of fixtureQuoteChanges)
+      assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);
+    for (const path of clientImportChanges)
       assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);
     for (const path of documentReplacements)
       assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);

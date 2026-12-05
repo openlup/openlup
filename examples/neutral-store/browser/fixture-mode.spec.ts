@@ -1,8 +1,14 @@
 import { expect, test } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { build } from 'vite';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { createPageHandle, runStorefrontScenario, storefrontFixtureStates, storefrontScenarios } from '@openlup/platform/storefront/testing';
 import { purchaseRecordKey } from '../client/purchase.ts';
@@ -35,6 +41,65 @@ test.afterAll(async () => {
   if (host) await new Promise<void>(resolve => host.close(() => resolve()));
 });
 
+test('owned client uses shared transport on a supplied build', async ({ page }) => {
+  const directory = await mkdtemp(join(tmpdir(), 'openlup-owned-client-browser-'));
+  const source = join(directory, 'owned/client');
+  const dist = join(directory, 'dist');
+  try {
+    await mkdir(source, { recursive: true });
+    await symlink(fileURLToPath(new URL('../shared/', import.meta.url)), join(directory, 'shared'));
+    await writeFile(join(source, 'index.html'), '<!doctype html><html><body><main>Loading</main><script type="module" src="/main.ts"></script></body></html>');
+    await writeFile(join(source, 'main.ts'), `
+      import { act, configuration } from '../../shared/transport.ts';
+      import { isOperationValue, type OperationInput } from '../../shared/operation-types.ts';
+      async function start() {
+        const { config } = await configuration();
+        const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('one_time'));
+        if (!product) throw new Error('The store has no one-time product.');
+        const cart: OperationInput<'offer.validate'>['cart'] = { schemaVersion: 1, configuration: config.id, mode: 'one_time', cadenceDays: null,
+          lines: [{ sku: product.sku, quantity: Math.max(product.minQuantity ?? 1, config.offer.minUnits) }] };
+        const answer = await act('offer.validate', { cart }, crypto.randomUUID());
+        document.querySelector('main').textContent = answer.ok && isOperationValue('offer.validate', answer.value)
+          ? 'Quote total: ' + answer.value.totalMinor : 'Quote unavailable';
+      }
+      void start();
+    `);
+    await build({ root: source, configFile: false, publicDir: false, build: { outDir: dist } });
+    const child = spawn(process.execPath, ['host/server.ts', '--configuration', config.id,
+      '--listen', '127.0.0.1', '--port', '0', '--data-mode', 'fixture', '--static-root', dist]);
+    const closed = once(child, 'close');
+    const lines = createInterface({ input: child.stdout });
+    try {
+      const address = await new Promise<string>((resolve, reject) => {
+        let stderr = '';
+        child.stderr.on('data', chunk => { stderr += String(chunk); });
+        child.once('error', reject);
+        child.once('close', code => reject(new Error(`Fixture host closed (${code}): ${stderr}`)));
+        lines.on('line', line => {
+          const match = /^Fixture preview: (http:\/\/127\.0\.0\.1:[0-9]+)$/u.exec(line);
+          if (match?.[1]) resolve(match[1]);
+        });
+      });
+      const quote = page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate'));
+      await page.goto(`${address}/api/fixtures/state/browse.default`);
+      expect(await (await quote).json()).toMatchObject({ ok: true, value: { totalMinor: expect.any(Number) } });
+      await expect(page.locator('main')).toHaveText(/^Quote total: \d+$/u);
+      await expect(page.locator('[data-openlup-fixture-banner]')).toBeVisible();
+      const raw = await page.evaluate(async () => {
+        const response = await fetch('/api/actions/offer.validate', { method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() }, body: '{}' });
+        return { status: response.status, answer: await response.json() };
+      });
+      expect(raw).toMatchObject({ status: 403, answer: { ok: false, code: 'starter_same_origin_required',
+        fix: expect.stringContaining('shared/transport.ts'), docs: expect.stringContaining('#own-the-client') } });
+    } finally {
+      lines.close();
+      child.kill();
+      await closed;
+    }
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 for (const state of storefrontFixtureStates) {
   test(`fixture address opens ${state.id}`, async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 900 });
@@ -58,6 +123,11 @@ for (const state of storefrontFixtureStates) {
     }
     if (state.id === 'checkout.recovery_link_expired') await expect(page.getByText('starter_recovery_expired', { exact: true })).toBeVisible();
     if (state.id === 'checkout.consent_required') await expect(page.locator('[data-openlup-field="terms_accepted"]')).not.toBeChecked();
+    if (state.id === 'account.signed_in') {
+      const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('subscription'))!;
+      await expect(page.locator('[data-care-state="active"]')).toHaveCount(1);
+      await expect(page.getByTestId('subscription-editor-entries')).toContainText(product.name[config.market.defaultLocale]);
+    }
   });
 }
 
