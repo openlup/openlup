@@ -1,3 +1,4 @@
+import { appendQuoteTax } from '../quote-acceptance.ts';
 import { quantityChoices } from '../../shared/subscription-offer.ts';
 import type { PageContext } from '../context.ts';
 import type { Cart, OfferIssue, OfferResult } from '../../shared/offer.ts';
@@ -11,6 +12,14 @@ import { field, refusal } from '../forms.ts';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { decideSelectionEntry, parseSelectionEntry, selectionEntryCopy, withoutSelectionEntry,
   type SelectionEntryCatalogue } from '../../shared/selection-entry.ts';
+
+function fixtureQuoteSummary(context: PageContext, quote: Parameters<PageContext['fragments']['checkoutSummary']>[1]) {
+  const summary = context.fragments.checkoutSummary(context, quote);
+  if (quote.taxIncluded === false && quote.taxMinor !== undefined && document.querySelector('[data-openlup-fixture-banner]')) {
+    appendQuoteTax(context, summary, quote);
+  }
+  return summary;
+}
 
 export function homePage(context: PageContext): HTMLElement {
   const { config, locale } = context;
@@ -146,7 +155,7 @@ export function builderPage(context: PageContext): HTMLElement {
     if (!value.ok) { clearLiveQuote(result); result.replaceChildren(offerIssues(context,value)); return; }
     void refreshLiveQuote(context,value.cart,result,quote => {
       for (const line of quote.lines) unitPrices.get(line.sku)!.textContent = context.money(line.unitMinor);
-      result.replaceChildren(context.fragments.checkoutSummary(context,quote));
+      result.replaceChildren(fixtureQuoteSummary(context, quote));
     });
   }
   form.addEventListener('input', preview);
@@ -284,7 +293,7 @@ export function cartPage(context: PageContext): HTMLElement {
       lines: cart.lines.map(line => ({ sku: line.sku, quantity: Number(quantities.get(line.sku)?.value) })) };
     const value = validateCart(context.config, next, 'checkout', context.catalogueProducts);
     if (!value.ok) { clearLiveQuote(result); result.replaceChildren(offerIssues(context,value)); return false; }
-    if (showTotal) void refreshLiveQuote(context,value.cart,result,quote => result.replaceChildren(context.fragments.checkoutSummary(context,quote)));
+    if (showTotal) void refreshLiveQuote(context,value.cart,result,quote => result.replaceChildren(fixtureQuoteSummary(context, quote)));
     context.setCart(value.cart);
     return true;
   }

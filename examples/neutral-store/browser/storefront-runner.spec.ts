@@ -88,7 +88,7 @@ for (const mode of fixtureProject ? [] : ['one_time', 'subscription'] as const) 
   test(`storefront proof price parity ${mode}`, async ({ baseURL }, info) => {
     test.skip(info.project.name !== proof.configuration, `the storefront proof runs only in ${proof.configuration}`);
     const config = configurations[proof.configuration]!;
-    test.skip(config.purchase.taxBasis === 'tax_exclusive', 'needs_provider: fixture mode refuses tax-exclusive checkout');
+    test.skip(config.purchase.taxBasis === 'tax_exclusive', 'needs_provider: exclusive fixture tax is fictional and has no native destination-tax parity');
     const entry = proof.proofFile.routes?.selectionEntry?.[mode];
     expect(entry, `Set routes.selectionEntry.${mode} in the store proof file`).toBeDefined();
     const parsed = parseSelectionEntry(config, new URL(entry!, baseURL).searchParams);

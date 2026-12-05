@@ -77,6 +77,26 @@ ${sections.join('\n')}</html>\n`);
   return 0;
 }
 
+function readQuoteAmounts(waitForVisible: boolean) {
+  const hasVisibleText = (element: Element, pattern: RegExp) => {
+    if (!(element instanceof HTMLElement) || !element.checkVisibility({ visibilityProperty: true })) return false;
+    const { width, height } = element.getBoundingClientRect();
+    return width > 0 && height > 0 && pattern.test(element.innerText);
+  };
+  const summary = '[data-checkout-quote-summary]';
+  const taxRows = Array.from(document.querySelectorAll(`${summary} [data-quote-tax]`));
+  const taxVisible = taxRows.some(row =>
+    Array.from(row.querySelectorAll('dt')).some(label => hasVisibleText(label, /\S/u)) &&
+    Array.from(row.querySelectorAll('dd')).some(amount => hasVisibleText(amount, /[0-9]/u)));
+  const payableMarkers = Array.from(document.querySelectorAll(`${summary} [data-quote-payable]`));
+  const payableVisible = payableMarkers.some(marker => {
+    const amounts = Array.from(marker.querySelectorAll('dd'));
+    return (amounts.length ? amounts : [marker]).some(amount => hasVisibleText(amount, /[0-9]/u));
+  });
+  if (waitForVisible && !(taxVisible && payableVisible)) return null;
+  return { taxVisible, payableVisible, payableMarked: payableMarkers.length > 0 };
+}
+
 export async function captureState(browser: Browser, origin: string, proof: Awaited<ReturnType<typeof readStorefrontProof>>,
   identity: Awaited<ReturnType<typeof storefrontBuildIdentity>>, state: State, width: number, scenario?: StorefrontScenario): Promise<Capture> {
   const context = await browser.newContext({ baseURL: origin, viewport: { width, height: 900 } });
@@ -106,6 +126,21 @@ export async function captureState(browser: Browser, origin: string, proof: Awai
         if (!(error instanceof errors.TimeoutError)) throw error;
       })));
     const anchors = await createPageHandle(page, { origin }).anchors();
+    if (state.id === 'checkout.tax_added') {
+      try {
+        await page.waitForFunction(readQuoteAmounts, true, { timeout: 5_000 });
+      } catch (error) {
+        if (!(error instanceof errors.TimeoutError)) throw error;
+        const amounts = await page.evaluate(readQuoteAmounts, false);
+        if (!amounts?.taxVisible) return { screenshot: null, anchors, warning: 'The reviewed tax and payable amounts did not become visible.' };
+        if (!amounts.payableVisible) {
+          const warning = amounts.payableMarked
+            ? `The marked payable amount is not visible at ${width} pixels. Show the quoted total inside the data-quote-payable element at this width.`
+            : 'The quoted payable amount did not become visible. In checkoutSummary, put data-quote-payable on the row that renders the quoted total.';
+          return { screenshot: null, anchors, warning };
+        }
+      }
+    }
     const screenshot = await page.screenshot({ fullPage: true, animations: 'disabled', timeout: 10_000 });
     return { screenshot, anchors, ...(warning && { warning }) };
   } finally {

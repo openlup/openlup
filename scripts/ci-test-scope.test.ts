@@ -1137,7 +1137,8 @@ describe('workflow scope gate (--workflow-outputs)', () => {
         run_install_pack: true,
       });
     }
-    for (const path of ['tests/postgres/m14ReleasedSchemaUpgrade.proof.ts', 'tests/postgres/m14ReleasedSchemaUpgradeChild.ts']) {
+    for (const path of ['tests/postgres/m14ReleasedSchemaUpgrade.proof.ts', 'tests/postgres/m14ReleasedSchemaUpgradeChild.ts',
+      'examples/storefront-fixture-ui/main.jsx', 'examples/storefront-fixture-ui/storefront.spec.js']) {
       expect(workflowScopeFromPaths([path]), path).toEqual({
         ...allFalse,
         run_install_browser: true,

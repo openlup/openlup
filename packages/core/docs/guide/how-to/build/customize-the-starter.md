@@ -860,6 +860,14 @@ receives its product and the summary its quote. Keep fragments about
 presentation. Hiding a button grants no authority. Use the DOM helpers' text
 nodes for configuration and copy rather than interpreting them as HTML.
 
+If your customized `checkoutSummary` renames or restructures the total row,
+put `data-quote-payable` on the element that renders `quote.totalMinor` for
+exclusive fixture state sheets. The starter marks the standard summary row, which uses
+`context.t('total')` in its `dt` and `context.money(quote.totalMinor)` in its `dd`.
+Keep the labelled tax amount and the quoted total visible at both capture widths
+(320 and 1280 pixels). If the sheet reports a hidden marked amount, show the
+total inside the marked element at the reported width.
+
 ## Configure subscription editing
 
 `owned/subscription-editing.ts` derives `StoreConfig.subscriptionEditing` from

@@ -802,8 +802,15 @@ available loopback port. To expose the fixture deliberately, pair
 HTTPS preview origins.
 
 The card retry fixture opens a scripted payment form on the existing attempt.
-Fixture mode refuses database credentials, unknown state or scenario names,
-and destination tax quotes. A refusal gives the
+A tax-exclusive configuration can open `checkout.tax_added` directly or set it
+as the default. The fixture applies a fictional 7.5 percent rate to discounted
+products and charged shipping. The builder, cart and reviewed checkout show
+the quoted tax and payable amount, including zero tax. Card forms keep the
+order's original amounts through reload and same-attempt retry. Destination
+tax and live checkout keep their existing qualification requirements.
+
+Fixture mode refuses database credentials and unknown state or scenario names.
+A refusal gives the
 observed condition, cause, fix and recheck. See the starter's proof notes
 for the host flags and measurement commands.
 
@@ -920,6 +927,7 @@ codes. Each prints what it observed, its cause, its fix and how to recheck.
 | `starter_storefront_proof_file_unreadable` | The proof file exists but cannot be read as a file. | Make it a readable regular file. For PostgreSQL proof, you can remove it to use the shipped defaults. |
 | `starter_fixture_proof_unreadable` | Fixture startup could not read the owned proof file. | Create or repair `owned/storefront-proof.json` and rerun the fixture proof. |
 | `starter_fixture_proof_routes_required` | The file omits the active configuration, a required surface route or the one-time selection entry. | Add the configuration, product, cart and checkout routes, and the one-time entry. Rerun the fixture proof. |
+| `starter_fixture_tax_adapter_required` | `checkout.tax_added` was requested with inclusive prices. | Open it with a tax-exclusive configuration or choose a compatible fixture state. |
 | `starter_fixture_selection_entry_required` | The opened fixture state or scenario needs a missing purchase-mode selection entry. | Set `routes.selectionEntry` for that mode and reopen the fixture address or rerun the scenario. |
 | `storefront_proof_file_invalid` | The proof file is not a JSON object, or does not match format version 1 at the path it names. | Write it as format version 1 and correct that path. |
 | `storefront_proof_file_version_unsupported` | The installed parser does not know the file's `formatVersion`. | Install an `@openlup/platform` version that supports it, or write the file as format version 1. |

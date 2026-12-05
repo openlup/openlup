@@ -376,10 +376,25 @@ export function extractCardHandoff(value: Record<string, unknown> | undefined): 
 }
 
 export function cardOrderTotal(order: Record<string, unknown>): { amountMinor: number; currency: string } | null {
-  const total = order.total;
-  if (!isRecord(total) || typeof total.amountMinor !== 'number' || !Number.isSafeInteger(total.amountMinor) || total.amountMinor < 0
-    || typeof total.currency !== 'string' || !/^[A-Z]{3}$/.test(total.currency)) return null;
-  return { amountMinor: total.amountMinor, currency: total.currency };
+  return cardAmount(order.total);
+}
+
+function cardAmount(value: unknown): { amountMinor: number; currency: string } | null {
+  if (!isRecord(value) || typeof value.amountMinor !== 'number' || !Number.isSafeInteger(value.amountMinor) || value.amountMinor < 0
+    || typeof value.currency !== 'string' || !/^[A-Z]{3}$/u.test(value.currency)) return null;
+  return { amountMinor: value.amountMinor, currency: value.currency };
+}
+
+export function formatCardAmount(context: PageContext, amount: NonNullable<ReturnType<typeof cardAmount>>): string {
+  return new Intl.NumberFormat(context.locale, { style: 'currency', currency: amount.currency, currencyDisplay: 'code',
+    minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount.amountMinor / 100);
+}
+
+export function cardTaxRow(context: PageContext, order: Record<string, unknown>, total: NonNullable<ReturnType<typeof cardAmount>>) {
+  const tax = cardAmount(order.tax);
+  return tax?.currency === total.currency
+    ? el('p', { 'data-order-tax': '' }, context.locale === 'pl' ? 'Podatek ' : 'Sales tax ', formatCardAmount(context, tax))
+    : null;
 }
 
 export const paymentElementAnchors = {
@@ -410,8 +425,7 @@ export function mountManagedPaymentElement(
         el('code', {}, 'starter_card_total_unverified'), ' ', checkoutContinuationCopy.starter_card_total_unverified[context.locale])));
     return () => {};
   }
-  const amount = new Intl.NumberFormat(context.locale, { style: 'currency', currency: total.currency, currencyDisplay: 'code', minimumFractionDigits: 2, maximumFractionDigits: 2 })
-    .format(total.amountMinor / 100);
+  const amount = formatCardAmount(context, total);
   const orderRef = order.orderRef;
   const attemptRef = handoff.attemptRef ?? 'card';
   const returned = cardReturnMemory({
@@ -430,6 +444,7 @@ export function mountManagedPaymentElement(
   remount.setAttribute(storefrontAnchor.attribute.action, storefrontAnchor.action.reload_payment_form);
   const section = el('section', { class: 'panel', 'data-card-payment-element': '' },
     el('h2', {}, context.t('payment')),
+    cardTaxRow(context, order, total),
     el('p', { 'data-card-payment-total': '' }, context.locale === 'pl' ? 'Kwota do zapłaty ' : 'Amount to pay ', amount),
     mountPoint, status, remount);
   target.replaceChildren(section);

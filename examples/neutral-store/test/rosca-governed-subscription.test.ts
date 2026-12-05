@@ -55,7 +55,7 @@ test('ROSCA/ARL disclosure helper builds compliant inline text and enforces 1..6
   const base = Object.values(configurations)[0]!;
   const locale = base.market.defaultLocale;
   const sku = base.offer.products[0]!.sku;
-  const disclosure = buildRoscaDisclosure({
+  const input = {
     quote: {
       lines: [{ sku, quantity: 1, baseUnitMinor: 4000, unitMinor: 3400, lineMinor: 3400 }],
       subtotalMinor: 3400,
@@ -66,14 +66,15 @@ test('ROSCA/ARL disclosure helper builds compliant inline text and enforces 1..6
       taxIncluded: false,
       totalMinor: 4246,
       currency: 'USD',
-      mode: 'subscription',
+      mode: 'subscription' as const,
       cadenceDays: 30,
     },
     locale,
     legalRevision: '2026-01-us',
-    money: minor => `$${(minor / 100).toFixed(2)}`,
+    money: (minor: number) => `$${(minor / 100).toFixed(2)}`,
     cancelPath: '/account#subscriptions',
-  });
+  };
+  const disclosure = buildRoscaDisclosure(input);
   assert.equal(disclosure.pricingMode, 'net_fixed');
   assert.equal(disclosure.cadenceDays, 30);
   assert.equal(disclosure.disclosureVersion, 'rosca-arl-v1:2026-01-us');
@@ -84,6 +85,11 @@ test('ROSCA/ARL disclosure helper builds compliant inline text and enforces 1..6
   assert.match(disclosure.renderedDisclosure, /\$5\.00/);
   assert.match(disclosure.renderedDisclosure, /sales tax|podatek/i);
   assert.match(disclosure.renderedDisclosure, /\/account#subscriptions/);
+  for (const supplied of [1123, 0]) {
+    const revised = buildRoscaDisclosure({ ...input, quote: { ...input.quote, productPayableMinor: supplied } });
+    assert.ok(revised.renderedDisclosure.includes(input.money(supplied)));
+    assert.doesNotMatch(revised.renderedDisclosure, /\$34\.00/);
+  }
 
   assert.equal(
     assertSubscriptionDisclosure({

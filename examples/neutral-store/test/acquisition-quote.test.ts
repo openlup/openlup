@@ -546,11 +546,11 @@ test('fixture and native subscription quotes refuse a subtotal below the minimum
   const quotes = createNativeQuoteService(db, unavailable);
   await assert.rejects(quotes.quote(input, { ...context, config: owned }, undefined, atTime),
     (error: unknown) => error instanceof RangeError && quoteFailure(error) === 'starter_quote_unavailable');
-  assert.deepEqual(fixtureQuote(owned, cart, Date.parse(atTime)), { ok: false, code: 'starter_quote_unavailable' });
+  assert.deepEqual(await fixtureQuote(owned, cart, Date.parse(atTime)), { ok: false, code: 'starter_quote_unavailable' });
 
   owned.quote.acquisition.minimumProductPayableMinor = 1000;
   const native = await quotes.quote(input, { ...context, config: owned }, undefined, atTime);
-  const fixture = fixtureQuote(owned, cart, Date.parse(atTime));
+  const fixture = await fixtureQuote(owned, cart, Date.parse(atTime));
   assert.ok(fixture.ok);
   assert.deepEqual(fixture.value.expectedTotal, { amountMinor: 1000, currency: 'XTS' });
   assert.deepEqual(fixture.value.expectedTotal, native.snapshot.quote.totalGross);

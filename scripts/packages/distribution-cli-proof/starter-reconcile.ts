@@ -424,7 +424,9 @@ export const starterFixtureQuoteFiles = [
   "host/fixture-quote.ts", "installation/quote-seed.ts", "shared/quote-config.ts",
 ] as const;
 
-export const starterFixtureCheckoutFiles = ["host/fixture-actions.ts", "shared/offer.ts"] as const;
+export const starterFixtureCheckoutFiles = [
+  "host/fixture-actions.ts", "shared/offer.ts", "client/quote-acceptance.ts", "browser/states-sheet.ts",
+] as const;
 
 export const starterCheckoutCopy = "owned/copy.ts";
 export const checkoutQuotaJourney = "browser/journey.spec.ts";

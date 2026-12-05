@@ -58,6 +58,7 @@ export interface OfferEstimate {
   discountMinor: number;
   modeDiscountMinor: number;
   shippingMinor: number;
+  productPayableMinor?: number | undefined;
   taxMinor?: number;
   taxIncluded?: boolean;
   totalMinor: number;
