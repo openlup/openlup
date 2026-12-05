@@ -1,0 +1,2 @@
+- Storefront readiness credits tier-compatible observers and reports why a current verdict was refused. Purchase-continuation readiness requires the pending-activation fixture proof and reports the starter's PostgreSQL coverage gap in text and JSON.
+- Require the catalogue control as run and diagnose retained rows outside the required configuration, channel or width.

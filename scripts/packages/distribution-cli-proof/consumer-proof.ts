@@ -69,6 +69,12 @@ import {
   starterCatalogueFile,
 } from "./catalogue-upgrade.ts";
 
+const retainedVerdictSlotTest = "verification displays a judge refusal as failed for the affected proof slot only";
+export const retainedVerdictSlotArgs = [
+  "--test", "--test-reporter=tap", `--test-name-pattern=^${retainedVerdictSlotTest}$`, "test/storefront-proof-kit.test.ts",
+];
+export const retainedVerdictSlotPass = /^ok 1 - verification displays a judge refusal as failed for the affected proof slot only$/mu;
+
 export type UpgradePair = {
   from: string; to: string; fromVersion: string; toVersion: string; pristine?: boolean; browser?: CatalogueBrowser;
   evidence: {
@@ -248,6 +254,10 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   const clientImportReplacement = starterClientImportFiles.find(path => clientBoundaryChanges.includes(path) && Object.hasOwn(from.files, path));
   const clientBoundaryReplacements = clientBoundaryChanges.filter(path =>
     !starterClientImportFiles.some(importPath => importPath === path) && Object.hasOwn(from.files, path));
+  const readinessChanges = ["verification-input.ts", "test/storefront-proof-kit.test.ts"].filter(path =>
+    changed.some((file: { path: string }) => file.path === path));
+  const proofFile = "owned/storefront-proof.json";
+  if (readinessChanges.length && existsSync(join(app, proofFile))) owned[proofFile] = readFileSync(join(app, proofFile));
   const offerReplaced = changed.some((file: { path: string; action: string }) =>
     file.path === starterSubscriptionOffer && file.action === "replace");
   const { path: conflict, action } = editorReplacement ?? changed.findLast((file: { action: string }) => file.action === "create") ?? changed.at(-1);
@@ -295,6 +305,12 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
         `owned/upgrade-notes/client-${path.split("/").at(-1)}.txt`, "\n// Local client boundary customization.\n"));
     }
   });
+  for (const path of pair.pristine ? [] : readinessChanges.filter(path => Object.hasOwn(from.files, path))) {
+    phase(`storefront-readiness-reconciliation:${path}`, () => {
+      recordPlanReconciliation(reconcileManagedCustomization(app, from.files[path]!, applyRefused,
+        path, `owned/upgrade-notes/${path.split("/").at(-1)}`, "\n// Local storefront verification notes.\n"));
+    });
+  }
   let migratedPort: string | undefined;
   if (localPortUpgrade && !pair.pristine) phase("local-port-reconciliation", () => {
     migratedPort = reconcileStarterLocalPort(app, from.files, applyRefused);
@@ -390,6 +406,8 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
       assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);
     for (const path of clientBoundaryChanges)
       assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);
+    for (const path of readinessChanges)
+      assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);
     for (const path of documentReplacements)
       assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);
   };
@@ -473,6 +491,14 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
       assert.equal(verification.formatVersion, 1);
       assert.equal(verification.storefront.flows[0].id, "purchase_continuation");
       assert.equal(verification.storefront.flows[0].bound.state, "unmet");
+      const flow = verification.storefront.flows[0];
+      assert.equal(flow.proven.state, "not_run");
+      assert(flow.proven.gaps.some((gap: { cause: string }) => gap.cause.includes("activation_pending")));
+      const retained = spawnSync(process.execPath, retainedVerdictSlotArgs,
+        { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 30_000 });
+      assert.ifError(retained.error);
+      assert.equal(retained.status, 0, retained.stderr || retained.stdout);
+      assert.match(retained.stdout, retainedVerdictSlotPass);
       const summary = verification.storefront.sellStatus.summary;
       assert.match(summary, /^Sell status: [^\n]+$/u);
       process.stdout.write(summary + "\n");

@@ -817,7 +817,14 @@ describe("complete public CI", () => {
     for (const name of ["install-pack", "pgtap"]) expect(workflowJob(name)).toContain("    needs: [reuse-gate, scope-gate]\n");
     for (const name of ["install-packages", "install-browser", "install-fixture", "lookup-matrix"]) expect(workflowJob(name)).toContain("    needs: [install-pack]\n");
     expect(workflowJob("test-full-shard")).toContain("    needs: [reuse-gate, test-prep]\n");
-    for (const [name, timeoutMinutes] of [["install-pack", 5], ["install-packages", 20], ["install-browser", 12], ["install-fixture", 20], ["test-prep", 10], ["test-full-shard", 35]] as const) {
+    for (const [name, timeoutMinutes] of [
+      ["install-pack", 5],
+      ["install-packages", 20],
+      ["install-browser", "${{ matrix.groups == '6' && 22 || 12 }}"],
+      ["install-fixture", 20],
+      ["test-prep", 10],
+      ["test-full-shard", 35],
+    ] as const) {
       const job = workflowJob(name);
       expect(job).toContain(`    runs-on: ubuntu-latest\n    timeout-minutes: ${timeoutMinutes}\n`);
       expect(job).toContain("      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n");

@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { npmCliPath } from "../local-toolchain.mjs";
 import { isolatedConsumerEnv } from "./pack-manifest-input.ts";
 import { starterUpgradeSnapshot } from "./starter-snapshot.ts";
+import { retainedVerdictSlotArgs, retainedVerdictSlotPass } from "./distribution-cli-proof/consumer-proof.ts";
 import { starterLifecycle } from "./distribution-cli-proof/starter-reconcile.ts";
 import type { StoreConfig } from "../../examples/neutral-store/shared/config.ts";
 
@@ -545,9 +546,16 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
     if (site("upgrade_verification_input", "upgrade_verification_input_lookup_failed", () => existsSync(join(to, "verification-input.ts")))) {
       const diagnosis = site("upgrade_storefront_verification", "upgrade_storefront_verification_failed",
         () => run(to, process.execPath, [starterLifecycle, "verify", "--json"], undefined, env, 2), { exit: true });
-      const summary = site("upgrade_sell_status_decode", "upgrade_sell_status_decode_failed",
-        () => JSON.parse(diagnosis.stdout).storefront?.sellStatus?.summary);
+      const verification = site("upgrade_sell_status_decode", "upgrade_sell_status_decode_failed", () => JSON.parse(diagnosis.stdout));
+      const summary = verification.storefront?.sellStatus?.summary;
       site("upgrade_sell_status_shape", "upgrade_sell_status_missing", () => assert(typeof summary === "string" && /^Sell status: [^\n]+$/u.test(summary)));
+      site("upgrade_readiness_gap", "upgrade_readiness_gap_missing", () => assert(
+        verification.storefront.flows[0].proven.gaps.some((finding: { cause: string }) => finding.cause.includes("activation_pending")),
+      ));
+      const retainedSlot = site("upgrade_readiness_retained_slot", "upgrade_readiness_retained_slot_failed",
+        () => run(from, process.execPath, retainedVerdictSlotArgs), { exit: true });
+      site("upgrade_readiness_retained_slot", "upgrade_readiness_retained_slot_missing",
+        () => assert.match(checked(retainedSlot), retainedVerdictSlotPass), { exit: retainedSlot.status });
       site("upgrade_sell_status_write", "upgrade_sell_status_write_failed", () => process.stdout.write(summary + "\n"));
     }
     const committedVerifier = verifier("cutover");

@@ -14,6 +14,7 @@ import { readToolchainPins, resolveNpmCli } from "../local-toolchain.mjs";
 import { browserContainerArguments, starterBrowserFailure } from "../starter-browser-ci.mjs";
 import { encodeStarterSnapshot, readStarterCarrierSnapshot } from "./starter-snapshot.ts";
 import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
+import { retainedVerdictSlotArgs, retainedVerdictSlotPass } from "./distribution-cli-proof/consumer-proof.ts";
 import { migrateStarterOwned, reconcileManagedCustomization, starterFixtureCheckoutFiles, starterFixtureQuoteFiles } from "./distribution-cli-proof/starter-reconcile.ts";
 import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimeProof, ProofFailures, site, previousPublishedSet,
   includeSettingsHost, managedPauseSettingsTarget, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
@@ -79,6 +80,13 @@ it("requires a named retained-verdict test pass even when the runner exits zero"
   };
   expect(run("predecessor proof")).not.toMatch(retainedOwnedVerdictPass);
   expect(run(name)).toMatch(retainedOwnedVerdictPass);
+});
+
+it("requires the candidate's retained storefront slot witness to pass", () => {
+  const result = spawnSync(process.execPath, retainedVerdictSlotArgs, { cwd: resolve("examples/neutral-store"), encoding: "utf8" });
+  assert.ifError(result.error);
+  expect(result.status, result.stderr || result.stdout).toBe(0);
+  expect(result.stdout).toMatch(retainedVerdictSlotPass);
 });
 
 const contractFiles = ["distribution-cli-proof.ts", "exact-set-qualification.mjs"];
@@ -1529,6 +1537,35 @@ it.each([
   for (const path of files) expect(readFileSync(join(app, path))).toEqual(readFileSync(join(target, path)));
   expect(readFileSync(join(app, ownedSeed), "utf8")).toBe("// Local catalogue and pricing seed.\n");
   if (!pristine) expect(readFileSync(join(app, `owned/upgrade-notes/${phase}.ts`), "utf8")).toContain(`// Local ${customization} customization.`);
+});
+
+it.each([true, false])("upgrades storefront readiness with the owned proof intact, pristine=%s", pristine => {
+  const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
+  const check = "test/storefront-proof-kit.test.ts";
+  const proof = "owned/storefront-proof.json";
+  const ownership = { managed: ["package.json", check, "z.ts"], owned: ["owned/store.config.ts", "owned/fragments.ts", proof], generated: [] };
+  for (const save of [write, candidate]) {
+    save("ownership.json", ownership);
+    save("owned/store.config.ts", "#3d6657");
+    save("owned/fragments.ts", "offer-intro");
+  }
+  const localProof = '{ "formatVersion": 1, "widths": [320, 1280] }\n';
+  write(proof, localProof);
+  candidate(proof, '{ "formatVersion": 1, "widths": [1280] }\n');
+  write(check, "// Previous storefront proof checks.\n");
+  candidate(check, readFileSync(resolve("examples/neutral-store", check), "utf8"));
+  candidate("z.ts", "// Another managed replacement for the interrupted upgrade rehearsal.\n");
+  mkdirSync(join(target, "node_modules/.bin"));
+  symlinkSync(resolve("packages/platform/src/lifecycle/openlup.mjs"), join(target, "node_modules/.bin/openlup"));
+  const evidence = { phases: [] as { name: string; result: string }[] };
+  const finish = proveDistributionCliConsumer(target, { from: app, to: target, fromVersion: "1.5.1", toVersion: "999999.0.0", evidence, pristine });
+  assert.equal(typeof finish, "function");
+  if (finish) finish();
+  expect(evidence.phases.some(({ name }) => name === `storefront-readiness-reconciliation:${check}`)).toBe(!pristine);
+  expect(readFileSync(join(app, check))).toEqual(readFileSync(join(target, check)));
+  expect(readFileSync(join(app, proof), "utf8")).toBe(localProof);
+  if (!pristine)
+    expect(readFileSync(join(app, "owned/upgrade-notes/storefront-proof-kit.test.ts"), "utf8")).toContain("// Local storefront verification notes.");
 });
 
 it.each([true, false])("upgrades checkout with a changed quota descriptor, pristine=%s", pristine => {
