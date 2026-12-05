@@ -1,13 +1,41 @@
 import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { extname, join, relative, resolve, sep } from 'node:path';
-import { digestStorefrontFiles } from '@openlup/platform/lifecycle';
-import { clientRefusal, clientServes, isWithin, matchesClientPrefix, ownedAssetPrefix, type ClientUnit } from '../client-unit.mjs';
+import { digestStorefrontFiles, type StorefrontProofFile } from '@openlup/platform/lifecycle';
+import { clientRefusal, clientServes, isWithin, matchesClientPrefix, ownedAssetPrefix, proofPath, type ClientUnit } from '../client-unit.mjs';
+import { refusal } from '../shared/refusals.ts';
 
 export const clientBuildHeader = 'x-openlup-client-build';
 export type ClientBuild = { name: 'managed' | 'owned'; root: string; digest: string };
 
 export function clientForPath(unit: ClientUnit | undefined, path: string): ClientBuild['name'] {
   return clientServes(unit, path) || (unit && matchesClientPrefix(path, ownedAssetPrefix)) ? 'owned' : 'managed';
+}
+
+export function proofClientForPath(client: ClientUnit, path: string) {
+  try { return clientForPath(client, decodeURIComponent(new URL(path, 'http://localhost').pathname)); }
+  catch { return undefined; }
+}
+
+export function assertSurfaceClients(proof: StorefrontProofFile, client: ClientUnit, recheck: string) {
+  const routes = proof.routes?.surfaces ?? {};
+  const declared = proof.host?.surfaceClients;
+  const entry = declared && typeof declared === 'object' && !Array.isArray(declared) ? Object.entries(declared) : [];
+  const refuse = (observed: string) => {
+    throw refusal('starter_storefront_surface_client_mismatch', `${proofPath}#host.surfaceClients`, observed,
+      'The proof surface must be served by its declared build.',
+      'Align the surface route and host.client.paths, and set host.surfaceClients.<surface> to "owned" or "managed" for an explicit assignment.',
+      recheck);
+  };
+  if ((declared !== undefined && (!declared || typeof declared !== 'object' || Array.isArray(declared)))
+    || entry.some(([surface, name]) => !Object.hasOwn(routes, surface) || (name !== 'owned' && name !== 'managed')))
+    refuse('The surface assignment must map declared surfaces to "owned" or "managed".');
+  const assignments = new Map(entry);
+  const expected = (surface: string) => assignments.get(surface) ?? (client.paths === 'all' ? 'owned' : 'managed');
+  const paths = [...Object.entries(routes), ...Object.values(proof.routes?.selectionEntry ?? {}).map(path => ['cart', path] as const)];
+  for (const [surface, path] of paths) {
+    const actual = proofClientForPath(client, path);
+    if (actual !== expected(surface)) refuse(`The ${surface} proof route ${path.split('?')[0]} resolves to ${actual ?? 'an invalid path'} with a proof assignment of ${String(expected(surface))}.`);
+  }
 }
 
 async function buildFiles(root: string, directory: string, strict: boolean): Promise<{ path: string; bytes: Buffer }[]> {
