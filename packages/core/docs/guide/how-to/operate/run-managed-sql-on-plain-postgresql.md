@@ -9,6 +9,13 @@ PostgreSQL host, configure non-superuser service roles, add host-level grants
 after Supabase Auth migrations, and maintain explicit row-security bypass
 policies for administrative roles.
 
+Use the replay, service checks and [managed-dump restore](#restore-a-managed-dump)
+to evaluate your own deployment on plain PostgreSQL. The managed-services CI
+lane runs these checks on disposable PostgreSQL 17 and exercises Auth and
+PostgREST. The [Cloud SQL replay profile](#first-target-cloud-sql-and-cloud-storage)
+accounts for that provider's role-grant rules. Configure and verify your
+[storage binding](self-host.md#supply-configuration-and-storage) separately.
+
 ## SQL blocks
 
 Each fenced `sql` block below is preceded by an `<!-- openlup-sql: <name> -->`
@@ -611,7 +618,7 @@ This section records operational configuration notes for operators who choose
 Google Cloud SQL for PostgreSQL and Google Cloud Storage as a first
 plain-PostgreSQL deployment target. It is **not** a support claim and does not
 make Cloud SQL or Cloud Storage an officially supported installation profile
-under the [install support policy](https://github.com/openlup/openlup/blob/openlup-core-v1.5.1/.github/INSTALL_SUPPORT_POLICY.md).
+under the [install support policy](https://github.com/openlup/openlup/blob/openlup-core-v1.6.0/.github/INSTALL_SUPPORT_POLICY.md).
 
 - **Edition:** Cloud SQL Enterprise or Enterprise Plus (standard PostgreSQL
   wire protocol; neither edition grants `SUPERUSER`).

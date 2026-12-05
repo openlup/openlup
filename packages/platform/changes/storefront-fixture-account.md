@@ -1,1 +1,0 @@
-- Storefront testing adds the `account.signed_in` state and a scripted read of an active subscription with a store-supplied product.
