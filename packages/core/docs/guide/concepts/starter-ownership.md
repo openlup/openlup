@@ -19,7 +19,7 @@ expands that list.
 | Class | Responsibility |
 | --- | --- |
 | Owned | Your identity, configuration, general copy, media, named presentation fragments and application agent instructions |
-| Owned client | Your optional replacement client in `owned/client/`, reserved by `ownedClient` and preserved by upgrades |
+| Owned client | Your optional replacement client in `owned/client/`, reserved by `ownedClient` from starter 1.6.0 and preserved by upgrades |
 | Managed | Starter host, pages, shared validation and data shapes, application checks, lifecycle wrapper and documentation |
 | Source only | Archive extraction tooling and package/compiler checks retained by the source release |
 | Generated | Local provenance, artifact identities, installation lockfile and build or browser output |

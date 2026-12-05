@@ -1,25 +1,32 @@
 # Own the client
 
-Requires starter 1.4.0 or later; check `.starter-origin.json`.
+Requires starter 1.6.0 or later; check `.starter-origin.json`.
 
-Upgrade first if `ownership.json` has no `ownedClient` entry.
+`./lifecycle origin` reports extraction provenance. For an upgraded store,
+follow the [starter upgrade procedure](../../upgrade/application-files.md)
+to run `openlup upgrade plan`, reconcile conflicts and run `openlup upgrade apply`.
+Run `./lifecycle ownership` and check the applied inventory for `ownedClient`.
+Confirm that `lifecycle.mjs` dispatches both proof commands and `package.json`
+lists both proof scripts. Run `./lifecycle preview --states --json` to check state
+listing.
+
 Put your source under `owned/client/`. Build with your framework and include
 `index.html`. To serve a one-off build, pass `--static-root <build-directory>`
 to the starter's `start` npm script from the application root.
-For a database-less fixture preview add `--data-mode fixture` and include an
-explicit `<body>` in each HTML page so the host can insert the fixture banner.
-List fixture entry states with `./lifecycle preview --states --json`.
+For a database-less fixture preview, provide the
+[required proof file](resume-checkout-in-the-browser.md#preview-and-prove-without-a-database),
+add `--data-mode fixture` and include an explicit `<body>` in each HTML page so
+the host can insert the fixture banner.
 
 ## Declare a client build
 
-If your starter supports a declared client build, give `owned/client/` its own
+Give `owned/client/` its own
 `package.json`, npm lockfile, `tsconfig.json` and `typecheck` script. List the
 browser framework and build tools in the unit package. Import OpenLup packages
 from the application root. On macOS or Linux, install the unit's dependencies
 with `npm --prefix owned/client ci`.
 
-Add this object under `host` in the application's storefront proof
-configuration. The starter's proof guide gives its location.
+Add this object under `host` in `owned/storefront-proof.json`.
 
 ```json
 {
@@ -65,7 +72,8 @@ fixture addresses on the development origin to start a session there.
 
 Run `./lifecycle proof fixture` and `./lifecycle proof postgres` from the
 application root. Both tiers use the declared configurations and widths and
-include the store's owned browser specs. Set `host.surfaceClients`, for example
+include the store's specs under `owned/browser/`. With a supplied PostgreSQL
+database, use one configuration per run. Set `host.surfaceClients`, for example
 `{"product":"owned"}`, when a prefix takes over a named proof surface. A whole
 storefront build defaults to owned surfaces. Set the surface and selection
 entry routes to match the browser pages. The verdict records the build digest

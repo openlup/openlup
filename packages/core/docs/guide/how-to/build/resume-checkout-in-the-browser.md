@@ -1,9 +1,19 @@
 # Resume a checkout after a reload or lost response in the browser
 
-Requires starter 1.5.0 or later; check `.starter-origin.json`.
+Requires starter 1.6.0 or later; check `.starter-origin.json`.
 
-The binding sections need only the installed `@openlup/*` packages; the proof
-sections, from [The proof file](#the-proof-file) on, need that starter.
+The controller binding works with the installed `@openlup/*` packages alone.
+The proof sections, starting at [The proof file](#the-proof-file), and the
+managed payment element integration require the 1.6.0 starter files.
+
+`./lifecycle origin` reads extraction provenance from `.starter-origin.json`.
+For an upgraded store, follow the
+[starter upgrade procedure](../../upgrade/application-files.md) to run
+`openlup upgrade plan`, reconcile conflicts and run `openlup upgrade apply`.
+Check that the applied `lifecycle.mjs` dispatches both proof commands and
+`mark-disposable`, and that `package.json` lists both proof scripts. Run
+`./lifecycle preview --states --json` from the application root to check state
+listing before running a proof.
 
 Keep one purchase in your own UI when the buyer reloads the page, a response
 is lost on the way back, or the buyer presses "Place order" twice. The browser
@@ -34,7 +44,7 @@ Then:
 
 1. Bind the controller and mark the page: [Bind the controller](#bind-the-controller)
    and [Mark the page with anchors](#mark-the-page-with-anchors).
-2. Check the store's starter with `./lifecycle origin`.
+2. Check that the proof commands are present in the applied starter files.
 3. Run the PostgreSQL proof with `./lifecycle proof postgres`. It needs Docker
    and takes minutes, not seconds.
 4. Read the summary: [Run the proof](#run-the-proof).
@@ -71,7 +81,8 @@ binding.
 You declare everything the package cannot know:
 
 - **Storage**: where the continuation record lives and how it is serialized.
-  A read returns `null` for an absent or unreadable record.
+  Return `null` for a missing key. Throw if storage denies access or the record
+  cannot be decoded, so the controller cannot replace a possibly open purchase.
 - **Transport**: how a submit, a replay, a status read and an abandon reach
   your server. A submit or replay resolves every typed server answer, refusals
   included. It rejects only on a transport failure, or on your server's refusal
@@ -130,27 +141,37 @@ declare function checkoutActivationPending(answer: unknown): boolean;
 
 const recordName = "store:checkout-continuation";
 
-function decodeRecord(text: string | null): ContinuationRecord | null {
-  if (text === null) return null;
-  try {
-    const value: unknown = JSON.parse(text);
-    if (typeof value !== "object" || value === null) return null;
-    const { continuationId, fingerprint, attempt } = value as Record<string, unknown>;
-    if (typeof continuationId !== "string" || typeof fingerprint !== "string") return null;
-    if (attempt === undefined) return { continuationId: toContinuationId(continuationId), fingerprint };
-    if (typeof attempt !== "number" || !Number.isSafeInteger(attempt) || attempt < 0) return null;
-    return { continuationId: toContinuationId(continuationId), fingerprint, attempt: toAttemptNumber(attempt) };
-  } catch {
-    return null;
+class CheckoutRecordUnreadable extends Error {
+  override name = "CheckoutRecordUnreadable";
+}
+
+function decodeRecord(text: string): ContinuationRecord {
+  const value: unknown = JSON.parse(text);
+  if (typeof value !== "object" || value === null) throw new Error("Expected an object");
+  const { continuationId, fingerprint, attempt } = value as Record<string, unknown>;
+  if (typeof continuationId !== "string" || typeof fingerprint !== "string") {
+    throw new Error("Expected a continuation identity and fingerprint");
   }
+  if (attempt === undefined) return { continuationId: toContinuationId(continuationId), fingerprint };
+  if (typeof attempt !== "number" || !Number.isSafeInteger(attempt) || attempt < 0) {
+    throw new Error("Expected a non-negative integer attempt");
+  }
+  return { continuationId: toContinuationId(continuationId), fingerprint, attempt: toAttemptNumber(attempt) };
 }
 
 const storage: Bindings["storage"] = {
   read: () => {
+    let text: string | null;
     try {
-      return decodeRecord(sessionStorage.getItem(recordName));
+      text = sessionStorage.getItem(recordName);
     } catch {
-      return null;
+      throw new CheckoutRecordUnreadable("Checkout storage read failed. Restore access to this tab's storage and reload.");
+    }
+    if (text === null) return null;
+    try {
+      return decodeRecord(text);
+    } catch {
+      throw new CheckoutRecordUnreadable("The saved checkout record could not be decoded. Keep the record and ask the store to resolve the purchase before retrying.");
     }
   },
   write: (record) => sessionStorage.setItem(recordName, JSON.stringify(record)),
@@ -314,7 +335,9 @@ and changed nothing, for example while `busy`.
 The controller never reads on its own: your code decides when to call
 `resume`, for example when the page opens over a stored purchase, when the
 buyer asks to check again, or after `recordReturn` when the buyer comes back
-from a provider.
+from a provider. Handle command rejections in the UI. A failed storage read
+rejects the command, so keep checkout blocked and preserve the stored bytes
+while the buyer restores storage access or resolves the existing purchase.
 
 ```ts
 import type { PurchaseContinuation } from "@openlup/platform/storefront";
@@ -331,9 +354,16 @@ export async function mountCheckout<TPayload, TResult>(
   };
   const unsubscribe = checkout.subscribe(paint);
   paint();
-  await checkout.begin();
-  if (checkout.getSnapshot().hasContinuation) await checkout.resume();
-  return unsubscribe;
+  try {
+    await checkout.begin();
+    if (checkout.getSnapshot().hasContinuation) await checkout.resume();
+    return unsubscribe;
+  } catch {
+    unsubscribe();
+    status.textContent = "Checkout is paused. Restore storage access or contact the store to resolve your purchase before retrying.";
+    placeOrder.disabled = true;
+    return () => {};
+  }
 }
 ```
 
@@ -341,7 +371,7 @@ export async function mountCheckout<TPayload, TResult>(
 `useSyncExternalStore` is a few lines of the store's own code:
 
 ```tsx
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import {
   storefrontAnchor,
   type PurchaseContinuation,
@@ -356,15 +386,19 @@ export function usePurchaseContinuation<TPayload, TResult, TOptions>(
 
 export function PlaceOrder<TPayload>(props: { checkout: PurchaseContinuation<TPayload, unknown>; payload: TPayload }) {
   const snapshot = usePurchaseContinuation(props.checkout);
+  const [blocked, setBlocked] = useState(false);
   return (
-    <button
-      type="button"
-      disabled={snapshot.busy}
-      data-openlup-action={storefrontAnchor.action.place_order}
-      onClick={() => void props.checkout.submit({ payload: props.payload })}
-    >
-      Place order
-    </button>
+    <>
+      <button
+        type="button"
+        disabled={snapshot.busy || blocked}
+        data-openlup-action={storefrontAnchor.action.place_order}
+        onClick={() => void props.checkout.submit({ payload: props.payload }).catch(() => setBlocked(true))}
+      >
+        Place order
+      </button>
+      {blocked && <p role="alert">Checkout is paused. Restore storage access or contact the store to resolve your purchase before retrying.</p>}
+    </>
   );
 }
 ```
@@ -471,11 +505,11 @@ earlier one on its next command that reads the record.
 when a new identity does not read back; `continue_unpersisted` is deprecated
 and sends with an identity a reload cannot find, which can create a second
 order. `getOrCreateContinuationId` takes the policy per call.
-`createPurchaseContinuation` takes none: it always refuses. When storage is
-denied, or a write throws, or the record does not read back, it sends nothing
-and the snapshot status is `storage_unavailable`, with the write's error in
-`error`. Tell the buyer that the purchase cannot continue until storage is
-available.
+`createPurchaseContinuation` takes no storage failure policy. If a write
+throws or a written record reads back as absent, it sends nothing and reports
+`storage_unavailable` in the snapshot, with any write error in `error`. A
+read that throws rejects the command. Tell the buyer how to restore storage
+access or get help resolving the existing purchase.
 
 ## One purchase mode per order
 
@@ -519,17 +553,15 @@ through Playwright on Node 24; it proves no other browser.
 
 `owned/storefront-proof.json` is the store's own file: it says what the
 storefront proof runs against. `parseStorefrontProofFile` from
-`@openlup/platform/lifecycle` checks its shape and never throws. When the file
-is absent, the proof uses the values the starter ships. An upgrade never
-creates the file, so a store upgraded to the starter this page requires has no
-`owned/storefront-proof.json` until it creates one, and its proof uses the
-shipped values. A file that exists but cannot be read refuses; remove it to
-prove the shipped values.
+`@openlup/platform/lifecycle` checks its shape and never throws. PostgreSQL
+proof uses the shipped values when the file is absent. Fixture runs require
+the file. If your store has no file after an upgrade, create one before
+starting the fixture host or running fixture proof or state capture.
 
 | Field | What it does |
 | --- | --- |
 | `formatVersion` | `1`. |
-| `configurations` | The store configuration ids to prove. The starter proves exactly one, which the store's configurations must define. |
+| `configurations` | The store configuration ids to prove. With managed pages alone, list exactly one. A declared client can prove several. Each id must exist in the store, and a supplied PostgreSQL database supports one configuration per run. |
 | `widths` | Viewport widths in CSS pixels; every scenario runs at each. |
 | `routes` | `surfaces`: a path per surface (`product`, `cart`, `checkout`, `account`), without query or fragment. `selectionEntry`: per purchase mode, a route that opens the cart with the first sellable product at its minimum quantity. |
 | `changedPayloadPolicy` | `refuse_changed` or `update_in_place`: the policy your server applies; see [What the package owns and what you declare](#what-the-package-owns-and-what-you-declare). Absent or unknown reads as `refuse_changed`. |
@@ -560,9 +592,9 @@ A file for one configuration at two widths:
 
 ## Anchors or an adapter
 
-The starter proves its managed pages on their anchors only. A proof file that
-names `adapterModule` is refused before anything runs, because an adapter
-module would run store code before any container starts.
+The starter runs scenarios against the storefront anchors on managed or
+declared clients. It refuses `adapterModule` during proof-file validation,
+because an adapter module would run store code before any container starts.
 
 A store that runs `runStorefrontScenario` from `@openlup/platform/storefront/testing`
 in its own harness may pass a `StorefrontAdapter`. Each adapter field
@@ -648,9 +680,9 @@ verified.
 
 The `proof:postgres` script runs the same command. It refuses its arguments
 and the proof file before any Docker call. It then installs, migrates and seeds
-one disposable PostgreSQL database for the proof file's configuration, and
-runs every scenario of the installed catalogue at every width, each with its
-control run. `--scenario` runs one scenario.
+a disposable PostgreSQL database for each configuration, and runs every
+scenario of the installed catalogue at every width, each with its control
+run. `--scenario` runs one scenario.
 
 For a proof without Docker, supply a fresh PostgreSQL 16 cluster dedicated to
 one proof. Use the PostgreSQL version pinned in the starter's Compose file.
@@ -669,9 +701,10 @@ statement reads the starter demonstration marker. It refuses an absent or
 different marker and checks that the marked database is still empty before
 installing. The provisioner owns the supplied cluster's cleanup.
 
-Pass `--static-root` with either database setup to serve a built client
-directory containing `index.html` and regular assets. The verdict digests
-the files in that directory and the build phase reports zero. The proof builds
+Without a `host.client` declaration, pass `--static-root` with either database
+setup to serve a built client directory containing `index.html` and regular
+assets. The verdict digests the files in that directory and the build phase
+reports zero. The proof builds
 the client locally when this option is omitted.
 
 It prints the build, install, migrate, seed and run times in milliseconds,
@@ -685,8 +718,13 @@ pristine starter is in the store's own proof notes, docs/proof.md.
 
 ## Preview and prove without a database
 
-In an installed starter on macOS or Linux, install the Playwright Chromium
-headless shell, then run the fixture proof.
+Fixture host startup, proof and state capture require a readable format-1
+`owned/storefront-proof.json`. List each active configuration and its product,
+cart and checkout surface routes. Include a one-time selection entry and an
+entry for each other purchase mode the scenarios use.
+
+On macOS or Linux, install the Playwright Chromium headless shell, then run the
+fixture proof.
 
 ```sh
 npx --no -- playwright install chromium --only-shell
@@ -699,7 +737,8 @@ store and its fixture payment module, then runs the storefront runner and specs
 under `owned/browser/` against a loopback fixture host. It checks the widths in
 `owned/storefront-proof.json` and 320 pixels. To recheck a single scenario at one width, use the command in
 its finding or run
-`./lifecycle proof fixture --scenario duplicate_submit --width 1280`.
+`./lifecycle proof fixture --scenario duplicate_submit --width 1280` if
+1280 pixels is declared in your proof file.
 The summary names the tier, client build and verdict directory.
 
 The state list needs no running host. Each row gives the state address, surface,
@@ -709,7 +748,7 @@ Run the starter's `states:sheet` npm script to capture its fixture states at 320
 and 1280 pixels. Open the `index.html` file at the path the command prints for
 the screenshots and obligations, or read `index.json` beside it.
 An unavailable state, missing anchor or hidden anchor appears as a warning.
-Use `openlup verify` for sell status.
+Use `./lifecycle verify` for sell status.
 
 Run the starter's `build` and `build:fixture` npm scripts to build the client
 and fixture payment module. Then pass `--data-mode fixture` to the starter's
@@ -752,12 +791,18 @@ clean run proves nothing: it is not a pass. `not_run` is missing evidence.
 The build a verdict names is supplied by the harness and not verified. A gate
 outside the store, such as a release check, never trusts a printed summary or
 an exit code. It loads the verdict file itself, parses it with
-`parseStorefrontVerdict` and compares it with its own build identity:
+`parseStorefrontVerdict`. Supply the scenario, tier, configuration (`profile`),
+channel, width in CSS pixels, expected result and build from the gate's own
+requirements. Require `passed` when the scenario must demonstrate progress.
+Request `safety_only` explicitly when the gate requires only the safety result.
+The accepted verdict still reports what the harness claims about that run.
 
 ```ts
 import { parseStorefrontVerdict, type StorefrontVerdict } from "@openlup/platform/lifecycle";
 
 type Build = Pick<StorefrontVerdict["build"], "packages" | "clients" | "proofFile">;
+type RequiredEvidence = Pick<StorefrontVerdict, "tier" | "profile" | "channel">
+  & { width: number | undefined; result: "passed" | "safety_only" };
 
 const keys = (build: Build): string =>
   JSON.stringify([
@@ -766,12 +811,25 @@ const keys = (build: Build): string =>
     build.proofFile,
   ]);
 
-export function acceptVerdict(text: string, scenario: string, ownBuild: Build): boolean {
+export function acceptVerdict(text: string, scenario: string, ownBuild: Build, required: RequiredEvidence): true {
   const parsed = parseStorefrontVerdict(text);
-  if (!parsed.ok) return false;
+  if (!parsed.ok) {
+    const { code, observed, cause, fix, recheck } = parsed.refusal;
+    throw new Error(`${code}. Observed: ${observed} Cause: ${cause} Fix: ${fix} Recheck: ${recheck}`);
+  }
   const { verdict } = parsed;
-  return verdict.scenario === scenario && keys(verdict.build) === keys(ownBuild)
-    && (verdict.result === "passed" || verdict.result === "safety_only");
+  const recheck = "Rerun the required scenario and proof tier against the expected build, then check the new verdict.";
+  const expected = { ...required, scenario };
+  for (const field of ["scenario", "tier", "profile", "channel", "width", "result"] as const) {
+    if (verdict[field] !== expected[field]) {
+      throw new Error(`Observed ${field}=${JSON.stringify(verdict[field]) ?? "absent"}.
+This gate requires ${field}=${JSON.stringify(expected[field]) ?? "absent"}. ${recheck}`);
+    }
+  }
+  if (keys(verdict.build) !== keys(ownBuild)) {
+    throw new Error(`The verdict names a different build. This gate requires the selected package set, client digests and proof-file digest. ${recheck}`);
+  }
+  return true;
 }
 ```
 
@@ -790,11 +848,14 @@ codes. Each prints what it observed, its cause, its fix and how to recheck.
 | `starter_proof_database_mark_failed` | The marking command could not read or comment on the database. | Check the connection and use the database owner login. |
 | `starter_proof_database_failed` | Installation or startup on the supplied cluster failed. | Check the phase and the cluster's PostgreSQL version, ownership and freshness. |
 | `starter_storefront_scenario_unknown` | `--scenario` names an id the installed scenario catalogue does not have. | Name one of the ids it lists, or leave `--scenario` out. |
-| `starter_storefront_proof_file_unreadable` | The proof file exists but cannot be read as a file. | Make it a readable regular file, or remove it to prove the shipped values. |
+| `starter_storefront_proof_file_unreadable` | The proof file exists but cannot be read as a file. | Make it a readable regular file. For PostgreSQL proof, you can remove it to use the shipped defaults. |
+| `starter_fixture_proof_unreadable` | Fixture startup could not read the owned proof file. | Create or repair `owned/storefront-proof.json` and rerun the fixture proof. |
+| `starter_fixture_proof_routes_required` | The file omits the active configuration, a required surface route or the one-time selection entry. | Add the configuration, product, cart and checkout routes, and the one-time entry. Rerun the fixture proof. |
+| `starter_fixture_selection_entry_required` | The opened fixture state or scenario needs a missing purchase-mode selection entry. | Set `routes.selectionEntry` for that mode and reopen the fixture address or rerun the scenario. |
 | `storefront_proof_file_invalid` | The proof file is not a JSON object, or does not match format version 1 at the path it names. | Write it as format version 1 and correct that path. |
 | `storefront_proof_file_version_unsupported` | The installed parser does not know the file's `formatVersion`. | Install an `@openlup/platform` version that supports it, or write the file as format version 1. |
 | `starter_storefront_adapter_unsupported` | The proof file names `adapterModule`. | Remove `adapterModule`. |
-| `starter_storefront_proof_configuration_count` | The proof file lists more or fewer than one configuration. | List exactly one configuration id. |
+| `starter_storefront_proof_configuration_count` | The proof for managed pages alone lists more or fewer than one configuration. | List exactly one configuration id. |
 | `starter_storefront_proof_configuration_unknown` | The configuration it names is not one of the store's configurations. | Name one of the ids it lists. |
 | `starter_storefront_runner_unisolated` | The installed page handle cannot clear the browser's state between the clean and the control buyer. | Install an `@openlup/platform` release whose `createPageHandle` provides `clearClientState`. |
 | `starter_storefront_build_identity_unavailable` | A package or build is missing, or the supplied static root is invalid. | Install the packages, build the client, or pass a readable built client directory. |

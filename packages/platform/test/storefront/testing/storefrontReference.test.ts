@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { parseStorefrontVerdict, type StorefrontVerdict } from "../../../src/lifecycle/index.js";
 import * as commerce from "../../../src/commerce/index.js";
 import * as storefront from "../../../src/storefront/index.js";
 import { renderStorefrontReference, storefrontReferencePages, storefrontReferencePath } from "../../../scripts/storefront-reference.js";
@@ -167,17 +168,20 @@ export type StorefrontVerdict = {
   });
 });
 
+const readGuide = (path: string) => readFileSync(new URL(`../../../../core/docs/guide/${path}`, import.meta.url), "utf8");
+const guide = readGuide("how-to/build/resume-checkout-in-the-browser.md");
+
+/** Runs the one `ts` fence that contains `marker` as CommonJS with the given globals and returns its exports. */
+function runFence(marker: string, globals: Record<string, unknown>): Record<string, unknown> {
+  const fences = [...guide.matchAll(/^```ts\n([\s\S]*?)^```$/gmu)].map(([, body]) => body!).filter((body) => body.includes(marker));
+  expect(fences, marker).toHaveLength(1);
+  const { outputText } = ts.transpileModule(fences[0]!, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
+  const exports: Record<string, unknown> = {};
+  new Function("exports", ...Object.keys(globals), outputText)(exports, ...Object.values(globals));
+  return exports;
+}
+
 describe("browser resume guide fences", () => {
-  const guide = readFileSync(new URL("../../../../core/docs/guide/how-to/build/resume-checkout-in-the-browser.md", import.meta.url), "utf8");
-  /** Runs the one `ts` fence that contains `marker` as CommonJS with the given globals and returns its exports. */
-  function runFence(marker: string, globals: Record<string, unknown>): Record<string, unknown> {
-    const fences = [...guide.matchAll(/^```ts\n([\s\S]*?)^```$/gmu)].map(([, body]) => body!).filter((body) => body.includes(marker));
-    expect(fences, marker).toHaveLength(1);
-    const { outputText } = ts.transpileModule(fences[0]!, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
-    const exports: Record<string, unknown> = {};
-    new Function("exports", ...Object.keys(globals), outputText)(exports, ...Object.values(globals));
-    return exports;
-  }
 
   it("G1 retries an expired attempt only while its order stays payable", () => {
     const { classifyCheckoutAnswer } = runFence("export function classifyCheckoutAnswer", {}) as { classifyCheckoutAnswer: (answer: unknown) => string };
@@ -185,7 +189,7 @@ describe("browser resume guide fences", () => {
     expect(classifyCheckoutAnswer({ status: "expired", orderStatus: "expired" })).toBe("unknown");
   });
 
-  it("G2 mints a continuation identity that the identity format it applies in accepts admits", () => {
+  it("G2 mints a continuation identity that its identity format accepts", () => {
     let bindings: { identifier: { next(): string; accepts(value: string): boolean } } | undefined;
     const modules: Record<string, unknown> = {
       "@openlup/platform/commerce": commerce,
@@ -196,4 +200,172 @@ describe("browser resume guide fences", () => {
     expect(commerce.checkoutContinuationJourneyIdSchema.safeParse(minted).success, minted).toBe(true);
     expect(bindings!.identifier.accepts(minted)).toBe(true);
   });
+});
+
+describe("E-01 guide verdict admission", () => {
+  const { acceptVerdict } = runFence("export function acceptVerdict", {
+    require: () => ({ parseStorefrontVerdict }),
+  }) as { acceptVerdict: (text: string, scenario: string, build: StorefrontVerdict["build"], required: unknown) => boolean };
+  const digest = `sha256:${"ab".repeat(32)}`;
+  const required = { tier: "postgres_sandbox", profile: "main", channel: "browser_ui", width: 390, result: "passed" };
+  const verdict = {
+    ...required,
+    formatVersion: 1,
+    scenario: "duplicate_submit",
+    runId: "guide-witness",
+    completedAt: "2026-01-01T00:00:00.000Z",
+    control: { kind: "block_read", negates: "awaiting_payment", applied: true },
+    stimulus: {},
+    steps: [],
+    findings: [],
+    build: {
+      source: "claimed",
+      packages: [{ name: "@openlup/core", version: "1.6.0" }, { name: "@openlup/platform", version: "1.6.0", integrity: "sha512-AbC+/x==" }],
+      clients: [{ name: "managed", digest }, { name: "owned", digest }],
+      proofFile: digest,
+    },
+    harness: {
+      runnerVersion: "1.6.0", catalogueVersion: 1, adapter: { kind: "default", fields: [], digest: null },
+      autoProgress: [], observer: "package", declaredOutcomes: [],
+    },
+    durations: { totalMs: 0, byPhase: {} },
+  } satisfies StorefrontVerdict;
+
+  it.each([
+    ["tier", "fixture_preview"],
+    ["profile", "other"],
+    ["channel", "agent_protocol"],
+    ["width", 1280],
+    ["result", "safety_only"],
+    ["scenario", "lost_response_reload"],
+  ] as const)("refuses a mismatch in %s", async (key, value) => {
+    const text = JSON.stringify({ ...verdict, [key]: value });
+    expect(parseStorefrontVerdict(text).ok).toBe(true);
+    const outcome = await Promise.resolve().then(() => acceptVerdict(text, verdict.scenario, verdict.build, required))
+      .catch((error: unknown) => error);
+    expect(outcome).toMatchObject({ message: expect.stringContaining(key) });
+  });
+
+  it("accepts reordered build entries and either explicitly required green result", () => {
+    const ownBuild = { ...verdict.build, packages: verdict.build.packages.toReversed(), clients: verdict.build.clients.toReversed() };
+    expect(acceptVerdict(JSON.stringify(verdict), verdict.scenario, ownBuild, required)).toBe(true);
+    const safety = { ...required, result: "safety_only" };
+    expect(acceptVerdict(JSON.stringify({ ...verdict, result: safety.result }), verdict.scenario, ownBuild, safety)).toBe(true);
+  });
+
+  it("refuses malformed input and a different proof-file digest", () => {
+    expect(() => acceptVerdict("{}", verdict.scenario, verdict.build, required)).toThrow("storefront_verdict_");
+    expect(() => acceptVerdict(JSON.stringify(verdict), verdict.scenario, { ...verdict.build, proofFile: null }, required)).toThrow("build");
+  });
+});
+
+describe("A3 guide continuation storage", () => {
+  const payload = { sku: "SKU-1", quantity: 1, email: "buyer@example.test", paymentMethod: "card" };
+  const legacyIdentity = "checkout:93351ae7-fcad-496c-9b96-b1650e06ca48";
+  const legacy = JSON.stringify({ continuationId: legacyIdentity, fingerprint: JSON.stringify([payload.sku, payload.quantity, payload.email]) });
+
+  function bindCheckout(initial: string | null, denied = false) {
+    let stored = initial;
+    const setItem = vi.fn((_key: string, value: string) => { stored = value; });
+    const removeItem = vi.fn(() => { stored = null; });
+    const randomUUID = vi.fn(() => "a9ec47ef-c062-4497-ba70-3cb6bc08e32a");
+    const fetch = vi.fn(async (_path: string, _request: RequestInit) => ({ status: 200, json: async () => ({ status: "processing" }) }));
+    const modules: Record<string, unknown> = {
+      "@openlup/platform/commerce": commerce,
+      "@openlup/platform/storefront": storefront,
+    };
+    const { checkout } = runFence("export const checkout = createPurchaseContinuation", {
+      require: (name: string) => modules[name],
+      classifyCheckoutAnswer: () => "awaiting_authority",
+      checkoutActivationPending: () => false,
+      sessionStorage: {
+        getItem: () => {
+          if (denied) throw new DOMException("denied", "SecurityError");
+          return stored;
+        },
+        setItem,
+        removeItem,
+      },
+      crypto: { randomUUID },
+      fetch,
+    }) as { checkout: storefront.PurchaseContinuation<typeof payload, unknown> };
+    return { checkout, randomUUID, setItem, removeItem, fetch, stored: () => stored };
+  }
+
+  it.each([
+    ["invalid JSON", "{", false],
+    ["invalid record shape", "{}", false],
+    ["invalid attempt", JSON.stringify({ ...JSON.parse(legacy), attempt: -1 }), false],
+    ["denied storage", legacy, true],
+  ] as const)("refuses %s without replacing or dispatching a purchase", async (_label, initial, denied) => {
+    const binding = bindCheckout(initial, denied);
+    const outcome = await binding.checkout.submit({ payload }).catch((error: unknown) => error);
+    expect({ mints: binding.randomUUID.mock.calls.length, writes: binding.setItem.mock.calls.length, clears: binding.removeItem.mock.calls.length, sends: binding.fetch.mock.calls.length })
+      .toEqual({ mints: 0, writes: 0, clears: 0, sends: 0 });
+    expect(outcome).toMatchObject({ name: "CheckoutRecordUnreadable" });
+    expect(binding.stored()).toBe(initial);
+  });
+
+  it("creates an absent record and reuses a readable legacy record without rewriting it", async () => {
+    const fresh = bindCheckout(null);
+    await fresh.checkout.submit({ payload });
+    expect(fresh.randomUUID).toHaveBeenCalledOnce();
+    expect(fresh.setItem).toHaveBeenCalledOnce();
+    expect(fresh.fetch).toHaveBeenCalledOnce();
+    const prior = bindCheckout(legacy);
+    await prior.checkout.submit({ payload });
+    expect(prior.randomUUID).not.toHaveBeenCalled();
+    expect(prior.setItem).not.toHaveBeenCalled();
+    expect(prior.stored()).toBe(legacy);
+    expect(JSON.parse(prior.fetch.mock.calls[0]![1].body as string)).toMatchObject({ commandKey: `${legacyIdentity}:0`, attempt: 0 });
+  });
+});
+
+const starter = new URL("../../../../../examples/neutral-store/", import.meta.url);
+const starterFile = (name: string) => readFileSync(new URL(name, starter), "utf8");
+
+describe("E-03 guide starter requirements", () => {
+  const history = ["1.4.0", "1.5.0", "1.5.1"].map(version =>
+    JSON.parse(starterFile(`release-inputs/openlup-core-v${version}/snapshot.json`)) as { version: string; files: Record<string, string> });
+  const current = Object.fromEntries(["lifecycle.mjs", "package.json", "ownership.json"].map(path => [path, starterFile(path)]));
+  const readCapabilities = (files: Record<string, string>) => {
+    const lifecycle = files["lifecycle.mjs"]!;
+    const { scripts } = JSON.parse(files["package.json"]!);
+    const { ownedClient } = JSON.parse(files["ownership.json"]!);
+    return {
+      fixture: /command === 'proof' && args\[0\] === 'fixture'/u.test(lifecycle) && Boolean(scripts["proof:fixture"]),
+      postgres: /command === 'proof' && args\[0\] === 'postgres'/u.test(lifecycle) && Boolean(scripts["proof:postgres"]),
+      preview: /command === 'preview'\) \{\n\s+if \(args.length === 2 && args.includes\('--states'\) && json\)/u.test(lifecycle),
+      mark: /command === 'mark-disposable'/u.test(lifecycle),
+      ownedClient: ownedClient?.directory === "owned/client/",
+    };
+  };
+
+  it.each([
+    ["resume checkout", guide, { fixture: true, postgres: true, preview: true, mark: true }],
+    ["own the client", readGuide("how-to/build/own-the-client.md"), { fixture: true, postgres: true, preview: true, ownedClient: true }],
+  ] as const)("%s advertises a starter that supplies the recipe", (_label, page, required) => {
+    const minimum = /^Requires starter ([\d.]+) or later/mu.exec(page)?.[1];
+    const released = history.find(({ version }) => version === minimum);
+    expect(readCapabilities(released?.files ?? current), `starter ${minimum}`).toMatchObject(required);
+    expect(minimum).toBe("1.6.0");
+    expect(readCapabilities(current)).toMatchObject(required);
+  });
+});
+
+it("E-04 publishes the proof file prerequisite before the fixture proof command", () => {
+  const preview = sections(guide, "##").get("Preview and prove without a database")!;
+  expect(preview.split("```sh")[0]).toMatch(/requires?[^.]+`owned\/storefront-proof\.json`/u);
+});
+
+it("E-06 describes all three experimental exports on the testing subpath", () => {
+  const fragment = readFileSync(new URL("../../../changes/storefront-fixture-bindings.md", import.meta.url), "utf8");
+  const api = readFileSync(new URL("../../../api/storefront-testing.api.md", import.meta.url), "utf8");
+  const maturity = readGuide("reference/maturity.md");
+  for (const symbol of ["createFixtureBindings", "storefrontFixtureStates", "StorefrontFixtureState"]) {
+    expect(api).toMatch(new RegExp(`@experimental\\n \\*/\\nexport (?:declare (?:function|const)|type) ${symbol}\\b`, "u"));
+    expect(rows(maturity)).toContainEqual([ticked("./storefront/testing"), ticked(symbol), "experimental", "no"]);
+    expect(fragment).toContain(ticked(symbol));
+  }
+  expect(fragment).toMatch(/experimental exports[^.]+`@openlup\/platform\/storefront\/testing`/u);
 });
