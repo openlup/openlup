@@ -183,12 +183,18 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_client_scaffold_all_unavailable: {
     fix: 'Run `./lifecycle scaffold client` for the available blocks.', recheck: 'Run `./lifecycle scaffold client --list --json`.',
   },
+  starter_client_scaffold_declaration_failed: {
+    fix: 'Restore or create a complete proof file and merge the scaffold host entries.', recheck: 'Run npm run proof:fixture.',
+  },
   starter_client_scaffold_exists: {
-    fix: 'Use the existing client or choose a store without one. If a failed scaffold left a partial owned/client/, remove it before rerunning.',
+    fix: 'Use the existing client or choose a store without one.',
     recheck: 'Run `./lifecycle scaffold client --list --json`.',
   },
   starter_client_scaffold_parent_invalid: {
     fix: 'Restore owned/ as a regular directory in the store.', recheck: 'Run `./lifecycle scaffold client` again.',
+  },
+  starter_client_scaffold_publish_failed: {
+    fix: 'Check free space and write permissions under owned/.', recheck: 'Run ./lifecycle scaffold client again.',
   },
   starter_client_static_root_conflict: fixtureStartup('Remove --static-root when using host.client.'),
   starter_dev_origin_invalid: fixtureStartup('Use a canonical HTTP localhost, 127.0.0.1 or [::1] origin on a separate port, with a loopback listener.'),

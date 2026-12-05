@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { env } from 'node:process';
 import pg from 'pg';
 import { test, expect, type Page, type Response } from '@playwright/test';
+import { storefrontAnchor } from '@openlup/platform/storefront';
 import { createFixtureBindings, createPageHandle, runStorefrontScenario, storefrontFixtureStates, storefrontScenarios, type StorefrontObserver } from '@openlup/platform/storefront/testing';
 import { ACQUISITION_TERMS_CAPABILITY, type CommerceQuoteV2 } from '@openlup/platform/pricing';
 import {
@@ -23,6 +24,7 @@ import { clientBuildHeader } from '../host/client-builds.ts';
 import { createNativeQuoteService, quoteFailure } from '../host/quote-composition.ts';
 import { configurations } from '../owned/store.config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
+import { operationTypes } from '../shared/operation-types.ts';
 import type { OfferQuote } from '../shared/offer.ts';
 
 interface Material { id: string; baseURL: string; ownerUrl: string; state: string; runtimeUrl?: string }
@@ -218,4 +220,57 @@ for (const scenario of storefrontScenarios) {
       expect(judgement, summary).toEqual({ ok: true });
     });
   }
+}
+
+if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
+  test('scaffold sends a host-valid subscription create after displaying renewal terms', async ({ page, baseURL }) => {
+    const { action, attribute, field } = storefrontAnchor;
+    const input = (name: string) => page.locator(`[${attribute.field}="${name}"]`);
+    await page.goto(`${baseURL}/api/fixtures/scenario/paid_pending_activation`);
+    await page.locator(`[${attribute.action}="${action.proceed_to_checkout}"]`).click();
+    const quote = page.waitForRequest(request => request.url().endsWith('/api/actions/offer.validate')
+      && request.postDataJSON().email === 'scaffold@example.test');
+    await input(field.email).fill('scaffold@example.test');
+    await input(field.first_name).fill('Example');
+    await input(field.last_name).fill('Buyer');
+    await input(field.phone).fill('555123456');
+    await input(field.address_line1).fill('12 Main Street');
+    await input(field.city).fill('Example City');
+    await input(field.postal_code).fill('00-001');
+    await expect(page.locator('[data-rosca-disclosure-text]')).toBeVisible();
+    await input(field.terms_accepted).check();
+    const create = page.waitForRequest(request => request.url().endsWith('/api/actions/checkout.create'));
+    await page.locator(`[${attribute.action}="${action.place_order}"]`).click();
+    const body = operationTypes['checkout.create'].input.parse((await create).postDataJSON());
+    expect(body.cart.mode).toBe('subscription');
+    expect(body.acquisitionCapability).toBe(ACQUISITION_TERMS_CAPABILITY);
+    expect(body.disclosureVersion).toMatch(/^rosca-arl-v1:/u);
+    expect(body.renderedDisclosure).toBe(await page.locator('[data-rosca-disclosure-text]').textContent());
+    const requested = operationTypes['offer.validate'].input.parse((await quote).postDataJSON());
+    expect(body).toMatchObject(requested);
+    const { acquisitionCapability: _absent, ...incomplete } = body;
+    const refused = await page.request.post(`${baseURL}/api/actions/checkout.create`, {
+      headers: { Origin: baseURL!, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() }, data: incomplete,
+    });
+    expect(await refused.json()).toMatchObject({ ok: false, code: 'acquisition_terms_capability_required' });
+  });
+
+  test('scaffold status reload reads a settled order from the saved reference', async ({ page, baseURL }) => {
+    const { attribute, state } = storefrontAnchor;
+    const orderRef = 'a'.repeat(64);
+    const token = 'rcv_' + 'b'.repeat(43);
+    const reads: unknown[] = [];
+    await page.addInitScript(({ key, saved }) => sessionStorage.setItem(key, JSON.stringify(saved)),
+      { key: purchaseRecordKey(proof.configuration), saved: { orderRef, token } });
+    await page.route('**/api/actions/checkout.read', async route => {
+      reads.push(route.request().postDataJSON());
+      await route.fulfill({ json: { ok: true, value: { orderRef, status: 'paid' } } });
+    });
+    const path = proof.proofFile.routes?.surfaces?.checkout;
+    for (const navigate of [() => page.goto(`${baseURL}${path}/status`), () => page.reload()]) {
+      await navigate();
+      await expect(page.locator(`[${attribute.state}="${state.paid}"]`)).toBeVisible();
+    }
+    expect(reads).toEqual([{ orderRef, token }, { orderRef, token }]);
+  });
 }

@@ -471,8 +471,10 @@ test('a Polish-only owned market typechecks the extracted starter', () => withEx
 }));
 
 async function withScaffold(check: (target: string, run: (...args: string[]) => SpawnSyncReturns<string>) => Promise<void>) {
-  await mkdir(dirname(scratch), { recursive: true });
-  const target = await mkdtemp(scratch);
+  // Repository lint can run while these nested applications are built and removed.
+  const scaffoldScratch = resolve(root, '../../test-results/scaffold-');
+  await mkdir(dirname(scaffoldScratch), { recursive: true });
+  const target = await mkdtemp(scaffoldScratch);
   try {
     execFileSync(process.execPath, ['extract.mjs', target], { cwd: root, stdio: 'pipe' });
     const run = (...args: string[]) => spawnSync('./lifecycle', ['scaffold', 'client', ...args], { cwd: target, encoding: 'utf8' });
@@ -488,6 +490,7 @@ test('scaffold declares a split client, lists blocks and refuses to replace owne
   assert.equal(all.status, 2, all.stderr);
   assert.match(all.stderr, /starter_client_scaffold_all_unavailable/u);
   await assert.rejects(access(resolve(target, 'owned/client')));
+  await rm(resolve(target, 'owned/storefront-proof.json'));
   const scaffold = run();
   assert.equal(scaffold.status, 0, scaffold.stderr);
   const proof = JSON.parse(await readFile(resolve(target, 'owned/storefront-proof.json'), 'utf8'));
@@ -506,7 +509,6 @@ test('scaffold declares a split client, lists blocks and refuses to replace owne
   const second = run();
   assert.equal(second.status, 2, second.stderr);
   assert.match(second.stderr, /starter_client_scaffold_exists\nPath: owned\/client\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u);
-  assert.match(second.stderr, /If a failed scaffold left a partial owned\/client\/, remove it before rerunning\./u);
   assert.deepEqual(await readFile(file), edit);
 }));
 
@@ -520,6 +522,65 @@ test('scaffold prints the declaration for an edited proof file and preserves its
   assert.equal(JSON.parse(result.stdout.slice(result.stdout.indexOf('\n') + 1)).host.client.directory, 'owned/client');
   assert.equal(await readFile(path, 'utf8'), proof);
 }));
+
+test('scaffold creates a complete declaration when the proof file is absent', () => withScaffold(async (target, run) => {
+  const path = resolve(target, 'owned/storefront-proof.json');
+  const defaults = JSON.parse(await readFile(path, 'utf8'));
+  await rm(path);
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  const { host, ...proof } = JSON.parse(await readFile(path, 'utf8'));
+  assert.deepEqual(proof, defaults);
+  assert.equal(host.client.directory, 'owned/client');
+}));
+
+test('scaffold preserves an editor save at the proof publication boundary', () => withScaffold(async target => {
+  const path = resolve(target, 'owned/storefront-proof.json');
+  const edited = (await readFile(path, 'utf8')).replace('1280', '1200');
+  const hook = `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const rename = fs.rename;
+    fs.rename = async (from, to) => {
+      if (to === ${JSON.stringify(path)}) await fs.writeFile(to, ${JSON.stringify(edited)});
+      return rename(from, to);
+    };
+    const link = fs.link;
+    fs.link = async (from, to) => {
+      if (to === ${JSON.stringify(path)}) await fs.writeFile(to, ${JSON.stringify(edited)});
+      return link(from, to);
+    };
+    syncBuiltinESMExports();
+  `;
+  const result = runWithScaffoldFault(target, hook);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Merge these entries/u);
+  assert.equal(await readFile(path, 'utf8'), edited);
+}));
+
+test('scaffold reports an interrupted copy and leaves the destination available for retry', () => withScaffold(async (target, run) => {
+  const hook = `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const write = fs.writeFile;
+    fs.writeFile = async (path, ...args) => {
+      if (String(path).endsWith('/src/checkout.tsx')) throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' });
+      return write(path, ...args);
+    };
+    syncBuiltinESMExports();
+  `;
+  const result = runWithScaffoldFault(target, hook);
+  assert.equal(result.status, 2, result.stderr);
+  await assert.rejects(access(resolve(target, 'owned/client')));
+  assert.match(result.stderr, /starter_client_scaffold_publish_failed/u);
+  const retry = run();
+  assert.equal(retry.status, 0, retry.stderr);
+}));
+
+function runWithScaffoldFault(target: string, hook: string) {
+  return spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(hook),
+    'lifecycle.mjs', 'scaffold', 'client'], { cwd: target, encoding: 'utf8' });
+}
 
 test('scaffold payments send only token payment fields and replay only an uncertain submission', async t => {
   const hooks = registerHooks({ resolve(specifier, context, next) {
@@ -554,6 +615,7 @@ test('scaffold payments send only token payment fields and replay only an uncert
 });
 
 test('scaffold checks, builds and serves the owned paths in an extracted starter', { timeout: 120_000 }, () => withScaffold(async (target, run) => {
+  await rm(resolve(target, 'owned/storefront-proof.json'));
   const scaffold = run();
   assert.equal(scaffold.status, 0, scaffold.stderr);
   for (const args of [['--prefix', 'owned/client', 'ci', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'], ['run', 'typecheck'], ['run', 'build']]) {
@@ -594,29 +656,14 @@ test('scaffold checks, builds and serves the owned paths in an extracted starter
 
 test('a scaffolded client passes fixture proof and a missing anchor refuses the default adapter', {
   skip: env.OPENLUP_TEST_SCAFFOLD_BROWSER !== '1', timeout: 600_000,
-}, () => withScaffold(async (target, run) => {
-  const scaffold = run();
-  assert.equal(scaffold.status, 0, scaffold.stderr);
-  const execute = (...args: string[]) => spawnSync('npm', args, { cwd: target, encoding: 'utf8', timeout: 550_000 });
-  const install = execute('--prefix', 'owned/client', 'ci', '--no-audit', '--no-fund');
-  assert.equal(install.status, 0, install.stderr + install.stdout);
-  const proof = execute('run', 'proof:fixture');
-  assert.equal(proof.status, 0, proof.stderr + proof.stdout);
-  const folder = resolve(target, '.context/storefront-verdicts');
-  const results = async () => Promise.all((await readdir(folder)).filter(path => path.endsWith('.json') && !path.startsWith('run-'))
-    .map(async path => JSON.parse(await readFile(resolve(folder, path), 'utf8'))));
-  const clean = await results();
-  assert.ok(clean.some(verdict => verdict.result === 'passed'));
-  assert.ok(clean.every(verdict => verdict.harness.adapter.kind === 'default'));
-  const view = resolve(target, 'owned/client/src/checkout.tsx');
-  const source = await readFile(view, 'utf8');
-  const withoutAnchor = source.replace('data-openlup-action={action.place_order}', '');
-  assert.notEqual(withoutAnchor, source);
-  await writeFile(view, withoutAnchor);
-  const negative = execute('run', 'proof:fixture', '--', '--scenario', 'duplicate_submit', '--width', '320');
-  assert.equal(negative.status, 1, negative.stderr + negative.stdout);
-  assert.ok((await results()).some(verdict => verdict.result === 'not_run' && verdict.harness.adapter.kind === 'default'
-    && verdict.findings.some((item: { code: string }) => item.code === 'adapter_anchor_missing')));
+}, () => withScaffold(async target => {
+  await symlink(resolve(root, '../../node_modules'), resolve(target, 'node_modules'), 'dir');
+  const { proveScaffoldFixture } = await import('../../../scripts/starter-browser-ci.mjs');
+  await proveScaffoldFixture(target, (file: string, args: string[], extraEnv?: Record<string, string>) => {
+    const result = spawnSync(file, args, { cwd: target, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 550_000 });
+    assert.ifError(result.error);
+    if (result.status !== 0) throw Object.assign(new Error(result.stdout + result.stderr), { status: result.status });
+  });
 }));
 
 test('typechecks the extracted starter with an owned market and operation and starts after upgrade', () => withExtractedMarket(async target => {

@@ -6,9 +6,9 @@ Status: maintainer implementation notes. Reader guidance: [OpenLup guide](https:
 
 Run `./lifecycle scaffold client` to copy the unstyled React checkout, payment
 status and recovery views into `owned/client/`. The command adds their build
-and route prefixes under `host` in `owned/storefront-proof.json` if the file
-still has its shipped contents. For a customized file, the command prints the
-entries to merge. Use `./lifecycle scaffold client --list --json` to inspect
+and route prefixes under `host` in a complete `owned/storefront-proof.json` when the file is
+absent. If the file exists, merge the printed `host` entries before building
+or running the proof. Use `./lifecycle scaffold client --list --json` to inspect
 the available blocks.
 Install with `npm --prefix owned/client ci` and run `npm run proof:fixture`
 before editing.

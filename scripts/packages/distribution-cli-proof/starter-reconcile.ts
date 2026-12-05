@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import type TypeScript from "typescript";
@@ -488,6 +488,25 @@ export function proveStarterFixtureCommands(app: string) {
     assert.ifError(blocks.error);
     assert.equal(blocks.status, 0, blocks.stderr);
     assert.deepEqual(JSON.parse(blocks.stdout).map((block: { id: string }) => block.id), ["checkout", "payment-status", "recovery"]);
+    const client = join(app, "owned/client");
+    if (existsSync(client)) return;
+    const proofPath = join(app, "owned/storefront-proof.json");
+    const existing = existsSync(proofPath) ? readFileSync(proofPath) : null;
+    const scaffold = spawnSync(process.execPath, [starterLifecycle, "scaffold", "client"], options);
+    assert.ifError(scaffold.error);
+    assert.equal(scaffold.status, 0, scaffold.stderr);
+    if (existing) {
+      assert.match(scaffold.stdout, /Merge these entries into owned\/storefront-proof\.json/u);
+      assert.deepEqual(readFileSync(proofPath), existing);
+    } else {
+      const declaration = JSON.parse(readFileSync(proofPath, "utf8"));
+      assert.equal(declaration.routes.surfaces.checkout, "/checkout");
+      assert.equal(declaration.host.client.directory, "owned/client");
+      rmSync(proofPath);
+    }
+    assert(existsSync(join(client, "src/checkout.tsx")));
+    // This witness runs before other checks in the same disposable upgraded store.
+    rmSync(client, { recursive: true });
   }
 }
 

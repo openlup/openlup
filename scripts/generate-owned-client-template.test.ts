@@ -1,6 +1,7 @@
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
+import ts from 'typescript';
 import { expect, test } from 'vitest';
 import { generateOwnedClientTemplate } from './generate-owned-client-template.mjs';
 import { ownedClientImportViolations } from '../examples/neutral-store/test/owned-client-imports.ts';
@@ -40,4 +41,18 @@ test('generated blocks use browser bindings and list catalogue states and anchor
   }
   const violation = ownedClientImportViolations('owned/client/src/checkout.tsx', "import { evaluateOffer } from '@starter/shared/offer';");
   expect(violation[0]?.message).toContain('evaluateOffer');
+});
+
+test('every advertised block contains the local imports needed to build it', async () => {
+  const manifest = JSON.parse(await readFile(join(root, output, 'manifest.json'), 'utf8'));
+  for (const { id, files } of manifest.blocks as { id: string; files: string[] }[]) {
+    for (const file of files.filter(path => path.startsWith('src/'))) {
+      const bytes = await readFile(join(root, output, 'unit', file), 'utf8');
+      for (const { fileName } of ts.preProcessFile(bytes, true).importedFiles) {
+        if (!fileName.startsWith('.')) continue;
+        const path = posix.join(posix.dirname(file), fileName);
+        expect(['', '.ts', '.tsx'].some(ext => files.includes(path + ext)), `${id}: ${file} imports ${fileName}`).toBe(true);
+      }
+    }
+  }
 });

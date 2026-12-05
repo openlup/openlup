@@ -5,6 +5,7 @@
     "package.json",
     "src/bindings.ts",
     "src/checkout.tsx",
+    "src/env.d.ts",
     "src/main.tsx",
     "src/payment-status.tsx",
     "src/recovery.tsx",
@@ -32,31 +33,48 @@
       "checkout": "owned"
     }
   },
-  "shippedProofDigest": "d14804267913c1fe9deab435ac68c206592e094fd90e3e2fb6250062dccba6cc",
+  "proofDefaults": {
+    "formatVersion": 1,
+    "configurations": [
+      "supplements"
+    ],
+    "widths": [
+      1280
+    ],
+    "routes": {
+      "surfaces": {
+        "product": "/products",
+        "cart": "/cart",
+        "checkout": "/checkout",
+        "account": "/account"
+      },
+      "selectionEntry": {
+        "one_time": "/cart?mode=one_time&line=ASTER-DAWN-60%3A1",
+        "subscription": "/cart?mode=subscription&line=ASTER-DAWN-60%3A1"
+      }
+    },
+    "changedPayloadPolicy": "refuse_changed",
+    "autoProgress": [],
+    "recheck": "npm run proof:postgres -- --scenario {scenario}"
+  },
   "blocks": [
     {
       "id": "checkout",
-      "files": [
-        "index.html",
-        "package-lock.json",
-        "package.json",
-        "src/bindings.ts",
-        "src/checkout.tsx",
-        "src/main.tsx",
-        "src/payment-status.tsx",
-        "src/use-snapshot.ts",
-        "tsconfig.json",
-        "vite.config.mjs"
-      ],
       "anchors": {
         "action": [
           "place_order",
           "continue_payment",
-          "start_over"
+          "start_over",
+          "submit_payment",
+          "reload_payment_form"
         ],
         "state": [
           "awaiting_payment",
-          "details_changed"
+          "details_changed",
+          "payment_form_ready",
+          "payment_form_loading",
+          "payment_form_failed",
+          "payment_form_unavailable"
         ],
         "field": [
           "email",
@@ -74,22 +92,24 @@
       "fixtureStates": [
         "checkout.consent_required",
         "checkout.price_changed"
-      ]
-    },
-    {
-      "id": "payment-status",
+      ],
       "files": [
         "index.html",
         "package-lock.json",
         "package.json",
         "src/bindings.ts",
         "src/checkout.tsx",
+        "src/env.d.ts",
         "src/main.tsx",
         "src/payment-status.tsx",
+        "src/recovery.tsx",
         "src/use-snapshot.ts",
         "tsconfig.json",
         "vite.config.mjs"
-      ],
+      ]
+    },
+    {
+      "id": "payment-status",
       "anchors": {
         "action": [
           "continue_payment",
@@ -108,22 +128,24 @@
         "checkout.pending_attempt",
         "checkout.declined",
         "checkout.paid_pending_activation"
-      ]
-    },
-    {
-      "id": "recovery",
+      ],
       "files": [
         "index.html",
         "package-lock.json",
         "package.json",
         "src/bindings.ts",
+        "src/checkout.tsx",
+        "src/env.d.ts",
         "src/main.tsx",
         "src/payment-status.tsx",
         "src/recovery.tsx",
         "src/use-snapshot.ts",
         "tsconfig.json",
         "vite.config.mjs"
-      ],
+      ]
+    },
+    {
+      "id": "recovery",
       "anchors": {
         "action": [
           "continue_payment",
@@ -142,6 +164,20 @@
         "checkout.awaiting_authority",
         "checkout.recovery_link_expired",
         "checkout.paid_pending_activation"
+      ],
+      "files": [
+        "index.html",
+        "package-lock.json",
+        "package.json",
+        "src/bindings.ts",
+        "src/checkout.tsx",
+        "src/env.d.ts",
+        "src/main.tsx",
+        "src/payment-status.tsx",
+        "src/recovery.tsx",
+        "src/use-snapshot.ts",
+        "tsconfig.json",
+        "vite.config.mjs"
       ]
     }
   ]

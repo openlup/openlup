@@ -84,6 +84,7 @@ provider script and frame sources through the payment element binding.
 | `shared/api.ts` | Operation names and generic action types. |
 | `shared/transport.ts` | `configuration()` and `act()`. |
 | `shared/storefront-bindings.ts` | Checkout storage and serialization, replay policy and outcome classification. Use `createCheckoutBindings` to get its submit-failure classifier. |
+| `shared/rosca-disclosure.ts` | Named `buildRoscaDisclosure` for displaying and submitting the recurring-billing disclosure with the host's quote. |
 | `shared/offer.ts` | Named imports `parseCart` and `validateCart`, and named types such as `Cart` and `OfferEstimate`. The deprecated `OfferQuote` alias describes the same estimate shape. |
 | `shared/config.ts`, `shared/locales.ts` | `StoreConfig`, `Locale` and `LocaleMarket`. Use named `import type` or `export type` declarations. |
 | `owned/store.config.ts`, `owned/market.config.ts`, `owned/copy.ts`, `owned/editor-copy.ts`, `owned/quote-copy.ts` | Owned configuration and copy. Read the host's active configuration before sending actions. |
@@ -164,6 +165,12 @@ returns scripted references for its reads. The database host uses UUIDs and
 checks the caller's session, recovery token or payment continuation as required.
 
 ## Preserve checkout and recovery behavior
+
+When a checkout response includes a card handoff, load the same-origin
+`/api/payment-element.js` module and use `attachPaymentElement` from
+`@openlup/platform/storefront`. Keep the handoff payload in memory. Treat form
+submission as a return and read the order with its saved reference and token
+before showing payment as settled.
 
 - Ask the buyer to choose a purchase mode explicitly. Each order has one mode.
 - The store is responsible for consent and disclosures. The owned-client

@@ -1,12 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { clientRefusal, proofPath } from './client-unit.mjs';
 
 const directory = 'owned/client';
 const template = 'templates/owned-client';
 const usage = './lifecycle scaffold client';
-const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const encode = value => JSON.stringify(value, null, 2) + '\n';
 const entry = path => lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error; });
 const refusal = (code, path, observed, cause, fix) => Object.assign(clientRefusal(code, observed, cause, fix,
@@ -28,45 +26,54 @@ export async function scaffoldClient(root, argv) {
       'The client must be created inside the store.', 'Restore owned/ as a regular directory in the store.');
   if (!list && await entry(destination)) throw existingClient();
   const source = join(root, template);
-  const { blocks, files, host, shippedProofDigest } = JSON.parse(await readFile(join(source, 'manifest.json'), 'utf8'));
+  const { blocks, files, host, proofDefaults } = JSON.parse(await readFile(join(source, 'manifest.json'), 'utf8'));
   if (list) { process.stdout.write(encode(blocks)); return; }
-  const contents = await Promise.all(files.map(async file => [file, await readFile(join(source, 'unit', file))]));
-  // Reserve the directory before writing any file. Two scaffold invocations cannot claim the same destination.
-  try { await mkdir(destination); }
-  catch (error) { if (error.code === 'EEXIST') throw existingClient(); throw error; }
-  for (const [file, bytes] of contents) {
-    const path = join(destination, file);
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, bytes, { flag: 'wx' });
-  }
-
   const proof = join(root, proofPath);
-  const declared = await declare(proof, shippedProofDigest, host);
-  if (declared) process.stdout.write(`Copied the client into ${directory}/ and declared it in ${proofPath}.\n`);
-  else process.stdout.write(`Merge these entries into ${proofPath}:\n${encode({ host })}`);
+  const merge = `Merge these entries into ${proofPath}:\n${encode({ host })}`;
+  let stage;
+  try {
+    stage = await mkdtemp(join(dirname(destination), '.scaffold-'));
+    const client = join(stage, 'client');
+    for (const file of files) {
+      const path = join(client, file);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, await readFile(join(source, 'unit', file)), { flag: 'wx' });
+    }
+    const declaration = join(stage, 'proof.json');
+    await writeFile(declaration, encode({ ...proofDefaults, host }), { flag: 'wx' });
+    await publishClient(client, destination);
+    try {
+      // A hard link publishes the complete declaration only when the name is free.
+      await link(declaration, proof);
+      process.stdout.write(`Copied the client into ${directory}/ and declared it in ${proofPath}.\n`);
+    } catch (error) {
+      if (error.code === 'EEXIST') process.stdout.write(merge);
+      else throw refusal('starter_client_scaffold_declaration_failed', proofPath, `The client was copied but the declaration could not be created (${error.code}).`,
+        'The proof destination could not receive the declaration.', `Restore or create a complete proof file, then merge the printed host entries.\n${merge}`);
+    }
+  } catch (error) {
+    if (error.code?.startsWith('starter_')) throw error;
+    throw refusal('starter_client_scaffold_publish_failed', directory, `Could not copy the client (${error.code}).`,
+      'The client directory could not be staged or published.', 'Check free space and write permissions under owned/, then rerun the command.');
+  } finally {
+    if (stage) await rm(stage, { recursive: true, force: true });
+  }
 }
 
 function existingClient() {
   return refusal('starter_client_scaffold_exists', directory, `An entry already exists at ${directory}/.`,
     'The store owns the directory after it is created.',
-    'Use the existing client or choose a store without one. If a failed scaffold left a partial owned/client/, remove it before rerunning.');
+    'Use the existing client or choose a store without one.');
 }
 
-async function declare(path, shippedProofDigest, host) {
-  async function pristine() {
-    const info = await entry(path);
-    if (!info?.isFile()) return;
-    const bytes = await readFile(path);
-    return digest(bytes) === shippedProofDigest ? { info, bytes } : undefined;
+async function publishClient(client, destination) {
+  // Reserve the name only after every file is staged. Rename replaces our empty reservation.
+  try { await mkdir(destination); }
+  catch (error) { if (error.code === 'EEXIST') throw existingClient(); throw error; }
+  try { await rename(client, destination); }
+  catch (error) {
+    // Preserve any files written into the reservation by another process.
+    await rmdir(destination).catch(() => undefined);
+    throw error;
   }
-  const before = await pristine();
-  if (!before) return false;
-  const temporary = `${path}.${randomUUID()}.tmp`;
-  await writeFile(temporary, encode({ ...JSON.parse(before.bytes), host }), { flag: 'wx', mode: before.info.mode });
-  try {
-    const latest = await pristine();
-    if (!latest || latest.info.ino !== before.info.ino || latest.info.dev !== before.info.dev) return false;
-    await rename(temporary, path);
-    return true;
-  } finally { await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
 }

@@ -54,6 +54,7 @@
     "templates/owned-client/unit/package.json",
     "templates/owned-client/unit/src/bindings.ts",
     "templates/owned-client/unit/src/checkout.tsx",
+    "templates/owned-client/unit/src/env.d.ts",
     "templates/owned-client/unit/src/main.tsx",
     "templates/owned-client/unit/src/payment-status.tsx",
     "templates/owned-client/unit/src/recovery.tsx",

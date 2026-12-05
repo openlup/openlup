@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
 import type { createFixtureBindings } from '@openlup/platform/storefront/testing';
 import type { ActionBinding, ApplicationBindings } from './bindings.ts';
 import { pendingBindings } from './bindings.ts';
@@ -42,6 +43,7 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
         : snapshot.state === 'expired' ? 'expired' : 'pending_payment',
       ...(snapshot.state === 'paid_pending_activation' ? { activationPending: true } : {}),
       ...(snapshot.state === 'awaiting_authority' || snapshot.state === 'declined' ? { attemptState: attemptState(snapshot) } : {}),
+      ...(!cardRetry && snapshot.action?.kind !== 'embedded' ? { sandboxPayment: true } : {}),
       ...(includeElement && snapshot.action?.kind === 'embedded' && snapshot.attemptId && elementSelection ? {
         paymentHandoff: { kind: 'client-confirmed', clientSecret: `${elementSelection}:${snapshot.action.actionToken}`,
           attemptRef: digest(snapshot.attemptId) },
@@ -98,6 +100,8 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   actions['checkout.create'] = async (input, { commandKey }) => {
     const resultQuote = quote(input.cart);
     if (!resultQuote.ok) return resultQuote;
+    if (resultQuote.value.mode === 'subscription' && input.acquisitionCapability !== ACQUISITION_TERMS_CAPABILITY)
+      return refused('acquisition_terms_capability_required');
     if (typeof input.email !== 'string' || input.email.length > config.purchase.inputLimits.email
       || !/^[\x21-\x7e]+@[\x21-\x7e]+$/u.test(input.email)) return refused('starter_email_invalid');
     if (input.termsAccepted !== true || input.termsRevision !== config.legal.revision) return refused('starter_terms_required');

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,31 +8,29 @@ const source = 'examples/storefront-fixture-ui/blocks';
 const starter = 'examples/neutral-store';
 const target = `${starter}/templates/owned-client`;
 const fixture = ['index.html', 'package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.mjs'];
-const shared = ['src/bindings.ts', 'src/main.tsx', 'src/use-snapshot.ts'];
+const files = [...fixture, 'src/bindings.ts', 'src/checkout.tsx', 'src/env.d.ts', 'src/main.tsx',
+  'src/payment-status.tsx', 'src/recovery.tsx', 'src/use-snapshot.ts'].sort();
 const blocks = [
-  { id: 'checkout', files: ['src/checkout.tsx', 'src/payment-status.tsx', ...shared], anchors: {
-    action: ['place_order', 'continue_payment', 'start_over'], state: ['awaiting_payment', 'details_changed'],
+  { id: 'checkout', anchors: {
+    action: ['place_order', 'continue_payment', 'start_over', 'submit_payment', 'reload_payment_form'], state: ['awaiting_payment', 'details_changed', 'payment_form_ready', 'payment_form_loading', 'payment_form_failed', 'payment_form_unavailable'],
     field: ['email', 'first_name', 'last_name', 'phone', 'address_line1', 'address_line2', 'city', 'postal_code', 'address_region', 'terms_accepted'],
   }, fixtureStates: ['checkout.consent_required', 'checkout.price_changed'] },
-  { id: 'payment-status', files: ['src/payment-status.tsx', 'src/checkout.tsx', ...shared], anchors: {
+  { id: 'payment-status', anchors: {
     action: ['continue_payment', 'retry_payment'], state: ['awaiting_payment', 'awaiting_authority', 'declined', 'paid', 'paid_pending_activation'],
   }, fixtureStates: ['checkout.awaiting_authority', 'checkout.pending_attempt', 'checkout.declined', 'checkout.paid_pending_activation'] },
-  { id: 'recovery', files: ['src/recovery.tsx', 'src/payment-status.tsx', ...shared], anchors: {
+  { id: 'recovery', anchors: {
     action: ['continue_payment', 'retry_payment'], state: ['awaiting_payment', 'awaiting_authority', 'declined', 'paid', 'paid_pending_activation'],
   }, fixtureStates: ['checkout.declined', 'checkout.awaiting_authority', 'checkout.recovery_link_expired', 'checkout.paid_pending_activation'] },
 ];
 
 export async function generateOwnedClientTemplate(directory = root, { check = false } = {}) {
-  const files = [...new Set([...fixture, ...blocks.flatMap(block => block.files)])].sort();
-  const shipped = await readFile(join(directory, starter, 'owned/storefront-proof.json'));
-  const proof = JSON.parse(shipped);
+  const proofDefaults = JSON.parse(await readFile(join(directory, starter, 'owned/storefront-proof.json'), 'utf8'));
   const paths = [...Object.values(routes.checkout), ...Object.values(routes.completion)];
-  if (proof.host !== undefined || !paths.includes(proof.routes.surfaces.checkout))
+  if (proofDefaults.host !== undefined || !paths.includes(proofDefaults.routes.surfaces.checkout))
     throw new Error('Review the scaffold surface assignments against the shipped proof.');
   const host = { client: { directory: 'owned/client', buildCommand: 'npm run build', outputDirectory: 'dist', paths,
     development: { origin: 'http://127.0.0.1:4321', command: 'npm run dev' } }, surfaceClients: { checkout: 'owned' } };
-  const manifest = { files, host, shippedProofDigest: createHash('sha256').update(shipped).digest('hex'),
-    blocks: blocks.map(block => ({ ...block, files: [...new Set([...fixture, ...block.files])].sort() })) };
+  const manifest = { files, host, proofDefaults, blocks: blocks.map(block => ({ ...block, files })) };
   const expected = new Map(await Promise.all(files.map(async file => [`unit/${file}`, await readFile(join(directory, source, file))])));
   expected.set('manifest.json', Buffer.from(JSON.stringify(manifest, null, 2) + '\n'));
   const output = join(directory, target);

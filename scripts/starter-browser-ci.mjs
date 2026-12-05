@@ -316,6 +316,44 @@ export async function reportFixtureProof(output, privateValues, failedReport, lo
   for (const line of timedOut ? lines.slice(-20) : lines) log(line);
 }
 
+/** Prove the shipped scaffold on an installed, disposable app. */
+export async function proveScaffoldFixture(app, run) {
+  const declaration = join(app, 'owned/storefront-proof.json');
+  const verdictDir = join(app, '.context/storefront-verdicts');
+  await rm(declaration);
+  await run(process.execPath, ['lifecycle.mjs', 'scaffold', 'client']);
+  await run('npm', ['--prefix', 'owned/client', 'ci', '--ignore-scripts', '--prefer-offline', '--no-audit', '--fund=false']);
+  await rm(verdictDir, { recursive: true, force: true });
+  const verdicts = async () => Promise.all((await readdir(verdictDir))
+    .filter(name => name.endsWith('.json') && !name.startsWith('run-'))
+    .map(async name => JSON.parse(await readFile(join(verdictDir, name), 'utf8'))));
+  await run('npm', ['run', 'proof:fixture'], { OPENLUP_TEST_SCAFFOLD_BROWSER: '1' });
+  const clean = await verdicts();
+  for (const scenario of ['client_action_pending_reload_return', 'paid_pending_activation', 'duplicate_submit']) {
+    const verdict = clean.find(item => item.scenario === scenario && item.result === 'passed' && item.harness.adapter.kind === 'default');
+    const owned = verdict?.build.clients.find(client => client.name === 'owned');
+    const submit = verdict?.steps.find(step => step.run === 'clean' && step.action === 'place_order'
+      && step.commands.some(command => command.operation === 'create'));
+    if (!owned || submit?.clientBuild !== `owned:${owned.digest}`) throw new Error(`starter_scaffold_owned_submit_missing: ${scenario}`);
+  }
+  const view = join(app, 'owned/client/src/checkout.tsx');
+  const source = await readFile(view, 'utf8');
+  const removed = source.replace('data-openlup-action={action.place_order}', '');
+  if (removed === source) throw new Error('starter_scaffold_anchor_control_unchanged');
+  await writeFile(view, removed);
+  try {
+    await rm(verdictDir, { recursive: true, force: true });
+    try { await run('npm', ['run', 'proof:fixture', '--', '--scenario', 'duplicate_submit', '--width', '320']); }
+    catch (error) {
+      if ((error.cause?.code ?? error.status) === 1 && (await verdicts()).some(item => item.scenario === 'duplicate_submit'
+        && item.result === 'not_run' && item.harness.adapter.kind === 'default'
+        && item.findings.some(finding => finding.code === 'adapter_anchor_missing'))) return;
+      throw error;
+    }
+    throw new Error('starter_scaffold_anchor_control_passed');
+  } finally { await writeFile(view, source); }
+}
+
 /** Every test in the report with its final attempt's duration and status; the dot reporter prints no durations. */
 export function testDurationSummaries(report) {
   const tests = [];
@@ -627,6 +665,17 @@ export async function runStarterBrowser(options) {
           throw error;
         } finally {
           await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, failedReport, console.log, commandFailure);
+        }
+        phase = 'scaffold_fixture_proof';
+        try {
+          await proveScaffoldFixture(app, async (file, args, extraEnv) => {
+            const output = await command(file, args, app, { ...env, ...extraEnv, PLAYWRIGHT_JSON_OUTPUT_FILE: report }, fixtureProofTimeoutMs);
+            if (extraEnv) await reportFixtureProof(output, privateValues);
+          });
+          console.log('Starter scaffold fixture proof and missing-anchor control PASS');
+        } catch (error) {
+          await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, report, console.log, error.cause);
+          throw error;
         }
         return;
       }

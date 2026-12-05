@@ -267,7 +267,8 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   }
   if (url.pathname === '/api/config' && request.method === 'GET') {
     sendJson(response, 200, { config: activeConfig, artifact: { kind: 'local-candidate', setVersion: null, verified: false },
-      ...(unit && unit.paths !== 'all' ? { ownedClientPaths: unit.paths } : {}) });
+      ...(unit && unit.paths !== 'all' ? { ownedClientPaths: unit.paths } : {}),
+      ...(unit && bindings.sandboxPayments ? { sandboxPayments: true } : {}) });
     return;
   }
   if (url.pathname.startsWith('/api/actions/')) {

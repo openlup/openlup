@@ -31,25 +31,47 @@ export function purchaseFrom(value: unknown): Purchase | null {
     && 'token' in value && typeof value.token === 'string' ? { orderRef: value.orderRef, token: value.token } : null;
 }
 
+export function purchaseReference(result: ActionResult | null, saved: Purchase | null): Purchase | null {
+  if (!result?.ok || result.value === null || typeof result.value !== 'object' || !('orderRef' in result.value)) return saved;
+  return purchaseFrom(result.value) ?? (result.value.orderRef === saved?.orderRef ? saved : null);
+}
+
 export function createCheckout(configuration: string, locale: Locale) {
+  const returnKey = `owned-client:card-return:${configuration}`;
+  let returned: string | null = null;
+  try { returned = tab.getItem(returnKey); } catch { /* The active document still records a return. */ }
   const shared = createCheckoutBindings({ configuration, locale: () => locale, storage: tab, act,
-    now: Date.now, nextId: nextKey, token: () => purchase(configuration)?.token ?? null });
+    now: Date.now, nextId: nextKey, token: () => purchase(configuration)?.token ?? null,
+    cardReturned: orderRef => orderRef === returned && purchase(configuration)?.orderRef === orderRef });
   const controller = createPurchaseContinuation(shared.bindings);
   controller.subscribe(() => {
     const answer = controller.getSnapshot().result;
     if (answer?.ok) rememberCheckoutPurchase(tab, configuration, answer.value);
   });
-  return { ...shared, controller };
+  return {
+    ...shared, controller,
+    hasCardReturn: (saved: Purchase | null) => Boolean(saved && saved.orderRef === returned),
+    recordCardReturn(saved: Purchase) {
+      returned = saved.orderRef;
+      try { tab.setItem(returnKey, returned); } catch { /* This document can still read the order. */ }
+    },
+  };
 }
 
 export type Checkout = ReturnType<typeof createCheckout>;
 
-export async function inspectRecovery(token: string): Promise<ActionResult> {
-  const result = await act('checkout.read', { token }, nextKey());
+async function readOrderStatus(token: string, orderRef?: string) {
+  const result = await act('checkout.read', { token, ...(orderRef ? { orderRef } : {}) }, nextKey());
+  return result.ok && orderRef && result.value.orderRef !== orderRef
+    ? { ok: false as const, code: 'starter_response_invalid' } : result;
+}
+
+export async function inspectRecovery(token: string, orderRef?: string): Promise<ActionResult> {
+  const result = await readOrderStatus(token, orderRef);
   if (!result.ok || result.value.status !== 'pending_payment') return result;
-  const { orderRef } = result.value;
-  if (typeof orderRef !== 'string') return { ok: false, code: 'starter_response_invalid' };
-  const attempt = await act('checkout.payment', { action: 'inspect', orderRef, token }, nextKey());
+  const observedRef = result.value.orderRef;
+  if (typeof observedRef !== 'string') return { ok: false, code: 'starter_response_invalid' };
+  const attempt = await act('checkout.payment', { action: 'inspect', orderRef: observedRef, token }, nextKey());
   if (!attempt.ok) return attempt;
   return { ok: true, value: { ...result.value, token,
     ...('attemptRef' in attempt.value ? { attemptRef: attempt.value.attemptRef, attemptState: attempt.value.state } : {}) } };

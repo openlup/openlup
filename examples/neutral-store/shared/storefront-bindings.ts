@@ -248,6 +248,8 @@ const checking: StatusReading = Object.freeze({ kind: 'checking' });
 const active: StatusReading = Object.freeze({ kind: 'active' });
 
 export interface CheckoutBindingOptions {
+  /** Use the pinned order read after an embedded payment return. */
+  cardReturned?(orderRef: string): boolean;
   configuration: string;
   storage: CheckoutStorage;
   act: CheckoutAct;
@@ -361,6 +363,15 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
 
   const read: CheckoutBindings['transport']['read'] = async ({ continuationId, attempt, result }) => {
     const id: string = continuationId;
+    const pinnedRef = own(id)?.orderRef;
+    if (pinnedRef && options.cardReturned?.(pinnedRef)) {
+      const token = options.token();
+      if (token) {
+        const answer = await inspectWithNewKey('checkout.read', { orderRef: pinnedRef, token });
+        if (uncertainAction(answer)) reject(answer);
+        return answer.ok && valueOf(answer)?.orderRef !== pinnedRef ? sessionChanged : answer;
+      }
+    }
     const resumed = await continuation(id, 'resume');
     options.onContinuationAnswer?.(resumed, null);
     if (uncertainAction(resumed)) reject(resumed);

@@ -1,9 +1,53 @@
 import { useEffect, useRef, useState } from 'react';
-import { storefrontAnchor } from '@openlup/platform/storefront';
+import { attachPaymentElement, storefrontAnchor, type PaymentElementBinding, type PaymentElementView } from '@openlup/platform/storefront';
 import { sandboxOutcomeAttribute } from '@starter/shared/storefront-bindings';
 import { createPaymentSubmission, simulatePayment, type PaymentReading, type Purchase, type SandboxOutcome } from './bindings';
 
 const { action, state } = storefrontAnchor;
+const cardReadWindowMs = 60_000;
+const elementState = {
+  unavailable: state.payment_form_unavailable, loading: state.payment_form_loading,
+  ready: state.payment_form_ready, load_failed: state.payment_form_failed,
+} as const satisfies Record<PaymentElementView, string>;
+
+const hostElement: PaymentElementBinding = {
+  async mount(input) {
+    const { paymentElement } = await import('openlup-store-payment-element');
+    if (paymentElement) return paymentElement.mount(input);
+    input.onView('unavailable');
+    return { unmount() {} };
+  },
+};
+
+function CardElement({ payload, continuation, onSubmitted }: {
+  payload: string; continuation: Parameters<typeof attachPaymentElement>[0]; onSubmitted: () => void;
+}) {
+  const container = useRef<HTMLDivElement>(null);
+  const onReturn = useRef(onSubmitted);
+  useEffect(() => { onReturn.current = onSubmitted; }, [onSubmitted]);
+  const [view, setView] = useState<PaymentElementView>('loading');
+  const [failed, setFailed] = useState(false);
+  const [revision, retry] = useState(0);
+  useEffect(() => {
+    const handle = attachPaymentElement(continuation, hostElement, {
+      container: container.current!, payload, onView: setView,
+      onSubmitted: () => onReturn.current(),
+      classifyFailure: () => setFailed(true),
+    });
+    return () => handle.unmount();
+  }, [continuation, payload, revision]);
+  return <section aria-label="Card payment">
+    <p role="status" data-openlup-state={elementState[view]}>{{
+      unavailable: 'The card form is unavailable.', loading: 'Loading the card form…',
+      ready: 'The card form is ready.', load_failed: 'The card form could not load.',
+    }[view]}</p>
+    <div ref={container} />
+    {failed && <p role="alert">Confirmation failed. Check your card details and try again.</p>}
+    {view === 'load_failed' && <button data-openlup-action={action.reload_payment_form}
+      onClick={() => { setFailed(false); retry(value => value + 1); }}>Reload payment form</button>}
+  </section>;
+}
+
 const statusText: Readonly<Record<string, string>> = {
   awaiting_payment: 'Your order is awaiting payment.',
   awaiting_authority: 'Waiting for payment confirmation…',
@@ -19,25 +63,40 @@ const statusText: Readonly<Record<string, string>> = {
 const outcomes = { captured: 'Settle payment', refused: 'Decline payment', expired: 'Expire payment',
   indeterminate: 'Leave payment pending' } as const satisfies Record<SandboxOutcome, string>;
 
-export function PaymentStatus({ reading, reference, read, startOver, onPay }: {
+export function PaymentStatus({ reading, reference, read, startOver, onPay, continuation,
+  sandboxPayments, resumeOnDemand, onCardReturn, returningCard }: {
   reading: PaymentReading; reference: Purchase | null; read: () => Promise<void>;
-  startOver?: () => Promise<void>; onPay?: () => void;
+  startOver?: () => Promise<void>; onPay?: () => void; sandboxPayments?: boolean;
+  continuation: Parameters<typeof attachPaymentElement>[0]; resumeOnDemand?: boolean;
+  onCardReturn?: (saved: Purchase) => void; returningCard?: boolean;
 }) {
   const [working, setWorking] = useState(false);
   const [issue, setIssue] = useState('');
   const [sendPayment] = useState(createPaymentSubmission);
   const locked = useRef(false);
-  const { status, result } = reading;
+  const [returned, setReturned] = useState<string | null>(null);
+  const [returnDeadline, setReturnDeadline] = useState(() => Date.now() + cardReadWindowMs);
+  const { result } = reading;
   const busy = working || reading.busy;
   const value = result?.ok && result.value !== null && typeof result.value === 'object' ? result.value : null;
   const attempt = value && 'attemptRef' in value && typeof value.attemptRef === 'string' ? value.attemptRef : null;
+  const handoff = value && 'paymentHandoff' in value ? value.paymentHandoff : null;
+  const card = handoff && typeof handoff === 'object' && 'kind' in handoff && handoff.kind === 'client-confirmed'
+    && 'clientSecret' in handoff && typeof handoff.clientSecret === 'string'
+    && 'attemptRef' in handoff && typeof handoff.attemptRef === 'string'
+    ? { payload: handoff.clientSecret, attemptRef: handoff.attemptRef } : null;
+  const returning = (returningCard || (returned !== null && returned === reference?.orderRef))
+    && ['idle', 'awaiting_payment', 'awaiting_authority', 'unknown'].includes(reading.status);
+  const status = returning ? 'awaiting_authority' : reading.status;
+  const sandbox = !card && !returning && (sandboxPayments || (value && 'sandboxPayment' in value && value.sandboxPayment === true));
+  const cardPending = card && !returning && ['awaiting_payment', 'awaiting_authority', 'declined'].includes(status);
   const expired = value && 'status' in value && value.status === 'expired' || result?.ok === false && result.code === 'starter_recovery_expired';
 
   useEffect(() => {
-    if (busy || status !== 'awaiting_authority') return;
-    const timer = setTimeout(() => { void read(); }, 4_000);
+    if (busy || cardPending || status !== 'awaiting_authority' || (returning && Date.now() >= returnDeadline)) return;
+    const timer = setTimeout(() => { void read(); }, returning ? 1_000 : 4_000);
     return () => clearTimeout(timer);
-  }, [busy, read, reading, status]);
+  }, [busy, cardPending, read, reading, returning, returnDeadline, status]);
 
   async function pay(outcome?: SandboxOutcome) {
     if (locked.current || busy || !reference || (outcome && !attempt)) return;
@@ -61,19 +120,29 @@ export function PaymentStatus({ reading, reference, read, startOver, onPay }: {
 
   const anchor = Object.hasOwn(state, status) ? state[status as keyof typeof state] : undefined;
   return <section className="payment-status" aria-label="Payment status">
-    <p role="status" aria-atomic="true" data-openlup-state={anchor}>{expired ? 'This payment link or order has expired.' : statusText[status]}</p>
+    {!cardPending && <p role="status" aria-atomic="true" data-openlup-state={anchor}>
+      {expired ? 'This payment link or order has expired.' : statusText[status]}
+    </p>}
     {issue && <p className="refusal" role="alert">{issue}</p>}
-    {status === 'awaiting_payment' && reference && <button data-openlup-action={action.continue_payment}
+    {cardPending && <CardElement key={card.attemptRef} payload={card.payload} continuation={continuation}
+      onSubmitted={() => {
+        if (reference) onCardReturn?.(reference);
+        setReturned(reference?.orderRef ?? null);
+        setReturnDeadline(Date.now() + cardReadWindowMs);
+      }} />}
+    {resumeOnDemand && !returning && <button data-openlup-action={action.continue_payment} disabled={busy}
+      onClick={() => void read()}>Continue with existing order</button>}
+    {sandbox && status === 'awaiting_payment' && reference && <button data-openlup-action={action.continue_payment}
       disabled={busy} onClick={() => void pay()}>Continue to payment</button>}
-    {status === 'declined' && reference && attempt && <button data-openlup-action={action.retry_payment}
+    {sandbox && status === 'declined' && reference && attempt && <button data-openlup-action={action.retry_payment}
       disabled={busy} onClick={() => void pay()}>Retry payment</button>}
     {status === 'details_changed' && <>
       <button data-openlup-action={action.continue_payment} disabled={busy} onClick={() => void read()}>Continue with existing order</button>
       {startOver && <button data-openlup-action={action.start_over} disabled={busy} onClick={() => void startOver()}>Start over</button>}
     </>}
-    {(status === 'awaiting_authority' || (status === 'unknown' && !expired)) &&
+    {!cardPending && (!resumeOnDemand || returning) && (status === 'awaiting_authority' || (status === 'unknown' && !expired) || (status === 'awaiting_payment' && !sandbox)) &&
       <button disabled={busy} onClick={() => void read()}>Check status</button>}
-    {status === 'awaiting_authority' && reference && attempt && <div className="sandbox-outcomes">
+    {sandbox && status === 'awaiting_authority' && reference && attempt && <div className="sandbox-outcomes">
       {(Object.keys(outcomes) as SandboxOutcome[]).map(outcome => <button key={outcome} disabled={busy}
         {...{ [sandboxOutcomeAttribute]: outcome }} onClick={() => void pay(outcome)}>{outcomes[outcome]}</button>)}
     </div>}

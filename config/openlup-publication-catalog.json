@@ -2530,6 +2530,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/env.d.ts",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/templates/owned-client/unit/src/main.tsx",
       "class": "public-output"
     },
@@ -2883,6 +2887,10 @@
     },
     {
       "path": "examples/storefront-fixture-ui/blocks/src/checkout.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/src/env.d.ts",
       "class": "public-output"
     },
     {

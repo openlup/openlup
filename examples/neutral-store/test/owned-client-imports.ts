@@ -168,6 +168,7 @@ const packageValueNames: Readonly<Record<string, readonly string[] | undefined>>
 const sharedValueNames = new Map([
   ['shared/offer', ['parseCart', 'validateCart']],
   ['shared/selection-entry', ['parseSelectionEntry']],
+  ['shared/rosca-disclosure', ['buildRoscaDisclosure']],
 ]);
 const sharedTypeNames = new Map([
   ['shared/config', ['StoreConfig']],
@@ -190,6 +191,8 @@ export function ownedClientImportViolations(file: string, text: string): { start
     let alternatives = allowed;
     if (!specifier || !ts.isStringLiteralLike(specifier)) {
       reason = 'The starter needs a literal module specifier to check the import.';
+    } else if (specifier.text === 'openlup-store-payment-element' && ts.isCallExpression(node)) {
+      return;
     } else if (/^@openlup\//iu.test(specifier.text)) {
       if (openPackageEntries.has(specifier.text)) return;
       const valueNames = packageValueNames[specifier.text];

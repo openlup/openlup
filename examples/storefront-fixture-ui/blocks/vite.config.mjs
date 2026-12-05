@@ -19,6 +19,10 @@ export default defineConfig(({ command }) => {
   return {
     base: command === 'build' ? '/_owned-client/' : '/',
     resolve: { alias: { '@starter/shared': shared } },
+    plugins: [{
+      name: 'starter-payment-element',
+      resolveId: id => id === 'openlup-store-payment-element' ? { id: '/api/payment-element.js', external: true } : null,
+    }],
     server: { host: '127.0.0.1', port: 4321, strictPort: true, proxy,
       fs: { allow: ['.', '../..'] } },
   };
