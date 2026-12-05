@@ -29,9 +29,8 @@ To exercise the owned submit with the default harness, set
 `/configure/fixture`. Set `host.surfaceClients.checkout` to `"owned"`. Keep
 `routes.selectionEntry.subscription` and the other surfaces as extracted.
 
-```sh
-npm run proof:fixture -- --scenario duplicate_submit --width 1280
-```
+From the extraction root, run the starter's `proof:fixture` script with
+`--scenario duplicate_submit --width 1280`.
 
 Expect a `safety_only` verdict with the default adapter and the owned build
 digest. Add `?broken-submit=1` to the selection entry and rerun the same
