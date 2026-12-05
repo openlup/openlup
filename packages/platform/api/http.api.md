@@ -164,8 +164,8 @@ export interface NodeHttpRuntimeOptions {
      * Defaults: `headersTimeoutMs = 15_000`, `keepAliveTimeoutMs = 5_000`, and `requestTimeoutMs`
      * derived from static route deadlines (`durations.{bff,cspReport,bffRouter}` and
      * `maxDurationMs` on `extraEntrypoints`/`pathEntrypoints`/`fallbackPathEntrypoints`) plus
-     * headroom with a `70_000` ms floor. Hosts using `durations.scheduled(jobId) > 60_000` must
-     * supply `serverTimeouts.requestTimeoutMs` explicitly. Non-negative finite values (including `0`)
+     * headroom with a `70_000` ms floor. `requestTimeoutMs` bounds receipt of the request, not
+     * handler execution, so scheduled deadlines do not raise it. Non-negative finite values (including `0`)
      * are accepted; negative or non-finite values throw `invalid_node_http_server_timeout`.
      */
     serverTimeouts?: {
