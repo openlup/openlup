@@ -123,7 +123,17 @@ SELECT is(
   'subscription.system.auto_resume',
   'Wave3: auto-resume writes an audit event');
 
--- Exercise the legacy lookup with a sequential scan as well as the earlier default plan.
+-- Make the sequential scan prefer the legacy date cast over the cheap key filters.
+-- The runner cannot alter pg_catalog.texteq, so shadow text equality in the
+-- RPC's search path with a costlier equivalent that disappears on rollback.
+CREATE FUNCTION public.test_pause_reminder_text_eq(text, text) RETURNS boolean
+LANGUAGE sql IMMUTABLE STRICT COST 1000 SET search_path = pg_catalog
+RETURN pg_catalog.texteq($1, $2);
+CREATE OPERATOR public.= (
+  LEFTARG = text, RIGHTARG = text, FUNCTION = public.test_pause_reminder_text_eq
+);
+-- Replan the RPC statements cached by the earlier assertions.
+DISCARD PLANS;
 SET LOCAL enable_indexscan = off;
 SET LOCAL enable_indexonlyscan = off;
 SET LOCAL enable_bitmapscan = off;
