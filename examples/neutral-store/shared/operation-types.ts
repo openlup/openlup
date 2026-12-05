@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { acquisitionTermsSchema } from '@openlup/platform/pricing/browser';
 import type { Operation } from './api.ts';
+import { configuredLocales } from './locales.ts';
 
 const text = z.string();
 const id = text.min(1);
@@ -13,15 +14,34 @@ const cadence = count.nullable();
 const record = z.record(z.string(), z.unknown());
 const selectionLine = z.object({ sku: id, quantity: count.max(99) });
 const cart = z.object({ schemaVersion: z.literal(1), configuration: id, mode, cadenceDays: cadence,
-  lines: z.array(selectionLine).min(1) });
+  lines: z.array(selectionLine).min(1).max(50).refine(lines => new Set(lines.map(line => line.sku)).size === lines.length) })
+  .refine(({ mode, cadenceDays }) => mode === 'one_time' ? cadenceDays === null : cadenceDays !== null && cadenceDays <= 2_147_483_647,
+    { path: ['cadenceDays'] });
 const destination = {
   configuration: id, country: text, termsRevision: text, firstName: text, lastName: text, phone: text,
   line1: text, line2: text.optional(), city: text, postalCode: text, subdivisionCode: text.nullish(),
 };
+const emailAddress = text.refine(value => /^[^@\s]+@[^@\s]+\.[^@\s]+$/u.test(value.trim()));
+const countryCode = text.regex(/^[A-Z]{2}$/u);
+const subdivisionCode = text.refine(value => value === '' || /^[A-Z0-9-]{1,16}$/u.test(value.trim().toUpperCase())).nullish();
+const trimmedText = id.refine(value => value === value.trim());
 const quoteOptions = {
   cart, email: text.optional(), acquisitionCapability: z.literal('subscription-acquisition.v1').optional(),
   promoCodes: z.tuple([]).optional(), locale: text.optional(),
 };
+const hasPurchaseCapability = (input: { cart: z.input<typeof cart>; acquisitionCapability?: string | undefined }) =>
+  input.cart.mode === 'one_time' || input.acquisitionCapability === 'subscription-acquisition.v1';
+const capabilityIssue = { path: ['acquisitionCapability'] };
+const offerInput = z.strictObject({ ...quoteOptions, ...z.object(destination).partial().shape, subdivisionCode })
+  .refine(hasPurchaseCapability, capabilityIssue);
+const checkoutInput = z.strictObject({ ...quoteOptions, ...destination, country: countryCode, subdivisionCode,
+  locale: z.enum(configuredLocales), email: emailAddress.optional(), termsAccepted: z.literal(true),
+  firstName: trimmedText, lastName: trimmedText, phone: trimmedText, line1: trimmedText, city: trimmedText, postalCode: trimmedText,
+  disclosureVersion: text.optional(), renderedDisclosure: text.optional(), quoteAcceptance: text.optional(),
+  expectedTotal: z.strictObject({ amountMinor: minor, currency: text.regex(/^[A-Z]{3}$/u) }),
+}).refine(hasPurchaseCapability, capabilityIssue)
+  .refine(input => input.configuration === input.cart.configuration, { path: ['configuration'] })
+  .refine(input => input.country !== 'US' || Boolean(input.subdivisionCode), { path: ['subdivisionCode'] });
 const quoteEstimate = z.object({
   lines: z.array(selectionLine.extend({ baseUnitMinor: minor, unitMinor: minor, lineMinor: minor })).min(1),
   subtotalMinor: minor, discountMinor: minor, modeDiscountMinor: minor, shippingMinor: minor,
@@ -52,10 +72,16 @@ const checkoutRead = z.union([
   timedOrder.extend({ paymentHandoff: handoff.optional() }),
   z.strictObject({ orderRef: id, status: z.enum(['paid', 'cancelled', 'expired']) }),
 ]);
-const checkoutReference = z.union([z.strictObject({ orderRef: id, token: id.optional(), locale: text.optional() }),
-  z.strictObject({ token: id, locale: text.optional() })]);
+const uuid = text.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu);
+const recoveryToken = text.regex(/^rcv_(?:[A-Za-z0-9_-]{43}|[a-f0-9]{64})$/u);
+const challengeToken = text.regex(/^[A-Za-z0-9_-]{43}$/u);
+// Fixture order digests accompany a fixture token. Native order references are UUIDs.
+const fixtureOrderRef = text.regex(/^[a-f0-9]{64}$/u);
+const orderRef = z.union([uuid, fixtureOrderRef]);
+const checkoutReference = z.union([z.strictObject({ orderRef: uuid, locale: text.optional() }),
+  z.strictObject({ token: recoveryToken, orderRef: orderRef.optional(), locale: text.optional() })]);
 const outcome = z.enum(['captured', 'refused', 'expired', 'indeterminate']);
-const paymentReference = { orderRef: id, token: id.optional(), locale: text.optional() };
+const paymentReference = { orderRef: uuid, token: recoveryToken.optional(), locale: text.optional() };
 const attempt = z.object({ orderRef: id, attemptRef: id.nullable(), state: text.nullable() });
 const payment = z.union([
   attempt.extend({
@@ -69,7 +95,7 @@ const payment = z.union([
   }),
   z.strictObject({ methodKey: z.null() }),
 ]);
-const recoveryReference = { token: id, orderRef: id.optional(), locale: text.optional() };
+const recoveryReference = { token: recoveryToken, orderRef: uuid.optional(), locale: text.optional() };
 const lineage = z.object({ originalOrderRef: id, latestOrderRef: id });
 const execution = z.object({ latestOrderRef: id, attemptRef: id, state: id });
 const recovery = z.union([
@@ -125,27 +151,26 @@ const account = z.object({
   fullProjection: z.object({ ok: z.literal(false), code: z.literal('starter_account_projection_binding_required') }),
 });
 
-/** Starter wire schemas follow the managed compositions. They are application contracts. */
+/** Starter wire schemas describe client inputs. The host checks active policy, authority and retained state. */
 export const operationTypes = {
-  'offer.validate': { input: z.strictObject({ ...quoteOptions, ...z.object(destination).partial().shape }), result: offerQuote },
-  'checkout.create': { input: z.strictObject({ ...quoteOptions, ...destination, termsAccepted: z.boolean(),
-    disclosureVersion: text.optional(), renderedDisclosure: text.optional(), quoteAcceptance: text.optional(),
-    expectedTotal: money }), result: checkoutCreate },
+  'offer.validate': { input: offerInput, result: offerQuote },
+  'checkout.create': { input: checkoutInput, result: checkoutCreate },
   'checkout.read': { input: checkoutReference, result: checkoutRead },
-  'checkout.payment': { input: z.discriminatedUnion('action', [
+  'checkout.payment': { input: z.union([
     z.strictObject({ action: z.literal('inspect'), ...paymentReference }),
-    z.strictObject({ action: z.literal('simulate'), ...paymentReference, attemptRef: id, outcome }),
+    z.strictObject({ action: z.literal('inspect'), ...paymentReference, orderRef: fixtureOrderRef, token: recoveryToken }),
+    z.strictObject({ action: z.literal('simulate'), ...paymentReference, attemptRef: uuid, outcome }),
   ]), result: payment },
   'checkout.recovery': { input: z.discriminatedUnion('action', [
-    z.strictObject({ action: z.literal('inspect'), ...recoveryReference }),
+    z.strictObject({ action: z.literal('inspect'), ...recoveryReference, orderRef: orderRef.optional() }),
     z.strictObject({ action: z.literal('pay'), ...recoveryReference }),
-    z.strictObject({ action: z.literal('simulate'), ...recoveryReference, orderRef: id, attemptRef: id, outcome }),
+    z.strictObject({ action: z.literal('simulate'), ...recoveryReference, orderRef: uuid, attemptRef: uuid, outcome }),
   ]), result: recovery },
-  'auth.request': { input: z.strictObject({ email: text, locale: text.optional() }), result: z.object({ accepted: z.literal(true) }) },
-  'auth.verify': { input: z.strictObject({ token: id, locale: text.optional() }), result: z.object({ expiresAt: date }) },
-  'auth.callback': { input: z.strictObject({ token: id, state: text.optional(), locale: text.optional() }), result: z.object({ expiresAt: date }) },
+  'auth.request': { input: z.strictObject({ email: emailAddress, locale: text.optional() }), result: z.object({ accepted: z.literal(true) }) },
+  'auth.verify': { input: z.strictObject({ token: challengeToken, locale: text.optional() }), result: z.object({ expiresAt: date }) },
+  'auth.callback': { input: z.strictObject({ token: challengeToken, state: text.optional(), locale: text.optional() }), result: z.object({ expiresAt: date }) },
   'auth.signOut': { input: z.strictObject({ locale: text.optional() }), result: z.object({ signedOut: z.literal(true) }) },
-  'account.read': { input: z.strictObject({ saveOfferFor: id.optional() }), result: account },
+  'account.read': { input: z.strictObject({ saveOfferFor: z.union([uuid, z.templateLiteral([id, '-subscription'])]).optional() }), result: account },
 } satisfies Partial<Record<Operation, { input: z.ZodType; result: z.ZodType }>>;
 
 export type TypedOperation = keyof typeof operationTypes;

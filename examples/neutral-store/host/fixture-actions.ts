@@ -7,6 +7,7 @@ import type { StoreConfig } from '../shared/config.ts';
 import { isRecord } from '../shared/offer.ts';
 import type { OperationValue } from '../shared/operation-types.ts';
 import { fixtureQuote } from './fixture-quote.ts';
+import { actionAdmissionDocs } from './origin-policy.ts';
 
 type Script = ReturnType<typeof createFixtureBindings>;
 type Snapshot = Extract<Awaited<ReturnType<Script['status']>>, { ok: true }>['value'];
@@ -69,7 +70,8 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     bindings.authenticate = async () => ({ customerRef: sessionId, principalRef: sessionId, operatorRef: null });
     actions['account.read'] = async input => {
       const product = config.offer.products.find(item => item.permittedPurchaseModes.includes('subscription'));
-      if (!product) return refused('starter_fixture_selection_entry_required');
+      if (!product) return { ok: false, code: 'starter_fixture_subscription_product_required',
+        fix: 'Use a store configuration with a product that permits subscription purchases.', docs: actionAdmissionDocs };
       const account = script.readAccount({ sku: product.sku, title: product.name[config.market.defaultLocale],
         cadenceDays: config.offer.defaultCadenceDays });
       if (!account) return refused('customer_session_required');

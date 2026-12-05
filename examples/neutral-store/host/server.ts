@@ -276,7 +276,11 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
   if (url.pathname.startsWith('/api/actions/')) {
     if (request.method !== 'POST') { sendJson(response, 405, { ok: false, code: 'method_not_allowed' }); return; }
     const operation = url.pathname.slice('/api/actions/'.length);
-    if (!isOperation(operation)) { sendJson(response, 404, { ok: false, code: 'starter_operation_unknown' }); return; }
+    if (!isOperation(operation)) {
+      sendJson(response, 404, { ok: false, code: 'starter_operation_unknown',
+        fix: 'Choose a supported action name from the installed starter’s operation list.', docs: actionAdmissionDocs });
+      return;
+    }
     const commandKey = request.headers['idempotency-key'];
     if (typeof commandKey !== 'string' || !/^[a-zA-Z0-9-]{16,100}$/.test(commandKey)) {
       sendJson(response, 400, { ok: false, code: 'starter_command_identity_required',
@@ -286,7 +290,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, bindin
     const input = await body(request, operation === 'checkout.create' ? 96 * 1024 : maxBodyBytes);
     if (!isRecord(input)) {
       sendJson(response, 400, { ok: false, code: 'starter_input_invalid',
-        fix: 'Send a JSON object matching the operation input in shared/operation-types.ts.',
+        fix: 'Send a JSON object matching the operation input. Refer to the operation types for mapped actions.',
         docs: actionAdmissionDocs }); return;
     }
     const activeBindings = mode.dataMode === 'fixture' ? mode.fixture.bindings(request, origin) : bindings;
