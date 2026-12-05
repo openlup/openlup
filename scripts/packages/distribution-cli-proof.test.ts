@@ -1818,6 +1818,99 @@ it.each([false, true])("runs retained unpublished candidates and detects a newly
   if (failures.length === 1) throw failures[0];
 }, 180_000);
 
+// Inline schema bytes from the managed-only and native descriptors keep these
+// witnesses independent of which starter version this branch ships.
+const managedPausePresetsSchema = `        schema: z.looseObject({
+          allowed: z.array(z.enum(['2_weeks', '1_month', '2_months', 'indefinite'])).min(1).max(4),
+          default: z.enum(['2_weeks', '1_month', '2_months', 'indefinite']),
+        }).describe(
+          "assertSubscriptionCare requires nonempty, distinct choices from 2_weeks, 1_month, 2_months and indefinite, including the default. The native account displays its supported subset. assertRetention requires any configured retention preset to be allowed.",
+        ),
+`;
+const nativePausePresetsSchema = managedPausePresetsSchema.replace("The native account displays its supported subset.",
+  "The native save-offer acceptor retains its three supported presets.");
+const managedRetentionSchema = `        schema: z.strictObject({
+          reasons: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,119}$/)).min(1),
+          offerPresentation: z.enum(['ask_permission_first', 'off']),
+          offerByReason: z.record(z.string().regex(/^[a-z][a-z0-9_]{0,119}$/), z.enum(['skip', 'reschedule', 'pause'])),
+          defaultOffer: z.enum(['skip', 'reschedule', 'pause']),
+          pausePreset: z.enum(['2_weeks', '1_month', '2_months', 'indefinite']).optional(),
+          rescheduleOfferDays: z.number().int().min(1).max(2147483647),
+        }).describe(
+          "assertSubscriptionCare checks nonempty snake_case retention reasons and rescheduleOfferDays from 1 through 2147483647. assertRetention requires every offerByReason key to appear in reasons and any pausePreset to be allowed by renewal.subscriptionCare.pausePresets.",
+        ),
+`;
+
+const retentionEntry = `    'renewal.subscriptionCare.retention': {
+      value: selectRetention(config),
+      descriptor: {
+${managedRetentionSchema}        effect: { appliesTo: "Applies to local save offers." },
+      },
+    },
+`;
+const managedPauseHost = `  const entries = {
+    'renewal.subscriptionCare.pausePresets': {
+      value: localPausePresets(config),
+      descriptor: {
+${managedPausePresetsSchema}        effect: { appliesTo: "Applies to local pause choices." },
+      },
+    },
+    'renewal.subscriptionCare.notices': { value: config.notices },
+${retentionEntry}  };
+`;
+const nativePauseHost = managedPauseHost.replace(managedPausePresetsSchema, nativePausePresetsSchema);
+
+it.each(["LF", "CRLF"] as const)("reconciles an inline managed-only pause host and preserves %s bytes outside the schema", endings => {
+  const withEndings = (input: string) => endings === "CRLF" ? input.replaceAll("\n", "\r\n") : input;
+  const target = nativePauseHost.replace("localPausePresets(config)", "candidatePausePresets(config)")
+    .replace("Applies to local pause choices.", "Applies to candidate pause choices.");
+  const upgraded = managedPauseSettingsTarget(withEndings(managedPauseHost), target);
+  expect(upgraded).toBe(withEndings(nativePauseHost));
+  expect(managedPauseSettingsTarget(withEndings(nativePauseHost), target)).toBeUndefined();
+});
+
+it.each(["pausePresets", "retention"] as const)("leaves an inline managed-only pause host with a customized %s schema untouched", setting => {
+  const previous = setting === "pausePresets"
+    ? managedPauseHost.replace(".min(1).max(4)", ".min(1).max(3)")
+    : managedPauseHost.replace(".max(2147483647)", ".max(180)");
+  expect(managedPauseSettingsTarget(previous, nativePauseHost)).toBeUndefined();
+});
+
+it.each([
+  ["bound", ".max(2147483647)", ".max(180)"],
+  ["whitespace", "\n          pausePreset: z.enum", "\n           pausePreset: z.enum"],
+] as const)("rejects an inline managed-only pause host when both retention schemas share a %s customization", (_, before, after) => {
+  expect(managedPauseSettingsTarget(managedPauseHost.replace(before, after), nativePauseHost.replace(before, after)))
+    .toBeUndefined();
+});
+
+it("rejects an inline managed-only pause upgrade to a changed native schema with its original description", () => {
+  expect(managedPauseSettingsTarget(managedPauseHost, nativePauseHost.replace(".min(1).max(4)", ".min(1).max(3)")))
+    .toBeUndefined();
+});
+
+const extraPauseEntries = [
+  ["single-quoted", retentionEntry],
+  ["double-quoted", retentionEntry.replace("'renewal.subscriptionCare.retention'", '"renewal.subscriptionCare.retention"')],
+  ["template-quoted", retentionEntry.replace("'renewal.subscriptionCare.retention'", "[`renewal.subscriptionCare.retention`]")],
+  ["inline", '    "renewal.subscriptionCare.retention": { value: selectRetention(config) },\n'],
+] as const;
+
+it.each(extraPauseEntries)("rejects an inline managed-only pause upgrade with an extra %s installed entry", (_, extra) => {
+  expect(managedPauseSettingsTarget(managedPauseHost.replace(retentionEntry, retentionEntry + extra), nativePauseHost)).toBeUndefined();
+});
+
+it.each(extraPauseEntries)("rejects an inline managed-only pause upgrade with an extra %s candidate entry", (_, extra) => {
+  expect(managedPauseSettingsTarget(managedPauseHost, nativePauseHost.replace(retentionEntry, retentionEntry + extra))).toBeUndefined();
+});
+
+it("reconciles an inline managed-only pause host with unique entries in different quote styles", () => {
+  const withQuotes = (host: string) => host
+    .replace("'renewal.subscriptionCare.pausePresets'", '"renewal.subscriptionCare.pausePresets"')
+    .replace("'renewal.subscriptionCare.retention'", "[`renewal.subscriptionCare.retention`]");
+  expect(managedPauseSettingsTarget(withQuotes(managedPauseHost), withQuotes(nativePauseHost))).toBe(withQuotes(nativePauseHost));
+});
+
 const pauseSettingsPath = `examples/neutral-store/${starterSettingsHost}`;
 const pauseSettings = readFileSync(pauseSettingsPath, "utf8");
 const predecessorPauseSettings = (version: string) => {
