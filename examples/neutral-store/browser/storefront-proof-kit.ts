@@ -27,7 +27,7 @@ import {
 import { parseClientUnit, proofPath, type ClientUnit } from '../client-unit.mjs';
 import { assertSurfaceClients, inspectClientBuild, inspectClientBuilds, proofClientForPath, surfaceClient } from '../host/client-builds.ts';
 import { fixtureObserverAddress, fixtureScenarioAddress } from '../host/fixture-mode.ts';
-import { refusal } from '../shared/refusals.ts';
+import { installationFinding, refusal } from '../shared/refusals.ts';
 import { actionPath } from '../shared/action-path.ts';
 import { purchaseRecordKey, sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
 import { routes } from '../shared/routes.ts';
@@ -191,7 +191,7 @@ export async function readStorefrontProof(root: string, tier: ProofTier = defaul
       'Remove adapterModule from the proof file.', tierRecheck(tier));
   }
   const client = parseClientUnit(proofFile.host?.client, root);
-  if (client) assertSurfaceClients(proofFile, client, tierRecheck(tier));
+  assertSurfaceClients(proofFile, client, tierRecheck(tier));
   const known = Object.keys(configurations).filter(isConfigurationId);
   if (!client && proofFile.configurations.length !== 1) {
     throw refusal('starter_storefront_proof_configuration_count', `${proofPath}#configurations`,
@@ -549,7 +549,9 @@ export function storefrontOwnershipFinding(verdict: StorefrontVerdict, proof: St
   if (!client) return;
   const recheck = verdict.tier === 'fixture_preview' && verdict.width !== undefined
     ? fixtureRecheck(verdict.scenario, verdict.width)
-    : proofRecheck;
+    : `npm run proof:postgres -- --scenario ${verdict.scenario}`;
+  const checkout = checkoutOwnershipFinding(verdict, proof, client, recheck);
+  if (checkout) return checkout;
   for (const step of verdict.steps) {
     if (step.path === null) continue;
     const name = proofClientForPath(client, step.path);
@@ -563,20 +565,24 @@ export function storefrontOwnershipFinding(verdict: StorefrontVerdict, proof: St
       recheck,
     };
   }
-  if (!proofOwnsCheckout(proof) || !positiveStorefrontVerdict(verdict)) return;
+}
+
+function checkoutOwnershipFinding(verdict: StorefrontVerdict, proof: StorefrontProof, client: ClientUnit, recheck: string): OwnershipFinding | undefined {
+  if (!proofOwnsCheckout(proof)) return;
+  const raw = (verdict as StorefrontVerdict & { checkoutCreates?: unknown }).checkoutCreates;
+  const creates: unknown[] = Array.isArray(raw) ? raw : [];
+  const count = verdict.steps.flatMap(step => step.commands).filter(command => command.operation === 'create').length;
+  const positive = positiveStorefrontVerdict(verdict);
+  if (!count && !creates.length && !positive) return;
   const route = proof.proofFile.routes?.surfaces?.checkout;
   const path = route === undefined ? undefined : new URL(route, 'http://localhost').pathname;
   const digest = verdict.build.clients.find(build => build.name === 'owned')?.digest;
   const expected = `owned:${digest ?? 'unavailable'}`;
-  const raw = (verdict as StorefrontVerdict & { checkoutCreates?: unknown }).checkoutCreates;
-  const creates: unknown[] = Array.isArray(raw) ? raw : [];
-  const count = verdict.steps.flatMap(step => step.commands).filter(command => command.operation === 'create').length;
-  const complete = count > 0 && creates.length === count;
-  const incorrect = complete ? creates.findIndex(create =>
+  const incorrect = creates.findIndex(create =>
     !isRecord(create) || typeof create.path !== 'string' || proofClientForPath(client, create.path) !== 'owned'
     || new URL(create.path, 'http://localhost').pathname !== create.path || (path !== undefined && create.path !== path)
-    || !digest || create.build !== expected) : -1;
-  if (complete && incorrect === -1) return;
+    || !digest || create.build !== expected);
+  if (incorrect === -1 && (positive ? count > 0 && creates.length === count : creates.length >= count)) return;
   const first: unknown = incorrect === -1 ? undefined : creates[incorrect];
   const sourcePath = isRecord(first) && typeof first.path === 'string' ? first.path.split(/[?#]/u)[0] : undefined;
   const sourceBuild = isRecord(first) && typeof first.build === 'string' ? first.build : 'no committed build';
@@ -646,8 +652,15 @@ export function judgeStorefrontVerdict(expected: ExpectedStorefrontResult, verdi
   }
   const unexpected = red('result_unexpected', `result ${found.result}, expected ${expected.result}`);
   if (found.result !== expected.result) return unexpected;
-  if (tier === 'fixture_preview' && expected.result === 'passed' && !found.control.applied)
-    return red('control_not_applied', 'the fixture verdict must record its negative control');
+  if (tier === 'fixture_preview' && expected.result === 'passed' && !found.control.applied) {
+    const finding = {
+      code: 'control_not_applied', observed: `The fixture verdict did not record the ${found.control.kind} negative control as applied.`,
+      cause: 'A controlled scenario must show that its negative control was applied and caught.',
+      fix: 'Check the fixture control setup and apply the scenario’s negative control during the control run.',
+      recheck: fixtureRecheck(run.scenario, run.width),
+    };
+    return { ok: false, reason: finding.code, detail: finding.observed, refusal: finding };
+  }
   if (expected.result === 'not_run') {
     const only = found.findings.length === 1 ? found.findings[0]! : null;
     const declaredOnly = only !== null && only.code === 'tier_unreachable' && only.run === null && only.step === null;
@@ -738,6 +751,19 @@ export async function recordStorefrontRun(root: string, tag: string, entry: Stor
   await appendFile(path, JSON.stringify(entry) + '\n', { mode: 0o600 });
 }
 
+async function finalStorefrontBuild(root: string, proof: StorefrontProof, staticRoot: string | undefined, tier: ProofTier) {
+  try { return { identity: await storefrontBuildIdentity(root, proof, staticRoot, tier) } as const; }
+  catch (error) {
+    return { finding: installationFinding(error) ?? {
+      code: 'starter_storefront_build_identity_unavailable',
+      observed: 'The current client build could not be read.',
+      cause: 'A verdict names the exact build it proved: the installed packages and the served client.',
+      fix: 'Make the build files readable and rebuild the client.',
+      recheck: tierRecheck(tier),
+    } } as const;
+  }
+}
+
 /**
  * The result of one proof run: the verdicts its manifest names (never other files in the directory), each judged
  * against the expected result of its scenario, as the summary and a finding line for every expected (scenario, width)
@@ -745,14 +771,19 @@ export async function recordStorefrontRun(root: string, tag: string, entry: Stor
  * verdict is present and green.
  */
 export async function storefrontProofReport(root: string, tag: string, options: {
-  proof: StorefrontProof; identity: BuildIdentity; scenarios: readonly StorefrontScenario[]; playwrightExit: number;
+  proof: StorefrontProof; identity?: BuildIdentity; staticRoot?: string; scenarios: readonly StorefrontScenario[]; playwrightExit: number;
   tier?: ProofTier; widths?: readonly number[]; suppliedClient?: boolean;
 }): Promise<{ exitCode: 0 | 1; text: string }> {
-  const { proof, identity, tier = defaultTier, widths = proof.proofFile.widths } = options;
+  const { proof, tier = defaultTier, widths = proof.proofFile.widths } = options;
   const manifest = await readStorefrontRunManifest(root, tag, tier);
   const declared = tier === 'fixture_preview' ? fixtureOutcomes : Object.keys(starterSandboxOutcomes);
   const entries: Array<{ verdict: StorefrontVerdict; judgement: StorefrontJudgement }> = [];
   const problems: string[] = [];
+  const build = options.identity ? { identity: options.identity } : await finalStorefrontBuild(root, proof, options.staticRoot, tier);
+  if (build.finding) {
+    const { code, observed, cause, fix, recheck } = build.finding;
+    problems.push(redact(`${code}: observed ${observed} cause ${cause} fix ${fix} recheck ${recheck}`));
+  }
   for (const scenario of options.scenarios) {
     for (const width of widths) {
       const recheck = tier === 'fixture_preview' ? fixtureRecheck(scenario.id, width) : proofRecheck;
@@ -774,8 +805,11 @@ export async function storefrontProofReport(root: string, tag: string, options: 
         continue;
       }
       let { verdict } = parsed;
-      const judgement = judgeStorefrontVerdict(expectedStorefrontResult(scenario, declared), verdict, { runId: run.runId, scenario: scenario.id, width, proof, identity, tier });
-      if (!judgement.ok && positiveStorefrontVerdict(verdict)) {
+      const judgement: StorefrontJudgement = build.finding
+        ? { ok: false, reason: build.finding.code, detail: build.finding.observed, refusal: { ...build.finding, recheck } }
+        : judgeStorefrontVerdict(expectedStorefrontResult(scenario, declared), verdict, { runId: run.runId, scenario: scenario.id, width, proof, identity: build.identity, tier });
+      if (!judgement.ok && (positiveStorefrontVerdict(verdict) || judgement.reason === 'checkout_client_mismatch'
+        && !verdict.findings.some(finding => finding.code === judgement.reason))) {
         const finding = judgement.refusal ?? {
           code: judgement.reason, observed: judgement.detail,
           cause: 'The final proof report rejected the verdict for this scenario and build.',
@@ -792,9 +826,10 @@ export async function storefrontProofReport(root: string, tag: string, options: 
   const green = playwrightExit === 0 && problems.length === 0 && entries.every(entry => entry.judgement.ok);
   if (playwrightExit !== 0 || (tier === 'fixture_preview' && !green))
     problems.unshift(`storefront proof: Playwright exited with status ${playwrightExit}. ${tierRecheck(tier)}`);
+  const ownedRoot = build.identity?.ownedClientRoot ?? proof.client?.outputPath;
   const summary = formatStorefrontProofSummary(entries, { configuration: proof.configuration,
-    clientDigest: summaryClientDigest(identity),
-    ...(identity.ownedClientRoot ? { ownedRoot: identity.ownedClientRoot } : {}), tier, suppliedClient: options.suppliedClient ?? false }, problems);
+    clientDigest: build.identity ? summaryClientDigest(build.identity) : 'none',
+    ...(ownedRoot ? { ownedRoot } : {}), tier, suppliedClient: options.suppliedClient ?? false }, problems);
   return { exitCode: green ? 0 : 1, text: summary };
 }
 

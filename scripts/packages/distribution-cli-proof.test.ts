@@ -23,7 +23,21 @@ import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimePro
   starterDisplayFiles, reconcileDisplayCustomization, reconcileStarterAgentGuide,
   starterSubscriptionOffer, reconcileSubscriptionOfferCustomization, starterEditorPorts, starterDocumentFiles,
   reconcileDocumentCustomization, proveDistributionCliConsumer, proveInstalledCatalogueUpgrade, starterCheckoutFiles,
-  mergeStarterCareFile, needsStarterCareUpgrade } from "./distribution-cli-proof.ts";
+  mergeStarterCareFile, needsStarterCareUpgrade, retainedOwnedVerdictPass } from "./distribution-cli-proof.ts";
+
+it("requires a named retained-verdict test pass even when the runner exits zero", () => {
+  const name = "verification refuses the newest retained owned row with a serving mismatch or missing provenance";
+  const directory = mkdtempSync(join(tmpdir(), "retained-verdict-test-"));
+  directories.push(directory);
+  const path = join(directory, "proof.test.cjs");
+  const run = (test: string) => {
+    writeFileSync(path, `require('node:test')(${JSON.stringify(test)}, () => {});`);
+    return execFileSync(process.execPath,
+      ["--test", "--test-reporter=tap", `--test-name-pattern=^${name}$`, path], { encoding: "utf8" });
+  };
+  expect(run("predecessor proof")).not.toMatch(retainedOwnedVerdictPass);
+  expect(run(name)).toMatch(retainedOwnedVerdictPass);
+});
 
 const contractFiles = ["distribution-cli-proof.ts", "exact-set-qualification.mjs"];
 const contractPaths = contractFiles.map(name => join(dirname(fileURLToPath(import.meta.url)), name));
@@ -288,7 +302,9 @@ it("binds proof diagnostics to literal sites and rejects contract mutations", ()
     [0, 'const predecessor = originMetadata?.sourceRevision;', 'throw new StarterRuntimeProofError([]);', "constructor"],
     [0, 'const originText = site("predecessor_origin_read", "predecessor_origin_read",\n      () => readFileSync(join(from, ".starter-origin.json"), "utf8"));', 'const originBytes = readFileSync(join(from, ".starter-origin.json"), "utf8"); const originText = site("predecessor_origin_read", "predecessor_origin_read", () => originBytes);', "unwrapped_operation"],
     [1, "() => run('tar',", "() => (run('git', ['archive']), run('tar',", "operation_count"],
-    [0, '() => run(from, process.execPath, ["--test", "--test-name-pattern=verification refuses the newest retained owned row", proofKitTest])',
+    [0, '() => run(from, process.execPath, ["--test", "--test-reporter=tap", "--test-name-pattern=^" + retainedOwnedVerdictTest + "$", proofKitTest])',
+      '() => true', "operation_count"],
+    [0, '() => assert.match(checked(witness), retainedOwnedVerdictPass)',
       '() => true', "operation_count"],
     [0, 'site("predecessor_identity"', 'site(predecessor', "site_identity"],
     [1, '() => qualifyCandidateOccupied(', '() => fetch(', "sentinel"],

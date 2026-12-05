@@ -11,19 +11,19 @@ export function clientForPath(unit: ClientUnit | undefined, path: string): Clien
   return clientServes(unit, path) || (unit && matchesClientPrefix(path, ownedAssetPrefix)) ? 'owned' : 'managed';
 }
 
-export function proofClientForPath(client: ClientUnit, path: string) {
+export function proofClientForPath(client: ClientUnit | undefined, path: string) {
   try { return clientForPath(client, decodeURIComponent(new URL(path, 'http://localhost').pathname)); }
   catch { return undefined; }
 }
 
-export function surfaceClient(proof: StorefrontProofFile, client: ClientUnit, surface: string): ClientBuild['name'] {
+export function surfaceClient(proof: StorefrontProofFile, client: ClientUnit | undefined, surface: string): ClientBuild['name'] {
   const assignments = proof.host?.surfaceClients;
   const assigned = assignments && typeof assignments === 'object' && Object.hasOwn(assignments, surface)
     ? (assignments as Record<string, unknown>)[surface] : undefined;
-  return assigned === 'owned' || assigned === 'managed' ? assigned : client.paths === 'all' ? 'owned' : 'managed';
+  return assigned === 'owned' || assigned === 'managed' ? assigned : client?.paths === 'all' ? 'owned' : 'managed';
 }
 
-export function assertSurfaceClients(proof: StorefrontProofFile, client: ClientUnit, recheck: string) {
+export function assertSurfaceClients(proof: StorefrontProofFile, client: ClientUnit | undefined, recheck: string) {
   const routes = proof.routes?.surfaces ?? {};
   const selections = proof.routes?.selectionEntry ?? {};
   const refuseSurface = (observed: string) => {
@@ -41,7 +41,7 @@ export function assertSurfaceClients(proof: StorefrontProofFile, client: ClientU
   const refuseSelection = (observed: string) => {
     throw refusal('starter_storefront_surface_client_mismatch', `${proofPath}#host.selectionEntryClients`, observed,
       'The selection entry must be served by its assigned client build.',
-      'Align the entry route and host.client.paths, and assign declared modes to "owned" or "managed" in host.selectionEntryClients.',
+      'Assign declared modes to the build serving their entry routes. For "owned", declare host.client and align its paths with the entry route.',
       recheck);
   };
   const entryClients = proof.host?.selectionEntryClients;
@@ -57,12 +57,14 @@ export function assertSurfaceClients(proof: StorefrontProofFile, client: ClientU
     const actual = proofClientForPath(client, path);
     if (actual !== expected) refuse(`The ${label} proof route ${path.split('?')[0]} resolves to ${actual ?? 'an invalid path'} with a proof assignment of ${expected}.`);
   };
-  for (const [surface, path] of Object.entries(routes))
-    check(surface, path, surfaceClient(proof, client, surface), refuseSurface);
+  for (const [surface, path] of Object.entries(routes)) {
+    if (client || Object.hasOwn(declared ?? {}, surface))
+      check(surface, path, surfaceClient(proof, client, surface), refuseSurface);
+  }
   for (const [mode, path] of Object.entries(selections)) {
     const assigned = selectionClients.get(mode);
     if (assigned) check(`selection entry for ${mode}`, path, assigned, refuseSelection);
-    else check('cart', path, surfaceClient(proof, client, 'cart'), refuseSurface);
+    else if (client) check('cart', path, surfaceClient(proof, client, 'cart'), refuseSurface);
   }
 }
 

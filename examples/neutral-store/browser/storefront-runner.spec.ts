@@ -281,7 +281,7 @@ for (const scenario of storefrontScenarios) {
       }) };
       const judgement = judgeStorefrontVerdict(expectedStorefrontResult(scenario, fixture ? fixtureOutcomes : Object.keys(starterSandboxOutcomes)), verdict,
         { runId, scenario: scenario.id, width, proof, identity, tier });
-      const stored = !judgement.ok && (positiveStorefrontVerdict(verdict) || checkout && verdict.result === 'not_run')
+      const stored = !judgement.ok && (positiveStorefrontVerdict(verdict) || judgement.refusal || checkout && verdict.result === 'not_run')
         ? failedStorefrontVerdict(verdict, { run: null, step: null, ...(judgement.refusal ?? {
           code: judgement.reason, observed: judgement.detail,
           cause: 'The browser verdict did not satisfy the proof contract.',

@@ -2,7 +2,7 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
@@ -606,7 +606,9 @@ export async function proveOwnedFixtureCheckout(app, run) {
       const row = { ...rejected, runId, scenario, width, findings: [],
         completedAt: new Date(Date.parse(rejected.completedAt) - 1).toISOString(),
         result: duplicate ? 'safety_only' : 'passed',
-        control: duplicate ? rejected.control : { kind: 'block_read', negates: 'awaiting_payment', applied: true },
+        control: duplicate ? rejected.control : scenario === 'lost_response_edited_payload'
+          ? { kind: 'other_policy', negates: null, applied: true }
+          : { kind: 'block_read', negates: 'awaiting_payment', applied: true },
         steps: rejected.steps.map(step => ({ ...step, path: checkout, clientBuild: build })),
       };
       await writeFile(join(app, storefrontVerdictDirectory, `${scenario}.${width}.${runId}.json`), JSON.stringify(row));
@@ -616,6 +618,7 @@ export async function proveOwnedFixtureCheckout(app, run) {
   const fixture = verification.storefront.flows[0].proven.tiers.find(tier => tier.id === 'fixture_preview');
   const failures = fixture.present.filter(row => row.result === 'failed' && row.freshness === 'current');
   if (fixture.state !== 'unmet' || fixture.present.length !== 6 || failures.length !== 1 ||
+    fixture.present.some(row => row.freshness !== 'current') ||
     failures[0].scenario !== 'duplicate_submit' || failures[0].width !== 1280)
     throw new Error('starter_owned_fixture_rejected_verification_credit');
 
@@ -762,6 +765,8 @@ export async function runStarterBrowser(options) {
         } finally {
           await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, failedReport, console.log, commandFailure);
         }
+        // The owned witness supplies its own retained history, including an older success in the rejected slot.
+        await rename(join(app, storefrontVerdictDirectory), join(scratch, 'managed-fixture-verdicts'));
         await proveOwnedFixtureCheckout(app, async (file, args, additions) => {
           try {
             const output = await command(file, args, app, { ...env, ...additions }, fixtureProofTimeoutMs);
@@ -771,6 +776,7 @@ export async function runStarterBrowser(options) {
 ${error.cause?.stderr ?? ''}` };
           }
         });
+        console.log('Starter owned fixture checkout and retained verdict PASS');
         return;
       }
       await command('npm', ['run', 'build'], app, env);
@@ -902,7 +908,7 @@ ${error.cause?.stderr ?? ''}` };
                 // The summary carries no subject: the kit replaces each run's e-mail, and the private-output scan still applies.
                 const kit = await import(proofKit);
                 const scenarios = (await import(pathToFileURL(installed.resolve('@openlup/platform/storefront/testing')).href)).storefrontScenarios;
-                const { exitCode, text } = await kit.storefrontProofReport(app, proofRun, { proof, identity: await kit.storefrontBuildIdentity(app, proof), scenarios, playwrightExit });
+                const { exitCode, text } = await kit.storefrontProofReport(app, proofRun, { proof, scenarios, playwrightExit });
                 outputs.push(text);
                 console.log(text);
                 return exitCode;

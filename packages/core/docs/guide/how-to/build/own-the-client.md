@@ -70,7 +70,8 @@ include the store's owned browser specs. Set `host.surfaceClients`, for example
 storefront build defaults to owned surfaces. Selection entries inherit the
 cart assignment. Set `host.selectionEntryClients`, for example
 `{"one_time":"owned"}`, when an entry opens an owned page while the cart stays
-managed. Each key must have a matching route in `routes.selectionEntry`.
+managed. Each key must have a matching route in `routes.selectionEntry`. An
+`owned` assignment requires `host.client` to serve that route.
 
 For an owned checkout, point the selection flow at `routes.surfaces.checkout`
 and send creates from that page's main frame. If a whole-client declaration
