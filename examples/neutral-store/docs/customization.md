@@ -33,7 +33,8 @@ cart and quote for review. Clear prior consent when the buyer accepts the
 proposal, and require fresh consent before create.
 
 Put the input and result types in `owned/operation-types.ts` as a
-`StoreOperationTypes` augmentation. The [order-bump example](../node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md#propose-an-order-bump)
+`StoreOperationTypes` augmentation. See “Propose an order bump” in
+`node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`. The example
 shows both owned files. Startup refuses names outside `store.*` and collisions.
 Read `application.status` to see each mounted operation and its source file.
 
