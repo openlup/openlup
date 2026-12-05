@@ -702,6 +702,12 @@ its finding or run
 `./lifecycle proof fixture --scenario duplicate_submit --width 1280`.
 The summary names the tier, client build and verdict directory.
 
+A fresh fixture checkout takes the payable `expectedTotal` from
+`offer.validate`, with the same amount and currency rules as a PostgreSQL
+checkout. If the total changed, show the refreshed quote and ask the buyer to
+accept it before retrying. An exact replay keeps its original order, and a
+changed payload under that key follows the store's proof replay policy.
+
 The state list needs no running host. Each row gives the state address, surface,
 expected anchor, how it is reached, and the facts and actions it must show.
 

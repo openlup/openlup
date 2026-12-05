@@ -31,7 +31,7 @@ for (const differentStorage of [false, true]) {
     }>;
     const material = entries.find(entry => entry.id === configuration)!;
     const owner = new pg.Pool({ connectionString: material.ownerUrl ?? (await readFile(material.ownerUrlFile!, 'utf8')).trim() });
-    const app = await mkdtemp(resolve('.context', 'client-restart-'));
+    const app = await mkdtemp(resolve('.context/care-browser', 'client-restart-'));
     const listener = createServer().listen(0, '127.0.0.1');
     await once(listener, 'listening');
     const { port } = listener.address() as AddressInfo;

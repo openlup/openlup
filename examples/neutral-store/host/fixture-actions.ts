@@ -3,8 +3,8 @@ import type { createFixtureBindings } from '@openlup/platform/storefront/testing
 import type { ActionBinding, ApplicationBindings } from './bindings.ts';
 import { pendingBindings } from './bindings.ts';
 import type { ActionInput, ActionResult } from '../shared/api.ts';
-import type { StoreConfig } from '../shared/config.ts';
-import { isRecord } from '../shared/offer.ts';
+import { fixtureRefusal, type StoreConfig } from '../shared/config.ts';
+import { isExpectedTotal, isRecord, matchesExpectedTotal } from '../shared/offer.ts';
 import type { OperationValue } from '../shared/operation-types.ts';
 import { fixtureQuote } from './fixture-quote.ts';
 import { actionAdmissionDocs } from './origin-policy.ts';
@@ -104,9 +104,23 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
     const subject = subjects.get(commandKey) ?? input.email.trim().toLowerCase();
     const fingerprint = digest(JSON.stringify(input, (_key, value: unknown) => isRecord(value)
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : value));
-    const priceAccepted = priceChanged && isRecord(input.expectedTotal)
-      && input.expectedTotal.amountMinor === resultQuote.value.totalMinor && input.expectedTotal.currency === resultQuote.value.currency;
-    const result = await script.create({ subject, commandKey, fingerprint, consentAccepted: true, priceAccepted });
+    // Once admitted, the fixture script owns replay and changed-payload policy.
+    if (!subjects.has(commandKey)) {
+      if (!isExpectedTotal(input.expectedTotal)) {
+        return { ok: false, ...fixtureRefusal('starter_expected_total_required',
+          'Checkout received a missing or invalid expectedTotal.',
+          'A fresh checkout requires the displayed amountMinor as a nonnegative safe integer and currency as three uppercase letters.',
+          'Submit the displayed amountMinor and currency in expectedTotal.', 'Retry checkout with the corrected request.') };
+      }
+      const total = resultQuote.value.expectedTotal;
+      if (!matchesExpectedTotal(input.expectedTotal, total)) {
+        return { ok: false, ...fixtureRefusal('starter_quote_price_changed',
+          `Checkout received ${input.expectedTotal.amountMinor} ${input.expectedTotal.currency}; the current quote is ${total.amountMinor} ${total.currency} (minor units).`,
+          'The submitted total differs from the payable quote.',
+          'Refresh the quote and re-accept the displayed total.', 'Retry checkout after accepting the refreshed total.') };
+      }
+    }
+    const result = await script.create({ subject, commandKey, fingerprint, consentAccepted: true, priceAccepted: priceChanged });
     if (!result.ok) {
       if (result.code === 'storefront_fixture_price_changed') {
         priceChanged = true;

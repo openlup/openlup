@@ -41,6 +41,7 @@ import {
   starterDocumentFiles,
   starterEditorPorts,
   starterFixtureQuoteFiles,
+  starterFixtureCheckoutFiles,
   starterLifecycle,
   starterPaymentElement,
   starterPaymentRail,
@@ -227,6 +228,8 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   const checkoutHostReplacement = checkoutChanges.find(path => path.startsWith("host/") && Object.hasOwn(from.files, path));
   const fixtureQuoteChanges = starterFixtureQuoteFiles.filter(path => changed.some((file: { path: string }) => file.path === path));
   const fixtureQuoteReplacement = fixtureQuoteChanges.find(path => Object.hasOwn(from.files, path));
+  const fixtureCheckoutReplacement = starterFixtureCheckoutFiles.find(path => Object.hasOwn(from.files, path)
+    && changed.some((file: { path: string }) => file.path === path));
   const clientImportChanges = ["test/owned-client-imports.ts", "test/import-boundary.test.ts"].filter(path =>
     changed.some((file: { path: string }) => file.path === path));
   const clientImportReplacement = clientImportChanges.find(path => Object.hasOwn(from.files, path));
@@ -262,6 +265,10 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   if (!pair.pristine && fixtureQuoteReplacement) phase("fixture-quote-reconciliation", () => {
     recordPlanReconciliation(reconcileManagedCustomization(app, from.files[fixtureQuoteReplacement]!, applyRefused,
       fixtureQuoteReplacement, "owned/upgrade-notes/fixture-quote.ts", "\n// Local quote customization.\n"));
+  });
+  if (!pair.pristine && fixtureCheckoutReplacement) phase("fixture-checkout-reconciliation", () => {
+    recordPlanReconciliation(reconcileManagedCustomization(app, from.files[fixtureCheckoutReplacement]!, applyRefused,
+      fixtureCheckoutReplacement, "owned/upgrade-notes/fixture-checkout.ts", "\n// Local fixture checkout customization.\n"));
   });
   if (!pair.pristine && clientImportReplacement) phase("owned-client-import-reconciliation", () => {
     recordPlanReconciliation(reconcileManagedCustomization(app, from.files[clientImportReplacement]!, applyRefused,

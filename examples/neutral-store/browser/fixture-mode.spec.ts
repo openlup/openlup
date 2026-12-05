@@ -3,12 +3,13 @@ import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'vite';
+import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { createPageHandle, runStorefrontScenario, storefrontFixtureStates, storefrontScenarios } from '@openlup/platform/storefront/testing';
 import { purchaseRecordKey } from '../client/purchase.ts';
@@ -17,6 +18,8 @@ import { bindOfflineCardElement, offlineCardModule } from './card-payment-elemen
 import { createApplication } from '../host/server.ts';
 import { createFixtureHost, readFixtureProof } from '../host/fixture-mode.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
+import { parseSelectionEntry } from '../shared/selection-entry.ts';
+import { captureState, writeStatesSheet } from './states-sheet.ts';
 
 test.skip(!existsSync(new URL('../owned/storefront-proof.json', import.meta.url)), 'Fixture journeys require the owned proof file.');
 let host: ReturnType<typeof createApplication>;
@@ -130,6 +133,118 @@ for (const state of storefrontFixtureStates) {
     }
   });
 }
+
+for (const policy of ['refuse_changed', 'update_in_place'] as const) {
+  test(`fixture checkout checks fresh totals and preserves ${policy} replay`, async ({ request }, info) => {
+    const proof = await readFixtureProof();
+    const proofFile = info.outputPath('fixture-proof.json');
+    await mkdir(info.outputDir, { recursive: true });
+    await writeFile(proofFile, JSON.stringify({ ...proof, changedPayloadPolicy: policy }));
+    const fixture = await createFixtureHost(config, 'browse.default', pathToFileURL(proofFile));
+    const server = createApplication(undefined, config, 0, { dataMode: 'fixture', fixture }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('test port unavailable');
+    const base = `http://127.0.0.1:${address.port}`;
+    const headers = { origin: base, 'x-starter-request': '1' };
+    const email = 'buyer@example.test';
+    const empty = { orders: 0, payableOrders: 0, holds: 0, attempts: 0, captures: 0 };
+    const observe = async () => (await (await request.get(`${base}/api/fixtures/observer?subject=${email}`)).json()).value;
+    try {
+      for (const [mode, scenario] of [['one_time', 'lost_response_edited_payload'], ['subscription', 'paid_pending_activation']] as const) {
+        const selection = parseSelectionEntry(config, new URL(proof.routes!.selectionEntry![mode]!, base).searchParams);
+        if (selection.kind !== 'read') throw new Error(`Fixture selection is invalid for ${mode}.`);
+        const input = { cart: selection.candidate, email, acquisitionCapability: ACQUISITION_TERMS_CAPABILITY, termsAccepted: true, termsRevision: config.legal.revision };
+        const quote = async () => {
+          const answer = await request.post(`${base}/api/actions/offer.validate`, { data: input, headers: { ...headers, 'idempotency-key': randomUUID() } });
+          expect(answer.status()).toBe(200);
+          return (await answer.json()).value.expectedTotal as { amountMinor: number; currency: string };
+        };
+        const open = async (path: string) => expect((await request.get(base + path, { maxRedirects: 0 })).status()).toBe(303);
+        const submit = (key: string, expectedTotal: unknown) => request.post(`${base}/api/actions/checkout.create`, {
+          data: { ...input, expectedTotal }, headers: { ...headers, 'idempotency-key': key },
+        });
+        await open(`/api/fixtures/scenario/${scenario}`);
+        const total = await quote();
+        const wrongAmount = { ...total, amountMinor: total.amountMinor - 1 };
+        for (const [label, invalid, code] of [
+          ['missing', undefined, 'starter_expected_total_required'],
+          ['malformed', { ...total, amountMinor: String(total.amountMinor) }, 'starter_expected_total_required'],
+          ['amount', wrongAmount, 'starter_quote_price_changed'],
+          ['currency', { ...total, currency: total.currency === 'USD' ? 'EUR' : 'USD' }, 'starter_quote_price_changed'],
+        ] as const) {
+          await open(`/api/fixtures/scenario/${scenario}`);
+          const key = randomUUID();
+          const response = await submit(key, invalid);
+          expect.soft(response.status(), `${mode} / ${label}`).toBe(409);
+          expect.soft(await response.json()).toMatchObject({ ok: false, code, observed: expect.any(String),
+            cause: expect.any(String), fix: expect.any(String), recheck: expect.any(String) });
+          expect.soft(await observe()).toEqual(empty);
+          if (response.status() !== 409) continue;
+          const accepted = await submit(key, total);
+          expect(accepted.status()).toBe(200);
+          const { value: { orderRef } } = await accepted.json();
+          expect(await (await submit(key, total)).json()).toMatchObject({ ok: true, replayed: true, value: { orderRef } });
+          const changed = await submit(key, wrongAmount);
+          if (policy === 'refuse_changed') {
+            expect(changed.status()).toBe(409);
+            expect(await changed.json()).toEqual({ ok: false, code: 'starter_checkout_changed' });
+          } else {
+            expect(changed.status()).toBe(200);
+            expect(await changed.json()).toMatchObject({ ok: true, replayed: true, value: { orderRef } });
+          }
+          const retained = policy === 'refuse_changed' ? total : wrongAmount;
+          expect(await (await submit(key, retained)).json()).toMatchObject({ ok: true, replayed: true, value: { orderRef } });
+          expect(await observe()).toEqual({ ...empty, orders: 1, payableOrders: 1, holds: 1 });
+        }
+
+        await open('/api/fixtures/state/checkout.price_changed');
+        const key = randomUUID();
+        const initial = await quote();
+        expect((await submit(key, undefined)).status()).toBe(409);
+        const afterInvalid = await quote();
+        expect.soft(afterInvalid, 'invalid assent leaves the scripted quote unchanged').toEqual(initial);
+        if (afterInvalid.amountMinor !== initial.amountMinor) continue;
+        const changed = await submit(key, initial);
+        expect(changed.status()).toBe(409);
+        expect(await changed.json()).toMatchObject({ ok: false, code: 'starter_quote_price_changed' });
+        const refreshed = await quote();
+        expect(refreshed).toEqual({ ...initial, amountMinor: initial.amountMinor + 1 });
+        expect(await observe()).toEqual(empty);
+        const accepted = await submit(key, refreshed);
+        expect(accepted.status()).toBe(200);
+        const { value: { orderRef } } = await accepted.json();
+        expect(await (await submit(key, refreshed)).json()).toMatchObject({ ok: true, replayed: true, value: { orderRef } });
+        expect(await observe()).toEqual({ ...empty, orders: 1, payableOrders: 1, holds: 1 });
+      }
+    } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+  });
+}
+
+test('the state sheet captures staged card retry and resumed handoff', async ({ browser }, info) => {
+  const ids = ['checkout.declined_retry_same_attempt', 'checkout.handoff_resumed'];
+  const configured = await readStorefrontProof(process.cwd(), 'fixture_preview');
+  const identity = await storefrontBuildIdentity(process.cwd(), configured, undefined, 'fixture_preview');
+  await writeStatesSheet(info.outputDir, identity.build.clients[0]!.digest, (state, width, scenario) =>
+    ids.includes(state.id) ? captureState(browser, origin, configured, identity, state, width, scenario)
+      : Promise.resolve({ screenshot: null, anchors: [] }));
+  const directory = info.outputPath('.context/storefront-states');
+  const index = JSON.parse(await readFile(join(directory, 'index.json'), 'utf8'));
+  const html = await readFile(join(directory, 'index.html'), 'utf8');
+  for (const id of ids) {
+    const state = index.states.find((item: { id: string }) => item.id === id);
+    for (const [position, width] of [320, 1280].entries()) {
+      const screenshot = `${id}.${width}.png`;
+      expect.soft(state.captures[position]).toEqual({ width, screenshot, warnings: [] });
+      expect.soft(html.includes(`href="${screenshot}"`), screenshot).toBe(true);
+      if (state.captures[position].screenshot) {
+        const png = await readFile(join(directory, screenshot));
+        expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+        expect(png.readUInt32BE(16)).toBe(width);
+      }
+    }
+  }
+});
 
 test('fixture price change requires a second review before creating an order', async ({ page }) => {
   const quote = () => page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate') && response.ok());

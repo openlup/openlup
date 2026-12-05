@@ -77,7 +77,7 @@ ${sections.join('\n')}</html>\n`);
   return 0;
 }
 
-async function captureState(browser: Browser, origin: string, proof: Awaited<ReturnType<typeof readStorefrontProof>>,
+export async function captureState(browser: Browser, origin: string, proof: Awaited<ReturnType<typeof readStorefrontProof>>,
   identity: Awaited<ReturnType<typeof storefrontBuildIdentity>>, state: State, width: number, scenario?: StorefrontScenario): Promise<Capture> {
   const context = await browser.newContext({ baseURL: origin, viewport: { width, height: 900 } });
   try {

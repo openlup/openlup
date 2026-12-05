@@ -25,7 +25,7 @@ import { createPostgresSandboxPaymentSimulator, type PostgresProviderPaymentRail
 import { recordPendingTaxTransaction } from './tax-transactions.ts';
 import { ACQUISITION_TERMS_CAPABILITY, type CreateQuoteResponse } from '@openlup/platform/pricing';
 import type { ApplicationBindings, ActionContext } from './bindings.ts';
-import { checkoutOfferContext, parseCart, isRecord } from '../shared/offer.ts';
+import { checkoutOfferContext, parseCart, isRecord, isExpectedTotal, matchesExpectedTotal, type ExpectedTotal } from '../shared/offer.ts';
 import { catalogAdmissionRefusal, generateCheckoutRecoveryToken } from '@openlup/platform/commerce/server';
 import { readCheckoutGuidance } from './checkout-recovery.ts';
 import type { PurchaseRecovery } from './checkout-recovery.ts';
@@ -45,12 +45,6 @@ const command = (context: ActionContext, operation: string) => `${operation}:${h
 const source = (context: ActionContext) => `starter-demo:${context.config.id}`;
 const present = (order: { id: string; status: string; total_amount_minor: number | string; currency_code: string }) => ({ orderRef: order.id, status: order.status,
   total: { amountMinor: Number(order.total_amount_minor), currency: order.currency_code } });
-
-function isExpectedTotal(value: unknown): value is { amountMinor: number; currency: string } {
-  return isRecord(value) && Object.keys(value).length === 2
-    && typeof value.amountMinor === 'number' && Number.isSafeInteger(value.amountMinor) && value.amountMinor >= 0
-    && typeof value.currency === 'string' && /^[A-Z]{3}$/.test(value.currency);
-}
 
 const checkoutLane = 'starter-checkout';
 /** Creation tails run after the key lock is released. An incomplete order younger than
@@ -300,7 +294,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
     const prior = priorOrder?.snapshot;
     const offerContext = checkoutOfferContext(offer.cart.mode);
     let observed;
-    let expectedTotal: { amountMinor: number; currency: string } | undefined;
+    let expectedTotal: ExpectedTotal | undefined;
     let validatedDisclosure: ValidatedSubscriptionDisclosure | undefined;
     try {
       if (priorOrder) {
@@ -389,7 +383,7 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       if (expectedTotal) {
         boundQuotes.verify(observed, payload);
         const total = observed.snapshot.quote.totalGross;
-        if (total.amountMinor !== expectedTotal.amountMinor || total.currency !== expectedTotal.currency)
+        if (!matchesExpectedTotal(expectedTotal, total))
           return refused('starter_quote_price_changed');
       }
       if (observed.terms) renewal.assertAvailable(observed.snapshot);
