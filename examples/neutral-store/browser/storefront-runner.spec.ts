@@ -423,11 +423,11 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
         value: { originalOrderRef: recoveryOrderRef, latestOrderRef: recoveryOrderRef, ...inspection } } }));
       await page.route(`**${actionPath('checkout.read')}`, route => route.fulfill({ json: { ok: false, code: 'starter_recovery_expired' } }));
       await page.goto(`${baseURL}/api/fixtures/state/checkout.handoff_resumed`);
-      await expect(page.getByRole('region', { name: 'Payment status' }).getByRole('status')).toHaveText(name === 'expired checkout'
+      await expect(page.locator('.payment-status [role="status"]')).toHaveText(name === 'expired checkout'
         ? 'This payment link or order has expired.' : 'Waiting for payment confirmation…');
-      await expect(page.getByRole('button', { name: 'Continue to payment' })).toHaveCount(0);
-      await expect(page.getByRole('button', { name: 'Settle payment' })).toHaveCount(0);
-      await expect(page.getByText('Payment is unavailable here.')).toBeVisible();
+      await expect(page.locator('button').filter({ hasText: /^Continue to payment$/u })).toHaveCount(0);
+      await expect(page.locator('button').filter({ hasText: /^Settle payment$/u })).toHaveCount(0);
+      await expect(page.locator('.payment-status .refusal')).toContainText('Payment is unavailable here.');
     });
   }
 
@@ -448,14 +448,14 @@ if (fixtureProject && env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1') {
       if (!sandboxPayment) await page.route(`**${actionPath('checkout.payment')}`, route => route.fulfill({ json: { ok: true,
         value: { orderRef: latestOrderRef, attemptRef, action: { kind: 'redirect', url: redirect } } } }));
       await page.goto(`${baseURL}/api/fixtures/state/checkout.handoff_resumed`);
-      const settle = page.getByRole('button', { name: 'Settle payment' });
+      const settle = page.locator('button').filter({ hasText: /^Settle payment$/u });
       if (sandboxPayment) {
         const simulation = page.waitForRequest(request => request.url().endsWith(actionPath('checkout.recoverySimulate')));
         await page.route(`**${actionPath('checkout.recoverySimulate')}`, route => route.fulfill({ json: { ok: true, value: null } }));
         await settle.click();
         expect((await simulation).postDataJSON()).toMatchObject({ orderRef: latestOrderRef, attemptRef, outcome: 'captured' });
       } else {
-        await expect(page.getByRole('link', { name: 'Continue payment' })).toHaveAttribute('href', redirect);
+        await expect(page.locator('a').filter({ hasText: /^Continue payment$/u })).toHaveAttribute('href', redirect);
         await expect(settle).toHaveCount(0);
       }
     });

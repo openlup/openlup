@@ -286,7 +286,7 @@ const executionOrder = { orderId, paymentIntentId: orderId, status: 'pending_pay
 const executionAttempt = { id: orderId, orderId, settlementIntentId: orderId, requestKey: `checkout-recovery-recreate:${predecessorId}:payment-execution`, state: 'dispatched', orderStatus: 'pending_payment', settlementStatus: 'created', latestObservation: null } as SandboxPaymentAttempt;
 
 test('only a host with sandbox writes affirms sandbox eligibility on a current replacement receipt', async () => {
-  const at = '2026-11-20T00:00:00Z';
+  const at = '2001-01-01T00:00:00Z';
   const replacement = { ...executionOrder, orderRef: `order_${orderId}`, orderNumber: 'EXAMPLE-2', clientId: predecessorId,
     recoveryRootOrderId: predecessorId, mode: 'one_time_order', totalMinor: 100, currency: 'XXX', createdAt: at,
     cadenceDays: null, customerEmail: null, customerName: null, paymentIntentStatus: null, subscriptionId: null,
