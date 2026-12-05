@@ -112,10 +112,12 @@ match neither snapshot is a conflict. Reconciliation follows these rules:
 | A changed path matches neither snapshot | Add a conflict: `current bytes match neither predecessor nor candidate`. |
 | A path is unlisted in both snapshots | Leave it application-owned. |
 
-Comparison admits exact bytes. Line-ending-only changes are grouped in one conflict with a shared fix. Reconcile
-a divergent managed file before applying; the primitive does not merge local
-edits. Replan after reconciliation and retain the final snapshot pair for
-recovery.
+Comparison uses exact bytes, including line endings. Reconcile a divergent
+managed file before applying, then replan and retain the final snapshot pair
+for recovery. When the live, predecessor or candidate `ownership.json`
+declares `ownedClient.directory` as `owned/client/` and
+`ownedClient.upgrade` as `preserve`, keep overlapping managed paths out of
+both snapshots.
 
 Unsafe paths, case or Unicode-normalization aliases, file-parent collisions,
 symbolic links and nonregular managed files refuse. Directory prefixes must

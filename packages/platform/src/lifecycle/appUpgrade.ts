@@ -18,7 +18,7 @@ export interface AppUpgradeInput {
   to: AppVersionSnapshot;
   /** Observed by the caller; planning and applying execute no database work. */
   schemaVersion: number;
-  /** Explicit repair only: restore a predecessor path or all line-ending-only conflicts. */
+  /** Starter repair: restore a predecessor path or all line-ending-only conflicts. */
   restore?: { path: string } | { lineEndings: true };
 }
 
@@ -42,6 +42,7 @@ export interface AppUpgradePlan {
 }
 
 const ownedClientPath = "owned/client";
+const ownedClientConflict = "managed path overlaps the store-owned client directory";
 const agentRulesStart = "<!-- BEGIN:openlup-agent-rules -->";
 const agentRulesEnd = "<!-- END:openlup-agent-rules -->";
 const normalizedLines = (bytes: Buffer) => Buffer.from(bytes.toString("latin1").replaceAll("\r\n", "\n"), "latin1");
@@ -86,13 +87,49 @@ function ownedPrefixes(inventory: ReturnType<typeof ownership>): string[] {
   const prefixes = Array.isArray(inventory?.ownedPrefixes) ? inventory.ownedPrefixes.filter(
     (path: unknown): path is string => typeof path === "string" && path.endsWith("/") && path.length > 1,
   ) : [];
-  if (inventory?.ownedClient?.directory === `${ownedClientPath}/` && inventory.ownedClient.upgrade === "preserve")
-    prefixes.push(`${ownedClientPath}/`);
+  if (declaresOwnedClient(inventory)) prefixes.push(`${ownedClientPath}/`);
   return prefixes;
+}
+
+function declaresOwnedClient(inventory: ReturnType<typeof ownership>): boolean {
+  const client = inventory?.ownedClient;
+  return client?.directory === `${ownedClientPath}/` && client.upgrade === "preserve";
 }
 
 function fileConflict(path: string, reason: string, code: string, cause: string, fix: string): AppUpgradeConflict {
   return { path, reason, code, observed: `${path}: ${reason}`, cause, fix, recheck: "Rerun the upgrade plan." };
+}
+
+function starterOwnershipConflicts(
+  paths: string[], inventories: ReturnType<typeof ownership>[], hasAgentRules: boolean,
+): AppUpgradeConflict[] {
+  const conflicts: AppUpgradeConflict[] = [];
+  const prefixes = [...new Set(inventories.flatMap(ownedPrefixes))].sort((a, b) => b.length - a.length);
+  const ownedFiles = [...new Set(inventories.flatMap(inventory => Array.isArray(inventory?.owned)
+    ? inventory.owned.filter((path: unknown): path is string => typeof path === "string" && path.length > 0) : []))].sort();
+  for (const path of paths) {
+    const entry = pathAlias(path);
+    const prefix = prefixes.find(value => {
+      const owned = pathAlias(value);
+      return `${entry}/`.startsWith(owned) || owned.startsWith(`${entry}/`);
+    });
+    if (prefix) {
+      conflicts.push(fileConflict(path,
+        prefix === `${ownedClientPath}/` ? ownedClientConflict : "managed path overlaps a store-owned directory",
+        "upgrade_owned_directory", `The snapshot claims a path reserved for the store under ${prefix}.`,
+        `Use a carrier that excludes managed entries overlapping ${prefix}; keep the store's changes there.`));
+      continue;
+    }
+    const ownedFile = ownedFiles.find(value => {
+      const owned = pathAlias(value);
+      if (path === "AGENTS.md" && hasAgentRules && owned === entry) return false;
+      return owned === entry || entry.startsWith(`${owned}/`) || owned.startsWith(`${entry}/`);
+    });
+    if (ownedFile) conflicts.push(fileConflict(path, "managed path overlaps a store-owned file",
+      "upgrade_owned_file", `The ownership inventory reserves ${ownedFile} for the store.`,
+      `Use a carrier that excludes managed entries overlapping ${ownedFile}; keep the store's file.`));
+  }
+  return conflicts;
 }
 
 export class AppUpgradeConflictError extends Error {
@@ -200,40 +237,33 @@ async function inspectUpgrade(input: AppUpgradeInput): Promise<{
   // can also identify the starter through its snapshot or installed inventory.
   const snapshotStarter = newRules !== undefined || isStarterInventory(previousOwnership) || isStarterInventory(candidateOwnership);
   const hasStarterLauncher = snapshotStarter || await fs.lstat(join(root, "lifecycle.mjs")).then(stat => stat.isFile(), () => false);
-  const liveOwnership = hasStarterLauncher ? ownership(await readFile(root, "ownership.json").catch(error => {
+  const liveInventory = hasStarterLauncher ? readFile(root, "ownership.json") : undefined;
+  const liveOwnership = ownership(await liveInventory?.catch(error => {
     if (snapshotStarter) throw error;
     return null;
-  })) : undefined;
+  }));
   const starter = snapshotStarter || isStarterInventory(liveOwnership);
-  const inventories = starter ? [previousOwnership, candidateOwnership, liveOwnership] : [];
-  const targetOwnership = starter ? candidateOwnership : undefined;
-  const prefixes = [...new Set(inventories.flatMap(ownedPrefixes))].sort((a, b) => b.length - a.length);
-  const ownedFiles = [...new Set(inventories.flatMap(inventory => Array.isArray(inventory?.owned)
-    ? inventory.owned.filter((path: unknown): path is string => typeof path === "string" && path.length > 0) : []))].sort();
-  for (const path of paths) {
-    const entry = pathAlias(path);
-    const prefix = prefixes.find(value => {
-      const owned = pathAlias(value);
-      return `${entry}/`.startsWith(owned) || owned.startsWith(`${entry}/`);
+  if (starter) {
+    const conflicts = starterOwnershipConflicts(paths, [previousOwnership, candidateOwnership, liveOwnership], newRules !== undefined);
+    if (conflicts.length) {
+      plan.conflicts = plan.conflicts.concat(conflicts);
+      return { root, plan, target };
+    }
+  } else {
+    // Explicit snapshots have a separate, narrower owned-client safeguard.
+    const overlapsClient = paths.filter(path => {
+      const entry = path.toLowerCase();
+      return entry === ownedClientPath || entry.startsWith(`${ownedClientPath}/`) || ownedClientPath.startsWith(`${entry}/`);
     });
-    if (prefix) plan.conflicts.push(fileConflict(path,
-      prefix === `${ownedClientPath}/` ? "managed path overlaps the store-owned client directory" : "managed path overlaps a store-owned directory",
-      "upgrade_owned_directory", `The snapshot claims a path reserved for the store under ${prefix}.`,
-      `Use a carrier that excludes managed entries overlapping ${prefix}; keep the store's changes there.`));
-    else {
-      const ownedFile = ownedFiles.find(value => {
-        const owned = pathAlias(value);
-        if (path === "AGENTS.md" && newRules && owned === entry) return false;
-        return owned === entry || entry.startsWith(`${owned}/`) || owned.startsWith(`${entry}/`);
-      });
-      if (ownedFile) plan.conflicts.push(fileConflict(path, "managed path overlaps a store-owned file",
-        "upgrade_owned_file", `The ownership inventory reserves ${ownedFile} for the store.`,
-        `Use a carrier that excludes managed entries overlapping ${ownedFile}; keep the store's file.`));
+    if (overlapsClient.length && (declaresOwnedClient(previousOwnership) || declaresOwnedClient(candidateOwnership)
+      || declaresOwnedClient(ownership(await (liveInventory ?? readFile(root, "ownership.json")))))) {
+      for (const path of overlapsClient) plan.conflicts.push({ path, reason: ownedClientConflict });
+      return { root, plan, target };
     }
   }
-  if (plan.conflicts.length && plan.conflicts.some(conflict => conflict.path)) return { root, plan, target };
   const lineEndings: string[] = [];
   const repair = input.restore;
+  if (repair && !starter) throw new Error("Application upgrade restore requires a starter application");
   const repairPath = repair && "path" in repair ? repair.path : undefined;
   if (repairPath !== undefined && !paths.includes(repairPath)) throw new Error("Restore path is outside the upgrade plan");
   for (const path of paths) {
@@ -258,7 +288,7 @@ async function inspectUpgrade(input: AppUpgradeInput): Promise<{
     const newBytes = after.has(path) ? Buffer.from(after.get(path)!, "utf8") : null;
     const equal = (bytes: Buffer | null) => observed === null ? bytes === null : bytes !== null && observed.equals(bytes);
     const upstreamUnchanged = oldBytes !== null && newBytes !== null && oldBytes.equals(newBytes);
-    const converted = Boolean(!upstreamUnchanged && oldBytes && observed && !equal(oldBytes) && !equal(newBytes)
+    const converted = Boolean(starter && !upstreamUnchanged && oldBytes && observed && !equal(oldBytes) && !equal(newBytes)
       && normalizedLines(observed).equals(normalizedLines(oldBytes)));
     if (repair) {
       if (!repairPath && !converted) continue;
@@ -282,11 +312,14 @@ async function inspectUpgrade(input: AppUpgradeInput): Promise<{
     } else if (equal(newBytes)) action = "already-applied";
     else if (equal(oldBytes)) action = newBytes === null ? "remove" : oldBytes === null ? "create" : "replace";
     else {
-      const routes = targetOwnership?.managedEditRoutes?.[path];
-      const seam = Array.isArray(routes) && routes.every(route => typeof route === "string") ? routes.join(", ") : "owned/";
-      plan.conflicts.push(fileConflict(path, "current bytes match neither predecessor nor candidate",
-        "upgrade_managed_file_edited", "A changed managed file differs from both snapshots.",
-        oldBytes ? `Save the edit in ${seam} and restore the exact predecessor bytes.` : `Move the local file to ${seam} so the managed path is absent.`));
+      const reason = "current bytes match neither predecessor nor candidate";
+      if (starter) {
+        const routes = candidateOwnership?.managedEditRoutes?.[path];
+        const seam = Array.isArray(routes) && routes.every(route => typeof route === "string") ? routes.join(", ") : "owned/";
+        plan.conflicts.push(fileConflict(path, reason,
+          "upgrade_managed_file_edited", "A changed managed file differs from both snapshots.",
+          oldBytes ? `Save the edit in ${seam} and restore the exact predecessor bytes.` : `Move the local file to ${seam} so the managed path is absent.`));
+      } else plan.conflicts.push({ path, reason });
       continue;
     }
     plan.files.push({ path, action });

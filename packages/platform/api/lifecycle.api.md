@@ -27,7 +27,7 @@ export interface AppUpgradeInput {
     to: AppVersionSnapshot;
     /** Observed by the caller; planning and applying execute no database work. */
     schemaVersion: number;
-    /** Explicit repair only: restore a predecessor path or all line-ending-only conflicts. */
+    /** Starter repair: restore a predecessor path or all line-ending-only conflicts. */
     restore?: {
         path: string;
     } | {

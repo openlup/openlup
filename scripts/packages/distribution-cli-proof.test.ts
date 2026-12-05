@@ -676,9 +676,7 @@ it.each(["plan", "apply"] as const)("reports distinct and mixed conflicts for %s
     write("app/z.txt", observed);
     const ranges = [range, second].filter((entry): entry is string => Boolean(entry));
     const conflicts = ranges.map(reason => ({ path: "", reason }));
-    if (conflict) conflicts.push(expect.objectContaining({
-      path: "z.txt", reason: byteConflict, code: "upgrade_managed_file_edited",
-    }));
+    if (conflict) conflicts.push({ path: "z.txt", reason: byteConflict });
     const output = report(args(verb, ordinal), 1);
     expect(output.conflicts).toEqual(conflicts);
     expect(output.applied).toEqual([]);
@@ -695,6 +693,29 @@ it.each(["plan", "apply"] as const)("reports distinct and mixed conflicts for %s
   const output = report(args(verb, 2), 1);
   expect(output.conflicts).toEqual([{ path: "", reason }]);
   expectFindings(output.findings, [schemaFacts(reason)], runCli(args(verb, 2), 1));
+});
+
+it("reports the owned client refusal for an ordinary explicit-snapshot app", () => {
+  const { write, app, args, report } = upgradeFixture();
+  const path = "owned/client/theme.txt";
+  const reason = "managed path overlaps the store-owned client directory";
+  write("app/ownership.json", { ownedClient: { directory: "owned/client/", upgrade: "preserve" } });
+  write(`app/${path}`, "original");
+  write("from.json", snapshot("before", 0, 0, { [path]: "original" }));
+  write("to.json", snapshot("after", 0, 0, { [path]: "candidate" }));
+  for (const verb of ["plan", "apply"] as const) {
+    const output = report(args(verb, 0), 1);
+    expect(output.conflicts).toEqual([{ path, reason }]);
+    expect(output.applied).toEqual([]);
+    expectFindings(output.findings, [{
+      code: "OPENLUP_E_UPGRADE_FILE_CONFLICT",
+      observed: `${path}: ${reason}`,
+      cause: "The snapshots claim a path reserved for the store's client.",
+      fix: "Use snapshots that leave the store-owned client directory outside managed files.",
+      recheck: recheckUpgrade,
+    }], runCli(args(verb, 0), 1));
+    expect(readFileSync(join(app, path), "utf8")).toBe("original");
+  }
 });
 
 it("admits inclusive bounds and gives equal actions, writes and no-op replays at different ordinals", () => {

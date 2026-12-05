@@ -15,7 +15,12 @@ function upgradeConflictFinding({ path, reason, code, observed, cause, fix, rech
   if (code === "upgrade_owned_directory" || code === "upgrade_owned_file") return cliFinding(
     "OPENLUP_E_UPGRADE_FILE_CONFLICT", observed, cause, fix, recheck,
   );
-  const diverged = code === "upgrade_managed_file_edited";
+  if (reason === "managed path overlaps the store-owned client directory") return cliFinding(
+    "OPENLUP_E_UPGRADE_FILE_CONFLICT", `${path}: ${reason}`,
+    "The snapshots claim a path reserved for the store's client.",
+    "Use snapshots that leave the store-owned client directory outside managed files.", recheckUpgrade,
+  );
+  const diverged = reason === "current bytes match neither predecessor nor candidate";
   return cliFinding(
     "OPENLUP_E_UPGRADE_FILE_CONFLICT", `${path}: ${reason}`,
     diverged ? "A changed managed file diverged from both snapshots." : "A managed path has a spelling, symlink or file type obstruction.",

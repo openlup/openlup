@@ -1,1 +1,1 @@
-- Application file upgrade plans describe owned-file, owned-directory, line-ending and managed-region conflicts with repair guidance. Storefront verdicts can carry an upgrade version pair.
+- Starter application file upgrade plans describe owned-file, owned-directory, line-ending and managed-region conflicts with repair guidance. Storefront verdicts can carry an upgrade version pair.
