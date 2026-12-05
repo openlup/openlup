@@ -44,12 +44,19 @@ export const starterOptionalOwnedFiles: ReadonlySet<string> = new Set([
   "owned/invoice-provider.test.ts",
   // The storefront proof file: an upgraded store without it is proven with the kit's shipped values.
   "owned/storefront-proof.json",
+  "owned/host-mount.ts",
+  "owned/operation-types.ts",
 ]);
 
 export const starterSettingsHost = "owned/settings-host.ts";
 export const starterStoreConfig = "owned/store.config.ts";
 
-const carePauseSetting = /^ {4}'renewal\.subscriptionCare\.(pausePresets|retention)': \{\r?\n(?:(?!^ {4}\},).)*^ {4}\},/gmsu;
+// Count headings independently of the shape of the entry so a second key
+// cannot hide in another quote style or in a one-line entry.
+const carePauseHeading = /(["'`])renewal\.subscriptionCare\.(pausePresets|retention)\1[ \t]*\]?[ \t]*:/gu;
+const carePauseSetting = new RegExp(
+  String.raw`^ {4}(?:\[[ \t]*)?${carePauseHeading.source}[ \t]*\{\r?\n(?:(?!^ {4}\},).)*^ {4}\},`, "gmsu",
+);
 const carePauseSchema = /^ {8}schema: [\s\S]*?^ {8}\),\r?\n/mu;
 // Both schemas have these exact LF bytes in the 1.4.0, 1.5.0 and 1.5.1 starters.
 const publishedPauseSchemaHashes = new Map([
@@ -57,32 +64,43 @@ const publishedPauseSchemaHashes = new Map([
   ["retention", "0456d5cabf594097c1b38cbb0920fe344a64ebdcc3f756bed081179cebae5289"],
 ]);
 const managedOnlyPauseSchemaHash = "e81fb5ce6e7fcd828aa4cd78fb89b53bc2fefd401e837280d7a319a752da6c3b";
+const nativePauseSchemaHash = "2453be9027836a4ec8ac2876acd470240fac865dda967eb9ea7c1bd5905c5999";
+// Main's managed retention descriptor is shared byte-for-byte by the native starter.
+const managedRetentionSchemaHash = "6e6d0c908462eab01f3fc84289715a5aac8f4ed5be83592a17d950af0468280a";
+
+function pauseSchemaHash(schema: string): string | undefined {
+  const lf = schema.replaceAll("\r\n", "\n");
+  if (schema !== lf && schema !== lf.replaceAll("\n", "\r\n")) return undefined;
+  return createHash("sha256").update(lf).digest("hex");
+}
 
 export function managedPauseSettingsTarget(previous: string, candidate: string): string | undefined {
-  const prior = [...previous.matchAll(carePauseSetting)], next = [...candidate.matchAll(carePauseSetting)];
-  for (const sections of [prior, next]) {
-    if (sections.length !== publishedPauseSchemaHashes.size
-      || new Set(sections.map(match => match[1])).size !== publishedPauseSchemaHashes.size) return undefined;
+  const entryCount = publishedPauseSchemaHashes.size;
+  for (const host of [previous, candidate]) {
+    const headings = [...host.matchAll(carePauseHeading)].map(match => match[2]);
+    if (headings.length !== entryCount || new Set(headings).size !== entryCount) return undefined;
   }
+  const prior = [...previous.matchAll(carePauseSetting)], next = [...candidate.matchAll(carePauseSetting)];
+  if (prior.length !== entryCount || next.length !== entryCount) return undefined;
+
   const replacements = new Map<string, string>();
-  for (const [section, key] of prior) {
+  for (const [section, , key] of prior) {
     const schema = carePauseSchema.exec(section)?.[0];
-    const target = next.find(match => match[1] === key)?.[0];
+    const target = next.find(match => match[2] === key)?.[0];
     const targetSchema = target && carePauseSchema.exec(target)?.[0];
-    if (!schema || !targetSchema || !targetSchema.includes("'2_months'")) return undefined;
+    if (!schema || !targetSchema) return undefined;
+    const digest = pauseSchemaHash(schema);
+    const targetDigest = pauseSchemaHash(targetSchema);
+    const pausePresets = key === "pausePresets";
+    const managedDigest = pausePresets ? managedOnlyPauseSchemaHash : managedRetentionSchemaHash;
+    if (digest !== publishedPauseSchemaHashes.get(key!) && digest !== managedDigest) return undefined;
+    if (targetDigest !== managedDigest && !(pausePresets && targetDigest === nativePauseSchemaHash)) return undefined;
+    if (digest === targetDigest) continue;
     const eol = schema.includes("\r\n") ? "\r\n" : "\n";
-    const lf = schema.replaceAll("\r\n", "\n");
-    const targetLf = targetSchema.replaceAll("\r\n", "\n");
-    if (lf.replaceAll("\n", eol) !== schema) return undefined;
-    if (lf === targetLf) continue;
-    const digest = createHash("sha256").update(lf).digest("hex");
-    const nativeDescriptorUpgrade = key === "pausePresets" && digest === managedOnlyPauseSchemaHash
-      && targetLf.includes("The native save-offer acceptor retains its three supported presets.");
-    if (digest !== publishedPauseSchemaHashes.get(key!) && !nativeDescriptorUpgrade) return undefined;
-    replacements.set(key!, targetLf.replaceAll("\n", eol));
+    replacements.set(key!, targetSchema.replaceAll("\r\n", "\n").replaceAll("\n", eol));
   }
   if (!replacements.size) return undefined;
-  return previous.replace(carePauseSetting, (section: string, key: string) => {
+  return previous.replace(carePauseSetting, (section: string, _quote: string, key: string) => {
     const schema = replacements.get(key);
     return schema === undefined ? section : section.replace(carePauseSchema, () => schema);
   });

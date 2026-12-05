@@ -1878,15 +1878,16 @@ it("reconciles managed pause descriptors and preserves local settings compositio
 
 it.each([false, true])("upgrades the managed-only pause descriptor to native account support, customized=%s", customized => {
   const { directory } = fixture();
-  const previous = managedPauseSettingsTarget(predecessorPauseSettings("1.5.1"), pauseSettings)!
-    .replace("The native save-offer acceptor retains its three supported presets.", "The native account displays its supported subset.");
+  const nativeDescription = "The native save-offer acceptor retains its three supported presets.";
+  const managedDescription = "The native account displays its supported subset.";
+  expect(pauseSettings).toContain(nativeDescription);
+  const previous = pauseSettings.replace(nativeDescription, managedDescription);
   const selector = "config.renewal?.subscriptionCare?.pausePresets";
   const local = customized ? previous.replace(selector, "localPausePresets(config)") : previous;
   const target = managedPauseSettingsTarget(previous, pauseSettings);
   expect(target).toBeDefined();
   const result = mergeStarterCareFile(directory, Buffer.from(previous), Buffer.from(local), Buffer.from(target!)).toString("utf8");
-  expect(result).toBe(local.replace("The native account displays its supported subset.",
-    "The native save-offer acceptor retains its three supported presets."));
+  expect(result).toBe(local.replace(managedDescription, nativeDescription));
   expect(managedPauseSettingsTarget(result, pauseSettings)).toBeUndefined();
   expect(managedPauseSettingsTarget(previous.replaceAll("\n", "\r\n"), pauseSettings)).toBe(target!.replaceAll("\n", "\r\n"));
 });
