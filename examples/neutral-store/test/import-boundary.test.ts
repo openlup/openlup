@@ -113,17 +113,21 @@ test('owned client files stay within the browser import surface', async () => {
 
 test('owned client accepts an extensionless import of a dotted module basename', async () => {
   const target = await mkdtemp(join(tmpdir(), 'starter-client-dotted-import-'));
-  const directory = resolve(target, 'owned/client');
-  const source = resolve(directory, 'src/main.ts');
-  const module = resolve(directory, 'src/button.styles.ts');
-  await mkdir(dirname(source), { recursive: true });
-  await writeFile(source, "import './button.styles';");
-  await writeFile(module, 'export {};');
-  assert.equal(ts.resolveModuleName('./button.styles', source, { moduleResolution: ts.ModuleResolutionKind.Bundler },
-    ts.sys).resolvedModule?.resolvedFileName, module);
-  assert.deepEqual(await ownedClientFindings(target, directory), []);
-  await writeFile(resolve(directory, 'src/button.styles'), '<component />');
-  assert.match((await ownedClientFindings(target, directory)).join('\n'), /starter_owned_client_import_forbidden/u);
+  try {
+    const directory = resolve(target, 'owned/client');
+    const source = resolve(directory, 'src/main.ts');
+    const module = resolve(directory, 'src/button.styles.ts');
+    await mkdir(dirname(source), { recursive: true });
+    await writeFile(source, "import './button.styles';");
+    await writeFile(module, 'export {};');
+    assert.equal(ts.resolveModuleName('./button.styles', source, { moduleResolution: ts.ModuleResolutionKind.Bundler },
+      ts.sys).resolvedModule?.resolvedFileName, module);
+    assert.deepEqual(await ownedClientFindings(target, directory), []);
+    await writeFile(resolve(directory, 'src/button.styles'), '<component />');
+    assert.match((await ownedClientFindings(target, directory)).join('\n'), /starter_owned_client_import_forbidden/u);
+  } finally {
+    await rm(target, { recursive: true });
+  }
 });
 
 test('owned client import scan skips dependency and build directories but checks source', async () => {

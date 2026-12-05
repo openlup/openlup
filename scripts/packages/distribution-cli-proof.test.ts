@@ -24,7 +24,48 @@ import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimePro
   starterSubscriptionOffer, reconcileSubscriptionOfferCustomization, starterEditorPorts, starterDocumentFiles,
   reconcileDocumentCustomization, proveDistributionCliConsumer, proveInstalledCatalogueUpgrade, starterCheckoutFiles,
   proveStarterMountCollision, starterClientBoundaryFiles,
-  mergeStarterCareFile, needsStarterCareUpgrade, retainedOwnedVerdictPass } from "./distribution-cli-proof.ts";
+  mergeStarterCareFile, needsStarterCareUpgrade, resolveProofNpmCli, retainedOwnedVerdictPass } from "./distribution-cli-proof.ts";
+
+it("resolves npm outside the Node directory using the CLI path supplied by npm", async () => {
+  const npm = fixtureNpmCli();
+  const directory = mkdtempSync(join(tmpdir(), "proof-npm-layout-"));
+  try {
+    const nodeDirectory = join(directory, "node-bin");
+    const npmDirectory = join(directory, "npm-bin");
+    mkdirSync(nodeDirectory);
+    mkdirSync(npmDirectory);
+    const cli = join(npmDirectory, "npm-cli.js");
+    symlinkSync(realpathSync(npm), cli);
+    vi.stubEnv("npm_execpath", cli);
+    const resolved = resolveProofNpmCli(join(nodeDirectory, "node"));
+    expect(resolved).toBe(realpathSync(npm));
+    expect(execFileSync(process.execPath, [resolved, "--version"], { encoding: "utf8" }).trim()).toMatch(/^\d+\.\d+\.\d+$/u);
+
+    vi.stubEnv("npm_execpath", undefined);
+    const adjacent = join(nodeDirectory, process.platform === "win32" ? "node_modules/npm/bin/npm-cli.js" : "npm");
+    mkdirSync(dirname(adjacent), { recursive: true });
+    symlinkSync(cli, adjacent);
+    expect(resolveProofNpmCli(join(nodeDirectory, "node"))).toBe(resolved);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(directory, { recursive: true });
+  }
+});
+
+it("explains how to repair an unresolved proof npm CLI without searching PATH", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "proof-npm-missing-"));
+  try {
+    writeFileSync(join(directory, "npm"), "#!/bin/sh\nexit 91\n", { mode: 0o755 });
+    vi.stubEnv("PATH", directory);
+    vi.stubEnv("npm_execpath", undefined);
+    expect(() => resolveProofNpmCli(join(directory, "node-bin", "node"))).toThrow(
+      /proof_npm_realpath exit=none reason=proof_npm_realpath\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u,
+    );
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(directory, { recursive: true });
+  }
+});
 
 it("requires a named retained-verdict test pass even when the runner exits zero", () => {
   const name = "verification refuses the newest retained owned row with a serving mismatch or missing provenance";
@@ -43,7 +84,7 @@ it("requires a named retained-verdict test pass even when the runner exits zero"
 const contractFiles = ["distribution-cli-proof.ts", "exact-set-qualification.mjs"];
 const contractPaths = contractFiles.map(name => join(dirname(fileURLToPath(import.meta.url)), name));
 const tokens = /^[a-z][a-z0-9_]*$/u;
-const contractRoots = [["proveStarterRuntimeUpgrade", "runStarterRuntimeUpgrade", "completeStarterRuntimeProof"],
+const contractRoots = [["proveStarterRuntimeUpgrade", "runStarterRuntimeUpgrade", "completeStarterRuntimeProof", "resolveProofNpmCli"],
   ["prepareStarterCandidate", "prepareReleasedStarter", "qualifyCandidateOccupied"]];
 const commandAdapters = new Set("runCandidate run rawSql compose composeFor composeWithExit container up downProject socket exec jobCount quantity".split(" "));
 const adapters = new Set([...commandAdapters, "requireExit", "checked", "digest", "sha256", "recipe", "readRecipeGuide", "validateCandidateLockfile"]);
@@ -53,7 +94,8 @@ const rootCalls = new Map([
   ["qualifyCandidateOccupied", ["prepareStarterCandidate", "proveStarterRuntimeUpgrade", "completeStarterRuntimeProof"]],
   ["prepareStarterCandidate", ["prepareReleasedStarter"]],
   ["proveStarterRuntimeUpgrade", ["runStarterRuntimeUpgrade", "completeStarterRuntimeProof"]],
-  ["prepareReleasedStarter", ["site"]], ["runStarterRuntimeUpgrade", ["site"]], ["completeStarterRuntimeProof", ["site"]],
+  ["prepareReleasedStarter", ["site"]], ["runStarterRuntimeUpgrade", ["site", "resolveProofNpmCli"]],
+  ["completeStarterRuntimeProof", ["site"]], ["resolveProofNpmCli", ["site"]],
 ]);
 const operations = new Set(("assert mkdirSync readFileSync writeFileSync existsSync readdirSync renameSync rmSync realpathSync mkdtempSync cpSync linkSync " +
   "fetch randomBytes randomUUID homedir isolatedConsumerEnv starterUpgradeSnapshot readCurrentPackManifest parsePackagesConfig qualificationReceipt " +
@@ -66,7 +108,7 @@ const adapterOperations = new Map([
   ["recipe", "assert"], ["digest", "createHash"], ["sha256", "createHash"],
   ["validateCandidateLockfile", "assert.equal,assert,assert"],
 ]);
-const pure = new Set("Array.isArray AbortSignal.timeout Object.assign Object.fromEntries Object.keys Object.values Buffer.concat Buffer.from Number String Boolean Math.round performance.now tmpdir join dirname resolve Set isIPv4".split(" "));
+const pure = new Set("Array.isArray AbortSignal.timeout Object.assign Object.fromEntries Object.keys Object.values Buffer.concat Buffer.from Number String Boolean Math.round performance.now tmpdir join dirname resolve Set isIPv4 npmCliPath".split(" "));
 const methods = new Set("at entries filter find includes indexOf map slice some every sort split startsWith endsWith trim toString test replace match push join equals get has values update digest toISOString".split(" "));
 const roles = new Set("identity retained verifier mark checkoutAction createSettledReceipt settledFacts readSettlementContinuity stoppedApplication upgrade identityOfFiles recover cutover fingerprint guard databaseIp tcpClient exerciseJobs refusal".split(" "));
 const delegates = new Set([...roles, ...contractRoots.flat(), "attempt", "keep", "finish"]);
