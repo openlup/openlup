@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type { ReadinessInput, StorefrontReadinessObservation } from '@openlup/core/readiness';
 import { digestStorefrontFiles, parseStorefrontVerdict, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import { readClientUnit } from './client-unit.mjs';
-import { observeStorefrontBuild, proofPath, readStorefrontProof, summaryClientDigest, verdictDirectory } from './browser/storefront-proof-kit.ts';
+import { failedStorefrontVerdict, observeStorefrontBuild, positiveStorefrontVerdict, proofPath, readStorefrontProof, storefrontOwnershipFinding, summaryClientDigest, verdictDirectory } from './browser/storefront-proof-kit.ts';
 import { pendingBindings, type ApplicationBindings } from './host/bindings.ts';
 import { configurations, defaultConfigurationId } from './owned/store.config.ts';
 import { starterSellingConditions } from './shared/selling-conditions.ts';
@@ -66,7 +66,11 @@ export async function createVerificationInput(root = appRoot, bindings: Applicat
     storefront: {
       configurations: proof?.proofFile.configurations ?? Object.keys(configurations), declaredOperations, bindingFile,
       boundOperations: Object.keys(declaredOperations).filter(operation => typeof bindings.actions[operation as keyof typeof declaredOperations] === 'function'),
-      conditions: starterSellingConditions(), build, verdicts,
+      conditions: starterSellingConditions(), build,
+      verdicts: proof ? verdicts.map(verdict => {
+        const finding = positiveStorefrontVerdict(verdict) && storefrontOwnershipFinding(verdict, proof);
+        return finding ? failedStorefrontVerdict(verdict, finding) : verdict;
+      }) : verdicts,
       recheck: 'npm run proof:postgres -- --scenario {scenario}',
     } satisfies StorefrontReadinessObservation,
   };
