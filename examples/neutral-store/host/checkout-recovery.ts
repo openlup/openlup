@@ -261,7 +261,10 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
         // A paid snapshot has no open intent, so the attempt is read by its own intent and identity.
         const current = await simulator.readAttempt({ settlementIntentId: attempt.settlementIntentId, attemptId: attempt.id });
         const state = current?.id === attempt.id ? current.latestObservation?.outcome ?? current.state : attempt.state;
-        return { ok: true, value: { ...lineage, latestOrderRef: replacement.orderId, attemptRef: attempt.id, state } };
+        const answer = { ok: true as const, value: { ...lineage, latestOrderRef: replacement.orderId, attemptRef: attempt.id, state } };
+        // The dispatched receipt is the eligible recreation itself. A settled outcome is no longer a pending receipt,
+        // so it needs the same fresh current-link check as every other disclosing answer.
+        return state === attempt.state ? answer : linkRefusal(answer);
       }
       // Only the durable attempt started by expired recreation is eligible here. No attempt creation or retry.
       if (!latest.recreatedFromOrderId || !sameUuid(payload.orderRef, latest.orderId) || !latest.paymentIntentId) return refuse('unavailable');
