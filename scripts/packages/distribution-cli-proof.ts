@@ -415,6 +415,12 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
       site("upgrade_artifact_write", "upgrade_artifact_write", () => writeFileSync(join(from, file), bytes), { labels: [index] });
     }
     site("refresh_packages", "refresh_packages", () => run(from, "npm", ["ci", "--ignore-scripts", "--no-audit"]), { exit: true });
+    const proofKitTest = "test/storefront-proof-kit.test.ts";
+    if (next.files[proofKitTest]?.includes("verification refuses the newest retained owned row")) {
+      site("upgrade_retained_owned_verdict", "upgraded_starter_accepted_retained_owned_verdict",
+        () => run(from, process.execPath, ["--test", "--test-name-pattern=verification refuses the newest retained owned row", proofKitTest]),
+        { exit: true });
+    }
     const earlySource = site("early_runtime_source_exists", "early_runtime_source_exists", () => existsSync(source));
     site("early_runtime_file", "early_runtime_file", () => assert(!earlySource));
     const volume = original[1]?.split(" ").at(-1);

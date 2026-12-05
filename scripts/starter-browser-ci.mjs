@@ -2,7 +2,7 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
@@ -541,6 +541,140 @@ export function starterBrowserFailure(error, phase) {
   return new Error(/^starter_[A-Za-z_]+$/u.test(error.message) ? error.message : `starter_browser_${phase}_failed${refusal ? `_${refusal}` : ''}`);
 }
 
+/** Run the documented owned-submit witness against the installed starter. */
+export async function proveOwnedFixtureCheckout(app, run) {
+  const relative = 'owned/storefront-proof.json';
+  const proofPath = join(app, relative);
+  const shipped = JSON.parse(await readFile(proofPath, 'utf8'));
+  const checkout = '/configure/fixture';
+  const unit = join(app, 'owned/client');
+  await cp(join(root, 'examples/neutral-store/test/fixtures/client-unit'), unit, { recursive: true });
+  for (const file of ['src/main.tsx', 'vite.config.mjs'])
+    await copyFile(join(unit, file + '.txt'), join(unit, file));
+  const requireExit = async (label, file, args, expected, pattern, environment) => {
+    const { status, output } = await run(file, args, environment);
+    if (status !== expected || pattern && !pattern.test(output)) throw new Error(`starter_owned_fixture_${label}: exit ${status}, expected ${expected}`);
+    return output;
+  };
+  await requireExit('install', 'npm', ['--prefix', 'owned/client', 'ci', '--ignore-scripts', '--no-audit', '--fund=false'], 0);
+  const declare = async (entry, ownedCheckout = true) => {
+    const proof = structuredClone(shipped);
+    const client = { directory: 'owned/client', buildCommand: 'npm run build', outputDirectory: 'dist', paths: ['/configure'] };
+    proof.host = { client };
+    if (ownedCheckout) {
+      proof.routes.surfaces.checkout = entry === undefined ? '/configure/checkout' : checkout;
+      proof.host.surfaceClients = { checkout: 'owned' };
+      if (entry !== undefined) {
+        proof.routes.selectionEntry.one_time = entry;
+        proof.host.selectionEntryClients = { one_time: 'owned' };
+      }
+    } else {
+      proof.routes.surfaces.cart = checkout;
+      proof.routes.selectionEntry = { one_time: entry, subscription: checkout };
+      proof.host.surfaceClients = { cart: 'owned' };
+    }
+    await writeFile(proofPath, JSON.stringify(proof));
+  };
+  const duplicate = ['--scenario', 'duplicate_submit', '--width', '1280'];
+  const runBrowser = async (label, expected, pattern) => {
+    const tag = randomBytes(12).toString('hex');
+    await requireExit(label, process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--project', 'fixture_preview',
+      '--grep', 'storefront proof duplicate_submit at 1280$', 'browser/storefront-runner.spec.ts'], expected, pattern,
+    { OPENLUP_STOREFRONT_FIXTURE_ONLY: '1', OPENLUP_STOREFRONT_PROOF_RUN: tag });
+    const directory = join(app, storefrontVerdictDirectory);
+    const { runId } = JSON.parse(await readFile(join(directory, `run-${tag}.json`), 'utf8'));
+    return JSON.parse(await readFile(join(directory, `duplicate_submit.1280.${runId}.json`), 'utf8'));
+  };
+  const assertVerdict = (row, result, code) => {
+    if (row.result !== result || code && !row.findings.some(item => item.code === code))
+      throw new Error(`starter_owned_fixture_verdict: ${row.result}, expected ${result} ${code ?? ''}`);
+  };
+
+  await declare(undefined);
+  await requireExit('build', 'npm', ['run', 'build'], 0);
+  assertVerdict(await runBrowser('mixed_client', 1, /checkout_client_mismatch.*\/checkout.*\/configure\/checkout/u), 'failed', 'checkout_client_mismatch');
+
+  await declare(checkout + '?leave-owned=1', false);
+  const rejected = await runBrowser('wrong_build', 1, /clients_mismatch/u);
+  assertVerdict(rejected, 'failed', 'clients_mismatch');
+  // Populate the other required slots and an older success in the rejected slot.
+  const build = 'owned:' + rejected.build.clients.find(item => item.name === 'owned').digest;
+  for (const scenario of ['lost_response_reload', 'lost_response_edited_payload', 'duplicate_submit']) {
+    for (const width of [320, 1280]) {
+      const duplicate = scenario === 'duplicate_submit';
+      const runId = `support-${scenario}-${width}`;
+      const row = { ...rejected, runId, scenario, width, findings: [],
+        completedAt: new Date(Date.parse(rejected.completedAt) - 1).toISOString(),
+        result: duplicate ? 'safety_only' : 'passed',
+        control: duplicate ? rejected.control : { kind: 'block_read', negates: 'awaiting_payment', applied: true },
+        steps: rejected.steps.map(step => ({ ...step, path: checkout, clientBuild: build })),
+      };
+      await writeFile(join(app, storefrontVerdictDirectory, `${scenario}.${width}.${runId}.json`), JSON.stringify(row));
+    }
+  }
+  const verification = JSON.parse(await requireExit('verify', process.execPath, ['lifecycle.mjs', 'verify', '--json'], 2));
+  const fixture = verification.storefront.flows[0].proven.tiers.find(tier => tier.id === 'fixture_preview');
+  const failures = fixture.present.filter(row => row.result === 'failed' && row.freshness === 'current');
+  if (fixture.state !== 'unmet' || fixture.present.length !== 6 || failures.length !== 1 ||
+    failures[0].scenario !== 'duplicate_submit' || failures[0].width !== 1280)
+    throw new Error('starter_owned_fixture_rejected_verification_credit');
+
+  await declare(checkout);
+  await requireExit('owned_submit', 'npm', ['run', 'proof:fixture', '--', ...duplicate], 0, /1 safety_only/u);
+  await declare(checkout + '?broken-submit=1');
+  const broken = await runBrowser('broken_submit', 1, /checkout_create_missing.*owned checkout submit handler/u);
+  assertVerdict(broken, 'failed', 'checkout_create_missing');
+  if (broken.steps.some(step => step.commands.some(command => command.operation === 'create')))
+    throw new Error('starter_owned_fixture_broken_submit_sent_create');
+
+  await declare('/configure/sibling');
+  assertVerdict(await runBrowser('sibling', 1, /checkout_client_mismatch.*\/configure\/sibling.*\/configure\/fixture/u), 'failed', 'checkout_client_mismatch');
+  await declare(checkout + '?frame-submit=1');
+  assertVerdict(await runBrowser('child_frame', 1, /checkout_client_mismatch.*no unambiguous main-frame/u), 'failed', 'checkout_client_mismatch');
+
+  const managedIndex = await readFile(join(app, 'dist/index.html'), 'utf8');
+  const script = /<script[^>]+src="\/([^"]+)"/u.exec(managedIndex)?.[1];
+  if (!script) throw new Error('starter_owned_fixture_managed_entry_missing');
+  await writeFile(join(app, 'dist', script), 'throw new Error("managed submit control");');
+  await declare(checkout);
+  const healthy = await runBrowser('owned_only', 0);
+  assertVerdict(healthy, 'safety_only');
+  if (!healthy.steps.some(step => step.ledger?.orders === 1) ||
+    !healthy.checkoutCreates?.some(create => create.path === checkout && create.build?.startsWith('owned:')))
+    throw new Error('starter_owned_fixture_checkout_evidence_missing');
+}
+
+async function proveMixedPostgresCheckout(app, startHost, run) {
+  const path = join(app, 'owned/storefront-proof.json');
+  const original = await readFile(path);
+  const proof = JSON.parse(original);
+  proof.routes.surfaces.checkout = '/configure/checkout';
+  proof.host = {
+    ...proof.host,
+    client: { directory: 'owned/client', buildCommand: 'npm run build', outputDirectory: 'dist', paths: ['/configure'] },
+    surfaceClients: { checkout: 'owned' },
+  };
+  const unit = join(app, 'owned/client');
+  try {
+    await mkdir(join(unit, 'dist'), { recursive: true });
+    await writeFile(join(unit, 'dist/index.html'), '<!doctype html><title>Checkout without a submit handler</title>');
+    await writeFile(path, JSON.stringify(proof));
+    await writeBrowserFixtures(app, [await startHost()]);
+    const tag = randomBytes(12).toString('hex');
+    await run(tag);
+    const directory = join(app, storefrontVerdictDirectory);
+    const { runId } = JSON.parse(await readFile(join(directory, `run-${tag}.json`), 'utf8'));
+    const row = JSON.parse(await readFile(join(directory, `duplicate_submit.1280.${runId}.json`), 'utf8'));
+    if (row.result !== 'failed' || !row.findings.some(item =>
+      item.code === 'checkout_client_mismatch' && item.observed.includes('/checkout (managed:') &&
+      item.observed.includes('/configure/checkout (owned:')))
+      throw new Error('starter_browser_mixed_checkout_attribution_failed');
+  } finally {
+    await writeFile(path, original);
+    await rm(unit, { recursive: true, force: true });
+  }
+}
+
 export async function runStarterBrowser(options) {
   const started = performance.now(), outputs = [], privateValues = [];
   let phase = 'inputs', image;
@@ -628,6 +762,15 @@ export async function runStarterBrowser(options) {
         } finally {
           await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, failedReport, console.log, commandFailure);
         }
+        await proveOwnedFixtureCheckout(app, async (file, args, additions) => {
+          try {
+            const output = await command(file, args, app, { ...env, ...additions }, fixtureProofTimeoutMs);
+            return { status: 0, output };
+          } catch (error) {
+            return { status: error.cause?.code, output: `${error.cause?.stdout ?? ''}
+${error.cause?.stderr ?? ''}` };
+          }
+        });
         return;
       }
       await command('npm', ['run', 'build'], app, env);
@@ -643,6 +786,7 @@ export async function runStarterBrowser(options) {
       await runBrowserGroups((groupIndex, selection, attempt) =>
           withCleanup(async defer => {
             const suffix = randomBytes(6).toString('hex'), hosts = [];
+            let startMixedProofHost;
             const phaseTimes = {};
             let phaseStarted = performance.now(), timedPhase = 'setup';
             // Each phase's own duration in this group; the journeys entry is the Playwright command alone.
@@ -708,33 +852,37 @@ export async function runStarterBrowser(options) {
               privateValues.push(key);
               const keyFile = join(scratch, `${groupIndex}-${configuration}-key.json`);
               await writeFile(keyFile, JSON.stringify({ current: key }), { mode: 0o600 });
-              const port = await freePort(), baseURL = `http://127.0.0.1:${port}`;
+              const startHost = async () => {
+                const port = await freePort(), baseURL = `http://127.0.0.1:${port}`;
+                const child = spawn(process.execPath, ['--experimental-strip-types', join(app, 'host/server.ts'), '--configuration', configuration,
+                  '--port', String(port), '--listen', '127.0.0.1', '--database-url', runtimeUrl, '--quote-acceptance-key-file', keyFile,
+                  '--catalogue-publication-password-file', publicationPasswordFile],
+                { cwd: state, env: { ...env, PGPASSWORD: password }, stdio: ['ignore', 'pipe', 'pipe'] });
+                const exited = watchStarterHost(child, configuration, defer, recordLoss);
+                let hostOutput = '';
+                for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { hostOutput += String(chunk); outputs.push(String(chunk)); });
+                const deadline = performance.now() + 30000;
+                let ready = false;
+                while (!exited() && performance.now() < deadline) {
+                  cancellation.signal.throwIfAborted();
+                  try {
+                    const response = await fetch(`${baseURL}/api/config`, { signal: AbortSignal.timeout(1000) });
+                    if (response.ok && (await response.json()).config.id === configuration) { ready = true; break; }
+                  } catch { /* The host has not bound its loopback socket yet. */ }
+                  await new Promise(done => setTimeout(done, 100));
+                }
+                if (!ready) {
+                  const code = /\b(starter_[a-z_]+|ERR_[A-Z_]+)\b/u.exec(hostOutput)?.[1] ?? 'not_ready';
+                  throw new Error(`starter_browser_host_${configuration}_${code}`);
+                }
+                const browserRuntime = new URL(runtimeUrl);
+                browserRuntime.password = password;
+                return { id: configuration, baseURL, ownerUrl: installUrl, runtimeUrl: browserRuntime.href,
+                  state: `/app/.context/care-browser/${stateDirectory}/${configuration}` };
+              };
               timed(`host_${configuration}`);
-              const child = spawn(process.execPath, ['--experimental-strip-types', join(app, 'host/server.ts'), '--configuration', configuration,
-                '--port', String(port), '--listen', '127.0.0.1', '--database-url', runtimeUrl, '--quote-acceptance-key-file', keyFile,
-                '--catalogue-publication-password-file', publicationPasswordFile],
-              { cwd: state, env: { ...env, PGPASSWORD: password }, stdio: ['ignore', 'pipe', 'pipe'] });
-              const exited = watchStarterHost(child, configuration, defer, recordLoss);
-              let hostOutput = '';
-              for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { hostOutput += String(chunk); outputs.push(String(chunk)); });
-              const deadline = performance.now() + 30000;
-              let ready = false;
-              while (!exited() && performance.now() < deadline) {
-                cancellation.signal.throwIfAborted();
-                try {
-                  const response = await fetch(`${baseURL}/api/config`, { signal: AbortSignal.timeout(1000) });
-                  if (response.ok && (await response.json()).config.id === configuration) { ready = true; break; }
-                } catch { /* The host has not bound its loopback socket yet. */ }
-                await new Promise(done => setTimeout(done, 100));
-              }
-              if (!ready) {
-                const code = /\b(starter_[a-z_]+|ERR_[A-Z_]+)\b/u.exec(hostOutput)?.[1] ?? 'not_ready';
-                throw new Error(`starter_browser_host_${configuration}_${code}`);
-              }
-              const browserRuntime = new URL(runtimeUrl);
-              browserRuntime.password = password;
-              hosts.push({ id: configuration, baseURL, ownerUrl: installUrl, runtimeUrl: browserRuntime.href,
-                state: `/app/.context/care-browser/${stateDirectory}/${configuration}` });
+              hosts.push(await startHost());
+              if (groupIndex === storefrontProofGroupIndex) startMixedProofHost = startHost;
             }
             await writeBrowserFixtures(app, hosts);
             const proofRun = groupIndex === storefrontProofGroupIndex ? randomBytes(12).toString('hex') : undefined;
@@ -774,6 +922,20 @@ export async function runStarterBrowser(options) {
             const counts = output.match(/\b\d+ (?:passed|skipped|failed|did not run)\b/gu) ?? [];
             if (!counts.some(count => count.endsWith(' passed'))) throw new Error('starter_browser_results_missing');
             console.log(`Starter database journeys: ${counts.join(', ')}; group ${groupIndex + 1}`);
+            if (startMixedProofHost) {
+              phase = 'mixed_checkout';
+              await proveMixedPostgresCheckout(app, startMixedProofHost, async tag => {
+                const argv = browserArguments(app, image, name, options.localImage, tag);
+                try {
+                  await command('docker', [...argv, '--grep', 'storefront proof duplicate_submit at 1280$', 'browser/storefront-runner.spec.ts'],
+                    root, processEnvironment, browserCommandTimeoutMs);
+                } catch (error) {
+                  if (error.cause?.code === 1) return;
+                  throw error;
+                }
+                throw new Error('starter_browser_mixed_checkout_passed');
+              });
+            }
           }), () => cancellation.signal.aborted ? 'cancelled' : phase, options.groups, { retryJourneys: isHostedCi(processEnvironment), budgetMs: starterBrowserRetryBudgetMs(),
             reserveMs: !options.groups || options.groups.includes(catalogueUpgradeGroupIndex) ? catalogueUpgradeReserveMs : groupCleanupReserveMs });
     });

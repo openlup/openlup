@@ -9,7 +9,7 @@
  */
 import { spawn } from 'node:child_process';
 import { on, once } from 'node:events';
-import { appendFile, lstat, mkdir, chmod, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, chmod, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -25,7 +25,7 @@ import {
   type StorefrontProofFile, type StorefrontVerdict,
 } from '@openlup/platform/lifecycle';
 import { parseClientUnit, proofPath, type ClientUnit } from '../client-unit.mjs';
-import { assertSurfaceClients, inspectClientBuild, inspectClientBuilds, proofClientForPath } from '../host/client-builds.ts';
+import { assertSurfaceClients, inspectClientBuild, inspectClientBuilds, proofClientForPath, surfaceClient } from '../host/client-builds.ts';
 import { fixtureObserverAddress, fixtureScenarioAddress } from '../host/fixture-mode.ts';
 import { refusal } from '../shared/refusals.ts';
 import { actionPath } from '../shared/action-path.ts';
@@ -136,8 +136,8 @@ export async function startFixtureHost(root: string, configuration: string) {
   }
 }
 
-export function fixtureScenarioSession(page: Page, origin: string, scenario: string, configuration: string) {
-  const handle = createPageHandle(page, { origin });
+export function fixtureScenarioSession(page: Page, origin: string, scenario: string, configuration: string,
+  handle = createPageHandle(page, { origin })) {
   const observer = createFixtureProofObserver(page.request, scenario);
   const sessionHandle = { ...handle, async clearClientState() {
     // Keep the cookie for the ledger the runner just sampled while clearing the UI.
@@ -536,6 +536,68 @@ export type StorefrontJudgement =
 const sameList = (a: readonly unknown[], b: readonly unknown[]) => JSON.stringify(a) === JSON.stringify(b);
 const packageKey = (item: { name: string; version: string; integrity?: string | undefined }) => JSON.stringify([item.name, item.version, item.integrity ?? null]);
 
+export type CheckoutCreate = { path: string | null; build: string | null };
+
+export function proofOwnsCheckout(proof: StorefrontProof): boolean {
+  return proof.client !== undefined && surfaceClient(proof.proofFile, proof.client, 'checkout') === 'owned';
+}
+
+type OwnershipFinding = StorefrontVerdict['findings'][number];
+
+export function storefrontOwnershipFinding(verdict: StorefrontVerdict, proof: StorefrontProof): OwnershipFinding | undefined {
+  const { client } = proof;
+  if (!client) return;
+  const recheck = verdict.tier === 'fixture_preview' && verdict.width !== undefined
+    ? fixtureRecheck(verdict.scenario, verdict.width)
+    : proofRecheck;
+  for (const step of verdict.steps) {
+    if (step.path === null) continue;
+    const name = proofClientForPath(client, step.path);
+    const digest = verdict.build.clients.find(build => build.name === name)?.digest;
+    const actual = (step as typeof step & { clientBuild?: string }).clientBuild;
+    if (!digest || actual !== `${name}:${digest}`) return {
+      code: 'clients_mismatch', run: step.run, step: step.index,
+      observed: `Step ${step.index} on ${step.path} observed ${actual ?? 'no client build'}. Expected ${name}:${digest ?? 'unavailable'}.`,
+      cause: 'The browser document must be served by the build assigned to its proof path.',
+      fix: 'Reload the document from the correct client build when crossing client prefixes.',
+      recheck,
+    };
+  }
+  if (!proofOwnsCheckout(proof) || !positiveStorefrontVerdict(verdict)) return;
+  const route = proof.proofFile.routes?.surfaces?.checkout;
+  const path = route === undefined ? undefined : new URL(route, 'http://localhost').pathname;
+  const digest = verdict.build.clients.find(build => build.name === 'owned')?.digest;
+  const expected = `owned:${digest ?? 'unavailable'}`;
+  const raw = (verdict as StorefrontVerdict & { checkoutCreates?: unknown }).checkoutCreates;
+  const creates: unknown[] = Array.isArray(raw) ? raw : [];
+  const count = verdict.steps.flatMap(step => step.commands).filter(command => command.operation === 'create').length;
+  const complete = count > 0 && creates.length === count;
+  const incorrect = complete ? creates.findIndex(create =>
+    !isRecord(create) || typeof create.path !== 'string' || proofClientForPath(client, create.path) !== 'owned'
+    || new URL(create.path, 'http://localhost').pathname !== create.path || (path !== undefined && create.path !== path)
+    || !digest || create.build !== expected) : -1;
+  if (complete && incorrect === -1) return;
+  const first: unknown = incorrect === -1 ? undefined : creates[incorrect];
+  const sourcePath = isRecord(first) && typeof first.path === 'string' ? first.path.split(/[?#]/u)[0] : undefined;
+  const sourceBuild = isRecord(first) && typeof first.build === 'string' ? first.build : 'no committed build';
+  const observed = sourcePath ? `${sourcePath} (${sourceBuild})` : 'no unambiguous main-frame document evidence';
+  return {
+    code: 'checkout_client_mismatch', run: null, step: null,
+    observed: `Checkout create observed ${observed}. Expected ${path ?? 'an owned path'} (${expected}).`,
+    cause: 'Each create must originate from the declared owned checkout in the same-origin main frame.',
+    fix: 'Make the selection flow reach the owned checkout and issue the create from its submit handler, then collect fresh proof.',
+    recheck,
+  };
+}
+
+export function positiveStorefrontVerdict(verdict: StorefrontVerdict): boolean {
+  return verdict.result === 'passed' || verdict.result === 'safety_only';
+}
+
+export function failedStorefrontVerdict(verdict: StorefrontVerdict, finding: OwnershipFinding): StorefrontVerdict {
+  return { ...verdict, result: 'failed', findings: [...verdict.findings, finding] };
+}
+
 /**
  * Green only when the verdict belongs to this run and build, and its result is the expected one: `passed` or
  * `safety_only` as expected for an admitted scenario, or for a scenario that is not admitted a `not_run` with exactly
@@ -570,14 +632,17 @@ export function judgeStorefrontVerdict(expected: ExpectedStorefrontResult, verdi
     [harness.catalogueVersion === 1, 'catalogue_version_mismatch', `catalogue version ${harness.catalogueVersion}, expected 1`],
   ];
   for (const [holds, reason, detail] of checks) if (!holds) return red(reason, detail);
-  if (run.proof.client) {
-    for (const step of found.steps) {
-      if (step.path === null) continue;
-      const name = proofClientForPath(run.proof.client, step.path);
-      const digest = build.clients.find(client => client.name === name)?.digest;
-      if (!digest || (step as typeof step & { clientBuild?: string }).clientBuild !== `${name}:${digest}`)
-        return red('clients_mismatch', `Step ${step.index} on ${step.path} did not observe the ${name} build digest.`);
-    }
+  const ownership = storefrontOwnershipFinding(found, run.proof);
+  if (ownership) return { ok: false, reason: ownership.code, detail: ownership.observed, refusal: ownership };
+  if (proofOwnsCheckout(run.proof) && expected.result !== 'not_run' &&
+    (found.stimulus.create ?? 0) === 0 && found.findings.some(item => item.code === 'adapter_matcher_unmatched' || item.code === 'stimulus_not_create')) {
+    const finding = {
+      code: 'checkout_create_missing', observed: 'The owned checkout sent no request matched as a create.',
+      cause: 'Proof needs the owned submit handler to send a matched checkout create.',
+      fix: 'Check the owned checkout submit handler and run proof again. If it sends a different store action, update host.commands.create to match.',
+      recheck: tier === 'fixture_preview' ? fixtureRecheck(run.scenario, run.width) : `npm run proof:postgres -- --scenario ${run.scenario}`,
+    };
+    return { ok: false, reason: finding.code, detail: finding.observed, refusal: finding };
   }
   const unexpected = red('result_unexpected', `result ${found.result}, expected ${expected.result}`);
   if (found.result !== expected.result) return unexpected;
@@ -607,6 +672,17 @@ export async function writeStorefrontVerdict(root: string, verdict: StorefrontVe
   await writeFile(path, text, { flag: 'wx', mode: 0o600 });
   await chmod(path, 0o600);
   return path;
+}
+
+/** Keep a rejected positive row in its original slot, replacing it atomically. */
+async function replaceReportedVerdict(path: string, verdict: StorefrontVerdict): Promise<void> {
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, serializeStorefrontVerdict(verdict), { flag: 'wx', mode: 0o600 });
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, { force: true });
+  }
 }
 
 /** The runner's default quiet window and wait per step, in ms, used for a conservative test limit in both tiers. */
@@ -697,7 +773,19 @@ export async function storefrontProofReport(root: string, tag: string, options: 
         problems.push(redact(`  ${verdictDirectory}/${name}: ${code} (whole scenario): observed ${observed} cause ${cause} fix ${fix} recheck ${tier === 'fixture_preview' ? fixtureRecheck(scenario.id, width) : recheck}`));
         continue;
       }
-      entries.push({ verdict: parsed.verdict, judgement: judgeStorefrontVerdict(expectedStorefrontResult(scenario, declared), parsed.verdict, { runId: run.runId, scenario: scenario.id, width, proof, identity, tier }) });
+      let { verdict } = parsed;
+      const judgement = judgeStorefrontVerdict(expectedStorefrontResult(scenario, declared), verdict, { runId: run.runId, scenario: scenario.id, width, proof, identity, tier });
+      if (!judgement.ok && positiveStorefrontVerdict(verdict)) {
+        const finding = judgement.refusal ?? {
+          code: judgement.reason, observed: judgement.detail,
+          cause: 'The final proof report rejected the verdict for this scenario and build.',
+          fix: 'Keep the declared proof file and both client builds unchanged through the proof and run it again.',
+          recheck,
+        };
+        verdict = failedStorefrontVerdict(verdict, { run: null, step: null, ...finding });
+        await replaceReportedVerdict(join(root, verdictDirectory, name!), verdict);
+      }
+      entries.push({ verdict, judgement });
     }
   }
   const { playwrightExit } = options;
@@ -749,7 +837,8 @@ export function formatStorefrontProofSummary(entries: ReadonlyArray<{ verdict: S
       lines.push(redact(`${at} ${item.code} (${place}): observed ${item.observed} cause ${item.cause} fix ${item.fix} recheck ${item.recheck}`));
     }
   }
-  const head = `storefront proof: tier ${tier}; configuration ${configuration}; client root ${ownedRoot ?? (suppliedClient ? 'supplied' : clientRoot)}; client digest ${clientDigest}; `
+  const digestLabel = ownedRoot && (counts.other || problems.length) ? 'configured client digest' : 'client digest';
+  const head = `storefront proof: tier ${tier}; configuration ${configuration}; client root ${ownedRoot ?? (suppliedClient ? 'supplied' : clientRoot)}; ${digestLabel} ${clientDigest}; `
     + `verdicts ${verdictDirectory}; ${counts.passed} passed, ${counts.safety_only} safety_only, ${counts.not_run} not_run (declared), ${counts.other} other`;
   const { sellStatus, readiness } = storefrontProofReadiness(tier);
   return [redact(head), sellStatus, ...lines, ...problems, readiness].join('\n');

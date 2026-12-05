@@ -16,25 +16,53 @@ export function proofClientForPath(client: ClientUnit, path: string) {
   catch { return undefined; }
 }
 
+export function surfaceClient(proof: StorefrontProofFile, client: ClientUnit, surface: string): ClientBuild['name'] {
+  const assignments = proof.host?.surfaceClients;
+  const assigned = assignments && typeof assignments === 'object' && Object.hasOwn(assignments, surface)
+    ? (assignments as Record<string, unknown>)[surface] : undefined;
+  return assigned === 'owned' || assigned === 'managed' ? assigned : client.paths === 'all' ? 'owned' : 'managed';
+}
+
 export function assertSurfaceClients(proof: StorefrontProofFile, client: ClientUnit, recheck: string) {
   const routes = proof.routes?.surfaces ?? {};
-  const declared = proof.host?.surfaceClients;
-  const entry = declared && typeof declared === 'object' && !Array.isArray(declared) ? Object.entries(declared) : [];
-  const refuse = (observed: string) => {
+  const selections = proof.routes?.selectionEntry ?? {};
+  const refuseSurface = (observed: string) => {
     throw refusal('starter_storefront_surface_client_mismatch', `${proofPath}#host.surfaceClients`, observed,
       'The proof surface must be served by its declared build.',
       'Align the surface route and host.client.paths, and set host.surfaceClients.<surface> to "owned" or "managed" for an explicit assignment.',
       recheck);
   };
+  const declared = proof.host?.surfaceClients;
+  const surfaces = declared && typeof declared === 'object' && !Array.isArray(declared) ? Object.entries(declared) : [];
   if ((declared !== undefined && (!declared || typeof declared !== 'object' || Array.isArray(declared)))
-    || entry.some(([surface, name]) => !Object.hasOwn(routes, surface) || (name !== 'owned' && name !== 'managed')))
-    refuse('The surface assignment must map declared surfaces to "owned" or "managed".');
-  const assignments = new Map(entry);
-  const expected = (surface: string) => assignments.get(surface) ?? (client.paths === 'all' ? 'owned' : 'managed');
-  const paths = [...Object.entries(routes), ...Object.values(proof.routes?.selectionEntry ?? {}).map(path => ['cart', path] as const)];
-  for (const [surface, path] of paths) {
+    || surfaces.some(([surface, name]) => !Object.hasOwn(routes, surface) || (name !== 'owned' && name !== 'managed')))
+    refuseSurface('The surface assignment must map declared surfaces to "owned" or "managed".');
+
+  const refuseSelection = (observed: string) => {
+    throw refusal('starter_storefront_surface_client_mismatch', `${proofPath}#host.selectionEntryClients`, observed,
+      'The selection entry must be served by its assigned client build.',
+      'Align the entry route and host.client.paths, and assign declared modes to "owned" or "managed" in host.selectionEntryClients.',
+      recheck);
+  };
+  const entryClients = proof.host?.selectionEntryClients;
+  const entries = entryClients && typeof entryClients === 'object' && !Array.isArray(entryClients) ? Object.entries(entryClients) : [];
+  if (entryClients !== undefined && (!entryClients || typeof entryClients !== 'object' || Array.isArray(entryClients)))
+    refuseSelection('The selection entry assignment must be an object.');
+  for (const [mode, name] of entries) {
+    if (!Object.hasOwn(selections, mode) || (name !== 'owned' && name !== 'managed'))
+      refuseSelection(`The selection entry assignment names an undeclared route or invalid assignment for ${JSON.stringify(mode)}.`);
+  }
+  const selectionClients = new Map<string, ClientBuild['name']>(entries);
+  const check = (label: string, path: string, expected: ClientBuild['name'], refuse: (message: string) => void) => {
     const actual = proofClientForPath(client, path);
-    if (actual !== expected(surface)) refuse(`The ${surface} proof route ${path.split('?')[0]} resolves to ${actual ?? 'an invalid path'} with a proof assignment of ${String(expected(surface))}.`);
+    if (actual !== expected) refuse(`The ${label} proof route ${path.split('?')[0]} resolves to ${actual ?? 'an invalid path'} with a proof assignment of ${expected}.`);
+  };
+  for (const [surface, path] of Object.entries(routes))
+    check(surface, path, surfaceClient(proof, client, surface), refuseSurface);
+  for (const [mode, path] of Object.entries(selections)) {
+    const assigned = selectionClients.get(mode);
+    if (assigned) check(`selection entry for ${mode}`, path, assigned, refuseSelection);
+    else check('cart', path, surfaceClient(proof, client, 'cart'), refuseSurface);
   }
 }
 

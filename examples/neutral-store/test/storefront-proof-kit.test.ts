@@ -333,6 +333,133 @@ test('verification reports database-less bindings and compares the newest worksp
   assert.ok(flow.proven.findings.some(item => item.observed.includes('stale') && item.recheck === 'npm run proof:postgres -- --scenario lost_response_reload'));
 });
 
+const ownedPath = '/configure/fixture';
+const ownedBuild = 'sha256:' + 'd'.repeat(64);
+
+function ownedDeclaration(checkout: string | null = ownedPath, paths: string[] | 'all' = ['/configure']) {
+  const declaration = structuredClone(shippedStorefrontProof);
+  if (checkout === null) delete declaration.routes?.surfaces?.checkout;
+  else declaration.routes!.surfaces!.checkout = checkout;
+  declaration.host = {
+    client: { directory: 'owned/client', buildCommand: 'npm run build', outputDirectory: 'dist', paths },
+    ...(checkout !== null ? { surfaceClients: { checkout: 'owned' } } : {}),
+  };
+  return declaration;
+}
+
+test('the owned one-time selection entry is independent of the managed cart', async () => {
+  const declaration = ownedDeclaration();
+  declaration.routes!.selectionEntry!.one_time = ownedPath + '?broken-submit=1';
+  declaration.host!.selectionEntryClients = { one_time: 'owned' };
+  const path = 'owned/storefront-proof.json';
+  await readStorefrontProof(await application({ [path]: JSON.stringify(declaration) }), 'fixture_preview');
+  for (const assignments of [{ unknown: 'owned' }, { one_time: 'missing' }, { one_time: 'managed' }, []]) {
+    declaration.host!.selectionEntryClients = assignments;
+    const directory = await application({ [path]: JSON.stringify(declaration) });
+    assertFourParts(await refusalOf(() => readStorefrontProof(directory, 'fixture_preview')), 'starter_storefront_surface_client_mismatch');
+  }
+});
+
+test('an owned checkout judges each create against its source path and serving build', async () => {
+  const target = scenario('owned_checkout', [], 'none');
+  const build = { ...identity.build, clients: [...identity.build.clients, { name: 'owned', digest: ownedBuild }] };
+  for (const checkout of [ownedPath, null]) {
+    const declaration = ownedDeclaration(checkout, checkout ? ['/configure'] : 'all');
+    const app = await application({ 'owned/storefront-proof.json': JSON.stringify(declaration) });
+    const enrolled = { ...await readStorefrontProof(app), digest: proofDigest };
+    const run = { ...runOf(target), proof: enrolled, identity: { ...identity, build } };
+    const verdict = verdictFor(target, 'safety_only', [], v => {
+      v.build = build;
+      v.steps = [{
+        ...v.steps[0]!, path: ownedPath,
+        commands: [{ operation: 'create', ordinal: 0, key: { present: true, sameAs: null } }],
+        clientBuild: 'owned:' + ownedBuild,
+      } as StorefrontVerdict['steps'][number]];
+    });
+    const expected = expectedStorefrontResult(target, declared);
+    const forms = [
+      { path: ownedPath, build: 'owned:' + ownedBuild, ok: true },
+      { path: '/configure/sibling', build: 'owned:' + ownedBuild, ok: checkout === null },
+      { path: '/checkout', build: 'managed:' + clientDigest, ok: false },
+      { path: null, build: null, ok: false },
+    ];
+    for (const { path, build, ok } of forms) {
+      const row = { ...verdict, checkoutCreates: [{ path, build }] };
+      assert.equal(judgeStorefrontVerdict(expected, row, run).ok, ok, String(path));
+    }
+    assert.equal(judgeStorefrontVerdict(expected, verdict, run).ok, false, 'missing provenance');
+  }
+});
+
+test('verification refuses the newest retained owned row with a serving mismatch or missing provenance', async () => {
+  const declaration = ownedDeclaration();
+  const app = await application({
+    ...Object.fromEntries(identity.build.packages.map(({ name, version }) => [`node_modules/${name}/package.json`, JSON.stringify({ version })])),
+    'dist/index.html': 'managed build',
+    'owned/client/dist/index.html': 'owned build',
+    'owned/storefront-proof.json': JSON.stringify(declaration),
+  });
+  const { build } = (await createVerificationInput(app)).storefront!;
+  const owned = 'owned:' + build!.clients.find(client => client.name === 'owned')!.digest;
+  for (const [id, result] of [['lost_response_reload', 'passed'], ['duplicate_submit', 'safety_only'], ['lost_response_edited_payload', 'passed']] as const) {
+    for (const width of [320, 1280]) {
+      const target = storefrontScenarios.find(item => item.id === id)!;
+      const row = verdictFor(target, result, [], v => {
+        v.width = width;
+        v.tier = 'fixture_preview';
+        v.harness.observer = 'fixture';
+        v.build = { source: 'claimed', packages: [...build!.packages], clients: [...build!.clients], proofFile: build!.proofFile };
+        v.steps = [{ ...v.steps[0]!, path: ownedPath, clientBuild: owned,
+          commands: [{ operation: 'create', ordinal: 0, key: { present: true, sameAs: null } }],
+        } as StorefrontVerdict['steps'][number]];
+      });
+      await writeStorefrontVerdict(app, { ...row, checkoutCreates: [{ path: ownedPath, build: owned }] } as StorefrontVerdict);
+      if (id !== 'duplicate_submit') continue;
+      const newest = { ...row, runId: 'newest-run', completedAt: '2026-11-28T10:00:00.000Z' };
+      if (width === 320) Object.assign(newest.steps[0]!, { clientBuild: 'managed:' + clientDigest });
+      await writeStorefrontVerdict(app, newest);
+    }
+  }
+  const fixture = (await verifyApp(await createVerificationInput(app))).storefront!.flows[0]!.proven.tiers[0]!;
+  assert.equal(fixture.state, 'unmet');
+  assert.equal(fixture.present.filter(row => row.result === 'failed').length, 2);
+  assert.equal(fixture.present.filter(row => row.result === 'passed').length, 4);
+});
+
+test('final proof reporting keeps a build rejection failed after the original bytes are restored', async () => {
+  const app = await application({
+    ...Object.fromEntries(identity.build.packages.map(({ name, version }) => [`node_modules/${name}/package.json`, JSON.stringify({ version })])),
+    'dist/index.html': 'original build',
+    'owned/storefront-proof.json': await shippedText(),
+  });
+  const tier = 'fixture_preview' as const;
+  const proof = await readStorefrontProof(app, tier);
+  const original = await storefrontBuildIdentity(app, proof, undefined, tier);
+  const target = storefrontScenarios.find(item => item.id === 'duplicate_submit')!;
+  const row = verdictFor(target, 'safety_only', [], verdict => {
+    verdict.tier = tier;
+    verdict.build = original.build;
+    verdict.harness.observer = 'fixture';
+    verdict.harness.declaredOutcomes = [...fixtureOutcomes].sort();
+  });
+  const path = await writeStorefrontVerdict(app, row);
+  await recordStorefrontRun(app, 'final-build-run', { runId, scenario: target.id, width });
+  const options = { proof, scenarios: [target], playwrightExit: 0, tier };
+  await writeFile(join(app, 'dist/index.html'), 'different build');
+  const rejected = await storefrontProofReport(app, 'final-build-run', { ...options, identity: await storefrontBuildIdentity(app, proof, undefined, tier) });
+  assert.equal(rejected.exitCode, 1);
+  assert.match(rejected.text, /clients_mismatch/u);
+  const stored = JSON.parse(await readFile(path, 'utf8'));
+  assert.equal(stored.result, 'failed');
+  assert.equal(stored.completedAt, row.completedAt);
+  await writeFile(join(app, 'dist/index.html'), 'original build');
+  const restored = await storefrontProofReport(app, 'final-build-run', { ...options, identity: await storefrontBuildIdentity(app, proof, undefined, tier) });
+  assert.equal(restored.exitCode, 1);
+  const current = (await verifyApp(await createVerificationInput(app))).storefront!.flows[0]!.proven.tiers[0]!.present[0]!;
+  assert.equal(current.freshness, 'current');
+  assert.equal(current.result, 'failed');
+});
+
 test('K1: expected result follows admission and the control', () => {
   assert.equal(expectedStorefrontResult(scenario('a', ['declined'], 'block_read'), declared).result, 'passed');
   assert.equal(expectedStorefrontResult(scenario('b', [], 'none'), declared).result, 'safety_only');

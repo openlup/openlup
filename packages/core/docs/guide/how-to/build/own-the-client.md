@@ -67,9 +67,18 @@ Run `./lifecycle proof fixture` and `./lifecycle proof postgres` from the
 application root. Both tiers use the declared configurations and widths and
 include the store's owned browser specs. Set `host.surfaceClients`, for example
 `{"product":"owned"}`, when a prefix takes over a named proof surface. A whole
-storefront build defaults to owned surfaces. Set the surface and selection
-entry routes to match the browser pages. The verdict records the build digest
-and the client build that served each observed path.
+storefront build defaults to owned surfaces. Selection entries inherit the
+cart assignment. Set `host.selectionEntryClients`, for example
+`{"one_time":"owned"}`, when an entry opens an owned page while the cart stays
+managed. Each key must have a matching route in `routes.selectionEntry`.
+
+For an owned checkout, point the selection flow at `routes.surfaces.checkout`
+and send creates from that page's main frame. If a whole-client declaration
+omits the checkout route, the proof accepts creates from its owned main-frame
+pages. The verdict records the serving build and the checkout path that sent
+each create. Rerun proof after upgrading if retained owned checkout verdicts
+lack this evidence. A failed verdict remains in its slot until a newer proof
+replaces it.
 
 To admit additional asset origins, use the application's owned host security
 policy. Supply arrays of canonical HTTPS or loopback HTTP origins under
