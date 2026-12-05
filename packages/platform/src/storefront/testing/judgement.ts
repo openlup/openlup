@@ -33,6 +33,8 @@ export const JUDGEMENT: Readonly<Record<string, { readonly group: number; readon
   request_budget_exceeded: { group: 5, rank: 3, result: "not_run" },
   adapter_matcher_unmatched: { group: 6, rank: 0, result: "not_run" },
   "adapter_anchor_missing:action": { group: 6, rank: 0, result: "not_run" },
+  "adapter_anchor_missing:offer_unusable": { group: 6, rank: 0, result: "not_run" },
+  "adapter_anchor_missing:offer_unmeasured": { group: 6, rank: 0, result: "not_run" },
   "adapter_anchor_missing:field": { group: 6, rank: 0, result: "not_run" },
   anchor_hidden: { group: 6, rank: 0, result: "not_run" },
   progress_not_reached: { group: 7, rank: 0, result: "failed" },

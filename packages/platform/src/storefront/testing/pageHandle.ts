@@ -9,7 +9,7 @@ type StructuralLocator = {
   waitFor(options: { state: "attached"; timeout: number }): Promise<void>;
   evaluateAll<R>(pageFunction: (elements: never[], attributes: string[]) => R | Promise<R>, attributes: string[]): Promise<R>;
   isEnabled(options: { timeout: number }): Promise<boolean>;
-  click(options: { timeout: number }): Promise<void>;
+  click(options: { timeout: number; trial?: boolean }): Promise<void>;
   fill(value: string, options: { timeout: number }): Promise<void>;
   /** Commits a typed value as a buyer leaving the field does; a Playwright locator has it. */
   blur?(options: { timeout: number }): Promise<void>;
@@ -138,7 +138,9 @@ async function appeared(locator: StructuralLocator, timeout: number): Promise<bo
  * bound ends as appeared: a `waitFor` that timed out is followed by one read of
  * the page, so a bound of 0 checks for an element attached now. `perform` and
  * `fill` then act within the same bound and reject with the page's timeout
- * error when they cannot. Anchor visibility is measured in the page by one
+ * error when they cannot. `observeOffers` uses bounded trial clicks, then
+ * measures the state and the first match for every offer in a single document
+ * read. Anchor visibility is measured in the page by one
  * self-contained function.
  *
  * @experimental
@@ -206,6 +208,32 @@ export function createPageHandle(page: StructuralPage, options: { readonly origi
       if (measurement === null) return null;
       const { width, height, insideScrollArea, hidden, transparent, coveredAtCentre, fillable } = measurement;
       return { width, height, insideScrollArea, hidden, transparent, coveredAtCentre, fillable };
+    },
+    async observeOffers(state, offers, { timeoutMs }) {
+      const selectors = offers.map(selectorOf);
+      const trials = [];
+      const timeout = bound(timeoutMs);
+      for (const selector of selectors) {
+        try {
+          await page.locator(selector).first().click({ timeout, trial: true });
+          trials.push(true);
+        } catch (error) {
+          if (!(error instanceof Error) || error.name !== "TimeoutError") throw error;
+          trials.push(false);
+        }
+      }
+      const measured = await page.locator(":root").evaluateAll(anchorVisibility, ["", selectorOf(state), ...selectors]);
+      const byTarget = new Map(measured.map((entry) => [entry.offer?.index, entry]));
+      const expected = byTarget.get(0);
+      return {
+        stateVisible: expected !== undefined && visible(expected),
+        offers: trials.map((passed, index) => {
+          const offer = byTarget.get(index + 1);
+          if (offer === undefined) return null;
+          const { width, height, insideScrollArea, hidden, transparent, coveredAtCentre } = offer;
+          return { width, height, insideScrollArea, hidden, transparent, coveredAtCentre, actionable: passed && offer.offer?.enabledHit === true };
+        }),
+      };
     },
     async anchors(locators = {}) {
       const { state, action } = storefrontAnchor.attribute;

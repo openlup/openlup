@@ -409,6 +409,13 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
       site("client_import_check_installed", "import_boundary_test_installed",
         () => assert.equal(appliedCheck, next.files[importBoundaryTest]), { labels: ["import_boundary_test"] });
     }
+    const storefrontRunner = "browser/storefront-runner.spec.ts";
+    if (next.files[storefrontRunner] !== undefined) {
+      const installedRunner = site("storefront_runner_read", "storefront_runner_read",
+        () => readFileSync(join(from, storefrontRunner), "utf8"));
+      site("storefront_runner_installed", "storefront_runner_installed",
+        () => assert.equal(installedRunner, next.files[storefrontRunner]));
+    }
     const artefacts = site("candidate_artifact_list", "candidate_artifact_list", () => readdirSync(join(to, "artifacts")));
     for (const [index, file] of ["package-lock.json", ".starter-origin.json", ...artefacts.map(name => "artifacts/" + name)].entries()) {
       const bytes = site("upgrade_artifact_read", "upgrade_artifact_read", () => readFileSync(join(to, file)), { labels: [index] });

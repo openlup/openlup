@@ -619,8 +619,13 @@ export async function proveScenario(scenario: string, page: PageHandle, session:
 }
 ```
 
-`createPageHandle` builds the `PageHandle` from a Playwright page. Without an
-`outcomes` driver, a scenario that needs a payment outcome ends `not_run`. A
+`createPageHandle` builds the `PageHandle` from a Playwright page. When a
+scenario requires an offer, its expected state and the buyer's control must
+appear together. The runner checks that the control is visible, enabled, stable
+and can receive pointer input without clicking it. A custom page handle must
+implement `observeOffers` to prove a required offer.
+
+Without an `outcomes` driver, a scenario that needs a payment outcome ends `not_run`. A
 matcher sees only the method and the path, so a store whose operations share
 one endpoint cannot tell a create from a read.
 
@@ -840,7 +845,9 @@ says what to change:
   declaring it in `autoProgress` ends
   [`auto_progress_undeclared`](../../reference/storefront-verdict.md#auto_progress_undeclared).
 - `vacuous` means the page showed progress that the control run should have
-  ruled out, so the clean run's progress proves nothing. Each case of
+  ruled out, so the clean run's progress proves nothing. The finding also
+  records a state seen during a control step that disappeared before the
+  settled `observedAnchors` sample. Each case of
   [`vacuous_progress`](../../reference/storefront-verdict.md#vacuous_progress)
   has its own fix: show the state only from a server answer; declare an action
   the page performs by itself; or apply and declare one changed-payload policy.

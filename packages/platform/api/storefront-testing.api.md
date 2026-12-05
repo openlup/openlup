@@ -265,6 +265,11 @@ export type StorefrontObserver = {
  * - `anchors(locators)` lists the visible `state:<value>` and
  *   `action:<value>` anchors, sorted; `locators` maps such a name to a custom
  *   CSS locator that replaces its attribute anchor.
+ * - `observeOffers` measures the expected state and the first match for each
+ *   required offer together after bounded actionability checks without clicking.
+ *   It returns one measurement per offer in input order. The clean run requires
+ *   this capability for a visible offer and requires the state and all offers
+ *   to be visible together. `createPageHandle` supplies the capability.
  * - `perform` clicks, and resolves `false` without clicking when the target is
  *   absent or disabled; `fill` types a string and commits it as a buyer
  *   leaving the field does (the field is blurred, so a page that reacts on
@@ -340,6 +345,14 @@ export type PageHandle = {
         fillable?: boolean;
     } | null>;
     anchors(locators?: Readonly<Record<string, string>>): Promise<string[]>;
+    observeOffers?(state: StorefrontPageTarget, offers: readonly StorefrontPageTarget[], options: {
+        readonly timeoutMs: number;
+    }): Promise<{
+        stateVisible: boolean;
+        offers: readonly (NonNullable<Awaited<ReturnType<PageHandle["find"]>>> & {
+            actionable: boolean;
+        } | null)[];
+    }>;
     perform(target: StorefrontPageTarget, options: {
         readonly timeoutMs: number;
     }): Promise<boolean>;
@@ -580,6 +593,7 @@ type StructuralLocator = {
     }): Promise<boolean>;
     click(options: {
         timeout: number;
+        trial?: boolean;
     }): Promise<void>;
     fill(value: string, options: {
         timeout: number;
@@ -656,7 +670,9 @@ type StructuralPage = {
  * bound ends as appeared: a `waitFor` that timed out is followed by one read of
  * the page, so a bound of 0 checks for an element attached now. `perform` and
  * `fill` then act within the same bound and reject with the page's timeout
- * error when they cannot. Anchor visibility is measured in the page by one
+ * error when they cannot. `observeOffers` uses bounded trial clicks, then
+ * measures the state and the first match for every offer in a single document
+ * read. Anchor visibility is measured in the page by one
  * self-contained function.
  *
  * @experimental

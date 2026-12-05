@@ -536,7 +536,7 @@ it("derives snapshots from ownership, excludes generated and owned bytes, and ad
   expect(starterUpgradeSnapshot(directory, "0.40.0").files["nested/new.ts"]).toBe("new bytes");
   const starter = resolve("examples/neutral-store");
   const { files } = starterUpgradeSnapshot(starter, "1.5.1");
-  for (const path of ["shared/operation-types.ts", "test/owned-client-imports.ts", "test/import-boundary.test.ts"]) {
+  for (const path of ["shared/operation-types.ts", "test/owned-client-imports.ts", "test/import-boundary.test.ts", "browser/storefront-runner.spec.ts"]) {
     expect(files[path], path).toBe(readFileSync(join(starter, path), "utf8"));
   }
   ownership.managed.push("owned.ts"); write("ownership.json", ownership);

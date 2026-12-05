@@ -166,6 +166,16 @@ const texts = {
       cause: "No enabled element carries the action anchor, or its custom locator matches nothing.",
       fix: "Put the action anchor on the control the buyer uses, or map the action to a CSS locator in the adapter's actions.",
     },
+    offer_unusable: {
+      observed: (f) => `${f.at}: the required offer ${f.name} was unusable (${f.detail}); the page shows ${seen(f)}.`,
+      cause: "The offer and its expected state must be available together, with an enabled, stable control that receives pointer input.",
+      fix: "Keep the control available with the expected state, enable it, clear any obstruction or movement, or correct its locator.",
+    },
+    offer_unmeasured: {
+      observed: (f) => `${f.at}: the page shows the required offer ${f.name}, but the handle did not measure its actionability.`,
+      cause: "The page handle does not supply the offer observation needed to prove the buyer can use the control.",
+      fix: "Use createPageHandle or implement the optional observeOffers method on the custom page handle.",
+    },
     field: {
       observed: (f) => `${f.at}: the field ${f.name} did not resolve; the page shows ${seen(f)}.`,
       cause: "No input carries the field anchor.",

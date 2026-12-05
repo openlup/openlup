@@ -1511,3 +1511,130 @@ describe("the verdict shape (R12)", () => {
     expect(verdict.build).toEqual({ source: "ci", packages: [], clients: [], proofFile: null });
   });
 });
+
+describe("false-green regression", () => {
+  const hidden = { width: 10, height: 10, insideScrollArea: true, hidden: true, transparent: false, coveredAtCentre: false };
+  const visible = { ...hidden, hidden: false };
+
+  it.each([
+    ["lost_response_reload", "continue_payment", 6, {}],
+    ["lost_response_edited_payload", "start_over", 6, {}],
+    ["lost_response_edited_payload", "continue_payment", 6, { changedPayloadPolicy: "update_in_place" }],
+    ["decline_retry", "retry_payment", 5, {}],
+  ] as const)("refuses %s with an unusable %s offer", async (scenario, offer, step, policy) => {
+    const double = storeDouble({ updateInPlace: "changedPayloadPolicy" in policy });
+    const page = {
+      ...double.page,
+      async observeOffers(_state: unknown, offers: readonly { value?: string }[]) {
+        return { stateVisible: true, offers: offers.map(target => ({ ...visible, actionable: target.value !== offer })) };
+      },
+    };
+    const verdict = verdictOf(await runStorefrontScenario(options(double, scenario, { page, proofFile: proofWith(policy) })));
+    expect(verdict.result).toBe("not_run");
+    expect(finding(verdict, "adapter_anchor_missing")).toMatchObject({ run: "clean", step, observed: expect.stringContaining(offer) });
+  });
+
+  it.each(["late state", "non-overlap", "vanished offer", "legacy", "healthy"] as const)(
+    "judges a custom locator at the settled offer boundary (%s)", async (condition) => {
+      const locator = "#pay-now";
+      const double = storeDouble({}, { locators: { [locator]: "action:continue_payment" } });
+      const measure = double.page.observeOffers!;
+      let offered = false;
+      const page = {
+        ...double.page,
+        observeOffers: condition === "legacy" ? undefined : async (...args: Parameters<typeof measure>) => {
+          expect(args[1]).toEqual([{ locator }]);
+          offered = true;
+          const proof = await measure(...args);
+          return {
+            stateVisible: condition !== "non-overlap" && proof.stateVisible,
+            offers: condition === "late state" ? [{ ...visible, actionable: false }] : proof.offers,
+          };
+        },
+        async find(...args: Parameters<Double["page"]["find"]>) {
+          if (condition === "late state" && "value" in args[0] && args[0].value === "awaiting_payment") return null;
+          return double.page.find(...args);
+        },
+        async anchors(...args: Parameters<Double["page"]["anchors"]>) {
+          const anchors = await double.page.anchors(...args);
+          return offered && condition === "vanished offer" ? anchors.filter(name => name !== "action:continue_payment") : anchors;
+        },
+      };
+      const verdict = verdictOf(await runStorefrontScenario(options(double, "lost_response_reload", {
+        page, adapter: { actions: { continue_payment: locator } },
+      })));
+      expect(verdict.result).toBe(condition === "healthy" ? "passed" : "not_run");
+      if (condition !== "healthy") {
+        const refusal = finding(verdict, "adapter_anchor_missing");
+        expect(refusal).toMatchObject({ run: "clean", step: 6, observed: expect.stringContaining("action:continue_payment") });
+        if (condition === "legacy") expect(refusal?.fix).toContain("observeOffers");
+      }
+    },
+  );
+
+  it("keeps a diagnostic-only forbidden state in the control run after arrangement fails", async () => {
+    const double = storeDouble();
+    let pass = 0;
+    let diagnostic = false;
+    const page = {
+      ...double.page,
+      async clearClientState() {
+        pass += 1;
+        await double.page.clearClientState?.();
+      },
+      async find(...args: Parameters<Double["page"]["find"]>) {
+        const [target] = args;
+        if (pass === 2 && "attribute" in target && target.attribute === "field" && target.value === "email") {
+          diagnostic = true;
+          return null;
+        }
+        return double.page.find(...args);
+      },
+      async anchors(...args: Parameters<Double["page"]["anchors"]>) {
+        if (diagnostic) {
+          diagnostic = false;
+          return ["state:declined", "state:declined"];
+        }
+        return double.page.anchors(...args);
+      },
+    };
+    const verdict = verdictOf(await runStorefrontScenario(options(double, "paid_pending_activation", { page })));
+    expect(finding(verdict, "forbidden_state_shown")).toMatchObject({
+      run: "control", step: 0, observed: expect.stringContaining("state:declined"),
+    });
+    expect(finding(verdict, "forbidden_state_shown")?.observed).not.toContain("state:declined, state:declined");
+    expect(stepsOf(verdict, "control")[0]?.observedAnchors).toEqual([]);
+  });
+
+  it.each(["visible", "hidden", "fault"] as const)("handles a %s transient paid lookup during a blocked read", async (observation) => {
+    const double = storeDouble();
+    let pass = 0;
+    let flash = false;
+    const page = {
+      ...double.page,
+      async clearClientState() {
+        pass += 1;
+        await double.page.clearClientState?.();
+      },
+      async find(...args: Parameters<Double["page"]["find"]>) {
+        const [target] = args;
+        if (pass === 2 && "attribute" in target && target.attribute === "state" && target.value === "paid") {
+          flash = true;
+          return observation === "hidden" ? hidden : visible;
+        }
+        return double.page.find(...args);
+      },
+      async settled(...args: Parameters<Double["page"]["settled"]>) {
+        if (flash && observation === "fault") throw new Error("settle interrupted");
+        await double.page.settled(...args);
+      },
+    };
+    const verdict = verdictOf(await runStorefrontScenario(options(double, "reload_pending_attempt", { page })));
+    expect(flash).toBe(true);
+    expect(verdict.result).toBe(observation === "hidden" ? "passed" : observation === "fault" ? "not_run" : "vacuous");
+    expect(stepsOf(verdict, "control").find(({ index }) => index === 9)?.observedAnchors).not.toContain("state:paid");
+    if (observation !== "hidden") {
+      expect(finding(verdict, "vacuous_progress")).toMatchObject({ run: "control", step: 9, observed: expect.stringContaining("state:paid") });
+    }
+  });
+});

@@ -44,7 +44,7 @@
  * position of the window and of every ancestor is restored after each element,
  * instantly whatever the page's `scroll-behavior`.
  */
-export async function anchorVisibility(elements: readonly Element[], attributes: readonly string[]): Promise<{
+export async function anchorVisibility(elements: readonly Element[], input: readonly string[]): Promise<{
   attributes: (string | null)[];
   width: number;
   height: number;
@@ -53,7 +53,14 @@ export async function anchorVisibility(elements: readonly Element[], attributes:
   transparent: boolean;
   coveredAtCentre: boolean;
   fillable: boolean;
+  offer?: { index: number; enabledHit: boolean };
 }[]> {
+  // An empty attribute name marks the offer snapshot. The remaining strings are CSS selectors,
+  // in state-then-offers order. Resolve every first target before measuring any of them.
+  const offerSnapshot = input[0] === "";
+  const attributes = offerSnapshot ? [] : input;
+  const document = elements[0]?.ownerDocument;
+  const targets = offerSnapshot ? input.slice(1).map((selector) => document?.querySelector(selector)) : elements;
   type Rect = { left: number; top: number; right: number; bottom: number };
   const intersect = (a: Rect, b: Rect): Rect => ({
     left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom),
@@ -86,7 +93,8 @@ export async function anchorVisibility(elements: readonly Element[], attributes:
   };
 
   const measured = [];
-  for (const element of elements) {
+  for (const [targetIndex, element] of targets.entries()) {
+    if (element == null) continue;
     const owner = element.ownerDocument;
     const view = owner.defaultView;
     if (view === null) throw new TypeError("storefront_page_detached: the anchor's document has no window.");
@@ -232,12 +240,18 @@ export async function anchorVisibility(elements: readonly Element[], attributes:
       else if (clipped !== null) visibleRect = intersect(visibleRect, clipped);
     }
 
-    if (undisplayed) hidden = true;
+    if (undisplayed || (offerSnapshot && !element.isConnected)) hidden = true;
     const insideScrollArea = !unreachable;
     const empty = !(visibleRect.right > visibleRect.left && visibleRect.bottom > visibleRect.top);
     const hit = empty ? null : owner.elementFromPoint((visibleRect.left + visibleRect.right) / 2, (visibleRect.top + visibleRect.bottom) / 2);
-    const accepted = hit !== null && (hit === element || element.contains(hit) || (!unmeasuredClip && hit.contains(element)));
+    const receivesPointer = hit !== null && (hit === element || element.contains(hit));
+    const accepted = receivesPointer || (hit !== null && !unmeasuredClip && hit.contains(element));
     measured.push({
+      ...(offerSnapshot ? { offer: {
+        index: targetIndex,
+        enabledHit: targetIndex > 0 && element.isConnected && receivesPointer && !element.matches(":disabled")
+          && element.closest('[aria-disabled="true"]') === null,
+      } } : {}),
       attributes: attributes.map((name) => element.getAttribute(name)),
       width: box.width, height: box.height, insideScrollArea, hidden, transparent: opacity === 0, coveredAtCentre: !accepted,
       fillable: box.width > 0 && box.height > 0 && own.visibility === "visible" && !undisplayed
