@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SYSTEM_GIT } from './system-git.ts';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const carriers = join(root, 'examples/neutral-store/release-inputs');
@@ -16,8 +17,8 @@ for (const tag of readdirSync(carriers).sort()) {
   const snapshot = readFileSync(join(carriers, tag, 'snapshot.json'));
   const { version } = JSON.parse(snapshot);
   if (tag !== `openlup-core-v${version}` || !/^\d+\.\d+\.\d+$/u.test(version)) throw new Error(`Invalid starter carrier ${tag}`);
-  const guide = execFileSync('git', ['tag', '--list', tag], { cwd: root, encoding: 'utf8' }).trim()
-    ? execFileSync('git', ['show', `${tag}:examples/neutral-store/AGENTS.template.md`], { cwd: root, encoding: 'utf8' })
+  const guide = execFileSync(SYSTEM_GIT, ['tag', '--list', tag], { cwd: root, encoding: 'utf8' }).trim()
+    ? execFileSync(SYSTEM_GIT, ['show', `${tag}:examples/neutral-store/AGENTS.template.md`], { cwd: root, encoding: 'utf8' })
     : readFileSync(join(root, 'examples/neutral-store/AGENTS.template.md'), 'utf8');
   const rules = block.exec(guide)?.[0];
   if (!rules) throw new Error(`${tag} has no managed agent rules`);

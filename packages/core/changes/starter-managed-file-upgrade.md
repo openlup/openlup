@@ -1,3 +1,3 @@
 - Starter upgrades now plan and apply from verified version carriers and can rehearse the store's owned client and buyer journeys in a temporary copy.
 
-Migration: Reconcile changed lifecycle files and install the managed .gitattributes. Keep store rules outside the marked AGENTS.md block. Run the file plan before adopting the new carrier, then run survival proof after applying. Read the starter upgrade guide for bootstrapping earlier extractions.
+Migration: Reconcile changed lifecycle and storefront proof files with the target extraction and install the managed .gitattributes. Keep store rules outside the marked AGENTS.md block. The plan refuses overlaps with explicitly owned paths. Rehearsal and survival require fresh judged verdicts for every requested tier. Run the file plan before adopting the new carrier, then run survival proof after applying. Read the starter upgrade guide for bootstrapping earlier extractions and resuming an interrupted apply.

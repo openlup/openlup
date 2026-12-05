@@ -90,6 +90,7 @@ describe("application scaffold upgrade", () => {
 
   it("groups line endings across the tree and keeps the repair limited to matching bytes", async () => {
     const input = await fixture();
+    await put(input.root, "theme.css", "original theme\r\n");
     await put(input.root, "generated/entry.ts", "export const revision = 1;\r\n");
     await put(input.root, "generated/remove.ts", "obsolete\r\n");
     // Before newline-specific admission, both of these changed files were divergent.
@@ -100,11 +101,27 @@ describe("application scaffold upgrade", () => {
     })]);
     await applyAppUpgrade({ ...input, restore: { lineEndings: true } });
     expect((await planAppUpgrade(input)).conflicts).toEqual([]);
-    expect(await fs.readFile(join(input.root, "theme.css"), "utf8")).toBe("adopter theme\n");
+    expect(await fs.readFile(join(input.root, "theme.css"), "utf8")).toBe("original theme\r\n");
+  });
+
+  it.each(["live", "predecessor", "target"])("refuses an absent managed file claimed by the %s owned inventory", async source => {
+    const input = await fixture();
+    const inventory = JSON.stringify({ owned: ["generated/new.ts"] });
+    const ordinary = JSON.stringify({ owned: [] });
+    input.from.files = { ...input.from.files, "ownership.json": source === "predecessor" ? inventory : ordinary };
+    input.to.files = { ...input.to.files, "ownership.json": source === "target" ? inventory : ordinary };
+    await put(input.root, "ownership.json", source === "live" ? inventory : input.from.files["ownership.json"]!);
+    const before = await tree(input.root);
+    expect((await planAppUpgrade(input)).conflicts).toEqual([
+      expect.objectContaining({ code: "upgrade_owned_file", path: "generated/new.ts" }),
+    ]);
+    await expect(applyAppUpgrade(input)).rejects.toBeInstanceOf(AppUpgradeConflictError);
+    expect(await tree(input.root)).toEqual(before);
   });
 
   it("refreshes the marked block and retains arbitrary bytes outside it", async () => {
     const input = await fixture();
+    await put(input.root, "ownership.json", JSON.stringify({ owned: ["AGENTS.md"] }));
     const block = (rule: string) => `<!-- BEGIN:openlup-agent-rules -->\n${rule}\n<!-- END:openlup-agent-rules -->`;
     input.from.regions = { "AGENTS.md": block("old rule") };
     input.to.regions = { "AGENTS.md": block("next rule") };
@@ -119,6 +136,12 @@ describe("application scaffold upgrade", () => {
     await applyAppUpgrade(input);
     expect(await fs.readFile(join(input.root, "AGENTS.md"))).toEqual(agent("next rule"));
     expect((await applyAppUpgrade(input)).applied).toEqual([]);
+    input.from.regions = input.to.regions;
+    const converted = Buffer.concat([prefix, Buffer.from(block("next rule").replaceAll("\n", "\r\n")), suffix]);
+    await put(input.root, "AGENTS.md", converted);
+    expect((await planAppUpgrade(input)).files).toContainEqual({ path: "AGENTS.md", action: "preserved" });
+    await applyAppUpgrade({ ...input, restore: { lineEndings: true } });
+    expect(await fs.readFile(join(input.root, "AGENTS.md"))).toEqual(converted);
   });
 
   it("preserves unlisted directory-entry spellings when the filesystem resolves managed aliases", async () => {

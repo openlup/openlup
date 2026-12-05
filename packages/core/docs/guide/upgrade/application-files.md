@@ -37,7 +37,9 @@ root for the first apply.
 
 Save changed managed code in the named owned seam before using a printed restore
 command. The line-ending repair restores predecessor bytes together for files
-with only newline differences. If a target-only path already exists, move its
+that changed upstream and differ locally only in line endings. A managed path
+that overlaps a store-owned file or directory in the live or either snapshot's
+ownership inventory refuses. If a target-only path already exists, move its
 contents out of that path. The upgrade refreshes only the marked agent-rules
 block in `AGENTS.md`. Move store rules outside the markers before restoring a
 changed block. Rerun the plan before applying.
@@ -53,8 +55,10 @@ Keep the candidate's qualified lockfile and local package artifacts available.
 Hold exclusive access to the store during apply. It records the completed file
 transition in `.starter-origin.json`. If apply stops before recording the
 transition, resume with the same target under exclusive access. Survival
-installs and checks the recorded transition in place. Both proofs label the target source, stamp the verdicts
-with the version pair, report changes in buyer scenarios and findings, compare
+installs and checks the recorded transition in place. Both proofs require fresh
+judged verdicts for every scenario, configuration and width in each requested
+tier. They label the target source, stamp verdicts with the version pair, report
+changes in buyer scenarios and findings (including missing scenarios), compare
 state warnings when both state sheets are available, and end with the readiness
 sell-status line. Proof results are local evidence. Follow the
 [database migration procedure](database-migrations.md) for the store database.

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, mkdtemp, readFile, realpath, rm, rmdir, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { env } from 'node:process';
@@ -48,10 +48,11 @@ async function store(t, oldVersion = '1.6.0', backfilled = false) {
     if (backfilled && version === oldVersion && !address.includes('/main/')) return new Response(null, { status: 404 });
     return new Response(release.snapshot);
   };
-  const run = (...args) => starterUpgrade(root, ['--to', target, ...args], async () => ({
+  const invoke = (args, commands = lifecycle) => starterUpgrade(root, args, async () => ({
     starterVersion: oldVersion, record: '.starter-origin.json',
-  }), lifecycle, fetcher);
-  return { target, put, read, run, log, omit, calls, releases, root, pinTarget, pins, registry };
+  }), commands, fetcher);
+  const run = (...args) => invoke(['--to', target, ...args]);
+  return { target, put, read, run, invoke, log, omit, calls, releases, root, pinTarget, pins, registry };
 }
 
 test('the starter resolves both carriers by version and planning leaves store bytes untouched', async t => {
@@ -121,10 +122,29 @@ test('the buyer diff names changed results, new findings and gained state warnin
   assert.deepEqual(result.scenarios.map(({ scenario, from, to }) => [scenario, from, to]), [['checkout', 'passed', 'failed']]);
   assert.equal(result.findings[0].code, finding.code);
   assert.deepEqual(result.states, [{ id: 'checkout', warning: 'anchor_hidden' }]);
+  assert.deepEqual(evidenceDiff(before, { verdicts: new Map() }).scenarios.map(({ scenario, from, to }) => [scenario, from, to]),
+    [['checkout', 'passed', null]]);
+});
+
+test('a failed origin write reports how to resume the same target after managed writes', async t => {
+  const { root, target, read, put, invoke, run } = await store(t);
+  const name = '.starter-origin.json', original = await read(name);
+  await assert.rejects(invoke(['--to', target], { ...lifecycle, async applyAppUpgrade(input) {
+    const result = await lifecycle.applyAppUpgrade(input);
+    await unlink(join(root, name));
+    await mkdir(join(root, name));
+    return result;
+  } }), error => error.code === 'starter_upgrade_apply_failed' && error.path === name
+    && error.fix.includes('exclusive access') && error.recheck.includes(`--to ${target}`));
+  assert.equal(await read('managed.txt'), 'after\n');
+  await rmdir(join(root, name));
+  await put(name, original);
+  assert.equal(await run(), 0);
+  assert.equal(JSON.parse(await read(name)).upgrade.to, target);
 });
 
 test('rehearsal exercises the target type map only in the temporary copy', async t => {
-  const { put, read, run, log, releases, target, root, pinTarget } = await store(t);
+  const { put, read, run, invoke, log, releases, target, root, pinTarget } = await store(t);
   const oldEntry = 'export type Operation = { name: "checkout" };\n';
   const client = 'import type { Operation } from "../../operations.ts";\nconst operation: Operation = { name: "checkout" };\nvoid operation;\n';
   await put('operations.ts', oldEntry);
@@ -146,6 +166,105 @@ if (process.argv[2] === 'proof') {
 }
 `;
   await put('client-unit.mjs', 'export {};\n');
+  await mockInstall(t, root, target, put);
+  const pristine = releases[target].snapshot;
+  for (const operation of [oldEntry, oldEntry.replace('checkout', 'account')]) {
+    releases[target].snapshot = addFiles(pristine, { 'operations.ts': operation, 'lifecycle.mjs': lifecycleCode, 'artifacts/README.md': 'After\n' });
+    await pinTarget();
+    assert.notEqual(await run('--rehearse'), 0);
+    assert.equal(await read('operations.ts'), oldEntry);
+    assert.equal(await read('artifacts/README.md'), 'Before\n');
+    assert.equal(await read('owned/client/main.ts'), client);
+    assert.equal(await read('.starter-origin.json'), JSON.stringify({ setVersion: oldVersion }));
+    await assert.rejects(read('lifecycle.mjs'), { code: 'ENOENT' });
+    assert.equal(log.mock.calls.at(-1).arguments[0], 'Sell status: fixture witness.');
+  }
+  releases[target].snapshot = addFiles(pristine, { 'operations.ts': oldEntry, 'lifecycle.mjs': lifecycleCode });
+  await pinTarget();
+  assert.equal(await run(), 0);
+  assert.notEqual(await invoke(['--survival']), 0);
+});
+
+test('survival refuses linked proof paths and preserves owned bytes', async t => {
+  const { root, target, put, read, run, invoke } = await store(t);
+  await mockInstall(t, root, target, put);
+  await put('client-unit.mjs', 'export {};\n');
+  await put('lifecycle.mjs', proofFixture);
+  await put('owned/local.json', '{}\n');
+  await put('owned/context/keep.json', '{}\n');
+  assert.equal(await run(), 0);
+  const sheet = '.context/storefront-state-sheet.json';
+  await mkdir(join(root, '.context'));
+  await symlink('../owned/local.json', join(root, sheet));
+  assert.equal(await read('owned/local.json'), '{}\n');
+  await assert.rejects(invoke(['--survival']), { code: 'starter_upgrade_proof_path', path: sheet });
+  assert.equal(await read('owned/local.json'), '{}\n');
+  await unlink(join(root, sheet));
+  await rmdir(join(root, '.context'));
+  await symlink('owned/context', join(root, '.context'));
+  await assert.rejects(invoke(['--survival']), { code: 'starter_upgrade_proof_path', path: '.context' });
+  await unlink(join(root, '.context'));
+  await mkdir(join(root, '.context'));
+  await symlink('../owned/context', join(root, '.context/storefront-verdicts'));
+  await assert.rejects(invoke(['--survival']), { code: 'starter_upgrade_proof_path', path: '.context/storefront-verdicts' });
+  await unlink(join(root, '.context/storefront-verdicts'));
+  await link(join(root, 'owned/local.json'), join(root, sheet));
+  assert.equal(await invoke(['--survival']), 0);
+  assert.equal(await read(sheet), '[]\n');
+  assert.equal(await read('owned/local.json'), '{}\n');
+  assert.equal(await read('owned/context/keep.json'), '{}\n');
+});
+
+test('survival requires stamped verdicts from both requested tiers', async t => {
+  const { root, target, put, run, invoke } = await store(t);
+  await mockInstall(t, root, target, put);
+  await put('client-unit.mjs', 'export {};\n');
+  await put('lifecycle.mjs', proofFixture);
+  assert.equal(await run(), 0);
+  const args = ['--survival', '--tier', 'postgres'];
+  assert.equal(await invoke(args), 0);
+  for (const defect of ['missing', 'malformed', 'stale', 'wrong transition']) {
+    await put('proof-defect.txt', defect);
+    assert.equal(await invoke(args), 1, defect);
+  }
+});
+
+const proofFixture = `
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+const [command, selected] = process.argv.slice(2);
+if (command === 'verify') console.log(JSON.stringify({ storefront: { sellStatus: { summary: 'Sell status: fixture witness.' } } }));
+if (command === 'preview') console.log('[]');
+if (command === 'proof') {
+  const directory = '.context/storefront-verdicts';
+  mkdirSync(directory, { recursive: true });
+  const tier = selected === 'fixture' ? 'fixture_preview' : 'postgres_sandbox';
+  const runId = randomUUID();
+  const upgrade = JSON.parse(process.env.OPENLUP_STOREFRONT_UPGRADE);
+  const defect = selected === 'postgres' && readFileSync('proof-defect.txt', { encoding: 'utf8', flag: 'a+' });
+  const scenario = 'checkout', width = 320;
+  const verdict = {
+    formatVersion: 1, runId, completedAt: new Date().toISOString(), scenario, tier, profile: 'default',
+    channel: 'browser_ui', width, result: 'passed', control: { kind: 'block_read', negates: 'checkout', applied: true },
+    stimulus: {}, steps: [], findings: [],
+    build: { source: 'claimed', packages: [], clients: [], proofFile: null },
+    harness: { runnerVersion: '1.0.0', catalogueVersion: 1, adapter: { kind: 'default', fields: [], digest: null },
+      autoProgress: [], observer: selected === 'fixture' ? 'fixture' : 'package', declaredOutcomes: [] },
+    durations: { totalMs: 0, byPhase: {} },
+    upgrade: defect === 'wrong transition' ? { ...upgrade, to: '1.0.0' } : upgrade,
+  };
+  let name = scenario + '.' + width + '.' + runId + '.json';
+  if (defect === 'stale') name = readdirSync(directory).find(file => {
+    if (!file.startsWith('checkout.')) return false;
+    try { return JSON.parse(readFileSync(directory + '/' + file, 'utf8')).tier === tier; } catch { return false; }
+  });
+  else if (defect !== 'missing') writeFileSync(directory + '/' + name, defect === 'malformed' ? '{' : JSON.stringify(verdict));
+  const tag = process.env.OPENLUP_STOREFRONT_UPGRADE_RUN;
+  if (tag) writeFileSync(directory + '/judged-' + tag + '.json', JSON.stringify([name]));
+}
+`;
+
+async function mockInstall(t, root, target, put) {
   await put('bin/npm', `#!/bin/sh
 set -eu
 for name in core outbox platform; do
@@ -160,19 +279,7 @@ done
     if (originalPath === undefined) delete env.PATH;
     else env.PATH = originalPath;
   });
-  const pristine = releases[target].snapshot;
-  for (const [operation, passes] of [[oldEntry, true], [oldEntry.replace('checkout', 'account'), false]]) {
-    releases[target].snapshot = addFiles(pristine, { 'operations.ts': operation, 'lifecycle.mjs': lifecycleCode, 'artifacts/README.md': 'After\n' });
-    await pinTarget();
-    assert.equal(await run('--rehearse') === 0, passes);
-    assert.equal(await read('operations.ts'), oldEntry);
-    assert.equal(await read('artifacts/README.md'), 'Before\n');
-    assert.equal(await read('owned/client/main.ts'), client);
-    assert.equal(await read('.starter-origin.json'), JSON.stringify({ setVersion: oldVersion }));
-    await assert.rejects(read('lifecycle.mjs'), { code: 'ENOENT' });
-    assert.equal(log.mock.calls.at(-1).arguments[0], 'Sell status: fixture witness.');
-  }
-});
+}
 
 function addFiles(snapshot, files) {
   const data = JSON.parse(snapshot);

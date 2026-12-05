@@ -1180,6 +1180,8 @@ test('fixture proof requires the card element scenario to pass at every width', 
   const selection = { tier, widths, scenarios: [admitted, reload] } as const;
   const complete = await proofRun(verdicts, selection);
   assert.equal(complete.report.exitCode, 0, complete.report.text);
+  assert.deepEqual([...complete.report.verdictFiles].sort(),
+    verdicts.map(verdict => `${verdict.scenario}.${verdict.width}.${verdict.runId}.json`).sort());
   assert.ok(complete.report.text.includes(`${2 * widths.length} passed, 0 safety_only, 0 not_run (declared), 0 other`));
   assert.match(complete.report.text, /^Readiness: fixture_preview; scripted fixture evidence;/mu);
   const missing = await proofRun(verdicts.filter(verdict => verdict.width !== 320), selection);

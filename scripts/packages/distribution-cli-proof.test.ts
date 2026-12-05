@@ -13,6 +13,7 @@ import { imageReference, readCiImage } from "../ci-image-pull.mjs";
 import { fixtureNpmCli } from "../fixtures/landing-test-environment.ts";
 import { readToolchainPins } from "../local-toolchain.mjs";
 import { browserContainerArguments, starterBrowserFailure } from "../starter-browser-ci.mjs";
+import { encodeStarterSnapshot, readStarterCarrierSnapshot } from "./starter-snapshot.ts";
 import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
 import { migrateStarterOwned, starterFixtureQuoteFiles } from "./distribution-cli-proof/starter-reconcile.ts";
 import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimeProof, ProofFailures, site, previousPublishedSet,
@@ -1490,27 +1491,151 @@ it.each([true, false])("migrates the owned physical facts and preserves owned by
     ? "offer-intro\n// Keep these owned bytes." : "adopter-offer-intro\n// Keep these owned bytes.");
 });
 
-it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, customized=%s", customized => {
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), "starter-next-set-"))); directories.push(directory);
-  const source = join(directory, "source"), app = join(directory, "app"), target = join(directory, "target");
+function archiveStarter110(directory: string) {
+  const source = join(directory, "source");
   mkdirSync(source);
   const archive = join(directory, "starter.tar");
   execFileSync("git", ["archive", "--output", archive, "openlup-core-v1.1.0", "examples/neutral-store"], { timeout: 5_000 });
   execFileSync("tar", ["-xf", archive, "--strip-components=2", "-C", source], { timeout: 5_000 });
-  // Materialize the same owned/managed source mappings as extraction, without
-  // registry or provenance claims. Installed-package proof remains a separate gate.
-  const materialize = (input: string, output: string) => {
-    const ownership = JSON.parse(readFileSync(join(input, "ownership.json"), "utf8")) as {
-      owned: string[]; managed: string[]; sourceMappings?: Record<string, string>;
-    };
-    for (const path of [...ownership.owned, ...ownership.managed]) {
-      mkdirSync(dirname(join(output, path)), { recursive: true });
-      cpSync(join(input, ownership.sourceMappings?.[path] ?? path), join(output, path));
-    }
-    return ownership;
+  return source;
+}
+
+function materializeStarter(input: string, output: string) {
+  const ownership = JSON.parse(readFileSync(join(input, "ownership.json"), "utf8")) as {
+    owned: string[]; managed: string[]; sourceMappings?: Record<string, string>;
   };
-  const previousOwnership = materialize(source, app);
-  const targetOwnership = materialize(resolve("examples/neutral-store"), target);
+  for (const path of [...ownership.owned, ...ownership.managed]) {
+    mkdirSync(dirname(join(output, path)), { recursive: true });
+    cpSync(join(input, ownership.sourceMappings?.[path] ?? path), join(output, path));
+  }
+  return ownership;
+}
+
+function extractStarter110(directory: string, app: string, backfill: string) {
+  const tree = join(directory, "tagged"), release = "openlup-core-v1.1.0", version = "1.1.0";
+  const source = join(tree, "examples/neutral-store");
+  mkdirSync(dirname(source), { recursive: true });
+  renameSync(archiveStarter110(directory), source);
+  const readTag = (path: string) => execFileSync("git", ["show", `${release}:${path}`], { encoding: "utf8", timeout: 5_000 });
+  const inventoryPath = "config/openlup-packages.json", inventory = readTag(inventoryPath);
+  const put = (path: string, content: string) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, content);
+  };
+  put(join(tree, inventoryPath), inventory);
+  const revision = execFileSync("git", ["rev-parse", `${release}^{commit}`], { encoding: "utf8" }).trim();
+  const application = JSON.parse(JSON.parse(backfill).files["package.json"]);
+  const packages = [];
+  const lockPackages: Record<string, unknown> = { "": application };
+  for (const { name, directory, publish } of JSON.parse(inventory).packages) {
+    if (!publish) continue;
+    const path = `${directory}/package.json`;
+    put(join(tree, path), readTag(path));
+    // The launcher needs the extractor's exact managed bytes. Fixture integrity
+    // fields pass the metadata checks and no package install consumes this lock.
+    const integrity = "sha512-" + Buffer.alloc(64).toString("base64");
+    packages.push({ name, version, integrity });
+    lockPackages[`node_modules/${name}`] = { version, integrity,
+      resolved: `https://registry.npmjs.org/${name}/-/${name.slice(9)}-${version}.tgz` };
+  }
+  const manifest = join(directory, "manifest.json"), lock = join(directory, "package-lock.json");
+  put(manifest, JSON.stringify({ schemaVersion: 2, commit: revision, packages }));
+  put(lock, JSON.stringify({ lockfileVersion: 3, packages: lockPackages }));
+  execFileSync(process.execPath, [join(source, "extract.mjs"), app, "--mode", "reconstructed",
+    "--reason", "1.1.0 carrier bootstrap witness", "--set-version", version, "--source-revision", revision,
+    "--manifest", manifest, "--lockfile", lock], { timeout: 10_000 });
+  return source;
+}
+
+it.each([false, true])("bootstraps the carrier upgrade from the 1.1.0 extraction, customized=%s", customized => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), "starter-bootstrap-")));
+  const app = join(directory, "app"), launcher = join(directory, "launcher");
+  const backfill = readFileSync(resolve("examples/neutral-store/release-inputs/openlup-core-v1.1.0/snapshot.json"), "utf8");
+  const source = extractStarter110(directory, app, backfill);
+  execFileSync(process.execPath, [resolve("examples/neutral-store/extract.mjs"), launcher], { timeout: 10_000 });
+  const originPath = join(app, ".starter-origin.json");
+  const origin = JSON.parse(readFileSync(originPath, "utf8"));
+  expect(encodeStarterSnapshot(readStarterCarrierSnapshot(app, "1.1.0"))).toBe(backfill);
+  const version = "999999.0.0";
+  const target = readStarterCarrierSnapshot(launcher, version);
+  const snapshot = encodeStarterSnapshot(target);
+  const previousGuide = readFileSync(join(source, "AGENTS.template.md"), "utf8");
+  const targetGuide = readFileSync(join(launcher, "AGENTS.md"), "utf8");
+  const rules = /^<!-- BEGIN:openlup-agent-rules -->$[\s\S]*?^<!-- END:openlup-agent-rules -->$/mu;
+  const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+  const pins = {
+    "1.1.0": { snapshot: hash(backfill), rules: hash(rules.exec(previousGuide)![0]) },
+    [version]: { snapshot: hash(snapshot), rules: hash(rules.exec(targetGuide)![0]) },
+  };
+  const platform = join(launcher, "node_modules/@openlup/platform");
+  mkdirSync(platform, { recursive: true });
+  writeFileSync(join(platform, "package.json"), JSON.stringify({ exports: { "./lifecycle": "./lifecycle.mjs" }, openlupStarterSnapshots: pins }));
+  writeFileSync(join(platform, "lifecycle.mjs"), `export * from ${JSON.stringify(import.meta.resolve("@openlup/platform/lifecycle"))};\n`);
+  const raw = "https://raw.githubusercontent.com/openlup/openlup";
+  const responses = {
+    [`${raw}/main/examples/neutral-store/release-inputs/openlup-core-v1.1.0/snapshot.json`]: backfill,
+    [`${raw}/openlup-core-v1.1.0/examples/neutral-store/AGENTS.template.md`]: previousGuide,
+    [`${raw}/openlup-core-v${version}/examples/neutral-store/AGENTS.template.md`]: targetGuide,
+    [`https://github.com/openlup/openlup/releases/download/openlup-core-v${version}/starter-snapshot.json`]: snapshot,
+  };
+  const transport = join(directory, "transport.mjs");
+  writeFileSync(transport, `const responses = ${JSON.stringify(responses)};
+globalThis.fetch = async url => new Response(responses[url] ?? null, { status: Object.hasOwn(responses, url) ? 200 : 404 });\n`);
+  const interrupt = join(directory, "interrupt.mjs");
+  writeFileSync(interrupt, `import { promises as fs } from 'node:fs';
+const rename = fs.rename;
+fs.rename = async (from, to) => {
+  await rename(from, to);
+  if (to.startsWith(${JSON.stringify(app + "/")}) && !to.endsWith('/.starter-origin.json')) process.kill(process.pid, 'SIGKILL');
+};\n`);
+  const entry = join(launcher, "lifecycle.mjs");
+  const args = ["upgrade", "--root", app, "--to", version];
+  const run = (options: string[] = [], stop = false) => spawnSync(process.execPath,
+    ["--import", transport, ...(stop ? ["--import", interrupt] : []), entry, ...args, ...options],
+    { cwd: app, encoding: "utf8", timeout: 10_000 });
+  const read = (path: string) => readFileSync(join(app, path), "utf8");
+  const owned = "owned/copy.ts";
+  const ownedBytes = read(owned) + (customized ? "\n// Store-owned copy.\n" : "");
+  const localRules = "\n## Store rules\n\nKeep this store note.\n";
+  if (customized) {
+    writeFileSync(join(app, owned), ownedBytes);
+    writeFileSync(join(app, "AGENTS.md"), read("AGENTS.md") + localRules);
+  }
+  const inventory = read("ownership.json");
+  const entries = JSON.parse(inventory);
+  entries.owned.push("starter-upgrade.mjs");
+  writeFileSync(join(app, "ownership.json"), JSON.stringify(entries));
+  const refused = run(["--plan"]);
+  expect(refused.status, refused.stderr).toBe(1);
+  expect(JSON.parse(refused.stdout).conflicts).toContainEqual(expect.objectContaining({ path: "starter-upgrade.mjs", code: "upgrade_owned_file" }));
+  expect(existsSync(join(app, "starter-upgrade.mjs"))).toBe(false);
+  writeFileSync(join(app, "ownership.json"), inventory);
+  const plan = run(["--plan"]);
+  expect(plan.status, plan.stderr || plan.stdout).toBe(0);
+  const firstWrite = JSON.parse(plan.stdout).files.find(({ action }: { action: string }) => action === "create" || action === "replace").path;
+  expect(run([], true).signal).toBe("SIGKILL");
+  expect(JSON.parse(read(".starter-origin.json"))).toEqual(origin);
+  const partial = run(["--plan"]);
+  expect(partial.status, partial.stderr || partial.stdout).toBe(0);
+  expect(JSON.parse(partial.stdout).files).toContainEqual({ path: firstWrite, action: "already-applied" });
+  const applied = run();
+  expect(applied.status, applied.stderr || applied.stdout).toBe(0);
+  expect(JSON.parse(read(".starter-origin.json"))).toEqual({ ...origin, upgrade: { from: "1.1.0", to: version, source: "released carrier" } });
+  expect(read("starter-upgrade.mjs")).toBe(target.files["starter-upgrade.mjs"]);
+  expect(read(owned)).toBe(ownedBytes);
+  if (customized) expect(read("AGENTS.md")).toContain(localRules);
+  const recorded = read(".starter-origin.json");
+  const replay = run();
+  expect(replay.status, replay.stderr || replay.stdout).toBe(0);
+  expect(JSON.parse(replay.stdout).applied).toEqual([]);
+  expect(read(".starter-origin.json")).toBe(recorded);
+}, 60_000);
+
+it.each([false, true])("upgrades real 1.1.0 owned contracts to the next set, customized=%s", customized => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), "starter-next-set-"))); directories.push(directory);
+  const source = archiveStarter110(directory), app = join(directory, "app"), target = join(directory, "target");
+  const previousOwnership = materializeStarter(source, app);
+  const targetOwnership = materializeStarter(resolve("examples/neutral-store"), target);
   execFileSync("git", ["init", "--initial-branch=main"], { cwd: app, stdio: "pipe", timeout: 10_000 });
   const read = (path: string) => readFileSync(join(app, path), "utf8");
   const edit = (path: string, before: string, after: string) => {

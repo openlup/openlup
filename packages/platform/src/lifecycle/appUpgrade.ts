@@ -45,6 +45,7 @@ const ownedClientPath = "owned/client";
 const agentRulesStart = "<!-- BEGIN:openlup-agent-rules -->";
 const agentRulesEnd = "<!-- END:openlup-agent-rules -->";
 const normalizedLines = (bytes: Buffer) => Buffer.from(bytes.toString("latin1").replaceAll("\r\n", "\n"), "latin1");
+const pathAlias = (path: string) => path.normalize("NFC").toLowerCase().toUpperCase();
 
 function markedBlock(bytes: Buffer) {
   // Latin-1 keeps string offsets equal to byte offsets even outside valid UTF-8.
@@ -156,7 +157,7 @@ async function inspectUpgrade(input: AppUpgradeInput): Promise<{
   const paths = [...new Set([...before.keys(), ...after.keys(), ...(newRules ? ["AGENTS.md"] : [])])].sort();
   const aliases = new Set<string>();
   for (const path of paths) {
-    const alias = path.normalize("NFC").toLowerCase().toUpperCase();
+    const alias = pathAlias(path);
     if (aliases.has(alias)) throw new Error(`Application upgrade path alias: ${path}`);
     aliases.add(alias);
   }
@@ -165,7 +166,7 @@ async function inspectUpgrade(input: AppUpgradeInput): Promise<{
     const components = path.split("/");
     while (components.length > 1) {
       components.pop();
-      const directory = components.join("/"), alias = directory.normalize("NFC").toLowerCase().toUpperCase();
+      const directory = components.join("/"), alias = pathAlias(directory);
       if (aliases.has(alias)) throw new Error(`Application upgrade file-parent collision: ${path}`);
       // Parents may not exist yet; both snapshots must still agree on their spelling.
       const spelling = directorySpellings.get(alias);
@@ -188,21 +189,30 @@ async function inspectUpgrade(input: AppUpgradeInput): Promise<{
   const root = await fs.realpath(requestedRoot);
   if (input.root !== root) throw new Error("Application upgrade root must be an absolute canonical path");
   const targetOwnership = ownership(after.get("ownership.json"));
-  const prefixes = [...new Set([
-    ...ownedPrefixes(ownership(before.get("ownership.json"))),
-    ...ownedPrefixes(targetOwnership),
-    ...ownedPrefixes(ownership(await readFile(root, "ownership.json"))),
-  ])].sort((a, b) => b.length - a.length);
+  const inventories = [ownership(before.get("ownership.json")), targetOwnership, ownership(await readFile(root, "ownership.json"))];
+  const prefixes = [...new Set(inventories.flatMap(ownedPrefixes))].sort((a, b) => b.length - a.length);
+  const ownedFiles = [...new Set(inventories.flatMap(inventory => Array.isArray(inventory?.owned)
+    ? inventory.owned.filter((path: unknown): path is string => typeof path === "string" && path.length > 0) : []))].sort();
   for (const path of paths) {
-    const entry = path.normalize("NFC").toLowerCase();
+    const entry = pathAlias(path);
     const prefix = prefixes.find(value => {
-      const owned = value.normalize("NFC").toLowerCase();
+      const owned = pathAlias(value);
       return `${entry}/`.startsWith(owned) || owned.startsWith(`${entry}/`);
     });
     if (prefix) plan.conflicts.push(fileConflict(path,
       prefix === `${ownedClientPath}/` ? "managed path overlaps the store-owned client directory" : "managed path overlaps a store-owned directory",
       "upgrade_owned_directory", `The snapshot claims a path reserved for the store under ${prefix}.`,
       `Use a carrier that excludes managed entries overlapping ${prefix}; keep the store's changes there.`));
+    else {
+      const ownedFile = ownedFiles.find(value => {
+        const owned = pathAlias(value);
+        if (path === "AGENTS.md" && newRules && owned === entry) return false;
+        return owned === entry || entry.startsWith(`${owned}/`) || owned.startsWith(`${entry}/`);
+      });
+      if (ownedFile) plan.conflicts.push(fileConflict(path, "managed path overlaps a store-owned file",
+        "upgrade_owned_file", `The ownership inventory reserves ${ownedFile} for the store.`,
+        `Use a carrier that excludes managed entries overlapping ${ownedFile}; keep the store's file.`));
+    }
   }
   if (plan.conflicts.length && plan.conflicts.some(conflict => conflict.path)) return { root, plan, target };
   const lineEndings: string[] = [];
@@ -220,15 +230,18 @@ async function inspectUpgrade(input: AppUpgradeInput): Promise<{
       const block = observed && markedBlock(observed);
       const converted = block && oldRules && !oldRules.equals(block.bytes) && !newRules.equals(block.bytes)
         && normalizedLines(oldRules).equals(normalizedLines(block.bytes));
-      if (!repair && converted) lineEndings.push(path);
-      else if (!repair || repairPath || converted)
+      const unchanged = oldRules?.equals(newRules);
+      if (!repair && converted && unchanged) plan.files.push({ path, action: "preserved" });
+      else if (!repair && converted) lineEndings.push(path);
+      else if (!repair || repairPath || (converted && !unchanged))
         planRegion(path, observed, oldRules, newRules, Boolean(repair), plan, target);
       continue;
     }
     const oldBytes = before.has(path) ? Buffer.from(before.get(path)!, "utf8") : null;
     const newBytes = after.has(path) ? Buffer.from(after.get(path)!, "utf8") : null;
     const equal = (bytes: Buffer | null) => observed === null ? bytes === null : bytes !== null && observed.equals(bytes);
-    const converted = Boolean(oldBytes && observed && !equal(oldBytes) && !equal(newBytes)
+    const upstreamUnchanged = oldBytes !== null && newBytes !== null && oldBytes.equals(newBytes);
+    const converted = Boolean(!upstreamUnchanged && oldBytes && observed && !equal(oldBytes) && !equal(newBytes)
       && normalizedLines(observed).equals(normalizedLines(oldBytes)));
     if (repair) {
       if (!repairPath && !converted) continue;
@@ -246,7 +259,7 @@ async function inspectUpgrade(input: AppUpgradeInput): Promise<{
       continue;
     }
     let action: AppUpgradeAction;
-    if (oldBytes !== null && newBytes !== null && oldBytes.equals(newBytes)) {
+    if (upstreamUnchanged) {
       // An upstream-unchanged file carries no write authority over local customization.
       action = equal(oldBytes) ? "unchanged" : "preserved";
     } else if (equal(newBytes)) action = "already-applied";

@@ -1039,6 +1039,20 @@ function fixtureProofRefusal(code, observed, causeText, fix, recheck = fix) {
   return { code, path: 'argv', observed, causeText, fix, recheck };
 }
 
+function proofRunTag() {
+  const requested = env.OPENLUP_STOREFRONT_UPGRADE_RUN;
+  return requested && /^[a-f0-9-]{36}$/u.test(requested) ? requested : randomUUID();
+}
+
+async function completeStorefrontProof(directory, tag, reports) {
+  if (reports.some(report => report.exitCode)) return 1;
+  if (env.OPENLUP_STOREFRONT_UPGRADE_RUN === tag && reports.every(report => report.verdictFiles.length)) {
+    const files = reports.flatMap(report => report.verdictFiles);
+    await writeFile(resolve(root, directory, `judged-${tag}.json`), JSON.stringify(files), { flag: 'wx', mode: 0o600 });
+  }
+  return 0;
+}
+
 async function storefrontProofFixture(argv) {
   const command = 'Run `npm run proof:fixture`.';
   const tier = 'fixture_preview';
@@ -1081,7 +1095,7 @@ async function storefrontProofFixture(argv) {
     process.exitCode = runPhase(phase, 'npm', ['run', phase]);
     if (process.exitCode !== 0) return;
   }
-  const tag = randomUUID();
+  const tag = proofRunTag();
   const select = scenario ? ['--grep', `storefront proof ${scenario} at ${width ?? '[0-9]+'}$`, '--workers', '1', 'browser/storefront-runner.spec.ts'] : [];
   const reporters = env.PLAYWRIGHT_JSON_OUTPUT_FILE ? ['--reporter', 'dot,json'] : [];
   const profiles = proof.proofFile.configurations;
@@ -1096,7 +1110,7 @@ async function storefrontProofFixture(argv) {
       proof: { ...proof, configuration }, identity, scenarios, playwrightExit, widths, tier,
     })));
     process.stdout.write(`storefront proof phase verdict: ${Math.round(performance.now() - started)} ms\n${reports.map(report => report.text).join('\n')}\n`);
-    process.exitCode = reports.some(report => report.exitCode) ? 1 : 0;
+    process.exitCode = await completeStorefrontProof(kit.verdictDirectory, tag, reports);
   } catch (error) {
     process.stdout.write(`storefront proof: Playwright exited with status ${playwrightExit}.\n`);
     writeProofRefusal(error);
@@ -1200,7 +1214,7 @@ async function storefrontProofPostgres(argv) {
     process.exitCode = 1;
     return;
   }
-  const tag = (await import('node:crypto')).randomUUID();
+  const tag = proofRunTag();
   const phases = { build: 0, install: 0, migrate: 0, seed: 0, run: 0 };
   let playwrightExit;
   try {
@@ -1219,7 +1233,7 @@ async function storefrontProofPostgres(argv) {
     proof: { ...proof, configuration }, identity, scenarios, playwrightExit, suppliedClient: Boolean(staticRoot),
   })));
   process.stdout.write(`${Object.entries(phases).map(([name, ms]) => `storefront proof phase ${name}: ${ms} ms\n`).join('')}${reports.map(report => report.text).join('\n')}\n`);
-  process.exitCode = reports.some(report => report.exitCode) ? 1 : 0;
+  process.exitCode = await completeStorefrontProof(kit.verdictDirectory, tag, reports);
 }
 
 /**

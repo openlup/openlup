@@ -673,11 +673,12 @@ export async function recordStorefrontRun(root: string, tag: string, entry: Stor
 export async function storefrontProofReport(root: string, tag: string, options: {
   proof: StorefrontProof; identity: BuildIdentity; scenarios: readonly StorefrontScenario[]; playwrightExit: number;
   tier?: ProofTier; widths?: readonly number[]; suppliedClient?: boolean;
-}): Promise<{ exitCode: 0 | 1; text: string }> {
+}): Promise<{ exitCode: 0 | 1; text: string; verdictFiles: string[] }> {
   const { proof, identity, tier = defaultTier, widths = proof.proofFile.widths } = options;
   const manifest = await readStorefrontRunManifest(root, tag, tier);
   const declared = tier === 'fixture_preview' ? fixtureOutcomes : Object.keys(starterSandboxOutcomes);
   const entries: Array<{ verdict: StorefrontVerdict; judgement: StorefrontJudgement }> = [];
+  const verdictFiles: string[] = [];
   const problems: string[] = [];
   for (const scenario of options.scenarios) {
     for (const width of widths) {
@@ -687,7 +688,7 @@ export async function storefrontProofReport(root: string, tag: string, options: 
         && (item.configuration ?? proof.proofFile.configurations[0]) === proof.configuration);
       const name = run === undefined ? null : `${scenario.id}.${String(width)}.${run.runId}.json`;
       const text = name === null ? null : await readFile(join(root, verdictDirectory, name), 'utf8').catch(() => null);
-      if (run === undefined || text === null) {
+      if (run === undefined || name === null || text === null) {
         problems.push(redact(`  ${scenario.id} at ${String(width)}: starter_storefront_verdict_missing (whole scenario): observed No verdict of run ${tag} names `
           + `${scenario.id} at ${String(width)}. cause Every expected scenario and width writes one verdict, even when it fails. fix Check the browser diagnostics for the test `
           + `"storefront proof ${scenario.id} at ${String(width)}". recheck ${recheck}`));
@@ -699,6 +700,7 @@ export async function storefrontProofReport(root: string, tag: string, options: 
         problems.push(redact(`  ${verdictDirectory}/${name}: ${code} (whole scenario): observed ${observed} cause ${cause} fix ${fix} recheck ${tier === 'fixture_preview' ? fixtureRecheck(scenario.id, width) : recheck}`));
         continue;
       }
+      verdictFiles.push(name);
       entries.push({ verdict: parsed.verdict, judgement: judgeStorefrontVerdict(expectedStorefrontResult(scenario, declared), parsed.verdict, { runId: run.runId, scenario: scenario.id, width, proof, identity, tier }) });
     }
   }
@@ -709,7 +711,7 @@ export async function storefrontProofReport(root: string, tag: string, options: 
   const summary = formatStorefrontProofSummary(entries, { configuration: proof.configuration,
     clientDigest: summaryClientDigest(identity),
     ...(identity.ownedClientRoot ? { ownedRoot: identity.ownedClientRoot } : {}), tier, suppliedClient: options.suppliedClient ?? false }, problems);
-  return { exitCode: green ? 0 : 1, text: summary };
+  return { exitCode: green ? 0 : 1, text: summary, verdictFiles };
 }
 
 /** A run subject's e-mail, which names the run; summaries print `<subject>` instead. */

@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { cp, lstat, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
 import { env } from 'node:process';
@@ -144,7 +144,7 @@ async function evidence(root, parse, stamp, previousFiles = new Set()) {
     if (error.code === 'ENOENT') return [];
     throw error;
   });
-  const verdicts = new Map(), files = new Set();
+  const verdicts = new Map(), files = new Set(), stamped = new Map();
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
     files.add(entry.name);
@@ -153,24 +153,27 @@ async function evidence(root, parse, stamp, previousFiles = new Set()) {
     if (!parsed.ok) continue;
     const verdict = parsed.verdict;
     if (stamp && (verdict.upgrade?.from !== stamp.from || verdict.upgrade?.to !== stamp.to)) continue;
+    stamped.set(entry.name, verdict);
     const key = JSON.stringify([verdict.scenario, verdict.tier, verdict.profile, verdict.channel, verdict.width ?? null]);
     const previous = verdicts.get(key);
     if (!previous || verdict.completedAt > previous.completedAt
       || (verdict.completedAt === previous.completedAt && verdict.runId > previous.runId)) verdicts.set(key, verdict);
   }
   const sheet = await readFile(join(root, sheetName), 'utf8').then(JSON.parse).catch(() => undefined);
-  return { verdicts, sheet, files };
+  return { verdicts, sheet, files, stamped };
 }
 
 export function evidenceDiff(before, after) {
   const scenarios = [], findings = [], states = [];
   const findingKey = finding => JSON.stringify([finding.code, finding.run, finding.step, finding.field]);
-  for (const [key, verdict] of [...after.verdicts].sort(([a], [b]) => a.localeCompare(b))) {
+  const keys = new Set([...before.verdicts.keys(), ...after.verdicts.keys()]);
+  for (const key of [...keys].sort((a, b) => a.localeCompare(b))) {
+    const verdict = after.verdicts.get(key);
     const prior = before.verdicts.get(key), [scenario, tier, profile, channel, width] = JSON.parse(key);
     const subject = { scenario, tier, profile, channel, width };
-    if (prior?.result !== verdict.result) scenarios.push({ ...subject, from: prior?.result ?? null, to: verdict.result });
+    if (prior?.result !== verdict?.result) scenarios.push({ ...subject, from: prior?.result ?? null, to: verdict?.result ?? null });
     const previousFindings = new Set(prior?.findings.map(findingKey));
-    for (const finding of verdict.findings) if (!previousFindings.has(findingKey(finding)))
+    for (const finding of verdict?.findings ?? []) if (!previousFindings.has(findingKey(finding)))
       findings.push({ ...subject, ...finding });
   }
   if (Array.isArray(before.sheet) && Array.isArray(after.sheet)) {
@@ -209,20 +212,51 @@ function stateWarnings(rows, verdicts) {
   });
 }
 
-async function proof(root, tier, upgrade, before, lifecycle, candidate) {
+async function admitProofPaths(root, recheck) {
+  for (const [path, directory] of [['.context', true], [verdictDirectory, true], [sheetName, false]]) {
+    const stat = await lstat(join(root, path)).catch(error => {
+      if (error.code === 'ENOENT') return undefined;
+      refuse('starter_upgrade_proof_path', path, 'The upgrade could not inspect the proof output path.', recheck);
+    });
+    if (!stat) continue;
+    if (directory ? !stat.isDirectory() : !stat.isFile())
+      refuse('starter_upgrade_proof_path', path, 'The proof output path has an unexpected file type.', recheck);
+  }
+}
+
+async function judgedFiles(root, tag, tier, evidence) {
+  const path = join(root, verdictDirectory, `judged-${tag}.json`);
+  const names = await readFile(path, 'utf8').then(JSON.parse).catch(() => undefined);
+  return Array.isArray(names) && names.length > 0 && new Set(names).size === names.length
+    && names.every(name => {
+      const verdict = evidence.stamped.get(name);
+      return verdict?.tier === tier && verdict.channel === 'browser_ui';
+    });
+}
+
+async function proof(root, tier, upgrade, baseline, lifecycle, recheck, candidate) {
   const { from, to } = upgrade;
   const processEnvironment = { ...env, OPENLUP_STOREFRONT_UPGRADE: JSON.stringify({ from, to }) };
   delete processEnvironment.PLAYWRIGHT_JSON_OUTPUT_FILE;
   const node = (argv, capture) => subprocess(root, process.execPath, argv, processEnvironment, capture);
+  await admitProofPaths(root, recheck);
+  const before = baseline ?? await evidence(root, lifecycle.parseStorefrontVerdict);
+  const runs = new Map();
+  const prove = (command, proofTier) => {
+    const tag = randomUUID();
+    runs.set(proofTier, tag);
+    return subprocess(root, process.execPath, ['lifecycle.mjs', 'proof', command],
+      { ...processEnvironment, OPENLUP_STOREFRONT_UPGRADE_RUN: tag });
+  };
   console.log(`Upgrade proof ${from} → ${to} (${upgrade.source}); local evidence only.`);
   if (tier !== 'postgres') console.log('compositions not exercised');
   const phases = [
     ['package install', () => subprocess(root, 'npm', [candidate ? 'ci' : 'install', '--no-audit', '--no-fund'], processEnvironment)],
     ['owned client install', () => node(['client-unit.mjs', 'install'])],
-    ['fixture proof', () => node(['lifecycle.mjs', 'proof', 'fixture'])],
-    ...(tier === 'postgres' ? [['PostgreSQL proof', () => node(['lifecycle.mjs', 'proof', 'postgres'])]] : []),
+    ['fixture proof', () => prove('fixture', 'fixture_preview')],
+    ...(tier === 'postgres' ? [['PostgreSQL proof', () => prove('postgres', 'postgres_sandbox')]] : []),
   ];
-  let status = 0, fixtureRan = false;
+  let status = 0;
   try {
     if (candidate) await writeFile(join(root, 'package-lock.json'), candidate.lock);
     for (const [phase, run] of phases) {
@@ -236,18 +270,25 @@ async function proof(root, tier, upgrade, before, lifecycle, candidate) {
           }
         }
       }
-      if (phase === 'fixture proof') fixtureRan = true;
       if (status) { console.error(`Upgrade proof stopped during ${phase} (exit ${status}).`); break; }
     }
+    await admitProofPaths(root, recheck);
     const after = await evidence(root, lifecycle.parseStorefrontVerdict, upgrade, before.files);
-    if (fixtureRan && after.verdicts.size) {
+    if (!status) for (const [proofTier, tag] of runs) {
+      if (await judgedFiles(root, tag, proofTier, after)) continue;
+      console.error(`Upgrade proof is missing complete freshly judged verdicts for ${proofTier}. ${recheck}`);
+      status = 1;
+    }
+    if (runs.size && after.verdicts.size) {
       const preview = node(['lifecycle.mjs', 'preview', '--states', '--json'], true);
       if (preview.status === 0) {
         after.sheet = stateWarnings(JSON.parse(preview.stdout), after.verdicts);
-        await writeFile(join(root, sheetName), JSON.stringify(after.sheet) + '\n', { mode: 0o600 });
+        await admitProofPaths(root, recheck);
+        await replaceJson(join(root, sheetName), after.sheet, 0o600, 0);
       }
     }
-    console.log(JSON.stringify(evidenceDiff(before, after), null, 2));
+    const compared = { ...before, verdicts: new Map([...before.verdicts].filter(([, verdict]) => runs.has(verdict.tier))) };
+    console.log(JSON.stringify(evidenceDiff(compared, after), null, 2));
     return status;
   } finally { console.log(sellStatus(root, lifecycle)); }
 }
@@ -269,13 +310,17 @@ function conflictPlan(plan, input, command) {
   }) };
 }
 
-async function saveOrigin(root, record) {
-  const path = join(root, originName), temporary = join(root, `.starter-origin-${randomUUID()}.tmp`);
-  const mode = (await lstat(path)).mode & 0o777;
+async function replaceJson(path, data, mode, indentation = 2) {
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  const file = await open(temporary, 'wx', mode);
   try {
-    await writeFile(temporary, JSON.stringify(record, null, 2) + '\n', { flag: 'wx', mode });
+    try { await file.writeFile(JSON.stringify(data, null, indentation) + '\n'); }
+    finally { await file.close(); }
     await rename(temporary, path);
-  } finally { await rm(temporary, { force: true }); }
+  } catch (error) {
+    await unlink(temporary).catch(() => undefined);
+    throw error;
+  }
 }
 
 export async function starterUpgrade(launcherRoot, argv, loadOrigin, lifecycle, fetcher = fetch) {
@@ -287,16 +332,17 @@ export async function starterUpgrade(launcherRoot, argv, loadOrigin, lifecycle, 
   const record = json(await readFile(originPath));
   const upgrade = record.upgrade;
   const from = upgrade?.to ?? starterVersion;
+  const base = flags.root ? `node ${quote(join(launcherRoot, 'lifecycle.mjs'))} upgrade --root ${quote(root)}` : './lifecycle upgrade';
   if (upgrade !== undefined && (!validVersion(upgrade?.from) || !validVersion(upgrade?.to) || upgrade.source !== 'released carrier'))
     refuse('starter_upgrade_survival_missing', originName, 'The recorded starter transition is invalid.');
   if (!validVersion(from)) refuse('starter_upgrade_carrier_missing', originName, 'The store origin does not name a versioned extraction.');
   if (flags.survival) {
     if (!upgrade)
       refuse('starter_upgrade_survival_missing', originName, 'No completed released starter upgrade is recorded.');
-    return proof(root, flags.tier, upgrade, await evidence(root, lifecycle.parseStorefrontVerdict), lifecycle);
+    return proof(root, flags.tier, upgrade, undefined, lifecycle,
+      `Run \`${base} --survival${flags.tier ? ` --tier ${flags.tier}` : ''}\` again.`);
   }
   const to = flags.to, source = flags.candidate ? 'local candidate' : 'released carrier';
-  const base = flags.root ? `node ${quote(join(launcherRoot, 'lifecycle.mjs'))} upgrade --root ${quote(root)}` : './lifecycle upgrade';
   const command = `${base} --to ${to}${flags.candidate ? ` --candidate ${quote(resolve(flags.candidate))}` : ''}`;
   const recheck = `Run \`${command} --plan\`.`;
   const installed = json(await readFile(join(launcherRoot, 'node_modules/@openlup/platform/package.json')));
@@ -329,8 +375,20 @@ export async function starterUpgrade(launcherRoot, argv, loadOrigin, lifecycle, 
       console.log(JSON.stringify({ ...transition, applied: [] }, null, 2));
       return 0;
     }
-    const result = await lifecycle.applyAppUpgrade(input);
-    await saveOrigin(root, { ...record, upgrade: transition });
+    const retry = `Run \`${command}\` again.`;
+    let result;
+    try { result = await lifecycle.applyAppUpgrade(input); }
+    catch (error) {
+      if (error instanceof lifecycle.AppUpgradeConflictError) throw error;
+      refuse('starter_upgrade_apply_failed', root, 'The upgrade could not finish applying the managed files.', retry);
+    }
+    try {
+      const stat = await lstat(originPath);
+      if (!stat.isFile()) throw new Error('Origin is no longer a regular file');
+      await replaceJson(originPath, { ...record, upgrade: transition }, stat.mode & 0o777);
+    } catch {
+      refuse('starter_upgrade_apply_failed', recordPath, 'The managed files were applied, but the origin update did not finish.', retry);
+    }
     console.log(JSON.stringify({ ...transition, applied: result.applied }, null, 2));
     return 0;
   }
@@ -342,6 +400,8 @@ export async function starterUpgrade(launcherRoot, argv, loadOrigin, lifecycle, 
     const copy = join(temporary, 'store');
     await copyStore(root, copy);
     await lifecycle.applyAppUpgrade({ ...input, root: copy });
-    return await proof(copy, flags.tier, transition, await evidence(root, lifecycle.parseStorefrontVerdict), lifecycle, candidate);
+    const retry = `Run \`${command} --rehearse${flags.tier ? ` --tier ${flags.tier}` : ''}\` again.`;
+    await admitProofPaths(root, retry);
+    return await proof(copy, flags.tier, transition, await evidence(root, lifecycle.parseStorefrontVerdict), lifecycle, retry, candidate);
   } finally { await rm(temporary, { recursive: true, force: true }); }
 }

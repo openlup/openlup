@@ -336,6 +336,16 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
     fix: 'Apply the released starter upgrade before running survival proof.',
     recheck: 'Run `./lifecycle upgrade --survival`.',
   },
+  starter_upgrade_proof_path: {
+    cause: 'Upgrade proof evidence needs ordinary directories and a regular state sheet.',
+    fix: 'Move the obstruction without following it and make the proof output path writable.',
+    recheck: 'Repeat the upgrade proof.',
+  },
+  starter_upgrade_apply_failed: {
+    cause: 'A filesystem operation interrupted the managed file or origin update. Some managed writes may already be complete.',
+    fix: 'Restore filesystem access and resume the same target under exclusive access.',
+    recheck: 'Repeat the same upgrade command.',
+  },
   starter_installed_verify_unavailable: { fix: 'Install the application’s pinned packages.', recheck: 'Repeat `./lifecycle verify`.' },
   starter_legacy_cancel_does_not_use_future_terms: browser('Use the qualified legacy fixture and its original cancellation terms.'),
   starter_listen_invalid: { fix: 'Use a supported listen address for the host.', recheck: up },
