@@ -1,7 +1,7 @@
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { accountPreferencePolicy } from '../../owned/renewal.config.ts';
 import { rememberPurchase } from '../purchase.ts';
-import { act } from '../api.ts';
+import { actWithNewKey } from '../api.ts';
 import { currentRecoveryToken } from '../recovery-session.ts';
 import type { PageContext } from '../context.ts';
 import type { CopyKey } from '../../owned/copy.ts';
@@ -159,7 +159,7 @@ export function orderPortal(context: PageContext): HTMLElement {
   const section = el('section', { class: 'panel', 'data-account-orders': '' }, el('h2', {}, context.t('orders')),
     button(context.t('readStatus'), refresh), output);
   async function refresh() {
-    const result = await act('account.orders', {}, crypto.randomUUID());
+    const result = await actWithNewKey('account.orders', {});
     output.replaceChildren();
     if (!result.ok) { append(output, refusal(context, result.code)); return; }
     if (!isRecord(result.value) || !Array.isArray(result.value.orders)) return;
@@ -184,7 +184,7 @@ export function profileEditor(context: PageContext): HTMLElement {
   const output = el('div', { 'aria-live': 'polite' });
   const section = el('section', { class: 'panel', 'data-profile-editor': '' }, el('h2', {}, context.t('editProfile')), output);
   async function refresh() {
-    const result = await act('account.read', {}, crypto.randomUUID());
+    const result = await actWithNewKey('account.read', {});
     if (!section.isConnected) return;
     output.replaceChildren();
     if (!result.ok || !isRecord(result.value) || !isRecord(result.value.profile)) {

@@ -1,14 +1,170 @@
 import { posix } from 'node:path';
 import ts from 'typescript';
+import { ownedClientImportGuidance, ownedClientImportRefusalCode } from '../shared/refusals.ts';
+
+export const ownedClientExcludedDirectories = ['node_modules', 'dist', 'build', 'out', 'coverage'];
 
 const shared = ['routes', 'api', 'transport', 'operation-types', 'storefront-bindings', 'cart-draft'].map(name => `shared/${name}`);
 const owned = ['store.config', 'market.config', 'copy', 'editor-copy', 'quote-copy'].map(name => `owned/${name}`);
-const platformEntries = 'account-support/read-contracts|pricing/browser|commerce|marketing|operations|storefront';
-const browserPackage = new RegExp(`^@openlup/(?:platform/(?:(?:[a-z-]+/)+contracts|${platformEntries})|ui(?:/tokens|/primitives|/a11y)?|core/bundle)$`, 'u');
-const amountExports = new Map([
-  ['@openlup/platform/pricing/browser', ['deriveSubscriptionUnitPrice']],
-  ['@openlup/platform/commerce', ['deriveOrderMoney', 'deriveOmsOrderMoney', 'mapOmsOrderLine', 'pricingSummaryForOrder', 'summarizeOmsListTotals']],
+// Audit each entry before admitting it. Entries that compute amounts use exact value names.
+const contractModules = [
+  'account-support', 'accounting', 'catalog', 'channels', 'commerce', 'communications', 'company-identity',
+  'fulfillment', 'identity', 'inventory', 'invoicing', 'marketing', 'observability', 'operations', 'payments',
+  'pricing', 'promotions', 'risk', 'shipping', 'subscriptions',
+];
+const openPackageEntries = new Set([
+  ...contractModules.map(name => `@openlup/platform/${name}/contracts`),
+  '@openlup/platform/account-support/read-contracts', '@openlup/platform/operations', '@openlup/platform/storefront',
+  '@openlup/ui', '@openlup/ui/tokens', '@openlup/ui/primitives', '@openlup/ui/a11y', '@openlup/core/bundle',
 ]);
+const packageValueNames: Readonly<Record<string, readonly string[] | undefined>> = {
+  '@openlup/platform/commerce': [
+    'accountingRecoveryGuidance', 'accountingSummary', 'actionEligibility', 'actionEligibilitySchema',
+    'ADMIN_COMMERCE_ORDER_PAYMENT_LINK_REFUSALS', 'adminCommerceOrderCancelRequestSchema',
+    'adminCommerceOrderDetailRequestSchema', 'adminCommerceOrderDetailResponseSchema',
+    'adminCommerceOrderHoldRequestSchema', 'adminCommerceOrderHoldResponseSchema',
+    'adminCommerceOrderMarkRefundedRequestSchema', 'adminCommerceOrderMarkRefundedResponseSchema',
+    'adminCommerceOrderNoteRequestSchema', 'adminCommerceOrderNoteResponseSchema',
+    'adminCommerceOrderPaymentLinkRequestSchema', 'adminCommerceOrderPaymentLinkResponseSchema',
+    'adminCommerceOrderReleaseHoldRequestSchema', 'adminCommerceOrderRequestReplacementShipmentRequestSchema',
+    'adminCommerceOrderRequestReplacementShipmentResponseSchema',
+    'adminCommerceOrderShippingAddressInputSchema', 'adminCommerceOrdersListRequestSchema',
+    'adminCommerceOrdersListResponseSchema', 'adminCommerceOrderUpdateShippingAddressRequestSchema',
+    'adminCommerceOrderUpdateShippingAddressResponseSchema', 'assertOmsOrderRowCurrency',
+    'ASYNC_CHECKOUT_STATUSES', 'asyncCheckoutStatusSchema', 'availabilityBySku',
+    'buildCurrentDeliveryContact', 'buildItems', 'buildOmsDeliveryContactProjection',
+    'buildOmsFulfillmentDebug', 'buildOmsFulfillmentSummary', 'buildOrderDeliveryContact',
+    'canCancelFulfillment', 'CART_STATUSES', 'cartStatusSchema', 'CHECKOUT_COMMAND_V1',
+    'CHECKOUT_CONTRACT_VERSION', 'CHECKOUT_PAYMENT_CONTINUATION_TTL_SECONDS',
+    'CHECKOUT_RECOVERY_START_CONTRACT_VERSION', 'CHECKOUT_RESUME_CONTRACT_VERSION', 'CHECKOUT_STATUSES',
+    'checkoutActivationStatusSchema', 'checkoutContinuationJourneyIdSchema', 'checkoutKindSchema',
+    'checkoutRecoveryStartRequestSchema', 'checkoutRecoveryStartResponseSchema', 'checkoutRequestCoreSchema',
+    'checkoutResumeCompletionCoreSchema', 'checkoutResumeModeSchema', 'checkoutResumeTokenSchema',
+    'checkoutStatusSchema', 'COMMERCE_CHECKOUT_EXPIRED_EVENT_TYPE', 'COMMERCE_CHECKOUT_RECOVERY_EVENT_TYPE',
+    'COMMERCE_CONTRACT_VERSION', 'COMMERCE_ORDER_CANCELED_EVENT_TYPE',
+    'COMMERCE_ORDER_DRAFT_ABANDONED_1H_EVENT_TYPE', 'COMMERCE_ORDER_DRAFT_ABANDONED_24H_EVENT_TYPE',
+    'COMMERCE_ORDER_DRAFT_ABANDONED_72H_EVENT_TYPE', 'COMMERCE_ORDER_DRAFT_CREATED_EVENT_CONTRACT_VERSION',
+    'COMMERCE_ORDER_DRAFT_CREATED_EVENT_TYPE', 'COMMERCE_ORDER_PAID_EMAIL_EVENT_TYPE',
+    'COMMERCE_ORDER_PAID_EVENT_CONTRACT_VERSION', 'COMMERCE_ORDER_PAID_EVENT_TYPE',
+    'COMMERCE_ORDER_REFUNDED_EVENT_TYPE', 'COMMERCE_ORDER_REORDER_REMINDER_EVENT_TYPE',
+    'COMMERCE_ORDER_REVIEW_EFFECTS_EVENT_TYPE', 'COMMERCE_ORDER_REVIEW_REQUEST_EVENT_TYPE',
+    'COMMERCE_PAYMENT_FAILED_EVENT_TYPE', 'COMMERCE_PRODUCT_BACK_IN_STOCK_EVENT_TYPE',
+    'COMMERCE_RETURN_APPROVED_EVENT_TYPE', 'COMMERCE_RETURN_REJECTED_EVENT_TYPE',
+    'COMMERCE_SHIPMENT_DELIVERED_EVENT_TYPE', 'COMMERCE_SHIPMENT_DISPATCHED_EVENT_TYPE',
+    'COMMERCE_SHIPMENT_EXCEPTION_EVENT_TYPE', 'CommerceCheckoutResumePersistenceError',
+    'commerceCustomerDefaultsRedactedFieldSchema', 'commerceIdempotencyKeySchema', 'commerceMinimumUnits',
+    'commerceMinimumUnitsSchema', 'CommerceNotEnabledError', 'commerceOfferEvidenceSchema',
+    'commerceOfferVersionSchema', 'CommerceOmsConflictError', 'CommerceOmsInvalidResponseError',
+    'CommerceOmsMixedCurrencyTotalsError', 'CommerceOmsPersistenceError',
+    'CommerceOmsUnsupportedCurrencyError', 'CommerceOrderDraftConflictError',
+    'CommerceOrderDraftInvalidResponseError', 'CommerceOrderDraftPersistenceError',
+    'CommerceOrderDraftPriceChangedError', 'CommerceOrderDraftUnsupportedMoneyError',
+    'commerceOrderModeSchema', 'commerceOrderPaidOutboxRecordSchema', 'commerceOrderPaidPayloadSchema',
+    'commerceOrderReviewRequestPayloadSchema', 'commerceOutboxEventStatuses',
+    'commerceProductBackInStockPayloadSchema', 'CommerceRuntimeConflictError',
+    'CommerceRuntimePersistenceError', 'commerceSizeConstraintCoreSchema',
+    'CONFIGURATOR_INTENT_PERSISTENCE_CONTRACT_VERSION', 'CONFIGURATOR_INTENT_VERSION',
+    'configuratorAddressCoreSchema', 'configuratorContactSchema', 'configuratorIntentClientMatchReasonSchema',
+    'configuratorIntentPersistenceResponseCoreSchema', 'configuratorModeSchema',
+    'createCheckoutCommandSchemas', 'createCheckoutQuoteSchemas', 'createCheckoutResponseSchemas',
+    'createCheckoutResumeSchemas', 'createCommerceOutboxEventSchemas', 'createCommerceReturnsSchemas',
+    'createCommerceSchemas', 'createConfiguratorIntentSchemas', 'createCustomerDefaultsSnapshotSchemas',
+    'createOfferAvailabilitySchemas', 'CUSTOMER_DEFAULTS_SNAPSHOT_VERSION', 'customerSafeEvidenceToken',
+    'customerStepForTerminalOrder', 'customerStepFromTimedSignals', 'datetimeSchema',
+    'DEFAULT_LOW_STOCK_THRESHOLD', 'defaultOfferAvailability', 'defaultOmsFulfillmentDebug',
+    'defaultOmsReplacementChain', 'deliveryContactAddress', 'deriveOfferAvailability',
+    'deriveOmsCustomerFulfillmentStep', 'emitOrderMoneyDiagnostic', 'enrichBillingWithInvoiceBuyer',
+    'evaluateCommerceFulfillmentEligibility', 'evaluateOperationalState', 'findCustomer',
+    'hasSubscriptionRecoveryContext', 'inventorySummary', 'invoiceBuyerSnapshotAddressCoreSchema',
+    'mapAddress', 'mapCommunicationDelivery', 'mapCustomer', 'mapOmsPaymentStatus', 'messageOf',
+    'neutralOmsCurrencyPolicy', 'nullableTextSchema', 'offerAvailabilityRequestItems',
+    'OMS_ATTENTION_PRIORITY_FALLBACK_RANK', 'OMS_ATTENTION_PRIORITY_LADDER', 'OMS_CONTROL_PLANE_VERSION',
+    'OMS_CONTROL_PLANE_VIEW', 'OMS_FULFILLMENT_BLOCK_REASONS', 'OMS_INVENTORY_STATUSES',
+    'OMS_OPERATIONAL_LADDER', 'OMS_OPERATIONAL_LADDER_FALLBACK', 'OMS_REPLACEMENT_COMMAND_REFUSALS',
+    'OMS_REPLACEMENT_REFUSALS', 'OMS_REPLACEMENT_RESERVATION_REFUSALS', 'omsAccountingStatusSchema',
+    'omsAccountingSummarySchema', 'omsAddressSummarySchema', 'omsAttentionReasonSchema',
+    'omsCommunicationDeliverySchema', 'omsCommunicationDeliveryStatusSchema', 'omsControlPlaneActions',
+    'omsControlPlaneDetailRequestSchema', 'omsControlPlaneDetailResponseSchema', 'omsControlPlaneHoldSchema',
+    'omsControlPlaneListRequestSchema', 'omsControlPlaneListResponseSchema', 'omsControlPlaneOperationSchema',
+    'omsControlPlaneOrderSchema', 'omsCustomerSummarySchema', 'omsDeliveryContactProjectionSchema',
+    'omsDeliveryContactResolutionSchema', 'omsDeliveryContactSchema', 'omsDeliverySelectionSchema',
+    'omsFulfillmentBlockReasonSchema', 'omsFulfillmentDebugSchema', 'omsFulfillmentDebugStepSchema',
+    'omsFulfillmentEligibilitySchema', 'omsFulfillmentHealthDigestSchema', 'omsFulfillmentHealthSchema',
+    'omsFulfillmentStatusSchema', 'omsFulfillmentSummarySchema', 'omsFulfillmentTimelineEventSchema',
+    'omsFulfillmentTrackingReferenceSchema', 'omsHoldReasonSchema', 'omsHoldStatusSchema',
+    'omsInventoryStatusSchema', 'omsInventorySummarySchema', 'omsNextActionSchema', 'omsOperationTypeSchema',
+    'omsOrderActionEligibilitySchema', 'omsOrderDetailSchema', 'omsOrderHoldSchema', 'omsOrderLineSchema',
+    'omsOrderListItemSchema', 'omsOrderListSummaryCountsSchema', 'omsOrderListSummaryTotalsSchema',
+    'omsOrderOperationSchema', 'omsOrderSearchMatchSchema', 'omsPaymentAttemptSchema',
+    'omsPaymentAttemptStatusSchema', 'omsPaymentStatusSchema', 'omsPaymentSummarySchema',
+    'omsPaymentTransitionSchema', 'omsPricingSummarySchema', 'omsProviderEvidenceSchema',
+    'omsProviderOpsSlaSchema', 'omsProviderOpsSlaStatusSchema', 'omsProviderOpsStatusSchema',
+    'omsReplacementChainSchema', 'omsSubscriptionContextSchema', 'omsSubscriptionCycleStatusSchema',
+    'omsSupersededParcelSchema', 'ORDER_DRAFT_STATUSES', 'ORDER_FEEDBACK_CHECK_RPC_NAME',
+    'ORDER_FEEDBACK_SUBMIT_RPC_NAME', 'ORDER_HEADER_MONEY_COLUMNS', 'ORDER_ITEM_MONEY_COLUMNS',
+    'ORDER_REVIEW_CONTRACT_VERSION', 'ORDER_STATUSES', 'orderDraftStatusSchema',
+    'orderFeedbackSubmitRequestSchema', 'orderFeedbackSubmitResponseSchema',
+    'orderFeedbackSubmitStatusSchema', 'orderFeedbackTokenCheckRequestSchema',
+    'orderFeedbackTokenCheckResponseSchema', 'orderFeedbackTokenCheckStatusSchema',
+    'orderReviewAdminDetailSchema', 'orderReviewAdminRevokeSchema', 'orderReviewCommandKeySchema',
+    'orderReviewContentTypeSchema', 'orderReviewCustomerCommandSchema', 'orderReviewCustomerResultSchema',
+    'orderReviewFailure', 'orderReviewGrantReferenceSchema', 'orderReviewMediaConfirmSchema',
+    'orderReviewMediaIntentResultSchema', 'orderReviewMediaIntentSchema', 'orderReviewMediaReferenceSchema',
+    'orderReviewMediaSchema', 'orderReviewModerationSchema', 'orderReviewReadResultSchema',
+    'orderReviewReferenceSchema', 'orderReviewSchema', 'orderReviewSubmitSchema',
+    'orderReviewUploadCapabilitySchema', 'orderStatusSchema', 'OUTBOX_CHECKOUT_EXPIRED_TEMPLATE_SLUG',
+    'OUTBOX_CHECKOUT_RECOVERY_TEMPLATE_SLUG', 'OUTBOX_ORDER_CANCELED_TEMPLATE_SLUG',
+    'OUTBOX_ORDER_CONFIRMATION_TEMPLATE_SLUG', 'OUTBOX_ORDER_PAID_TEMPLATE_SLUG',
+    'OUTBOX_ORDER_REFUNDED_TEMPLATE_SLUG', 'OUTBOX_PAYMENT_FAILED_TEMPLATE_SLUG',
+    'OUTBOX_RETURN_APPROVED_TEMPLATE_SLUG', 'OUTBOX_RETURN_REJECTED_TEMPLATE_SLUG',
+    'OUTBOX_SHIPMENT_DELIVERED_TEMPLATE_SLUG', 'OUTBOX_SHIPMENT_DISPATCHED_TEMPLATE_SLUG',
+    'OUTBOX_SHIPMENT_EXCEPTION_TEMPLATE_SLUG', 'parseTimestampOrZero', 'PAYMENT_SESSION_ACTIVE',
+    'PAYMENT_STATUSES', 'paymentMethodForOrder', 'paymentStatusForOrder', 'paymentStatusSchema',
+    'platformOwnsBuyerEmail', 'projectCommerceSalesChannelEnvelope', 'readOmsReplacementRefusal',
+    'reasonCodeFor', 'REFERENCE_CHECKOUT_V1', 'resolveOmsOperationalState',
+    'resolveProviderExceptionRecovery', 'resolveRecoveryDestination', 'returnApproveSchema',
+    'returnRejectSchema', 'returnRequestCreateSchema', 'returnRequestLineSchema',
+    'sanitizeAccountingLastError', 'shouldSkipCheckoutExpired', 'shouldSkipCheckoutRecovery',
+    'shouldSkipOperatorCheckoutRecovery', 'shouldSkipOrderDraftConfirmation', 'shouldSkipPaymentFailedNotice',
+    'statusForSellableNow', 'stepForToken', 'subscriptionActivationStatusSchema', 'summarizeOmsListOrders',
+    'UNSPECIFIED_REPLACEMENT_REFUSAL', 'uuidFromOrderRef', 'uuidSchema', 'validateConfiguratorIntentCore',
+  ],
+  '@openlup/platform/marketing': [
+    'absoluteSiteUrl', 'ACQUISITION_CASE_CONTRACT_VERSION', 'ACQUISITION_CASE_SOURCE',
+    'ACQUISITION_CASE_VIEW', 'ACQUISITION_NEWSLETTER_VERSION', 'ACQUISITION_SURVEY_VERSION',
+    'acquisitionAddressReferenceSchema', 'acquisitionCaseActiveCountResponseSchema',
+    'acquisitionCaseListRequestSchema', 'acquisitionCaseListResponseSchema',
+    'acquisitionCaseProjectionSchema', 'acquisitionCaseStateSchema', 'acquisitionIdempotencyKeySchema',
+    'acquisitionNewsletterConsentEventSchema', 'acquisitionNewsletterConsentResponseSchema',
+    'acquisitionOpaqueReferenceSchema', 'acquisitionSurveyEvidenceSchema', 'acquisitionSurveyListQuerySchema',
+    'acquisitionSurveyListResponseSchema', 'acquisitionSurveySubmitResponseSchema',
+    'acquisitionSurveySubmitSchema', 'adminSurveyResponseRowSchema', 'adminSurveyResponsesRequestSchema',
+    'adminSurveyResponsesResponseSchema', 'brandLd', 'breadcrumbLd', 'buildHeadDescriptor',
+    'canonicalUrlForRoute', 'contactContent', 'contactPageLd', 'createAnalyticsDataLayer',
+    'createAnalyticsRoutePolicy', 'createNoopAnalytics', 'entityIds', 'faqPageLd', 'hreflangLinksForRoute',
+    'initializeDeploymentAnalytics', 'jsonLdGraph', 'legalDocumentContent', 'marketingResearchJsonSchema',
+    'normalizeAnalyticsPathname', 'normalizeSitePath', 'organizationLd',
+    'PARTNER_ACQUISITION_CONTRACT_VERSION', 'PARTNER_ACQUISITION_VIEW', 'partnerAcquisitionCaseSchema',
+    'partnerAcquisitionIdempotencyKeySchema', 'partnerAcquisitionListRequestSchema',
+    'partnerAcquisitionListResponseSchema', 'partnerAcquisitionTransitionRequestSchema',
+    'partnerAcquisitionTransitionResponseSchema', 'partnersB2BInquirySubmitRequestSchema',
+    'partnersB2BInquirySubmitResponseSchema', 'PRELAUNCH_ACQUISITION_CONTRACT_VERSION',
+    'PRELAUNCH_ACQUISITION_VIEW', 'prelaunchAcquisitionDetailRequestSchema',
+    'prelaunchAcquisitionDetailResponseSchema', 'prelaunchAcquisitionLeadSchema',
+    'prelaunchAcquisitionListRequestSchema', 'prelaunchAcquisitionListResponseSchema', 'productLd',
+    'researchSurveySubmitRequestSchema', 'researchSurveySubmitResponseSchema', 'researchSurveyTypeSchema',
+    'schemaWeight', 'selectMarketingHistoricalConsentTime', 'serializeJsonLd', 'syncAdvertisingConsent',
+    'trackAdvertisingPurchase', 'trackDeploymentEvent', 'websiteLd',
+  ],
+  '@openlup/platform/pricing/browser': [
+    'acquisitionCapabilitySchema', 'acquisitionTermsExpectationSchema', 'acquisitionTermsSchema',
+    'createCommerceQuotePrimitives', 'resolvedAcquisitionTermsSchema', 'shippingTermsSchema',
+  ],
+  '@openlup/platform/tax/contracts': [
+    'TAX_CALCULATION_CONTRACT_VERSION', 'taxCalculationEvidenceV1Schema', 'taxCloseInputV1Schema',
+    'taxCommitRequestV1Schema', 'taxCoverageV1Schema',
+  ],
+};
 const offerNames = ['parseCart', 'validateCart'];
 const sharedTypeNames = new Map([
   ['shared/config', ['StoreConfig']],
@@ -27,19 +183,22 @@ export function ownedClientImportViolations(file: string, text: string): { start
 
   function check(node: ts.Node, specifier: ts.Node | undefined, names?: readonly (ts.ImportSpecifier | ts.ExportSpecifier)[], typeOnly = false) {
     let reason: string;
+    let alternatives = allowed;
     if (!specifier || !ts.isStringLiteralLike(specifier)) {
-      reason = 'Use a literal module specifier so the starter can check the import.';
-    } else if (specifier.text.startsWith('@openlup/')) {
-      const amounts = amountExports.get(specifier.text);
-      if (amounts) {
-        const forbidden = names?.find(name => !typeOnly && !name.isTypeOnly && amounts.includes((name.propertyName ?? name.name).text));
+      reason = 'The starter needs a literal module specifier to check the import.';
+    } else if (/^@openlup\//iu.test(specifier.text)) {
+      if (openPackageEntries.has(specifier.text)) return;
+      const valueNames = packageValueNames[specifier.text];
+      if (valueNames) {
+        if (typeOnly) return;
+        const forbidden = names?.find(name => !name.isTypeOnly && !valueNames.includes((name.propertyName ?? name.name).text));
         if (names?.length && !forbidden) return;
-        reason = forbidden ? `The export ${(forbidden.propertyName ?? forbidden.name).text} computes amounts. Use amounts returned by the host.`
-          : 'Use named imports or named re-exports to keep amount calculations out of the client.';
+        reason = forbidden ? `The export ${(forbidden.propertyName ?? forbidden.name).text} is outside this entry's value allow-list. Amounts come from the host.`
+          : 'This entry requires named value imports or named re-exports.';
+        alternatives += `. From ${specifier.text}, use allow-listed value names or type-only imports`;
       } else {
-        if (browserPackage.test(specifier.text)) return;
-        reason = 'This package entry is outside the browser-safe list (Platform contracts and '
-          + `${platformEntries.replaceAll('|', ', ')}, UI entries, and Core bundle).`;
+        reason = 'This package entry is outside the browser-safe list (audited Platform contracts, '
+          + 'account-support/read-contracts, pricing/browser, commerce, marketing, operations and storefront, UI entries, and Core bundle).';
       }
     } else if (/^(?:\.{1,2}\/|@starter\/)/u.test(specifier.text)) {
       const target = specifier.text.startsWith('@starter/')
@@ -66,7 +225,9 @@ export function ownedClientImportViolations(file: string, text: string): { start
       reason = 'Use a relative application path or a browser package entry.';
     }
     const literal = specifier && ts.isStringLiteralLike(specifier) ? specifier.text : 'computed module';
-    violations.push({ start: node.getStart(source), end: node.getEnd(), message: `Import ${literal}: ${reason} Allowed: ${allowed}.` });
+    const { fix, recheck } = ownedClientImportGuidance;
+    const message = `${ownedClientImportRefusalCode}\nObserved: Import ${literal}.\nCause: ${reason}\nFix: ${fix} Allowed: ${alternatives}.\nRecheck: ${recheck}`;
+    violations.push({ start: node.getStart(source), end: node.getEnd(), message });
   }
 
   function visit(node: ts.Node): void {
@@ -76,9 +237,9 @@ export function ownedClientImportViolations(file: string, text: string): { start
     } else if (ts.isExportDeclaration(node) && node.moduleSpecifier) {
       check(node, node.moduleSpecifier, node.exportClause && ts.isNamedExports(node.exportClause) ? node.exportClause.elements : undefined, node.isTypeOnly);
     } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
-      check(node, node.moduleReference.expression);
+      check(node, node.moduleReference.expression, undefined, node.isTypeOnly);
     } else if (ts.isImportTypeNode(node)) {
-      check(node, ts.isLiteralTypeNode(node.argument) ? node.argument.literal : undefined);
+      check(node, ts.isLiteralTypeNode(node.argument) ? node.argument.literal : undefined, undefined, true);
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression;
       if (callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === 'require')

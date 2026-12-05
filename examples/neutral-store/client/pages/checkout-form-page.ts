@@ -10,7 +10,7 @@ import {
 } from '../../shared/storefront-bindings.ts';
 import { append, el, link, button } from '../dom.ts';
 import { actionForm, nativeActions, refusal } from '../forms.ts';
-import { uncertainAction } from '../api.ts';
+import { browserIdentifierUnavailable, uncertainAction } from '../api.ts';
 import { offerIssues, selectionForPage } from './storefront.ts';
 import {
   continuationMessage, currentPurchase, forgetPurchase, rememberPurchase, visiblePurchase,
@@ -252,7 +252,12 @@ export function checkoutPage(context: PageContext): HTMLElement {
     }
     const before = own.controller.getSnapshot().result;
     const known = knownState(own.storage);
-    const { accepted, snapshot } = await own.controller.submit({ payload });
+    const submitted = await own.controller.submit({ payload }).catch(error => {
+      if (error instanceof Error && error.message === browserIdentifierUnavailable) return null;
+      throw error;
+    });
+    if (submitted === null) return { ok: false, code: browserIdentifierUnavailable };
+    const { accepted, snapshot } = submitted;
     const error = snapshot.error;
     const applied = accepted && (snapshot.source === 'submit' || snapshot.source === 'replay') && snapshot.result !== null
       && snapshot.result !== before;
