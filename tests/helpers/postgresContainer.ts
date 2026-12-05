@@ -242,7 +242,7 @@ export function resolvePostgresCommand(spec: Pick<PostgresContainerSpec, "durabi
   if (durability === "default" || overridesEntrypoint) return [...command];
   if (command.length === 0) return ["postgres", ...FAST_POSTGRES_SERVER_FLAGS];
   if (command[0] === "postgres") return ["postgres", ...FAST_POSTGRES_SERVER_FLAGS, ...command.slice(1)];
-  if (command[0].startsWith("-")) return ["postgres", ...FAST_POSTGRES_SERVER_FLAGS, ...command];
+  if (command[0]!.startsWith("-")) return ["postgres", ...FAST_POSTGRES_SERVER_FLAGS, ...command];
   return [...command];
 }
 

@@ -604,7 +604,7 @@ async function managedRequests(): Promise<Array<{ file: string; operation: strin
   const found: Array<{ file: string; operation: string; call: string }> = [];
   for (const file of files) {
     const source = await readFile(file, 'utf8');
-    const matches = [...source.matchAll(/(?:\bact\(\s*|operation:\s*)'([a-z]+\.[A-Za-z]+)'/g)];
+    const matches = [...source.matchAll(/(?:\b(?:act|actWithNewKey)\(\s*|operation:\s*)'([a-z]+\.[A-Za-z]+)'/g)];
     for (const [index, match] of matches.entries()) {
       const start = match.index!, next = matches[index + 1]?.index ?? source.length;
       found.push({ file: relative(root, file).split(sep).join('/'), operation: match[1]!, call: source.slice(start, Math.min(next, start + 400)) });

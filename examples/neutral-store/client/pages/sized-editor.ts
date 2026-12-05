@@ -128,9 +128,10 @@ export function sizedEditorPage(context: PageContext): HTMLElement {
   }
   async function review() {
     if (!canReview()) return;
-    const request = sizedRequest(saved!,draft!,optIn),commandKey = key('sized-parcel'),currentGeneration = generation,currentOperation = ++operation;
+    const request = sizedRequest(saved!,draft!,optIn),currentGeneration = generation,currentOperation = ++operation;
     busy = true; error = ''; render();
     try {
+      const commandKey = key('sized-parcel');
       const response = await editorAction('subscription.preview',{ request },commandKey) as SizedEditPreview;
       if (generation !== currentGeneration || operation !== currentOperation) return;
       if (response.preview.templateVersion !== saved!.templateVersion) { error = text(context,'saveFailed'); await readback(); return; }

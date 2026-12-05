@@ -14,7 +14,7 @@ import { fixtureNpmCli } from "../fixtures/landing-test-environment.ts";
 import { readToolchainPins } from "../local-toolchain.mjs";
 import { browserContainerArguments, starterBrowserFailure } from "../starter-browser-ci.mjs";
 import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
-import { migrateStarterOwned } from "./distribution-cli-proof/starter-reconcile.ts";
+import { migrateStarterOwned, starterFixtureQuoteFiles } from "./distribution-cli-proof/starter-reconcile.ts";
 import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimeProof, ProofFailures, site, previousPublishedSet,
   includeSettingsHost, managedPauseSettingsTarget, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
   proveStarterPortRefusals, proveStarterFixtureCommands, proveStarterFixtureRefusals, proveStarterDisposableProofOptions,
@@ -22,7 +22,8 @@ import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimePro
   reminderInstallationTest, starterLifecycle, starterOptionalOwnedFiles, starterUpgradeSnapshot,
   starterDisplayFiles, reconcileDisplayCustomization, reconcileStarterAgentGuide,
   starterSubscriptionOffer, reconcileSubscriptionOfferCustomization, starterEditorPorts, starterDocumentFiles,
-  reconcileDocumentCustomization, proveDistributionCliConsumer, proveInstalledCatalogueUpgrade, starterCheckoutFiles, mergeStarterCareFile, needsStarterCareUpgrade } from "./distribution-cli-proof.ts";
+  reconcileDocumentCustomization, proveDistributionCliConsumer, proveInstalledCatalogueUpgrade, starterCheckoutFiles,
+  mergeStarterCareFile, needsStarterCareUpgrade } from "./distribution-cli-proof.ts";
 
 const contractFiles = ["distribution-cli-proof.ts", "exact-set-qualification.mjs"];
 const contractPaths = contractFiles.map(name => join(dirname(fileURLToPath(import.meta.url)), name));
@@ -1316,6 +1317,66 @@ it("upgrades the starter document readers together and preserves reconciled cust
   expect(() => assertCompleteStarter(app, to)).not.toThrow();
   for (const path of starterDocumentFiles)
     expect(readFileSync(join(app, "owned/upgrade-notes", path.split("/").at(-1)!), "utf8")).toContain("Adopter document verification policy");
+});
+
+it.each([true, false])("upgrades owned client import checks and preserves client source, pristine=%s", pristine => {
+  const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
+  const checks = ["test/owned-client-imports.ts", "test/import-boundary.test.ts"];
+  const client = "owned/client/src/index.ts";
+  const source = "export { cartStatusSchema } from '@openlup/platform/commerce';\r\n";
+  const ownership = { managed: ["package.json", ...checks],
+    owned: ["owned/store.config.ts", "owned/fragments.ts"], generated: [],
+    ownedClient: { directory: "owned/client/", upgrade: "preserve" } };
+  for (const save of [write, candidate]) {
+    save("ownership.json", ownership);
+    save("owned/store.config.ts", "#3d6657");
+    save("owned/fragments.ts", "offer-intro");
+  }
+  write(client, source);
+  for (const path of checks) {
+    write(path, "// Previous client import check.\n");
+    candidate(path, readFileSync(resolve("examples/neutral-store", path), "utf8"));
+  }
+  mkdirSync(join(target, "node_modules/.bin"));
+  symlinkSync(resolve("packages/platform/src/lifecycle/openlup.mjs"), join(target, "node_modules/.bin/openlup"));
+  const evidence = { phases: [] as { name: string; result: string }[] };
+  const finish = proveDistributionCliConsumer(target, { from: app, to: target, fromVersion: "1.5.1", toVersion: "999999.0.0", evidence, pristine });
+  assert.equal(typeof finish, "function");
+  if (finish) finish();
+  expect(evidence.phases.some(({ name }) => name === "owned-client-import-reconciliation")).toBe(!pristine);
+  for (const path of checks) expect(readFileSync(join(app, path))).toEqual(readFileSync(join(target, path)));
+  expect(readFileSync(join(app, client), "utf8")).toBe(source);
+});
+
+it.each([true, false])("upgrades fixture quote pricing with owned seed bytes intact, pristine=%s", pristine => {
+  const { directory: app, write } = fixture(), { directory: target, write: candidate } = fixture();
+  const ownedSeed = "owned/demo-seed.ts";
+  const ownership = { managed: ["package.json", ...starterFixtureQuoteFiles],
+    owned: ["owned/store.config.ts", "owned/fragments.ts", ownedSeed], generated: [] };
+  write("ownership.json", { ...ownership,
+    managed: pristine ? ownership.managed.filter(path => path !== starterFixtureQuoteFiles[0]) : ownership.managed });
+  candidate("ownership.json", ownership);
+  for (const save of [write, candidate]) {
+    save("owned/store.config.ts", "#3d6657");
+    save("owned/fragments.ts", "offer-intro");
+  }
+  write(ownedSeed, "// Local catalogue and pricing seed.\n");
+  candidate(ownedSeed, "// Default catalogue and pricing seed.\n");
+  for (const path of starterFixtureQuoteFiles) {
+    if (!pristine || path !== starterFixtureQuoteFiles[0]) write(path, "// Previous quote composition.\n");
+    candidate(path, readFileSync(resolve("examples/neutral-store", path), "utf8"));
+  }
+  mkdirSync(join(target, "node_modules/.bin"));
+  symlinkSync(resolve("packages/platform/src/lifecycle/openlup.mjs"), join(target, "node_modules/.bin/openlup"));
+  const evidence = { phases: [] as { name: string; result: string }[] };
+  const finish = proveDistributionCliConsumer(target, { from: app, to: target, fromVersion: "1.5.1", toVersion: "999999.0.0", evidence, pristine });
+  expect(typeof finish).toBe("function");
+  if (finish) finish();
+  expect(evidence.phases).toContainEqual({ name: "interrupt-and-refuse", result: "PASS" });
+  expect(evidence.phases.some(({ name }) => name === "fixture-quote-reconciliation")).toBe(!pristine);
+  for (const path of starterFixtureQuoteFiles) expect(readFileSync(join(app, path))).toEqual(readFileSync(join(target, path)));
+  expect(readFileSync(join(app, ownedSeed), "utf8")).toBe("// Local catalogue and pricing seed.\n");
+  if (!pristine) expect(readFileSync(join(app, "owned/upgrade-notes/fixture-quote.ts"), "utf8")).toContain("// Local quote customization.");
 });
 
 it.each([true, false])("upgrades checkout with a changed quota descriptor, pristine=%s", pristine => {

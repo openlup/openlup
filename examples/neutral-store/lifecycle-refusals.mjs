@@ -1,5 +1,5 @@
 import { buildGuidance, infrastructure, rulesRecheck, up } from './installation/refusals.ts';
-import { hostPortFix } from './shared/refusals.ts';
+import { hostPortFix, ownedClientImportGuidance, ownedClientImportRefusalCode } from './shared/refusals.ts';
 import { seedPhysicalGuidance } from './shared/seed-physical.ts';
 
 const retryBrowser = 'Run `./lifecycle browser` again.';
@@ -152,6 +152,11 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_argument_unknown: argumentsForUp,
   starter_argument_value_required: argumentsForUp,
   starter_billing_installation_required: { fix: 'Install the qualified billing migrations for the demonstration database.', recheck: up },
+  starter_browser_identifier_unavailable: {
+    cause: 'This page needs secure browser randomness to create a new identifier.',
+    fix: 'Open the page in a browser context that allows Web Crypto.',
+    recheck: 'Repeat the action and check that it returns a response.',
+  },
   starter_candidate_identity_mismatch: candidate,
   starter_candidate_requires_three_tarballs: candidate,
   starter_candidate_set_mismatch: candidate,
@@ -309,6 +314,7 @@ export const starterRefusals = Object.freeze(Object.fromEntries(Object.entries({
   starter_runtime_database_lock_held: { cause: 'The data volume contains postmaster.pid and PostgreSQL may still own it.', fix: 'Run `docker ps --filter volume=<volume>`. Stop every container using the volume and follow the starter guide to archive a stale lock before retrying.', recheck: up },
   starter_runtime_database_auth_failed: { cause: 'The runtime login or database identity was refused.', fix: 'Rerun the installer through lifecycle up using the retained file and database volume.', recheck: up },
   starter_runtime_connection_required: { fix: 'Supply the starter runtime database connection.', recheck: up },
+  [ownedClientImportRefusalCode]: ownedClientImportGuidance,
   starter_owned_client_ownership_conflict: {
     cause: 'The extraction inventory overlaps the store-owned client directory.',
     fix: 'Remove the overlapping path from the files copied by extraction.',
