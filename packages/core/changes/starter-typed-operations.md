@@ -1,3 +1,0 @@
-- The neutral starter provides Zod input and result schemas for its buy path, sign-in and account read, actionable host admission responses, and a signed-in account fixture.
-
-Migration: Upgrade installs the managed `shared/operation-types.ts` and replaces pristine client transport, admission and fixture files. Reconcile local changes to those files with the new overload, refusal fields and fixture binding. Keep client source in `owned/client/`, import the operation map from the shared path and restart with the upgraded package set before opening `account.signed_in`. Use the HTTP refusal's fix when a custom client fails admission. No installed-policy step.

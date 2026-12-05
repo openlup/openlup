@@ -1,2 +1,0 @@
-- Upgrade replaces pristine managed storefront verification and proof files through the starter upgrade command. Review any conflicts in customized managed files and retain the owned proof declaration.
-- Run the matching storefront proof again when verify reports missing or ambiguous run context. New runs record their tier and configuration. Existing verdicts remain available for diagnosis, and an unreadable proof declaration still requires correction before verification can run.
