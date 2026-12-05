@@ -93,7 +93,7 @@ async function details(page: Page, email: string, line1?: string) {
   await field.fill(email);
   await field.blur();
   await (await quoted).finished();
-  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => done())));
+  await expect(page.getByRole('complementary', { name: t.boxSummary })).toBeVisible();
   await page.getByLabel(t.termsAccept).check();
 }
 /** Submits and returns the create request and its parsed answer, or `lost` when the browser saw no answer. */
@@ -484,7 +484,7 @@ test('lost response: blocked tab storage keeps the key after a refused total', a
     const refused = await submit(page);
     expect(refused.answer).toEqual({ ok: false, code: 'starter_quote_price_changed' });
     const review = await (await reviewed).json();
-    await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => done())));
+    await expect(page.getByRole('complementary', { name: t.boxSummary })).toBeVisible();
     await expect(page.getByLabel(t.termsAccept)).not.toBeChecked();
     await page.getByLabel(t.termsAccept).check();
     const reconfirmed = await submit(page);

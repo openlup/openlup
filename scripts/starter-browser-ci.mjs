@@ -425,6 +425,96 @@ export function browserArguments(app, reference, name, localImage, proofRun) {
     '--workers=1', '--retries=0', '--reporter=dot,json', '--output=/tmp/test-results'];
 }
 
+const fixtureStatesSpec = 'browser/fixture-mode.spec.ts';
+const fixtureStateTests = [
+  // Keep the required states independent of the catalogue that generates their tests.
+  ...[
+    'browse.default',
+    'cart.with_selection',
+    'checkout.declined',
+    'checkout.awaiting_authority',
+    'checkout.pending_attempt',
+    'checkout.paid_pending_activation',
+    'checkout.expired',
+    'checkout.recovery_link_expired',
+    'checkout.consent_required',
+    'checkout.price_changed',
+    'checkout.tax_added',
+    'checkout.declined_retry_same_attempt',
+    'checkout.handoff_resumed',
+    'checkout.payment_form_unavailable',
+    'checkout.payment_form_loading',
+    'checkout.payment_form_ready',
+    'checkout.payment_form_failed',
+    'account.signed_in',
+  ].map(id => `fixture address opens ${id}`),
+  'owned client uses shared transport on a supplied build',
+  'fixture checkout checks fresh totals and preserves refuse_changed replay',
+  'fixture checkout checks fresh totals and preserves update_in_place replay',
+  'the state sheet captures staged card retry and resumed handoff',
+  'fixture price change requires a second review before creating an order',
+  'a failed element load remounts without sending a payment command',
+  'a declined card retry returns an element for the same attempt',
+  'the card binding retains card-only options and waits for authority',
+  'the fixture element reload and return scenario passes at 320 pixels',
+];
+const restartSpec = 'owned/browser/configurator.spec.ts';
+const restartTests = [
+  'a lost checkout response survives restarting the host with an owned checkout build',
+  'a different browser storage name creates a second payable order',
+];
+
+async function runRequiredBrowserWitness({ label, report, run, recheck, privateValues, requiredTitles, count }) {
+  const started = performance.now();
+  await rm(report, { force: true });
+  try {
+    await run();
+    const tests = testDurationSummaries(JSON.parse(await readFile(report, 'utf8')));
+    const passedTitles = new Set(tests.filter(test => test.status === 'passed').map(test => test.title));
+    const missingTitles = requiredTitles.filter(title => !passedTitles.has(title));
+    if (missingTitles.length) console.error(`Starter ${label} missing passes: ${missingTitles.join(', ')}`);
+    if (missingTitles.length || (count !== undefined && tests.length !== count) || tests.some(test => test.status !== 'passed')) {
+      throw new Error('starter_browser_witness_results_missing');
+    }
+    console.log(`Starter ${label}: ${tests.length} passed in ${Math.round(performance.now() - started)} ms`);
+  } catch (error) {
+    await reportFailedTests(report, privateValues);
+    console.error(`Observed: ${label} did not report all required passes.
+Cause: test selection, host startup, or browser execution failed.
+Fix: check the selected specs, host inputs and pinned Chromium shell.
+Recheck: ${recheck}`);
+    throw error;
+  }
+}
+
+async function stageOwnedRestart(app, defer, command, env) {
+  const source = join(root, 'examples/neutral-store/test/fixtures/client-unit');
+  const owned = join(app, 'owned');
+  const client = join(owned, 'client');
+  const spec = join(app, restartSpec);
+  const proofFile = join(owned, 'storefront-proof.json');
+  const pristine = await readFile(proofFile);
+  defer(async () => { await writeFile(proofFile, pristine); });
+  await mkdir(client);
+  defer(() => rm(client, { recursive: true, force: true }));
+  for (const file of ['package.json', 'package-lock.json', 'index.html', 'tsconfig.json']) {
+    await copyFile(join(source, file), join(client, file));
+  }
+  await mkdir(join(client, 'src'));
+  for (const file of ['vite.config.mjs', 'src/main.tsx', 'src/style.css']) {
+    await copyFile(join(source, file.endsWith('.css') ? file : file + '.txt'), join(client, file));
+  }
+  await mkdir(dirname(spec));
+  defer(() => rm(dirname(spec), { recursive: true, force: true }));
+  await copyFile(join(source, 'configurator.spec.ts.txt'), spec);
+  const proof = JSON.parse(pristine);
+  await writeFile(proofFile, JSON.stringify({ ...proof, host: { client: {
+    directory: 'owned/client', buildCommand: 'npm run build', outputDirectory: 'dist', paths: ['/configure'],
+  } } }));
+  await command('npm', ['ci', '--ignore-scripts', '--prefer-offline', '--no-audit', '--fund=false'], client, env);
+  await command('npm', ['run', 'build'], client, env);
+}
+
 export async function acquireStarterPostgres(defer, io = { start: runPostgresContainer, ready: waitForPostgresTcpReady }) {
   const password = randomBytes(32).toString('hex');
   // The helper resolves its default test-postgres inventory pin through the shared pull loop.
@@ -792,6 +882,15 @@ export async function runStarterBrowser(options) {
           await reportFixtureProof(outputs.slice(-2).join('\n'), privateValues, failedReport, console.log, commandFailure);
         }
         assertFixtureReadiness(await purchaseReadiness(app, command, env));
+        phase = 'fixture_states';
+        await runRequiredBrowserWitness({
+          label: 'named fixture states', report, requiredTitles: fixtureStateTests, privateValues,
+          recheck: 'Rerun the starter browser command with --tier fixture.',
+          run: () => command(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', fixtureStatesSpec,
+            '--retries=0', '--reporter=dot,json', '--output=.context/fixture-state-results'], app,
+          { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: report }),
+        });
+        phase = 'owned_fixture_checkout';
         // The owned witness supplies its own retained history, including an older success in the rejected slot.
         await rename(join(app, storefrontVerdictDirectory), join(scratch, 'managed-fixture-verdicts'));
         await proveOwnedFixtureCheckout(app, async (file, args, additions) => {
@@ -849,6 +948,7 @@ ${error.cause?.stderr ?? ''}` };
       await runBrowserGroups((groupIndex, selection, attempt) =>
           withCleanup(async defer => {
             const suffix = randomBytes(6).toString('hex'), hosts = [];
+            const restartKeys = [];
             let startMixedProofHost;
             const phaseTimes = {};
             let phaseStarted = performance.now(), timedPhase = 'setup';
@@ -915,6 +1015,7 @@ ${error.cause?.stderr ?? ''}` };
               privateValues.push(key);
               const keyFile = join(scratch, `${groupIndex}-${configuration}-key.json`);
               await writeFile(keyFile, JSON.stringify({ current: key }), { mode: 0o600 });
+              if (groupIndex === storefrontProofGroupIndex) restartKeys.push({ keyFile, state });
               const startHost = async () => {
                 const port = await freePort(), baseURL = `http://127.0.0.1:${port}`;
                 const child = spawn(process.execPath, ['--experimental-strip-types', join(app, 'host/server.ts'), '--configuration', configuration,
@@ -997,6 +1098,25 @@ ${error.cause?.stderr ?? ''}` };
                   throw error;
                 }
                 throw new Error('starter_browser_mixed_checkout_passed');
+              });
+              // The mixed proof wrote a temporary host entry. Restarts use the pristine group's fixtures.
+              await writeBrowserFixtures(app, hosts);
+            }
+            if (proofRun) {
+              phase = 'owned_restart';
+              await runRequiredBrowserWitness({
+                label: 'owned-client restart', report, requiredTitles: restartTests, count: restartTests.length, privateValues,
+                recheck: `Rerun the starter browser command with --groups ${storefrontProofGroupIndex}.`,
+                run: async () => {
+                  await stageOwnedRestart(app, defer, command, env);
+                  for (const { keyFile, state } of restartKeys) {
+                    const restartKey = join(state, 'quote-key.json');
+                    defer(() => rm(restartKey, { force: true }));
+                    await copyFile(keyFile, restartKey);
+                  }
+                  await command('docker', [...browserArguments(app, image, name, options.localImage),
+                    restartSpec, '--grep', restartTests.join('|')], root, processEnvironment);
+                },
               });
             }
           }), () => cancellation.signal.aborted ? 'cancelled' : phase, options.groups, { retryJourneys: isHostedCi(processEnvironment), budgetMs: starterBrowserRetryBudgetMs(),

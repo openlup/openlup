@@ -467,6 +467,7 @@ test.describe('page handle: the starter checkout page', () => {
     await field.fill(email);
     await field.blur();
     await (await quoted).finished();
+    await expect(page.getByRole('complementary', { name: t.boxSummary })).toBeVisible();
     await page.getByLabel(t.termsAccept).check();
     const created = page.waitForResponse(row => row.url().endsWith('/api/actions/checkout.create'));
     await page.getByRole('button', { name: t.placeOrder, exact: true }).click();

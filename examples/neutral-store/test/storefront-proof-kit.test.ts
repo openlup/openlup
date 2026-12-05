@@ -70,12 +70,12 @@ test('the state sheet refuses responses without the fixture marker', async () =>
 
 test('the state sheet indexes both widths and exits successfully with warnings', async () => {
   const output = '.context/storefront-states';
-  const unavailable = 'checkout.handoff_resumed';
+  const unavailable = 'checkout.tax_added';
   const root = await application({ [`${output}/${unavailable}.320.png`]: 'stale capture' });
   const clientDigest = 'a'.repeat(64);
   const png = Buffer.from('capture');
   const exit = await writeStatesSheet(root, clientDigest, async (state, width, scenario) => {
-    assert.notEqual(state.id, unavailable, 'a state without a runner scenario is not opened');
+    if (state.id === unavailable) return { screenshot: null, anchors: [], warning: 'The fixture address returned HTTP 409.' };
     assert.equal(scenario?.id, state.reach === 'driven' ? 'reload_pending_attempt' : undefined);
     return { screenshot: png, anchors: width === 1280 ? ['state:declined', 'action:retry_payment', 'action:proceed_to_checkout'] : [] };
   });
@@ -95,7 +95,7 @@ test('the state sheet indexes both widths and exits successfully with warnings',
   }
   const missing = json.states.find(({ id }: { id: string }) => id === unavailable);
   assert.equal(missing.captures[0].screenshot, null);
-  assert.match(missing.captures[0].warnings[0], /No runner scenario/u);
+  assert.match(missing.captures[0].warnings[0], /fixture address returned HTTP 409/u);
   await assert.rejects(readFile(join(root, output, `${unavailable}.320.png`)), { code: 'ENOENT' });
   const declined = json.states.find(({ id }: { id: string }) => id === 'checkout.declined');
   assert.deepEqual(declined.obligations, storefrontFixtureStates.find(({ id }) => id === declined.id)!.obligations);

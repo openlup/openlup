@@ -114,7 +114,7 @@ async function fill(page: Page, email: string, line1?: string) {
   await field.fill(email);
   await field.blur();
   await (await quoted).finished();
-  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => done())));
+  await expect(page.getByRole('complementary', { name: t.boxSummary })).toBeVisible();
   await page.locator(`[${attribute.field}="${storefrontAnchor.field.terms_accepted}"]`).check();
 }
 const visibleAction = (page: Page, name: string) => page.locator(`[${attribute.action}="${name}"]:visible`);
@@ -154,12 +154,7 @@ test('storefront anchors: changed details name details_changed, continue_payment
 
 test('storefront anchors: the payment-status page names its state and offers retry_payment only after a decline', async ({ page, context }) => {
   await openCheckout(page);
-  const email = page.locator(`[${attribute.field}="${storefrontAnchor.field.email}"]`);
-  const quoted = page.waitForResponse(row => row.url().endsWith('/api/actions/offer.validate'));
-  await email.fill(`anchors-${randomUUID()}@example.test`);
-  await email.blur();
-  await (await quoted).finished();
-  await page.locator(`[${attribute.field}="${storefrontAnchor.field.terms_accepted}"]`).check();
+  await fill(page, `anchors-${randomUUID()}@example.test`);
   const created = page.waitForResponse(row => row.url().endsWith('/api/actions/checkout.create'));
   await action(page, storefrontAnchor.action.place_order).click();
   expect((await (await created).json()).ok).toBe(true);
@@ -225,12 +220,7 @@ test('storefront anchors: the blocked view after a capture names no state and of
   // with the host's own last answer from before it, and the attempt read with the host's own last answer for this
   // attempt, changed only to the captured, blocked state the host reports during that window.
   await openCheckout(page);
-  const email = page.locator(`[${attribute.field}="${storefrontAnchor.field.email}"]`);
-  const quoted = page.waitForResponse(row => row.url().endsWith('/api/actions/offer.validate'));
-  await email.fill(`anchors-blocked-${randomUUID()}@example.test`);
-  await email.blur();
-  await (await quoted).finished();
-  await page.locator(`[${attribute.field}="${storefrontAnchor.field.terms_accepted}"]`).check();
+  await fill(page, `anchors-blocked-${randomUUID()}@example.test`);
   await action(page, storefrontAnchor.action.place_order).click();
   await page.locator('main').getByRole('link', { name: t.completion, exact: true }).click();
   // The host's latest order and attempt answers for this order, read as the page reads them.
