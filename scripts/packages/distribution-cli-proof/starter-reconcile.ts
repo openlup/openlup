@@ -58,23 +58,36 @@ const publishedPauseSchemaHashes = new Map([
   ["pausePresets", "f4999183bbf36f98a165959c6e748a93566615428dcdb7a03187761336bd9ae6"],
   ["retention", "0456d5cabf594097c1b38cbb0920fe344a64ebdcc3f756bed081179cebae5289"],
 ]);
+const managedOnlyPauseSchemaHash = "e81fb5ce6e7fcd828aa4cd78fb89b53bc2fefd401e837280d7a319a752da6c3b";
 
 export function managedPauseSettingsTarget(previous: string, candidate: string): string | undefined {
   const prior = [...previous.matchAll(carePauseSetting)], next = [...candidate.matchAll(carePauseSetting)];
-  if (prior.length !== publishedPauseSchemaHashes.size || next.length !== publishedPauseSchemaHashes.size) return undefined;
+  for (const sections of [prior, next]) {
+    if (sections.length !== publishedPauseSchemaHashes.size
+      || new Set(sections.map(match => match[1])).size !== publishedPauseSchemaHashes.size) return undefined;
+  }
   const replacements = new Map<string, string>();
   for (const [section, key] of prior) {
     const schema = carePauseSchema.exec(section)?.[0];
     const target = next.find(match => match[1] === key)?.[0];
     const targetSchema = target && carePauseSchema.exec(target)?.[0];
-    if (!schema || !targetSchema || !targetSchema.includes("'2_months'") || replacements.has(key!)) return undefined;
+    if (!schema || !targetSchema || !targetSchema.includes("'2_months'")) return undefined;
     const eol = schema.includes("\r\n") ? "\r\n" : "\n";
     const lf = schema.replaceAll("\r\n", "\n");
-    if (lf.replaceAll("\n", eol) !== schema || createHash("sha256").update(lf).digest("hex") !== publishedPauseSchemaHashes.get(key!)) return undefined;
-    replacements.set(key!, targetSchema.replaceAll("\r\n", "\n").replaceAll("\n", eol));
+    const targetLf = targetSchema.replaceAll("\r\n", "\n");
+    if (lf.replaceAll("\n", eol) !== schema) return undefined;
+    if (lf === targetLf) continue;
+    const digest = createHash("sha256").update(lf).digest("hex");
+    const nativeDescriptorUpgrade = key === "pausePresets" && digest === managedOnlyPauseSchemaHash
+      && targetLf.includes("The native save-offer acceptor retains its three supported presets.");
+    if (digest !== publishedPauseSchemaHashes.get(key!) && !nativeDescriptorUpgrade) return undefined;
+    replacements.set(key!, targetLf.replaceAll("\n", eol));
   }
-  return previous.replace(carePauseSetting, (section: string, key: string) =>
-    section.replace(carePauseSchema, () => replacements.get(key)!));
+  if (!replacements.size) return undefined;
+  return previous.replace(carePauseSetting, (section: string, key: string) => {
+    const schema = replacements.get(key);
+    return schema === undefined ? section : section.replace(carePauseSchema, () => schema);
+  });
 }
 
 const legacyStarterPhysical = /\{ netWeightG: (\d+), unitGtin: '([0-9]+)', issuer: '([^'\r\n]+)' \}/gu;
