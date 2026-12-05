@@ -235,13 +235,15 @@ function expectOperationValue(operation: TypedOperation, answer: { ok: boolean; 
   expect(isOperationValue(operation, answer.value), operation).toBe(true);
 }
 
+async function createAccount(email: string): Promise<void> {
+  const accounts = createPostgresAccountLinkStore({ connectionString: material.runtimeUrl });
+  try { await accounts.createAccount({ email, principalId: randomUUID(), acquisitionSource: 'local-demonstration', lifecycleStage: 'customer' }); } finally { await accounts.close(); }
+}
+
 async function purchase(page: Page, existingEmail?: string, checkWire = false): Promise<Purchase> {
   const config = configurations[material.id]!;
   const email = existingEmail ?? `care-${randomUUID()}@example.test`;
-  if (!existingEmail) {
-    const accounts = createPostgresAccountLinkStore({ connectionString: material.runtimeUrl });
-    try { await accounts.createAccount({ email, principalId: randomUUID(), acquisitionSource: 'local-demonstration', lifecycleStage: 'customer' }); } finally { await accounts.close(); }
-  }
+  if (!existingEmail) await createAccount(email);
   const data = { email, locale: market.defaultLocale, configuration: config.id, acquisitionCapability: 'subscription-acquisition.v1', country: config.market.country,
     termsAccepted: true, termsRevision: config.legal.revision, firstName: 'Example', lastName: 'Buyer', phone: '000000000',
     line1: '1 Example Lane', city: 'Example City', postalCode: '00000',
@@ -314,7 +316,8 @@ test('database buy-path, sign-in and account results satisfy the owned-client sc
   expectOperationValue('auth.signOut', await call(page, 'auth.signOut', {}));
   expect(await call(page, 'account.read', {})).toMatchObject({ ok: false, code: 'customer_session_required' });
 
-  const { email: callbackEmail } = await purchase(page);
+  const callbackEmail = `care-${randomUUID()}@example.test`;
+  await createAccount(callbackEmail);
   const previous = await capturedIdentityTokens(callbackEmail);
   expectOperationValue('auth.request', await call(page, 'auth.request', { email: callbackEmail }));
   const token = await waitForIdentityToken(callbackEmail, previous);
