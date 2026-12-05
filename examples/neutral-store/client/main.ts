@@ -76,6 +76,12 @@ async function start(): Promise<void> {
   const disposers: Array<() => void> = [];
   function navigate(path: string, options: { replace?: boolean } = {}): void {
     if (!path.startsWith('/') || path.startsWith('//')) throw new Error('starter_navigation_not_local');
+    const destination = new URL(path, location.origin);
+    if (response.ownedClientPaths?.some(prefix => destination.pathname === prefix || destination.pathname.startsWith(prefix + '/'))) {
+      if (options.replace) location.replace(path);
+      else location.assign(path);
+      return;
+    }
     if (options.replace) history.replaceState(null, '', path);
     else history.pushState(null, '', path);
     render(true);

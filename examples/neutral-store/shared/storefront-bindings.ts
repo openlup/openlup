@@ -12,7 +12,8 @@ import {
 import type { createPurchaseContinuation } from '@openlup/platform/storefront';
 import { actionRequestTimeoutMs, checkoutLateCreateMs, type ActionInput, type ActionResult, type Operation } from './api.ts';
 import { isRecord, type OfferIssue } from './offer.ts';
-import { browserIdentifierUnavailable, uncertainAction } from './transport.ts';
+import { resolveRoute } from './routes.ts';
+import { actWithNewKey, browserIdentifierUnavailable, uncertainAction } from './transport.ts';
 
 /** The purchase a checkout submits: `reviewed` is the JSON of the reviewed form values without `locale`. */
 export interface CheckoutPayload { reviewed: string; body: ActionInput }
@@ -37,11 +38,178 @@ export const checkoutRecordKey = (configuration: string) => `neutral-store:check
 /** The purchase token used by payment-status pages and the sandbox outcome driver. */
 export const purchaseRecordKey = (configuration: string) => `neutral-store:purchase:v2:${configuration}`;
 
+export interface PurchaseCredential { orderRef?: string; token?: string }
+const memory = new Map<string, PurchaseCredential>();
+let entry: string | null = null;
+
+/** Run synchronously at bootstrap and navigation, before rendering or query propagation. */
+export function captureCompletionEntry(): void {
+  if (resolveRoute(location.pathname).key !== 'completion') return;
+  const query = new URLSearchParams(location.search);
+  const token = query.get('token');
+  if (token !== null) {
+    entry = token;
+    query.delete('token');
+    history.replaceState(null, '', location.pathname + (query.size ? `?${query}` : '') + location.hash);
+  }
+}
+
+/** Browser storage is a reload convenience. Only native inspection grants access. */
+export function rememberPurchase(configuration: string, value: unknown): void {
+  if (!isRecord(value)) return;
+  let previous = memory.get(configuration);
+  if (!previous) {
+    try {
+      const stored: unknown = JSON.parse(sessionStorage.getItem(purchaseRecordKey(configuration)) ?? 'null');
+      if (isRecord(stored)) previous = {
+        ...(typeof stored.orderRef === 'string' ? { orderRef: stored.orderRef } : {}),
+        ...(typeof stored.token === 'string' ? { token: stored.token } : {}),
+      };
+    } catch { /* Missing storage never grants access. */ }
+  }
+  const purchase = { ...(typeof value.orderRef === 'string' ? { orderRef: value.orderRef } : {}),
+    ...(typeof value.token === 'string' ? { token: value.token }
+      : typeof value.orderRef === 'string' && value.orderRef === previous?.orderRef && previous.token
+        ? { token: previous.token } : {}) };
+  memory.set(configuration, purchase);
+  try { sessionStorage.setItem(purchaseRecordKey(configuration), JSON.stringify(purchase)); } catch { /* Memory still serves this tab. */ }
+}
+
+export function currentPurchase(configuration: string): PurchaseCredential | null {
+  if (entry !== null) {
+    rememberPurchase(configuration, { token: entry });
+    entry = null;
+  }
+  const active = memory.get(configuration);
+  if (active) return active;
+  try {
+    const value: unknown = JSON.parse(sessionStorage.getItem(purchaseRecordKey(configuration)) ?? 'null');
+    if (isRecord(value)) {
+      rememberPurchase(configuration, value);
+      return memory.get(configuration) ?? null;
+    }
+  } catch { /* Missing browser state never grants access. */ }
+  return null;
+}
+
+export function visiblePurchase(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  const { token: _credential, paymentHandoff: _handoff, ...visible } = value;
+  return visible;
+}
+
+/** Forget the reload convenience when it is the given order; true when it was. */
+export function forgetPurchase(configuration: string, orderRef: string): boolean {
+  if (currentPurchase(configuration)?.orderRef !== orderRef) return false;
+  memory.delete(configuration);
+  try { sessionStorage.removeItem(purchaseRecordKey(configuration)); } catch { /* Memory no longer serves it. */ }
+  return true;
+}
+
+/** Record a provider submission before rendering or re-reading payment status. */
+export function cardReturnMemory(storage: CheckoutStorage, configuration: string) {
+  const submitted = new Map<string, Set<string>>();
+  const attempts = (orderRef: string) => {
+    const key = `neutral-store:card-return:v1:${configuration}:${orderRef}`;
+    let saved = submitted.get(key);
+    if (!saved) {
+      saved = new Set<string>();
+      try {
+        const value: unknown = JSON.parse(storage.getItem(key) ?? 'null');
+        if (Array.isArray(value)) for (const attempt of value) if (typeof attempt === 'string') saved.add(attempt);
+        if (storage.getItem(`owned-client:card-return:${configuration}`) === orderRef) saved.add('');
+      } catch { /* The active document still records a return. */ }
+      submitted.set(key, saved);
+    }
+    return { key, saved };
+  };
+  return {
+    has(orderRef: string, attemptRef?: string) {
+      const { saved } = attempts(orderRef);
+      return attemptRef === undefined ? saved.size > 0 : saved.has(attemptRef) || saved.has('');
+    },
+    record(orderRef: string, attemptRef: string) {
+      const { key, saved } = attempts(orderRef);
+      saved.add(attemptRef);
+      try { storage.setItem(key, JSON.stringify([...saved])); }
+      catch { /* The active document still records a return. */ }
+    },
+  };
+}
+
+/** The host has admitted a replacement for an expired checkout. */
+export function canRecreateCheckout(value: unknown): boolean {
+  return isRecord(value) && value.recoverable === true && value.recoveryKind === 'recreate_expired';
+}
+
+/** Keep the provider action and attempt facts from the same authoritative read. */
+export function checkoutPaymentFacts(value: Record<string, unknown>) {
+  return {
+    ...(typeof value.attemptRef === 'string' ? { attemptRef: value.attemptRef } : {}),
+    ...('state' in value ? { attemptState: value.state } : {}),
+    ...('action' in value ? { action: value.action } : {}),
+    ...(value.paymentBlocked === true || value.readerAuthority === 'customer' ? { paymentBlocked: true } : {}),
+  };
+}
+
 export function rememberCheckoutPurchase(storage: CheckoutStorage, configuration: string, value: unknown): void {
   if (!isRecord(value) || typeof value.orderRef !== 'string' || typeof value.token !== 'string') return;
   const { orderRef, token } = value;
   try { storage.setItem(purchaseRecordKey(configuration), JSON.stringify({ orderRef, token })); }
   catch { /* The caller can still render the current answer. */ }
+}
+
+async function readOrderStatus(token: string, orderRef?: string) {
+  const result = await actWithNewKey('checkout.read', { token, ...(orderRef ? { orderRef } : {}) });
+  return result.ok && orderRef && checkoutAnswerValue(result)?.orderRef !== orderRef
+    ? { ok: false as const, code: 'starter_response_invalid' } : result;
+}
+
+export async function inspectRecovery(configuration: string, token: string, orderRef?: string, returned = false): Promise<ActionResult> {
+  const credential = { token, ...(orderRef ? { orderRef } : {}) };
+  if (returned) return readOrderStatus(token, orderRef);
+
+  // The host can admit a replacement even when the ordinary order read refuses an expired link.
+  const recovery = await actWithNewKey('checkout.recovery', { token, action: 'inspect' });
+  if (recovery.ok && isRecord(recovery.value)) {
+    const value: Record<string, unknown> = recovery.value;
+    if (value.terminalStatus === 'paid' && typeof value.latestOrderRef === 'string') {
+      return { ok: true, value: { ...credential, orderRef: value.latestOrderRef, status: 'paid' } };
+    }
+    if (value.terminalStatus === 'cancelled' || value.terminalStatus === 'order_changed') {
+      return { ok: false, code: value.terminalStatus === 'cancelled' ? 'starter_recovery_cancelled' : 'starter_recovery_order_changed' };
+    }
+    const execution = value.recreatedExecution;
+    if (isRecord(execution) && typeof execution.latestOrderRef === 'string' && typeof execution.attemptRef === 'string'
+      && execution.state !== 'captured') {
+      // The receipt identifies the replacement; the host separately admits simulator writes or supplies a provider action.
+      const payment = checkoutAnswerValue(await readPaymentStatus(configuration, token, execution.latestOrderRef));
+      return { ok: true, value: { token, orderRef: execution.latestOrderRef, status: 'pending_payment',
+        attemptRef: execution.attemptRef, attemptState: execution.state, recreated: true, sandboxPayment: value.sandboxPayment === true,
+        ...(payment?.paymentHandoff ? { paymentHandoff: payment.paymentHandoff } : {}),
+        ...(payment?.action ? { action: payment.action } : {}),
+        ...(payment?.paymentBlocked === true ? { paymentBlocked: true } : {}) } };
+    }
+    if (canRecreateCheckout(value)) {
+      return { ok: true, value: { ...credential, status: 'expired', canRecreate: true } };
+    }
+  }
+
+  return readPaymentStatus(configuration, token, orderRef);
+}
+
+export async function readPaymentStatus(configuration: string, token: string, orderRef?: string, returned = false): Promise<ActionResult> {
+  const result = await readOrderStatus(token, orderRef);
+  const value = checkoutAnswerValue(result);
+  if (returned || value?.status !== 'pending_payment') return result;
+  const observedRef = value.orderRef;
+  if (typeof observedRef !== 'string') return { ok: false, code: 'starter_response_invalid' };
+  const saved = { orderRef: observedRef, token };
+  rememberPurchase(configuration, saved);
+  if ('paymentHandoff' in value) return { ok: true, value: { ...value, ...saved } };
+  const attempt = await actWithNewKey('checkout.payment', { action: 'inspect', ...saved });
+  if (!attempt.ok) return attempt;
+  return { ok: true, value: { ...value, ...saved, ...checkoutPaymentFacts(checkoutAnswerValue(attempt) ?? {}) } };
 }
 
 const storageProbe = 'neutral-store:checkout-continuation:probe';
@@ -240,7 +408,7 @@ function encode(record: StoredRecord): string {
   return JSON.stringify({ v, id, fingerprint, attempt, attempts, sentAt, ordered, orderRef, checkoutScope });
 }
 
-const valueOf = (answer: ActionResult | null): Record<string, unknown> | null =>
+export const checkoutAnswerValue = (answer: ActionResult | null): Record<string, unknown> | null =>
   answer?.ok === true && isRecord(answer.value) ? answer.value : null;
 const sessionChanged: ActionResult = Object.freeze({ ok: false, code: 'starter_checkout_session_changed' });
 /** Refusals that say an order exists under the key. */
@@ -251,6 +419,8 @@ const checking: StatusReading = Object.freeze({ kind: 'checking' });
 const active: StatusReading = Object.freeze({ kind: 'active' });
 
 export interface CheckoutBindingOptions {
+  /** Use the pinned order read after an embedded payment return. */
+  cardReturned?(orderRef: string): boolean;
   configuration: string;
   storage: CheckoutStorage;
   act: CheckoutAct;
@@ -354,7 +524,7 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
     checkoutCreates.settled(id, answer, options.now());
     if (uncertainAction(answer)) reject(answer);
     const record = own(id);
-    const value = valueOf(answer);
+    const value = checkoutAnswerValue(answer);
     if (otherOrder(record, value)) return sessionChanged;
     if (value?.status === 'pending_payment' && typeof value.orderRef === 'string') {
       const orderRef = value.orderRef;
@@ -379,35 +549,43 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
 
   const read: CheckoutBindings['transport']['read'] = async ({ continuationId, attempt, result }) => {
     const id: string = continuationId;
+    const pinnedRef = own(id)?.orderRef;
+    if (pinnedRef && options.cardReturned?.(pinnedRef)) {
+      const token = options.token();
+      if (token) {
+        const answer = await inspectWithNewKey('checkout.read', { orderRef: pinnedRef, token });
+        if (uncertainAction(answer)) reject(answer);
+        return answer.ok && checkoutAnswerValue(answer)?.orderRef !== pinnedRef ? sessionChanged : answer;
+      }
+    }
     const resumed = await continuation(id, 'resume');
     options.onContinuationAnswer?.(resumed, null);
     if (uncertainAction(resumed)) reject(resumed);
     const record = own(id);
-    const value = valueOf(resumed);
+    const value = checkoutAnswerValue(resumed);
     let answer = resumed;
     let attemptRef: string | undefined;
     if (value?.status === 'pending_payment' && typeof value.token === 'string') {
       const inspected = await inspectWithNewKey('checkout.payment', { action: 'inspect', orderRef: value.orderRef, token: value.token });
       if (uncertainAction(inspected)) reject(inspected);
-      const inspection = valueOf(inspected);
+      const inspection = checkoutAnswerValue(inspected);
       if (!inspected.ok || !inspection) answer = inspected;
       else {
         if (typeof inspection.attemptRef === 'string') attemptRef = inspection.attemptRef;
-        answer = { ok: true, ...(resumed.ok && resumed.replayed ? { replayed: true } : {}), value: { ...value, ...(attemptRef !== undefined ? { attemptRef } : {}),
-          ...('state' in inspection ? { attemptState: inspection.state } : {}) } };
+        answer = { ok: true, ...(resumed.ok && resumed.replayed ? { replayed: true } : {}), value: { ...value, ...checkoutPaymentFacts(inspection) } };
       }
     } else if (!resumed.ok && resumed.code === 'starter_checkout_not_payable' && record?.orderRef !== undefined) {
-      const last = valueOf(result);
+      const last = checkoutAnswerValue(result);
       const token = typeof last?.token === 'string' ? last.token : options.token();
       if (token !== null) {
         const pinned = await inspectWithNewKey('checkout.read', { orderRef: record.orderRef, token });
-        if (valueOf(pinned)?.orderRef === record.orderRef) answer = pinned;
+        if (checkoutAnswerValue(pinned)?.orderRef === record.orderRef) answer = pinned;
       }
     }
-    if (otherOrder(record, valueOf(answer)) || (!resumed.ok && resumed.code === 'starter_checkout_not_found' && record?.ordered)) {
+    if (otherOrder(record, checkoutAnswerValue(answer)) || (!resumed.ok && resumed.code === 'starter_checkout_not_found' && record?.ordered)) {
       return sessionChanged;
     }
-    const facts = valueOf(answer);
+    const facts = checkoutAnswerValue(answer);
     if (facts?.status === 'pending_payment' && typeof facts.orderRef === 'string') {
       const orderRef = facts.orderRef;
       amend(id, current => ({ ...current, ordered: true, orderRef,
@@ -428,7 +606,7 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
       reject(answer);
     }
     const record = own(id);
-    const value = valueOf(answer);
+    const value = checkoutAnswerValue(answer);
     if (value && (value.orderRef !== undefined || value.abandoned === true)
       && (typeof value.orderRef !== 'string' || value.orderRef.length === 0)) {
       answer = { ok: false, code: 'starter_response_invalid' };
@@ -449,7 +627,7 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
     if (!answer.ok) {
       return answer.code === 'starter_checkout_paid' ? terminal : answer.code === 'starter_checkout_not_abandonable' ? active : checking;
     }
-    const value = valueOf(answer);
+    const value = checkoutAnswerValue(answer);
     if (!value || typeof value.abandoned !== 'boolean') return checking;
     if (value.abandoned) return terminal;
     if (value.orderRef === undefined) {
@@ -484,9 +662,9 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
     },
     classifySubmitFailure: error => error instanceof CheckoutAnswerUncertain ? 'transport_uncertain' : 'other',
     classifyOutcome: classifyCheckoutAnswer,
-    activationPending: result => valueOf(result)?.activationPending === true,
+    activationPending: result => checkoutAnswerValue(result)?.activationPending === true,
     declinedAttempt: result => {
-      const attemptRef = valueOf(result)?.attemptRef;
+      const attemptRef = checkoutAnswerValue(result)?.attemptRef;
       const attempts = stored()?.attempts;
       return typeof attemptRef === 'string' && attempts && Object.hasOwn(attempts, attemptRef) ? attempts[attemptRef]! : null;
     },

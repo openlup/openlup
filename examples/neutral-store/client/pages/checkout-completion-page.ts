@@ -3,7 +3,7 @@ import type { PageContext } from '../context.ts';
 import { isRecord } from '../../shared/offer.ts';
 import { routes } from '../../shared/routes.ts';
 import type { ActionInput, ActionResult, Operation } from '../../shared/api.ts';
-import { checkoutRecordKey, type CheckoutStorage } from '../../shared/storefront-bindings.ts';
+import { canRecreateCheckout, checkoutRecordKey, type CheckoutStorage } from '../../shared/storefront-bindings.ts';
 import { el, link, renderValue } from '../dom.ts';
 import { actionForm, refusal, type ActionAnchor } from '../forms.ts';
 import { actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier } from '../api.ts';
@@ -177,7 +177,7 @@ export function completionPage(context: PageContext): HTMLElement {
         if (shown) return shown;
       }
       if (!value.terminalStatus && isRecord(value.recreatedExecution) && value.recreatedExecution.state !== 'captured') return showStarted({...value.recreatedExecution,canTokenPay:execution?.canTokenPay===true}, keep);
-      if (value.recoverable === true && value.recoveryKind === 'recreate_expired') {
+      if (canRecreateCheckout(value)) {
         const pay = actionForm(context, { operation: 'checkout.recovery', submit: 'recoveryPay',
           input: () => ({ token: credential.token, action: 'pay' }),
           onSuccess: result => { const answer = showStarted(result); if (answer.kind === 'pending') reread.recreated(answer.attempt); },

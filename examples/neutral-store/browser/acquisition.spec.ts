@@ -11,6 +11,7 @@ import { runCheckoutRecovery } from '../host/paid-mail.ts';
 import { readFile, readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { env } from 'node:process';
 import pg from 'pg';
 import * as subscriptions from '@openlup/platform/subscriptions';
 import { createPostgresFulfillmentShipmentSpinePort } from '@openlup/platform/fulfillment';
@@ -27,6 +28,8 @@ import { storefrontAnchor } from '@openlup/platform/storefront';
 import { createPageHandle } from '@openlup/platform/storefront/testing';
 import { copy } from '../owned/copy.ts';
 import { routes } from '../shared/routes.ts';
+import { readClientUnit } from '../client-unit.mjs';
+import { checkoutScopeHeader } from '../shared/api.ts';
 import { purchaseRecordKey } from '../client/purchase.ts';
 import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
 import { checkoutStateCopy } from '../shared/limits.ts';
@@ -301,6 +304,86 @@ async function signIn(page: Page, email: string, locale: Locale, landing?: strin
   await page.getByRole('button', { name: copy[locale].verifyOtp, exact: true }).click();
   await expect(page).toHaveURL(new RegExp(routes.account[locale]));
 }
+
+const scaffoldUnderTest = () => env.OPENLUP_TEST_SCAFFOLD_BROWSER === '1' && Boolean(readClientUnit());
+
+async function reviewScaffoldCheckout(page: Page, mode: 'one_time' | 'subscription') {
+  const declaration = JSON.parse(await readFile('owned/storefront-proof.json', 'utf8'));
+  const cart = new URL(declaration.routes.selectionEntry[mode], material.baseURL);
+  const locale = configurations[material.id]!.market.defaultLocale;
+  const { action, attribute, field } = storefrontAnchor;
+  const input = (name: string) => page.locator(`[${attribute.field}="${name}"]`);
+  await page.goto(routes.checkout[locale] + cart.search);
+  const observed = page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate')
+    && response.request().postDataJSON().postalCode === '00-001');
+  const email = `scaffold-${randomUUID()}@example.test`;
+  for (const [name, value] of [
+    [field.email, email], [field.first_name, 'Example'], [field.last_name, 'Buyer'],
+    [field.phone, '555123456'], [field.address_line1, '12 Main Street'],
+    [field.city, 'Example City'], [field.postal_code, '00-001'],
+  ] as const) await input(name).fill(value);
+  const response = await observed;
+  const quote = await response.json();
+  expect(quote.ok).toBe(true);
+  await input(field.terms_accepted).check();
+  const submit = page.locator(`[${attribute.action}="${action.place_order}"]`);
+  await expect(submit).toBeEnabled();
+  return { quote: quote.value, input: response.request().postDataJSON(), submit, consent: input(field.terms_accepted) };
+}
+
+test('scaffold sends the current acquisition quote token to native checkout', async ({ page }) => {
+  test.skip(!scaffoldUnderTest(), 'Requires the scaffolded client.');
+  const { quote, input, submit } = await reviewScaffoldCheckout(page, 'subscription');
+  expect(typeof quote.quoteAcceptance).toBe('string');
+  const disclosure = page.locator('[data-rosca-disclosure]');
+  const { checkoutScope: _quoteOnly, ...buyer } = input;
+  expect(await call(page, 'checkout.create', { ...buyer, termsAccepted: true, expectedTotal: quote.expectedTotal,
+    disclosureVersion: await disclosure.getAttribute('data-disclosure-version'),
+    renderedDisclosure: await disclosure.locator('[data-rosca-disclosure-text]').textContent() }))
+    .toMatchObject({ ok: false, code: 'starter_quote_refresh_required' });
+  const create = page.waitForResponse(response => response.url().endsWith('/api/actions/checkout.create'));
+  await submit.click();
+  const response = await create;
+  const sent = response.request().postDataJSON();
+  expect(sent.quoteAcceptance === quote.quoteAcceptance, 'create carries the reviewed acceptance token').toBe(true);
+  expect(sent).toMatchObject({ ...buyer, expectedTotal: quote.expectedTotal });
+  expect((await response.json()).ok).toBe(true);
+});
+
+test('scaffold refuses native checkout after sign-in changes the buyer scope', async ({ page, context }) => {
+  test.skip(!scaffoldUnderTest(), 'Requires the scaffolded client.');
+  const { quote, submit, consent } = await reviewScaffoldCheckout(page, 'one_time');
+  const email = `scaffold-account-${randomUUID()}@example.test`;
+  await createAccount(email);
+  const other = await context.newPage();
+  await signIn(other, email, configurations[material.id]!.market.defaultLocale);
+  const create = page.waitForResponse(response => response.url().endsWith('/api/actions/checkout.create'));
+  await submit.click();
+  const response = await create;
+  expect(await response.json()).toMatchObject({ ok: false, code: 'starter_checkout_review_session_changed' });
+  expect(response.request().headers()[checkoutScopeHeader] === quote.checkoutScope, 'create carries the reviewed buyer scope').toBe(true);
+  await expect(consent).not.toBeChecked();
+  await expect(submit).toBeDisabled();
+});
+
+test('scaffold opens the account-selected native order after a recovery link', async ({ page }) => {
+  test.skip(!scaffoldUnderTest(), 'Requires the scaffolded client.');
+  const locale = configurations[material.id]!.market.defaultLocale;
+  const first = await pendingCheckout(page, locale);
+  const second = await pendingCheckout(page, locale, 'one_time', first.email, 'Unit 2');
+  const read = () => page.waitForResponse(response => response.url().endsWith('/api/actions/checkout.read'));
+  const firstRead = read();
+  await page.goto(routes.completion[locale] + '?' + new URLSearchParams({ token: first.token }));
+  expect(await (await firstRead).json()).toMatchObject({ ok: true, value: { orderRef: first.orderRef } });
+  await signIn(page, first.email, locale);
+  const card = page.locator(`[data-order="${second.orderRef}"]`);
+  const secondRead = read();
+  await card.getByRole('button', { name: copy[locale].completeOrderPayment, exact: true }).click();
+  await expect(page).toHaveURL(new URL(routes.completion[locale], material.baseURL).href);
+  const response = await secondRead;
+  expect(response.request().postDataJSON().orderRef).toBe(second.orderRef);
+  expect(await response.json()).toMatchObject({ ok: true, value: { orderRef: second.orderRef } });
+});
 
 test('database buy-path, sign-in and account results satisfy the owned-client schemas', async ({ page }) => {
   const { email, subscriptionId } = await purchase(page, undefined, true);
@@ -1608,35 +1691,39 @@ for (const locale of market.locales) {
     const source = await call(page, 'checkout.recovery', { token: f.token, action: 'inspect' });
     expect(source.value.recoveryKind).toBe('recreate_expired');
     expect((await call(page, 'checkout.read', { token: f.token })).code).toBe('starter_recovery_expired');
+    const scaffold = scaffoldUnderTest();
+    const recoveryPay = scaffold ? 'Continue to payment' : copy[locale].recoveryPay;
+    const simulatePaid = scaffold ? 'Settle payment' : copy[locale].simulatePaid;
+    const recoveryExpired = scaffold ? 'This payment link or order has expired.' : copy[locale].recoveryExpired;
     await page.goto(routes.completion[locale] + '?' + new URLSearchParams({ token: f.token }));
-    await expect(page.getByRole('button', { name: copy[locale].recoveryPay, exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: recoveryPay, exact: true })).toBeVisible();
     await accessible(page.locator('main'));
-    await page.getByRole('button', { name: copy[locale].recoveryPay, exact: true }).click();
-    await expect(page.getByRole('button', { name: copy[locale].simulatePaid, exact: true })).toBeVisible();
+    await page.getByRole('button', { name: recoveryPay, exact: true }).click();
+    await expect(page.getByRole('button', { name: simulatePaid, exact: true })).toBeVisible();
     const replay = await call(page, 'checkout.recovery', { token: f.token, action: 'pay' }); expect(replay.ok).toBe(true);
     const rows = (await runtime.query('SELECT id FROM public.commerce_orders WHERE recreated_from_order_id=$1', [f.orderRef])).rows;
     expect(rows).toHaveLength(1); expect(replay.value.latestOrderRef).toBe(rows[0].id);
     expect(replay.replayed).toBe(true);
     await page.reload();
-    await expect(page.getByRole('button', { name: copy[locale].simulatePaid, exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: simulatePaid, exact: true })).toBeVisible();
     const execution = await call(page, 'checkout.recovery', { token: f.token, action: 'inspect' });
     expect(execution.value.recoverable).toBe(false);
     expect(execution.value.recreatedExecution.attemptRef).toBe(replay.value.attemptRef);
     expect((await owner.query('SELECT a.id FROM public.payment_simulator_attempts a JOIN public.commerce_settlement_intents i ON i.id=a.settlement_intent_id WHERE i.order_id=$1', [rows[0].id])).rows).toHaveLength(1);
-    await page.getByRole('button', { name: copy[locale].simulatePaid, exact: true }).click();
+    await page.getByRole('button', { name: simulatePaid, exact: true }).click();
     // The source link has expired, so the settled replacement is not presented as paid; the page offers sign-in.
-    await expect(page.locator('main')).toContainText(copy[locale].recoveryExpired);
-    await expect(page.getByRole('button', { name: copy[locale].recoveryPay, exact: true })).toHaveCount(0);
+    await expect(page.locator('main')).toContainText(recoveryExpired);
+    await expect(page.getByRole('button', { name: recoveryPay, exact: true })).toHaveCount(0);
     expect((await runtime.query('SELECT status FROM public.commerce_orders WHERE id=$1', [f.orderRef])).rows[0].status).toBe(mode === 'subscription' ? 'cancelled' : 'expired');
     expect((await runtime.query('SELECT status FROM public.commerce_orders WHERE id=$1', [rows[0].id])).rows[0].status).toBe('paid');
-    await page.reload(); await expect(page.locator('main')).toContainText(copy[locale].recoveryExpired);
+    await page.reload(); await expect(page.locator('main')).toContainText(recoveryExpired);
     await expect(page.locator('main')).not.toContainText(copy[locale].recoveryPaid);
     const settled = await call(page, 'checkout.recovery', { token: f.token, action: 'inspect' });
     expect(settled).toEqual({ ok: false, code: 'starter_recovery_expired' });
     expect(await call(page, 'checkout.recovery', { token: f.token, action: 'pay' })).toEqual({ ok: false, code: 'starter_recovery_expired' });
     expect((await call(page, 'checkout.recovery', { token: f.token, action: 'simulate', orderRef: rows[0].id, attemptRef: replay.value.attemptRef, outcome: 'refused' })).code).toBe('starter_recovery_unavailable');
     expect((await owner.query('SELECT id FROM public.payment_simulator_attempts WHERE settlement_intent_id=(SELECT id FROM public.commerce_settlement_intents WHERE order_id=$1)', [rows[0].id])).rows.map(row => row.id)).toEqual([replay.value.attemptRef]);
-    await expect(page.getByRole('button', { name: copy[locale].simulatePaid, exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: simulatePaid, exact: true })).toHaveCount(0);
   });
   test(`${locale}: recovery extension recreated order cannot retry through ordinary payment even for its owner`, async ({ page }) => {
     const f = await expiredCheckout(page, locale);

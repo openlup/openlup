@@ -238,7 +238,8 @@ export function composeExpiredRecovery(pool: Pool, lane: Pick<PostgresRoleFreeTr
         const refused = await linkRefusal({ ok: true, value: null });
         if (!refused.ok) return refused;
       }
-      return { ok: true, value: { ...result, ...lineage, ...(recreatedExecution ? { recreatedExecution } : {}) } };
+      return { ok: true, value: { ...result, ...lineage, ...(recreatedExecution ? { recreatedExecution } : {}),
+        ...(recreatedExecution && sandboxWrites ? { sandboxPayment: true } : {}) } };
     }
     try {
       if (action === 'pay') {

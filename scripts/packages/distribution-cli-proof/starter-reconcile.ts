@@ -507,6 +507,31 @@ export function proveStarterFixtureCommands(app: string) {
   assert.ifError(refused.error);
   assert.equal(refused.status, 2, refused.stderr);
   assert.match(refused.stderr, /starter_argument_unknown\nPath: argv\nObserved: .+\nCause: .+\nFix: .+\nRecheck: .+/u);
+  if (existsSync(join(app, "templates/owned-client/manifest.json"))) {
+    const blocks = spawnSync(process.execPath, [starterLifecycle, "scaffold", "client", "--list", "--json"], options);
+    assert.ifError(blocks.error);
+    assert.equal(blocks.status, 0, blocks.stderr);
+    assert.deepEqual(JSON.parse(blocks.stdout).map((block: { id: string }) => block.id), ["checkout", "payment-status", "recovery"]);
+    const client = join(app, "owned/client");
+    if (existsSync(client)) return;
+    const proofPath = join(app, "owned/storefront-proof.json");
+    const existing = existsSync(proofPath) ? readFileSync(proofPath) : null;
+    const scaffold = spawnSync(process.execPath, [starterLifecycle, "scaffold", "client"], options);
+    assert.ifError(scaffold.error);
+    assert.equal(scaffold.status, 0, scaffold.stderr);
+    if (existing) {
+      assert.match(scaffold.stdout, /Merge these entries into owned\/storefront-proof\.json/u);
+      assert.deepEqual(readFileSync(proofPath), existing);
+    } else {
+      const declaration = JSON.parse(readFileSync(proofPath, "utf8"));
+      assert.equal(declaration.routes.surfaces.checkout, "/checkout");
+      assert.equal(declaration.host.client.directory, "owned/client");
+      rmSync(proofPath);
+    }
+    assert(existsSync(join(client, "src/checkout.tsx")));
+    // This witness runs before other checks in the same disposable upgraded store.
+    rmSync(client, { recursive: true });
+  }
 }
 
 export function proveStarterPortRefusals(app: string, legacyHostPortRefusal = false) {

@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Pool } from 'pg';
 import { ACQUISITION_TERMS_CAPABILITY, selectAcquisitionTerms, AcquisitionTermsError, CommerceQuoteError, CommerceQuoteCatalogReadError, type CreateQuoteResponse } from '@openlup/platform/pricing';
+import { createFixtureBindings, storefrontFixtureStates } from '@openlup/platform/storefront/testing';
 import { createPromotionQuoteAcceptance } from '@openlup/platform/promotions';
 import type { PromotionRow } from '@openlup/core/promo';
 import { createHash } from 'node:crypto';
@@ -12,6 +13,7 @@ import { documentDigest, editorDocuments, verifySizedProductDocument, type Mixed
 import { configurations } from '../owned/store.config.ts';
 import { createAcquisitionFinancialPolicy } from '../owned/acquisition-policy.ts';
 import { composePurchaseCapabilities } from '../host/purchase-composition.ts';
+import { fixtureActions } from '../host/fixture-actions.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
 import { createNativeQuoteService, quoteDocumentVerifier, quoteFailure } from '../host/quote-composition.ts';
 import { quoteRefusalCopy, isQuoteRefusalCode } from '../owned/quote-copy.ts';
@@ -81,6 +83,11 @@ for (const capability of [undefined, 'wrong-protocol']) {
     assert.equal(effects,0);
     assert.deepEqual(await dispatchAction(pendingBindings(),'offer.validate',input,context), { ok: false,code: 'acquisition_terms_capability_required' });
     assert.deepEqual(await dispatchAction(pendingBindings(),'checkout.create',input,context), { ok: false,code: 'acquisition_terms_capability_required' });
+    const state = storefrontFixtureStates.find(item => item.id === 'checkout.consent_required')!;
+    const script = createFixtureBindings({ state: state.id, clock: { now: () => state.clock }, identifierSeed: state.seed });
+    const fixture = fixtureActions(script, context.commandKey, config, state.clock, false);
+    assert.deepEqual(await dispatchAction(fixture.bindings, 'checkout.create', input, context),
+      { ok: false, code: 'acquisition_terms_capability_required' });
   });
 }
 

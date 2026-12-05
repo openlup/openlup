@@ -60,6 +60,8 @@ export interface ApplicationBindings {
   paymentWebhook?: PaymentWebhookBinding;
   /** Optional Payment Element CSP directive additions when an interactive card rail is mounted. */
   paymentElement?: OwnedPaymentElement;
+  /** Opts the owned client into the sandbox payment commands. */
+  sandboxPayments?: true;
   actions: Partial<Record<ManagedOperation, ActionBinding>>;
   resolveCatalogue?: ReturnType<typeof composeCatalogueStorefront>['resolveCatalogue'];
   readAvailability?(config: StoreConfig, sku: string): Promise<number | null>;

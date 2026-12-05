@@ -176,6 +176,7 @@ test('owned client import diagnostics name the forbidden import and allowed alte
     import { act } from '../../../shared/transport.ts';
     import { isOperationValue, type OperationInput } from '../../../shared/operation-types.ts';
     import { createBrowserCart } from '../../../shared/cart-draft.ts';
+    import { parseSelectionEntry } from '@starter/shared/selection-entry';
     import { routes } from '../../../shared/routes.ts';
     import type { StoreConfig as Config } from '@starter/shared/config';
     import type { Locale, LocaleMarket } from '../../../shared/locales.ts';
@@ -202,6 +203,8 @@ test('owned client import diagnostics name the forbidden import and allowed alte
     ["import '../../../client/forms.ts';", 'client/forms.ts'],
     ["export * from '../../../host/bindings.ts';", 'host/bindings.ts'],
     ["import { evaluateOffer as parseCart } from '../../../shared/offer.ts';", 'evaluateOffer'],
+    ["import { selectionEntryPath as parseSelectionEntry } from '@starter/shared/selection-entry';", 'selectionEntryPath'],
+    ["import * as selection from '@starter/shared/selection-entry';", 'selection-entry'],
     ["require('../../../shared/offer-estimate.ts');", 'offer-estimate.ts'],
     ["import { deriveSubscriptionUnitPrice } from '@openlup/platform/pricing/browser';", 'deriveSubscriptionUnitPrice'],
     ["import { resolveThresholdShipping as shippingTermsSchema } from '@openlup/platform/pricing/browser';", 'resolveThresholdShipping'],

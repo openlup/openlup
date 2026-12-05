@@ -49,6 +49,20 @@
     "owned/operation-types.ts"
   ],
   "managed": [
+    "scaffold-client.mjs",
+    "templates/owned-client/manifest.json",
+    "templates/owned-client/unit/index.html",
+    "templates/owned-client/unit/package-lock.json",
+    "templates/owned-client/unit/package.json",
+    "templates/owned-client/unit/src/bindings.ts",
+    "templates/owned-client/unit/src/checkout.tsx",
+    "templates/owned-client/unit/src/env.d.ts",
+    "templates/owned-client/unit/src/main.tsx",
+    "templates/owned-client/unit/src/payment-status.tsx",
+    "templates/owned-client/unit/src/recovery.tsx",
+    "templates/owned-client/unit/src/use-snapshot.ts",
+    "templates/owned-client/unit/tsconfig.json",
+    "templates/owned-client/unit/vite.config.mjs",
     "client-unit.d.mts",
     "client-unit.mjs",
     "host/client-builds.ts",
@@ -324,7 +338,7 @@
     "Complete page layout or navigation changes outside the three named fragments.",
     "New checkout, account or operator workflows or application-specific routes."
   ],
-  "pageCopyRule": "Put the client in owned/client/ and declare its build and paths in owned/storefront-proof.json. The store owns layout, navigation, accessibility, compatibility and tests. Use the supported shared imports and implement the paths used by host-issued links.",
+  "pageCopyRule": "Run ./lifecycle scaffold client to copy the available views into owned/client/ and declare their paths in owned/storefront-proof.json. The store owns layout, navigation, accessibility, compatibility and tests. Use the supported shared imports and implement the paths used by host-issued links.",
   "sourceOnly": [
     "AGENTS.template.md",
     "README.template.md",

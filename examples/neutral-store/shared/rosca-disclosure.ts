@@ -25,7 +25,8 @@ export function utf8ByteLength(text: string): number {
  * Enforces `1 <= UTF-8 bytes <= 65536`.
  */
 export function buildRoscaDisclosure(input: {
-  quote: OfferQuote;
+  quote: Omit<OfferQuote, 'taxMinor' | 'taxIncluded'>
+    & { taxMinor?: number | undefined; taxIncluded?: boolean | undefined };
   locale: Locale;
   legalRevision: string;
   money: (minor: number) => string;

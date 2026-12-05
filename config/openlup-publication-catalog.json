@@ -2402,6 +2402,10 @@
       "class": "public-output"
     },
     {
+      "path": "examples/neutral-store/scaffold-client.mjs",
+      "class": "public-output"
+    },
+    {
       "path": "examples/neutral-store/shared/action-path.ts",
       "class": "public-output"
     },
@@ -2519,6 +2523,58 @@
     },
     {
       "path": "examples/neutral-store/starter-upgrade.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/templates/owned-client/manifest.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/templates/owned-client/unit/index.html",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/templates/owned-client/unit/package-lock.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/templates/owned-client/unit/package.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/bindings.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/checkout.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/env.d.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/main.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/payment-status.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/recovery.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/templates/owned-client/unit/src/use-snapshot.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/templates/owned-client/unit/tsconfig.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/neutral-store/templates/owned-client/unit/vite.config.mjs",
       "class": "public-output"
     },
     {
@@ -2835,6 +2891,54 @@
     },
     {
       "path": "examples/storefront-fixture-ui/README.md",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/index.html",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/package-lock.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/package.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/src/bindings.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/src/checkout.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/src/env.d.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/src/main.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/src/payment-status.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/src/recovery.tsx",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/src/use-snapshot.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/tsconfig.json",
+      "class": "public-output"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/vite.config.mjs",
       "class": "public-output"
     },
     {
@@ -14075,6 +14179,14 @@
     },
     {
       "path": "scripts/generate-outcome-projection.ts",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/generate-owned-client-template.mjs",
+      "class": "public-output"
+    },
+    {
+      "path": "scripts/generate-owned-client-template.test.ts",
       "class": "public-output"
     },
     {
@@ -33084,7 +33196,15 @@
       "digest": "sha256-8ba76e0eef96d6f7a13b083f211a5e33f79588c981c87a53f7c9dc574d2f558a"
     },
     {
+      "path": "examples/neutral-store/templates/owned-client/unit/package.json",
+      "digest": "sha256-8b92173e95a131fc15ebde54bbcd4e4a5333a49ddba5d3fa28cd93d18f78d978"
+    },
+    {
       "path": "examples/neutral-store/test/fixtures/client-unit/package.json",
+      "digest": "sha256-8b92173e95a131fc15ebde54bbcd4e4a5333a49ddba5d3fa28cd93d18f78d978"
+    },
+    {
+      "path": "examples/storefront-fixture-ui/blocks/package.json",
       "digest": "sha256-8b92173e95a131fc15ebde54bbcd4e4a5333a49ddba5d3fa28cd93d18f78d978"
     },
     {
