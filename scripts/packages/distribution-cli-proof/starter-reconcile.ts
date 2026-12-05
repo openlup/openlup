@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import ts from "typescript";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import type TypeScript from "typescript";
 import type { AppUpgradePlan, AppVerificationFinding } from "@openlup/platform/lifecycle";
 import { isolatedConsumerEnv } from "../pack-manifest-input.ts";
 import { starterUpgradeSnapshot } from "../starter-snapshot.ts";
@@ -70,14 +71,14 @@ const carePauseSchemas = [
   },
 ] as const;
 
-function hasSyntaxError(node: ts.Node): boolean {
-  return Boolean(node.flags & ts.NodeFlags.ThisNodeHasError) || ts.forEachChild(node, child => hasSyntaxError(child) || undefined) === true;
+function hasSyntaxError(ts: typeof TypeScript, node: TypeScript.Node): boolean {
+  return Boolean(node.flags & ts.NodeFlags.ThisNodeHasError) || ts.forEachChild(node, child => hasSyntaxError(ts, child) || undefined) === true;
 }
 
-function pauseSettingsRegistry(source: ts.SourceFile): ts.ObjectLiteralExpression | undefined {
+function pauseSettingsRegistry(ts: typeof TypeScript, source: TypeScript.SourceFile): TypeScript.ObjectLiteralExpression | undefined {
   const bindings = source.statements.filter(ts.isFunctionDeclaration)
     .filter(statement => statement.name?.text === "createSettingsBindings");
-  if (bindings.length > 1 || hasSyntaxError(source)) return undefined;
+  if (bindings.length > 1 || hasSyntaxError(ts, source)) return undefined;
   const statements = bindings[0]?.body?.statements ?? source.statements;
   const entries = statements.filter(ts.isVariableStatement)
     .flatMap(statement => [...statement.declarationList.declarations])
@@ -86,18 +87,18 @@ function pauseSettingsRegistry(source: ts.SourceFile): ts.ObjectLiteralExpressio
   return entries.length === 1 && registry && ts.isObjectLiteralExpression(registry) ? registry : undefined;
 }
 
-function propertyName(name: ts.PropertyName): string | undefined {
+function propertyName(ts: typeof TypeScript, name: TypeScript.PropertyName): string | undefined {
   if (ts.isComputedPropertyName(name)) {
     return ts.isStringLiteralLike(name.expression) ? name.expression.text : undefined;
   }
   return ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name) ? name.text : undefined;
 }
 
-function uniquePropertyValue(object: ts.Expression | undefined, key: string): ts.Expression | undefined {
+function uniquePropertyValue(ts: typeof TypeScript, object: TypeScript.Expression | undefined, key: string): TypeScript.Expression | undefined {
   if (!object || !ts.isObjectLiteralExpression(object)) return undefined;
-  let value: ts.Expression | undefined;
+  let value: TypeScript.Expression | undefined;
   for (const property of object.properties) {
-    const name = property.name && propertyName(property.name);
+    const name = property.name && propertyName(ts, property.name);
     // Spreads and dynamic names can shadow a known property.
     if (name === undefined) return undefined;
     if (name !== key) continue;
@@ -107,9 +108,9 @@ function uniquePropertyValue(object: ts.Expression | undefined, key: string): ts
   return value;
 }
 
-function pauseSchemaInitializer(registry: ts.ObjectLiteralExpression, key: string): ts.Expression | undefined {
-  const entry = uniquePropertyValue(registry, key);
-  return uniquePropertyValue(uniquePropertyValue(entry, "descriptor"), "schema");
+function pauseSchemaInitializer(ts: typeof TypeScript, registry: TypeScript.ObjectLiteralExpression, key: string): TypeScript.Expression | undefined {
+  const entry = uniquePropertyValue(ts, registry, key);
+  return uniquePropertyValue(ts, uniquePropertyValue(ts, entry, "descriptor"), "schema");
 }
 
 function pauseSchemaHash(schema: string): string | undefined {
@@ -118,17 +119,21 @@ function pauseSchemaHash(schema: string): string | undefined {
   return createHash("sha256").update(lf).digest("hex");
 }
 
-export function managedPauseSettingsTarget(previous: string, candidate: string): string | undefined {
+export function managedPauseSettingsTarget(previous: string, candidate: string, targetApp?: string): string | undefined {
+  // Published-set qualification installs the starter's compiler without a root npm ci.
+  const compilerFrom = targetApp && existsSync(join(targetApp, "node_modules/typescript/package.json"))
+    ? resolve(targetApp, "package.json") : import.meta.url;
+  const ts: typeof TypeScript = createRequire(compilerFrom)("typescript");
   const installed = ts.createSourceFile(starterSettingsHost, previous, ts.ScriptTarget.Latest);
   const target = ts.createSourceFile(starterSettingsHost, candidate, ts.ScriptTarget.Latest);
-  const installedRegistry = pauseSettingsRegistry(installed);
-  const targetRegistry = pauseSettingsRegistry(target);
+  const installedRegistry = pauseSettingsRegistry(ts, installed);
+  const targetRegistry = pauseSettingsRegistry(ts, target);
   if (!installedRegistry || !targetRegistry) return undefined;
 
   const replacements: { start: number; end: number; text: string }[] = [];
   for (const setting of carePauseSchemas) {
-    const initializer = pauseSchemaInitializer(installedRegistry, setting.name);
-    const targetInitializer = pauseSchemaInitializer(targetRegistry, setting.name);
+    const initializer = pauseSchemaInitializer(ts, installedRegistry, setting.name);
+    const targetInitializer = pauseSchemaInitializer(ts, targetRegistry, setting.name);
     if (!initializer || !targetInitializer) return undefined;
     const start = initializer.getStart(installed);
     const end = initializer.getEnd();

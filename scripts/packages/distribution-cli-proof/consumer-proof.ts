@@ -115,7 +115,7 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   const previousQuotaCopy = reconcileQuotaCopy ? readFileSync(copyPath, "utf8") : undefined;
   const pauseSettingsBefore = owned[starterSettingsHost];
   const pauseSettingsAfter = !careUpgrade && pauseSettingsBefore && existsSync(targetSettings)
-    ? managedPauseSettingsTarget(pauseSettingsBefore.toString("utf8"), readFileSync(targetSettings, "utf8"))
+    ? managedPauseSettingsTarget(pauseSettingsBefore.toString("utf8"), readFileSync(targetSettings, "utf8"), pair.to)
     : undefined;
   const predecessorSettings = careUpgrade ? owned[starterSettingsHost] : undefined;
   const predecessorCopy = careUpgrade ? readFileSync(join(app, careCopy)) : undefined;
