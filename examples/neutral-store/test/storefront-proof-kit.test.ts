@@ -383,6 +383,8 @@ test('verification binds a complete owned matrix to independent run context', as
     'owned/storefront-proof.json': JSON.stringify(declaration),
   });
   const selected = await readStorefrontProof(app);
+  const otherConfiguration = declaration.configurations.find(profile => profile !== selected.configuration);
+  const wrongProfile = otherConfiguration ?? `${selected.configuration}-other`;
   const current = await storefrontBuildIdentity(app, selected);
   const owned = 'owned:' + current.build.clients.find(client => client.name === 'owned')!.digest;
   const recovery = ['lost_response_reload', 'duplicate_submit', 'lost_response_edited_payload'];
@@ -415,14 +417,14 @@ test('verification binds a complete owned matrix to independent run context', as
         });
         assert.deepEqual(judgeStorefrontVerdict(expected, row, { runId: row.runId, scenario: id, width,
           proof: { ...selected, configuration: profile }, identity: current, tier }), { ok: true });
-        const isTarget = fixture && id === 'lost_response_reload' && width === 1280 && profile === firstConfiguration;
+        const isTarget = fixture && id === 'lost_response_reload' && width === 1280 && profile === selected.configuration;
         const path = await retain(app, row, isTarget ? 'target-context' : 'retained-proof');
         if (isTarget) {
           targetRow = row;
           targetPath = path;
           targetManifest = join(directory, 'run-target-context.json');
         }
-        if (fixture && id === 'paid_pending_activation' && width === 320 && profile === firstConfiguration) activationPath = path;
+        if (fixture && id === 'paid_pending_activation' && width === 320 && profile === selected.configuration) activationPath = path;
       }
     }
   }
@@ -440,6 +442,13 @@ test('verification binds a complete owned matrix to independent run context', as
   const original = await readFile(targetPath);
   const manifest = await readFile(targetManifest);
   const context = JSON.parse(manifest.toString());
+  const duplicateRecords = [
+    { entry: context, profiles: [targetRow.profile] },
+    { entry: { ...context, tier: undefined }, profiles: [targetRow.profile] },
+  ];
+  if (otherConfiguration) {
+    duplicateRecords.push({ entry: { ...context, configuration: otherConfiguration }, profiles: [targetRow.profile, otherConfiguration] });
+  }
   async function refused(cause: RegExp, result = 'failed', label?: string, profiles = [targetRow.profile]) {
     const { flows: [flow], sellStatus } = await verify();
     assert.equal(flow!.proven.tiers[0]!.state, 'unmet');
@@ -456,7 +465,7 @@ test('verification binds a complete owned matrix to independent run context', as
     return changed[0]!.refusal!.observed;
   }
   for (const [label, change, reason, result] of [
-    ['profile', { profile: declaration.configurations[1]! }, /profile_mismatch/u],
+    ['profile', { profile: wrongProfile }, /profile_mismatch/u],
     ['tier', { tier: 'postgres_sandbox' }, /tier_mismatch/u],
     ['run id', { runId: 'altered-run' }, /run_id_mismatch/u],
     ['scenario', { scenario: 'decline_retry' }, /scenario_mismatch/u],
@@ -475,12 +484,14 @@ test('verification binds a complete owned matrix to independent run context', as
   }
   await writeFile(targetPath, original);
   {
-    const newer = { ...targetRow, runId: 'newer-ambiguous', profile: 'retired-profile', completedAt: '2027-01-01T00:00:00.000Z' };
+    const newer = { ...targetRow, runId: 'newer-ambiguous', profile: wrongProfile, completedAt: '2027-01-01T00:00:00.000Z' };
     const newerPath = await writeStorefrontVerdict(app, newer);
     const record = { ...context, runId: newer.runId };
-    for (const other of [record, { ...record, configuration: declaration.configurations[1] }, { ...record, tier: undefined }]) {
+    for (const { entry, profiles } of duplicateRecords) {
+      const other = { ...entry, runId: newer.runId };
       await writeFile(targetManifest, [manifest.toString().trimEnd(), JSON.stringify(record), JSON.stringify(other)].join('\n'));
-      await refused(/More than one manifest record/u, 'failed', 'newest ambiguous run', [...new Set([record.configuration, other.configuration])]);
+      const observed = await refused(/More than one manifest record/u, 'failed', 'newest ambiguous run', profiles);
+      assert.ok(observed.includes(basename(newerPath)));
     }
     await rm(newerPath);
     await writeFile(targetManifest, manifest);
@@ -501,9 +512,9 @@ test('verification binds a complete owned matrix to independent run context', as
     assert.ok(observed.includes(basename(targetPath)));
     await writeFile(targetManifest, manifest);
     const duplicatePath = join(directory, 'run-other-context.json');
-    for (const other of [context, { ...context, configuration: declaration.configurations[1] }]) {
-      await writeFile(duplicatePath, JSON.stringify(other));
-      await refused(/More than one manifest record/u, 'failed', undefined, [...new Set([context.configuration, other.configuration])]);
+    for (const { entry, profiles } of duplicateRecords) {
+      await writeFile(duplicatePath, JSON.stringify(entry));
+      await refused(/More than one manifest record/u, 'failed', undefined, profiles);
     }
     await rm(duplicatePath);
   }
