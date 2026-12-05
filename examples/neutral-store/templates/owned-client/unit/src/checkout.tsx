@@ -76,7 +76,7 @@ function CheckoutView({ checkout, config, locale, openStatus }: {
     const reviewed = { cart, configuration: config.id, email: text('email'), firstName: text('firstName'), lastName: text('lastName'),
       country: config.market.country, phone: text('phone'), line1: text('line1'), line2: text('line2'), city: text('city'),
       postalCode: text('postalCode'), subdivisionCode: text('subdivisionCode') || null, termsAccepted: true,
-      termsRevision: config.legal.revision, expectedTotal, ...(quoteAcceptance ? { quoteAcceptance } : {}) };
+      termsRevision: config.legal.revision, expectedTotal, ...(quoteAcceptance ? { quoteAcceptance } : {}) } satisfies Omit<CreateInput, 'locale'>;
     const body: CreateInput = { ...reviewed, locale };
     setIssue('');
     try {
