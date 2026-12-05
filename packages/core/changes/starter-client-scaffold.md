@@ -1,3 +1,3 @@
 `./lifecycle scaffold client` copies unstyled React checkout, payment-status and recovery views into the store, with their fixture-proof declaration and localized route prefixes.
 
-Migration: Upgrade the managed starter files, then run `./lifecycle scaffold client` if the store has no `owned/client/`. Merge the printed declaration into a customized proof file, install the unit dependencies, and run `npm run proof:fixture`.
+Migration: Upgrade the managed starter files, then run `./lifecycle scaffold client` if the store has no `owned/client/`. Merge the printed declaration into a customized proof file, install the unit dependencies, and run the starter's `proof:fixture` script from the application root.
