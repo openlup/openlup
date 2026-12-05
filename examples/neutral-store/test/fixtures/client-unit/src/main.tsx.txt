@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createPurchaseContinuation, storefrontAnchor } from '@openlup/platform/storefront';
 import { createCheckoutBindings, rememberCheckoutPurchase, type CheckoutPayload } from '@starter/shared/storefront-bindings';
-import type { AppConfigurationResponse } from '@starter/shared/api';
+import type { StoreConfig } from '@starter/shared/config';
+import type { Locale } from '@starter/shared/locales';
 import { act, configuration } from '@starter/shared/transport';
 import './style.css';
 
@@ -42,12 +43,13 @@ function ResumePurchase() {
 }
 
 // The fixture proof visits this separate surface to test the owned submit.
-function FixtureCheckout({ config }: { config: AppConfigurationResponse['config'] }) {
+function FixtureCheckout({ config }: { config: StoreConfig }) {
   const [started, setStarted] = useState(false);
   const [status, setStatus] = useState('');
+  const locale: Locale = config.market.defaultLocale;
   const [checkout] = useState(() => createPurchaseContinuation(createCheckoutBindings({
     configuration: config.id, storage: sessionStorage, act, now: Date.now,
-    nextId: () => crypto.randomUUID(), token: () => null, locale: () => config.market.defaultLocale,
+    nextId: () => crypto.randomUUID(), token: () => null, locale: () => locale,
   }).bindings));
   if (!started) return <button data-openlup-action={storefrontAnchor.action.proceed_to_checkout}
     onClick={() => setStarted(true)}>Proceed to checkout</button>;

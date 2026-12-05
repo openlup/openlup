@@ -5,13 +5,29 @@ Status: maintainer implementation notes. Reader guidance: [OpenLup guide](https:
 `dev.mjs` owns the source build/watch and host restart loop.
 
 Run `./lifecycle scaffold client` to copy the unstyled React checkout, payment
-status and recovery views into `owned/client/`. The command declares their
-build and route prefixes in an unchanged `owned/storefront-proof.json`, or
-prints the entries to merge into a customized file. Use
-`./lifecycle scaffold client --list --json` to inspect the available blocks.
+status and recovery views into `owned/client/`. The command adds their build
+and route prefixes under `host` in `owned/storefront-proof.json` if the file
+still has its shipped contents. For a customized file, the command prints the
+entries to merge. Use `./lifecycle scaffold client --list --json` to inspect
+the available blocks.
 Install with `npm --prefix owned/client ci` and run `npm run proof:fixture`
-before editing. See the [owned client guide](../node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md#own-the-client)
-for the build and binding contract.
+before editing.
+
+For a client you build yourself, use `owned/client/` and declare its build
+and paths under `host.client` in `owned/storefront-proof.json`. Starter upgrades
+preserve that directory. The supported build, bindings and operations are
+documented in `node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`.
+To read a selection from a checkout URL, use the named `parseSelectionEntry`
+import from `@starter/shared/selection-entry`.
+Check the upgrade notes for changes to a listed type or the shared transport.
+
+The managed `npm test` checks browser imports and leaves the unit's tests to its
+own runner. Files named `*.test.*`, `*.spec.*` and `*.config.*` can use Node
+built-ins, `@openlup/platform/storefront/testing` and `@openlup/platform/lifecycle`.
+Keep those files and entries out of the browser source. Use `import type` for
+`StoreConfig` from `shared/config.ts` and `Locale` or `LocaleMarket` from
+`shared/locales.ts`. `npm run typecheck` checks the managed project and delegates
+to the declared unit's TypeScript project, which can configure JSX independently.
 
 ## One input and three fragments
 

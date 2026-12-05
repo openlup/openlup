@@ -5,8 +5,8 @@ import { routes } from '../../shared/routes.ts';
 import type { ActionInput, ActionResult, Operation } from '../../shared/api.ts';
 import { checkoutRecordKey, type CheckoutStorage } from '../../shared/storefront-bindings.ts';
 import { el, link, renderValue } from '../dom.ts';
-import { actionForm, type ActionAnchor } from '../forms.ts';
-import { act } from '../api.ts';
+import { actionForm, refusal, type ActionAnchor } from '../forms.ts';
+import { actWithNewKey, browserIdentifierUnavailable, createBrowserIdentifier } from '../api.ts';
 import { currentPurchase, rememberPurchase, visiblePurchase } from '../purchase.ts';
 import { createPurchaseContinuation, storefrontAnchor } from '@openlup/platform/storefront';
 import {
@@ -104,12 +104,13 @@ export function completionPage(context: PageContext): HTMLElement {
             input: () => ({ ...inspected, expectedAttemptRef: attemptRef }),
             display: visiblePurchase, onSuccess: () => { reread.action(); } }));
         } else if (value.canInlineRetry === true) {
-          const retryRequestId = crypto.randomUUID();
-          forms.push(actionForm(context, { operation: 'checkout.inlineRetry', submit: 'inlineRetry', submitAnchor: storefrontAnchor.action.retry_payment,
-            fields: [{ name: 'methodKey', label: 'sandboxChoice', type: 'select', options: [
-              { value: 'primary', text: context.t('sandboxPrimary') }, { value: 'secondary', text: context.t('sandboxSecondary') }] }],
-            input: () => ({ orderRef: inspected.orderRef, expectedAttemptRef: attemptRef, retryRequestId, executionRail: 'sandbox' }),
-            onSuccess: () => { reread.action(); }, onFailure: code => { if (code !== 'starter_transport_unavailable') reread.action(); } }));
+          const retryRequestId = createBrowserIdentifier();
+          forms.push(retryRequestId === undefined ? refusal(context, browserIdentifierUnavailable)
+            : actionForm(context, { operation: 'checkout.inlineRetry', submit: 'inlineRetry', submitAnchor: storefrontAnchor.action.retry_payment,
+              fields: [{ name: 'methodKey', label: 'sandboxChoice', type: 'select', options: [
+                { value: 'primary', text: context.t('sandboxPrimary') }, { value: 'secondary', text: context.t('sandboxSecondary') }] }],
+              input: () => ({ orderRef: inspected.orderRef, expectedAttemptRef: attemptRef, retryRequestId, executionRail: 'sandbox' }),
+              onSuccess: () => { reread.action(); }, onFailure: code => { if (code !== 'starter_transport_unavailable') reread.action(); } }));
         } else if (inspected.token) forms.push(freshPay(inspected, storefrontAnchor.action.retry_payment));
       } else if (['dispatched','indeterminate'].includes(String(value.state))) {
         forms.push(...(['captured','refused','expired','indeterminate'] as const).map(outcome => actionForm(context, {
@@ -126,8 +127,8 @@ export function completionPage(context: PageContext): HTMLElement {
 
     return null;
   };
-  /** A definite host refusal, shown with its code. */
-  const refusal = (code: string): RereadAnswer => {
+  /** A status read refusal, shown with its code. */
+  const refuseRead = (code: string): RereadAnswer => {
     showState(null, el('p', {}, context.t(code === 'starter_recovery_expired' ? 'recoveryExpired'
       : code === 'starter_recovery_cancelled' ? 'recoveryCancelled' : 'recoveryUnavailable')), el('code', {}, code),
       ...(code === 'starter_recovery_expired' ? [link(context.t('signIn'), routes.auth[context.locale])] : []));
@@ -149,12 +150,12 @@ export function completionPage(context: PageContext): HTMLElement {
     const ask = async ({ operation, input }: { operation: Operation; input: ActionInput }): Promise<ActionResult | null> => {
       const timeoutMs = reading.remaining();
       if (timeoutMs === null) return null;
-      const result = await act(operation, input, crypto.randomUUID(), timeoutMs);
+      const result = await actWithNewKey(operation, input, timeoutMs);
       return page.isConnected && reading.current() && !(!result.ok && noHostAnswer.has(result.code)) ? result : null;
     };
     const recovered = credential.token ? await ask({ operation: 'checkout.recovery', input: { token: credential.token, action: 'inspect' } }) : undefined;
     if (recovered === null) return noAnswer;
-    if (recovered && !recovered.ok && loop) return refusal(recovered.code);
+    if (recovered && !recovered.ok && loop) return refuseRead(recovered.code);
     if (recovered?.ok && isRecord(recovered.value)) {
       const value = recovered.value;
       learned(value);
@@ -166,7 +167,7 @@ export function completionPage(context: PageContext): HTMLElement {
       if (!value.terminalStatus && typeof value.latestOrderRef === 'string') {
         const read = await ask({ operation: 'checkout.payment', input: { action: 'inspect', orderRef: value.latestOrderRef, token: credential.token } });
         if (read === null) return noAnswer;
-        if (!read.ok && loop) return refusal(read.code);
+        if (!read.ok && loop) return refuseRead(read.code);
         execution=read.ok&&isRecord(read.value)?read.value:null;
         const admittedExecution = value.recoverable === true && value.recoveryKind !== 'recreate_expired'
           || isRecord(value.recreatedExecution) || execution?.continuationAvailable === true;
@@ -192,7 +193,7 @@ export function completionPage(context: PageContext): HTMLElement {
     }
     const result = await ask({ operation: 'checkout.read', input: credential });
     if (result === null) return noAnswer;
-    if (!result.ok || !isRecord(result.value)) return refusal(result.ok ? 'starter_recovery_unavailable' : result.code);
+    if (!result.ok || !isRecord(result.value)) return refuseRead(result.ok ? 'starter_recovery_unavailable' : result.code);
     learned(result.value);
     if (result.value.status === 'paid') {
       settled(result.value);
@@ -232,7 +233,7 @@ export function completionPage(context: PageContext): HTMLElement {
     if (execution === null) return noAnswer;
     // A loop reading of a pending attempt already shown ends at a definite refusal of the payment read, and never shows
     // the form below. Elsewhere the refusal keeps the form, and the host refuses a second attempt while one is pending.
-    if (!execution.ok && loop && shownAttempt !== null) return refusal(execution.code);
+    if (!execution.ok && loop && shownAttempt !== null) return refuseRead(execution.code);
     const value = execution.ok && isRecord(execution.value) ? execution.value : null;
     const shown = renderExecution(inspected, value, keep);
     if (shown) return shown;

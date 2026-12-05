@@ -19,7 +19,8 @@ the store to create. The managed `templates/owned-client/` files supply
 `./lifecycle scaffold client`. The copy belongs to the store. Starter snapshots
 exclude `owned/client/`, and upgrade planning refuses
 a managed path that overlaps it. An owned client keeps working across upgrades
-while it uses the listed modules and operations in the [installed client guide](../node_modules/@openlup/core/docs/guide/how-to/build/customize-the-starter.md#own-the-client).
+while it uses the modules and operations listed in
+`node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`.
 Changes to a listed type or the shared transport appear in the upgrade notes.
 
 The extractor materializes both templates; its `sourceOnly` exclusions keep

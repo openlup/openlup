@@ -7,7 +7,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { ownedClientImportViolations } from "./examples/neutral-store/test/owned-client-imports.ts";
+import { ownedClientExcludedDirectories, ownedClientImportViolations } from "./examples/neutral-store/test/owned-client-imports.ts";
 
 const tsconfigRootDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -493,7 +493,7 @@ export default tseslint.config(
   },
   {
     files: ["examples/neutral-store/owned/client/**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}"],
-    ignores: ["examples/neutral-store/owned/client/dist/**", "examples/neutral-store/owned/client/vite.config.mjs"],
+    ignores: [...ownedClientExcludedDirectories, ".*"].map(directory => `examples/neutral-store/owned/client/**/${directory}/**`),
     languageOptions: { parser: tseslint.parser },
     plugins: { "starter-ownership": { rules: { "client-imports": ownedClientImportRule } } },
     rules: { "starter-ownership/client-imports": "error" },
