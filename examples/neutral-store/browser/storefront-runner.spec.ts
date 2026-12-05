@@ -23,6 +23,7 @@ import { clientBuildHeader } from '../host/client-builds.ts';
 import { createNativeQuoteService, quoteFailure } from '../host/quote-composition.ts';
 import { configurations } from '../owned/store.config.ts';
 import { parseSelectionEntry } from '../shared/selection-entry.ts';
+import { actionPath } from '../shared/transport.ts';
 import type { OfferQuote } from '../shared/offer.ts';
 
 interface Material { id: string; baseURL: string; ownerUrl: string; state: string; runtimeUrl?: string }
@@ -233,7 +234,7 @@ for (const condition of ['enabled', 'disabled', 'moving'] as const) {
     let payments = 0;
     page.on('console', message => { if (message.text() === 'offer witness clicked') clicks += 1; });
     page.on('request', request => {
-      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/actions/checkout.payment') payments += 1;
+      if (request.method() === 'POST' && new URL(request.url()).pathname === actionPath('checkout.payment')) payments += 1;
     });
     const handle = {
       ...session.handle,
@@ -266,6 +267,7 @@ for (const condition of ['enabled', 'disabled', 'moving'] as const) {
     const result = await runStorefrontScenario({
       ...storefrontRunnerOptions('fixture_preview'), scenario, profile: proof.configuration,
       width, page: handle, observer: session.observer, tier: 'fixture_preview',
+      ...(condition === 'enabled' ? { adapter: { actions: { continue_payment: `${offer}:visible` } } } : {}),
       commands: { ...starterStorefrontCommands, create: proof.createCommand ?? starterStorefrontCommands.create },
       proofFile: proof.proofFile, build: identity.build, harness: identity.harness, timeoutMs: 1_000,
       runId: randomUUID(), clock: { now: () => Date.now() },

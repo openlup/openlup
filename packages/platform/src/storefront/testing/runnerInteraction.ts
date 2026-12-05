@@ -54,6 +54,7 @@ export function createPageInteraction(input: PageInteractionInput) {
     }
     const measurements = proof?.offers ?? legacy;
     return (anchors: readonly string[]) => {
+      let usable = true;
       for (const [position, action] of progress.offers.entries()) {
         const name = `action:${action}`;
         const field = fieldOf("action", action);
@@ -67,8 +68,10 @@ export function createPageInteraction(input: PageInteractionInput) {
             ? `it did not remain visible with state:${progress.state}`
             : "the browser could not confirm an enabled, stable control that receives pointer input";
           add("adapter_anchor_missing", "offer_unusable", run, index, { ...facts, detail }, field);
-        }
+        } else continue;
+        usable = false;
       }
+      return usable;
     };
   };
 

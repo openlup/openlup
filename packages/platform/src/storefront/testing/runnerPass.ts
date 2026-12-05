@@ -223,8 +223,9 @@ export async function runScenarioPass(context: RunOnceContext, run: RunName): Pr
             ? await checkOffers(progress, index) : undefined;
           observedAnchors = await sampleAnchors(index);
           path = page.path();
-          if (offers !== undefined && progress !== null && observedAnchors.includes(`state:${progress.state}`) && (expected === null || visible(expected))) {
-            offers(observedAnchors);
+          if (offers !== undefined && progress !== null && observedAnchors.includes(`state:${progress.state}`)
+            && (expected === null || visible(expected)) && !offers(observedAnchors)) {
+            record.stopped = true;
           }
         } catch (error) {
           if (!record.stopped) fault("page_failed", index, error);

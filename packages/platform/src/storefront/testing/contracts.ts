@@ -219,10 +219,10 @@ export type StorefrontObserver = {
  *   `action:<value>` anchors, sorted; `locators` maps such a name to a custom
  *   CSS locator that replaces its attribute anchor.
  * - `observeOffers` measures the expected state and the first match for each
- *   required offer together after bounded actionability checks without clicking.
- *   It returns one measurement per offer in input order. The clean run requires
- *   this capability for a visible offer and requires the state and all offers
- *   to be visible together. `createPageHandle` supplies the capability.
+ *   required offer together. Actionability checks apply to those same elements
+ *   and dispatch no clicks. It returns one measurement per offer in input order.
+ *   The clean run requires this capability for a visible offer and stops when
+ *   an offer fails the check. `createPageHandle` supplies the capability on Playwright.
  * - `perform` clicks, and resolves `false` without clicking when the target is
  *   absent or disabled; `fill` types a string and commits it as a buyer
  *   leaving the field does (the field is blurred, so a page that reacts on

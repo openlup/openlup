@@ -1523,15 +1523,27 @@ describe("false-green regression", () => {
     ["decline_retry", "retry_payment", 5, {}],
   ] as const)("refuses %s with an unusable %s offer", async (scenario, offer, step, policy) => {
     const double = storeDouble({ updateInPlace: "changedPayloadPolicy" in policy });
+    const dispatched: unknown[] = [];
+    let refused = false;
     const page = {
       ...double.page,
       async observeOffers(_state: unknown, offers: readonly { value?: string }[]) {
+        refused ||= offers.some(target => target.value === offer);
         return { stateVisible: true, offers: offers.map(target => ({ ...visible, actionable: target.value !== offer })) };
+      },
+      async perform(...args: Parameters<Double["page"]["perform"]>) {
+        if (refused) dispatched.push(args[0]);
+        return double.page.perform(...args);
       },
     };
     const verdict = verdictOf(await runStorefrontScenario(options(double, scenario, { page, proofFile: proofWith(policy) })));
     expect(verdict.result).toBe("not_run");
     expect(finding(verdict, "adapter_anchor_missing")).toMatchObject({ run: "clean", step, observed: expect.stringContaining(offer) });
+    expect(dispatched).toEqual([]);
+    expect(verdict.steps.at(-1)).toMatchObject({ run: "clean", index: step });
+    if (scenario === "decline_retry") {
+      expect(stepsOf(verdict, "clean").at(-1)).toMatchObject({ index: step, ledger: { attempts: 1, captures: 0 } });
+    }
   });
 
   it.each(["late state", "non-overlap", "vanished offer", "legacy", "healthy"] as const)(
@@ -1567,6 +1579,7 @@ describe("false-green regression", () => {
       if (condition !== "healthy") {
         const refusal = finding(verdict, "adapter_anchor_missing");
         expect(refusal).toMatchObject({ run: "clean", step: 6, observed: expect.stringContaining("action:continue_payment") });
+        expect(verdict.steps.at(-1)).toMatchObject({ run: "clean", index: 6 });
         if (condition === "legacy") expect(refusal?.fix).toContain("observeOffers");
       }
     },
