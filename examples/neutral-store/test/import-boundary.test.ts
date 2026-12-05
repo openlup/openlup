@@ -1,13 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve, sep, extname } from 'node:path';
+import { dirname, join, relative, resolve, sep, extname, posix } from 'node:path';
 import { env as processEnv } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { ownedClientExcludedDirectories, ownedClientImportViolations } from './owned-client-imports.ts';
+import ts from 'typescript';
+import { browserAssetExtension, browserModuleExtension, browserModuleExtensions, forbiddenManagedPlatformEntry, isInspectableImportMeta,
+  ownedClientExcludedDirectories, ownedClientImportViolations } from './owned-client-imports.ts';
 
 const root = resolve(fileURLToPath(new URL('../', import.meta.url)));
 const nativeComposition = resolve(root, 'host/native-composition.ts');
@@ -25,23 +27,107 @@ function ignoredOwnedClientDirectory(name: string): boolean {
   return name.startsWith('.') || ownedClientExcludedDirectories.includes(name);
 }
 
+const checkImports = 'Run `npm test -- test/import-boundary.test.ts` from the starter root.';
+const typescriptExtension: Readonly<Record<string, string | undefined>> = { '.js': '.ts', '.jsx': '.tsx', '.mjs': '.mts', '.cjs': '.cts' };
+
+function importFinding(code: string, observed: string, cause: string, fix: string): string {
+  return `${code}\nObserved: ${observed}\nCause: ${cause}\nFix: ${fix}\nRecheck: ${checkImports}`;
+}
+
+function unsupportedSource(file: string): string {
+  return importFinding('starter_client_source_unsupported', file, 'The checker cannot inspect imports in this browser source format.',
+    'Use JavaScript or TypeScript browser modules and use amounts returned by the host.');
+}
+
+function* htmlScriptPaths(file: string, source: string): Iterable<string> {
+  const tags = /<!--[\s\S]*?(?:-->|$)|<([a-z][^\s/>]*)(?:[^"'<>]|"[^"]*"|'[^']*')*>/giu;
+  const attributes = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/gu;
+  for (const tag of source.matchAll(tags)) {
+    if (tag[1]?.toLowerCase() !== 'script') continue;
+    const src = [...tag[0].slice(7, -1).matchAll(attributes)].find(([, key]) => key?.toLowerCase() === 'src');
+    const path = (src?.[2] ?? src?.[3] ?? src?.[4] ?? '').trim().split(/[?#]/u, 1)[0]!;
+    if (path === '') {
+      throw new Error(importFinding('starter_client_inline_script', file, 'The source HTML contains an inline script.',
+        'Move it to a JavaScript or TypeScript file and load it with a src attribute.'));
+    }
+    yield path;
+  }
+}
+
+function inspectOwnedHtml(file: string, source: string, unit: string, files: ReadonlyMap<string, string>): string[] {
+  try {
+    return [...htmlScriptPaths(file, source)].flatMap(path => {
+      const target = posix.normalize(posix.join(path.startsWith('/') ? unit : posix.dirname(file), path.replace(/^\/+/, '')));
+      if (files.has(target) && browserModuleExtension.test(target) && !/\.(?:test|spec|config)\.[^.]+$/u.test(target)) return [];
+      return [importFinding('starter_client_source_unsupported', `${file} imports ${path}`,
+        'The script source is outside the checked browser modules.',
+        'Use a local JavaScript or TypeScript entry in the unit outside test and build tooling.')];
+    });
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    return [error.message];
+  }
+}
+
 async function ownedClientFindings(applicationRoot: string, directory: string): Promise<string[]> {
-  const entries = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return [];
+  const unit = relative(applicationRoot, directory).split(sep).join('/');
+  const stat = await lstat(directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined;
     throw error;
   });
-  const findings = await Promise.all(entries.map(async entry => {
-    const path = resolve(directory, entry.name);
-    if (entry.isDirectory() && !ignoredOwnedClientDirectory(entry.name)) return ownedClientFindings(applicationRoot, path);
-    if (!entry.isFile() || !/\.[cm]?[jt]sx?$/u.test(entry.name)) return [];
-    const file = relative(applicationRoot, path).split(sep).join('/');
-    return ownedClientImportViolations(file, await readFile(path, 'utf8')).map(({ message }) => `${file}: ${message}`);
-  }));
-  return findings.flat();
+  if (!stat) return [];
+  if (!stat.isDirectory()) return [unsupportedSource(unit)];
+  const files = new Map<string, string>();
+  const unsupported: string[] = [];
+  async function collect(folder: string): Promise<void> {
+    const entries = await readdir(folder, { withFileTypes: true });
+    for (const entry of entries) {
+      const path = resolve(folder, entry.name);
+      if (entry.isDirectory()) {
+        if (!ignoredOwnedClientDirectory(entry.name)) await collect(path);
+      } else {
+        const file = relative(applicationRoot, path).split(sep).join('/');
+        if (!entry.isFile()) unsupported.push(unsupportedSource(file));
+        else {
+          const inspect = browserModuleExtension.test(file) || /\.html?$/iu.test(file);
+          files.set(file, inspect ? await readFile(path, 'utf8') : '');
+        }
+      }
+    }
+  }
+  await collect(directory);
+  const findings = [...files].flatMap(([file, source]) => {
+    if (/\.html?$/iu.test(file)) return inspectOwnedHtml(file, source, unit, files);
+    if (browserModuleExtension.test(file)) {
+      return ownedClientImportViolations(file, source, path => files.has(path)).map(({ message }) => `${file}: ${message}`);
+    }
+    if (browserAssetExtension.test(file) || /\.md$/iu.test(file) || /(?:^|\/)(?:LICENSE|\.gitignore|\.npmrc|\.env(?:\.[\w.-]+)?)$/u.test(file)) return [];
+    return [unsupportedSource(file)];
+  });
+  return [...unsupported, ...findings];
 }
 
 test('owned client files stay within the browser import surface', async () => {
   assert.equal((await ownedClientFindings(root, ownedClientDirectory)).join('\n'), '');
+});
+
+test('owned client accepts an extensionless import of a dotted module basename', async () => {
+  const target = await mkdtemp(join(tmpdir(), 'starter-client-dotted-import-'));
+  try {
+    const directory = resolve(target, 'owned/client');
+    const source = resolve(directory, 'src/main.ts');
+    const module = resolve(directory, 'src/button.styles.ts');
+    await mkdir(dirname(source), { recursive: true });
+    await writeFile(source, "import './button.styles';");
+    await writeFile(module, 'export {};');
+    assert.equal(ts.resolveModuleName('./button.styles', source, { moduleResolution: ts.ModuleResolutionKind.Bundler },
+      ts.sys).resolvedModule?.resolvedFileName, module);
+    assert.deepEqual(await ownedClientFindings(target, directory), []);
+    await writeFile(resolve(directory, 'src/button.styles'), '<component />');
+    assert.match((await ownedClientFindings(target, directory)).join('\n'), /starter_owned_client_import_forbidden/u);
+  } finally {
+    await rm(target, { recursive: true });
+  }
 });
 
 test('owned client import scan skips dependency and build directories but checks source', async () => {
@@ -61,6 +147,24 @@ test('owned client import scan skips dependency and build directories but checks
   } finally {
     await rm(target, { recursive: true, force: true });
   }
+});
+
+test('owned source refuses framework components and inline module entry points', async () => {
+  const target = await mkdtemp(join(tmpdir(), 'starter-client-imports-'));
+  const directory = resolve(target, 'owned/client');
+  try {
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'main.ts'), "import './Offer';");
+    await writeFile(join(directory, 'Offer.vue'), "<script>import { evaluateOffer } from '../../shared/offer.ts';</script>");
+    await writeFile(join(directory, 'index.html'), `<script type="module">import './Offer.svelte';</script>`);
+    await writeFile(join(directory, 'Offer.svelte'), '<p>Offer</p>');
+    await writeFile(join(directory, 'icon.svg'), '<svg></svg>');
+    const findings = (await ownedClientFindings(target, directory)).join('\n');
+    for (const file of ['Offer.vue', 'Offer.svelte', 'index.html']) {
+      assert.match(findings, new RegExp(`Observed: .*owned/client/${file}.*\nCause: .+\nFix: .+\nRecheck: .+`, 'u'));
+    }
+    assert.doesNotMatch(findings, /icon\.svg/u);
+  } finally { await rm(target, { recursive: true, force: true }); }
 });
 
 test('owned client import diagnostics name the forbidden import and allowed alternatives', () => {
@@ -173,76 +277,87 @@ test('starter test discovery leaves the owned client suite to its own runner', a
   } finally { await rm(target, { recursive: true, force: true }); }
 });
 
-// A small lexical scan keeps this boundary test dependency-free in materialized copies.
-// Strings/comments are single tokens. Computed imports must match a known optional owned URL.
-function imports(source: string, optionalImport?: { name: string; specifier: string }): string[] {
-  const tokens = source.match(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[\w$]+|[^\s]/g)
-    ?.filter(token => !token.startsWith('//') && !token.startsWith('/*')) ?? [];
+// TypeScript is already an installed starter dependency. Parse modules so erased type edges
+// and executable imports are distinguished in the same way for TS, JSX and JS.
+function imports(source: string, optionalImport?: { name: string; specifier: string }, browserPath?: string): string[] {
+  const file = ts.createSourceFile(browserPath ?? 'module.ts', source, ts.ScriptTarget.Latest, true);
   const result: string[] = [];
-  const literal = (token: string | undefined): string => {
-    if (!token || !['"', "'", '`'].includes(token[0]!) || token.includes('\\') || token.includes('${')) {
-      throw new Error('starter_import_dynamic_unresolved');
+  function visit(node: ts.Node): void {
+    if (browserPath && ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword && !isInspectableImportMeta(node)) {
+      throw new Error(importFinding('starter_client_generated_import', `${browserPath} uses an unsupported import.meta expression.`,
+        'Vite-generated module edges are outside the static browser check.', 'Use explicit imports for each browser module.'));
     }
-    return token.slice(1, -1);
-  };
-  for (let index = 0; index < tokens.length; index++) {
-    const token = tokens[index];
-    if (token !== 'import' && token !== 'export') continue;
-    const next = tokens[index + 1];
-    if (token === 'import' && next === '.') continue; // import.meta
-    if (token === 'import' && next === '(') {
-      if (optionalImport && tokens.slice(index + 2, index + 6).join(' ') === `${optionalImport.name} . href )`
-        && tokens.some((part, start) => part === 'const' && tokens.slice(start, start + 15).join(' ')
-          === `const ${optionalImport.name} = new URL ( '${optionalImport.specifier}' , import . meta . url ) ;`)) {
-        result.push(optionalImport.specifier);
-        continue;
+    if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly && ts.isStringLiteralLike(node.moduleSpecifier)) {
+      result.push(node.moduleSpecifier.text);
+    } else if (ts.isExportDeclaration(node) && !node.isTypeOnly && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
+      result.push(node.moduleSpecifier.text);
+    } else if (ts.isImportEqualsDeclaration(node) && !node.isTypeOnly && ts.isExternalModuleReference(node.moduleReference)
+      && node.moduleReference.expression && ts.isStringLiteralLike(node.moduleReference.expression)) {
+      result.push(node.moduleReference.expression.text);
+    } else if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const loader = callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === 'require')
+        || (ts.isPropertyAccessExpression(callee) && callee.expression.getText(file) === 'module' && callee.name.text === 'require');
+      if (loader) {
+        const specifier = node.arguments[0];
+        if (specifier && ts.isStringLiteralLike(specifier)) result.push(specifier.text);
+        else if (optionalImport && specifier?.getText(file) === `${optionalImport.name}.href`
+          && source.includes(`const ${optionalImport.name} = new URL('${optionalImport.specifier}', import.meta.url);`)) {
+          result.push(optionalImport.specifier);
+        } else {
+          throw new Error(browserPath ? importFinding('starter_import_dynamic_unresolved', `${browserPath} uses ${node.getText(file)}.`,
+            'The browser check needs a literal module specifier.', 'Use a literal import for the browser module.')
+            : 'starter_import_dynamic_unresolved');
+        }
       }
-      const specifier = literal(tokens[index + 2]);
-      if (![',', ')'].includes(tokens[index + 3] ?? '')) throw new Error('starter_import_dynamic_unresolved');
-      result.push(specifier);
-      continue;
     }
-    if (token === 'import' && next && ['"', "'"].includes(next[0]!)) {
-      result.push(literal(next));
-      continue;
-    }
-    if (token === 'export' && !['{', '*'].includes(next ?? '')
-      && !(next === 'type' && ['{', '*'].includes(tokens[index + 2] ?? ''))) continue;
-    for (let cursor = index + 1; cursor < tokens.length && tokens[cursor] !== ';'; cursor++) {
-      if (tokens[cursor] === 'from') { result.push(literal(tokens[cursor + 1])); break; }
-    }
+    ts.forEachChild(node, visit);
   }
+  visit(file);
   return result;
 }
 
-const sourceExtensions = ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx'];
 const fixtureHostPrefix = resolve(root, 'host/fixture-');
 
 function assertRuntimeBoundary(files: ReadonlyMap<string, string>, entries: readonly string[], runtime: 'host' | 'client'): void {
   const visited = new Set<string>();
-  function visit(path: string): void {
+  function visit(path: string, importer = path): void {
     if (path === resolve(root, 'lifecycle.mjs')
       || path === resolve(root, 'installation') || path.startsWith(resolve(root, 'installation') + sep)
       || path === resolve(root, 'owned/demo-seed.ts')) throw new Error(`starter_runtime_install_import_forbidden: ${path}`);
     if (runtime === 'client') assert.ok(!path.startsWith(fixtureHostPrefix), `Client import reaches fixture module: ${path}`);
+    if (runtime === 'client' && path.startsWith(resolve(root, 'host') + sep)) {
+      throw new Error(importFinding('starter_client_host_import_forbidden', `${relative(root, importer)} imports ${relative(root, path)}.`,
+        'Managed browser imports reach a host module.', 'Keep the value in host/ and use a browser-safe shared contract or host response.'));
+    }
     if (visited.has(path)) return;
     visited.add(path);
-    if (!sourceExtensions.includes(extname(path))) return;
+    if (!browserModuleExtension.test(path)) {
+      if (runtime === 'client' && !browserAssetExtension.test(path)) throw new Error(unsupportedSource(relative(root, path)));
+      return;
+    }
     const source = files.get(path);
     if (source === undefined) throw new Error(`starter_import_unresolved: ${path}`);
     if (runtime === 'client') assert.doesNotMatch(source, /\brandomUUID\b/u, `Client must use the browser identifier helper: ${path}`);
     const optionalImport = optionalOwnedImports.get(path);
-    for (const specifier of imports(source, optionalImport)) {
+    for (const specifier of imports(source, optionalImport, runtime === 'client' ? path : undefined)) {
       const imported = specifier.split(/[?#]/, 1)[0]!;
       if (runtime === 'client') assert.notEqual(imported, '@openlup/platform/storefront/testing', `Client import reaches fixture package: ${path}`);
-      if (!imported.startsWith('.') && !imported.startsWith('/')) continue;
-      const target = imported.startsWith('/') ? resolve(root, '.' + imported) : resolve(dirname(path), imported);
+      if (runtime === 'client' && forbiddenManagedPlatformEntry.test(imported)) {
+        throw new Error(importFinding('starter_client_platform_import_forbidden', `${relative(root, path)} imports ${imported}.`,
+          'The entry is outside the managed browser surface.', 'Use a browser-safe Platform entry or keep the runtime import in host/.'));
+      }
+      const target = imported.startsWith('@starter/') ? resolve(root, imported.slice('@starter/'.length))
+        : imported.startsWith('/') ? resolve(root, '.' + imported)
+        : imported.startsWith('.') ? resolve(dirname(path), imported) : undefined;
+      if (target === undefined) continue;
       if (!target.startsWith(root + sep)) throw new Error('starter_import_outside_application');
-      const resolved = [target, ...sourceExtensions.map(extension => target + extension),
-        ...sourceExtensions.map(extension => resolve(target, 'index' + extension))]
+      const tsTarget = typescriptExtension[extname(target)];
+      const resolved = [target, ...(tsTarget ? [target.slice(0, -extname(target).length) + tsTarget] : []), ...browserModuleExtensions.map(extension => target + extension),
+        ...browserModuleExtensions.map(extension => resolve(target, 'index' + extension))]
         .find(candidate => files.has(candidate));
       if (resolved === undefined && specifier === optionalImport?.specifier) continue;
-      visit(resolved ?? target);
+      visit(resolved ?? target, path);
     }
   }
   for (const entry of entries) visit(entry);
@@ -264,7 +379,11 @@ test('runtime boundaries keep client identifiers independent of randomUUID and e
     files.set(path, await readFile(path, 'utf8'));
   }
   for (const runtime of ['host', 'client'] as const) {
-    const entries = [...files.keys()].filter(path => path.startsWith(resolve(root, runtime) + sep));
+    const entries = [...files.keys()].filter(path => path.startsWith(resolve(root, runtime) + sep) && browserModuleExtension.test(path));
+    if (runtime === 'client') {
+      const html = await readFile(resolve(root, 'index.html'), 'utf8');
+      entries.push(...[...htmlScriptPaths('index.html', html)].map(path => resolve(root, path.replace(/^\/+/, ''))));
+    }
     assertRuntimeBoundary(files, entries, runtime);
   }
 });
@@ -311,6 +430,26 @@ test('negative witness: a fixture import through a shared module is detected in 
     assert.throws(() => assertRuntimeBoundary(files, [client], 'client'), /Client import reaches fixture/, planted);
     assert.doesNotThrow(() => assertRuntimeBoundary(files, [host], 'host'), planted);
   }
+});
+
+test('managed browser graph refuses host re-exports and Vite glob edges', () => {
+  const client = resolve(root, 'client/main.ts');
+  const bridge = resolve(root, 'shared/bridge.ts');
+  const host = resolve(root, 'host/price.ts');
+  const files = new Map([[client, "import '@starter/shared/bridge';"],
+    [bridge, "export * from '../host/price';"], [host, "export * from '@openlup/platform/pricing';"]]);
+  assert.throws(() => assertRuntimeBoundary(files, [client], 'client'), /Observed: .*shared.*bridge.*host.*price/u);
+  files.set(client, "import '../shared/bridge';");
+  assert.throws(() => assertRuntimeBoundary(files, [client], 'client'), /Observed: .*shared.*bridge.*host.*price/u);
+  assert.doesNotThrow(() => assertRuntimeBoundary(files, [host], 'host'));
+  files.set(client, "export type { Price } from '../host/price';");
+  assert.doesNotThrow(() => assertRuntimeBoundary(files, [client], 'client'));
+  files.set(client, "import '../shared/bridge.js';");
+  files.set(bridge, "export * from '@openlup/platform/pricing';");
+  assert.throws(() => assertRuntimeBoundary(files, [client], 'client'), /Observed: .*shared.*bridge.*pricing/u);
+  files.set(bridge, "export * from '../host/price';");
+  files.set(client, "const modules = import.meta.glob('../shared/bridge.ts');");
+  assert.throws(() => assertRuntimeBoundary(files, [client], 'client'), /Fix: .*explicit imports/u);
 });
 
 test('computed dynamic imports cannot conceal an installation edge', () => {

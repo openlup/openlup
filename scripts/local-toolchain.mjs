@@ -1,5 +1,16 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
+import { env } from "node:process";
+
+export function npmCliPath(node = process.execPath) {
+  const cli = env.npm_execpath;
+  if (cli && isAbsolute(cli)) return cli;
+  return join(dirname(node), process.platform === "win32" ? "node_modules/npm/bin/npm-cli.js" : "npm");
+}
+
+export function resolveNpmCli() {
+  return realpathSync(npmCliPath());
+}
 
 export function readToolchainPins(root) {
   return {

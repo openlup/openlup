@@ -21,6 +21,7 @@ import {
   proveStarterDisposableProofOptions,
   proveStarterFixtureCommands,
   proveStarterFixtureRefusals,
+  proveStarterMountCollision,
   proveStarterPortRefusals,
   reconcileCheckoutQuotaCopy,
   reconcileDisplayCustomization,
@@ -36,6 +37,8 @@ import {
   starterAgentGuide,
   starterCheckoutCopy,
   starterCheckoutFiles,
+  starterClientBoundaryFiles,
+  starterClientImportFiles,
   starterCompose,
   starterDisplayFiles,
   starterDocumentFiles,
@@ -233,9 +236,11 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   const checkoutHostReplacement = checkoutChanges.find(path => path.startsWith("host/") && Object.hasOwn(from.files, path));
   const fixtureQuoteChanges = starterFixtureQuoteFiles.filter(path => changed.some((file: { path: string }) => file.path === path));
   const fixtureQuoteReplacement = fixtureQuoteChanges.find(path => Object.hasOwn(from.files, path));
-  const clientImportChanges = ["test/owned-client-imports.ts", "test/import-boundary.test.ts"].filter(path =>
+  const clientBoundaryChanges = starterClientBoundaryFiles.filter(path =>
     changed.some((file: { path: string }) => file.path === path));
-  const clientImportReplacement = clientImportChanges.find(path => Object.hasOwn(from.files, path));
+  const clientImportReplacement = starterClientImportFiles.find(path => clientBoundaryChanges.includes(path) && Object.hasOwn(from.files, path));
+  const clientBoundaryReplacements = clientBoundaryChanges.filter(path =>
+    !starterClientImportFiles.some(importPath => importPath === path) && Object.hasOwn(from.files, path));
   const readinessChanges = ["verification-input.ts", "test/storefront-proof-kit.test.ts"].filter(path =>
     changed.some((file: { path: string }) => file.path === path));
   const proofFile = "owned/storefront-proof.json";
@@ -276,6 +281,12 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
   if (!pair.pristine && clientImportReplacement) phase("owned-client-import-reconciliation", () => {
     recordPlanReconciliation(reconcileManagedCustomization(app, from.files[clientImportReplacement]!, applyRefused,
       clientImportReplacement, "owned/upgrade-notes/client-imports.ts", "\n// Local import check customization.\n"));
+  });
+  if (!pair.pristine && clientBoundaryReplacements.length) phase("owned-client-boundary-reconciliation", () => {
+    for (const path of clientBoundaryReplacements) {
+      recordPlanReconciliation(reconcileManagedCustomization(app, from.files[path]!, applyRefused, path,
+        `owned/upgrade-notes/client-${path.split("/").at(-1)}.txt`, "\n// Local client boundary customization.\n"));
+    }
   });
   for (const path of pair.pristine ? [] : readinessChanges.filter(path => Object.hasOwn(from.files, path))) {
     phase(`storefront-readiness-reconciliation:${path}`, () => {
@@ -384,7 +395,7 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
       assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);
     for (const path of fixtureQuoteChanges)
       assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);
-    for (const path of clientImportChanges)
+    for (const path of clientBoundaryChanges)
       assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);
     for (const path of readinessChanges)
       assert.equal(readFileSync(join(app, path), "utf8"), to.files[path]);
@@ -487,6 +498,10 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
       && to.files["shared/config.ts"]?.includes("const fetchBlockedPorts"))
       proveStarterPortRefusals(app, to.files["host/server.ts"].includes("hostPortFix"));
     if (Object.hasOwn(to.files, "host/fixture-mode.ts")) proveStarterFixtureRefusals(app);
+    if (clientBoundaryChanges.includes("tsconfig.client-types.json") && clientBoundaryChanges.includes("host/store-operations.ts")) {
+      phase("installed-starter-mount-guidance", () => proveStarterMountCollision(app));
+      checkUpgradeFiles();
+    }
     if (to.files["package.json"]?.includes('"proof:fixture"')) proveStarterFixtureCommands(app);
     if (to.files[starterLifecycle]?.includes("function markDisposable("))
       phase("starter-disposable-proof-options", () => proveStarterDisposableProofOptions(app));

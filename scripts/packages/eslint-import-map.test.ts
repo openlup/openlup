@@ -938,6 +938,19 @@ describe("eslint starter browser-bundled source boundary", { timeout: 60_000 }, 
     }
   });
 
+  it.each(["mjs", "cjs", "js", "mts", "cts", "tsx", "jsx"])("guards managed .%s browser modules", async extension => {
+    const config = await loadConfig();
+    const file = clientFile.replace(/ts$/u, extension);
+    for (const source of [
+      "import { acquisitionTermsSchema } from '@openlup/platform/pricing';",
+      "const value = require('@openlup/platform/pricing');",
+      "export * from '@openlup/platform/pricing';",
+    ]) {
+      expect(await starterMessages(config, source, file)).toContainEqual(expect.stringContaining(entryMessage));
+    }
+    expect(await starterMessages(config, "import '@openlup/platform/pricing/browser';", file)).toEqual([]);
+  });
+
   it("refuses the starter's named failing forms, mixed inline type imports and namespace imports", async () => {
     const config = await loadConfig();
     const forms: Array<[string, string]> = [

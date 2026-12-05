@@ -75,11 +75,16 @@ describe.each(lifecycleProfiles)('checkout recovery inspection on %s', profile =
   const s=inspection();expect(await inspect(s.port,await token(root,'active'))).toMatchObject({recoverable:true,recoveryKind:'retry_existing',order:{orderId:child.id}});
   expect(await inspect(s.port,await token(root))).toEqual({recoverable:false,fallback:'fresh_checkout'});expect(s.validation).not.toHaveBeenCalled();
  });
- it('presents paid/latest-paid and manual cancellation without payment controls',async()=>{
+ it('presents paid/latest-paid to a current link and manual cancellation without payment controls',async()=>{
   const f=await order(),raw=await token(f,'active');await env.owner.query("UPDATE public.commerce_orders SET status='paid' WHERE id=$1",[f.id]);
   const s=inspection();expect(await inspect(s.port,raw)).toMatchObject({recoverable:false,terminalStatus:'paid',paidOrder:{orderId:f.id,clientId:f.client}});
   const root=await order(),latest=await order(root.client);await expire(root.id);await env.owner.query("UPDATE public.commerce_orders SET status='paid',recovery_root_order_id=$2,recreated_from_order_id=$2 WHERE id=$1",[latest.id,root.id]);
-  expect(await inspect(s.port,await token(root))).toMatchObject({recoverable:false,terminalStatus:'paid',paidOrder:{orderId:latest.id}});
+  expect(await inspect(s.port,await token(root,'active'))).toMatchObject({recoverable:false,terminalStatus:'paid',paidOrder:{orderId:latest.id}});
+  // An expired link answers like any other nonrecoverable state: no paid status or references, for the source or its replacement.
+  for(const capable of[true,false]){
+   expect(await inspect(s.port,await token(root),capable)).toEqual({recoverable:false,fallback:'fresh_checkout'});
+   expect(await inspect(s.port,await token(f),capable)).toEqual({recoverable:false,fallback:'fresh_checkout'});
+  }
   const manual=await order();await env.owner.query("UPDATE public.commerce_orders SET status='cancelled' WHERE id=$1",[manual.id]);expect(await inspect(s.port,await token(manual,'active'))).toMatchObject({recoverable:false,terminalStatus:'cancelled'});expect(s.validation).not.toHaveBeenCalled();
  });
  it('admits only a compensated initial declaration, without reactivating it or inheriting old markers',async()=>{
