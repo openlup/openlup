@@ -472,10 +472,11 @@ when a new identity does not read back; `continue_unpersisted` is deprecated
 and sends with an identity a reload cannot find, which can create a second
 order. `getOrCreateContinuationId` takes the policy per call.
 `createPurchaseContinuation` takes none: it always refuses. When storage is
-denied, or a write throws, or the record does not read back, it sends nothing
-and the snapshot status is `storage_unavailable`, with the write's error in
-`error`. Tell the buyer that the purchase cannot continue until storage is
-available.
+denied, a write throws, or the storage record changes during submit admission,
+the controller sends nothing and reports `storage_unavailable`. It includes a
+write error in `error` when available. Ask the buyer to refresh the current
+checkout state before retrying. Each submit derives its command key from the
+continuation identity and attempt it admitted for that payload.
 
 ## One purchase mode per order
 

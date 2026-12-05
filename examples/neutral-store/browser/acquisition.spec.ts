@@ -1651,7 +1651,7 @@ for (const locale of market.locales) {
     expect(replay.replayed).toBe(true); expect(replay.value.attemptRef).toBe(target.attemptRef);
     expect((await call(page, 'checkout.recovery', { ...target, attemptRef: randomUUID(), action: 'simulate', outcome: 'captured' })).ok).toBe(false);
     expect((await call(page, 'checkout.recovery', { ...target, orderRef: randomUUID(), action: 'simulate', outcome: 'captured' })).ok).toBe(false);
-    expect((await call(page, 'checkout.recovery', { ...target, action: 'simulate', outcome: 'captured' })).ok).toBe(true);
+    expectOperationValue('checkout.recovery', await call(page, 'checkout.recovery', { ...target, action: 'simulate', outcome: 'captured' }));
     expect((await owner.query('SELECT a.id FROM public.payment_simulator_attempts a JOIN public.commerce_settlement_intents i ON i.id=a.settlement_intent_id WHERE i.order_id=$1', [target.orderRef])).rows).toHaveLength(1);
     expect((await runtime.query("SELECT count(*)::int AS n FROM public.payment_truth_events e JOIN public.commerce_settlement_intents i ON i.id=e.settlement_intent_id WHERE i.order_id=$1 AND e.outcome='captured'", [target.orderRef])).rows[0].n).toBe(1);
   });
@@ -2080,7 +2080,7 @@ for (const locale of market.locales) {
     await expect(page.getByRole('button', { name: copy[locale].simulatePaid, exact: true })).toBeVisible();
     const replacement = (await runtime.query('SELECT id FROM public.commerce_orders WHERE recreated_from_order_id=$1', [f.orderRef])).rows[0].id as string;
     const attemptRef = (await owner.query('SELECT a.id FROM public.payment_simulator_attempts a JOIN public.commerce_settlement_intents i ON i.id=a.settlement_intent_id WHERE i.order_id=$1', [replacement])).rows[0].id as string;
-    expect((await call(page, 'checkout.recoverySimulate', { token: f.token, orderRef: replacement, attemptRef, outcome: 'captured' })).ok).toBe(true);
+    expectOperationValue('checkout.recovery', await call(page, 'checkout.recoverySimulate', { token: f.token, orderRef: replacement, attemptRef, outcome: 'captured' }));
     await expect(page.locator('main')).toContainText(copy[locale].recoveryPaid, { timeout: 10_000 });
   });
 

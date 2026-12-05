@@ -107,6 +107,7 @@ const recovery = z.union([
     terminalStatus: z.enum(['paid', 'cancelled', 'order_changed']).optional(),
     paidOrder: z.object({ orderId: id, orderRef: id, clientId: id }).optional(), recreatedExecution: execution.optional() }),
   lineage.extend(execution.shape),
+  lineage.extend({ state: outcome }).strict(),
   z.strictObject({ recoverable: z.literal(false) }),
 ]);
 

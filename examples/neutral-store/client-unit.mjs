@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, globSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, globSync, lstatSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { delimiter, isAbsolute, relative, resolve, sep } from 'node:path';
 import { env } from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -140,8 +140,14 @@ export function runClientTask(root, task, unit = readClientUnit(root)) {
   if (!unit) return 0;
   if (task === 'install') return checkClientInstall(unit, true);
   checkClientInstall(unit);
+  const output = resolve(root, '.context/client-types');
+  const registration = resolve(output, 'owned/operation-types.d.ts');
+  rmSync(registration, { force: true });
   const declarations = run(root, 'tsc', ['-p', 'tsconfig.client-types.json']);
   if (declarations !== 0) return declarations;
+  // An isolated client sees the augmentation only when its declaration is reachable from transport.
+  if (existsSync(registration)) appendFileSync(resolve(output, 'shared/operation-types.d.ts'),
+    "\nimport type {} from '../owned/operation-types.js';\n");
   if (task === 'typecheck') return run(unit.directory, 'npm', ['run', 'typecheck']);
   return run(unit.directory, unit.buildCommand, [], true);
 }

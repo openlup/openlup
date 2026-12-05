@@ -7,6 +7,7 @@ import { mkdtemp, readFile, stat, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configurations } from '../owned/store.config.ts';
+import { isOperationValue } from '../shared/operation-types.ts';
 import { assertConfig } from '../shared/config.ts';
 import { composeExpiredRecovery, createCheckoutRecoveryDelivery, type CheckoutRecoveryMessage } from '../host/checkout-recovery.ts';
 import { captureCompletionEntry, currentPurchase, rememberPurchase, visiblePurchase } from '../client/purchase.ts';
@@ -264,7 +265,7 @@ test('optional guidance preserves the ordinary reader when lookup or native snap
 import { composeSandboxRecoveryPayments, sandboxRecoveryMethod } from '../host/checkout-recovery.ts';
 import type { Pool } from 'pg';
 import type { PostgresRoleFreeTransactionLane } from '@openlup/platform/data';
-import { createCheckoutPaymentContinuationCodec } from '@openlup/platform/commerce/server';
+import { checkoutRecoveryExecutionFingerprint, createCheckoutPaymentContinuationCodec } from '@openlup/platform/commerce/server';
 import { sandboxRecoveryPolicy } from '../owned/acquisition-policy.ts';
 
 for (const operation of ['checkout.tokenPay','checkout.inlineRetry','checkout.payment','checkout.paymentLink'] as const) {
@@ -375,12 +376,40 @@ test('S1: checkout.recoverySimulate answers what checkout.recovery with action s
     subscriptionId: null, subscriptionCycleId: null, shippingAddressId: orderId, initialDeclarationId: null,
     initialActivationState: null, quoteSnapshot: { quote: {} }, runtimeMetadata: {}, invoiceBuyerSnapshot: {},
     recoveryRootOrderId: orderId, recreatedFromOrderId: null as string | null, technicallyExpired: true };
+  const replacementId = '33333333-3333-4333-8333-333333333333';
+  const intentId = '44444444-4444-4444-8444-444444444444';
+  const attemptId = '55555555-5555-4555-8555-555555555555';
+  const observationId = '66666666-6666-4666-8666-666666666666';
+  const requestKey = `checkout-recovery-recreate:${orderId}:payment-execution`;
+  const replacement = { ...source, orderId: replacementId, status: 'pending_payment', paymentIntentId: intentId,
+    recreatedFromOrderId: orderId, technicallyExpired: false };
+  let latest: typeof source | typeof replacement = source;
+  const dispatchedAt = source.createdAt;
+  const attempt = { id: attemptId, orderId: replacementId, settlementIntentId: intentId, requestKey,
+    requestFingerprint: checkoutRecoveryExecutionFingerprint({ idempotencyKey: requestKey, settlementIntentId: intentId,
+      orderId: replacementId, clientId: source.clientId }),
+    orderStatus: 'pending_payment', settlementStatus: 'open', state: 'dispatched', dispatchedAt,
+    methodFacts: { unattendedChargeAuthorizedAt: dispatchedAt } };
   const queries: string[] = [];
   let governed = true;
   const pool = { async query(sql: string) {
     queries.push(sql.replace(/\s+/g, ' ').trim());
-    if (sql.includes('checkout_recovery_latest_order_snapshot') || sql.includes('checkout_recovery_order_snapshot')) return { rows: [{ result: source }] };
+    if (sql.includes('checkout_recovery_latest_order_snapshot')) return { rows: [{ result: latest }] };
+    if (sql.includes('checkout_recovery_order_snapshot')) return { rows: [{ result: source }] };
     if (sql.includes('commerce_order_draft_receipts')) return { rows: [{ governed }] };
+    if (sql.includes('payment_simulator_read_attempt')) return { rows: [{ response: { ...attempt,
+      latestObservation: queries.some(query => query.includes('payment_simulator_record_observation'))
+        ? { id: observationId, fingerprint: 'a'.repeat(64), outcome: 'refused', occurredAt: dispatchedAt, recordedAt: dispatchedAt }
+        : null } }] };
+    if (sql.includes('payment_simulator_record_observation')) return { rows: [{ response: { id: observationId, replayed: false } }] };
+    if (sql.includes('payment_truth_events')) return { rows: [] };
+    if (sql.includes('commerce_settlement_intents')) return { rows: [{ amount_minor: 100, currency_code: 'XXX' }] };
+    if (sql.includes('payment_truth_ingest_event')) return { rows: [{ response: {
+      event: { id: observationId, sourceEventId: `sandbox:${observationId}`, fingerprint: 'a'.repeat(64),
+        state: 'settled', outcome: 'refused', replayed: false },
+      effects: { paymentResultRecorded: true, dunningOpened: false, accountingRequested: false },
+      financial: { amountMinor: 100, currency: 'XXX' },
+    } }] };
     throw new Error('unexpected_recovery_storage');
   } } as unknown as Pool;
   let tokenState = 'expired';
@@ -403,6 +432,21 @@ test('S1: checkout.recoverySimulate answers what checkout.recovery with action s
     const moved = await settleWith(queries, () => actions['checkout.recoverySimulate']!(input, context));
     assert.deepEqual(moved, retained, JSON.stringify(input));
   }
+  tokenState = 'expired';
+  latest = replacement;
+  const input = { token, orderRef: replacementId, attemptRef: attemptId, outcome: 'refused' };
+  const expected = { ok: true, value: { originalOrderRef: orderId, latestOrderRef: replacementId, state: 'refused' } };
+  const retained = await settleWith(queries, () => actions['checkout.recovery']!({ ...input, action: 'simulate' }, context));
+  const dedicated = await settleWith(queries, () => actions['checkout.recoverySimulate']!(input, context));
+  assert.deepEqual(retained.value, expected, JSON.stringify(retained));
+  assert.deepEqual(dedicated, retained);
+  for (const result of [retained, dedicated]) {
+    const answer = result.value as { value: unknown };
+    assert.equal(isOperationValue('checkout.recovery', answer.value), true);
+  }
+  assert.equal(isOperationValue('checkout.recovery', { latestOrderRef: replacementId, state: 'refused' }), false);
+  assert.equal(isOperationValue('checkout.recovery', { ...expected.value, state: 'paid' }), false);
+
   for (const action of ['simulate', 'inspect', 'pay']) {
     assert.deepEqual(await actions['checkout.recoverySimulate']!({ token, orderRef: orderId, attemptRef: orderId, outcome: 'captured', action }, context),
       { ok: false, code: 'starter_recovery_unavailable' });

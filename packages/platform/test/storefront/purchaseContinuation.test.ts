@@ -753,12 +753,43 @@ describe("source of a status no answer produced", () => {
   });
 });
 
-describe("storage checks around getOrCreateContinuationId", () => {
+describe("storage checks around submit admission", () => {
   /** A storage over `store` whose `write` and `read` a test replaces, logging nothing the world does not log. */
   const storageOver = (store: { record: ContinuationRecord | null }) => ({
     read: (): ContinuationRecord | null => store.record,
     write: (record: ContinuationRecord): void => { store.record = record; },
     clear: (): void => { store.record = null; },
+  });
+
+  it.each([
+    { name: "replacement on reuse", admitted: storedRecord("cid-admitted"), competing: storedRecord("cid-competing", B), after: 1 },
+    { name: "replacement on mint", admitted: null, competing: storedRecord("cid-competing", B), after: 1 },
+    { name: "fingerprint drift", admitted: storedRecord("cid-admitted"), competing: storedRecord("cid-admitted", B), after: 2 },
+    { name: "attempt drift", admitted: storedRecord("cid-admitted"), competing: storedRecord("cid-admitted", A, 1), after: 2 },
+    { name: "replacement before rewrite", admitted: storedRecord("cid-admitted"), competing: storedRecord("cid-competing", B), after: 1 },
+  ])("refuses $name before deriving a command", async ({ name, admitted, competing, after }) => {
+    const store = { record: admitted };
+    let reads = 0;
+    let race = false;
+    const backing = storageOver(store);
+    const storage = { write: vi.fn(backing.write), clear: vi.fn(backing.clear), read: () => {
+      if (race && ++reads === after + 1) store.record = competing;
+      return store.record;
+    } };
+    const w = world({ overrides: { storage } });
+    if (name === "replacement before rewrite") {
+      w.server.submits.push({ answer: answer("refused") });
+      expect((await w.c.submit({ payload: A })).snapshot.status).toBe("refused");
+      w.calls.length = 0;
+    }
+    storage.write.mockClear();
+    race = true;
+    const { snapshot } = await w.c.submit({ payload: name === "replacement before rewrite" ? B : A });
+    expect(snapshot).toMatchObject({ status: "storage_unavailable", source: null });
+    for (const binding of ["identifier.next", "commandKeyFor", "build", "submit", "replay"]) expect(w.count(binding)).toBe(0);
+    expect(storage.write).not.toHaveBeenCalled();
+    expect(storage.clear).not.toHaveBeenCalled();
+    expect(store.record).toBe(competing);
   });
 
   it("sends nothing when a minted record reads back with another fingerprint", async () => {
@@ -794,13 +825,13 @@ describe("storage checks around getOrCreateContinuationId", () => {
       const kept = storedRecord("cid-reused");
       const store = { record: kept as ContinuationRecord | null };
       let reads = 0;
-      // The controller reads the record, then getOrCreateContinuationId reuses it; every later read answers with `later`.
+      // The controller sees the admitted record twice; the final read answers with `later`.
       const storage = { ...storageOver(store), read: () => (++reads <= 2 ? store.record : later) };
       const w = world({ overrides: { storage } });
 
       const { snapshot } = await w.c.submit({ payload: A });
 
-      expect(w.argsOf("identifier.accepts")).toEqual(["cid-reused", "cid-reused"]);
+      expect(w.argsOf("identifier.accepts")).toEqual(["cid-reused"]);
       expect(w.count("identifier.next")).toBe(0);
       expect(snapshot).toMatchObject({ status: "storage_unavailable", source: null, busy: false });
       expect(snapshot.error).toBeUndefined();

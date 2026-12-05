@@ -101,10 +101,14 @@ The starter's `test` npm script checks JavaScript and TypeScript imports in
 `owned/client/` after dependencies are installed. It skips `node_modules/`, `dist/`, `build/`, `out/`,
 `coverage/`, and directories starting with a dot, including `.vite/`. Keep
 source in directories the test scans. Use relative paths for modules within
-the unit and relative paths or the aliases above for shared imports. The client
-can use its own browser framework and dependencies. Keep managed pages, host
-code and browser estimate functions out of browser imports. The import refusal
-reports what it observed, the cause, the fix and how to recheck.
+the unit and relative paths or the aliases above for shared imports. Use
+JavaScript or TypeScript for browser source, including JSX or TSX for a
+framework that supports it. The check refuses source formats it cannot
+inspect, including Vue and Svelte single-file components. Keep scripts in
+external local modules and use explicit imports in place of Vite glob imports.
+Keep managed pages, host code and browser estimate functions out of browser
+imports. After changing the client, run the starter's `test` script from the
+starter root with `test/import-boundary.test.ts` as the file argument.
 
 Files named `*.test.*`, `*.spec.*` and `*.config.*` can use Node built-ins,
 `@openlup/platform/storefront/testing`, `@openlup/platform/lifecycle` and computed
@@ -141,6 +145,9 @@ Import `OperationInput` and `isOperationValue` from the starter's shared
 operation types module. Declare a payload with `OperationInput<'offer.validate'>`
 or the corresponding operation name, and call `act()` for its typed result.
 Use `isOperationValue(operation, value)` to check a success value at runtime.
+A successful sandbox recovery simulation returns `originalOrderRef`,
+`latestOrderRef` and `state`. The simulation state is one of `captured`,
+`refused`, `expired` or `indeterminate`.
 
 For `checkout.create`, send a locale from the store's configured locales.
 Guest checkout needs an email. The database host uses the customer's email
@@ -182,6 +189,11 @@ entries declared in `StoreOperationTypes`. Check the starter's customization
 guide for the handler contract and the owned templates for the mount and type
 declarations.
 
+In starter 1.6.0 and later, the application root's `typecheck` script exposes
+registered store operations to a declared client through
+`@starter/shared/transport`. If you remove a registration, the separate client
+sees the generic operation result after the next root typecheck.
+
 1. Register a `store.orderBump` operation in the host mount. Use `public`
    admission for a guest checkout and declare `quotes: true`. Choose `customer`
    or `operator` when the action needs that session. The host checks origin and
@@ -211,7 +223,9 @@ The fixture host checks admission and input, then returns that state's answer.
 `application.status` lists the bound operation and its mount location. Upgrades
 preserve both owned files. If an older store lacks them, copy the empty
 templates from a starter that supports store operation mounts before adding
-your own action.
+your own action. If the starter's `start` script reports a mount collision,
+give each definition a unique `store.*` name in the owned mount and rerun
+the script.
 
 If create uses a store action, set `host.commands.create` in the owned storefront
 proof configuration to `POST` and the exact action path, such as

@@ -534,6 +534,86 @@ export async function witness() {
   } finally { child.kill(); await closed; }
 }));
 
+test('npm start reports mount repair guidance before opening a listener', () => withExtractedMarket(async target => {
+  const mountPath = resolve(target, 'owned/host-mount.ts');
+  const definition = "{ name: 'store.example', admission: 'public', parseInput() {}, handler() {} }";
+  const testEnv = { ...env };
+  delete testEnv.NODE_TEST_CONTEXT;
+  for (const [source, code, subject, fix] of [
+    [`[${definition}, ${definition}]`, 'starter_store_operation_collision', 'store.example', /unique store\.\* name/u],
+    [`[${definition.replace('store.example', 'example')}]`, 'starter_store_operation_namespace', 'example', /store\.\*/u],
+    ['null', 'starter_store_mount_invalid', undefined, /storeOperations/u],
+  ] as const) {
+    await writeFile(mountPath, `export const storeOperations = ${source};`);
+    const run = spawnSync('npm', ['start', '--', '--port', '0'], { cwd: target, env: testEnv, encoding: 'utf8', timeout: 10_000 });
+    assert.equal(run.status, 1, run.stderr + run.stdout);
+    assert.doesNotMatch(run.stdout, /http:\/\/127\.0\.0\.1:/u);
+    assert.ok(run.stderr.includes(code), run.stderr);
+    assert.match(run.stderr, /Observed: .*owned\/host-mount\.ts.*\nCause: .+\nFix: .+\nRecheck: Run `npm start`/u);
+    assert.match(run.stderr, fix);
+    if (subject) assert.ok(run.stderr.includes(JSON.stringify(subject)), run.stderr);
+  }
+  await writeFile(mountPath, `export const storeOperations = [${definition}];`);
+  const host = spawn('npm', ['start', '--', '--port', '0'], { cwd: target, env: testEnv, detached: true, signal: AbortSignal.timeout(10_000) });
+  const closed = once(host, 'close');
+  try {
+    let output = '';
+    for await (const chunk of host.stdout) {
+      output += String(chunk);
+      if (/http:\/\/127\.0\.0\.1:\d+/u.test(output)) break;
+    }
+    assert.match(output, /http:\/\/127\.0\.0\.1:\d+/u);
+  } finally {
+    if (host.exitCode === null && host.pid) process.kill(-host.pid);
+    await closed;
+  }
+}));
+
+test('the extracted client typecheck links the current optional operation registration', { timeout: 90_000 }, () => withExtractedMarket(async target => {
+  const unit = resolve(target, 'owned/client');
+  await mkdir(unit, { recursive: true });
+  await writeFile(resolve(unit, 'package.json'), '{"type":"module","scripts":{"typecheck":"tsc --noEmit"}}');
+  await writeFile(resolve(unit, 'package-lock.json'), '{"packages":{}}');
+  await writeFile(resolve(unit, 'tsconfig.json'), await readFile(resolve(root, 'test/fixtures/client-unit/tsconfig.json'), 'utf8')
+    .then(config => config.replace('"types": ["vite/client"]', '"types": []')));
+  const proofFile = resolve(target, 'owned/storefront-proof.json');
+  const proof = JSON.parse(await readFile(proofFile, 'utf8'));
+  await writeFile(proofFile, JSON.stringify({ ...proof, host: { client: {
+    directory: 'owned/client', buildCommand: 'npm run build', outputDirectory: 'dist', paths: ['/configure'],
+  } } }));
+  const registration = resolve(target, 'owned/operation-types.ts');
+  const source = resolve(unit, 'src/action.ts');
+  await mkdir(dirname(source));
+  const check = () => {
+    const run = spawnSync('npm', ['run', 'typecheck'], { cwd: target, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+  };
+  await writeFile(registration, `export type { StoreOperation } from '../host/store-operations.ts';
+declare module '../shared/operation-types.ts' {
+  interface StoreOperationTypes {
+    'store.proposal': { input: { answer: string }; result: { proposal: string } };
+  }
+}
+`);
+  await writeFile(source, `import { act } from '@starter/shared/transport';
+const answer = await act('store.proposal', { answer: 'yes' }, 'example-command-key');
+if (answer.ok) answer.value.proposal.toUpperCase();
+// @ts-expect-error The registered input must not fall through to the generic overload.
+await act('store.proposal', { answer: 42 }, 'example-command-key');
+await act('store.unregistered', { answer: 42 }, 'example-command-key');
+`);
+  check();
+  await rm(registration);
+  await writeFile(source, `import { act } from '@starter/shared/transport';
+const answer = await act('store.proposal', { answer: 42 }, 'example-command-key');
+if (answer.ok) {
+  // @ts-expect-error With the registration gone, the fallback returns unknown.
+  answer.value.proposal.toUpperCase();
+}
+`);
+  check();
+}));
+
 test('an extracted client unit owns its dependencies, build and served paths', { timeout: 120_000 }, async () => {
   await mkdir(dirname(scratch), { recursive: true });
   const target = await mkdtemp(scratch);

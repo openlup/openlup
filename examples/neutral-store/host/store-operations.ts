@@ -41,9 +41,26 @@ const quoteWindowMs = 60_000;
 const publicQuoteRequests = 10;
 const quoteRequesterCapacity = 4096;
 
-function mountRefusal(code: string, subject?: string, cause?: unknown) {
-  const error = new Error(`${code}: ${storeMountPath}${subject === undefined ? '' : ` (${JSON.stringify(subject)})`}`, { cause });
-  return starterDiagnostic(code, error, { path: storeMountPath, fix: 'Export a list of operations with unique store.* names and valid definitions.' });
+const mountGuidance = {
+  starter_store_operation_collision: {
+    cause: 'The name is already registered.',
+    fix: 'Give each operation definition a unique store.* name.',
+  },
+  starter_store_operation_namespace: {
+    cause: 'Store operation names must use the store.* namespace.',
+    fix: 'Give the operation a unique store.* name.',
+  },
+  starter_store_mount_invalid: {
+    cause: 'The owned mount could not be loaded or its operation definitions are invalid.',
+    fix: 'Export a valid storeOperations list from owned/host-mount.ts.',
+  },
+};
+
+function mountRefusal(code: keyof typeof mountGuidance, subject?: string, cause?: unknown) {
+  const { cause: explanation, fix } = mountGuidance[code];
+  const observed = `${storeMountPath}${subject === undefined ? '' : ` (${JSON.stringify(subject)})`}`;
+  const error = new Error(`${code}: ${observed}\nObserved: ${observed}\nCause: ${explanation}\nFix: ${fix}\nRecheck: Run \`npm start\`.`, { cause });
+  return starterDiagnostic(code, error, { path: storeMountPath, fix });
 }
 
 export async function loadStoreOperations(): Promise<unknown> {

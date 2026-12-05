@@ -14,7 +14,7 @@ import { fixtureNpmCli } from "../fixtures/landing-test-environment.ts";
 import { readToolchainPins } from "../local-toolchain.mjs";
 import { browserContainerArguments, starterBrowserFailure } from "../starter-browser-ci.mjs";
 import { proveInstalledCareUpgrade, qualificationReceipt, qualifyReleasedSet } from "./exact-set-qualification.mjs";
-import { migrateStarterOwned, starterFixtureQuoteFiles } from "./distribution-cli-proof/starter-reconcile.ts";
+import { migrateStarterOwned, reconcileManagedCustomization, starterFixtureQuoteFiles } from "./distribution-cli-proof/starter-reconcile.ts";
 import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimeProof, ProofFailures, site, previousPublishedSet,
   includeSettingsHost, managedPauseSettingsTarget, starterSettingsHost, reconcileLifecycleCustomization, reconcileStarterLocalPort,
   proveStarterPortRefusals, proveStarterFixtureCommands, proveStarterFixtureRefusals, proveStarterDisposableProofOptions,
@@ -23,6 +23,7 @@ import { assertCompleteStarter, assertUpgradeConflict, completeStarterRuntimePro
   starterDisplayFiles, reconcileDisplayCustomization, reconcileStarterAgentGuide,
   starterSubscriptionOffer, reconcileSubscriptionOfferCustomization, starterEditorPorts, starterDocumentFiles,
   reconcileDocumentCustomization, proveDistributionCliConsumer, proveInstalledCatalogueUpgrade, starterCheckoutFiles,
+  proveStarterMountCollision, starterClientBoundaryFiles,
   mergeStarterCareFile, needsStarterCareUpgrade } from "./distribution-cli-proof.ts";
 
 const contractFiles = ["distribution-cli-proof.ts", "exact-set-qualification.mjs"];
@@ -1289,6 +1290,43 @@ it.each([false, true])("replaces the managed subscription offer and preserves re
   expect(apply(0).applied).toEqual([]);
   expect(readFileSync(join(app, path), "utf8")).toBe(target);
   if (local) expect(readFileSync(join(app, local.path), "utf8")).toContain("// Adopter offer policy notes.");
+});
+
+it("upgrades the managed client boundary and preserves owned registrations and mount bytes", () => {
+  const { directory, write } = fixture();
+  const app = join(directory, "app");
+  execFileSync(process.execPath, ["examples/neutral-store/extract.mjs", app], { stdio: "pipe" });
+  symlinkSync(resolve("node_modules"), join(app, "node_modules"), "dir");
+  const next = Object.fromEntries(starterClientBoundaryFiles.map(path => [path, readFileSync(join(app, path), "utf8")]));
+  const previous = Object.fromEntries(starterClientBoundaryFiles.map(path => [path, next[path] + "\n"]));
+  for (const [path, bytes] of Object.entries(previous)) write(`app/${path}`, bytes);
+  const localRegistration = "// Private operation types belong to this store.\nexport {};\n";
+  const localMount = "// This store has its own mount.\nexport const storeOperations = [];\n";
+  write("app/owned/operation-types.ts", localRegistration);
+  write("app/owned/host-mount.ts", localMount);
+  const schema = { min: 0, max: 0 };
+  write("from.json", { version: "1.5.1", schema, files: previous });
+  write("to.json", { version: "999999.0.0", schema, files: next });
+  const apply = (status: number) => {
+    const run = spawnSync(process.execPath, [resolve("packages/platform/src/lifecycle/openlup.mjs"), "upgrade", "apply",
+      "--root", app, "--from", join(directory, "from.json"), "--to", join(directory, "to.json"), "--schema-version", "0", "--json"],
+    { encoding: "utf8", timeout: 10_000 });
+    expect(run.status, run.stderr || run.stdout).toBe(status);
+    return JSON.parse(run.stdout);
+  };
+  const path = "client-unit.mjs";
+  const local = reconcileManagedCustomization(app, previous[path]!, () => {
+    const report = apply(1);
+    expect(readFileSync(join(app, "tsconfig.client-types.json"), "utf8")).toBe(previous["tsconfig.client-types.json"]);
+    return report;
+  }, path, "owned/upgrade-notes/client-unit.mjs.txt", "\n// Local client boundary customization.\n");
+  expect(apply(0).applied).toEqual([...starterClientBoundaryFiles].sort());
+  expect(apply(0).applied).toEqual([]);
+  for (const [path, bytes] of Object.entries(next)) expect(readFileSync(join(app, path), "utf8")).toBe(bytes);
+  expect(readFileSync(join(app, local.path))).toEqual(local.bytes);
+  proveStarterMountCollision(app);
+  expect(readFileSync(join(app, "owned/host-mount.ts"), "utf8")).toBe(localMount);
+  expect(readFileSync(join(app, "owned/operation-types.ts"), "utf8")).toBe(localRegistration);
 });
 
 it("upgrades the starter document readers together and preserves reconciled customizations", () => {

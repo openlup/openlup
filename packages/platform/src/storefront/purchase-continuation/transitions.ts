@@ -1,7 +1,7 @@
 import { recoverAmbiguousSubmit } from "../ambiguousSubmit.js";
-import type { PendingAction, StatusReading, SubmitOutcomeClass } from "../bindings.js";
-import { advanceAttempt, getOrCreateContinuationId } from "../continuationRecord.js";
-import type { ContinuationId } from "../identity.js";
+import type { ContinuationRecord, PendingAction, StatusReading, SubmitOutcomeClass } from "../bindings.js";
+import { advanceAttempt } from "../continuationRecord.js";
+import { toContinuationId, type ContinuationId } from "../identity.js";
 import type { applyPendingResume as applyPendingResumeFn, checkPendingResume as checkPendingResumeFn } from "../pendingResume.js";
 import type { ContinuationState } from "./state.js";
 import { FIRST_ATTEMPT, type Patch, type PurchaseContinuationBindings, type Snapshot } from "./types.js";
@@ -122,6 +122,13 @@ export async function checkMarker<TPayload, TRequest, TResult, TOptions, C exten
   return halts;
 }
 
+function matchesSubmissionRecord(expected: ContinuationRecord | null, observed: ContinuationRecord | null, checkFingerprint: boolean): boolean {
+  if (!expected || !observed) return expected === observed;
+  return expected.continuationId === observed.continuationId
+    && (expected.attempt ?? FIRST_ATTEMPT) === (observed.attempt ?? FIRST_ATTEMPT)
+    && (!checkFingerprint || expected.fingerprint === observed.fingerprint);
+}
+
 export async function sendPurchase<TPayload, TRequest, TResult, TOptions, C extends PendingAction>(
   bindings: PurchaseContinuationBindings<TPayload, TRequest, TResult, TOptions, C>,
   state: ContinuationState<TResult>,
@@ -132,35 +139,42 @@ export async function sendPurchase<TPayload, TRequest, TResult, TOptions, C exte
   const { identifier, transport, report } = bindings;
   const writeErrors: unknown[] = [];
   const guarded = state.guardedStorage(writeErrors);
-  const record = state.readRecord();
-  let rewritten: string | null = null;
-  if (record && !identifier.accepts(record.continuationId)) {
+  const current = state.readRecord();
+  const admitted = current && { ...current };
+  if (admitted && !identifier.accepts(admitted.continuationId)) {
     report?.("stored_continuation_rejected");
-    Object.assign(patch, state.recordFields(record), { status: "unknown", source: null });
+    Object.assign(patch, state.recordFields(admitted), { status: "unknown", source: null });
     return;
   }
-  if (record && bindings.changedPayload !== "update_in_place") {
-    const fingerprint = bindings.request.fingerprint(payload);
-    if (fingerprint !== record.fingerprint) {
-      if (!state.isRefusedSeen()) {
-        Object.assign(patch, state.recordFields(record), { status: "details_changed", source: null });
-        return;
-      }
-      rewritten = fingerprint;
-      guarded.write({ ...record, fingerprint });
-    }
+  const checkFingerprint = bindings.changedPayload !== "update_in_place";
+  const fingerprint = admitted && !checkFingerprint ? admitted.fingerprint : bindings.request.fingerprint(payload);
+  const rewrite = admitted !== null && fingerprint !== admitted.fingerprint;
+  if (rewrite && !state.isRefusedSeen()) {
+    Object.assign(patch, state.recordFields(admitted), { status: "details_changed", source: null });
+    return;
   }
-  // A minted identity that was not kept comes back as null: the function reads its own write back.
-  const continuationId = getOrCreateContinuationId({ storage: guarded, identifier },
-    { fingerprint: () => bindings.request.fingerprint(payload), storageFailure: "refuse" });
-  // The attempt and the key come only from the record read back, which must name the identity sent, also on reuse.
-  const stored = state.readRecord();
-  if (continuationId === null || writeErrors.length > 0 || !stored || stored.continuationId !== continuationId
-    || (rewritten !== null && stored.fingerprint !== rewritten)) {
+  const storageUnavailable = (stored: ContinuationRecord | null) => {
+    if (!matchesSubmissionRecord(admitted, stored, checkFingerprint)) state.setRefusedSeen(false);
     Object.assign(patch, state.recordFields(stored), { status: "storage_unavailable", source: null, error: writeErrors[0] });
-    return;
+  };
+
+  // Compare before writes as well as before use. The storage binding has no atomic compare-and-write.
+  const before = state.readRecord();
+  if (!matchesSubmissionRecord(admitted, before, checkFingerprint)) return storageUnavailable(before);
+  const expected = admitted ? { ...admitted, fingerprint } : { continuationId: toContinuationId(identifier.next()), fingerprint };
+  if (!admitted) {
+    // The injected identifier factory may have observed or changed the slot.
+    const beforeMint = state.readRecord();
+    if (beforeMint) return storageUnavailable(beforeMint);
   }
-  const attempt = stored.attempt ?? FIRST_ATTEMPT;
+  if (!admitted || rewrite) guarded.write({ ...expected });
+
+  const stored = state.readRecord();
+  if (writeErrors.length || !matchesSubmissionRecord(expected, stored, !admitted || checkFingerprint)) {
+    return storageUnavailable(stored);
+  }
+  const { continuationId } = expected;
+  const attempt = admitted?.attempt ?? FIRST_ATTEMPT;
   const commandKey = bindings.commandKeyFor({ continuationId, attempt });
   const request = bindings.request.build(payload, { commandKey, attempt });
   let answer: TResult;

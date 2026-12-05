@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import type TypeScript from "typescript";
@@ -348,6 +348,33 @@ ${current.slice(predecessor.length)}`;
   writeFileSync(join(app, path), bytes, { flag: "wx" });
   writeFileSync(managed, predecessor);
   return { path, bytes, name };
+}
+
+export const starterClientImportFiles = ["test/owned-client-imports.ts", "test/import-boundary.test.ts"] as const;
+export const starterClientBoundaryFiles = [
+  ...starterClientImportFiles, "client-unit.mjs",
+  "tsconfig.client-types.json", "shared/operation-types.ts", "host/store-operations.ts",
+] as const;
+
+export function proveStarterMountCollision(app: string) {
+  const path = join(app, "owned/host-mount.ts");
+  const previous = existsSync(path) ? readFileSync(path) : undefined;
+  try {
+    writeFileSync(path, `const operation = {
+      name: 'store.example', admission: 'public', parseInput() {}, handler() {},
+    };
+    export const storeOperations = [operation, operation];
+    `);
+    const run = spawnSync("npm", ["start", "--", "--port", "0"],
+      { cwd: app, env: isolatedConsumerEnv(), encoding: "utf8", timeout: 10_000 });
+    assert.ifError(run.error);
+    assert.equal(run.status, 1, run.stderr || run.stdout);
+    assert.doesNotMatch(run.stdout, /http:\/\/127\.0\.0\.1:/u);
+    assert.match(run.stderr, /starter_store_operation_collision:[^\n]+\nObserved: .*owned\/host-mount\.ts.*"store\.example"\)\nCause: .+\nFix: .*unique store\.\* name\.\nRecheck: Run `npm start`/u);
+  } finally {
+    if (previous) writeFileSync(path, previous);
+    else rmSync(path, { force: true });
+  }
 }
 
 export const starterEditorPorts = "host/editor-ports.ts";
