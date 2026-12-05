@@ -48,10 +48,10 @@ The proof type-checks the store and builds both the client and the fixture
 payment module. It runs the storefront runner and any specs under
 `owned/browser/` with four workers. It uses the configuration and widths from
 `owned/storefront-proof.json` and also runs at 320 pixels. At each width,
-`client_action_pending_reload_return` reports `not_run (declared)` with
-`tier_unreachable`. The page polls after submit, so the runner's quiet window
-never closes. The [fixture browser spec](../browser/fixture-mode.spec.ts) proves
-the card element separately.
+`client_action_pending_reload_return` runs and is expected to pass. The runner's
+200 ms quiet window fits between the payment form's 250 ms polls. After the buyer
+reloads, resumes and submits the form, the fixture captures the existing payment
+attempt.
 
 The state command reads the same catalogue as the host and prints each relative
 address, surface, expected anchor, route to reach it, and obligations. It needs
