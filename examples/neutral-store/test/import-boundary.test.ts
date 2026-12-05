@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep, extname } from 'node:path';
+import { env as processEnv } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { ownedClientExcludedDirectories, ownedClientImportViolations } from './owned-client-imports.ts';
 
@@ -158,7 +159,7 @@ test('starter test discovery leaves the owned client suite to its own runner', a
     await writeFile(resolve(target, 'owned/client/test/client.test.mjs'), 'throw new Error("Owned client test ran");');
     await mkdir(resolve(target, 'test'));
     await writeFile(resolve(target, 'test/managed.test.mjs'), "import { test } from 'node:test'; test('managed witness', () => {});");
-    const env = { ...process.env };
+    const env = { ...processEnv };
     delete env.NODE_TEST_CONTEXT;
     const run = spawnSync(process.execPath, ['client-unit.mjs', 'test'], { cwd: target, encoding: 'utf8', env });
     assert.equal(run.status, 0, run.stderr + run.stdout);

@@ -1,4 +1,4 @@
-import { starterDiagnostic } from './refusals.ts';
+import { hostPortFix, starterDiagnostic } from './refusals.ts';
 import type { CheckoutRecoveryReminderSchedule } from '@openlup/platform/commerce/contracts';
 import type { RenewalStockProtectionPolicy } from '@openlup/platform/inventory/contracts';
 import { MAX_CADENCE_DAYS } from '@openlup/core/subscription';
@@ -399,7 +399,7 @@ export function parseHostArguments(args: readonly string[], allowHostOnlyOptions
   const allowed = [...hostArgumentFlags].filter(flag => allowHostOnlyOptions || !hostOnlyFlags.includes(flag));
   const portError = () => fixtureArgumentError('starter_port_invalid', 'The requested listener port is unavailable for these options.',
     'The host needs a port from 1024 to 65535. Port 0 is available for a database-less loopback listener.',
-    'Pass --port <1024–65535>, or pass --port 0 on a database-less loopback host.');
+    hostPortFix);
   const duplicate = () => fixtureArgumentError('starter_argument_duplicate', 'A host option was repeated.',
     'Only --public-origin can be repeated in fixture mode.', 'Supply each other option at most once.');
   for (let index = 0; index < args.length;) {
