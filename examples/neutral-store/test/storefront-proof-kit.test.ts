@@ -10,13 +10,14 @@ import { fileURLToPath } from 'node:url';
 import { request } from 'node:http';
 import { once } from 'node:events';
 import { storefrontAnchor } from '@openlup/platform/storefront';
-import { serializeStorefrontVerdict, storefrontScenarios, type StorefrontScenario } from '@openlup/platform/storefront/testing';
+import { serializeStorefrontVerdict, storefrontFixtureStates, storefrontScenarios, type StorefrontScenario } from '@openlup/platform/storefront/testing';
 import { digestStorefrontFiles, parseStorefrontVerdict, storefrontSellStatus, verifyApp, type StorefrontVerdict } from '@openlup/platform/lifecycle';
 import {
   assertRunnerIsolates, createStarterLateAnswer, createStarterOutcomeDriver, expectedStorefrontResult, fixtureOutcomes, fixtureWidths, formatStorefrontProofSummary,
   judgeStorefrontVerdict, readStorefrontProof, readStorefrontRunManifest, recordStorefrontRun, shippedStorefrontProof, starterSandboxOutcomes,
-  starterStorefrontCommands, storefrontBuildIdentity, storefrontProofReport, storefrontTestTimeoutMs, writeStorefrontVerdict, type StorefrontProof,
+  starterStorefrontCommands, storefrontBuildIdentity, storefrontProofReadiness, storefrontProofReport, storefrontRunnerOptions, storefrontTestTimeoutMs, writeStorefrontVerdict, type StorefrontProof,
 } from '../browser/storefront-proof-kit.ts';
+import { assertFixtureMarker, writeStatesSheet } from '../browser/states-sheet.ts';
 import { operations, type Operation } from '../shared/api.ts';
 import { actionPath, act } from '../shared/transport.ts';
 import { sandboxOutcomeAttribute } from '../shared/storefront-bindings.ts';
@@ -55,6 +56,55 @@ function assertFourParts(error: StarterRefusal, code: string): void {
     assert.ok(error[part].trim().length > 0, `${code}: ${part} is empty`);
   }
 }
+
+test('the state sheet refuses responses without the fixture marker', async () => {
+  for (const marker of [null, 'preview', 'database']) {
+    const error = await refusalOf(() => assertFixtureMarker(marker));
+    assertFourParts(error, 'starter_states_sheet_fixture_required');
+    assert.match(error.recheck, /npm run states:sheet/u);
+  }
+  assert.doesNotThrow(() => assertFixtureMarker('fixture'));
+});
+
+test('the state sheet indexes both widths and exits successfully with warnings', async () => {
+  const output = '.context/storefront-states';
+  const unavailable = 'checkout.handoff_resumed';
+  const root = await application({ [`${output}/${unavailable}.320.png`]: 'stale capture' });
+  const clientDigest = 'a'.repeat(64);
+  const png = Buffer.from('capture');
+  const exit = await writeStatesSheet(root, clientDigest, async (state, width, scenario) => {
+    assert.notEqual(state.id, unavailable, 'a state without a runner scenario is not opened');
+    assert.equal(scenario?.id, state.reach === 'driven' ? 'reload_pending_attempt' : undefined);
+    return { screenshot: png, anchors: width === 1280 ? ['state:declined', 'action:retry_payment', 'action:proceed_to_checkout'] : [] };
+  });
+  assert.equal(exit, 0);
+
+  const json = JSON.parse(await readFile(join(root, output, 'index.json'), 'utf8'));
+  const page = await readFile(join(root, output, 'index.html'), 'utf8');
+  const tier = 'fixture_preview';
+  const { sellStatus, readiness } = storefrontProofReadiness(tier);
+  assert.deepEqual({ tier: json.tier, clientDigest: json.clientDigest, sellStatus: json.sellStatus, readiness: json.readiness },
+    { tier, clientDigest, sellStatus, readiness });
+  for (const value of [clientDigest, sellStatus, readiness]) assert.ok(page.includes(value));
+  assert.deepEqual(json.states.map(({ id }: { id: string }) => id), storefrontFixtureStates.map(({ id }) => id));
+  for (const state of json.states) {
+    assert.deepEqual(state.captures.map(({ width }: { width: number }) => width), [320, 1280]);
+    assert.ok(page.includes(state.id));
+  }
+  const missing = json.states.find(({ id }: { id: string }) => id === unavailable);
+  assert.equal(missing.captures[0].screenshot, null);
+  assert.match(missing.captures[0].warnings[0], /No runner scenario/u);
+  await assert.rejects(readFile(join(root, output, `${unavailable}.320.png`)), { code: 'ENOENT' });
+  const declined = json.states.find(({ id }: { id: string }) => id === 'checkout.declined');
+  assert.deepEqual(declined.obligations, storefrontFixtureStates.find(({ id }) => id === declined.id)!.obligations);
+  assert.deepEqual(declined.captures[1].warnings, []);
+  assert.match(declined.captures[0].warnings.join('\n'), /Expected state anchor.*\n.*required fact.*\nRequired action anchor/u);
+  assert.deepEqual(await readFile(join(root, output, declined.captures[0].screenshot)), png);
+  assert.ok(page.includes(declined.captures[0].warnings[0]));
+  const browse = json.states.find(({ id }: { id: string }) => id === 'browse.default');
+  assert.deepEqual(browse.captures[0].warnings, ['Required action anchor is missing or hidden (proceed_to_checkout).']);
+  assert.deepEqual(browse.captures[1].warnings, []);
+});
 
 // The shipped values as a file. Never the owned file itself: a store edits it, and this managed test must hold for
 // every store. A repository-only test pins the shipped file to these values.
@@ -1058,6 +1108,11 @@ test('parallel proof workers retain every run record', async () => {
     entries.sort((a, b) => a.runId.localeCompare(b.runId)));
 });
 
+test('only the fixture proof overrides the runner quiet window', () => {
+  assert.deepEqual(storefrontRunnerOptions('fixture_preview'), { quietMs: 200 });
+  assert.deepEqual(storefrontRunnerOptions('postgres_sandbox'), {});
+});
+
 test('fixture verdicts require an explicit tier and fixture observer', () => {
   const verdict = verdictFor(admitted, 'passed', [], value => { value.tier = 'fixture_preview'; value.harness.observer = 'fixture'; });
   const expected = expectedStorefrontResult(admitted, declared);
@@ -1070,14 +1125,16 @@ test('fixture verdicts require an explicit tier and fixture observer', () => {
   assert.match(JSON.stringify(judgeStorefrontVerdict(expected, verdict, run)), /control_not_applied/u);
 });
 
-test('fixture proof accepts declared omissions and rejects missing verdicts, page failures, and non-zero Playwright exits', async () => {
+test('fixture proof requires the card element scenario to pass at every width', async () => {
   const tier = 'fixture_preview';
   const widths = fixtureWidths(proof.proofFile.widths);
   const reload = storefrontScenarios.find(item => item.id === 'client_action_pending_reload_return')!;
-  assert.deepEqual([...fixtureOutcomes].sort(), ['activation_pending', 'declined', 'pending', 'settled', 'settled_after_pending']);
+  assert.deepEqual([...fixtureOutcomes].sort(), ['activation_pending', 'declined', 'pending', 'settled', 'settled_after_element_return', 'settled_after_pending']);
+  assert.equal(expectedStorefrontResult(reload, fixtureOutcomes).result, 'passed');
+  assert.equal(expectedStorefrontResult(reload, Object.keys(starterSandboxOutcomes)).result, 'not_run');
   const verdicts = widths.flatMap(width => [
     verdictFor(admitted, 'passed'),
-    verdictFor(reload, 'not_run', notAdmittedFindings()),
+    verdictFor(reload, 'passed'),
   ].map(value => ({
     ...value, width, tier,
     harness: { ...value.harness, observer: 'fixture' as const, declaredOutcomes: [...fixtureOutcomes].sort() },
@@ -1085,17 +1142,19 @@ test('fixture proof accepts declared omissions and rejects missing verdicts, pag
   const selection = { tier, widths, scenarios: [admitted, reload] } as const;
   const complete = await proofRun(verdicts, selection);
   assert.equal(complete.report.exitCode, 0, complete.report.text);
-  assert.match(complete.report.text, /2 not_run \(declared\), 0 other/u);
-  for (const width of widths) assert.ok(complete.report.text.includes(`${reload.id} at ${width}: tier_unreachable (whole scenario)`));
+  assert.ok(complete.report.text.includes(`${2 * widths.length} passed, 0 safety_only, 0 not_run (declared), 0 other`));
   assert.match(complete.report.text, /^Readiness: fixture_preview; scripted fixture evidence;/mu);
   const missing = await proofRun(verdicts.filter(verdict => verdict.width !== 320), selection);
   assert.equal(missing.report.exitCode, 1);
   assert.match(missing.report.text, /^storefront proof: Playwright exited with status 0\./mu);
   assert.match(missing.report.text, /admitted at 320: starter_storefront_verdict_missing .* recheck npm run proof:fixture -- --scenario admitted --width 320/u);
-  const pageFailure = await proofRun(verdicts.map(verdict => verdict.scenario === reload.id
-    ? { ...verdict, findings: [finding('page_failed', 'clean', 6)] } : verdict), selection);
-  assert.equal(pageFailure.report.exitCode, 1);
-  assert.match(pageFailure.report.text, /UNEXPECTED not_run \(result_unexpected: not_run is expected only as tier_unreachable/u);
+  for (const findings of [notAdmittedFindings(), [finding('page_failed', 'clean', 6)]]) {
+    const notRun = await proofRun(verdicts.map(verdict => verdict.scenario === reload.id
+      ? { ...verdictFor(reload, 'not_run', findings), width: verdict.width, tier, harness: verdict.harness }
+      : verdict), selection);
+    assert.equal(notRun.report.exitCode, 1);
+    assert.match(notRun.report.text, /UNEXPECTED not_run \(result_unexpected: result not_run, expected passed\)/u);
+  }
   const failed = await proofRun(verdicts, { ...selection, playwrightExit: 7 });
   assert.equal(failed.report.exitCode, 1);
   assert.match(failed.report.text, /^storefront proof: Playwright exited with status 7\. Run `npm run proof:fixture` again\.$/mu);

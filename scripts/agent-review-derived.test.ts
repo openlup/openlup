@@ -78,7 +78,7 @@ it('lands owner-exact reports and settings from parents with zero carrier edits'
     const discovery = JSON.parse(f.fixtureCommand(process.execPath, ['packages/platform/src/lifecycle/openlup.mjs', 'settings', 'show', PROBE_KEY, '--json']));
     expect(discovery.setting).toMatchObject({ key: PROBE_KEY, kind: 'invariant' });
     // Landing's cold declarations still match this source tree. Rerun both renderers.
-    f.fixtureCommand(process.execPath, ['packages/platform/scripts/api-contract.ts', '--update']);
+    f.fixtureCommand(process.execPath, ['packages/core/scripts/api-contract.ts', '--package', 'packages/platform', '--update']);
     f.fixtureCommand(process.execPath, ['scripts/settings-catalogue.ts', '--write']);
     expect(f.git('status', '--porcelain', '--untracked-files=all')).toBe('');
     const fast = spawnSync(process.execPath, [npmCli, 'run', 'preflight', '--', '--fast'], {

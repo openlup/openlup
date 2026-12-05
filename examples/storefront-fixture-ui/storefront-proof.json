@@ -1,0 +1,10 @@
+{
+  "formatVersion": 1,
+  "configurations": ["supplements"],
+  "widths": [320],
+  "routes": {
+    "surfaces": { "cart": "/cart", "checkout": "/checkout" }
+  },
+  "changedPayloadPolicy": "refuse_changed",
+  "autoProgress": []
+}

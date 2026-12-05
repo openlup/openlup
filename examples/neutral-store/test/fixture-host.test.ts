@@ -10,14 +10,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { request as playwrightRequest } from '@playwright/test';
 import { evaluatePromotionAdjustmentsV2 } from '@openlup/core/promo';
 import { ACQUISITION_TERMS_CAPABILITY, commerceQuoteV2Schema } from '@openlup/platform/pricing';
 import { resolveThresholdShipping } from '@openlup/platform/shipping';
 import { createFixtureBindings, storefrontFixtureStates, storefrontScenarios } from '@openlup/platform/storefront/testing';
+import { createFixtureProofObserver } from '../browser/storefront-proof-kit.ts';
 import { dispatchAction } from '../host/bindings.ts';
 import { fixtureActions } from '../host/fixture-actions.ts';
-import { createFixtureHost, readFixtureProof } from '../host/fixture-mode.ts';
+import { createFixtureHost, fixtureObserverAddress, fixtureScenarioAddress, readFixtureProof } from '../host/fixture-mode.ts';
 import { fixtureQuote } from '../host/fixture-quote.ts';
+import { createApplication } from '../host/server.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { selectConfiguration } from '../owned/store.config.ts';
 import { parseHostArguments } from '../shared/config.ts';
@@ -223,6 +226,60 @@ test('fixture addresses select isolated scripts and reopen clears the old sessio
   assert.match(missingRoute.headers.get('x-robots-tag') ?? '', /noindex/u);
   assert.match(missingRoute.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/u);
   assert.equal(missingRoute.headers.get('x-frame-options'), 'DENY');
+});
+
+test('fixture proof reads survive a socket reset while a separate session switches scenarios', requiresProof, async t => {
+  const fixture = await createFixtureHost(config);
+  let observerReads = 0;
+  let resetNextRead = false;
+  const server = createApplication(undefined, config, 0, { dataMode: 'fixture', fixture: {
+    ...fixture,
+    async route(request, response, url) {
+      if (url.pathname === fixtureObserverAddress && url.searchParams.get('subject') === subject) {
+        observerReads += 1;
+        if (resetNextRead) {
+          resetNextRead = false;
+          request.socket.destroy();
+          return true;
+        }
+      }
+      return fixture.route(request, response, url);
+    },
+  } }).listen(0, '127.0.0.1');
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const origin = `http://127.0.0.1:${address.port}`;
+  const scenario = 'lost_response_edited_payload';
+  const first = await playwrightRequest.newContext({ baseURL: origin });
+  const other = await playwrightRequest.newContext({ baseURL: origin });
+  t.after(async () => { await Promise.all([first.dispose(), other.dispose()]); });
+  const observer = createFixtureProofObserver(first, scenario);
+  const selection = fixtureScenarioAddress('decline_retry');
+  assert.deepEqual(await observer.ledger(subject), ledger);
+  assert.equal((await other.get(fixtureScenarioAddress(scenario), { maxRedirects: 0 })).status(), 303);
+  const created = await first.post('/api/actions/checkout.create', {
+    data: purchase(), headers: { Origin: origin, 'X-Starter-Request': '1', 'Idempotency-Key': randomUUID() },
+  });
+  assert.equal(created.status(), 200);
+
+  resetNextRead = true;
+  const [observed, switched] = await Promise.all([observer.ledger(subject), other.get(selection, { maxRedirects: 0 })]);
+  assert.deepEqual(observed, { ...ledger, orders: 1, payableOrders: 1, holds: 1 });
+  assert.equal(switched.status(), 303);
+  assert.equal(observerReads, 3);
+
+  // Rotating the same session invalidates its old cookie. An observer holding it gets one refusal.
+  const stale = await playwrightRequest.newContext({ baseURL: origin, storageState: await first.storageState() });
+  t.after(() => stale.dispose());
+  assert.equal((await stale.get(selection, { maxRedirects: 0 })).status(), 303);
+  await assert.rejects(observer.ledger(subject), { message: 'starter_fixture_request_failed: GET /api/fixtures/observer returned HTTP 404, expected 200.' });
+  assert.equal(observerReads, 4);
+  await assert.rejects(createFixtureProofObserver(first, 'unknown').ledger(subject), {
+    message: 'starter_fixture_request_failed: GET /api/fixtures/scenario/unknown returned HTTP 404, expected 303.',
+  });
+  assert.equal(observerReads, 4);
 });
 
 test('a fixture checkout retries a declined payment and settles the new attempt', requiresProof, async t => {
