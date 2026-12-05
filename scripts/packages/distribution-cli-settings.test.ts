@@ -84,7 +84,13 @@ it.each([false, true])("upgrades the command and creates or preserves its owned 
   const section = "\n## Change a business setting\n\nRun `npm --silent run settings -- list`.\n";
   write("AGENTS.md", guide);
   candidate("AGENTS.md", guide + section);
-  candidate("ownership.json", { managed: ["package.json", "ownership.json"], owned: ["AGENTS.md", starterSettingsHost], generated: [] });
+  // These snapshots model a starter extraction. Keep its ownership and
+  // launcher markers while reducing unrelated managed files to the minimum.
+  const ownership = { schemaVersion: 1, managed: ["package.json", "ownership.json", "lifecycle.mjs"], generated: [] };
+  write("ownership.json", { ...ownership, owned: ["AGENTS.md"] });
+  candidate("ownership.json", { ...ownership, owned: ["AGENTS.md", starterSettingsHost] });
+  write("lifecycle.mjs", "export {};");
+  candidate("lifecycle.mjs", "export {};");
   const pkg = { dependencies: { "@openlup/core": "0.40.0" }, scripts: { settings: "openlup settings --app ./owned/settings-host.ts" } };
   candidate("package.json", pkg);
   const file = "file: { configuration: 'sample', entries: { 'offer.freeShippingFromMinor': { value: 12000, location: { file: 'owned/store.config.ts', symbol: 'offer.freeShippingFromMinor' }, descriptor: { domain: 'shipping', goal: 'Free shipping', effect: { appliesTo: 'Estimates', impact: 'money', frozenOn: [] } } } } }";
