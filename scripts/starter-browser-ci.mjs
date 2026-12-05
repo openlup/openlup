@@ -369,9 +369,10 @@ export async function proveScaffoldFixture(app, run) {
     const fixture = proven?.tiers.find(tier => tier.id === 'fixture_preview');
     const rejected = fixture?.present.find(row => row.scenario === 'duplicate_submit' && row.width === 320
       && row.result === 'failed' && row.freshness === 'current');
-    if (fixture?.state !== 'unmet' || !rejected || !proven.findings.some(finding =>
-      finding.observed === `duplicate_submit at fixture_preview for ${rejected.profile} via browser_ui at 320px: failed.`
-      && finding.cause === 'The scenario requires safety_only.'))
+    const refusal = rejected?.refusal;
+    if (fixture?.state !== 'unmet' || !refusal?.cause.includes('(checkout_create_missing)') ||
+      !refusal.recheck.includes('--scenario duplicate_submit --width 320') ||
+      !proven.findings.some(finding => finding.observed === refusal.observed && finding.cause === refusal.cause))
       throw new Error('starter_scaffold_anchor_control_readiness_credit');
   } finally { await writeFile(view, source); }
 }
