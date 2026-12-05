@@ -1,10 +1,10 @@
 import { isOfferQuoteView } from './live-quote.ts';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
-import { acquisitionTermsSchema } from '@openlup/platform/pricing/browser';
+import { checkoutPaymentTerms, checkoutQuoteReview } from '../shared/operation-types.ts';
 import type { ActionInput } from '../shared/api.ts';
 import type { LocaleCopy } from '../shared/locales.ts';
 import { resolveProp65Warning } from '../shared/config.ts';
-import { isRecord, type OfferQuote } from '../shared/offer.ts';
+import type { OfferQuote } from '../shared/offer.ts';
 import { buildRoscaDisclosure, MAX_DISCLOSURE_BYTES, type RoscaDisclosure } from '../shared/rosca-disclosure.ts';
 import { routes } from '../shared/routes.ts';
 import { quoteCopy } from '../owned/quote-copy.ts';
@@ -18,29 +18,15 @@ const installedHostRequired = {
 } satisfies LocaleCopy<string>;
 
 function observe(quote: OfferQuote & Record<string, unknown>, binding: string) {
-  const total = quote.expectedTotal;
-  if (!isRecord(total) || total.amountMinor !== quote.totalMinor || total.currency !== quote.currency) return;
-  if (quote.mode === 'subscription' && (!Number.isSafeInteger(quote.cadenceDays) || quote.cadenceDays! <= 0)) return;
-  const acceptance = quote.quoteAcceptance;
-  const policy = quote.acquisitionTerms === undefined ? undefined : acquisitionTermsSchema.safeParse(quote.acquisitionTerms);
-  const validUntil = policy && typeof quote.validUntil === 'string' ? Date.parse(quote.validUntil) : Infinity;
-  if (policy && (!policy.success || typeof acceptance !== 'string' || !acceptance.trim() ||
-    !Number.isFinite(validUntil) || validUntil <= Date.now() ||
-    typeof quote.secondTotalMinor !== 'number' || !Number.isSafeInteger(quote.secondTotalMinor) || quote.secondTotalMinor < 0)) return;
-  if (!policy && acceptance !== null) return;
+  const review = checkoutQuoteReview(quote);
+  if (!review || (quote.mode === 'subscription' && (!Number.isSafeInteger(quote.cadenceDays) || quote.cadenceDays! <= 0))) return;
   const terms = JSON.stringify([
     quote.mode, quote.cadenceDays, quote.currency,
     quote.lines.map(line => [line.sku, line.quantity, line.unitMinor, line.lineMinor, line.baseUnitMinor]),
     quote.subtotalMinor, quote.discountMinor, quote.modeDiscountMinor, quote.shippingMinor, quote.taxMinor ?? 0, quote.taxIncluded ?? true, quote.totalMinor,
-    total.amountMinor, total.currency, policy?.data, quote.secondTotalMinor,
+    review.total.amountMinor, review.total.currency, review.terms, quote.secondTotalMinor,
   ]);
-  const checkoutScope = typeof quote.checkoutScope === 'string' ? quote.checkoutScope : undefined;
-  return { binding, terms, acceptance, total, validUntil, checkoutScope };
-}
-
-function paymentTerms(reviewed: NonNullable<ReturnType<typeof observe>>) {
-  return { expectedTotal: reviewed.total,
-    ...(reviewed.checkoutScope === undefined ? {} : { checkoutScope: reviewed.checkoutScope }) };
+  return { ...review, binding, terms };
 }
 
 export interface QuoteAcceptanceState {
@@ -252,7 +238,7 @@ export function createQuoteAcceptance(
       const matching = current?.binding === JSON.stringify(binding(input)) ? current : undefined;
       const reviewed = consent().checked ? matching : undefined;
       if (context.getCart().mode === 'one_time') {
-        if (rendered && reviewed && form.isConnected) return { ...input, ...paymentTerms(reviewed) };
+        if (rendered && reviewed && form.isConnected) return { ...input, ...checkoutPaymentTerms(reviewed) };
         if (!matching && !reviewPending) await refresh(input);
         if (!previewOnly) summary.append(el('p', {}, copy.refresh));
         return null;
@@ -269,12 +255,12 @@ export function createQuoteAcceptance(
           return {
             ...input,
             quoteAcceptance: reviewed.acceptance,
-            ...paymentTerms(reviewed),
+            ...checkoutPaymentTerms(reviewed),
             disclosureVersion: disclosure.disclosureVersion,
             renderedDisclosure: disclosure.renderedDisclosure,
           };
         }
-        return { ...input, quoteAcceptance: reviewed.acceptance, ...paymentTerms(reviewed) };
+        return { ...input, quoteAcceptance: reviewed.acceptance, ...checkoutPaymentTerms(reviewed) };
       }
       if (current && current.validUntil <= Date.now()) clear();
       summary.append(el('p', {},copy.refresh));

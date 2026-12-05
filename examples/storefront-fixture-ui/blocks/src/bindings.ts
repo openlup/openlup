@@ -1,8 +1,8 @@
 import { createPurchaseContinuation } from '@openlup/platform/storefront';
 import { act, browserIdentifierUnavailable, createBrowserIdentifier, uncertainAction } from '@starter/shared/transport';
 import {
-  classifyCheckoutAnswer, createCheckoutBindings, purchaseRecordKey, rememberCheckoutPurchase,
-  type CheckoutStorage,
+  cardReturnMemory, classifyCheckoutAnswer, createCheckoutBindings,
+  currentPurchase, rememberPurchase, type CheckoutStorage,
 } from '@starter/shared/storefront-bindings';
 import type { ActionResult, AppConfigurationResponse } from '@starter/shared/api';
 import type { OperationInput, OperationValue } from '@starter/shared/operation-types';
@@ -14,7 +14,6 @@ export type Quote = OperationValue<'offer.validate'>;
 export type Purchase = { token: string; orderRef: string };
 export type PaymentReading = { result: ActionResult | null; status: string; busy: boolean };
 
-const nextKey = () => crypto.randomUUID();
 const tab: CheckoutStorage = {
   getItem: key => sessionStorage.getItem(key),
   setItem: (key, value) => sessionStorage.setItem(key, value),
@@ -22,8 +21,7 @@ const tab: CheckoutStorage = {
 };
 
 export function purchase(configuration: string): Purchase | null {
-  try { return purchaseFrom(JSON.parse(tab.getItem(purchaseRecordKey(configuration)) ?? 'null')); }
-  catch { return null; }
+  return purchaseFrom(currentPurchase(configuration));
 }
 
 export function purchaseFrom(value: unknown): Purchase | null {
@@ -37,45 +35,19 @@ export function purchaseReference(result: ActionResult | null, saved: Purchase |
 }
 
 export function createCheckout(configuration: string, locale: Locale) {
-  const returnKey = `owned-client:card-return:${configuration}`;
-  let returned: string | null = null;
-  try { returned = tab.getItem(returnKey); } catch { /* The active document still records a return. */ }
+  const returned = cardReturnMemory(tab, configuration);
   const shared = createCheckoutBindings({ configuration, locale: () => locale, storage: tab, act,
-    now: Date.now, nextId: nextKey, token: () => purchase(configuration)?.token ?? null,
-    cardReturned: orderRef => orderRef === returned && purchase(configuration)?.orderRef === orderRef });
+    now: Date.now, nextId: createBrowserIdentifier, token: () => purchase(configuration)?.token ?? null,
+    cardReturned: orderRef => returned.has(orderRef) && purchase(configuration)?.orderRef === orderRef });
   const controller = createPurchaseContinuation(shared.bindings);
   controller.subscribe(() => {
     const answer = controller.getSnapshot().result;
-    if (answer?.ok) rememberCheckoutPurchase(tab, configuration, answer.value);
+    if (answer?.ok && purchaseFrom(answer.value)) rememberPurchase(configuration, answer.value);
   });
-  return {
-    ...shared, controller,
-    hasCardReturn: (saved: Purchase | null) => Boolean(saved && saved.orderRef === returned),
-    recordCardReturn(saved: Purchase) {
-      returned = saved.orderRef;
-      try { tab.setItem(returnKey, returned); } catch { /* This document can still read the order. */ }
-    },
-  };
+  return { ...shared, controller, returned };
 }
 
 export type Checkout = ReturnType<typeof createCheckout>;
-
-async function readOrderStatus(token: string, orderRef?: string) {
-  const result = await act('checkout.read', { token, ...(orderRef ? { orderRef } : {}) }, nextKey());
-  return result.ok && orderRef && result.value.orderRef !== orderRef
-    ? { ok: false as const, code: 'starter_response_invalid' } : result;
-}
-
-export async function inspectRecovery(token: string, orderRef?: string): Promise<ActionResult> {
-  const result = await readOrderStatus(token, orderRef);
-  if (!result.ok || result.value.status !== 'pending_payment') return result;
-  const observedRef = result.value.orderRef;
-  if (typeof observedRef !== 'string') return { ok: false, code: 'starter_response_invalid' };
-  const attempt = await act('checkout.payment', { action: 'inspect', orderRef: observedRef, token }, nextKey());
-  if (!attempt.ok) return attempt;
-  return { ok: true, value: { ...result.value, token,
-    ...('attemptRef' in attempt.value ? { attemptRef: attempt.value.attemptRef, attemptState: attempt.value.state } : {}) } };
-}
 
 export function recoveryStatus(result: ActionResult | null): string {
   if (!result) return 'idle';
@@ -100,17 +72,19 @@ async function paymentKey(...intent: string[]): Promise<string> {
 
 export function createPaymentSubmission() {
   let pending: { intent: string; key: string } | undefined;
-  return async (token: string, attemptRef: string | null, status: string): Promise<ActionResult> => {
-    const intent = JSON.stringify([token, attemptRef, status]);
+  return async (token: string, attemptRef: string | null, status: string, recreate = false): Promise<ActionResult> => {
+    const intent = JSON.stringify([token, attemptRef, status, recreate]);
     const key = (pending?.intent === intent ? pending.key : undefined) ?? createBrowserIdentifier();
     if (key === undefined) return { ok: false, code: browserIdentifierUnavailable };
-    const answer = await act('checkout.tokenPay', { token, executionRail: 'sandbox', methodKey: 'primary' }, key);
+    const answer = recreate ? await act('checkout.recovery', { action: 'pay', token }, key)
+      : await act('checkout.tokenPay', { token, executionRail: 'sandbox', methodKey: 'primary' }, key);
     pending = uncertainAction(answer) ? { intent, key } : undefined;
     return answer;
   };
 }
 
-export async function simulatePayment(reference: Purchase, attemptRef: string, outcome: SandboxOutcome) {
-  const key = await paymentKey('checkout.paymentSimulate', reference.orderRef, attemptRef, outcome);
-  return act('checkout.paymentSimulate', { ...reference, attemptRef, outcome }, key);
+export async function simulatePayment(reference: Purchase, attemptRef: string, outcome: SandboxOutcome, recreated: boolean) {
+  const operation = recreated ? 'checkout.recoverySimulate' : 'checkout.paymentSimulate';
+  const key = await paymentKey(operation, reference.orderRef, attemptRef, outcome);
+  return act(operation, { ...reference, attemptRef, outcome }, key);
 }

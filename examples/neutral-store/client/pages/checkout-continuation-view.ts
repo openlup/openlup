@@ -2,7 +2,7 @@ import type { PageContext } from '../context.ts';
 import { isRecord } from '../../shared/offer.ts';
 import type { ActionResult } from '../../shared/api.ts';
 import { checkoutContinuationCopy, checkoutStateCopy } from '../../shared/limits.ts';
-import { checkoutRecordKey, createCheckoutBindings, type CheckoutStorage } from '../../shared/storefront-bindings.ts';
+import { cardReturnMemory, checkoutRecordKey, createCheckoutBindings, type CheckoutStorage } from '../../shared/storefront-bindings.ts';
 import { el, button } from '../dom.ts';
 import { act, actWithNewKey, createBrowserIdentifier, uncertainAction } from '../api.ts';
 import { currentPurchase, type CheckoutContinuationText } from '../purchase.ts';
@@ -412,8 +412,14 @@ export function mountManagedPaymentElement(
   }
   const amount = new Intl.NumberFormat(context.locale, { style: 'currency', currency: total.currency, currencyDisplay: 'code', minimumFractionDigits: 2, maximumFractionDigits: 2 })
     .format(total.amountMinor / 100);
-  let payload: EmbeddedHandoff['payload'] | null = handoff.payload;
   const orderRef = order.orderRef;
+  const attemptRef = handoff.attemptRef ?? 'card';
+  const returned = cardReturnMemory({
+    getItem: key => sessionStorage.getItem(key),
+    setItem: (key, value) => sessionStorage.setItem(key, value),
+    removeItem: key => sessionStorage.removeItem(key),
+  }, context.config.id);
+  let payload = typeof orderRef === 'string' && returned.has(orderRef, attemptRef) ? null : handoff.payload;
   const token = typeof order.token === 'string' ? order.token : undefined;
   const attemptKey = JSON.stringify([orderRef, handoff.attemptRef ?? 'card']);
   let disposed = false;
@@ -486,19 +492,24 @@ export function mountManagedPaymentElement(
         remount.hidden = view !== 'load_failed';
       },
       onSubmitted() {
-        payload = null;
-        remount.hidden = true;
-        status.removeAttribute(storefrontAnchor.attribute.state);
-        status.textContent = checkoutStateCopy.awaiting_authority[context.locale];
-        effects.awaiting();
-        reread.start();
+        if (typeof orderRef === 'string') returned.record(orderRef, attemptRef);
+        awaitAuthority();
       },
       classifyFailure() {
         status.textContent = context.t('refusal');
       },
     });
   }
-  mount();
+  function awaitAuthority() {
+    payload = null;
+    remount.hidden = true;
+    status.removeAttribute(storefrontAnchor.attribute.state);
+    status.textContent = checkoutStateCopy.awaiting_authority[context.locale];
+    effects.awaiting();
+    reread.start();
+  }
+  if (payload === null) awaitAuthority();
+  else mount();
   return () => {
     disposed = true;
     payload = null;

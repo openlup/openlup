@@ -69,7 +69,11 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
 
   // The price-change script changes one shipping unit so the buyer can review the new total.
   const quote = (cart: unknown) => fixtureQuote(config, cart, clock, Number(priceChanged));
-  actions['offer.validate'] = async input => quote(input.cart);
+  const checkoutScope = digest(JSON.stringify([config.id, sessionId]));
+  actions['offer.validate'] = async input => {
+    const result = quote(input.cart);
+    return result.ok && input.checkoutScope === true ? success({ ...result.value, checkoutScope }) : result;
+  };
   if (elementSelection === 'state:account.signed_in') {
     // The host chooses these bindings only after resolving an origin-scoped fixture session cookie.
     bindings.authenticate = async () => ({ customerRef: sessionId, principalRef: sessionId, operatorRef: null });
@@ -100,7 +104,8 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
       } satisfies OperationValue<'account.read'>);
     };
   }
-  actions['checkout.create'] = async (input, { commandKey }) => {
+  actions['checkout.create'] = async (input, { commandKey, checkoutScope: reviewedScope }) => {
+    if (reviewedScope !== undefined && reviewedScope !== checkoutScope) return refused('starter_checkout_review_session_changed');
     const resultQuote = quote(input.cart);
     if (!resultQuote.ok) return resultQuote;
     if (resultQuote.value.mode === 'subscription' && input.acquisitionCapability !== ACQUISITION_TERMS_CAPABILITY)
@@ -140,10 +145,11 @@ export function fixtureActions(script: Script, sessionId: string, config: StoreC
   };
 
   actions['checkout.continuation'] = async (input, { commandKey }) => {
+    if (input.checkoutScope !== undefined && input.checkoutScope !== checkoutScope) return refused('starter_checkout_session_changed');
     if (input.action !== 'resume' && input.action !== 'abandon') return refused('starter_input_invalid');
     const subject = subjects.get(commandKey);
     const order = subject === undefined ? null : await script.status({ subject, commandKey });
-    if (!order?.ok) return input.action === 'resume' ? refused('starter_checkout_not_found') : success({ abandoned: false });
+    if (!order?.ok) return input.action === 'resume' ? refused('starter_checkout_not_found') : success({ abandoned: false, ...(input.checkoutScope === undefined ? {} : { checkoutScope }) });
     const view = present(order.value, input.action === 'resume', input.action === 'resume');
     if (input.action === 'resume') return view.status === 'expired'
       ? refused('starter_checkout_not_payable') : success(view, true);

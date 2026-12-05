@@ -455,7 +455,7 @@ export function browserContainerArguments(app, reference, name, localImage, moun
 /** Where the storefront proof writes its verdicts and run manifest, relative to the application root. */
 export const storefrontVerdictDirectory = '.context/storefront-verdicts';
 
-export function browserArguments(app, reference, name, localImage, proofRun) {
+export function browserArguments(app, reference, name, localImage, proofRun, { scaffold = false } = {}) {
   const fixtures = `type=bind,src=${join(app, '.context/care-browser')},dst=/app/.context/care-browser`;
   // The catalogue proof stages the installed receipt for the host to verify.
   const builds = `type=bind,src=${join(app, '.context/catalogue-builds')},dst=/app/.context/catalogue-builds`;
@@ -463,7 +463,8 @@ export function browserArguments(app, reference, name, localImage, proofRun) {
   const verdicts = `type=bind,src=${join(app, storefrontVerdictDirectory)},dst=/app/${storefrontVerdictDirectory}`;
   // The JSON report lands in the writable fixture mount so a failed group can name its failed tests.
   const report = ['-e', `PLAYWRIGHT_JSON_OUTPUT_FILE=/app/.context/care-browser/${browserReportName}`,
-    ...(proofRun ? ['-e', `OPENLUP_STOREFRONT_PROOF_RUN=${proofRun}`] : [])];
+    ...(proofRun ? ['-e', `OPENLUP_STOREFRONT_PROOF_RUN=${proofRun}`] : []),
+    ...(scaffold ? ['-e', 'OPENLUP_TEST_SCAFFOLD_BROWSER=1'] : [])];
   return [...browserContainerArguments(app, reference, name, localImage, ['--mount', fixtures, '--mount', builds, '--mount', verdicts, ...report]),
     'node', 'node_modules/@playwright/test/cli.js', 'test', '--config', 'playwright.database.config.ts',
     '--workers=1', '--retries=0', '--reporter=dot,json', '--output=/tmp/test-results'];
@@ -507,6 +508,31 @@ const restartTests = [
   'a lost checkout response survives restarting the host with an owned checkout build',
   'a different browser storage name creates a second payable order',
 ];
+
+const nativeScaffoldTests = [
+  'scaffold sends the current acquisition quote token to native checkout',
+  'scaffold refuses native checkout after sign-in changes the buyer scope',
+  'scaffold opens the account-selected native order after a recovery link',
+  'en: recovery extension one_time expired-policy Pay creates one replacement and one attempt, then pays it',
+];
+
+async function withNativeScaffold(app, scratch, command, env, run) {
+  const declaration = join(app, 'owned/storefront-proof.json');
+  const unit = join(app, 'owned/client');
+  const saved = await mkdtemp(join(scratch, 'native-scaffold-'));
+  const original = join(saved, 'storefront-proof.json');
+  await rename(declaration, original);
+  try {
+    await command(process.execPath, ['lifecycle.mjs', 'scaffold', 'client'], app, env);
+    await command('npm', ['--prefix', 'owned/client', 'ci', '--ignore-scripts', '--prefer-offline', '--no-audit', '--fund=false'], app, env);
+    await command('npm', ['run', 'build'], app, env);
+    await run();
+  } finally {
+    await rename(unit, join(saved, 'client')).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    await rename(declaration, join(saved, 'scaffold-proof.json')).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    await rename(original, declaration);
+  }
+}
 
 async function runRequiredBrowserWitness({ label, report, run, recheck, privateValues, requiredTitles, count }) {
   const started = performance.now();
@@ -1119,7 +1145,19 @@ ${error.cause?.stderr ?? ''}` };
                 }
                 throw new Error('starter_browser_mixed_checkout_passed');
               });
-              // The mixed proof wrote a temporary host entry. Restarts use the pristine group's fixtures.
+              phase = 'native_scaffold';
+              await withNativeScaffold(app, scratch, command, env, async () => {
+                await writeBrowserFixtures(app, [await startMixedProofHost()]);
+                await runRequiredBrowserWitness({
+                  label: 'native scaffold checkout and recovery', report,
+                  requiredTitles: nativeScaffoldTests.map(title => `database subscription care › ${title}`),
+                  count: nativeScaffoldTests.length, privateValues,
+                  recheck: `Rerun the starter browser command with --groups ${storefrontProofGroupIndex}.`,
+                  run: () => command('docker', [...browserArguments(app, image, name, options.localImage, undefined, { scaffold: true }),
+                    'browser/acquisition.spec.ts', '--grep', nativeScaffoldTests.join('|')], root, processEnvironment),
+                });
+              });
+              // Restarts use the pristine group's fixtures.
               await writeBrowserFixtures(app, hosts);
             }
             if (proofRun) {

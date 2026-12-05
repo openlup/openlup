@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { attachPaymentElement, storefrontAnchor, type PaymentElementBinding, type PaymentElementView } from '@openlup/platform/storefront';
-import { sandboxOutcomeAttribute } from '@starter/shared/storefront-bindings';
+import { checkoutAnswerValue, sandboxOutcomeAttribute, type cardReturnMemory } from '@starter/shared/storefront-bindings';
 import { createPaymentSubmission, simulatePayment, type PaymentReading, type Purchase, type SandboxOutcome } from './bindings';
 
 const { action, state } = storefrontAnchor;
@@ -64,32 +64,38 @@ const outcomes = { captured: 'Settle payment', refused: 'Decline payment', expir
   indeterminate: 'Leave payment pending' } as const satisfies Record<SandboxOutcome, string>;
 
 export function PaymentStatus({ reading, reference, read, startOver, onPay, continuation,
-  sandboxPayments, resumeOnDemand, onCardReturn, returningCard }: {
+  sandboxPayments, resumeOnDemand, returned, recoveryToken }: {
   reading: PaymentReading; reference: Purchase | null; read: () => Promise<void>;
   startOver?: () => Promise<void>; onPay?: () => void; sandboxPayments?: boolean;
   continuation: Parameters<typeof attachPaymentElement>[0]; resumeOnDemand?: boolean;
-  onCardReturn?: (saved: Purchase) => void; returningCard?: boolean;
+  returned: ReturnType<typeof cardReturnMemory>; recoveryToken?: string;
 }) {
   const [working, setWorking] = useState(false);
   const [issue, setIssue] = useState('');
   const [sendPayment] = useState(createPaymentSubmission);
   const locked = useRef(false);
-  const [returned, setReturned] = useState<string | null>(null);
   const [returnDeadline, setReturnDeadline] = useState(() => Date.now() + cardReadWindowMs);
   const { result } = reading;
   const busy = working || reading.busy;
-  const value = result?.ok && result.value !== null && typeof result.value === 'object' ? result.value : null;
+  const value = checkoutAnswerValue(result);
   const attempt = value && 'attemptRef' in value && typeof value.attemptRef === 'string' ? value.attemptRef : null;
   const handoff = value && 'paymentHandoff' in value ? value.paymentHandoff : null;
   const card = handoff && typeof handoff === 'object' && 'kind' in handoff && handoff.kind === 'client-confirmed'
     && 'clientSecret' in handoff && typeof handoff.clientSecret === 'string'
     && 'attemptRef' in handoff && typeof handoff.attemptRef === 'string'
     ? { payload: handoff.clientSecret, attemptRef: handoff.attemptRef } : null;
-  const returning = (returningCard || (returned !== null && returned === reference?.orderRef))
-    && ['idle', 'awaiting_payment', 'awaiting_authority', 'unknown'].includes(reading.status);
+  const submitted = Boolean(reference && returned.has(reference.orderRef, card?.attemptRef));
+  const returning = submitted && ['idle', 'awaiting_payment', 'awaiting_authority', 'unknown'].includes(reading.status);
+  const providerAction = value?.action;
+  const redirect = providerAction && typeof providerAction === 'object' && 'kind' in providerAction
+    && providerAction.kind === 'redirect' && 'url' in providerAction && typeof providerAction.url === 'string'
+    && /^https?:\/\//iu.test(providerAction.url) ? providerAction.url : null;
+  const canRecreate = value?.canRecreate === true && recoveryToken !== undefined;
+  const recreated = value?.recreated === true;
   const status = returning ? 'awaiting_authority' : reading.status;
-  const sandbox = !card && !returning && (sandboxPayments || (value && 'sandboxPayment' in value && value.sandboxPayment === true));
-  const cardPending = card && !returning && ['awaiting_payment', 'awaiting_authority', 'declined'].includes(status);
+  const sandbox = !card && !submitted && !redirect && value?.paymentBlocked !== true
+    && (recreated || sandboxPayments || value?.sandboxPayment === true);
+  const cardPending = card && !submitted && ['awaiting_payment', 'awaiting_authority', 'declined'].includes(status);
   const expired = value && 'status' in value && value.status === 'expired' || result?.ok === false && result.code === 'starter_recovery_expired';
 
   useEffect(() => {
@@ -99,13 +105,14 @@ export function PaymentStatus({ reading, reference, read, startOver, onPay, cont
   }, [busy, cardPending, read, reading, returning, returnDeadline, status]);
 
   async function pay(outcome?: SandboxOutcome) {
-    if (locked.current || busy || !reference || (outcome && !attempt)) return;
+    const token = canRecreate ? recoveryToken : reference?.token;
+    if (locked.current || busy || !token || (outcome && (!attempt || !reference))) return;
     locked.current = true;
     setWorking(true);
     setIssue('');
     try {
-      const answer = outcome && attempt ? await simulatePayment(reference, attempt, outcome)
-        : await sendPayment(reference.token, attempt, status);
+      const answer = outcome && attempt && reference ? await simulatePayment(reference, attempt, outcome, recreated)
+        : await sendPayment(token, attempt, status, canRecreate);
       if (!answer.ok) setIssue(answer.fix ?? answer.code);
       if (!outcome && answer.ok) onPay?.();
       // Payment acknowledgements trigger a read. The visible order status comes from the read.
@@ -126,15 +133,19 @@ export function PaymentStatus({ reading, reference, read, startOver, onPay, cont
     {issue && <p className="refusal" role="alert">{issue}</p>}
     {cardPending && <CardElement key={card.attemptRef} payload={card.payload} continuation={continuation}
       onSubmitted={() => {
-        if (reference) onCardReturn?.(reference);
-        setReturned(reference?.orderRef ?? null);
+        if (reference) returned.record(reference.orderRef, card.attemptRef);
         setReturnDeadline(Date.now() + cardReadWindowMs);
       }} />}
+    {canRecreate && <button data-openlup-action={action.continue_payment} disabled={busy}
+      onClick={() => void pay()}>Continue to payment</button>}
+    {redirect && !submitted && value?.paymentBlocked !== true
+      && ['awaiting_payment', 'awaiting_authority'].includes(status)
+      && <a data-openlup-action={action.continue_payment} href={redirect}>Continue payment</a>}
     {resumeOnDemand && !returning && <button data-openlup-action={action.continue_payment} disabled={busy}
       onClick={() => void read()}>Continue with existing order</button>}
     {sandbox && status === 'awaiting_payment' && reference && <button data-openlup-action={action.continue_payment}
       disabled={busy} onClick={() => void pay()}>Continue to payment</button>}
-    {sandbox && status === 'declined' && reference && attempt && <button data-openlup-action={action.retry_payment}
+    {sandbox && status === 'declined' && !recreated && reference && attempt && <button data-openlup-action={action.retry_payment}
       disabled={busy} onClick={() => void pay()}>Retry payment</button>}
     {status === 'details_changed' && <>
       <button data-openlup-action={action.continue_payment} disabled={busy} onClick={() => void read()}>Continue with existing order</button>

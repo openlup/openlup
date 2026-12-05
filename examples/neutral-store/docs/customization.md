@@ -13,6 +13,12 @@ the available blocks.
 Install with `npm --prefix owned/client ci` and run `npm run proof:fixture`
 before editing.
 
+The scaffold binds assent to the buyer details, the host’s checkout scope and
+the current quote. Its completion route uses the purchase selected by the
+account page or recovery link. It keeps submitted card attempts across reloads
+and offers payment continuation or expired-link recovery when the host admits
+it.
+
 The fixture proof checks the scaffold's checkout submit anchor. Removing it
 makes the 320-pixel duplicate-submit control exit 1 and save a `failed` verdict
 with the default adapter's `adapter_anchor_missing` finding. The run earns no

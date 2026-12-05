@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { storefrontAnchor } from '@openlup/platform/storefront';
 import { ACQUISITION_TERMS_CAPABILITY } from '@openlup/platform/pricing/contracts';
-import { readCheckoutQuote, type OperationInput } from '@starter/shared/operation-types';
+import { checkoutPaymentTerms, checkoutQuoteReview, readCheckoutQuote, type OperationInput } from '@starter/shared/operation-types';
 import { buildRoscaDisclosure } from '@starter/shared/rosca-disclosure';
-import { act } from '@starter/shared/transport';
+import { actWithNewKey } from '@starter/shared/transport';
 import { createBrowserCart } from '@starter/shared/cart-draft';
 import { parseSelectionEntry } from '@starter/shared/selection-entry';
+import { readPaymentStatus } from '@starter/shared/storefront-bindings';
 import { routes } from '@starter/shared/routes';
 import { usePurchaseContinuation } from './use-snapshot';
-import { createCheckout, inspectRecovery, purchase, purchaseReference, recoveryStatus, type Checkout, type Config, type CreateInput, type Locale, type PaymentReading, type Quote } from './bindings';
+import { createCheckout, purchase, purchaseReference, recoveryStatus, type Checkout, type Config, type CreateInput, type Locale, type PaymentReading, type Quote } from './bindings';
 import { PaymentStatus } from './payment-status';
 
 type Buyer = Pick<CreateInput, (typeof buyerFields)[number]['name']>;
@@ -66,41 +67,38 @@ function CheckoutView({ checkout, config, locale, openStatus, sandboxPayments }:
     try { return draft.get(); } finally { draft.close(); }
   });
   const subscription = cart?.mode === 'subscription';
-  const addressQuote = subscription || config.purchase.taxBasis === 'tax_exclusive';
   const [buyer, setBuyer] = useState<Buyer | null>(null);
-  const [quote, setQuote] = useState<ReturnType<typeof readCheckoutQuote>>(null);
+  const [observation, setObservation] = useState<{ buyer: Buyer; quote: NonNullable<ReturnType<typeof readCheckoutQuote>> } | null>(null);
+  const quote = observation?.buyer === buyer ? observation?.quote ?? null : null;
   const [issue, setIssue] = useState('');
   const [consent, setConsent] = useState(false);
   const [revision, setRevision] = useState(0);
 
   useEffect(() => { void checkout.controller.begin(); }, [checkout]);
   useEffect(() => {
-    if (!cart?.lines.length || (addressQuote && !buyer)) return;
+    if (!cart?.lines.length || !buyer) return;
     let active = true;
     const input = {
-      cart, locale,
-      ...(addressQuote ? { ...buyer, configuration: config.id, country: config.market.country, termsRevision: config.legal.revision } : {}),
+      ...buyer, cart, locale, configuration: config.id, country: config.market.country,
+      termsRevision: config.legal.revision, checkoutScope: true,
       ...(subscription ? { acquisitionCapability: ACQUISITION_TERMS_CAPABILITY } : {}),
     } satisfies OperationInput<'offer.validate'>;
     const timer = setTimeout(() => {
-      void act('offer.validate', input, crypto.randomUUID()).then(answer => {
+      void actWithNewKey('offer.validate', input).then(answer => {
         if (!active) return;
         const offered = answer.ok ? readCheckoutQuote(answer.value) : null;
-        if (offered && offered.mode === cart.mode && offered.currency === config.market.currency
-          && offered.expectedTotal.amountMinor === offered.totalMinor && offered.expectedTotal.currency === offered.currency
-          && (!offered.acquisitionTerms || (offered.quoteAcceptance && offered.validUntil
-            && Date.parse(offered.validUntil) > Date.now() && offered.secondTotalMinor !== undefined))) {
-          setQuote(offered);
+        if (offered && offered.mode === cart.mode && offered.currency === config.market.currency && checkoutQuoteReview(offered)?.checkoutScope) {
+          setObservation({ buyer, quote: offered });
         } else setIssue('A total is unavailable. Check your cart and try again.');
       });
-    }, addressQuote ? 250 : 0);
+    }, 250);
     return () => { active = false; clearTimeout(timer); };
-  }, [addressQuote, buyer, cart, config, locale, revision, subscription]);
+  }, [buyer, cart, config, locale, revision, subscription]);
 
   useEffect(() => {
     if (!quote?.acquisitionTerms || !quote.validUntil) return;
     const timer = setTimeout(() => {
-      setQuote(null);
+      setObservation(null);
       setConsent(false);
       setRevision(value => value + 1);
     }, Math.max(0, Date.parse(quote.validUntil) - Date.now()));
@@ -116,8 +114,7 @@ function CheckoutView({ checkout, config, locale, openStatus, sandboxPayments }:
   }
 
   function updateBuyer(form: HTMLFormElement) {
-    if (!addressQuote) return;
-    setQuote(null);
+    setObservation(null);
     setConsent(false);
     const complete = Array.from(form.elements).every(input => !(input instanceof HTMLInputElement)
       || input.type === 'checkbox' || input.validity.valid);
@@ -126,22 +123,23 @@ function CheckoutView({ checkout, config, locale, openStatus, sandboxPayments }:
 
   async function placeOrder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!cart || !consent || !quote || (subscription && !disclosure) || checkout.controller.getSnapshot().busy
-      || (quote.acquisitionTerms && (!quote.validUntil || Date.parse(quote.validUntil) <= Date.now()))) return;
+    const review = quote && checkoutQuoteReview(quote);
+    if (!cart || !consent || !review || (subscription && !disclosure) || checkout.controller.getSnapshot().busy) return;
     const details = readBuyer(event.currentTarget);
-    if (addressQuote && JSON.stringify(details) !== JSON.stringify(buyer)) {
+    if (JSON.stringify(details) !== JSON.stringify(buyer)) {
       updateBuyer(event.currentTarget);
       return;
     }
-    const { expectedTotal, quoteAcceptance } = quote;
     const intent = { cart, configuration: config.id, email: details.email, firstName: details.firstName,
       lastName: details.lastName, country: config.market.country, phone: details.phone, line1: details.line1,
       line2: details.line2, city: details.city, postalCode: details.postalCode, subdivisionCode: details.subdivisionCode,
       termsAccepted: true, termsRevision: config.legal.revision } satisfies Omit<CreateInput, 'locale' | 'expectedTotal'>;
-    const quoted = { expectedTotal, ...(quoteAcceptance ? { quoteAcceptance } : {}) };
+    const { expectedTotal, checkoutScope } = checkoutPaymentTerms(review);
+    const quoted = { expectedTotal, ...(review.acceptance ? { quoteAcceptance: review.acceptance } : {}) };
     // Preserve one-time continuation records. Subscription identity also survives a renewed quote token.
     const reviewed = JSON.stringify(subscription ? intent : { ...intent, ...quoted });
-    const body: CreateInput = { ...intent, locale, ...quoted,
+    const body: CreateInput & { checkoutScope?: string } = { ...intent, locale, ...quoted,
+      ...(checkoutScope === undefined ? {} : { checkoutScope }),
       ...(subscription ? { acquisitionCapability: ACQUISITION_TERMS_CAPABILITY } : {}),
       ...(disclosure ? { disclosureVersion: disclosure.disclosureVersion, renderedDisclosure: disclosure.renderedDisclosure } : {}),
     };
@@ -150,11 +148,11 @@ function CheckoutView({ checkout, config, locale, openStatus, sandboxPayments }:
       checkout.adoptFingerprint(reviewed);
       const { snapshot: after } = await checkout.controller.submit({ payload: { reviewed, body } });
       if (after.result?.ok === false) {
-        if (['starter_quote_price_changed', 'starter_quote_refresh_required'].includes(after.result.code)
+        if (['starter_quote_price_changed', 'starter_quote_refresh_required', 'starter_checkout_review_session_changed'].includes(after.result.code)
           || after.result.code.startsWith('acquisition_terms_')) {
-          setIssue('The price changed. Review the refreshed total and accept the terms again.');
+          setIssue('Review the refreshed checkout total and accept the terms again.');
           setConsent(false);
-          setQuote(null);
+          setObservation(null);
           setRevision(value => value + 1);
         } else setIssue(after.result.fix ?? after.result.code);
       }
@@ -197,7 +195,7 @@ function CheckoutView({ checkout, config, locale, openStatus, sandboxPayments }:
     </form> : <p>Choose items in your <a href={routes.cart[locale]}>cart</a>.</p>}
     <PaymentStatus reading={snapshot} reference={reference} read={read} onPay={openStatus}
       continuation={checkout.controller} sandboxPayments={sandboxPayments} resumeOnDemand={resumeOnDemand}
-      onCardReturn={checkout.recordCardReturn} returningCard={checkout.hasCardReturn(reference)}
+      returned={checkout.returned}
       startOver={async () => { await checkout.controller.startOver(); }} />
   </main>;
 }
@@ -220,7 +218,7 @@ export function CheckoutClient({ config, locale, completion, statusPath, sandbox
     readingSaved.current = true;
     setSavedReading(previous => ({ result: previous?.result ?? null, status: previous?.status ?? 'idle', busy: true }));
     try {
-      const result = await inspectRecovery(saved.token, saved.orderRef);
+      const result = await readPaymentStatus(config.id, saved.token, saved.orderRef, checkout.returned.has(saved.orderRef));
       setSavedReading({ result, status: recoveryStatus(result), busy: false });
     } finally { readingSaved.current = false; }
   }, [checkout, config.id]);
@@ -240,7 +238,7 @@ export function CheckoutClient({ config, locale, completion, statusPath, sandbox
     {!snapshot.hasContinuation && !reference && <p>No order to check yet.</p>}
     <PaymentStatus reading={savedReading ?? snapshot} reference={reference} read={read}
       continuation={checkout.controller} sandboxPayments={sandboxPayments}
-      onCardReturn={checkout.recordCardReturn} returningCard={checkout.hasCardReturn(reference)} />
+      returned={checkout.returned} />
     <a href={routes.checkout[locale]}>Back to checkout</a>
   </main>;
 }

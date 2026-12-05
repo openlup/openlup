@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { acquisitionTermsSchema } from '@openlup/platform/pricing/browser';
 import type { ManagedOperation, StoreOperationName } from './api.ts';
+import { isRecord } from './offer.ts';
 import { configuredLocales } from './locales.ts';
 
 const text = z.string();
@@ -196,6 +197,30 @@ export type OperationValue<K extends keyof ActionContracts> = ActionContracts[K]
 export function readCheckoutQuote(value: unknown) {
   const result = checkoutReadyQuote.safeParse(value, { jitless: true });
   return result.success ? result.data : null;
+}
+
+/** Review the host's checkout total, scope and acquisition-acceptance lifetime together. */
+export function checkoutQuoteReview(quote: {
+  totalMinor: number; currency: string; expectedTotal?: unknown; quoteAcceptance?: unknown;
+  checkoutScope?: unknown; acquisitionTerms?: unknown; validUntil?: unknown; secondTotalMinor?: unknown;
+}) {
+  const total = quote.expectedTotal;
+  if (!isRecord(total) || total.amountMinor !== quote.totalMinor || total.currency !== quote.currency) return;
+  const acceptance = quote.quoteAcceptance;
+  const policy = quote.acquisitionTerms === undefined ? undefined : acquisitionTermsSchema.safeParse(quote.acquisitionTerms);
+  const validUntil = policy && typeof quote.validUntil === 'string' ? Date.parse(quote.validUntil) : Infinity;
+  if (policy ? !policy.success || typeof acceptance !== 'string' || !acceptance.trim()
+    || !Number.isFinite(validUntil) || validUntil <= Date.now()
+    || typeof quote.secondTotalMinor !== 'number' || !Number.isSafeInteger(quote.secondTotalMinor) || quote.secondTotalMinor < 0
+    : acceptance !== null) return;
+  return { acceptance: typeof acceptance === 'string' ? acceptance : null, validUntil,
+    terms: policy?.data, total: { amountMinor: quote.totalMinor, currency: quote.currency },
+    checkoutScope: typeof quote.checkoutScope === 'string' ? quote.checkoutScope : undefined };
+}
+
+export function checkoutPaymentTerms(reviewed: { total: { amountMinor: number; currency: string }; checkoutScope?: string | undefined }) {
+  return { expectedTotal: reviewed.total,
+    ...(reviewed.checkoutScope === undefined ? {} : { checkoutScope: reviewed.checkoutScope }) };
 }
 
 export function isOperationValue<K extends TypedOperation>(operation: K, value: unknown): value is OperationValue<K> {

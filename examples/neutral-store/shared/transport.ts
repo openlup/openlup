@@ -71,6 +71,11 @@ export async function act(operation: Operation, input: unknown, commandKey: stri
   }
 }
 
+export async function actWithNewKey(operation: Operation, input: ActionInput, timeoutMs?: number): Promise<ActionResult> {
+  const commandKey = createBrowserIdentifier();
+  return commandKey === undefined ? { ok: false, code: browserIdentifierUnavailable } : act(operation, input, commandKey, timeoutMs);
+}
+
 /** The answer does not say whether the host applied the request. */
 export function uncertainAction(result: ActionResult): boolean {
   return !result.ok && (result.status === 503 || ['starter_transport_unavailable', 'starter_response_invalid'].includes(result.code));
