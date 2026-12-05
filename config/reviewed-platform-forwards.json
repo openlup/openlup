@@ -15664,6 +15664,11 @@
       "path": "supabase/migrations/20261202180001_subscription_retention.sql",
       "sha256": "d9f647a6a5422394b035b53887db6ed278b9e6b0e27d9b5b6766e859dbf13f17",
       "prefixSha256": "c087c196a92110647946e39e40b364799424eb95da8a5158dc44d014e38d3d6b"
+    },
+    {
+      "path": "supabase/migrations/20261202180004_managed_retention_pause_ties.sql",
+      "sha256": "7c6c12148616a47d381e78cfdf53268786577527aac2a2a164139d7790ab9dae",
+      "prefixSha256": "0335ecc52d638c892a983c5f791e9ca2ee5e3247e20e668c1e3982ded22db1ab"
     }
   ]
 }
