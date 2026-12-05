@@ -206,10 +206,11 @@ test('a create refuses a reviewed scope from another session before order work',
   ])).digest('hex');
   const host = lateCreate();
   const expectedTotal = { amountMinor: 1000, currency: config.market.currency };
-  const input = operationTypes['checkout.create'].input.parse({ ...host.input, expectedTotal, checkoutScope });
+  const input = operationTypes['checkout.create'].input.parse({ ...host.input, expectedTotal });
+  assert.equal(operationTypes['checkout.create'].input.safeParse({ ...input, checkoutScope }).success, false);
   assert.equal(operationTypes['offer.validate'].input.safeParse({ cart: input.cart, checkoutScope: true }).success, true);
-  assert.deepEqual(await host.actions['checkout.create']!(input, { config, actor: guest, commandKey }),
-    { ok: false, code: 'starter_checkout_session_changed' });
+  assert.deepEqual(await host.actions['checkout.create']!(input, { config, actor: guest, commandKey, checkoutScope }),
+    { ok: false, code: 'starter_checkout_review_session_changed' });
   assert.deepEqual(host.writes, []);
 });
 

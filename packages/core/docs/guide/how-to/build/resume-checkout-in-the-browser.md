@@ -485,12 +485,17 @@ In the managed starter, a failed write probe preserves any readable checkout
 record in page memory. If the page cannot determine whether a record exists,
 restore access to tab storage and reload this checkout before submitting.
 When a request may still reach the host, use the earlier-order panel to resume
-or retry cancellation. A no-order reply releases the saved key only after
-the pending request's deadline and a check in its original checkout scope.
-For an older dispatched record without scope, return to the original checkout
-session and recover the order through its continuation or payment status.
+or retry cancellation. For new native managed checkouts, a no-order reply
+releases the saved key only after the pending request's deadline and a check
+in the session that submitted it. Older dispatched records use their original
+deadline and lookup behavior. When the host refuses the first submit because
+the session changed during review, the starter refreshes the quote for the
+current session. Review it before trying again.
+
 The starter reuses a prepared total only under the key that dispatched it.
-A fresh checkout uses the amount reviewed for that purchase.
+A fresh checkout uses the amount reviewed for that purchase. If the card
+handoff lacks a valid order total or currency, choose Continue payment again
+to reopen the same order, including when the page is keeping the key in memory.
 
 ## One purchase mode per order
 

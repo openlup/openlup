@@ -190,10 +190,15 @@ details are never applied: under a version 4 UUID key the host answers
 
 `checkout.continuation` continues or abandons the order under a key without
 the original details. Send the same header with a version 4 UUID value and the
-body `{ "action": "resume" | "abandon", "locale": "<locale>" }`. Any other
-field or key format answers `starter_input_invalid`. A guest is authorised by
-the key value alone, so treat it as a credential: make it random, never log it
-and never reuse it for another operation.
+body `{ "action": "resume" | "abandon", "locale": "<locale>" }`. A guest
+is authorised by the key value alone. Treat it as a credential, keep it out of
+logs, and use it only for this purchase.
+
+The native managed checkout requests a session scope in its quote and sends it
+on the create as `X-Starter-Checkout-Scope`. The create body stays the same.
+For scoped keys, continuation sends the scope as `checkoutScope` and an
+accepted no-order abandonment reply echoes it. Older keys keep their
+unscoped request and lookup behavior.
 
 | Order under the key | `resume` | `abandon` |
 | --- | --- | --- |
@@ -287,13 +292,16 @@ order" is final, the page raises `starter_checkout_in_progress` itself, and `sta
 another sign-in state. A browser that blocks tab storage, or refuses a write
 after load (`starter_checkout_storage_unavailable`, nothing sent), shows
 `starter_storage_unavailable`: the page keeps the purchase in its own memory
-under the same key until a reload, and "Start a new action" starts a new one.
+under the same key until a reload. "Start a new action" checks whether an
+unresolved purchase can end before starting a new one.
 The status line carries the `storefrontAnchor` state with visible text, and the
 panel's choices carry `continue_payment` and `start_over`.
 
-The key is derived from the principal, so a guest key does not survive sign-in
-or sign-out. Resolve the purchase before either; a retry after sign-in finds no
-order and creates a second one. See the [refusal rows](../reference/limits.md#subscription-mode-price).
+The host derives its order lookup from the principal. If a buyer changes
+sessions after a scoped create was dispatched, return to that session to
+continue it. If the session changed before the first create, the host refuses
+it before order work and the page refreshes the quote. Review that quote to
+submit in the current session. See the [refusal rows](../reference/limits.md#subscription-mode-price).
 
 ## Paid-order messages and shipping
 

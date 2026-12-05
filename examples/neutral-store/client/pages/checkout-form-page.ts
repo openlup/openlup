@@ -18,7 +18,7 @@ import {
 } from '../purchase.ts';
 import { createPurchaseContinuation, storefrontAnchor, type PurchaseContinuationSnapshot, type StatusReading } from '@openlup/platform/storefront';
 import {
-  changedDetailsView, checkoutFieldAnchors, checkoutStateAnchors, continuationPanel, continuationView, earlierOrder,
+  cardOrderTotal, changedDetailsView, checkoutFieldAnchors, checkoutStateAnchors, continuationPanel, continuationView, earlierOrder,
   extractCardHandoff, knownOrderState, knownStatus, managed, memoryStorage, mountManagedPaymentElement, orderStateName,
   pageBindings, rememberedTabStorage, rememberOrderState, stateLine, type Checkout, type CheckoutStatus,
   type ContinuationView, type EmbeddedHandoff,
@@ -220,6 +220,13 @@ export function checkoutPage(context: PageContext): HTMLElement {
 
   function mountCardPaymentElement(orderValue: Record<string, unknown>, handoff: EmbeddedHandoff): void {
     if (isSubscription && !subscriptionConsentReady) return;
+    if (!cardOrderTotal(orderValue)) {
+      replacePaymentLinks();
+      const code = 'starter_card_total_unverified';
+      openPanel({ choices: 'resume', different: false }, true, lines({ code, text: code }, false));
+      return;
+    }
+    panel.hide();
     clearPaymentElement();
     links.hidden = false;
     const owner = current();
@@ -242,11 +249,11 @@ export function checkoutPage(context: PageContext): HTMLElement {
     const show = tokenKnown(value.orderRef);
     const handoff = extractCardHandoff(value);
     if (handoff) {
-      panel.hide();
       mountCardPaymentElement(value, handoff);
       return;
     }
     if (!inPanel) {
+      panel.hide();
       if (show) { links.hidden = false; replacePaymentLinks(paymentLink()); }
       else replacePaymentLinks();
       return;
@@ -313,7 +320,6 @@ export function checkoutPage(context: PageContext): HTMLElement {
         const token = typeof value.token === 'string';
         if (snapshot.source === 'submit' && token) {
           payable(value, false, false);
-          panel.hide();
           return undefined;
         }
         if (token) { payable(value, true, true); return undefined; }
@@ -424,7 +430,6 @@ export function checkoutPage(context: PageContext): HTMLElement {
     if (view.link === 'remove') replacePaymentLinks();
     const resumeHandoff = action === 'resume' ? extractCardHandoff(view.value) : null;
     if (resumeHandoff && view.value && (!isSubscription || subscriptionConsentReady)) {
-      panel.hide();
       mountCardPaymentElement(view.value, resumeHandoff);
       reflect();
       return;

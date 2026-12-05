@@ -573,7 +573,20 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
         assert.equal((await reprice(-137)).rowCount, 1);
         let repriced;
         try {
+          const blockTabWrites = 'checkout-browser-test:block-tab-writes';
+          await page.evaluate(key => sessionStorage.setItem(key, '1'), blockTabWrites);
+          await page.addInitScript(key => {
+            if (sessionStorage.getItem(key) !== '1') return;
+            sessionStorage.removeItem(key);
+            const setItem = Storage.prototype.setItem;
+            Storage.prototype.setItem = function (this: Storage, name, value) {
+              if (this === sessionStorage) throw new Error('read-only tab storage');
+              setItem.call(this, name, value);
+            };
+          }, blockTabWrites);
           await page.reload();
+          await expect(page.locator('[data-storage-notice]')).toBeVisible();
+          await page.evaluate(() => sessionStorage.clear());
           const refresh = page.waitForResponse(response => response.url().endsWith('/api/actions/offer.validate')
             && response.request().postDataJSON().subdivisionCode === 'CA');
           await page.locator('input[name="subdivisionCode"]').fill('CA');
@@ -596,10 +609,11 @@ test('US tax-exclusive M2-A2+B E2E: card-only Payment Element, CSP, signed webho
         await expect(page.getByText('starter_card_total_unverified')).toBeVisible();
         await expect(page.locator('[data-payment-element-confirm]')).toHaveCount(0);
         await page.unroute(continuationPath);
-        await page.reload();
         const resumed = page.waitForResponse(response => response.url().endsWith('/api/actions/checkout.continuation'));
         await page.locator('[data-openlup-action="continue_payment"]').click();
-        const recovered = await (await resumed).json();
+        const resumedResponse = await resumed;
+        expect(resumedResponse.request().headers()['idempotency-key']).toBe(idempotencyKey);
+        const recovered = await resumedResponse.json();
         assert.equal(recovered.value.orderRef, orderId);
         assert.equal(recovered.value.paymentHandoff.attemptRef, attemptRef);
         assert.equal(createdIntents.length, intentCountBeforeReplay);

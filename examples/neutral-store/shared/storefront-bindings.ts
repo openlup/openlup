@@ -23,7 +23,7 @@ export interface CheckoutStorage {
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
 }
-export type CheckoutAct = (operation: Operation, input: ActionInput, commandKey: string, timeoutMs?: number) => Promise<ActionResult>;
+export type CheckoutAct = (operation: Operation, input: ActionInput, commandKey: string, timeoutMs?: number, checkoutScope?: string) => Promise<ActionResult>;
 
 /**
  * The starter's own marker on each sandbox simulate button; its value is the simulated payment outcome (`captured`,
@@ -117,7 +117,7 @@ function createBookkeeping() {
     /** A definite refusal of the latest create shows that no create of this key left an order behind. */
     refusedEvery(id: string, record: { ordered?: true | undefined; sentAt?: number | undefined }): boolean {
       const state = creates.get(id);
-      return !record.ordered && record.sentAt !== undefined && state !== undefined && state.inFlight === 0 && !state.uncertain;
+      return !record.ordered && state !== undefined && record.sentAt === state.sentAt && state.inFlight === 0 && !state.uncertain;
     },
     /** `noneIsFinal` for the key `id`, its stored dispatch time and the time its continuation was sent. */
     final(id: string, sentAt: number | undefined, continuationAt: number): boolean {
@@ -151,6 +151,8 @@ export const checkoutRefusalClasses: Readonly<Record<string, 'refused' | 'unknow
   acquisition_terms_capability_required: 'refused', catalog_admission_quote_authority_required: 'refused', ...cartIssueCodes,
   // The host answers a late fresh create only while no order exists under the key, before writing anything.
   starter_checkout_request_stale: 'refused',
+  // The host rejects a mismatched review before this dispatch can touch an order.
+  starter_checkout_review_session_changed: 'refused',
   starter_checkout_changed: 'unknown', starter_checkout_in_progress: 'unknown', starter_checkout_not_abandonable: 'unknown',
   starter_checkout_expired: 'unknown', starter_checkout_paid: 'unknown', starter_checkout_not_payable: 'unknown',
   // These are also answered while an order exists under the key, or after this create wrote one.
@@ -330,19 +332,21 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
     // No create leaves without its dispatch time in the record: a reload could otherwise read "no order" as final at once.
     const previous = own(id);
     if (!previous) throw new CheckoutStorageUnavailable(null);
-    const scope = typeof request.body.checkoutScope === 'string' ? request.body.checkoutScope : undefined;
-    if (previous.checkoutScope !== undefined && previous.checkoutScope !== scope) return sessionChanged;
-    // A replay of an older unscoped dispatch cannot establish where that dispatch went.
-    const checkoutScope = previous.sentAt === undefined && !previous.ordered ? scope : previous.checkoutScope;
+    const { checkoutScope: reviewedScope, ...body } = request.body;
+    const scope = typeof reviewedScope === 'string' ? reviewedScope : undefined;
+    const unresolved = previous.ordered || (previous.sentAt !== undefined && !checkoutCreates.refusedEvery(id, previous));
+    if (unresolved && previous.checkoutScope !== undefined && previous.checkoutScope !== scope) return sessionChanged;
+    // A legacy replay keeps its original body and cannot attest to the scope of any earlier dispatch.
+    const checkoutScope = unresolved ? previous.checkoutScope : scope;
     try { options.storage.setItem(name, encode({ ...previous, sentAt, checkoutScope })); }
     catch (error) { throw new CheckoutStorageUnavailable(error); }
     const dispatched = own(id);
     if (dispatched?.sentAt !== sentAt || dispatched.checkoutScope !== checkoutScope) throw new CheckoutStorageUnavailable(null);
-    checkoutCreates.dispatch(id, sentAt, previous?.sentAt);
+    checkoutCreates.dispatch(id, sentAt, unresolved ? previous.sentAt : undefined);
     let answer: ActionResult;
     try {
-      answer = await (timeoutMs === undefined ? options.act('checkout.create', request.body, id)
-        : options.act('checkout.create', request.body, id, timeoutMs));
+      answer = checkoutScope === undefined && timeoutMs === undefined ? await options.act('checkout.create', body, id)
+        : await options.act('checkout.create', body, id, timeoutMs, checkoutScope);
     } catch (error) {
       checkoutCreates.settled(id, undefined, options.now());
       throw error;
@@ -359,7 +363,10 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
       amend(id, current => ({ ...current, ordered: true }));
     } else if (!answer.ok && answer.code !== 'starter_checkout_not_found' && record && checkoutCreates.refusedEvery(id, record)) {
       // A definite refusal of every create of this key leaves no order behind, so the record no longer asks for the panel.
-      amend(id, ({ sentAt: _sentAt, ...current }) => current);
+      amend(id, ({ sentAt: _sentAt, checkoutScope: _checkoutScope, ...current }) => current);
+    } else if (!answer.ok && answer.code === 'starter_checkout_review_session_changed') {
+      // This dispatch wrote nothing, but an earlier dispatch can still have an order in its original session.
+      return sessionChanged;
     }
     return answer;
   }
@@ -425,9 +432,13 @@ export function createCheckoutBindings(options: CheckoutBindingOptions) {
     if (value && (value.orderRef !== undefined || value.abandoned === true)
       && (typeof value.orderRef !== 'string' || value.orderRef.length === 0)) {
       answer = { ok: false, code: 'starter_response_invalid' };
-    } else if (!record || otherOrder(record, value) || (value?.abandoned === false && value.orderRef === undefined
-      && (record.ordered || (record.sentAt !== undefined && (record.checkoutScope === undefined || value.checkoutScope !== record.checkoutScope))))) {
+    } else if (!record || otherOrder(record, value)) {
       answer = sessionChanged;
+    } else if (value?.abandoned === false && value.orderRef === undefined) {
+      if (record.ordered) answer = sessionChanged;
+      else if (record.checkoutScope !== undefined && value.checkoutScope !== record.checkoutScope) {
+        answer = { ok: false, code: 'starter_response_invalid' };
+      }
     }
     const reading = abandonReading(answer, record, id, continuationAt);
     options.onContinuationAnswer?.(answer, reading);

@@ -8,7 +8,7 @@ import { actWithNewKey } from '../client/api.ts';
 import { act, browserIdentifierUnavailable, createBrowserIdentifier } from '../shared/transport.ts';
 
 type Bindings = typeof import('../shared/storefront-bindings.ts');
-type Call = { operation: string; key: string | null; body: Record<string, unknown> };
+type Call = { operation: string; key: string | null; body: Record<string, unknown>; bytes: string; scope: string | null };
 
 const idA = '0f8fad5b-d9cb-469f-a165-70867728950e', idB = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
 const orderA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', orderB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -29,8 +29,10 @@ async function freshDocument(): Promise<Bindings> {
 function wire(reply: (call: Call) => Response | Promise<Response>): Call[] {
   const calls: Call[] = [];
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    const call = { operation: String(url).replace('/api/actions/', ''), key: new Headers(init?.headers).get('Idempotency-Key'),
-      body: JSON.parse(String(init?.body)) as Record<string, unknown> };
+    const headers = new Headers(init?.headers);
+    const bytes = String(init?.body);
+    const call = { operation: String(url).replace('/api/actions/', ''), key: headers.get('Idempotency-Key'),
+      body: JSON.parse(bytes) as Record<string, unknown>, bytes, scope: headers.get('X-Starter-Checkout-Scope') };
     calls.push(call);
     return reply(call);
   }) as typeof fetch;
@@ -359,16 +361,89 @@ test('U8 the abandon answer resolves its reading', async () => {
   }
 });
 
-test('A1 an unscoped dispatched record cannot end on a no-order answer', async () => {
+test('A1 a legacy dispatch can start over after its deadline and a no-order answer', async () => {
   const page = setup(await freshDocument());
   page.seed({ v: 1, id: idA, fingerprint: 'f', sentAt: page.time.now });
   const controller = page.controller();
   await controller.begin();
-  page.time.now += 60_000;
-  wire(() => succeeded({ abandoned: false }));
+  const calls = wire(() => succeeded({ abandoned: false }));
+  page.time.now += 35_000;
   assert.equal((await controller.startOver()).snapshot.hasContinuation, true);
-  assert.equal(page.stored().id, idA);
-  assert.deepEqual(page.answers[0]?.answer, { ok: false, code: 'starter_checkout_session_changed' });
+  page.time.now += 25_000;
+  assert.equal((await controller.startOver()).snapshot.hasContinuation, false);
+  assert.equal(page.stored(), null);
+  assert.deepEqual(calls.map(call => call.body), Array(2).fill({ action: 'abandon', locale: 'en' }));
+  assert.deepEqual(page.answers.at(-1), { answer: { ok: true, replayed: true, value: { abandoned: false } }, reading: { kind: 'terminal' } });
+});
+
+test('A1 a legacy dispatched key repeats the released body after a scoped review', async () => {
+  const page = setup(await freshDocument());
+  page.seed({ v: 1, id: idA, fingerprint: 'f', sentAt: page.time.now });
+  const calls = wire(() => succeeded(pending(orderA)));
+  const released = { ...createOf().body, expectedTotal: total };
+  await page.checkout.bindings.transport.submit({ ...createOf(), body: { ...released, checkoutScope } });
+  assert.equal(calls[0]?.key, idA);
+  assert.equal(calls[0]?.bytes, JSON.stringify(released));
+  assert.equal(calls[0]?.scope, null);
+  assert.equal(page.stored().checkoutScope, undefined);
+});
+
+test('A1 after a definite price refusal a fresh review under a different scope can submit', async () => {
+  const page = setup(await freshDocument());
+  page.seed({ v: 1, id: idA, fingerprint: 'f' });
+  const refused = wire(() => refusedWith('starter_quote_price_changed'));
+  assert.deepEqual(await page.checkout.bindings.transport.submit(scopedCreate()), { ok: false, code: 'starter_quote_price_changed' });
+  assert.equal(page.checkout.pending(), false);
+
+  const revised = { ...createOf().body, expectedTotal: { ...total, amountMinor: total.amountMinor + 100 } };
+  const accepted = wire(() => succeeded(pending(orderA)));
+  assert.equal((await page.checkout.bindings.transport.submit({ ...createOf(), body: { ...revised, checkoutScope: 'new-scope' } })).ok, true);
+  assert.equal(accepted[0]?.key, idA);
+  assert.equal(accepted[0]?.bytes, JSON.stringify(revised));
+  assert.equal(accepted[0]?.scope, 'new-scope');
+  assert.equal(refused[0]?.scope, checkoutScope);
+  assert.equal(page.stored().checkoutScope, 'new-scope');
+});
+
+test('A1 a rejected review scope clears a first dispatch but keeps an earlier uncertain dispatch', async () => {
+  const code = 'starter_checkout_review_session_changed';
+  for (const earlier of [false, true]) {
+    const page = setup(await freshDocument());
+    page.seed({ v: 1, id: idA, fingerprint: 'f', ...(earlier ? { sentAt: page.time.now, checkoutScope } : {}) });
+    const answer = { ok: false, code: earlier ? 'starter_checkout_session_changed' : code };
+    wire(() => refusedWith(code));
+    assert.deepEqual(await page.checkout.bindings.transport.submit(scopedCreate()), answer);
+    assert.equal(page.checkout.pending(), earlier);
+    assert.equal(page.stored().checkoutScope, earlier ? checkoutScope : undefined);
+  }
+});
+
+test('A1 a known definite refusal releases the scope on retry after a storage write failure', async () => {
+  const page = setup(await freshDocument());
+  page.seed({ v: 1, id: idA, fingerprint: 'f' });
+  wire(() => {
+    page.faults.set = true;
+    return refusedWith('starter_quote_price_changed');
+  });
+  assert.equal((await page.checkout.bindings.transport.submit(scopedCreate())).ok, false);
+  assert.equal(page.stored().checkoutScope, checkoutScope);
+  page.faults.set = false;
+  const calls = wire(() => succeeded(pending(orderA)));
+  const next = { ...createOf(), body: { ...createOf().body, checkoutScope: 'new-scope' } };
+  assert.equal((await page.checkout.bindings.transport.submit(next)).ok, true);
+  assert.equal(calls[0]?.scope, 'new-scope');
+});
+
+test('A1 an unverified no-order reply retains a new dispatched key after the deadline', async () => {
+  const page = setup(await freshDocument());
+  page.seed({ v: 1, id: idA, fingerprint: 'f', sentAt: page.time.now, checkoutScope });
+  page.time.now += 60_000;
+  for (const scope of [undefined, 'different-scope']) {
+    wire(() => succeeded({ abandoned: false, checkoutScope: scope }));
+    assert.deepEqual(await page.checkout.bindings.transport.abandon(page.purchase()), { kind: 'checking' });
+    assert.equal(page.stored().id, idA);
+    assert.deepEqual(page.answers.at(-1)?.answer, { ok: false, code: 'starter_response_invalid' });
+  }
 });
 
 test('U9 an answer about another session leaves the record as it was', async () => {

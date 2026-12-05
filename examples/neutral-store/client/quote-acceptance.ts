@@ -239,7 +239,7 @@ export function createQuoteAcceptance(
     refused(code: string) {
       if (disposed) return;
       const totalRefused = code === 'starter_expected_total_required' || code === 'starter_quote_price_changed';
-      if (totalRefused || (code === 'starter_quote_refresh_required' && context.getCart().mode === 'one_time')) {
+      if (totalRefused || code === 'starter_checkout_review_session_changed' || (code === 'starter_quote_refresh_required' && context.getCart().mode === 'one_time')) {
         ++generation;
         clear();
         void refresh(values());

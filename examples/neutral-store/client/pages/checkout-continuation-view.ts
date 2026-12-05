@@ -375,6 +375,13 @@ export function extractCardHandoff(value: Record<string, unknown> | undefined): 
   };
 }
 
+export function cardOrderTotal(order: Record<string, unknown>): { amountMinor: number; currency: string } | null {
+  const total = order.total;
+  if (!isRecord(total) || typeof total.amountMinor !== 'number' || !Number.isSafeInteger(total.amountMinor) || total.amountMinor < 0
+    || typeof total.currency !== 'string' || !/^[A-Z]{3}$/.test(total.currency)) return null;
+  return { amountMinor: total.amountMinor, currency: total.currency };
+}
+
 export const paymentElementAnchors = {
   unavailable: storefrontAnchor.state.payment_form_unavailable,
   loading: storefrontAnchor.state.payment_form_loading,
@@ -395,9 +402,8 @@ export function mountManagedPaymentElement(
     terminal(value: Record<string, unknown>, paid: boolean): void;
   },
 ): () => void {
-  const total = order.total;
-  if (!isRecord(total) || typeof total.amountMinor !== 'number' || !Number.isSafeInteger(total.amountMinor) || total.amountMinor < 0
-    || typeof total.currency !== 'string' || !/^[A-Z]{3}$/.test(total.currency)) {
+  const total = cardOrderTotal(order);
+  if (!total) {
     target.replaceChildren(el('section', { class: 'panel', 'data-card-payment-element': '' },
       el('h2', {}, context.t('payment')),
       el('p', { role: 'status', [storefrontAnchor.attribute.state]: paymentElementAnchors.unavailable },

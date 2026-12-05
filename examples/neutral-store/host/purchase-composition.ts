@@ -270,14 +270,14 @@ export function composePurchaseCapabilities(db: Pool, contacts: PostgresContactC
       } catch { session.release(true); }
     }
     try {
-    if (!only(payload, ['email', 'cart', 'configuration', 'country', 'subdivisionCode', 'termsRevision', 'termsAccepted', 'disclosureVersion', 'renderedDisclosure', 'firstName', 'lastName', 'phone', 'line1', 'line2', 'city', 'postalCode', 'acquisitionCapability', 'quoteAcceptance', 'expectedTotal', 'promoCodes', 'checkoutScope'])
+    if (!only(payload, ['email', 'cart', 'configuration', 'country', 'subdivisionCode', 'termsRevision', 'termsAccepted', 'disclosureVersion', 'renderedDisclosure', 'firstName', 'lastName', 'phone', 'line1', 'line2', 'city', 'postalCode', 'acquisitionCapability', 'quoteAcceptance', 'expectedTotal', 'promoCodes'])
       || !['firstName', 'lastName', 'phone', 'line1', 'city', 'postalCode'].every(key => text(payload[key], key === 'postalCode' ? context.config.purchase.inputLimits.postalCode
         : key === 'phone' ? context.config.purchase.inputLimits.phone
           : ['firstName', 'lastName'].includes(key) ? context.config.purchase.inputLimits.name : context.config.purchase.inputLimits.text))
       || (payload.line2 !== undefined && (typeof payload.line2 !== 'string' || payload.line2.length > context.config.purchase.inputLimits.text))
       || payload.configuration !== context.config.id || typeof payload.country !== 'string' || !/^[A-Z]{2}$/.test(payload.country)
       || !validateSubdivisionCode(payload.country, payload.subdivisionCode).ok) return refused('starter_input_invalid');
-    if (payload.checkoutScope !== undefined && payload.checkoutScope !== checkoutScope(context)) return refused('starter_checkout_session_changed');
+    if (context.checkoutScope !== undefined && context.checkoutScope !== checkoutScope(context)) return refused('starter_checkout_review_session_changed');
     const offer = parseCart(context.config.id, payload.cart);
     if (!offer.ok) return refused(offer.issues[0]!.code);
     if (!isConfiguredLocale(payload.locale, context.config.market)) return refused('starter_input_invalid');

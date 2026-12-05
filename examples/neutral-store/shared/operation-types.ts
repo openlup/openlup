@@ -41,7 +41,6 @@ const checkoutInput = z.strictObject({ ...quoteOptions, ...destination, country:
   firstName: trimmedText, lastName: trimmedText, phone: trimmedText, line1: trimmedText, city: trimmedText, postalCode: trimmedText,
   disclosureVersion: text.optional(), renderedDisclosure: text.optional(), quoteAcceptance: text.optional(),
   expectedTotal: z.strictObject({ amountMinor: minor, currency: text.regex(/^[A-Z]{3}$/u) }),
-  checkoutScope: checkoutScope.optional(),
 }).refine(hasPurchaseCapability, capabilityIssue)
   .refine(input => input.configuration === input.cart.configuration, { path: ['configuration'] })
   .refine(input => input.country !== 'US' || Boolean(input.subdivisionCode), { path: ['subdivisionCode'] });

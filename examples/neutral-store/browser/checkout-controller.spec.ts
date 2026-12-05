@@ -18,6 +18,7 @@ import { configurations } from '../owned/store.config.ts';
 import { buildDemoSeed } from '../owned/demo-seed.ts';
 import { runCheckoutRecovery } from '../host/paid-mail.ts';
 import { createPrivateCapture } from '../host/private-capture.ts';
+import { checkoutScopeHeader } from '../shared/api.ts';
 import { routes } from '../shared/routes.ts';
 import { checkoutContinuationCopy } from '../shared/limits.ts';
 import { stubFirst } from './route-stub.ts';
@@ -420,6 +421,7 @@ test('checkout controller: a no-order resume keeps a delayed create under its or
 
   const delayed = await page.request.post(first.url(), { data: first.postData()!, headers: {
     Origin: material.baseURL, 'X-Starter-Request': '1', 'Idempotency-Key': keyOf(first), 'Content-Type': 'application/json',
+    [checkoutScopeHeader]: first.headers()[checkoutScopeHeader]!,
   } });
   const result = await delayed.json();
   expect(result).toMatchObject({ ok: true, value: { status: 'pending_payment' } });

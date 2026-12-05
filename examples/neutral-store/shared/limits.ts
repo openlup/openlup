@@ -223,9 +223,13 @@ export const checkoutContinuationCopy = Object.freeze({
     en: 'Checkout cannot read this tab’s previous purchase because browser storage is unavailable. Restore access to tab storage and reload this checkout to check for the earlier order.',
     pl: 'Nie można odczytać poprzedniego zakupu w tej karcie, ponieważ pamięć przeglądarki jest niedostępna. Przywróć dostęp do pamięci karty i odśwież stronę, aby sprawdzić wcześniejsze zamówienie.',
   },
+  starter_checkout_review_session_changed: {
+    en: 'Your checkout session changed before this order was placed. Review the refreshed total and submit again.',
+    pl: 'Sesja zakupu zmieniła się przed złożeniem zamówienia. Sprawdź odświeżoną kwotę i wyślij zamówienie ponownie.',
+  },
   starter_checkout_session_changed: {
-    en: 'Checkout could not verify the session for the earlier purchase. Sign in or out as you were when you first submitted it, then resume the earlier order to check its status.',
-    pl: 'Nie udało się potwierdzić sesji wcześniejszego zakupu. Zaloguj się lub wyloguj się tak, jak przy pierwszym wysłaniu, i wznów wcześniejsze zamówienie, aby sprawdzić jego stan.',
+    en: 'Checkout could not verify the session for the earlier purchase. Sign in or out as you were when you first submitted it, then continue the earlier purchase or check whether it can be started over.',
+    pl: 'Nie udało się potwierdzić sesji wcześniejszego zakupu. Zaloguj się lub wyloguj się tak, jak przy pierwszym wysłaniu, a następnie wznów wcześniejszy zakup lub sprawdź, czy można zacząć od nowa.',
   },
   starter_card_total_unverified: {
     en: 'The card form is unavailable because the order total or currency could not be verified. Reopen this order and check its total before confirming payment.',
