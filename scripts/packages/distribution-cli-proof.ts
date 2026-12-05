@@ -266,6 +266,11 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
     const clientBytes = "<!doctype html>\r\n<html><body>Storefront</body></html>\r\n";
     site("owned_client_directory", "owned_client_directory", () => mkdirSync(dirname(ownedClient), { recursive: true }));
     site("owned_client_seed", "owned_client_seed", () => writeFileSync(ownedClient, clientBytes, { flag: "wx" }));
+    const hostPolicy = "owned/host-policy.json";
+    const policyBytes = '{"font-src":["https://fonts.example.test"]}\n';
+    const candidateReadsPolicy = next.files["host/content-policy.ts"] !== undefined;
+    if (candidateReadsPolicy) site("owned_host_policy_seed", "owned_host_policy_seed",
+      () => writeFileSync(join(from, hostPolicy), policyBytes));
     const oldCompose = join(from, "compose.yaml");
     const oldLifecycle = site("predecessor_lifecycle_read", "predecessor_lifecycle_read",
       () => readFileSync(join(from, "lifecycle.mjs"), "utf8"));
@@ -381,10 +386,28 @@ async function runStarterRuntimeUpgrade(from: string, to: string, port: number) 
     site("replay_wrote_files", "replay_wrote_files", () => assert.deepEqual(applied, afterReplay));
     const ownedClientAfter = site("owned_client_read", "owned_client_read", () => readFileSync(ownedClient, "utf8"));
     site("owned_client_preserved", "owned_client_preserved", () => assert.equal(ownedClientAfter, clientBytes));
+    if (candidateReadsPolicy) {
+      const updatedPolicy = site("owned_host_policy_read", "owned_host_policy_read", () => readFileSync(join(from, hostPolicy), "utf8"));
+      site("owned_host_policy_preserved", "owned_host_policy_preserved", () => assert.equal(updatedPolicy, policyBytes));
+    }
     const operationMap = "shared/operation-types.ts";
     if (next.files[operationMap] !== undefined) {
       const appliedMap = site("operation_map_read", "operation_map_read", () => readFileSync(join(from, operationMap), "utf8"));
       site("operation_map_installed", "operation_map_installed", () => assert.equal(appliedMap, next.files[operationMap]));
+    }
+    const ownedClientImports = "test/owned-client-imports.ts";
+    if (next.files[ownedClientImports] !== undefined) {
+      const appliedCheck = site("client_import_check_read", "owned_client_imports_read",
+        () => readFileSync(join(from, ownedClientImports), "utf8"), { labels: ["owned_client_imports"] });
+      site("client_import_check_installed", "owned_client_imports_installed",
+        () => assert.equal(appliedCheck, next.files[ownedClientImports]), { labels: ["owned_client_imports"] });
+    }
+    const importBoundaryTest = "test/import-boundary.test.ts";
+    if (next.files[importBoundaryTest] !== undefined) {
+      const appliedCheck = site("client_import_check_read", "import_boundary_test_read",
+        () => readFileSync(join(from, importBoundaryTest), "utf8"), { labels: ["import_boundary_test"] });
+      site("client_import_check_installed", "import_boundary_test_installed",
+        () => assert.equal(appliedCheck, next.files[importBoundaryTest]), { labels: ["import_boundary_test"] });
     }
     const artefacts = site("candidate_artifact_list", "candidate_artifact_list", () => readdirSync(join(to, "artifacts")));
     for (const [index, file] of ["package-lock.json", ".starter-origin.json", ...artefacts.map(name => "artifacts/" + name)].entries()) {

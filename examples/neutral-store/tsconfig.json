@@ -16,5 +16,5 @@
     "skipLibCheck": true
   },
   "include": ["client", "fixture-browser", "host", "installation", "owned", "shared", "test", "browser", "playwright.config.ts", "playwright.database.config.ts", "vite.config.ts"],
-  "exclude": ["test/extract.test.ts"]
+  "exclude": ["owned/client", "test/extract.test.ts"]
 }

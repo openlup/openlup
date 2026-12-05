@@ -4,11 +4,77 @@ Requires starter 1.4.0 or later; check `.starter-origin.json`.
 
 Upgrade first if `ownership.json` has no `ownedClient` entry.
 Put your source under `owned/client/`. Build with your framework and include
-`index.html`. From the application root, pass `--static-root <build-directory>`
-to the starter's `start` npm script.
+`index.html`. To serve a one-off build, pass `--static-root <build-directory>`
+to the starter's `start` npm script from the application root.
 For a database-less fixture preview add `--data-mode fixture` and include an
 explicit `<body>` in each HTML page so the host can insert the fixture banner.
 List fixture entry states with `./lifecycle preview --states --json`.
+
+## Declare a client build
+
+If your starter supports a declared client build, give `owned/client/` its own
+`package.json`, npm lockfile, `tsconfig.json` and `typecheck` script. List the
+browser framework and build tools in the unit package. Import OpenLup packages
+from the application root. On macOS or Linux, install the unit's dependencies
+with `npm --prefix owned/client ci`.
+
+Add this object under `host` in the application's storefront proof
+configuration. The starter's proof guide gives its location.
+
+```json
+{
+  "client": {
+    "directory": "owned/client",
+    "buildCommand": "npm run build",
+    "outputDirectory": "dist",
+    "paths": ["/configure"]
+  }
+}
+```
+
+The starter's `build` script runs the declared build command and its
+`typecheck` script runs the unit's typecheck script. The managed TypeScript
+project and default test discovery exclude the unit. Run its tests with its own
+runner. `./lifecycle up` installs the unit in the application image. Start the
+host with the declared build configuration to serve its output. Include an
+`index.html` with an explicit `<body>` and load scripts from external files.
+This contract supports static client builds.
+
+A prefix owns that path and its descendants. Use `"paths": "all"` for the whole
+storefront. For a prefix build, set the bundler's asset base to `/_owned-client/`
+and link to managed pages using ordinary page navigation. The host refuses
+prefixes that shadow managed assets. Keep both checkout pages managed when
+adding a configurator. If you own checkout, call
+`rememberCheckoutPurchase(sessionStorage, config.id, answer.value)` from the
+shared checkout bindings after a successful checkout or resume. The managed
+payment-status page and sandbox proof read that purchase record in the same tab.
+
+For the unit's TypeScript paths, map `@starter/shared/*` and `@starter/owned/*`
+to the `shared` and `owned` subdirectories of the generated client declarations.
+Use the output directory from the starter's declaration-only TypeScript
+configuration. In the bundler, map the same aliases to `../../shared` and
+`../../owned` relative to the unit to bundle the corresponding modules.
+
+Pass `--data-mode fixture` to the starter's `dev` npm script for the
+database-less edit loop. To start your own development server alongside it,
+set `host.client.development.origin` to a loopback address such as
+`http://127.0.0.1:4321` and `host.client.development.command` to the shell
+command that starts your server at that address. Proxy `/api` to the address
+in `OPENLUP_DEV_HOST`, preserving `Host`, `Origin` and session cookies. Open
+fixture addresses on the development origin to start a session there.
+
+Run `./lifecycle proof fixture` and `./lifecycle proof postgres` from the
+application root. Both tiers use the declared configurations and widths and
+include the store's owned browser specs. Set `host.surfaceClients`, for example
+`{"product":"owned"}`, when a prefix takes over a named proof surface. A whole
+storefront build defaults to owned surfaces. Set the surface and selection
+entry routes to match the browser pages. The verdict records the build digest
+and the client build that served each observed path.
+
+To admit additional asset origins, use the application's owned host security
+policy. Supply arrays of canonical HTTPS or loopback HTTP origins under
+`font-src`, `img-src`, `style-src`, `connect-src` or `media-src`. Declare payment
+provider script and frame sources through the payment element binding.
 
 ## Browser imports
 
@@ -19,6 +85,7 @@ List fixture entry states with `./lifecycle preview --states --json`.
 | `shared/transport.ts` | `configuration()` and `act()`. |
 | `shared/storefront-bindings.ts` | Checkout storage and serialization, replay policy and outcome classification. Use `createCheckoutBindings` to get its submit-failure classifier. |
 | `shared/offer.ts` | Named imports `parseCart` and `validateCart`, and named types such as `Cart` and `OfferEstimate`. The deprecated `OfferQuote` alias describes the same estimate shape. |
+| `shared/config.ts`, `shared/locales.ts` | `StoreConfig`, `Locale` and `LocaleMarket`. Use named `import type` or `export type` declarations. |
 | `owned/store.config.ts`, `owned/market.config.ts`, `owned/copy.ts`, `owned/editor-copy.ts`, `owned/quote-copy.ts` | Owned configuration and copy. Read the host's active configuration before sending actions. |
 | Browser-safe package entries | Platform's published `/contracts` entries (see the tax entry below), `account-support/read-contracts`, `operations` and `storefront`, plus the public UI entries and Core `bundle`. |
 | `@openlup/platform/pricing/browser` | Allow-listed named values such as `shippingTermsSchema` and `createCommerceQuotePrimitives`, and type-only imports. |
@@ -33,12 +100,21 @@ Use the host's amounts for checkout, order displays and purchase analytics.
 The starter's `test` npm script checks JavaScript and TypeScript imports in
 `owned/client/` after dependencies are installed. It skips `node_modules/`, `dist/`, `build/`, `out/`,
 `coverage/`, and directories starting with a dot, including `.vite/`. Keep
-source in directories the test scans. Use relative application imports. The
-client can use its own browser framework and dependencies. Keep managed pages,
-host code, browser estimate functions and `@openlup/platform/storefront/testing`
-outside its imports. An upgrade leaves `owned/client/` untouched. A client using this
-surface keeps working across upgrades. The upgrade notes call out changes to a
-listed type or to the shared transport.
+source in directories the test scans. Use relative paths for modules within
+the unit and relative paths or the aliases above for shared imports. The client
+can use its own browser framework and dependencies. Keep managed pages, host
+code and browser estimate functions out of browser imports. The import refusal
+reports what it observed, the cause, the fix and how to recheck.
+
+Files named `*.test.*`, `*.spec.*` and `*.config.*` can use Node built-ins,
+`@openlup/platform/storefront/testing`, `@openlup/platform/lifecycle` and computed
+imports. Use those files from your test runner or build tools. Keep these files
+and the testing and lifecycle entries out of browser imports. Other JavaScript
+and TypeScript files in the unit follow the browser rules, including helpers in
+test directories.
+
+An upgrade leaves `owned/client/` untouched. The upgrade notes call out changes
+to a listed type or to the shared transport.
 
 ## Send actions
 
@@ -46,7 +122,7 @@ listed type or to the shared transport.
 | --- | --- |
 | Configuration | `configuration()` reads `GET /api/config` on the same origin. |
 | Actions | `act()` posts JSON to `/api/actions/<operation>` with same-origin credentials, `Content-Type: application/json`, `X-Starter-Request: 1` and `Idempotency-Key`. The browser supplies `Origin`. |
-| Command keys | Supply 16–100 ASCII letters, digits or hyphens. `crypto.randomUUID()` is a suitable key. For every mutation, reuse the same key and payload when retrying the same intent. Generate a new key when the intent changes. |
+| Command keys | Supply 16–100 ASCII letters, digits or hyphens. Generate keys using Web Crypto. If the shared transport provides `createBrowserIdentifier()`, use it and stop a new mutation if it returns `undefined`. For every mutation, reuse the same key and payload when retrying the same intent. Generate a new key when the intent changes. |
 | Answers | Handle `{ok: true, value, replayed?}` or `{ok: false, code, ...}`. When present, `fix` describes the remedy and `docs` points to the relevant guide. Use the shared transport and checkout classifiers so a conflict or uncertain answer is handled by the checkout replay policy. |
 | Unusable answers | An unexpected envelope returns `starter_response_invalid`. A request or JSON read failure returns `starter_transport_unavailable`. |
 
@@ -93,7 +169,6 @@ checks the caller's session, recovery token or payment continuation as required.
 - The store is responsible for consent and disclosures. The owned-client
   fixture proof checks transport admission. Cover consent and disclosures in
   the store's quote scenarios before relying on scenario results for them.
-- Use amounts returned by the host. A browser cart draft holds selections.
 
 The host owns the paths and parameters in its e-mailed recovery and payment
 status links. A replacement client serves `/account/complete-payment` and its

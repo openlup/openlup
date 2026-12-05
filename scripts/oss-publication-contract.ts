@@ -7,6 +7,7 @@ export const PUBLIC_EXECUTION_ENTRYPOINTS = [
   "deploy/neutral-store/prove.mjs",
   "examples/neutral-store/browser/dev-loop.proof.ts",
   "examples/neutral-store/browser/native-operator.proof.ts",
+  "examples/neutral-store/client-unit.mjs",
   "examples/neutral-store/dev.mjs",
   "examples/neutral-store/extract.mjs",
   "examples/neutral-store/host/server.ts",

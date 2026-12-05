@@ -79,6 +79,8 @@ function physicalReport({ code, path, observed, cause, fix, recheck, subject }) 
 }
 function commandRefusal(error, stage, allowLegacy = false) {
   const known = installationFinding(error) ?? physicalFinding(error);
+  if (typeof error?.causeText === 'string' && starterGuidance(error.code))
+    return { code: error.code, path: error.path ?? stage, observed: error.observed, cause: error.causeText, fix: error.fix, recheck: error.recheck };
   if (known) return known;
   const diagnostic = readStarterDiagnostic(error);
   const code = diagnostic?.code ?? (!json && allowLegacy && error instanceof Error ? error.message : undefined);
@@ -314,6 +316,10 @@ if (command === 'refusals') {
     configuration = config.id;
     assertConfig(config);
     stage = '/arguments';
+    if (await stat(resolve(root, 'owned/storefront-proof.json')).then(() => true, () => false)) {
+      const { readClientUnit } = await import('./client-unit.mjs');
+      readClientUnit(root);
+    }
     const port = parseStarterPort(env.OPENLUP_STARTER_PORT || undefined, config.publicOrigin === undefined);
     // Give each Compose subprocess the same listener port, ahead of any .env value.
     env.OPENLUP_STARTER_PORT = String(port);
@@ -392,13 +398,14 @@ if (command === 'refusals') {
       '--quote-acceptance-key-file', keyFile];
     await import('./host/server.ts');
   } catch (error) {
-    const code = (runtimeMounted() ? runtimeFinding(error) : undefined) ??
+    const diagnostic = readStarterDiagnostic(error);
+    const code = (runtimeMounted() ? runtimeFinding(error) : undefined) ?? diagnostic?.code ?? error?.code ??
       (error instanceof Error && starterGuidance(error.message) ? error.message : 'starter_demo_start_failed');
     const finding = physicalFinding(error);
-    const mount = readStarterDiagnostic(error);
-    if (mount?.guidance?.path === 'owned/host-mount.ts') {
-      process.stderr.write(`${mount.code}\nPath: ${mount.guidance.path}\nFix: ${mount.guidance.fix}\n`);
-    } else process.stderr.write(finding ? physicalReport(finding) : `${code}\n`);
+    const fullRefusal = error instanceof Error && starterGuidance(code) && error.message.startsWith(`${code}\nObserved: `);
+    if (diagnostic?.guidance?.path === 'owned/host-mount.ts') {
+      process.stderr.write(`${diagnostic.code}\nPath: ${diagnostic.guidance.path}\nFix: ${diagnostic.guidance.fix}\n`);
+    } else process.stderr.write(finding ? physicalReport(finding) : fullRefusal ? `${error.message}\n` : `${code}\n`);
     process.exitCode = 2;
   }
 } else if (command === 'install') {
@@ -1011,7 +1018,7 @@ async function starterOrigin() {
 /** Prints a kit refusal's code and four parts on stderr. */
 function writeProofRefusal(error) {
   if (typeof error?.observed !== 'string') throw error;
-  process.stderr.write(`${error.code}\nPath: ${error.path}\nObserved: ${error.observed}\nCause: ${error.causeText}\nFix: ${error.fix}\nRecheck: ${error.recheck}\n`);
+  process.stderr.write(`${error.code}\nPath: ${error.path ?? 'owned/storefront-proof.json'}\nObserved: ${error.observed}\nCause: ${error.causeText}\nFix: ${error.fix}\nRecheck: ${error.recheck}\n`);
 }
 
 function fixtureProofRefusal(code, observed, causeText, fix, recheck = fix) {
@@ -1063,15 +1070,19 @@ async function storefrontProofFixture(argv) {
   const tag = randomUUID();
   const select = scenario ? ['--grep', `storefront proof ${scenario} at ${width ?? '[0-9]+'}$`, '--workers', '1', 'browser/storefront-runner.spec.ts'] : [];
   const reporters = env.PLAYWRIGHT_JSON_OUTPUT_FILE ? ['--reporter', 'dot,json'] : [];
-  const playwrightExit = runPhase('browser', process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--project', tier,
+  const profiles = proof.proofFile.configurations;
+  const projects = profiles.flatMap(id => ['--project', profiles.length === 1 ? tier : `${tier}-${id}`]);
+  const playwrightExit = runPhase('browser', process.execPath, ['node_modules/@playwright/test/cli.js', 'test', ...projects,
     '--output', `.context/storefront-verdicts/browser-${tag}`, ...reporters, ...select],
   { ...env, OPENLUP_STOREFRONT_FIXTURE_ONLY: '1', OPENLUP_STOREFRONT_PROOF_RUN: tag });
   const started = performance.now();
   try {
     const identity = await kit.storefrontBuildIdentity(root, proof, undefined, tier);
-    const report = await kit.storefrontProofReport(root, tag, { proof, identity, scenarios, playwrightExit, widths, tier });
-    process.stdout.write(`storefront proof phase verdict: ${Math.round(performance.now() - started)} ms\n${report.text}\n`);
-    process.exitCode = report.exitCode;
+    const reports = await Promise.all(proof.proofFile.configurations.map(configuration => kit.storefrontProofReport(root, tag, {
+      proof: { ...proof, configuration }, identity, scenarios, playwrightExit, widths, tier,
+    })));
+    process.stdout.write(`storefront proof phase verdict: ${Math.round(performance.now() - started)} ms\n${reports.map(report => report.text).join('\n')}\n`);
+    process.exitCode = reports.some(report => report.exitCode) ? 1 : 0;
   } catch (error) {
     process.stdout.write(`storefront proof: Playwright exited with status ${playwrightExit}.\n`);
     writeProofRefusal(error);
@@ -1137,7 +1148,7 @@ async function markDisposable(argv) {
   } finally { await connection?.end(); }
 }
 
-/** The storefront proof installs only the proof file's configuration. */
+/** Install the configurations named by the storefront proof. */
 async function storefrontProofPostgres(argv) {
   const kit = await import('./browser/storefront-proof-kit.ts');
   const { createPageHandle, storefrontScenarios } = await import('@openlup/platform/storefront/testing');
@@ -1157,6 +1168,8 @@ async function storefrontProofPostgres(argv) {
       }
     }
     proof = await kit.readStorefrontProof(root);
+    if (options['--database-url'] && proof.proofFile.configurations.length > 1)
+      throw proofDatabaseRefusal('starter_proof_database_configuration_count', 'A supplied disposable database can prove one configuration per run.');
     if (options['--database-url']) databaseUrl = proofDatabaseUrl(options['--database-url']);
     if (options['--static-root']) {
       staticRoot = resolve(root, options['--static-root']);
@@ -1178,19 +1191,21 @@ async function storefrontProofPostgres(argv) {
   let playwrightExit;
   try {
     playwrightExit = await databaseBrowserRecipe(storefrontProofPlaywrightArguments(scenarioId), false,
-      { configurations: [proof.configuration], environment: { OPENLUP_STOREFRONT_PROOF_RUN: tag },
+      { configurations: proof.proofFile.configurations, environment: { OPENLUP_STOREFRONT_PROOF_RUN: tag },
         databaseUrl, staticRoot, phases, returnTestExit: true });
   } catch (error) {
-    if (!databaseUrl) throw error;
+    if (!databaseUrl && !error.observed) throw error;
     writeProofRefusal(error.observed ? error : proofDatabaseRefusal('starter_proof_database_failed',
       'The supplied database proof stopped before it could report a verdict.'));
     process.exitCode = error.observed ? 2 : 1;
     return;
   }
   identity ??= await kit.storefrontBuildIdentity(root, proof);
-  const report = await kit.storefrontProofReport(root, tag, { proof, identity, scenarios, playwrightExit, suppliedClient: Boolean(staticRoot) });
-  process.stdout.write(`${Object.entries(phases).map(([name, ms]) => `storefront proof phase ${name}: ${ms} ms\n`).join('')}${report.text}\n`);
-  process.exitCode = report.exitCode;
+  const reports = await Promise.all(proof.proofFile.configurations.map(configuration => kit.storefrontProofReport(root, tag, {
+    proof: { ...proof, configuration }, identity, scenarios, playwrightExit, suppliedClient: Boolean(staticRoot),
+  })));
+  process.stdout.write(`${Object.entries(phases).map(([name, ms]) => `storefront proof phase ${name}: ${ms} ms\n`).join('')}${reports.map(report => report.text).join('\n')}\n`);
+  process.exitCode = reports.some(report => report.exitCode) ? 1 : 0;
 }
 
 /**
@@ -1199,6 +1214,16 @@ async function storefrontProofPostgres(argv) {
  * proof-file refusal stops that group alone. With flags it installs every configuration and never reads the file.
  */
 async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, options = {}) {
+  const { readClientUnit } = await import('./client-unit.mjs');
+  const unit = readClientUnit(root);
+  if (unit && !options.configurations) {
+    const proof = await (await import('./browser/storefront-proof-kit.ts')).readStorefrontProof(root);
+    options = { ...options, configurations: proof.proofFile.configurations };
+    if (argv.length === 0) {
+      argv = storefrontProofPlaywrightArguments();
+      prepareCatalogueTemplate = false;
+    }
+  }
   if (argv.length === 0) {
     let refused = false;
     for (const [index, selection] of browserJourneyGroups.entries()) {
@@ -1287,7 +1312,11 @@ async function databaseBrowserRecipe(argv, prepareCatalogueTemplate = true, opti
       await emptyProofDatabase(externalOwner);
     }
     await mkdir(directory, { recursive: true, mode: 0o700 });
-    if (!options.staticRoot) {
+    if (unit) {
+      enter('build');
+      await child('npm', ['run', 'typecheck']);
+      await child('npm', ['run', 'build']);
+    } else if (!options.staticRoot) {
       enter('build');
       // An explicit isolated config avoids accidentally loading an author's parent Vite config.
       const viteConfig = resolve(directory, 'vite.config.mjs');

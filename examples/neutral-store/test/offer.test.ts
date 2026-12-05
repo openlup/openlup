@@ -299,7 +299,7 @@ for (const [args, code] of [
   [['--port', '4319', '--port', '4320'], 'starter_argument_duplicate'],
 ] as const) {
   test(`host arguments refuse ${args.join(' ')}`, () => {
-    assert.throws(() => parseHostArguments(args), { message: code });
+    assert.throws(() => parseHostArguments(args), { message: new RegExp(`^${code}\\nObserved: .+\\nCause: .+\\nFix: .+\\nRecheck: .+`, 'u') });
   });
 }
 

@@ -10,6 +10,8 @@ For a starter application, first follow the owned-file migration in the applicab
 
 With an `ownedClient` entry in `ownership.json`, keep `owned/client/` outside
 both snapshots. A managed path that overlaps it is an upgrade conflict.
+Keep the store's proof declaration and host policy through the upgrade, then
+rebuild and rerun the storefront proof with the upgraded package set.
 
 ## Prepare snapshots
 

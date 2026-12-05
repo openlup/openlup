@@ -5,10 +5,19 @@ Status: maintainer implementation notes. Reader guidance: [OpenLup guide](https:
 `dev.mjs` owns the source build/watch and host restart loop.
 
 For whole-page or route changes, keep the replacement client in `owned/client/`
-and serve its build with `--static-root`. The starter upgrade preserves its files.
+and declare its build and paths under `host.client` in `owned/storefront-proof.json`.
+The starter upgrade preserves its files.
 The client keeps working across upgrades while it uses the modules and operations
 listed in `node_modules/@openlup/core/docs/guide/how-to/build/own-the-client.md`.
 Check the upgrade notes for changes to a listed type or the shared transport.
+
+The managed `npm test` checks browser imports and leaves the unit's tests to its
+own runner. Files named `*.test.*`, `*.spec.*` and `*.config.*` can use Node
+built-ins, `@openlup/platform/storefront/testing` and `@openlup/platform/lifecycle`.
+Keep those files and entries out of the browser source. Use `import type` for
+`StoreConfig` from `shared/config.ts` and `Locale` or `LocaleMarket` from
+`shared/locales.ts`. `npm run typecheck` checks the managed project and delegates
+to the declared unit's TypeScript project, which can configure JSX independently.
 
 ## Add a store operation
 

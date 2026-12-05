@@ -797,7 +797,10 @@ describe('PostgreSQL AST closure soundness', () => {
               if (ts.isStringLiteralLike(arg)) segs.push(arg.text);
               else if (segs.length > 0) break;
             }
-            if (segs.length > 0) {
+            const base = node.arguments[0];
+            const sourceDirectory = base && ts.isIdentifier(base) && base.text === '__dirname';
+            // Walking from a dynamic base does not name a repository directory.
+            if (segs.length > 0 && (sourceDirectory || !segs.every(seg => seg === '.' || seg === '..'))) {
               addRepoPath(posix.normalize(segs.join('/')), true);
               const selfDir = posix.dirname(rel);
               const fromSelf = posix.normalize(posix.join(selfDir, ...segs)).replace(/\/+$/u, '');
@@ -948,6 +951,18 @@ describe('PostgreSQL AST closure soundness', () => {
     expect(deps).toContain('src/');
     expect(deps).toContain('api/');
     expect(deps).toContain('supabase/migrations/');
+  });
+
+  it('distinguishes traversal from a dynamic base and paths relative to the source directory', () => {
+    const dir = scratch();
+    mkdirSync(join(dir, 'examples/starter'), { recursive: true });
+    const entry = 'examples/starter/entry.mjs';
+    const { collectClosure } = createAstClosureScanner(dir);
+    writeFileSync(join(dir, entry), "resolve(ancestor, '..');");
+    expect(collectClosure(entry)).toEqual([entry]);
+    writeFileSync(join(dir, entry), "resolve(__dirname, '..');");
+    // A fresh scanner reads the changed fixture instead of the cached AST.
+    expect(createAstClosureScanner(dir).collectClosure(entry)).toEqual(['examples/', entry]);
   });
 
   it('proves every exempted scripts/ path is safe and declared by every TOOLING_INPUTS consumer across full transitive closures', () => {

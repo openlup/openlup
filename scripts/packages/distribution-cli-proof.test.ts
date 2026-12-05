@@ -535,8 +535,10 @@ it("derives snapshots from ownership, excludes generated and owned bytes, and ad
   ownership.managed.push("nested/new.ts"); write("nested/new.ts", "new bytes"); write("ownership.json", ownership);
   expect(starterUpgradeSnapshot(directory, "0.40.0").files["nested/new.ts"]).toBe("new bytes");
   const starter = resolve("examples/neutral-store");
-  expect(starterUpgradeSnapshot(starter, "1.5.1").files["shared/operation-types.ts"])
-    .toBe(readFileSync(join(starter, "shared/operation-types.ts"), "utf8"));
+  const { files } = starterUpgradeSnapshot(starter, "1.5.1");
+  for (const path of ["shared/operation-types.ts", "test/owned-client-imports.ts", "test/import-boundary.test.ts"]) {
+    expect(files[path], path).toBe(readFileSync(join(starter, path), "utf8"));
+  }
   ownership.managed.push("owned.ts"); write("ownership.json", ownership);
   expect(() => starterUpgradeSnapshot(directory, "0.40.0")).toThrow("upgrade_snapshot_ownership_overlap");
 });
@@ -1082,6 +1084,7 @@ it.each(["absent", "pristine", "customized"] as const)("upgrades the browser pay
 
 it.each([
   ["owned/storefront-proof.json", "{\"formatVersion\":1,\"configurations\":[\"local\"],\"widths\":[390]}\n"],
+  ["owned/host-policy.json", '{"font-src":["https://type.example.test"]}\n'],
   ["owned/host-mount.ts", "export const storeOperations = [];\n"],
   ["owned/operation-types.ts", "export {};\n"],
 ])("preserves the optional owned starter file %s through upgrade", (path, storeBytes) => {

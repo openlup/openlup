@@ -459,7 +459,7 @@ function proveStarterPair(consumer: string, pair: UpgradePair): () => void {
     });
     if (Object.hasOwn(to.files, "host/server.ts") && Object.hasOwn(to.files, starterLifecycle)
       && to.files["shared/config.ts"]?.includes("const fetchBlockedPorts"))
-      proveStarterPortRefusals(app);
+      proveStarterPortRefusals(app, to.files["host/server.ts"].includes("hostPortFix"));
     if (Object.hasOwn(to.files, "host/fixture-mode.ts")) proveStarterFixtureRefusals(app);
     if (to.files["package.json"]?.includes('"proof:fixture"')) proveStarterFixtureCommands(app);
     if (to.files[starterLifecycle]?.includes("function markDisposable("))

@@ -34,6 +34,16 @@ export const sandboxOutcomeAttribute = 'data-starter-sandbox-outcome';
 
 /** The tab-storage name of the checkout record of one store configuration. */
 export const checkoutRecordKey = (configuration: string) => `neutral-store:checkout-continuation:v1:${configuration}`;
+/** The purchase token used by payment-status pages and the sandbox outcome driver. */
+export const purchaseRecordKey = (configuration: string) => `neutral-store:purchase:v2:${configuration}`;
+
+export function rememberCheckoutPurchase(storage: CheckoutStorage, configuration: string, value: unknown): void {
+  if (!isRecord(value) || typeof value.orderRef !== 'string' || typeof value.token !== 'string') return;
+  const { orderRef, token } = value;
+  try { storage.setItem(purchaseRecordKey(configuration), JSON.stringify({ orderRef, token })); }
+  catch { /* The caller can still render the current answer. */ }
+}
+
 const storageProbe = 'neutral-store:checkout-continuation:probe';
 const versionFour = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 

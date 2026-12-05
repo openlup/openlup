@@ -226,6 +226,23 @@ test('K3 rows 11-13: a missing selection entry, another policy and host fields s
   }
 });
 
+test('an owned surface route must agree with the client prefix and explicit proof assignment', async () => {
+  const proof = JSON.parse(await shippedText());
+  proof.routes.surfaces.product = '/configure';
+  proof.host = { client: { directory: 'owned/client', buildCommand: 'npm run build', outputDirectory: 'dist', paths: ['/configure'] } };
+  const path = 'owned/storefront-proof.json';
+  assertFourParts(await refusalOf(async () => readStorefrontProof(await application({ [path]: JSON.stringify(proof) }))),
+    'starter_storefront_surface_client_mismatch');
+  proof.host.surfaceClients = { product: 'owned' };
+  const admitted = await readStorefrontProof(await application({ [path]: JSON.stringify(proof) }));
+  assert.deepEqual(admitted.client?.paths, ['/configure']);
+  proof.configurations = Object.keys(configurations);
+  const configuration = proof.configurations.at(-1)!;
+  const selected = await readStorefrontProof(await application({ [path]: JSON.stringify(proof) }), 'postgres_sandbox', configuration);
+  assert.equal(selected.configuration, configuration);
+  assert.deepEqual(selected.proofFile.configurations, proof.configurations);
+});
+
 // ---------------------------------------------------------------------------------------------------------------
 // T1 and T1b: expected result and judgement (K1, K2, K4)
 
@@ -924,6 +941,27 @@ test('K13: act requests actionPath(operation), the host routes it, and no other 
 
 // ---------------------------------------------------------------------------------------------------------------
 // K14: build identity
+
+test('a verdict checks the observed serving build for the owned path', async () => {
+  const target = scenario('owned_client', ['declined'], 'block_read');
+  const app = await application({
+    'owned/storefront-proof.json': JSON.stringify({ ...shippedStorefrontProof, host: {
+      client: { directory: 'owned/client', buildCommand: 'npm run build', outputDirectory: 'dist', paths: ['/configure'] },
+    } }),
+  });
+  const selected = await readStorefrontProof(app);
+  const digest = 'sha256:' + 'd'.repeat(64);
+  const build = { ...identity.build, proofFile: selected.digest,
+    clients: [...identity.build.clients, { name: 'owned', digest }] };
+  const expected = expectedStorefrontResult(target, declared);
+  const run = { ...runOf(target), proof: selected, identity: { ...identity, build } };
+  const verdict = (observed: string) => verdictFor(target, 'passed', [], v => {
+    v.build = build;
+    v.steps[0] = { ...v.steps[0]!, path: '/configure', clientBuild: observed } as typeof v.steps[number];
+  });
+  assert.deepEqual(judgeStorefrontVerdict(expected, verdict(`owned:${digest}`), run), { ok: true });
+  assert.match(JSON.stringify(judgeStorefrontVerdict(expected, verdict(`managed:${clientDigest}`), run)), /clients_mismatch/u);
+});
 
 test('K14: the build identity names the installed packages, the managed client digest and the proof file', async () => {
   const integrity = 'sha512-' + 'e'.repeat(86) + '==';
